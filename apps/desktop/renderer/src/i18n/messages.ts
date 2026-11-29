@@ -449,6 +449,7 @@ export const messages = {
     'openPath.revealFailed': 'Could not reveal in file manager',
     'openPath.directoryNotFound': 'Folder not found; could not open it',
     'openPath.directoryOpenFailed': 'Could not open folder in file manager',
+    'openPath.systemOpenFailed': 'Could not open this file with the default app',
     'openPath.diffNoProject': 'Could not open diff: no project selected',
     'openPath.diffOutsideProject': 'Could not open diff: path is outside the current project',
     'openPath.diffFailed': 'Could not open diff',
@@ -497,6 +498,8 @@ export const messages = {
     'conversation.backToReading': 'Return to reading position',
     'conversation.openSavedPage': 'Browse history messages',
     'conversation.savedPageDestination': 'Opens at the most recent saved messages.',
+    'conversation.savedPageTurnStart':
+      "This turn's query and earlier steps are in saved history. Opens at the most recent saved messages.",
     'conversation.loadEarlier': 'Load earlier messages',
     'conversation.scrollForEarlier': 'Scroll up to continue reading earlier messages.',
     'conversation.historyStart': 'Start of this conversation',
@@ -560,6 +563,8 @@ export const messages = {
     'conversation.bodyReadFailed': 'Could not load this content. The preview is still available.',
     'conversation.ranOneCommand': 'Ran 1 command',
     'conversation.ranCommands': 'Ran {count} commands',
+    'conversation.ranAtLeastOneCommand': 'Ran at least 1 command',
+    'conversation.ranAtLeastCommands': 'Ran at least {count} commands',
     'conversation.ranToolSummary': 'Ran {tools}',
     'conversation.runningTool': 'running {tool}...',
     'conversation.thinkingTokens': '💭 ~{tokens} tokens',
@@ -696,7 +701,13 @@ export const messages = {
     'welcome.messageCount': '{date} - {count} message(s)',
 
     'artifact.emptyTitle': 'Artifacts will appear here',
-    'artifact.emptyDescription': 'Reports, charts, documents, and code artifacts can be previewed.',
+    'artifact.emptyDescription':
+      'Artifacts from this session, and project files its runs create or change, appear here for preview.',
+    'artifact.outputFilesGroup': "Files changed during this session's runs",
+    'artifact.outputFileCreated': 'new',
+    'artifact.outputFileModified': 'modified',
+    'artifact.outputFilesIncomplete':
+      'The project has too many files to track fully, so some changes may be missing.',
     'artifact.loadFailed': 'Artifact load failed',
     'artifact.runtimeUnavailable': 'Artifact runtime is unavailable',
     'artifact.interactiveUnavailable': 'Interactive preview is not available yet.',
@@ -1121,6 +1132,8 @@ export const messages = {
       'Conversations and tool execution need this local service. You can still open Settings.',
     'runtime.startup.retry': 'Retry startup',
     'runtime.startup.failureDetails': 'Failure details',
+    'runtime.startup.nativeArtifactBlocked':
+      'A local KodaX security component could not be prepared. Security software may have blocked or quarantined kodax-windows-sandbox.exe. Trust the KodaX Space install folder and %LOCALAPPDATA%\\KodaXNativeArtifactsV3 (or restore the file from quarantine), then retry startup.',
     'shell.runtime': 'Runtime',
     'shell.closeDiagnostics': 'Close diagnostics',
     'shell.license': 'license',
@@ -1614,7 +1627,7 @@ export const messages = {
     'settings.sandbox.setup': 'Set up sandbox',
     'settings.sandbox.settingUp': 'Setting up…',
     'settings.sandbox.setupNotice':
-      'Windows setup may show one UAC prompt to provision a restricted account and network policy. Space will not elevate until you explicitly confirm.',
+      'Windows setup shows one UAC prompt to provision a restricted account and network policy, and waits up to 10 minutes for you to approve it. Space will not elevate until you explicitly confirm. If the prompt does not come to the front, look for a flashing shield icon on the taskbar. Setup can take several minutes after you approve the prompt; keep Space open until it finishes.',
     'settings.sandbox.confirmTitle': 'Set up the KodaX command sandbox?',
     'settings.sandbox.confirmMessage':
       'Windows may show a UAC prompt for one-time restricted account and network policy provisioning. Setup will be verified by a fresh sandbox doctor check.',
@@ -1630,8 +1643,45 @@ export const messages = {
       'Sandbox setup could not start safely. The status was refreshed; review it before retrying.',
     'settings.sandbox.setupSucceeded': 'Command sandbox setup completed and doctor is ready.',
     'settings.sandbox.cancelled': 'Command sandbox setup was cancelled.',
-    'settings.sandbox.setupUnavailable':
-      'Setup finished without a ready doctor result. Review the guidance and retry.',
+    'settings.sandbox.lastSetup': 'Last setup: {message}',
+    'settings.sandbox.offer.title': 'Set up the command sandbox',
+    'settings.sandbox.offer.body':
+      'The command sandbox runs agent commands under a restricted Windows account. This computer needs a one-time setup (a sandbox upgrade can require it again): Windows shows one permission (UAC) prompt, then setup finishes within a few minutes while you keep using Space.',
+    'settings.sandbox.offer.start': 'Set up now',
+    'settings.sandbox.offer.later': 'Later',
+    'settings.sandbox.offer.resumeTitle': 'Finish setting up the command sandbox',
+    'settings.sandbox.offer.resumeBody':
+      'The last command sandbox setup stopped part-way, for example because Space was closed while it ran. Run it again to finish; Windows shows one permission (UAC) prompt.',
+    'settings.sandbox.offer.resume': 'Finish setup',
+    'settings.sandbox.offer.laterHint':
+      'You can set up the command sandbox any time in Settings → Safety & sandbox. Until then, commands use the normal permission prompts.',
+    'settings.sandbox.running.title': 'Setting up the command sandbox',
+    'settings.sandbox.running.body':
+      'Approve the Windows permission (UAC) prompt. If it does not come to the front, click the flashing shield icon on the taskbar. Setup then takes a few minutes; you can keep working, but do not close Space.',
+    'settings.sandbox.running.elapsed': 'Elapsed {time}',
+    'settings.sandbox.running.phase.waiting-for-other-setup':
+      'Another sandbox setup is running, for example from the kodax CLI. Space waits for it (up to 45 minutes) and uses its result.',
+    'settings.sandbox.running.phase.awaiting-elevation':
+      'Approve the Windows permission (UAC) prompt now. If it does not come to the front, click the flashing shield icon on the taskbar. The prompt waits up to 10 minutes.',
+    'settings.sandbox.running.phase.elevated':
+      'Approved. Setup is finishing, which can take a few minutes; you can keep working, but do not close Space.',
+    'settings.sandbox.failed.title': 'Command sandbox setup did not finish',
+    'settings.sandbox.failed.retry': 'Try again',
+    'settings.sandbox.failed.openSettings': 'Sandbox settings',
+    'settings.sandbox.reason.uac-timeout':
+      'The Windows permission (UAC) prompt was not approved within 10 minutes. If it did not come to the front, look for a flashing shield icon on the taskbar, then try again.',
+    'settings.sandbox.reason.setup-busy':
+      'Another sandbox setup (for example from the kodax CLI) was still running after 45 minutes. Wait for it to finish, then refresh.',
+    'settings.sandbox.reason.account-busy':
+      'Setup could not confirm that the sandbox account is idle. Close sandboxed shells, or restart Windows, then try again.',
+    'settings.sandbox.reason.native-blocked':
+      'A KodaX native sandbox file is missing or was blocked. Check Windows Security protection history, then try again.',
+    'settings.sandbox.reason.acl-restart':
+      'Windows sandbox permission cleanup is unconfirmed. Restart Windows, then refresh.',
+    'settings.sandbox.reason.step-failed':
+      'A setup step failed after you approved the permission prompt. Try again; if it fails again, export diagnostics from Settings → Troubleshooting for support.',
+    'settings.sandbox.reason.incomplete':
+      'Setup stopped before it completed. Review the guidance in sandbox settings, then try again.',
     'settings.integrationHealth.title': 'Runtime integration health',
     'settings.integrationHealth.description':
       'MCP, A2A, and Extension configuration fail independently, retain last-known-good state, and recover after a valid edit.',
@@ -2395,6 +2445,11 @@ export const messages = {
       'Optional. Set this to the context size the endpoint actually serves; leave blank to use KodaX model metadata or its fallback.',
     'customProvider.contextWindow.invalid':
       'Context window must be a whole number from {min} to {max} tokens.',
+    'customProvider.imagePixelCap.label': 'Image pixel cap',
+    'customProvider.imagePixelCap.hint':
+      'Optional. Images larger than this many pixels are scaled down before sending (KodaX default about 1.15 million; GLM vision accepts 6100000). Applies to every model listed here.',
+    'customProvider.imagePixelCap.invalid':
+      'Image pixel cap must be a whole number from {min} to {max}.',
     'customProvider.models.label': 'Model list',
     'customProvider.models.hint':
       'Optional, comma-separated. These appear in the model picker; the default model is included automatically.',
@@ -2557,7 +2612,7 @@ export const messages = {
     'sidebar.pinned': 'Pinned',
     'sidebar.recents': 'Recents',
     'sidebar.archived': 'Archived',
-    'sidebar.showArchivedSessions': 'Show archived sessions',
+    'sidebar.taskArchivedHint': 'Archived. Find it under "Archived" at the bottom of the sidebar.',
     'sidebar.projectOrderSaveFailed': 'Could not save the project order',
     'sidebar.projectPinSaveFailed': 'Could not save the pinned projects',
     'sidebar.sessionFlagSaveFailed': 'Could not save the task pin / archive state',
@@ -2929,6 +2984,8 @@ export const messages = {
       'The saved history is incomplete or ambiguous. The end of this turn could not be verified.',
     'session.turnNotOnBranch': 'This record has no verified position on the current branch.',
     'session.turnChanged': 'The selected history or active run changed. Select the turn again.',
+    'session.recoverCreated': 'Continued in a new session from a summary of the previous one.',
+    'session.recoverFailed': 'Could not continue in a new session: {message}',
     'session.turnForkBusy': 'Wait for the active run to finish before creating a branch.',
     'session.turnRewindBusy': 'Wait for the active work to finish before rewinding.',
     'session.turnIncomplete':
@@ -2971,8 +3028,7 @@ export const messages = {
     'tool.viewArtifactPanel': 'View in the Artifact panel',
     'tool.openStandaloneArtifact': 'Open separately (separate window)',
     'message.copyMessage': 'Copy message',
-    'message.copy': 'copy',
-    'message.copied': 'copied',
+    'message.copied': 'Copied',
     'message.forkFromHere': 'Fork from here',
     'message.alreadyAtTurn': 'Already at this turn',
     'message.rewindToHere': 'Rewind to here',
@@ -2986,8 +3042,13 @@ export const messages = {
     'message.retryIn': 'Retry in {seconds}s',
     'message.action.retry': 'Retry',
     'message.action.providerSettings': 'Provider settings',
+    'message.action.recoverSession': 'Continue in new session',
+    'message.historyRejected':
+      'This request was rejected twice in a row, so something in the conversation history is the likely cause. Continue in a new session that starts from a summary of this one; this session stays unchanged.',
     'message.errorTitle': 'Run failed',
     'message.sessionRecoveringTitle': 'Run stopped',
+    'message.runCancelledTitle': 'Stopped',
+    'message.runCancelled': 'You stopped this run.',
     'message.sessionRecovering':
       'This session is recovering and accepts new messages once it is ready. If sending is still refused after a few minutes, quit and reopen KodaX Space to restart the Host.',
     'message.runtimeFailure.details': 'Details',
@@ -3360,6 +3421,7 @@ export const messages = {
     'preview.failedLoadFile': 'Failed to load file',
     'preview.loading': 'Loading...',
     'preview.fileTooLarge': 'File too large to preview ({size}). Cap for {kind} is {cap}.',
+    'preview.openWithSystem': 'Open with default app',
     'preview.noContent': 'No content.',
     'preview.loadingViewer': 'Loading viewer...',
     'preview.failedDecodeSpreadsheet': 'Failed to decode spreadsheet data',
@@ -3411,6 +3473,19 @@ export const messages = {
     'session.sidecarHistoricalLabel': 'Sidecar verifier note (historical)',
     'session.localNoticeSlashLabel': 'slash',
     'session.localNoticeOutputLabel': 'output',
+    'timeline.compaction.manual': 'Context compacted',
+    'timeline.compaction.auto': 'Context auto-compacted',
+    'timeline.compaction.autoMeta': 'next request ~{before} tokens, compacted before sending',
+    'timeline.compaction.autoMetaAfter':
+      'next request ~{before} tokens, compacted to ~{after} before sending',
+    'timeline.compaction.autoTitle':
+      'After the latest tool results, the next request would be ~{before} tokens, over the auto-compaction threshold, so the context was compacted before sending. The model received the compacted context.',
+    'timeline.compaction.autoTitleAfter':
+      'After the latest tool results, the next request would be ~{before} tokens, over the auto-compaction threshold, so the context was compacted to ~{after} tokens before sending. The model received the compacted context.',
+    'timeline.compaction.title': '{before} → {after} tokens, {percent}% smaller',
+    'timeline.modelChange': 'Model switched',
+    'timeline.modelChange.title': 'Turns from here run on {model}',
+    'timeline.modelChange.providerDefault': 'provider default',
     'agentMode.popupTitle': 'Agent mode',
     'agentMode.buttonTitle': 'Agent: {name}',
     'agentMode.fullName.ama': 'Adaptive Multi-Agent',
@@ -3860,6 +3935,7 @@ export const messages = {
     'openPath.revealFailed': '无法在文件管理器中显示',
     'openPath.directoryNotFound': '未找到该文件夹，无法打开',
     'openPath.directoryOpenFailed': '无法在文件管理器中打开文件夹',
+    'openPath.systemOpenFailed': '无法用系统默认应用打开此文件',
     'openPath.diffNoProject': '无法打开 diff：未选择项目',
     'openPath.diffOutsideProject': '无法打开 diff：路径不在当前项目内',
     'openPath.diffFailed': '无法打开 diff',
@@ -3906,6 +3982,8 @@ export const messages = {
     'conversation.backToReading': '返回原处',
     'conversation.openSavedPage': '浏览历史消息',
     'conversation.savedPageDestination': '将定位到最近的历史消息，可返回原处。',
+    'conversation.savedPageTurnStart':
+      '本轮的提问和较早的步骤在历史消息中。将定位到最近的历史消息，可返回原处。',
     'conversation.loadEarlier': '加载更早消息',
     'conversation.scrollForEarlier': '向上滚动可继续阅读更早的消息。',
     'conversation.historyStart': '已到本会话开头',
@@ -3963,6 +4041,8 @@ export const messages = {
     'conversation.bodyReadFailed': '完整内容暂时无法读取，已保留预览。',
     'conversation.ranOneCommand': '运行了 1 个命令',
     'conversation.ranCommands': '运行了 {count} 个命令',
+    'conversation.ranAtLeastOneCommand': '至少运行了 1 个命令',
+    'conversation.ranAtLeastCommands': '至少运行了 {count} 个命令',
     'conversation.ranToolSummary': '运行了 {tools}',
     'conversation.runningTool': '正在运行 {tool}...',
     'conversation.thinkingTokens': '💭 约 {tokens} token',
@@ -4097,7 +4177,12 @@ export const messages = {
     'welcome.messageCount': '{date} - {count} 条消息',
 
     'artifact.emptyTitle': 'Artifact 会显示在这里',
-    'artifact.emptyDescription': '可预览报告、图表、文档和代码 artifact。',
+    'artifact.emptyDescription':
+      '本会话生成的 Artifact，以及运行期间新建或修改的项目文件，会显示在这里供预览。',
+    'artifact.outputFilesGroup': '本会话运行期间变化的文件',
+    'artifact.outputFileCreated': '新建',
+    'artifact.outputFileModified': '已修改',
+    'artifact.outputFilesIncomplete': '项目文件过多，无法完整追踪，部分变化可能未列出。',
     'artifact.loadFailed': 'Artifact 加载失败',
     'artifact.runtimeUnavailable': 'Artifact 运行环境不可用',
     'artifact.interactiveUnavailable': '交互式预览暂未启用。',
@@ -4476,6 +4561,8 @@ export const messages = {
     'runtime.startup.serviceDescription': '对话和工具执行需要此本地服务。你仍可打开设置。',
     'runtime.startup.retry': '重试启动',
     'runtime.startup.failureDetails': '失败详情',
+    'runtime.startup.nativeArtifactBlocked':
+      '本地安全组件准备失败，kodax-windows-sandbox.exe 可能被安全软件拦截或隔离。请在安全软件中信任 KodaX Space 安装目录和 %LOCALAPPDATA%\\KodaXNativeArtifactsV3（或从隔离区恢复该文件），然后点击“重试启动”。',
     'shell.runtime': '运行时',
     'shell.closeDiagnostics': '关闭诊断',
     'shell.license': '许可',
@@ -5460,6 +5547,10 @@ export const messages = {
     'customProvider.contextWindow.hint':
       '可选。请填写该端点实际提供的上下文大小；留空时使用 KodaX 的模型元数据或后备值。',
     'customProvider.contextWindow.invalid': '上下文窗口必须是 {min} 到 {max} 之间的整数 Token 数。',
+    'customProvider.imagePixelCap.label': '图片像素上限',
+    'customProvider.imagePixelCap.hint':
+      '可选。超过这个像素数的图片会先缩小再发送（KodaX 默认约 115 万；GLM 视觉模型可填 6100000）。对这里列出的所有模型生效。',
+    'customProvider.imagePixelCap.invalid': '图片像素上限必须是 {min} 到 {max} 之间的整数。',
     'customProvider.models.label': '模型列表',
     'customProvider.models.hint': '可选，逗号分隔，供模型选择器展示；默认模型会自动包含在列表中。',
     'customProvider.reasoning.label': '推理（思考）',
@@ -5607,7 +5698,7 @@ export const messages = {
     'sidebar.pinned': '置顶',
     'sidebar.recents': '最近',
     'sidebar.archived': '已归档',
-    'sidebar.showArchivedSessions': '显示已归档会话',
+    'sidebar.taskArchivedHint': '已归档，可在侧栏底部的“已归档”中找到。',
     'sidebar.projectOrderSaveFailed': '项目顺序保存失败',
     'sidebar.projectPinSaveFailed': '置顶项目保存失败',
     'sidebar.sessionFlagSaveFailed': '任务置顶 / 归档状态保存失败',
@@ -5973,6 +6064,8 @@ export const messages = {
     'session.turnHistoryIncomplete': '已保存的历史不完整或存在歧义，无法确认这一轮的结尾。',
     'session.turnNotOnBranch': '无法确认这条记录在当前分支中的位置。',
     'session.turnChanged': '所选历史或当前运行已变化，请重新选择。',
+    'session.recoverCreated': '已在新会话中继续，新会话从原会话的摘要开始。',
+    'session.recoverFailed': '无法在新会话中继续：{message}',
     'session.turnForkBusy': '请等当前运行结束后再创建分支。',
     'session.turnRewindBusy': '请等当前工作结束后再回退。',
     'session.turnIncomplete': '这一轮还有未完成的工具调用，请选择一轮已完成的对话。',
@@ -6011,7 +6104,6 @@ export const messages = {
     'tool.viewArtifactPanel': '在 Artifact 面板查看',
     'tool.openStandaloneArtifact': '单独打开（独立窗口）',
     'message.copyMessage': '复制消息',
-    'message.copy': '复制',
     'message.copied': '已复制',
     'message.forkFromHere': '从这里 fork',
     'message.alreadyAtTurn': '已经在此轮',
@@ -6026,8 +6118,13 @@ export const messages = {
     'message.retryIn': '{seconds}s 后重试',
     'message.action.retry': '重试',
     'message.action.providerSettings': 'Provider 设置',
+    'message.action.recoverSession': '在新会话中继续',
+    'message.historyRejected':
+      '同一请求已连续两次被拒绝，原因很可能在会话历史里。可以在新会话中继续：新会话从本会话的摘要开始，本会话保持不变。',
     'message.errorTitle': '运行出错',
     'message.sessionRecoveringTitle': '运行已停止',
+    'message.runCancelledTitle': '已停止',
+    'message.runCancelled': '你停止了本次运行。',
     'message.sessionRecovering':
       '此会话正在恢复，恢复完成后即可继续发送。若几分钟后发送仍被拒绝，请退出并重新打开 KodaX Space 以重启 Host。',
     'message.runtimeFailure.details': '详情',
@@ -6400,6 +6497,7 @@ export const messages = {
     'preview.failedLoadFile': '文件加载失败',
     'preview.loading': '加载中...',
     'preview.fileTooLarge': '文件过大，无法预览（{size}）。{kind} 的上限是 {cap}。',
+    'preview.openWithSystem': '用系统默认应用打开',
     'preview.noContent': '无内容。',
     'preview.loadingViewer': '正在加载查看器...',
     'preview.failedDecodeSpreadsheet': '无法解码表格数据',
@@ -6450,6 +6548,18 @@ export const messages = {
     'session.sidecarHistoricalLabel': 'Sidecar 校验记录（历史）',
     'session.localNoticeSlashLabel': '命令',
     'session.localNoticeOutputLabel': '输出',
+    'timeline.compaction.manual': '上下文已压缩',
+    'timeline.compaction.auto': '上下文已自动压缩',
+    'timeline.compaction.autoMeta': '下一请求约 {before} tokens，已在发送前压缩',
+    'timeline.compaction.autoMetaAfter': '下一请求约 {before} tokens，已在发送前压缩为约 {after}',
+    'timeline.compaction.autoTitle':
+      '加入最近一步的工具结果后，下一次请求约 {before} tokens，超过自动压缩阈值，因此在发送前压缩。模型收到的是压缩后的上下文。',
+    'timeline.compaction.autoTitleAfter':
+      '加入最近一步的工具结果后，下一次请求约 {before} tokens，超过自动压缩阈值，因此在发送前压缩为约 {after} tokens。模型收到的是压缩后的上下文。',
+    'timeline.compaction.title': '{before} → {after} tokens，缩减 {percent}%',
+    'timeline.modelChange': '已切换模型',
+    'timeline.modelChange.title': '此后的轮次使用 {model}',
+    'timeline.modelChange.providerDefault': '默认模型',
     'agentMode.popupTitle': '智能体形态',
     'agentMode.buttonTitle': '智能体：{name}',
     'agentMode.fullName.ama': '自适应多智能体',
@@ -6505,7 +6615,7 @@ export const messages = {
     'settings.sandbox.setup': '设置沙箱',
     'settings.sandbox.settingUp': '正在设置…',
     'settings.sandbox.setupNotice':
-      'Windows 设置可能显示一次 UAC 提示，用于配置受限账户和网络策略。只有你明确确认后，Space 才会请求提权。',
+      'Windows 设置会显示一次 UAC 提示，用于配置受限账户和网络策略，并最多等待 10 分钟让你批准。只有你明确确认后，Space 才会请求提权。如果提示没有出现在最前面，请看任务栏上闪烁的盾牌图标。批准提示后设置可能需要几分钟，请保持 Space 打开直到完成。',
     'settings.sandbox.confirmTitle': '设置 KodaX 命令沙箱？',
     'settings.sandbox.confirmMessage':
       'Windows 可能显示一次 UAC 提示，以完成受限账户和网络策略的一次性配置。完成后，Space 会重新运行 sandbox doctor 验证结果。',
@@ -6520,7 +6630,43 @@ export const messages = {
     'settings.sandbox.setupFailed': '无法安全启动沙箱设置。状态已重新检查，请确认后再重试。',
     'settings.sandbox.setupSucceeded': '命令沙箱设置完成，doctor 已确认就绪。',
     'settings.sandbox.cancelled': '已取消命令沙箱设置。',
-    'settings.sandbox.setupUnavailable': '设置结束后 doctor 仍未确认就绪，请按指引排查后重试。',
+    'settings.sandbox.lastSetup': '上次设置：{message}',
+    'settings.sandbox.offer.title': '设置命令沙箱',
+    'settings.sandbox.offer.body':
+      '命令沙箱让智能体执行的命令运行在受限的 Windows 账户下。这台电脑需要完成一次性设置（沙箱升级后也可能需要重新设置）：Windows 会弹出一次权限确认（UAC），之后几分钟内完成，期间可以继续使用 Space。',
+    'settings.sandbox.offer.start': '现在设置',
+    'settings.sandbox.offer.later': '以后再说',
+    'settings.sandbox.offer.resumeTitle': '完成命令沙箱设置',
+    'settings.sandbox.offer.resumeBody':
+      '上次的命令沙箱设置中途停止了（例如设置期间关闭了 Space）。再运行一次即可完成，Windows 会弹出一次权限确认（UAC）。',
+    'settings.sandbox.offer.resume': '完成设置',
+    'settings.sandbox.offer.laterHint':
+      '可以随时在“设置 → 安全与沙箱”中完成命令沙箱设置。在此之前，命令仍按普通权限确认执行。',
+    'settings.sandbox.running.title': '正在设置命令沙箱',
+    'settings.sandbox.running.body':
+      '请在 Windows 权限提示（UAC）中点“是”。如果提示没有弹到最前面，请点击任务栏上闪烁的盾牌图标。批准后还需要几分钟，期间可以继续使用 Space，但请不要关闭它。',
+    'settings.sandbox.running.elapsed': '已用 {time}',
+    'settings.sandbox.running.phase.waiting-for-other-setup':
+      '另一个沙箱设置正在进行（例如来自 kodax 命令行）。Space 会等它完成（最多 45 分钟）并沿用它的结果。',
+    'settings.sandbox.running.phase.awaiting-elevation':
+      '请现在在 Windows 权限提示（UAC）中点“是”。如果提示没有弹到最前面，请点击任务栏上闪烁的盾牌图标。提示最多等待 10 分钟。',
+    'settings.sandbox.running.phase.elevated':
+      '已批准，正在完成设置，可能还需要几分钟。期间可以继续使用 Space，但请不要关闭它。',
+    'settings.sandbox.failed.title': '命令沙箱设置未完成',
+    'settings.sandbox.failed.retry': '重试',
+    'settings.sandbox.failed.openSettings': '沙箱设置',
+    'settings.sandbox.reason.uac-timeout':
+      'Windows 权限提示（UAC）在 10 分钟内没有得到批准。如果提示没有弹到最前面，请留意任务栏上闪烁的盾牌图标，然后重试。',
+    'settings.sandbox.reason.setup-busy':
+      '另一个沙箱设置（例如来自 kodax 命令行）45 分钟后仍在进行。请等它完成后再刷新。',
+    'settings.sandbox.reason.account-busy':
+      '无法确认沙箱账户处于空闲状态。请关闭在沙箱中运行的命令窗口，或重启 Windows 后重试。',
+    'settings.sandbox.reason.native-blocked':
+      'KodaX 原生沙箱文件缺失或被拦截。请检查 Windows 安全中心的保护历史记录，然后重试。',
+    'settings.sandbox.reason.acl-restart': '沙箱权限清理尚未确认。请重启 Windows 后再刷新。',
+    'settings.sandbox.reason.step-failed':
+      '批准权限提示后，有一个设置步骤失败了。请重试；如果再次失败，请在“设置 → 故障排查”中导出诊断信息提交给支持人员。',
+    'settings.sandbox.reason.incomplete': '设置在完成前中止。请查看沙箱设置中的指引后重试。',
     'settings.integrationHealth.title': 'Runtime 集成健康状态',
     'settings.integrationHealth.description':
       'MCP、A2A 与 Extension 配置独立降级，保留最近有效状态，并在修复后自动恢复。',

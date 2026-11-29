@@ -13,7 +13,7 @@
   <a href="https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/KodaX-AI-dev/KodaX-Space?style=flat-square"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-KAI--FCL-orange?style=flat-square"></a>
   <a href="https://github.com/KodaX-AI-dev/KodaX-Space/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/KodaX-AI-dev/KodaX-Space/ci.yml?style=flat-square&label=ci"></a>
-  <img alt="KodaX SDK" src="https://img.shields.io/badge/KodaX_SDK-0.7.97--alpha.7-2ea44f?style=flat-square">
+  <img alt="KodaX SDK" src="https://img.shields.io/badge/KodaX_SDK-0.7.97--rc.6-2ea44f?style=flat-square">
   <img alt="platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-34495e?style=flat-square">
 </p>
 
@@ -32,13 +32,13 @@
 
 ### Download a release
 
-Preview target and release status: [`v0.1.47-beta.3`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47-beta.3), subject to the [qualification record](docs/releases/v0.1.47-beta.3-release-readiness.md). Stable downloads remain [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest); prereleases do not replace stable updates.
+Preview target and release status: [`v0.1.47-rc.5`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47-rc.5), subject to the [qualification record](docs/releases/v0.1.47-rc.5-release-readiness.md). Stable downloads remain [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest); prereleases do not replace stable updates.
 
-| Platform | Package                                                 |
-| -------- | ------------------------------------------------------- |
-| Windows  | NSIS `Setup.exe`, `Portable.exe`, plus zipped fallbacks |
-| macOS    | Intel / Apple Silicon `.dmg`                            |
-| Linux    | `AppImage` and `.deb`                                   |
+| Platform | Package                                                                                   |
+| -------- | ----------------------------------------------------------------------------------------- |
+| Windows  | NSIS `Setup.exe`, `Portable.exe`, plus zipped fallbacks                                   |
+| macOS    | Intel / Apple Silicon `.dmg`                                                              |
+| Linux    | `AppImage` and `.deb`, x64 (`x86_64` / `amd64`) and arm64 (`arm64`), built for glibc 2.28 |
 
 Windows builds remain unsigned; macOS bundles use ad-hoc signing without Developer ID or notarization. On first launch, Windows SmartScreen or macOS Gatekeeper may ask for manual confirmation. Only install builds from a trusted KodaX-AI distribution channel.
 
@@ -90,7 +90,7 @@ npm run dev
 
 ## Current Source Baseline
 
-**The working tree pins the published SDK `0.7.97-beta.13` exactly (a send refused while a Session recovers says so instead of showing a Host error; a Skill run saves the user's exact words; Session reads stay fast with thousands of Sessions). beta.12 gave every Stop a final result, recovers a Session whose sub-agent state was not saved in the background and shows the Provider's error text for failed Runs. beta.11 keeps a failed Run's error in the conversation, loads older history pages while a Run is working and runs packaged builtin Skills from `app.asar.unpacked`; beta.10 added the merged queued messages, the data copy to a new location and steer withdrawal.** See the [beta.9 adaptation](docs/releases/kodax-beta9-space-adaptation.md), the [beta.8 adaptation](docs/releases/kodax-beta8-space-adaptation.md), the [beta.7 adaptation](docs/releases/kodax-beta7-space-adaptation.md) and the earlier [beta.4](docs/releases/kodax-beta4-space-adaptation.md) / [beta.3](docs/releases/kodax-beta3-space-adaptation.md) / [beta.2](docs/releases/kodax-beta2-space-adaptation.md) integration records. The published Space `0.1.47-alpha.4` uses the original beta.1 build; its [qualification](docs/releases/v0.1.47-alpha.4-release-readiness.md) records that release. Root and Desktop resolve the same SDK; the lockfile and package gates verify the Registry bytes.
+**The working tree pins the published SDK `0.7.97-rc.6` exactly (rc.6: the AMA work budget counts model turns of a Run and its sub-agents instead of tool calls, and a daemon response over 8 MiB fails only that request instead of closing the connection; rc.5: request images over 8000 px on a side are scaled, and a history the provider keeps rejecting can be continued in a new Session without a model call). Shipping with it: Results lists the files the session's runs changed in the project (F151), the transcript timeline shows each row's own icon instead of a coloured dot, custom providers have an optional image pixel cap, the File Viewer toolbar opens and reveals project files, and Linux arm64 `AppImage` and `deb` packages join the x64 ones (F150). rc.4 (Windows sandbox setup asks for UAC once, survives a late approval and reports its progress and failure reasons while running in a separate process; MCP tools a server declares read-only run without asking in Plan and Accept edits, MCP calls can be cancelled, the Windows sandbox helper is provisioned without PowerShell, and video review works when ffmpeg is installed at a fixed location). rc.2 (RepoIntel defaults to the git tools `repo_overview` / `changed_scope` / `changed_diff`, the semantic index is opt-in with `repoIntelligenceMode` `full` or `light`, switching models no longer leaks thinking into replies, and `glm-5.4` is listed). rc.1 (a finished Run no longer leaves tool cards reading “running”, including calls an extension makes internally, and reopening an older Session removes such leftovers; the model catalog adds Claude Fable 5.2, GPT-6.x, Qwen3.8, GLM-5.3-highspeed and MiMo v2.6). beta.13 (a send refused while a Session recovers says so instead of showing a Host error; a Skill run saves the user's exact words; Session reads stay fast with thousands of Sessions). beta.12 gave every Stop a final result, recovers a Session whose sub-agent state was not saved in the background and shows the Provider's error text for failed Runs. beta.11 keeps a failed Run's error in the conversation, loads older history pages while a Run is working and runs packaged builtin Skills from `app.asar.unpacked`; beta.10 added the merged queued messages, the data copy to a new location and steer withdrawal.** See the [beta.9 adaptation](docs/releases/kodax-beta9-space-adaptation.md), the [beta.8 adaptation](docs/releases/kodax-beta8-space-adaptation.md), the [beta.7 adaptation](docs/releases/kodax-beta7-space-adaptation.md) and the earlier [beta.4](docs/releases/kodax-beta4-space-adaptation.md) / [beta.3](docs/releases/kodax-beta3-space-adaptation.md) / [beta.2](docs/releases/kodax-beta2-space-adaptation.md) integration records. The published Space `0.1.47-alpha.4` uses the original beta.1 build; its [qualification](docs/releases/v0.1.47-alpha.4-release-readiness.md) records that release. Root and Desktop resolve the same SDK; the lockfile and package gates verify the Registry bytes.
 
 - Shared Coder uses the public SDK input, current-view, history/search, statistics and lifecycle contracts. Current and historical windows stay separate; image, long-body, tool and Artifact identities survive refresh without duplicate conversation assembly.
 - New Coder sessions remain drafts until their first accepted input is saved. Old empty records are hidden only after complete SDK history proves them empty; files and recoverable state remain. Sidebar recency follows actual messages rather than settings or metadata writes.
@@ -100,11 +100,11 @@ npm run dev
 
 Existing sandbox, credential and exit boundaries remain in effect. macOS ad-hoc builds remain unnotarized and require a manual DMG update. Partner uses the shared Host in Agent mode, bundled library and explicit external-account acceptance limits.
 
-See [release preparation](docs/releases/v0.1.47-beta.3-release-readiness.md), [version design](docs/features/v0.1.47.md), [user manual](docs/USER_MANUAL.zh-CN.md) and [capability ledger](docs/KODAX_CAPABILITY_LEDGER.md).
+See [release preparation](docs/releases/v0.1.47-rc.5-release-readiness.md), [version design](docs/features/v0.1.47.md), [user manual](docs/USER_MANUAL.zh-CN.md) and [capability ledger](docs/KODAX_CAPABILITY_LEDGER.md).
 
 ## Current Release
 
-The latest stable release is [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46), published on 2026-10-06 with stable KodaX `0.7.96`. The alpha.5 target's qualification and publication status are tracked in the links above; source readiness alone does not establish publication.
+The latest stable release is [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46), published on 2026-10-06 with stable KodaX `0.7.96`. The release candidate's qualification and publication status are tracked in the links above; source readiness alone does not establish publication.
 
 The earlier Partner beta.3 Release was withdrawn; its tag and acceptance records remain historical. Later stable builds and this candidate retain the existing Partner integration. See [CHANGELOG](CHANGELOG.md) for the version history.
 
@@ -179,7 +179,7 @@ See [CHANGELOG.md](CHANGELOG.md) and [docs/features/v0.1.29.md](docs/features/v0
 | Review workspace   | Diff and file-review surface for changes that need inspection.                                                                                                                                                                                           |
 | Artifact workspace | Preview, inspect, and export generated artifacts.                                                                                                                                                                                                        |
 | Terminal workspace | Real PTY terminal tabs scoped to the selected project.                                                                                                                                                                                                   |
-| MCP and Skills     | Desktop management and display paths for KodaX MCP servers and skills, plus vetted builtin `frontend-slides` and `huashu-design` distributions.                                                                                                          |
+| MCP and Skills     | Desktop management and display paths for KodaX MCP servers and skills, plus vetted builtin skills such as `frontend-slides`.                                                                                                                             |
 | Memory Governance  | Review, approve, reject, and inspect memory proposals and approved references.                                                                                                                                                                           |
 | Partner surface    | Enabled workspace-first knowledge-work surface with Sources, KB, Outputs, checkpointed writes, Office/PDF convenience writers, and local policy/audit controls.                                                                                          |
 | External Agents    | KodaX 0.7.78 Runtime-configured Coder Agents use exclusive Actor ownership and unified Actor/Turn tasks; Space Reference Agents retain main-window administration and the durable Task Dock intervention path. MCP Tasks and governed HTTP remain gated. |

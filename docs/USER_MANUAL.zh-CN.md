@@ -4,7 +4,7 @@
   <img src="../resources/icon.png" alt="KodaX Space 应用图标" width="96">
 </p>
 
-> 本文描述当前工作树（`0.1.47-beta.3` 候选）的 Registry SDK `0.7.97-beta.13` 适配，见 [beta.9 接入记录](releases/kodax-beta9-space-adaptation.md)、[beta.8 接入记录](releases/kodax-beta8-space-adaptation.md)、[beta.7 接入记录](releases/kodax-beta7-space-adaptation.md)、[beta.4 接入记录](releases/kodax-beta4-space-adaptation.md) 与 [beta.3 验收](releases/kodax-beta3-space-adaptation.md)。beta.13 把每次 Stop 一致收敛到最终结果：结算未持久化的 Run 以 `actor_settlement_not_persisted` 结束并在失败详情里显示 Provider 原文，Session 在后台自愈期间拒发新消息（composer 提示“会话恢复中”）；集成健康每 2 秒走 Host 轻量查询；新会话 ID 改用 UUIDv7，未命名会话以末 8 位标注。已发布 Space `v0.1.47-beta.2` 使用 beta.11 构建。旧截图用于定位，以实际界面为准。
+> 本文描述当前工作树（`0.1.47-rc.5` 候选）的 Registry SDK `0.7.97-rc.6` 适配，见 [beta.9 接入记录](releases/kodax-beta9-space-adaptation.md)、[beta.8 接入记录](releases/kodax-beta8-space-adaptation.md)、[beta.7 接入记录](releases/kodax-beta7-space-adaptation.md)、[beta.4 接入记录](releases/kodax-beta4-space-adaptation.md) 与 [beta.3 验收](releases/kodax-beta3-space-adaptation.md)。rc.5 / rc.6：同一会话连续两次被同一 Provider 和模型以相同的内容错误拒绝时，错误条说明原因很可能在会话历史里并提供“在新会话中继续”；边长超过 8000 像素的图片在请求中自动缩放；AMA 工作预算按模型轮次计（默认 500 轮，450 轮时询问，每次批准再加 500 轮），不再在第 50 轮附近询问；长 Run 结束后不再在每个会话反复闪“正在准备会话”。随发：“成果”视图列出本会话运行期间变化的文件，对话左侧时间线用每行自己的图标代替彩色圆点，自定义 Provider 可选填“图片像素上限”，文件查看器工具栏对项目文件提供“用系统默认应用打开”和“在文件管理器中显示”，Linux 新增 arm64 的 AppImage 与 deb。rc.3 / rc.4 让 server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可以取消；Windows 沙箱 setup 在独立进程中运行、整个过程只弹一次 UAC，启动后的卡片显示进度和失败原因；Windows 沙箱辅助程序不再经 PowerShell 写入，被安全软件拦截时启动横幅会给出提示；安装 ffmpeg 后 Artifact 工具可以审阅视频。文件查看器对无法显示的文件提供“用系统默认应用打开”，Linux 包可在 glibc 2.28 系统上运行。rc.2 默认只启用基于 git 的仓库智能工具，语义索引需显式开启（许可证有效时 composer 上方的芯片显示 “Git”）；切换模型后不再把上一个模型的思考写进回复；对话中的压缩与模型切换显示为时间线标记。rc.1 在 beta.13 之上收敛工具卡显示：扩展内部嵌套工具调用不再单独生成工具卡，任务结束不再残留“正在运行”的卡片，重开旧会话移除残留；模型目录刷新（Claude Fable 5.2、GPT-6.x、Qwen3.8、GLM-5.3-highspeed、MiMo v2.6），灾备默认模型随之对齐。beta.13 把每次 Stop 一致收敛到最终结果：结算未持久化的 Run 以 `actor_settlement_not_persisted` 结束并在失败详情里显示 Provider 原文，Session 在后台自愈期间拒发新消息（composer 提示“会话恢复中”）；集成健康每 2 秒走 Host 轻量查询；新会话 ID 改用 UUIDv7，未命名会话以末 8 位标注。已发布 Space `v0.1.47-rc.4` 使用 SDK rc.4 构建。旧截图用于定位，以实际界面为准。
 
 > Coder 默认 Coding，可独立选择 Agent / 实验性 Script；Partner 使用共享 Host 的 Agent 模式并保留正常 shell/write/子 Agent 能力。Provider/稳定客户端凭据默认使用权限受限的 auth.json，不依赖 Keychain。
 
@@ -51,13 +51,15 @@ flowchart TD
 
 从 [GitHub Releases](https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest) 获取安装包。
 
-| 系统    | 推荐包                                 | 说明                            |
-| ------- | -------------------------------------- | ------------------------------- |
-| Windows | `Setup.exe`；免安装可用 `Portable.exe` | 浏览器拦截时可使用对应 zip      |
-| macOS   | `.dmg`                                 | 首次打开可能需要右键 → 打开     |
-| Linux   | `AppImage` 或 `.deb`                   | AppImage 可能需要添加可执行权限 |
+| 系统    | 推荐包                                 | 说明                                                                                              |
+| ------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Windows | `Setup.exe`；免安装可用 `Portable.exe` | 浏览器拦截时可使用对应 zip                                                                        |
+| macOS   | `.dmg`                                 | 首次打开可能需要右键 → 打开                                                                       |
+| Linux   | `AppImage` 或 `.deb`                   | x64（文件名 `x86_64` / `amd64`）与 arm64（文件名 `arm64`）各一套；AppImage 可能需要添加可执行权限 |
 
 当前公开安装包可能未签名。只从可信的 KodaX-AI 发布渠道下载安装；SmartScreen 或 Gatekeeper 提示并不等于文件一定安全，仍需核对来源和版本。
+
+Linux 包提供 x64 与 arm64（arm64 自 0.1.47-rc.5 起），包内原生组件按 glibc 2.28 构建，可用于 Anolis OS 8.10 等 RHEL 8 家族系统；这类系统没有 `dpkg`，请使用 AppImage，并先安装 `libX11-xcb` 与 `fuse-libs`。arm64 包在 GitHub Actions 的原生 arm64 runner 上构建并通过成品验收，尚未在 Anolis OS 8 arm64 真机上启动验证。
 
 源码启动面向开发者：
 
@@ -155,9 +157,13 @@ _图 1：已打开示例项目但尚未创建会话时的 Coder 工作台。实�
 
 如果后台 Session 正在等待权限或 ask_user 回答，左侧栏会显示醒目的等待标记和项目级数量，并在有界列表中优先保留这些 Session。权限 modal 只显示当前可见 Session 的请求；v0.1.45 起 ask_user 问题以该 Session 对话流尾部的聚焦提问卡呈现（v0.1.44 之前的全屏模态已移除），全部待答卡并存可答，composer 上方的召回停靠条显示待答计数并可定位闪光到队首卡。请求仍保存在全局耐久队列中，切换 Session 不会丢失或误消费。
 
-侧栏没有列出的地方也会提示需要你的 Session（等待确认、出错、完成未读）：未选中的 Coder/Partner 标签和折叠的“已归档”项目分组，与折叠项目一样显示标记和数量；需要你或正打开的已归档会话，即使未开启“显示已归档会话”也会列在所属项目中，处理后再隐藏。
+对话流里的每条消息（你的提问与 Agent 回复）在鼠标悬停到这条消息的任意位置，或键盘聚焦到它的按钮时，才显示复制、时间、从这里 Fork / 回退到这里；最新一条回复的操作栏始终显示。悬停时只展开指针所在的那个标签，时间不会左右位移。
 
-左侧栏的筛选/分组/排序菜单已被一个“显示已归档会话”开关替代，开启后归档会话以变暗的行显示。
+压缩、切换模型这类会话边界以居中的时间线标记显示，而不是一张输出卡片：手动 `/compact` 显示压缩前后 Token（如 142k → 31.4k）、保留比例和缩减百分比，悬停可看精确数值；`/model` 或模型选择器的切换显示前后模型（只有跨 Provider 时才带 Provider 名）。连续切换合并为一个标记，切回原模型不显示，第一轮对话之前的切换也不显示。标记随会话保存，重新打开后仍在原位置；压缩进行中，运行末尾先显示带扫光的实时提示。
+
+侧栏没有列出的地方也会提示需要你的 Session（等待确认、出错、完成未读）：未选中的 Coder/Partner 标签和折叠的“已归档”分组，与折叠项目一样显示标记和数量。
+
+归档的会话离开所属项目，按项目归入左侧栏底部的“已归档”分组，与归档的项目放在一起（默认折叠，没有归档内容时不显示）；归档成功时会提示它的去向。在该分组中悬停会话或项目，可直接取消归档，或点红色垃圾桶删除会话 / 移除项目，确认后才执行（移除项目不会改动磁盘上的文件夹）。
 
 左侧栏最上方是“置顶”区，位于“项目”标题之上（没有置顶内容时不显示）：置顶的会话在前（最近置顶的在最上），置顶期间不再出现在所属项目中；置顶的项目带着自己的会话列表排在其后，可在置顶区内拖动排序，不影响主列表。取消置顶后，会话按时间回到所属项目，项目回到主列表原来的位置。悬停会话行可直接置顶或归档；项目通过右键菜单置顶。
 
@@ -218,7 +224,11 @@ macOS 请在“系统设置 → 通知 → KodaX Space”允许通知并开启�
 
 向上翻阅已保存记录时，已经读过的页面会留在同一阅读区，向下可直接读回；搜索定位后也可继续读前后内容。读旧记录期间，新输出保留在实时会话，点击底部“返回最新消息”才返回最新并恢复跟随。记录来源发生变化时会保留已读内容并提示重新定位。无法可靠连接当前画面与保存记录时，顶部“浏览历史消息”会说明落点，点击后仍可“返回原处”；即使保存历史只有一页，也能进入。较早页可用时显示“加载更早消息”，失败可重试；只有确认来源完整且已到起点时才显示“已到本会话开头”。
 
-你的提问带“你的消息”标签、浅蓝背景和左侧强调边，方便在长回答间找到任务起点。长提问仍可展开、收起和复制全文；标签不会进入复制内容。
+实时视图只保留最近的一部分消息。一次很长的 Run 把本轮提问挤出实时视图后，“浏览历史消息”旁会说明“本轮的提问和较早的步骤在历史消息中”，提问之前的工具组显示“至少运行了 N 个命令”，因为窗口里只有本轮的一部分；在视图内开始的轮次仍显示准确次数。
+
+你的提问是浅蓝背景的气泡，与回复正文同列，左侧时间线上是你的头像（悬停显示“你的消息”），方便在长回答间找到任务起点。长提问仍可展开、收起和复制全文；标签不会进入复制内容。
+
+对话左侧的时间线上，每一行的图标代替了原来的彩色圆点：回复是 KodaX 头像，思考行是紫色大脑，工具行是扳手，正在运行的那一步是转动的弧（行内的工具芯片显示展开箭头）；失败是红色实心圆，Artifact 是强调色实心圆，通知行显示信息或停止图标。压缩、切换模型这类居中标记横穿时间线，不挂图标。
 
 侧栏项目和会话重命名时，Enter 或移开焦点保存一次，Escape 取消；输入法选词确认不会提前保存。保存被拒绝时保留原名称并显示错误提示，右键菜单按 Escape 返回触发位置。
 
@@ -251,7 +261,7 @@ flowchart LR
 唯一会话执行与历史写入者]
 ```
 
-Space 工作树锁定 KodaX SDK 0.7.97-beta.9。Partner 与专家由共享 Host 在实际准入和消费时核验 Agent 模式；默认 Skill 由 Host 准备，排队输入采用最后成功保存的专家和连接器配置。显式技能只覆盖本轮方法，专家角色保持。不可用的选择会阻断输入并保留原问题；旧任务无法证明原业务范围时不会自动套用当前选择。验收与限制见 [beta.3 接入记录](releases/kodax-beta3-space-adaptation.md)。
+Space 工作树锁定 KodaX SDK 0.7.97-rc.4。Partner 与专家由共享 Host 在实际准入和消费时核验 Agent 模式；默认 Skill 由 Host 准备，排队输入采用最后成功保存的专家和连接器配置。显式技能只覆盖本轮方法，专家角色保持。不可用的选择会阻断输入并保留原问题；旧任务无法证明原业务范围时不会自动套用当前选择。验收与限制见 [beta.3 接入记录](releases/kodax-beta3-space-adaptation.md)。
 
 Settings 会区分配置已保存与实际生效时点。正在执行的模式和 requested/sent effort 来自 Host；缺失时显示未知，`verified:false` 表示没有服务端采用强度证明。选择模型时按模型级图片能力判断新附件，不改写已有历史。统计 partial 保留不完整提示，未知费用不显示为零。
 
@@ -265,6 +275,13 @@ beta.5 的安装包同时携带 SDK 内置的 Windows WFP 探针端口分配修�
 Run/Request ID、HTTP 状态、上游短错误码、建议等待时间和上下文容量数据（仅在
 SDK 提供时显示）。Space 根据稳定的 `providerErrorCode` 决定打开 Provider 设置、
 切换模型、检查网络或重试；连接旧 daemon 时继续使用 `failureKind` 和通用终态文案。
+
+SDK rc.5 起，同一会话连续两次被同一 Provider、同一模型以相同的 400/413/422
+内容错误拒绝（不是账号或额度问题）时，错误条会说明原因很可能在会话历史里，并提供
+“在新会话中继续”：Host 从本会话的摘要派生一个新会话（不调用模型），Space 切换过去，
+原会话保持不变；不点就什么都不会改变。成功的 Run 会清除该判断，Host 重启后需要再
+失败两次才会再次提示。超过 8000 像素边长的图片在请求中自动缩放（文件和记录保留原图），
+被拒绝时模型尚未接受过的图片会先缩到 2000 像素重试、再省略并写明原因。
 
 这些详情不会包含 API key、Authorization/Cookie、请求或响应正文、prompt、完整
 URL、本地路径、headers、stack 或原始 Error。测试连接成功只证明验证接口可用，
@@ -366,22 +383,25 @@ Windows setup 目录，运行 `kodax sandbox setup` 可恢复；`Sandbox fallbac
 正在重置或 backend 失败，本次工具仍按普通权限策略继续执行；`No sandbox` 表示本次没有选择沙箱。该状态只用于解释当前工具，
 不会写入对话正文，也不把命令级 containment 夸大为完整应用隔离。
 
-当前开发版可在 **Settings → Runtime → 命令沙箱（ASRT）** 查看机器级 readiness：
+可在 **Settings → 安全与沙箱 → 命令沙箱（ASRT）** 查看机器级 readiness：
 `已就绪`、`需要设置` 或 `不可用`，并显示 ASRT 版本、backend、最近检查时间、有界诊断和
 SDK 设置指引。刷新只运行 doctor，不会安装任何内容。Windows 仅在 doctor 明确返回
-`setup-required` 时显示“设置沙箱”；点击后还必须在 Space 内确认，随后系统才可能显示
-一次 UAC 提示。设置完成、取消或失败后都会重新运行 doctor 并更新状态。macOS/Linux
+`setup-required` 时显示“设置沙箱”；点击后先在 Space 内确认，随后系统显示一次 UAC
+提示（替换旧沙箱账户也只弹一次），最多等待 10 分钟批准。设置完成、取消或失败后都会重新运行
+doctor 并更新状态；未完成时这里还会多一行“上次设置：…”说明结果。Windows 需要设置时，启动
+几秒后右下角卡片会询问是否设置：“现在设置”直接开始（不再弹应用内确认），“以后再说”之后
+不再提示，重启后也记得（上次设置中途停止时仍会提示“完成设置”）。设置在独立进程中进行，
+期间可以继续使用 Space，但不要关闭它；卡片显示已用时间和当前阶段：等待另一个设置（例如
+`kodax sandbox setup`，最多 45 分钟）、等待 UAC（提示没有弹到前台时点击任务栏上闪烁的
+盾牌）、已批准正在完成。未完成时卡片和设置页用界面语言说明原因（UAC 10 分钟内未批准、
+另一个设置仍在进行、沙箱账户忙、原生文件缺失或被拦截、批准后某个步骤失败、ACL 清理未确认、
+设置在完成前中止），并提供重试；原始错误写入诊断日志。macOS/Linux
 只显示依赖安装指引，Space 不会自动调用包管理器。启动、普通工具调用和打开诊断包都不会
 自动触发 setup。
 
-同一 Runtime 页面还提供“沙箱环境变量透传”。这里填写的是变量名 allow-list，而不是
-变量值；值只在模型命令实际执行的 host 上读取，不会写入 `config.json` 或发送给
-renderer。Space 会把这份显式列表（包括空列表）传给 共享 Host 的 Coder、Partner、
-legacy 与独立 Workflow Run。KodaX 始终阻止 `NODE_OPTIONS`、`BASH_ENV`、
-`RIPGREP_CONFIG_PATH` 和导入的 Bash 函数，即使把这些名字加入列表也不会透传。修改
-host 中的变量值后，需要安全重启已连接的长驻 daemon。CLI 可写入比 Space 编辑器更大的
-列表；若超过 128 项或单个名字超过 256 字符，Runtime 仍使用完整配置，但 Space 会禁用
-该编辑器并提示先在 KodaX 配置文件中缩减，避免把有界投影误存为完整列表。
+旧版的“沙箱环境变量透传”已经失效：KodaX 0.7.96 起命令沙箱默认继承宿主环境，同时继续阻止
+`NODE_OPTIONS`、`BASH_ENV`、`RIPGREP_CONFIG_PATH` 和导入的 Bash 函数等执行控制变量。Space
+不再提供这份变量名列表的编辑入口，`config.json#sandbox.envPass` 只作为迁移遗留读取。
 
 权限和 AskUser 请求按 Session 归属：权限 modal 只代表当前可见 Session；ask_user 提问卡渲染在该 Session 自己的对话流尾部，每个 reqId 独立结算，互不误答。后台 Session 的请求会留在耐久队列并在左侧栏显示等待标记；切换到对应 Session 后再处理。这样可以避免一个后台任务的确认盖住另一个正在阅读的会话。
 
@@ -400,9 +420,9 @@ PowerShell 的 `-Path` 支持 `[...]` 通配符。最新版 KodaX 会把这类�
 | `Ctrl/Cmd+Enter` | 排到当前 turn 之后发送                    |
 | `Esc` 或停止按钮 | 停止当前运行或关闭最上层浮窗              |
 | 输入 `/`         | 打开 slash command 与 Skill 补全          |
-| 输入 `@`         | 打开项目路径补全                          |
+| 输入 `@`         | 打开项目文件与文件夹补全                  |
 
-补全浮层有候选时，`Tab` / `Enter` 插入当前候选；命令或末级参数完成后关闭，只有合法下一层参数才继续补全。`/help` 的主题可选，接受命令后可直接按 `Enter` 查看总帮助；主动输入 `/help mo` 时才建议主题。空格不会反复唤回已经完成的主题。候选已加载但无匹配时，`Enter` 走普通提交与参数校验，不替你添加候选；候选仍在加载或加载失败时保持保护，可按 `Esc` 退出。`Ctrl/Cmd+Enter` 保持明确排队发送，中文输入法确认优先交给输入法。
+补全浮层有候选时，`Tab` / `Enter` 插入当前候选；命令或末级参数完成后关闭，只有合法下一层参数才继续补全。`/help` 的主题可选，接受命令后可直接按 `Enter` 查看总帮助；主动输入 `/help mo` 时才建议主题。空格不会反复唤回已经完成的主题。候选已加载但无匹配时，`Enter` 走普通提交与参数校验，不替你添加候选；候选仍在加载或加载失败时保持保护，可按 `Esc` 退出。`Ctrl/Cmd+Enter` 保持明确排队发送，中文输入法确认优先交给输入法。`@` 补全同时列出项目文件夹（候选带尾随 `/`，与文件共用同一套 `.gitignore` 排除规则），选中的文件夹成为 `@dir/` 文件夹引用；链接定位与文件列表仍只列文件。
 
 选中的命令、技能和文件显示为行内标签：左右键跨过，紧邻边界的 `Backspace` / `Delete` 完整删除，`Ctrl/Cmd+Z` 撤销；刚插入的自动空格可随标签一次删除。点击标签或在相邻位置按 `Alt+↓` 查看完整引用和移除操作。复制到外部保留完整引用文本，Space 内复制粘贴保留标签。标签样式和补全检索均在本地处理，不展开技能正文、不附加隐藏说明、不增加模型调用。
 
@@ -410,7 +430,7 @@ PowerShell 的 `-Path` 支持 `[...]` 通配符。最新版 KodaX 会把这类�
 
 - PNG/JPEG/WEBP/GIF 可粘贴或拖入（GIF 取首帧，作为静态 PNG 发送）；当前 base64/IPC 路径的临时源文件处理上限为单张 12 MiB（它不是压缩能力阈值）。Space 会调用 KodaX 将最大边压到 2000 px，并要求最终文件不超过 6 MiB。单轮最多 8 张。
 - 确认损坏的图片会提示重新提取或替换。旧会话中的坏图在模型请求里改为说明文字，其他正常图片和文字保留，原会话和文件不被改写；替换文件后重新读取即可重新校验。有效 WebP 不会仅因归一化器缺少对应解码支持而被拒绝。
-- 项目内文件优先成为 `@relative/path` 引用。
+- 项目内文件优先成为 `@relative/path` 引用；项目内文件夹成为 `@dir/` 文件夹引用。
 - 项目外文件以受控文件引用处理，不会自动变成项目文件。
 - PDF、DOCX、XLS/XLSX 和文本/代码文件可在 Preview 查看；大文件受大小和单元格数量限制。
 - 运行中普通发送使用 `interruptInput:1`：Runtime 返回公开 `inputId`，并在下一个安全 Runner 边界按 FIFO 把它作为真实用户消息交给当前 Run；`Ctrl/Cmd+Enter` 明确使用 after-turn，在当前 turn 后创建后续执行。
@@ -418,6 +438,7 @@ PowerShell 的 `-Path` 支持 `[...]` 通配符。最新版 KodaX 会把这类�
 - 一起被回答的多条排队输入显示为一条合并后的用户消息（SDK beta.10，每条原始输入以 `inputIds` 记名）；Host 重启不会把已合并的输入再执行一遍，也不会重新排队。
 - 若 Runtime 无法持久化 durable `run.input.delivered` 事件，该 input 仍保持 queued，发送调用返回错误并由 Space 恢复草稿；Runtime 只记录不含用户输入正文的有界 `runtime.warning`，不能把这次失败当作已送达。
 - 停止任务会清理不应继续的后续提示；不要把 queue 气泡是否消失当作唯一交付依据，排障时同时记录 `sessionId`、`runId` 和 `inputId`。
+- 停止请求未得到确认时，停止按钮变为“重试停止”，可原样重试同一次请求；这次运行一旦结束（界面或 Host 报告它已终止），该入口自动清除，重启后也不会再为已结束的运行显示。
 
 ## 9. Provider、Model、Effort 与工作模式
 
@@ -447,7 +468,7 @@ Coder 标题栏的“对话 / 成果”切换复用已有 Artifact 工作区；�
 
 ### Provider
 
-内置 Provider 和自定义 OpenAI-compatible/Anthropic-compatible Provider 都从“模型与服务商”管理。环境变量也可提供凭据；UI 会尽量说明凭据来源。自定义 Provider 的 Base URL、协议和模型名必须与服务端实际兼容。如果端点模型确实支持视觉输入，可显式勾选“启用图片输入”；KodaX 会据此放行并转发图片 Artifact，但不会替你验证上游模型的真实视觉能力，纯文本模型不要启用。
+内置 Provider 和自定义 OpenAI-compatible/Anthropic-compatible Provider 都从“模型与服务商”管理。环境变量也可提供凭据；UI 会尽量说明凭据来源。自定义 Provider 的 Base URL、协议和模型名必须与服务端实际兼容。如果端点模型确实支持视觉输入，可显式勾选“启用图片输入”；KodaX 会据此放行并转发图片 Artifact，但不会替你验证上游模型的真实视觉能力，纯文本模型不要启用。可选的“图片像素上限”决定图片发送前缩小到多少像素，对默认模型和模型列表都生效；留空使用 KodaX 默认（约 115 万像素），GLM 视觉模型可填 6100000。在 KodaX CLI 里为各模型分别设置的上限不会显示在这里，保存表单时也保持不变。
 
 v0.1.46-alpha.10 起，KodaX 目录中的 DeepSeek 默认模型为 `deepseek-flash`（DeepSeek-V4.1-Flash，1M 上下文、384000 最大输出、原生图片输入，走官方 Anthropic 兼容端点），`deepseek-v4-pro` 保持纯文本可选；`zhipu`、`zhipu-coding`、`zai-coding` 三条路由上仍提供多模态 `glm-5.3-flash`。GLM Flash 的目录元数据为 1M 上下文、131072 最大输出且不能关闭思考。除 DeepSeek 的默认模型更名外，已有默认模型不因此改变。
 
@@ -461,6 +482,7 @@ KodaX 0.7.77 会为确认兼容的内置 Provider 建立稳定的提示词缓存
 - 选择器保留你的意图，另行显示上次请求实际发送的档位和回退原因。该记录只适用于对应模型与选择；请求成功或没有可见 Thinking 都不能证明某档位已生效或不受支持。
 - `Ctrl+Shift+E` 打开/循环可用 effort；`Ctrl+T` 保留为旧式循环快捷键。
 - Thinking 是模型输出行为，不等于 Effort。
+- 会话内切换模型（`/model` 或模型选择器）在对话流留下“已切换模型”时间线标记，此后的轮次使用新模型；从其他模型切过来时，上一个模型的思考不会再出现在新模型的回复正文里。
 
 ### Agent Mode
 
@@ -499,6 +521,8 @@ v0.1.46-alpha.8 的手动 `/compact` 会立即显示命令，等待回显及已�
 
 v0.1.46-alpha.9 起使用 KodaX 0.7.96-beta.4：手动与自动压缩共用同一条摘要思考策略（与主 turn 的推理强度相互独立，默认在支持的模型上关闭摘要思考）；成功的压缩会记录有界的摘要请求指标与持久化提交耗时，Space 只在上下文量规的最近压缩信息中显示摘要请求次数——map/reduce 展开为多次摘要调用时可见，单次调用不显示。
 
+0.1.47-rc.2 起，手动与自动压缩都在对话流的原位置留下时间线标记（见[界面地图](#5-界面地图)）：手动 `/compact` 显示压缩前后 Token，自动压缩显示“上下文已自动压缩”，以及“下一请求约 N tokens，已在发送前压缩为约 M”。自动压缩在每次模型请求前检查：加入最近一步的工具结果后，下一次请求一旦超过阈值，就在发出前压缩，所以 N 可能比阈值高出最后一步新增的内容，模型收到的是压缩后的上下文。旧版 KodaX 不提供压缩后的大小时只显示前半句。标记只说明边界，历史消息本身不会被删除或折叠。
+
 v0.1.46-alpha.10 起使用 KodaX 0.7.96-beta.6：内置 deepseek 别名改走 DeepSeek 官方 Anthropic 兼容端点（api.deepseek.com/anthropic），默认模型为 `deepseek-flash`（DeepSeek-V4.1-Flash，1M 上下文、384000 最大输出、原生图片输入）；纯文本的 `deepseek-v4-pro` 仍可在 /model 中选择，视觉实验模型 `deepseek-v4-flash-vision-exp` 从目录移除（其图片能力并入 deepseek-flash）。恢复的会话历史重放到严格端点不再报 400：被打断的孤儿工具调用会以显式中断标记补答，而不是悄悄丢弃。Windows 沙箱 setup generation 升到 11，profile 与 SSH 依赖的 ACL 排除对齐 Codex 语义；公开能力版本不变。
 
 v0.1.46-alpha.11 起使用 KodaX 0.7.96-rc.1 并把权限 authority 门禁升到 v6：Runtime 与直接 SDK 的文本写权限对齐，Auto 档经审查允许的工作区外写入会真实生效，Full Access 直写，被拒路径保持隔离，会话内切换权限模式立即生效。停止正在运行的会话时，一次停止只会取消该 owner 既有队列边界内的任务，之后发出的新任务不会被误停；结果未知时会保留原样重试入口（沿用原 Session/Run 标识），该行为自 rc.3 起保留至当前构建：SDK 会原子拒绝绑定已结束 Run 的首次停止请求，已接受的旧请求仍可原样重试，无需新增重放接口。rc.2 daemon 缺能力时曾只停止指定 Run；rc.3 已通过发布包会话队列取消验证，Space 现在要求对应能力并移除该降级。daemon 结构化错误位于 error.data 时，Space 也会正确识别过期首次请求。打包版真实执行、停止、重试与历史显示验收已通过，图片颜色识别仍有不一致样本。转录可靠性修复（FEATURE_275）：同一 Run 内 settle 一条输入不再误删同 Run 的其他输入，已绘制内容不会因为分页/淘汰竞争而消失；`/repair-identity` 只提交用户核实过的身份映射并经 SDK 审计。SDK 报 `identity_repair_invalid` 时保留可读历史；`local_execution` 失败显示结构化错误，不再误导用户去配置 Provider 或自动重试。
@@ -526,6 +550,8 @@ Quick Ask 的临时 session 会尽力在关闭时清理。点击 Continue in Cod
 Smart Popout Director 在首次出现 plan、diff 或 task 信号时自动打开一次对应面板。可在 Settings → Preferences 关闭。
 
 v0.1.44 的 Task Dock 以当前 Run 的 live activity 为准：活跃 Agent/Workflow 不会因较旧的 canonical snapshot 消失，结束后也不会被旧状态继续占位。Runtime 的 repo-intelligence trace 会投影到 Repointel 状态芯片，供你确认索引/检索活动；它不创建第二份 Runtime 状态。
+
+0.1.47-rc.2 起，KodaX 默认的 `auto` 仓库智能模式只提供基于 git 的工具（`repo_overview` / `changed_scope` / `changed_diff`）：许可证有效时，composer 上方的 Repointel 芯片显示绿点 “Git”，而不是 “idle”。语义索引、注入的模块/影响上下文和索引预热需要把 `repoIntelligenceMode` 设为 `full` 或 `light`，索引保存在 KodaX 配置目录的 `repo-intelligence/` 下，不再写入项目的 `.agent/` 目录；`/repointel` 与芯片弹窗会说明当前状态和开启方法。
 
 Settings → Preferences → Terminal Shell 可选择 Space PTY 与 Coder 命令工具共同使用的
 shell。Space 会从所选 shell 的登录环境解析 `PATH`，再剥离常见 `*_KEY`、`*_TOKEN`
@@ -589,9 +615,15 @@ Coder 和 Partner 的普通网页链接均由系统浏览器打开。本地文�
 
 在 Partner 对话中打开产物后，预览占满右侧标签页扣除工具栏后的可用空间。长报告在预览内部滚动；调整窗口大小、切换标签或版本后，预览区域随面板调整。
 
+Coder 的“成果”视图除 Artifact 外，还列出“本会话运行期间变化的文件”：本会话各次运行期间在项目里新建或修改的文件，包括脚本生成或改写的文件（例如用 Python 重新生成的 `.pptx`），每项标注“新建”或“已修改”。在选择框中选中文件即可就地预览，工具栏提供“用系统默认应用打开”和“在文件管理器中显示”。没有 Artifact 时默认显示最近变化的文件。列表来自 Space 在每次运行开始和结束时对项目文件（忽略 `.git`、`node_modules` 和 `.gitignore` 中的路径）的比对，所以同一项目中其他会话、编辑器或构建在运行期间产生的改动也会出现；已删除的文件不列出。项目文件过多（超过 2 万个）时会提示列表可能不完整。只记录本功能上线后的运行，删除会话时一并删除其记录；Partner 会话不使用这份列表。
+
 Coder 对话中的 Artifact 卡片可单击打开目标成果；右侧栏折叠时，同一次点击会展开侧栏并选中该成果。关闭侧栏后可再次单击打开，切换会话或项目不会重新打开旧上下文的待处理目标。
 
 interactive HTML 在沙箱中预览；React artifact 当前不是 LiveCanvas。Office writer 提供的是可靠基础文件，不承诺品牌模板级排版。
+
+文件查看器无法显示某个文件时（超过大小上限、无法读取、解析失败，或视频编码不受支持），会说明原因并提供“用系统默认应用打开”。只有位于已登记项目或 KodaX / Space 数据目录内、扩展名属于文档与媒体白名单的常规文件才能这样打开；可执行文件、快捷方式、脚本、HTML/SVG 和可启用宏的 Office 类型会被拒绝。
+
+Artifact 工具可以审阅 GIF、动态 WebP 和 MP4 / MOV / WebM 视频（按时间点取帧，不算连续播放）。视频需要本机安装 ffmpeg；Space 只从固定安装位置查找（Windows 为 winget、Chocolatey、Scoop 或 `Program Files\ffmpeg\bin`，macOS 为 Homebrew，Linux 为 `/usr/bin` 或 `/usr/local/bin`），没有 ffmpeg 时视频保持未验证。
 
 ## 14. Workflow、Memory、MCP、Skills 与 External Agents
 
@@ -617,6 +649,8 @@ Space 在启动时验证已加载 SDK 的 `/experimental-memory` 导出和 polic
 ### MCP 与 `.mcpb`
 
 MCP 面板展示 server 状态、命令/URL、start/stop、工具、日志/诊断和扩展卸载。Coder 工具目录与 reload 会同步 Runtime；server 进程、状态和日志仍由 Space MCP Manager 负责，不会启动第二套桌面 manager。只安装可信来源的扩展。
+
+Coder 和 Partner 调用 MCP 工具（`mcp_call`）的权限规则相同：server 把工具声明为只读（`readOnlyHint`，且未声明 destructive）时，Plan 和“接受编辑”模式下直接执行；其他工具在“接受编辑”模式下需要确认，Plan 模式下不执行。对某个 MCP 工具选择“始终允许”后，这个工具今后的调用都不再询问，不论参数。server 配置可用 `enabledTools` / `disabledTools` 按工具名限制暴露的工具；`.mcpb` 扩展升级时会保留这两项。MCP 调用默认 300 秒超时，server 有进展时重新计时；停止 Run 会同时取消正在进行的 MCP 调用。显式配置的 `requestTimeoutMs` 仍然生效。
 
 当前 SDK 将集成配置从核心 `config.json` 分离，并为独立配置增加
 last-known-good 恢复、revisioned reload、watcher 状态和有界诊断：
@@ -651,11 +685,11 @@ Runtime owner。
 
 - 用户 Skill：`~/.kodax/skills/`
 - 项目 Skill：`<project>/.kodax/skills/`
-- Space builtin：安装包自带 `frontend-slides` 与 `huashu-design`，应用启动时自动注册，无需复制到用户目录。Space 分发的 Huashu 适配已移除默认推广水印/签名的标记与指令，但仍保留上游 MIT 许可证和作者信息。
+- Space builtin：安装包自带 `frontend-slides`、`feishu-office-suite`、partner-\* 与通用办公/写作类 Skill，应用启动时自动注册，无需复制到用户目录。
 - 在 `/` 补全中调用；重名时使用 `/skill:<name>`。
 - 每个请求只能激活一个显式 Skill；包含多个已注册 Skill 引用时，Space 会在内容展开、Hook 和任务启动前拒绝，并保留原输入供用户修改。
 - 用户/项目 Skill 可按 KodaX 的发现优先级覆盖同名 builtin；覆盖只影响当前发现结果，不会改写安装包内文件。
-- builtin 表示 skill 本体随应用提供，不表示所有可选工具都被嵌入。Huashu 的浏览器、视频、TTS、AI 评审等扩展流程仍可能需要 Node/Python package、Playwright 浏览器、`ffmpeg`、POSIX-compatible shell 或 API 凭据；不使用这些流程时无需准备。
+- builtin 表示 skill 本体随应用提供，不表示所有可选工具都被嵌入。部分 builtin 的扩展流程仍可能需要 Node/Python package、Playwright 浏览器、`ffmpeg`、POSIX-compatible shell 或 API 凭据；不使用这些流程时无需准备。
 - 本机可能存在的 `pdf`、`pptx`、`xlsx`、`docx` skill 不随 Space 分发，因为当前来源许可证禁止复制、修改或再分发。Space 仍可预览这些文件格式；这与是否打包同名 skill 是两件事。
 - `AGENTS.md` 与 markdown agents 提供项目规则和角色，Agent picker 用 `@agent-name` 插入。
 - SDK beta.4 继续将 `~/.kodax/rules/*.md` 和 `<project>/.kodax/rules/*.md` 的 Markdown 片段注入 Host 提示词，规则请在编辑器中修改。Agents → Context 只加载 `AGENTS.md`，并按原路径编辑全局、项目根或 `<project>/.kodax/AGENTS.md`；创建入口不会覆盖已加载的项目根文件，其他来源没有内联写入权限。
@@ -751,6 +785,7 @@ flowchart TD
 - 旧 Space Key 迁移保留原应用账号和旧加密副本；CLI 已有不同 Key 时不会互相覆盖。只有显式“采用共享凭证”或“发布为共享凭证”才改变来源；来源不可用或已删除时不会静默换号。
 - 上下文构成 IPC 只包含分类 Token 数；Prompt cache 诊断只包含哈希、计数、模型/Provider 和 Provider usage，不包含提示词、消息或工具正文。
 - 系统文件管理器定位只允许已登记项目、KodaX 数据目录和 Space 数据目录；授权范围外、文件不存在和系统定位失败会显示不同提示，但不会借此开放任意路径探测。
+- “用系统默认应用打开”沿用同一目录范围，并且只放行常规文件和固定的文档/媒体扩展名；可执行文件、快捷方式、脚本、HTML/SVG 与可启用宏的 Office 类型不会交给系统打开。
 - Terminal 会剥离常见 `*_KEY`、`*_TOKEN` 环境变量。
 - 第三方 Provider 会收到你实际提交给模型的内容；敏感代码仍应遵循组织政策。
 - Worker isolation 不是 OS sandbox；本版本的 Coder 由独立 shared daemon 持有，Partner 同样由共享 Host 持有。
@@ -759,7 +794,7 @@ flowchart TD
 
 本地 Coder 服务负责会话、模型调用和工具执行。它随应用本地启动，不要求连接公网、配置 Provider 或安装扩展；没有 `extensions` 目录是正常情况。离线环境可先打开设置，再配置可达的内网模型地址、协议、模型名和所需凭据。模型不可达或未配置应在模型调用时提示，不应导致本地服务启动失败。
 
-启动或重连期间，任务摘要显示服务当前状态；只有服务可用时才显示“就绪”。临时启动失败先自动重试三次；仍失败时显示失败原因和“重试启动”，同时转入慢速后台重试（30 秒、1、2、4 分钟，之后每 5 分钟），环境恢复后无需重开 Space；点击“重试启动”会清零计数并立即重来，无需删除运行目录。Windows 上 Job 验证与启动由 SDK 内置的原生程序完成，不再通过 PowerShell 编译，杀毒扫描或系统繁忙不应再让启动卡住；失败信息会带上子进程 `bootstrap.log` 的最后一条错误。重试会先处理上次启动遗留的清理，不能确认旧进程退出时不会创建竞争进程。持续失败请通过设置 → 诊断导出 ZIP：包含 Space 日志、Runtime 的 bootstrap/daemon 日志、实际安装 SDK 版本，以及各日志缺失、不可读、截断的原因；即使服务未启动也能导出。不要清空 `.kodax/runtime` 来跳过所有权或恢复检查；如需重启系统，请先导出诊断并记录进程列表。
+启动或重连期间，任务摘要显示服务当前状态；只有服务可用时才显示“就绪”。临时启动失败先自动重试三次；仍失败时显示失败原因和“重试启动”，同时转入慢速后台重试（30 秒、1、2、4 分钟，之后每 5 分钟），环境恢复后无需重开 Space；点击“重试启动”会清零计数并立即重来，无需删除运行目录。Windows 上 Job 验证与启动由 SDK 内置的原生程序完成，不再通过 PowerShell 编译，杀毒扫描或系统繁忙不应再让启动卡住；失败信息会带上子进程 `bootstrap.log` 的最后一条错误。若失败原因指出本地安全组件无法准备（`kodax-windows-sandbox.exe` 可能被安全软件拦截或隔离），横幅会提示先在安全软件中信任 KodaX Space 安装目录和 `%LOCALAPPDATA%\KodaXNativeArtifactsV3`（或从隔离区恢复该文件），再点击“重试启动”。重试会先处理上次启动遗留的清理，不能确认旧进程退出时不会创建竞争进程。持续失败请通过设置 → 诊断导出 ZIP：包含 Space 日志、Runtime 的 bootstrap/daemon 日志、实际安装 SDK 版本，以及各日志缺失、不可读、截断的原因；即使服务未启动也能导出。不要清空 `.kodax/runtime` 来跳过所有权或恢复检查；如需重启系统，请先导出诊断并记录进程列表。
 
 | 问题                        | 建议检查                                                                                                                                                                 |
 | --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

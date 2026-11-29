@@ -13,6 +13,7 @@ import {
 } from '../kodax/host.js';
 import { projectStore } from '../projects/store.js';
 import { sessionFlagStore } from '../projects/session-flag-store.js';
+import { SessionOutputTracker, sessionOutputFileStore } from '../projects/session-output-files.js';
 import { settingsStore } from '../settings/store.js';
 
 // v0.1.5: canonProjectRoot 抽到 schema 包共享 util（renderer + main 同一实现），
@@ -85,7 +86,7 @@ import { getSpaceExpertCatalog } from '../space-extensions/runtime.js';
 import type { SpaceExpertCatalog } from '../space-extensions/experts.js';
 import type { ManagedSession } from '../kodax/session-adapter.js';
 import { assertSpaceExtensionSender } from './space-extensions.js';
-import { pushToRenderer } from './push.js';
+import { observeSessionEvents, pushToRenderer } from './push.js';
 import { getSessionLocalNoticeStore } from '../kodax/session-local-notice-store.js';
 import {
   assertArtifactPathInClipboardSandbox,
@@ -94,7 +95,10 @@ import {
 } from './clipboard.js';
 import { clearSlashGoalForSession } from '../slash/builtin.js';
 import { ensureProviderKeyInjected } from './provider.js';
-import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
+import {
+  buildAttachmentPathOverlay,
+  stripAttachmentPathOverlay,
+} from '../kodax/attachment-path-overlay.js';
 import { issueSessionImageAttachment } from '../window/session-attachment-protocol.js';
 import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 import { sessionHistoryChannel } from '@kodax-space/space-ipc-schema';
@@ -537,6 +541,7 @@ export interface SessionDeleteOperations {
   readonly deleteRuntime: (sessionId: string) => Promise<void>;
   readonly deleteLocalNotices: (sessionId: string) => Promise<void>;
   readonly deleteFlags: (sessionId: string) => Promise<void>;
+  readonly deleteOutputFiles: (sessionId: string) => Promise<void>;
 }
 
 export async function deleteSessionForIpc(
@@ -547,6 +552,7 @@ export async function deleteSessionForIpc(
     deleteRuntime: (id) => getSessionRuntimeStore().delete(id),
     deleteLocalNotices: (id) => getSessionLocalNoticeStore().delete(id),
     deleteFlags: (id) => sessionFlagStore.remove(id),
+    deleteOutputFiles: (id) => sessionOutputFileStore.remove(id),
   },
 ): Promise<{ deleted: boolean; reason?: 'session_running' }> {
   const deleted = await operations.deleteSession(sessionId);
@@ -555,6 +561,7 @@ export async function deleteSessionForIpc(
   await operations.deleteRuntime(sessionId);
   await operations.deleteLocalNotices(sessionId);
   await operations.deleteFlags(sessionId);
+  await operations.deleteOutputFiles(sessionId);
   return { deleted: true };
 }
 
@@ -724,6 +731,19 @@ export async function forkSessionForIpc(
     input.historyBoundary,
     input.turn,
   );
+  if (!result) {
+    throw new Error(`session not found: ${input.sessionId}`);
+  }
+  return result;
+}
+
+export async function recoverSessionForIpc(
+  input: ChannelInput<'session.recover'>,
+): Promise<ChannelOutput<'session.recover'>> {
+  if (!kodaxHost.get(input.sessionId)) {
+    await kodaxHost.tryResume(input.sessionId);
+  }
+  const result = await kodaxHost.recover(input.sessionId);
   if (!result) {
     throw new Error(`session not found: ${input.sessionId}`);
   }
@@ -1487,6 +1507,20 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     flags: await sessionFlagStore.set(input.sessionId, input),
   }));
 
+  // F151: files the Session's Runs created or changed, for the Results view. Read-only.
+  registerChannel('session.outputFiles.list', (input) =>
+    sessionOutputFileStore.list(input.sessionId),
+  );
+  const outputTracker = new SessionOutputTracker({
+    resolveProjectRoot: (id) => {
+      const session = kodaxHost.get(id);
+      return session && session.surface !== 'partner' ? session.projectRoot : null;
+    },
+    store: sessionOutputFileStore,
+    notify: (sessionId) => pushToRenderer('session.outputFiles.changed', { sessionId }),
+  });
+  observeSessionEvents((event) => void outputTracker.observe(event));
+
   // session.setTitle
   registerChannel('session.setTitle', (input) =>
     runWithCoderAdmission(options, async () => {
@@ -1559,6 +1593,12 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   // SDK loadSession 重放是 v0.1.7+ 优化）。
   registerChannel('session.fork', (input) =>
     runWithCoderAdmission(options, () => forkSessionForIpc(input)),
+  );
+
+  // session.recover — SDK rc.5 failureDetail.historyRejected 的恢复入口：
+  // Runtime 从源会话的确定性摘要派生新会话（不调用模型），源会话不变。
+  registerChannel('session.recover', (input) =>
+    runWithCoderAdmission(options, () => recoverSessionForIpc(input)),
   );
 
   // session.rewind — FEATURE_038 (持久化)
@@ -2345,9 +2385,10 @@ function parseEntrySentAt(value: unknown): number | undefined {
 }
 
 /** user message content 提取纯文本部分;若 content 是 string 直接返回;若是 blocks 数组取 type=='text'.
- *  tool_result blocks 不在这里出 — 它们在 history handler 第一步单独收集映射到 toolId。 */
-function extractUserText(content: unknown): string {
-  if (typeof content === 'string') return clampHistoryText(content);
+ *  tool_result blocks 不在这里出 — 它们在 history handler 第一步单独收集映射到 toolId。
+ *  The model-only attachment path overlay stored with a daemon input is not part of the text. */
+export function extractUserText(content: unknown): string {
+  if (typeof content === 'string') return clampHistoryText(stripAttachmentPathOverlay(content));
   if (!Array.isArray(content)) return '';
   let text = '';
   for (const block of content) {
@@ -2359,7 +2400,7 @@ function extractUserText(content: unknown): string {
     }
     // tool_result / image / 其他 — 跳过
   }
-  return clampHistoryText(text);
+  return clampHistoryText(stripAttachmentPathOverlay(text));
 }
 
 function extractUserImages(content: unknown): Array<{

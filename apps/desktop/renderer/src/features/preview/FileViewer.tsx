@@ -1,11 +1,20 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, FileText, RefreshCw, Wifi, WifiOff } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  RefreshCw,
+  Wifi,
+  WifiOff,
+} from 'lucide-react';
 import { useAppStore } from '../../store/appStore.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { ArtifactView } from '../artifact/ArtifactView.js';
 import { toArtifactContent, type ArtifactVersionPayload } from '../artifact/toArtifactContent.js';
 import type { TransientArtifactSnapshot } from '../artifact/transientArtifact.js';
-import { loadFileViewerSnapshot } from '../../lib/openPath.js';
+import { loadFileViewerSnapshot, openFileWithSystem, revealPath } from '../../lib/openPath.js';
 import { ProjectWebPreview } from './ProjectWebPreview.js';
 import { FileNameText } from '../../components/FileNameText.js';
 
@@ -92,6 +101,7 @@ export function FileViewer({ snapshot, onSnapshotChange }: FileViewerProps): JSX
     /\.html?$/i.test(snapshot.path);
   const canRefresh =
     snapshot.source === 'file-preview' && projectRoot !== null && snapshot.path !== undefined;
+  const projectFilePath = canRefresh ? snapshot.path : undefined;
 
   async function refresh(): Promise<void> {
     if (!canRefresh || !projectRoot || !snapshot.path) return;
@@ -184,6 +194,28 @@ export function FileViewer({ snapshot, onSnapshotChange }: FileViewerProps): JSX
                 aria-hidden
               />
             </button>
+          )}
+          {projectFilePath && (
+            <>
+              <button
+                type="button"
+                onClick={() => void openFileWithSystem(projectFilePath, projectRoot)}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-fg-muted hover:bg-surface-3 hover:text-fg-primary"
+                title={t('preview.openWithSystem')}
+                aria-label={t('preview.openWithSystem')}
+              >
+                <ExternalLink className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+              </button>
+              <button
+                type="button"
+                onClick={() => void revealPath(projectFilePath, projectRoot)}
+                className="inline-flex h-6 w-6 items-center justify-center rounded text-fg-muted hover:bg-surface-3 hover:text-fg-primary"
+                title={t('fileActions.revealInFileManager')}
+                aria-label={t('fileActions.revealInFileManager')}
+              >
+                <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+              </button>
+            </>
           )}
           <button
             type="button"

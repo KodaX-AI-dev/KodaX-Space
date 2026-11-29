@@ -11,6 +11,8 @@ import { Check, Eye, EyeOff, KeyRound, Loader2, Plus, Save, Server } from 'lucid
 import {
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX,
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
+  CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX,
+  CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN,
   type CustomProviderReasoning,
   type ProviderInfo,
 } from '@kodax-space/space-ipc-schema';
@@ -38,7 +40,11 @@ function providerCredentialMode(provider: ProviderInfo | undefined): CredentialM
 }
 
 function providerHasManagedKey(provider: ProviderInfo | undefined): boolean {
-  return provider?.configuredSource === 'keychain' || provider?.configuredSource === 'file' || provider?.configuredSource === 'both';
+  return (
+    provider?.configuredSource === 'keychain' ||
+    provider?.configuredSource === 'file' ||
+    provider?.configuredSource === 'both'
+  );
 }
 
 function providerModelsCsv(provider: ProviderInfo | undefined): string {
@@ -101,14 +107,26 @@ function normalizeModels(defaultModel: string, csv: string): string[] | undefine
   return models;
 }
 
-function parseContextWindow(value: string): number | undefined {
+function parseWholeNumber(value: string, min: number, max: number): number | undefined {
   if (value.trim().length === 0) return undefined;
   const parsed = Number(value);
-  return Number.isInteger(parsed) &&
-    parsed >= CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN &&
-    parsed <= CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX
-    ? parsed
-    : undefined;
+  return Number.isInteger(parsed) && parsed >= min && parsed <= max ? parsed : undefined;
+}
+
+function parseContextWindow(value: string): number | undefined {
+  return parseWholeNumber(
+    value,
+    CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
+    CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX,
+  );
+}
+
+function parseImagePixelCap(value: string): number | undefined {
+  return parseWholeNumber(
+    value,
+    CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN,
+    CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX,
+  );
 }
 
 const MODEL_PLACEHOLDERS: Record<
@@ -116,12 +134,12 @@ const MODEL_PLACEHOLDERS: Record<
   { readonly defaultModel: string; readonly models: string }
 > = {
   openai: {
-    defaultModel: 'gpt-5.3-codex',
-    models: 'gpt-5.3-codex, gpt-5.3',
+    defaultModel: 'gpt-6.2-sol',
+    models: 'gpt-6.2-sol, gpt-6.2-astra',
   },
   anthropic: {
-    defaultModel: 'claude-sonnet-4-6',
-    models: 'claude-sonnet-4-6, claude-opus-4-7',
+    defaultModel: 'claude-sonnet-5-5',
+    models: 'claude-sonnet-5-5, claude-opus-5-5',
   },
 };
 
@@ -146,6 +164,8 @@ const FIELD_IDS = {
   defaultModelHint: 'custom-provider-default-model-hint',
   contextWindow: 'custom-provider-context-window',
   contextWindowHint: 'custom-provider-context-window-hint',
+  imagePixelCap: 'custom-provider-image-pixel-cap',
+  imagePixelCapHint: 'custom-provider-image-pixel-cap-hint',
   models: 'custom-provider-models',
   modelsHint: 'custom-provider-models-hint',
   reasoningHint: 'custom-provider-reasoning-hint',
@@ -184,6 +204,9 @@ export function CustomProviderForm({
   const [defaultModel, setDefaultModel] = useState(provider?.defaultModel ?? '');
   const [contextWindow, setContextWindow] = useState(
     provider?.contextWindow !== undefined ? String(provider.contextWindow) : '',
+  );
+  const [imagePixelCap, setImagePixelCap] = useState(
+    provider?.imagePixelCap !== undefined ? String(provider.imagePixelCap) : '',
   );
   const [modelsCsv, setModelsCsv] = useState(initialModelsCsv);
   const [reasoningNone, setReasoningNone] = useState(provider?.reasoning === 'none');
@@ -230,6 +253,15 @@ export function CustomProviderForm({
           }),
         );
       }
+      const parsedImagePixelCap = parseImagePixelCap(imagePixelCap);
+      if (imagePixelCap.trim().length > 0 && parsedImagePixelCap === undefined) {
+        throw new Error(
+          t('customProvider.imagePixelCap.invalid', {
+            min: CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN,
+            max: CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX,
+          }),
+        );
+      }
       const reasoning = buildReasoning(reasoningNone, reasoningEfforts, reasoningDefault);
       const config = {
         displayName: displayName.trim(),
@@ -242,6 +274,7 @@ export function CustomProviderForm({
         promptCacheAffinity: promptCacheAffinity ? true : undefined,
         imageInput: imageInput ? true : undefined,
         ...(parsedContextWindow !== undefined ? { contextWindow: parsedContextWindow } : {}),
+        ...(parsedImagePixelCap !== undefined ? { imagePixelCap: parsedImagePixelCap } : {}),
         ...(reasoning !== undefined ? { reasoning } : {}),
       };
 
@@ -368,12 +401,15 @@ export function CustomProviderForm({
       : apiKeyEnv.trim().length > 0;
   const contextWindowValid =
     contextWindow.trim().length === 0 || parseContextWindow(contextWindow) !== undefined;
+  const imagePixelCapValid =
+    imagePixelCap.trim().length === 0 || parseImagePixelCap(imagePixelCap) !== undefined;
   const valid =
     displayName.trim().length > 0 &&
     baseUrl.trim().length > 0 &&
     credentialValid &&
     defaultModel.trim().length > 0 &&
-    contextWindowValid;
+    contextWindowValid &&
+    imagePixelCapValid;
   const canSubmit = valid && !createdProviderId;
   const formLocked = busy || createdProviderId !== null;
   const modelPlaceholders = MODEL_PLACEHOLDERS[protocol];
@@ -658,6 +694,27 @@ export function CustomProviderForm({
             className={`${inputClass} font-mono`}
             disabled={formLocked}
             aria-describedby={FIELD_IDS.modelsHint}
+          />
+        </Field>
+
+        <Field
+          label={t('customProvider.imagePixelCap.label')}
+          hint={t('customProvider.imagePixelCap.hint')}
+          inputId={FIELD_IDS.imagePixelCap}
+          hintId={FIELD_IDS.imagePixelCapHint}
+        >
+          <input
+            id={FIELD_IDS.imagePixelCap}
+            type="number"
+            min={CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN}
+            max={CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX}
+            step={1}
+            value={imagePixelCap}
+            onChange={(e) => setImagePixelCap(e.target.value)}
+            placeholder="6100000"
+            className={`${inputClass} font-mono`}
+            disabled={formLocked}
+            aria-describedby={FIELD_IDS.imagePixelCapHint}
           />
         </Field>
 

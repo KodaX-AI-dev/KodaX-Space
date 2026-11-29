@@ -718,6 +718,34 @@ export const sessionFlagsSetChannel = {
   output: z.object({ flags: sessionFlagMapSchema }),
 } as const;
 
+// ---- F151: files a Session's Runs created or changed (Results view) ----
+export const sessionOutputFileSchema = z.object({
+  /** Absolute path. */
+  path: z.string().min(1),
+  /** Project-relative posix path. */
+  relPath: z.string().min(1),
+  /** A file created earlier in the Session stays "created" after later edits. */
+  change: z.enum(['created', 'modified']),
+  runId: z.string().min(1).optional(),
+  changedAt: z.number(),
+});
+export type SessionOutputFileT = z.infer<typeof sessionOutputFileSchema>;
+
+/** Newest change first. `incomplete`: a snapshot hit the file cap, so some changes may be missing. */
+export const sessionOutputFilesListChannel = {
+  name: 'session.outputFiles.list',
+  direction: 'invoke',
+  input: z.object({ sessionId: z.string().min(1) }),
+  output: z.object({ files: z.array(sessionOutputFileSchema), incomplete: z.boolean() }),
+} as const;
+
+/** A Run finished and changed this Session's output file list. */
+export const sessionOutputFilesChangedChannel = {
+  name: 'session.outputFiles.changed',
+  direction: 'push',
+  payload: z.object({ sessionId: z.string().min(1) }),
+} as const;
+
 // ---- Invoke: session.delete ----
 export const sessionDeleteChannel = {
   name: 'session.delete',
@@ -962,11 +990,35 @@ const historyWorkflowNoticeSchema = z.object({
 });
 
 const localNoticeVariantSchema = z.enum(['echo', 'output']);
+const noticeTokenCountSchema = z.number().int().nonnegative().max(10_000_000);
+const noticeModelRefSchema = z.object({
+  provider: z.string().min(1).max(128),
+  /** Absent: the provider's default model. */
+  model: z.string().min(1).max(256).optional(),
+});
+/**
+ * A local notice that marks a conversation boundary instead of printing command output. The
+ * renderer draws it as a timeline marker; `content` stays as the plain-text form for copy/search.
+ */
+export const localNoticeMarkerSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('compaction'),
+    tokensBefore: noticeTokenCountSchema,
+    tokensAfter: noticeTokenCountSchema,
+  }),
+  z.object({
+    kind: z.literal('model_change'),
+    from: noticeModelRefSchema,
+    to: noticeModelRefSchema,
+  }),
+]);
+export type LocalNoticeMarker = z.infer<typeof localNoticeMarkerSchema>;
 const sessionLocalNoticeSchema = z.object({
   id: z.string().min(1).max(128),
   content: z.string().max(MAX_TEXT_CHUNK),
   sentAt: z.number().int().nonnegative(),
   variant: localNoticeVariantSchema.optional(),
+  marker: localNoticeMarkerSchema.optional(),
 });
 export type SessionLocalNotice = z.infer<typeof sessionLocalNoticeSchema>;
 
@@ -1259,6 +1311,22 @@ export const sessionForkChannel = {
     /** The SDK rejected the resolved turn as expired; reselect before forking again. */
     z.object({ changed: z.enum(HISTORY_TURN_CHANGED_REASONS) }),
   ]),
+} as const;
+
+// ---- Invoke: session.recover ----
+//
+// Runtime sessions.recover: a new Session seeded from a deterministic summary of the source
+// (no model call). Space offers it when failureDetail.historyRejected says the history keeps
+// being rejected. The source Session is left unchanged.
+export const sessionRecoverChannel = {
+  name: 'session.recover',
+  direction: 'invoke',
+  input: z.object({ sessionId: z.string().min(1) }),
+  output: z.object({
+    newSessionId: z.string().min(1),
+    createdAt: z.number().int().nonnegative(),
+    title: z.string().optional(),
+  }),
 } as const;
 
 // ---- Invoke: session.rewind ---- (FEATURE_033 in-memory)

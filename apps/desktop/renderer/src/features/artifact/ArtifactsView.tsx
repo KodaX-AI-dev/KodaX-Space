@@ -10,13 +10,15 @@ import { useAppStore } from '../../store/appStore';
 import { ArtifactView } from './ArtifactView';
 import { useArtifacts, useArtifactContent } from './useArtifacts';
 import { useTranscriptArtifacts } from './useTranscriptArtifacts';
+import { useSessionOutputFiles } from './useSessionOutputFiles.js';
+import { OutputFileViewer } from './OutputFileViewer.js';
 import { toArtifactContent, type ArtifactVersionPayload } from './toArtifactContent';
 import { TEXT_COPY_KINDS } from './artifactKind';
 import { saveArtifactAs } from './artifactActions.js';
 import { ArtifactActionsMenu } from './ArtifactActionsMenu.js';
 import { revealPath } from '../../lib/openPath.js';
 import { useI18n } from '../../i18n/I18nProvider';
-import type { ArtifactRefT } from '@kodax-space/space-ipc-schema';
+import type { ArtifactRefT, SessionOutputFileT } from '@kodax-space/space-ipc-schema';
 import {
   FOCUS_ARTIFACT_EVENT,
   isFileViewerSnapshot,
@@ -317,6 +319,9 @@ function transientPayloadsFromSnapshot(
   );
 }
 
+/** Selector value for a session output file; artifact ids never contain a colon prefix like this. */
+const outputFileChoice = (file: SessionOutputFileT): string => `file:${file.relPath}`;
+
 /**
  * @param focusedId 由宿主（RightSidebar）锁存的"要聚焦的 artifact id"。用于"从概览 tab 点
  *   对话卡片"场景：此组件当时还没挂载、错过 window 事件，靠这个 prop 在挂载时认领选中。
@@ -339,6 +344,7 @@ export function ArtifactsView({
   const projectRoot = sessionProjectRoot ?? currentProjectPath;
   const { artifacts, loading, error } = useArtifacts(sessionId);
   const transcriptArtifacts = useTranscriptArtifacts(sessionId);
+  const outputFiles = useSessionOutputFiles(sessionId);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [transientSnapshot, setTransientSnapshot] = useState<TransientArtifactSnapshot | null>(
     null,
@@ -413,7 +419,11 @@ export function ArtifactsView({
   const selectedPayloadOverrides = selectedTransientSnapshot
     ? transientPayloadsFromSnapshot(selectedTransientSnapshot)
     : undefined;
-  if (artifacts.length === 0 && !selected) {
+  // F151: an explicitly chosen output file wins; with no artifact at all, show the newest file.
+  const shownFile =
+    outputFiles.files.find((file) => outputFileChoice(file) === selectedId) ??
+    (selected === null ? (outputFiles.files[0] ?? null) : null);
+  if (artifacts.length === 0 && !selected && !shownFile) {
     if (!loading && error) return <ArtifactsErrorState error={error} />;
     return loading ? (
       <div className="h-full flex items-center justify-center text-[11px] text-fg-muted">
@@ -434,12 +444,12 @@ export function ArtifactsView({
           {t('artifact.refreshFailed')}
         </div>
       )}
-      {artifactChoices.length > 1 && (
+      {artifactChoices.length + outputFiles.files.length > 1 && (
         <div className="px-3 py-1.5 border-b border-border-default flex-shrink-0">
           <select
             data-testid="artifact-selector"
             className="w-full text-[11px] bg-surface-raised border border-border-default rounded px-1.5 py-1 text-fg-secondary"
-            value={selected?.id ?? ''}
+            value={shownFile ? outputFileChoice(shownFile) : (selected?.id ?? '')}
             onChange={(e) => setSelectedId(e.target.value)}
           >
             {artifactChoices.map((a) => (
@@ -447,10 +457,35 @@ export function ArtifactsView({
                 {a.title}
               </option>
             ))}
+            {outputFiles.files.length > 0 && (
+              <optgroup label={t('artifact.outputFilesGroup')}>
+                {outputFiles.files.map((file) => (
+                  <option key={file.relPath} value={outputFileChoice(file)}>
+                    {file.relPath} ·{' '}
+                    {t(
+                      file.change === 'created'
+                        ? 'artifact.outputFileCreated'
+                        : 'artifact.outputFileModified',
+                    )}
+                  </option>
+                ))}
+              </optgroup>
+            )}
           </select>
         </div>
       )}
-      {selected ? (
+      {shownFile && outputFiles.incomplete && (
+        <div className="px-3 py-1 border-b border-border-default flex-shrink-0 text-[11px] text-fg-muted">
+          {t('artifact.outputFilesIncomplete')}
+        </div>
+      )}
+      {shownFile ? (
+        <OutputFileViewer
+          key={`${shownFile.relPath}:${shownFile.changedAt}`}
+          file={shownFile}
+          projectRoot={projectRoot}
+        />
+      ) : selected ? (
         <ArtifactViewer
           key={selected.id}
           artifact={selected}

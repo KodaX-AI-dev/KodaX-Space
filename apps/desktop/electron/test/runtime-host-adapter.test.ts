@@ -27,6 +27,7 @@ import type { AgentEvent, AgentTreeSnapshot } from '@kodax-ai/kodax/agent';
 import type { ClientSessionView, ClientViewItem } from '@kodax-ai/kodax/client';
 import { viewReader } from '../kodax/runtime/runtime-view-test-fixture.js';
 import { isCoderOwnerRecoveryRestartRequired } from '../kodax/coder-owner-recovery-error.js';
+import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
 import {
   initializeCoderDaemonProjectionSdk,
   projectRuntimeRun,
@@ -11068,6 +11069,126 @@ test('an admitted Run resumes by the same runId after reconnect without replayin
   await adapter.close();
 });
 
+test('a finished Run whose result frame was too large settles from its status instead of awaiting again', async () => {
+  // The daemon keeps the oversized result in memory; awaiting it again kills every reconnect.
+  const first = createFakeRuntime('rt_oversize_result_first');
+  const replacement = createFakeRuntime('rt_oversize_result_second');
+  const sessionId = 's_oversize_result';
+  first.sessions.add(sessionId);
+  replacement.sessions.add(sessionId);
+  let factoryCalls = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : replacement.runtime),
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    credentialResolver: async () => 'test-credential',
+  });
+  const handle = await adapter.startManagedRun({ sessionId, prompt: 'build the deck' });
+  const terminal = {
+    revision: 1,
+    kind: 'completed',
+    code: 'completed',
+    effectOutcome: 'known',
+  } as const;
+  replacement.runtime.runs.get = async (runId) => ({
+    runId,
+    sessionId,
+    phase: 'completed',
+    startedAt: '2026-11-28T12:00:00.000Z',
+    endedAt: '2026-11-28T12:33:06.000Z',
+    provider: 'anthropic',
+    terminal,
+  });
+  replacement.runtime.runs.await = async (runId) => {
+    replacement.calls.runAwaits.push(runId);
+    throw oversizeFrameError();
+  };
+  try {
+    first.disconnect(true);
+    first.pending.get(handle.runId)?.reject(oversizeFrameError());
+    assert.deepEqual(await handle.result, {
+      runId: handle.runId,
+      sessionId,
+      phase: 'completed',
+      terminal,
+    });
+    assert.deepEqual(replacement.calls.runAwaits, []);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a Run result rejected as too large settles from its status on the same connection', async () => {
+  // SDK rc.6 fails only the oversized response; the connection stays up, so nothing reconnects.
+  const fake = createFakeRuntime('rt_response_too_large');
+  const sessionId = 's_response_too_large';
+  fake.sessions.add(sessionId);
+  let factoryCalls = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => {
+      factoryCalls += 1;
+      return fake.runtime;
+    },
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    credentialResolver: async () => 'test-credential',
+  });
+  const handle = await adapter.startManagedRun({ sessionId, prompt: 'build the deck' });
+  const terminal = {
+    revision: 1,
+    kind: 'completed',
+    code: 'completed',
+    effectOutcome: 'known',
+  } as const;
+  fake.runtime.runs.get = async (runId) => {
+    fake.calls.runGets.push(runId);
+    return {
+      runId,
+      sessionId,
+      phase: 'completed',
+      startedAt: '2026-11-29T12:00:00.000Z',
+      endedAt: '2026-11-29T12:33:06.000Z',
+      provider: 'anthropic',
+      terminal,
+    };
+  };
+  try {
+    fake.pending.get(handle.runId)?.reject(responseTooLargeError());
+    assert.deepEqual(await handle.result, {
+      runId: handle.runId,
+      sessionId,
+      phase: 'completed',
+      terminal,
+    });
+    assert.deepEqual(fake.calls.runGets, [handle.runId]);
+    assert.deepEqual(fake.calls.runAwaits, [handle.runId], 'the first await is not repeated');
+    assert.equal(factoryCalls, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+function responseTooLargeError(): Error {
+  return Object.assign(new Error('Runtime daemon response exceeds the 8388608-byte limit.'), {
+    name: 'RuntimeDaemonTransportError',
+    code: 'response_too_large' as const,
+    data: { method: 'run.await', bytes: 12_843_108, limit: 8_388_608, fields: [] },
+  });
+}
+
+function oversizeFrameError(): Error {
+  return Object.assign(new Error('Runtime daemon frame exceeds the 8388608-byte limit.'), {
+    name: 'RuntimeDaemonDisconnectError',
+    code: 'invalid_frame' as const,
+    connectionId: 'connection_test',
+    reconnectable: true,
+  });
+}
+
 test('non-mock Runtime runs resolve credentials lazily and fail closed in the broker', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_missing_credential');
@@ -12223,7 +12344,15 @@ test('a queued Runtime turn defers its user boundary until the delivered input a
         {
           inputId: 'input-queued-first',
           afterRunId: 'run_active',
-          input: [{ type: 'text', text: 'queued turn prompt' }],
+          // The daemon input carries the model-only attachment overlay; the transcript does not.
+          input: [
+            {
+              type: 'text',
+              text: `queued turn prompt\n\n${buildAttachmentPathOverlay([
+                { kind: 'file', path: 'D:\\Work\\deck.pptx' },
+              ])}`,
+            },
+          ],
           queuedAt: '2026-07-29T06:45:00.917Z',
           deliveredAt: '2026-07-29T06:46:27.453Z',
         },
@@ -16254,4 +16383,48 @@ test('a blocked startup abandons only the Space-owned exit recovery record', asy
 
   assert.equal(await adapter.abandonPendingRuntimeExit(), true);
   assert.equal(abandoned, 1);
+});
+
+// rc.6: a session.view push over 8 MiB arrives as an `interrupted` status. Space rebuilds the
+// observation once; when the full view is also too large to reopen, nothing retries in a loop.
+test('an oversized product view triggers one observation rebuild, not a reopen loop', async () => {
+  for (const reopenTooLarge of [false, true]) {
+    const fake = createFakeRuntime();
+    fake.sessions.add('s_1');
+    const observeView = fake.runtime.sessions.observeView!.bind(fake.runtime.sessions);
+    let reportStatus: ((status: { readonly state: 'interrupted' }) => void) | undefined;
+    let viewOpens = 0;
+    fake.runtime.sessions.observeView = async (id, listener, options) => {
+      viewOpens += 1;
+      if (reopenTooLarge && viewOpens > 1) {
+        throw Object.assign(new Error('session.view.observe response is over the frame limit'), {
+          code: 'response_too_large',
+        });
+      }
+      reportStatus ??= options?.onStatus;
+      return observeView(id, listener);
+    };
+    const invalidations: unknown[] = [];
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:\\isolated-profile'),
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+      push: (channel, value) => {
+        if (channel === 'session.liveInvalidated') invalidations.push(value);
+      },
+    });
+    try {
+      await adapter.initialize();
+      await adapter.ensureObserved('s_1');
+      reportStatus?.({ state: 'interrupted' });
+      await waitForTest(() => viewOpens === 2);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(viewOpens, 2, `reopenTooLarge=${reopenTooLarge}`);
+      assert.equal(invalidations.length, 1);
+    } finally {
+      await adapter.close();
+    }
+  }
 });

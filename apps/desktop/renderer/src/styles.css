@@ -172,6 +172,29 @@
 .composer-token.conversation-reference {
   max-width: min(100%, 280px);
 }
+/* Attached files read as a chip; a long name truncates its stem, not its extension. */
+.composer-token.conversation-file-reference {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: min(100%, 360px);
+  padding: 0 6px;
+  background: rgb(var(--composer-token-ink) / 0.08);
+}
+.composer-token.conversation-file-reference:hover {
+  background: rgb(var(--composer-token-ink) / 0.16);
+}
+.composer-token.conversation-file-reference::before {
+  flex: none;
+  align-self: center;
+}
+.conversation-reference-stem {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conversation-reference-ext {
+  flex: none;
+}
 .composer-completions {
   display: flex;
   flex-direction: column;
@@ -1396,6 +1419,91 @@ html.q-full .aurora-b3 {
   overflow-anchor: none;
 }
 
+/* Rail nodes sit on the line 20px left of the row (TimelineRail.tsx). They are opaque and ringed
+   with the canvas so the line stops at each node instead of showing through it. */
+.rail-node {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 3px rgb(var(--surface));
+}
+.rail-node--user,
+.rail-node--kodax,
+.rail-node--queued {
+  left: -32px;
+  width: 24px;
+  height: 24px;
+}
+.rail-node--user {
+  background:
+    linear-gradient(rgb(var(--info) / 0.14), rgb(var(--info) / 0.14)), rgb(var(--surface));
+  color: rgb(var(--info));
+  box-shadow:
+    0 0 0 3px rgb(var(--surface)),
+    0 0 0 4px rgb(var(--info) / 0.25);
+}
+.rail-node--kodax {
+  background:
+    linear-gradient(rgb(var(--accent) / 0.18), rgb(var(--accent) / 0.18)), rgb(var(--surface));
+  color: rgb(var(--accent-ink));
+  box-shadow:
+    0 0 0 3px rgb(var(--surface)),
+    0 0 0 4px rgb(var(--accent) / 0.35);
+}
+.rail-node--queued {
+  background:
+    linear-gradient(rgb(var(--warn) / 0.14), rgb(var(--warn) / 0.14)), rgb(var(--surface));
+  color: rgb(var(--warn));
+  box-shadow:
+    0 0 0 3px rgb(var(--surface)),
+    0 0 0 4px rgb(var(--warn) / 0.3);
+}
+.rail-node--glyph,
+.rail-node--live {
+  left: -29px;
+  width: 18px;
+  height: 18px;
+  background: rgb(var(--surface));
+  color: rgb(var(--fg-muted));
+}
+.rail-node--glyph.text-thinking {
+  color: rgb(var(--thinking));
+}
+.rail-node--live .tool-pulse-spin {
+  width: 13px;
+  height: 13px;
+}
+.rail-node--error,
+.rail-node--artifact {
+  left: -30px;
+  width: 20px;
+  height: 20px;
+  color: #fff;
+}
+.rail-node--error {
+  background: rgb(var(--danger));
+}
+.rail-node--artifact {
+  background: rgb(var(--accent));
+  color: rgb(36 30 20);
+}
+.rail-node--artifact .tool-pulse-spin {
+  border-color: rgb(36 30 20 / 0.25);
+  border-top-color: rgb(36 30 20);
+}
+/* Centred boundary markers cross the rail rather than stopping beside it. */
+[data-window-row] .timeline-marker {
+  margin-left: -2.5rem;
+}
+@media (min-width: 640px) {
+  [data-window-row] .timeline-marker {
+    margin-left: -3rem;
+  }
+}
+
 /* History restoration mounts a large tree in one commit. Keep bulk history visually stable and
    temporarily avoid full-surface recomposition; the class is released after the committed paint. */
 html.visual-history-restore-active .reveal,
@@ -1528,6 +1636,72 @@ html:not(.q-minimal) .copy-pulse {
 /* 系统通知入场：SystemNotice 挂此 class。 */
 html:not(.q-minimal) .notice-in {
   animation: ks-notice-in var(--motion-normal) var(--ease-expo) both;
+}
+/* 时间线 marker：两侧细线从 pill 向外画出，压缩量规从 0 填充到剩余比例。 */
+@keyframes ks-marker-line {
+  from {
+    opacity: 0;
+    transform: scaleX(0);
+  }
+}
+@keyframes ks-marker-meter {
+  from {
+    transform: scaleX(0);
+  }
+}
+html:not(.q-minimal) .timeline-marker-line {
+  animation: ks-marker-line var(--motion-slow) var(--ease-expo) both;
+}
+.timeline-marker-line--start {
+  transform-origin: right center;
+}
+.timeline-marker-line--end {
+  transform-origin: left center;
+}
+html:not(.q-minimal) .timeline-marker-meter {
+  transform-origin: left center;
+  animation: ks-marker-meter var(--motion-slow) var(--ease-expo) 120ms both;
+}
+/* 进行中文字扫光：只用于"正在发生"的标签（思考、工具运行、压缩中），结束即静止。
+   极简档与减弱动效下整条规则不生效，文字保持原色而不是一张静止渐变。 */
+@keyframes ks-text-sweep {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: 0% 0;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  html:not(.q-minimal) .text-sweep {
+    --sweep-base: rgb(var(--fg-muted));
+    --sweep-hi: rgb(var(--fg-primary));
+    background-image: linear-gradient(
+      90deg,
+      var(--sweep-base) 0%,
+      var(--sweep-base) 38%,
+      var(--sweep-hi) 50%,
+      var(--sweep-base) 62%,
+      var(--sweep-base) 100%
+    );
+    background-size: 250% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    -webkit-text-fill-color: transparent;
+    animation: ks-text-sweep 2.2s ease-in-out infinite;
+  }
+  html:not(.q-minimal) .text-sweep--run {
+    --sweep-base: rgb(var(--run) / 0.6);
+    --sweep-hi: rgb(var(--run));
+  }
+  html:not(.q-minimal) .text-sweep--thinking {
+    --sweep-base: rgb(var(--thinking) / 0.55);
+    --sweep-hi: rgb(var(--thinking));
+  }
+  .tool-pulse-paused .text-sweep {
+    animation-play-state: paused;
+  }
 }
 /* Conversation tail activity indicator: CSS-driven comet ring, no React frame timer. */
 .activity-spinner-comet {
@@ -2472,6 +2646,8 @@ html:not(.q-minimal) .collapse-track {
   html:not(.q-minimal) .reveal-marker,
   html:not(.q-minimal) .copy-pulse,
   html:not(.q-minimal) .notice-in,
+  html:not(.q-minimal) .timeline-marker-line,
+  html:not(.q-minimal) .timeline-marker-meter,
   .activity-spinner-comet,
   .sidebar-status-spinner,
   .sidebar-status-awaiting,

@@ -35,7 +35,12 @@ import {
   sessionPartnerExpertSetChannel,
   sessionPartnerExpertChangedChannel,
 } from './partner-expert.js';
-import { sandboxRefreshChannel, sandboxSetupChannel, sandboxStatusChannel } from './sandbox.js';
+import {
+  sandboxRefreshChannel,
+  sandboxSetupChannel,
+  sandboxSetupProgressChannel,
+  sandboxStatusChannel,
+} from './sandbox.js';
 import {
   runtimeConnectionChangedChannel,
   runtimeProfileChangedChannel,
@@ -63,12 +68,15 @@ import {
   sessionDeleteChannel,
   sessionFlagsListChannel,
   sessionFlagsSetChannel,
+  sessionOutputFilesListChannel,
+  sessionOutputFilesChangedChannel,
   sessionSetTitleChannel,
   sessionSetReasoningModeChannel,
   sessionSetProviderChannel,
   sessionSetPermissionModeChannel,
   sessionSetAgentModeChannel,
   sessionForkChannel,
+  sessionRecoverChannel,
   sessionResolveHistoryTurnChannel,
   sessionRewindChannel,
   sessionAgentsMdChannel,
@@ -280,6 +288,7 @@ import {
 import {
   shellRevealPathChannel,
   shellOpenDirectoryChannel,
+  shellOpenFileChannel,
   shellOpenExternalChannel,
 } from './shell.js';
 import {
@@ -355,6 +364,7 @@ const extensionInvokeChannels = {
 
 const historyTurnInvokeChannels = {
   [sessionForkChannel.name]: sessionForkChannel,
+  [sessionRecoverChannel.name]: sessionRecoverChannel,
   [sessionResolveHistoryTurnChannel.name]: sessionResolveHistoryTurnChannel,
   [sessionRewindChannel.name]: sessionRewindChannel,
 } as const;
@@ -390,6 +400,7 @@ const sessionInvokeChannels = {
   [sessionDeleteChannel.name]: sessionDeleteChannel,
   [sessionFlagsListChannel.name]: sessionFlagsListChannel,
   [sessionFlagsSetChannel.name]: sessionFlagsSetChannel,
+  [sessionOutputFilesListChannel.name]: sessionOutputFilesListChannel,
   [sessionSetTitleChannel.name]: sessionSetTitleChannel,
   [sessionSetReasoningModeChannel.name]: sessionSetReasoningModeChannel,
   [sessionSetProviderChannel.name]: sessionSetProviderChannel,
@@ -555,6 +566,7 @@ const coreInvokeChannels = {
   [clipboardDiscardImageChannel.name]: clipboardDiscardImageChannel,
   [shellRevealPathChannel.name]: shellRevealPathChannel,
   [shellOpenDirectoryChannel.name]: shellOpenDirectoryChannel,
+  [shellOpenFileChannel.name]: shellOpenFileChannel,
   [shellOpenExternalChannel.name]: shellOpenExternalChannel,
   [artifactCreateChannel.name]: artifactCreateChannel,
   [artifactListChannel.name]: artifactListChannel,
@@ -631,6 +643,7 @@ export const pushChannels = {
   [spaceControlRequestedChannel.name]: spaceControlRequestedChannel,
   [sessionEventChannel.name]: sessionEventChannel,
   [artifactChangedChannel.name]: artifactChangedChannel,
+  [sessionOutputFilesChangedChannel.name]: sessionOutputFilesChangedChannel,
   [partnerFileProposalsChangedChannel.name]: partnerFileProposalsChangedChannel,
   [partnerDeliveriesChangedChannel.name]: partnerDeliveriesChangedChannel,
   [partnerCheckpointsChangedChannel.name]: partnerCheckpointsChangedChannel,
@@ -650,6 +663,7 @@ export const pushChannels = {
   [workflowObservationChannel.name]: workflowObservationChannel,
   [workflowActivityChannel.name]: workflowActivityChannel,
   [handoffChangedChannel.name]: handoffChangedChannel,
+  [sandboxSetupProgressChannel.name]: sandboxSetupProgressChannel,
   [learningChangedChannel.name]: learningChangedChannel,
 } as const;
 

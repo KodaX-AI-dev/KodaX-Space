@@ -28,7 +28,13 @@ historyTest(
     });
     const browse = page.getByRole('button', { name: 'Browse history messages', exact: true });
     await browse.waitFor({ timeout: 3000 });
-    await page.getByText('Opens at the most recent saved messages.', { exact: true }).waitFor();
+    // The live rows open mid-turn, so the destination names the saved query.
+    await page
+      .getByText(
+        "This turn's query and earlier steps are in saved history. Opens at the most recent saved messages.",
+        { exact: true },
+      )
+      .waitFor();
     assert.equal(await page.getByText('Start of this conversation', { exact: true }).count(), 0);
     await browse.click();
     // The saved page opens at its newest message; its first row is a spacer there.
@@ -50,6 +56,39 @@ historyTest(
     await search.getByRole('searchbox').fill('not in the loaded content');
     await search.getByRole('button', { name: 'Search saved conversation', exact: true }).click();
     assert.equal(await search.getByRole('combobox').inputValue(), 'session');
+    assert.deepEqual(errors, []);
+  },
+);
+
+historyTest(
+  'a live view that starts mid-turn says the query is saved and counts its steps as a minimum',
+  async (t) => {
+    const { page, errors } = await openHistoryFixture(t);
+    page.setDefaultTimeout(3500);
+    await page.evaluate('window.primeTurn(false)');
+    await page
+      .getByText(
+        "This turn's query and earlier steps are in saved history. Opens at the most recent saved messages.",
+        { exact: true },
+      )
+      .waitFor();
+    await page.getByText('Ran at least 3 commands', { exact: true }).waitFor();
+    // Clusters after a query in the window are complete.
+    await page.getByText('Ran 2 commands', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Ran 3 commands', { exact: true }).count(), 0);
+    assert.deepEqual(errors, []);
+  },
+);
+
+historyTest(
+  'a live view that starts at a query keeps exact counts and the plain destination',
+  async (t) => {
+    const { page, errors } = await openHistoryFixture(t);
+    page.setDefaultTimeout(3500);
+    await page.evaluate('window.primeTurn(true)');
+    await page.getByText('Opens at the most recent saved messages.', { exact: true }).waitFor();
+    await page.getByText('Ran 3 commands', { exact: true }).waitFor();
+    assert.equal(await page.getByText('Ran at least 3 commands', { exact: true }).count(), 0);
     assert.deepEqual(errors, []);
   },
 );
@@ -482,23 +521,33 @@ historyTest(
       .getByRole('button', { name: 'Jump to bottom', exact: true })
       .waitFor({ state: 'detached' });
     assert.equal(await page.getByRole('button', { name: 'Return to reading position' }).count(), 0);
-    // One more live write forces a follow-write pin: entering the live view over still-mounting
-    // content can leave the physical scroll a few hundred pixels short on a loaded runner while
-    // the app already reports at-bottom, and a static stream never re-pins (Intel smoke stalls).
-    await page.evaluate('window.live(23, "RETURNED LIVE")');
-    await stream.getByText('RETURNED LIVE', { exact: true }).waitFor();
-    // Loaded CI runners can lag a settle-and-wheel round badly (the Intel
-    // smoke runner runs this frame-paced dance several times slower than
-    // arm64), so the bottom checks carry their own budget. The live-return
-    // settle once exceeded even 45 s on a loaded Intel run (fb46a699 smoke).
-    await page.waitForFunction(
-      () => {
-        const el = document.querySelector('[data-testid="conversation-scroll-container"]')!;
-        return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
-      },
-      undefined,
-      { timeout: 90_000 },
-    );
+    // A live write forces a follow-write pin: entering the live view over still-mounting content
+    // can leave the physical scroll a few hundred pixels short on a loaded runner while the app
+    // already reports at-bottom, and a static stream never re-pins (Intel smoke stalls). A pin
+    // that lands while rows are still mounting ends short again, so keep the stream alive, as a
+    // run that is still producing output is, and write again until the view rests at the bottom.
+    // Loaded CI runners can lag this settle-and-wheel round badly (the Intel smoke runner runs
+    // this frame-paced dance several times slower than arm64): the single-write settle exceeded
+    // 45 s (fb46a699 smoke) and then 90 s (3e27dd5e smoke), so the whole loop keeps that budget.
+    const restsAtBottom = () =>
+      page.waitForFunction(
+        () => {
+          const el = document.querySelector('[data-testid="conversation-scroll-container"]')!;
+          return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+        },
+        undefined,
+        { timeout: 15_000 },
+      );
+    for (let writes = 1; ; writes += 1) {
+      await page.evaluate('window.live(23, "RETURNED LIVE")');
+      await stream.getByText('RETURNED LIVE', { exact: true }).waitFor();
+      const rested = await restsAtBottom().then(
+        () => true,
+        () => false,
+      );
+      if (rested) break;
+      assert.ok(writes < 6, 'the live view did not rest at the bottom within 90 s');
+    }
     // Back in the live view it follows new output again.
     await page.evaluate('window.streaming(true);window.live(24, "FOLLOWED TAIL")');
     await stream.getByText('FOLLOWED TAIL', { exact: true }).waitFor();

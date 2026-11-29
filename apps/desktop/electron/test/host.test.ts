@@ -25,6 +25,7 @@ import { askUserBroker } from '../permission/ask-user-broker.js';
 import { installSessionStoreMock, type MockSessionState } from './_helpers/session-store-mock.js';
 import { setSessionStoreImpl } from '../kodax/session-store.js';
 import { _resetMemoryStoreForTesting, setKey } from '../providers/keychain.js';
+import { getBuiltin } from '../providers/catalog.js';
 import {
   getScopedProviderCredential,
   getProvider,
@@ -182,7 +183,7 @@ for (const surface of ['code', 'partner'] as const)
     assert.deepEqual(compactInput, {
       sessionId,
       provider: 'anthropic',
-      model: 'claude-sonnet-4-6',
+      model: getBuiltin('anthropic')?.defaultModel,
     });
   });
 
@@ -969,6 +970,15 @@ test('ensureTitle: collapses whitespace / newlines into single spaces', () => {
   const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
   kodaxHost.ensureTitle(sessionId, '  hello\n\n  world  \tfoo  ');
   assert.equal(kodaxHost.get(sessionId)?.title, 'hello world foo');
+});
+
+test('ensureTitle: an attached file link reads as its file name', () => {
+  const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
+  kodaxHost.ensureTitle(
+    sessionId,
+    'Restyle\n\n[deck \\[v2\\].pptx](<file:///D:/Work/deck%20%5Bv2%5D.pptx>)',
+  );
+  assert.equal(kodaxHost.get(sessionId)?.title, 'Restyle deck [v2].pptx');
 });
 
 test('ensureTitle: empty/whitespace-only prompt yields "Untitled"', () => {

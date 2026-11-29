@@ -14,12 +14,146 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.1.47-rc.5] - 2026-11-29
+
+### Added
+
+- When a provider rejects a session's request twice in a row with the same 400, 413 or 422 (not an account or quota error), the "Run failed" card says the conversation history is the likely cause and offers "Continue in new session". The KodaX Host derives a new session from a summary of this one without a model call and Space switches to it; the original session stays unchanged and nothing happens without the click (KodaX SDK `0.7.97-rc.5`, `failureDetail.historyRejected`, SDK Issues 449/450).
+- Results (成果) also lists "Files changed during this session's runs": the project files each run created or changed, including script output such as a regenerated `.pptx`, marked new or modified. Selecting one previews it in place, with open in the default app and reveal in the file manager; with no artifact, the newest file is shown. Space compares the project files (skipping `.git`, `node_modules` and `.gitignore` paths) at each run's start and end, keeps the list per session until the session is deleted, and says the list may be incomplete past 20,000 files. Only runs after this change are tracked, and Partner sessions are not (F151).
+- Custom providers have an optional image pixel cap: images above it are scaled down before sending, for the default model and every listed model (KodaX default about 1.15 million pixels; GLM vision accepts 6100000). Per-model caps set in the KodaX CLI are not shown in the form and are kept when it is saved (KodaX SDK `0.7.97-rc.6` `imagePixelCap`).
+- The file viewer toolbar offers open in the default app and reveal in the file manager for project files.
+- Linux arm64 (aarch64) packages: `KodaX-Space-<version>-arm64.AppImage` and `KodaX-Space-<version>-arm64.deb`, with the same glibc 2.28 floor as x64 (Anolis OS 8 and other RHEL 8-family systems). They are built and accepted on the native GitHub Actions arm64 runner, and arm64 installs update through `latest-linux-arm64.yml` (F150).
+
+### Changed
+
+- The transcript timeline shows each row's own icon on the line instead of a coloured dot. Your messages carry your avatar on the line, and the bubble moves into the reply's column; replies carry the KodaX avatar. Thinking and tool rows show a brain or wrench, and the step that is working shows a spinning arc there (its chip shows the expand arrow). A failure is a solid red badge and an artifact a solid accent badge, so the in-row icons they repeated are gone. Boundary markers such as "Context compacted" cross the line, the line is a 2px solid line, and rows are spaced further apart.
+- KodaX SDK upgraded to `0.7.97-rc.6`. The AMA work budget counts model turns of a run and its sub-agents (500, asked at 450, 500 more per approval) instead of tool calls, so a tool-heavy run is no longer asked near turn 50, and Stop on that prompt ends the run and keeps its result. Image token estimates follow the sent size and the model's pixel cap, so a GLM session with large screenshots compacts earlier. A run result no longer carries the saved session state, script call records keep a hash in place of an inline base64 image, and a daemon response over 8 MiB fails only that request instead of the whole connection (SDK Issues 451–454).
+- KodaX SDK `0.7.97-rc.5`: requests scale images over 8000 px on a side (the file and the transcript keep the original), so one oversized screenshot no longer blocks every later request of a session. When a provider rejects a request, images that model never accepted are retried at 2000 px and then left out with the provider's reason, without a model call; images it already accepted keep their bytes and the prompt cache. A non-streaming Anthropic request with a large `max_tokens` is no longer refused locally, and a 4xx is no longer reported as a timeout.
+
+### Fixed
+
+- The composer no longer stops accepting typing and deletion after an editor error; the editor returns to its last saved state and the error is written to the diagnostics log (Issue 260).
+- After a Chinese IME composition is interrupted by a send or a draft change, Enter sends again and no hidden character enters the draft; a draft restored after a failed send keeps the caret at its end (Issue 260).
+- Message actions (copy, fork, rewind) are fixed 24 px icon buttons that name themselves in a tooltip instead of expanding a label under the pointer, so no button moves while the pointer travels along the row; the copy tooltip also closes after the icon turns into a check mark.
+- A query with an attached file no longer shows the internal `<attached_paths>` text, including in sessions saved earlier. The file chip shows its icon and keeps the extension when a long name is shortened, and a new session title shows the file name instead of the link text (Issue 261).
+- After a long run finishes, "Preparing session" no longer keeps flashing in every session. A run result too large for the daemon connection used to break that connection on every reconnect; Space now settles the finished run from its status, both when KodaX `0.7.97-rc.6` rejects only that response and when an older Host drops the connection (Issue 262).
+- The auto-compaction marker no longer reads as if compaction ran late: it says "next request ~413k tokens, compacted to ~119k before sending" (the size after comes from KodaX `0.7.97-rc.6`; older SDKs show the first half), and its tooltip explains that the latest tool results pushed the next request over the threshold and the model received the compacted context.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate: the SDK `0.7.97-rc.5` and `0.7.97-rc.6` adoption (a rejected history can be continued in a new session, request images over 8000 px are scaled, the AMA work budget counts model turns, and an oversized Run result no longer breaks the daemon connection), the Results list of files the session's runs changed (F151), the timeline rail icons, the custom provider image pixel cap, the File Viewer toolbar actions, the composer and attached-file fixes (Issues 260 and 261) and the Linux arm64 packages (F150). The READMEs, user manual and usage guide did not describe the arm64 packages before; they and the in-app `space_manual` install topic now do, and the `space_manual` preview topic names the toolbar actions. The SDK's own `kodax_manual` is never overwritten. New human test guides cover F150 and F151.
+- This is a release-candidate prerelease; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64; the release workflow verifies the glibc floor statically and accepts the arm64 package on its runner) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. The Results file list (F151) ships with unit and browser tests; the `.pptx` case that motivated it has not been re-checked in a real run, and its manual cases are in the F151 v0.1.47 guide. The customer-machine confirmations pending since rc.4 (Issues 257 and 258) and for Issue 260 are still pending. Qualification is tracked in the [rc.5 readiness record](docs/releases/v0.1.47-rc.5-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
+
+## [0.1.47-rc.4] - 2026-11-28
+
+### Added
+
+- The File Viewer offers "Open with default app" when it cannot show a file: over the size cap, unreadable, a parse failure or an unsupported media codec. The file is handed to the OS only when it is a regular file inside an allowlisted project or the KodaX and Space data directories and its extension is on a fixed document and media allowlist (PDF, DOCX, XLSX, PPTX, images, video, audio, `txt`, `md`, `log`, `json`). Executables, shortcuts, HTML/SVG and macro-enabled Office types are refused.
+- On Windows, when the command sandbox still needs setup (first install, or after an upgrade replaces the old sandbox account), a card offers it a few seconds after launch. "Set up now" starts setup directly; "Later" hides the card for good and says where to find it (Settings → Safety & sandbox), except that a setup which stopped part-way is offered again as "Finish setup". While setup runs, from the card or from settings, the card shows the elapsed time and the step setup is at: waiting for another setup (such as `kodax sandbox setup`), waiting for the UAC prompt (with a pointer to the flashing taskbar shield if the prompt stays behind), or finishing after approval. If setup does not finish, the card names the reason in the app language and offers Try again and Sandbox settings.
+
+### Changed
+
+- KodaX SDK upgraded to `0.7.97-rc.4` (rc.4 only changes Windows sandbox setup; see Fixed). MCP tools a server declares read-only (`readOnlyHint` without a destructive hint) run without asking in Plan and Accept edits mode, for Coder and Partner alike; other MCP tools ask in Accept edits and stay blocked in Plan, and "Always allow" covers that MCP tool for any arguments. MCP calls can be cancelled by stopping the Run and time out after 300 seconds unless the server keeps making progress; server configs accept `enabledTools` / `disabledTools`, `mcp_search` rows show each tool's arguments and `mcp_describe` accepts up to 10 ids. A failed read-only built-in tool no longer falls back to a same-named MCP tool. A request that lists several independent fixes normally runs one writer lane per fix in parallel; fixes that may touch the same files share a lane. On Windows the native sandbox helper is provisioned without PowerShell, and a helper that security software removes right after it is written fails startup once instead of retrying (Issue 257).
+- Artifact tools can review MP4, MOV and WebM video (SDK `0.7.97-rc.3`) when ffmpeg is installed. Space passes ffmpeg only from fixed install locations, never from PATH or the workspace: on Windows the winget link, the Chocolatey and Scoop shims, or `Program Files\ffmpeg\bin`; on macOS Homebrew; on Linux `/usr/bin` or `/usr/local/bin`. Without ffmpeg, video stays unverified. Artifact review also samples GIF and animated WebP (decoded in Chromium, no ffmpeg needed); temporal `artifact_capture` returns PNG frames at the requested seconds, and samples never count as continuous playback.
+
+### Removed
+
+- Stop shipping the `huashu-design` builtin Skill. It was a pinned upstream snapshot that was no longer kept in sync, and its bundled background-music and specimen assets added about 37 MB to every installer. Users who want it can install it as a user or project Skill.
+
+### Fixed
+
+- The Linux x64 package runs on glibc 2.28 systems such as Anolis OS 8.10 and other RHEL 8-family distributions. The SQLite catalog (Artifacts, Partner knowledge index) and the built-in Terminal used to fail there because their native modules required glibc 2.34 or 2.42. Release builds now compile both modules in a glibc 2.28 container and fail if any shipped Linux binary needs a newer glibc or libstdc++. On these systems, use the AppImage, with `libX11-xcb` and `fuse-libs` installed.
+- A long Run whose query has scrolled out of the live view no longer looks like a lone "Ran N commands" row: the saved-history boundary says the turn's query is in saved history, and the tool groups before the first query in view read "Ran at least N commands".
+- Upgrading an `.mcpb` extension keeps the `enabledTools` / `disabledTools` you set on its server instead of overwriting them.
+- Windows sandbox Setup no longer freezes Space. Setup used to run inside the main process for minutes after the UAC prompt, so the window stopped responding and closing it left setup half done. It now runs in a separate process. When setup does not finish, the sandbox settings and the setup card show why, in the app language, from the SDK's failure code (UAC prompt not approved within 10 minutes, another setup still running after 45 minutes, sandbox account busy, native helper missing or blocked, a step failing after approval, ACL cleanup unconfirmed), and the raw SDK error and warnings go to the diagnostics log. The setup notice says Windows shows one UAC prompt and waits up to 10 minutes for it, and to look for a flashing shield icon on the taskbar if the prompt does not come to the front.
+- Windows sandbox setup survives a UAC prompt that is approved late (KodaX SDK `0.7.97-rc.4`, SDK Issue 448). Setup used to fail when the prompt only flashed in the taskbar and the user approved it after 15–60 seconds, and replacing an old sandbox account asked for consent three times. The SDK now asks once for the whole setup and waits up to 10 minutes for it, a second caller waits for a running setup instead of failing after 35 seconds, and an interrupted setup is reported as such. Space passes the SDK's progress and failure codes to the setup card, makes one setup call because the SDK itself waits for a running setup and for the UAC prompt, and keeps the setup process alive for up to 90 minutes so it never kills an SDK wait.
+- Installer exclusions now apply to the app's own build output. electron-builder had moved them ahead of the `dist-electron` and `apps/desktop/dist` includes, so about 44 MB of renderer source maps shipped in `app.asar`. The renderer production build also stops emitting source maps, matching the main bundle.
+- On Windows, when the Coder service cannot start because a KodaX native security component could not be prepared, the startup banner now says that security software may have blocked or quarantined `kodax-windows-sandbox.exe` and which folders to trust before retrying (Issue 257).
+- Stop packaging `@napi-rs/canvas` (an optional pdfjs dependency, about 36 MB of native Skia) and the unused `pdfjs-dist/legacy` build. PDF rendering runs PDF.js inside Chromium, and PDF text extraction never draws a page. With the `huashu-design` removal, the Windows installer drops from 215 MB to 157 MB.
+- In the PDF viewer, "previous page" did nothing: the jump overshot by the toolbar height and the scroll listener snapped back to the current page. Page jumps now land on the target page.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, doc index, feature list, version design, detailed design, usage, user manual, known issues, capability ledger) with this release candidate: the SDK `0.7.97-rc.4` adoption (read-only MCP tools run without asking in Plan and Accept edits, cancellable MCP calls, the Windows sandbox helper provisioned without PowerShell, video review through a fixed ffmpeg location, and Windows sandbox setup that runs in a separate process with one UAC prompt, progress phases and localized failure reasons), the setup card that offers Windows sandbox setup after launch, "Open with default app" in the File Viewer, the labels for a live view that opens mid-turn, the smaller installers without the `huashu-design` builtin Skill, and the Linux x64 package built for glibc 2.28. The in-app `space_manual` topics get the same notes; the SDK's own `kodax_manual` is never overwritten.
+- This is a release-candidate prerelease; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 (the macOS transcript search return, below), on-machine acceptance of the Linux glibc 2.28 package on Anolis OS 8.10 (the release workflow verifies it statically) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 257 ships its Space hint and the SDK provisioning change here; confirmation on a machine with the customer's security software is still pending. Issue 258 (the sandbox setup repair, SDK Issue 448) is covered by unit tests, but no automated test renders the setup card and real-UAC acceptance on the customer machine is still pending; the manual cases are in the F143 v0.1.47 guide. Qualification is tracked in the [rc.4 readiness record](docs/releases/v0.1.47-rc.4-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
+
+## [0.1.47-rc.2] - 2026-11-24
+
+### Changed
+
+- Pin KodaX SDK `0.7.97-rc.2`. By default, RepoIntel now offers only what git can answer: under the default `auto` mode agents get `repo_overview`, `changed_scope` and `changed_diff`. The semantic tools, injected module/impact context and the index prewarm need `repoIntelligenceMode` `full` or `light`. The index moved from the workspace's `.agent/repo-intelligence/` to `<config home>/repo-intelligence/`. Switching models no longer leaks the previous model's thinking into replies (SDK Issue 441), and Gemini replays another model's tool calls as real calls (SDK Issue 442).
+- For licensed users on the default `auto` mode, the Repointel chip reads "Git" with a green dot instead of "idle". `/repointel` and the chip popover now say that the git tools are on and that the semantic index is opt-in, instead of "Repo intelligence is disabled by Host settings". The status reports the configured mode (`configuredMode`).
+- The fallback context limits cover `glm-5.4` (1M), matching the SDK listing.
+- Compaction, model-switch and runtime status notices are markers centred on a hairline instead of generic cards. `/compact` shows "Context compacted" with the tokens before and after (for example 142k → 31.4k), a meter of how much was kept and the reduction; the exact counts are in the tooltip. `/model` and the model picker leave "Model switched" naming both models, with the provider shown only when it changes. Back-to-back switches fold into one marker, a switch back to the previous model leaves none, and a switch before the first turn is not drawn. The SDK's own compaction, wait, warning and done notices map to icons and tones, and the auto-compaction line is localized. Markers are saved with the local notices and restored from history; their text stays available for copy and search.
+- In-progress labels (the activity status, live thinking and the running tool group) get a text sweep. While compacting, the spinner shows a live marker where the settled one will land instead of the Run mark. The sweep is off under the minimal visual quality and with reduced motion.
+- Message footers (copy, fork, rewind and time) stay hidden until the pointer is anywhere on the message or a footer button has keyboard focus, so tool-heavy turns no longer stack a dim action row under every text segment. The newest assistant reply keeps its footer visible. Hovering the footer expands only the label under the pointer, so the time no longer shifts.
+- Rewrite the in-app `space_manual` topics as a current product reference. Version and Issue history is removed, and stale facts are corrected:
+  - RepoIntel modes;
+  - the Models & providers path;
+  - the built-in terminal does not inherit `KODAX_HOME`;
+  - MCP servers are owned by the shared Host;
+  - Smart Popout focuses Task Dock sections.
+
+  A test keeps release history out of the Space-authored text. The SDK's own `kodax_manual` is not overwritten.
+
+### Fixed
+
+- A Stop whose receipt came back unconfirmed stayed in the composer as "Retry pending Stop request" until it was clicked, so after a restart the composer kept offering to retry a Stop for a Run that had already ended. The composer now drops the current Session's pending Stop records as soon as the Run is reported as ended.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, doc index, feature list, version design, detailed design, usage, user manual, known issues, capability ledger) with this release candidate: the rc.2 SDK adoption with the git-only default RepoIntel and the "Git" Repointel chip, the timeline markers with the live text sweep, and the message footers that appear on message hover. The in-app `space_manual` topics are rewritten as a current product reference with the SDK adoption; the SDK's own `kodax_manual` is never overwritten.
+- This is a release-candidate prerelease; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), SDK Repo-intelligence Host gaps and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Qualification is tracked in the [rc.2 readiness record](docs/releases/v0.1.47-rc.2-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, returns the transcript to the top instead of the newest messages; "Return to newest messages" brings it back. Seen in the packaged macOS ARM acceptance of this release (Issue 256); Windows, macOS Intel and Linux passed the same case.
+
+## [0.1.47-rc.1] - 2026-11-23
+
+### Changed
+
+- Pin KodaX SDK `0.7.97-rc.1` (Issue 255). A finished task no longer shows tool cards stuck on "正在运行": tool calls an extension makes internally (such as `tool_call` forwarding to `artifact_render`) no longer get cards of their own, and their progress shows on the card the model started. A Run that ends settles any card still marked running. Reopening an older Session removes such leftovers. These calls still go through permissions, the sandbox and approval, and their approval cards show the tool name and input.
+- Follow the SDK rc.1 model catalog. The disaster-recovery default models are now Claude Sonnet 5.5, GPT-6.2 Sol, Qwen3.8 Max and MiMo v2.6 Pro, with a test that keeps them equal to the SDK defaults. The fallback context limits cover Claude Fable 5.2 / Opus 5 / Sonnet 5, GPT-6.x / 5.6 / 5.5 (1.05M), Qwen3.8 Flash, GLM-5.3-highspeed and DeepSeek V4.1 Flash. The custom Provider form suggests current model names.
+- Archived tasks and projects now share one "Archived (N)" section at the bottom of the sidebar (F149). It is collapsed by default, hidden when nothing is archived, and shows an attention badge for its tasks while collapsed. Archived tasks are grouped under their project name. They leave the project list and the "+N more" picker, including the open task, and archiving one shows where it went. Before, a "Show archived sessions" toggle beside "Projects" had no label, looked like it did nothing when no task was archived, and kept open or attention-needing archived tasks in their project.
+- Hovering an archived task or project shows "Unarchive" and a red trash button (Delete task / Remove). Both ask for confirmation first, using the existing dialog. Archived projects no longer offer the new-task button. The project menu's Remove now uses the same trash icon.
+- User queries are a compact light-blue bubble aligned left, led by a small sender avatar, so they share the reply's reading column on wide panes. The separate label row and thick accent bar are gone, and the copy/time footer shows on hover or focus.
+- A run you stopped shows a neutral "Stopped" notice with a localized message, a grey timeline marker and the unknown-effects warning once. Before, it showed as a red "Run failed" with the SDK's English message and the warning twice.
+
+### Fixed
+
+- A settled tool group's status chip no longer clips its tool tallies, labels or stats. The 30rem cap is gone: the chip fits its content up to the row width, and only the tool-name summary truncates (Issue 255).
+- The "Return to newest messages" button sits on the conversation's centre line again. Its pop-in animation used to override the centring transform and push it right by half its width, which zooming made obvious.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, doc index, feature list, user manual baseline line) with this release candidate: the rc.1 SDK adoption with settled tool groups and the refreshed model catalog, the unified Archived sidebar section (F149), and the compact user query bubbles with the neutral stop notice. The in-app `space_manual` topics, the v0.1.47 design, the F149 test guide and the capability ledger already describe them with the feature commits; the SDK's own `kodax_manual` is never overwritten.
+- This is a release-candidate prerelease; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), SDK Repo-intelligence Host gaps and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Qualification is tracked in the [rc.1 readiness record](docs/releases/v0.1.47-rc.1-release-readiness.md).
+
+## [0.1.47-beta.4] - 2026-11-22
+
 ### Changed
 
 - The sidebar has a "Pinned" section above the "Projects" heading, shown only when something is pinned (F149). Pinned tasks come first, newest pin on top, and leave their project list while pinned; pinned projects follow with their task lists and can be dragged within the pinned area without changing the main list. Unpinning a task returns it to its project by time; unpinning a project returns it to its saved place. "Pin project" no longer moves the project to the top of the main list.
 - The project list is one manual order saved in `projects.json`: a newly added project is placed at the top once, and opening or using a project never moves it. The first launch after upgrading saves the order the list already shows.
 - Within a project, running tasks are listed first in the order they were created, so rows no longer swap while they stream; the rest follow by most recent activity. Forked tasks are listed flat like any other task, in the sidebar and in the "+N more" picker.
 - Archive comes before delete. Task and project menus (and the task breadcrumb menu) offer Archive; Delete and Remove are offered only for archived tasks and projects. Hovering a task row shows Pin and Archive buttons. Archiving a pinned task or project unpins it, and unarchiving does not pin it again. Task pin and archive state is saved in `session-flags.json` and survives restarts; deleting a task clears it.
+- `@` completion lists project folders alongside files under the same search and `.gitignore` rules: a folder candidate carries a trailing `/`, and a picked folder becomes a folder reference sent as `@dir/` (link locate and the Files list stay file-only; `project.fileSearch` gained `includeDirectories`). Skill and command labels drop the redundant `/` and `/skill:` prefix — the icon carries the kind — and history reads references the same as the composer: a `/name` skill is told from a command through the command catalog, file and folder references show their names, and the sent text stays in the DOM with only the prefix hidden, so find, copy and e2e text matching see it verbatim.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, doc index, PRD project-selector line, feature list, user manual, in-app `space_manual` topics, the v0.1.47 design and the F031/F149 regression guides) with this prerelease: the F149 pinned area with the manual project order and the archive-first lifecycle, and the composer `@` folder completion with references reading the same in composer and history. The SDK stays `0.7.97-beta.13`; the SDK's own `kodax_manual` is never overwritten.
+- This is a prerelease; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), SDK Repo-intelligence Host gaps and external account/customer-OS acceptance remain explicit limitations, not silently closed items.
 
 ## [0.1.47-beta.3] - 2026-11-21
 

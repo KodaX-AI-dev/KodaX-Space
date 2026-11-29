@@ -2,37 +2,46 @@ import { ProductItemBody, useProductBodyPreview } from './ProductItemBody.js';
 import { ThinkingText } from './ThinkingText.js';
 import { QueuedInputRecovery } from './QueuedInputRecovery.js';
 import { ProductToolOriginal } from './ProductToolOriginal.js';
-import { LineageDivider } from './LineageDivider.js';
+import {
+  isSdkMarkerNotice,
+  LineageMarker,
+  LocalNoticeMarkerView,
+  SdkNoticeMarker,
+} from './TimelineMarker.js';
 // Bubble + ToolCallCard + SystemNotice 组件集合。
 // 单文件聚合：每个组件 < 80 行，共享 ConversationMessage 类型，拆分反而提高复杂度。
 
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  CircleAlert,
   ChevronDown,
   ChevronRight,
   ChevronUp,
   Copy,
+  CornerDownRight,
   GitFork,
   ImageOff,
-  Info,
   Maximize2,
   Undo2,
   UserRound,
-  Workflow,
   Wrench,
 } from 'lucide-react';
-import { isSessionAttachmentPreviewUrl, type SlashCommandMeta } from '@kodax-space/space-ipc-schema';
+import {
+  isSessionAttachmentPreviewUrl,
+  type SlashCommandMeta,
+} from '@kodax-space/space-ipc-schema';
 import type { ConversationMessage } from '../composeMessages.js';
+import { isCancelledNotice } from '../sessionError.js';
 import { useAppStore, type UserImageAttachment } from '../../../store/appStore.js';
 import { Markdown } from './Markdown.js';
 import { Caret } from '../../../components/Caret.js';
 import { Collapse } from '../../../components/Collapse.js';
 import { ScrollCapBox } from '../../../components/ScrollCapBox.js';
 import { FileNameText } from '../../../components/FileNameText.js';
+import { ViewportTooltip } from '../../../components/ViewportTooltip.js';
 import { EASE_EXPO, usePrefersReducedMotion } from '../../../lib/motion.js';
 import { openFileSmart, looksLikeFilePath } from '../../../lib/openPath.js';
+import { recoverSessionFromSummary } from '../../../lib/recoverSession.js';
 import { parseFileReferences, type ParsedFileReference } from '../../../lib/fileReferences.js';
 import { useI18n } from '../../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../../i18n/messages.js';
@@ -114,8 +123,8 @@ function collapseLargeText(text: string, t: Translate): CollapseResult {
 // ---- Message footer (copy + relative time) ----
 //
 // 替代之前的 "✓ complete" 横条——视觉更轻，对每个 user/assistant message 都挂一个
-// 尾巴：[复制 icon] + "Xd ago"。hover bubble 时显示，非 hover 时 dim 或隐藏避免视觉
-// 噪音。Claude Desktop 同款风格。
+// 尾巴：[复制 icon] + "Xd ago"。鼠标在整条消息（带 group/message 的外层）任意位置或
+// 键盘聚焦时才显示，最新一条回复常显（pinned）。
 interface TurnFooterActions {
   readonly savedTurn?: boolean;
   readonly onFork?: () => void;
@@ -128,12 +137,15 @@ function MessageFooter({
   sentAt,
   turnActions,
   inline = false,
+  pinned = false,
 }: {
   text: string;
   sentAt?: number;
   turnActions?: TurnFooterActions;
   /** Sits at the end of a one-line notice row and only shows on hover / keyboard focus. */
   inline?: boolean;
+  /** Stays visible without hover; otherwise it shows while the enclosing `group/message` is hovered. */
+  pinned?: boolean;
 }): JSX.Element {
   const { t } = useI18n();
   const [copied, setCopied] = useState(false);
@@ -155,68 +167,73 @@ function MessageFooter({
   const forkLabel = t(turnActions?.savedTurn ? 'session.turnForkHere' : 'message.forkFromHere');
   const rewindLabel = t(turnActions?.savedTurn ? 'session.turnRewindHere' : 'message.rewindToHere');
 
-  // 时间 + action 图标都常驻显示 (dim)。hover 到 footer 或单个 action 时展开文字；
-  // 标签保持单行和稳定行高，避免中文在 max-width 动画中换行引发 hover 抖动。
+  // 只放图标，名称由 tooltip 给出：hover 不改变任何按钮的宽度，指针下的目标不会移动。
+  // 每个目标固定 24×24（WCAG 2.2 最小目标尺寸），相邻按钮只隔 2px，不重叠也几乎没有空隙；
+  // hover 底色把可点范围画出来。tooltip 不接收指针，不会挡住相邻按钮。
   const actionButtonClass =
-    'group/action inline-flex h-4 min-w-0 items-center gap-1 whitespace-nowrap leading-none text-fg-muted hover:text-fg-primary transition-colors';
-  const actionLabelClass =
-    'inline-block max-w-0 overflow-hidden whitespace-nowrap leading-none opacity-0 transition-[max-width,opacity] duration-150 group-hover/footer:max-w-[7.5rem] group-hover/footer:opacity-100 group-hover/action:max-w-[7.5rem] group-hover/action:opacity-100 group-focus-visible/action:max-w-[7.5rem] group-focus-visible/action:opacity-100';
+    'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg-primary';
+  const rewindName = turnActions?.rewindDisabled ? t('message.alreadyAtTurn') : rewindLabel;
+  const copyName = copied ? t('message.copied') : t('message.copyMessage');
 
   return (
     <div
-      className={`conversation-message-footer group/footer flex min-h-5 items-center gap-3 text-xs leading-none ${
+      className={`conversation-message-footer flex min-h-6 items-center gap-2 text-xs leading-none ${
         inline
           ? 'shrink-0 opacity-0 transition-opacity group-hover/notice:opacity-100 focus-within:opacity-100'
-          : 'mt-2'
+          : pinned
+            ? 'mt-1.5'
+            : 'mt-1.5 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100'
       }`}
     >
-      <button
-        type="button"
-        disabled={preview !== undefined && !preview.copyable}
-        onClick={() => void copyToClipboard()}
-        className={actionButtonClass}
-        title={t('message.copyMessage')}
-        aria-label={t('message.copyMessage')}
-      >
-        {copied ? (
-          <span className="copy-pulse text-ok inline-flex items-center gap-1 whitespace-nowrap leading-none">
-            <Check className="w-3 h-3" strokeWidth={2.5} aria-hidden /> {t('message.copied')}
-          </span>
-        ) : (
+      <div className={`flex items-center gap-0.5 ${inline ? '' : '-ml-1.5'}`}>
+        <ViewportTooltip content={copyName} className="inline-flex">
+          <button
+            type="button"
+            disabled={preview !== undefined && !preview.copyable}
+            onClick={() => void copyToClipboard()}
+            className={actionButtonClass}
+            aria-label={copyName}
+          >
+            {/* The icon swap removes the node under the pointer, and the browser then never sends
+                the button's mouseleave; keeping the pointer on the button lets the tooltip close. */}
+            {copied ? (
+              <Check
+                className="copy-pulse w-3 h-3 text-ok"
+                strokeWidth={2.5}
+                pointerEvents="none"
+                aria-hidden
+              />
+            ) : (
+              <Copy className="w-3 h-3" strokeWidth={2} pointerEvents="none" aria-hidden />
+            )}
+          </button>
+        </ViewportTooltip>
+        {turnActions && (
           <>
-            {/* Lucide icon keeps copy visible across fonts and follows currentColor. */}
-            <Copy className="w-3 h-3" strokeWidth={2} aria-hidden />
-            <span className={actionLabelClass}>{t('message.copy')}</span>
+            <ViewportTooltip content={forkLabel} className="inline-flex">
+              <button
+                type="button"
+                onClick={turnActions.onFork}
+                className={actionButtonClass}
+                aria-label={forkLabel}
+              >
+                <GitFork className="w-3 h-3" strokeWidth={2} aria-hidden />
+              </button>
+            </ViewportTooltip>
+            <ViewportTooltip content={rewindName} className="inline-flex">
+              <button
+                type="button"
+                onClick={turnActions.rewindDisabled ? undefined : turnActions.onRewind}
+                disabled={turnActions.rewindDisabled}
+                className={`${actionButtonClass} disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-fg-muted`}
+                aria-label={rewindName}
+              >
+                <Undo2 className="w-3 h-3" strokeWidth={2} aria-hidden />
+              </button>
+            </ViewportTooltip>
           </>
         )}
-      </button>
-      {turnActions && (
-        <>
-          <button
-            type="button"
-            onClick={turnActions.onFork}
-            className={actionButtonClass}
-            title={forkLabel}
-            aria-label={forkLabel}
-          >
-            <GitFork className="w-3 h-3" strokeWidth={2} aria-hidden />
-            <span className={actionLabelClass}>{forkLabel}</span>
-          </button>
-          <button
-            type="button"
-            onClick={turnActions.rewindDisabled ? undefined : turnActions.onRewind}
-            disabled={turnActions.rewindDisabled}
-            className={`${actionButtonClass} disabled:opacity-35 disabled:hover:text-fg-muted disabled:cursor-not-allowed`}
-            title={turnActions.rewindDisabled ? t('message.alreadyAtTurn') : rewindLabel}
-            aria-label={turnActions.rewindDisabled ? t('message.alreadyAtTurn') : rewindLabel}
-          >
-            <Undo2 className="w-3 h-3" strokeWidth={2} aria-hidden />
-            <span className={actionLabelClass}>
-              {turnActions.rewindDisabled ? t('message.alreadyAtTurn') : rewindLabel}
-            </span>
-          </button>
-        </>
-      )}
+      </div>
       {timeStr && (
         <span className="text-fg-muted leading-none" title={new Date(sentAt!).toLocaleString()}>
           {timeStr}
@@ -252,18 +269,25 @@ function formatRelativeTime(ts: number, t: Translate): string {
   return t('message.yearsAgo', { count: y });
 }
 
+/** A long name truncates its stem, never the extension that tells what kind of file it is. */
 function FileReferenceLink({ file }: { file: ParsedFileReference }): JSX.Element {
   const { t } = useI18n();
+  const dot = file.label.lastIndexOf('.');
+  const extensionAt = dot > 0 && file.label.length - dot <= 10 ? dot : file.label.length;
   return (
     <button
       type="button"
       onClick={() => void openFileSmart(file.path)}
-      className="composer-token conversation-reference !cursor-pointer"
+      // The button sheen draws on ::before, which is where the token icon lives.
+      className="composer-token conversation-reference conversation-file-reference no-button-sheen !cursor-pointer"
       data-composer-token="file"
       title={file.path}
       aria-label={t('message.openFile', { label: file.label })}
     >
-      {file.label}
+      <span className="conversation-reference-stem">{file.label.slice(0, extensionAt)}</span>
+      {extensionAt < file.label.length && (
+        <span className="conversation-reference-ext">{file.label.slice(extensionAt)}</span>
+      )}
     </button>
   );
 }
@@ -570,21 +594,24 @@ export function UserBubble({
 }): JSX.Element {
   const { t } = useI18n();
   const visibleContent = attachments.length > 0 && content.trim() === '(image)' ? '' : content;
+  const senderLabel = t('message.userQueryLabel');
+  // Chat-style query: left-aligned bubble in the reply's reading column, no label row. The
+  // sender avatar sits on the transcript rail beside the first line. The footer shows while
+  // the pointer is anywhere on the query, like every other message.
   return (
-    <div className="group flex flex-col items-start pt-3" data-testid="user-message-bubble">
-      <div
-        className={[
-          'conversation-user-content inline-block min-w-0 max-w-[min(85%,100%)] overflow-hidden rounded-2xl px-4 py-3 whitespace-pre-wrap break-words [overflow-wrap:anywhere] border',
-          'bg-info/10 border-info/30 border-l-[3px] border-l-info/80 text-fg-primary',
-        ].join(' ')}
+    <div
+      className="group/message relative flex flex-col items-start pt-3"
+      data-testid="user-message-bubble"
+    >
+      <span
+        data-testid="user-query-label"
+        title={senderLabel}
+        className="conversation-timeline-decoration rail-node rail-node--user top-6"
       >
-        <div
-          data-testid="user-query-label"
-          className="mb-2 flex items-center gap-1.5 whitespace-normal text-xs font-semibold leading-4 text-info"
-        >
-          <UserRound className="h-3.5 w-3.5" aria-hidden />
-          {t('message.userQueryLabel')}
-        </div>
+        <UserRound className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />
+        <span className="sr-only">{senderLabel}</span>
+      </span>
+      <div className="conversation-user-content min-w-0 max-w-[min(44rem,85%)] overflow-hidden rounded-2xl rounded-tl-md px-4 py-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-fg-primary">
         {visibleContent.length > 0 && <CollapsibleUserMessageContent content={visibleContent} />}
         {attachments.length > 0 && (
           <div className={visibleContent.length > 0 ? 'mt-2' : undefined}>
@@ -601,24 +628,41 @@ export function LocalNoticeBubble({
   content,
   sentAt,
   variant,
+  marker,
 }: Extract<ConversationMessage, { kind: 'local_notice' }>): JSX.Element {
   const { t } = useI18n();
-  const label = t(
-    variant === 'echo' ? 'session.localNoticeSlashLabel' : 'session.localNoticeOutputLabel',
-  );
-  return (
-    <div className="group flex flex-col items-start" data-testid="local-notice-bubble">
+  if (marker) return <LocalNoticeMarkerView marker={marker} />;
+  if (variant === 'echo') {
+    // A command receipt: a compact chip in the composer's token style, not a log box.
+    return (
       <div
-        className={[
-          'inline-block max-w-[88%] rounded-lg border px-3 py-2 text-[12px]',
-          'bg-surface-3/70 border-border-default text-fg-secondary',
-        ].join(' ')}
+        className="group/notice flex items-center gap-2"
+        data-testid="local-notice-bubble"
+        data-notice-variant="echo"
       >
-        <div className="mb-1 text-[10px] font-mono uppercase tracking-[0.12em] text-warn">
-          {label}
+        <span className="inline-flex max-w-[88%] items-center rounded-lg border border-border-default bg-surface-2 px-2.5 py-1 text-xs text-fg-secondary shadow-sm">
+          <span className="sr-only">{t('session.localNoticeSlashLabel')}</span>
+          <span className="min-w-0 whitespace-pre-wrap break-words">
+            <UserMessageContent content={content} />
+          </span>
+        </span>
+        <MessageFooter text={content} sentAt={sentAt} inline />
+      </div>
+    );
+  }
+  return (
+    <div
+      className="group/message flex flex-col items-start"
+      data-testid="local-notice-bubble"
+      data-notice-variant="output"
+    >
+      <div className="max-w-[88%] overflow-hidden rounded-lg border border-border-default bg-surface-2/60 text-xs">
+        <div className="flex items-center gap-1.5 border-b border-border-default/60 px-3 py-1 text-[11px] text-fg-muted">
+          <CornerDownRight className="h-3 w-3" aria-hidden />
+          {t('session.localNoticeOutputLabel')}
         </div>
-        <div className="font-mono leading-relaxed whitespace-pre-wrap break-words">
-          {variant === 'echo' ? <UserMessageContent content={content} /> : content}
+        <div className="px-3 py-2 font-mono leading-relaxed whitespace-pre-wrap break-words text-fg-secondary">
+          {content}
         </div>
       </div>
       <MessageFooter text={content} sentAt={sentAt} />
@@ -663,7 +707,7 @@ export function QueuedUserBubble({
   const visibleContent = attachments.length > 0 && content.trim() === '(image)' ? '' : content;
   return (
     <div
-      className="group flex flex-col items-start"
+      className="group/message flex flex-col items-start"
       data-testid="queued-user-message-bubble"
       data-status={status}
     >
@@ -714,6 +758,7 @@ export function AssistantBubble({
   savedActions,
   onForkTurn,
   onRewindTurn,
+  latest = false,
 }: {
   text: string;
   thinking?: string;
@@ -724,6 +769,8 @@ export function AssistantBubble({
   savedActions?: TurnFooterActions;
   onForkTurn?: (turnIndex: number) => void;
   onRewindTurn?: (turnIndex: number) => void;
+  /** The newest reply in the conversation keeps its actions visible without hover. */
+  latest?: boolean;
 }): JSX.Element {
   const { t } = useI18n();
   const [showThinking, setShowThinking] = useRowDisclosure(DisclosurePart.assistantThinking, false);
@@ -739,7 +786,7 @@ export function AssistantBubble({
   // 「对话即文档」—— assistant 不包 bubble，直接 markdown 进入文档流。
   // thinking 改成一行折叠摘要 (▸ Thinking)，跟外层 ToolCluster header 视觉一致。
   return (
-    <div className="conversation-assistant group">
+    <div className="conversation-assistant group/message">
       {thinking !== undefined && (
         <button
           type="button"
@@ -786,7 +833,12 @@ export function AssistantBubble({
         )}
       </div>
       {text.length > 0 && (
-        <MessageFooter text={text} sentAt={sentAt} turnActions={savedActions ?? turnActions} />
+        <MessageFooter
+          text={text}
+          sentAt={sentAt}
+          turnActions={savedActions ?? turnActions}
+          pinned={latest}
+        />
       )}
     </div>
   );
@@ -1137,7 +1189,9 @@ function RuntimeFailureTable({
   const { t } = useI18n();
   return (
     <div id={id} hidden={hidden} className="basis-full pl-7 text-xs text-fg-secondary">
-      {terminal && <p>{t(`message.runtimeFailure.effects.${terminal.effectOutcome}`)}</p>}
+      {terminal && terminal.effectOutcome !== 'unknown' && (
+        <p>{t(`message.runtimeFailure.effects.${terminal.effectOutcome}`)}</p>
+      )}
       <dl className="mt-1 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-0.5 rounded-md border border-border-default px-2 py-1.5">
         {rows.map((row) => (
           <Fragment key={row.label}>
@@ -1162,13 +1216,12 @@ function InformationNotice({
   const body = text;
   return (
     <div
-      className={`conversation-notice notice-in group/notice flex gap-3 rounded-xl border border-border-default px-4 text-left text-fg-secondary ${
+      className={`conversation-notice notice-in group/notice group/message flex gap-3 rounded-xl border border-border-default px-4 text-left text-fg-secondary ${
         collapsed ? 'items-start py-3' : 'items-center py-2.5'
       }`}
       data-testid="system-notice"
       data-notice-variant="info"
     >
-      <Info className={`h-4 w-4 shrink-0 text-fg-muted ${collapsed ? 'mt-0.5' : ''}`} aria-hidden />
       <div className="min-w-0 flex-1">
         {collapsed ? (
           <details
@@ -1207,6 +1260,8 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
   const { t } = useI18n();
   const { variant, text, lineageKind, sentAt } = message;
 
+  if (variant === 'info' && message.icon !== undefined && isSdkMarkerNotice(message.icon, text))
+    return <SdkNoticeMarker icon={message.icon} text={text} />;
   if (variant === 'info')
     return <InformationNotice text={text} sentAt={sentAt} taskResult={message.taskResult} />;
   if (variant === 'lineage' && lineageKind !== undefined) {
@@ -1222,7 +1277,7 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
               { count: message.omittedItems ?? 0 },
             );
     return (
-      <LineageDivider
+      <LineageMarker
         kind={lineageKind}
         label={label}
         {...(lineageKind === 'branch_summary' && text ? { detail: text } : {})}
@@ -1237,14 +1292,12 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
     variant === 'sidecar' && message.historical === true
       ? `${t('session.sidecarHistoricalLabel')}: ${text}`
       : text;
-  const NoticeIcon = variant === 'workflow' ? Workflow : Info;
   return (
     <div
       className="conversation-notice notice-in group/notice flex items-center gap-3 rounded-xl border border-border-default px-4 py-2.5 text-left text-fg-secondary"
       data-testid="system-notice"
       data-notice-variant={variant}
     >
-      <NoticeIcon className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden />
       <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">{displayText}</div>
       {variant === 'workflow' && <MessageFooter text={displayText} sentAt={sentAt} inline />}
     </div>
@@ -1260,22 +1313,38 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
   // SDK actorSettlementConvergence v3: the Stop finished but the Session is fenced while Runtime
   // heals it. This is not a model error, and an immediate resend would be rejected.
   const recovering = terminal?.code === 'actor_settlement_not_persisted';
-  const body = recovering ? t('message.sessionRecovering') : text;
+  // A user Stop arrives through the error channel; it is an outcome, not a failure.
+  const cancelled = !recovering && isCancelledNotice(message);
+  const neutral = recovering || cancelled;
+  const body = recovering
+    ? t('message.sessionRecovering')
+    : cancelled
+      ? t('message.runCancelled')
+      : text;
+  const title = recovering
+    ? 'message.sessionRecoveringTitle'
+    : cancelled
+      ? 'message.runCancelledTitle'
+      : 'message.errorTitle';
   const actionDef = action && !recovering ? ACTION_BUTTONS[action] : undefined;
+  // SDK rc.5: the same content rejection ended two Runs, so the history is the likely cause.
+  const historyRejected = !neutral && message.failureDetail?.historyRejected === true;
+  const currentSessionId = useAppStore((state) => state.currentSessionId);
   const secondsLeft = useRetryCountdown(retryAvailableAt);
   const countdownActive = action === 'retry' && secondsLeft > 0;
   // Lines follow content length: title, message and actions share one row and only wrap when
   // the text is long or the column is narrow.
   return (
     <div
-      className="conversation-notice notice-in flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-danger/25 px-4 py-2.5 text-left"
+      className={`conversation-notice notice-in flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border px-4 py-2.5 text-left ${
+        neutral ? 'border-border-default' : 'border-danger/25'
+      }`}
       data-testid="system-notice"
-      data-notice-variant="error"
+      data-notice-variant={cancelled ? 'cancelled' : 'error'}
     >
-      <CircleAlert className="h-4 w-4 shrink-0 text-danger" aria-hidden />
       <div className="min-w-0 flex-1 basis-[16rem] break-words">
-        <span className={`font-medium ${recovering ? 'text-fg-primary' : 'text-danger'}`}>
-          {t(recovering ? 'message.sessionRecoveringTitle' : 'message.errorTitle')}
+        <span className={`font-medium ${neutral ? 'text-fg-primary' : 'text-danger'}`}>
+          {t(title)}
         </span>
         {body && (
           <>
@@ -1286,10 +1355,17 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
           </>
         )}
         {terminal?.effectOutcome === 'unknown' && (
-          <div className="text-fg-secondary">{t('message.runtimeFailure.effects.unknown')}</div>
+          <div className={cancelled ? 'text-xs text-fg-muted' : 'text-fg-secondary'}>
+            {t('message.runtimeFailure.effects.unknown')}
+          </div>
+        )}
+        {historyRejected && (
+          <div className="text-fg-secondary" data-testid="history-rejected-hint">
+            {t('message.historyRejected')}
+          </div>
         )}
       </div>
-      {(rows.length > 0 || actionDef) && (
+      {(rows.length > 0 || actionDef || historyRejected) && (
         <div className="ml-auto flex shrink-0 items-center gap-2">
           {rows.length > 0 && (
             <button
@@ -1304,6 +1380,15 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
                 className={`h-3 w-3 transition-transform ${detailsOpen ? 'rotate-90' : ''}`}
                 aria-hidden
               />
+            </button>
+          )}
+          {historyRejected && currentSessionId && (
+            <button
+              type="button"
+              onClick={() => void recoverSessionFromSummary(currentSessionId, t)}
+              className="inline-flex h-7 items-center rounded-md border border-border-default bg-surface-1 px-2.5 text-xs font-medium text-fg-primary shadow-sm transition-colors hover:bg-hover-bg"
+            >
+              {t('message.action.recoverSession')}
             </button>
           )}
           {actionDef && (

@@ -8,11 +8,20 @@ import {
   collectCrossPageTurnBoundaries,
   consumeRuntimePresentationContinuation,
   conversationHistoryAsTranscript,
+  extractUserText,
   visibleTurnUserOrdinalsByCanonicalIndex,
   truncateLocalNoticesAfterSuccessfulRewind,
 } from '../ipc/session.js';
 import { MAX_RUNTIME_HISTORY_PAGE_ITEMS, pageSessionHistoryItems } from '../ipc/history-window.js';
+import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
 import type { SessionHistoryItem } from '@kodax-space/space-ipc-schema';
+
+test('restored user text omits the attachment path overlay stored with the daemon input', () => {
+  const prompt = 'Make this deck livelier\n\n[deck.pptx](<file:///D:/Work/deck.pptx>)';
+  const overlay = buildAttachmentPathOverlay([{ kind: 'file', path: 'D:\\Work\\deck.pptx' }]);
+  assert.equal(extractUserText(`${prompt}\n\n${overlay}`), prompt);
+  assert.equal(extractUserText([{ type: 'text', text: `${prompt}\n\n${overlay}` }]), prompt);
+});
 
 test('history truncation marker stays inside the IPC schema character budget', () => {
   const marker = '\n[truncated]';
@@ -341,12 +350,14 @@ test('same-page projection continuation retains a huge turn query exact boundary
   const itemCount = 1 + toolBlocks.length;
   const newestSlice = pageSessionHistoryItems([
     { kind: 'user', content: 'query' },
-    ...toolBlocks.map((block): SessionHistoryItem => ({
-      kind: 'tool_call',
-      toolId: block.id,
-      toolName: block.name,
-      input: block.input,
-    })),
+    ...toolBlocks.map(
+      (block): SessionHistoryItem => ({
+        kind: 'tool_call',
+        toolId: block.id,
+        toolName: block.name,
+        input: block.input,
+      }),
+    ),
   ]);
   assert.ok(newestSlice.nextEndExclusive !== undefined);
 

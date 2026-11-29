@@ -239,7 +239,7 @@ export class MockKodaXSession implements ManagedSession {
         profile,
         round: profile === 'H0_DIRECT' ? undefined : 1,
       });
-      this.emit({ kind: 'work_budget', sessionId: sid, used: 2, cap: 200 });
+      this.emit({ kind: 'work_budget', sessionId: sid, used: 2, cap: 500 });
 
       this.emit({ kind: 'thinking_delta', sessionId: sid, text: 'analysing prompt...' });
       await sleep(CHUNK_DELAY_MS, signal);
@@ -296,7 +296,7 @@ export class MockKodaXSession implements ManagedSession {
         });
         // review L1-code：deny 路径也推一次最终 budget，避免 UI 停留在初始 2/200
         // 让用户疑惑"我拒绝了却看起来没消耗"
-        this.emit({ kind: 'work_budget', sessionId: sid, used: 8, cap: 200 });
+        this.emit({ kind: 'work_budget', sessionId: sid, used: 8, cap: 500 });
         this.emit({ kind: 'session_complete', sessionId: sid });
         return;
       }
@@ -338,7 +338,7 @@ export class MockKodaXSession implements ManagedSession {
       await sleep(CHUNK_DELAY_MS, signal);
 
       // F008: 工具完成后预算上涨
-      this.emit({ kind: 'work_budget', sessionId: sid, used: 18, cap: 200 });
+      this.emit({ kind: 'work_budget', sessionId: sid, used: 18, cap: 500 });
       await sleep(CHUNK_DELAY_MS, signal);
 
       this.emit({
@@ -384,7 +384,7 @@ export class MockKodaXSession implements ManagedSession {
       await sleep(CHUNK_DELAY_MS, signal);
 
       // F008: iteration 结束推一次最终预算
-      this.emit({ kind: 'work_budget', sessionId: sid, used: 28, cap: 200 });
+      this.emit({ kind: 'work_budget', sessionId: sid, used: 28, cap: 500 });
 
       this.emit({ kind: 'session_complete', sessionId: sid });
       this.lastActivityAt = Date.now();

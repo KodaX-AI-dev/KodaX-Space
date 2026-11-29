@@ -39,6 +39,13 @@ import {
 } from '../store/appStore.js';
 import { composeMessages, type ConversationMessage } from '../features/session/composeMessages.js';
 import { projectProductConversation } from '../features/session/productConversation.js';
+import { coalesceModelChangeMarkers } from '../features/session/timelineMarkers.js';
+import {
+  TimelineRailNode,
+  messageRailCenter,
+  messageRailNode,
+  receiptRailNode,
+} from '../features/session/messages/TimelineRail.js';
 import {
   useProductSessionTranscript,
   productTranscriptSnapshot,
@@ -133,7 +140,7 @@ import { Caret } from '../components/Caret.js';
 import { Reveal } from '../components/Reveal.js';
 import { Collapse } from '../components/Collapse.js';
 import { ScrollCapBox } from '../components/ScrollCapBox.js';
-import { ChevronDown, FileOutput, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
+import { ChevronDown, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
 import { ArtifactActionsMenu } from '../features/artifact/ArtifactActionsMenu.js';
 import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
 import { useSurfaceStore } from '../store/surface.js';
@@ -185,6 +192,8 @@ type ToolClusterMessage = {
   subClusters: SubCluster[];
   totalTools: number;
   turnIndex?: number;
+  /** The turn began before the shown window, so `totalTools` counts only part of it. */
+  partial?: true;
 };
 
 type ArtifactMessage = {
@@ -481,6 +490,7 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
         next.kind === 'local_notice' &&
         previous.content === next.content &&
         previous.variant === next.variant &&
+        previous.marker === next.marker &&
         previous.sentAt === next.sentAt
       );
     case 'queued_user':
@@ -525,6 +535,7 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
         next.kind === 'tool_cluster' &&
         previous.totalTools === next.totalTools &&
         previous.turnIndex === next.turnIndex &&
+        previous.partial === next.partial &&
         subClustersShareProjection(previous.subClusters, next.subClusters)
       );
     case 'thinking':
@@ -686,8 +697,10 @@ function estimateRenderItemHeight(
   }
   const message = item.message;
   switch (message.kind) {
-    case 'user':
     case 'local_notice':
+      if (message.marker) return 36;
+      return estimateTextBlockHeight(message.content, 64);
+    case 'user':
     case 'queued_user':
       return estimateTextBlockHeight(message.content, 64);
     case 'assistant_text':
@@ -749,6 +762,21 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
     ...(summary ? { summary } : {}),
     ...(snapshot ? { snapshot } : {}),
   };
+}
+
+/** The window opens inside a turn: its first content row is not a query. */
+function startsMidTurn(messages: readonly ConversationMessage[]): boolean {
+  const first = messages.find((m) => m.kind !== 'local_notice' && m.kind !== 'system_notice');
+  return first !== undefined && first.kind !== 'user' && first.kind !== 'queued_user';
+}
+
+/** Marks the tool groups before the window's first query: their turn began outside it. */
+function markCutTurnHead(messages: readonly ViewMessage[]): ViewMessage[] {
+  const firstQuery = messages.findIndex((m) => m.kind === 'user' || m.kind === 'queued_user');
+  const end = firstQuery < 0 ? messages.length : firstQuery;
+  return messages.map((m, index) =>
+    index < end && m.kind === 'tool_cluster' ? { ...m, partial: true } : m,
+  );
 }
 
 function groupTools(
@@ -1120,9 +1148,11 @@ export function ConversationStreamV2(): JSX.Element {
   ]);
   const messages = useMemo(
     () =>
-      productConversation
-        ? decorateProductFailureNotices(eventMessages, runtimeLive, runtimeProfileSession)
-        : appendRuntimeFailureNotices(eventMessages, runtimeLive, runtimeProfileSession),
+      coalesceModelChangeMarkers(
+        productConversation
+          ? decorateProductFailureNotices(eventMessages, runtimeLive, runtimeProfileSession)
+          : appendRuntimeFailureNotices(eventMessages, runtimeLive, runtimeProfileSession),
+      ),
     [eventMessages, runtimeLive, runtimeProfileSession, productConversation],
   );
   const [locatedSearchItem, setLocatedSearchItem] = useState<string | null>(null);
@@ -1134,13 +1164,16 @@ export function ConversationStreamV2(): JSX.Element {
   } | null>(null);
   const readingView =
     locatedSearchItem && transcriptView !== 'verbose' ? 'thinking' : transcriptView;
+  // The query of the window's first turn is in saved history only.
+  const turnStartSaved = canOpenSavedPage && startsMidTurn(messages);
   const viewMessages = useMemo(() => {
-    const fresh = groupTools(messages, readingView, t);
+    const grouped = groupTools(messages, readingView, t);
+    const fresh = turnStartSaved ? markCutTurnHead(grouped) : grouped;
     const previous = viewMessagesCacheRef.current;
     return previous?.sessionId === currentSessionId
       ? retainStableViewMessages(previous.messages, fresh)
       : fresh;
-  }, [messages, readingView, t, currentSessionId]);
+  }, [messages, readingView, t, currentSessionId, turnStartSaved]);
   useLayoutEffect(() => {
     viewMessagesCacheRef.current = { sessionId: currentSessionId, messages: viewMessages };
   }, [currentSessionId, viewMessages]);
@@ -1376,6 +1409,14 @@ export function ConversationStreamV2(): JSX.Element {
       );
   }, [activity.tailLive, productTranscript?.browsingOlder, renderItems]);
   const liveTailId = liveTail?.id;
+  // The newest reply keeps its copy / fork / rewind actions visible; older ones show on hover.
+  const latestReplyId = useMemo(
+    () =>
+      [...renderItems]
+        .reverse()
+        .find((item) => item.kind === 'message' && item.message.kind === 'assistant_text')?.id,
+    [renderItems],
+  );
   // The spinner steps back while a working live group or thinking chip shows the work.
   const liveWorkVisible = activity.working && liveTail?.kind === 'receipts';
   const pinnedRows = useMemo(() => {
@@ -2772,6 +2813,7 @@ export function ConversationStreamV2(): JSX.Element {
         animateEntry={index >= renderItems.length - RESTORED_REVEAL_TAIL_ITEMS}
         liveTail={item.id === liveTailId}
         liveWorking={item.id === liveTailId && activity.working}
+        latestReply={item.id === latestReplyId}
         queryOwnerId={queryOwnerByRenderItemId.get(item.id)}
         feedSize={renderItems.length}
         expanded={expanded}
@@ -2824,13 +2866,13 @@ export function ConversationStreamV2(): JSX.Element {
           <div ref={contentRef} className="relative pl-10 sm:pl-12">
             {renderItems.length > 0 && (
               <div
-                className="conversation-timeline-decoration absolute left-[20px] top-2 bottom-2 w-px bg-border-default/55 sm:left-[28px]"
+                className="conversation-timeline-decoration absolute left-[19px] top-2 bottom-2 w-0.5 bg-border-default sm:left-[27px]"
                 aria-hidden
               />
             )}
             <div
               ref={windowRef}
-              className="space-y-3"
+              className="space-y-6"
               data-transcript-window="true"
               // Windowed rows come and go; a feed tells assistive tech each row's place in the whole.
               role="feed"
@@ -2858,9 +2900,11 @@ export function ConversationStreamV2(): JSX.Element {
                       </button>
                       <span className="text-xs text-fg-secondary">
                         {t(
-                          canOpenSavedPage
-                            ? 'conversation.savedPageDestination'
-                            : 'conversation.scrollForEarlier',
+                          !canOpenSavedPage
+                            ? 'conversation.scrollForEarlier'
+                            : turnStartSaved
+                              ? 'conversation.savedPageTurnStart'
+                              : 'conversation.savedPageDestination',
                         )}
                       </span>
                     </>
@@ -3126,7 +3170,8 @@ export function ConversationStreamV2(): JSX.Element {
           + .lift 柔影，明确浮在对话流之上，深浅两色都清晰可见（旧用 surface-3 在深色里几乎隐形）。
           chevron 用 2.5 描边补足「细 V 不够显眼」；hover 时 outline 微光环（用 outline 不用 ring，
           避免和 .lift 的 box-shadow 抢同一属性、hover 反而丢掉浮影）。
-          外层 div 负责居中定位，内层 button 的 .ix-pop 悬停缩放不和居中 translate 打架。 */}
+          外层 div 撑满宽度用 flex 居中——不能用 translate 居中：.reveal-marker 的弹出动画写 transform
+          且 fill both，会覆盖 translate，把按钮推偏半个自身宽度（缩放后更明显）。 */}
         {productTranscript?.browsingOlder && liveReadingPosition.current && !searchOpen && (
           <button
             type="button"
@@ -3146,7 +3191,7 @@ export function ConversationStreamV2(): JSX.Element {
           </button>
         )}
         {(showJumpToBottom || historyPaging.hasNewer || latestJumpRequest !== null) && (
-          <div className="reveal-marker absolute bottom-4 left-1/2 -translate-x-1/2 z-10">
+          <div className="reveal-marker pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center">
             <button
               type="button"
               onClick={jumpToBottom}
@@ -3154,7 +3199,7 @@ export function ConversationStreamV2(): JSX.Element {
               title={t('conversation.returnToNewest')}
               disabled={latestJumpRequest !== null}
               aria-busy={latestJumpRequest !== null}
-              className="ix-pop h-9 rounded-full flex items-center justify-center gap-2 px-3 text-xs bg-surface-4 border border-border-default lift text-fg-secondary hover:text-fg-primary hover:outline hover:outline-2 hover:outline-offset-2 hover:outline-border-strong"
+              className="ix-pop pointer-events-auto h-9 rounded-full flex items-center justify-center gap-2 px-3 text-xs bg-surface-4 border border-border-default lift text-fg-secondary hover:text-fg-primary hover:outline hover:outline-2 hover:outline-offset-2 hover:outline-border-strong"
             >
               {latestJumpRequest !== null ? (
                 <LoaderCircle className="w-4 h-4 animate-spin" aria-hidden />
@@ -3344,12 +3389,14 @@ function ProcessReceiptRow({
       {receipts.map((receipt) => {
         const ringClass = searchRingClassFor(receipt.id, currentMatchId, matchSet);
         // The live tail fills the rest of the line so its feed can follow the column width.
+        // A settled tool group sizes to its content; only its tool-name summary truncates when
+        // the row is narrower, so tallies, labels and stats are never clipped.
         const live = followTail && receipt === receipts.at(-1);
-        const receiptStyle: CSSProperties = live
-          ? { flex: '1 1 auto', minWidth: 0, maxWidth: '100%' }
-          : receipt.kind === 'tool_cluster'
-            ? { flex: '0 1 auto', minWidth: 0, maxWidth: 'min(30rem, 100%)' }
-            : { flex: '0 0 auto', minWidth: 0, maxWidth: '100%' };
+        const receiptStyle: CSSProperties = {
+          flex: live ? '1 1 auto' : receipt.kind === 'tool_cluster' ? '0 1 auto' : '0 0 auto',
+          minWidth: 0,
+          maxWidth: '100%',
+        };
         return (
           <div
             key={receipt.id}
@@ -3392,6 +3439,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   animateEntry,
   liveTail,
   liveWorking,
+  latestReply,
   queryOwnerId,
   feedSize,
   expanded,
@@ -3414,6 +3462,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   readonly animateEntry: boolean;
   readonly liveTail: boolean;
   readonly liveWorking: boolean;
+  readonly latestReply: boolean;
   readonly queryOwnerId: string | undefined;
   /** Rows in the whole transcript; the window mounts only some of them. */
   readonly feedSize: number;
@@ -3444,7 +3493,13 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         data-window-row={item.id}
         {...feedPosition}
       >
-        <TimelineMarker tone={receiptMarkerTone(item.receipts)} animate={animate} />
+        <TimelineRailNode
+          node={receiptRailNode(
+            item.receipts.map((receipt) => receipt.kind),
+            liveTail ? { working: liveWorking } : null,
+          )}
+          animate={animate}
+        />
         <ProcessReceiptRow
           receipts={item.receipts}
           followTail={liveTail}
@@ -3478,6 +3533,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         }
       : undefined;
   const ringClass = searchRingClassFor(message.id, currentMatchId, matchSet);
+  const railNode = messageRailNode(message);
   let inner: JSX.Element;
   switch (message.kind) {
     case 'user':
@@ -3505,6 +3561,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
           turnIndex={message.turnIndex}
           completed={message.completed}
           savedActions={savedActions}
+          latest={latestReply}
           canRewind={
             !onProductTurn && message.turnIndex !== undefined
               ? canRewindSelectorTurn(userMessages, message.turnIndex)
@@ -3531,7 +3588,9 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         data-window-row={item.id}
         {...feedPosition}
       >
-        <TimelineMarker tone={messageMarkerTone(message)} animate={animate} />
+        {railNode && (
+          <TimelineRailNode node={railNode} center={messageRailCenter(message)} animate={animate} />
+        )}
         <div
           data-msg-id={message.id}
           data-source-item={'sourceItemId' in message ? message.sourceItemId : message.id}
@@ -3549,66 +3608,6 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
     </RowDisclosureOwner>
   );
 });
-
-type MarkerTone =
-  | 'user'
-  | 'queued'
-  | 'assistant'
-  | 'system'
-  | 'info'
-  | 'danger'
-  | 'tool'
-  | 'artifact'
-  | 'thinking';
-
-const MARKER_TONE_CLASS: Record<MarkerTone, string> = {
-  user: 'bg-run',
-  queued: 'bg-warn',
-  assistant: 'bg-ok',
-  system: 'bg-warn',
-  info: 'bg-fg-muted',
-  danger: 'bg-danger',
-  tool: 'bg-fg-faint dark:bg-fg-muted',
-  artifact: 'bg-accent-ink',
-  thinking: 'bg-thinking',
-};
-
-function messageMarkerTone(message: StandardViewMessage): MarkerTone {
-  switch (message.kind) {
-    case 'user':
-      return 'user';
-    case 'local_notice':
-      return 'system';
-    case 'queued_user':
-      return 'queued';
-    case 'assistant_text':
-      return 'assistant';
-    case 'system_notice':
-      return message.variant === 'error' ? 'danger' : 'info';
-    case 'artifact':
-      return 'artifact';
-  }
-}
-
-function receiptMarkerTone(receipts: readonly ProcessReceiptMessage[]): MarkerTone {
-  if (receipts.some((receipt) => receipt.kind === 'thinking')) return 'thinking';
-  return 'tool';
-}
-
-function TimelineMarker({
-  tone,
-  animate = true,
-}: {
-  tone: MarkerTone;
-  animate?: boolean;
-}): JSX.Element {
-  return (
-    <span
-      aria-hidden
-      className={`conversation-timeline-decoration ${animate ? 'reveal-marker' : ''} absolute left-[-25px] top-[0.65rem] z-10 h-2.5 w-2.5 rounded-full border border-surface ring-1 ring-border-default/60 ${MARKER_TONE_CLASS[tone]}`}
-    />
-  );
-}
 
 function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX.Element {
   const { t } = useI18n();
@@ -3675,13 +3674,6 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
           className="flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left disabled:cursor-default"
           title={canOpen ? t('conversation.viewArtifact') : t('conversation.creatingArtifact')}
         >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-accent/30 bg-accent/10 text-accent-ink">
-            {canOpen ? (
-              <FileOutput className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-            ) : (
-              <span className="activity-spinner-comet" aria-hidden />
-            )}
-          </span>
           <span className="min-w-0 flex-1">
             <span className="block text-[10px] font-medium uppercase tracking-wide text-fg-muted">
               {canOpen ? t('conversation.artifactCreated') : t('conversation.creatingArtifact')}
@@ -3783,9 +3775,9 @@ function ThinkingBlock({
         aria-expanded={expanded}
         data-live={live ? 'true' : undefined}
       >
-        {live ? <span className="tool-pulse-spin" aria-hidden /> : <Caret open={expanded} />}
+        <Caret open={expanded} />
         <span className="rounded border border-thinking/20 bg-thinking/10 px-1.5 py-0.5 text-thinking/90">
-          {tokenLabel}
+          <span className={live ? 'text-sweep text-sweep--thinking' : undefined}>{tokenLabel}</span>
         </span>
       </button>
       {live && (
@@ -3878,8 +3870,11 @@ function ToolCluster({
     }
     wasLive.current = live;
   }, [live]);
-  const label =
-    cluster.totalTools === 1
+  const label = cluster.partial
+    ? cluster.totalTools === 1
+      ? t('conversation.ranAtLeastOneCommand')
+      : t('conversation.ranAtLeastCommands', { count: cluster.totalTools })
+    : cluster.totalTools === 1
       ? t('conversation.ranOneCommand')
       : t('conversation.ranCommands', { count: cluster.totalTools });
   const thinkingLabel = cluster.subClusters.some((step) => step.thinking)
@@ -3923,12 +3918,12 @@ function ToolCluster({
           aria-expanded={expanded}
           data-live={live ? 'true' : undefined}
         >
-          {live ? <span className="tool-pulse-spin" aria-hidden /> : <Caret open={expanded} />}
+          <Caret open={expanded} />
           <span
             key={live ? cluster.totalTools : 'settled'}
             className={`shrink-0 text-fg-secondary group-hover/receipt:text-fg-primary${live ? ' tool-pulse-count' : ''}`}
           >
-            {label}
+            <span className={live ? 'text-sweep' : undefined}>{label}</span>
           </span>
           {toolNameSummary && (
             <span className="min-w-0 truncate text-fg-faint">

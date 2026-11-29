@@ -274,6 +274,9 @@ test('busy session deletion preserves all local sidecars', async () => {
     deleteFlags: async () => {
       cleanupCalls.push('flags');
     },
+    deleteOutputFiles: async () => {
+      cleanupCalls.push('outputFiles');
+    },
   });
 
   assert.deepEqual(result, { deleted: false, reason: 'session_running' });
@@ -294,8 +297,11 @@ test('successful session deletion clears every local sidecar', async () => {
     deleteFlags: async () => {
       cleanupCalls.push('flags');
     },
+    deleteOutputFiles: async () => {
+      cleanupCalls.push('outputFiles');
+    },
   });
 
   assert.deepEqual(result, { deleted: true });
-  assert.deepEqual(cleanupCalls, ['goal', 'runtime', 'notices', 'flags']);
+  assert.deepEqual(cleanupCalls, ['goal', 'runtime', 'notices', 'flags', 'outputFiles']);
 });

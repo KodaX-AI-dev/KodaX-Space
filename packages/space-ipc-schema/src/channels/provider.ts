@@ -39,6 +39,15 @@ const customProviderContextWindowSchema = z
   .min(CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN)
   .max(CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX);
 
+// KodaX downscales attached images to this many pixels per model (SDK default ~1.15 MP; GLM 6.1 MP).
+export const CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN = 65_536;
+export const CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX = 100_000_000;
+export const customProviderImagePixelCapSchema = z
+  .number()
+  .int()
+  .min(CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN)
+  .max(CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX);
+
 // --- 共享：单个 provider 描述 ---
 //
 // `id` 是稳定的标识符（如 'anthropic'、'zhipu-coding'）
@@ -112,6 +121,7 @@ const providerInfoSchema = z.object({
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
   contextWindow: customProviderContextWindowSchema.optional(),
+  imagePixelCap: customProviderImagePixelCapSchema.optional(),
   // 自定义 provider 的 reasoning 声明（friendly 形态）；缺省 = 未声明（走 SDK 默认能力表）
   reasoning: customProviderReasoningSchema.optional(),
 });
@@ -243,6 +253,7 @@ const customProviderConfigInputSchema = z.object({
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
   contextWindow: customProviderContextWindowSchema.optional(),
+  imagePixelCap: customProviderImagePixelCapSchema.optional(),
   reasoning: customProviderReasoningSchema.optional(),
 });
 

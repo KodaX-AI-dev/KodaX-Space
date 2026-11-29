@@ -21,6 +21,7 @@ import { z } from 'zod';
 import {
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX,
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
+  customProviderImagePixelCapSchema,
   customProviderReasoningSchema,
 } from '@kodax-space/space-ipc-schema';
 import { isBuiltinId } from './catalog.js';
@@ -73,6 +74,7 @@ const customProviderSchema = z.object({
     .min(CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN)
     .max(CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX)
     .optional(),
+  imagePixelCap: customProviderImagePixelCapSchema.optional(),
   reasoning: customProviderReasoningSchema.optional(),
   createdAt: z.number().int().nonnegative(),
 });

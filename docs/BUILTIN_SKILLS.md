@@ -1,5 +1,9 @@
 # Space builtin skill maintenance
 
+> 2026-11-29 版本基线：Space `0.1.47-rc.5` / Registry SDK `0.7.97-rc.6`。内置 Skill 仍为 17 个，本版没有增减；SDK rc.5 / rc.6 不改变内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)；下方 rc.4 与更早的基线记录保留原语境。
+
+> 2026-11-28 版本基线：Space `0.1.47-rc.4` / Registry SDK `0.7.97-rc.4`。内置 Skill 为 17 个：不再随包发布 `huashu-design`（固定上游快照已停止同步，其背景音乐与风格样张约 37 MB），需要它的用户可作为用户或项目 Skill 安装。本轮发布状态、验收与未关闭边界见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)；下方 beta.3 与更早的基线记录保留原语境。
+
 > 2026-11-14：当前工作树已升级为 SDK `0.7.97-beta.9`（Registry），见 [beta.9 适配](releases/kodax-beta9-space-adaptation.md)、[beta.8 适配](releases/kodax-beta8-space-adaptation.md)、[beta.7 适配](releases/kodax-beta7-space-adaptation.md)；下方 alpha.5 发布准备记录保留原语境。
 
 > 2026-11-21 版本基线：Space `0.1.47-beta.3` / Registry SDK `0.7.97-beta.13`。内置 Skill 脚本在打包版中从 `app.asar.unpacked` 运行，脚本依赖的 npm 包（yaml、fflate）一并解包并由打包 smoke 校验；Windows 注册等待占用 `extensions.json` 的扫描器；集成健康（含 Skills）每 2 秒走 Host 轻量健康查询。Settings 的用户/项目 ZIP 与文件夹安装接受最多 32,768 个文件的技能（Issue 253）。本轮发布状态、验收与未关闭边界见 [beta.3 发布记录](releases/v0.1.47-beta.3-release-readiness.md)；beta.2/beta.1/alpha.5/alpha.4 基线记录保留为已发布历史，下方带日期的旧记录保留历史语境。
@@ -92,16 +96,6 @@ Recommended maintenance policy:
    lock together.
 6. Run the complete release gate on the final candidate. A previously packaged
    snapshot does not validate a newly synchronized tree.
-
-For `huashu-design`, review all three ordered patches on every update:
-
-1. `huashu-design-no-watermark.patch` removes the upstream default watermark
-   contract;
-2. `huashu-design-builtin-portability.patch` replaces machine-specific paths and local
-   assumptions with builtin-relative/configured locations;
-3. `huashu-design-remove-promotional-signatures.patch` removes remaining
-   promotional signatures, corner marks, dangling watermark code or
-   instructions, and replaces demo finales with neutral `YOUR BRAND` examples.
 
 The synchronizer performs a case-insensitive forbidden-text check after all
 patches. An upstream rename or newly introduced signature must stop the update

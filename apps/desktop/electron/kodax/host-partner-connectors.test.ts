@@ -87,6 +87,7 @@ test('restore preserves connector scope while deletion removes its runtime sidec
     clearGoal: () => undefined,
     deleteLocalNotices: async () => undefined,
     deleteFlags: async () => undefined,
+    deleteOutputFiles: async () => undefined,
   });
   assert.equal(await store.read('restored-connectors'), null);
 });

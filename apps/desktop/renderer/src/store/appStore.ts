@@ -25,6 +25,7 @@ import {
   type TranscriptUnit,
 } from './transcriptPlanes.js';
 import type {
+  LocalNoticeMarker,
   Project,
   ProviderInfo,
   SessionMeta,
@@ -455,6 +456,14 @@ export interface LocalNoticeMessage {
   readonly content: string;
   readonly sentAt: number;
   readonly variant?: 'echo' | 'output';
+  /** Draws the notice as a timeline marker; `content` stays its plain-text form. */
+  readonly marker?: LocalNoticeMarker;
+}
+
+export interface LocalNoticeOptions {
+  readonly sentAt?: number;
+  readonly variant?: 'echo' | 'output';
+  readonly marker?: LocalNoticeMarker;
 }
 
 export interface WorkflowNoticeMessage {
@@ -760,8 +769,6 @@ interface AppState {
   /** F060 视觉质量档（Liquid Glass 总开关）。持久化到 localStorage。
    *  minimal=实色无模糊 / balanced=玻璃+光标高光（默认）/ full=半透明中央区+更厚玻璃。 */
   visualQuality: VisualQuality;
-  /** 侧栏是否连同已归档的 session 一起显示（默认隐藏，不持久化）。*/
-  showArchivedSessions: boolean;
   /**
    * Transcript view — Claude Desktop 截图 7 同款。
    *   - normal: 默认 (assistant 消息 + tool calls)
@@ -948,7 +955,7 @@ interface AppState {
   appendLocalNotice(
     sessionId: string,
     content: string,
-    options?: number | { readonly sentAt?: number; readonly variant?: 'echo' | 'output' },
+    options?: number | LocalNoticeOptions,
   ): Promise<void>;
   restoreLocalNotices(sessionId: string, notices: readonly LocalNoticeMessage[]): void;
   /**
@@ -1044,7 +1051,6 @@ interface AppState {
   setSessionFlag(sessionId: string, flag: SessionFlagName, value: boolean): void;
   /** F149: 用主进程的置顶 / 归档标记整体替换本地副本，保留 renderer 内的 unread。*/
   replacePersistedSessionFlags(flags: Readonly<Record<string, SessionFlagEntry>>): void;
-  setShowArchivedSessions(show: boolean): void;
   setTheme(theme: 'dark' | 'light' | 'system'): void;
   /** F060：切视觉质量档。立即应用 <html> class + 写 localStorage。*/
   setVisualQuality(q: VisualQuality): void;
@@ -5371,9 +5377,7 @@ function resolveLiveUserOrdinal(userMessages: readonly UserMessage[], turnId: st
   return maxOrdinal + 1;
 }
 
-function normalizeLocalNoticeOptions(
-  options?: number | { readonly sentAt?: number; readonly variant?: 'echo' | 'output' },
-): { sentAt?: number; variant?: 'echo' | 'output' } {
+function normalizeLocalNoticeOptions(options?: number | LocalNoticeOptions): LocalNoticeOptions {
   if (typeof options === 'number') return { sentAt: options };
   return options ?? {};
 }
@@ -5390,10 +5394,7 @@ function randomLocalNoticeSuffix(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
-function createLocalNotice(
-  content: string,
-  options?: number | { readonly sentAt?: number; readonly variant?: 'echo' | 'output' },
-): LocalNoticeMessage {
+function createLocalNotice(content: string, options?: number | LocalNoticeOptions): LocalNoticeMessage {
   const normalized = normalizeLocalNoticeOptions(options);
   const sentAt = normalized.sentAt ?? nextLocalTranscriptSentAt();
   lastLocalTranscriptSentAt = Math.max(lastLocalTranscriptSentAt, sentAt);
@@ -5402,6 +5403,7 @@ function createLocalNotice(
     content,
     sentAt,
     variant: normalized.variant ?? defaultLocalNoticeVariant(content),
+    ...(normalized.marker !== undefined ? { marker: normalized.marker } : {}),
   };
 }
 
@@ -6511,7 +6513,6 @@ export const useAppStore = create<AppState>((setState) => {
     pendingAgentMode: readPersistedAgentMode(),
     pendingModel: readPersistedModel(),
     sessionFlags: {},
-    showArchivedSessions: false,
     theme:
       (typeof window !== 'undefined' &&
         (localStorage.getItem('kodax-space.theme') as 'dark' | 'light' | 'system' | null)) ||
@@ -7650,6 +7651,7 @@ export const useAppStore = create<AppState>((setState) => {
               content: item.content,
               sentAt: item.sentAt,
               ...(item.variant !== undefined ? { variant: item.variant } : {}),
+              ...(item.marker !== undefined ? { marker: item.marker } : {}),
             });
           } else {
             // A bounded page can begin after a history_truncation in the middle of a turn. Keep
@@ -9736,7 +9738,6 @@ export const useAppStore = create<AppState>((setState) => {
         };
       }),
 
-    setShowArchivedSessions: (show) => set({ showArchivedSessions: show }),
     setTheme: (theme) => {
       if (typeof window !== 'undefined') {
         try {

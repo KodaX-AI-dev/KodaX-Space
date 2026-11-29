@@ -1,48 +1,64 @@
 # Known Issues
 
-Last Updated: 2026-11-21
+Last Updated: 2026-11-29
+
+> 2026-11-29: Space 0.1.47-rc.5 pins Registry SDK `0.7.97-rc.6`. rc.5: request images over 8000 px are scaled, images a model never accepted are retried at 2000 px and then omitted after a provider rejection, and a history the provider keeps rejecting can be continued in a new Session. rc.6: the AMA work budget counts model turns instead of tool calls, and a daemon response over 8 MiB fails only that request instead of closing the connection, which ends the "Preparing session" loop (Issue 262). Issues 260 and 261 are fixed in this release. The 0.1.47-rc.4 release used SDK `0.7.97-rc.4`.
+
+> 2026-11-28: Space 0.1.47-rc.4 pins Registry SDK `0.7.97-rc.4`. rc.3: read-only MCP tools run without asking in Plan and Accept edits; the Windows sandbox helper is provisioned without PowerShell and names security software in the startup hint (Issue 257). rc.4: Windows sandbox setup with one UAC prompt, a 10-minute wait, late approval, setup codes and phases, run by Space in a separate process (SDK Issue 448). Space 0.1.47-rc.3 was not released. The 0.1.47-rc.2 release used SDK `0.7.97-rc.2`.
+
+> 2026-11-24: the working tree pins Registry SDK `0.7.97-rc.2` (RepoIntel phase 0: the default `auto` mode offers only the git-based repo tools and the semantic index is opt-in; the previous model's thinking no longer leaks into replies, SDK Issue 441). The 0.1.47-rc.1 release used SDK `0.7.97-rc.1` (Issue 255, released).
+
+> 2026-11-23: the working tree pins Registry SDK `0.7.97-rc.1` (Issue 255; model catalog refresh). The 0.1.47-beta.4 release used SDK `0.7.97-beta.13`.
 
 > 2026-11-14：当前工作树依赖已发布的 Registry SDK `0.7.97-beta.9`（含 beta.8 的 Issues 245–247 原生 Job 启动修复与 Issue 250 的 SDK 侧修复），见 [beta.9 适配](releases/kodax-beta9-space-adaptation.md)、[beta.8 适配](releases/kodax-beta8-space-adaptation.md) 与 [beta.7 适配](releases/kodax-beta7-space-adaptation.md)；下方 alpha.5 发布准备记录保留原语境。
 
 > 2026-11-08：工作树已安装 Registry SDK `0.7.97-beta.4`，见 [beta.4 接入记录](releases/kodax-beta4-space-adaptation.md)；beta.3 实测见 [适配与实测记录](releases/kodax-beta3-space-adaptation.md)。已发布 alpha.4 的 beta.1 构建记录用于追溯当次发布。SDK Issue 371 历史首读性能与客户环境验收继续单独记录。
 
-> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-beta.3 / SDK 0.7.97-beta.13 from the Registry (the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [beta.3 release status](releases/v0.1.47-beta.3-release-readiness.md); the published beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
+> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.5 / SDK 0.7.97-rc.6 from the Registry (the rc.4 release used SDK 0.7.97-rc.4, the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.5 release status](releases/v0.1.47-rc.5-release-readiness.md); the published rc.4, rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
 
 ## Issue Index
 
-| ID  | Priority | Status                                                                                                       | Title                                                                                                                                                                                       | Introduced                                                                            | Created    |
-| --- | -------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------- | ---------- |
-| 022 | Medium   | In Progress                                                                                                  | KodaX Runtime lacks a general per-invocation execution service for Partner helper migration                                                                                                 | KodaX 0.7.66 adoption                                                                 | 2026-07-10 |
-| 043 | High     | In Progress                                                                                                  | Unsigned macOS releases repeatedly request the login password for Provider Keychain access                                                                                                  | v0.1.4                                                                                | 2026-07-14 |
-| 083 | High     | In Progress                                                                                                  | Late accepted daemon interrupt can be terminalized without delivery when its Run finishes during finalization                                                                               | v0.1.32 development                                                                   | 2026-07-22 |
-| 118 | Medium   | In Progress                                                                                                  | Space rejects large source images before KodaX can normalize them                                                                                                                           | v0.1.9                                                                                | 2026-07-27 |
-| 133 | High     | In Progress                                                                                                  | macOS/Linux quit and failed Windows complete-exit could leave an invisible Coder daemon without a control surface                                                                           | v0.1.32 daemon adoption                                                               | 2026-07-28 |
-| 136 | High     | In Progress                                                                                                  | Restored transcript merging and legacy compaction reconciliation can relocate or physically duplicate conversation history                                                                  | KodaX 0.7.50 / Space v0.1.27; exposed more broadly by 0.7.74                          | 2026-07-30 |
-| 142 | Medium   | In Progress                                                                                                  | Full-effects history restoration mounts and animates an entire long transcript beneath a live backdrop surface                                                                              | current ConversationStreamV2 / full-effects renderer                                  | 2026-07-30 |
-| 143 | High     | In Progress                                                                                                  | Per-fragment Runtime stream events saturate persistence, IPC, and long-Session renderer updates                                                                                             | KodaX typed Runtime streaming + current Space event bridge                            | 2026-07-30 |
-| 146 | High     | In Progress                                                                                                  | Stop can cross a history writer boundary and Runtime cancellation can end as a credential failure                                                                                           | v0.1.34 development / KodaX 0.7.79 integration                                        | 2026-08-01 |
-| 165 | High     | Open                                                                                                         | Stop on a managed daemon Run left it stuck as stop_outcome_unconfirmed; spinner never cleared and sends failed with stale_run                                                               | KodaX 0.7.79 managed-task Stop / Space run-phase projection                           | 2026-08-04 |
-| 184 | High     | In Progress                                                                                                  | A continued Run could attach cumulative prior-turn output to the latest query while ambiguous compaction survived reload                                                                    | v0.1.38 daemon live projection / KodaX 0.7.87 compaction                              | 2026-08-15 |
-| 208 | High     | In Progress                                                                                                  | Assistant-side transcript disorder survived the Issue 207 hotfix: answer content painted above its own/previous query, whole turns swallowed, tool chips lost — cured only by manual reload | <= v0.1.46-alpha.6 live/canonical dual-plane reconciliation                           | 2026-09-07 |
-| 213 | Medium   | ready                                                                                                        | SDK Full RepoIntel routing can rebuild for 9–16 seconds before model work begins                                                                                                            | Observed SDK 0.7.96-rc.3 / Space v0.1.46-beta.1                                       | 2026-09-13 |
-| 216 | High     | Original fix released in rc.2; compaction telemetry follow-up fixed in source; customer verification pending | Windows credential restoration, Shell usability and packaged diagnostics                                                                                                                    | Observed v0.1.46-beta.4-fix.1 / rc.1                                                  | 2026-09-21 |
-| 217 | Medium   | Resolved in source; native macOS verification pending                                                        | Background Git queries repeatedly trigger the macOS developer-tools installer                                                                                                               | Observed v0.1.46-rc.3 / SDK v0.7.96-rc.10; first affected version unknown             | 2026-09-23 |
-| 218 | High     | Legacy fix superseded; intermittent switch case under investigation                                          | Queued inputs and whole answers duplicate after reload; recovered live history omits completed tools                                                                                        | Observed v0.1.46-rc.5                                                                 | 2026-09-28 |
-| 225 | Medium   | ready                                                                                                        | Intermittent packaged Runtime cold startup exceeds its readiness deadline                                                                                                                   | Observed v0.1.47-alpha.3 / SDK 0.7.97-alpha.9                                         | 2026-10-25 |
-| 230 | High     | Resolved in source                                                                                           | Linux hidden titlebar omits minimize/maximize/close controls                                                                                                                                | Reported v0.1.46                                                                      | 2026-10-28 |
-| 231 | Medium   | ready                                                                                                        | Linux CLI sandbox guidance omits the missing Node interpreter                                                                                                                               | Reported 2026-10-23; CLI version unknown                                              | 2026-10-28 |
-| 232 | High     | Resolved in source                                                                                           | Startup updater downloads automatically and lacks a stable-channel guard                                                                                                                    | Existing F022 behavior                                                                | 2026-10-28 |
-| 244 | Low      | ready                                                                                                        | Cold-open newest history read grows with Session file size                                                                                                                                  | Observed Space 0.1.47-alpha.5 / SDK 0.7.97-beta.4                                     | 2026-11-10 |
-| 245 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | Settings diagnostic export omits daemon startup evidence when Runtime cannot initialize                                                                                                     | Observed Space 0.1.47-alpha.5 / SDK 0.7.97-beta.4; first affected version unknown     | 2026-11-12 |
-| 246 | High     | Resolved in 0.1.47-beta.1                                                                                    | Windows Job verification failure leaves Coder unavailable without an actionable recovery flow                                                                                               | Observed Space 0.1.47-alpha.5 / SDK 0.7.97-beta.4; first affected version unknown     | 2026-11-12 |
-| 247 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | New-conversation task summary says Ready while the Coder backend has failed to start                                                                                                        | Observed Space 0.1.47-alpha.5; first affected version unknown                         | 2026-11-12 |
-| 248 | High     | Resolved in 0.1.47-beta.1                                                                                    | Linux upgrade from 0.1.46 blocks startup forever when the locked OS keyring cannot return the legacy Runtime client secret                                                                  | Space 0.1.47-alpha.5 (secret moved from keychain to auth.json); reported on Kylin V10 | 2026-11-13 |
-| 249 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | Sent prompt stays (fully or partly) in the composer when a line ends with a line break                                                                                                      | Space 0.1.47-alpha.5 (Lexical composer, 2e8bbd7e); reported on Windows 11             | 2026-11-13 |
-| 250 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | Quit with nothing running fails while a `kodax` CLI shares the Host                                                                                                                         | Source after 0.1.47-alpha.5 (shared Host, 4a28edda); observed with SDK 0.7.97-beta.8  | 2026-11-13 |
-| 251 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | A query sent into an existing Session disappears when the spinner turns from sent to working, then reappears                                                                                | Space 0.1.47-alpha.2 (SDK product view, `ec154569`)                                   | 2026-11-14 |
-| 252 | Low      | Resolved in 0.1.47-beta.2                                                                                    | A failed Run's error leaves the transcript on the next send; only a CLI-only "Recovery exhausted" notice remains                                                                            | SDK product view (failure kept only in Run status); fixed by SDK 0.7.97-beta.11       | 2026-11-15 |
-| 253 | Medium   | Resolved in 0.1.47-beta.3                                                                                    | Settings skill ZIP install rejects skills with more than 4,096 files and leaves partial `.install-tmp` data                                                                                 | Space 0.1.47-beta.1 (reported beta.1/beta.2, Windows 11 + macOS)                      | 2026-11-19 |
-| 254 | Medium   | Deferred to the next major version                                                                           | During a Run, browsing older history can show a message twice, hide it briefly or place it out of order                                                                                     | KodaX 0.7.97 history pages / product view; Space 0.1.47                               | 2026-11-21 |
+| ID  | Priority | Status                                                                                                       | Title                                                                                                                                                                                       | Introduced                                                                                                 | Created    |
+| --- | -------- | ------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------- |
+| 022 | Medium   | In Progress                                                                                                  | KodaX Runtime lacks a general per-invocation execution service for Partner helper migration                                                                                                 | KodaX 0.7.66 adoption                                                                                      | 2026-07-10 |
+| 043 | High     | In Progress                                                                                                  | Unsigned macOS releases repeatedly request the login password for Provider Keychain access                                                                                                  | v0.1.4                                                                                                     | 2026-07-14 |
+| 083 | High     | In Progress                                                                                                  | Late accepted daemon interrupt can be terminalized without delivery when its Run finishes during finalization                                                                               | v0.1.32 development                                                                                        | 2026-07-22 |
+| 118 | Medium   | In Progress                                                                                                  | Space rejects large source images before KodaX can normalize them                                                                                                                           | v0.1.9                                                                                                     | 2026-07-27 |
+| 133 | High     | In Progress                                                                                                  | macOS/Linux quit and failed Windows complete-exit could leave an invisible Coder daemon without a control surface                                                                           | v0.1.32 daemon adoption                                                                                    | 2026-07-28 |
+| 136 | High     | In Progress                                                                                                  | Restored transcript merging and legacy compaction reconciliation can relocate or physically duplicate conversation history                                                                  | KodaX 0.7.50 / Space v0.1.27; exposed more broadly by 0.7.74                                               | 2026-07-30 |
+| 142 | Medium   | In Progress                                                                                                  | Full-effects history restoration mounts and animates an entire long transcript beneath a live backdrop surface                                                                              | current ConversationStreamV2 / full-effects renderer                                                       | 2026-07-30 |
+| 143 | High     | In Progress                                                                                                  | Per-fragment Runtime stream events saturate persistence, IPC, and long-Session renderer updates                                                                                             | KodaX typed Runtime streaming + current Space event bridge                                                 | 2026-07-30 |
+| 146 | High     | In Progress                                                                                                  | Stop can cross a history writer boundary and Runtime cancellation can end as a credential failure                                                                                           | v0.1.34 development / KodaX 0.7.79 integration                                                             | 2026-08-01 |
+| 165 | High     | Open                                                                                                         | Stop on a managed daemon Run left it stuck as stop_outcome_unconfirmed; spinner never cleared and sends failed with stale_run                                                               | KodaX 0.7.79 managed-task Stop / Space run-phase projection                                                | 2026-08-04 |
+| 184 | High     | In Progress                                                                                                  | A continued Run could attach cumulative prior-turn output to the latest query while ambiguous compaction survived reload                                                                    | v0.1.38 daemon live projection / KodaX 0.7.87 compaction                                                   | 2026-08-15 |
+| 208 | High     | In Progress                                                                                                  | Assistant-side transcript disorder survived the Issue 207 hotfix: answer content painted above its own/previous query, whole turns swallowed, tool chips lost — cured only by manual reload | <= v0.1.46-alpha.6 live/canonical dual-plane reconciliation                                                | 2026-09-07 |
+| 213 | Medium   | ready                                                                                                        | SDK Full RepoIntel routing can rebuild for 9–16 seconds before model work begins                                                                                                            | Observed SDK 0.7.96-rc.3 / Space v0.1.46-beta.1                                                            | 2026-09-13 |
+| 216 | High     | Original fix released in rc.2; compaction telemetry follow-up fixed in source; customer verification pending | Windows credential restoration, Shell usability and packaged diagnostics                                                                                                                    | Observed v0.1.46-beta.4-fix.1 / rc.1                                                                       | 2026-09-21 |
+| 217 | Medium   | Resolved in source; native macOS verification pending                                                        | Background Git queries repeatedly trigger the macOS developer-tools installer                                                                                                               | Observed v0.1.46-rc.3 / SDK v0.7.96-rc.10; first affected version unknown                                  | 2026-09-23 |
+| 218 | High     | Legacy fix superseded; intermittent switch case under investigation                                          | Queued inputs and whole answers duplicate after reload; recovered live history omits completed tools                                                                                        | Observed v0.1.46-rc.5                                                                                      | 2026-09-28 |
+| 225 | Medium   | ready                                                                                                        | Intermittent packaged Runtime cold startup exceeds its readiness deadline                                                                                                                   | Observed v0.1.47-alpha.3 / SDK 0.7.97-alpha.9                                                              | 2026-10-25 |
+| 230 | High     | Resolved in source                                                                                           | Linux hidden titlebar omits minimize/maximize/close controls                                                                                                                                | Reported v0.1.46                                                                                           | 2026-10-28 |
+| 231 | Medium   | ready                                                                                                        | Linux CLI sandbox guidance omits the missing Node interpreter                                                                                                                               | Reported 2026-10-23; CLI version unknown                                                                   | 2026-10-28 |
+| 232 | High     | Resolved in source                                                                                           | Startup updater downloads automatically and lacks a stable-channel guard                                                                                                                    | Existing F022 behavior                                                                                     | 2026-10-28 |
+| 244 | Low      | ready                                                                                                        | Cold-open newest history read grows with Session file size                                                                                                                                  | Observed Space 0.1.47-alpha.5 / SDK 0.7.97-beta.4                                                          | 2026-11-10 |
+| 245 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | Settings diagnostic export omits daemon startup evidence when Runtime cannot initialize                                                                                                     | Observed Space 0.1.47-alpha.5 / SDK 0.7.97-beta.4; first affected version unknown                          | 2026-11-12 |
+| 246 | High     | Resolved in 0.1.47-beta.1                                                                                    | Windows Job verification failure leaves Coder unavailable without an actionable recovery flow                                                                                               | Observed Space 0.1.47-alpha.5 / SDK 0.7.97-beta.4; first affected version unknown                          | 2026-11-12 |
+| 247 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | New-conversation task summary says Ready while the Coder backend has failed to start                                                                                                        | Observed Space 0.1.47-alpha.5; first affected version unknown                                              | 2026-11-12 |
+| 248 | High     | Resolved in 0.1.47-beta.1                                                                                    | Linux upgrade from 0.1.46 blocks startup forever when the locked OS keyring cannot return the legacy Runtime client secret                                                                  | Space 0.1.47-alpha.5 (secret moved from keychain to auth.json); reported on Kylin V10                      | 2026-11-13 |
+| 249 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | Sent prompt stays (fully or partly) in the composer when a line ends with a line break                                                                                                      | Space 0.1.47-alpha.5 (Lexical composer, 2e8bbd7e); reported on Windows 11                                  | 2026-11-13 |
+| 250 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | Quit with nothing running fails while a `kodax` CLI shares the Host                                                                                                                         | Source after 0.1.47-alpha.5 (shared Host, 4a28edda); observed with SDK 0.7.97-beta.8                       | 2026-11-13 |
+| 251 | Medium   | Resolved in 0.1.47-beta.1                                                                                    | A query sent into an existing Session disappears when the spinner turns from sent to working, then reappears                                                                                | Space 0.1.47-alpha.2 (SDK product view, `ec154569`)                                                        | 2026-11-14 |
+| 252 | Low      | Resolved in 0.1.47-beta.2                                                                                    | A failed Run's error leaves the transcript on the next send; only a CLI-only "Recovery exhausted" notice remains                                                                            | SDK product view (failure kept only in Run status); fixed by SDK 0.7.97-beta.11                            | 2026-11-15 |
+| 253 | Medium   | Resolved in 0.1.47-beta.3                                                                                    | Settings skill ZIP install rejects skills with more than 4,096 files and leaves partial `.install-tmp` data                                                                                 | Space 0.1.47-beta.1 (reported beta.1/beta.2, Windows 11 + macOS)                                           | 2026-11-19 |
+| 254 | Medium   | Deferred to the next major version                                                                           | During a Run, browsing older history can show a message twice, hide it briefly or place it out of order                                                                                     | KodaX 0.7.97 history pages / product view; Space 0.1.47                                                    | 2026-11-21 |
+| 255 | Medium   | Resolved in 0.1.47-rc.1                                                                                      | A finished task still shows tool cards as running, and the settled tool-group chip clips its tallies                                                                                        | SDK 0.7.97 extension nested tool calls; Space 0.1.30 receipt width cap                                     | 2026-11-22 |
+| 256 | Medium   | ready - root cause traced on the macOS runner; fix not in 0.1.47-rc.5                                        | Closing the transcript search can leave macOS at the top of the live view instead of the newest messages                                                                                    | Space 0.1.47-rc.2 packaged macOS ARM acceptance; not seen through rc.1                                     | 2026-11-24 |
+| 257 | High     | Resolved in 0.1.47-rc.4; confirmation on the customer's security software pending                            | Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it                                                                    | Observed on Space 0.1.47-beta.4 and 0.1.47-rc.2 (SDK 0.7.97-rc.2), Windows; first affected version unknown | 2026-11-25 |
+| 258 | High     | Resolved in 0.1.47-rc.4; real-UAC acceptance on the customer machine pending                                 | Windows sandbox setup froze the window and failed when the UAC prompt was approved late                                                                                                     | Setup in Electron main since F143 (v0.1.35); SDK setups before 0.7.97-rc.4 (SDK Issue 448)                 | 2026-11-28 |
+| 259 | Medium   | In Progress - reproduced locally under load; the SDK reports only `storage_failed`                           | Windows: switching a Provider to the environment source can fail with "OAuth credential storage failed" under load                                                                          | First seen in the 0.1.47-rc.4 candidate CI (SDK 0.7.97-rc.4); first affected version unknown               | 2026-11-28 |
+| 260 | High     | Resolved in 0.1.47-rc.5; customer confirmation pending                                                       | The composer can stop accepting typing and deletion until the project is switched or the window reloads                                                                                     | Lexical composer (before 0.1.36); reported on 0.1.47-rc.2                                                  | 2026-11-28 |
+| 261 | Medium   | Resolved in 0.1.47-rc.5                                                                                       | An attached file's model-only `<attached_paths>` context shows in the user query, its chip loses the icon and extension, and the title shows the raw file link                              | Coder daemon adoption (KodaX 0.7.97-alpha.3)                                                               | 2026-11-28 |
+| 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                        | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                   | 2026-11-28 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -304,6 +320,8 @@ an implemented Space fix or a guarantee that selecting Light fixes history reads
 ### Verification
 
 See [Issue 213 performance guide](test-guides/ISSUE_213_v0.1.46_REGRESSION_GUIDE.md).
+
+2026-11-24 note: SDK `0.7.97-rc.2` (Space `0.1.47-rc.2`) makes the default `auto` RepoIntel mode git-only, so a Session that never opts into `repoIntelligenceMode` `full`/`light` no longer runs the Full routing computation described above. The Full/Light latency itself was not re-measured for rc.2; the issue stays `ready`.
 
 ## Issue 208: Assistant-side transcript disorder survived the Issue 207 hotfix — answer content above its own query, whole turns swallowed, tool chips lost
 
@@ -2862,16 +2880,358 @@ retryDelay: 200` and logs a failure through `console.warn` (captured by the diag
     over history pages; remove the stitching in `shell/sessionHistoryPaging.ts` and `store/productSessionView.ts`.
 - **Related**: Issues 136 and 218 (restore and reload duplicates).
 
+## Issue 255 — A finished task still shows tool cards as running, and the settled tool-group chip clips its tallies
+
+- **Priority**: Medium (the work itself completed; the transcript misreports it and Ctrl+R does
+  not clear it).
+- **Status**: Resolved in 0.1.47-rc.1 — Space pins SDK 0.7.97-rc.1 and widens the receipt
+  (published 2026-11-23; see the [rc.1 verification](releases/v0.1.47-rc.1-release-verification.md)).
+- **Introduced**: SDK 0.7.97 view items for extension nested tool calls (observed on Space
+  0.1.47-beta.3 with SDK 0.7.97-beta.12/13); the width cap dates from Space 0.1.30.
+- **Created**: 2026-11-22.
+- **Original problem**: after a task that rendered PDF pages with `tool_call → artifact_render`
+  finished, several tool cards still read "正在运行 write…" and reload kept them. The settled tool
+  group's status chip was cut off on the right.
+- **Root cause**:
+  - SDK: a tool call that an extension handler made through `scope.invokeTool` or
+    `executeProcess` (including the `tool_call` bridge's own `${callId}:artifact_render`
+    invocation) emitted `onToolUseStart` and created a view item, but no result was ever
+    recorded for it, so the item stayed `running`; persistence and restore kept it. The real
+    Session `01a20157…` held 40 such items.
+  - Space: `ProcessReceiptRow` capped a settled `tool_cluster` receipt at `min(30rem, 100%)`.
+    The chip button is `overflow-hidden`, and its count, thinking/running labels, family tallies
+    and the stats beside it do not shrink, so a wide group lost the tool-name summary first and
+    then its tallies.
+- **Resolution (2026-11-23)**:
+  - SDK 0.7.97-rc.1 (its Issue 433): nested calls emit no view-level start and keep their
+    permission/sandbox checks; progress lands on the model-issued call; a terminal Run settles its
+    `running`/`awaiting_approval` items as `cancelled`; restore drops old records with no result
+    and no matching `tool_use`. Space approvals already show a request by tool name and input, so
+    nested approvals need no change.
+  - Space removes the 30rem cap: a settled tool group sizes to its content up to the row width and
+    only the tool-name summary truncates.
+- **Verification**: `tests/e2e/nested-tool-call.spec.ts` runs a real `tool_call → artifact_render`
+  through the local SDK provider and requires one `success` item (`nested-render`) and no
+  "Running" card after reopening; with SDK beta.13 swapped in it fails with three `running`
+  items. A copy of Session `01a20157…` restored by rc.1 in an isolated profile has 68 tool items,
+  all `success`. `tests/e2e/conversation-receipts-scroll.spec.ts` ("a settled tool group shows
+  every tally instead of clipping them") failed before the width change (tool names clipped by
+  111 px at 1600 px).
+- **Files changed**: `package.json`, `apps/desktop/package.json`, `package-lock.json`,
+  `apps/desktop/renderer/src/shell/ConversationStreamV2.tsx`,
+  `apps/desktop/electron/test/kodax-runtime-compat.test.ts`, `tests/e2e/sdk-provider-fixture.ts`,
+  `tests/e2e/nested-tool-call.spec.ts`, `tests/e2e/conversation-receipts-scroll.spec.ts`.
+
+## Issue 256 — Closing the transcript search can leave macOS at the top of the live view instead of the newest messages
+
+- **Priority**: Medium (the visible "Return to newest messages" button recovers; observed on macOS only).
+- **Status**: ready — root cause traced on the macOS runner; the fix is not part of 0.1.47-rc.2, 0.1.47-rc.4 or 0.1.47-rc.5.
+- **Introduced**: first seen in the packaged macOS ARM acceptance of Space 0.1.47-rc.2 (SDK 0.7.97-rc.2); the
+  same acceptance passed on the same runner image for 0.1.47-beta.1 through rc.1.
+- **Created**: 2026-11-24.
+- **Original problem**: after a saved-history search locates results outside the live window and the reader
+  returns to the results, pressing Escape to close the search can leave the transcript at the top of the
+  live view ("Browse history messages" above its first rows) with "Return to newest messages" shown,
+  instead of returning to the newest messages where the search started.
+- **Reproduction**: `tests/e2e/sdk-history-navigation.spec.ts:309` "saved history search locates a question
+  outside the live window and restores the selected result" against the packaged app on GitHub's
+  `macos-latest` runner (macos-26-arm64, image 20261117.0516.1). Release run 45299294645 failed it on all
+  three attempts of the first macOS ARM acceptance job and on the first attempt of that job's re-run; it
+  passed on the re-run's retry (31 passed, 1 flaky). Windows, macOS Intel and Ubuntu passed all 32 cases
+  without a retry in the same run, as did the four source E2E shards. The assertion is
+  `expect(stream).toContainText('HISTORY_ANSWER_259')` after Escape; the captured page shows the mounted
+  rows `HISTORY_ANSWER_220`–`HISTORY_QUESTION_222` under the browse button.
+- **Context**: not reproduced locally on Windows against the packaged 0.1.47-rc.2 build, neither with the
+  1024×677 viewport of the macOS runner (24 runs) nor with 4×, 8× and 20× CPU throttling; a frame trace there
+  shows the live window mounting its first rows for one frame after the restore and the view returning to
+  the bottom on the next frame. The rc.2 renderer changes do not touch the search, scroll or windowing
+  paths (`closeSearch`, `returnFromLocatedSearch` and `useTranscriptWindow` are unchanged since rc.1), so
+  the trigger is not identified; the timing of the Host's live-view updates after `located.restore()` and
+  macOS scroll behaviour are candidates.
+- **Root cause** (three instrumented runs of the case on that runner, 52 repeats, 17 failures:
+  [45310778094](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/45310778094),
+  [45313727077](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/45313727077),
+  [45317430572](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/45317430572), branch
+  `diag/rc2-macos-search-return`): when a Session opens, the newest rows are mounted while the scroller is
+  still at the top, and the follow to the bottom runs in a later animation frame. On the loaded macOS runner
+  that frame comes 300–650 ms late, and the case presses Ctrl+F before it. `rememberScrollSnapshot` then
+  records `scrollTop` 0 with `atBottom: false`. The transcript does reach the bottom during the locate and
+  return steps, but `closeSearch` restores the position captured at Ctrl+F: the anchor row is no longer
+  mounted, so `restoreScrollSnapshot` falls back to the scroll ratio 0 and writes `scrollTop` 0. The
+  assertion before Ctrl+F only requires the newest message to be in the DOM, which windowing satisfies
+  before the reader is at the bottom. Nothing in the browser scrolls: every jump is an application write
+  (`ConversationStreamV2.tsx` `restoreScrollSnapshot` and `restoreViewportScrollAnchor`). The search, scroll
+  and windowing code is unchanged since rc.1, whose single run on the same image passed; whether rc.1 is
+  merely luckier there is not established. Not reproduced on Windows in 24 local runs against the packaged
+  build, including the macOS viewport and 4×–20× CPU throttling.
+- **Missing information**: a manual check on an Intel Mac (its single acceptance run passed).
+- **Proposed solution**: the spec waits until the scroller is at the bottom before pressing Ctrl+F;
+  separately, `closeSearch` should not restore a position captured before the
+  transcript's first follow when the reader is at the bottom when the search closes. Until then,
+  "Return to newest messages" brings the transcript back.
+
+## Issue 257 — Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it
+
+- **Priority**: High (no Coder at all on the affected machine; the only recovery is outside Space).
+- **Status**: resolved in 0.1.47-rc.4 — the Space failure hint and the SDK provisioning change of 0.7.97-rc.3
+  (SDK Issue 443) ship together; the security-software cause is not yet confirmed by the customer.
+- **Introduced**: observed on Space 0.1.47-beta.4 and again on 0.1.47-rc.2 (SDK 0.7.97-rc.2), one Windows
+  customer; the first affected version is unknown (the provisioning path predates beta.4).
+- **Created**: 2026-11-25.
+- **Original problem**: Space shows "本地 Coder 服务启动失败", and creating a conversation fails with
+  `HANDLER_ERROR: [session.create] ... Automatic startup retries paused`. On rc.2 the failure details read
+  `Runtime daemon launch failed: A compatible KodaX shellSandbox native artifact is unavailable. <path>
+Space\resources\app.asar.unpacked\node_modules\@kodax-ai\kodax\dist\native\win32-x64\manifest.json:
+ENOENT: no such file or directory, lstat '<path>'`. The customer's install folder does contain
+  `dist\native\win32-x64\kodax-windows-sandbox.exe` (1,310 KB), `kodax-windows-text-transaction.node`
+  and `manifest.json`, so the shipped artifact is present.
+- **Code trace** (SDK 0.7.97-rc.2, `dist/chunks/chunk-ANP6V6ZO.js`): the Windows daemon launch requires the
+  native Job supervisor (Issue 246). `resolveWindowsNativeArtifact` finds the shipped exe under
+  `app.asar.unpacked`, then looks for a protected copy in
+  `%LOCALAPPDATA%\KodaXNativeArtifactsV3\v2\win32-x64\shellSandbox\<scope>\<sha256>\`. When there is none,
+  `provisionProtectedArtifact` starts `powershell.exe -ExecutionPolicy Bypass -EncodedCommand` with the
+  `provision` script from `dist/windows-native-scripts.json`; the script writes the exe, sets its ACL,
+  verifies the hash, prints the path and exits 0. Node then `lstat`s that path and gets ENOENT. The
+  resulting `RuntimeDaemonStartupError` (`child_exit`) is retryable, so after three attempts
+  `RuntimeHostAdapter` pauses automatic retries and foreground calls fail with the message above. The
+  `<path>` in the reason is `sanitizeDiagnosticError` hiding the cache path.
+- **Root cause** (hypothesis, consistent with the evidence; confirmation pending): a PowerShell process
+  started with `-ExecutionPolicy Bypass -EncodedCommand` that writes an unsigned PE into `%LOCALAPPDATA%`
+  matches common dropper heuristics. Security software lets the script finish, then removes or quarantines
+  the new file before Node checks it. No SDK or Space code runs between the script's exit and the `lstat`.
+- **Why two copies**: the install folder is user-writable (NSIS `perMachine: false`) and the app is
+  unsigned, so the SDK runs only a hash-verified copy whose ACL allows the sandbox account to read it and
+  denies other writers. The daemon also outlives Space (upgrades, Portable runs from `%TEMP%`, a `kodax`
+  CLI sharing the Host), so it cannot run from the install folder. The copy is needed; the way it is
+  written is the problem.
+- **Space mitigation (released in 0.1.47-rc.4)**: when the startup failure reason contains
+  "native artifact", the failure banner adds a line naming security software and telling the user to
+  trust the install folder and `%LOCALAPPDATA%\KodaXNativeArtifactsV3` (or restore the file from
+  quarantine) and then press Retry startup.
+  - Files changed: `apps/desktop/renderer/src/shell/RuntimeStartupStatus.tsx`,
+    `apps/desktop/renderer/src/i18n/messages.ts` (`runtime.startup.nativeArtifactBlocked`, en and zh).
+  - Tests: `RuntimeStartupStatus.test.ts` renders the customer's reason and expects the hint; a generic
+    failure shows no hint.
+- **SDK request** (sent to the SDK team, 2026-11-25): stop provisioning native artifacts through PowerShell.
+  Add a `__provision-artifact` subcommand to `kodax-windows-sandbox.exe` (the shipped, hash-checked binary
+  copies itself), or do the copy in Node, keeping every current guarantee: content-addressed path, the
+  same ACL shape, no reparse points, anchor check, hash before and after, CreateNew then Move, safe
+  concurrent provisioning, `FileShare.Read|Delete`, fail closed. Review the `control` and `asrtBroker`
+  scripts, which use the same pattern. Report a specific reason such as
+  `native_artifact_removed_after_provision` and do not spend automatic retries on it. Acceptance: no
+  `powershell.exe` on the cold-start path; upgrade from an existing V3 cache works; checked with Defender
+  (including ASR rules) and, if possible, 360 and Huorong.
+- **Customer checks requested**: whether
+  `%LOCALAPPDATA%\KodaXNativeArtifactsV3\v2\win32-x64\shellSandbox\` exists without the exe; which security
+  product is installed and whether its quarantine or log lists `kodax-windows-sandbox.exe`; whether
+  trusting both folders and pressing Retry startup fixes it.
+- **Workaround**: trust the install folder and `%LOCALAPPDATA%\KodaXNativeArtifactsV3` in the security
+  software (or restore the quarantined file), then Retry startup.
+- **SDK fix** (0.7.97-rc.3, SDK Issue 443): the shipped, hash-checked `kodax-windows-sandbox.exe`
+  provisions its own protected copy and the `provision` and `control` PowerShell scripts are gone. If the
+  copy still vanishes right after it is written, startup fails with
+  `[native_artifact_removed_after_provision] KodaX native artifact <path> disappeared right after it was
+  written; security software ... likely quarantined it`, reason `native_artifact_removed_after_provision`,
+  `retryable: false`, so `RuntimeHostAdapter` does not spend automatic retries on it. That text still
+  contains "native artifact", so the Space hint shows for it too (covered by `RuntimeStartupStatus.test.ts`).
+- **Remaining work**: verify on a machine with the customer's security product with Space on SDK rc.4.
+
+## Issue 258 — Windows sandbox setup froze the window and failed when the UAC prompt was approved late
+
+- **Priority**: High (setup left Space not responding for minutes, and a prompt approved after
+  15–60 seconds failed the setup).
+- **Status**: Resolved in 0.1.47-rc.4 — setup runs in a separate process and SDK `0.7.97-rc.4`
+  (SDK Issue 448) asks for UAC once and waits up to 10 minutes; real-UAC acceptance on the customer
+  machine is pending.
+- **Introduced**: the setup action has run inside Electron main since F143 (v0.1.35); the
+  late-approval failure and the triple consent prompt come from SDK sandbox setups before
+  `0.7.97-rc.4`. The first affected Space version was not recorded.
+- **Created**: 2026-11-28.
+- **Original problem**: after the UAC prompt, setup kept running in the main process for minutes, so
+  the window stopped responding; closing it left the setup half done. The setup failed when the UAC
+  prompt only flashed in the taskbar and the user approved it after 15–60 seconds, and replacing an
+  old sandbox account asked for consent three times. A failure showed the raw SDK error.
+- **Resolution (2026-11-28, `d0f697fc`)**:
+  - Setup runs in a child process (`apps/desktop/electron/kodax/sandbox-setup-process.ts`; the
+    90-minute cap is a safety net), so the window keeps responding.
+  - The SDK's stable setup `code` maps to a bounded, localized `lastOperation.reason`; the raw error
+    and the SDK warnings go to the diagnostics log.
+  - `onProgress` phases reach the renderer on the new `sandbox.setupProgress` push channel, and
+    `setup.interrupted` is flagged from `[windows_setup_interrupted]`.
+  - A launch card offers setup on Windows ("Set up now", "Later", or "Finish setup" after an
+    interrupted setup) and shows the elapsed time, the phase and the reason when setup does not
+    finish.
+  - Files changed: `apps/desktop/electron/ipc/sandbox.ts`,
+    `apps/desktop/electron/kodax/sandbox-controller.ts`,
+    `apps/desktop/electron/kodax/sandbox-setup-process.ts`,
+    `apps/desktop/electron/kodax/space-manual-topics.ts`,
+    `apps/desktop/renderer/src/features/settings/SandboxSetupCard.tsx`, `SettingsModal.tsx`,
+    `apps/desktop/renderer/src/store/sandboxSetupStore.ts`,
+    `apps/desktop/renderer/src/shell/Shell.tsx`, `apps/desktop/renderer/src/i18n/messages.ts`,
+    `packages/space-ipc-schema/src/channels/sandbox.ts`, `channels/index.ts`, `package.json`,
+    `package-lock.json`.
+  - Tests added: `apps/desktop/electron/test/sandbox-setup-process.test.ts`, five cases in
+    `sandbox-controller.test.ts`, `apps/desktop/renderer/src/features/settings/SandboxSetupCard.test.ts`
+    (helpers and store) and `packages/space-ipc-schema/test/sandbox.test.ts`.
+- **Verification**: unit tests cover the child-process protocol, the code-to-reason mapping, the
+  single setup call, phase forwarding, the interrupted flag and the store. No Playwright spec
+  renders the card; `tests/e2e/fixtures.ts` sets the "Later" key for every launch, so the e2e suite
+  does not exercise it. Manual cases: the
+  [F143 v0.1.47 guide](test-guides/FEATURE_143_v0.1.47_TEST_GUIDE.md).
+- **Remaining work**: real-UAC acceptance on a machine with the customer's security software (the
+  SDK changelog lists it as pending). Known polish: the settings confirm dialog still says Windows
+  "may" show a UAC prompt while the setup notice says it shows one; `elevation_cancelled` and
+  `setup_failed` fall to the generic "incomplete" reason; a few sandbox diagnostics are
+  English-only in the zh-CN UI; the launch offer never returns after "Later", even when a later
+  upgrade needs setup again (Settings remains the entry).
+
+## Issue 259 — Windows: switching a Provider to the environment source can fail with "OAuth credential storage failed" under load
+
+- **Priority**: Medium (the card reports the failure and the action can be retried; seen once in
+  eight CI runs and reproduced locally only with every core busy).
+- **Status**: In Progress — reproduced locally. The SDK file credential store reports every
+  unexpected error as `storage_failed`, so the failing step is not yet identified.
+- **Introduced**: unknown. First seen in the candidate CI of Space 0.1.47-rc.4 (SDK
+  `0.7.97-rc.4`); the same case passed on its first attempt in the seven earlier runs.
+- **Created**: 2026-11-28.
+- **Original problem**: in Settings → Models & providers, clicking "Use environment:
+  ANTHROPIC_API_KEY" shortly after a key was saved can fail. The card shows
+  `[provider.useEnvironment] handler threw: OAuth credential storage failed.` and the source
+  stays at both values.
+- **Reproduction**:
+  - GitHub: [ci run 46097598306](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/46097598306),
+    attempt 1, `windows-latest / E2E shard 1/2`. `tests/e2e/provider-file-credentials.spec.ts:36`
+    failed all three attempts in that run; the two other cases of the same file passed right
+    after. The re-run of that job (attempt 2) passed the case on its first attempt.
+  - Local Windows, 24 logical cores: without load the case passed 10 of 10. With one busy loop
+    per core and the CI timeouts (`CI=1`), 8 of 10 passed, 1 passed on retry and 1 failed all
+    three attempts with the same card error.
+  - A probe that drives the SDK store directly (`createFileProviderCredentialStore` on a
+    temporary `auth.json`, save then switch, 40 rounds under the same load) did not fail in 80
+    writes; `powershell.exe` took about 230 ms per start there, far below its 10-second budget.
+- **Code trace** (SDK `0.7.97-rc.4`, `dist/chunks/chunk-MPS3IGYU.js`,
+  `createFileProviderCredentialStore`): a write takes a `proper-lockfile` lock on `auth.json`
+  (300 retries 100 ms apart), reads and validates the document, writes a temporary file under
+  `auth.json.staging`, protects the staging directory and the temporary file with
+  `powershell.exe` (10-second timeout each) and renames the temporary file over `auth.json`.
+  Every unexpected error on this path — lock, read, rename, unlock — becomes
+  `OAuthCredentialError("storage_failed")`, rendered as "OAuth credential storage failed."
+  although the store is shared by API keys and OAuth sessions. In a real Session the same
+  `auth.json` is also opened by the Runtime client identity
+  (`apps/desktop/electron/kodax/runtime/runtime-client-secret-file.ts`) and by the shared Host.
+- **Missing information**: the underlying error code. The IPC wrapper returns only
+  `error.message` for a thrown handler and logs nothing.
+- **Proposed solution**: have the SDK keep the cause on the error or send it to its diagnostic
+  sink, and retry transient sharing violations and lock errors inside the transaction; log the
+  handler failure with its `code` in Space. Until then, a CI run that fails this case alone can
+  re-run the failed job.
+- **Not changed by**: the release-preparation commits `0cda9314` and `c373e7e8`, which touch
+  documents, versions and manual text only.
+
 ## Summary
 
-- Total: 31
+- Total: 36
 - Open: 2
-- Ready: 4
-- In Progress: 11
-- Resolved, awaiting release or verification: 12
+- Ready: 5
+- In Progress: 12
+- Resolved, awaiting release or verification: 15
 - Other (partially fixed / under investigation): 2
-- High: 15
-- Medium: 14
+- High: 17
+- Medium: 17
 - Low: 2
 - Next ready to resolve: 222
 - Archived (resolved and delivered): see [ISSUES_ARCHIVED.md](ISSUES_ARCHIVED.md)
+
+## Issue 260 — The composer can stop accepting typing and deletion
+
+- **Priority**: High (the composer is the only input; the user cannot write or clear a draft).
+- **Status**: Resolved in 0.1.47-rc.5; customer confirmation pending.
+- **Introduced**: with the Lexical composer, whose `onError` rethrew every editor error.
+- **Created**: 2026-11-28. Reported on Space 0.1.47-rc.2 on Windows: the composer took no typing
+  and no Backspace. The composer code is the same in rc.4.
+- **Root cause** (Lexical `0.53.0`, `src/LexicalUpdates.ts`, `$beginUpdate`): when an update
+  throws, Lexical first calls `editor._onError(error)` and only then restores the last committed
+  state (`_pendingEditorState = currentEditorState`, clears the dirty sets and commits). Space's
+  `onError` rethrew, so the restore never ran: the failed pending state stayed in place, every
+  later update (each keystroke, Backspace, paste) started from it and failed again. Only a remount
+  (switching project, reloading) recovered. Renderer errors were not recorded, so the diagnostics
+  log of the incident shows nothing. The first failing update is not known; any Lexical invariant
+  in an update can start it.
+- **Reproduction**: `apps/desktop/renderer/src/shell/ComposerEditor.test.ts`, "composer recovers
+  from a failed update": one update leaves the selection on a missing node; before the fix the
+  next typed character never reached the draft.
+- **Fix**: `ComposerEditor.tsx` `onError` reports the error to the diagnostics log
+  (`composer.update_failed`, level `error`) and returns, so Lexical restores the committed state
+  and the next keystroke works. A future occurrence now leaves the failing invariant in
+  `space-main.jsonl`.
+- **Related input faults found in the same audit** (both reproduced in Chromium; neither locks
+  the composer until a remount):
+  - An IME composition that ends while the composer is read-only (a send starts) or while the
+    draft is replaced leaves Lexical's composition key set. Lexical and `handleEditorKey` then
+    ignore every key, so Enter adds a newline instead of sending, and a hidden U+200B enters the
+    draft. `handleEditorKey` now clears a composition key the browser no longer reports.
+  - Restoring a saved draft (for example after a failed send) left the focused composer with no
+    selection: no caret, and typing landed at the start. `useExternalDraft` now places the caret
+    at the end when the composer has focus.
+  - `/delete`, `/fork` and `/rewind` call IPC with no timeout and keep the composer read-only
+    while waiting; a Host that never replies would hold it read-only with the busy indicator
+    shown. Not changed.
+
+## Issue 261 — Attached files show model-only context and a raw link in the transcript
+
+- **Priority**: Medium (no data loss; the query bubble and title are hard to read).
+- **Status**: Resolved in 0.1.47-rc.5.
+- **Introduced**: the Coder daemon adoption (`2e360736`, KodaX 0.7.97-alpha.3). The daemon has
+  no separate overlay input, so `real-session.ts` sends `prompt + "\n\n" + overlay` as the input
+  text and the SDK stores it as the user message.
+- **Created**: 2026-11-28, from a user screenshot on 0.1.47-rc.4.
+- **Original problem**:
+  - An attached file adds `Attached local paths are exact absolute paths...<attached_paths>[...]
+</attached_paths>` to the input. The query bubble showed it after "Expand", and the
+    collapse toggle appeared only because of it.
+  - The file chip showed no icon: the global button sheen draws on `button::before`, which is
+    also where the composer token draws its icon.
+  - A long name was cut at the end, so `KodaX功能展示-法律实务案例集-脱敏版....` lost `.pptx`.
+  - The automatic session title kept the Markdown link text `[name](<file:///...>)`.
+- **Fix**:
+  - `attachment-path-overlay.ts` `stripAttachmentPathOverlay` removes the trailing overlay; the
+    history projection (`extractUserText`) and the delivered-input event (`runtimeInputText`)
+    apply it, so restored and live user messages match what was typed. The model still receives
+    the overlay. Sessions saved earlier are cleaned when they load.
+  - The transcript file chip opts out of the button sheen, gets a tinted background, and
+    truncates its stem before the extension.
+  - New automatic titles use the file name. Titles created earlier keep their text until
+    renamed.
+
+## Issue 262 — "Preparing session" keeps flashing after a long Run finishes
+
+- **Priority**: High (every session reconnects in a loop until the daemon restarts).
+- **Status**: Fixed in 0.1.47-rc.5 with KodaX `0.7.97-rc.6`.
+- **Created**: 2026-11-28, from a user screenshot on 0.1.47-rc.4 (session `01a221d8-…`, a long
+  AMA script-mode PPT Run of 20 minutes with rendered page images).
+- **Cause**:
+  - `run.await` returns `RuntimeRunResult.result: KodaXResult`. Its `runtimeSessionSnapshot`
+    copies every extension record of the Session, not only this Run's
+    (`snapshotRuntimeSessionState` with `extensionRecordsDirty`). This AMA script-mode Session had
+    991 `kodax.script` records totalling 12.25 MiB, 48% of it inline `data:image/...;base64`
+    `create_artifact` inputs stored twice per call. The response exceeded the transport's 8 MiB
+    frame limit; messages alone (about 2.4 MB) would not have.
+  - The client treats an oversized frame as `invalid_frame` and closes the whole shared
+    connection, so every pending request fails and every Session shows "Preparing session".
+  - `awaitRunResultAcrossReconnects` reconnects, calls `runs.get`, and awaits the same runId
+    again. The daemon still holds that result in memory and sends it again, so the cycle repeats
+    until the daemon restarts.
+  - Evidence: `space-main.jsonl` at 12:33:07 shows the first "frame exceeds the 8388608-byte
+    limit" 0.3 s after the Run's `status.json` became terminal, followed by the same error on
+    every inspection for about six minutes. After the daemon restarted, the Session's
+    `session.view` measured 256 KB and `run.get` 3 KB.
+- **Fix in Space**: when `runs.await` fails because the result is too large and `runs.get`
+  already has a terminal fact, the Run settles from that status (phase and terminal are all
+  Space reads) instead of awaiting the result again. KodaX `0.7.97-rc.6` reports this as
+  `response_too_large` and keeps the connection, so nothing reconnects. An older Host closes the
+  connection (`invalid_frame`); Space then settles after one reconnect.
+- **SDK fix** (`0.7.97-rc.6`, SDK Issues 453/454, ADR-089): a Run result leaves out
+  `runtimeSessionSnapshot`, which the Host already saves in the Session; a daemon response over
+  8 MiB fails only that request with `response_too_large` (`data: { method, bytes, limit,
+  fields }`); script call records keep a hash in place of an inline base64 image.
+

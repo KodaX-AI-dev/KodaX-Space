@@ -1,5 +1,6 @@
 import { projectExtensionHealth } from './runtime/runtime-extension-health.js';
 import { repoIntelSessionFields } from './repo-intel-gate.js';
+import { stripAttachmentPathOverlay } from './attachment-path-overlay.js';
 import {
   captureProductInput,
   takeBackProductInput,
@@ -34,6 +35,7 @@ import type {
   RuntimeIntegrationHealth,
   RuntimeOwnerPolicyState,
   RuntimeOwnerState,
+  RuntimeRecoverSessionInput,
   RuntimeRewindSessionInput,
   RuntimeRunHandle,
   RuntimeRunResult,
@@ -351,7 +353,7 @@ function runtimeInputText(value: unknown): string | undefined {
     )
     .map((item) => item.text as string)
     .join('\n');
-  return text.trim() === '' ? undefined : text;
+  return text.trim() === '' ? undefined : stripAttachmentPathOverlay(text);
 }
 
 const MAX_RUNTIME_PROMPT_EVENT_TEXT = 262_144;
@@ -2133,6 +2135,34 @@ function isRunRecoveryInitializationFailure(error: unknown): boolean {
 
 function isReconnectableRunTransportLoss(error: unknown): boolean {
   return isRuntimeDaemonDisconnectFailure(error) && error.reconnectable;
+}
+
+/** SDK rc.6: the daemon failed only this oversized response; the connection stays up. */
+function isResponseTooLarge(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    'code' in error &&
+    error.code === 'response_too_large'
+  );
+}
+
+/**
+ * A Run result too large for one frame settles from the small status instead of awaiting again:
+ * Space reads only the phase and terminal fact. rc.6 rejects just the response
+ * (`response_too_large`); an older Host disconnects the shared transport (`invalid_frame`) and
+ * keeps the result in memory, so awaiting it again would disconnect every reconnect.
+ */
+function settledRunFromStatus(
+  failure: unknown,
+  status: RuntimeRunStatus,
+): RuntimeRunResult | undefined {
+  const oversized =
+    isResponseTooLarge(failure) ||
+    (isRuntimeDaemonDisconnectFailure(failure) && failure.code === 'invalid_frame');
+  if (!oversized || !status.terminal) return;
+  const { runId, sessionId, phase, terminal } = status;
+  return { runId, sessionId, phase, terminal };
 }
 
 export class RuntimeHostAdapter {
@@ -4349,6 +4379,15 @@ export class RuntimeHostAdapter {
         );
       });
     if (result !== null) invalidatePersistedSessionCache(result.id);
+    return result;
+  }
+
+  /** Runtime-owned recovery: a new Session seeded from a summary; the source stays unchanged. */
+  async recoverSession(input: RuntimeRecoverSessionInput) {
+    const runtime = await this.requireRuntime();
+    await this.assertHostSession(runtime, input.sessionId);
+    const result = await runtime.sessions.recover(input);
+    invalidatePersistedSessionCache(result.id);
     return result;
   }
 
@@ -7563,6 +7602,14 @@ export class RuntimeHostAdapter {
       failure = error;
     }
     for (;;) {
+      if (isResponseTooLarge(failure)) {
+        const settled = settledRunFromStatus(
+          failure,
+          await this.exactRunStatus(runtime, sessionId, runId),
+        );
+        if (settled) return settled;
+        throw failure;
+      }
       if (!isReconnectableRunTransportLoss(failure)) throw failure;
       const disconnectFailure = failure;
       try {
@@ -7578,10 +7625,9 @@ export class RuntimeHostAdapter {
         continue;
       }
       try {
-        const status = await runtime.runs.get(runId);
-        if (status.runId !== runId || status.sessionId !== sessionId) {
-          throw new Error('Coder daemon returned a recovered Run with a different identity.');
-        }
+        const status = await this.exactRunStatus(runtime, sessionId, runId);
+        const settled = settledRunFromStatus(disconnectFailure, status);
+        if (settled) return settled;
         if (this.runtime !== runtime || this.state !== 'ready') {
           // runs.get() described the exact admitted Run, but the attachment that answered
           // may have disconnected before we could await its terminal result. Preserve the
@@ -7601,6 +7647,18 @@ export class RuntimeHostAdapter {
         failure = error;
       }
     }
+  }
+
+  private async exactRunStatus(
+    runtime: KodaXDaemonRuntime,
+    sessionId: string,
+    runId: string,
+  ): Promise<RuntimeRunStatus> {
+    const status = await runtime.runs.get(runId);
+    if (status.runId !== runId || status.sessionId !== sessionId) {
+      throw new Error('Coder daemon returned a recovered Run with a different identity.');
+    }
+    return status;
   }
 
   /** Resume a generation boundary on a replacement Host without resubmitting any input. */

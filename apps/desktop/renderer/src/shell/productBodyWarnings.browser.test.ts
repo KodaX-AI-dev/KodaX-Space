@@ -108,6 +108,31 @@ async function openConversation(t: TestContext) {
 }
 
 test(
+  'an icon-only message action names itself in a tooltip on hover',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openConversation(t);
+    await page.evaluate('window.good=true;window.publish();window.settle()');
+    const copy = page
+      .locator('[data-msg-id="answer"]')
+      .getByRole('button', { name: 'Copy message' });
+    await copy.scrollIntoViewIfNeeded();
+    await copy.hover();
+    const tooltip = page.getByRole('tooltip');
+    await tooltip.waitFor();
+    assert.equal(await tooltip.textContent(), 'Copy message');
+    await page.mouse.move(0, 0);
+    await tooltip.waitFor({ state: 'detached' });
+    await copy.click();
+    await page.waitForFunction('window.copied === "headtail"');
+    assert.equal(await tooltip.textContent(), 'Copied');
+    await page.mouse.move(0, 0);
+    await tooltip.waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
   'collapsed reasoning stays lazy and copying a preview reads and retries the exact body',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
@@ -122,6 +147,11 @@ test(
     assert.equal(await page.evaluate('window.toasts().length'), 0);
     const retry = answer.getByRole('button', { name: 'Retry', exact: true });
     await retry.waitFor();
+    assert.doesNotMatch(
+      (await answer.locator('.conversation-message-footer').getAttribute('class')) ?? '',
+      /(^| )opacity-0( |$)/,
+      'the newest reply keeps its actions visible without hover',
+    );
     await answer.locator('.conversation-message-footer button').first().click();
     assert.equal(await page.evaluate('window.copied'), undefined);
     await page.evaluate('window.good=true');

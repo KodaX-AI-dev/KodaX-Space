@@ -1,5 +1,9 @@
 # KodaX Space 高层设计（HLD）
 
+> 2026-11-29 发布准备：版本基线更新为 Space `0.1.47-rc.5` / npm Registry `@kodax-ai/kodax@0.7.97-rc.6`（自 rc.4 的 SDK rc.4 升级，含 rc.5 与 rc.6 两个 SDK 版本）。架构变化：会话产出文件（F151）由 Electron main 的 `SessionOutputTracker`（`projects/session-output-files.ts`）在每次运行的开始与终态各做一次项目文件快照（path / size / mtime，复用项目文件遍历的忽略规则，上限 20000 个文件），比对结果按会话保存在 `<数据根>/space/session-output-files.json`，随会话删除；`ipc/push.ts` 的 `observeSessionEvents` 让 tracker 观察经校验的 `session.event`。新增只读 Invoke 通道 `session.outputFiles.list` 与推送事件 `session.outputFiles.changed`；渲染层“成果”视图的文件分组经 `OutputFileViewer` 复用 `FileViewer` 预览，工具栏的“用系统默认应用打开 / 在文件管理器中显示”走 `lib/openPath.ts` 现有的 `openFileWithSystem` / `revealPath`。被拒历史的恢复（SDK rc.5）：schema 透传 `failureDetail.historyRejected`，新增 Invoke 通道 `session.recover`（`{ sessionId } → { newSessionId, createdAt, title }`），main 调用 Runtime `sessions.recover` 并以 fork 已有的 `adoptDerivedSession` 登记派生会话，渲染层 `lib/recoverSession.ts` 切换过去；Space 从不自动恢复。SDK rc.6 的超大结果：`runtime-host-adapter.ts` 的 `runs.await` 遇到 `response_too_large` 时在同一连接上按 `runs.get` 的终态收尾，不重连；旧 Host 断连的 `invalid_frame` 分支保留（Issue 262）。自定义 Provider 配置新增可选 `imagePixelCap`（`providers/config.ts`、`user-config.ts`，schema `provider` 通道），SDK 按它和默认值缩小请求图片。打包边界（F150）：发布工作流的 build 与成品验收矩阵新增原生 `ubuntu-24.04-arm`（`build:linux:arm64`，产物目录 `linux-arm64-unpacked`），`better-sqlite3` 与 `node-pty` 在 `quay.io/pypa/manylinux_2_28_aarch64` 容器内重编译，`scripts/check-linux-glibc.mjs` 审计包内全部 ELF；arm64 客户端由 electron-updater 读取 `latest-linux-arm64.yml`，`updater.ts` 不变；`scripts/prepare-release-files.mjs` 把 arm64 的 AppImage、deb 与更新清单列为必需资产，见第 11 节与 15.2 节。SDK rc.5 / rc.6 的事实见 [能力台账](KODAX_CAPABILITY_LEDGER.md)。发布门与验证状态见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境。
+
+> 2026-11-28 发布准备：版本基线更新为 Space `0.1.47-rc.4` / npm Registry `@kodax-ai/kodax@0.7.97-rc.4`（自 rc.2 的 SDK rc.2 升级，含 rc.3 与 rc.4 两个 SDK 版本）。架构变化：Windows 命令沙箱 setup 不在 Electron main 内执行，改由 `sandbox-setup-process.ts` 拉起独立子进程（Electron 以 Node 模式运行内联 worker，导入 SDK 的 `./agent` 与 `./sandbox` 入口），主进程只串行化沙箱操作、映射失败原因并转发阶段；新增推送通道 `sandbox.setupProgress`，渲染层由 `sandboxSetupStore` 统一持有状态，设置页与启动卡片共用；卡片只提供入口（“现在设置”直接开始，“以后再说”之后不再提示，中途停止的 setup 以“完成设置”再次提供）。IPC 另新增 `shell.openFile`（文档/媒体扩展名白名单，见 [DD](DD.md)）。SDK rc.3（`mcp_call` 按注解执行、MCP 调用可取消、Windows 辅助程序不经 PowerShell、视频审阅）与 rc.4（整个 setup 只请求一次 UAC、10 分钟独立计时、稳定的 setup code 与阶段）的事实见 [能力台账](KODAX_CAPABILITY_LEDGER.md)。发布门与验证状态见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境。
+
 > 2026-11-21 发布准备：版本基线更新为 Space `0.1.47-beta.3` / npm Registry `@kodax-ai/kodax@0.7.97-beta.13`，四个 workspace 与 lockfile 统一版本。本预发布在 beta.2 之上将 SDK 精确固定到 beta.13 并要求 `actorSettlementConvergence` v3：每次 Stop 都到达最终结果，结算未持久化时 Run 以 `actor_settlement_not_persisted` 结束、失败详情带 Provider 原文 `failureDetail.detail` 行、Session 后台自愈期间拒发消息（composer 显示 `session_recovering`，Stop 提示“会话恢复中”而不再红色失败重试）；集成健康（MCP/Skills/扩展）改为每 2 秒的 Host 轻量查询，不再反复全量预检；Session ID 改用 UUIDv7，未命名会话以末 8 位标注；SA 模式退役（每个根 Run 走托管 Worker）。随发：侧栏未列出的位置也提示“需要你”的会话、新打开项目置顶、Settings 技能 ZIP 安装上限 32,768 文件且超限零写入（Issue 253）、Partner 产物文件链接按唯一最优候选打开且 `@`/文件列表跟随 `.gitignore`（`locate` 可无忽略重扫）、每个子 Agent 行显示自己的 ↑/↓ token、Run 标记稳定显示且跟随不因窗口失焦丢失。当前公共接口以 [beta.9 适配](releases/kodax-beta9-space-adaptation.md)、[beta.8 适配](releases/kodax-beta8-space-adaptation.md)与 [beta.7 适配](releases/kodax-beta7-space-adaptation.md)为准；发布门与验证状态见 [beta.3 发布记录](releases/v0.1.47-beta.3-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境，本轮不替换公开标签或安装包。beta.4 历史契约 v2 与 AGENTS.md 精确路径编辑不变。
 
 > 2026-11-08 当前工作树：Registry SDK `0.7.97-beta.3`，见 [完整适配与验收](releases/kodax-beta3-space-adaptation.md)。工作模式仅首轮 Run 接纳前选择；历史定位与整轮操作按实际 Host 能力开放；规则片段保留独立来源。以下带日期的旧版本记录保持历史语境。
@@ -11,7 +15,7 @@
 
 Coder 与 Partner 通过 RuntimeHostAdapter 使用 SDK 公开 Product 输入、observeView、历史分页/搜索、statistics 与 lifecycle 契约。当前 view 与历史窗口独立，Main/Renderer 不从普通正文 delta 或 journal/replay 重建第二份聊天。普通 Coder 草稿在首个有效输入保存后持久化；侧栏使用真实消息时间，历史空记录只读确认后隐藏。Space 手册入口为 `space_manual`，内建 `kodax_manual` 保留 SDK/CLI 机制。
 
-SDK 与 Host 分别校验 `productClient:1`、`sessionDrafts:1`、`sandboxRuntime:11`、`runtimeAutoModeGuardrail:6`、`sharedSessionSettings:2` 和 `effectiveConfig:1` 等所需契约；Host 还校验 `providerCredentialBroker:2`，不能以版本号代替能力检查。Windows native bundle 整体解包并校验 manifest hash，沙箱设置需用户显式触发；保留已有凭据、权限和退出恢复；Partner 经同一共享 Host 使用 Agent 模式、消费时业务绑定和正常 shell/write/子 Agent 能力。可选 Artifact 包尚未发布，不把底层渲染支持当成新增桌面 PPT 能力。
+SDK 与 Host 分别校验 `productClient:1`、`sessionDrafts:1`、`sandboxRuntime:11`、`runtimeAutoModeGuardrail:6`、`sharedSessionSettings:2` 和 `effectiveConfig:1` 等所需契约；Host 还校验 `providerCredentialBroker:2`，不能以版本号代替能力检查。Windows native bundle 整体解包并校验 manifest hash，沙箱设置需用户显式触发（启动卡片只提供入口，setup 在独立子进程中运行，主窗口不阻塞）；保留已有凭据、权限和退出恢复；Partner 经同一共享 Host 使用 Agent 模式、消费时业务绑定和正常 shell/write/子 Agent 能力。可选 Artifact 包尚未发布，不把底层渲染支持当成新增桌面 PPT 能力。
 
 共享 Session 目录以实际 Host 为唯一 writer；`default` / `coder` 是连接 profile，不是两个独立 writer 域。SDK 负责发现、认证和安全替换 owner。新建 Host 使用交互式生命周期；已有同安装兼容 Host 保留其 persistent/service 生命周期。Space 连接失败保持可见并自动恢复所选 SDK view，不能从本地正文文件拼造历史。
 
@@ -384,9 +388,8 @@ Skill 继续通过 KodaX public Skill API 与 Space compatibility bridge 管理�
 - UI 提供 Skill 浏览器和安装入口；目录发现/调用保持现有 public Skill bridge
 - 显式 `/<skill>` 或 query 中段 `/skill:<name>` 执行只走一次幂等 `session.send`：Renderer 沿普通发送路径原样提交用户文本与附件，不解析、重建或附带第二份 Skill 意图。Electron main 在同一 admission 内用可信 registry 识别 Skill，保留 token 后的原始参数后缀，执行启动钩子并把结构化 `skillInvocation` 交给 Runtime。Renderer 不接收展开正文、工具策略、路径或 hook 命令；忙碌 Session、未知的明确 Skill 和 fork-context Skill 均事实性拒绝，不降级成普通文本
 - 自然语言触发逻辑在 KodaX；Space 在触发后显示 `skill-active` 标签
-- F135 把 `frontend-slides` 与 `huashu-design` 作为 Space-owned plugin root 注册，并在 UI 中映射为 `builtin`。资源位于安装包 `resources/builtin-skills` 而非 `app.asar`，使 Python/Node/shell/二进制资产获得普通文件系统路径；启动注册 best-effort，单个 builtin 故障不会阻止应用启动；Coder daemon 模式下，Space-owned builtin 目录与 Runtime 目录按名称合并并由 Space builtin 优先去重
+- F135 把 `frontend-slides` 等 Space builtin 作为 Space-owned plugin root 注册，并在 UI 中映射为 `builtin`。资源位于安装包 `resources/builtin-skills` 而非 `app.asar`，使 Python/Node/shell/二进制资产获得普通文件系统路径；启动注册 best-effort，单个 builtin 故障不会阻止应用启动；Coder daemon 模式下，Space-owned builtin 目录与 Runtime 目录按名称合并并由 Space builtin 优先去重
 - builtin 来源由上游 Git revision、许可哈希、Space 补丁和逐文件 SHA-256 lock 固定；同步拒绝许可漂移、symlink、secret/dynamic shell 风险和 release 中的 `installed:` 临时 revision，package smoke 要求文件集与字节完全一致
-- `huashu-design` 依次应用 no-watermark、builtin portability、remaining-signature-removal 三个可审查补丁；分发默认不含推广水印/签名标记、指令或悬空代码，但保留上游 MIT 许可与作者信息。其可选浏览器/视频/TTS/AI-review pipeline 仍由外部依赖和凭据提供，不伪装成安装包已内嵌能力
 - 本地 `pdf`/`pptx`/`xlsx`/`docx` skill 的当前许可不允许再分发，因此不进入 Space builtin；文件预览/现有 Office writer 与是否分发同名 skill 是独立能力
 
 Space 将 plugin-root 内容标成 `builtin` 只是产品来源分类，不降低信任边界：权限、
@@ -628,19 +631,19 @@ Space → CLI:
 
 ## 11. 技术栈决策（最终）
 
-| 层          | 选择                                                                                                                  |
-| ----------- | --------------------------------------------------------------------------------------------------------------------- |
-| Shell       | **Electron 30+** ([ADR-001](ADR/ADR-001-shell-electron.md))                                                           |
-| Renderer    | **React 19 + Vite 6 + TypeScript + Zustand 5 + Tailwind + shadcn-derived UI**                                         |
-| Editor 组件 | Monaco（只读 + diff）                                                                                                 |
-| 终端组件    | xterm.js + node-pty                                                                                                   |
-| KodaX 集成  | Coder/Partner 经 Runtime facade 使用共享 Host；均不走 ACP（[v0.1.32](features/v0.1.32.md)）                           |
-| Native 加速 | 仅按 profile 引入 NAPI-RS 热路径；无已承诺 native-helper feature ([ADR-002](ADR/ADR-002-rust-integration-napi.md))    |
-| IPC schema  | zod，验证所有 renderer↔main channel                                                                                   |
-| Keychain    | `@napi-rs/keyring`（Win Credential Manager / macOS Keychain / Linux Secret Service）                                  |
-| 自动更新    | Squirrel.Mac + Squirrel.Windows                                                                                       |
-| 安装包      | NSIS (Win) + DMG/ZIP (macOS x64/arm64) + AppImage/deb (Linux x64); signing/notarization/channel trust tracked by F101 |
-| 测试        | Vitest（unit）+ Playwright for Electron（E2E）                                                                        |
+| 层          | 选择                                                                                                                                    |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Shell       | **Electron 30+** ([ADR-001](ADR/ADR-001-shell-electron.md))                                                                             |
+| Renderer    | **React 19 + Vite 6 + TypeScript + Zustand 5 + Tailwind + shadcn-derived UI**                                                           |
+| Editor 组件 | Monaco（只读 + diff）                                                                                                                   |
+| 终端组件    | xterm.js + node-pty                                                                                                                     |
+| KodaX 集成  | Coder/Partner 经 Runtime facade 使用共享 Host；均不走 ACP（[v0.1.32](features/v0.1.32.md)）                                             |
+| Native 加速 | 仅按 profile 引入 NAPI-RS 热路径；无已承诺 native-helper feature ([ADR-002](ADR/ADR-002-rust-integration-napi.md))                      |
+| IPC schema  | zod，验证所有 renderer↔main channel                                                                                                     |
+| Keychain    | `@napi-rs/keyring`（Win Credential Manager / macOS Keychain / Linux Secret Service）                                                    |
+| 自动更新    | Squirrel.Mac + Squirrel.Windows                                                                                                         |
+| 安装包      | NSIS (Win) + DMG/ZIP (macOS x64/arm64) + AppImage/deb (Linux x64/arm64, glibc 2.28); signing/notarization/channel trust tracked by F101 |
+| 测试        | Vitest（unit）+ Playwright for Electron（E2E）                                                                                          |
 
 ### 11.1 不引入
 
@@ -761,14 +764,14 @@ Space-owned stores use their declared schemas/migrators. KodaX integration files
 
 ### 15.2 平台支持
 
-| Platform      | Current release artifact | Trust/coverage note                             |
-| ------------- | ------------------------ | ----------------------------------------------- |
-| macOS arm64   | DMG + updater ZIP        | signing/notarization policy tracked by F101     |
-| macOS x64     | DMG + updater ZIP        | signing/notarization policy tracked by F101     |
-| Windows x64   | NSIS EXE                 | signing policy tracked by F101                  |
-| Windows arm64 | not currently committed  | reopen through distribution evidence            |
-| Linux x64     | AppImage + deb           | existing release/staging path; keep smoke green |
-| Linux arm64   | not currently committed  | reopen through user/platform demand             |
+| Platform      | Current release artifact | Trust/coverage note                                                                               |
+| ------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
+| macOS arm64   | DMG + updater ZIP        | signing/notarization policy tracked by F101                                                       |
+| macOS x64     | DMG + updater ZIP        | signing/notarization policy tracked by F101                                                       |
+| Windows x64   | NSIS EXE                 | signing policy tracked by F101                                                                    |
+| Windows arm64 | not currently committed  | reopen through distribution evidence                                                              |
+| Linux x64     | AppImage + deb           | existing release/staging path; keep smoke green                                                   |
+| Linux arm64   | AppImage + deb           | F150: built and accepted on the GitHub `ubuntu-24.04-arm` runner, glibc 2.28 (Anolis OS 8 target) |
 
 ### 15.3 Native dependency policy
 
