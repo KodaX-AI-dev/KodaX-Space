@@ -14,10 +14,23 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.1.47-rc.6] - 2026-11-30
+
 ### Changed
 
 - Archived tasks and projects moved from the bottom of the sidebar to a new "Archived" page in Settings (F152). The page groups them by project; an archived project is marked and lists all its tasks. You can search by project name or task title, filter by type (all, projects, tasks) and by project, open a task in the middle, unarchive, or delete or remove after confirming. An "Archived" entry, always shown left of Settings at the bottom of the sidebar, shows the count and an attention badge for archived tasks that need you, and opens the page. Archiving now shows a "View" button in its notice. Before, archived projects differed from active ones only by a lighter colour, and the expanded section header could scroll out of view.
 - The live progress line at the end of a running turn now puts its Run mark on the timeline rail, in line with the avatars and step icons, and the rail ends there. Child-agent rows below it line up with its text and no longer have their own vertical line.
+- The sidebar footer no longer clips: it drops the "KodaX Space" text, puts Archived at the start and Settings at the end, and shows only the icons (with the count and the attention mark) as soon as both labels no longer fit beside each other. The footer measures its own entries for that, because the labels need more width with the wider system fonts of Linux than with Segoe UI; the fixed sidebar width it first used left the footer clipped there. The title bar's "KodaX Space" title is larger and semibold, with "Space" in the theme's accent colour. A collapsed project's attention mark and running count no longer count pinned tasks, which show in the Pinned area; when tasks that need the user outnumber a project's first page of rows, "Show more" / "Show all" carries a mark summarising the hidden ones.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, known issues, capability ledger, builtin skill note) with this release candidate: F152 (archived projects and tasks in a Settings page, reached from the sidebar footer entry and the archive notice's "View" action), the sidebar footer that keeps its icons in a narrow sidebar, the hidden-attention marks and the title bar brand, and the live Run mark on the timeline rail. The in-app `space_manual` `sessions`, `settings`, `ui-map` and `runtime-host` topics describe them, and the version design gets sections for the Run mark and the footer; the SDK's own `kodax_manual` is never overwritten. The user manual, the F152 design and its test guide came with the feature.
+- This is a release-candidate prerelease on the rc.5 SDK; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. The manual cases of the F152 guide have not been run on the release build, and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. Qualification is tracked in the [rc.6 readiness record](docs/releases/v0.1.47-rc.6-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
 
 ## [0.1.47-rc.5] - 2026-11-29
 
