@@ -228,6 +228,158 @@ test('composer clears every line on send and maps offsets at trailing line break
   }
 });
 
+test('composer recovers from a failed update and reports it instead of locking input', async () => {
+  const script = await bundleApp(`
+      import { $getSelection } from 'lexical';
+      window.breakComposer = () => {
+        const editor = document.querySelector('[contenteditable]').__lexicalEditor;
+        try {
+          editor.update(() => {
+            // A half-applied update: the selection points at a node that is not in the state.
+            const selection = $getSelection();
+            selection.anchor.key = 'missing';
+            selection.focus.key = 'missing';
+          }, { discrete: true });
+        } catch (error) {
+          window.updateThrew = String(error);
+        }
+      };
+      function App() {
+        const [value, setValue] = useState('abc');
+        return <><ComposerEditor value={value} onChange={setValue} onSelectionChange={()=>{}}
+          placeholder="Message" onKeyDown={()=>{}} onPaste={()=>{}} />
+          <output>{value}</output></>;
+      }`);
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await page.setContent('<div id="root"></div>');
+    await page.addScriptTag({
+      content: `window.reports = [];
+        window.kodaxSpace = { invoke: async (channel, input) => {
+          window.reports.push({ channel, input });
+          return { ok: true, data: { accepted: true } };
+        } };`,
+    });
+    await page.addScriptTag({ content: script });
+    const editor = page.getByRole('textbox');
+    const outputIs = (text: string) =>
+      page.waitForFunction(
+        (value) => document.querySelector('output')?.textContent === value,
+        text,
+        {
+          timeout: 5_000,
+        },
+      );
+    await editor.focus();
+    await page.evaluate(() => (window as unknown as { breakComposer(): void }).breakComposer());
+
+    // Recovery restores the last committed selection, so place the caret only afterwards.
+    await page.keyboard.press('End');
+    await page.keyboard.type('d');
+    await outputIs('abcd');
+    await page.keyboard.press('Backspace');
+    await page.keyboard.press('Backspace');
+    await outputIs('ab');
+    const state = await page.evaluate(() => {
+      const view = window as unknown as {
+        updateThrew?: string;
+        reports: Array<{ channel: string; input: { level: string; event: string } }>;
+      };
+      return { threw: view.updateThrew, reports: view.reports };
+    });
+    assert.equal(state.threw, undefined);
+    assert.equal(state.reports.length, 1);
+    assert.equal(state.reports[0]!.channel, 'diagnostics.report');
+    assert.equal(state.reports[0]!.input.level, 'error');
+    assert.equal(state.reports[0]!.input.event, 'composer.update_failed');
+  } finally {
+    await browser.close();
+  }
+});
+
+const HOOKED_APP = `
+  window.keys = [];
+  function App() {
+    const [value, setValue] = useState('');
+    const [readOnly, setReadOnly] = useState(false);
+    window.setDraft = setValue;
+    window.setReadOnly = setReadOnly;
+    return <><ComposerEditor value={value} onChange={setValue} onSelectionChange={()=>{}}
+      placeholder="Message" readOnly={readOnly} onPaste={()=>{}}
+      onKeyDown={(event)=>{window.keys.push(event.key); if(event.key==='Enter') event.preventDefault();}} />
+      <output>{value}</output></>;
+  }`;
+
+type HookedWindow = {
+  keys: string[];
+  setDraft(value: string): void;
+  setReadOnly(value: boolean): void;
+};
+
+async function openHookedComposer(page: Page): Promise<void> {
+  await page.setContent('<div id="root"></div>');
+  await page.addScriptTag({ content: await bundleApp(HOOKED_APP) });
+  await page.getByRole('textbox').focus();
+}
+
+function outputIs(page: Page, text: string) {
+  return page.waitForFunction(
+    (value) => document.querySelector('output')?.textContent === value,
+    text,
+    { timeout: 5_000 },
+  );
+}
+
+test('restoring a saved draft into the focused composer keeps a caret for typing', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await openHookedComposer(page);
+    await page.keyboard.type('hello');
+    // A failed send clears the draft and then puts the same text back while focus stays here.
+    await page.evaluate(() => (window as unknown as HookedWindow).setDraft(''));
+    await outputIs(page, '');
+    await page.evaluate(() => (window as unknown as HookedWindow).setDraft('hello'));
+    await outputIs(page, 'hello');
+    await page.keyboard.type('!');
+    await outputIs(page, 'hello!');
+    await page.keyboard.press('Backspace');
+    await outputIs(page, 'hello');
+  } finally {
+    await browser.close();
+  }
+});
+
+test('a composition the editor never saw end does not swallow keys or leave hidden characters', async () => {
+  const browser = await chromium.launch({ headless: true });
+  try {
+    const page = await browser.newPage();
+    await openHookedComposer(page);
+    const cdp = await page.context().newCDPSession(page);
+    await page.keyboard.type('ab');
+    await cdp.send('Input.imeSetComposition', { text: 'ni', selectionStart: 2, selectionEnd: 2 });
+    // The composer turns read-only mid-composition (a send starts), so Lexical drops compositionend.
+    await page.evaluate(() => (window as unknown as HookedWindow).setReadOnly(true));
+    await page.waitForSelector('[contenteditable="false"]');
+    await page.evaluate(() => (window as unknown as HookedWindow).setReadOnly(false));
+    await page.waitForSelector('[contenteditable="true"]');
+    await page.getByRole('textbox').focus();
+    await page.keyboard.press('End');
+    await page.keyboard.type('x');
+    await page.keyboard.press('Enter');
+    const state = await page.evaluate(() => ({
+      keys: (window as unknown as HookedWindow).keys,
+      value: document.querySelector('output')?.textContent ?? '',
+    }));
+    assert.ok(state.keys.includes('Enter'), JSON.stringify(state));
+    assert.ok(!state.value.includes('​'), JSON.stringify(state));
+    assert.ok(state.value.endsWith('x'), JSON.stringify(state));
+  } finally {
+    await browser.close();
+  }
+});
+
 async function recordCoverage(page: Page): Promise<void> {
   const entries = await page.coverage.stopJSCoverage();
   const report: Record<string, number> = {};

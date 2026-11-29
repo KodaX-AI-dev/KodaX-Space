@@ -94,11 +94,21 @@ test('a model switch names both models, with providers only when they differ', (
   assert.match(crossProvider, /anthropic · provider default/);
 });
 
-test('the SDK auto-compaction line becomes a localized compaction marker', () => {
-  const markup = render(<SdkNoticeMarker icon="✨" text="Context auto-compacted (was ~180k tokens)" />);
+test('the SDK auto-compaction line says the next request was compacted before sending', () => {
+  const markup = render(
+    <SdkNoticeMarker icon="✨" text="Context auto-compacted (was ~413k tokens, now ~119k)" />,
+  );
   assert.match(markup, /data-notice-variant="compaction"/);
   assert.match(markup, /Context auto-compacted/);
-  assert.match(markup, /was ~180k tokens/);
+  assert.match(markup, /next request ~413k tokens, compacted to ~119k before sending/);
+  assert.match(markup, /title="After the latest tool results[^"]*~413k tokens[^"]*to ~119k tokens/);
+});
+
+test('an older SDK auto-compaction line without the size after still reads as before sending', () => {
+  const markup = render(<SdkNoticeMarker icon="✨" text="Context auto-compacted (was ~180k tokens)" />);
+  assert.match(markup, /data-notice-variant="compaction"/);
+  assert.match(markup, /next request ~180k tokens, compacted before sending/);
+  assert.doesNotMatch(markup, /compacted to ~/);
 });
 
 test('only short single-line SDK status notices with a known icon become markers', () => {

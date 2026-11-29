@@ -972,6 +972,15 @@ test('ensureTitle: collapses whitespace / newlines into single spaces', () => {
   assert.equal(kodaxHost.get(sessionId)?.title, 'hello world foo');
 });
 
+test('ensureTitle: an attached file link reads as its file name', () => {
+  const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
+  kodaxHost.ensureTitle(
+    sessionId,
+    'Restyle\n\n[deck \\[v2\\].pptx](<file:///D:/Work/deck%20%5Bv2%5D.pptx>)',
+  );
+  assert.equal(kodaxHost.get(sessionId)?.title, 'Restyle deck [v2].pptx');
+});
+
 test('ensureTitle: empty/whitespace-only prompt yields "Untitled"', () => {
   const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
   kodaxHost.ensureTitle(sessionId, '   \n\t   ');

@@ -51,9 +51,12 @@ Last Updated: 2026-11-28
 | 254 | Medium   | Deferred to the next major version                                                                           | During a Run, browsing older history can show a message twice, hide it briefly or place it out of order                                                                                     | KodaX 0.7.97 history pages / product view; Space 0.1.47                                                    | 2026-11-21 |
 | 255 | Medium   | Resolved in 0.1.47-rc.1                                                                                      | A finished task still shows tool cards as running, and the settled tool-group chip clips its tallies                                                                                        | SDK 0.7.97 extension nested tool calls; Space 0.1.30 receipt width cap                                     | 2026-11-22 |
 | 256 | Medium   | ready - root cause traced on the macOS runner; fix not in 0.1.47-rc.4                                        | Closing the transcript search can leave macOS at the top of the live view instead of the newest messages                                                                                    | Space 0.1.47-rc.2 packaged macOS ARM acceptance; not seen through rc.1                                     | 2026-11-24 |
-| 257 | High     | Resolved in 0.1.47-rc.4; confirmation on the customer's security software pending                             | Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it                                                                    | Observed on Space 0.1.47-beta.4 and 0.1.47-rc.2 (SDK 0.7.97-rc.2), Windows; first affected version unknown | 2026-11-25 |
-| 258 | High     | Resolved in 0.1.47-rc.4; real-UAC acceptance on the customer machine pending                                   | Windows sandbox setup froze the window and failed when the UAC prompt was approved late                                                                                                      | Setup in Electron main since F143 (v0.1.35); SDK setups before 0.7.97-rc.4 (SDK Issue 448)                   | 2026-11-28 |
-| 259 | Medium   | In Progress - reproduced locally under load; the SDK reports only `storage_failed`                              | Windows: switching a Provider to the environment source can fail with "OAuth credential storage failed" under load                                                          | First seen in the 0.1.47-rc.4 candidate CI (SDK 0.7.97-rc.4); first affected version unknown                | 2026-11-28 |
+| 257 | High     | Resolved in 0.1.47-rc.4; confirmation on the customer's security software pending                            | Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it                                                                    | Observed on Space 0.1.47-beta.4 and 0.1.47-rc.2 (SDK 0.7.97-rc.2), Windows; first affected version unknown | 2026-11-25 |
+| 258 | High     | Resolved in 0.1.47-rc.4; real-UAC acceptance on the customer machine pending                                 | Windows sandbox setup froze the window and failed when the UAC prompt was approved late                                                                                                     | Setup in Electron main since F143 (v0.1.35); SDK setups before 0.7.97-rc.4 (SDK Issue 448)                 | 2026-11-28 |
+| 259 | Medium   | In Progress - reproduced locally under load; the SDK reports only `storage_failed`                           | Windows: switching a Provider to the environment source can fail with "OAuth credential storage failed" under load                                                                          | First seen in the 0.1.47-rc.4 candidate CI (SDK 0.7.97-rc.4); first affected version unknown               | 2026-11-28 |
+| 260 | High     | Resolved in source; customer confirmation pending                                                            | The composer can stop accepting typing and deletion until the project is switched or the window reloads                                                                                     | Lexical composer (before 0.1.36); reported on 0.1.47-rc.2                                                  | 2026-11-28 |
+| 261 | Medium   | Resolved in source                                                                                           | An attached file's model-only `<attached_paths>` context shows in the user query, its chip loses the icon and extension, and the title shows the raw file link                              | Coder daemon adoption (KodaX 0.7.97-alpha.3)                                                               | 2026-11-28 |
+| 262 | High     | Fixed in source (KodaX 0.7.97-rc.6 and Space settles from status)                                            | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                   | 2026-11-28 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3136,3 +3139,97 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
 - Low: 2
 - Next ready to resolve: 222
 - Archived (resolved and delivered): see [ISSUES_ARCHIVED.md](ISSUES_ARCHIVED.md)
+
+## Issue 260 — The composer can stop accepting typing and deletion
+
+- **Priority**: High (the composer is the only input; the user cannot write or clear a draft).
+- **Status**: Resolved in source; customer confirmation pending.
+- **Introduced**: with the Lexical composer, whose `onError` rethrew every editor error.
+- **Created**: 2026-11-28. Reported on Space 0.1.47-rc.2 on Windows: the composer took no typing
+  and no Backspace. The composer code is the same in rc.4.
+- **Root cause** (Lexical `0.53.0`, `src/LexicalUpdates.ts`, `$beginUpdate`): when an update
+  throws, Lexical first calls `editor._onError(error)` and only then restores the last committed
+  state (`_pendingEditorState = currentEditorState`, clears the dirty sets and commits). Space's
+  `onError` rethrew, so the restore never ran: the failed pending state stayed in place, every
+  later update (each keystroke, Backspace, paste) started from it and failed again. Only a remount
+  (switching project, reloading) recovered. Renderer errors were not recorded, so the diagnostics
+  log of the incident shows nothing. The first failing update is not known; any Lexical invariant
+  in an update can start it.
+- **Reproduction**: `apps/desktop/renderer/src/shell/ComposerEditor.test.ts`, "composer recovers
+  from a failed update": one update leaves the selection on a missing node; before the fix the
+  next typed character never reached the draft.
+- **Fix**: `ComposerEditor.tsx` `onError` reports the error to the diagnostics log
+  (`composer.update_failed`, level `error`) and returns, so Lexical restores the committed state
+  and the next keystroke works. A future occurrence now leaves the failing invariant in
+  `space-main.jsonl`.
+- **Related input faults found in the same audit** (both reproduced in Chromium; neither locks
+  the composer until a remount):
+  - An IME composition that ends while the composer is read-only (a send starts) or while the
+    draft is replaced leaves Lexical's composition key set. Lexical and `handleEditorKey` then
+    ignore every key, so Enter adds a newline instead of sending, and a hidden U+200B enters the
+    draft. `handleEditorKey` now clears a composition key the browser no longer reports.
+  - Restoring a saved draft (for example after a failed send) left the focused composer with no
+    selection: no caret, and typing landed at the start. `useExternalDraft` now places the caret
+    at the end when the composer has focus.
+  - `/delete`, `/fork` and `/rewind` call IPC with no timeout and keep the composer read-only
+    while waiting; a Host that never replies would hold it read-only with the busy indicator
+    shown. Not changed.
+
+## Issue 261 — Attached files show model-only context and a raw link in the transcript
+
+- **Priority**: Medium (no data loss; the query bubble and title are hard to read).
+- **Status**: Resolved in source.
+- **Introduced**: the Coder daemon adoption (`2e360736`, KodaX 0.7.97-alpha.3). The daemon has
+  no separate overlay input, so `real-session.ts` sends `prompt + "\n\n" + overlay` as the input
+  text and the SDK stores it as the user message.
+- **Created**: 2026-11-28, from a user screenshot on 0.1.47-rc.4.
+- **Original problem**:
+  - An attached file adds `Attached local paths are exact absolute paths...<attached_paths>[...]
+</attached_paths>` to the input. The query bubble showed it after "Expand", and the
+    collapse toggle appeared only because of it.
+  - The file chip showed no icon: the global button sheen draws on `button::before`, which is
+    also where the composer token draws its icon.
+  - A long name was cut at the end, so `KodaX功能展示-法律实务案例集-脱敏版....` lost `.pptx`.
+  - The automatic session title kept the Markdown link text `[name](<file:///...>)`.
+- **Fix**:
+  - `attachment-path-overlay.ts` `stripAttachmentPathOverlay` removes the trailing overlay; the
+    history projection (`extractUserText`) and the delivered-input event (`runtimeInputText`)
+    apply it, so restored and live user messages match what was typed. The model still receives
+    the overlay. Sessions saved earlier are cleaned when they load.
+  - The transcript file chip opts out of the button sheen, gets a tinted background, and
+    truncates its stem before the extension.
+  - New automatic titles use the file name. Titles created earlier keep their text until
+    renamed.
+
+## Issue 262 — "Preparing session" keeps flashing after a long Run finishes
+
+- **Priority**: High (every session reconnects in a loop until the daemon restarts).
+- **Status**: Fixed in source with KodaX `0.7.97-rc.6`; unreleased.
+- **Created**: 2026-11-28, from a user screenshot on 0.1.47-rc.4 (session `01a221d8-…`, a long
+  AMA script-mode PPT Run of 20 minutes with rendered page images).
+- **Cause**:
+  - `run.await` returns `RuntimeRunResult.result: KodaXResult`. Its `runtimeSessionSnapshot`
+    copies every extension record of the Session, not only this Run's
+    (`snapshotRuntimeSessionState` with `extensionRecordsDirty`). This AMA script-mode Session had
+    991 `kodax.script` records totalling 12.25 MiB, 48% of it inline `data:image/...;base64`
+    `create_artifact` inputs stored twice per call. The response exceeded the transport's 8 MiB
+    frame limit; messages alone (about 2.4 MB) would not have.
+  - The client treats an oversized frame as `invalid_frame` and closes the whole shared
+    connection, so every pending request fails and every Session shows "Preparing session".
+  - `awaitRunResultAcrossReconnects` reconnects, calls `runs.get`, and awaits the same runId
+    again. The daemon still holds that result in memory and sends it again, so the cycle repeats
+    until the daemon restarts.
+  - Evidence: `space-main.jsonl` at 12:33:07 shows the first "frame exceeds the 8388608-byte
+    limit" 0.3 s after the Run's `status.json` became terminal, followed by the same error on
+    every inspection for about six minutes. After the daemon restarted, the Session's
+    `session.view` measured 256 KB and `run.get` 3 KB.
+- **Fix in Space**: when `runs.await` fails because the result is too large and `runs.get`
+  already has a terminal fact, the Run settles from that status (phase and terminal are all
+  Space reads) instead of awaiting the result again. KodaX `0.7.97-rc.6` reports this as
+  `response_too_large` and keeps the connection, so nothing reconnects. An older Host closes the
+  connection (`invalid_frame`); Space then settles after one reconnect.
+- **SDK fix** (`0.7.97-rc.6`, SDK Issues 453/454, ADR-089): a Run result leaves out
+  `runtimeSessionSnapshot`, which the Host already saves in the Session; a daemon response over
+  8 MiB fails only that request with `response_too_large` (`data: { method, bytes, limit,
+  fields }`); script call records keep a hash in place of an inline base64 image.
+

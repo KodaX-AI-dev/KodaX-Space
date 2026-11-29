@@ -103,8 +103,13 @@ function useExternalDraft(
       if (drafts.current.size > 20) drafts.current.delete(drafts.current.keys().next().value!);
     }
     const saved = drafts.current.get(value);
-    if (saved) editor.setEditorState(editor.parseEditorState(saved));
-    else editor.update(() => replaceDraft(value, snapshot.current.value), { discrete: true });
+    if (saved) {
+      const focused = editor.getRootElement()?.contains(document.activeElement) ?? false;
+      editor.setEditorState(editor.parseEditorState(saved));
+      // A saved state has no selection; without one the focused composer shows no caret and
+      // typing lands at the start. Only place it when focused so a restore never steals focus.
+      if (focused) editor.update(() => $getRoot().selectEnd(), { discrete: true });
+    } else editor.update(() => replaceDraft(value, snapshot.current.value), { discrete: true });
     if (!value) editor.dispatchCommand(CLEAR_HISTORY_COMMAND, undefined);
   }, [editor, value, snapshot]);
 }
@@ -181,11 +186,7 @@ function disambiguateFileToken(token: import('./ComposerTokenNode').ComposerToke
   const unique = [...new Map(tokens.map((item) => [item.value, item])).values()];
   if (unique.length < 2) return token.label;
   const segments = (item: typeof token) =>
-    (item.detail ?? item.value)
-      .replace(/^@/, '')
-      .replace(/\\/g, '/')
-      .replace(/\/$/, '')
-      .split('/');
+    (item.detail ?? item.value).replace(/^@/, '').replace(/\\/g, '/').replace(/\/$/, '').split('/');
   let depth = 2;
   const maxDepth = Math.max(...unique.map((item) => segments(item).length));
   while (

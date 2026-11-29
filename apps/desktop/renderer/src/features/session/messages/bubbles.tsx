@@ -42,6 +42,7 @@ import { Caret } from '../../../components/Caret.js';
 import { Collapse } from '../../../components/Collapse.js';
 import { ScrollCapBox } from '../../../components/ScrollCapBox.js';
 import { FileNameText } from '../../../components/FileNameText.js';
+import { ViewportTooltip } from '../../../components/ViewportTooltip.js';
 import { EASE_EXPO, usePrefersReducedMotion } from '../../../lib/motion.js';
 import { openFileSmart, looksLikeFilePath } from '../../../lib/openPath.js';
 import { recoverSessionFromSummary } from '../../../lib/recoverSession.js';
@@ -170,70 +171,73 @@ function MessageFooter({
   const forkLabel = t(turnActions?.savedTurn ? 'session.turnForkHere' : 'message.forkFromHere');
   const rewindLabel = t(turnActions?.savedTurn ? 'session.turnRewindHere' : 'message.rewindToHere');
 
-  // hover 到单个 action 时只展开它自己的文字，其余按钮和时间不位移；
-  // 标签保持单行和稳定行高，避免中文在 max-width 动画中换行引发 hover 抖动。
+  // 只放图标，名称由 tooltip 给出：hover 不改变任何按钮的宽度，指针下的目标不会移动。
+  // 每个目标固定 24×24（WCAG 2.2 最小目标尺寸），相邻按钮只隔 2px，不重叠也几乎没有空隙；
+  // hover 底色把可点范围画出来。tooltip 不接收指针，不会挡住相邻按钮。
   const actionButtonClass =
-    'group/action inline-flex h-4 min-w-0 items-center gap-1 whitespace-nowrap leading-none text-fg-muted hover:text-fg-primary transition-colors';
-  const actionLabelClass =
-    'inline-block max-w-0 overflow-hidden whitespace-nowrap leading-none opacity-0 transition-[max-width,opacity] duration-150 group-hover/action:max-w-[7.5rem] group-hover/action:opacity-100 group-focus-visible/action:max-w-[7.5rem] group-focus-visible/action:opacity-100';
+    'inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-surface-3 hover:text-fg-primary';
+  const rewindName = turnActions?.rewindDisabled ? t('message.alreadyAtTurn') : rewindLabel;
+  const copyName = copied ? t('message.copied') : t('message.copyMessage');
 
   return (
     <div
-      className={`conversation-message-footer flex min-h-5 items-center gap-3 text-xs leading-none ${
+      className={`conversation-message-footer flex min-h-6 items-center gap-2 text-xs leading-none ${
         inline
           ? 'shrink-0 opacity-0 transition-opacity group-hover/notice:opacity-100 focus-within:opacity-100'
           : pinned
-            ? 'mt-2'
-            : 'mt-2 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100'
+            ? 'mt-1.5'
+            : 'mt-1.5 opacity-0 transition-opacity group-hover/message:opacity-100 focus-within:opacity-100'
       }`}
     >
-      <button
-        type="button"
-        disabled={preview !== undefined && !preview.copyable}
-        onClick={() => void copyToClipboard()}
-        className={actionButtonClass}
-        title={t('message.copyMessage')}
-        aria-label={t('message.copyMessage')}
-      >
-        {copied ? (
-          <span className="copy-pulse text-ok inline-flex items-center gap-1 whitespace-nowrap leading-none">
-            <Check className="w-3 h-3" strokeWidth={2.5} aria-hidden /> {t('message.copied')}
-          </span>
-        ) : (
+      <div className={`flex items-center gap-0.5 ${inline ? '' : '-ml-1.5'}`}>
+        <ViewportTooltip content={copyName} className="inline-flex">
+          <button
+            type="button"
+            disabled={preview !== undefined && !preview.copyable}
+            onClick={() => void copyToClipboard()}
+            className={actionButtonClass}
+            aria-label={copyName}
+          >
+            {/* The icon swap removes the node under the pointer, and the browser then never sends
+                the button's mouseleave; keeping the pointer on the button lets the tooltip close. */}
+            {copied ? (
+              <Check
+                className="copy-pulse w-3 h-3 text-ok"
+                strokeWidth={2.5}
+                pointerEvents="none"
+                aria-hidden
+              />
+            ) : (
+              <Copy className="w-3 h-3" strokeWidth={2} pointerEvents="none" aria-hidden />
+            )}
+          </button>
+        </ViewportTooltip>
+        {turnActions && (
           <>
-            {/* Lucide icon keeps copy visible across fonts and follows currentColor. */}
-            <Copy className="w-3 h-3" strokeWidth={2} aria-hidden />
-            <span className={actionLabelClass}>{t('message.copy')}</span>
+            <ViewportTooltip content={forkLabel} className="inline-flex">
+              <button
+                type="button"
+                onClick={turnActions.onFork}
+                className={actionButtonClass}
+                aria-label={forkLabel}
+              >
+                <GitFork className="w-3 h-3" strokeWidth={2} aria-hidden />
+              </button>
+            </ViewportTooltip>
+            <ViewportTooltip content={rewindName} className="inline-flex">
+              <button
+                type="button"
+                onClick={turnActions.rewindDisabled ? undefined : turnActions.onRewind}
+                disabled={turnActions.rewindDisabled}
+                className={`${actionButtonClass} disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-fg-muted`}
+                aria-label={rewindName}
+              >
+                <Undo2 className="w-3 h-3" strokeWidth={2} aria-hidden />
+              </button>
+            </ViewportTooltip>
           </>
         )}
-      </button>
-      {turnActions && (
-        <>
-          <button
-            type="button"
-            onClick={turnActions.onFork}
-            className={actionButtonClass}
-            title={forkLabel}
-            aria-label={forkLabel}
-          >
-            <GitFork className="w-3 h-3" strokeWidth={2} aria-hidden />
-            <span className={actionLabelClass}>{forkLabel}</span>
-          </button>
-          <button
-            type="button"
-            onClick={turnActions.rewindDisabled ? undefined : turnActions.onRewind}
-            disabled={turnActions.rewindDisabled}
-            className={`${actionButtonClass} disabled:opacity-35 disabled:hover:text-fg-muted disabled:cursor-not-allowed`}
-            title={turnActions.rewindDisabled ? t('message.alreadyAtTurn') : rewindLabel}
-            aria-label={turnActions.rewindDisabled ? t('message.alreadyAtTurn') : rewindLabel}
-          >
-            <Undo2 className="w-3 h-3" strokeWidth={2} aria-hidden />
-            <span className={actionLabelClass}>
-              {turnActions.rewindDisabled ? t('message.alreadyAtTurn') : rewindLabel}
-            </span>
-          </button>
-        </>
-      )}
+      </div>
       {timeStr && (
         <span className="text-fg-muted leading-none" title={new Date(sentAt!).toLocaleString()}>
           {timeStr}
@@ -269,18 +273,25 @@ function formatRelativeTime(ts: number, t: Translate): string {
   return t('message.yearsAgo', { count: y });
 }
 
+/** A long name truncates its stem, never the extension that tells what kind of file it is. */
 function FileReferenceLink({ file }: { file: ParsedFileReference }): JSX.Element {
   const { t } = useI18n();
+  const dot = file.label.lastIndexOf('.');
+  const extensionAt = dot > 0 && file.label.length - dot <= 10 ? dot : file.label.length;
   return (
     <button
       type="button"
       onClick={() => void openFileSmart(file.path)}
-      className="composer-token conversation-reference !cursor-pointer"
+      // The button sheen draws on ::before, which is where the token icon lives.
+      className="composer-token conversation-reference conversation-file-reference no-button-sheen !cursor-pointer"
       data-composer-token="file"
       title={file.path}
       aria-label={t('message.openFile', { label: file.label })}
     >
-      {file.label}
+      <span className="conversation-reference-stem">{file.label.slice(0, extensionAt)}</span>
+      {extensionAt < file.label.length && (
+        <span className="conversation-reference-ext">{file.label.slice(extensionAt)}</span>
+      )}
     </button>
   );
 }

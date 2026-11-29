@@ -21,7 +21,17 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ### Changed
 
-- KodaX SDK upgraded to `0.7.97-rc.5`. Requests scale images over 8000 px on a side (the file and the transcript keep the original), so one oversized screenshot no longer blocks every later request of a session. When a provider rejects a request, images that model never accepted are retried at 2000 px and then left out with the provider's reason, without a model call; images it already accepted keep their bytes and the prompt cache. A non-streaming Anthropic request with a large `max_tokens` is no longer refused locally, and a 4xx is no longer reported as a timeout.
+- KodaX SDK upgraded to `0.7.97-rc.6`. The AMA work budget counts model turns of a run and its sub-agents (500, asked at 450, 500 more per approval) instead of tool calls, so a tool-heavy run is no longer asked near turn 50, and Stop on that prompt ends the run and keeps its result. Image token estimates follow the sent size and the model's pixel cap, so a GLM session with large screenshots compacts earlier. A run result no longer carries the saved session state, script call records keep a hash in place of an inline base64 image, and a daemon response over 8 MiB fails only that request instead of the whole connection (SDK Issues 451–454).
+- KodaX SDK `0.7.97-rc.5`: requests scale images over 8000 px on a side (the file and the transcript keep the original), so one oversized screenshot no longer blocks every later request of a session. When a provider rejects a request, images that model never accepted are retried at 2000 px and then left out with the provider's reason, without a model call; images it already accepted keep their bytes and the prompt cache. A non-streaming Anthropic request with a large `max_tokens` is no longer refused locally, and a 4xx is no longer reported as a timeout.
+
+### Fixed
+
+- The composer no longer stops accepting typing and deletion after an editor error; the editor returns to its last saved state and the error is written to the diagnostics log (Issue 260).
+- After a Chinese IME composition is interrupted by a send or a draft change, Enter sends again and no hidden character enters the draft; a draft restored after a failed send keeps the caret at its end (Issue 260).
+- Message actions (copy, fork, rewind) are fixed 24 px icon buttons that name themselves in a tooltip instead of expanding a label under the pointer, so no button moves while the pointer travels along the row; the copy tooltip also closes after the icon turns into a check mark.
+- A query with an attached file no longer shows the internal `<attached_paths>` text, including in sessions saved earlier. The file chip shows its icon and keeps the extension when a long name is shortened, and a new session title shows the file name instead of the link text (Issue 261).
+- After a long run finishes, "Preparing session" no longer keeps flashing in every session. A run result too large for the daemon connection used to break that connection on every reconnect; Space now settles the finished run from its status, both when KodaX `0.7.97-rc.6` rejects only that response and when an older Host drops the connection (Issue 262).
+- The auto-compaction marker no longer reads as if compaction ran late: it says "next request ~413k tokens, compacted to ~119k before sending" (the size after comes from KodaX `0.7.97-rc.6`; older SDKs show the first half), and its tooltip explains that the latest tool results pushed the next request over the threshold and the model received the compacted context.
 
 ## [0.1.47-rc.4] - 2026-11-28
 

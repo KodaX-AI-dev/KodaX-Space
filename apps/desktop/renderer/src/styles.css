@@ -172,6 +172,29 @@
 .composer-token.conversation-reference {
   max-width: min(100%, 280px);
 }
+/* Attached files read as a chip; a long name truncates its stem, not its extension. */
+.composer-token.conversation-file-reference {
+  display: inline-flex;
+  align-items: baseline;
+  max-width: min(100%, 360px);
+  padding: 0 6px;
+  background: rgb(var(--composer-token-ink) / 0.08);
+}
+.composer-token.conversation-file-reference:hover {
+  background: rgb(var(--composer-token-ink) / 0.16);
+}
+.composer-token.conversation-file-reference::before {
+  flex: none;
+  align-self: center;
+}
+.conversation-reference-stem {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.conversation-reference-ext {
+  flex: none;
+}
 .composer-completions {
   display: flex;
   flex-direction: column;

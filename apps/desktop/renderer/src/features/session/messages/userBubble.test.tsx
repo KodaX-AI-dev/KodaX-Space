@@ -61,6 +61,20 @@ test('history colors explicit skill and file references while email and ordinary
   assert.match(markup, /title="C:\\work\\My file.ts"/);
 });
 
+test('a long attached file name truncates before its extension so the file type stays visible', () => {
+  const markup = renderToStaticMarkup(
+    <I18nProvider>
+      <UserBubble content="Restyle [KodaX 功能展示-法律实务案例集.pptx](<file:///D:/Work/deck.pptx>)" />
+    </I18nProvider>,
+  );
+  assert.match(
+    markup,
+    /<span class="conversation-reference-stem">KodaX 功能展示-法律实务案例集<\/span><span class="conversation-reference-ext">\.pptx<\/span>/,
+  );
+  // The global button sheen would otherwise replace the file icon drawn on ::before.
+  assert.match(markup, /class="[^"]*conversation-file-reference no-button-sheen/);
+});
+
 test('user queries have a persistent localized sender label distinct from assistant prose', () => {
   const markup = withSystemLanguages(['zh-CN'], () =>
     renderToStaticMarkup(
@@ -192,12 +206,41 @@ test('the latest reply keeps its actions visible without hover', () => {
   assert.doesNotMatch(footerClass(markup), /(^| )opacity-0( |$)/);
 });
 
-test('hovering the actions expands only the label under the pointer', () => {
-  const markup = renderToStaticMarkup(
-    <I18nProvider>
-      <UserBubble content="Plan the migration" sentAt={1} />
-    </I18nProvider>,
-  );
-  assert.doesNotMatch(markup, /group-hover\/footer:/);
-  assert.match(markup, /group-hover\/action:max-w-/);
+/** Every footer action button in the markup. */
+function footerButtons(markup: string): string[] {
+  const footer = markup.slice(markup.indexOf('conversation-message-footer'));
+  return footer.match(/<button[^>]*>[^]*?<\/button>/g) ?? [];
+}
+
+test('message actions are icon-only 24px targets, so hovering never resizes or moves one', () => {
+  const markups = withSystemLanguages(['en-US'], () => [
+    renderToStaticMarkup(
+      <I18nProvider>
+        <UserBubble content="Plan the migration" sentAt={1} turnActions={{ savedTurn: true }} />
+      </I18nProvider>,
+    ),
+    renderToStaticMarkup(
+      <I18nProvider>
+        <LocalNoticeBubble
+          kind="local_notice"
+          id="status"
+          content="/status"
+          variant="echo"
+          sentAt={1}
+        />
+      </I18nProvider>,
+    ),
+  ]);
+  for (const markup of markups) {
+    const buttons = footerButtons(markup);
+    assert.ok(buttons.length > 0, 'the footer has actions');
+    for (const button of buttons) {
+      assert.match(button, /class="[^"]*(^| )h-6 w-6( |")/, 'a fixed 24px square target');
+      assert.match(button, /aria-label="[^"]+"/, 'named for assistive tech');
+      // The tooltip names the action; a native title would show a second bubble.
+      assert.doesNotMatch(button, / title=/);
+      assert.match(button, /^<button[^>]*><svg[^]*<\/svg><\/button>$/, 'icon only');
+    }
+  }
+  assert.equal(footerButtons(markups[0]!).length, 3);
 });

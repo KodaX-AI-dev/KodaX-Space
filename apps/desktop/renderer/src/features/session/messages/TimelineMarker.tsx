@@ -277,7 +277,8 @@ const SDK_ICON_STYLE: Readonly<Record<string, { icon: LucideIcon; tone: MarkerTo
   '!': { icon: TriangleAlert, tone: 'warn' },
   '✓': { icon: CircleCheck, tone: 'ok' },
 };
-const SDK_AUTO_COMPACTED = /^Context auto-compacted \(was ~(\d+)k tokens\)$/;
+// KodaX rc.6+ adds ", now ~Nk"; older SDKs give only the size of the request before compaction.
+const SDK_AUTO_COMPACTED = /^Context auto-compacted \(was ~(\d+)k tokens(?:, now ~(\d+)k)?\)$/;
 const MAX_MARKER_TEXT = 200;
 
 /** Short SDK status lines (✨ compaction, ⏳ wait, ⚠ warning) read as markers; long text stays a card. */
@@ -295,14 +296,16 @@ export function SdkNoticeMarker({ icon, text }: { readonly icon: string; readonl
   const style = SDK_ICON_STYLE[icon] ?? SDK_ICON_STYLE['⏳']!;
   const compacted = SDK_AUTO_COMPACTED.exec(text.trim());
   if (compacted) {
+    const sizes = { before: `${compacted[1]}k`, after: `${compacted[2]}k` };
+    const measuredAfter = compacted[2] !== undefined;
     return (
       <TimelineMarker
         variant="compaction"
         icon={style.icon}
         tone={style.tone}
         label={t('timeline.compaction.auto')}
-        meta={t('timeline.compaction.was', { tokens: `${compacted[1]}k` })}
-        title={text}
+        meta={t(measuredAfter ? 'timeline.compaction.autoMetaAfter' : 'timeline.compaction.autoMeta', sizes)}
+        title={t(measuredAfter ? 'timeline.compaction.autoTitleAfter' : 'timeline.compaction.autoTitle', sizes)}
       />
     );
   }

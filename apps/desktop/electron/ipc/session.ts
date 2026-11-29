@@ -94,7 +94,10 @@ import {
 } from './clipboard.js';
 import { clearSlashGoalForSession } from '../slash/builtin.js';
 import { ensureProviderKeyInjected } from './provider.js';
-import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
+import {
+  buildAttachmentPathOverlay,
+  stripAttachmentPathOverlay,
+} from '../kodax/attachment-path-overlay.js';
 import { issueSessionImageAttachment } from '../window/session-attachment-protocol.js';
 import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 import { sessionHistoryChannel } from '@kodax-space/space-ipc-schema';
@@ -2364,9 +2367,10 @@ function parseEntrySentAt(value: unknown): number | undefined {
 }
 
 /** user message content 提取纯文本部分;若 content 是 string 直接返回;若是 blocks 数组取 type=='text'.
- *  tool_result blocks 不在这里出 — 它们在 history handler 第一步单独收集映射到 toolId。 */
-function extractUserText(content: unknown): string {
-  if (typeof content === 'string') return clampHistoryText(content);
+ *  tool_result blocks 不在这里出 — 它们在 history handler 第一步单独收集映射到 toolId。
+ *  The model-only attachment path overlay stored with a daemon input is not part of the text. */
+export function extractUserText(content: unknown): string {
+  if (typeof content === 'string') return clampHistoryText(stripAttachmentPathOverlay(content));
   if (!Array.isArray(content)) return '';
   let text = '';
   for (const block of content) {
@@ -2378,7 +2382,7 @@ function extractUserText(content: unknown): string {
     }
     // tool_result / image / 其他 — 跳过
   }
-  return clampHistoryText(text);
+  return clampHistoryText(stripAttachmentPathOverlay(text));
 }
 
 function extractUserImages(content: unknown): Array<{

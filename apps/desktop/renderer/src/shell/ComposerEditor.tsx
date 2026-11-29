@@ -18,6 +18,7 @@ import {
   $getNearestNodeFromDOMNode,
   $getSelection,
   $isRangeSelection,
+  $setCompositionKey,
   HISTORY_PUSH_TAG,
   KEY_BACKSPACE_COMMAND,
   KEY_DELETE_COMMAND,
@@ -165,8 +166,11 @@ function handleEditorKey(
   setDetail: Dispatch<SetStateAction<Detail>>,
 ): void {
   if (!editor.isEditable()) return;
-  if (editor.isComposing() || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229)
-    return;
+  if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+  // The IME finished but Lexical missed its compositionend (the composer turned read-only or the
+  // draft was replaced mid-composition). Clear it before Lexical's keydown, which would otherwise
+  // ignore every key and keep a hidden U+200B in the draft.
+  if (editor.isComposing()) editor.update(() => $setCompositionKey(null), { discrete: true });
   const deletion =
     event.key === 'Backspace'
       ? KEY_BACKSPACE_COMMAND
@@ -221,6 +225,23 @@ function showTokenDetail(
   });
 }
 
+/**
+ * Lexical restores the last committed state only when onError returns. Rethrowing skips that
+ * restore and leaves the failed pending state in place, so every later keystroke, including
+ * Backspace, fails the same way and the composer stops accepting input.
+ */
+function reportComposerError(error: Error): void {
+  console.error('[composer] editor update failed', error);
+  void window.kodaxSpace
+    ?.invoke('diagnostics.report', {
+      level: 'error',
+      component: 'shell',
+      event: 'composer.update_failed',
+      message: `${error.name}: ${error.message}`.slice(0, 2048),
+    })
+    .catch((reason: unknown) => console.warn('[composer] diagnostics report failed', reason));
+}
+
 export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorProps>(
   function ComposerEditor(props, ref) {
     return (
@@ -228,9 +249,7 @@ export const ComposerEditor = forwardRef<ComposerEditorHandle, ComposerEditorPro
         initialConfig={{
           namespace: 'SpaceComposer',
           nodes: [ComposerTokenNode, ComposerSeparatorNode],
-          onError: (error) => {
-            throw error;
-          },
+          onError: reportComposerError,
           theme: { paragraph: 'composer-paragraph' },
         }}
       >

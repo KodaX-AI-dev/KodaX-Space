@@ -591,6 +591,8 @@ test(
     await page.addStyleTag({
       content: '[data-testid="conversation-scroll-container"]::-webkit-scrollbar{width:12px}',
     });
+    // The wider track reflows every row; let that settle so only the held thumb is under test.
+    await page.evaluate('window.settle(24)');
     await sendHistoryPointer(page, 'pointerdown');
     try {
       const moved = await page.evaluate(`(async () => {

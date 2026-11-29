@@ -1,0 +1,706 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>会话时间线 · 交互原型</title>
+<!--
+  假设与说明
+  - 内容取自用户截图里「融合版三页 PPT」那段会话，扩成三轮，好看出「轮」的边界。
+  - 颜色和字体直接用 apps/desktop/renderer/src/styles.css 的 token（亮/暗两套），Geist 用 base64 内嵌。
+  - 行的样式近似还原 Space 现有组件（用户气泡、过程收据、居中通知、成果卡），只为对比左侧时间线，不是像素级复刻。
+  - 重试通知已按批准的方案改成可读说法，原文放在悬停提示里；所有方向都一样，不参与对比。
+  - 由 timeline-rail-prototype.src.html 生成（build.mjs 内嵌字体），改源文件后重新生成。
+-->
+<style>
+@font-face { font-family: 'Geist Variable'; src: url(data:font/woff2;base64,__GEIST__) format('woff2'); font-weight: 100 900; font-display: block; }
+:root {
+  --surface: 252 251 248; --surface-2: 243 242 238; --surface-3: 234 233 226; --surface-4: 255 255 255;
+  --fg-primary: 36 36 33; --fg-secondary: 98 98 91; --fg-muted: 112 112 104; --fg-faint: 149 148 139;
+  --border-default: 222 221 213; --border-strong: 201 199 188;
+  --accent: 226 182 109; --accent-ink: 128 85 27;
+  --ok: 31 157 82; --run: 31 143 214; --info: 37 99 235; --thinking: 147 51 234; --warn: 201 138 9; --danger: 220 77 77;
+  --ui: 'Geist Variable', Geist, -apple-system, 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', sans-serif;
+  --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', Consolas, monospace;
+  --ease-expo: cubic-bezier(0.16, 1, 0.3, 1);
+  color-scheme: light;
+}
+.dark {
+  --surface: 24 24 23; --surface-2: 19 19 19; --surface-3: 36 36 34; --surface-4: 40 40 37;
+  --fg-primary: 238 237 233; --fg-secondary: 174 173 165; --fg-muted: 149 148 139; --fg-faint: 116 115 107;
+  --border-default: 48 48 44; --border-strong: 73 73 65;
+  --accent-ink: 226 182 109;
+  --ok: 74 222 128; --run: 76 194 255; --info: 96 165 250; --thinking: 192 132 252; --warn: 251 191 36; --danger: 248 113 113;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; }
+body {
+  font-family: var(--ui); font-size: 14px; color: rgb(var(--fg-primary)); background: rgb(var(--surface-2));
+  display: flex; flex-direction: column; -webkit-font-smoothing: antialiased;
+}
+button { font: inherit; color: inherit; }
+svg { flex-shrink: 0; }
+
+/* ───────── 原型外壳 ───────── */
+.bar {
+  display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+  padding: 10px 20px; border-bottom: 1px solid rgb(var(--border-default)); background: rgb(var(--surface));
+}
+.bar h1 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: .01em; color: rgb(var(--fg-secondary)); white-space: nowrap; }
+.seg { display: inline-flex; padding: 2px; gap: 2px; border-radius: 8px; background: rgb(var(--surface-3)); }
+.seg button {
+  border: 0; background: none; cursor: pointer; padding: 5px 11px; border-radius: 6px;
+  font-size: 12.5px; color: rgb(var(--fg-secondary)); white-space: nowrap;
+}
+.seg button:hover { color: rgb(var(--fg-primary)); }
+.seg button[aria-pressed='true'] { background: rgb(var(--surface-4)); color: rgb(var(--fg-primary)); box-shadow: 0 1px 2px rgb(0 0 0 / .08), 0 0 0 1px rgb(var(--border-default)); }
+.seg kbd { font: 10px var(--mono); color: rgb(var(--fg-faint)); margin-left: 6px; }
+.toggles { display: flex; gap: 6px; margin-left: auto; flex-wrap: wrap; }
+.tg {
+  display: inline-flex; align-items: center; gap: 7px; height: 28px; padding: 0 10px; cursor: pointer;
+  border-radius: 7px; border: 1px solid rgb(var(--border-default)); background: rgb(var(--surface)); font-size: 12.5px; color: rgb(var(--fg-secondary));
+}
+.tg:hover { border-color: rgb(var(--border-strong)); color: rgb(var(--fg-primary)); }
+.tg .sw { width: 22px; height: 12px; border-radius: 6px; background: rgb(var(--border-strong)); position: relative; transition: background .2s; }
+.tg .sw::after { content: ''; position: absolute; top: 2px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: rgb(var(--surface-4)); transition: transform .25s var(--ease-expo); }
+.tg[aria-pressed='true'] { color: rgb(var(--fg-primary)); }
+.tg[aria-pressed='true'] .sw { background: rgb(var(--run)); }
+.tg[aria-pressed='true'] .sw::after { transform: translateX(10px); }
+
+.explain {
+  display: grid; grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr); gap: 8px 28px;
+  padding: 12px 20px 12px; border-bottom: 1px solid rgb(var(--border-default)); background: rgb(var(--surface));
+  font-size: 13px; line-height: 1.65; color: rgb(var(--fg-secondary));
+}
+.explain h2 { grid-column: 1 / -1; margin: 0; font-size: 15px; font-weight: 600; color: rgb(var(--fg-primary)); display: flex; align-items: baseline; gap: 10px; }
+.explain h2 small { font-size: 12px; font-weight: 400; color: rgb(var(--fg-muted)); }
+.explain p { margin: 0; text-wrap: pretty; }
+.explain b { color: rgb(var(--fg-primary)); font-weight: 600; }
+.explain .extra { grid-column: 1 / -1; color: rgb(var(--fg-muted)); font-size: 12.5px; }
+.explain .extra:empty { display: none; }
+.explain .extra span + span::before { content: '　·　'; color: rgb(var(--fg-faint)); }
+.explain.hidden { display: none; }
+.linkish { border: 0; background: none; padding: 0; cursor: pointer; color: rgb(var(--info)); text-decoration: underline; text-underline-offset: 3px; font-size: 12.5px; }
+
+main { flex: 1; min-height: 0; display: flex; justify-content: center; gap: 14px; padding: 14px 20px 16px; }
+.pane {
+  position: relative; flex: 1 1 0; min-width: 0; max-width: 920px; display: flex; flex-direction: column;
+  border-radius: 12px; border: 1px solid rgb(var(--border-default)); background: rgb(var(--surface)); overflow: hidden;
+  box-shadow: 0 1px 2px rgb(0 0 0 / .04), 0 12px 32px -20px rgb(0 0 0 / .25);
+}
+.pane-head { display: none; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid rgb(var(--border-default)); font-size: 12.5px; color: rgb(var(--fg-muted)); }
+.compare .pane-head { display: flex; }
+.pane-head select {
+  font: inherit; font-size: 12.5px; color: rgb(var(--fg-primary)); background: rgb(var(--surface-3)); border: 1px solid rgb(var(--border-default));
+  border-radius: 6px; padding: 3px 6px;
+}
+.vp { position: relative; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; }
+.nav-on .vp { scrollbar-width: none; }
+.nav-on .vp::-webkit-scrollbar { display: none; }
+
+/* ───────── 会话行（各方向共用） ───────── */
+.stream { position: relative; display: flex; flex-direction: column; gap: 12px; padding: 22px 28px 48px 48px; }
+.turn { position: relative; display: flex; flex-direction: column; gap: 12px; }
+.row { position: relative; min-width: 0; }
+.node, .strip, .flow { display: none; }
+
+/* 用户消息：24px 头像 + 蓝色气泡 */
+.u { display: flex; align-items: flex-start; gap: 8px; }
+.av {
+  display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 24px; border-radius: 50%;
+  background: rgb(var(--info) / .1); color: rgb(var(--info)); box-shadow: 0 0 0 1px rgb(var(--info) / .25);
+}
+.u-av { margin-top: 3px; }
+.u-bubble {
+  max-width: min(620px, 100%); padding: 7px 14px; border-radius: 12px; line-height: 1.7; text-wrap: pretty;
+  border: 1px solid rgb(var(--info) / .16); background-color: rgb(var(--info) / .055);
+  background-image: linear-gradient(180deg, rgb(var(--info) / .05), transparent 72%);
+  box-shadow: inset 0 1px 0 rgb(255 255 255 / .55), 0 1px 2px rgb(var(--info) / .06), 0 6px 18px -10px rgb(var(--info) / .28);
+}
+.dark .u-bubble { border-color: rgb(var(--info) / .2); background-color: rgb(var(--info) / .08); box-shadow: inset 0 1px 0 rgb(255 255 255 / .05), 0 8px 22px -12px rgb(0 0 0 / .6); }
+.u-time { font-size: 11px; color: rgb(var(--fg-faint)); margin: 4px 0 0 32px; font-variant-numeric: tabular-nums; }
+
+/* 过程收据 / 思考：Space 现在的 h-8 小卡 */
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; max-width: 100%; padding: 0 9px; cursor: pointer;
+  border-radius: 6px; border: 1px solid rgb(var(--border-default)); background: rgb(var(--surface-2) / .6);
+  font-size: 12.5px; color: rgb(var(--fg-secondary)); white-space: nowrap; overflow: hidden;
+}
+.chip:hover { border-color: rgb(var(--border-strong)); }
+.chip .ic { display: inline-flex; color: rgb(var(--fg-muted)); }
+.chip.think .ic { color: rgb(var(--thinking)); }
+.chip .meta { color: rgb(var(--fg-muted)); font: 11.5px var(--mono); overflow: hidden; text-overflow: ellipsis; }
+.chip .chev { display: inline-flex; color: rgb(var(--fg-faint)); transition: transform .2s var(--ease-expo); }
+.chip[aria-expanded='true'] .chev { transform: rotate(90deg); }
+.chip .fail { color: rgb(var(--danger)); }
+.chip.live .ic { color: rgb(var(--run)); }
+
+/* 居中通知：渐隐细线上的胶囊（TimelineMarker） */
+.mk { display: flex; align-items: center; gap: 10px; min-height: 26px; }
+.mk::before, .mk::after { content: ''; flex: 1; height: 1px; }
+.mk::before { background: linear-gradient(to right, transparent, rgb(var(--border-default))); }
+.mk::after { background: linear-gradient(to left, transparent, rgb(var(--border-default))); }
+.pill {
+  position: relative; display: inline-flex; align-items: center; gap: 8px; max-width: 80%; padding: 2px 12px 2px 2px;
+  border-radius: 999px; border: 1px solid rgb(var(--border-default) / .7); background: rgb(var(--surface-2) / .8);
+  box-shadow: 0 1px 2px rgb(0 0 0 / .05); font-size: 12px; white-space: nowrap;
+}
+.pb { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; border-radius: 50%; background: rgb(var(--fg-muted) / .1); color: rgb(var(--fg-secondary)); }
+.pb.warn { background: rgb(var(--warn) / .15); color: rgb(var(--warn)); }
+.pl { font-weight: 500; color: rgb(var(--fg-secondary)); }
+.pm { color: rgb(var(--fg-muted)); font-variant-numeric: tabular-nums; display: inline-flex; align-items: center; gap: 8px; }
+.pm::before { content: ''; width: 1px; height: 12px; background: rgb(var(--border-default)); }
+[data-tip]:hover::after {
+  content: attr(data-tip); position: absolute; left: 50%; bottom: calc(100% + 8px); transform: translateX(-50%); z-index: 40;
+  padding: 6px 9px; border-radius: 7px; font: 11.5px var(--mono); white-space: nowrap; pointer-events: none;
+  color: rgb(var(--fg-primary)); background: rgb(var(--surface-4)); border: 1px solid rgb(var(--border-strong));
+  box-shadow: 0 8px 24px -8px rgb(0 0 0 / .35);
+}
+
+/* 出错 */
+.err {
+  display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-radius: 8px; font-size: 13px;
+  background: rgb(var(--danger) / .07); border: 1px solid rgb(var(--danger) / .22); color: rgb(var(--fg-primary));
+}
+.err .ic { display: inline-flex; color: rgb(var(--danger)); }
+.err .meta { color: rgb(var(--fg-muted)); font-size: 12.5px; }
+
+/* 回复正文 */
+.asst { font-size: 14.5px; line-height: 1.8; text-wrap: pretty; max-width: 680px; }
+.asst p { margin: 0 0 .5em; }
+.asst p:last-child { margin-bottom: 0; }
+.asst ul { margin: 0 0 .5em; padding-left: 1.3em; }
+.asst code { font: 12.5px var(--mono); padding: 1px 5px; border-radius: 4px; background: rgb(var(--surface-3)); }
+
+/* 成果卡 */
+.art {
+  display: flex; align-items: center; gap: 12px; max-width: 560px; padding: 10px 12px; border-radius: 10px;
+  border: 1px solid rgb(var(--border-default)); background: rgb(var(--surface-4));
+  box-shadow: 0 1px 2px rgb(0 0 0 / .04);
+}
+.dark .art { background: rgb(var(--surface-3)); }
+.tile { display: inline-flex; align-items: center; justify-content: center; width: 38px; height: 38px; border-radius: 8px; background: rgb(var(--accent) / .16); color: rgb(var(--accent-ink)); flex-shrink: 0; }
+.art .t { font-weight: 600; font-size: 13.5px; line-height: 1.4; }
+.art .m { font-size: 12px; color: rgb(var(--fg-muted)); margin-top: 2px; }
+.art .acts { margin-left: auto; display: flex; gap: 6px; }
+.art .acts button { height: 28px; padding: 0 10px; border-radius: 6px; border: 1px solid rgb(var(--border-default)); background: rgb(var(--surface)); font-size: 12px; cursor: pointer; }
+.art .acts button:hover { border-color: rgb(var(--border-strong)); }
+
+/* 运行中：文字扫光 + 打字光标 */
+.sweep {
+  background: linear-gradient(90deg, rgb(var(--fg-secondary)) 0%, rgb(var(--fg-secondary)) 40%, rgb(var(--run)) 50%, rgb(var(--fg-secondary)) 60%, rgb(var(--fg-secondary)) 100%);
+  background-size: 300% 100%; -webkit-background-clip: text; background-clip: text; color: transparent;
+  animation: sweep 2.2s linear infinite;
+}
+@keyframes sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.spin { animation: spin .9s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+
+/* ───────── 现状：每行一个 10px 彩色圆点 ───────── */
+.stream[data-dir='d0']::before { content: ''; position: absolute; left: 28px; top: 16px; bottom: 16px; width: 1px; background: rgb(var(--border-default) / .55); }
+.stream[data-dir='d0'] .turn { display: contents; }
+.stream[data-dir='d0'] .node {
+  display: block; position: absolute; left: -25px; top: .65rem; width: 10px; height: 10px; border-radius: 50%; z-index: 1;
+  border: 1px solid rgb(var(--surface)); box-shadow: 0 0 0 1px rgb(var(--border-default) / .6);
+}
+.node[data-tone='user'] { background: rgb(var(--run)); }
+.node[data-tone='assistant'] { background: rgb(var(--ok)); }
+.node[data-tone='info'] { background: rgb(var(--fg-muted)); }
+.node[data-tone='danger'] { background: rgb(var(--danger)); }
+.node[data-tone='tool'] { background: rgb(var(--fg-faint)); }
+.dark .node[data-tone='tool'] { background: rgb(var(--fg-muted)); }
+.node[data-tone='artifact'] { background: rgb(var(--accent-ink)); }
+.node[data-tone='thinking'] { background: rgb(var(--thinking)); }
+
+/* ───────── A · 按轮次分段 ───────── */
+.stream[data-dir='d1'] { gap: 30px; }
+.stream[data-dir='d1'] .turn::before {
+  content: ''; position: absolute; left: -20.5px; top: 30px; bottom: var(--rail-bottom, 16px); width: 1px;
+  background: rgb(var(--fg-primary) / .13);
+}
+.stream[data-dir='d1'] .u-av { display: none; }
+.stream[data-dir='d1'] .u-time { margin-left: 0; }
+.stream[data-dir='d1'] .node { display: flex; align-items: center; justify-content: center; position: absolute; z-index: 1; }
+.stream[data-dir='d1'] .node.avatar { left: -32px; top: 3px; box-shadow: 0 0 0 3px rgb(var(--surface)), 0 0 0 4px rgb(var(--info) / .25); }
+.stream[data-dir='d1'] .node.badge { left: -28px; width: 16px; height: 16px; border-radius: 50%; color: #fff; box-shadow: 0 0 0 3px rgb(var(--surface)); }
+.stream[data-dir='d1'] .row[data-k='error'] .node.badge { top: 9px; background: rgb(var(--danger)); }
+.stream[data-dir='d1'] .row[data-k='artifact'] .node.badge { top: 22px; background: rgb(var(--accent)); color: rgb(36 30 20); }
+.stream[data-dir='d1'] .node.pulse { left: -24px; top: 12px; width: 8px; height: 8px; border-radius: 50%; background: rgb(var(--run)); }
+.stream[data-dir='d1'] .node.pulse::after { content: ''; position: absolute; inset: -4px; border-radius: 50%; border: 1.5px solid rgb(var(--run)); animation: ping 1.6s var(--ease-expo) infinite; }
+@keyframes ping { 0% { transform: scale(.6); opacity: .9; } 100% { transform: scale(1.7); opacity: 0; } }
+.stream[data-dir='d1'] .turn[data-live] .flow {
+  display: block; position: absolute; left: -21px; width: 2px; height: 72px; bottom: var(--rail-bottom, 16px); border-radius: 2px;
+  background: linear-gradient(to bottom, rgb(var(--run) / 0), rgb(var(--run)) 55%, rgb(var(--run) / 0) 75%, rgb(var(--run) / .9));
+  background-size: 100% 220%; animation: flowY 1.6s linear infinite;
+}
+@keyframes flowY { from { background-position: 0 100%; } to { background-position: 0 0; } }
+.stream[data-dir='d1'] .mk,
+.stream[data-dir='d2'] .mk { margin-left: -44px; }
+
+/* ───────── B · 图标上线 ───────── */
+.stream[data-dir='d2'] { gap: 26px; }
+.stream[data-dir='d2']::before { content: ''; position: absolute; left: 27px; top: 18px; bottom: 30px; width: 2px; background: rgb(var(--border-default)); }
+.stream[data-dir='d2'] .u-av, .stream[data-dir='d2'] .chip .ic, .stream[data-dir='d2'] .err .ic, .stream[data-dir='d2'] .tile { display: none; }
+.stream[data-dir='d2'] .u-time { margin-left: 0; }
+.stream[data-dir='d2'] .chip { padding-left: 10px; }
+.stream[data-dir='d2'] .node { display: flex; align-items: center; justify-content: center; position: absolute; z-index: 1; }
+.stream[data-dir='d2'] .node.avatar { left: -32px; top: 3px; background: linear-gradient(rgb(var(--info) / .14), rgb(var(--info) / .14)), rgb(var(--surface)); box-shadow: 0 0 0 3px rgb(var(--surface)), 0 0 0 4px rgb(var(--info) / .25); }
+.stream[data-dir='d2'] .node.kodax { left: -32px; top: 0; background: linear-gradient(rgb(var(--accent) / .18), rgb(var(--accent) / .18)), rgb(var(--surface)); color: rgb(var(--accent-ink)); box-shadow: 0 0 0 3px rgb(var(--surface)), 0 0 0 4px rgb(var(--accent) / .35); }
+.stream[data-dir='d2'] .node.glyph { left: -29px; top: 7px; width: 18px; height: 18px; background: rgb(var(--surface)); color: rgb(var(--fg-muted)); }
+.stream[data-dir='d2'] .row[data-k='thinking'] .node.glyph { color: rgb(var(--thinking)); }
+.stream[data-dir='d2'] .node.glyph.live { color: rgb(var(--run)); }
+.stream[data-dir='d2'] .node.badge { left: -30px; width: 20px; height: 20px; border-radius: 50%; color: #fff; box-shadow: 0 0 0 3px rgb(var(--surface)); }
+.stream[data-dir='d2'] .row[data-k='error'] .node.badge { top: 7px; background: rgb(var(--danger)); }
+.stream[data-dir='d2'] .row[data-k='artifact'] .node.badge { top: 19px; background: rgb(var(--accent)); color: rgb(36 30 20); }
+
+/* ───────── C · 无线 · 三层层级 ───────── */
+.stream[data-dir='d3'] { padding-left: 28px; gap: 40px; }
+.stream[data-dir='d3'] .turn { gap: 10px; }
+.stream[data-dir='d3'] .chip { height: 26px; padding: 0; border: 0; background: none; font-size: 13px; color: rgb(var(--fg-muted)); gap: 7px; }
+.stream[data-dir='d3'] .chip:hover { color: rgb(var(--fg-primary)); }
+.stream[data-dir='d3'] .chip .ic, .stream[data-dir='d3'] .chip.think .ic { color: rgb(var(--fg-faint)); }
+.stream[data-dir='d3'] .chip.live .ic { color: rgb(var(--run)); }
+.stream[data-dir='d3'] .row[data-k='thinking'] + .row[data-k='receipt'],
+.stream[data-dir='d3'] .row[data-k='receipt'] + .row[data-k='receipt'] { margin-top: -10px; }
+.stream[data-dir='d3'] .mk { min-height: 22px; gap: 12px; }
+.stream[data-dir='d3'] .mk::before, .stream[data-dir='d3'] .mk::after { background: rgb(var(--border-default)); }
+.stream[data-dir='d3'] .pill { border: 0; background: none; box-shadow: none; padding: 0; font-size: 11.5px; gap: 6px; }
+.stream[data-dir='d3'] .pb { display: none; }
+.stream[data-dir='d3'] .pl { font-weight: 400; color: rgb(var(--fg-muted)); }
+.stream[data-dir='d3'] .pm::before { content: '·'; width: auto; height: auto; background: none; }
+.stream[data-dir='d3'] .err { border-radius: 0 6px 6px 0; border: 0; border-left: 2px solid rgb(var(--danger)); background: rgb(var(--danger) / .08); }
+.stream[data-dir='d3'] .asst { font-size: 15px; }
+
+/* ───────── D · 颜色只表示状态 ───────── */
+.stream[data-dir='d4'] { padding-left: 40px; gap: 30px; }
+.stream[data-dir='d4'] .row[data-state] .strip { display: block; position: absolute; left: -20px; top: 0; bottom: 0; width: 2px; border-radius: 2px; }
+.stream[data-dir='d4'] .row[data-state='retry'] .strip { background: rgb(var(--warn)); }
+.stream[data-dir='d4'] .row[data-state='retry'] + .row[data-state='retry'] .strip { top: -12px; }
+.stream[data-dir='d4'] .row[data-state='failed'] .strip { background: rgb(var(--danger)); }
+.stream[data-dir='d4'] .row[data-state='live'] .strip {
+  background: linear-gradient(to bottom, rgb(var(--run) / .2), rgb(var(--run)), rgb(var(--run) / .2));
+  background-size: 100% 200%; animation: flowY 1.2s linear infinite;
+}
+.stream[data-dir='d4'] .chip.think .ic { color: rgb(var(--fg-muted)); }
+
+/* ───────── 开关 · 会话导航条 ───────── */
+.minimap { display: none; position: absolute; top: 8px; bottom: 8px; right: 4px; width: 8px; z-index: 5; cursor: pointer; }
+.nav-on .minimap { display: block; }
+.minimap .win { position: absolute; left: -1px; right: -1px; border-radius: 4px; background: rgb(var(--fg-primary) / .07); box-shadow: inset 0 0 0 1px rgb(var(--fg-primary) / .08); }
+.minimap .tk { position: absolute; left: 1px; right: 1px; height: 3px; border-radius: 2px; }
+.minimap .tk.user { background: rgb(var(--info) / .55); }
+.minimap .tk.user.cur { background: rgb(var(--info)); left: -1px; right: -1px; }
+.minimap .tk.err { background: rgb(var(--danger)); }
+.minimap .tk.art { background: rgb(var(--accent)); }
+.sticky {
+  position: absolute; top: 0; left: 0; right: 0; z-index: 6; height: 34px; display: flex; align-items: center; gap: 8px;
+  padding: 0 24px 0 20px; font-size: 12.5px; cursor: pointer; color: rgb(var(--fg-secondary));
+  background: rgb(var(--surface) / .82); backdrop-filter: blur(12px) saturate(1.4); border-bottom: 1px solid rgb(var(--border-default));
+  transform: translateY(-100%); opacity: 0; pointer-events: none; transition: transform .3s var(--ease-expo), opacity .2s;
+}
+.sticky.on { transform: none; opacity: 1; pointer-events: auto; }
+.sticky .av { width: 18px; height: 18px; }
+.sticky .txt { min-width: 0; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: rgb(var(--fg-primary)); }
+.sticky .n { color: rgb(var(--fg-faint)); font-variant-numeric: tabular-nums; }
+
+/* 调研摘要抽屉 */
+.drawer {
+  position: fixed; top: 0; right: 0; bottom: 0; width: min(520px, 92vw); z-index: 50; overflow-y: auto; padding: 22px 24px 32px;
+  background: rgb(var(--surface)); border-left: 1px solid rgb(var(--border-strong)); box-shadow: -24px 0 48px -24px rgb(0 0 0 / .4);
+  transform: translateX(105%); transition: transform .35s var(--ease-expo); font-size: 13px; line-height: 1.7; color: rgb(var(--fg-secondary));
+}
+.drawer.on { transform: none; }
+.drawer h3 { margin: 0 0 4px; font-size: 15px; color: rgb(var(--fg-primary)); }
+.drawer h4 { margin: 18px 0 6px; font-size: 13px; color: rgb(var(--fg-primary)); }
+.drawer ul { margin: 0; padding-left: 1.1em; }
+.drawer li { margin-bottom: 6px; text-wrap: pretty; }
+.drawer a { color: rgb(var(--info)); }
+.drawer .close { position: absolute; top: 14px; right: 14px; border: 0; background: none; cursor: pointer; font-size: 18px; color: rgb(var(--fg-muted)); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+<header class="bar">
+  <h1>会话时间线 · 交互原型</h1>
+  <div class="seg" id="dirs" role="group" aria-label="方向"></div>
+  <div class="toggles">
+    <button class="tg" data-key="live" title="快捷键 L"><span class="sw"></span>运行中</button>
+    <button class="tg" data-key="fold" title="快捷键 F"><span class="sw"></span>折叠已完成的轮次</button>
+    <button class="tg" data-key="nav" title="快捷键 N"><span class="sw"></span>会话导航条</button>
+    <button class="tg" data-key="compare" title="快捷键 C"><span class="sw"></span>并排对比</button>
+    <button class="tg" data-key="dark" title="快捷键 T"><span class="sw"></span>暗色</button>
+  </div>
+</header>
+<section class="explain" id="explain"></section>
+<main id="panes"></main>
+<aside class="drawer" id="drawer" aria-label="调研摘要"></aside>
+
+<script>
+const ICON = {
+  user: '<circle cx="12" cy="8" r="5"/><path d="M20 21a8 8 0 0 0-16 0"/>',
+  terminal: '<path d="M12 19h8"/><path d="m4 17 6-6-6-6"/>',
+  file: '<path d="M6 22a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h8a2.4 2.4 0 0 1 1.704.706l3.588 3.588A2.4 2.4 0 0 1 20 8v12a2 2 0 0 1-2 2z"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  filepen: '<path d="M12.659 22H18a2 2 0 0 0 2-2V8a2.4 2.4 0 0 0-.706-1.706l-3.588-3.588A2.4 2.4 0 0 0 14 2H6a2 2 0 0 0-2 2v9.34"/><path d="M14 2v5a1 1 0 0 0 1 1h5"/><path d="M10.378 12.622a1 1 0 0 1 3 3.003L8.36 20.637a2 2 0 0 1-.854.506l-2.867.837a.5.5 0 0 1-.62-.62l.836-2.869a2 2 0 0 1 .506-.853z"/>',
+  alert: '<path d="m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3"/><path d="M12 9v4"/><path d="M12 17h.01"/>',
+  bang: '<path d="M12 6v8"/><path d="M12 18.5h.01"/>',
+  brain: '<path d="M12 18V5"/><path d="M15 13a4.17 4.17 0 0 1-3-4 4.17 4.17 0 0 1-3 4"/><path d="M17.598 6.5A3 3 0 1 0 12 5a3 3 0 1 0-5.598 1.5"/><path d="M17.997 5.125a4 4 0 0 1 2.526 5.77"/><path d="M18 18a4 4 0 0 0 2-7.464"/><path d="M19.967 17.483A4 4 0 1 1 12 18a4 4 0 1 1-7.967-.517"/><path d="M6 18a4 4 0 0 1-2-7.464"/><path d="M6.003 5.125a4 4 0 0 0-2.526 5.77"/>',
+  hourglass: '<path d="M5 22h14"/><path d="M5 2h14"/><path d="M17 22v-4.172a2 2 0 0 0-.586-1.414L12 12l-4.414 4.414A2 2 0 0 0 7 17.828V22"/><path d="M7 2v4.172a2 2 0 0 0 .586 1.414L12 12l4.414-4.414A2 2 0 0 0 17 6.172V2"/>',
+  fold: '<path d="M12 22v-6"/><path d="M12 8V2"/><path d="M4 12H2"/><path d="M10 12H8"/><path d="M16 12h-2"/><path d="M22 12h-2"/><path d="m15 19-3-3-3 3"/><path d="m15 5-3 3-3-3"/>',
+  chev: '<path d="m9 18 6-6-6-6"/>',
+  sparkles: '<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z"/><path d="M20 2v4"/><path d="M22 4h-4"/><circle cx="4" cy="20" r="2"/>',
+  arc: '<circle cx="12" cy="12" r="9" opacity=".25"/><path d="M21 12a9 9 0 0 0-9-9"/>',
+};
+const svg = (name, size = 14, extra = '') =>
+  `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${name === 'bang' ? 3.2 : 2}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${ICON[name]}</svg>`;
+const esc = (s) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+/* ───────── 会话数据（取自截图那段会话） ───────── */
+const RETRY_RAW = (s, n) => `[Rate limited] (zhipu) — retrying in ${s}s [no-header → backoff] (${n}/5)`;
+const TURNS = [
+  {
+    id: 't0', time: '13:48',
+    summary: '已处理 38 秒 · 12 个命令 · 编辑了 2 个文件',
+    rows: [
+      { k: 'user', text: '把 A、B 两版的优点融合成三页，配色用 B 的' },
+      { k: 'thinking', icon: 'brain', label: '思考了 11s' },
+      { k: 'receipt', icon: 'terminal', label: '运行了 12 个命令', meta: 'python build_deck.py' },
+      { k: 'receipt', icon: 'filepen', label: '编辑了 2 个文件', meta: '+186 −40' },
+      { k: 'assistant', html: '<p>融合版生成好了：配色沿用 B 的暖色，结构取 A 的三段式；每页左侧加了「01 / 02 / 03」侧签栏，方便翻页时定位。</p>' },
+      { k: 'artifact', title: '融合版三页', meta: 'PPTX · 3 页' },
+    ],
+  },
+  {
+    id: 't1', time: '14:02',
+    summary: '已处理 2 分 14 秒 · 42 个命令 · 2 次重试', failures: '1 次失败',
+    rows: [
+      { k: 'user', text: '等一下，我发现每一页左侧01这样的页挺难看的，能不能按A的版本来' },
+      { k: 'thinking', icon: 'brain', label: '思考了 6s' },
+      { k: 'receipt', icon: 'terminal', label: '运行了 39 个命令', meta: 'python build_deck.py · soffice --convert-to png …' },
+      { k: 'marker', icon: 'hourglass', tone: 'warn', state: 'retry', label: '受到限流，4s 后重试', meta: '第 1/5 次', raw: RETRY_RAW(4, 1) },
+      { k: 'marker', icon: 'hourglass', tone: 'warn', state: 'retry', label: '受到限流，9s 后重试', meta: '第 2/5 次', raw: RETRY_RAW(9, 2) },
+      { k: 'receipt', icon: 'filepen', label: '编辑了 deck_builder.py', meta: '+42 −67' },
+      { k: 'error', state: 'failed', label: '渲染预览失败', meta: 'soffice 进程 60s 超时' },
+      { k: 'receipt', icon: 'terminal', label: '运行了 3 个命令', meta: '重新渲染预览' },
+      { k: 'assistant', html: '<p>已经按 A 的版本改好：</p><ul><li>去掉每页左侧的「01 / 02 / 03」侧签栏；</li><li>页面框架换成 A 的上下结构，标题区左对齐，正文用 12 列网格；</li><li>保留融合版的暖色配色和图表样式。</li></ul><p>第一次渲染预览时 soffice 超时，重跑一次后正常。</p>' },
+      { k: 'artifact', title: '融合版三页 · 去掉左侧侧签栏，改用 A 的页面框架', meta: 'PPTX · 3 页' },
+    ],
+  },
+  {
+    id: 't2', time: '14:06', liveTurn: true,
+    summary: '已处理 46 秒 · 读取 4 个文件 · 导出 PDF',
+    rows: [
+      { k: 'user', text: '感觉很不错，就按这一版来吧' },
+      { k: 'receipt', icon: 'file', label: '读取了 4 个文件', meta: 'deck_builder.py · theme.json …' },
+      { k: 'marker', icon: 'fold', label: '上下文已自动压缩', meta: '142k → 38k', raw: 'Context auto-compacted: 142,318 → 38,042 tokens' },
+      { k: 'receipt', icon: 'terminal', label: '正在导出 PDF', meta: 'soffice --convert-to pdf deck.pptx', liveOnly: true, live: true },
+      { k: 'receipt', icon: 'terminal', label: '导出了 PDF', meta: 'soffice --convert-to pdf deck.pptx · 41s', doneOnly: true },
+      { k: 'assistant', doneOnly: true, html: '<p>定稿了。PPTX 和 PDF 都在 <code>output/</code> 下，文件名带了今天的日期；之后要改字号或者换图，直接告诉我是第几页。</p>' },
+      { k: 'artifact', doneOnly: true, title: '融合版三页（定稿）', meta: 'PDF · 3 页' },
+    ],
+  },
+];
+const PROCESS = new Set(['thinking', 'receipt', 'marker', 'error']);
+
+/* ───────── 方向说明 ───────── */
+const DIRS = [
+  {
+    id: 'd0', tab: '现状', name: '现状 · 每行一个圆点', tag: '对照组',
+    how: '一条贯穿全程的细线，每一行挂一个 10px 彩色圆点，颜色按行的<b>类型</b>分：你的消息蓝、回复绿、思考紫、工具灰、成果橙、出错红。',
+    why: '<b>问题：</b>① 圆点和行里的图标、头像在说同一件事；② 一轮 30+ 行时圆点连成一串，看不出哪几行是同一轮、哪一轮正在跑；③ 居中的通知也挂了一个点，像是漏掉的。',
+  },
+  {
+    id: 'd1', tab: 'A 按轮次分段', name: 'A · 按轮次分段', tag: '调研方向 A',
+    how: '<b>一轮一段线。</b>线从你的头像往下，走到这一轮的最后一行，轮与轮之间断开。普通步骤不挂点，线上只出现三样东西：<b>出错</b>（红）、<b>成果</b>（橙）、<b>正在运行</b>（线尾流动的光 + 脉冲点）。居中的通知横穿这段线。',
+    why: '<b>依据：</b>Primer Timeline 用断开的线和圈住的节点分段；调研里几个强的 agent 产品都没有逐行打点。<b>代价：</b>头像从气泡旁移到线上，用户行的排版要跟着调整。',
+  },
+  {
+    id: 'd2', tab: 'B 图标上线', name: 'B · 图标上线', tag: '调研方向 B',
+    how: '<b>把每一行自己的图标搬到线上</b>代替圆点，行里不再重复。你和 KodaX 用 24px 头像，工具和思考用 16px 无底色图标，出错和成果用 20px 实心圆；正在运行的那一步变成转动的弧。',
+    why: '<b>依据：</b>GitHub Primer Timeline（condensed 项）、Ant Design Timeline。<b>代价：</b>一轮 30+ 步时线上的图标还是密；openstatus 改了四版时间线，结论之一是「头像节点 + 类型图标」并存是重复。',
+  },
+  {
+    id: 'd3', tab: 'C 无线·层级', name: 'C · 去掉线，靠层级分主次', tag: '调研方向 C',
+    how: '<b>去掉线和点。</b>你的消息最醒目，回复是 15px 正文，过程行降成 13px 的灰色单行（无边框），系统事件是带字的分隔线；<b>只有出错是有颜色的块</b>（Warp 式红色左边）。轮与轮之间靠 40px 留白分开。',
+    why: '<b>依据：</b>Linear 活动流、openstatus 的「hierarchy over decoration」、Claude Code 桌面版的折叠收据。<b>代价：</b>没有了「一条主线」的连续感，左边空出来。',
+  },
+  {
+    id: 'd4', tab: 'D 颜色=状态', name: 'D · 颜色只表示状态', tag: '调研方向 D',
+    how: '<b>平时左边什么都没有</b>，只有出事的地方出现一段 2px 色条：运行中是流动的主色，重试是琥珀色（连续重试连成一段），失败是红色。思考紫、回复绿这类<b>按类型的颜色全部去掉</b>，类型交给图标。',
+    why: '<b>依据：</b>Vercel 构建步骤（失败那步变红）、Warp 失败块的红色侧边、VS Code 的运行状态。<b>代价：</b>正常完成的长轮次左边完全空白，色条只在异常时才有意义。',
+  },
+];
+const TOGGLE_NOTES = {
+  fold: '<span><b>折叠已完成的轮次</b>：过程收成一行摘要，回复和成果永不折叠，失败次数标红（Codex「Worked for…」、Cursor、Perplexity）。</span>',
+  nav: '<span><b>会话导航条</b>：右侧 8px 小地图（蓝=你的消息、红=出错、橙=成果）+ 滚过一轮后把这轮的问题钉在顶部（Warp、Claude Code #112069）。</span>',
+};
+
+/* ───────── 状态 ───────── */
+const S = {
+  live: true, fold: false, nav: false, compare: false,
+  dark: matchMedia('(prefers-color-scheme: dark)').matches,
+  panes: [{ dir: 'd1', open: {} }, { dir: 'd0', open: {} }],
+};
+let elapsed = 12;
+
+/* ───────── 渲染 ───────── */
+function tone(row) {
+  return { user: 'user', thinking: 'thinking', receipt: 'tool', summary: 'tool', marker: 'info', error: 'danger', assistant: 'assistant', artifact: 'artifact' }[row.k];
+}
+
+function nodeHTML(row, dir) {
+  const avatar = `<span class="node av avatar">${svg('user', 14)}</span>`;
+  if (dir === 'd0') return `<span class="node" data-tone="${tone(row)}"></span>`;
+  if (dir === 'd1') {
+    if (row.k === 'user') return avatar;
+    if (row.k === 'error') return `<span class="node badge">${svg('bang', 10)}</span>`;
+    if (row.k === 'artifact') return `<span class="node badge">${svg('file', 10)}</span>`;
+    if (row.live) return '<span class="node pulse"></span>';
+    return '';
+  }
+  if (dir === 'd2') {
+    if (row.k === 'user') return avatar;
+    if (row.k === 'assistant') return `<span class="node av kodax">${svg('sparkles', 13)}</span>`;
+    if (row.k === 'marker') return '';
+    if (row.k === 'error') return `<span class="node badge">${svg('bang', 11)}</span>`;
+    if (row.k === 'artifact') return `<span class="node badge">${svg('file', 11)}</span>`;
+    if (row.live) return `<span class="node glyph live">${svg('arc', 14, 'class="spin"')}</span>`;
+    return `<span class="node glyph">${svg(row.icon, 14)}</span>`;
+  }
+  return '';
+}
+
+const BODY = {
+  user: (r, turn) => `<div class="u"><span class="av u-av">${svg('user', 14)}</span><div class="u-bubble">${esc(r.text)}</div></div><div class="u-time">${turn.time}</div>`,
+  thinking: (r) => `<button class="chip think"><span class="ic">${svg('brain', 14)}</span><span>${r.label}</span><span class="chev">${svg('chev', 12)}</span></button>`,
+  receipt: (r) =>
+    `<button class="chip${r.live ? ' live' : ''}"><span class="ic">${r.live ? svg('arc', 14, 'class="spin"') : svg(r.icon, 14)}</span>` +
+    `<span class="${r.live ? 'sweep' : ''}">${r.label}</span>${r.meta ? `<span class="meta">${esc(r.meta)}${r.live ? ` · <span class="elapsed">${elapsed}s</span>` : ''}</span>` : ''}` +
+    `<span class="chev">${svg('chev', 12)}</span></button>`,
+  summary: (r) =>
+    `<button class="chip sum" data-toggle="${r.turn}" aria-expanded="${r.open}"><span class="ic">${svg('fold', 14)}</span><span>${r.text}</span>` +
+    `${r.failures ? `<span class="fail">· ${r.failures}</span>` : ''}<span class="chev">${svg('chev', 12)}</span></button>`,
+  marker: (r) =>
+    `<div class="mk"><span class="pill"${r.raw ? ` data-tip="${esc(r.raw)}"` : ''}><span class="pb ${r.tone || ''}">${svg(r.icon, 12)}</span>` +
+    `<span class="pl">${r.label}</span>${r.meta ? `<span class="pm">${r.meta}</span>` : ''}</span></div>`,
+  error: (r) => `<div class="err"><span class="ic">${svg('alert', 14)}</span><span>${r.label}</span><span class="meta">${r.meta}</span></div>`,
+  assistant: (r) => `<div class="asst">${r.html}</div>`,
+  artifact: (r) =>
+    `<div class="art"><span class="tile">${svg('file', 18)}</span><div><div class="t">${r.title}</div><div class="m">${r.meta} · 刚刚</div></div>` +
+    `<div class="acts"><button>预览</button><button>打开</button></div></div>`,
+};
+
+function visibleRows(turn, pane) {
+  const live = S.live && turn.liveTurn;
+  const rows = turn.rows.filter((r) => (live ? !r.doneOnly : !r.liveOnly));
+  if (!S.fold || live) return rows;
+  const open = !!pane.open[turn.id];
+  const out = [];
+  let placed = false;
+  for (const r of rows) {
+    if (!PROCESS.has(r.k)) { out.push(r); continue; }
+    if (!placed) { out.push({ k: 'summary', icon: 'fold', turn: turn.id, text: turn.summary, failures: turn.failures, open }); placed = true; }
+    if (open) out.push(r);
+  }
+  return out;
+}
+
+function renderStream(pane) {
+  return TURNS.map((turn) => {
+    const live = S.live && turn.liveTurn;
+    const rows = visibleRows(turn, pane).map((r) => {
+      const state = r.live && live ? 'live' : r.state;
+      return `<div class="row" data-k="${r.k}"${state ? ` data-state="${state}"` : ''}>${nodeHTML(r, pane.dir)}<span class="strip"></span>${BODY[r.k](r, turn)}</div>`;
+    });
+    return `<section class="turn" data-turn="${turn.id}"${live ? ' data-live' : ''}><span class="flow"></span>${rows.join('')}</section>`;
+  }).join('');
+}
+
+/** A 的每段线停在这一轮最后一个「线上节点」的中心，而不是行的底边。 */
+function fitRails(stream) {
+  for (const turn of stream.querySelectorAll('.turn')) {
+    const last = turn.lastElementChild;
+    const node = last.querySelector('.node');
+    const center = node && getComputedStyle(node).display !== 'none'
+      ? node.offsetTop + node.offsetHeight / 2
+      : Math.min(16, last.offsetHeight / 2);
+    turn.style.setProperty('--rail-bottom', `${turn.offsetHeight - (last.offsetTop + center)}px`);
+  }
+}
+
+function paneHTML(i) {
+  const options = DIRS.map((d) => `<option value="${d.id}">${d.name}</option>`).join('');
+  return `<div class="pane" data-pane="${i}"><div class="pane-head"><select aria-label="方向">${options}</select></div>` +
+    `<div class="vp"><div class="sticky"><span class="av">${svg('user', 11)}</span><span class="txt"></span><span class="n"></span></div><div class="stream"></div></div>` +
+    `<div class="minimap"></div></div>`;
+}
+
+function render() {
+  document.documentElement.classList.toggle('dark', S.dark);
+  document.body.classList.toggle('compare', S.compare);
+  document.body.classList.toggle('nav-on', S.nav);
+  for (const b of document.querySelectorAll('.tg')) b.setAttribute('aria-pressed', String(S[b.dataset.key]));
+  for (const b of document.querySelectorAll('#dirs button')) b.setAttribute('aria-pressed', String(b.dataset.dir === S.panes[0].dir));
+  document.getElementById('dirs').style.visibility = S.compare ? 'hidden' : 'visible';
+  renderExplain();
+
+  const host = document.getElementById('panes');
+  const count = S.compare ? 2 : 1;
+  if (host.children.length !== count) host.innerHTML = Array.from({ length: count }, (_, i) => paneHTML(i)).join('');
+  for (const el of host.children) {
+    const pane = S.panes[+el.dataset.pane];
+    el.querySelector('select').value = pane.dir;
+    const stream = el.querySelector('.stream');
+    stream.dataset.dir = pane.dir;
+    stream.innerHTML = renderStream(pane);
+    fitRails(stream);
+    updateNav(el);
+  }
+}
+
+function renderExplain() {
+  const box = document.getElementById('explain');
+  const notes = ['fold', 'nav'].filter((k) => S[k]).map((k) => TOGGLE_NOTES[k]).join('');
+  const research = '<button class="linkish" id="openResearch">调研摘要（16 个产品 / 设计系统）</button>';
+  if (S.compare) {
+    box.innerHTML = `<h2>并排对比 <small>每一栏顶部可以单独选方向；开关对两栏同时生效</small></h2><p class="extra">${notes}${research ? `<span>${research}</span>` : ''}</p>`;
+    return;
+  }
+  const d = DIRS.find((x) => x.id === S.panes[0].dir);
+  box.innerHTML = `<h2>${d.name} <small>${d.tag}</small></h2><p>${d.how}</p><p>${d.why}</p><p class="extra">${notes}<span>${research}</span></p>`;
+}
+
+/* ───────── 导航条：小地图 + 钉住当前轮的问题 ───────── */
+function updateNav(paneEl) {
+  if (!S.nav) return;
+  const vp = paneEl.querySelector('.vp');
+  const map = paneEl.querySelector('.minimap');
+  const total = vp.scrollHeight;
+  const h = map.clientHeight;
+  const y = (top) => `${(top / total) * h}px`;
+  const ticks = [];
+  const cur = currentTurn(vp);
+  for (const row of vp.querySelectorAll('.row')) {
+    const kind = { user: 'user', error: 'err', artifact: 'art' }[row.dataset.k];
+    if (!kind) continue;
+    const turnId = row.closest('.turn').dataset.turn;
+    ticks.push(`<span class="tk ${kind}${kind === 'user' && turnId === cur?.id ? ' cur' : ''}" style="top:${y(row.offsetTop + 22)}" data-jump="${turnId}"></span>`);
+  }
+  map.innerHTML = `<span class="win" style="top:${y(vp.scrollTop)};height:${(vp.clientHeight / total) * h}px"></span>${ticks.join('')}`;
+  const sticky = vp.querySelector('.sticky');
+  const show = cur && cur.userBottom < vp.scrollTop + 8;
+  sticky.classList.toggle('on', !!show);
+  if (show) {
+    const turn = TURNS.find((t) => t.id === cur.id);
+    sticky.querySelector('.txt').textContent = turn.rows[0].text;
+    sticky.querySelector('.n').textContent = `第 ${TURNS.indexOf(turn) + 1} / ${TURNS.length} 轮`;
+    sticky.dataset.jump = cur.id;
+  }
+}
+
+function currentTurn(vp) {
+  let cur = null;
+  for (const turn of vp.querySelectorAll('.turn')) {
+    if (turn.offsetTop <= vp.scrollTop + 40) {
+      const user = turn.querySelector('.row[data-k="user"]');
+      cur = { id: turn.dataset.turn, userBottom: turn.offsetTop + user.offsetTop + user.offsetHeight };
+    }
+  }
+  return cur;
+}
+
+function jump(vp, turnId) {
+  const turn = vp.querySelector(`.turn[data-turn="${turnId}"]`);
+  vp.scrollTo({ top: turn.offsetTop - 16, behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+}
+
+/* ───────── 调研摘要 ───────── */
+const RESEARCH = `
+<button class="close" aria-label="关闭">×</button>
+<h3>调研摘要</h3>
+<p>能核实到的强 agent 产品里，<b>没有一个在每一行都挂彩色圆点</b>。共同做法：把已完成的工作收成摘要行，工具活动尽量安静，颜色只留给状态。</p>
+<h4>逐个产品</h4>
+<ul>
+<li><b>Claude Code 桌面版</b>：工具调用收成「Ran 7 commands / Edited 3 files」带箭头的行；有 Normal / Thinking / Verbose 三档。Issue #112069：长会话里自己的提问被淹没（239 次工具调用里只有 29 条提问）。<a href="https://github.com/anthropics/claude-code/issues/112069" target="_blank" rel="noreferrer">#112069</a></li>
+<li><b>Codex</b>：完成的一轮收成「Worked for N」。用户抱怨折叠藏住了 diff，甚至藏住答案（#64421、#34418），并要求「全部展开」（#14130）。<a href="https://github.com/openai/codex/issues/64421" target="_blank" rel="noreferrer">#64421</a></li>
+<li><b>Cursor 3.4+</b>：「对话密度」紧凑 / 平衡 / 详细三档；读文件、搜索、MCP 调用在任何密度下都收成「Explored N…」。<a href="https://cursor.com/changelog/3-4" target="_blank" rel="noreferrer">changelog</a></li>
+<li><b>VS Code Copilot</b>：用扫光的「Working」代替转圈；终端调用运行时展开、结束后收起、出错时保持展开。#348186：思考、长调用、死循环、崩溃看起来是同一个转圈。<a href="https://github.com/microsoft/vscode/issues/348186" target="_blank" rel="noreferrer">#348186</a></li>
+<li><b>Zed</b>：每次工具调用一张卡；社区提案：运行时流式展示，完成后收成 思考 / 命令 / 编辑，但最终回复、审批请求、可处理的错误留在外面。<a href="https://github.com/zed-industries/zed/discussions/58314" target="_blank" rel="noreferrer">#58314</a></li>
+<li><b>Perplexity</b>：可折叠的「Completed N steps」；展示步骤让用户更愿意等，缺点是收起后容易被忽略。</li>
+<li><b>Devin / ChatGPT Deep Research</b>：进度放到单独的面板或标签页，不在对话里逐行展示。</li>
+<li><b>GitHub Copilot agent</b>：PR 时间线里只放「开始工作 / 完成工作」，细节在「View session」后面。</li>
+<li><b>Primer Timeline</b>：2px 浅色线；节点是带页面底色描边的圆，线看起来在节点后面断开；condensed 项是 16px 无底色图标；Break 是给重大事件的粗横条。<a href="https://primer.style/product/components/timeline/" target="_blank" rel="noreferrer">primer.style</a></li>
+<li><b>Linear</b>：相邻的同类事件合并，评论之间的旧活动折叠；评论醒目，其余都安静。<a href="https://linear.app/changelog/2025-04-03-collapsed-issue-history" target="_blank" rel="noreferrer">changelog</a></li>
+<li><b>openstatus</b>：事件时间线改了四版，结论「层级优先于装饰」：重要的用卡片，系统事件用单行；「头像节点 + 类型图标」并存是重复。<a href="https://www.openstatus.dev/blog/four-iterations-of-an-incident-timeline" target="_blank" rel="noreferrer">博客</a></li>
+<li><b>Warp</b>：失败的命令块红底 + 红色侧边；滚动时顶部钉住当前命令。<a href="https://docs.warp.dev/terminal/blocks/block-basics/" target="_blank" rel="noreferrer">docs</a></li>
+<li><b>shadcn AI Elements</b>：步骤标题用时态表示状态：「Searching…」扫光 →「Searched…」或「Failed to…」；摘要行「Researched in 3 steps」。</li>
+<li><b>Vercel</b>：构建步骤可折叠、带耗时，失败的那步是红的。</li>
+</ul>
+<h4>归纳出的做法</h4>
+<ul>
+<li>完成的轮次收成摘要，但<b>答案、错误、审批不折叠</b>，并提供全部展开。</li>
+<li>连续的工具调用合成计数行，失败的永不折叠。</li>
+<li>层级优先于装饰：提问和回答醒目，工具和系统行是暗淡的单行。</li>
+<li>运行状态用文字（现在进行时 + 已用时间），不只是转圈。</li>
+<li>颜色表示状态，不表示类型。</li>
+</ul>
+<p style="margin-top:16px;color:rgb(var(--fg-muted))">未能核实视觉细节：claude.ai 研究模式、Windsurf、v0、Bolt、Replit、Raycast、Notion AI。</p>`;
+
+/* ───────── 交互 ───────── */
+document.getElementById('dirs').innerHTML = DIRS.map((d, i) => `<button data-dir="${d.id}">${d.tab}<kbd>${i + 1}</kbd></button>`).join('');
+const drawer = document.getElementById('drawer');
+drawer.innerHTML = RESEARCH;
+
+document.addEventListener('click', (e) => {
+  const t = e.target.closest('button, [data-jump], .minimap');
+  if (!t) return;
+  if (t.dataset.dir) { S.panes[0].dir = t.dataset.dir; render(); return; }
+  if (t.classList.contains('tg')) { S[t.dataset.key] = !S[t.dataset.key]; render(); return; }
+  if (t.id === 'openResearch') { drawer.classList.add('on'); return; }
+  if (t.classList.contains('close')) { drawer.classList.remove('on'); return; }
+  if (t.dataset.toggle) {
+    const pane = S.panes[+t.closest('.pane').dataset.pane];
+    pane.open[t.dataset.toggle] = !pane.open[t.dataset.toggle];
+    render();
+    return;
+  }
+  const vp = t.closest('.pane')?.querySelector('.vp');
+  if (vp && t.dataset.jump) { jump(vp, t.dataset.jump); return; }
+  if (vp && t.classList.contains('minimap')) {
+    const r = t.getBoundingClientRect();
+    vp.scrollTo({ top: ((e.clientY - r.top) / r.height) * vp.scrollHeight - vp.clientHeight / 2 });
+  }
+});
+document.addEventListener('change', (e) => {
+  if (e.target.matches('.pane select')) { S.panes[+e.target.closest('.pane').dataset.pane].dir = e.target.value; render(); }
+});
+document.addEventListener('scroll', (e) => {
+  if (e.target.classList?.contains('vp')) updateNav(e.target.closest('.pane'));
+}, true);
+addEventListener('resize', () => { for (const el of document.querySelectorAll('.pane')) { fitRails(el.querySelector('.stream')); updateNav(el); } });
+document.addEventListener('keydown', (e) => {
+  if (e.target.matches('select, input')) return;
+  const n = Number(e.key);
+  if (n >= 1 && n <= DIRS.length) { S.panes[0].dir = DIRS[n - 1].id; render(); return; }
+  const key = { l: 'live', f: 'fold', n: 'nav', c: 'compare', t: 'dark' }[e.key.toLowerCase()];
+  if (key) { S[key] = !S[key]; render(); }
+  if (e.key === 'Escape') drawer.classList.remove('on');
+});
+setInterval(() => {
+  if (!S.live) return;
+  elapsed += 1;
+  for (const el of document.querySelectorAll('.elapsed')) el.textContent = `${elapsed}s`;
+}, 1000);
+
+const params = new URLSearchParams(location.search);
+for (const k of ['live', 'fold', 'nav', 'compare', 'dark']) if (params.has(k)) S[k] = params.get(k) !== '0';
+if (params.has('dir')) S.panes[0].dir = params.get('dir');
+if (params.has('right')) S.panes[1].dir = params.get('right');
+document.fonts.ready.then(render);
+render();
+</script>
+</body>
+</html>

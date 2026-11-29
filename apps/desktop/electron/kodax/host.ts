@@ -97,7 +97,13 @@ const defaultFactory: SessionFactory = (opts) => {
  * F008 时升级成"用 cheap LLM 给一个 ≤ 8 字总结"。
  */
 function autoTitleFromPrompt(prompt: string): string {
-  return sanitizeTitle(prompt, 50);
+  // An attached file is a `[name](<file://...>)` link in the prompt; the title shows its name.
+  const readable = prompt
+    .replace(/\[((?:\\.|[^\]\\]){1,500})\]\s*\(<file:\/\/[^>]+>\)/gi, (_link, label: string) =>
+      label.replace(/\\([\\[\]])/g, '$1'),
+    )
+    .replace(/[\r\n]+/g, ' ');
+  return sanitizeTitle(readable, 50);
 }
 
 /** F033: fork 时剥末尾 ` (fork)` 后缀，避免连续 fork 累积成 "X (fork) (fork) (fork)"。*/
