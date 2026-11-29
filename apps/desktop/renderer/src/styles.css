@@ -2577,16 +2577,15 @@ html:not(.q-minimal) .collapse-track {
     opacity var(--motion-slow) var(--ease-expo);
 }
 
-/* Left-sidebar footer: entries keep icon, count and badge; labels go before anything clips. */
-.sidebar-footer {
-  container-name: sidebar-footer;
-  container-type: inline-size;
+/* Left-sidebar footer: entries keep icon, count and badge; the labels go while they do not fit.
+   SidebarFooter.tsx measures its entries, because the width the labels need follows the fonts. */
+.sidebar-footer[data-labels='hidden'] .sidebar-footer-label {
+  display: none;
 }
 
-@container sidebar-footer (max-width: 230px) {
-  .sidebar-footer-label {
-    display: none;
-  }
+/* Shown for one synchronous measurement; never painted. Outranks the rule above. */
+.sidebar-footer.sidebar-footer--measure .sidebar-footer-label {
+  display: inline;
 }
 
 /* Partner can share as little as one quarter of the workspace with the detail rail.
