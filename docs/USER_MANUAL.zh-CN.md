@@ -4,7 +4,7 @@
   <img src="../resources/icon.png" alt="KodaX Space 应用图标" width="96">
 </p>
 
-> 本文描述当前工作树（`0.1.47-rc.4` 候选）的 Registry SDK `0.7.97-rc.4` 适配，见 [beta.9 接入记录](releases/kodax-beta9-space-adaptation.md)、[beta.8 接入记录](releases/kodax-beta8-space-adaptation.md)、[beta.7 接入记录](releases/kodax-beta7-space-adaptation.md)、[beta.4 接入记录](releases/kodax-beta4-space-adaptation.md) 与 [beta.3 验收](releases/kodax-beta3-space-adaptation.md)。rc.3 / rc.4 让 server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可以取消；Windows 沙箱 setup 在独立进程中运行、整个过程只弹一次 UAC，启动后的卡片显示进度和失败原因；Windows 沙箱辅助程序不再经 PowerShell 写入，被安全软件拦截时启动横幅会给出提示；安装 ffmpeg 后 Artifact 工具可以审阅视频。文件查看器对无法显示的文件提供“用系统默认应用打开”，Linux 包可在 glibc 2.28 系统上运行。rc.2 默认只启用基于 git 的仓库智能工具，语义索引需显式开启（许可证有效时 composer 上方的芯片显示 “Git”）；切换模型后不再把上一个模型的思考写进回复；对话中的压缩与模型切换显示为时间线标记。rc.1 在 beta.13 之上收敛工具卡显示：扩展内部嵌套工具调用不再单独生成工具卡，任务结束不再残留“正在运行”的卡片，重开旧会话移除残留；模型目录刷新（Claude Fable 5.2、GPT-6.x、Qwen3.8、GLM-5.3-highspeed、MiMo v2.6），灾备默认模型随之对齐。beta.13 把每次 Stop 一致收敛到最终结果：结算未持久化的 Run 以 `actor_settlement_not_persisted` 结束并在失败详情里显示 Provider 原文，Session 在后台自愈期间拒发新消息（composer 提示“会话恢复中”）；集成健康每 2 秒走 Host 轻量查询；新会话 ID 改用 UUIDv7，未命名会话以末 8 位标注。已发布 Space `v0.1.47-rc.2` 使用 SDK rc.2 构建。旧截图用于定位，以实际界面为准。
+> 本文描述当前工作树（`0.1.47-rc.5` 候选）的 Registry SDK `0.7.97-rc.6` 适配，见 [beta.9 接入记录](releases/kodax-beta9-space-adaptation.md)、[beta.8 接入记录](releases/kodax-beta8-space-adaptation.md)、[beta.7 接入记录](releases/kodax-beta7-space-adaptation.md)、[beta.4 接入记录](releases/kodax-beta4-space-adaptation.md) 与 [beta.3 验收](releases/kodax-beta3-space-adaptation.md)。rc.5 / rc.6：同一会话连续两次被同一 Provider 和模型以相同的内容错误拒绝时，错误条说明原因很可能在会话历史里并提供“在新会话中继续”；边长超过 8000 像素的图片在请求中自动缩放；AMA 工作预算按模型轮次计（默认 500 轮，450 轮时询问，每次批准再加 500 轮），不再在第 50 轮附近询问；长 Run 结束后不再在每个会话反复闪“正在准备会话”。随发：“成果”视图列出本会话运行期间变化的文件，对话左侧时间线用每行自己的图标代替彩色圆点，自定义 Provider 可选填“图片像素上限”，文件查看器工具栏对项目文件提供“用系统默认应用打开”和“在文件管理器中显示”，Linux 新增 arm64 的 AppImage 与 deb。rc.3 / rc.4 让 server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可以取消；Windows 沙箱 setup 在独立进程中运行、整个过程只弹一次 UAC，启动后的卡片显示进度和失败原因；Windows 沙箱辅助程序不再经 PowerShell 写入，被安全软件拦截时启动横幅会给出提示；安装 ffmpeg 后 Artifact 工具可以审阅视频。文件查看器对无法显示的文件提供“用系统默认应用打开”，Linux 包可在 glibc 2.28 系统上运行。rc.2 默认只启用基于 git 的仓库智能工具，语义索引需显式开启（许可证有效时 composer 上方的芯片显示 “Git”）；切换模型后不再把上一个模型的思考写进回复；对话中的压缩与模型切换显示为时间线标记。rc.1 在 beta.13 之上收敛工具卡显示：扩展内部嵌套工具调用不再单独生成工具卡，任务结束不再残留“正在运行”的卡片，重开旧会话移除残留；模型目录刷新（Claude Fable 5.2、GPT-6.x、Qwen3.8、GLM-5.3-highspeed、MiMo v2.6），灾备默认模型随之对齐。beta.13 把每次 Stop 一致收敛到最终结果：结算未持久化的 Run 以 `actor_settlement_not_persisted` 结束并在失败详情里显示 Provider 原文，Session 在后台自愈期间拒发新消息（composer 提示“会话恢复中”）；集成健康每 2 秒走 Host 轻量查询；新会话 ID 改用 UUIDv7，未命名会话以末 8 位标注。已发布 Space `v0.1.47-rc.4` 使用 SDK rc.4 构建。旧截图用于定位，以实际界面为准。
 
 > Coder 默认 Coding，可独立选择 Agent / 实验性 Script；Partner 使用共享 Host 的 Agent 模式并保留正常 shell/write/子 Agent 能力。Provider/稳定客户端凭据默认使用权限受限的 auth.json，不依赖 Keychain。
 
@@ -51,15 +51,15 @@ flowchart TD
 
 从 [GitHub Releases](https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest) 获取安装包。
 
-| 系统    | 推荐包                                 | 说明                            |
-| ------- | -------------------------------------- | ------------------------------- |
-| Windows | `Setup.exe`；免安装可用 `Portable.exe` | 浏览器拦截时可使用对应 zip      |
-| macOS   | `.dmg`                                 | 首次打开可能需要右键 → 打开     |
-| Linux   | `AppImage` 或 `.deb`                   | AppImage 可能需要添加可执行权限 |
+| 系统    | 推荐包                                 | 说明                                                                                              |
+| ------- | -------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| Windows | `Setup.exe`；免安装可用 `Portable.exe` | 浏览器拦截时可使用对应 zip                                                                        |
+| macOS   | `.dmg`                                 | 首次打开可能需要右键 → 打开                                                                       |
+| Linux   | `AppImage` 或 `.deb`                   | x64（文件名 `x86_64` / `amd64`）与 arm64（文件名 `arm64`）各一套；AppImage 可能需要添加可执行权限 |
 
 当前公开安装包可能未签名。只从可信的 KodaX-AI 发布渠道下载安装；SmartScreen 或 Gatekeeper 提示并不等于文件一定安全，仍需核对来源和版本。
 
-Linux 包只提供 x64，包内原生组件按 glibc 2.28 构建，可用于 Anolis OS 8.10 等 RHEL 8 家族系统；这类系统没有 `dpkg`，请使用 AppImage，并先安装 `libX11-xcb` 与 `fuse-libs`。
+Linux 包提供 x64 与 arm64（arm64 自 0.1.47-rc.5 起），包内原生组件按 glibc 2.28 构建，可用于 Anolis OS 8.10 等 RHEL 8 家族系统；这类系统没有 `dpkg`，请使用 AppImage，并先安装 `libX11-xcb` 与 `fuse-libs`。arm64 包在 GitHub Actions 的原生 arm64 runner 上构建并通过成品验收，尚未在 Anolis OS 8 arm64 真机上启动验证。
 
 源码启动面向开发者：
 

@@ -1,6 +1,8 @@
 # Known Issues
 
-Last Updated: 2026-11-28
+Last Updated: 2026-11-29
+
+> 2026-11-29: Space 0.1.47-rc.5 pins Registry SDK `0.7.97-rc.6`. rc.5: request images over 8000 px are scaled, images a model never accepted are retried at 2000 px and then omitted after a provider rejection, and a history the provider keeps rejecting can be continued in a new Session. rc.6: the AMA work budget counts model turns instead of tool calls, and a daemon response over 8 MiB fails only that request instead of closing the connection, which ends the "Preparing session" loop (Issue 262). Issues 260 and 261 are fixed in this release. The 0.1.47-rc.4 release used SDK `0.7.97-rc.4`.
 
 > 2026-11-28: Space 0.1.47-rc.4 pins Registry SDK `0.7.97-rc.4`. rc.3: read-only MCP tools run without asking in Plan and Accept edits; the Windows sandbox helper is provisioned without PowerShell and names security software in the startup hint (Issue 257). rc.4: Windows sandbox setup with one UAC prompt, a 10-minute wait, late approval, setup codes and phases, run by Space in a separate process (SDK Issue 448). Space 0.1.47-rc.3 was not released. The 0.1.47-rc.2 release used SDK `0.7.97-rc.2`.
 
@@ -12,7 +14,7 @@ Last Updated: 2026-11-28
 
 > 2026-11-08：工作树已安装 Registry SDK `0.7.97-beta.4`，见 [beta.4 接入记录](releases/kodax-beta4-space-adaptation.md)；beta.3 实测见 [适配与实测记录](releases/kodax-beta3-space-adaptation.md)。已发布 alpha.4 的 beta.1 构建记录用于追溯当次发布。SDK Issue 371 历史首读性能与客户环境验收继续单独记录。
 
-> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.4 / SDK 0.7.97-rc.4 from the Registry (the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.4 release status](releases/v0.1.47-rc.4-release-readiness.md); the published rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
+> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.5 / SDK 0.7.97-rc.6 from the Registry (the rc.4 release used SDK 0.7.97-rc.4, the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.5 release status](releases/v0.1.47-rc.5-release-readiness.md); the published rc.4, rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
 
 ## Issue Index
 
@@ -50,13 +52,13 @@ Last Updated: 2026-11-28
 | 253 | Medium   | Resolved in 0.1.47-beta.3                                                                                    | Settings skill ZIP install rejects skills with more than 4,096 files and leaves partial `.install-tmp` data                                                                                 | Space 0.1.47-beta.1 (reported beta.1/beta.2, Windows 11 + macOS)                                           | 2026-11-19 |
 | 254 | Medium   | Deferred to the next major version                                                                           | During a Run, browsing older history can show a message twice, hide it briefly or place it out of order                                                                                     | KodaX 0.7.97 history pages / product view; Space 0.1.47                                                    | 2026-11-21 |
 | 255 | Medium   | Resolved in 0.1.47-rc.1                                                                                      | A finished task still shows tool cards as running, and the settled tool-group chip clips its tallies                                                                                        | SDK 0.7.97 extension nested tool calls; Space 0.1.30 receipt width cap                                     | 2026-11-22 |
-| 256 | Medium   | ready - root cause traced on the macOS runner; fix not in 0.1.47-rc.4                                        | Closing the transcript search can leave macOS at the top of the live view instead of the newest messages                                                                                    | Space 0.1.47-rc.2 packaged macOS ARM acceptance; not seen through rc.1                                     | 2026-11-24 |
+| 256 | Medium   | ready - root cause traced on the macOS runner; fix not in 0.1.47-rc.5                                        | Closing the transcript search can leave macOS at the top of the live view instead of the newest messages                                                                                    | Space 0.1.47-rc.2 packaged macOS ARM acceptance; not seen through rc.1                                     | 2026-11-24 |
 | 257 | High     | Resolved in 0.1.47-rc.4; confirmation on the customer's security software pending                            | Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it                                                                    | Observed on Space 0.1.47-beta.4 and 0.1.47-rc.2 (SDK 0.7.97-rc.2), Windows; first affected version unknown | 2026-11-25 |
 | 258 | High     | Resolved in 0.1.47-rc.4; real-UAC acceptance on the customer machine pending                                 | Windows sandbox setup froze the window and failed when the UAC prompt was approved late                                                                                                     | Setup in Electron main since F143 (v0.1.35); SDK setups before 0.7.97-rc.4 (SDK Issue 448)                 | 2026-11-28 |
 | 259 | Medium   | In Progress - reproduced locally under load; the SDK reports only `storage_failed`                           | Windows: switching a Provider to the environment source can fail with "OAuth credential storage failed" under load                                                                          | First seen in the 0.1.47-rc.4 candidate CI (SDK 0.7.97-rc.4); first affected version unknown               | 2026-11-28 |
-| 260 | High     | Resolved in source; customer confirmation pending                                                            | The composer can stop accepting typing and deletion until the project is switched or the window reloads                                                                                     | Lexical composer (before 0.1.36); reported on 0.1.47-rc.2                                                  | 2026-11-28 |
-| 261 | Medium   | Resolved in source                                                                                           | An attached file's model-only `<attached_paths>` context shows in the user query, its chip loses the icon and extension, and the title shows the raw file link                              | Coder daemon adoption (KodaX 0.7.97-alpha.3)                                                               | 2026-11-28 |
-| 262 | High     | Fixed in source (KodaX 0.7.97-rc.6 and Space settles from status)                                            | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                   | 2026-11-28 |
+| 260 | High     | Resolved in 0.1.47-rc.5; customer confirmation pending                                                       | The composer can stop accepting typing and deletion until the project is switched or the window reloads                                                                                     | Lexical composer (before 0.1.36); reported on 0.1.47-rc.2                                                  | 2026-11-28 |
+| 261 | Medium   | Resolved in 0.1.47-rc.5                                                                                       | An attached file's model-only `<attached_paths>` context shows in the user query, its chip loses the icon and extension, and the title shows the raw file link                              | Coder daemon adoption (KodaX 0.7.97-alpha.3)                                                               | 2026-11-28 |
+| 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                        | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                   | 2026-11-28 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -2923,7 +2925,7 @@ retryDelay: 200` and logs a failure through `console.warn` (captured by the diag
 ## Issue 256 — Closing the transcript search can leave macOS at the top of the live view instead of the newest messages
 
 - **Priority**: Medium (the visible "Return to newest messages" button recovers; observed on macOS only).
-- **Status**: ready — root cause traced on the macOS runner; the fix is not part of 0.1.47-rc.2 or 0.1.47-rc.4.
+- **Status**: ready — root cause traced on the macOS runner; the fix is not part of 0.1.47-rc.2, 0.1.47-rc.4 or 0.1.47-rc.5.
 - **Introduced**: first seen in the packaged macOS ARM acceptance of Space 0.1.47-rc.2 (SDK 0.7.97-rc.2); the
   same acceptance passed on the same runner image for 0.1.47-beta.1 through rc.1.
 - **Created**: 2026-11-24.
@@ -3143,7 +3145,7 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
 ## Issue 260 — The composer can stop accepting typing and deletion
 
 - **Priority**: High (the composer is the only input; the user cannot write or clear a draft).
-- **Status**: Resolved in source; customer confirmation pending.
+- **Status**: Resolved in 0.1.47-rc.5; customer confirmation pending.
 - **Introduced**: with the Lexical composer, whose `onError` rethrew every editor error.
 - **Created**: 2026-11-28. Reported on Space 0.1.47-rc.2 on Windows: the composer took no typing
   and no Backspace. The composer code is the same in rc.4.
@@ -3178,7 +3180,7 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
 ## Issue 261 — Attached files show model-only context and a raw link in the transcript
 
 - **Priority**: Medium (no data loss; the query bubble and title are hard to read).
-- **Status**: Resolved in source.
+- **Status**: Resolved in 0.1.47-rc.5.
 - **Introduced**: the Coder daemon adoption (`2e360736`, KodaX 0.7.97-alpha.3). The daemon has
   no separate overlay input, so `real-session.ts` sends `prompt + "\n\n" + overlay` as the input
   text and the SDK stores it as the user message.
@@ -3204,7 +3206,7 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
 ## Issue 262 — "Preparing session" keeps flashing after a long Run finishes
 
 - **Priority**: High (every session reconnects in a loop until the daemon restarts).
-- **Status**: Fixed in source with KodaX `0.7.97-rc.6`; unreleased.
+- **Status**: Fixed in 0.1.47-rc.5 with KodaX `0.7.97-rc.6`.
 - **Created**: 2026-11-28, from a user screenshot on 0.1.47-rc.4 (session `01a221d8-…`, a long
   AMA script-mode PPT Run of 20 minutes with rendered page images).
 - **Cause**:

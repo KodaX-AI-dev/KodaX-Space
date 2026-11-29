@@ -1,5 +1,7 @@
 # KodaX Space 运行与开发指南
 
+> 2026-11-29 发布准备：版本基线更新为 Space `0.1.47-rc.5` / npm Registry `@kodax-ai/kodax@0.7.97-rc.6`（自 rc.4 的 SDK rc.4 升级，含 rc.5 与 rc.6 两个 SDK 版本）：被同一 Provider 和模型连续两次以相同内容错误拒绝的会话可“在新会话中继续”（新通道 `session.recover`）；超过 8 MiB 的 daemon 响应只让该请求失败，Space 按运行状态收尾，不再重连（Issue 262）；AMA 工作预算按模型轮次计；“成果”视图列出本会话运行期间变化的文件（F151，`session.outputFiles.list`）；自定义 Provider 可选填“图片像素上限”。Linux 新增 arm64 的 AppImage 与 deb（F150）：`npm run build:linux:arm64`，发布工作流在原生 arm64 runner 上构建与验收（见第 7 节）。随发对话左侧时间线的行图标、文件查看器工具栏的“用系统默认应用打开 / 在文件管理器中显示”，以及 composer 输入（Issue 260）与附件显示（Issue 261）的修复。发布门见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)；下方 rc.4 发布准备记录保留原语境。
+
 > 2026-11-28 发布准备：版本基线更新为 Space `0.1.47-rc.4` / npm Registry `@kodax-ai/kodax@0.7.97-rc.4`（自 SDK rc.2 升级，含 rc.3 与 rc.4）：Windows 沙箱 setup 在独立子进程中运行（主窗口不再卡死，整个 setup 只弹一次 UAC），启动后的卡片与设置页显示进度阶段和失败原因；server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可取消、默认 300 秒超时；Windows 沙箱辅助程序不再经 PowerShell 写入；安装 ffmpeg 后可审阅视频。随发文件查看器“用系统默认应用打开”（新通道 `shell.openFile`）、PDF 上一页修复、长 Run 中途打开实时视图时的“至少运行了 N 个命令”标记、安装包瘦身，以及 Linux 原生模块的 glibc 2.28 构建（见第 7 节）。发布门见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)；下方 rc.2 发布准备记录保留原语境。
 
 > 2026-11-24 发布准备：版本基线更新为 Space `0.1.47-rc.2` / npm Registry `@kodax-ai/kodax@0.7.97-rc.2`（自 SDK rc.1 升级）：默认 `auto` 仓库智能只提供基于 git 的工具，语义索引需 `repoIntelligenceMode` `full` / `light`（许可证有效时 Repointel 芯片显示 “Git”），跨模型推理不再泄漏为回复文本，`zhipu-coding` 新增 `glm-5.4`；对话中的压缩与模型切换显示为时间线标记，消息操作栏在悬停时显示，待确认的 Stop 重试入口在运行结束后自动清除。发布门见 [rc.2 发布记录](releases/v0.1.47-rc.2-release-readiness.md)；下方 rc.1 发布准备记录保留原语境。
@@ -63,11 +65,11 @@ npm run dev
 
 普通用户从 [GitHub Releases](https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest) 获取安装包：
 
-| 平台    | 产物                        |
-| ------- | --------------------------- |
-| Windows | NSIS Setup、Portable、zip   |
-| macOS   | universal dmg，或按架构构建 |
-| Linux   | AppImage、deb               |
+| 平台    | 产物                                                  |
+| ------- | ----------------------------------------------------- |
+| Windows | NSIS Setup、Portable、zip                             |
+| macOS   | universal dmg，或按架构构建                           |
+| Linux   | AppImage、deb（x64 与 arm64 各一套，glibc 2.28 下限） |
 
 当前公开构建未经过面向公众的系统签名渠道，首次启动可能需要在 SmartScreen 或 Gatekeeper 中确认可信来源。
 
@@ -221,6 +223,7 @@ electron-builder 二进制下载使用项目配置的镜像；若组织网络要
 npm run build:win
 npm run build:mac
 npm run build:linux
+npm run build:linux:arm64
 ```
 
 跨平台产物最好在对应系统或 CI runner 上生成。发布前至少确认：
@@ -241,14 +244,18 @@ npm run build:linux
 `resedit@1.7.2` 直接修改 PE icon/version resources，不再扫描或启动缓存中的
 `rcedit.exe`。相关依赖和资源门禁失败必须让安装/打包失败，不能用 `|| true` 吞掉。
 
-Linux 正式包的原生模块按 glibc 2.28 构建。发布工作流在 `npm ci` 之后、打包之前，于
-`quay.io/pypa/manylinux_2_28_x86_64` 容器内运行 `scripts/linux-native-glibc228.sh`，重编译
+Linux 正式包（x64 与 arm64）的原生模块按 glibc 2.28 构建。发布工作流在 `npm ci` 之后、打包之前，
+于 manylinux 容器内运行 `scripts/linux-native-glibc228.sh`（x64 为 `quay.io/pypa/manylinux_2_28_x86_64`，
+arm64 为 `quay.io/pypa/manylinux_2_28_aarch64`，在原生 `ubuntu-24.04-arm` runner 上构建，不交叉编译），重编译
 SQLite 目录（Artifacts、Partner 知识索引）使用的 `better-sqlite3` 和内置终端使用的 `node-pty`；
-打包后再用 `node scripts/check-linux-glibc.mjs out/linux-unpacked` 校验包内全部 ELF，任何一个
+打包后再用 `node scripts/check-linux-glibc.mjs` 校验包内全部 ELF（x64 审计 `out/linux-unpacked`，
+arm64 审计 `out/linux-arm64-unpacked`），任何一个
 引用高于 `GLIBC_2.28` / `GLIBCXX_3.4.25` / `CXXABI_1.3.11` 符号的文件都会让构建失败。直接在
 较新发行版上执行 `npm run build:linux` 得到的包只保证兼容构建机的 glibc，不能据此宣称支持
 RHEL 8 家族系统；Anolis OS 8 等 glibc 2.28 系统请使用 AppImage，并安装 `libX11-xcb` 与
-`fuse-libs`。背景与实测见 [Linux glibc 2.28 构建调研](research/kodax-space-linux-glibc-2-28-build.md)
+`fuse-libs`。arm64 包产出 `KodaX-Space-<版本>-arm64.AppImage`、`KodaX-Space-<版本>-arm64.deb` 与
+`latest-linux-arm64.yml`（electron-updater 在 Linux arm64 上读取它），发布 job 缺少任一项即失败。
+背景与实测见 [Linux glibc 2.28 构建调研](research/kodax-space-linux-glibc-2-28-build.md)
 与 [Anolis OS 8 兼容性调研](research/kodax-space-anolis-8-compatibility.md)。
 
 正式 `build:pack` 会下载 lockfile 锁定的 KodaX Registry tarball 并校验 URL、SRI 与安装
@@ -257,7 +264,7 @@ dispatcher teardown 都有界，超时或非法 URL 会明确失败并结束进�
 `scripts/pack.mjs`，先核对 `HTTPS_PROXY`/`NO_PROXY` 和 Registry 连通性，再运行
 `npm run test:release`；不要用扩大超时或跳过完整性校验掩盖网络问题。
 
-[alpha.2 发布准备](releases/v0.1.47-alpha.2-release-readiness.md)记录当前候选；历史
+[rc.5 发布准备](releases/v0.1.47-rc.5-release-readiness.md)记录当前候选；历史
 [v0.1.44 发布记录](releases/v0.1.44-release-readiness.md)与
 [v0.1.34 发布记录](releases/v0.1.34-release-readiness.md)等继续保留当时事实。v0.1.45 已通过
 精确 Registry 依赖一致性、`conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5` 契约、完整依赖闭包、
