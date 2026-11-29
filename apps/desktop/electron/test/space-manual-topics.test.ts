@@ -146,6 +146,18 @@ test('the manual describes the Linux arm64 packages and the file viewer toolbar 
   assert.match(own('preview-terminal'), /在文件管理器中显示/);
 });
 
+test('the manual describes the Archived settings page and the live Run mark on the timeline rail', () => {
+  const sessions = own('sessions');
+  assert.doesNotMatch(sessions, /已归档 \(N\)：默认折叠/);
+  assert.match(sessions, /Settings 的“已归档”页/);
+  assert.match(own('settings'), /Archived（已归档）/);
+  const uiMap = own('ui-map');
+  assert.match(uiMap, /Run 标记放在左侧时间线的最后一个节点上/);
+  assert.match(uiMap, /只显示图标/);
+  assert.match(uiMap, /不含置顶任务/);
+  assert.match(uiMap, /展开显示 \/ 展示全部/);
+});
+
 test('the SDK sandbox topic is served as shipped, without a Space overlay', () => {
   assert.equal(
     SPACE_MANUAL_TOPICS.some((topic) => topic.id === 'sandbox'),
