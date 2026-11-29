@@ -63,20 +63,17 @@ interface FooterLayout {
   readonly leavesContentBox: boolean;
   readonly overlap: boolean;
   readonly labelsVisible: boolean;
+  /** Content-box width minus the width the entries need with their labels, in pixels. */
+  readonly fitMargin: number;
 }
 
 // The app ships no font: Windows falls back to Segoe UI, macOS to the system font and a Linux
-// runner to DejaVu Sans, which is about 8% wider. One pixel of letter spacing reproduces that
-// width with the fonts of the machine running the test. Chinese labels are narrower and fit from
-// the same sidebar width under both.
-const LABELS_FIT_FROM = { 'zh-CN': [220, 246], 'en-US': [248, 260] } as const;
+// runner to DejaVu Sans. Each needs its own width for the labels, so the test never expects a
+// sidebar width to show or hide them. One pixel of letter spacing stands in for a font wider than
+// the one of the machine running the test, so that case is exercised everywhere.
 const FONTS = [
-  { name: 'platform fonts', css: '', enUs: [248, 260] },
-  {
-    name: 'wide fonts',
-    css: '[data-testid="left-sidebar-footer"]{letter-spacing:1px}',
-    enUs: [262, 280],
-  },
+  { name: 'platform fonts', css: '' },
+  { name: 'wide fonts', css: '[data-testid="left-sidebar-footer"]{letter-spacing:1px}' },
 ] as const;
 
 test(
@@ -120,6 +117,20 @@ test(
             const a = archived.getBoundingClientRect();
             const s = settings.getBoundingClientRect();
             const labels = [...footer.querySelectorAll('.sidebar-footer-label')];
+            const labelsVisible =
+              labels.length === 2 && labels.every((l) => l.getClientRects().length > 0);
+            // The width the entries need with their labels, read while the labels are forced on
+            // for this synchronous measurement only.
+            footer.classList.add('sidebar-footer--measure');
+            const needed =
+              [...footer.children].reduce(
+                (sum, entry) => sum + entry.getBoundingClientRect().width,
+                0,
+              ) +
+              (footer.children.length - 1) * parseFloat(style.columnGap);
+            footer.classList.remove('sidebar-footer--measure');
+            const available =
+              footer.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
             return {
               overflows,
               // Entries that run into the padding look cramped and are one step from clipping.
@@ -127,24 +138,32 @@ test(
                 a.left < f.left + parseFloat(style.paddingLeft) - 0.5 ||
                 s.right > f.right - parseFloat(style.paddingRight) + 0.5,
               overlap: a.right > s.left || s.right > f.right || a.left < f.left,
-              labelsVisible:
-                labels.length === 2 && labels.every((l) => l.getClientRects().length > 0),
+              labelsVisible,
+              fitMargin: available - needed,
             };
           });
           const where = `${lang} @ ${width}px, ${fonts.name}`;
-          const [hiddenUpTo, visibleFrom] =
-            lang === 'en-US' ? fonts.enUs : LABELS_FIT_FROM['zh-CN'];
           assert.deepEqual(layout.overflows, [], `clipped content ${where}`);
           assert.equal(layout.leavesContentBox, false, `entry leaves the content box ${where}`);
           assert.equal(layout.overlap, false, `entries overlap or leave the footer ${where}`);
-          if (width <= hiddenUpTo)
+          // Labels are shown exactly while they fit; within a pixel of fitting either is fine.
+          if (Math.abs(layout.fitMargin) > 1)
+            assert.equal(
+              layout.labelsVisible,
+              layout.fitMargin > 0,
+              layout.labelsVisible
+                ? `labels shown although they are ${-layout.fitMargin}px too wide ${where}`
+                : `labels hidden although ${layout.fitMargin}px are left ${where}`,
+            );
+          // Both states must be reached under every font and language.
+          if (width === 180)
             assert.equal(
               layout.labelsVisible,
               false,
-              `labels shown although they do not fit ${where}`,
+              `labels shown in the narrowest sidebar ${where}`,
             );
-          if (width >= visibleFrom)
-            assert.equal(layout.labelsVisible, true, `labels hidden ${where}`);
+          if (width === 320)
+            assert.equal(layout.labelsVisible, true, `labels hidden in a wide sidebar ${where}`);
           await page.close();
         }
       }
