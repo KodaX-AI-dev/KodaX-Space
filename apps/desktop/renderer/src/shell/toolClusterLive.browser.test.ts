@@ -1,9 +1,13 @@
 import assert from 'node:assert/strict';
 import test, { type TestContext } from 'node:test';
 import { existsSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
-import { chromium, type Locator } from 'playwright';
+import postcss from 'postcss';
+import tailwindcss, { type Config } from 'tailwindcss';
+import { chromium, type Locator, type Page } from 'playwright';
 
 const fixture = `
 import React from 'react';import{createRoot}from'react-dom/client';
@@ -55,6 +59,16 @@ async function tallies(cluster: Locator): Promise<string[]> {
           (node.classList.contains('is-running') ? ' running' : ''),
       ),
     );
+}
+
+/** Compiles the app stylesheet for the classes on the page, so layout can be measured. */
+async function addAppStyles(page: Page): Promise<void> {
+  const config = createRequire(import.meta.url)('../../../tailwind.config.cjs') as Config;
+  const source = await readFile(new URL('../styles.css', import.meta.url), 'utf8');
+  const { css } = await postcss([
+    tailwindcss({ ...config, content: [{ raw: await page.content(), extension: 'html' }] }),
+  ]).process(source.replace(/^@import .*$/gm, ''), { from: undefined });
+  await page.addStyleTag({ content: css });
 }
 
 async function openConversation(t: TestContext) {
@@ -377,6 +391,32 @@ test(
     );
     // The live group shows the work, so the spinner keeps its mark and numbers but no work verb.
     assert.equal(await spinner.getByTestId('run-mark').count(), 1);
+    // The Run mark is the rail's last node: centred on the line, which ends there.
+    await addAppStyles(page);
+    const rail = await page.evaluate(() => {
+      // Grown as child-agent rows grow it, so the line would otherwise run on past the mark.
+      document.querySelector<HTMLElement>(
+        '[data-testid="activity-spinner-row"] > div',
+      )!.style.paddingBottom = '40px';
+      const line = document
+        .querySelector(
+          '[data-testid="conversation-scroll-container"] .conversation-timeline-decoration',
+        )!
+        .getBoundingClientRect();
+      const mark = document
+        .querySelector('[data-testid="activity-spinner-row"] [data-testid="run-mark"]')!
+        .getBoundingClientRect();
+      const x = line.left + line.width / 2;
+      const y = mark.bottom + 2;
+      const below = document.elementFromPoint(x, y);
+      return {
+        offset: Math.abs(x - (mark.left + mark.width / 2)),
+        lineRunsPast: line.bottom > y,
+        lineShowsBelow: below?.classList.contains('conversation-timeline-decoration') ?? false,
+      };
+    });
+    assert.ok(rail.offset <= 1, `Run mark is ${rail.offset}px off the rail`);
+    assert.deepEqual([rail.lineRunsPast, rail.lineShowsBelow], [true, false]);
     assert.equal(await cluster.locator('.tool-pulse-paused').count(), 0);
 
     await page.evaluate('window.compact();window.settle()');

@@ -1494,6 +1494,15 @@ html.q-full .aurora-b3 {
   border-color: rgb(36 30 20 / 0.25);
   border-top-color: rgb(36 30 20);
 }
+/* Masks the rail below the spinner's Run mark, so the line ends at the live work. */
+.activity-rail-end {
+  position: absolute;
+  left: -22px;
+  top: 20px;
+  bottom: 0;
+  width: 4px;
+  background: rgb(var(--surface));
+}
 /* Centred boundary markers cross the rail rather than stopping beside it. */
 [data-window-row] .timeline-marker {
   margin-left: -2.5rem;
@@ -2216,11 +2225,10 @@ html:not(.q-minimal) .tool-pulse-row {
 }
 .child-agent-rows {
   width: 34rem;
-  max-width: calc(100% - 22px);
-  margin: 2px 0 2px 22px;
-  padding: 0 0 0 10px;
+  max-width: 100%;
+  margin: 2px 0;
+  padding: 0;
   list-style: none;
-  border-left: 1px solid rgb(var(--border-default));
 }
 .child-agent-row {
   display: flex;

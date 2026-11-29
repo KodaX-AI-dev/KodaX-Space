@@ -17,6 +17,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 ### Changed
 
 - Archived tasks and projects moved from the bottom of the sidebar to a new "Archived" page in Settings (F152). The page groups them by project; an archived project is marked and lists all its tasks. You can search by project name or task title, filter by type (all, projects, tasks) and by project, open a task in the middle, unarchive, or delete or remove after confirming. An "Archived" entry, always shown left of Settings at the bottom of the sidebar, shows the count and an attention badge for archived tasks that need you, and opens the page. Archiving now shows a "View" button in its notice. Before, archived projects differed from active ones only by a lighter colour, and the expanded section header could scroll out of view.
+- The live progress line at the end of a running turn now puts its Run mark on the timeline rail, in line with the avatars and step icons, and the rail ends there. Child-agent rows below it line up with its text and no longer have their own vertical line.
 
 ## [0.1.47-rc.5] - 2026-11-29
 

@@ -979,10 +979,14 @@ export function ActivitySpinner({
     );
   }
 
+  // The Run mark is the rail's last node; the line ends at it rather than running past the work.
   return (
-    <div>
-      <div className="flex items-center gap-2 text-xs text-fg-muted font-mono px-1 py-0.5">
+    <div className="relative">
+      <span aria-hidden className="rail-node rail-node--live" style={{ top: 2 }}>
         <RunMark size={18} />
+      </span>
+      <span aria-hidden className="activity-rail-end" />
+      <div className="flex min-h-[22px] items-center gap-2 text-xs text-fg-muted font-mono pr-1 py-0.5">
         {showStatus && <span className="text-sweep text-fg-secondary">{statusBase}</span>}
         {showStatus && toolBase && (
           <FileNameText
