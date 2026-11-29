@@ -195,6 +195,7 @@ export function registerProviderChannels(): void {
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
         ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
+        ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
         ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
       });
     }
@@ -218,6 +219,7 @@ export function registerProviderChannels(): void {
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
         ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
+        ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
         ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
       });
     }
@@ -330,6 +332,7 @@ export function registerProviderChannels(): void {
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
         ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
+        ...(input.imagePixelCap !== undefined ? { imagePixelCap: input.imagePixelCap } : {}),
         ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
       });
 
@@ -368,6 +371,7 @@ export function registerProviderChannels(): void {
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
         ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
+        ...(input.imagePixelCap !== undefined ? { imagePixelCap: input.imagePixelCap } : {}),
         ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
       };
 

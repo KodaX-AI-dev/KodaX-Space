@@ -652,6 +652,7 @@ The release integrates SDK beta.1 and the recorded Space follow-up fixes. F145/F
 - Status: InProgress (2026-11-28), current `v0.1.47` source. From a user screenshot on 0.1.47-rc.4: the model improved a `.pptx` in the project, but Results (成果) showed only the empty state, because Results lists only `create_artifact` / `create_office_artifact` output.
 - Results gains a "Files from this session" group: files that this session's runs created or changed in the project, each with preview, open and reveal. Artifacts keep their current place and behavior.
 - Source of truth: a Space-side project snapshot (path, size, mtime) before and after each run, so files written by shell or Python scripts are included; the SDK records only write/edit tool paths (`writtenFiles`), not script output.
+- 2026-11-29: implemented in source (main snapshot tracker and store, `session.outputFiles.list` / `session.outputFiles.changed`, Results file group, File Viewer open and reveal); a real-run check of the `.pptx` case is still open.
 - [Design and acceptance](features/v0.1.47.md#feature_151-session-output-files-in-results).
 
 ## Fork feature details

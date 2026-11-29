@@ -14,6 +14,27 @@ import type { WebContents } from 'electron';
 
 let targetGetter: (() => WebContents | null) | null = null;
 
+type SessionEventObserver = (event: PushPayload<'session.event'>) => void;
+const sessionEventObservers = new Set<SessionEventObserver>();
+
+/** Main-side listeners for every validated `session.event` (any session host); returns unsubscribe. */
+export function observeSessionEvents(observer: SessionEventObserver): () => void {
+  sessionEventObservers.add(observer);
+  return () => sessionEventObservers.delete(observer);
+}
+
+function notifySessionEventObservers(event: PushPayload<'session.event'>): void {
+  for (const observer of sessionEventObservers) {
+    try {
+      observer(event);
+    } catch (err) {
+      console.error(
+        `[push] session.event observer threw: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  }
+}
+
 /** main.ts 在窗口创建后注入；窗口 destroy 时不必清空（getter 自己处理失效）。*/
 export function setRendererTarget(getter: () => WebContents | null): void {
   targetGetter = getter;
@@ -68,6 +89,8 @@ export function pushToRenderer<C extends PushChannelName>(
     console.error(`[push] ${channel} payload schema invalid at: ${paths}`);
     return;
   }
+  if (channel === 'session.event')
+    notifySessionEventObservers(parsed.data as PushPayload<'session.event'>);
 
   // 区分两种"无窗口"——便于调试启动期事件丢失
   if (targetGetter === null) {

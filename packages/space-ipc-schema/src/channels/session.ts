@@ -718,6 +718,34 @@ export const sessionFlagsSetChannel = {
   output: z.object({ flags: sessionFlagMapSchema }),
 } as const;
 
+// ---- F151: files a Session's Runs created or changed (Results view) ----
+export const sessionOutputFileSchema = z.object({
+  /** Absolute path. */
+  path: z.string().min(1),
+  /** Project-relative posix path. */
+  relPath: z.string().min(1),
+  /** A file created earlier in the Session stays "created" after later edits. */
+  change: z.enum(['created', 'modified']),
+  runId: z.string().min(1).optional(),
+  changedAt: z.number(),
+});
+export type SessionOutputFileT = z.infer<typeof sessionOutputFileSchema>;
+
+/** Newest change first. `incomplete`: a snapshot hit the file cap, so some changes may be missing. */
+export const sessionOutputFilesListChannel = {
+  name: 'session.outputFiles.list',
+  direction: 'invoke',
+  input: z.object({ sessionId: z.string().min(1) }),
+  output: z.object({ files: z.array(sessionOutputFileSchema), incomplete: z.boolean() }),
+} as const;
+
+/** A Run finished and changed this Session's output file list. */
+export const sessionOutputFilesChangedChannel = {
+  name: 'session.outputFiles.changed',
+  direction: 'push',
+  payload: z.object({ sessionId: z.string().min(1) }),
+} as const;
+
 // ---- Invoke: session.delete ----
 export const sessionDeleteChannel = {
   name: 'session.delete',

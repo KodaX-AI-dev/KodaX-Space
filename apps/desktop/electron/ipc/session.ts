@@ -13,6 +13,7 @@ import {
 } from '../kodax/host.js';
 import { projectStore } from '../projects/store.js';
 import { sessionFlagStore } from '../projects/session-flag-store.js';
+import { SessionOutputTracker, sessionOutputFileStore } from '../projects/session-output-files.js';
 import { settingsStore } from '../settings/store.js';
 
 // v0.1.5: canonProjectRoot 抽到 schema 包共享 util（renderer + main 同一实现），
@@ -85,7 +86,7 @@ import { getSpaceExpertCatalog } from '../space-extensions/runtime.js';
 import type { SpaceExpertCatalog } from '../space-extensions/experts.js';
 import type { ManagedSession } from '../kodax/session-adapter.js';
 import { assertSpaceExtensionSender } from './space-extensions.js';
-import { pushToRenderer } from './push.js';
+import { observeSessionEvents, pushToRenderer } from './push.js';
 import { getSessionLocalNoticeStore } from '../kodax/session-local-notice-store.js';
 import {
   assertArtifactPathInClipboardSandbox,
@@ -540,6 +541,7 @@ export interface SessionDeleteOperations {
   readonly deleteRuntime: (sessionId: string) => Promise<void>;
   readonly deleteLocalNotices: (sessionId: string) => Promise<void>;
   readonly deleteFlags: (sessionId: string) => Promise<void>;
+  readonly deleteOutputFiles: (sessionId: string) => Promise<void>;
 }
 
 export async function deleteSessionForIpc(
@@ -550,6 +552,7 @@ export async function deleteSessionForIpc(
     deleteRuntime: (id) => getSessionRuntimeStore().delete(id),
     deleteLocalNotices: (id) => getSessionLocalNoticeStore().delete(id),
     deleteFlags: (id) => sessionFlagStore.remove(id),
+    deleteOutputFiles: (id) => sessionOutputFileStore.remove(id),
   },
 ): Promise<{ deleted: boolean; reason?: 'session_running' }> {
   const deleted = await operations.deleteSession(sessionId);
@@ -558,6 +561,7 @@ export async function deleteSessionForIpc(
   await operations.deleteRuntime(sessionId);
   await operations.deleteLocalNotices(sessionId);
   await operations.deleteFlags(sessionId);
+  await operations.deleteOutputFiles(sessionId);
   return { deleted: true };
 }
 
@@ -1502,6 +1506,20 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   registerChannel('session.flags.set', async (input) => ({
     flags: await sessionFlagStore.set(input.sessionId, input),
   }));
+
+  // F151: files the Session's Runs created or changed, for the Results view. Read-only.
+  registerChannel('session.outputFiles.list', (input) =>
+    sessionOutputFileStore.list(input.sessionId),
+  );
+  const outputTracker = new SessionOutputTracker({
+    resolveProjectRoot: (id) => {
+      const session = kodaxHost.get(id);
+      return session && session.surface !== 'partner' ? session.projectRoot : null;
+    },
+    store: sessionOutputFileStore,
+    notify: (sessionId) => pushToRenderer('session.outputFiles.changed', { sessionId }),
+  });
+  observeSessionEvents((event) => void outputTracker.observe(event));
 
   // session.setTitle
   registerChannel('session.setTitle', (input) =>

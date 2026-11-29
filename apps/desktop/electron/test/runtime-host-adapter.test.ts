@@ -16384,3 +16384,47 @@ test('a blocked startup abandons only the Space-owned exit recovery record', asy
   assert.equal(await adapter.abandonPendingRuntimeExit(), true);
   assert.equal(abandoned, 1);
 });
+
+// rc.6: a session.view push over 8 MiB arrives as an `interrupted` status. Space rebuilds the
+// observation once; when the full view is also too large to reopen, nothing retries in a loop.
+test('an oversized product view triggers one observation rebuild, not a reopen loop', async () => {
+  for (const reopenTooLarge of [false, true]) {
+    const fake = createFakeRuntime();
+    fake.sessions.add('s_1');
+    const observeView = fake.runtime.sessions.observeView!.bind(fake.runtime.sessions);
+    let reportStatus: ((status: { readonly state: 'interrupted' }) => void) | undefined;
+    let viewOpens = 0;
+    fake.runtime.sessions.observeView = async (id, listener, options) => {
+      viewOpens += 1;
+      if (reopenTooLarge && viewOpens > 1) {
+        throw Object.assign(new Error('session.view.observe response is over the frame limit'), {
+          code: 'response_too_large',
+        });
+      }
+      reportStatus ??= options?.onStatus;
+      return observeView(id, listener);
+    };
+    const invalidations: unknown[] = [];
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:\\isolated-profile'),
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+      push: (channel, value) => {
+        if (channel === 'session.liveInvalidated') invalidations.push(value);
+      },
+    });
+    try {
+      await adapter.initialize();
+      await adapter.ensureObserved('s_1');
+      reportStatus?.({ state: 'interrupted' });
+      await waitForTest(() => viewOpens === 2);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(viewOpens, 2, `reopenTooLarge=${reopenTooLarge}`);
+      assert.equal(invalidations.length, 1);
+    } finally {
+      await adapter.close();
+    }
+  }
+});

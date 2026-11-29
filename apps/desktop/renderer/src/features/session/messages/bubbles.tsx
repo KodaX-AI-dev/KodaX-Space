@@ -14,8 +14,6 @@ import {
 import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Check,
-  CircleAlert,
-  CircleStop,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -23,11 +21,9 @@ import {
   CornerDownRight,
   GitFork,
   ImageOff,
-  Info,
   Maximize2,
   Undo2,
   UserRound,
-  Workflow,
   Wrench,
 } from 'lucide-react';
 import {
@@ -599,32 +595,31 @@ export function UserBubble({
   const { t } = useI18n();
   const visibleContent = attachments.length > 0 && content.trim() === '(image)' ? '' : content;
   const senderLabel = t('message.userQueryLabel');
-  // Chat-style query: left-aligned bubble led by a sender avatar, no label row. Left
-  // alignment keeps the query in the same reading column as the reply on wide panes. The
-  // footer shows while the pointer is anywhere on the query, like every other message.
+  // Chat-style query: left-aligned bubble in the reply's reading column, no label row. The
+  // sender avatar sits on the transcript rail beside the first line. The footer shows while
+  // the pointer is anywhere on the query, like every other message.
   return (
-    <div className="group/message flex flex-col items-start pt-3" data-testid="user-message-bubble">
-      <div className="flex w-full min-w-0 items-start justify-start gap-2.5">
-        <span
-          data-testid="user-query-label"
-          title={senderLabel}
-          className="mt-1 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-info/10 text-info ring-1 ring-info/25"
-        >
-          <UserRound className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />
-          <span className="sr-only">{senderLabel}</span>
-        </span>
-        <div className="conversation-user-content min-w-0 max-w-[min(44rem,85%)] overflow-hidden rounded-2xl rounded-tl-md px-4 py-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-fg-primary">
-          {visibleContent.length > 0 && <CollapsibleUserMessageContent content={visibleContent} />}
-          {attachments.length > 0 && (
-            <div className={visibleContent.length > 0 ? 'mt-2' : undefined}>
-              <UserImageAttachments attachments={attachments} />
-            </div>
-          )}
-        </div>
+    <div
+      className="group/message relative flex flex-col items-start pt-3"
+      data-testid="user-message-bubble"
+    >
+      <span
+        data-testid="user-query-label"
+        title={senderLabel}
+        className="conversation-timeline-decoration rail-node rail-node--user top-6"
+      >
+        <UserRound className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />
+        <span className="sr-only">{senderLabel}</span>
+      </span>
+      <div className="conversation-user-content min-w-0 max-w-[min(44rem,85%)] overflow-hidden rounded-2xl rounded-tl-md px-4 py-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-fg-primary">
+        {visibleContent.length > 0 && <CollapsibleUserMessageContent content={visibleContent} />}
+        {attachments.length > 0 && (
+          <div className={visibleContent.length > 0 ? 'mt-2' : undefined}>
+            <UserImageAttachments attachments={attachments} />
+          </div>
+        )}
       </div>
-      <div className="ml-[34px]">
-        <MessageFooter text={visibleContent} sentAt={sentAt} turnActions={turnActions} />
-      </div>
+      <MessageFooter text={visibleContent} sentAt={sentAt} turnActions={turnActions} />
     </div>
   );
 }
@@ -1227,7 +1222,6 @@ function InformationNotice({
       data-testid="system-notice"
       data-notice-variant="info"
     >
-      <Info className={`h-4 w-4 shrink-0 text-fg-muted ${collapsed ? 'mt-0.5' : ''}`} aria-hidden />
       <div className="min-w-0 flex-1">
         {collapsed ? (
           <details
@@ -1298,14 +1292,12 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
     variant === 'sidecar' && message.historical === true
       ? `${t('session.sidecarHistoricalLabel')}: ${text}`
       : text;
-  const NoticeIcon = variant === 'workflow' ? Workflow : Info;
   return (
     <div
       className="conversation-notice notice-in group/notice flex items-center gap-3 rounded-xl border border-border-default px-4 py-2.5 text-left text-fg-secondary"
       data-testid="system-notice"
       data-notice-variant={variant}
     >
-      <NoticeIcon className="h-4 w-4 shrink-0 text-fg-muted" aria-hidden />
       <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">{displayText}</div>
       {variant === 'workflow' && <MessageFooter text={displayText} sentAt={sentAt} inline />}
     </div>
@@ -1334,7 +1326,6 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
     : cancelled
       ? 'message.runCancelledTitle'
       : 'message.errorTitle';
-  const NoticeIcon = cancelled ? CircleStop : CircleAlert;
   const actionDef = action && !recovering ? ACTION_BUTTONS[action] : undefined;
   // SDK rc.5: the same content rejection ended two Runs, so the history is the likely cause.
   const historyRejected = !neutral && message.failureDetail?.historyRejected === true;
@@ -1351,10 +1342,6 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
       data-testid="system-notice"
       data-notice-variant={cancelled ? 'cancelled' : 'error'}
     >
-      <NoticeIcon
-        className={`h-4 w-4 shrink-0 ${neutral ? 'text-fg-muted' : 'text-danger'}`}
-        aria-hidden
-      />
       <div className="min-w-0 flex-1 basis-[16rem] break-words">
         <span className={`font-medium ${neutral ? 'text-fg-primary' : 'text-danger'}`}>
           {t(title)}

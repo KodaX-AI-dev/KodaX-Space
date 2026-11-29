@@ -865,3 +865,100 @@ test('updateKodaxConfigCustomProvider applies a form-supplied reasoning declarat
   const saved = (config.customProviders as Array<Record<string, unknown>>)[0];
   assert.deepEqual(saved.reasoning, { efforts: ['low', 'high'], default: 'low' });
 });
+
+// rc.6 imagePixelCap lives on model descriptors only. Space shows one provider-level value
+// when the default model and every listed model share it; per-model CLI caps stay untouched.
+function glmProvider(models: unknown[]): Record<string, unknown> {
+  return {
+    name: 'glm-gateway',
+    protocol: 'openai',
+    baseUrl: 'https://glm.example.com/v1',
+    apiKeyEnv: 'GLM_GATEWAY_API_KEY',
+    model: 'glm-v',
+    models,
+  };
+}
+
+test('loadKodaxCustomProviders shows an image pixel cap only when every model shares it', async () => {
+  mockUserConfig({
+    customProviders: [
+      glmProvider([
+        { id: 'glm-v', imagePixelCap: 6_100_000 },
+        { id: 'glm-v-alt', imagePixelCap: 6_100_000 },
+      ]),
+      { ...glmProvider([{ id: 'glm-v', imagePixelCap: 6_100_000 }, 'glm-v-alt']), name: 'mixed' },
+    ],
+  });
+  const [shared, mixed] = await loadKodaxCustomProviders();
+  assert.equal(shared?.imagePixelCap, 6_100_000);
+  assert.equal(mixed !== undefined && 'imagePixelCap' in mixed, false);
+});
+
+test('registerKodaxCustomProviders forwards per-model image pixel caps unchanged', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  const models = [{ id: 'glm-v', imagePixelCap: 6_100_000 }, 'glm-v-alt'];
+  mockUserConfig({ customProviders: [glmProvider(models)] }, { registerCalls: calls });
+  await registerKodaxCustomProviders();
+  assert.deepEqual((calls[0]?.customProviders?.[0] as { models?: unknown }).models, models);
+});
+
+test('a Space provider image pixel cap is declared on the default model and every listed model', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  mockUserConfig({}, { registerCalls: calls });
+  await registerKodaxCustomProviders([
+    {
+      id: 'custom_0123456789abcdef',
+      protocol: 'openai',
+      baseUrl: 'https://glm.example.com/v1',
+      apiKeyEnv: 'GLM_GATEWAY_API_KEY',
+      defaultModel: 'glm-v',
+      models: ['glm-v-alt'],
+      imagePixelCap: 6_100_000,
+    },
+  ]);
+  assert.deepEqual((calls[0]?.customProviders?.[0] as { models?: unknown }).models, [
+    { id: 'glm-v', imagePixelCap: 6_100_000 },
+    { id: 'glm-v-alt', imagePixelCap: 6_100_000 },
+  ]);
+});
+
+const glmUpdate = {
+  displayName: 'glm-gateway',
+  protocol: 'openai' as const,
+  baseUrl: 'https://glm.example.com/v1',
+  apiKeyEnv: 'GLM_GATEWAY_API_KEY',
+  defaultModel: 'glm-v',
+  models: ['glm-v', 'glm-v-alt'],
+};
+
+async function updateGlmModels(existing: unknown[], imagePixelCap?: number): Promise<unknown> {
+  const config: Record<string, unknown> = { customProviders: [glmProvider(existing)] };
+  mockUserConfig(config);
+  await updateKodaxConfigCustomProvider('glm-gateway', {
+    ...glmUpdate,
+    ...(imagePixelCap !== undefined ? { imagePixelCap } : {}),
+  });
+  return (config.customProviders as Array<{ models?: unknown }>)[0]?.models;
+}
+
+test('updating the image pixel cap writes it to every model and keeps CLI descriptor fields', async () => {
+  const models = await updateGlmModels(
+    [{ id: 'glm-v', contextWindow: 131_072, imagePixelCap: 1_000_000 }, 'glm-v-alt'],
+    6_100_000,
+  );
+  assert.deepEqual(models, [
+    { id: 'glm-v', contextWindow: 131_072, imagePixelCap: 6_100_000 },
+    { id: 'glm-v-alt', imagePixelCap: 6_100_000 },
+  ]);
+});
+
+test('clearing a shared image pixel cap removes it but leaves per-model CLI caps alone', async () => {
+  const cleared = await updateGlmModels([
+    { id: 'glm-v', contextWindow: 131_072, imagePixelCap: 6_100_000 },
+    { id: 'glm-v-alt', imagePixelCap: 6_100_000 },
+  ]);
+  assert.deepEqual(cleared, [{ id: 'glm-v', contextWindow: 131_072 }, { id: 'glm-v-alt' }]);
+
+  const perModel = [{ id: 'glm-v', imagePixelCap: 6_100_000 }, 'glm-v-alt'];
+  assert.deepEqual(await updateGlmModels(perModel), perModel);
+});

@@ -1419,6 +1419,91 @@ html.q-full .aurora-b3 {
   overflow-anchor: none;
 }
 
+/* Rail nodes sit on the line 20px left of the row (TimelineRail.tsx). They are opaque and ringed
+   with the canvas so the line stops at each node instead of showing through it. */
+.rail-node {
+  position: absolute;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 9999px;
+  box-shadow: 0 0 0 3px rgb(var(--surface));
+}
+.rail-node--user,
+.rail-node--kodax,
+.rail-node--queued {
+  left: -32px;
+  width: 24px;
+  height: 24px;
+}
+.rail-node--user {
+  background:
+    linear-gradient(rgb(var(--info) / 0.14), rgb(var(--info) / 0.14)), rgb(var(--surface));
+  color: rgb(var(--info));
+  box-shadow:
+    0 0 0 3px rgb(var(--surface)),
+    0 0 0 4px rgb(var(--info) / 0.25);
+}
+.rail-node--kodax {
+  background:
+    linear-gradient(rgb(var(--accent) / 0.18), rgb(var(--accent) / 0.18)), rgb(var(--surface));
+  color: rgb(var(--accent-ink));
+  box-shadow:
+    0 0 0 3px rgb(var(--surface)),
+    0 0 0 4px rgb(var(--accent) / 0.35);
+}
+.rail-node--queued {
+  background:
+    linear-gradient(rgb(var(--warn) / 0.14), rgb(var(--warn) / 0.14)), rgb(var(--surface));
+  color: rgb(var(--warn));
+  box-shadow:
+    0 0 0 3px rgb(var(--surface)),
+    0 0 0 4px rgb(var(--warn) / 0.3);
+}
+.rail-node--glyph,
+.rail-node--live {
+  left: -29px;
+  width: 18px;
+  height: 18px;
+  background: rgb(var(--surface));
+  color: rgb(var(--fg-muted));
+}
+.rail-node--glyph.text-thinking {
+  color: rgb(var(--thinking));
+}
+.rail-node--live .tool-pulse-spin {
+  width: 13px;
+  height: 13px;
+}
+.rail-node--error,
+.rail-node--artifact {
+  left: -30px;
+  width: 20px;
+  height: 20px;
+  color: #fff;
+}
+.rail-node--error {
+  background: rgb(var(--danger));
+}
+.rail-node--artifact {
+  background: rgb(var(--accent));
+  color: rgb(36 30 20);
+}
+.rail-node--artifact .tool-pulse-spin {
+  border-color: rgb(36 30 20 / 0.25);
+  border-top-color: rgb(36 30 20);
+}
+/* Centred boundary markers cross the rail rather than stopping beside it. */
+[data-window-row] .timeline-marker {
+  margin-left: -2.5rem;
+}
+@media (min-width: 640px) {
+  [data-window-row] .timeline-marker {
+    margin-left: -3rem;
+  }
+}
+
 /* History restoration mounts a large tree in one commit. Keep bulk history visually stable and
    temporarily avoid full-surface recomposition; the class is released after the committed paint. */
 html.visual-history-restore-active .reveal,

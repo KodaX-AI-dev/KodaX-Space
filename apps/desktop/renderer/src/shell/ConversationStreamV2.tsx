@@ -40,7 +40,12 @@ import {
 import { composeMessages, type ConversationMessage } from '../features/session/composeMessages.js';
 import { projectProductConversation } from '../features/session/productConversation.js';
 import { coalesceModelChangeMarkers } from '../features/session/timelineMarkers.js';
-import { isCancelledNotice } from '../features/session/sessionError.js';
+import {
+  TimelineRailNode,
+  messageRailCenter,
+  messageRailNode,
+  receiptRailNode,
+} from '../features/session/messages/TimelineRail.js';
 import {
   useProductSessionTranscript,
   productTranscriptSnapshot,
@@ -135,7 +140,7 @@ import { Caret } from '../components/Caret.js';
 import { Reveal } from '../components/Reveal.js';
 import { Collapse } from '../components/Collapse.js';
 import { ScrollCapBox } from '../components/ScrollCapBox.js';
-import { ChevronDown, FileOutput, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
+import { ChevronDown, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
 import { ArtifactActionsMenu } from '../features/artifact/ArtifactActionsMenu.js';
 import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
 import { useSurfaceStore } from '../store/surface.js';
@@ -2861,13 +2866,13 @@ export function ConversationStreamV2(): JSX.Element {
           <div ref={contentRef} className="relative pl-10 sm:pl-12">
             {renderItems.length > 0 && (
               <div
-                className="conversation-timeline-decoration absolute left-[20px] top-2 bottom-2 w-px bg-border-default/55 sm:left-[28px]"
+                className="conversation-timeline-decoration absolute left-[19px] top-2 bottom-2 w-0.5 bg-border-default sm:left-[27px]"
                 aria-hidden
               />
             )}
             <div
               ref={windowRef}
-              className="space-y-3"
+              className="space-y-6"
               data-transcript-window="true"
               // Windowed rows come and go; a feed tells assistive tech each row's place in the whole.
               role="feed"
@@ -3488,7 +3493,13 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         data-window-row={item.id}
         {...feedPosition}
       >
-        <TimelineMarker tone={receiptMarkerTone(item.receipts)} animate={animate} />
+        <TimelineRailNode
+          node={receiptRailNode(
+            item.receipts.map((receipt) => receipt.kind),
+            liveTail ? { working: liveWorking } : null,
+          )}
+          animate={animate}
+        />
         <ProcessReceiptRow
           receipts={item.receipts}
           followTail={liveTail}
@@ -3522,6 +3533,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         }
       : undefined;
   const ringClass = searchRingClassFor(message.id, currentMatchId, matchSet);
+  const railNode = messageRailNode(message);
   let inner: JSX.Element;
   switch (message.kind) {
     case 'user':
@@ -3576,7 +3588,9 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         data-window-row={item.id}
         {...feedPosition}
       >
-        <TimelineMarker tone={messageMarkerTone(message)} animate={animate} />
+        {railNode && (
+          <TimelineRailNode node={railNode} center={messageRailCenter(message)} animate={animate} />
+        )}
         <div
           data-msg-id={message.id}
           data-source-item={'sourceItemId' in message ? message.sourceItemId : message.id}
@@ -3594,66 +3608,6 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
     </RowDisclosureOwner>
   );
 });
-
-type MarkerTone =
-  | 'user'
-  | 'queued'
-  | 'assistant'
-  | 'system'
-  | 'info'
-  | 'danger'
-  | 'tool'
-  | 'artifact'
-  | 'thinking';
-
-const MARKER_TONE_CLASS: Record<MarkerTone, string> = {
-  user: 'bg-run',
-  queued: 'bg-warn',
-  assistant: 'bg-ok',
-  system: 'bg-warn',
-  info: 'bg-fg-muted',
-  danger: 'bg-danger',
-  tool: 'bg-fg-faint dark:bg-fg-muted',
-  artifact: 'bg-accent-ink',
-  thinking: 'bg-thinking',
-};
-
-function messageMarkerTone(message: StandardViewMessage): MarkerTone {
-  switch (message.kind) {
-    case 'user':
-      return 'user';
-    case 'local_notice':
-      return 'system';
-    case 'queued_user':
-      return 'queued';
-    case 'assistant_text':
-      return 'assistant';
-    case 'system_notice':
-      return message.variant === 'error' && !isCancelledNotice(message) ? 'danger' : 'info';
-    case 'artifact':
-      return 'artifact';
-  }
-}
-
-function receiptMarkerTone(receipts: readonly ProcessReceiptMessage[]): MarkerTone {
-  if (receipts.some((receipt) => receipt.kind === 'thinking')) return 'thinking';
-  return 'tool';
-}
-
-function TimelineMarker({
-  tone,
-  animate = true,
-}: {
-  tone: MarkerTone;
-  animate?: boolean;
-}): JSX.Element {
-  return (
-    <span
-      aria-hidden
-      className={`conversation-timeline-decoration ${animate ? 'reveal-marker' : ''} absolute left-[-25px] top-[0.65rem] z-10 h-2.5 w-2.5 rounded-full border border-surface ring-1 ring-border-default/60 ${MARKER_TONE_CLASS[tone]}`}
-    />
-  );
-}
 
 function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX.Element {
   const { t } = useI18n();
@@ -3720,13 +3674,6 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
           className="flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left disabled:cursor-default"
           title={canOpen ? t('conversation.viewArtifact') : t('conversation.creatingArtifact')}
         >
-          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-accent/30 bg-accent/10 text-accent-ink">
-            {canOpen ? (
-              <FileOutput className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-            ) : (
-              <span className="activity-spinner-comet" aria-hidden />
-            )}
-          </span>
           <span className="min-w-0 flex-1">
             <span className="block text-[10px] font-medium uppercase tracking-wide text-fg-muted">
               {canOpen ? t('conversation.artifactCreated') : t('conversation.creatingArtifact')}
@@ -3828,7 +3775,7 @@ function ThinkingBlock({
         aria-expanded={expanded}
         data-live={live ? 'true' : undefined}
       >
-        {live ? <span className="tool-pulse-spin" aria-hidden /> : <Caret open={expanded} />}
+        <Caret open={expanded} />
         <span className="rounded border border-thinking/20 bg-thinking/10 px-1.5 py-0.5 text-thinking/90">
           <span className={live ? 'text-sweep text-sweep--thinking' : undefined}>{tokenLabel}</span>
         </span>
@@ -3971,7 +3918,7 @@ function ToolCluster({
           aria-expanded={expanded}
           data-live={live ? 'true' : undefined}
         >
-          {live ? <span className="tool-pulse-spin" aria-hidden /> : <Caret open={expanded} />}
+          <Caret open={expanded} />
           <span
             key={live ? cluster.totalTools : 'settled'}
             className={`shrink-0 text-fg-secondary group-hover/receipt:text-fg-primary${live ? ' tool-pulse-count' : ''}`}

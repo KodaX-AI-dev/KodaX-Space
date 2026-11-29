@@ -701,7 +701,13 @@ export const messages = {
     'welcome.messageCount': '{date} - {count} message(s)',
 
     'artifact.emptyTitle': 'Artifacts will appear here',
-    'artifact.emptyDescription': 'Reports, charts, documents, and code artifacts can be previewed.',
+    'artifact.emptyDescription':
+      'Artifacts from this session, and project files its runs create or change, appear here for preview.',
+    'artifact.outputFilesGroup': "Files changed during this session's runs",
+    'artifact.outputFileCreated': 'new',
+    'artifact.outputFileModified': 'modified',
+    'artifact.outputFilesIncomplete':
+      'The project has too many files to track fully, so some changes may be missing.',
     'artifact.loadFailed': 'Artifact load failed',
     'artifact.runtimeUnavailable': 'Artifact runtime is unavailable',
     'artifact.interactiveUnavailable': 'Interactive preview is not available yet.',
@@ -2439,6 +2445,11 @@ export const messages = {
       'Optional. Set this to the context size the endpoint actually serves; leave blank to use KodaX model metadata or its fallback.',
     'customProvider.contextWindow.invalid':
       'Context window must be a whole number from {min} to {max} tokens.',
+    'customProvider.imagePixelCap.label': 'Image pixel cap',
+    'customProvider.imagePixelCap.hint':
+      'Optional. Images larger than this many pixels are scaled down before sending (KodaX default about 1.15 million; GLM vision accepts 6100000). Applies to every model listed here.',
+    'customProvider.imagePixelCap.invalid':
+      'Image pixel cap must be a whole number from {min} to {max}.',
     'customProvider.models.label': 'Model list',
     'customProvider.models.hint':
       'Optional, comma-separated. These appear in the model picker; the default model is included automatically.',
@@ -3465,7 +3476,8 @@ export const messages = {
     'timeline.compaction.manual': 'Context compacted',
     'timeline.compaction.auto': 'Context auto-compacted',
     'timeline.compaction.autoMeta': 'next request ~{before} tokens, compacted before sending',
-    'timeline.compaction.autoMetaAfter': 'next request ~{before} tokens, compacted to ~{after} before sending',
+    'timeline.compaction.autoMetaAfter':
+      'next request ~{before} tokens, compacted to ~{after} before sending',
     'timeline.compaction.autoTitle':
       'After the latest tool results, the next request would be ~{before} tokens, over the auto-compaction threshold, so the context was compacted before sending. The model received the compacted context.',
     'timeline.compaction.autoTitleAfter':
@@ -4165,7 +4177,12 @@ export const messages = {
     'welcome.messageCount': '{date} - {count} 条消息',
 
     'artifact.emptyTitle': 'Artifact 会显示在这里',
-    'artifact.emptyDescription': '可预览报告、图表、文档和代码 artifact。',
+    'artifact.emptyDescription':
+      '本会话生成的 Artifact，以及运行期间新建或修改的项目文件，会显示在这里供预览。',
+    'artifact.outputFilesGroup': '本会话运行期间变化的文件',
+    'artifact.outputFileCreated': '新建',
+    'artifact.outputFileModified': '已修改',
+    'artifact.outputFilesIncomplete': '项目文件过多，无法完整追踪，部分变化可能未列出。',
     'artifact.loadFailed': 'Artifact 加载失败',
     'artifact.runtimeUnavailable': 'Artifact 运行环境不可用',
     'artifact.interactiveUnavailable': '交互式预览暂未启用。',
@@ -5530,6 +5547,10 @@ export const messages = {
     'customProvider.contextWindow.hint':
       '可选。请填写该端点实际提供的上下文大小；留空时使用 KodaX 的模型元数据或后备值。',
     'customProvider.contextWindow.invalid': '上下文窗口必须是 {min} 到 {max} 之间的整数 Token 数。',
+    'customProvider.imagePixelCap.label': '图片像素上限',
+    'customProvider.imagePixelCap.hint':
+      '可选。超过这个像素数的图片会先缩小再发送（KodaX 默认约 115 万；GLM 视觉模型可填 6100000）。对这里列出的所有模型生效。',
+    'customProvider.imagePixelCap.invalid': '图片像素上限必须是 {min} 到 {max} 之间的整数。',
     'customProvider.models.label': '模型列表',
     'customProvider.models.hint': '可选，逗号分隔，供模型选择器展示；默认模型会自动包含在列表中。',
     'customProvider.reasoning.label': '推理（思考）',
