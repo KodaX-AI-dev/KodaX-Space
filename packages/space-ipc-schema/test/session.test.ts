@@ -1418,6 +1418,34 @@ test('session.recover is registered and takes only the source sessionId', () => 
   );
 });
 
+test('session.outputFiles.list and .changed are registered with the Results file contract', () => {
+  assert.ok(INVOKE_CHANNEL_NAMES.has('session.outputFiles.list'));
+  const list = invokeChannels['session.outputFiles.list'];
+  assert.equal(list.input.safeParse({ sessionId: 's_1' }).success, true);
+  assert.equal(list.input.safeParse({ sessionId: '' }).success, false);
+
+  const file = { path: '/p/out.pptx', relPath: 'out.pptx', change: 'modified', changedAt: 1 };
+  assert.equal(
+    list.output.safeParse({
+      files: [file, { ...file, change: 'created', runId: 'r_1' }],
+      incomplete: false,
+    }).success,
+    true,
+  );
+  // A deleted file has nothing to preview or open, so the change enum refuses it.
+  assert.equal(
+    list.output.safeParse({ files: [{ ...file, change: 'deleted' }], incomplete: false }).success,
+    false,
+  );
+  assert.equal(list.output.safeParse({ files: [file] }).success, false);
+
+  assert.ok(pushChannels['session.outputFiles.changed']);
+  assert.ok(PUSH_CHANNEL_NAMES.has('session.outputFiles.changed'));
+  const changed = pushChannels['session.outputFiles.changed'].payload;
+  assert.equal(changed.safeParse({ sessionId: 's_1' }).success, true);
+  assert.equal(changed.safeParse({ sessionId: '' }).success, false);
+});
+
 test('session.fork input requires sessionId + non-negative forkPointTurnIdx', () => {
   assert.equal(
     sessionForkChannel.input.safeParse({ sessionId: 's_1', forkPointTurnIdx: 0 }).success,
