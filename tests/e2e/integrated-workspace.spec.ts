@@ -33,7 +33,8 @@ test('settings is a work surface that preserves the composer and all appearance 
     expect(settingsBounds?.width).toBe(navigationBounds?.width);
     await expect(composer).toBeAttached();
     await expect(composer).not.toBeVisible();
-    await expect(settings.getByRole('tab')).toHaveCount(11);
+    await expect(settings.getByRole('tab')).toHaveCount(12);
+    await expect(settings.getByRole('tab', { name: 'Archived' })).toBeVisible();
     await settings.getByRole('tab', { name: 'General', exact: true }).focus();
     await page.keyboard.press('Shift+Tab');
     await expect(

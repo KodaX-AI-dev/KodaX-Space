@@ -45,6 +45,7 @@ async function inspectSettings(page: Page, locale: Locale): Promise<void> {
     'providers',
     'appearance',
     'context',
+    'archived',
     'mcp',
     'skills',
     'sandbox',

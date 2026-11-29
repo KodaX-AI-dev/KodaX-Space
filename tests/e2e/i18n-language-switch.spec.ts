@@ -18,15 +18,17 @@ test('language switch updates settings, sidebar, and command palette copy', asyn
     await expect(page.locator('#settings-modal-title')).toHaveText('Settings');
     await expect(page.getByRole('tab', { name: 'About' })).toBeVisible();
     await expect(page.getByRole('tab', { name: 'Context & limits' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: 'Archived' })).toBeVisible();
 
     await page.getByRole('button', { name: '简体中文' }).click();
     await expect(page.locator('#settings-modal-title')).toHaveText('设置');
     await expect(page.getByText('显示语言已更新', { exact: true })).toBeVisible();
     await expect(page.getByRole('tab', { name: '关于' })).toBeVisible();
     await expect(page.getByRole('tab', { name: '上下文与限制' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '已归档' })).toBeVisible();
     await expect(page.getByTestId('settings-button')).toContainText('设置');
     const settings = page.getByTestId('settings-workspace');
-    await expect(settings.getByRole('tab')).toHaveCount(11);
+    await expect(settings.getByRole('tab')).toHaveCount(12);
     await settings.locator('#settings-tab-appearance').click();
     await expect(settings.getByRole('heading', { name: '外观', exact: true })).toBeVisible();
     for (const quality of ['极简', '均衡', '全特效']) {
@@ -60,6 +62,7 @@ test('language switch updates settings, sidebar, and command palette copy', asyn
     await page.keyboard.press('Escape');
     await expect(page.locator('#settings-modal-title')).toHaveCount(0);
     await expect(page.getByText('项目', { exact: true }).first()).toBeVisible();
+    await expect(page.getByTestId('archived-entry')).toContainText('已归档');
     await expect(page.getByLabel('运行时诊断')).toContainText('社区版');
     await expect(page.getByText('Token 总数', { exact: true })).toBeVisible();
     await expect(page.locator('button[aria-label^="主题"]').first()).toBeVisible();
