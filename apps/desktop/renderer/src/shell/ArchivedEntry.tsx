@@ -36,12 +36,12 @@ export function ArchivedEntry(): JSX.Element {
       type="button"
       onClick={openArchivedSettings}
       data-testid="archived-entry"
-      className="ix-pop inline-flex min-h-8 shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-sm text-fg-secondary hover:bg-hover-bg hover:text-fg-primary"
+      className="ix-pop inline-flex min-h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 text-sm text-fg-secondary hover:bg-hover-bg hover:text-fg-primary"
       aria-label={label}
       title={label}
     >
       <FolderArchive className="h-4 w-4" strokeWidth={1.75} aria-hidden />
-      <span>{t('sidebar.archived')}</span>
+      <span className="sidebar-footer-label">{t('sidebar.archived')}</span>
       {count > 0 && <span className="text-xs text-fg-muted">{count}</span>}
       <ProjectAttentionBadge summary={attention} />
     </button>

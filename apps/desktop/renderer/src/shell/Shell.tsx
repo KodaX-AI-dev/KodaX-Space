@@ -2232,8 +2232,8 @@ export function AppTopMenu({
         </div>
       ))}
 
-      <span className="ml-2 hidden max-w-[180px] truncate text-[11px] text-fg-faint sm:inline">
-        KodaX Space
+      <span className="ml-2 hidden max-w-[180px] truncate text-[13px] font-semibold tracking-tight text-fg-primary sm:inline">
+        KodaX <span className="text-accent-ink">Space</span>
       </span>
     </div>
   );

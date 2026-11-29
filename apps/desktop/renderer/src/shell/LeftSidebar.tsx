@@ -54,6 +54,7 @@ import { SessionAwaitingIndicator } from '../features/session/SessionAwaitingInd
 import { prioritizeAttentionItems } from '../features/session/sessionInteractionRouting.js';
 import {
   sessionAttentionKind,
+  summarizeAttention,
   summarizeSessionAttention,
   type SessionAttentionContext,
 } from '../features/session/sessionAttention.js';
@@ -520,7 +521,11 @@ function ProjectTree({
       (window.kodaxSpace ? 'loading' : 'loaded');
     const isInitialSessionLoad = sessionLoadState === 'loading' && projSessions.length === 0;
     const visibleLimit = projectSessionLimits[proj.path] ?? SESSIONS_PER_PROJECT_INITIAL_VISIBLE;
-    const runningCount = projSessions.reduce(
+    // 项目行的汇总只算项目下列出的任务；置顶任务显示在置顶区，不重复算进项目。
+    const listedSessions = projSessions.filter(
+      (s) => sessionFlags[s.sessionId]?.pinnedAt === undefined,
+    );
+    const runningCount = listedSessions.reduce(
       (acc, s) => (statusMap[s.sessionId] === 'running' ? acc + 1 : acc),
       0,
     );
@@ -528,7 +533,7 @@ function ProjectTree({
     const attention = isExpanded
       ? null
       : summarizeSessionAttention(
-          projSessions.map((s) => s.sessionId),
+          listedSessions.map((s) => s.sessionId),
           attentionContext,
         );
     const isRenaming = renamingPath === proj.path;
@@ -948,6 +953,18 @@ function SessionTree({
   // 内联 rename：哪个 session 正在编辑（点 Rename / 双击触发）
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
 
+  const attentionOf = useCallback(
+    (session: SessionMeta) =>
+      statusFor === undefined
+        ? null
+        : sessionAttentionKind({
+            status: statusFor(session.sessionId),
+            unread: sessionFlags[session.sessionId]?.unread === true,
+            isCurrent: session.sessionId === currentSessionId,
+          }),
+    [statusFor, sessionFlags, currentSessionId],
+  );
+
   // cap visible 行数。当前 Session 优先，其次是正在等待用户处理的 Session，避免关键交互
   // 被默认展示上限藏住；其余行仍保持原有顺序。
   const cappedRendered = useMemo(() => {
@@ -956,16 +973,18 @@ function SessionTree({
       maxVisible,
       currentId: currentSessionId,
       getId: (session) => session.sessionId,
-      needsAttention: (session) =>
-        statusFor !== undefined &&
-        sessionAttentionKind({
-          status: statusFor(session.sessionId),
-          unread: sessionFlags[session.sessionId]?.unread === true,
-          isCurrent: session.sessionId === currentSessionId,
-        }) !== null,
+      needsAttention: (session) => attentionOf(session) !== null,
     });
-  }, [rendered, maxVisible, currentSessionId, statusFor, sessionFlags]);
+  }, [rendered, maxVisible, currentSessionId, attentionOf]);
   const overflowCount = maxVisible !== undefined ? rendered.length - cappedRendered.length : 0;
+  // 需要你的任务多过首屏行数时，收起的那部分汇总在「展开显示 / 显示全部」旁边。
+  const hiddenAttention = useMemo(() => {
+    if (overflowCount === 0) return null;
+    const shown = new Set(cappedRendered.map((s) => s.sessionId));
+    return summarizeAttention(
+      rendered.filter((s) => !shown.has(s.sessionId)).map((s) => attentionOf(s)),
+    );
+  }, [overflowCount, cappedRendered, rendered, attentionOf]);
   const effectiveInitialVisible = initialVisible ?? maxVisible ?? rendered.length;
   const effectiveMaxInlineVisible = maxInlineVisible ?? maxVisible ?? rendered.length;
   const canExpandInline =
@@ -1024,6 +1043,7 @@ function SessionTree({
               {t('sidebar.showAll')}
             </button>
           )}
+          {hiddenAttention && <ProjectAttentionBadge summary={hiddenAttention} />}
           {canCollapse && (
             <button
               type="button"

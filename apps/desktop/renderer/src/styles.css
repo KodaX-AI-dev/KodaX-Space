@@ -2577,6 +2577,18 @@ html:not(.q-minimal) .collapse-track {
     opacity var(--motion-slow) var(--ease-expo);
 }
 
+/* Left-sidebar footer: entries keep icon, count and badge; labels go before anything clips. */
+.sidebar-footer {
+  container-name: sidebar-footer;
+  container-type: inline-size;
+}
+
+@container sidebar-footer (max-width: 230px) {
+  .sidebar-footer-label {
+    display: none;
+  }
+}
+
 /* Partner can share as little as one quarter of the workspace with the detail rail.
    Let its composer controls respond to the composer itself instead of the window so
    resizing the rail progressively shortens labels without changing Coder. */
