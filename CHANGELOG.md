@@ -14,6 +14,8 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.1.47-rc.5] - 2026-11-29
+
 ### Added
 
 - When a provider rejects a session's request twice in a row with the same 400, 413 or 422 (not an account or quota error), the "Run failed" card says the conversation history is the likely cause and offers "Continue in new session". The KodaX Host derives a new session from a summary of this one without a model call and Space switches to it; the original session stays unchanged and nothing happens without the click (KodaX SDK `0.7.97-rc.5`, `failureDetail.historyRejected`, SDK Issues 449/450).
@@ -36,6 +38,16 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 - A query with an attached file no longer shows the internal `<attached_paths>` text, including in sessions saved earlier. The file chip shows its icon and keeps the extension when a long name is shortened, and a new session title shows the file name instead of the link text (Issue 261).
 - After a long run finishes, "Preparing session" no longer keeps flashing in every session. A run result too large for the daemon connection used to break that connection on every reconnect; Space now settles the finished run from its status, both when KodaX `0.7.97-rc.6` rejects only that response and when an older Host drops the connection (Issue 262).
 - The auto-compaction marker no longer reads as if compaction ran late: it says "next request ~413k tokens, compacted to ~119k before sending" (the size after comes from KodaX `0.7.97-rc.6`; older SDKs show the first half), and its tooltip explains that the latest tool results pushed the next request over the threshold and the model received the compacted context.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate: the SDK `0.7.97-rc.5` and `0.7.97-rc.6` adoption (a rejected history can be continued in a new session, request images over 8000 px are scaled, the AMA work budget counts model turns, and an oversized Run result no longer breaks the daemon connection), the Results list of files the session's runs changed (F151), the timeline rail icons, the custom provider image pixel cap, the File Viewer toolbar actions, the composer and attached-file fixes (Issues 260 and 261) and the Linux arm64 packages (F150). The READMEs, user manual and usage guide did not describe the arm64 packages before; they and the in-app `space_manual` install topic now do, and the `space_manual` preview topic names the toolbar actions. The SDK's own `kodax_manual` is never overwritten. New human test guides cover F150 and F151.
+- This is a release-candidate prerelease; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64; the release workflow verifies the glibc floor statically and accepts the arm64 package on its runner) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. The Results file list (F151) ships with unit and browser tests; the `.pptx` case that motivated it has not been re-checked in a real run, and its manual cases are in the F151 v0.1.47 guide. The customer-machine confirmations pending since rc.4 (Issues 257 and 258) and for Issue 260 are still pending. Qualification is tracked in the [rc.5 readiness record](docs/releases/v0.1.47-rc.5-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
 
 ## [0.1.47-rc.4] - 2026-11-28
 
