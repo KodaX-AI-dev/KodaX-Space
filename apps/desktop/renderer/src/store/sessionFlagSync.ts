@@ -10,6 +10,7 @@ import { useAppStore } from './appStore.js';
 import { pushToast } from './toastStore.js';
 import { invokeWithTimeout } from '../lib/ipcInvokeWithTimeout.js';
 import { translateMessage } from '../i18n/I18nProvider.js';
+import { pushArchivedToast } from '../lib/archivedNavigation.js';
 
 type Bridge = NonNullable<Window['kodaxSpace']>;
 type PersistedFlags = Record<string, SessionFlagEntry>;
@@ -59,7 +60,7 @@ export async function changeSessionFlags(
 
 /**
  * 切换置顶 / 归档（按当前状态取反），供菜单、快捷键与行按钮使用。
- * 归档的任务离开项目列表、进侧栏底部"已归档"分组，所以归档成功时提示它去了哪里。
+ * 归档的任务离开侧栏、进设置的「已归档」页，所以归档成功时提示它去了哪里并可直达。
  */
 export async function toggleSessionFlagPersisted(
   sessionId: string,
@@ -70,7 +71,7 @@ export async function toggleSessionFlagPersisted(
   const on = (flag === 'pinned' ? entry?.pinnedAt : entry?.archivedAt) !== undefined;
   const saved = await changeSessionFlags(sessionId, { [flag]: !on }, failedMessage);
   if (saved && flag === 'archived' && !on) {
-    pushToast(translateMessage('sidebar.taskArchivedHint'), 'success', 3000);
+    pushArchivedToast(translateMessage('sidebar.taskArchivedHint'));
   }
   return saved;
 }

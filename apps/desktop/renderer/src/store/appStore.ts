@@ -805,8 +805,6 @@ interface AppState {
   /** Backward-compatible boolean view of mascotMode. */
   mascotEnabled: boolean;
   nativeCompletionNotificationsEnabled: boolean;
-  /** v0.1.9 Step 7 — sidebar "Archived (N)" 折叠组的展开状态。默认折叠,localStorage 持久化。*/
-  archivedProjectsExpanded: boolean;
   /**
    * 该 session 已经被 director auto-promote 过的 popout kind 集合,**或**用户主动开/关
    * 过的 kind (两条路径都 mark promoted,避免再被自动抢)。
@@ -1103,8 +1101,6 @@ interface AppState {
   setNativeCompletionNotificationsEnabled(enabled: boolean): void;
   /** KX-I-02: 标记某 (session, kind) 已被 promote 过(或用户主动开/关过),不再 auto。 */
   markPopoutPromoted(sessionId: string, kind: string): void;
-  /** v0.1.9 Step 7 — 切"Archived (N)"折叠组展开状态。立即写 localStorage。 */
-  setArchivedProjectsExpanded(expanded: boolean): void;
 }
 
 // 单调 counter 用于生成 stable id——sessionId 内多条 user message 顺序唯一。
@@ -6544,7 +6540,6 @@ export const useAppStore = create<AppState>((setState) => {
       lsGet(LS_KEY_NATIVE_COMPLETION_NOTIFICATIONS),
     ),
     promotedPopoutsBySession: {},
-    archivedProjectsExpanded: lsGet('kodax-space.archivedProjectsExpanded') === '1',
 
     setProjects: (projects) => set({ projects }),
 
@@ -9719,11 +9714,6 @@ export const useAppStore = create<AppState>((setState) => {
           },
         };
       }),
-
-    setArchivedProjectsExpanded: (expanded) => {
-      lsSet('kodax-space.archivedProjectsExpanded', expanded ? '1' : '0');
-      set({ archivedProjectsExpanded: expanded });
-    },
 
     appendInputHistory: (sessionId, prompt) =>
       set((state) => {

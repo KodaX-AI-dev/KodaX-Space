@@ -39,7 +39,6 @@ import { startNewConversation } from '../store/newConversation.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { Caret } from '../components/Caret.js';
 import {
-  canonProjectRoot,
   type SessionMeta,
   type RunningSessionInfoT,
   type SupportedLocaleT,
@@ -48,7 +47,7 @@ import { SessionContextMenu } from './SessionContextMenu.js';
 import { ProjectContextMenu } from './ProjectContextMenu.js';
 import { ProjectSessionPicker } from './ProjectSessionPicker.js';
 import { sortPinnedSessions, sortProjectSessions } from './sessionOrder.js';
-import { usePinnedSessionsOutsideWindow } from './usePinnedSessionsOutsideWindow.js';
+import { useSessionsOutsideWindow } from './useSessionsOutsideWindow.js';
 import { SidebarFooter } from './SidebarFooter.js';
 import { useSessionStatusMap, type SessionStatus } from '../features/session/useSessionStatus.js';
 import { SessionAwaitingIndicator } from '../features/session/SessionAwaitingIndicator.js';
@@ -66,7 +65,7 @@ import type { Project } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { invokeWithTimeout } from '../lib/ipcInvokeWithTimeout.js';
 import { confirmDeleteSession, ROW_COLLAPSE_CLASS } from '../lib/deleteSession.js';
-import { confirmRemoveProject, setProjectArchived } from './projectActions.js';
+import { canonProjectRootBrowser } from '../lib/projectPath.js';
 import { runningPeerAction } from './runningPeerAction.js';
 import {
   sessionLoadScopeKey,
@@ -348,9 +347,6 @@ function ProjectTree({
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const expandedProjects = useAppStore((s) => s.expandedProjects);
   const toggleProjectExpanded = useAppStore((s) => s.toggleProjectExpanded);
-  // archived 折叠状态 (持久化)
-  const archivedExpanded = useAppStore((s) => s.archivedProjectsExpanded);
-  const setArchivedExpanded = useAppStore((s) => s.setArchivedProjectsExpanded);
 
   // F043: 项目级 contextmenu 状态 + inline rename
   const [projCtxMenu, setProjCtxMenu] = useState<{ project: Project; x: number; y: number } | null>(
@@ -403,10 +399,9 @@ function ProjectTree({
 
   // F149: project.list 已按 projects.json 的手动顺序返回（新项目在最上），这里不再重排。
   // 置顶项目进置顶区（按 pinnedIndex），不改主列表 order——取消置顶即回原位。
-  // F043: archived 项目从主列表剔出,单独"Archived (N)"分组展示。
+  // F152: 已归档项目不在侧栏，统一在设置的「已归档」页。
   const ordered = useMemo(() => projects.filter(isMainListProject), [projects]);
   const pinnedProjects = useMemo(() => pinnedProjectList(projects), [projects]);
-  const archived = useMemo(() => projects.filter((p) => p.archived === true), [projects]);
 
   // 拖排只移动可见行，隐藏项目留在原槽位；完整顺序写进 projects.json (dev 与打包版共享)。
   const moveProject = useCallback(
@@ -465,41 +460,15 @@ function ProjectTree({
     return map;
   }, [sessions]);
 
-  // F149: 已归档的任务离开所属项目的列表，集中到底部"已归档"分组（按项目分组）；
-  // 已归档项目的列表照常列出它的全部任务。置顶任务只在置顶区（归档会取消置顶）。
+  // F152: 已归档的任务离开所属项目的列表，统一在设置的「已归档」页。
   const sessionFlags = useAppStore((s) => s.sessionFlags);
   const projectSessions = useCallback(
-    (proj: Project): readonly SessionMeta[] => {
-      const all = sessionsByProject.get(canonProjectRootBrowser(proj.path)) ?? [];
-      return proj.archived === true
-        ? all
-        : all.filter((s) => sessionFlags[s.sessionId]?.archivedAt === undefined);
-    },
+    (proj: Project): readonly SessionMeta[] =>
+      (sessionsByProject.get(canonProjectRootBrowser(proj.path)) ?? []).filter(
+        (s) => sessionFlags[s.sessionId]?.archivedAt === undefined,
+      ),
     [sessionsByProject, sessionFlags],
   );
-  const archivedTaskGroups = useMemo(
-    () =>
-      [...pinnedProjects, ...ordered]
-        .map((project) => ({
-          project,
-          sessions: (sessionsByProject.get(canonProjectRootBrowser(project.path)) ?? []).filter(
-            (s) =>
-              sessionFlags[s.sessionId]?.archivedAt !== undefined &&
-              sessionFlags[s.sessionId]?.pinnedAt === undefined,
-          ),
-        }))
-        .filter((group) => group.sessions.length > 0),
-    [pinnedProjects, ordered, sessionsByProject, sessionFlags],
-  );
-  const archivedSessionIds = useMemo(
-    () => [
-      ...archivedTaskGroups.flatMap((group) => group.sessions.map((s) => s.sessionId)),
-      ...archived.flatMap((p) => projectSessions(p).map((s) => s.sessionId)),
-    ],
-    [archivedTaskGroups, archived, projectSessions],
-  );
-  const archivedCount =
-    archived.length + archivedTaskGroups.reduce((n, group) => n + group.sessions.length, 0);
 
   // statusFor 闭包：从 statusMap 取，O(1)。给每个 SessionTree 共享同一个 closure。
   // reviewer MED-1: useCallback 让 reference 稳定跟 statusMap 走，避免 statusMap 没变时
@@ -546,7 +515,6 @@ function ProjectTree({
     const explicit = proj.path in expandedProjects ? expandedProjects[proj.path] : undefined;
     const isExpanded = explicit !== undefined ? explicit : defaultExpanded;
     const projSessions = projectSessions(proj);
-    const isArchivedProject = proj.archived === true;
     const sessionLoadState =
       sessionLoadStateByScope[sessionLoadScopeKey(proj.path, currentSurface)] ??
       (window.kodaxSpace ? 'loading' : 'loaded');
@@ -565,7 +533,7 @@ function ProjectTree({
         );
     const isRenaming = renamingPath === proj.path;
 
-    // 项目 row 整行可拖排 (指针拖动,见 useDragSort)。archived 项目不参与排序;重命名中 /
+    // 项目 row 整行可拖排 (指针拖动,见 useDragSort)。重命名中 /
     // 上下文菜单开着时禁拖,避免和输入框选字、菜单交互打架。
     const isCtxMenuOnRow = projCtxMenu?.project.path === proj.path;
     const canDrag = sort !== undefined && !isRenaming && !isCtxMenuOnRow;
@@ -598,7 +566,7 @@ function ProjectTree({
           <button
             type="button"
             onClick={() => toggleProjectAndRefresh(proj.path, defaultExpanded, isExpanded)}
-            className={`text-fg-muted flex-shrink-0 ${isArchivedProject ? 'opacity-60' : ''}`}
+            className="text-fg-muted flex-shrink-0"
             aria-label={isExpanded ? t('sidebar.collapseProject') : t('sidebar.expandProject')}
             aria-expanded={isExpanded}
           >
@@ -615,7 +583,7 @@ function ProjectTree({
             <button
               type="button"
               onClick={() => toggleProjectAndRefresh(proj.path, defaultExpanded, isExpanded)}
-              className={`flex-1 text-left truncate ${isArchivedProject ? 'opacity-60' : ''}`}
+              className="flex-1 text-left truncate"
               aria-expanded={isExpanded}
             >
               {proj.name}
@@ -639,27 +607,8 @@ function ProjectTree({
               title={t('sidebar.loadingSessions')}
             />
           )}
-          {/* F149: 已归档项目只有取消归档与移除（移除先确认，红色以防误点）。 */}
-          {!isRenaming && isArchivedProject && (
-            <ArchivedItemActions
-              name={proj.name}
-              unarchiveLabel={t('menu.project.unarchive')}
-              deleteLabel={t('menu.project.remove')}
-              onUnarchive={() =>
-                void setProjectArchived(proj, false, t).then((ok) =>
-                  ok ? refreshProjects() : undefined,
-                )
-              }
-              onDelete={() =>
-                void confirmRemoveProject(proj, t).then((ok) =>
-                  ok ? refreshProjects() : undefined,
-                )
-              }
-              className="opacity-0 group-hover/projectrow:opacity-100 group-focus-within/projectrow:opacity-100"
-            />
-          )}
           {/* F132: Codex-aligned project actions — menu first, then new task. */}
-          {!isRenaming && !isArchivedProject && (
+          {!isRenaming && (
             <span
               data-drag-ignore
               className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
@@ -774,53 +723,6 @@ function ProjectTree({
         )}
       </div>
 
-      {archivedCount > 0 && (
-        <section
-          data-testid="sidebar-archived-section"
-          aria-label={t('sidebar.archived')}
-          className="mt-3 pt-2 border-t border-border-default/40"
-        >
-          <button
-            type="button"
-            onClick={() => setArchivedExpanded(!archivedExpanded)}
-            className="w-full text-left text-[11px] uppercase tracking-wider text-fg-muted hover:text-fg-secondary px-2 py-1 flex items-center gap-1.5"
-            aria-expanded={archivedExpanded}
-          >
-            <Caret open={archivedExpanded} />
-            <span className="flex-1">
-              {t('sidebar.archived')} ({archivedCount})
-            </span>
-            {!archivedExpanded && (
-              <ProjectAttentionBadge
-                summary={summarizeSessionAttention(archivedSessionIds, attentionContext)}
-              />
-            )}
-          </button>
-          {archivedExpanded && (
-            <>
-              {archivedTaskGroups.map((group) => (
-                <div key={group.project.path} className="mb-1">
-                  <div
-                    className="truncate px-2 py-1 text-[11px] text-fg-muted"
-                    title={group.project.path}
-                  >
-                    {group.project.name}
-                  </div>
-                  <SessionTree
-                    sessions={group.sessions}
-                    currentSessionId={currentSessionId}
-                    onSelect={onSelect}
-                    scope={{ projectRoot: group.project.path }}
-                    statusFor={statusFor}
-                  />
-                </div>
-              ))}
-              {archived.map((proj) => renderProject(proj, false))}
-            </>
-          )}
-        </section>
-      )}
-
       {projCtxMenu && (
         <ProjectContextMenu
           project={projCtxMenu.project}
@@ -900,7 +802,7 @@ interface SessionTreeProps {
   readonly onSelect: (sessionId: string) => void;
   /**
    * F040: 项目树只渲染该项目未置顶的 session；F149 'pinned' = 置顶区，只渲染置顶的。
-   * 归档与否由调用方先筛好（项目列表 / 底部"已归档"分组）。
+   * 归档与否由调用方先筛好（已归档的在设置「已归档」页，不进侧栏）。
    */
   readonly scope: { readonly projectRoot: string } | 'pinned';
   /** F040: 每行末尾的状态点。idle 不渲染（避免噪音）；缺省整个 sidebar 都不显示状态。 */
@@ -914,14 +816,7 @@ interface SessionTreeProps {
   readonly onCollapseVisible?: () => void;
 }
 
-// v0.1.5: canonProjectRootBrowser 替换为 schema 包共享 util（F040/F041 review MED-3）。
-// 旧实现跟 main 侧 normalize 算法略有差异 (Windows UNC / 多重分隔符) → 现在两边走同一函数。
-const IS_WIN = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
-function canonProjectRootBrowser(p: string): string {
-  return canonProjectRoot(p, IS_WIN);
-}
-
-/** 项目主列表显示的项目（已归档的进底部 Archived 分组，置顶的进置顶区）。 */
+/** 项目主列表显示的项目（已归档的在设置「已归档」页，置顶的进置顶区）。 */
 function isMainListProject(p: Project): boolean {
   return p.archived !== true && p.pinnedIndex === undefined;
 }
@@ -976,7 +871,7 @@ function PinnedArea({
     [sessionFlags],
   );
   const loaded = useMemo(() => new Set(loadedIds), [loadedIds]);
-  const fetched = usePinnedSessionsOutsideWindow(pinnedIds, loaded, currentSurface);
+  const fetched = useSessionsOutsideWindow(pinnedIds, loaded, currentSurface);
   const outside = useMemo(() => fetched.filter((s) => !loaded.has(s.sessionId)), [fetched, loaded]);
   const candidates = useMemo(() => [...sessions, ...outside], [sessions, outside]);
   const outsideIds = useMemo(() => outside.map((s) => s.sessionId), [outside]);
@@ -1386,7 +1281,7 @@ const ROW_ACTION_BUTTON_CLASS =
   'inline-flex h-6 w-6 items-center justify-center rounded-md text-fg-muted hover:bg-hover-bg hover:text-fg-primary';
 
 /**
- * F149: 已归档任务 / 项目的悬停按钮——取消归档 + 删除（项目为"移除"）。
+ * F149: 已归档任务的悬停按钮——取消归档 + 删除（只剩旧数据里"置顶且已归档"的任务会出现在侧栏）。
  * 删除常驻红色垃圾桶，点击后先弹确认，避免误删。
  */
 function ArchivedItemActions({
@@ -1618,7 +1513,7 @@ function RecentsHeader(): JSX.Element {
   const { t } = useI18n();
   return (
     <div className={SIDEBAR_SECTION_HEADING_CLASS}>
-      {/* F043 v0.1.9: "Projects" — 项目折叠树。已归档的任务与项目在底部"已归档"分组。 */}
+      {/* F043 v0.1.9: "Projects" — 项目折叠树。已归档的任务与项目在设置「已归档」页（F152）。 */}
       <span>{t('sidebar.projects')}</span>
     </div>
   );

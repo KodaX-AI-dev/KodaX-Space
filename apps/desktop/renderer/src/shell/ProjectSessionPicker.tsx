@@ -20,7 +20,7 @@ interface ProjectSessionPickerProps {
   readonly projectPath: string;
   readonly surface: Surface;
   readonly sessions: readonly SessionMeta[];
-  /** F149: 已归档项目列出全部任务；其余项目的已归档任务在侧栏底部"已归档"分组，不在这里。 */
+  /** F149: 已归档项目列出全部任务；其余项目的已归档任务在设置「已归档」页，不在这里。 */
   readonly includeArchived: boolean;
   /** 与左侧栏同序：运行中稳定在前，其余按最近活动（sortProjectSessions）。 */
   readonly statusFor: (sessionId: string) => SessionStatus;

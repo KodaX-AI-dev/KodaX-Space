@@ -15,10 +15,12 @@ test('internal resource pages remain distinct while automation observes legacy c
   assert.equal(resolveSettingsPage('mcp'), 'mcp');
   assert.equal(resolveSettingsPage('skills'), 'skills');
   assert.equal(resolveSettingsPage('sandbox'), 'sandbox');
+  assert.equal(resolveSettingsPage('archived'), 'archived');
   assert.equal(legacySettingsTab('mcp'), 'runtime');
   assert.equal(legacySettingsTab('skills'), 'runtime');
   assert.equal(legacySettingsTab('external-agents'), 'runtime');
   assert.equal(legacySettingsTab('sandbox'), 'runtime');
+  assert.equal(legacySettingsTab('archived'), 'runtime');
   assert.equal(legacySettingsTab('appearance'), 'preferences');
   assert.equal(legacySettingsTab('about'), 'license');
   assert.equal(legacySettingsTab('providers'), 'providers');

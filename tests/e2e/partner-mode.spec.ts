@@ -668,22 +668,21 @@ test('Partner sources can be attached and removed, and deleting the session reco
 
     const row = page.getByTestId('sidebar-session-row').filter({ hasText: prompt }).first();
     await expect(row).toBeVisible();
-    // F149: archive first, then delete from the archived list.
+    // F149: archive first, then delete from Settings › Archived (F152, via the footer entry).
     await row.click({ button: 'right' });
     await page.getByRole('menuitem', { name: /^Archive\b/ }).click();
-    // Archived tasks move to the bottom "Archived" section; its fold state persists.
-    const archivedHeader = page
-      .getByTestId('sidebar-archived-section')
-      .getByRole('button', { name: /^Archived/ });
-    if ((await archivedHeader.getAttribute('aria-expanded')) !== 'true')
-      await archivedHeader.click();
-    await page
-      .getByTestId('sidebar-session-row')
+    await page.getByTestId('archived-entry').click();
+    const archivedPage = page.getByTestId('archived-settings');
+    await archivedPage
+      .locator('li')
       .filter({ hasText: prompt })
       .first()
-      .click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /^Delete\b/ }).click();
+      .getByRole('button', { name: /^Delete task/ })
+      .click();
     await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    // Deleting the open task closes Settings; otherwise leave it explicitly.
+    if (await archivedPage.isVisible()) await page.keyboard.press('Escape');
+    await expect(archivedPage).toBeHidden();
 
     await expect(page.getByTestId('sidebar-session-row').filter({ hasText: prompt })).toHaveCount(
       0,

@@ -35,6 +35,20 @@ export function ToastContainer(): JSX.Element | null {
             role="status"
             onDismiss={() => dismiss(toast.id)}
             dismissLabel={t('notification.dismiss')}
+            meta={
+              toast.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toast.action?.run();
+                    dismiss(toast.id);
+                  }}
+                  className="rounded-md px-1.5 py-0.5 font-medium text-accent-ink hover:bg-hover-bg"
+                >
+                  {toast.action.label}
+                </button>
+              )
+            }
           >
             {toast.message}
           </ComposerNotice>

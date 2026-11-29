@@ -394,22 +394,21 @@ test('Partner menu and delete dialog stay above layout and inside the viewport',
       await expect(reopenedArchiveMenuItem).toBeVisible();
       await reopenedArchiveMenuItem.click();
     }
-    // Archived tasks move to the bottom "Archived" section; its fold state persists.
-    const archivedHeader = page
-      .getByTestId('sidebar-archived-section')
-      .getByRole('button', { name: /^Archived/ });
-    if ((await archivedHeader.getAttribute('aria-expanded')) !== 'true')
-      await archivedHeader.click();
-    const archivedRow = page.getByTestId('sidebar-session-row').filter({ hasText: prompt }).first();
+    // F152: archived tasks leave the sidebar for Settings › Archived, reached from the footer.
+    await page.getByTestId('archived-entry').click();
+    const archivedPage = page.getByTestId('archived-settings');
+    const archivedRow = archivedPage.locator('li').filter({ hasText: prompt }).first();
     await expect(archivedRow).toBeVisible();
-    await archivedRow.click({ button: 'right' });
-    const deleteMenuItem = page.getByRole('menuitem', { name: /^Delete\b/ });
-    await expect(deleteMenuItem).toBeVisible();
-    await deleteMenuItem.click();
+    await archivedRow.getByRole('button', { name: /^Delete task/ }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expectSelectorInViewport(page, '[role="dialog"]', 'delete dialog');
     await saveScreenshot(page, '07-delete-dialog');
+    // Cancel the dialog, then leave Settings: each Escape closes one layer.
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(archivedPage).toBeHidden();
     await expectUsablePartnerLayout(page);
   } finally {
     await space.close();

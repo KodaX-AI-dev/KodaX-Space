@@ -21,6 +21,7 @@ import {
   CheckCircle2,
   Database,
   FileArchive,
+  FolderArchive,
   FolderOpen,
   KeyRound,
   Languages,
@@ -78,6 +79,7 @@ import { setSpaceLanguage } from '../../space-control/semanticActions.js';
 import { SpaceExtensionsProvider } from '../extensions/SpaceExtensionsProvider.js';
 import { ExtensionSettingsPanel } from '../extensions/ExtensionSettingsPanel.js';
 import { AppearanceSettings } from './AppearanceSettings.js';
+import { ArchivedSettings } from './ArchivedSettings.js';
 import { UpdateSettings } from '../updater/UpdateSettings.js';
 
 import {
@@ -131,6 +133,13 @@ const TABS: readonly SettingsTabMeta[] = [
     labelKey: 'settings.nav.context',
     descriptionKey: 'settings.nav.context.description',
     Icon: Archive,
+  },
+  {
+    id: 'archived',
+    group: 'tasks',
+    labelKey: 'settings.nav.archived',
+    descriptionKey: 'settings.nav.archived.description',
+    Icon: FolderArchive,
   },
   {
     id: 'external-agents',
@@ -421,6 +430,9 @@ function SettingsModalContent({
                   projectRoot={currentProjectPath ?? undefined}
                 />
               </div>
+            </SettingsPage>
+            <SettingsPage id="archived" active={tab} mounted={visited.has('archived')}>
+              <ArchivedSettings onOpenTask={onClose} />
             </SettingsPage>
             <SettingsPage id="sandbox" active={tab} mounted={visited.has('sandbox')}>
               <div>

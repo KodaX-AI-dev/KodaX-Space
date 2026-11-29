@@ -42,7 +42,6 @@ if(channel==='session.listRunning')return{ok:true,data:{peers:[]}};
 return{ok:false,error:{message:'Unused fixture channel: '+channel}};
 }};
 useAppStore.setState({projects,expandedProjects:{},sessions,currentSessionId:'current',currentProjectPath:'/cur',
-archivedProjectsExpanded:false,
 sessionFlags:{shelved:{archivedAt:1,unread:true},old:{unread:true},partnerDone:{unread:true}}});
 createRoot(document.getElementById('root')).render(<I18nProvider><div style={{width:280,height:600,display:'flex',flexDirection:'column'}}><LeftSidebar onOpenSettings={()=>{}}/></div></I18nProvider>);
 `;
@@ -155,15 +154,23 @@ test(
     await partnerTab.getByRole('img', unread).waitFor();
     assert.equal(await page.getByRole('button', { name: /Coder/ }).getByRole('img').count(), 0);
 
-    // The collapsed Archived section carries both the archived project's unread Session and
-    // the archived task of an open project; the task waits there, not in its project list.
-    const archivedGroup = page.getByRole('button', { name: /Archived/ });
-    await archivedGroup.getByRole('img', { name: '2 finished, unread', exact: true }).waitFor();
+    // The footer Archived entry carries both the archived project's unread Session and the
+    // archived task of an open project; neither the project nor the task stays in the list.
+    const archivedEntry = page.getByTestId('archived-entry');
+    assert.equal(await archivedEntry.getAttribute('aria-label'), 'Archived (2)');
+    await archivedEntry.getByRole('img', { name: '2 finished, unread', exact: true }).waitFor();
     assert.equal(await page.getByRole('button', { name: /^shelved/ }).count(), 0);
-    await archivedGroup.click();
-    await page
-      .locator('[data-testid="sidebar-archived-section"] [data-session-id="shelved"]')
-      .waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Old', exact: true }).count(), 0);
+    let opened = 0;
+    await page.exposeFunction('onArchivedOpen', () => (opened += 1));
+    await page.evaluate(() =>
+      window.addEventListener('kodax-space.open-archived-settings', () =>
+        (window as unknown as { onArchivedOpen: () => void }).onArchivedOpen(),
+      ),
+    );
+    await archivedEntry.click();
+    await page.waitForFunction(() => true);
+    assert.equal(opened, 1);
     assert.deepEqual(errors, []);
   },
 );
