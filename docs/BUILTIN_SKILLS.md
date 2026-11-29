@@ -1,5 +1,7 @@
 # Space builtin skill maintenance
 
+> 2026-11-30 版本基线：Space `0.1.47-rc.6` / Registry SDK `0.7.97-rc.6`。内置 Skill 仍为 17 个，SDK 不变，本版的功能变化（设置“已归档”页、时间线末端的 Run 标记、侧栏底部栏与提醒标记）不涉及内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.6 发布记录](releases/v0.1.47-rc.6-release-readiness.md)；下方 rc.5 与更早的基线记录保留原语境。
+
 > 2026-11-29 版本基线：Space `0.1.47-rc.5` / Registry SDK `0.7.97-rc.6`。内置 Skill 仍为 17 个，本版没有增减；SDK rc.5 / rc.6 不改变内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)；下方 rc.4 与更早的基线记录保留原语境。
 
 > 2026-11-28 版本基线：Space `0.1.47-rc.4` / Registry SDK `0.7.97-rc.4`。内置 Skill 为 17 个：不再随包发布 `huashu-design`（固定上游快照已停止同步，其背景音乐与风格样张约 37 MB），需要它的用户可作为用户或项目 Skill 安装。本轮发布状态、验收与未关闭边界见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)；下方 beta.3 与更早的基线记录保留原语境。

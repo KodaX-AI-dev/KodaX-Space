@@ -1,6 +1,8 @@
 # Known Issues
 
-Last Updated: 2026-11-29
+Last Updated: 2026-11-30
+
+> 2026-11-30: Space 0.1.47-rc.6 keeps Registry SDK `0.7.97-rc.6`; there is no SDK change. Archived projects and tasks move from the sidebar to a Settings page (F152) and the live Run mark sits on the timeline rail. No issue is opened, fixed or closed by it.
 
 > 2026-11-29: Space 0.1.47-rc.5 pins Registry SDK `0.7.97-rc.6`. rc.5: request images over 8000 px are scaled, images a model never accepted are retried at 2000 px and then omitted after a provider rejection, and a history the provider keeps rejecting can be continued in a new Session. rc.6: the AMA work budget counts model turns instead of tool calls, and a daemon response over 8 MiB fails only that request instead of closing the connection, which ends the "Preparing session" loop (Issue 262). Issues 260 and 261 are fixed in this release. The 0.1.47-rc.4 release used SDK `0.7.97-rc.4`.
 
@@ -14,7 +16,7 @@ Last Updated: 2026-11-29
 
 > 2026-11-08：工作树已安装 Registry SDK `0.7.97-beta.4`，见 [beta.4 接入记录](releases/kodax-beta4-space-adaptation.md)；beta.3 实测见 [适配与实测记录](releases/kodax-beta3-space-adaptation.md)。已发布 alpha.4 的 beta.1 构建记录用于追溯当次发布。SDK Issue 371 历史首读性能与客户环境验收继续单独记录。
 
-> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.5 / SDK 0.7.97-rc.6 from the Registry (the rc.4 release used SDK 0.7.97-rc.4, the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.5 release status](releases/v0.1.47-rc.5-release-readiness.md); the published rc.4, rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
+> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.6 / SDK 0.7.97-rc.6 from the Registry (the rc.5 release used the same SDK, the rc.4 release used SDK 0.7.97-rc.4, the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.6 release status](releases/v0.1.47-rc.6-release-readiness.md); the published rc.5, rc.4, rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
 
 ## Issue Index
 

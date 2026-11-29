@@ -1,5 +1,7 @@
 # KodaX Space 运行与开发指南
 
+> 2026-11-30 发布准备：版本基线更新为 Space `0.1.47-rc.6`，SDK 不变（npm Registry `@kodax-ai/kodax@0.7.97-rc.6`）：设置新增“已归档”页，侧栏只显示未归档的项目和任务，底部常驻“已归档”入口（F152）；运行中的 Run 标记位于时间线轨道的末端；侧栏底部栏、标题栏品牌标题与折叠项目的提醒标记有小幅调整（均只涉及渲染层）。命令、构建与打包没有变化，发布资产与 rc.5 相同（五平台，含 Linux x64 与 arm64）。发布门见 [rc.6 发布记录](releases/v0.1.47-rc.6-release-readiness.md)；下方 rc.5 发布准备记录保留原语境。
+
 > 2026-11-29 发布准备：版本基线更新为 Space `0.1.47-rc.5` / npm Registry `@kodax-ai/kodax@0.7.97-rc.6`（自 rc.4 的 SDK rc.4 升级，含 rc.5 与 rc.6 两个 SDK 版本）：被同一 Provider 和模型连续两次以相同内容错误拒绝的会话可“在新会话中继续”（新通道 `session.recover`）；超过 8 MiB 的 daemon 响应只让该请求失败，Space 按运行状态收尾，不再重连（Issue 262）；AMA 工作预算按模型轮次计；“成果”视图列出本会话运行期间变化的文件（F151，`session.outputFiles.list`）；自定义 Provider 可选填“图片像素上限”。Linux 新增 arm64 的 AppImage 与 deb（F150）：`npm run build:linux:arm64`，发布工作流在原生 arm64 runner 上构建与验收（见第 7 节）。随发对话左侧时间线的行图标、文件查看器工具栏的“用系统默认应用打开 / 在文件管理器中显示”，以及 composer 输入（Issue 260）与附件显示（Issue 261）的修复。发布门见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)；下方 rc.4 发布准备记录保留原语境。
 
 > 2026-11-28 发布准备：版本基线更新为 Space `0.1.47-rc.4` / npm Registry `@kodax-ai/kodax@0.7.97-rc.4`（自 SDK rc.2 升级，含 rc.3 与 rc.4）：Windows 沙箱 setup 在独立子进程中运行（主窗口不再卡死，整个 setup 只弹一次 UAC），启动后的卡片与设置页显示进度阶段和失败原因；server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可取消、默认 300 秒超时；Windows 沙箱辅助程序不再经 PowerShell 写入；安装 ffmpeg 后可审阅视频。随发文件查看器“用系统默认应用打开”（新通道 `shell.openFile`）、PDF 上一页修复、长 Run 中途打开实时视图时的“至少运行了 N 个命令”标记、安装包瘦身，以及 Linux 原生模块的 glibc 2.28 构建（见第 7 节）。发布门见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)；下方 rc.2 发布准备记录保留原语境。
@@ -264,7 +266,7 @@ dispatcher teardown 都有界，超时或非法 URL 会明确失败并结束进�
 `scripts/pack.mjs`，先核对 `HTTPS_PROXY`/`NO_PROXY` 和 Registry 连通性，再运行
 `npm run test:release`；不要用扩大超时或跳过完整性校验掩盖网络问题。
 
-[rc.5 发布准备](releases/v0.1.47-rc.5-release-readiness.md)记录当前候选；历史
+[rc.6 发布准备](releases/v0.1.47-rc.6-release-readiness.md)记录当前候选；历史
 [v0.1.44 发布记录](releases/v0.1.44-release-readiness.md)与
 [v0.1.34 发布记录](releases/v0.1.34-release-readiness.md)等继续保留当时事实。v0.1.45 已通过
 精确 Registry 依赖一致性、`conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5` 契约、完整依赖闭包、
