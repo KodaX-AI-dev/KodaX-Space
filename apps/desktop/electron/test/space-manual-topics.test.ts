@@ -138,6 +138,14 @@ test('the manual locates providers, data roots and the terminal environment corr
   assert.match(own('artifacts'), /host:<leaseId>:create_artifact/);
 });
 
+test('the manual describes the Linux arm64 packages and the file viewer toolbar actions', () => {
+  const install = own('install');
+  assert.match(install, /Linux arm64/);
+  assert.match(install, /-arm64\.AppImage/);
+  assert.match(install, /-arm64\.deb/);
+  assert.match(own('preview-terminal'), /在文件管理器中显示/);
+});
+
 test('the SDK sandbox topic is served as shipped, without a Space overlay', () => {
   assert.equal(
     SPACE_MANUAL_TOPICS.some((topic) => topic.id === 'sandbox'),
