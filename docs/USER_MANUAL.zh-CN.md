@@ -4,7 +4,7 @@
   <img src="../resources/icon.png" alt="KodaX Space 应用图标" width="96">
 </p>
 
-> 本文描述当前工作树（`0.1.47-rc.5` 候选）的 Registry SDK `0.7.97-rc.6` 适配，见 [beta.9 接入记录](releases/kodax-beta9-space-adaptation.md)、[beta.8 接入记录](releases/kodax-beta8-space-adaptation.md)、[beta.7 接入记录](releases/kodax-beta7-space-adaptation.md)、[beta.4 接入记录](releases/kodax-beta4-space-adaptation.md) 与 [beta.3 验收](releases/kodax-beta3-space-adaptation.md)。rc.5 / rc.6：同一会话连续两次被同一 Provider 和模型以相同的内容错误拒绝时，错误条说明原因很可能在会话历史里并提供“在新会话中继续”；边长超过 8000 像素的图片在请求中自动缩放；AMA 工作预算按模型轮次计（默认 500 轮，450 轮时询问，每次批准再加 500 轮），不再在第 50 轮附近询问；长 Run 结束后不再在每个会话反复闪“正在准备会话”。随发：“成果”视图列出本会话运行期间变化的文件，对话左侧时间线用每行自己的图标代替彩色圆点，自定义 Provider 可选填“图片像素上限”，文件查看器工具栏对项目文件提供“用系统默认应用打开”和“在文件管理器中显示”，Linux 新增 arm64 的 AppImage 与 deb。rc.3 / rc.4 让 server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可以取消；Windows 沙箱 setup 在独立进程中运行、整个过程只弹一次 UAC，启动后的卡片显示进度和失败原因；Windows 沙箱辅助程序不再经 PowerShell 写入，被安全软件拦截时启动横幅会给出提示；安装 ffmpeg 后 Artifact 工具可以审阅视频。文件查看器对无法显示的文件提供“用系统默认应用打开”，Linux 包可在 glibc 2.28 系统上运行。rc.2 默认只启用基于 git 的仓库智能工具，语义索引需显式开启（许可证有效时 composer 上方的芯片显示 “Git”）；切换模型后不再把上一个模型的思考写进回复；对话中的压缩与模型切换显示为时间线标记。rc.1 在 beta.13 之上收敛工具卡显示：扩展内部嵌套工具调用不再单独生成工具卡，任务结束不再残留“正在运行”的卡片，重开旧会话移除残留；模型目录刷新（Claude Fable 5.2、GPT-6.x、Qwen3.8、GLM-5.3-highspeed、MiMo v2.6），灾备默认模型随之对齐。beta.13 把每次 Stop 一致收敛到最终结果：结算未持久化的 Run 以 `actor_settlement_not_persisted` 结束并在失败详情里显示 Provider 原文，Session 在后台自愈期间拒发新消息（composer 提示“会话恢复中”）；集成健康每 2 秒走 Host 轻量查询；新会话 ID 改用 UUIDv7，未命名会话以末 8 位标注。已发布 Space `v0.1.47-rc.4` 使用 SDK rc.4 构建。旧截图用于定位，以实际界面为准。
+> 本文描述当前工作树（`0.1.47-rc.5` 候选）的 Registry SDK `0.7.97-rc.7` 适配，见 [beta.9 接入记录](releases/kodax-beta9-space-adaptation.md)、[beta.8 接入记录](releases/kodax-beta8-space-adaptation.md)、[beta.7 接入记录](releases/kodax-beta7-space-adaptation.md)、[beta.4 接入记录](releases/kodax-beta4-space-adaptation.md) 与 [beta.3 验收](releases/kodax-beta3-space-adaptation.md)。rc.7：完全访问在无法撤销的命令前先询问，写入 KodaX 自身状态需逐次确认；A2A 服务无法启动时不再卡住助手启动；按用户安装的 Windows 沙箱不再在 setup 完成后仍显示“需要设置”。rc.5 / rc.6：同一会话连续两次被同一 Provider 和模型以相同的内容错误拒绝时，错误条说明原因很可能在会话历史里并提供“在新会话中继续”；边长超过 8000 像素的图片在请求中自动缩放；AMA 工作预算按模型轮次计（默认 500 轮，450 轮时询问，每次批准再加 500 轮），不再在第 50 轮附近询问；长 Run 结束后不再在每个会话反复闪“正在准备会话”。随发：“成果”视图列出本会话运行期间变化的文件，对话左侧时间线用每行自己的图标代替彩色圆点，自定义 Provider 可选填“图片像素上限”，文件查看器工具栏对项目文件提供“用系统默认应用打开”和“在文件管理器中显示”，Linux 新增 arm64 的 AppImage 与 deb。rc.3 / rc.4 让 server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可以取消；Windows 沙箱 setup 在独立进程中运行、整个过程只弹一次 UAC，启动后的卡片显示进度和失败原因；Windows 沙箱辅助程序不再经 PowerShell 写入，被安全软件拦截时启动横幅会给出提示；安装 ffmpeg 后 Artifact 工具可以审阅视频。文件查看器对无法显示的文件提供“用系统默认应用打开”，Linux 包可在 glibc 2.28 系统上运行。rc.2 默认只启用基于 git 的仓库智能工具，语义索引需显式开启（许可证有效时 composer 上方的芯片显示 “Git”）；切换模型后不再把上一个模型的思考写进回复；对话中的压缩与模型切换显示为时间线标记。rc.1 在 beta.13 之上收敛工具卡显示：扩展内部嵌套工具调用不再单独生成工具卡，任务结束不再残留“正在运行”的卡片，重开旧会话移除残留；模型目录刷新（Claude Fable 5.2、GPT-6.x、Qwen3.8、GLM-5.3-highspeed、MiMo v2.6），灾备默认模型随之对齐。beta.13 把每次 Stop 一致收敛到最终结果：结算未持久化的 Run 以 `actor_settlement_not_persisted` 结束并在失败详情里显示 Provider 原文，Session 在后台自愈期间拒发新消息（composer 提示“会话恢复中”）；集成健康每 2 秒走 Host 轻量查询；新会话 ID 改用 UUIDv7，未命名会话以末 8 位标注。已发布 Space `v0.1.47-rc.4` 使用 SDK rc.4 构建。旧截图用于定位，以实际界面为准。
 
 > Coder 默认 Coding，可独立选择 Agent / 实验性 Script；Partner 使用共享 Host 的 Agent 模式并保留正常 shell/write/子 Agent 能力。Provider/稳定客户端凭据默认使用权限受限的 auth.json，不依赖 Keychain。
 
@@ -394,8 +394,8 @@ doctor 并更新状态；未完成时这里还会多一行“上次设置：…�
 期间可以继续使用 Space，但不要关闭它；卡片显示已用时间和当前阶段：等待另一个设置（例如
 `kodax sandbox setup`，最多 45 分钟）、等待 UAC（提示没有弹到前台时点击任务栏上闪烁的
 盾牌）、已批准正在完成。未完成时卡片和设置页用界面语言说明原因（UAC 10 分钟内未批准、
-另一个设置仍在进行、沙箱账户忙、原生文件缺失或被拦截、批准后某个步骤失败、ACL 清理未确认、
-设置在完成前中止），并提供重试；原始错误写入诊断日志。macOS/Linux
+另一个设置仍在进行、沙箱账户忙、原生文件缺失或被拦截、批准后某个步骤失败、设置完成但沙箱
+账户无法启动检查命令、ACL 清理未确认、设置在完成前中止），并提供重试；原始错误写入诊断日志。macOS/Linux
 只显示依赖安装指引，Space 不会自动调用包管理器。启动、普通工具调用和打开诊断包都不会
 自动触发 setup。
 
@@ -408,6 +408,8 @@ doctor 并更新状态；未完成时这里还会多一行“上次设置：…�
 alpha.10 接入后的普通提问默认无限等待，不自动提交默认答案。点击“跳过”或按 Esc 返回未作答，任务可继续；Stop 才中断对应任务。Host 显式配置的提问期限到达时同样返回未作答。权限拒绝和授权保护仍独立生效。多问题提问中的“跳过 (Esc)”只跳过当前问题：已作答的问题仍会发送给 agent，只有全部问题都未作答时这张卡才算跳过。
 
 扩展（`tool:before`）可以要求确认：审批卡逐条显示“扩展 X 要求确认：原因”，只能允许一次或拒绝；即使 Space 同时判定该操作危险，也不会覆盖扩展给出的原因。
+
+写入 KodaX 自身状态（凭据、`config.json`、执行策略、项目 `.kodax/`、`extensions/`、`integrations/`），以及完全访问下无法撤销的命令（递归删除文件系统根、主目录、项目根或其上级、项目外路径；`mkfs`/`format`；`dd` 写设备；fork 炸弹），由 Runtime 逐次请求确认（KodaX 0.7.97-rc.7 起）：审批卡显示 Runtime 给出的原因，只能允许这一次或拒绝，已保存的“始终允许”授权不适用。Memory 和运行中的 Host 状态在任何模式下都拒绝文本工具写入。`rm -rf node_modules dist` 这类日常清理不受影响。
 
 PowerShell 的 `-Path` 支持 `[...]` 通配符。最新版 KodaX 会把这类方括号路径视为不完整并升级确认，防止 `[.]kodax/config.json` 解析到受保护路径后绕过 Auto 审查；如果目标确实是名称中带方括号的普通文件，请使用 `-LiteralPath` 或 `-PSPath`，例如 `build/file[12].txt`，它仍会按精确目标建模。
 
@@ -677,7 +679,7 @@ watcher、最近 reload 和诊断状态。`Dedicated integration file` 表示已
 无需重启 Coder。自 SDK beta.13 起，自动刷新每 2 秒走 Host 的轻量健康查询，不再触发完整
 管理预检；旧 Host 只在连接时读取一次，Host 重启后恢复自动刷新。若迁移期间发现 revision 已被其他客户端更新，Space 会要求 reload 后
 重试，不会覆盖新数据；inbound A2A authentication/authority 变化仍可能要求安全重启
-Runtime owner。
+Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动：端口被占用、任务库被另一个服务占用或无法读取、Agent 绑定损坏时，助手照常启动，A2A 一行显示原因和修复方法；Host 在 30 秒、60 秒、120 秒后重试，之后每 5 分钟重试一次，改动 `a2a.json` 后立即重试。
 
 共享 Coder 中，AI 使用只读 Host Tool `space_manual` 回答 Space 操作问题；内建 `kodax_manual` 继续说明 SDK/CLI 机制，不被 Space 覆盖。Partner 同样通过共享 Host 的 Space 工具读取组合主题。Space 以当前安装 SDK 的 `KODAX_UNDERLYING_CAPABILITY_TOPICS` 为基线；若 Space 覆盖同名主题，会把准确的 SDK 原始正文、aliases 和 sources 与桌面操作说明动态合成。这样 Provider、custom Provider、配置、权限、工具、Skills、Extensions、MCP、A2A、仓库智能、Sessions、压缩和 SDK 等原始有价值内容不会因白标说明而丢失。
 

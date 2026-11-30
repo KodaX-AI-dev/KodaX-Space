@@ -20,7 +20,12 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ### Changed
 
+- Space uses KodaX `0.7.97-rc.7`. Full access now asks before a command nobody can undo: recursive deletion of the root, the home folder, the project or a folder above it, or anything outside the project; `mkfs`/`format`; `dd` to a device; and fork bombs. Writes to KodaX's own state (credentials, `config.json`, Exec Policy, the project `.kodax/`, `extensions/`, `integrations/`) ask in Accept edits and Auto, and in Full access for `extensions/` and `integrations/`. These cards show KodaX's reason for asking, even for a command Space rates dangerous, and allow only this one call: saved Always allow grants do not apply. Routine cleanup such as `rm -rf node_modules dist` runs without a card. The Full access mode description says so. A2A serving that cannot start (busy port, task store in use) no longer holds Host startup; Settings → Troubleshooting → integration health shows the cause and fix, and the Host retries on its own.
 - Release file names now state their system. macOS and Linux used the same `KodaX-Space-<version>-<arch>` names, so the four `arm64` files differed only by extension, and the Windows files named neither system nor CPU. They are now `KodaX-Space-<version>-windows-x64-Setup.exe` / `-windows-x64-Portable.exe` (and their `.zip` fallbacks), `-macos-x64` / `-macos-arm64` `.dmg` and `.zip`, and `-linux-x86_64.AppImage`, `-linux-amd64.deb`, `-linux-arm64.AppImage` / `.deb`. In-app updates read the new names from the `latest*.yml` manifests; the first update from an older build can fall back to downloading the whole package, because electron-updater guesses the old blockmap URL from the new file name.
+
+### Fixed
+
+- Windows sandbox stays usable on a per-user install (Issue 263). Space starts in its install folder under `%LOCALAPPDATA%\Programs`, which the sandbox account cannot open; the KodaX readiness check ran its test command there, so a working sandbox reported "Setup required" and every Setup asked for UAC and replaced the sandbox account again, while `kodax sandbox doctor` in a terminal reported ready. KodaX 0.7.97-rc.7 runs that check in the shell's own folder (SDK Issue 456). When setup finishes but the sandbox account still cannot start a command, Settings now says so instead of "Setup stopped before it completed", and the diagnostics name a working folder the account cannot open (`0x8007010B`) separately from other launch failures.
 
 ## [0.1.47-rc.6] - 2026-11-30
 

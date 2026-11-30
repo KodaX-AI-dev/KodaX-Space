@@ -99,6 +99,10 @@ export function isWindowsAclRecoveryText(value: string): boolean {
 }
 
 const SETUP_INTERRUPTED_DIAGNOSTIC = '[windows_setup_interrupted]';
+// The SDK prefixes the post-setup proof that the sandbox account can start a process.
+const LAUNCH_PROBE_FAILED = 'sandbox launch probe failed';
+// ERROR_DIRECTORY: the sandbox account cannot open the working directory it was given.
+const LAUNCH_DIRECTORY_DENIED = '0x8007010b';
 
 function safeDiagnostic(value: string): string {
   const normalized = compactText(value).toLowerCase();
@@ -107,6 +111,11 @@ function safeDiagnostic(value: string): string {
   }
   if (isWindowsAclRecoveryText(normalized)) {
     return 'Windows sandbox ACL cleanup is unconfirmed.';
+  }
+  if (normalized.includes(LAUNCH_PROBE_FAILED)) {
+    return normalized.includes(LAUNCH_DIRECTORY_DENIED)
+      ? 'The sandbox account cannot open the working directory of the launch check.'
+      : 'The sandbox account could not start a test command.';
   }
   if (
     normalized.includes('account') ||
@@ -262,6 +271,10 @@ const SETUP_FAILURES: Readonly<
   elevated_step_failed: [
     'step-failed',
     'A setup step failed after the UAC prompt was approved. The diagnostics log has its output.',
+  ],
+  launch_probe_failed: [
+    'launch-failed',
+    'Setup finished, but the sandbox account could not start a test command. Trying again usually does not help; the diagnostics log has the cause.',
   ],
 };
 

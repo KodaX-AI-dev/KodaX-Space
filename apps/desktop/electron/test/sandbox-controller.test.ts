@@ -307,6 +307,7 @@ test('SDK failure codes name the cause once, without retrying or leaking the raw
     ['idle_probe_failed', 'account-busy'],
     ['native_artifact_unavailable', 'native-blocked'],
     ['elevated_step_failed', 'step-failed'],
+    ['launch_probe_failed', 'launch-failed'],
     ['setup_failed', 'incomplete'],
     [undefined, 'incomplete'],
   ] as const;
@@ -339,6 +340,32 @@ test('SDK failure codes name the cause once, without retrying or leaking the raw
     assert.equal(JSON.stringify(result).includes('ProgramData'), false);
     assert.deepEqual(logged, [error]);
   }
+});
+
+test('launch check diagnostics say the sandbox account could not start, without the raw path', async () => {
+  const controller = new SandboxController({
+    loadSdk: async () =>
+      fakeSdk({
+        doctorKodaXSandbox: async () =>
+          doctor({
+            ready: false,
+            setupRequired: true,
+            diagnostics: [
+              'Sandbox launch probe failed: srt-win: error: CreateProcessWithLogonW(srt-sandbox): ' +
+                'The directory name is invalid. (0x8007010B) — ensure the Secondary Logon service (seclogon) is running. ' +
+                'C:\\Users\\alice\\AppData\\Local\\Programs\\KodaX Space',
+              'Sandbox launch probe failed: kodax-windows-sandbox protocol 10 failed: network broker exited',
+            ],
+          }),
+      }),
+    now: () => new Date('2026-11-30T08:00:00.000Z'),
+  });
+  const status = await controller.status();
+  assert.deepEqual(status.diagnostics, [
+    'The sandbox account cannot open the working directory of the launch check.',
+    'The sandbox account could not start a test command.',
+  ]);
+  assert.equal(JSON.stringify(status).includes('alice'), false);
 });
 
 test('an unconfirmed ACL cleanup outranks the generic failure code', async () => {

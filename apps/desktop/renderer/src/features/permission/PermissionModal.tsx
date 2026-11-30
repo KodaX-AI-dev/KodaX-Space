@@ -251,7 +251,7 @@ export function PermissionModal(): JSX.Element | null {
         </div>
 
         <div className="px-5 py-4 space-y-3 flex-1 overflow-y-auto">
-          <div className="text-xs text-fg-muted leading-relaxed">{truncate(head.reason, 256)}</div>
+          <div className="text-xs text-fg-muted leading-relaxed">{truncate(head.reason, 512)}</div>
 
           {head.extensionAsks?.map((ask) => (
             <div

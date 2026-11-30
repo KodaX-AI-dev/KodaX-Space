@@ -61,6 +61,7 @@ Last Updated: 2026-11-30
 | 260 | High     | Resolved in 0.1.47-rc.5; customer confirmation pending                                                       | The composer can stop accepting typing and deletion until the project is switched or the window reloads                                                                                     | Lexical composer (before 0.1.36); reported on 0.1.47-rc.2                                                  | 2026-11-28 |
 | 261 | Medium   | Resolved in 0.1.47-rc.5                                                                                       | An attached file's model-only `<attached_paths>` context shows in the user query, its chip loses the icon and extension, and the title shows the raw file link                              | Coder daemon adoption (KodaX 0.7.97-alpha.3)                                                               | 2026-11-28 |
 | 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                        | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                   | 2026-11-28 |
+| 263 | High     | Fixed in source (KodaX 0.7.97-rc.7 and Space names the launch failure)                                | Windows sandbox stays "Setup required" and every Setup asks for UAC again, although `kodax sandbox doctor` reports ready | KodaX launch probe in the Host's working folder (SDK Issue 456); reported on 0.1.47-rc.6, per-user install | 2026-11-30 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3132,13 +3133,13 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
 
 ## Summary
 
-- Total: 36
+- Total: 37
 - Open: 2
 - Ready: 5
 - In Progress: 12
-- Resolved, awaiting release or verification: 15
+- Resolved, awaiting release or verification: 16
 - Other (partially fixed / under investigation): 2
-- High: 17
+- High: 18
 - Medium: 17
 - Low: 2
 - Next ready to resolve: 222
@@ -3237,3 +3238,27 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
   8 MiB fails only that request with `response_too_large` (`data: { method, bytes, limit,
   fields }`); script call records keep a hash in place of an inline base64 image.
 
+## Issue 263 — Windows sandbox stays "Setup required" after a setup that finished
+
+- **Priority**: High (Coder commands cannot use the sandbox; each Setup click asks for UAC and
+  replaces the sandbox account again).
+- **Status**: Fixed in source with KodaX `0.7.97-rc.7`; confirmation on the reporting machines pending.
+- **Created**: 2026-11-30, from a user report on 0.1.47-rc.6, Windows 11: after UAC, Settings
+  showed "Setup stopped before it completed" and the status stayed "Setup required" with "The
+  sandbox readiness check reported an unavailable component", while `kodax sandbox doctor` in a
+  terminal reported ready. Seen on a C: default install and on a D: install with `D:\.kodax`.
+- **Cause**: the SDK doctor proves readiness by starting `cmd /c whoami` as the sandbox account in
+  the Host's working folder. The per-user installer starts Space in its install folder under
+  `%LOCALAPPDATA%\Programs`, whose DACL is protected, so the sandbox account cannot open it and
+  `CreateProcessWithLogonW` fails with `ERROR_DIRECTORY` (`0x8007010B`). Setup's `when-launch-fails`
+  path then replaced the account on every attempt. Reproduced locally by starting the Host in an
+  app folder under `%LOCALAPPDATA%\Programs`; the terminal works because it starts in the user folder.
+  The D: case was not reproduced here; the same check applies to whatever folder Space starts in.
+- **SDK fix** (`0.7.97-rc.7`, SDK Issue 456): the launch probe starts in the shell's own folder, and a
+  setup that ends with the sandbox still unable to start a process returns `error` and
+  `code: 'launch_probe_failed'`.
+- **Fix in Space**: `launch_probe_failed` maps to the `launch-failed` reason ("Setup finished, but
+  the sandbox account could not start a test command") instead of "stopped before it completed",
+  and doctor diagnostics name a working folder the sandbox account cannot open (`0x8007010B`)
+  separately from other launch failures. Regression tests: `sandbox-controller.test.ts`.
+- **Workaround before rc.7**: start Space with the user folder as its working directory.

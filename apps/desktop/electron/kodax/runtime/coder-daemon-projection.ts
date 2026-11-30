@@ -540,9 +540,13 @@ function permissionInteraction(
   const assessment = assessRisk(request.toolName, rawInput);
   const description =
     typeof safeInput?.description === 'string' ? safeInput.description : undefined;
-  const reasonSource = assessment.dangerous
-    ? assessment.reason
-    : (text(request.reason, 512) ?? description ?? assessment.reason);
+  // The Runtime explains a call only the user may approve (KodaX state, a command nobody can
+  // undo) itself. An extension's reason for a dangerous command is listed with the extension.
+  const runtimeReason = text(request.reason, 512);
+  const reasonSource =
+    assessment.dangerous && (runtimeReason === undefined || request.extensionAsks?.length)
+      ? assessment.reason
+      : (runtimeReason ?? description ?? assessment.reason);
   const reason =
     sanitizeForDisplay(reasonSource, 512) || `Permission requested for ${safeToolName}`;
   const extendedRequest = request as RuntimePermissionRequest & {

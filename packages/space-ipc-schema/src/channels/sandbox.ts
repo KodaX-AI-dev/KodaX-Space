@@ -26,6 +26,7 @@ export const sandboxSetupFailureReasonSchema = z.enum([
   'native-blocked',
   'acl-restart',
   'step-failed',
+  'launch-failed',
   'incomplete',
 ]);
 

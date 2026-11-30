@@ -1680,6 +1680,8 @@ export const messages = {
       'Windows sandbox permission cleanup is unconfirmed. Restart Windows, then refresh.',
     'settings.sandbox.reason.step-failed':
       'A setup step failed after you approved the permission prompt. Try again; if it fails again, export diagnostics from Settings → Troubleshooting for support.',
+    'settings.sandbox.reason.launch-failed':
+      'Setup finished, but the sandbox account could not start a test command. Trying again usually does not help; export diagnostics from Settings → Troubleshooting for support.',
     'settings.sandbox.reason.incomplete':
       'Setup stopped before it completed. Review the guidance in sandbox settings, then try again.',
     'settings.integrationHealth.title': 'Runtime integration health',
@@ -3526,7 +3528,8 @@ export const messages = {
     'mode.description.plan': 'Plan only, no execution (all mutating tools denied)',
     'mode.description.acceptEdits': 'Edits are approved; shell and network actions still prompt',
     'mode.description.auto': 'Sandbox-first execution governed by the KodaX LLM guardrail',
-    'mode.description.fullAccess': 'Direct host execution, still governed by Exec Policy',
+    'mode.description.fullAccess':
+      'Direct host execution, still governed by Exec Policy; asks before commands nobody can undo',
     'mode.footer': 'Auto is sandbox-first. Full access runs directly on the host.',
     'partner.permissionMode.header': 'Execution permission',
     'partner.permissionMode.status': 'Execution: {mode}',
@@ -3541,7 +3544,7 @@ export const messages = {
     'partner.permissionMode.description.auto':
       'Run sandboxed actions under the KodaX Auto[LLM] guardrail',
     'partner.permissionMode.description.fullAccess':
-      'Direct host execution; connector resource scopes and reviewed-write requirements still apply',
+      'Direct host execution; asks before actions nobody can undo, and connector resource scopes and reviewed-write requirements still apply',
     'partner.permissionMode.footer':
       'Auto is sandbox-first. Full access runs directly on the host; connector scopes and reviewed writes still apply.',
   },
@@ -6619,7 +6622,8 @@ export const messages = {
     'mode.description.plan': '只规划不执行（全部拒绝 mutating 工具）',
     'mode.description.acceptEdits': '编辑自动批准，shell 与网络操作仍需确认',
     'mode.description.auto': '沙箱优先执行，并由 KodaX LLM guardrail 守门',
-    'mode.description.fullAccess': '直接在宿主机执行，但仍受 Exec Policy 约束',
+    'mode.description.fullAccess':
+      '直接在宿主机执行，但仍受 Exec Policy 约束；无法撤销的命令会先询问',
     'mode.footer': 'Auto 沙箱优先；完全访问直接在宿主机执行。',
     'partner.permissionMode.header': '执行权限',
     'partner.permissionMode.status': '执行权限：{mode}',
@@ -6632,7 +6636,7 @@ export const messages = {
     'partner.permissionMode.description.acceptEdits': '自动应用安全编辑，高风险操作仍会先询问',
     'partner.permissionMode.description.auto': '在 KodaX Auto[LLM] 守门下以沙箱方式执行',
     'partner.permissionMode.description.fullAccess':
-      '直接在宿主机执行；连接器资源范围与写入审核仍然有效',
+      '直接在宿主机执行；无法撤销的操作会先询问，连接器资源范围与写入审核仍然有效',
     'partner.permissionMode.footer':
       'Auto 沙箱优先；完全访问直接在宿主机执行，但连接器范围与写入审核仍然有效。',
     'settings.runtime': '运行时',
@@ -6706,6 +6710,8 @@ export const messages = {
     'settings.sandbox.reason.acl-restart': '沙箱权限清理尚未确认。请重启 Windows 后再刷新。',
     'settings.sandbox.reason.step-failed':
       '批准权限提示后，有一个设置步骤失败了。请重试；如果再次失败，请在“设置 → 故障排查”中导出诊断信息提交给支持人员。',
+    'settings.sandbox.reason.launch-failed':
+      '设置已完成，但沙箱账户无法启动检查命令。重试通常无效，请在“设置 → 故障排查”中导出诊断信息提交给支持人员。',
     'settings.sandbox.reason.incomplete': '设置在完成前中止。请查看沙箱设置中的指引后重试。',
     'settings.integrationHealth.title': 'Runtime 集成健康状态',
     'settings.integrationHealth.description':
