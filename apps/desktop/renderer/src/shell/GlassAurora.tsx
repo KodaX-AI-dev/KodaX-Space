@@ -1,14 +1,14 @@
 // GlassAurora — F060 背景柔光层（Liquid Glass）
 //
 //   - minimal  → 不渲染，零开销。
-//   - balanced → 3 团静止柔光：玻璃 backdrop-filter 模糊结果可被缓存，空闲与鼠标移动近零开销。
+//   - balanced → 3 团静止柔光：避免持续改变玻璃背景，减少重复采样。
 //   - full     → 同 3 团但慢漂（transform 动画），更有生命感；失焦/隐藏/重交互时自动暂停。
 //
 // 立体感不在背景，而在玻璃面板本身（光向描边 + 光标 specular + 分层柔影，见 styles.css）。
 // 背景只提供克制的环境光，遵循 visionOS「别堆叠花哨元素、保持简洁」。
 //
 // 性能护栏：漂移动画仅在 full 档开启；窗口失焦 / 隐藏时暂停，滚动、拖拽与窗口缩放期间
-// 也会短暂停漂，并通过 html class 临时卸下中央大面积 backdrop-filter。
+// 也会短暂停漂。F147 的中央画布在所有档位均不采样背景。
 
 import type { WindowActivityPayload } from '@kodax-space/space-ipc-schema';
 import { useEffect, useRef } from 'react';
@@ -18,6 +18,7 @@ import { isLocalDocumentActive, shouldPauseAurora } from './auroraActivity.js';
 const INTERACTION_PAUSE_MS = 180;
 const INTERACTION_CLASS = 'visual-interaction-active';
 const STREAMING_CLASS = 'visual-streaming-active';
+const PAUSED_CLASS = 'visual-ambient-paused';
 
 export function GlassAurora(): JSX.Element | null {
   const quality = useAppStore((s) => s.visualQuality);
@@ -43,6 +44,7 @@ export function GlassAurora(): JSX.Element | null {
       layer?.classList.remove('is-paused');
       document.documentElement.classList.remove(INTERACTION_CLASS);
       document.documentElement.classList.remove(STREAMING_CLASS);
+      document.documentElement.classList.remove(PAUSED_CLASS);
       return undefined;
     }
 
@@ -58,6 +60,7 @@ export function GlassAurora(): JSX.Element | null {
         streaming,
       );
       layer?.classList.toggle('is-paused', paused);
+      document.documentElement.classList.toggle(PAUSED_CLASS, paused);
       document.documentElement.classList.toggle(INTERACTION_CLASS, interactionActive);
       document.documentElement.classList.toggle(STREAMING_CLASS, streaming);
     };
@@ -102,6 +105,7 @@ export function GlassAurora(): JSX.Element | null {
       layer?.classList.remove('is-paused');
       document.documentElement.classList.remove(INTERACTION_CLASS);
       document.documentElement.classList.remove(STREAMING_CLASS);
+      document.documentElement.classList.remove(PAUSED_CLASS);
     };
   }, [quality, streaming]);
 

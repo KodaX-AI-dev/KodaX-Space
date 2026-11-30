@@ -6,6 +6,12 @@ import { registerVoiceChannels, disposeVoice } from './ipc/voice.js';
 // - renderer 仅 UI，不直接 import LLM/KodaX runtime
 // - 安全基线：contextIsolation / nodeIntegration=false / sandbox / CSP
 
+// 必须是第一个 import:数据根(设置项 > KODAX_HOME > 默认)要在 store 模块求值、SDK 加载前定下。
+import {
+  getDataRootPointerFile,
+  getDeprecatedProfileDir,
+  getResolvedDataRoot,
+} from './kodax/data-root-bootstrap.js';
 import {
   app,
   BrowserWindow,
@@ -22,11 +28,16 @@ import {
   type NativeImage,
 } from 'electron';
 import path from 'node:path';
+import { runtimeExitConfirmsHostStopped } from './kodax/runtime/runtime-client-exit.js';
 import { existsSync, mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
 import { registerVersionChannel } from './ipc/version.js';
+import { registerDataRootChannels } from './ipc/data-root.js';
 import { registerSandboxChannels } from './ipc/sandbox.js';
-import { registerRuntimeProjectionChannels } from './ipc/runtime.js';
+import {
+  registerRuntimeProjectionChannels,
+  registerRuntimeStatisticsChannels,
+} from './ipc/runtime.js';
 import { registerRepointelChannels } from './ipc/repointel.js';
 import { registerHandoffChannels } from './ipc/handoff.js';
 import { registerSessionChannels } from './ipc/session.js';
@@ -55,11 +66,23 @@ import {
   resolveSpaceBuiltinSkillsPath,
 } from './skill/space-builtins.js';
 import { hydrateShellEnvOnce } from './kodax/shell-env-hydrate.js';
-import { getKodaxDir, getScopedUserDataDir, applySdkHomeEnv } from './kodax/data-paths.js';
+import { getKodaxDir, getScopedUserDataDir } from './kodax/data-paths.js';
+import { dataRootStartupNotice } from './kodax/data-root-notice.js';
+import { writeDataRootPointer } from './kodax/data-root.js';
+import {
+  commitDataRootChange,
+  copyDataRootWithSdk,
+  type DataRootChange,
+} from './kodax/data-root-change.js';
+import {
+  openDataRootProgressWindow,
+  type DataRootProgressWindow,
+} from './window/data-root-progress-window.js';
 import { registerProviderChannels, injectAllKeysToEnv } from './ipc/provider.js';
 import { syncSpaceCustomProvidersToRuntime } from './providers/runtime-catalog.js';
 import { customProviderMutationQueue } from './providers/custom-provider-mutations.js';
 import { autoActivateProvidersFromEnv } from './providers/auto-activate.js';
+import { loadCliBridgeModels } from './providers/catalog.js';
 import { registerFilesChannels } from './ipc/files.js';
 import { registerPartnerSourceChannels } from './ipc/partner-sources.js';
 import { registerPartnerKbChannels } from './ipc/partner-kb.js';
@@ -128,13 +151,14 @@ import { externalAgentGateway } from './kodax/external-agent-gateway.js';
 import { runtimeHostAdapter, type RuntimeExitSettlement } from './kodax/runtime-host-adapter.js';
 import { startBackgroundRuntimeInitialization } from './kodax/background-runtime-startup.js';
 import { CoderRuntimeModeSwitchCoordinator } from './kodax/coder-runtime-mode-switch.js';
-import { isCoderOwnerRecoveryRestartRequired } from './kodax/coder-owner-recovery-error.js';
 import {
-  handleRuntimeExitRecoveryDialogResponse,
+  createCoderOwnerRecoveryRestartError,
+  isCoderOwnerRecoveryRestartRequired,
+} from './kodax/coder-owner-recovery-error.js';
+import {
   runRuntimeStartupBoundary,
   runtimeExitFailureDialog,
   runtimeExitFailureRequiresRestart,
-  runtimeExitRecoveryBlockedNotice,
 } from './window/runtime-exit-recovery.js';
 import { permissionRegistry } from './permission/registry.js';
 import { permissionBroker } from './permission/broker.js';
@@ -143,7 +167,6 @@ import { providerConfigStore } from './providers/config.js';
 import {
   initializeDiagnostics,
   flushDiagnostics,
-  getDiagnosticLogDirectory,
   refreshDiagnosticRedactionOptions,
 } from './diagnostics/runtime.js';
 import { registerDiagnosticsChannels } from './ipc/diagnostics.js';
@@ -262,16 +285,13 @@ if (process.platform === 'win32') {
   app.setAppUserModelId(SPACE_APP_USER_MODEL_ID);
 }
 
-// KODAX_PROFILE_DIR 独立数据档时,把 SDK 数据根(sessions/config/agents)一并搬进该档,
-// 靠设 KODAX_HOME(SDK 的 getAgentConfigHome 只读它,不读 KODAX_SESSIONS_DIR)。必须在任何
-// loadSdkModule() 动态 import 之前(SDK 在模块加载时冻结 <KODAX_HOME>/sessions),所以放在
-// bootstrap 最早期。测试模式强制隔离到 tmpdir；默认/便携版下是 no-op。
-applySdkHomeEnv();
+// 数据根已由 data-root-bootstrap(第一个 import)决定并对齐到 KODAX_HOME。
+const deprecatedProfileDir = getDeprecatedProfileDir();
 
 const scopedUserDataDir = getScopedUserDataDir();
 if (scopedUserDataDir !== null) {
-  // Playwright and explicit KODAX_PROFILE_DIR runs need Chromium userData to follow the
-  // same data root. The single-instance lock is scoped to userData, so move it before
+  // Playwright onboarding runs need Chromium userData to follow the isolated data root.
+  // The single-instance lock is scoped to userData, so move it before
   // requestSingleInstanceLock().
   mkdirSync(scopedUserDataDir, { recursive: true });
   app.setPath('userData', scopedUserDataDir);
@@ -289,6 +309,14 @@ const diagnosticsLogger = initializeDiagnostics({
   privatePathPrefixes: [getKodaxDir()],
   fileSinkEnabled: process.env.SPACE_DISABLE_DIAGNOSTIC_FILE_SINK !== '1',
 });
+if (deprecatedProfileDir !== null) {
+  diagnosticsLogger?.warn(
+    'startup',
+    'deprecated_profile_dir',
+    'KODAX_PROFILE_DIR is deprecated; use KODAX_HOME instead.',
+    { profileDir: deprecatedProfileDir },
+  );
+}
 installHardwareAccelerationOverride();
 installWindowsRenderingGuards();
 installChildProcessDiagnostics();
@@ -425,6 +453,7 @@ let coderRuntimeRestartScheduled = false;
 let startupRecoveryRestartScheduled = false;
 let secondaryInstanceExit = false;
 let completeExitRequested = false;
+let pendingUpdateInstallation: (() => void) | null = null;
 let completeExitProgressActive = false;
 let completeExitBackgroundStartedAt: number | undefined;
 let completeExitBackgroundPhase: 'runtime' | 'finalizing-local' = 'runtime';
@@ -500,13 +529,23 @@ function loadBootSplashBrandDataUrl(): string | undefined {
   return bootSplashBrandDataUrl;
 }
 
+/**
+ * 重启参数。AppImage / Windows 便携版的 process.execPath 是退出即失效的临时解包副本,
+ * 要重启外层可执行文件;恢复标记只在显式需要时追加,不从上一轮继承。
+ */
+function relaunchOptions(extraArgs: readonly string[] = []): Electron.RelaunchOptions {
+  const args = [
+    ...process.argv.slice(1).filter((arg) => arg !== RUNTIME_EXIT_RECOVERY_ARG),
+    ...extraArgs,
+  ];
+  const execPath = process.env.APPIMAGE || process.env.PORTABLE_EXECUTABLE_FILE;
+  return execPath ? { execPath, args } : { args };
+}
+
 function scheduleCoderRuntimeModeRestart(): void {
   if (coderRuntimeRestartScheduled) return;
   commitRelaunchBeforeDelayedQuit({
-    commitRelaunch: () =>
-      app.relaunch({
-        args: process.argv.slice(1).filter((arg) => arg !== RUNTIME_EXIT_RECOVERY_ARG),
-      }),
+    commitRelaunch: () => app.relaunch(relaunchOptions()),
     markCommitted: () => {
       coderRuntimeRestartScheduled = true;
     },
@@ -526,10 +565,7 @@ function scheduleStartupRecoveryRestart(): boolean {
   if (startupRecoveryRestartScheduled) return true;
   try {
     commitRelaunchBeforeDelayedQuit({
-      commitRelaunch: () =>
-        app.relaunch({
-          args: process.argv.slice(1).filter((arg) => arg !== RUNTIME_EXIT_RECOVERY_ARG),
-        }),
+      commitRelaunch: () => app.relaunch(relaunchOptions()),
       markCommitted: () => {
         startupRecoveryRestartScheduled = true;
       },
@@ -1380,12 +1416,7 @@ function hideExitControlSurfaceForBackgroundShutdown(): void {
 function scheduleRuntimeExitRecovery(reason: string): boolean {
   if (runtimeExitRecoveryScheduled) return true;
   try {
-    app.relaunch({
-      args: [
-        ...process.argv.slice(1).filter((arg) => arg !== RUNTIME_EXIT_RECOVERY_ARG),
-        RUNTIME_EXIT_RECOVERY_ARG,
-      ],
-    });
+    app.relaunch(relaunchOptions([RUNTIME_EXIT_RECOVERY_ARG]));
     runtimeExitRecoveryScheduled = true;
     console.warn(
       `[main] reopening Space because complete Runtime exit was not confirmed: ${reason}`,
@@ -1477,6 +1508,153 @@ async function showRuntimeExitRecoveryNoticeIfNeeded(): Promise<void> {
     defaultId: 0,
     noLink: true,
   });
+}
+
+/** Never blocks startup: log the unverifiable exit for support, then stop re-reading it. */
+async function releaseBlockedStartupExit(
+  settlement: Extract<RuntimeExitSettlement, { readonly status: 'blocked' }>,
+): Promise<void> {
+  diagnosticsLogger?.warn('runtime', 'startup_exit_recovery_released', settlement.message, {
+    reason: settlement.reason,
+    nextAction: settlement.nextAction,
+    requestId: settlement.receipt?.requestId,
+    runtimeId: settlement.receipt?.runtimeId,
+    cleanupIssues: settlement.receipt?.cleanup.issues,
+  });
+  setVisibleBootStatus('Starting Coder Runtime after the previous exit check');
+  try {
+    await runtimeHostAdapter.abandonPendingRuntimeExit();
+  } catch (error) {
+    // Startup still continues; the next launch re-reads the verdict and releases it again.
+    diagnosticsLogger?.warn('runtime', 'startup_exit_recovery_release_failed', undefined, error);
+  }
+}
+
+/**
+ * 设置的数据位置不可用(移动硬盘被拔、指针损坏)时弹出。bootstrap 已让本次回落到
+ * 环境变量/默认位置;这里只让用户选:本次继续 / 恢复默认(清指针) / 退出。返回 false 表示应退出。
+ */
+async function confirmDataRootFallback(): Promise<boolean> {
+  const resolved = getResolvedDataRoot();
+  const locale = (await resolveCurrentTrayLocale()) === 'zh-CN' ? 'zh-CN' : 'en';
+  const notice = dataRootStartupNotice(resolved, getKodaxDir(), locale);
+  if (notice === null) return true;
+  diagnosticsLogger?.warn('startup', 'data_root_fallback', notice.message, {
+    configuredRoot: resolved.problem?.root ?? null,
+    reason: resolved.problem?.reason ?? resolved.pointerError,
+    fallbackRoot: getKodaxDir(),
+  });
+  const zh = locale === 'zh-CN';
+  const response = await dialog.showMessageBox({
+    type: 'warning',
+    ...notice,
+    buttons: [
+      zh ? '本次使用临时位置' : 'Use it for this session',
+      zh ? '恢复默认位置' : 'Restore default location',
+      zh ? '退出' : 'Quit',
+    ],
+    defaultId: 0,
+    cancelId: 2,
+    noLink: true,
+  });
+  if (response.response === 2) return false;
+  if (response.response === 1) {
+    try {
+      writeDataRootPointer(getDataRootPointerFile(), null);
+    } catch (error) {
+      diagnosticsLogger?.warn('startup', 'data_root_pointer_clear_failed', undefined, {
+        error: error instanceof Error ? error.message.slice(0, 512) : String(error),
+      });
+    }
+  }
+  return true;
+}
+
+/**
+ * 安全退出之后执行数据根变更(可能先复制),然后无论成败都重启:成功则进入新根,失败则
+ * 指针未改、回到旧根并告知原因。复制期间主窗口已隐藏,所以开一个进度小窗。
+ * 这是 install 回调,退出流程不会等它;任何失败都必须在这里处理并最终重启。
+ */
+async function finishDataRootChange(change: DataRootChange): Promise<void> {
+  let progress: DataRootProgressWindow | null = null;
+  try {
+    const locale =
+      (await resolveCurrentTrayLocale().catch(() => 'en')) === 'zh-CN' ? 'zh-CN' : 'en';
+    try {
+      if (change.copyFrom !== null) progress = openDataRootProgressWindow(locale);
+    } catch (error) {
+      diagnosticsLogger?.warn(
+        'startup',
+        'data_root_progress_window_failed',
+        sanitizeForDialog(error),
+      );
+    }
+    try {
+      const copied = await commitDataRootChange(change, {
+        pointerFile: getDataRootPointerFile(),
+        copyRoot: copyDataRootWithSdk,
+        onProgress: (p) => progress?.update(p),
+      });
+      diagnosticsLogger?.info('startup', 'data_root_changed', undefined, {
+        target: change.target,
+        ...(copied !== null
+          ? {
+              files: copied.files,
+              bytes: copied.bytes,
+              rebasedFiles: copied.rebasedFiles,
+              skipped: copied.skipped
+                .slice(0, 50)
+                .map((entry) => `${entry.path} (${entry.reason})`),
+            }
+          : {}),
+      });
+    } catch (error) {
+      progress?.close();
+      await reportDataRootChangeFailure(error, change, locale);
+    }
+  } finally {
+    progress?.close();
+    await flushDiagnostics().catch(() => undefined);
+    try {
+      app.relaunch(relaunchOptions());
+    } catch (error) {
+      // 指针已按结果写好;无法自动重新打开时,用户手动启动即可进入正确的位置。
+      diagnosticsLogger?.warn('startup', 'data_root_relaunch_failed', sanitizeForDialog(error));
+    }
+    app.exit(0);
+  }
+}
+
+async function reportDataRootChangeFailure(
+  error: unknown,
+  change: DataRootChange,
+  locale: 'zh-CN' | 'en',
+): Promise<void> {
+  const message = sanitizeForDialog(error);
+  diagnosticsLogger?.warn('startup', 'data_root_change_failed', message.slice(0, 512), {
+    target: change.target,
+    copied: change.copyFrom !== null,
+  });
+  const zh = locale === 'zh-CN';
+  const outcome = zh
+    ? '原位置的数据未被修改，Space 将继续使用原位置重新打开。'
+    : 'Nothing at the current location was modified. Space will reopen on it.';
+  await dialog
+    .showMessageBox({
+      type: 'error',
+      title: zh ? '数据位置未更改' : 'Data location not changed',
+      message: zh ? '无法切换到新的数据位置。' : 'Space could not switch to the new data location.',
+      detail: `${message}\n\n${outcome}`,
+      buttons: [zh ? '确定' : 'OK'],
+      noLink: true,
+    })
+    .catch((dialogError: unknown) => {
+      diagnosticsLogger?.warn(
+        'startup',
+        'data_root_failure_dialog_failed',
+        sanitizeForDialog(dialogError),
+      );
+    });
 }
 
 async function resolveCurrentTrayLocale(): Promise<BackgroundTrayLocale> {
@@ -1647,7 +1825,7 @@ async function collectActiveSpaceExitBlockers(
       session.isRunning() &&
       shouldCountLocalSessionExitBlocker({
         surface: session.surface,
-        runtimeSelected,
+        runtimeSelected: session.provider !== 'mock' && runtimeSelected,
         runtimeAuthorityReady: runtime?.state === 'ready',
       }),
   ).length;
@@ -1699,7 +1877,7 @@ async function stopSpaceOwnedWorkForForcedExit(): Promise<void> {
   const locallyOwnedRunningSessions = runningSessions.filter((session) =>
     shouldCancelSessionWideOnForcedExit({
       surface: session.surface,
-      runtimeSelected: runtimeHostAdapter.isRuntimeSelected(),
+      runtimeSelected: session.provider !== 'mock' && runtimeHostAdapter.isRuntimeSelected(),
     }),
   );
   const runningWorkflows = workflowController
@@ -1745,8 +1923,7 @@ async function tryStopDaemonAfterForcedExitCancellation(): Promise<boolean> {
   if (runtime.state === 'ready' && !runtime.canStop) {
     return false;
   }
-  await runtimeHostAdapter.stopDaemonForCompleteExit();
-  return true;
+  return runtimeHostAdapter.stopDaemonForCompleteExit();
 }
 
 async function forceCompleteExit(
@@ -1779,6 +1956,28 @@ async function forceCompleteExit(
   }
 }
 
+async function requestUpdateInstallation(install: () => void): Promise<boolean> {
+  if (completeExitRequested || _quitting || pendingUpdateInstallation) return false;
+  pendingUpdateInstallation = install;
+  try {
+    await requestCompleteExit();
+    return (
+      _quitting &&
+      daemonStopConfirmedBeforeQuit &&
+      !forcedExitCommitted &&
+      !runtimeExitRecoveryScheduled
+    );
+  } finally {
+    if (
+      !_quitting ||
+      !daemonStopConfirmedBeforeQuit ||
+      forcedExitCommitted ||
+      runtimeExitRecoveryScheduled
+    )
+      pendingUpdateInstallation = null;
+  }
+}
+
 async function requestCompleteExit(): Promise<void> {
   if (completeExitRequested) return;
   completeExitRequested = true;
@@ -1786,10 +1985,14 @@ async function requestCompleteExit(): Promise<void> {
   const requestStartedAt = Date.now();
   console.info('[main] complete exit requested; preparing safe shutdown');
   let reopenCoderAdmission: (() => void) | undefined;
+  let resumeRuntimeStartup: (() => void) | undefined;
   let exitCommitted = false;
+  let hostStopped = false;
   let keepCoderAdmissionClosed = false;
   try {
-    reopenCoderAdmission = await beginCoderShutdown?.();
+    const admissionDrain = beginCoderShutdown?.();
+    resumeRuntimeStartup = runtimeHostAdapter.pauseStartupForCompleteExit();
+    reopenCoderAdmission = await admissionDrain;
     const locale = await resolveCurrentTrayLocale();
     const runtimeStatus = collectBackgroundRuntimeStatus();
     const [runtime, spaceBlockers] = await Promise.all([
@@ -1799,8 +2002,19 @@ async function requestCompleteExit(): Promise<void> {
     const runtimeBlockers = runtime.state === 'ready' && !runtime.canStop ? runtime.blockers : [];
     const blockers = [...spaceBlockers, ...runtimeBlockers];
     const disposition = resolveCompleteExitDisposition({ spaceBlockers, runtimeBlockers });
+    // Replacing installer-owned files cannot preserve a Host still used by peers,
+    // and an update must never fall through to a user-confirmed forced exit.
+    if (pendingUpdateInstallation && disposition !== 'stop-runtime-and-exit') return;
     console.info(`[main] complete exit preflight settled in ${Date.now() - requestStartedAt}ms`);
     if (disposition === 'exit-preserve-runtime') {
+      const cleanup = await runtimeHostAdapter.stopSpaceOwnedRuntimeWorkForForcedExit({
+        preserveHost: true,
+      });
+      if (cleanup.failed)
+        throw createCoderOwnerRecoveryRestartError(
+          [new Error(cleanup.message ?? 'Client cleanup remains unverified.')],
+          'Space client exit needs recovery.',
+        );
       exitCommitted = true;
       sharedRuntimeExitCommitted = true;
       runPreservedRuntimeCompleteExit({
@@ -1843,13 +2057,20 @@ async function requestCompleteExit(): Promise<void> {
             setTimeout(resolve, testCompleteExitBackgroundHoldMs),
           );
         }
-        await runtimeHostAdapter.stopDaemonForCompleteExit();
+        hostStopped = await runtimeHostAdapter.stopDaemonForCompleteExit();
+        if (pendingUpdateInstallation && !hostStopped) {
+          throw createCoderOwnerRecoveryRestartError(
+            [new Error('Shared Host remains protected or its shutdown is unverified.')],
+            'Installing an update or changing the data location requires a verified Host shutdown; reconnect before retrying.',
+          );
+        }
       },
       beginLocalFinalization: markCompleteExitLocalFinalization,
       handlePresentationError: logCompleteExitPresentationError,
       commitExit: () => {
-        daemonStopConfirmedBeforeQuit = true;
-        stopDaemonOnQuit = true;
+        daemonStopConfirmedBeforeQuit = hostStopped;
+        stopDaemonOnQuit = hostStopped;
+        sharedRuntimeExitCommitted = !hostStopped;
         exitCommitted = true;
         app.quit();
       },
@@ -1874,7 +2095,13 @@ async function requestCompleteExit(): Promise<void> {
       restartRequired,
       zh ? 'zh-CN' : 'en',
     );
-    console.warn('[main] complete exit preparation failed:', failureMessage);
+    // Settlement wraps the real failure in an AggregateError; keep its causes diagnosable.
+    const causes = error instanceof AggregateError ? error.errors : [];
+    console.warn(
+      '[main] complete exit preparation failed:',
+      failureMessage,
+      ...causes.map((cause) => (cause instanceof Error ? cause.message : String(cause))),
+    );
     const result = await dialog.showMessageBox({
       type: 'warning',
       title: presentation.title,
@@ -1903,7 +2130,10 @@ async function requestCompleteExit(): Promise<void> {
     }
   } finally {
     if (!exitCommitted) {
-      if (!keepCoderAdmissionClosed) reopenCoderAdmission?.();
+      if (!keepCoderAdmissionClosed) {
+        reopenCoderAdmission?.();
+        resumeRuntimeStartup?.();
+      }
       setCompleteExitProgress(false);
     }
     completeExitRequested = false;
@@ -2089,6 +2319,10 @@ app.on('open-file', (event, filePath) => {
 const startupPromise = app
   .whenReady()
   .then(async () => {
+    if (!(await confirmDataRootFallback())) {
+      app.exit(0);
+      return;
+    }
     // Minimal application menu — App(mac) / Edit / View / Window。
     // Edit 菜单是 macOS 上 Cmd+C/V/X/A/Z 等编辑快捷键能工作的必要条件（经 role 分发），
     // 不构造则这些快捷键在 mac 上完全失效；Win/Linux 由 Chromium 原生处理，菜单仅作展示。
@@ -2205,9 +2439,7 @@ const startupPromise = app
     // Explorer PATH even if hydration completed a few milliseconds later.
     const startupSettings = await settingsStore.load();
     if (startupShutdownCoordinator.isShutdownRequested()) return;
-    runtimeHostAdapter.configureStartupMode(
-      startupSettings.coderRuntimeMode === 'embedded' ? 'legacy' : 'runtime',
-    );
+    runtimeHostAdapter.configureStartupMode('runtime');
     await hydrateShellEnvOnce({
       preference: startupSettings.terminalShell,
       cwd: startupSettings.defaultWorkspace,
@@ -2216,15 +2448,16 @@ const startupPromise = app
 
     await initializeSdkDiagnostics(diagnosticsLogger);
     if (startupShutdownCoordinator.isShutdownRequested()) return;
+    setVisibleBootStatus('Checking the previous Runtime exit before opening your workspace');
     let startupBoundary: Awaited<ReturnType<typeof runRuntimeStartupBoundary>>;
     try {
       startupBoundary = await runRuntimeStartupBoundary({
         recoveryRequested: runtimeExitRecoveryRequested,
-        scanPendingExit:
-          runtimeExitRecoveryRequested || startupSettings.coderRuntimeMode !== 'embedded',
+        scanPendingExit: true,
         settle: () => runtimeHostAdapter.resumePendingRuntimeExitSettlement(),
         continueAutomaticRetry: () => !startupShutdownCoordinator.isShutdownRequested(),
         shutdownSignal: startupShutdownCoordinator.shutdownSignal,
+        releaseBlockedExit: releaseBlockedStartupExit,
         reconcileOwnerPolicy: () =>
           runtimeHostAdapter
             .reconcileStartupOwnerPolicy()
@@ -2269,6 +2502,10 @@ const startupPromise = app
                   diagnosticsLogger?.info('runtime', 'host_initialized');
                 },
                 onFailure: (err) => {
+                  if (err instanceof Error && err.name === 'AbortError') {
+                    diagnosticsLogger?.info('runtime', 'host_startup_cancelled');
+                    return;
+                  }
                   diagnosticsLogger?.warn('runtime', 'host_initialization_failed', undefined, err);
                   console.warn(
                     '[main] Shared Coder Runtime initialization failed; Coder is unavailable:',
@@ -2306,48 +2543,10 @@ const startupPromise = app
       console.info(
         `[main] Runtime exit ${startupBoundary.settlement.status}; completing the original quit request`,
       );
-      daemonStopConfirmedBeforeQuit = true;
-      stopDaemonOnQuit = true;
+      daemonStopConfirmedBeforeQuit = runtimeExitConfirmsHostStopped(startupBoundary.settlement);
+      stopDaemonOnQuit = daemonStopConfirmedBeforeQuit;
+      sharedRuntimeExitCommitted = !daemonStopConfirmedBeforeQuit;
       app.quit();
-      return;
-    }
-    if (startupBoundary.action === 'block') {
-      if (startupShutdownCoordinator.isShutdownRequested()) return;
-      const locale = await resolveCurrentTrayLocale();
-      const zh = locale === 'zh-CN';
-      const notice = runtimeExitRecoveryBlockedNotice(
-        startupBoundary.settlement,
-        zh ? 'zh-CN' : 'en',
-      );
-      restoreVisibleExitControlSurface();
-      setVisibleBootStatus(
-        zh
-          ? 'Runtime 退出恢复仍被安全边界阻止。'
-          : 'Runtime exit recovery remains blocked by its safety boundary.',
-        'close-only',
-      );
-      const blockerDialog = await dialog.showMessageBox({
-        type: 'error',
-        ...notice,
-        buttons: [zh ? '打开诊断目录' : 'Open diagnostics folder', zh ? '关闭' : 'Close'],
-        defaultId: 1,
-        cancelId: 1,
-        noLink: true,
-      });
-      await handleRuntimeExitRecoveryDialogResponse(blockerDialog.response, {
-        diagnosticsDirectory: () =>
-          getDiagnosticLogDirectory() ?? path.join(app.getPath('userData'), 'diagnostics'),
-        ensureDirectory: (directory) => mkdirSync(directory, { recursive: true }),
-        openDirectory: (directory) => shell.openPath(directory),
-        onOpenError: (openError) => {
-          diagnosticsLogger?.warn(
-            'diagnostics',
-            'runtime-exit-recovery-folder-open-failed',
-            'The Runtime recovery diagnostics directory could not be opened.',
-            { error: openError.slice(0, 512) },
-          );
-        },
-      });
       return;
     }
     if (startupShutdownCoordinator.isShutdownRequested()) return;
@@ -2375,10 +2574,19 @@ const startupPromise = app
     // F121 Part 1: explicit SDK-pending snapshot handlers. They report a
     // connecting projection until the published daemon adapter replaces it.
     registerRuntimeProjectionChannels();
+    registerRuntimeStatisticsChannels();
     registerLearningChannels();
     registerDiagnosticsChannels({
       getMainWindow: () => mainWindow,
       spaceVersion: SPACE_VERSION,
+    });
+    registerDataRootChannels({
+      // Reuses the update-install exit path: the change runs only after the Host stop is
+      // verified, so the old root's Host is not left behind and is never copied while live.
+      requestRestart: (change) =>
+        requestUpdateInstallation(() => {
+          void finishDataRootChange(change);
+        }),
     });
     registerSpaceControlChannels();
     registerRepointelChannels();
@@ -2474,13 +2682,16 @@ const startupPromise = app
     });
     registerLicenseChannels();
     // F020 native OS notification — renderer 调 notification.show 弹 OS 原生通知
-    registerNotificationChannels();
+    registerNotificationChannels(() => {
+      // First delivery can grant macOS notification/badge permission. Reapply
+      // the existing attention count even when no new Session event arrives.
+      if (process.platform === 'darwin') appBadgeController.refresh();
+    });
     setNotificationWindowGetter(() =>
       mainWindow && !mainWindow.isDestroyed() ? mainWindow : null,
     );
-    // F022 auto-updater — packaged 模式下走 GitHub Releases feed；dev 模式 idle
-    // initAutoUpdater 内部判断 app.isPackaged + 异步触发首次 check，不阻塞窗口创建
-    registerUpdaterChannels();
+    // F022 manual updates: bootstrap stays offline; Settings owns all update gestures.
+    registerUpdaterChannels({ requestInstall: requestUpdateInstallation });
     void initAutoUpdater().catch((err) =>
       console.warn(
         '[main] updater initialization failed:',
@@ -2524,6 +2735,19 @@ const startupPromise = app
     // init 是 best-effort（lazy-load SDK run manager + 加载持久化归属）；失败只降级为"无实时工作流面"。
     registerWorkflowChannels({
       beginCoderAdmission: () => coderRuntimeModeSwitchCoordinator.beginCoderAdmission(),
+    });
+    workflowController.setHostOwner({
+      enabled: () => runtimeHostAdapter.isRuntimeSelected(),
+      ownsRun: async (runId) => (await runtimeHostAdapter.getWorkflow(runId)) !== undefined,
+      start: async (input) => {
+        if (
+          !input.sessionId ||
+          (await kodaxHost.commitRuntimeMutation(input.sessionId, () => true)) !== 'ok'
+        )
+          return { error: 'Session execution settings could not be persisted.' };
+        return runtimeHostAdapter.startWorkflow(input);
+      },
+      runDirectory: (runId) => runtimeHostAdapter.workflowRunDirectory(runId),
     });
     void startupShutdownCoordinator.trackStartupTask(
       workflowController
@@ -2575,10 +2799,14 @@ const startupPromise = app
     // 预加载 always-allow 规则 — broker.request 走 matches() 是同步路径，必须事先 load。
     // 失败不阻塞启动（registry.load 内部 catch 后 cached 落为 []）。
     void permissionRegistry.load();
-    // FEATURE_004 启动期把 keychain 里的 key 注入 process.env，
-    // 让 KodaX SDK（getProvider）从 env 读到。失败不阻塞启动——provider 配置 UI 仍能用
-    // KX-I-01：injectAllKeysToEnv 后 process.env 是最新状态，autoActivate 检测 shell-set
-    // 的 env key 并在 defaultProviderId 为 null 时自动选首个匹配的 built-in 为默认。
+    // Initialize public Provider metadata and environment eligibility. Model secrets stay
+    // in SDK auth.json or the selected environment source, behind the Main broker.
+    void loadCliBridgeModels().catch((err) => {
+      console.warn(
+        '[main] CLI bridge model list failed:',
+        err instanceof Error ? err.message : err,
+      );
+    });
     void providerConfigStore
       .load()
       .then(() => injectAllKeysToEnv())
@@ -2586,7 +2814,7 @@ const startupPromise = app
       .then(() => injectAllKeysToEnv())
       .catch((err) => {
         console.error(
-          '[main] inject keychain keys / auto-activate failed:',
+          '[main] Provider source initialization / auto-activate failed:',
           err instanceof Error ? err.message : err,
         );
       });
@@ -2792,8 +3020,10 @@ app.on('before-quit', (event) => {
   // own safety gate and recovers a visible Space if that confirmation stalls.
   // User-confirmed force close remains terminal and uses the short watchdog.
   let mayExitProcess = true;
+  let localCleanupCompleted = false;
   const watchdogMs = forcedExitCommitted ? 2_500 : stopDaemonOnQuit ? 25_000 : 2_500;
   const watchdog = setTimeout(() => {
+    pendingUpdateInstallation = null;
     console.warn(`[main] shutdown disposals exceeded ${watchdogMs}ms`);
     if (
       !shouldRecoverRuntimeAfterShutdownTimeout({
@@ -2827,10 +3057,34 @@ app.on('before-quit', (event) => {
       }
     })
     .then(() => flushDiagnostics())
+    .then(() => {
+      localCleanupCompleted = true;
+    })
     .finally(() => {
       clearTimeout(watchdog);
       if (mayExitProcess) {
         hideExitControlSurfaceForBackgroundShutdown();
+        const install = pendingUpdateInstallation;
+        pendingUpdateInstallation = null;
+        if (
+          install &&
+          localCleanupCompleted &&
+          daemonStopConfirmedBeforeQuit &&
+          !forcedExitCommitted &&
+          !runtimeExitRecoveryScheduled
+        ) {
+          try {
+            install();
+          } catch (error) {
+            console.error(
+              '[main] update installation failed after safe shutdown:',
+              sanitizeForDialog(error),
+            );
+            if (scheduleRuntimeExitRecovery('the update installer did not start')) app.exit(0);
+            else keepSpaceVisibleAfterRecoveryRelaunchFailure();
+          }
+          return;
+        }
         app.exit(0);
         return;
       }

@@ -19,9 +19,12 @@
 // 设计原则：纯函数。给定相同输入产相同输出，便于 useMemo + 单元测试。
 
 import type {
+  LocalNoticeMarker,
   SessionEvent,
+  SessionProductItem,
   SpaceRuntimeFailureDetailT,
   SpaceRuntimeRunFailureKindT,
+  SpaceRuntimeRunProjectionT,
 } from '@kodax-space/space-ipc-schema';
 import type {
   LocalNoticeMessage,
@@ -34,7 +37,10 @@ import { selectorTurnIndexesByMessageId } from './turnIndex.js';
 export type ConversationMessage =
   | {
       kind: 'user';
+      productItem?: SessionProductItem;
       id: string;
+      /** SDK item id when the bubble keeps the id of the locally sent query. */
+      sourceItemId?: string;
       content: string;
       attachments?: UserMessage['attachments'];
       sentAt: number;
@@ -45,19 +51,25 @@ export type ConversationMessage =
       content: string;
       sentAt: number;
       variant: 'echo' | 'output';
+      marker?: LocalNoticeMarker;
     }
   | {
       kind: 'queued_user';
+      queueId?: string;
+      admissionError?: QueuedUserMessage['admissionError'];
+      recovery?: QueuedUserMessage['recovery'];
       id: string;
       content: string;
       attachments?: QueuedUserMessage['attachments'];
       queueMode: 'interrupt' | 'after-turn';
       status: 'pending-ack' | 'queued' | 'failed';
       failureReason?: QueuedUserMessage['failureReason'];
+      withdrawn?: true;
       sentAt: number;
     }
   | {
       kind: 'assistant_text';
+      productItem?: SessionProductItem;
       id: string;
       /** 累积的 text_delta 拼接结果；用于 markdown 渲染。*/
       text: string;
@@ -77,15 +89,28 @@ export type ConversationMessage =
       id: string;
       toolId: string;
       toolName: string;
+      productItem?: SessionProductItem;
+      attachments?: UserMessage['attachments'];
       input?: Record<string, unknown>;
       result?: string;
       progress?: string;
-      status: 'running' | 'done';
+      status: 'running' | 'done' | 'interrupted';
+      /** The SDK reported an error result for this execution. */
+      failed?: true;
+      /** Still running from the Run's view, but held until the user approves it. */
+      awaitingApproval?: true;
+      /** SDK product tool timing (epoch ms); absent on legacy event-composed history. */
+      startedAt?: number;
+      endedAt?: number;
     }
   | {
       kind: 'system_notice';
+      productItem?: SessionProductItem;
       id: string;
-      variant: 'iteration' | 'error' | 'sidecar' | 'workflow' | 'lineage';
+      taskResult?: SessionProductItem['taskResult'];
+      variant: 'iteration' | 'error' | 'sidecar' | 'workflow' | 'lineage' | 'info';
+      /** SDK display-item glyph (✨ compaction, ⏳ wait, ⚠ warning…); picks the info presentation. */
+      icon?: string;
       /** iteration: "iter 1/30 · 1280 tokens"; error: 错误文本；sidecar: verifier 可读消息；
        *  lineage: fork/rewind branch_summary 或 compaction 的历史提示条（v0.1.x）。
        *  v0.1.x: 'complete' variant 已废弃——assistant bubble footer 自带 "Xd ago"，
@@ -104,6 +129,7 @@ export type ConversationMessage =
       /** Credential-safe Runtime classification and exact Run provenance for error details. */
       failureKind?: SpaceRuntimeRunFailureKindT;
       failureDetail?: SpaceRuntimeFailureDetailT;
+      terminal?: SpaceRuntimeRunProjectionT['terminal'];
       runtimeRunId?: string;
       /** OC-23 倒计时：retry 按钮在此 epoch ms 之前 disabled + 显示 "Retry in Ns"。
        *  Main 端仅在 Runtime terminal endedAt 与 retryAfterMs 都合法时计算绝对时间，
@@ -263,6 +289,7 @@ export function composeMessages({
         variant:
           row.notice.variant ??
           (row.notice.content.trimStart().startsWith('/') ? 'echo' : 'output'),
+        ...(row.notice.marker !== undefined ? { marker: row.notice.marker } : {}),
       });
       return;
     }
@@ -509,11 +536,15 @@ function toQueuedConversationMessage(
 ): Extract<ConversationMessage, { kind: 'queued_user' }> {
   return {
     kind: 'queued_user',
+    ...(queued.queueId ? { queueId: queued.queueId } : {}),
+    ...(queued.admissionError ? { admissionError: queued.admissionError } : {}),
+    ...(queued.recovery !== undefined ? { recovery: queued.recovery } : {}),
     id: queued.id,
     content: queued.content,
     ...(queued.attachments !== undefined ? { attachments: queued.attachments } : {}),
     queueMode: queued.queueMode,
     status: queued.status,
+    ...(queued.withdrawn ? { withdrawn: true as const } : {}),
     ...(queued.failureReason !== undefined ? { failureReason: queued.failureReason } : {}),
     sentAt: queued.sentAt,
   };
@@ -600,8 +631,30 @@ function composeAssistantSegment(
   const responseSegmentTextIds = new Set<string>();
   let lastTextBubble: Extract<ConversationMessage, { kind: 'assistant_text' }> | null = null;
   let segmentHadError = false;
-  // tool_call 卡片按 toolId 查找——同一个 toolId 的 start/progress/result 合并到一张卡
-  const toolCardsByToolId = new Map<string, Extract<ConversationMessage, { kind: 'tool_call' }>>();
+  // Recoveries carry opaque execution IDs; raw model call IDs require one unfinished candidate.
+  type ToolCardEntry = {
+    card: Extract<ConversationMessage, { kind: 'tool_call' }>;
+    start: Extract<SessionEvent, { kind: 'tool_start' }>;
+  };
+  const toolCardsByToolId = new Map<string, ToolCardEntry>();
+  const findToolCard = (
+    event: Extract<SessionEvent, { kind: 'tool_progress' | 'tool_result' }>,
+  ) => {
+    const sourceItemId = 'sourceItemId' in event ? event.sourceItemId : undefined;
+    const matches = (entry: ToolCardEntry) =>
+      entry.card.toolId === event.toolId &&
+      entry.start.turnId === event.turnId &&
+      entry.start.runtimeEvent?.runtimeId === event.runtimeEvent?.runtimeId &&
+      entry.start.runtimeEvent?.runId === event.runtimeEvent?.runId;
+    if (sourceItemId) {
+      const exact = toolCardsByToolId.get(sourceItemId);
+      return exact && matches(exact) ? exact.card : undefined;
+    }
+    const candidates = [...toolCardsByToolId.values()].filter(
+      (entry) => matches(entry) && entry.card.status === 'running',
+    );
+    return candidates.length === 1 ? candidates[0]!.card : undefined;
+  };
 
   // 每段开头计数器从 0 起，id 用 segment idx + offset，避免不同段的 id 冲撞
   const segmentTag = `seg${out.length}`;
@@ -734,23 +787,23 @@ function composeAssistantSegment(
         lastTextBubble = null;
         const card: Extract<ConversationMessage, { kind: 'tool_call' }> = {
           kind: 'tool_call',
-          id: `${eventTag(evt, segmentTag)}_tool_${evt.toolId}`,
+          id: `${eventTag(evt, segmentTag)}_tool_${evt.sourceItemId ?? evt.toolId}`,
           toolId: evt.toolId,
           toolName: evt.toolName,
           input: evt.input,
-          status: 'running',
+          status: evt.interrupted ? 'interrupted' : 'running',
         };
-        toolCardsByToolId.set(evt.toolId, card);
+        toolCardsByToolId.set(evt.sourceItemId ?? evt.toolId, { card, start: evt });
         out.push(card);
         break;
       }
       case 'tool_progress': {
-        const card = toolCardsByToolId.get(evt.toolId);
+        const card = findToolCard(evt);
         if (card) card.progress = evt.message;
         break;
       }
       case 'tool_result': {
-        const card = toolCardsByToolId.get(evt.toolId);
+        const card = findToolCard(evt);
         if (card) {
           card.result = evt.content;
           card.status = 'done';

@@ -2,7 +2,8 @@
 //
 // 跑在 electron-builder 之后；目标：
 //   1. 安装包文件存在
-//   2. 文件大小 < 200 MB（F010 验收硬指标）
+//   2. 安装包文件大小上限（F010 最初设 200 MB；0.7.97 起主包携带 Artifact worker 与
+//      DOCX 浏览器 bundle，0.1.47-alpha.3 上调为 250 MB 以容纳真实功能增长）
 //   3. asar 内核心文件齐全（main.js / preload.js / renderer index.html）
 //
 // 不做：实际 install / launch—— Windows 上 NSIS 安装包是 GUI 流程，CI 里 driver 困难。
@@ -17,7 +18,11 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { resolvePackagedLifecycleHome } from './packaged-lifecycle-home.mjs';
-import { createPackagedShellProbeToolInput } from './packaged-shell-probe.mjs';
+import {
+  createPackagedShellProbeToolInput,
+  getPackagedShellProbeBackend,
+} from './packaged-shell-probe.mjs';
+import { verifyArtifactSdkPackage } from './kodax-artifact-package.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -43,7 +48,7 @@ const FEISHU_CLI_LICENSE_PATH = path.join(
   'feishu-cli',
   'LICENSE',
 );
-const SIZE_LIMIT_BYTES = 200 * 1024 * 1024;
+const SIZE_LIMIT_BYTES = 250 * 1024 * 1024;
 const require = createRequire(import.meta.url);
 // Resolved lazily: requiring 'electron' at import time hard-fails whenever the
 // electron postinstall download is broken or still racing (CI unit shards import
@@ -52,6 +57,24 @@ let electronBinCache;
 function electronBin() {
   if (!electronBinCache) electronBinCache = require('electron');
   return electronBinCache;
+}
+
+/** Packages statically imported by builtin Skill scripts that a real `node` cannot find unpacked. */
+export function unresolvedBuiltinPackages(sources, unpackedFiles) {
+  const packages = new Set();
+  for (const source of sources) {
+    for (const [, specifier] of source.matchAll(/\bfrom\s+['"]([^'"]+)['"]/g)) {
+      if (specifier.startsWith('.') || specifier.startsWith('node:')) continue;
+      const parts = specifier.split('/');
+      packages.add(specifier.startsWith('@') ? parts.slice(0, 2).join('/') : parts[0]);
+    }
+  }
+  return [...packages].filter(
+    (name) =>
+      !unpackedFiles.some((file) =>
+        file.endsWith(`/app.asar.unpacked/node_modules/${name}/package.json`),
+      ),
+  );
 }
 
 export async function verifyPackagedPartnerLibrary({
@@ -88,6 +111,7 @@ const KODAX_PUBLIC_FACADE_FILES = [
   'sdk-a2a.js',
   'sdk-agent.js',
   'sdk-coding.js',
+  'sdk-client.js',
   'sdk-experimental-memory.js',
   'sdk-llm.js',
   'sdk-mcp.js',
@@ -97,6 +121,10 @@ const KODAX_PUBLIC_FACADE_FILES = [
   'sdk-sandbox.js',
   'sdk-session.js',
   'sdk-skills.js',
+  'artifacts/dist/index.js',
+  'artifacts/dist/client.js',
+  'artifacts/dist/runtime.js',
+  'artifacts/dist/kodax.js',
 ];
 const KODAX_NATIVE_TARGETS = [
   ['darwin-arm64', 'darwin', 'arm64', 'kodax-text-transaction.node'],
@@ -191,6 +219,7 @@ async function packagedFeishuCliTarget(asarPath) {
   const normalized = asarPath.replace(/\\/g, '/').toLowerCase();
   if (normalized.endsWith('/win-unpacked/resources/app.asar')) return 'win32-x64';
   if (normalized.endsWith('/linux-unpacked/resources/app.asar')) return 'linux-x64';
+  if (normalized.endsWith('/linux-arm64-unpacked/resources/app.asar')) return 'linux-arm64';
   if (/\/mac-arm64\/[^/]+\.app\/contents\/resources\/app\.asar$/u.test(normalized)) {
     return 'darwin-arm64';
   }
@@ -200,7 +229,7 @@ async function packagedFeishuCliTarget(asarPath) {
   if (/\/mac\/[^/]+\.app\/contents\/resources\/app\.asar$/u.test(normalized)) {
     const unpackedDir = path.dirname(path.dirname(path.dirname(path.dirname(asarPath))));
     const artifacts = await fs.readdir(path.dirname(unpackedDir));
-    const artifactPrefix = `kodax-space-${SPACE_VERSION}-`;
+    const artifactPrefix = `kodax-space-${SPACE_VERSION}-macos-`;
     const hasArm64Dmg = artifacts.some(
       (name) => name.toLowerCase() === `${artifactPrefix}arm64.dmg`,
     );
@@ -463,6 +492,9 @@ function nodePtyRuntimePatternsForAsar(asarPath) {
   } else if (normalizedPath.includes('/linux-unpacked/')) {
     platform = 'linux';
     arch = 'x64';
+  } else if (normalizedPath.includes('/linux-arm64-unpacked/')) {
+    platform = 'linux';
+    arch = 'arm64';
   } else if (normalizedPath.includes('/mac-arm64/')) {
     platform = 'darwin';
     arch = 'arm64';
@@ -558,9 +590,9 @@ async function checkSize(installerPath) {
   const stat = await fs.stat(installerPath);
   const mb = (stat.size / (1024 * 1024)).toFixed(2);
   if (stat.size > SIZE_LIMIT_BYTES) {
-    fail(`${path.basename(installerPath)} is ${mb} MB — exceeds 200 MB cap`);
+    fail(`${path.basename(installerPath)} is ${mb} MB — exceeds 250 MB cap`);
   }
-  ok(`${path.basename(installerPath)} = ${mb} MB (< 200 MB cap)`);
+  ok(`${path.basename(installerPath)} = ${mb} MB (< 250 MB cap)`);
 }
 
 function readIcoImages(ico) {
@@ -626,13 +658,14 @@ async function findAsarPaths() {
   //   Win unpacked:   out/win-unpacked/resources/app.asar
   //   mac unpacked:   out/mac/KodaX Space.app/Contents/Resources/app.asar
   //   universal:      out/mac-universal/KodaX Space.app/Contents/Resources/app.asar
-  //   Linux unpacked: out/linux-unpacked/resources/app.asar
+  //   Linux unpacked: out/linux-unpacked/resources/app.asar (arm64: linux-arm64-unpacked)
   const candidates = [
     path.join(outDir, 'win-unpacked', 'resources', 'app.asar'),
     path.join(outDir, 'mac', 'KodaX Space.app', 'Contents', 'Resources', 'app.asar'),
     path.join(outDir, 'mac-arm64', 'KodaX Space.app', 'Contents', 'Resources', 'app.asar'),
     path.join(outDir, 'mac-universal', 'KodaX Space.app', 'Contents', 'Resources', 'app.asar'),
     path.join(outDir, 'linux-unpacked', 'resources', 'app.asar'),
+    path.join(outDir, 'linux-arm64-unpacked', 'resources', 'app.asar'),
   ];
   const asarPaths = [];
   for (const candidate of candidates) {
@@ -736,14 +769,10 @@ async function checkAsarContents(asarPath) {
     );
   }
   ok(`app.asar contains exact @kodax-ai/kodax@${KODAX_VERSION}`);
-  if (packagedKodax.kodaxRuntimeContracts?.actorSettlementConvergence !== 2) {
-    fail('packaged KodaX metadata does not advertise actorSettlementConvergence v2');
+  if (packagedKodax.kodaxRuntimeContracts?.actorSettlementConvergence !== 3) {
+    fail('packaged KodaX metadata does not advertise actorSettlementConvergence v3');
   }
-  ok('packaged KodaX metadata advertises actorSettlementConvergence v2');
-  if (packagedKodax.kodaxRuntimeContracts?.sessionEventJournal !== 1) {
-    fail('packaged KodaX metadata does not advertise sessionEventJournal v1');
-  }
-  ok('packaged KodaX metadata advertises sessionEventJournal v1');
+  ok('packaged KodaX metadata advertises actorSettlementConvergence v3');
   if (packagedKodax.kodaxRuntimeContracts?.integrationConfigResilience !== 1) {
     fail('packaged KodaX metadata does not advertise integrationConfigResilience v1');
   }
@@ -752,10 +781,6 @@ async function checkAsarContents(asarPath) {
     fail('packaged KodaX metadata does not advertise daemonShutdownVerification v1');
   }
   ok('packaged KodaX metadata advertises daemonShutdownVerification v1');
-  if (packagedKodax.kodaxRuntimeContracts?.runtimeExitSettlement !== 2) {
-    fail('packaged KodaX metadata does not advertise runtimeExitSettlement v2');
-  }
-  ok('packaged KodaX metadata advertises runtimeExitSettlement v2');
 
   let packagedRendererHtml;
   try {
@@ -850,13 +875,14 @@ async function checkAsarContents(asarPath) {
   // when Runtime or a constructed handler first starts.
   const kodaxRuntimeRequired = [
     ...KODAX_PUBLIC_FACADE_FILES.map((file) => `/node_modules/@kodax-ai/kodax/dist/${file}`),
-    '/node_modules/@kodax-ai/kodax/dist/runtime-worker.js',
     '/node_modules/@kodax-ai/kodax/dist/constructed-handler-worker.js',
     '/node_modules/@kodax-ai/kodax/dist/semantic-worker.js',
     // Windows tray "quit completely" and stale-daemon recovery launch this
     // trusted CLI entry in Electron's Node mode after releasing Space's client.
     '/node_modules/@kodax-ai/kodax/dist/kodax_cli.js',
     '/node_modules/@kodax-ai/kodax/dist/provider-capabilities.json',
+    '/node_modules/@kodax-ai/kodax/dist/runtime-daemon-schema.json',
+    '/node_modules/@kodax-ai/kodax/dist/windows-effect-job-programs.json',
     '/node_modules/@kodax-ai/kodax/scripts/kodax-bin.cjs',
   ];
   for (const req of kodaxRuntimeRequired) {
@@ -985,6 +1011,28 @@ async function checkAsarContents(asarPath) {
     ? (await listFilesRecursive(unpackedDir)).map((f) => f.replace(/\\/g, '/'))
     : [];
   await verifyPackagedKodaxNativeArtifacts(unpackedDir);
+  // Builtin Skill scripts run under a real `node`, which cannot read app.asar.
+  for (const sourceFile of await listFilesRecursive(kodaxBuiltinSourceDir)) {
+    const relative = path.relative(kodaxBuiltinSourceDir, sourceFile).replace(/\\/g, '/');
+    const req = `/node_modules/@kodax-ai/kodax/dist/builtin/${relative}`;
+    if (!unpackedFiles.some((file) => file.endsWith(req))) {
+      fail(`KodaX builtin skill file is not unpacked from asar: ${req}`);
+    }
+  }
+  ok('every KodaX builtin skill file is present in app.asar.unpacked');
+  const builtinScripts = (await listFilesRecursive(kodaxBuiltinSourceDir)).filter((file) =>
+    /\.(?:m?js|cjs)$/.test(file),
+  );
+  const missingBuiltinPackages = unresolvedBuiltinPackages(
+    await Promise.all(builtinScripts.map((file) => fs.readFile(file, 'utf8'))),
+    unpackedFiles,
+  );
+  if (missingBuiltinPackages.length > 0) {
+    fail(
+      `KodaX builtin skill script packages are not unpacked from asar: ${missingBuiltinPackages.join(', ')}`,
+    );
+  }
+  ok('every package imported by KodaX builtin skill scripts is in app.asar.unpacked');
   const asrtAsarPrefix = '/node_modules/@anthropic-ai/sandbox-runtime/';
   if (normalized.some((file) => file.includes(asrtAsarPrefix))) {
     fail(
@@ -1275,12 +1323,12 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import {
-  createKodaXRuntime,
-  enableKodaXDaemonOwner,
-  getKodaXRuntimeOwnerState,
+  ensureKodaXRuntime,
+  waitForRuntimeDaemonShutdown,
   KODAX_RUNTIME_SDK_CAPABILITIES,
-  settleKodaXRuntimeExit,
 } from ${JSON.stringify(runtimeModuleUrl)};
+import { randomUUID } from 'node:crypto';
+import { readKodaXClientExits } from ${JSON.stringify(pathToFileURL(path.join(asarPath, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-client.js')).href)};
 import { loadHandler } from ${JSON.stringify(codingModuleUrl)};
 import { validateImageBytes } from ${JSON.stringify(mediaModuleUrl)};
 import {
@@ -1298,6 +1346,7 @@ if (process.platform === 'win32') {
 }
 const resolvePackagedLifecycleHome = ${resolvePackagedLifecycleHome.toString()};
 const createPackagedShellProbeToolInput = ${createPackagedShellProbeToolInput.toString()};
+const getPackagedShellProbeBackend = ${getPackagedShellProbeBackend.toString()};
 const isolatedHome = await resolvePackagedLifecycleHome({
   platform: process.platform,
   configuredKodaXHome: process.env.KODAX_HOME?.trim(),
@@ -1314,8 +1363,14 @@ const ownsHomeDir = isolatedHome.ownsHomeDir;
 const homeDir = isolatedHome.homeDir;
 let runtime;
 let daemonRuntime;
+let daemonClientInfo;
 let providerServer;
-const daemonProfile = 'space-pack-lifecycle';
+// One Host serves each data root (ADR-075). The lifecycle probe stops and restarts its
+// Host while the worker Host stays attached, so it owns a separate root.
+const lifecycleHomeDir = path.join(homeDir, 'lifecycle');
+const lifecycleConfigHome = path.join(lifecycleHomeDir, '.kodax');
+await mkdir(lifecycleHomeDir, { recursive: true });
+const workerClientInfo = { name: 'kodax-space-pack-smoke', version: ${JSON.stringify(SPACE_VERSION)}, instanceId: randomUUID(), instanceSecret: randomUUID() + randomUUID() };
 const providerName = 'space-pack-shell-probe';
 const providerModel = 'space-pack-shell-model';
 const providerKeyEnv = 'KODAX_SPACE_PACK_SHELL_PROBE_KEY';
@@ -1491,8 +1546,7 @@ async function runDaemonShellProbe(runtime, marker) {
     const sandboxUpdates = events
       .filter((event) => event.type === 'tool.sandbox')
       .map((event) => event.payload?.update);
-    const observation = sandboxUpdates.find((update) => update?.observation?.state === 'applied')
-      ?.observation;
+    const shellBackend = getPackagedShellProbeBackend(sandboxUpdates);
     const finishedToolContent = events
       .filter(
         (event) => event.type === 'tool.finished' && event.payload?.result?.name === 'bash',
@@ -1505,7 +1559,7 @@ async function runDaemonShellProbe(runtime, marker) {
     const toolReportedError = finishedToolContent.includes('[Error]');
     if (
       completed.phase !== 'completed' ||
-      observation?.policyId !== 'kodax-workspace-shell-v1' ||
+      shellBackend === undefined ||
       !markerSeen ||
       !exitedCleanly ||
       inheritedElectronEnv ||
@@ -1516,7 +1570,7 @@ async function runDaemonShellProbe(runtime, marker) {
           JSON.stringify({
             transcript: JSON.stringify({ completed, events }).slice(-2_000),
             phase: completed.phase,
-            observation,
+            shellBackend,
             sandboxUpdates,
             finishedToolContent,
             markerSeen,
@@ -1526,7 +1580,7 @@ async function runDaemonShellProbe(runtime, marker) {
           }),
       );
     }
-    return observation.backend;
+    return shellBackend;
   } finally {
     subscription.close();
   }
@@ -1535,13 +1589,17 @@ function daemonRequirements() {
   return {
     daemonManagement: 1,
     daemonOrphanExit: 1,
-    actorSettlementConvergence: 2,
+    actorSettlementConvergence: 3,
     crashOutcomeModel: 2,
     managedRunDurability: 1,
     runtimeEventCoalescing: 1,
     sharedSessionSettings: 2,
     sandboxRuntime: 11,
-    sessionEventJournal: 1,
+    productClient: 1,
+    productHistoryBoundaries: 1,
+    productHistoryLocation: 2,
+    productHistoryTurnResolution: 2,
+    productExitControl: 1,
     ...(process.platform === 'win32' ? { daemonShutdownVerification: 1 } : {}),
     integrationConfigResilience: 1,
     skillLearningLoop: 1,
@@ -1549,46 +1607,45 @@ function daemonRequirements() {
   };
 }
 function createDaemonProbeRuntime(clientName) {
-  return createKodaXRuntime({
-    mode: 'daemon',
-    profile: daemonProfile,
-    homeDir,
+  daemonClientInfo = { name: clientName, version: ${JSON.stringify(SPACE_VERSION)}, instanceId: randomUUID(), instanceSecret: randomUUID() + randomUUID() };
+  return ensureKodaXRuntime({
+    homeDir: lifecycleHomeDir,
     sessionsDir: path.join(homeDir, 'daemon-sessions'),
     daemonOrphanExitMs: 1_000,
     requirements: daemonRequirements(),
-    clientInfo: { name: clientName, version: ${JSON.stringify(SPACE_VERSION)} },
+    clientInfo: daemonClientInfo,
   });
 }
-async function waitForDaemonOwnerRelease(runtimeId) {
-  const deadline = Date.now() + 5_000;
-  while (true) {
-    const ownerState = getKodaXRuntimeOwnerState({ profile: daemonProfile, homeDir });
-    if (ownerState.ownerStatus === 'unowned') return;
-    if (ownerState.ownerStatus === 'unreadable') {
-      throw new Error('packaged lifecycle probe owner state became unreadable');
+async function settleProbeClientExit({
+  runtime,
+  clientInfo = daemonClientInfo,
+  homeDir: probeHomeDir = homeDir,
+  configHome = process.env.KODAX_HOME,
+}) {
+  const requestId = randomUUID();
+  const identity = runtime.identity;
+  let receipt = await runtime.lifecycle.requestExit({ requestId, shutdownHost: true });
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline) {
+    if (receipt.cleanup.state === 'succeeded' && receipt.host.state === 'succeeded') {
+      if (receipt.runtimeId !== identity.runtimeId || receipt.host.owner?.runtimeId !== identity.runtimeId || receipt.host.replacementRunning === true)
+        throw new Error('Packaged SDK exit owner changed or a replacement is running.');
+      const stopped = await waitForRuntimeDaemonShutdown({ configHome,
+        owner: receipt.host.owner, timeoutMs: 20_000 });
+      if (stopped.status !== 'succeeded') throw new Error('Packaged Host shutdown unverified: ' + JSON.stringify(stopped));
+      await runtime.close();
+      return { status: 'clean', receipt };
     }
-    if (ownerState.owner?.runtimeId !== runtimeId) {
-      throw new Error('a different Runtime acquired the packaged lifecycle probe profile');
-    }
-    if (Date.now() >= deadline) {
-      throw new Error('packaged lifecycle probe daemon did not release its owner state');
-    }
-    await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-}
-async function enableDaemonOwnerWhenReady() {
-  const deadline = Date.now() + 10_000;
-  while (true) {
+    await new Promise((resolve) => setTimeout(resolve, 100));
     try {
-      return enableKodaXDaemonOwner({ profile: daemonProfile, homeDir });
+      receipt = await runtime.lifecycle.readExit(requestId) ?? receipt;
     } catch (error) {
-      if (!String(error).includes('owner transition is already in progress')) throw error;
-      if (Date.now() >= deadline) {
-        throw new Error('packaged lifecycle probe owner transition did not drain');
-      }
-      await new Promise((resolve) => setTimeout(resolve, 25));
+      const offline = (await readKodaXClientExits({ homeDir: probeHomeDir, clientInfo })).find((item) => item.requestId === requestId);
+      if (!offline) throw error;
+      receipt = offline;
     }
   }
+  throw new Error('Packaged SDK exit is not verified: ' + JSON.stringify(receipt));
 }
 try {
   await Promise.all(${JSON.stringify(publicFacadeUrls)}.map((moduleUrl) => import(moduleUrl)));
@@ -1680,22 +1737,16 @@ try {
       );
     }
   }
-  runtime = await createKodaXRuntime({
-    mode: 'embedded',
-    isolation: 'worker',
-    requirements: { hardDispose: true },
+  runtime = await ensureKodaXRuntime({
     homeDir,
+    daemonOrphanExitMs: 1_000,
     sessionsDir: path.join(homeDir, 'sessions'),
-    worker: {
-      resourceLimits: { maxOldGenerationSizeMb: 128 },
-      shutdownTimeoutMs: 1500,
-    },
-    clientInfo: { name: 'kodax-space-pack-smoke', version: ${JSON.stringify(SPACE_VERSION)} },
+    clientInfo: workerClientInfo,
   });
   const created = await runtime.sessions.create({
     title: 'Packaged Runtime compatibility probe',
     projectPath: process.cwd(),
-    surface: 'release-probe',
+    surface: 'space-desktop',
   });
   const loaded = await runtime.sessions.load(created.id);
   const handler = await loadHandler(
@@ -1715,9 +1766,9 @@ try {
   if (KODAX_RUNTIME_SDK_CAPABILITIES?.daemonOrphanExit !== 1) {
     throw new Error('packaged SDK does not advertise daemonOrphanExit v1 before auto-start');
   }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.actorSettlementConvergence !== 2) {
+  if (KODAX_RUNTIME_SDK_CAPABILITIES?.actorSettlementConvergence !== 3) {
     throw new Error(
-      'packaged SDK does not advertise actorSettlementConvergence v2 before auto-start',
+      'packaged SDK does not advertise actorSettlementConvergence v3 before auto-start',
     );
   }
   if (KODAX_RUNTIME_SDK_CAPABILITIES?.daemonShutdownVerification !== 1) {
@@ -1725,14 +1776,8 @@ try {
       'packaged SDK does not advertise daemonShutdownVerification v1 before auto-start',
     );
   }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.runtimeExitSettlement !== 2) {
-    throw new Error('packaged SDK does not advertise runtimeExitSettlement v2 before auto-start');
-  }
-  if (typeof settleKodaXRuntimeExit !== 'function') {
-    throw new Error('packaged SDK does not export settleKodaXRuntimeExit');
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.sessionEventJournal !== 1) {
-    throw new Error('packaged SDK does not advertise sessionEventJournal v1 before auto-start');
+  if (KODAX_RUNTIME_SDK_CAPABILITIES?.productClient !== 1) {
+    throw new Error('packaged SDK does not advertise productClient v1 before auto-start');
   }
   if (KODAX_RUNTIME_SDK_CAPABILITIES?.conversationHistory !== 2) {
     throw new Error('packaged SDK does not advertise conversationHistory v2 before auto-start');
@@ -1751,11 +1796,9 @@ try {
   if (KODAX_RUNTIME_SDK_CAPABILITIES?.sharedSessionSettings !== 2) {
     throw new Error('packaged SDK does not advertise sharedSessionSettings v2 before auto-start');
   }
-  const providerBaseUrl = sandboxDoctor.ready ? await startProviderServer() : undefined;
-  const initialOwnerPolicy = await enableDaemonOwnerWhenReady();
-  if (initialOwnerPolicy.mode !== 'daemon') {
-    throw new Error('packaged lifecycle probe did not enable daemon ownership');
-  }
+  // Ordinary Bash must also execute through the SDK permission fallback when
+  // doctor is unavailable; a direct sandbox probe is the only readiness-gated path.
+  const providerBaseUrl = await startProviderServer();
   daemonRuntime = await createDaemonProbeRuntime('kodax-space-pack-lifecycle-smoke');
   const cancellation = daemonRuntime.capabilities?.sessionCancellation;
   if (cancellation?.version !== 1 || cancellation.durableFrontier !== true) {
@@ -1800,17 +1843,14 @@ try {
       );
     }
   }
-  const sessionEventJournal = daemonRuntime.capabilities?.sessionEventJournal;
+  const productHistory = daemonRuntime.capabilities?.productHistoryBoundaries;
+  if (productHistory?.version !== 1 || daemonRuntime.capabilities?.productExitControl?.version !== 1)
+    throw new Error('packaged daemon did not negotiate public history and exit contracts');
   if (
-    typeof sessionEventJournal !== 'object' ||
-    sessionEventJournal === null ||
-    sessionEventJournal.version !== 1
-  ) {
-    throw new Error(
-      'packaged daemon did not negotiate sessionEventJournal v1: ' +
-      JSON.stringify(sessionEventJournal),
-    );
-  }
+    daemonRuntime.capabilities?.productHistoryLocation?.version !== 2 ||
+    daemonRuntime.capabilities?.productHistoryTurnResolution?.version !== 2
+  )
+    throw new Error('packaged daemon did not negotiate history contract v2');
   const daemonSandboxRuntime = daemonRuntime.capabilities?.sandboxRuntime;
   if (
     typeof daemonSandboxRuntime !== 'object' ||
@@ -1823,33 +1863,28 @@ try {
     );
   }
   const journalSession = await daemonRuntime.sessions.create({
-    title: 'Packaged Session journal probe',
+    title: 'Packaged Session current-view probe',
     projectPath: homeDir,
     surface: 'space-desktop',
     tag: 'code',
   });
   const journalObservation = await daemonRuntime.sessions.observe(journalSession.id, () => {});
-  const journalCursor = journalObservation.snapshot.cursor;
+  const journalCursor = { sessionId: journalObservation.snapshot.session.id, seq: journalObservation.snapshot.seq };
   journalObservation.close();
   if (
     journalCursor.sessionId !== journalSession.id ||
-    typeof journalCursor.journalEpoch !== 'string' ||
-    journalCursor.journalEpoch.length === 0 ||
     !Number.isSafeInteger(journalCursor.seq) ||
     journalCursor.seq < 0
   ) {
     throw new Error(
-      'packaged daemon returned an invalid Session journal cursor: ' + JSON.stringify(journalCursor),
+      'packaged daemon returned an invalid Session cursor: ' + JSON.stringify(journalCursor),
     );
   }
-  let firstDaemonShellBackend;
-  if (providerBaseUrl) {
-    await configureProbeProvider(daemonRuntime, providerBaseUrl);
-    firstDaemonShellBackend = await runDaemonShellProbe(
-      daemonRuntime,
-      'KODAX_DAEMON_SHELL_PROBE_1=ok',
-    );
-  }
+  await configureProbeProvider(daemonRuntime, providerBaseUrl);
+  const firstDaemonShellBackend = await runDaemonShellProbe(
+    daemonRuntime,
+    'KODAX_DAEMON_SHELL_PROBE_1=ok',
+  );
   const management = await daemonRuntime.daemon.inspect();
   if (
     management.integrations?.state !== 'healthy' ||
@@ -1866,9 +1901,9 @@ try {
         management.preflight.blockers.join(','),
     );
   }
-  const firstExitSettlement = await settleKodaXRuntimeExit({
-    configHome: process.env.KODAX_HOME,
-    profile: daemonProfile,
+  const firstExitSettlement = await settleProbeClientExit({
+    homeDir: lifecycleHomeDir,
+    configHome: lifecycleConfigHome,
     runtime: daemonRuntime,
   });
   if (firstExitSettlement.status !== 'clean') {
@@ -1878,20 +1913,13 @@ try {
     );
   }
   daemonRuntime = undefined;
-  let restartedDaemonShellBackend;
   let restartedRuntimeExitSettlement;
-  const restartedOwnerPolicy = await enableDaemonOwnerWhenReady();
-  if (restartedOwnerPolicy.mode !== 'daemon') {
-    throw new Error('packaged lifecycle probe did not restore daemon ownership');
-  }
   daemonRuntime = await createDaemonProbeRuntime('kodax-space-pack-restart-smoke');
-  if (providerBaseUrl) {
-    await configureProbeProvider(daemonRuntime, providerBaseUrl);
-    restartedDaemonShellBackend = await runDaemonShellProbe(
-      daemonRuntime,
-      'KODAX_DAEMON_SHELL_PROBE_2=ok',
-    );
-  }
+  await configureProbeProvider(daemonRuntime, providerBaseUrl);
+  const restartedDaemonShellBackend = await runDaemonShellProbe(
+    daemonRuntime,
+    'KODAX_DAEMON_SHELL_PROBE_2=ok',
+  );
   const restartedManagement = await daemonRuntime.daemon.inspect();
   if (!restartedManagement.preflight.canStop) {
     throw new Error(
@@ -1899,9 +1927,9 @@ try {
         restartedManagement.preflight.blockers.join(','),
     );
   }
-  const restartedExitSettlement = await settleKodaXRuntimeExit({
-    configHome: process.env.KODAX_HOME,
-    profile: daemonProfile,
+  const restartedExitSettlement = await settleProbeClientExit({
+    homeDir: lifecycleHomeDir,
+    configHome: lifecycleConfigHome,
     runtime: daemonRuntime,
   });
   if (restartedExitSettlement.status !== 'clean') {
@@ -1912,10 +1940,6 @@ try {
   }
   restartedRuntimeExitSettlement = restartedExitSettlement.status;
   daemonRuntime = undefined;
-  const finalOwnerPolicy = await enableDaemonOwnerWhenReady();
-  if (finalOwnerPolicy.mode !== 'daemon') {
-    throw new Error('packaged lifecycle probe did not restore daemon ownership after restart');
-  }
   const result = {
     version: runtime.identity.version,
     mode: runtime.identity.mode,
@@ -1925,7 +1949,7 @@ try {
     constructedHandlerIsMainThread: handlerResult,
     daemonOrphanExit: daemonOrphanExit.version,
     daemonSandboxRuntime: daemonSandboxRuntime.version,
-    sessionEventJournal: sessionEventJournal.version,
+    productHistoryBoundaries: productHistory.version,
     sessionCursorValid: true,
     integrationHealth: management.integrations.state,
     runtimeExitSettlement: firstExitSettlement.status,
@@ -1941,14 +1965,13 @@ try {
   };
   if (
     result.version !== ${JSON.stringify(KODAX_VERSION)} ||
-    result.mode !== 'embedded' ||
-    result.isolation !== 'worker' ||
-    !Number.isSafeInteger(result.workerThreadId) ||
+    result.mode !== 'daemon' ||
+    result.isolation !== 'process' ||
     !result.sessionRoundTrip ||
     result.constructedHandlerIsMainThread !== 'false' ||
     result.daemonOrphanExit !== 1 ||
     result.daemonSandboxRuntime !== 11 ||
-    result.sessionEventJournal !== 1 ||
+    result.productHistoryBoundaries !== 1 ||
     !result.sessionCursorValid ||
     result.integrationHealth !== 'healthy' ||
     result.runtimeExitSettlement !== 'clean' ||
@@ -1957,17 +1980,15 @@ try {
     result.sandboxUnavailableBehavior !== 'structured-no-execution' ||
     result.sandboxPermissionFallback !== 'normal-permission-policy' ||
     (result.sandboxDoctorReady && !result.sandboxCommandExecuted) ||
-    (result.sandboxDoctorReady && result.firstDaemonShellBackend !== sandboxCapability.backend) ||
-    (result.sandboxDoctorReady && result.restartedDaemonShellBackend !== sandboxCapability.backend)
+    ![sandboxCapability.backend, 'normal-permission-policy'].includes(result.firstDaemonShellBackend) ||
+    ![sandboxCapability.backend, 'normal-permission-policy'].includes(result.restartedDaemonShellBackend)
   ) {
     throw new Error('unexpected packaged Worker result: ' + JSON.stringify(result));
   }
-  await runtime.close();
+  await settleProbeClientExit({ runtime, clientInfo: workerClientInfo });
   runtime = undefined;
   await closeProviderServer();
-  if (ownsHomeDir) {
-    await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  }
+  await rm(ownsHomeDir ? homeDir : lifecycleHomeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   await new Promise((resolve) => {
     process.stdout.write(${JSON.stringify(marker)} + JSON.stringify(result), resolve);
   });
@@ -1979,10 +2000,10 @@ try {
   try {
     const bootstrapLog = await readFile(
       path.join(
-        process.env.KODAX_HOME,
+        lifecycleConfigHome,
         'runtime',
         'daemon',
-        daemonProfile,
+        'default',
         'bootstrap.log',
       ),
       'utf8',
@@ -1999,9 +2020,9 @@ try {
   }
   if (daemonRuntime) {
     try {
-      const cleanupSettlement = await settleKodaXRuntimeExit({
-        configHome: process.env.KODAX_HOME,
-        profile: daemonProfile,
+      const cleanupSettlement = await settleProbeClientExit({
+        homeDir: lifecycleHomeDir,
+        configHome: lifecycleConfigHome,
         runtime: daemonRuntime,
       });
       if (cleanupSettlement.status === 'blocked') {
@@ -2026,18 +2047,14 @@ try {
     }
     daemonRuntime = undefined;
   }
-  await runtime?.close().catch(() => undefined);
-  await closeProviderServer().catch(() => undefined);
-  if (ownsHomeDir && process.platform !== 'win32') {
-    await rm(homeDir, {
-      recursive: true,
-      force: true,
-      maxRetries: 5,
-      retryDelay: 100,
-    }).catch(() => undefined);
-  } else if (ownsHomeDir) {
-    console.error('KODAX_PACK_SMOKE_HOME_RETAINED=' + homeDir);
+  if (runtime) {
+    try { await settleProbeClientExit({ runtime, clientInfo: workerClientInfo }); }
+    catch (cleanupError) { console.error('KODAX_PACK_SMOKE_WORKER_CLEANUP_FAILED=' + String(cleanupError)); }
+    try { await runtime.close(); }
+    catch (closeError) { console.error('KODAX_PACK_SMOKE_WORKER_CLOSE_FAILED=' + String(closeError)); }
   }
+  await closeProviderServer().catch(() => undefined);
+  if (ownsHomeDir) console.error('KODAX_PACK_SMOKE_HOME_RETAINED=' + homeDir);
   if (daemonBootstrapTail) {
     console.error('KODAX_DAEMON_BOOTSTRAP_TAIL\\n' + daemonBootstrapTail);
   }
@@ -2087,6 +2104,11 @@ try {
         `${(result.stderr || result.stdout || 'no output').slice(-4_000)}`,
     );
   }
+  const proof = JSON.parse(result.stdout.slice(result.stdout.lastIndexOf(marker) + marker.length));
+  await fs.writeFile(
+    path.join(outDir, 'kodax-runtime-smoke.json'),
+    `${JSON.stringify(proof, null, 2)}\n`,
+  );
   ok(`KodaX ${KODAX_VERSION} Runtime and constructed-handler Workers execute from packaged asar`);
 }
 
@@ -2101,6 +2123,11 @@ async function main() {
     ok('packaged Partner library matches the built archive');
     await checkPackagedFeishuCliResources(asarPath);
     await checkAsarContents(asarPath);
+    await verifyArtifactSdkPackage({
+      sdkDirectory: path.join(`${asarPath}.unpacked`, 'node_modules', '@kodax-ai', 'kodax'),
+      probeRoot: path.dirname(asarPath),
+    });
+    ok('packaged Artifact SDK exports, worker and exact PNG evidence execute under Node');
     verifyPackagedUpdater({ asarPath });
     ok('packaged updater dependency loads with its CommonJS autoUpdater export');
     checkPackagedSqliteExecutesFromAsar(asarPath);

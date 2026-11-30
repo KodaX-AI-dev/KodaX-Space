@@ -1,0 +1,63 @@
+name: electron-fixture-diagnostics
+
+# Targeted native bootstrap and Runtime fixture verification. This workflow
+# never qualifies the source gate or publishes a release.
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+jobs:
+  mac-runtime:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+      - run: npm ci
+      - run: npm run build:packages
+      - run: node scripts/ensure-sqlite-native.mjs node
+      - run: node scripts/test/warm-kodax-native-artifacts.mjs
+      - name: Verify sandbox, shared Host cleanup, learning and keyboard focus
+        run: >-
+          node --test --test-timeout=300000 --test-force-exit --test-concurrency=1
+          --import ./scripts/test/isolated-credential-profile.mjs --import tsx
+          --test-name-pattern='command containment|shared daemon outer timeout|shares one Coder session|learned|connector cards are horizontal'
+          apps/desktop/electron/test/kodax-runtime-compat.test.ts
+          apps/desktop/electron/test/learning-daemon-integration.test.ts
+          apps/desktop/renderer/src/features/extensions/PartnerLibraryFrame.test.ts
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: npm
+      - run: npm ci
+      - name: Install native test dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends xvfb gnome-keyring libsecret-1-0 fonts-wqy-zenhei
+      - run: npm run build:smoke
+      - name: Verify native metadata, inspector setup and update shutdown
+        run: >-
+          xvfb-run -a npm run e2e:run --
+          tests/e2e/native-notifications.spec.ts
+          tests/e2e/startup-overlay.spec.ts
+          tests/e2e/update-safe-exit.spec.ts
+          tests/e2e/artifact-file-preview.spec.ts
+          --grep='notification settings|boot overlay|update installation|loads and switches local animation'
+          --repeat-each=2 --retries=0 --max-failures=1
+      - name: Verify first Partner frame pointer across eight fresh processes
+        run: >-
+          xvfb-run -a npm run e2e:run -- tests/e2e/partner-bundled.spec.ts
+          --grep='a fresh Space profile' --repeat-each=8 --retries=0 --max-failures=1
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-electron-fixture-diagnostics
+          path: test-results/
+          if-no-files-found: ignore

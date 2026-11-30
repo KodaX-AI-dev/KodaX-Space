@@ -29,7 +29,7 @@ async function launchArtifactSpace(
     });
     await space.page.reload();
     await space.page.waitForLoadState('domcontentloaded');
-    const composer = space.page.locator('textarea').first();
+    const composer = space.page.getByTestId('composer-input');
     await expect(composer).toBeEnabled({ timeout: 10_000 });
     await composer.fill('seed artifact runtime e2e session');
     await composer.press('Enter');
@@ -235,6 +235,42 @@ test('current Artifact payload refreshes when a new version becomes latest', asy
       space.page.locator('select').filter({ has: space.page.locator('option[value="2"]') }),
     ).toHaveValue('2', { timeout: 10_000 });
     await expect(frame.locator('#version-state')).toHaveText('v2', { timeout: 10_000 });
+  } finally {
+    await space.close();
+  }
+});
+
+test('standalone Artifact window renders persisted interactive HTML content', async () => {
+  const { space, sessionId } = await launchArtifactSpace(`artifact-html-standalone-${Date.now()}`);
+  try {
+    const artifact = await invokeArtifactCreate(space, {
+      sessionId,
+      surface: 'code',
+      kind: 'interactive-html',
+      title: 'Standalone HTML',
+      content:
+        '<!doctype html><html><body><main id="standalone-state">standalone-ready</main></body></html>',
+    });
+
+    const opened = space.app.waitForEvent('window');
+    const result = await space.page.evaluate(async (id) => {
+      const bridge = (
+        window as unknown as {
+          kodaxSpace: {
+            invoke: (channel: string, input: unknown) => Promise<InvokeEnvelope<unknown>>;
+          };
+        }
+      ).kodaxSpace;
+      return bridge.invoke('artifact.openWindow', { id });
+    }, artifact.id);
+    expect(result.ok).toBe(true);
+
+    const standalone = await opened;
+    await standalone.waitForLoadState('domcontentloaded');
+    const frame = standalone.frameLocator('iframe[title="Interactive HTML artifact"]');
+    await expect(frame.locator('#standalone-state')).toHaveText('standalone-ready', {
+      timeout: 10_000,
+    });
   } finally {
     await space.close();
   }

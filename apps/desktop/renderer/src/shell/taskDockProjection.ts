@@ -1,6 +1,8 @@
 import type {
   AgentActorTreeSnapshotT,
   SessionEvent,
+  SpaceRuntimeRunPhaseT,
+  SpaceCoderConnectionStateT,
   WorkflowRunT,
 } from '@kodax-space/space-ipc-schema';
 import { summarizeTodoProgress } from '../lib/liveTaskProgress.js';
@@ -45,13 +47,16 @@ export interface TaskDockRunViewModel {
 }
 
 export interface BuildTaskDockRunInput {
+  readonly connectionState?: SpaceCoderConnectionStateT;
   readonly hasProject: boolean;
   readonly hasSession: boolean;
   readonly pendingSend: boolean;
   readonly isStreaming: boolean;
+  readonly runtimePhase?: SpaceRuntimeRunPhaseT;
   readonly todos?: readonly TodoItem[];
   readonly managedStatus?: ManagedTaskStatus;
   readonly actorSnapshot?: AgentActorTreeSnapshotT;
+  readonly rootIteration?: AgentStatusViewModel['iteration'];
   readonly workflowRuns?: readonly WorkflowRunT[];
   readonly events?: readonly SessionEvent[];
   readonly hasPermissionRequest?: boolean;
@@ -61,6 +66,15 @@ export interface BuildTaskDockRunInput {
 
 export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunViewModel {
   const t = input.t ?? defaultTranslate;
+  if (input.connectionState !== undefined && input.connectionState !== 'ready') {
+    const pending =
+      input.connectionState === 'connecting' || input.connectionState === 'reconnecting';
+    return attention(
+      t(pending ? 'runtime.startup.starting' : 'runtime.startup.unavailable'),
+      t('runtime.startup.serviceDescription'),
+      'blocked',
+    );
+  }
   let agentStatuses: readonly AgentStatusViewModel[] | null = null;
   const getAgents = (): readonly AgentStatusViewModel[] => {
     if (agentStatuses === null) {
@@ -68,6 +82,8 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
         input.managedStatus,
         t,
         scopeAgentActorSnapshotToCurrentTurn(input.actorSnapshot, input.events),
+        input.rootIteration,
+        input.runtimePhase,
       );
     }
     return agentStatuses;
@@ -84,6 +100,33 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
     };
   }
 
+  if (input.runtimePhase === 'unknown') {
+    return attention(t('taskDock.runUnconfirmed'), t('bottom.runUnconfirmed'), 'blocked');
+  }
+  if (
+    !input.isStreaming &&
+    !input.pendingSend &&
+    ['interrupted', 'cancelled', 'completed', 'failed'].includes(input.runtimePhase ?? '')
+  ) {
+    const failed = input.runtimePhase === 'failed';
+    const completed = input.runtimePhase === 'completed';
+    return {
+      mode: failed ? 'error' : completed ? 'completed' : 'idle',
+      severity: failed ? 'danger' : completed ? 'success' : 'neutral',
+      headline: t(
+        failed ? 'taskDock.runError' : completed ? 'taskDock.runComplete' : 'taskDock.runStopped',
+      ),
+      detail: t(
+        failed
+          ? 'taskDock.runErrorDetail'
+          : completed
+            ? 'taskDock.runCompleteDetail'
+            : 'taskDock.readyNext',
+      ),
+      metrics: buildMetrics(input, getAgents(), t),
+      primaryTarget: 'run',
+    };
+  }
   if (input.hasPermissionRequest) {
     return attention(t('taskDock.permissionNeeded'), t('taskDock.permissionDetail'), 'permission');
   }

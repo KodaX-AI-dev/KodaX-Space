@@ -12,6 +12,9 @@ import {
   providerIsConfigured,
 } from '../kodax/host.js';
 import { projectStore } from '../projects/store.js';
+import { sessionFlagStore } from '../projects/session-flag-store.js';
+import { SessionOutputTracker, sessionOutputFileStore } from '../projects/session-output-files.js';
+import { settingsStore } from '../settings/store.js';
 
 // v0.1.5: canonProjectRoot 抽到 schema 包共享 util（renderer + main 同一实现），
 // 修 F040/F041 review MED-3 的 normalize 不一致。
@@ -49,7 +52,7 @@ export function assertSessionSendScope(
     );
   }
 }
-import { loadAgentsMd, type AgentsFile } from '../kodax/agents-md-loader.js';
+import { agentsMdEditTargets, loadAgentsMd, type AgentsFile } from '../kodax/agents-md-loader.js';
 import path from 'node:path';
 import { getKodaxDir, getSpaceDataDir } from '../kodax/data-paths.js';
 import {
@@ -61,17 +64,13 @@ import {
 import { isBuiltinId } from '../providers/catalog.js';
 import { providerConfigStore } from '../providers/config.js';
 import {
-  appendPersistedClientNotice,
   loadPersistedConversationHistory,
   loadPersistedSession,
   loadPersistedTranscript,
   sdkTagToSurface,
   type PersistedConversationHistoryData,
 } from '../kodax/session-store.js';
-import {
-  runtimeHostAdapter,
-  type RuntimeConversationHistoryPage,
-} from '../kodax/runtime-host-adapter.js';
+import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import type { RuntimeConversationHistory } from '@kodax-ai/kodax/runtime';
 import { generateKodaxSessionId } from '../kodax/session-id.js';
 import { runtimeProjectionController } from '../kodax/runtime/runtime-projection-controller.js';
@@ -79,7 +78,7 @@ import { runWithCoderAdmission } from '../kodax/coder-runtime-mode-switch.js';
 import { partnerSourceStore } from '../kodax/partner-source-store.js';
 import { parseTaskCompletedBlocks, selectWorkflowBlocks } from './workflow-result-notice.js';
 import { dedupeTranscriptEntries } from './transcript-dedup.js';
-import { limitSessionHistoryWithLocalNotices, pageSessionHistoryItems } from './history-window.js';
+import { limitSessionHistoryWithLocalNotices } from './history-window.js';
 import { resolveRuntimeDefaults } from '../kodax/runtime-defaults.js';
 import { getSessionRuntimeStore } from '../kodax/session-runtime-store.js';
 import { getSkillRegistry } from '../skill/registry.js';
@@ -87,11 +86,8 @@ import { getSpaceExpertCatalog } from '../space-extensions/runtime.js';
 import type { SpaceExpertCatalog } from '../space-extensions/experts.js';
 import type { ManagedSession } from '../kodax/session-adapter.js';
 import { assertSpaceExtensionSender } from './space-extensions.js';
-import { pushToRenderer } from './push.js';
-import {
-  appendSpaceOwnedLocalNotice,
-  getSessionLocalNoticeStore,
-} from '../kodax/session-local-notice-store.js';
+import { observeSessionEvents, pushToRenderer } from './push.js';
+import { getSessionLocalNoticeStore } from '../kodax/session-local-notice-store.js';
 import {
   assertArtifactPathInClipboardSandbox,
   finalizePendingClipboardArtifacts,
@@ -99,8 +95,13 @@ import {
 } from './clipboard.js';
 import { clearSlashGoalForSession } from '../slash/builtin.js';
 import { ensureProviderKeyInjected } from './provider.js';
-import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
+import {
+  buildAttachmentPathOverlay,
+  stripAttachmentPathOverlay,
+} from '../kodax/attachment-path-overlay.js';
 import { issueSessionImageAttachment } from '../window/session-attachment-protocol.js';
+import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
+import { sessionHistoryChannel } from '@kodax-space/space-ipc-schema';
 import type {
   AgentsFileMeta,
   ChannelInput,
@@ -114,6 +115,7 @@ import type {
   SessionHistoryItem,
   SessionMeta,
 } from '@kodax-space/space-ipc-schema';
+import { notAdmitted, SendNotAdmittedError } from '../kodax/send-admission.js';
 
 type ConversationHistoryData = RuntimeConversationHistory | PersistedConversationHistoryData;
 
@@ -159,8 +161,14 @@ export function runIdempotentSessionSend<T>(
     () => {
       record.state = 'settled';
     },
-    () => {
+    (error: unknown) => {
       record.state = 'settled';
+      // Nothing reached the Runtime, so an exact retry must run again rather than replay this.
+      if (
+        error instanceof SendNotAdmittedError &&
+        sessionSendOperations.get(operationId) === record
+      )
+        sessionSendOperations.delete(operationId);
     },
   );
   return result;
@@ -176,43 +184,7 @@ type ConversationTurnBoundary = {
   readonly sourceRevision: string;
 };
 
-interface RuntimeConversationWindow {
-  readonly revision: string;
-  readonly sourceRevision: string;
-  readonly status: RuntimeConversationHistory['status'];
-  readonly issues: RuntimeConversationHistory['issues'];
-  readonly entriesByIndex: Map<number, RuntimeConversationHistory['entries'][number]>;
-  /** Tool results from the immediately newer SDK page that close tool uses in this page. */
-  seamToolResults: Map<string, { readonly content: string; readonly isError: boolean }>;
-  /** Exact turn ends that cross from this SDK page into one or more already-loaded newer pages. */
-  seamTurnBoundaries: Map<number, ConversationTurnBoundary>;
-  /**
-   * Exact final boundary before the first visible user in this page and every already-loaded
-   * newer page. A single visible turn can have a tail spanning more than two SDK pages, while
-   * the resident browsing window intentionally retains only one page at a time.
-   */
-  newerPrefixTurnBoundary?: ConversationTurnBoundary;
-  entryBytes: number;
-  /** True only after advancing to an older SDK page, never for a slice of this same page. */
-  newerSdkPageOmitted: boolean;
-  prefixOmitted: boolean;
-  hasMore: boolean;
-  nextCursor?: string;
-  projectionContinuation?: {
-    readonly cursor: string;
-    readonly endExclusive: number;
-    readonly itemCount: number;
-  };
-}
-
-const RUNTIME_HISTORY_PAGE_LIMIT = 64;
-const MAX_RUNTIME_HISTORY_WINDOWS = 16;
-const MAX_RUNTIME_HISTORY_WINDOW_ENTRIES = 2_000;
-const MAX_RUNTIME_HISTORY_PAGE_BYTES = 32 * 1024 * 1024;
-const MAX_RUNTIME_HISTORY_WINDOW_BYTES = 64 * 1024 * 1024;
-const runtimeConversationWindows = new Map<string, RuntimeConversationWindow>();
 const sessionHistoryOperationTails = new Map<string, Promise<void>>();
-let runtimeProjectionCursorCounter = 0;
 
 /**
  * The Runtime browsing window is mutable presentation state. Keep the complete history handler
@@ -248,34 +220,18 @@ export function resolveSessionHistoryBackend(
   selectedHost: 'runtime' | 'legacy',
   runtimeReady: boolean,
 ): SessionHistoryBackend {
-  if (surface !== 'code' || selectedHost === 'legacy') return 'persisted';
+  if (selectedHost === 'legacy') return 'persisted';
+  void surface;
   return runtimeReady ? 'runtime' : 'runtime-unavailable';
 }
 
-function nextRuntimeProjectionCursor(sessionId: string): string {
-  runtimeProjectionCursorCounter += 1;
-  return `space-projection:${runtimeProjectionCursorCounter}:${sessionId}`;
-}
-
-function rememberRuntimeConversationWindow(
-  sessionId: string,
-  window: RuntimeConversationWindow,
-): void {
-  runtimeConversationWindows.delete(sessionId);
-  runtimeConversationWindows.set(sessionId, window);
-  while (runtimeConversationWindows.size > MAX_RUNTIME_HISTORY_WINDOWS) {
-    const oldest = runtimeConversationWindows.keys().next().value;
-    if (oldest === undefined) break;
-    runtimeConversationWindows.delete(oldest);
-  }
-}
-
-function assertSafePagedHistoryMutation(
-  sessionId: string,
-  historyBoundary: { readonly boundaryId: string; readonly sourceRevision: string } | undefined,
-): void {
+function assertSafePagedHistoryMutation(sessionId: string, hasExactTarget: boolean): void {
   const session = kodaxHost.get(sessionId);
-  if (session?.surface === 'code' && historyBoundary === undefined) {
+  if (
+    session !== undefined &&
+    (session.surface === 'code' || session.provider !== 'mock') &&
+    !hasExactTarget
+  ) {
     throw new Error(
       'An exact persisted history boundary is required for a Runtime-backed Session mutation.',
     );
@@ -413,30 +369,6 @@ export function conversationHistoryAsTranscript(
   };
 }
 
-function runtimeWindowMatchesPage(
-  window: RuntimeConversationWindow,
-  page: RuntimeConversationHistoryPage,
-): boolean {
-  return (
-    window.revision === page.revision &&
-    window.sourceRevision === page.sourceRevision &&
-    window.status === page.status &&
-    window.issues.length === page.issues.length &&
-    window.issues.every((issue, index) => {
-      const candidate = page.issues[index];
-      return (
-        candidate !== undefined &&
-        issue.code === candidate.code &&
-        issue.message === candidate.message &&
-        issue.occurrenceCount === candidate.occurrenceCount &&
-        issue.entryCount === candidate.entryCount &&
-        issue.entryIds.length === candidate.entryIds.length &&
-        issue.entryIds.every((entryId, entryIndex) => entryId === candidate.entryIds[entryIndex])
-      );
-    })
-  );
-}
-
 function conversationHistoryDiagnostic(history: ConversationHistoryData) {
   return {
     status: history.status,
@@ -448,15 +380,6 @@ function conversationHistoryDiagnostic(history: ConversationHistoryData) {
     })),
   };
 }
-
-type RuntimeConversationWindowResult =
-  | {
-      readonly outcome: 'ready';
-      readonly window: RuntimeConversationWindow | null;
-      readonly projectionEndExclusive?: number;
-      readonly projectionItemCount?: number;
-    }
-  | { readonly outcome: 'data_changed' };
 
 interface RuntimePresentationContinuationState {
   projectionContinuation?: {
@@ -579,187 +502,6 @@ export function collectLeadingTurnTailBoundary(
   return boundaryId === undefined ? undefined : { boundaryId, sourceRevision };
 }
 
-function conversationTurnBoundaryBytes(boundary: ConversationTurnBoundary | undefined): number {
-  return boundary === undefined
-    ? 0
-    : Buffer.byteLength(boundary.boundaryId, 'utf8') +
-        Buffer.byteLength(boundary.sourceRevision, 'utf8');
-}
-
-function appendRuntimeConversationPage(
-  window: RuntimeConversationWindow,
-  page: RuntimeConversationHistoryPage,
-): void {
-  if (!runtimeWindowMatchesPage(window, page)) {
-    throw new Error('Conversation history continuation crossed its immutable boundary.');
-  }
-  const currentIndexes = [...window.entriesByIndex.keys()].sort((a, b) => a - b);
-  if (currentIndexes.length > 0 && page.entries.length > 0) {
-    const expectedNewestOlderIndex = currentIndexes[0]! - 1;
-    const actualNewestOlderIndex = page.entries[page.entries.length - 1]!.index;
-    if (actualNewestOlderIndex !== expectedNewestOlderIndex) {
-      throw new Error('Conversation history continuation is not contiguous with the loaded tail.');
-    }
-  }
-  const pageBytes = page.entries.reduce(
-    (total, indexed) => total + Buffer.byteLength(JSON.stringify(indexed.entry), 'utf8'),
-    0,
-  );
-  if (
-    page.entries.length > MAX_RUNTIME_HISTORY_WINDOW_ENTRIES ||
-    pageBytes > MAX_RUNTIME_HISTORY_PAGE_BYTES
-  ) {
-    throw new Error('Conversation history page exceeds the bounded resident window.');
-  }
-  const seamToolResults = collectCrossPageToolResults(
-    page.entries.map(({ entry }) => entry.message),
-    [...window.entriesByIndex.values()].map((entry) => entry.message),
-  );
-  const newerEntries = [...window.entriesByIndex.entries()]
-    .sort(([left], [right]) => left - right)
-    .map(([index, entry]) => ({ index, entry }));
-  const continuedNewerPrefixBoundary = window.newerPrefixTurnBoundary;
-  const seamTurnBoundaries = collectCrossPageTurnBoundaries(
-    page.entries,
-    newerEntries,
-    window.sourceRevision,
-    continuedNewerPrefixBoundary,
-  );
-  const newerPrefixTurnBoundary = collectLeadingTurnTailBoundary(
-    page.entries,
-    window.sourceRevision,
-    continuedNewerPrefixBoundary,
-  );
-  const seamToolResultBytes = [...seamToolResults.entries()].reduce(
-    (total, [id, result]) =>
-      total + Buffer.byteLength(id, 'utf8') + Buffer.byteLength(result.content, 'utf8') + 1,
-    0,
-  );
-  const seamTurnBoundaryBytes = [...seamTurnBoundaries.values()].reduce(
-    (total, boundary) => total + conversationTurnBoundaryBytes(boundary),
-    0,
-  );
-  const seamBytes =
-    seamToolResultBytes +
-    seamTurnBoundaryBytes +
-    conversationTurnBoundaryBytes(newerPrefixTurnBoundary);
-  if (pageBytes + seamBytes > MAX_RUNTIME_HISTORY_WINDOW_BYTES) {
-    throw new Error('Conversation history page seam exceeds the bounded resident window.');
-  }
-  if (window.entriesByIndex.size > 0) {
-    // Each SDK continuation becomes its own bounded browsing window. Keeping page generations
-    // separate avoids retaining an ever-growing prefix and gives renderer navigation an explicit
-    // no-overlap boundary instead of silently evicting arbitrary accumulated rows.
-    window.entriesByIndex.clear();
-    window.entryBytes = 0;
-    window.newerSdkPageOmitted = true;
-  }
-  window.projectionContinuation = undefined;
-  window.seamToolResults = seamToolResults;
-  window.seamTurnBoundaries = seamTurnBoundaries;
-  if (newerPrefixTurnBoundary === undefined) delete window.newerPrefixTurnBoundary;
-  else window.newerPrefixTurnBoundary = newerPrefixTurnBoundary;
-  for (const indexed of page.entries) {
-    if (window.entriesByIndex.has(indexed.index)) {
-      throw new Error(`Conversation history continuation repeated index ${indexed.index}.`);
-    }
-    window.entriesByIndex.set(indexed.index, indexed.entry);
-  }
-  window.entryBytes += pageBytes + seamBytes;
-  window.prefixOmitted = page.hasMore;
-  window.hasMore = page.hasMore;
-  window.nextCursor = window.hasMore ? page.nextCursor : undefined;
-}
-
-async function loadRuntimeConversationWindow(input: {
-  readonly sessionId: string;
-  readonly cursor?: string;
-  readonly revision?: string;
-  readonly sourceRevision?: string;
-}): Promise<RuntimeConversationWindowResult> {
-  const isContinuation = input.cursor !== undefined;
-  let window = runtimeConversationWindows.get(input.sessionId);
-  if (isContinuation) {
-    if (
-      window === undefined ||
-      input.revision !== window.revision ||
-      input.sourceRevision !== window.sourceRevision
-    ) {
-      return { outcome: 'data_changed' };
-    }
-    const presentationContinuation = consumeRuntimePresentationContinuation(window, input.cursor);
-    if (presentationContinuation !== null) {
-      rememberRuntimeConversationWindow(input.sessionId, window);
-      return {
-        outcome: 'ready',
-        window,
-        projectionEndExclusive: presentationContinuation.endExclusive,
-        projectionItemCount: presentationContinuation.itemCount,
-      };
-    }
-    if (window.nextCursor !== input.cursor) {
-      return { outcome: 'data_changed' };
-    }
-  } else {
-    runtimeConversationWindows.delete(input.sessionId);
-    window = undefined;
-  }
-
-  const result = await runtimeHostAdapter.conversationHistoryPage({
-    sessionId: input.sessionId,
-    ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
-    ...(window !== undefined
-      ? { revision: window.revision, sourceRevision: window.sourceRevision }
-      : {}),
-    limit: RUNTIME_HISTORY_PAGE_LIMIT,
-  });
-  if (result.outcome === 'data_changed') {
-    runtimeConversationWindows.delete(input.sessionId);
-    return result;
-  }
-  const page = result.page;
-  if (page === null) {
-    runtimeConversationWindows.delete(input.sessionId);
-    return { outcome: 'ready', window: null };
-  }
-  if (window === undefined) {
-    const pageBytes = page.entries.reduce(
-      (total, indexed) => total + Buffer.byteLength(JSON.stringify(indexed.entry), 'utf8'),
-      0,
-    );
-    if (
-      page.entries.length > MAX_RUNTIME_HISTORY_WINDOW_ENTRIES ||
-      pageBytes > MAX_RUNTIME_HISTORY_PAGE_BYTES
-    ) {
-      throw new Error('Conversation history page exceeds the bounded resident window.');
-    }
-    const newerPrefixTurnBoundary = collectLeadingTurnTailBoundary(
-      page.entries,
-      page.sourceRevision,
-    );
-    window = {
-      revision: page.revision,
-      sourceRevision: page.sourceRevision,
-      status: page.status,
-      issues: page.issues,
-      entriesByIndex: new Map(),
-      seamToolResults: new Map(),
-      seamTurnBoundaries: new Map(),
-      ...(newerPrefixTurnBoundary !== undefined ? { newerPrefixTurnBoundary } : {}),
-      entryBytes: pageBytes + conversationTurnBoundaryBytes(newerPrefixTurnBoundary),
-      newerSdkPageOmitted: false,
-      prefixOmitted: page.hasMore,
-      hasMore: page.hasMore,
-      ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
-    };
-    for (const indexed of page.entries) window.entriesByIndex.set(indexed.index, indexed.entry);
-  } else {
-    appendRuntimeConversationPage(window, page);
-  }
-  rememberRuntimeConversationWindow(input.sessionId, window);
-  return { outcome: 'ready', window };
-}
-
 export function resolveHistoricalRuntimeIdentity(input: {
   readonly persisted?: { readonly provider?: string; readonly model?: string };
   readonly fallbackProvider: string;
@@ -798,6 +540,8 @@ export interface SessionDeleteOperations {
   readonly clearGoal: (sessionId: string) => void;
   readonly deleteRuntime: (sessionId: string) => Promise<void>;
   readonly deleteLocalNotices: (sessionId: string) => Promise<void>;
+  readonly deleteFlags: (sessionId: string) => Promise<void>;
+  readonly deleteOutputFiles: (sessionId: string) => Promise<void>;
 }
 
 export async function deleteSessionForIpc(
@@ -807,6 +551,8 @@ export async function deleteSessionForIpc(
     clearGoal: clearSlashGoalForSession,
     deleteRuntime: (id) => getSessionRuntimeStore().delete(id),
     deleteLocalNotices: (id) => getSessionLocalNoticeStore().delete(id),
+    deleteFlags: (id) => sessionFlagStore.remove(id),
+    deleteOutputFiles: (id) => sessionOutputFileStore.remove(id),
   },
 ): Promise<{ deleted: boolean; reason?: 'session_running' }> {
   const deleted = await operations.deleteSession(sessionId);
@@ -814,6 +560,8 @@ export async function deleteSessionForIpc(
   operations.clearGoal(sessionId);
   await operations.deleteRuntime(sessionId);
   await operations.deleteLocalNotices(sessionId);
+  await operations.deleteFlags(sessionId);
+  await operations.deleteOutputFiles(sessionId);
   return { deleted: true };
 }
 
@@ -876,8 +624,7 @@ async function validateInputArtifactsForSession(
   }
 }
 
-// FEATURE_034 reviewer MEDIUM-2: 编译期保证 loader 的 AgentsFile 与 schema 的 AgentsFileMeta
-// 结构一致——加字段、改 scope enum 等都会立即编译报错，不让 schema/loader 漂移。
+// Keep SDK source fields compatible with IPC; Main adds optional edit-target metadata.
 // (双向 assignability：a→b 和 b→a 都必须成立，等同于结构等价。)
 // 用 export 让 tsc noUnusedLocals 不报错（type-only export 不影响 runtime）
 export type _AssertAgentsFileShapeEqual = AgentsFile extends AgentsFileMeta
@@ -930,18 +677,73 @@ async function ensureCustomProviderRegistered(providerId: string): Promise<void>
   await registerKodaxCustomProviders(providerConfigStore.listCustom());
 }
 
+/** Writes one exact allowed AGENTS.md path atomically; never infers a path from SDK scope. */
+export async function saveAgentsMdForIpc(
+  input: ChannelInput<'session.agentsMd.save'>,
+  kodaxGlobalDir = getKodaxDir(),
+): Promise<ChannelOutput<'session.agentsMd.save'>> {
+  const session = kodaxHost.get(input.sessionId);
+  if (!session) {
+    throw new Error(`session not found: ${input.sessionId}`);
+  }
+  const fs = await import('node:fs/promises');
+  const path = await import('node:path');
+  const crypto = await import('node:crypto');
+
+  const allowed = Object.values(agentsMdEditTargets(session.projectRoot, kodaxGlobalDir));
+  const targetPath = allowed.find((candidate) => candidate === path.resolve(input.path));
+  if (targetPath === undefined) {
+    throw new Error(`AGENTS.md path is not editable: ${input.path}`);
+  }
+  // ~/.kodax 与 <project>/.kodax 可能尚不存在；失败留给下面写入时统一报错
+  await fs.mkdir(path.dirname(targetPath), { mode: 0o700, recursive: true }).catch(() => {});
+
+  // 原子写: 同目录 tmp 文件 → rename。tmp 名带随机后缀防并发覆盖。
+  const tmpSuffix = crypto.randomBytes(4).toString('hex');
+  const tmpPath = `${targetPath}.tmp-${tmpSuffix}`;
+  try {
+    await fs.writeFile(tmpPath, input.content, { mode: 0o600 });
+    await fs.rename(tmpPath, targetPath);
+  } catch (err) {
+    // 清理 tmp (best-effort, 不影响 error 抛出)
+    await fs.unlink(tmpPath).catch(() => {});
+    throw new Error(
+      `failed to write AGENTS.md: ${err instanceof Error ? err.message : String(err)}`,
+    );
+  }
+
+  return { ok: true, path: targetPath };
+}
+
 export async function forkSessionForIpc(
   input: ChannelInput<'session.fork'>,
 ): Promise<ChannelOutput<'session.fork'>> {
   if (!kodaxHost.get(input.sessionId)) {
     await kodaxHost.tryResume(input.sessionId);
   }
-  assertSafePagedHistoryMutation(input.sessionId, input.historyBoundary);
+  assertSafePagedHistoryMutation(
+    input.sessionId,
+    input.historyBoundary !== undefined || input.turn !== undefined,
+  );
   const result = await kodaxHost.fork(
     input.sessionId,
     input.forkPointTurnIdx,
     input.historyBoundary,
+    input.turn,
   );
+  if (!result) {
+    throw new Error(`session not found: ${input.sessionId}`);
+  }
+  return result;
+}
+
+export async function recoverSessionForIpc(
+  input: ChannelInput<'session.recover'>,
+): Promise<ChannelOutput<'session.recover'>> {
+  if (!kodaxHost.get(input.sessionId)) {
+    await kodaxHost.tryResume(input.sessionId);
+  }
+  const result = await kodaxHost.recover(input.sessionId);
   if (!result) {
     throw new Error(`session not found: ${input.sessionId}`);
   }
@@ -954,11 +756,15 @@ export async function rewindSessionForIpc(
   if (!kodaxHost.get(input.sessionId)) {
     await kodaxHost.tryResume(input.sessionId);
   }
-  assertSafePagedHistoryMutation(input.sessionId, input.historyBoundary);
+  assertSafePagedHistoryMutation(
+    input.sessionId,
+    input.historyBoundary !== undefined || input.confirmedTurn !== undefined,
+  );
   const result = await kodaxHost.rewind(
     input.sessionId,
     input.rewindPastTurnIdx,
     input.historyBoundary,
+    input.confirmedTurn,
   );
   await truncateLocalNoticesAfterSuccessfulRewind(input, result);
   return result;
@@ -1011,16 +817,22 @@ export async function createSessionForIpc(
         agentMode: input.agentMode,
       },
     });
+    const defaultWorkMode =
+      input.surface !== 'partner' && !input.ephemeral
+        ? (await settingsStore.load()).runtimeDefaults?.workMode
+        : undefined;
     const allocatedSessionId =
-      (input.surface ?? 'code') === 'code' &&
       input.provider !== 'mock' &&
       process.env.KODAX_FORCE_MOCK !== '1' &&
       runtimeHostAdapter.isRuntimeSelected()
-        ? await runtimeHostAdapter.createSession({
-            projectRoot,
-            surface: 'code',
-            ephemeral: input.ephemeral ?? false,
-          })
+        ? await runtimeHostAdapter.createSession(
+            {
+              projectRoot,
+              surface: input.surface ?? 'code',
+              ephemeral: input.ephemeral ?? false,
+            },
+            defaultWorkMode,
+          )
         : await generateKodaxSessionId();
     const { sessionId, createdAt } = kodaxHost.createSession({
       sessionId: allocatedSessionId,
@@ -1345,6 +1157,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     runIdempotentSessionSend(input.operationId, JSON.stringify(input), async () => {
       const existingSession = kodaxHost.get(input.sessionId);
       const releaseModeSwitchAdmission = options.beginCoderAdmission?.() ?? (() => undefined);
+      let admissionStarted = false;
       try {
         let session = existingSession;
         if (!session) {
@@ -1405,6 +1218,16 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
         }
         await ensureProviderKeyInjected(session.provider);
         await validateInputArtifactsForSession(input.artifacts, session);
+        if (
+          input.artifacts?.some((artifact) => artifact.kind === 'image') &&
+          (await (
+            await import('../providers/model-images.js')
+          ).readModelImageSupport(session.provider, session.model)) === 'none'
+        ) {
+          throw new Error(
+            'The selected model does not support image input. Choose an image-capable model or remove the unsent images.',
+          );
+        }
         const preparedArtifacts =
           input.artifacts && input.artifacts.length > 0
             ? await prepareClipboardArtifactsForSend(input.sessionId, input.artifacts)
@@ -1413,6 +1236,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
         const promptOverlay = [input.partnerPromptOverlay, attachmentPathOverlay]
           .filter((part): part is string => part !== undefined)
           .join('\n\n');
+        admissionStarted = true;
         const result = await session.send(input.prompt, preparedArtifacts, {
           queueMode: input.queueMode,
           ...(promptOverlay ? { promptOverlay } : {}),
@@ -1457,6 +1281,9 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
           ...(result.runId !== undefined ? { runId: result.runId } : {}),
           ...(attachments !== undefined ? { attachments } : {}),
         };
+      } catch (error: unknown) {
+        // Checks before session.send() submit nothing; session.send() tags its own early failures.
+        throw admissionStarted ? error : notAdmitted(error);
       } finally {
         releaseModeSwitchAdmission();
       }
@@ -1479,6 +1306,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   //     （比如 session 存了 /Users/foo/proj，renderer 传 /Users/foo/proj/ 应该匹配）
   // Read-only hydration deliberately stays outside executable Coder admission. Navigation must
   // not delay a mode switch or complete exit after all real work has stopped.
+  const SESSION_LIST_SCAN_LIMIT = 50_000;
   registerChannel('session.list', async (input) => {
     // reviewer MEDIUM-3: projectFilter 必须在传给 listMerged 前 normalize，
     // 让 SDK 层和 IPC 层比较同一形态（避免 Windows 路径 / 大小写 / trailing
@@ -1494,10 +1322,12 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     // 比较兜底）。
     // F045: surface 过滤透传给 host.listMerged（在合并 in-flight ∪ persisted 后统一 filter）。
     // 不传 = 全部（含历史无 tag 的，向后兼容）。Coder = surface!=='partner'，Partner = 'partner'。
+    // F149: sessionIds 按 id 取（置顶任务可能在最近窗口外），扫描到 schema 上限再过滤。
+    const wantedIds = input?.sessionIds === undefined ? undefined : new Set(input.sessionIds);
     const merged = await kodaxHost.listMerged({
       projectRoot: projectFilter,
       surface: input?.surface,
-      limit: input?.limit,
+      limit: wantedIds === undefined ? input?.limit : SESSION_LIST_SCAN_LIMIT,
     });
 
     // Persisted session 没有真运行时设置——磁盘上只 SDK lineage + gitRoot。先准备一份
@@ -1524,16 +1354,22 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
       const defaultId = providerConfigStore.getDefaultProviderId();
       if (defaultId) persistedProviderFallback = defaultId;
     }
-    // Runtime profile owns the latest known run boundary. Older SDK SessionSummary only
-    // exposes createdAt, so use the profile to recover persisted Coder session activity.
+    // SDK summaries own genuine message time; retain Runtime activity for live work
+    // and older summaries that only expose creation time.
     // The renderer repeats this overlay because session.list can race Runtime startup.
+    const runtimeProfile = runtimeProjectionController.profileSnapshot();
     const runtimeSessions = new Map(
-      runtimeProjectionController
-        .profileSnapshot()
-        .sessions.map((session) => [session.sessionId, session] as const),
+      runtimeProfile.sessions.map((session) => [session.sessionId, session] as const),
+    );
+    const runtimeActivity = new Map(
+      runtimeProfile.sessionActivity?.map((activity) => [
+        activity.sessionId,
+        activity.lastActivityAt,
+      ]),
     );
     const withTs = merged
       .filter((m) => {
+        if (wantedIds !== undefined && !wantedIds.has(m.sessionId)) return false;
         if (projectFilter === undefined) return true;
         if (m.kind === 'in-flight') {
           return canonProjectRoot(m.projectRoot) === projectFilter;
@@ -1546,24 +1382,36 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
         return canonProjectRoot(m.projectRoot) === projectFilter;
       })
       .map((m) => {
+        const runtimeSession = runtimeSessions.get(m.sessionId);
+        const runtimeActivityAt = runtimeActivity.get(m.sessionId) ?? 0;
+        const messageAt = m.lastMessageAt !== undefined ? Date.parse(m.lastMessageAt) : NaN;
+        const lastMessageAt =
+          Number.isFinite(messageAt) && messageAt >= 0
+            ? Math.max(messageAt, runtimeSession?.lastMessageAt ?? 0)
+            : runtimeSession?.lastMessageAt;
         if (m.kind === 'in-flight') {
+          const lastActivityAt =
+            lastMessageAt ??
+            Math.max(m.lastActivityAt, runtimeSession?.lastActivityAt ?? 0, runtimeActivityAt);
           return {
             item: m,
             createdAt: m.createdAt,
-            lastActivityAt: m.lastActivityAt,
-            sortKey: m.lastActivityAt,
+            lastActivityAt,
+            lastMessageAt,
+            sortKey: lastActivityAt,
           };
         }
-        const runtimeSession = m.surface === 'code' ? runtimeSessions.get(m.sessionId) : undefined;
         const parsedCreatedAt = m.createdAt !== undefined ? Date.parse(m.createdAt) : 0;
         const sdkCreatedAt = Number.isFinite(parsedCreatedAt) ? parsedCreatedAt : 0;
         const createdAt = sdkCreatedAt > 0 ? sdkCreatedAt : (runtimeSession?.createdAt ?? 0);
-        const lastActivityAt = Math.max(createdAt, runtimeSession?.lastActivityAt ?? 0);
-        return { item: m, createdAt, lastActivityAt, sortKey: lastActivityAt };
+        const lastActivityAt =
+          lastMessageAt ??
+          Math.max(createdAt, runtimeSession?.lastActivityAt ?? 0, runtimeActivityAt);
+        return { item: m, createdAt, lastActivityAt, lastMessageAt, sortKey: lastActivityAt };
       })
       .sort((a, b) => b.sortKey - a.sortKey);
     const sessions: SessionMeta[] = await Promise.all(
-      withTs.map(async ({ item, createdAt, lastActivityAt }) => {
+      withTs.map(async ({ item, createdAt, lastActivityAt, lastMessageAt }) => {
         if (item.kind === 'in-flight') {
           // in-flight 没有 msgCount 字段（ManagedSession 不跟用户消息计数），dashboard
           // 用 sessions[].msgCount ?? userMessagesBuffer.length 双源 fallback。
@@ -1583,7 +1431,8 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
               : {}),
             title: item.title,
             createdAt: item.createdAt,
-            lastActivityAt: item.lastActivityAt,
+            lastActivityAt,
+            ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
             parentSessionId: item.parentSessionId,
             forkPointTurnIdx: item.forkPointTurnIdx,
             model: item.model,
@@ -1637,6 +1486,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
           title: item.title,
           createdAt,
           lastActivityAt,
+          ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
           msgCount: item.msgCount,
           model: identity.model,
           runtimeMetadataSource: identity.runtimeMetadataSource,
@@ -1650,6 +1500,26 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   registerChannel('session.delete', (input) =>
     runWithCoderAdmission(options, () => deleteSessionForIpc(input.sessionId)),
   );
+
+  // F149: 任务置顶 / 归档标记——Space 自己的侧栏状态，不触碰会话本身，故不走 Coder admission。
+  registerChannel('session.flags.list', async () => ({ flags: await sessionFlagStore.list() }));
+  registerChannel('session.flags.set', async (input) => ({
+    flags: await sessionFlagStore.set(input.sessionId, input),
+  }));
+
+  // F151: files the Session's Runs created or changed, for the Results view. Read-only.
+  registerChannel('session.outputFiles.list', (input) =>
+    sessionOutputFileStore.list(input.sessionId),
+  );
+  const outputTracker = new SessionOutputTracker({
+    resolveProjectRoot: (id) => {
+      const session = kodaxHost.get(id);
+      return session && session.surface !== 'partner' ? session.projectRoot : null;
+    },
+    store: sessionOutputFileStore,
+    notify: (sessionId) => pushToRenderer('session.outputFiles.changed', { sessionId }),
+  });
+  observeSessionEvents((event) => void outputTracker.observe(event));
 
   // session.setTitle
   registerChannel('session.setTitle', (input) =>
@@ -1701,6 +1571,10 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     }),
   );
 
+  registerChannel('session.setWorkMode', (input) =>
+    runWithCoderAdmission(options, () => runtimeHostAdapter.updateWorkMode(input)),
+  );
+
   // session.setAgentMode — 切 KodaX agent 形态 (AMA / SA)。
   // AMA = 多 agent 协作（KodaX 默认）；SA = 单 agent 降级路径，接口并发受限时使用。
   // 切换不重启 in-flight session，下一条 prompt 走新形态。
@@ -1719,6 +1593,12 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   // SDK loadSession 重放是 v0.1.7+ 优化）。
   registerChannel('session.fork', (input) =>
     runWithCoderAdmission(options, () => forkSessionForIpc(input)),
+  );
+
+  // session.recover — SDK rc.5 failureDetail.historyRejected 的恢复入口：
+  // Runtime 从源会话的确定性摘要派生新会话（不调用模型），源会话不变。
+  registerChannel('session.recover', (input) =>
+    runWithCoderAdmission(options, () => recoverSessionForIpc(input)),
   );
 
   // session.rewind — FEATURE_038 (持久化)
@@ -1740,57 +1620,20 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     if (!session) {
       throw new Error(`session not found: ${input.sessionId}`);
     }
-    const files = await loadAgentsMd({ projectRoot: session.projectRoot });
-    return { files };
+    const kodaxGlobalDir = getKodaxDir();
+    const files = await loadAgentsMd({ projectRoot: session.projectRoot, kodaxGlobalDir });
+    return { files, targets: agentsMdEditTargets(session.projectRoot, kodaxGlobalDir) };
   });
 
   // session.agentsMd.save — REPL /memory inline edit 等价
   //
   // 安全设计:
-  //   - scope 闭集 ['global', 'project'] -- renderer 不能传任意 path
-  //   - target path 在 main 端计算 (~/.kodax/AGENTS.md / <session.projectRoot>/AGENTS.md),
-  //     从 host.get(sessionId).projectRoot 拿,renderer 永远拿不到任意路径写权
+  //   - renderer 传精确路径，但只能是 agentsMdEditTargets 的三个 AGENTS.md 之一；
+  //     SDK scope 是优先级而非位置，按 scope 推路径会覆盖另一个文件
   //   - 原子写: tmp 文件 → fs.rename,避免半写状态被 SDK loadAgentsFiles 读到
   //   - 文件权限 0o600 (与 ~/.kodax/auto-rules.jsonc 等 sensitive config 一致)
   //   - content 256KB schema 上限已经在 envelope 校验
-  registerChannel('session.agentsMd.save', async (input) => {
-    const session = kodaxHost.get(input.sessionId);
-    if (!session) {
-      throw new Error(`session not found: ${input.sessionId}`);
-    }
-    const fs = await import('node:fs/promises');
-    const path = await import('node:path');
-    const crypto = await import('node:crypto');
-
-    let targetPath: string;
-    if (input.scope === 'global') {
-      // OC-12 测试模式下走 tmpdir/kodax-test-<id>
-      const globalDir = getKodaxDir();
-      await fs.mkdir(globalDir, { mode: 0o700, recursive: true }).catch(() => {
-        /* mkdir 失败 (磁盘满 / 权限) 走下面写入时再失败,统一错误处理 */
-      });
-      targetPath = path.join(globalDir, 'AGENTS.md');
-    } else {
-      // 'project'
-      targetPath = path.join(session.projectRoot, 'AGENTS.md');
-    }
-
-    // 原子写: 同目录 tmp 文件 → rename。tmp 名带随机后缀防并发覆盖。
-    const tmpSuffix = crypto.randomBytes(4).toString('hex');
-    const tmpPath = `${targetPath}.tmp-${tmpSuffix}`;
-    try {
-      await fs.writeFile(tmpPath, input.content, { mode: 0o600 });
-      await fs.rename(tmpPath, targetPath);
-    } catch (err) {
-      // 清理 tmp (best-effort, 不影响 error 抛出)
-      await fs.unlink(tmpPath).catch(() => {});
-      throw new Error(
-        `failed to write AGENTS.md: ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
-
-    return { ok: true, path: targetPath };
-  });
+  registerChannel('session.agentsMd.save', (input) => saveAgentsMdForIpc(input));
 
   // session.listRunning — FEATURE_125 Team Mode peer 列表
   //
@@ -1830,30 +1673,9 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   // tool_call item,result 字段缺失 → renderer 会渲染为 "running" 状态卡片。
   registerChannel('session.localNotice.append', (input) =>
     runWithCoderAdmission(options, async () => {
-      const payload: Record<string, string> = { id: input.notice.id };
-      if (input.notice.variant !== undefined) payload.variant = input.notice.variant;
-      const liveSession = kodaxHost.get(input.sessionId);
-      const surface =
-        liveSession?.surface ??
-        sdkTagToSurface((await loadPersistedSession(input.sessionId))?.tag) ??
-        'code';
-      const usesRuntimeConversation = surface === 'code' && runtimeHostAdapter.hasReadyRuntime();
-      await appendSpaceOwnedLocalNotice(input.sessionId, input.notice, async () => {
-        if (usesRuntimeConversation) {
-          await runtimeHostAdapter.appendNotice({
-            sessionId: input.sessionId,
-            source: 'space-local-notice',
-            content: input.notice.content,
-          });
-        } else {
-          await appendPersistedClientNotice(input.sessionId, {
-            source: 'space-local-notice',
-            content: input.notice.content,
-            timestamp: isoTimestampFromSentAt(input.notice.sentAt),
-            payload,
-          });
-        }
-      });
+      // The durable Space receipt is the single owner. Host appendNotice also publishes a
+      // display item, so writing an audit copy there duplicates commands in the conversation.
+      await getSessionLocalNoticeStore().append(input.sessionId, input.notice);
       return { ok: true };
     }),
   );
@@ -1906,24 +1728,8 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
         'code';
       let data;
       let usesConversationProjection = false;
-      let runtimeWindowForResponse: RuntimeConversationWindow | undefined;
-      let runtimeProjectionEndExclusive: number | undefined;
-      let runtimeProjectionItemCount: number | undefined;
       let conversationDiagnosticValue: ReturnType<typeof conversationHistoryDiagnostic> | undefined;
-      let conversationPageValue:
-        | {
-            readonly outcome: 'ready';
-            readonly revision: string;
-            readonly sourceRevision: string;
-            readonly hasMore: boolean;
-            readonly nextCursor?: string;
-            readonly windowMode: 'replace' | 'prepend';
-            readonly hasNewer: boolean;
-          }
-        | { readonly outcome: 'data_changed' }
-        | { readonly outcome: 'runtime_unavailable' }
-        | undefined;
-      let omittedConversationEntries = 0;
+      const omittedConversationEntries = 0;
       const historyBackend = resolveSessionHistoryBackend(
         surface,
         runtimeHostAdapter.selectedHost(),
@@ -1936,39 +1742,62 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
         return withLocalNotices([], undefined, { outcome: 'runtime_unavailable' });
       }
       if (historyBackend === 'runtime') {
-        const result = await loadRuntimeConversationWindow(input);
-        if (result.outcome === 'data_changed') {
+        const startedAt = performance.now();
+        const result = await runtimeHostAdapter.readProductHistory(
+          input.sessionId,
+          input.cursor,
+          input.around,
+        );
+        if (result.outcome === 'data_changed') return withLocalNotices([], undefined, result);
+        const page = result.page;
+        if (page === null) return withLocalNotices([]);
+        if (
+          (input.revision && input.revision !== page.revision) ||
+          (input.sourceRevision && input.sourceRevision !== page.sourceRevision)
+        ) {
           return withLocalNotices([], undefined, { outcome: 'data_changed' });
         }
-        if (result.window === null) return withLocalNotices([]);
-        const window = result.window;
-        runtimeWindowForResponse = window;
-        runtimeProjectionEndExclusive = result.projectionEndExclusive;
-        runtimeProjectionItemCount = result.projectionItemCount;
-        const boundaryEntries: IndexedConversationEntry[] = [...window.entriesByIndex.entries()]
-          .sort(([left], [right]) => left - right)
-          .map(([index, entry]) => ({ index, entry }));
-        const conversation: RuntimeConversationHistory = {
-          revision: window.revision,
-          sourceRevision: window.sourceRevision,
-          status: window.status,
-          issues: window.issues,
-          entries: boundaryEntries.map(({ entry }) => entry),
-        };
-        data = conversationHistoryAsTranscript(
-          conversation,
-          boundaryEntries,
-          boundaryEntries,
-          !window.newerSdkPageOmitted,
-          window.seamTurnBoundaries,
-        );
-        // The response is one complete bounded browsing window, not an incremental fragment.
-        // SDK pages and Space's bounded projection slices both replace the renderer window so
-        // older navigation never accumulates the complete transcript in renderer memory.
-        conversationDiagnosticValue = conversationHistoryDiagnostic(conversation);
-        omittedConversationEntries = window.prefixOmitted ? (boundaryEntries[0]?.index ?? 0) : 0;
-        usesConversationProjection = true;
-      } else {
+        const output = sessionHistoryChannel.output.parse({
+          sessionId: input.sessionId,
+          requestId: input.requestId,
+          items: limitSessionHistoryWithLocalNotices(
+            [],
+            await getSessionLocalNoticeStore().list(input.sessionId),
+          ),
+          productItems: page.items,
+          productOversized: [...page.oversized],
+          conversation: {
+            status: page.status,
+            sourceRevision: page.sourceRevision,
+            issues: page.issues.map(({ code, occurrenceCount, entryCount }) => ({
+              code,
+              occurrenceCount,
+              entryCount,
+            })),
+          },
+          page: {
+            outcome: 'ready' as const,
+            revision: page.revision,
+            sourceRevision: page.sourceRevision,
+            hasMore: page.nextCursor !== undefined,
+            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+            ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
+            ...(page.locatedBoundaryId ? { locatedBoundaryId: page.locatedBoundaryId } : {}),
+            windowMode: 'replace' as const,
+            // productHistoryLocation v2 supplies newerCursor exactly when a newer page exists.
+            hasNewer: page.newerCursor !== undefined,
+          },
+        });
+        // F144 baseline: main-side share of the renderer's history IPC round trip.
+        getDiagnosticsLogger()?.debug('session-history', 'handler', undefined, {
+          items: page.items.length,
+          handlerMs: Math.round(performance.now() - startedAt),
+        });
+        return output;
+      }
+      /* Legacy persisted/Partner projection below; shared Coder display uses SDK items above. */
+      {
+        if (input.around !== undefined) return withLocalNotices([]);
         if (input.cursor !== undefined) {
           return withLocalNotices([], undefined, { outcome: 'data_changed' });
         }
@@ -1990,9 +1819,6 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
       // 第一步: 走一遍消息收集 toolId → result 映射 (tool_result 永远在 tool_use 之后,
       // 但同一 message 里也可能有多个 tool_use,先扫一遍简化处理)
       const toolResults = new Map<string, { content: string; isError: boolean }>();
-      for (const [toolId, result] of runtimeWindowForResponse?.seamToolResults ?? []) {
-        toolResults.set(toolId, result);
-      }
       for (const msg of data.messages) {
         if (!Array.isArray(msg.content)) continue;
         for (const block of msg.content) {
@@ -2328,53 +2154,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
           omittedItems: Math.max(1, omittedConversationEntries),
         });
       }
-      if (runtimeWindowForResponse !== undefined) {
-        const window = runtimeWindowForResponse;
-        if (
-          runtimeProjectionItemCount !== undefined &&
-          runtimeProjectionItemCount !== items.length
-        ) {
-          runtimeConversationWindows.delete(input.sessionId);
-          return withLocalNotices([], undefined, { outcome: 'data_changed' });
-        }
-        const projectionPage = pageSessionHistoryItems(
-          items,
-          runtimeProjectionEndExclusive ?? items.length,
-        );
-        let nextCursor = window.nextCursor;
-        if (projectionPage.nextEndExclusive !== undefined) {
-          nextCursor = nextRuntimeProjectionCursor(input.sessionId);
-          window.projectionContinuation = {
-            cursor: nextCursor,
-            endExclusive: projectionPage.nextEndExclusive,
-            itemCount: items.length,
-          };
-        } else {
-          window.projectionContinuation = undefined;
-        }
-        rememberRuntimeConversationWindow(input.sessionId, window);
-        conversationPageValue = {
-          outcome: 'ready',
-          revision: window.revision,
-          sourceRevision: window.sourceRevision,
-          hasMore: nextCursor !== undefined,
-          // The newest request installs one bounded tail. Every cursor continuation is an older,
-          // non-overlapping slice and therefore extends the already loaded transcript upward.
-          // This is a presentation contract only; Runtime canonical order and cursors remain the
-          // authority for which records belong to each page.
-          windowMode: input.cursor === undefined ? 'replace' : 'prepend',
-          // A prepended response is older in isolation, but the renderer still owns the newest
-          // page it is extending. It therefore does not need replacement-window navigation.
-          hasNewer: input.cursor === undefined ? window.newerSdkPageOmitted : false,
-          ...(nextCursor !== undefined ? { nextCursor } : {}),
-        };
-        return withLocalNotices(
-          projectionPage.items,
-          conversationDiagnosticValue,
-          conversationPageValue,
-        );
-      }
-      return withLocalNotices(items, conversationDiagnosticValue, conversationPageValue);
+      return withLocalNotices(items, conversationDiagnosticValue);
     }),
   );
 }
@@ -2384,11 +2164,6 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
  *  fallback rather than stamping NaN. */
 const MAX_HISTORY_TEXT = 262_144;
 const MAX_HISTORY_TOOL_RESULT = 524_288;
-
-function isoTimestampFromSentAt(sentAt: number): string {
-  const date = new Date(sentAt);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : new Date().toISOString();
-}
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -2521,9 +2296,9 @@ function historyIdentityFromEntry(entry: {
 interface TaskResultMetadataLike {
   readonly type: 'task_result';
   readonly source: 'workflow' | 'child_task';
-  readonly taskId: string;
+  readonly taskId?: string;
   readonly runId?: string;
-  readonly status: 'completed' | 'failed' | 'cancelled';
+  readonly status: 'completed' | 'failed' | 'cancelled' | 'unknown';
   readonly title?: string;
   readonly summary?: string;
 }
@@ -2533,8 +2308,11 @@ function isTaskResultMetadataLike(value: unknown): value is TaskResultMetadataLi
   return (
     value.type === 'task_result' &&
     (value.source === 'workflow' || value.source === 'child_task') &&
-    typeof value.taskId === 'string' &&
-    (value.status === 'completed' || value.status === 'failed' || value.status === 'cancelled') &&
+    (value.taskId === undefined || typeof value.taskId === 'string') &&
+    (value.status === 'completed' ||
+      value.status === 'failed' ||
+      value.status === 'cancelled' ||
+      value.status === 'unknown') &&
     (value.runId === undefined || typeof value.runId === 'string') &&
     (value.title === undefined || typeof value.title === 'string') &&
     (value.summary === undefined || typeof value.summary === 'string')
@@ -2579,8 +2357,8 @@ function appendWorkflowTaskResultNotices(
   for (const result of taskResults) {
     if (result.source !== 'workflow') continue;
     const key = result.runId ?? result.taskId;
-    if (seenWorkflowRunIds.has(key)) continue;
-    seenWorkflowRunIds.add(key);
+    if (key && seenWorkflowRunIds.has(key)) continue;
+    if (key) seenWorkflowRunIds.add(key);
     items.push({
       ...historyIdentity,
       kind: 'workflow_notice',
@@ -2607,9 +2385,10 @@ function parseEntrySentAt(value: unknown): number | undefined {
 }
 
 /** user message content 提取纯文本部分;若 content 是 string 直接返回;若是 blocks 数组取 type=='text'.
- *  tool_result blocks 不在这里出 — 它们在 history handler 第一步单独收集映射到 toolId。 */
-function extractUserText(content: unknown): string {
-  if (typeof content === 'string') return clampHistoryText(content);
+ *  tool_result blocks 不在这里出 — 它们在 history handler 第一步单独收集映射到 toolId。
+ *  The model-only attachment path overlay stored with a daemon input is not part of the text. */
+export function extractUserText(content: unknown): string {
+  if (typeof content === 'string') return clampHistoryText(stripAttachmentPathOverlay(content));
   if (!Array.isArray(content)) return '';
   let text = '';
   for (const block of content) {
@@ -2621,7 +2400,7 @@ function extractUserText(content: unknown): string {
     }
     // tool_result / image / 其他 — 跳过
   }
-  return clampHistoryText(text);
+  return clampHistoryText(stripAttachmentPathOverlay(text));
 }
 
 function extractUserImages(content: unknown): Array<{

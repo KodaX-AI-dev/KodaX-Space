@@ -9,6 +9,26 @@ import { SettingsStore } from '../settings/store.js';
 let tmpDir = '';
 let settingsFile = '';
 
+test('retired embedded preference upgrades to the shared Host while preserving unrelated settings', async () => {
+  await fs.writeFile(
+    settingsFile,
+    JSON.stringify({
+      version: 3,
+      defaultWorkspace: tmpDir,
+      languageMode: 'zh-CN',
+      terminalShell: 'auto',
+      coderRuntimeMode: 'embedded',
+      customFutureField: { retained: true },
+    }),
+  );
+  const store = new SettingsStore(settingsFile, tmpDir, 'legacy');
+  assert.equal((await store.load()).coderRuntimeMode, 'daemon');
+  const saved = JSON.parse(await fs.readFile(settingsFile, 'utf8')) as Record<string, unknown>;
+  assert.equal(saved.coderRuntimeMode, 'daemon');
+  assert.deepEqual(saved.customFutureField, { retained: true });
+  await assert.rejects(store.setCoderRuntimeMode('embedded'), /retired|shared Host/i);
+});
+
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-space-settings-'));
   settingsFile = path.join(tmpDir, 'settings.json');
@@ -16,6 +36,36 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+});
+
+test('a temporary read failure cannot replace persisted settings with defaults', async (t) => {
+  const original = JSON.stringify({
+    version: 3,
+    defaultWorkspace: tmpDir,
+    languageMode: 'zh-CN',
+    terminalShell: 'auto',
+    windowCloseBehavior: 'ask',
+    coderRuntimeMode: 'daemon',
+    runtimeDefaults: { reasoningMode: 'high' },
+  });
+  await fs.writeFile(settingsFile, original);
+  const store = new SettingsStore(settingsFile, tmpDir);
+  const read = t.mock.method(fs, 'readFile', async () => {
+    throw Object.assign(new Error('Temporary settings read failure'), { code: 'EBUSY' });
+  });
+  await assert.rejects(store.load(), /read failure/);
+  await assert.rejects(store.setLanguageMode('en-US'), /read failure/);
+  read.mock.restore();
+  assert.equal(await fs.readFile(settingsFile, 'utf8'), original);
+  assert.equal((await store.load()).languageMode, 'zh-CN');
+});
+
+test('invalid settings remain intact and cannot be overwritten by a default-based edit', async () => {
+  await fs.writeFile(settingsFile, '{invalid settings');
+  const store = new SettingsStore(settingsFile, tmpDir);
+  await assert.rejects(store.load());
+  await assert.rejects(store.setLanguageMode('en-US'));
+  assert.equal(await fs.readFile(settingsFile, 'utf8'), '{invalid settings');
 });
 
 test('load backfills languageMode for older settings files', async () => {
@@ -44,7 +94,7 @@ test('load backfills languageMode for older settings files', async () => {
   assert.equal(persisted.coderRuntimeMode, 'daemon');
 });
 
-test('load migrates an unset legacy environment selection to embedded mode', async () => {
+test('load migrates an unset legacy environment selection to the shared Host', async () => {
   await fs.writeFile(
     settingsFile,
     JSON.stringify({
@@ -57,32 +107,32 @@ test('load migrates an unset legacy environment selection to embedded mode', asy
 
   const loaded = await new SettingsStore(settingsFile, tmpDir, 'legacy').load();
   assert.equal(loaded.version, 3);
-  assert.equal(loaded.coderRuntimeMode, 'embedded');
+  assert.equal(loaded.coderRuntimeMode, 'daemon');
 
   const persisted = JSON.parse(await fs.readFile(settingsFile, 'utf-8')) as {
     version: number;
     coderRuntimeMode: string;
   };
   assert.equal(persisted.version, 3);
-  assert.equal(persisted.coderRuntimeMode, 'embedded');
+  assert.equal(persisted.coderRuntimeMode, 'daemon');
 
   const reloadedWithoutLegacyEnvironment = await new SettingsStore(settingsFile, tmpDir, '').load();
-  assert.equal(reloadedWithoutLegacyEnvironment.coderRuntimeMode, 'embedded');
+  assert.equal(reloadedWithoutLegacyEnvironment.coderRuntimeMode, 'daemon');
 });
 
 test('missing settings persist the legacy environment selection exactly once', async () => {
   const first = await new SettingsStore(settingsFile, tmpDir, 'legacy').load();
-  assert.equal(first.coderRuntimeMode, 'embedded');
+  assert.equal(first.coderRuntimeMode, 'daemon');
 
   const persisted = JSON.parse(await fs.readFile(settingsFile, 'utf-8')) as {
     version: number;
     coderRuntimeMode: string;
   };
   assert.equal(persisted.version, 3);
-  assert.equal(persisted.coderRuntimeMode, 'embedded');
+  assert.equal(persisted.coderRuntimeMode, 'daemon');
 
   const reloadedWithoutLegacyEnvironment = await new SettingsStore(settingsFile, tmpDir, '').load();
-  assert.equal(reloadedWithoutLegacyEnvironment.coderRuntimeMode, 'embedded');
+  assert.equal(reloadedWithoutLegacyEnvironment.coderRuntimeMode, 'daemon');
 });
 
 test('concurrent missing-settings creators converge on the persisted migration winner', async () => {
@@ -140,17 +190,17 @@ test('concurrent loads on one store share the same initial read and create', asy
   releaseRead();
   const [first, second] = await Promise.all([firstLoad, secondLoad]);
   assert.deepEqual(first, second);
-  assert.equal(first.coderRuntimeMode, 'embedded');
+  assert.equal(first.coderRuntimeMode, 'daemon');
 });
 
-test('setCoderRuntimeMode persists the explicit customer preference', async () => {
+test('setCoderRuntimeMode persists the supported shared-Host preference', async () => {
   const store = new SettingsStore(settingsFile, tmpDir);
 
-  const next = await store.setCoderRuntimeMode('embedded');
-  assert.equal(next.coderRuntimeMode, 'embedded');
+  const next = await store.setCoderRuntimeMode('daemon');
+  assert.equal(next.coderRuntimeMode, 'daemon');
 
   const reloaded = await new SettingsStore(settingsFile, tmpDir, 'runtime').load();
-  assert.equal(reloaded.coderRuntimeMode, 'embedded');
+  assert.equal(reloaded.coderRuntimeMode, 'daemon');
   assert.equal(reloaded.version, 3);
 });
 
@@ -292,13 +342,27 @@ test('setRuntimeDefaults merges and persists runtime defaults', async () => {
   assert.deepEqual(merged.runtimeDefaults, {
     permissionMode: 'full-access',
     reasoningMode: 'ultra',
-    agentMode: 'sa',
+    agentMode: 'ama',
   });
 
   const reloaded = await new SettingsStore(settingsFile, tmpDir).load();
   assert.equal(reloaded.version, 3);
   assert.equal(reloaded.defaultWorkspace, workspace);
   assert.deepEqual(reloaded.runtimeDefaults, merged.runtimeDefaults);
+});
+
+test('work mode defaults survive a settings reload and unrelated default changes', async () => {
+  const store = new SettingsStore(settingsFile, tmpDir);
+  await store.setRuntimeDefaults({ workMode: 'agent', reasoningMode: 'high' });
+  const reloaded = new SettingsStore(settingsFile, tmpDir);
+  assert.equal((await reloaded.load()).runtimeDefaults.workMode, 'agent');
+  const changed = await reloaded.setRuntimeDefaults({ permissionMode: 'auto' });
+  assert.equal(changed.runtimeDefaults.workMode, 'agent');
+  await reloaded.setRuntimeDefaults({ workMode: 'script' });
+  assert.equal(
+    (await new SettingsStore(settingsFile, tmpDir).load()).runtimeDefaults.workMode,
+    'script',
+  );
 });
 
 test('load preserves valid runtime default fields when one field is invalid', async () => {
@@ -328,7 +392,7 @@ test('load preserves valid runtime default fields when one field is invalid', as
 
   assert.deepEqual(loaded.runtimeDefaults, {
     permissionMode: 'auto',
-    agentMode: 'sa',
+    agentMode: 'ama',
   });
 });
 
@@ -426,9 +490,10 @@ test('settings updates recover from Windows EPERM while replacing the existing f
 });
 
 test('Windows replacement fallback retains a directory at the settings path', async (t) => {
-  await fs.mkdir(settingsFile);
   const store = new SettingsStore(settingsFile, tmpDir);
   await store.load();
+  await fs.unlink(settingsFile);
+  await fs.mkdir(settingsFile);
 
   const renameDescriptor = Object.getOwnPropertyDescriptor(fs, 'rename');
   assert.ok(renameDescriptor);

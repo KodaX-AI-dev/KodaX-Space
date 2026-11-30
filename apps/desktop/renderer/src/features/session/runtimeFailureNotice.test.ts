@@ -9,6 +9,7 @@ import type {
 import type { ConversationMessage } from './composeMessages.js';
 import {
   appendRuntimeFailureNotices,
+  decorateProductFailureNotices,
   runtimeFailureProfileHasCurrentAuthority,
 } from './runtimeFailureNotice.js';
 
@@ -19,6 +20,42 @@ const failureDetail = {
   safeMessage: 'The Runtime could not confirm settlement.',
   requestId: 'req_settlement',
 } as const;
+
+test('SDK errors keep their identity and text while receiving Runtime retry and diagnostic metadata', () => {
+  const message: ConversationMessage = {
+    kind: 'system_notice',
+    id: 'sdk-error',
+    variant: 'error',
+    text: 'SDK error text',
+    runtimeRunId: 'run_settlement',
+  };
+  const live = activeUnknownLive();
+  const result = decorateProductFailureNotices(
+    [message],
+    {
+      ...live,
+      activeRun: {
+        ...live.activeRun!,
+        action: 'retry',
+        retriable: true,
+        retryAvailableAt: 10,
+      },
+    },
+    undefined,
+  );
+  assert.equal(result.length, 1);
+  assert.deepEqual(result[0], {
+    ...message,
+    failureDetail,
+    failureKind: failureDetail.failureKind,
+    action: 'retry',
+    retriable: true,
+    retryAvailableAt: 10,
+  });
+  const diagnostics = decorateProductFailureNotices([], live, undefined);
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0]?.id, 'runtime_failure_run_settlement');
+});
 
 function activeUnknownLive(): SpaceSessionLiveProjectionT {
   return {
@@ -57,6 +94,72 @@ test('active unknown run exposes structured settlement diagnostics without fabri
       retriable: false,
     },
   ]);
+});
+
+test('unknown terminal effects remain visible even when no Provider failure exists', () => {
+  const terminal = {
+    revision: 3,
+    kind: 'interrupted',
+    code: 'daemon_crashed',
+    effectOutcome: 'unknown',
+  } as const;
+  const profileSession = {
+    sessionId: 'session_unknown_effect',
+    surface: 'code',
+    createdAt: 1,
+    lastActivityAt: 2,
+    queuedRuns: [],
+    lastTerminalRun: {
+      runId: 'run_unknown_effect',
+      sessionId: 'session_unknown_effect',
+      phase: 'interrupted',
+      terminal,
+    },
+  } satisfies SpaceRuntimeProfileProjectionT['sessions'][number];
+  const notices = decorateProductFailureNotices([], undefined, profileSession);
+  assert.equal(notices.length, 1);
+  const notice = notices[0];
+  assert.equal(notice?.kind, 'system_notice');
+  if (notice?.kind !== 'system_notice') throw new Error('Expected terminal diagnostic');
+  assert.deepEqual('terminal' in notice && notice.terminal, terminal);
+  assert.equal(notice.action, undefined, 'unknown effects must not suggest a blind retry');
+});
+
+test('unknown effects remove a stale retry action while retaining the SDK error item', () => {
+  const terminal = {
+    revision: 3,
+    kind: 'interrupted',
+    code: 'daemon_crashed',
+    effectOutcome: 'unknown',
+  } as const;
+  const message: ConversationMessage = {
+    kind: 'system_notice',
+    id: 'sdk-error',
+    variant: 'error',
+    text: 'Original SDK error',
+    runtimeRunId: 'run_unknown_effect',
+    action: 'retry',
+    failureDetail,
+  };
+  const profileSession = {
+    sessionId: 'session_unknown_effect',
+    surface: 'code',
+    createdAt: 1,
+    lastActivityAt: 2,
+    queuedRuns: [],
+    lastTerminalRun: {
+      runId: 'run_unknown_effect',
+      sessionId: 'session_unknown_effect',
+      phase: 'interrupted',
+      terminal,
+      failureDetail,
+    },
+  } satisfies SpaceRuntimeProfileProjectionT['sessions'][number];
+  const notices = decorateProductFailureNotices([message], undefined, profileSession);
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]?.id, 'sdk-error');
+  if (notices[0]?.kind !== 'system_notice') throw new Error('Expected SDK error');
+  assert.equal(notices[0].action, undefined);
 });
 
 test('cold-start profile terminal failure exposes its structured diagnostics', () => {

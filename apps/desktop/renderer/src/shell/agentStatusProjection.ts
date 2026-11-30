@@ -1,10 +1,22 @@
-import type { AgentActorTreeSnapshotT, SessionEvent } from '@kodax-space/space-ipc-schema';
-import { buildWorkerTree } from './popouts/worker-tree.js';
+import type {
+  AgentActorTreeSnapshotT,
+  AgentIterationProgressT,
+  SessionEvent,
+  SpaceRuntimeRunPhaseT,
+} from '@kodax-space/space-ipc-schema';
+import { buildWorkerTree, MAIN_WORKER_ID } from './popouts/worker-tree.js';
 import { messages, type MessageKey } from '../i18n/messages.js';
 
 type ManagedTaskStatus = Extract<SessionEvent, { kind: 'managed_task_status' }>['status'];
 
 const EMPTY_AGENT_STATUSES: readonly AgentStatusViewModel[] = [];
+const TERMINAL_AGENT_STATES: Partial<Record<SpaceRuntimeRunPhaseT, AgentStatusViewModel['state']>> =
+  {
+    completed: 'completed',
+    failed: 'error',
+    interrupted: 'interrupted',
+    cancelled: 'interrupted',
+  };
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 const DEFAULT_TRANSLATE: Translate = (key) => messages['en-US'][key];
 const AGENT_STATUS_CACHE = new WeakMap<
@@ -39,6 +51,8 @@ export interface AgentStatusViewModel {
   readonly responsibility?: string;
   readonly phase?: string;
   readonly latest?: string;
+  readonly iteration?: AgentIterationProgressT;
+  readonly terminationReason?: 'iteration_limit';
   readonly evidenceCount?: number;
   readonly traceCount?: number;
   readonly trace?: readonly AgentTraceViewModel[];
@@ -48,9 +62,63 @@ export function buildAgentStatuses(
   status: ManagedTaskStatus | undefined,
   t: Translate = DEFAULT_TRANSLATE,
   actorSnapshot?: AgentActorTreeSnapshotT,
+  rootIteration?: AgentIterationProgressT,
+  runtimePhase?: SpaceRuntimeRunPhaseT,
 ): readonly AgentStatusViewModel[] {
-  if (actorSnapshot) return buildActorStatuses(actorSnapshot, t, status);
-  return buildLegacyAgentStatuses(status, t);
+  let agents = actorSnapshot
+    ? buildActorStatuses(actorSnapshot, t, status)
+    : buildLegacyAgentStatuses(status, t);
+  if (runtimePhase) {
+    const rootId = actorSnapshot?.rootPath ?? MAIN_WORKER_ID;
+    if (!agents.some((agent) => agent.id === rootId))
+      agents = [
+        { id: rootId, title: t('agent.rootTitle'), role: t('agent.role.main'), state: 'idle' },
+        ...agents,
+      ];
+    agents = agents.map((agent) => {
+      if (agent.id !== rootId) return agent;
+      const state =
+        TERMINAL_AGENT_STATES[runtimePhase] ??
+        (runtimePhase === 'unknown' ||
+        runtimePhase === 'recovering' ||
+        runtimePhase.startsWith('waiting_') ||
+        runtimePhase === 'queued'
+          ? 'waiting'
+          : runtimePhase === 'running'
+            ? 'active'
+            : agent.state);
+      return {
+        ...agent,
+        state,
+        phase: runtimePhase,
+        ...(TERMINAL_AGENT_STATES[runtimePhase]
+          ? {
+              latest: t(
+                runtimePhase === 'failed'
+                  ? 'taskDock.runError'
+                  : runtimePhase === 'completed'
+                    ? 'taskDock.runComplete'
+                    : 'taskDock.runStopped',
+              ),
+              responsibility: undefined,
+            }
+          : {}),
+        ...(runtimePhase === 'unknown'
+          ? { latest: t('bottom.runUnconfirmed'), responsibility: t('taskDock.runUnconfirmed') }
+          : {}),
+      };
+    });
+  }
+  if (!rootIteration) return agents;
+  return agents.map((agent, index) =>
+    (actorSnapshot ? agent.id === actorSnapshot.rootPath : index === 0)
+      ? {
+          ...agent,
+          iteration: rootIteration,
+          latest: iterationActivity(rootIteration, agent.latest, t),
+        }
+      : agent,
+  );
 }
 
 /**
@@ -257,11 +325,16 @@ function buildActorStatuses(
             ? undefined
             : humanizePhase(actor.kind),
       phase: latestTurn?.state ?? actor.state,
-      latest:
+      iteration: latestTurn?.iteration,
+      terminationReason: latestTurn?.terminationReason,
+      latest: iterationActivity(
+        latestTurn?.iteration,
         latestActivity ??
-        (latestTurn?.summary && latestTurn.summary !== latestTurn.state
-          ? latestTurn.summary
-          : undefined),
+          (latestTurn?.summary && latestTurn.summary !== latestTurn.state
+            ? latestTurn.summary
+            : undefined),
+        t,
+      ),
       traceCount: trace?.length,
       trace,
     };
@@ -335,4 +408,19 @@ function countEvidence(
     if (event.summary && event.summary.trim().length > 0) count++;
   }
   return count > 0 ? count : undefined;
+}
+
+/** Latest iteration is independent of tool text and the bounded trace ring. */
+function iterationActivity(
+  iteration: AgentIterationProgressT | undefined,
+  activity: string | undefined,
+  t: Translate,
+): string | undefined {
+  if (!iteration) return activity;
+  const count =
+    iteration.max > 0 ? iteration.current + '/' + iteration.max : String(iteration.current);
+  const detail = activity
+    ?.replace(/\[\d+(?:\/\d+)?\]\s*/u, '')
+    .replace(/^Iteration \d+(?:\/\d+)?$/u, '');
+  return [t('agent.iteration') + ' ' + count, detail].filter(Boolean).join(' · ');
 }

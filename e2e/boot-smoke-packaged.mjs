@@ -26,7 +26,8 @@ const diagnosticsPath = path.join(
   'diagnostics',
   'space-main.jsonl',
 );
-const daemonPath = path.join(profileDir, 'runtime', 'daemon', 'coder', 'daemon.json');
+// One Host serves each data root from the canonical default slot (ADR-075).
+const daemonPath = path.join(profileDir, 'runtime', 'daemon', 'default', 'daemon.json');
 const packageLock = JSON.parse(await readFile(path.join(rootDir, 'package-lock.json'), 'utf8'));
 const expectedKodaxVersion = String(
   packageLock.packages?.['node_modules/@kodax-ai/kodax']?.version ?? '',
@@ -117,12 +118,16 @@ async function readDiagnostics() {
 }
 
 const launchedAt = Date.now();
+let processOutput = '';
 const child = spawn(exe, [], {
   cwd: path.dirname(exe),
   env,
-  stdio: 'ignore',
+  stdio: ['ignore', 'pipe', 'pipe'],
   windowsHide: true,
 });
+for (const stream of [child.stdout, child.stderr]) {
+  stream.on('data', (chunk) => { processOutput = `${processOutput}${chunk}`.slice(-16_384); });
+}
 
 try {
   const deadline = launchedAt + RUNTIME_READY_BUDGET_MS;
@@ -195,10 +200,17 @@ try {
   if (path.resolve(daemon.configHome) !== path.resolve(profileDir)) {
     throw new Error(`packaged daemon used the wrong config home: ${daemon.configHome}`);
   }
+  // KodaX 0.7.97-beta.5+ (Issue 398) moves records whose owner and processes are gone,
+  // unchanged, to `.unresolved/`; either place keeps the cleanup evidence intact.
+  let movedRecords = 0;
   for (const { file, contents } of historicalRecords) {
-    if ((await readFile(file, 'utf8')) !== contents) {
+    const moved = path.join(path.dirname(file), '.unresolved', path.basename(file));
+    const kept = await readFile(file, 'utf8').catch(() => undefined);
+    const current = kept ?? (await readFile(moved, 'utf8').catch(() => undefined));
+    if (current !== contents) {
       throw new Error('Startup changed unresolved historical Run cleanup evidence');
     }
+    if (kept === undefined) movedRecords += 1;
   }
   const finalDiagnostics = await readDiagnostics();
   if (
@@ -221,10 +233,11 @@ try {
   console.log(
     `[boot-smoke] PASS | renderer ready in ${rendererReadyMs}ms | ` +
       `KodaX ${expectedKodaxVersion} Runtime ready in ${runtimeReadyMs}ms after deterministic hold; ` +
-      `${historicalRecords.length} historical child records preserved`,
+      `${historicalRecords.length} historical child records preserved (${movedRecords} in .unresolved/)`,
   );
 } catch (error) {
   console.error('[boot-smoke] FAIL:', error instanceof Error ? error.message : String(error));
+  if (processOutput) console.error(`[boot-smoke] process output: ${processOutput}`);
   const diagnostics = await readDiagnostics();
   const runtimeFailure = diagnostics.find(
     (event) => event.component === 'runtime' && event.event === 'host_initialization_failed',

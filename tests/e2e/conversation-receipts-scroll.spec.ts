@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect, type Locator, type Page } from '@playwright/test';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -53,7 +53,7 @@ async function createProject(testId: string): Promise<string> {
 }
 
 async function createSession(space: SpaceInstance, prompt: string): Promise<string> {
-  const textarea = space.page.locator('textarea').first();
+  const textarea = space.page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
@@ -266,6 +266,20 @@ async function getScrollSnapshot(page: Page): Promise<ScrollSnapshot> {
   });
 }
 
+/** A windowed transcript mounts only rows near the reader: scroll up a screen at a time to the row. */
+async function scrollUpUntilMounted(page: Page, row: Locator): Promise<void> {
+  const scroller = page.getByTestId('conversation-scroll-container');
+  await expect
+    .poll(async () => {
+      if ((await row.count()) > 0) return true;
+      await scroller.evaluate((element) => {
+        element.scrollTop -= element.clientHeight;
+      });
+      return false;
+    })
+    .toBe(true);
+}
+
 async function centerLastReceipt(page: Page): Promise<void> {
   await page.evaluate(() => {
     const scroller = document.querySelector('[data-testid="conversation-scroll-container"]');
@@ -329,6 +343,7 @@ test('conversation receipt strip stays top-anchored on expand and preserves scro
       await page.getByLabel('Show right sidebar').click();
     }
     await expect(page.getByTestId('right-sidebar')).toBeVisible({ timeout: 8_000 });
+    await scrollUpUntilMounted(page, receiptPairRow(page));
     await expect(receiptPairRow(page)).toBeVisible({ timeout: 8_000 });
 
     await centerLastReceipt(page);
@@ -429,8 +444,15 @@ test('conversation receipt strip stays top-anchored on expand and preserves scro
     ).toBeLessThan(90);
 
     await page.getByLabel('Jump to bottom').click();
+    // At the bottom the receipt row may be windowed away; read the scroller alone.
     await expect
-      .poll(async () => (await getScrollSnapshot(page)).distanceFromBottom, { timeout: 3_000 })
+      .poll(
+        () =>
+          page
+            .getByTestId('conversation-scroll-container')
+            .evaluate((el) => el.scrollHeight - el.scrollTop - el.clientHeight),
+        { timeout: 3_000 },
+      )
       .toBeLessThan(8);
   } finally {
     await space.close();
@@ -561,3 +583,70 @@ for (const scenario of [
     }
   });
 }
+
+function wideClusterEvents(sessionId: string): SessionEvent[] {
+  const tools: Array<[string, Record<string, unknown>]> = [
+    ['read', { file_path: 'src/receipt-width/first.ts' }],
+    ['grep', { pattern: 'receiptWidth' }],
+    ['write', { file_path: 'src/receipt-width/second.ts', content: 'export {};' }],
+    ['edit', { file_path: 'src/receipt-width/third.ts' }],
+    ['bash', { command: 'npm run receipt-width-check' }],
+    ['skill', { name: 'receipt-width-skill' }],
+    ['web_search', { query: 'receipt width regression' }],
+    ['web_fetch', { url: 'https://example.com/receipt-width' }],
+  ];
+  return [
+    { kind: 'text_delta', sessionId, text: 'Wide settled tool group follows.' },
+    ...tools.flatMap(([toolName, input], index): SessionEvent[] => [
+      ...(index === 4
+        ? [{ kind: 'thinking_delta', sessionId, text: 'Check the remaining files.' } as const]
+        : []),
+      { kind: 'tool_start', sessionId, toolId: `wide-${index}`, toolName, input },
+      { kind: 'tool_result', sessionId, toolId: `wide-${index}`, toolName, content: 'ok' },
+    ]),
+    { kind: 'text_delta', sessionId, text: '\n\nWide tool group settled.' },
+    { kind: 'session_complete', sessionId },
+  ];
+}
+
+test('a settled tool group shows every tally instead of clipping them', async () => {
+  const testId = `conversation-receipt-width-${Date.now()}`;
+  const projectDir = await createProject(testId);
+  const space = await launchSpace(testId);
+  try {
+    const { page } = space;
+    await page.setViewportSize({ width: 1600, height: 900 });
+    await space.seedProject(projectDir);
+    const sessionId = await createSession(space, 'seed receipt width audit');
+    await emitSessionEvents(space, wideClusterEvents(sessionId));
+    const receipt = page.getByTestId('process-receipt-tool_cluster').last();
+    await expect(receipt.getByTestId('tool-cluster-tallies')).toBeVisible({ timeout: 10_000 });
+    await expect(receipt.locator('[data-family]')).toHaveCount(5);
+
+    const fit = await receipt.evaluate((element) => {
+      const chip = element.querySelector('button');
+      const summary = chip?.querySelector('.truncate');
+      const tallies = element.querySelector('[data-testid="tool-cluster-tallies"]');
+      const stats = element.querySelector('[data-testid="tool-cluster-stats"]');
+      if (!(chip instanceof HTMLElement) || !(summary instanceof HTMLElement) || !tallies) {
+        throw new Error('Missing tool chip parts');
+      }
+      return {
+        chipOverflow: chip.scrollWidth - chip.clientWidth,
+        summaryOverflow: summary.scrollWidth - summary.clientWidth,
+        talliesOverflow: tallies.getBoundingClientRect().right - chip.getBoundingClientRect().right,
+        statsOverflow: stats
+          ? stats.getBoundingClientRect().right - element.getBoundingClientRect().right
+          : 0,
+      };
+    });
+    // A wide row has room for the whole group: nothing is clipped or ellipsized.
+    expect(fit.summaryOverflow, 'tool names should not be ellipsized').toBeLessThanOrEqual(1);
+    expect(fit.chipOverflow, 'chip content must not be clipped').toBeLessThanOrEqual(1);
+    expect(fit.talliesOverflow, 'tallies must stay inside the chip').toBeLessThanOrEqual(1);
+    expect(fit.statsOverflow, 'stats must stay inside the receipt').toBeLessThanOrEqual(1);
+  } finally {
+    await space.close();
+    await fs.rm(projectDir, { recursive: true, force: true });
+  }
+});

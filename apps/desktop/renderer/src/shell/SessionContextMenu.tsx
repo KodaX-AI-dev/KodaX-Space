@@ -1,18 +1,17 @@
 import type { SessionMeta } from '@kodax-space/space-ipc-schema';
-import { deleteSessionWithFeedback } from '../lib/deleteSession.js';
+import { confirmDeleteSession } from '../lib/deleteSession.js';
+import { performHistoryTurnAction, usesProductHistoryActions } from '../lib/historyTurnAction.js';
 import { openDirectory } from '../lib/openPath.js';
 import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
 import { useAppStore } from '../store/appStore.js';
 import { useSurfaceStore } from '../store/surface.js';
-import { requestConfirm } from '../store/confirmStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { pushToast } from '../store/toastStore.js';
-import {
-  latestSelectorTurnIndex,
-  messageForSelectorTurn,
-} from '../features/session/turnIndex.js';
+import { toggleSessionFlagPersisted } from '../store/sessionFlagSync.js';
+import { latestSelectorTurnIndex, messageForSelectorTurn } from '../features/session/turnIndex.js';
 import { SidebarContextMenu, type SidebarContextMenuItem } from './SidebarContextMenu.js';
 import {
+  ARCHIVED_SESSION_CONTEXT_MENU_GROUPS,
   SESSION_CONTEXT_MENU_GROUPS,
   type SessionContextMenuActionId,
 } from './sidebarContextMenuModel.js';
@@ -53,13 +52,15 @@ export function SessionContextMenu({
   async function onFork(): Promise<void> {
     onClose();
     if (!window.kodaxSpace) return;
+    if (usesProductHistoryActions(session))
+      return performHistoryTurnAction(session, 'fork', { kind: 'latest' }, t);
     const turnIndex = latestSelectorTurnIndex(userMessages ?? []);
     if (turnIndex === undefined) {
       pushToast(t('menu.session.noTurnsToFork'), 'info');
       return;
     }
     const historyBoundary = messageForSelectorTurn(userMessages ?? [], turnIndex)?.historyBoundary;
-    if (session.surface === 'code' && historyBoundary === undefined) {
+    if (session.provider !== 'mock' && historyBoundary === undefined) {
       pushToast(t('session.historyBoundaryUnavailable'), 'warning');
       return;
     }
@@ -68,10 +69,12 @@ export function SessionContextMenu({
       forkPointTurnIdx: turnIndex,
       ...(historyBoundary ? { historyBoundary } : {}),
     });
-    if (!result.ok) {
+    if (!result.ok || 'changed' in result.data) {
       pushToast(
         t('menu.session.forkFailed', {
-          message: result.error?.message ?? t('common.unknownError'),
+          message: result.ok
+            ? t('session.turnChanged')
+            : (result.error?.message ?? t('common.unknownError')),
         }),
         'error',
       );
@@ -115,27 +118,20 @@ export function SessionContextMenu({
 
   async function onDelete(): Promise<void> {
     onClose();
-    if (!window.kodaxSpace) return;
-    const confirmed = await requestConfirm({
-      title: t('menu.session.deleteTitle'),
-      message: t('menu.session.deleteMessage', {
-        title: session.title ?? session.sessionId.slice(0, 8),
-      }),
-      confirmLabel: t('menu.session.delete'),
-      danger: true,
-    });
-    if (!confirmed) return;
-
-    // 统一流程：在途守卫 + "删除中"反馈 + 收起动画后移除（见 lib/deleteSession.ts）。
-    await deleteSessionWithFeedback(session.sessionId, t);
+    // 统一流程：确认 + 在途守卫 + "删除中"反馈 + 收起动画后移除（见 lib/deleteSession.ts）。
+    await confirmDeleteSession(session.sessionId, session.title ?? session.sessionId.slice(-8), t);
   }
 
   const actions: Record<SessionContextMenuActionId, SidebarContextMenuItem> = {
     'pin-session': {
       id: 'pin-session',
-      label: flags?.pinned ? t('menu.session.unpin') : t('menu.session.pin'),
+      label: flags?.pinnedAt !== undefined ? t('menu.session.unpin') : t('menu.session.pin'),
       onSelect: () => {
-        toggleFlag(session.sessionId, 'pinned');
+        void toggleSessionFlagPersisted(
+          session.sessionId,
+          'pinned',
+          t('sidebar.sessionFlagSaveFailed'),
+        );
         onClose();
       },
     },
@@ -181,6 +177,30 @@ export function SessionContextMenu({
       label: t('menu.session.continueInNewTask'),
       onSelect: () => void onFork(),
     },
+    'archive-session': {
+      id: 'archive-session',
+      label: t('menu.session.archive'),
+      onSelect: () => {
+        void toggleSessionFlagPersisted(
+          session.sessionId,
+          'archived',
+          t('sidebar.sessionFlagSaveFailed'),
+        );
+        onClose();
+      },
+    },
+    'unarchive-session': {
+      id: 'unarchive-session',
+      label: t('menu.session.unarchive'),
+      onSelect: () => {
+        void toggleSessionFlagPersisted(
+          session.sessionId,
+          'archived',
+          t('sidebar.sessionFlagSaveFailed'),
+        );
+        onClose();
+      },
+    },
     'delete-session': {
       id: 'delete-session',
       label: t('menu.session.delete'),
@@ -189,16 +209,18 @@ export function SessionContextMenu({
     },
   };
 
-  const groups = SESSION_CONTEXT_MENU_GROUPS.map((group) =>
-    group.map((actionId) => actions[actionId]),
-  );
+  const menuGroups: readonly (readonly SessionContextMenuActionId[])[] =
+    flags?.archivedAt !== undefined
+      ? ARCHIVED_SESSION_CONTEXT_MENU_GROUPS
+      : SESSION_CONTEXT_MENU_GROUPS;
+  const groups = menuGroups.map((group) => group.map((actionId) => actions[actionId]));
 
   return (
     <SidebarContextMenu
       x={x}
       y={y}
       ariaLabel={t('menu.session.actions', {
-        title: session.title ?? session.sessionId.slice(0, 8),
+        title: session.title ?? session.sessionId.slice(-8),
       })}
       groups={groups}
       onClose={onClose}

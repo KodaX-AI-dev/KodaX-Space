@@ -2,7 +2,7 @@
 //
 // 数据流：
 //   - 列出 catalog（built-in + custom） : provider.list
-//   - 写 API key（renderer → main → keychain，**永不**回传 key）: provider.setKey
+//   - 写 API key（renderer → main → SDK auth.json，**永不**回传 key）: provider.setKey
 //   - 删 key                                                  : provider.removeKey
 //   - 测连接（main 自己用 key 试调，renderer 只看结果）       : provider.test
 //   - 设默认 provider                                         : provider.setDefault
@@ -39,6 +39,15 @@ const customProviderContextWindowSchema = z
   .min(CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN)
   .max(CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX);
 
+// KodaX downscales attached images to this many pixels per model (SDK default ~1.15 MP; GLM 6.1 MP).
+export const CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN = 65_536;
+export const CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX = 100_000_000;
+export const customProviderImagePixelCapSchema = z
+  .number()
+  .int()
+  .min(CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN)
+  .max(CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX);
+
 // --- 共享：单个 provider 描述 ---
 //
 // `id` 是稳定的标识符（如 'anthropic'、'zhipu-coding'）
@@ -47,15 +56,63 @@ const customProviderContextWindowSchema = z
 // `isCustom` 区分 built-in 和用户加的自定义 provider
 // `defaultModel` / `models` 给 SessionCreate 下拉选模型用
 // `protocol` 标识 SDK 协议族（Anthropic / OpenAI / CLI-bridge）—— 自定义 provider 必填
+const credentialStateSchema = z.object({
+  binding: z.object({
+    profile: z.string(),
+    provider: z.string(),
+    connectionFingerprint: z.string().regex(/^[a-f0-9]{64}$/),
+  }),
+  revision: z.string().nullable(),
+  configured: z.boolean(),
+  migration: z.enum([
+    'none',
+    'pending',
+    'conflict',
+    'unavailable',
+    'connection-changed',
+    'source-required',
+  ]),
+  origin: z.enum(['file', 'env', 'legacy', 'unresolved']).optional(),
+  environmentName: z.string().max(128).optional(),
+  environmentAvailable: z.boolean().optional(),
+  scope: z.enum(['shared', 'space']).optional(),
+  sharedRevision: z.string().nullable().optional(),
+  selectionRevision: z.string().nullable().optional(),
+  sharedConfigured: z.boolean().optional(),
+  authentication: z.enum(['oauth', 'cloud', 'external']).optional(),
+  authenticationConfigured: z.boolean().optional(),
+});
 const providerInfoSchema = z.object({
   id: z.string().min(1).max(64),
   displayName: z.string().min(1).max(128),
   apiKeyEnv: z.string().min(1).max(128),
-  protocol: z.enum(['anthropic', 'openai', 'gemini-cli', 'codex-cli']),
+  protocol: z.enum([
+    'anthropic',
+    'openai',
+    'google',
+    'bedrock',
+    'mistral',
+    'pi-messages',
+    'gemini-cli',
+    'codex-cli',
+  ]),
   defaultModel: z.string().min(1).max(128),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
   configured: z.boolean(),
-  configuredSource: z.enum(['none', 'keychain', 'env', 'runtime', 'both']),
+  configuredSource: z.enum([
+    'none',
+    'unknown',
+    'keychain',
+    'file',
+    'env',
+    'runtime',
+    'both',
+    'oauth',
+    'cloud',
+    'external',
+  ]),
+  credentialState: credentialStateSchema.optional(),
+  credentialError: z.literal('unavailable').optional(),
   isDefault: z.boolean(),
   isCustom: z.boolean(),
   // 自定义 provider 才有；built-in 走 SDK 内置 baseUrl
@@ -64,17 +121,16 @@ const providerInfoSchema = z.object({
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
   contextWindow: customProviderContextWindowSchema.optional(),
+  imagePixelCap: customProviderImagePixelCapSchema.optional(),
   // 自定义 provider 的 reasoning 声明（friendly 形态）；缺省 = 未声明（走 SDK 默认能力表）
   reasoning: customProviderReasoningSchema.optional(),
 });
 
 // --- Invoke: provider.list ---
 //
-// keychainBackend：
-//   'keychain' — OS 原生 keychain（macOS Keychain / Win CredMgr / Linux libsecret）
-//   'memory'   — fallback（keytar 没装 / Linux 没 libsecret）；key 仅本进程有效，
-//                进程重启后丢失。UI 应当显示明显告警，避免"我配了 key 重启就没了"
-//                的 UX 完整性问题（review M1-sec）
+// keychainBackend is a retained IPC field name. Current Provider storage is 'file':
+// permission-protected plaintext SDK auth.json. Legacy values are compatibility facts,
+// not a statement about connector storage or whole-application Keychain independence.
 export const providerListChannel = {
   name: 'provider.list',
   direction: 'invoke',
@@ -82,7 +138,7 @@ export const providerListChannel = {
   output: z.object({
     providers: z.array(providerInfoSchema),
     defaultProviderId: z.string().min(1).max(64).nullable(),
-    keychainBackend: z.enum(['keychain', 'memory']),
+    keychainBackend: z.enum(['keychain', 'memory', 'file']),
   }),
 } as const;
 
@@ -96,6 +152,7 @@ export const providerSetKeyChannel = {
   input: z.object({
     providerId: z.string().min(1).max(64),
     apiKey: z.string().min(1).max(4096),
+    expected: credentialStateSchema.optional(),
   }),
   output: z.object({
     ok: z.boolean(),
@@ -108,10 +165,36 @@ export const providerRemoveKeyChannel = {
   direction: 'invoke',
   input: z.object({
     providerId: z.string().min(1).max(64),
+    expected: credentialStateSchema.optional(),
   }),
   output: z.object({
     ok: z.boolean(),
   }),
+} as const;
+
+export const providerShareKeyChannel = {
+  name: 'provider.shareKey',
+  direction: 'invoke',
+  input: z.object({
+    providerId: z.string().min(1).max(64),
+    expected: credentialStateSchema,
+    mode: z.enum(['publish', 'adopt']),
+  }),
+  output: z.object({ ok: z.boolean() }),
+} as const;
+
+export const providerRetryCredentialChannel = {
+  name: 'provider.retryCredential',
+  direction: 'invoke',
+  input: z.object({ providerId: z.string().min(1).max(64), expected: credentialStateSchema }),
+  output: z.object({ ok: z.boolean() }),
+} as const;
+
+export const providerUseEnvironmentChannel = {
+  name: 'provider.useEnvironment',
+  direction: 'invoke',
+  input: z.object({ providerId: z.string().min(1).max(64), expected: credentialStateSchema }),
+  output: z.object({ ok: z.boolean() }),
 } as const;
 
 // --- Invoke: provider.test ---
@@ -170,6 +253,7 @@ const customProviderConfigInputSchema = z.object({
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
   contextWindow: customProviderContextWindowSchema.optional(),
+  imagePixelCap: customProviderImagePixelCapSchema.optional(),
   reasoning: customProviderReasoningSchema.optional(),
 });
 
@@ -194,6 +278,7 @@ const providerAddCustomInputSchema = customProviderConfigInputSchema.superRefine
 const providerUpdateCustomInputSchema = customProviderConfigInputSchema
   .extend({
     providerId: z.string().min(1).max(64),
+    expectedCredential: credentialStateSchema.optional(),
   })
   .superRefine(validateCustomProviderBaseUrl);
 
@@ -204,6 +289,7 @@ export const providerAddCustomChannel = {
   output: z.object({
     ok: z.boolean(),
     providerId: z.string().min(1).max(64),
+    credentialState: credentialStateSchema.optional(),
   }),
 } as const;
 
@@ -215,6 +301,7 @@ export const providerUpdateCustomChannel = {
   output: z.object({
     ok: z.boolean(),
     providerId: z.string().min(1).max(64),
+    credentialState: credentialStateSchema.optional(),
   }),
 } as const;
 
@@ -224,6 +311,7 @@ export const providerRemoveCustomChannel = {
   direction: 'invoke',
   input: z.object({
     providerId: z.string().min(1).max(64),
+    expected: credentialStateSchema.optional(),
   }),
   output: z.object({
     ok: z.boolean(),
@@ -269,6 +357,7 @@ export const providerModelContextWindowChannel = {
      * so it doesn't mislabel a control the runtime would silently clamp up to the weakest rung.
      */
     canDisableThinking: z.boolean().optional(),
+    multimodalSupport: z.enum(['none', 'image-input', 'full']).optional(),
   }),
 } as const;
 

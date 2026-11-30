@@ -714,10 +714,7 @@ export class PartnerConnectorService {
             : 'not_connected';
         throw new Error(status.reason ?? new FeishuCliError(code, false).message);
       }
-      if (
-        status.identity.appId !== account.appId ||
-        status.identity.openId !== account.openId
-      )
+      if (status.identity.appId !== account.appId || status.identity.openId !== account.openId)
         throw new Error('飞书账号已变化，请重新连接并确认范围');
       if (selection.documents.length && !status.identity.scopes.includes('docx:document:readonly'))
         throw new Error('飞书账号缺少文档读取权限');

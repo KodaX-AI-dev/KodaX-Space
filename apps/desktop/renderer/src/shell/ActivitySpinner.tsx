@@ -1,6 +1,8 @@
+import { useProductSessionTranscript } from '../store/productSessionView.js';
+import { productStreamingProgress } from './productStreaming.js';
 // ActivitySpinner — alpha.1 / P0 polish
 //
-// 流式响应中的活动指示器，挂在输入框上方。CSS spinner +
+// 流式响应中的活动指示器，跟在对话流末尾。KodaX Run 标记（RunMark）+
 // 实时状态文案（"Thinking…" / "Reading file…" / "Running bash…"）+ 当前 iter / tokens +
 // 已用秒数（spinner stats tail，对齐 KodaX TUI）。
 //
@@ -15,6 +17,7 @@ import { useEffect, useState, type JSX as ReactJSX } from 'react';
 import type {
   SessionEvent,
   SpaceRuntimeProfileProjectionT,
+  SpaceRuntimeRunPhaseT,
   SpaceRuntimeToolSandboxT,
   SpaceSessionLiveProjectionT,
 } from '@kodax-space/space-ipc-schema';
@@ -22,15 +25,29 @@ import { useAppStore } from '../store/appStore.js';
 import { runtimeConnectionHasFreshLiveAuthority } from '../store/runtimeProjectionState.js';
 import { FileNameText } from '../components/FileNameText.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { useChildAgentLive } from '../store/childAgentLive.js';
+import { childAgentRows } from './childAgentRows.js';
+import { RunMark } from './RunMark.js';
+import { CompactingMarker } from '../features/session/messages/TimelineMarker.js';
+import { ChildAgentLiveRows } from './ChildAgentLiveRows.js';
 import type { MessageKey } from '../i18n/messages.js';
+import {
+  activityStatusKind,
+  activityStatusText,
+  formatTokens,
+  runTokenTotals,
+} from './activityStatus.js';
 
 const EMPTY_EVENTS: readonly SessionEvent[] = [];
 
 export interface ActivitySnapshot {
   readonly streaming: boolean;
   readonly status: string;
+  readonly contextCapacity?: { readonly required: number; readonly available: number };
   /** Nested root compaction lifecycle, independent from the translated status label. */
   readonly compacting?: boolean;
+  /** Only a queued Run exists: the previous Run's transcript tail is settled, not live. */
+  readonly queuedOnly?: true;
   readonly iter?: { current: number; max: number };
   readonly tokens?: number;
   /** session_start 的时间戳（spinner 计算 elapsed s 用）；pending 时退回 null。 */
@@ -51,10 +68,26 @@ export interface RuntimeSandboxPresentation {
   readonly tone: 'safe' | 'warning' | 'muted';
 }
 
+const SANDBOX_FALLBACK_REASONS = {
+  not_ready: 'sandbox is not ready',
+  prepare_failed: 'sandbox preparation failed',
+  backend_failed: 'sandbox backend failed',
+  session_reset_pending: 'sandbox session is resetting',
+  acl_transition_pending: 'sandbox access is being updated',
+} as const;
+
 export function presentRuntimeSandbox(
   sandbox: SpaceRuntimeToolSandboxT,
 ): RuntimeSandboxPresentation {
   if (sandbox.state === 'applied') {
+    const degraded = sandbox.degradedReadRoots ?? [];
+    if (degraded.length > 0) {
+      return {
+        label: 'Sandbox degraded',
+        title: `Sandbox active (${sandbox.backend}) but cannot read ${degraded.join(', ')}; run \`kodax sandbox setup\`.`,
+        tone: 'warning',
+      };
+    }
     return {
       label: 'Sandboxed',
       title: `Sandbox active (${sandbox.backend}).`,
@@ -62,15 +95,9 @@ export function presentRuntimeSandbox(
     };
   }
   if (sandbox.state === 'fallback') {
-    const reason =
-      sandbox.reason === 'not_ready'
-        ? 'sandbox is not ready'
-        : sandbox.reason === 'prepare_failed'
-          ? 'sandbox preparation failed'
-          : 'sandbox backend failed';
     return {
       label: 'Sandbox fallback',
-      title: `${reason}; this tool continues under the normal permission policy.`,
+      title: `${SANDBOX_FALLBACK_REASONS[sandbox.reason]}; this tool continues under the normal permission policy.`,
       tone: 'warning',
     };
   }
@@ -250,9 +277,7 @@ export function snapshotFromEvents(
     if (acc.ascii + acc.nonAscii > 0) toolInputTokens = estTokens(acc.ascii, acc.nonAscii);
   }
 
-  // FEATURE_184/F193 — Sidecar Verifier 在 Worker 文字结束后再跑一次 LLM 评判
-  // (~3-10s 尾延迟)。SDK 通过 onManagedTaskStatus 发 phase='verifying'，验证结束
-  // 后转回 phase='worker'。覆盖 status，避免 spinner 卡在 "Writing…" 看着像没反应。
+  // The managed phase describes in-run result review, including older saved activities.
   if (managedPhase === 'verifying' && !compacting) {
     status = 'Verifying…';
     toolPath = undefined;
@@ -356,13 +381,26 @@ function snapshotFromRuntimeRunState(
     return {
       streaming: true,
       status: 'Queued…',
+      queuedOnly: true,
       startedAt: queued.queuedAt ?? queued.startedAt ?? Date.now(),
     };
   }
   const activeTodo = detail?.todos.find((todo) => todo.status === 'in_progress');
   const activeTool = detail?.activeTools.at(-1);
-  const status =
-    run.phase === 'waiting_permission'
+  const required = run.contextRecovery?.requiredTokens;
+  const available = run.contextRecovery?.availableTokens;
+  const contextCapacity =
+    run.phase === 'recovering' &&
+    required !== undefined &&
+    available !== undefined &&
+    required > available
+      ? { required, available }
+      : undefined;
+  const stopping =
+    run.phase === 'cancelling' || (run.stop !== undefined && run.phase !== 'unknown');
+  const status = stopping
+    ? 'Stopping…'
+    : run.phase === 'waiting_permission'
       ? 'Waiting for permission…'
       : run.phase === 'waiting_user_input'
         ? 'Waiting for input…'
@@ -371,7 +409,11 @@ function snapshotFromRuntimeRunState(
             ? `Waiting for ${run.activeSubtaskCount} agent${run.activeSubtaskCount === 1 ? '' : 's'}…`
             : 'Waiting for agents…'
           : run.phase === 'recovering'
-            ? 'Recovering…'
+            ? contextCapacity
+              ? 'Waiting for context capacity…'
+              : run.contextRecovery
+                ? 'Recovering saved progress…'
+                : 'Recovering…'
             : run.phase === 'unknown'
               ? run.lifecycleError?.code === 'actor_settlement_not_persisted'
                 ? 'Stopping and repairing run state…'
@@ -398,7 +440,11 @@ function snapshotFromRuntimeRunState(
   return {
     streaming: true,
     status,
+    ...(contextCapacity ? { contextCapacity } : {}),
     startedAt: run.startedAt ?? run.queuedAt ?? Date.now(),
+    ...(detail?.iteration?.runId === run.runId
+      ? { iter: { current: detail.iteration.current, max: detail.iteration.max } }
+      : {}),
     ...(activeTool?.sandbox ? { sandbox: presentRuntimeSandbox(activeTool.sandbox) } : {}),
   };
 }
@@ -448,8 +494,24 @@ export function selectEffectiveRuntimeActiveRun(
     profileCursor,
   );
   const liveRun = projection?.activeRun;
-  if (liveRun !== undefined && !terminalRunIds.has(liveRun.runId)) return liveRun;
   const profileRun = profileSession?.activeRun;
+  if (liveRun !== undefined && !terminalRunIds.has(liveRun.runId)) {
+    if (
+      profileRun?.runId === liveRun.runId &&
+      (liveRun.phase === 'unknown' || profileRun.phase === 'unknown')
+    ) {
+      // These snapshots can arrive out of order. Stage timestamps belong to the
+      // same Run; profile and session cursor sequences need not be comparable.
+      if (
+        liveRun.stageChangedAt !== undefined &&
+        profileRun.stageChangedAt !== undefined &&
+        liveRun.stageChangedAt !== profileRun.stageChangedAt
+      )
+        return liveRun.stageChangedAt > profileRun.stageChangedAt ? liveRun : profileRun;
+      return liveRun.phase === 'unknown' ? liveRun : profileRun;
+    }
+    return liveRun;
+  }
   return profileRun !== undefined && !terminalRunIds.has(profileRun.runId) ? profileRun : undefined;
 }
 
@@ -598,7 +660,7 @@ export function selectActivitySnapshot(
     runtimeConnectionAuthoritative && projection !== undefined
       ? snapshotFromRuntimeRunState(
           projection.activeRun?.runId === effectiveActiveRun?.runId
-            ? projection.activeRun
+            ? effectiveActiveRun
             : undefined,
           projection.queuedRuns.filter((run) => !terminalRunIds.has(run.runId)),
           projection,
@@ -608,7 +670,7 @@ export function selectActivitySnapshot(
     runtimeConnectionAuthoritative && profileSession !== undefined
       ? snapshotFromRuntimeRunState(
           profileSession.activeRun?.runId === effectiveActiveRun?.runId
-            ? profileSession.activeRun
+            ? effectiveActiveRun
             : undefined,
           profileSession.queuedRuns.filter((run) => !terminalRunIds.has(run.runId)),
         )
@@ -622,18 +684,23 @@ export function selectActivitySnapshot(
       profileCursor,
     ) &&
     !terminalRunIds.has(activeEventOrigin.runId);
+  const iteration = effectiveActiveRun
+    ? iterationForActiveRun(effectiveActiveRun.runId, projection, events, profileCursor)
+    : undefined;
   // Compaction is a nested Runtime activity and is not represented by activeRun requirements.
   // Prefer its explicit lifecycle while active; otherwise the daemon live projection remains the
   // authority for ordinary queued/running/waiting states.
   if (eventSnapshot.streaming && eventSnapshot.compacting) {
-    return eventSnapshot;
+    return { ...eventSnapshot, ...(iteration ? { iter: iteration } : {}) };
   }
   // session.live, runtime.status and bridge events are independently delivered. Positive activity
   // from any current-Runtime plane remains authoritative until that exact Run has an explicit
   // terminal fact. An idle snapshot is only absence; letting its unrelated/global cursor clear a
   // positive source caused spinner/Stop to flicker whenever the three streams alternated.
-  if (runtimeSnapshot?.streaming) return runtimeSnapshot;
-  if (profileSnapshot?.streaming) return profileSnapshot;
+  if (runtimeSnapshot?.streaming)
+    return { ...runtimeSnapshot, ...(iteration ? { iter: iteration } : {}) };
+  if (profileSnapshot?.streaming)
+    return { ...profileSnapshot, ...(iteration ? { iter: iteration } : {}) };
   if (activeCurrentRuntimeEvent) return eventSnapshot;
   // A local send begins before Runtime admission can update the last projection.
   // Preserve that short pending state even when the previous authoritative snapshot was idle.
@@ -644,6 +711,44 @@ export function selectActivitySnapshot(
   // when no authoritative Runtime observation exists.
   if (projection === undefined && profileSession === undefined) return eventSnapshot;
   return { streaming: false, status: '', startedAt: null };
+}
+
+function iterationForActiveRun(
+  runId: string,
+  projection: SpaceSessionLiveProjectionT | undefined,
+  events: readonly SessionEvent[],
+  profileCursor: SpaceRuntimeProfileProjectionT['cursor'] | undefined,
+): ActivitySnapshot['iter'] {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]!;
+    if (
+      event.kind === 'session_start' ||
+      event.kind === 'session_complete' ||
+      event.kind === 'session_error'
+    )
+      break;
+    if (event.kind !== 'iteration_start' && event.kind !== 'iteration_end') continue;
+    if (event.contextKind === 'child' || event.runtimeEvent?.runId !== runId) continue;
+    if (
+      projection?.cursor.journalEpoch &&
+      event.runtimeEvent.journalEpoch !== projection.cursor.journalEpoch
+    )
+      continue;
+    if (
+      !runtimeActivityOriginBelongsToCurrentRuntime(
+        event.runtimeEvent,
+        projection?.cursor,
+        profileCursor,
+      )
+    )
+      continue;
+    // A newer snapshot without iteration is a reset, not missing telemetry.
+    if (projection && event.runtimeEvent.seq <= projection.cursor.seq) break;
+    return { current: event.iter, max: event.maxIter };
+  }
+  return projection?.iteration?.runId === runId
+    ? { current: projection.iteration.current, max: projection.iteration.max }
+    : undefined;
 }
 
 /** Tally a string's ASCII vs non-ASCII chars into an accumulator (for token estimation). */
@@ -658,12 +763,6 @@ function tallyChars(text: string, acc: { ascii: number; nonAscii: number }): voi
  *  (same heuristic as bubbles.approxTokens; ±20% is fine for a live spinner). */
 function estTokens(ascii: number, nonAscii: number): number {
   return Math.max(1, Math.round(ascii / 4 + nonAscii));
-}
-
-function formatTokens(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
-  return String(n);
 }
 
 // elapsed 秒数 → 人类可读：< 60s 显示 "Ns"；>= 60s 显示 "Mm SSs"（对齐 KodaX TUI）。
@@ -708,7 +807,26 @@ function resolveStartedAtMemo(events: readonly SessionEvent[]): number {
   return now;
 }
 
-export function ActivitySpinner(): ReactJSX.Element | null {
+const SANDBOX_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
+  Sandboxed: 'activity.sandboxed',
+  'Sandbox degraded': 'activity.sandboxDegraded',
+  'Sandbox fallback': 'activity.sandboxFallback',
+  'No sandbox': 'activity.noSandbox',
+};
+
+/**
+ * Run-level progress at the transcript end. While the transcript's live group shows the work
+ * (`liveWorkVisible`), the spinner drops its work verb and keeps the Run mark, task label, elapsed
+ * time, step and token totals; any phase the live group cannot show brings the verb back.
+ */
+export function ActivitySpinner({
+  liveWorkVisible = false,
+  compact = false,
+}: {
+  readonly liveWorkVisible?: boolean;
+  /** Mark, elapsed time and sub-agent count only: the return button's view of a scrolled-away Run. */
+  readonly compact?: boolean;
+}): ReactJSX.Element | null {
   const { t } = useI18n();
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const events = useAppStore((s) =>
@@ -739,7 +857,9 @@ export function ActivitySpinner(): ReactJSX.Element | null {
     runtimeConnectionHasFreshLiveAuthority(s.runtimeConnection),
   );
 
-  const snap = selectActivitySnapshot(
+  const product = useProductSessionTranscript(currentSessionId)?.view;
+  const childAgents = useChildAgentLive(currentSessionId);
+  const baseSnapshot = selectActivitySnapshot(
     runtimeLive,
     events,
     pending,
@@ -749,7 +869,23 @@ export function ActivitySpinner(): ReactJSX.Element | null {
     runtimeProfileCursor,
     { currentRuntimeId },
   );
-  // Elapsed display still ticks once per second; spinner motion itself is CSS-driven.
+  const activeRun = runtimeLive?.activeRun ?? runtimeProfileSession?.activeRun;
+  const productProgress =
+    runtimeConnectionAuthoritative &&
+    product?.runtimeId === currentRuntimeId &&
+    activeRun?.phase === 'running'
+      ? productStreamingProgress(product?.activity, activeRun.runId)
+      : undefined;
+  // The active todo's wording outranks the streaming verb; the estimate still applies.
+  const baseKind = activityStatusKind(baseSnapshot.status);
+  const snap = {
+    ...baseSnapshot,
+    thinkingTokens: undefined,
+    toolInputTokens: undefined,
+    ...productProgress,
+    ...(baseKind === 'task' ? { status: baseSnapshot.status } : {}),
+  };
+  // Elapsed display still ticks once per second; the Run mark animates outside React.
   const [, forceTick] = useState(0);
 
   useEffect(() => {
@@ -768,11 +904,24 @@ export function ActivitySpinner(): ReactJSX.Element | null {
     startedAt !== null ? Math.max(0, Math.round((Date.now() - startedAt) / 1000)) : 0;
   const elapsedStr = elapsedSec > 0 ? formatElapsed(elapsedSec) : '';
 
-  const iterStr = snap.iter ? `iter ${snap.iter.current}/${snap.iter.max}` : '';
+  const iterStr = snap.iter
+    ? `${t('agent.iteration')} ${snap.iter.current}${snap.iter.max > 0 ? '/' + snap.iter.max : ''}`
+    : '';
 
-  // tokens 后跟 tok/s rate — 用 cumulative tokens / elapsed sec 作平均速率（足以反映进度感）
+  // Runtime Runs: ↑ input (cache included) and ↓ output summed over the Run's root steps, with the
+  // streaming block's estimate added to ↓ ("~"). Legacy streams keep the latest context count.
+  const totals = activeRun ? runTokenTotals(events, activeRun.runId) : undefined;
+  const liveEstimate = snap.thinkingTokens ?? snap.toolInputTokens;
   let tokenStr = '';
-  if (snap.tokens !== undefined) {
+  if (totals || (activeRun && liveEstimate !== undefined)) {
+    const down = (totals?.down ?? 0) + (liveEstimate ?? 0);
+    tokenStr = [
+      totals ? `↑${formatTokens(totals.up)}` : '',
+      `↓${liveEstimate !== undefined ? '~' : ''}${formatTokens(down)}`,
+    ]
+      .filter(Boolean)
+      .join(' ');
+  } else if (snap.tokens !== undefined) {
     tokenStr = `${formatTokens(snap.tokens)} tokens`;
     if (elapsedSec >= 2) {
       const rate = Math.round(snap.tokens / elapsedSec);
@@ -782,7 +931,14 @@ export function ActivitySpinner(): ReactJSX.Element | null {
 
   // Pending includes local history reads and initialization before the model is contacted.
   const sendingTooLong = snap.status === 'Sending…' && elapsedSec >= 2;
-  const statusBase = formatActivityStatus(snap.status, sendingTooLong, t);
+  const statusBase = snap.contextCapacity
+    ? t('activity.contextCapacity', {
+        required: formatTokens(snap.contextCapacity.required),
+        available: formatTokens(snap.contextCapacity.available),
+      })
+    : activityStatusText(snap.status, sendingTooLong, t);
+  const statusKind = activityStatusKind(snap.status);
+  const showStatus = !liveWorkVisible || statusKind !== 'work';
 
   // tool path 显示 basename — 全路径太长，basename + dim 灰显
   const toolBase = snap.toolPath ? snap.toolPath.split(/[\\/]/).filter(Boolean).pop() : null;
@@ -790,50 +946,126 @@ export function ActivitySpinner(): ReactJSX.Element | null {
   // Live 估算 token：thinking 中显示 "~850 tok"；工具 input partial JSON 累积时同理。
   // `~` 标记是估算（区别于 iteration_end 的权威 tokens），单位统一为 token 而非 chars。
   let liveTokStr = '';
-  if (snap.thinkingTokens !== undefined) {
-    liveTokStr = `~${formatTokens(snap.thinkingTokens)} tok`;
+  if (activeRun) {
+    // Already folded into the ↓ total.
+  } else if (snap.thinkingTokens !== undefined) {
+    liveTokStr = `~${formatTokens(snap.thinkingTokens)} tokens`;
   } else if (snap.toolInputTokens !== undefined) {
-    liveTokStr = `~${formatTokens(snap.toolInputTokens)} tok`;
+    liveTokStr = `~${formatTokens(snap.toolInputTokens)} tokens`;
   }
 
-  const tail = [elapsedStr, iterStr, tokenStr, liveTokStr].filter(Boolean).join(' · ');
+  const childStr =
+    childAgents.length > 0 ? t('activity.childAgents', { count: String(childAgents.length) }) : '';
+  if (compact) {
+    return (
+      <span
+        className="inline-flex items-center gap-1.5 font-mono tabular-nums text-fg-muted"
+        data-testid="activity-spinner-compact"
+      >
+        <RunMark size={14} />
+        {[elapsedStr, childStr].filter(Boolean).join(' · ')}
+      </span>
+    );
+  }
+  const tail = [elapsedStr, iterStr, tokenStr, liveTokStr, childStr].filter(Boolean).join(' · ');
+  const children = childAgentRows(childAgents, Date.now());
+  // Compaction is drawn where its marker will land, so running and settled read as one boundary.
+  if (snap.compacting && !snap.contextCapacity) {
+    return (
+      <div>
+        <CompactingMarker label={statusBase} {...(elapsedStr ? { elapsed: elapsedStr } : {})} />
+        <ChildAgentLiveRows rows={children.rows} overflow={children.overflow} />
+      </div>
+    );
+  }
 
+  // The Run mark is the rail's last node; the line ends at it rather than running past the work.
   return (
-    <div className="flex items-center gap-2 text-xs text-fg-muted font-mono px-1 py-0.5">
-      <span className="activity-spinner-comet" aria-hidden />
-      <span className="text-fg-secondary">{statusBase}</span>
-      {toolBase && (
-        <FileNameText
-          name={toolBase}
-          className="max-w-[280px] text-fg-muted"
-          title={snap.toolPath}
-        />
-      )}
-      {snap.sandbox && (
-        <span
-          className={
-            snap.sandbox.tone === 'warning'
-              ? 'rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-warn'
-              : snap.sandbox.tone === 'safe'
-                ? 'rounded border border-ok/35 bg-ok/10 px-1.5 py-0.5 text-ok'
-                : 'rounded border border-border-default px-1.5 py-0.5 text-fg-muted'
-          }
-          title={snap.sandbox.title}
-        >
-          {snap.sandbox.label}
-        </span>
-      )}
-      {tail && <span className="text-fg-muted">· {tail}</span>}
+    <div className="relative">
+      <span aria-hidden className="rail-node rail-node--live" style={{ top: 2 }}>
+        <RunMark size={18} />
+      </span>
+      <span aria-hidden className="activity-rail-end" />
+      <div className="flex min-h-[22px] items-center gap-2 text-xs text-fg-muted font-mono pr-1 py-0.5">
+        {showStatus && <span className="text-sweep text-fg-secondary">{statusBase}</span>}
+        {showStatus && toolBase && (
+          <FileNameText
+            name={toolBase}
+            className="max-w-[280px] text-fg-muted"
+            title={snap.toolPath}
+          />
+        )}
+        {snap.sandbox && (
+          <span
+            className={
+              snap.sandbox.tone === 'warning'
+                ? 'rounded border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-warn'
+                : snap.sandbox.tone === 'safe'
+                  ? 'rounded border border-ok/35 bg-ok/10 px-1.5 py-0.5 text-ok'
+                  : 'rounded border border-border-default px-1.5 py-0.5 text-fg-muted'
+            }
+            title={snap.sandbox.title}
+          >
+            {SANDBOX_LABEL_KEYS[snap.sandbox.label]
+              ? t(SANDBOX_LABEL_KEYS[snap.sandbox.label]!)
+              : snap.sandbox.label}
+          </span>
+        )}
+        {tail && (
+          <span className="text-fg-muted">
+            {showStatus ? '· ' : ''}
+            {tail}
+          </span>
+        )}
+      </div>
+      <ChildAgentLiveRows rows={children.rows} overflow={children.overflow} />
     </div>
   );
 }
 
+export interface LiveWork {
+  /** The transcript's last row belongs to the current Run (live, even while it waits). */
+  readonly tailLive: boolean;
+  /** The Run is producing work right now, so the live group spins and its clock ticks. */
+  readonly working: boolean;
+}
+
+export function selectLiveWork(
+  snapshot: ActivitySnapshot,
+  activeRun: RuntimeProfileSession['activeRun'],
+): LiveWork {
+  const tailLive = snapshot.streaming && snapshot.queuedOnly !== true;
+  const runWorking = activeRun ? activeRun.phase === 'running' && !activeRun.stop : true;
+  return { tailLive, working: tailLive && snapshot.compacting !== true && runWorking };
+}
+
 export interface ActivityState {
+  readonly iteration?: ActivitySnapshot['iter'];
   readonly isStreaming: boolean;
   readonly isCompacting: boolean;
   readonly runtimeActiveRun: RuntimeProfileSession['activeRun'];
+  readonly runtimePhase?: SpaceRuntimeRunPhaseT;
   readonly runtimeStopIdentity: RuntimeStopIdentity;
   readonly activityGeneration?: string;
+  readonly tailLive: boolean;
+  readonly working: boolean;
+}
+
+export function selectRuntimeDisplayPhase(
+  activeRun: RuntimeProfileSession['activeRun'],
+  streaming: boolean,
+  projection: SpaceSessionLiveProjectionT | undefined,
+  profileSession: RuntimeProfileSession | undefined,
+  authoritative: boolean,
+): SpaceRuntimeRunPhaseT | undefined {
+  if (!authoritative) return undefined;
+  if (activeRun) return activeRun.phase;
+  if (streaming) return undefined;
+  const live = projection?.lastTerminalRun;
+  const profile = profileSession?.lastTerminalRun;
+  return (
+    !live || (profile && (profile.completedAt ?? 0) > (live.completedAt ?? 0)) ? profile : live
+  )?.phase;
 }
 
 /** Shared live activity state for controls that need both run and nested compaction status. */
@@ -885,15 +1117,26 @@ export function useActivityState(): ActivityState {
     runtimeConnectionAuthoritative,
     scoped.profileCursor,
   );
+  const runtimeActiveRun = selectEffectiveRuntimeActiveRun(
+    scoped.projection,
+    scoped.events,
+    scoped.profileSession,
+    runtimeConnectionAuthoritative,
+    scoped.profileCursor,
+  );
+  const liveWork = selectLiveWork(snapshot, runtimeActiveRun);
   return {
+    ...liveWork,
+    iteration: snapshot.iter,
     isStreaming: snapshot.streaming,
     isCompacting: snapshot.streaming && snapshot.compacting === true,
-    runtimeActiveRun: selectEffectiveRuntimeActiveRun(
+    runtimeActiveRun,
+    runtimePhase: selectRuntimeDisplayPhase(
+      runtimeActiveRun,
+      snapshot.streaming,
       scoped.projection,
-      scoped.events,
       scoped.profileSession,
       runtimeConnectionAuthoritative,
-      scoped.profileCursor,
     ),
     runtimeStopIdentity,
     activityGeneration: selectActivityGeneration(scoped.events, runtimeStopIdentity.runId),
@@ -903,20 +1146,4 @@ export function useActivityState(): ActivityState {
 /** Hook 版给只关心 streaming bool（含 pendingSend）的调用方使用。 */
 export function useIsStreaming(): boolean {
   return useActivityState().isStreaming;
-}
-
-type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
-
-function formatActivityStatus(status: string, sendingTooLong: boolean, t: Translate): string {
-  if (sendingTooLong) return t('activity.sendingWaiting');
-  if (status === 'Sending…') return t('activity.sending');
-  if (status === 'Thinking…') return t('activity.thinking');
-  if (status === 'Processing result…') return t('activity.processingResult');
-  if (status === 'Writing…') return t('activity.writing');
-  if (status === 'Compacting context…') return t('activity.compactingContext');
-  if (status === 'Verifying…') return t('activity.verifying');
-  if (status.startsWith('Running ') && status.endsWith('…')) {
-    return t('activity.runningTool', { tool: status.slice('Running '.length, -1) });
-  }
-  return status;
 }

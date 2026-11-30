@@ -9,6 +9,7 @@ export * from './channels/voice.js';
 // FEATURE_001 时这里只有一个最小 versionChannel；FEATURE_002 起完整 envelope + registry。
 
 export * from './channels/partner-connector.js';
+export * from './channels/statistics.js';
 export * from './channels/partner-connector-onboarding.js';
 export * from './partner-connector-capabilities.js';
 export * from './channels/web-preview.js';
@@ -26,6 +27,12 @@ export {
 export { truncateZodError, type SafeZodIssue, type SafeZodErrorDetails } from './utils.js';
 
 export { canonProjectRoot } from './path-canon.js';
+export { bestFileNameMatches } from './path-match.js';
+export {
+  applySessionFlagChange,
+  type SessionFlagChange,
+  type SessionFlagEntry,
+} from './session-flags.js';
 
 export { invokeChannels, pushChannels } from './channels/index.js';
 export type { InvokeChannels, PushChannels } from './channels/index.js';
@@ -48,16 +55,23 @@ export {
   sandboxReadinessSchema,
   sandboxRefreshChannel,
   sandboxSetupChannel,
+  sandboxSetupFailureReasonSchema,
+  sandboxSetupPhaseSchema,
+  sandboxSetupProgressChannel,
   sandboxStatusChannel,
   sandboxStatusSchema,
   type SandboxBackendT,
   type SandboxLastOperationT,
   type SandboxReadinessT,
+  type SandboxSetupFailureReasonT,
+  type SandboxSetupPhaseT,
   type SandboxStatusT,
 } from './channels/sandbox.js';
 
 export {
   runtimeProfileSnapshotChannel,
+  runtimeRetryStartupChannel,
+  runtimeExtensionHealthChannel,
   runtimeProfileChangedChannel,
   runtimeConnectionChangedChannel,
   sessionLiveSnapshotChannel,
@@ -120,6 +134,19 @@ export {
 } from './channels/runtime.js';
 
 export {
+  dataRootSourceSchema,
+  dataRootRejectionSchema,
+  dataRootGetChannel,
+  dataRootChooseChannel,
+  dataRootApplyChannel,
+  type DataRootSource,
+  type DataRootRejection,
+  type DataRootGetOutput,
+  type DataRootChooseOutput,
+  type DataRootApplyOutput,
+} from './channels/data-root.js';
+
+export {
   diagnosticsLevelSchema,
   diagnosticsComponentSchema,
   diagnosticsExportCategorySchema,
@@ -167,23 +194,40 @@ export {
   sessionCancelChannel,
   sessionListChannel,
   sessionDeleteChannel,
+  sessionFlagsListChannel,
+  sessionFlagsSetChannel,
+  sessionOutputFilesListChannel,
+  sessionOutputFilesChangedChannel,
+  type SessionOutputFileT,
   sessionSetTitleChannel,
   sessionSetReasoningModeChannel,
   sessionSetProviderChannel,
   sessionSetPermissionModeChannel,
   sessionSetAgentModeChannel,
   sessionForkChannel,
+  sessionRecoverChannel,
+  sessionResolveHistoryTurnChannel,
   sessionRewindChannel,
   sessionAgentsMdChannel,
   sessionAgentsMdSaveChannel,
   type AgentsFileMeta,
   sessionHistoryChannel,
+  sessionProductSnapshotChannel,
+  sessionProductChangedChannel,
+  sessionProductItemChannel,
+  sessionProductSearchChannel,
+  sessionProductItemSchema,
+  sessionProductViewSchema,
+  type SessionProductItem,
+  type SessionProductView,
   sessionLocalNoticeAppendChannel,
   sessionLocalNoticeReplaceChannel,
   sessionListRunningChannel,
   type RunningSessionInfoT,
   type SessionHistoryItem,
   type SessionLocalNotice,
+  localNoticeMarkerSchema,
+  type LocalNoticeMarker,
   sessionEventChannel,
   reasoningModeSchema,
   type PermissionMode,
@@ -200,6 +244,7 @@ export {
   type SessionImageAttachment,
   type SessionSendQueueMode,
   type SessionSendRejectionReason,
+  type HistoryTurnTarget,
 } from './channels/session.js';
 
 export {
@@ -216,7 +261,9 @@ export {
 export {
   shellRevealPathChannel,
   shellOpenDirectoryChannel,
+  shellOpenFileChannel,
   shellOpenExternalChannel,
+  isSystemOpenableFilePath,
 } from './channels/shell.js';
 
 export {
@@ -226,6 +273,8 @@ export {
   projectRecentRemoveChannel,
   projectRecentRenameChannel,
   projectRecentSetArchivedChannel,
+  projectOrderSetChannel,
+  projectPinnedSetChannel,
   projectGitStatsChannel,
   projectGitStatusChannel,
   projectGitChangesChannel,
@@ -270,9 +319,13 @@ export {
 
 export {
   agentDiscoverChannel,
+  agentIterationProgressSchema,
+  type AgentIterationProgressT,
   agentActorTreeSnapshotSchema,
   agentActorSnapshotChannel,
   agentActorChangedChannel,
+  agentChildLiveChangedChannel,
+  type AgentChildLiveT,
   externalAgentStatusChannel,
   externalAgentRegistrationListChannel,
   externalAgentReferenceUpsertChannel,
@@ -364,6 +417,7 @@ export {
   providerListChannel,
   providerSetKeyChannel,
   providerRemoveKeyChannel,
+  providerShareKeyChannel,
   providerTestChannel,
   providerSetDefaultChannel,
   providerAddCustomChannel,
@@ -373,6 +427,9 @@ export {
   customProviderReasoningSchema,
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX,
+  CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN,
+  CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX,
+  customProviderImagePixelCapSchema,
   type ProviderInfo,
   type ProviderProtocol,
   type CustomProviderReasoning,
@@ -649,6 +706,8 @@ export {
 
 export {
   updaterCheckChannel,
+  updaterGetStateChannel,
+  updaterDownloadChannel,
   updaterInstallChannel,
   updaterStatusChannel,
   type UpdaterStateT,
@@ -703,6 +762,7 @@ export {
   workflowListChannel,
   workflowGetChannel,
   workflowEventChannel,
+  workflowObservationChannel,
   workflowRerunChannel,
   workflowSaveChannel,
   workflowSavedRenameChannel,

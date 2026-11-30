@@ -1,0 +1,874 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { mkdir, writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
+import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
+import { randomUUID } from 'node:crypto';
+import type { ClientExitReceipt } from '@kodax-ai/kodax/client';
+import { expect, test } from '@playwright/test';
+import type {
+  ChannelOutput,
+  IpcError,
+  IpcResult,
+  SessionProductView,
+} from '@kodax-space/space-ipc-schema';
+import { launchSpace, type LaunchSpaceOptions, type SpaceInstance } from './fixtures.js';
+import { listenFetchableLoopback } from '../../apps/desktop/electron/loopback-http.js';
+import { readProductItemText } from '../../apps/desktop/renderer/src/lib/productItemContent.js';
+
+export const FINALIZED_E2E_PLAN =
+  'Complete approved plan\n' +
+  'Preserve ownership and verify results.\n'.repeat(300) +
+  'END_OF_FINALIZED_PLAN';
+
+interface WireMessage {
+  role: string;
+  content?: unknown;
+  tool_calls?: { id: string }[];
+  tool_call_id?: string;
+}
+
+async function attachSdkEvidence(name: string, value: unknown): Promise<void> {
+  const file = test.info().outputPath(`${randomUUID()}-${name}`);
+  await mkdir(path.dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify(value));
+  await test.info().attach(name, { path: file, contentType: 'application/json' });
+}
+
+const HISTORY_PROBE_PROGRAM = `
+  const id = process.env.SPACE_HISTORY_PROBE_SESSION;
+  async function read() {
+    try {
+      const p = await client.sessions.readHistory(id,{limit:150});
+      return {ok:true,revision:p.revision,sourceRevision:p.sourceRevision,itemCount:p.items.length};
+    } catch(e) { return {ok:false,code:e.code,message:e.message}; }
+  }
+    const before = await read();
+    const refreshes = [];
+    for (let i = 0; i < 3; i++) {
+      let load;
+      try { await client.sessions.load(id); load = 'loaded'; } catch(e) {load = {code:e.code,message:e.message};}
+      const after = await read();
+      refreshes.push({load,after});
+      if (after.ok) break;
+    }
+    const observation = await client.sessions.observeView(id,()=>{});
+    observation.close();
+    process.stdout.write(JSON.stringify({before,refreshes,afterObservation:await read()}));
+`;
+
+async function probeIndependentHistory(space: SpaceInstance, sessionId: string): Promise<void> {
+  await attachSdkEvidence(
+    'space-product-before-history-probe.json',
+    await space.page.evaluate(
+      (sessionId) => window.kodaxSpace!.invoke('session.productSnapshot', { sessionId }),
+      sessionId,
+    ),
+  );
+  const { stdout } = await runIsolatedSdkProbe(
+    space,
+    HISTORY_PROBE_PROGRAM,
+    { SPACE_HISTORY_PROBE_SESSION: sessionId },
+    20_000,
+  );
+  await attachSdkEvidence('independent-history-probe.json', JSON.parse(stdout));
+  await attachSdkEvidence(
+    'space-history-after-independent-load.json',
+    await space.page.evaluate(
+      (sessionId) =>
+        window.kodaxSpace!.invoke('session.history', {
+          sessionId,
+          requestId: crypto.randomUUID(),
+          expectedSurface: 'code',
+        }),
+      sessionId,
+    ),
+  );
+}
+
+export async function createLocalSdkProvider() {
+  const requests: string[] = [];
+  // Isolated fixture assertions only; never persist system prompts in evidence files.
+  const requestInstructions: string[] = [];
+  const requestModels: string[] = [];
+  const questionResults: unknown[] = [];
+  const nestedToolResults: string[] = [];
+  let forkContext:
+    | {
+        users: unknown[];
+        calls: string[];
+        results: (string | undefined)[];
+        hasEmptyResult: boolean;
+      }
+    | undefined;
+  let preparedCommandRequests = 0;
+  const pending = new Map<string, ServerResponse>();
+  const holds = new Map<string, () => void>();
+  const hold = (marker: string) =>
+    new Promise<void>((resolve) => {
+      holds.set(marker, resolve);
+    });
+  const errors: string[] = [];
+  const transport = { connections: 0, requestsStarted: 0, bodiesCompleted: 0 };
+  let projectRoot = '';
+  const reply = (response: ServerResponse, content: string, tools?: unknown[]) => {
+    if (!response.headersSent) response.writeHead(200, { 'content-type': 'text/event-stream' });
+    response.end(
+      `data: ${JSON.stringify({
+        id: 'space-e2e',
+        object: 'chat.completion.chunk',
+        model: 'space-e2e-model',
+        choices: [
+          {
+            index: 0,
+            delta: tools ? { tool_calls: tools } : { content },
+            finish_reason: tools ? 'tool_calls' : 'stop',
+          },
+        ],
+        usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
+      })}\n\ndata: [DONE]\n\n`,
+    );
+  };
+  const handle = async (request: IncomingMessage, response: ServerResponse) => {
+    if (request.method === 'GET') {
+      response.writeHead(200, { 'content-type': 'application/json' });
+      response.end(JSON.stringify({ data: [{ id: 'space-e2e-model' }] }));
+      return;
+    }
+    transport.requestsStarted++;
+    let body = '';
+    for await (const chunk of request) body += String(chunk);
+    transport.bodiesCompleted++;
+    const parsed = JSON.parse(body) as {
+      model?: string;
+      messages: WireMessage[];
+      tools?: { function?: { name?: string } }[];
+    };
+    const prompt = String(
+      parsed.messages.findLast((message) => message.role === 'user')?.content ?? '',
+    );
+    requests.push(prompt);
+    requestInstructions.push(
+      parsed.messages
+        .filter((message) => message.role === 'system' || message.role === 'developer')
+        .map((message) => (typeof message.content === 'string' ? message.content : ''))
+        .join('\n'),
+    );
+    if (prompt === 'AFTER_TOOL_FORK') {
+      const results = parsed.messages.filter((message) => message.role === 'tool');
+      forkContext = {
+        users: parsed.messages
+          .filter((message) => message.role === 'user')
+          .map((message) => message.content),
+        calls: parsed.messages.flatMap(
+          (message) => message.tool_calls?.map((call) => call.id) ?? [],
+        ),
+        results: results.map((message) => message.tool_call_id),
+        hasEmptyResult: results.some((message) => !message.content),
+      };
+    }
+    requestModels.push(parsed.model ?? '<missing>');
+    if (JSON.stringify(parsed.messages).includes('HOST_COMMAND_BODY')) preparedCommandRequests++;
+    if (request.headers.authorization !== 'Bearer space-e2e-fixture')
+      throw new Error('Main credential was not authorized');
+    if (prompt === 'FAIL_PRODUCT') {
+      response.writeHead(401, { 'content-type': 'application/json' });
+      response.end(
+        JSON.stringify({
+          error: {
+            message: 'Fixture credential rejected',
+            type: 'invalid_api_key',
+            code: 'invalid_api_key',
+          },
+        }),
+      );
+      return;
+    }
+    if (prompt === 'LONG_PRODUCT_BODY') {
+      reply(response, `SDK_LONG_HEAD\n\n${'x'.repeat(100_000)}\n\nSDK_LONG_TAIL`);
+      return;
+    }
+    if (prompt === 'FOLLOWUP_LARGE_HISTORY') {
+      reply(response, `FOLLOWUP_LARGE_HEAD\n${'中🙂abcdef'.repeat(30_000)}\nFOLLOWUP_LARGE_TAIL`);
+      return;
+    }
+    if (
+      [
+        'FOLLOWUP_PROPOSE_APPLY',
+        'FOLLOWUP_PROPOSE_REJECT',
+        'FOLLOWUP_CHECKPOINT',
+        'FOLLOWUP_CHECKPOINT_ALLOWED',
+      ].includes(prompt) &&
+      parsed.messages.at(-1)?.role !== 'tool'
+    ) {
+      const checkpoint = prompt.startsWith('FOLLOWUP_CHECKPOINT');
+      reply(response, '', [
+        {
+          index: 0,
+          id: `followup-${prompt}`,
+          type: 'function',
+          function: {
+            name: checkpoint ? 'write_partner_workspace_file' : 'create_file_proposal',
+            arguments: JSON.stringify(
+              checkpoint
+                ? { relativePath: 'reviewed.md', content: 'CHECKPOINT_REPLACEMENT' }
+                : {
+                    targetPath: prompt === 'FOLLOWUP_PROPOSE_APPLY' ? 'reviewed.md' : 'rejected.md',
+                    content: 'REVIEWED_CONTENT',
+                  },
+            ),
+          },
+        },
+      ]);
+      return;
+    }
+    if (prompt === 'SDK_QUESTION') {
+      const tool = parsed.messages.findLast((message) => message.role === 'tool');
+      if (tool) {
+        questionResults.push(JSON.parse(String(tool.content)));
+        reply(response, 'SDK_REPLY:SDK_QUESTION');
+      } else {
+        reply(response, '', [
+          {
+            index: 0,
+            id: 'e2e-question',
+            type: 'function',
+            function: {
+              name: 'ask_user_question',
+              arguments: JSON.stringify({
+                question: 'Choose a direction before continuing',
+                default: 'first',
+                options: [
+                  { label: 'First', value: 'first' },
+                  { label: 'Second', value: 'second' },
+                ],
+              }),
+            },
+          },
+        ]);
+      }
+      return;
+    }
+    if (parsed.tools?.some((tool) => tool.function?.name === 'emit_sidecar_verdict')) {
+      reply(response, '', [
+        {
+          index: 0,
+          id: 'e2e-sidecar-verdict',
+          type: 'function',
+          function: {
+            name: 'emit_sidecar_verdict',
+            arguments: JSON.stringify({
+              verdict: 'accept',
+              reason: 'Deterministic local E2E verdict.',
+            }),
+          },
+        },
+      ]);
+      return;
+    }
+    if (prompt === 'HOLD_QUEUE' || prompt === 'HOLD_CANCEL') {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.flushHeaders();
+      pending.set(prompt, response);
+      return;
+    }
+    if (prompt === 'STREAM_THINKING_ESTIMATE' || prompt === 'STREAM_TOOL_ESTIMATE') {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const delta =
+        prompt === 'STREAM_THINKING_ESTIMATE'
+          ? { reasoning_content: 'Thinking about a concrete implementation. '.repeat(40) }
+          : {
+              tool_calls: [
+                {
+                  index: 0,
+                  id: 'estimated-call',
+                  type: 'function',
+                  function: {
+                    name: 'read',
+                    arguments: '{"path":"' + 'argument-progress'.repeat(40),
+                  },
+                },
+              ],
+            };
+      response.write(
+        'data: ' +
+          JSON.stringify({
+            id: 'estimate-request',
+            object: 'chat.completion.chunk',
+            model: 'space-e2e-model',
+            choices: [{ index: 0, delta, finish_reason: null }],
+          }) +
+          '\n\n',
+      );
+      pending.set(prompt, response);
+      return;
+    }
+    const userTexts = parsed.messages.flatMap((message) =>
+      message.role === 'user' && typeof message.content === 'string' ? [message.content] : [],
+    );
+    const child = userTexts.some(
+      (text) => text.startsWith('# Child Agent Task') && text.includes('CHILD_PROBE_WORK'),
+    );
+    if (child || userTexts.includes('LIVE_CHILD_AGENT')) {
+      // The root spawns one child and waits; the child thinks, reads, thinks and reports, holding between steps.
+      const toolResults = parsed.messages.filter((message) => message.role === 'tool').length;
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = (delta: object, finish: string | null = null) =>
+        response.write(
+          `data: ${JSON.stringify({
+            id: 'live-child',
+            object: 'chat.completion.chunk',
+            model: 'space-e2e-model',
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          })}\n\n`,
+        );
+      const call = (id: string, name: string, input: object) =>
+        chunk(
+          {
+            tool_calls: [
+              {
+                index: 0,
+                id,
+                type: 'function',
+                function: { name, arguments: JSON.stringify(input) },
+              },
+            ],
+          },
+          'tool_calls',
+        );
+      if (child && toolResults === 0) {
+        chunk({ reasoning_content: 'Child is scanning files.\nchecking the README first' });
+        await hold('CHILD_TOOL');
+        call('child-read', 'read', { path: path.join(projectRoot, 'README.md') });
+      } else if (child) {
+        chunk({ reasoning_content: 'README read.\nwriting the child report' });
+        await hold('CHILD_ANSWER');
+        chunk({ content: 'CHILD_REPORT' }, 'stop');
+      } else if (toolResults === 0) {
+        call('root-spawn', 'spawn_agent', {
+          task_name: 'child-probe',
+          objective: 'CHILD_PROBE_WORK',
+        });
+      } else if (toolResults === 1) {
+        call('root-wait', 'wait_agent', { timeout_ms: 60_000 });
+      } else chunk({ content: 'LIVE_CHILD_DONE' }, 'stop');
+      response.end('data: [DONE]\n\n');
+      return;
+    }
+    if (prompt === 'LIVE_RENDER_CHAIN') {
+      // Thinking streams first and holds, then tools (one failing), then held thinking + answer.
+      const afterTools = parsed.messages.at(-1)?.role === 'tool';
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = (delta: object, finish: string | null = null) =>
+        response.write(
+          `data: ${JSON.stringify({
+            id: 'live-chain',
+            object: 'chat.completion.chunk',
+            model: 'space-e2e-model',
+            choices: [{ index: 0, delta, finish_reason: finish }],
+          })}\n\n`,
+        );
+      chunk({
+        reasoning_content: afterTools
+          ? 'Two reads passed.\nthe check failed, writing the answer'
+          : 'Scanning the project.\nplanning which files to read',
+      });
+      await hold(afterTools ? 'LIVE_ANSWER' : 'LIVE_TOOLS');
+      if (afterTools) chunk({ content: 'LIVE_CHAIN_ANSWER' }, 'stop');
+      else
+        chunk(
+          {
+            tool_calls: [
+              ['live-read', 'read', { path: path.join(projectRoot, 'README.md') }],
+              ['live-grep', 'grep', { pattern: 'Local', path: projectRoot }],
+              ['live-check', 'bash', { command: 'node -e "0"' }],
+              // A non-zero exit is still an SDK success; a missing file is a tool error.
+              ['live-missing', 'read', { path: path.join(projectRoot, 'missing.md') }],
+            ].map(([id, name, input], index) => ({
+              index,
+              id,
+              type: 'function',
+              function: { name, arguments: JSON.stringify(input) },
+            })),
+          },
+          'tool_calls',
+        );
+      response.end('data: [DONE]\n\n');
+      return;
+    }
+    if (prompt === 'STREAM_PRODUCT') {
+      response.writeHead(200, { 'content-type': 'text/event-stream' });
+      response.write(
+        `data: ${JSON.stringify({
+          id: 'space-e2e',
+          object: 'chat.completion.chunk',
+          model: 'space-e2e-model',
+          choices: [{ index: 0, delta: { content: 'SDK_PARTIAL' }, finish_reason: null }],
+        })}\n\n`,
+      );
+      pending.set(prompt, response);
+      return;
+    }
+    if (
+      (prompt === 'SDK_PLAN' || prompt === 'SDK_TOOL_IMAGE') &&
+      parsed.messages.at(-1)?.role !== 'tool'
+    ) {
+      reply(response, '', [
+        {
+          index: 0,
+          id: 'migration-tool',
+          type: 'function',
+          function: {
+            name: prompt === 'SDK_PLAN' ? 'exit_plan_mode' : 'read',
+            arguments: JSON.stringify(
+              prompt === 'SDK_PLAN'
+                ? { plan: FINALIZED_E2E_PLAN }
+                : { path: path.join(projectRoot, 'evidence.png') },
+            ),
+          },
+        },
+      ]);
+      return;
+    }
+    if (prompt === 'SDK_ARTIFACT' && parsed.messages.at(-1)?.role !== 'tool') {
+      reply(response, '', [
+        {
+          index: 0,
+          id: 'e2e-artifact',
+          type: 'function',
+          function: {
+            name: 'create_artifact',
+            arguments: JSON.stringify({
+              kind: 'markdown',
+              title: 'SDK artifact output',
+              content: '# SDK Artifact\n\nComplete deliverable.',
+            }),
+          },
+        },
+      ]);
+      return;
+    }
+    const nestedResult = parsed.messages.find(
+      (message) => message.role === 'tool' && message.tool_call_id === 'nested-render',
+    );
+    if (nestedResult) {
+      // The rendered pixels follow as a user image turn, so match the call id, not the prompt.
+      const content = nestedResult.content;
+      nestedToolResults.push(typeof content === 'string' ? content : JSON.stringify(content));
+      reply(response, 'NESTED_RENDER_DONE');
+      return;
+    }
+    if (prompt === 'NESTED_RENDER') {
+      // tool_call forwards to the artifacts extension, whose handler makes internal tool calls.
+      reply(response, '', [
+        {
+          index: 0,
+          id: 'nested-render',
+          type: 'function',
+          function: {
+            name: 'tool_call',
+            arguments: JSON.stringify({
+              name: 'artifact_render',
+              input: { path: path.join(projectRoot, 'pixel.png') },
+            }),
+          },
+        },
+      ]);
+      return;
+    }
+    if (prompt === 'SDK_TOOLS' && parsed.messages.at(-1)?.role !== 'tool') {
+      reply(response, '', [
+        {
+          index: 0,
+          id: 'e2e-write',
+          type: 'function',
+          function: {
+            name: 'write',
+            arguments: JSON.stringify({
+              path: path.join(projectRoot, 'sdk-created.txt'),
+              content: 'REAL_SDK_TOOL_EXECUTION',
+            }),
+          },
+        },
+        {
+          index: 1,
+          id: 'e2e-read',
+          type: 'function',
+          function: {
+            name: 'read',
+            arguments: JSON.stringify({ path: path.join(projectRoot, 'README.md') }),
+          },
+        },
+        {
+          index: 2,
+          id: 'e2e-manual',
+          type: 'function',
+          function: { name: 'space_manual', arguments: JSON.stringify({ topic: 'overview' }) },
+        },
+      ]);
+      return;
+    }
+    reply(response, `SDK_REPLY:${prompt}`);
+  };
+  const server = createServer((request, response) => {
+    void handle(request, response).catch((error: unknown) => {
+      errors.push(error instanceof Error ? error.message : String(error));
+      response.destroy();
+    });
+  });
+  const address = await listenFetchableLoopback(server, AbortSignal.timeout(2_000));
+  server.on('connection', () => {
+    transport.connections++;
+  });
+  return {
+    get transport() {
+      return { ...transport };
+    },
+    requestModels,
+    requestInstructions,
+    get forkContext() {
+      return forkContext;
+    },
+    questionResults,
+    nestedToolResults,
+    url: `http://127.0.0.1:${address.port}/v1`,
+    requests,
+    get preparedCommandRequests() {
+      return preparedCommandRequests;
+    },
+    errors,
+    setProject: (value: string) => {
+      projectRoot = value;
+    },
+    release: (marker: string) => {
+      holds.get(marker)?.();
+      holds.delete(marker);
+      for (const [prompt, response] of pending) {
+        if (!prompt.includes(marker)) continue;
+        pending.delete(prompt);
+        if (!response.destroyed)
+          reply(response, prompt === 'STREAM_PRODUCT' ? ':SDK_FINAL' : `SDK_REPLY:${prompt}`);
+      }
+    },
+    close: async () => {
+      for (const resolve of holds.values()) resolve();
+      for (const response of pending.values()) response.destroy();
+      server.closeAllConnections();
+      await new Promise<void>((resolve, reject) =>
+        server.close((error) => (error ? reject(error) : resolve())),
+      );
+      await attachSdkEvidence('local-provider-state.json', {
+        url: `http://127.0.0.1:${address.port}/v1`,
+        requests,
+        requestModels,
+        errors,
+        transport,
+      });
+    },
+  };
+}
+
+export async function launchRealSdkSpace(
+  testId: string,
+  baseUrl: string,
+  prepareProfile?: (root: string) => Promise<void>,
+  recordVideo?: LaunchSpaceOptions['recordVideo'],
+) {
+  const space = await launchSpace(testId, {
+    env: { KODAX_FORCE_MOCK: '0', SPACE_TEST_COMPLETE_EXIT_TRIGGER: '1' },
+    prepareProfile,
+    recordVideo,
+  });
+  try {
+    const projectRoot = path.join(space.testDataDir, 'project');
+    await mkdir(projectRoot, { recursive: true });
+    await writeFile(path.join(projectRoot, 'README.md'), '# Local SDK E2E\n');
+    const providerId = await space.page.evaluate(async (url) => {
+      const added = await window.kodaxSpace!.invoke('provider.addCustom', {
+        displayName: 'Local SDK E2E',
+        protocol: 'openai',
+        baseUrl: url,
+        skipBaseUrlValidation: true,
+        apiKeyEnv: 'SPACE_ISOLATED_E2E_KEY',
+        defaultModel: 'space-e2e-model',
+        reasoning: 'none',
+        imageInput: true,
+        contextWindow: 200_000,
+      });
+      if (!added.ok) throw new Error(added.error.message);
+      const id = added.data.providerId;
+      const listed = await window.kodaxSpace!.invoke('provider.list', undefined);
+      if (!listed.ok) throw new Error(listed.error.message);
+      const credentialState = listed.data.providers.find(
+        (provider) => provider.id === id,
+      )?.credentialState;
+      if (!credentialState) throw new Error('Fixture provider credential revision is unavailable');
+      for (const result of [
+        await window.kodaxSpace!.invoke('provider.setKey', {
+          providerId: id,
+          apiKey: 'space-e2e-fixture',
+          expected: credentialState,
+        }),
+        await window.kodaxSpace!.invoke('provider.setDefault', { providerId: id }),
+        await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
+          runtimeDefaults: { permissionMode: 'full-access', agentMode: 'ama' },
+        }),
+      ])
+        if (!result.ok) throw new Error(result.error.message);
+      return id;
+    }, baseUrl);
+    await space.seedProject(projectRoot);
+    await expect(space.page.getByTestId('composer-input')).toBeEditable({ timeout: 15_000 });
+    return { space, projectRoot, providerId };
+  } catch (error) {
+    await space.close();
+    throw error;
+  }
+}
+
+export async function currentSdkSession(space: SpaceInstance) {
+  // Sidebar recency is independent of the selected Session (e.g. copied history).
+  const sessionId = await space.page
+    .getByTestId('conversation-stream')
+    .getAttribute('data-session-id');
+  if (!sessionId) throw new Error('No current SDK Session');
+  return sessionId;
+}
+
+/**
+ * A composer-created draft stays on the welcome dashboard until its first send, so the
+ * conversation stream does not expose it yet. Read the only Session through Main instead.
+ */
+export async function welcomeDraftSdkSession(space: SpaceInstance) {
+  let sessionIds: string[] = [];
+  await expect
+    .poll(async () => {
+      const reply = await space.page.evaluate(() => window.kodaxSpace!.invoke('session.list'));
+      sessionIds = reply.ok ? reply.data.sessions.map((session) => session.sessionId) : [];
+      return sessionIds.length;
+    })
+    .toBe(1);
+  return sessionIds[0]!;
+}
+
+export async function sendSdkPrompt(space: SpaceInstance, prompt: string, key = 'Enter') {
+  const composer = space.page.getByTestId('composer-input');
+  await composer.fill(prompt);
+  // Raw fixture prompts submit the literal reference instead of choosing a completion.
+  if (await space.page.getByRole('listbox', { name: '@ Files & folders', exact: true }).isVisible())
+    await composer.press('Escape');
+  await composer.press(key);
+  await expect(
+    space.page.getByTestId('conversation-stream').getByText(prompt, { exact: true }).last(),
+  ).toBeVisible({ timeout: 15_000 });
+}
+
+type ReadyHistoryPage = Extract<
+  NonNullable<ChannelOutput<'session.history'>['page']>,
+  { outcome: 'ready' }
+>;
+
+async function readHistoryBoundary(
+  space: SpaceInstance,
+  sessionId: string,
+  previous?: ReadyHistoryPage,
+) {
+  return space.page.evaluate(
+    async ({ id, previous }) =>
+      window.kodaxSpace!.invoke('session.history', {
+        sessionId: id,
+        requestId: crypto.randomUUID(),
+        expectedSurface: 'code',
+        ...(previous?.nextCursor
+          ? {
+              cursor: previous.nextCursor,
+              revision: previous.revision,
+              sourceRevision: previous.sourceRevision,
+            }
+          : {}),
+      }),
+    { id: sessionId, previous },
+  );
+}
+
+export async function readSdkHistoryPage(
+  space: SpaceInstance,
+  sessionId: string,
+  previous?: ReadyHistoryPage,
+) {
+  if (previous !== undefined && !previous.nextCursor) {
+    throw new Error('History continuation has no cursor');
+  }
+  let history: ChannelOutput<'session.history'> | undefined;
+  const outcomes: IpcResult<ChannelOutput<'session.history'>>[] = [];
+  try {
+    await expect
+      .poll(
+        async () => {
+          const result = await readHistoryBoundary(space, sessionId, previous);
+          if (!result.ok) throw new Error(`Saved history unavailable: ${JSON.stringify(result)}`);
+          outcomes.push(result);
+          if (result.data.page?.outcome === 'ready') {
+            history = result.data;
+            return true;
+          }
+          if (previous === undefined && result.data.page?.outcome === 'data_changed') return false;
+          throw new Error(`Saved history unavailable: ${JSON.stringify(result)}`);
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(true);
+  } finally {
+    if (outcomes.some((value) => value.ok && value.data.page?.outcome === 'data_changed')) {
+      await attachSdkEvidence('history-read-boundaries.json', { sessionId, outcomes });
+      if (!history && previous === undefined) {
+        await probeIndependentHistory(space, sessionId).catch((error: unknown) =>
+          attachSdkEvidence('independent-history-probe-error.json', {
+            message: error instanceof Error ? error.message : String(error),
+          }),
+        );
+      }
+    }
+  }
+  if (history?.page?.outcome !== 'ready') throw new Error('SDK supplied no ready history page');
+  return { ...history, page: history.page };
+}
+
+export async function readSdkHistory(space: SpaceInstance, sessionId: string) {
+  const raw = await readSdkHistoryPage(space, sessionId);
+  if (!raw.productItems) throw new Error('Coder history did not use the SDK product display');
+  const history = { ...raw, items: raw.productItems };
+  const items = await Promise.all(
+    history.items.map(async (item) => {
+      const read = async (part: 'text' | 'input', offset: number) => {
+        const result = await space.page.evaluate(
+          (args) => window.kodaxSpace!.invoke('session.productItem', args),
+          { sessionId, itemId: item.id, source: 'history' as const, part, offset },
+        );
+        if (!result.ok) throw new Error(result.error.message);
+        return result.data;
+      };
+      const text = await readProductItemText(
+        item,
+        (offset) => read('text', offset),
+        'text',
+        'history',
+      );
+      const inputText = item.tool
+        ? await readProductItemText(item, (offset) => read('input', offset), 'input', 'history')
+        : undefined;
+      return { ...item, text, ...(item.tool ? { tool: { ...item.tool, inputText } } : {}) };
+    }),
+  );
+  return { ...history, items };
+}
+
+export async function waitSdkIdle(space: SpaceInstance, sessionId: string) {
+  // An empty Session is also idle before admission. Callers must first observe the
+  // intended Run/input or its actual reply; a local user bubble is not admission evidence.
+  await expect
+    .poll(
+      async () => {
+        const result = await space.page.evaluate(
+          (id) => window.kodaxSpace!.invoke('session.liveSnapshot', { sessionId: id }),
+          sessionId,
+        );
+        if (!result.ok) return result.error.message;
+        return (
+          (!result.data.activeRun ||
+            ['completed', 'cancelled', 'interrupted', 'failed'].includes(
+              result.data.activeRun.phase,
+            )) &&
+          !result.data.queuedInputs?.length
+        );
+      },
+      { timeout: 20_000 },
+    )
+    .toBe(true);
+}
+
+/** A read may race a canonical writer; retry reads only, preserving the first conflict. */
+export async function readSdkProductView(space: SpaceInstance, sessionId: string) {
+  let view: SessionProductView | undefined;
+  const conflicts: IpcError[] = [];
+  try {
+    await expect
+      .poll(
+        async () => {
+          const result = await space.page.evaluate(
+            (id) => window.kodaxSpace!.invoke('session.productSnapshot', { sessionId: id }),
+            sessionId,
+          );
+          if (result.ok) {
+            if (!result.data) throw new Error('SDK supplied no product view');
+            view = result.data;
+            return 'ready';
+          }
+          conflicts.push(result.error);
+          if (
+            result.error.code !== 'HANDLER_ERROR' ||
+            !(
+              /^\[session\.productSnapshot\] handler threw: Session data changed during the read boundary: [a-f0-9]{64}\.lock$/.test(
+                result.error.message,
+              ) ||
+              result.error.message ===
+                `[session.productSnapshot] handler threw: Session location topology changed during the read boundary for ${sessionId}`
+            )
+          )
+            throw new Error(result.error.message);
+          return result.error.message;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe('ready');
+  } finally {
+    if (conflicts.length > 0)
+      await attachSdkEvidence('product-read-conflicts.json', { sessionId, conflicts });
+  }
+  if (!view) throw new Error('SDK supplied no product view');
+  return view;
+}
+
+/** A fresh reader scopes the SDK's module-level config home to this profile. */
+export async function readPublicSpaceExit(space: SpaceInstance) {
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [
+      '--input-type=module',
+      '-e',
+      `
+    import { readFile } from 'node:fs/promises';
+    import { createHash } from 'node:crypto';
+    import path from 'node:path';
+    const root = process.argv[1];
+    const identity = JSON.parse(await readFile(path.join(root, 'space/runtime-client-identity.json'), 'utf8')).exitRecovery;
+    if (!identity) throw new Error('Space did not preserve its accepted exit identity.');
+    const { createFileProviderCredentialStore } = await import('@kodax-ai/kodax/llm');
+    const credentials = createFileProviderCredentialStore(path.join(root, 'auth.json'));
+    await credentials.initialize();
+    const secret = (await credentials.readApiKey({ profile:'space-client-identity', provider:identity.secretAccount,
+      connectionFingerprint:createHash('sha256').update(JSON.stringify(['space-client-secret-v1',identity.secretAccount])).digest('hex'),
+    }))?.key;
+    if (!secret) throw new Error('Isolated exit credential is unavailable.');
+    const { readKodaXClientExits } = await import('@kodax-ai/kodax/client');
+    const receipts = await readKodaXClientExits({clientInfo:{
+      instanceId:identity.instanceId, instanceSecret:secret,
+    }});
+    const receipt = receipts.find(item => item.requestId === identity.requestId && item.runtimeId === identity.runtimeId);
+    if (!receipt) throw new Error('Accepted Space exit has no matching public receipt.');
+    process.stdout.write(JSON.stringify(receipt));
+  `,
+      space.testDataDir,
+    ],
+    {
+      windowsHide: true,
+      timeout: 15_000,
+      env: {
+        ...process.env,
+        KODAX_HOME: space.testDataDir,
+      },
+    },
+  );
+  return JSON.parse(stdout) as ClientExitReceipt;
+}

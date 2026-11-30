@@ -7,9 +7,14 @@ import type { InvokeChannelName } from '@kodax-space/space-ipc-schema';
 
 export type CoderActionReleasedState = 'ga' | 'capability-gated' | 'unavailable';
 export type CoderActionTargetOwner =
-  'coder-daemon' | 'space-host-provider' | 'space-ui-only' | 'reviewed-out';
+  | 'coder-daemon'
+  | 'space-host-provider'
+  | 'space-ui-only'
+  | 'reviewed-out';
 export type CoderActionUnavailableBehavior =
-  'disable-with-reason' | 'observe-only' | 'not-applicable';
+  | 'disable-with-reason'
+  | 'observe-only'
+  | 'not-applicable';
 
 export interface CoderActionDisposition {
   readonly actionId: string;
@@ -92,25 +97,43 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'provider.removeKey',
   'provider.setDefault',
   'provider.setKey',
+  'provider.shareKey',
+  'provider.useEnvironment',
+  'provider.retryCredential',
   'provider.test',
   'provider.updateCustom',
   'runtime.profileSnapshot',
+  'runtime.retryStartup',
+  'runtime.extensionHealth',
   'session.agentsMd',
   'session.agentsMd.save',
   'session.cancel',
   'session.create',
   'session.delete',
   'session.fork',
+  'session.recover',
+  'session.resolveHistoryTurn',
   'session.history',
+  'session.statistics',
+  'session.executionFacts',
+  'session.flags.list',
+  'session.flags.set',
+  'session.outputFiles.list',
   'session.list',
   'session.listRunning',
   'session.liveSnapshot',
   'session.localNotice.append',
+  'session.productSnapshot',
+  'session.productItem',
+  'session.productSearch',
   'session.localNotice.replace',
   'session.promoteEphemeral',
   'session.rewind',
   'session.send',
   'session.setAgentMode',
+  'session.workMode',
+  'session.withdrawInput',
+  'session.setWorkMode',
   'session.setPermissionMode',
   'session.setProvider',
   'session.setReasoningMode',
@@ -169,15 +192,26 @@ export const CODER_DAEMON_ROUTED_ENTRYPOINTS = [
   'permission.list',
   'permission.revoke',
   'runtime.profileSnapshot',
+  'runtime.extensionHealth',
   'session.cancel',
   'session.create',
   'session.delete',
   'session.fork',
+  'session.recover',
+  'session.resolveHistoryTurn',
   'session.history',
+  'session.statistics',
+  'session.executionFacts',
   'session.liveSnapshot',
   'session.rewind',
+  'session.productSnapshot',
+  'session.productItem',
+  'session.productSearch',
   'session.send',
   'session.setAgentMode',
+  'session.workMode',
+  'session.withdrawInput',
+  'session.setWorkMode',
   'session.setPermissionMode',
   'session.setProvider',
   'session.setReasoningMode',
@@ -224,11 +258,14 @@ function targetOwnerFor(entrypoint: InvokeChannelName): CoderActionTargetOwner {
 function capabilityFor(entrypoint: InvokeChannelName): string | undefined {
   const targetOwner = targetOwnerFor(entrypoint);
   if (targetOwner !== 'coder-daemon') return undefined;
+  if (entrypoint === 'runtime.extensionHealth') return 'runtime.catalog';
   if (entrypoint === 'runtime.profileSnapshot' || entrypoint === 'session.liveSnapshot') {
     return 'runtime.live.observe';
   }
   if (entrypoint.startsWith('askUser.')) return 'runtime.userInput';
   if (entrypoint.startsWith('permission.')) return 'runtime.permissions';
+  if (entrypoint === 'session.statistics' || entrypoint === 'session.executionFacts')
+    return 'runtime.statistics';
   if (entrypoint === 'kodax.queueGet') return 'runtime.inputQueue';
   if (entrypoint === 'provider.setDefault') return 'runtime.config.cas';
   if (

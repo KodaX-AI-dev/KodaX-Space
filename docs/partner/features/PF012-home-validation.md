@@ -1,5 +1,9 @@
 # PF012 默认冷启动首页
 
+## 2026-11-09 主线修复：场景切换替换草稿
+
+从 `0627cfa4` 提取场景预填修复，并适配当前 Lexical 输入框。真实任务卡、专家 Provider 与 BottomBar 的浏览器回归先复现研究/数据模板拼接，再确认切换、重复点击、六类场景、普通方法插入、绑定失败和跨项目异步返回均通过。每次成功选择用一个模板替换当前草稿，不创建会话或自动发送。
+
 ## 2026-09-20 场景切换提示词修复（分支内，未发布）
 
 - 原因：首页任务卡使用通用的光标插入事件，连续选择“调研一个主题”“分析一份数据”时会把提示词叠加。
@@ -23,14 +27,14 @@
 
 ## 效果与产物
 
-- [桌面首页](</Users/samharadelijiang/Documents/kodax Space/audits/partner-home-20260908/home-desktop.png>)
-- [窄窗口及专家引用](</Users/samharadelijiang/Documents/kodax Space/audits/partner-home-20260908/home-compact.png>)
-- [首次发送后的会话](</Users/samharadelijiang/Documents/kodax Space/audits/partner-home-20260908/home-to-session.png>)
+- [桌面首页](</Users/user/Documents/kodax Space/audits/partner-home-20260908/home-desktop.png>)
+- [窄窗口及专家引用](</Users/user/Documents/kodax Space/audits/partner-home-20260908/home-compact.png>)
+- [首次发送后的会话](</Users/user/Documents/kodax Space/audits/partner-home-20260908/home-to-session.png>)
 - 已构建应用：`out/mac-arm64/KodaX Space.app`。未替换正在运行的用户应用，未创建发布安装器。
 
 ## 验证与边界
 
-审计目录：`/Users/samharadelijiang/Documents/kodax Space/audits/partner-home-20260908/`。
+审计目录：`/Users/user/Documents/kodax Space/audits/partner-home-20260908/`。
 
 - `electron-home.mts` / `electron.log`：真实打包Electron、真实IPC、隔离用户目录。六示例保留已有草稿；未发送前保留冷启动页；专家入口、选择与头像解码、返回后的草稿保留；手动任务栏开关及无箭头；资料入口；820px窗口无横向溢出；首次发送进入会话且专家继续绑定。业务回复用mock，没有远端写入。
 - `typecheck.log`、`lint.log`、`build.log`：类型、改动文件lint、前端构建通过。

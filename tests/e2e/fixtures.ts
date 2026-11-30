@@ -3,48 +3,189 @@
 // 每个 spec 直接 import `launchSpace(testId)` 起一个 Space 进程 +
 // 隔离 data dir。spec 退出时 cleanup 关进程并删 tmp 目录。
 
-import { _electron, type ElectronApplication, type Page } from '@playwright/test';
+import { _electron, test, type ElectronApplication, type Page } from '@playwright/test';
 import path from 'node:path';
-import { promises as fs } from 'node:fs';
+import { existsSync, promises as fs, readFileSync, realpathSync } from 'node:fs';
+import type { ChildProcess } from 'node:child_process';
+import { once } from 'node:events';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { stopOwnedTestDaemon } from './fixture-daemon-cleanup.js';
+import { forceCloseLaunch, stopOwnedTestDaemon } from './fixture-daemon-cleanup.js';
+import { captureWithEvidenceBudget } from '../../scripts/e2e-evidence-budget.mjs';
 import { cleanupRuntimeClientCredentialForTestProfile } from '../../scripts/runtime-test-credential-cleanup.mjs';
 
 // ESM-compatible __dirname derivation (Playwright transpiles to ESM)
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../..');
-const ELECTRON_MAIN = path.join(REPO_ROOT, 'dist-electron', 'main.js');
+const ELECTRON_APP = path.join(REPO_ROOT, 'dist-electron');
+const SPACE_VERSION = (
+  JSON.parse(readFileSync(path.join(REPO_ROOT, 'package.json'), 'utf8')) as {
+    readonly version: string;
+  }
+).version;
 const ELECTRON_CLOSE_TIMEOUT_MS = 10_000;
+const ELECTRON_FORCE_CLOSE_GRACE_MS = 5_000;
 const DAEMON_POST_CLOSE_RETRY_DELAYS_MS = [0, 100, 300] as const;
+const DAEMON_SWEEP_INTERVAL_MS = 100;
+
+// Windows CI images export TEMP as the 8.3 alias (C:\Users\RUNNER~1\...), and
+// the isolated-desktop launcher does not carry the driver's env normalization
+// across its PowerShell boundary. Path-derived identifiers (SDK workflow run
+// directories, the test data roots themselves) mangle on the tilde form, so
+// normalize this process's temp env once before anything computes a path.
+// Only fs.realpathSync.native resolves 8.3 aliases; the JS realpath returns
+// the short form unchanged.
+if (process.platform === 'win32') {
+  for (const key of ['TMP', 'TEMP']) {
+    const value = process.env[key];
+    if (value && value.includes('~') && existsSync(value)) {
+      process.env[key] = realpathSync.native(value);
+    }
+  }
+}
+// macOS CI exports TMPDIR through the /var -> /private/var alias. The SDK
+// derives workflow run directories from project paths through more than one
+// canonicalization, and the symlink form makes those derivations disagree on
+// the run directory, so hand every consumer the physical path from the start.
+if (process.platform === 'darwin') {
+  process.env.TMPDIR = realpathSync.native(os.tmpdir());
+}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function attachRootFailure(app: ElectronApplication, page: Page): Promise<void> {
+  const evidence = Promise.allSettled([
+    page.evaluate(() => ({
+      rootAttached: document.getElementById('root') !== null,
+      readyState: document.readyState,
+      appDocument: location.href === 'app://space/index.html',
+    })),
+    app.evaluate(({ BrowserWindow }) =>
+      BrowserWindow.getAllWindows()
+        .slice(0, 8)
+        .map((win) => ({
+          appDocument: win.webContents.getURL() === 'app://space/index.html',
+          visible: win.isVisible(),
+          backgroundThrottling: win.webContents.getBackgroundThrottling(),
+        })),
+    ),
+  ]).then(([document, windows]) => ({
+    document: document.status === 'fulfilled' ? document : { status: 'query_failed' },
+    windows: windows.status === 'fulfilled' ? windows : { status: 'query_failed' },
+  }));
+  try {
+    // Never retain profile contents, page text, credentials, or arbitrary URLs.
+    const snapshot = await captureWithEvidenceBudget(evidence);
+    await test.info().attach('startup-root-failure', {
+      body: JSON.stringify(snapshot),
+      contentType: 'application/json',
+    });
+  } catch {
+    test.info().annotations.push({
+      type: 'startup-root-failure',
+      description: 'Evidence attachment unavailable',
+    });
+  }
+}
+
+/** Wait for DOM ownership, independently of whether Electron is painting. */
+export async function waitForRendererRoot(app: ElectronApplication, page: Page): Promise<void> {
+  // Windows can suspend painting while the renderer is hidden or covered.
+  try {
+    await page.locator('#root').waitFor({ state: 'attached' });
+  } catch (error) {
+    await attachRootFailure(app, page);
+    throw error;
+  }
+}
+
+async function installNativeDialogCancellation(app: ElectronApplication): Promise<void> {
+  for (let attempt = 0; ; attempt += 1) {
+    let version: string;
+    try {
+      version = await app.evaluate(({ app, dialog }) => {
+        dialog.showMessageBox = async (...args: unknown[]) => {
+          const options = args.at(-1) as Electron.MessageBoxOptions;
+          return { response: options.cancelId ?? 0, checkboxChecked: false };
+        };
+        return app.getVersion();
+      });
+    } catch (error: unknown) {
+      // Playwright #33737: inspector handles can be collected independently of
+      // the app. Only this idempotent test hook may repeat, never SDK operations.
+      if (
+        attempt >= 2 ||
+        app.process().exitCode !== null ||
+        !(error instanceof Error) ||
+        !/Execution context was destroyed|Promise was collected/.test(error.message)
+      )
+        throw error;
+      await delay(25);
+      continue;
+    }
+    if (version !== SPACE_VERSION) {
+      throw new Error(`Electron version ${version} does not match Space ${SPACE_VERSION}`);
+    }
+    return;
+  }
 }
 
 async function stopOwnedTestDaemonQuietly(testDataDir: string): Promise<boolean> {
   return stopOwnedTestDaemon(testDataDir).catch(() => false);
 }
 
-async function closeElectronBounded(app: ElectronApplication): Promise<void> {
-  let timeout: ReturnType<typeof setTimeout> | undefined;
-  const timedOut = new Promise<'timeout'>((resolve) => {
-    timeout = setTimeout(() => resolve('timeout'), ELECTRON_CLOSE_TIMEOUT_MS);
-    timeout.unref?.();
-  });
+function launchedProcess(app: ElectronApplication): ChildProcess | undefined {
+  try {
+    return app.process();
+  } catch {
+    // Playwright disposes the handle once it has seen the launch close, so nothing is left to bound.
+    return undefined;
+  }
+}
+
+async function closeElectronBounded(app: ElectronApplication, testDataDir: string): Promise<void> {
+  const child = launchedProcess(app);
   const closed = app.close().then(
     () => 'closed' as const,
     () => 'failed' as const,
   );
-  const outcome = await Promise.race([closed, timedOut]);
-  if (timeout !== undefined) clearTimeout(timeout);
-  if (outcome === 'closed') return;
-  try {
-    app.process().kill();
-  } catch {
-    // The process may already have exited while Playwright was closing its transport.
+  if (child === undefined) {
+    await settleWithin(closed, ELECTRON_CLOSE_TIMEOUT_MS);
+    return;
   }
+  const exited =
+    child.exitCode !== null || child.signalCode !== null
+      ? Promise.resolve('exited' as const)
+      : once(child, 'exit').then(() => 'exited' as const);
+  const deadline = Date.now() + ELECTRON_CLOSE_TIMEOUT_MS;
+  let outcome = await settleWithin(Promise.race([closed, exited]), ELECTRON_CLOSE_TIMEOUT_MS);
+  // Stop the owned daemon only once Electron has exited: a live Space respawns a stopped daemon,
+  // and that replacement inherits Playwright's launch pipes and outlives this profile's cleanup.
+  // Keep sweeping until the pipes close, because a late daemon may still be writing its descriptor.
+  while (outcome === 'exited' && Date.now() < deadline) {
+    await stopOwnedTestDaemonQuietly(testDataDir);
+    const settled = await settleWithin(closed, DAEMON_SWEEP_INTERVAL_MS);
+    if (settled !== 'timeout') outcome = settled;
+  }
+  if (outcome === 'closed') return;
+  const release = await forceCloseLaunch(child, ELECTRON_FORCE_CLOSE_GRACE_MS);
+  test
+    .info()
+    .annotations.push({ type: 'electron-force-close', description: `${outcome}: ${release}` });
+}
+
+async function settleWithin<T>(work: Promise<T>, ms: number): Promise<T | 'timeout'> {
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  const timedOut = new Promise<'timeout'>((resolve) => {
+    timeout = setTimeout(() => resolve('timeout'), ms);
+    timeout.unref?.();
+  });
+  const outcome = await Promise.race([work, timedOut]);
+  clearTimeout(timeout);
+  return outcome;
 }
 
 export async function waitForMainRendererPage(app: ElectronApplication): Promise<Page> {
@@ -72,24 +213,22 @@ async function cleanupIsolatedSpace(
 ): Promise<void> {
   // Production keeps its shared daemon alive across Space restarts. This fixture owns an
   // isolated daemon, so stop only the PID whose descriptor is rooted in this testDataDir.
-  // Sweep both sides of Electron shutdown: under a loaded serial suite the daemon spawn can
-  // still be finishing when the first sweep runs, and deleting the profile immediately after
-  // app.close would otherwise orphan that late child together with its inherited launch pipes.
-  await stopOwnedTestDaemonQuietly(testDataDir);
-  if (app !== undefined) await closeElectronBounded(app);
+  // Sweep again after Electron shutdown: deleting the profile while a late daemon child is
+  // still starting would otherwise orphan it together with its inherited launch pipes.
+  if (app !== undefined) await closeElectronBounded(app, testDataDir);
   for (const retryDelayMs of DAEMON_POST_CLOSE_RETRY_DELAYS_MS) {
     if (retryDelayMs > 0) await delay(retryDelayMs);
     if (await stopOwnedTestDaemonQuietly(testDataDir)) break;
   }
-  // Runtime client identities use the OS keychain even though the rest of the
-  // profile is isolated. Delete the exact account while its owner evidence is
-  // still present, then remove the temporary filesystem profile.
-  await cleanupRuntimeClientCredentialForTestProfile(testDataDir).catch(() => undefined);
+  // Retire any legacy test keychain accounts while their owner evidence is
+  // present, then remove the profile including its current auth.json secrets.
+  await cleanupRuntimeClientCredentialForTestProfile(testDataDir);
   await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => {});
 }
 
 export interface SpaceInstance {
   readonly app: ElectronApplication;
+  readonly executablePath: string;
   readonly page: Page;
   readonly testDataDir: string;
   /**
@@ -102,6 +241,10 @@ export interface SpaceInstance {
 }
 
 export interface LaunchSpaceOptions {
+  /** Opt-in recording of the actual Electron renderer for visual acceptance. */
+  readonly recordVideo?: { dir: string; size: { width: number; height: number } };
+  /** Seed a real isolated storage owner before the desktop starts. */
+  readonly prepareProfile?: (testDataDir: string) => Promise<void>;
   /** Run the same isolated acceptance fixture against a built desktop executable. */
   readonly executablePath?: string;
   /**
@@ -114,6 +257,8 @@ export interface LaunchSpaceOptions {
   readonly onPageError?: (err: Error) => void;
   /** Additional deterministic environment values for the isolated Electron process. */
   readonly env?: Readonly<Record<string, string>>;
+  /** Source-Electron switches placed before the app path (e.g. `-r <preload>`); Playwright drops NODE_OPTIONS. */
+  readonly electronArgs?: readonly string[];
   /** Test-only hook that runs immediately after Electron connects, before renderer waits. */
   readonly onLaunched?: (app: ElectronApplication) => Promise<void>;
 }
@@ -125,14 +270,17 @@ export interface LaunchSpaceOptions {
  * Pass `onConsole` / `onPageError` to capture errors that fire synchronously
  * during the first render pass — listeners attached after this function
  * returns would miss them.
+ * Set SPACE_E2E_EXECUTABLE to run the same isolated tests against a packaged binary.
  */
 export async function launchSpace(
   testId: string,
   opts?: LaunchSpaceOptions,
 ): Promise<SpaceInstance> {
-  const testDataDir = path.join(os.tmpdir(), `kodax-test-${testId}`);
+  // Keep the parent fixture and child Host on the same physical macOS profile.
+  const tempRoot = process.platform === 'darwin' ? await fs.realpath(os.tmpdir()) : os.tmpdir();
+  const testDataDir = path.join(tempRoot, `kodax-test-${testId}`);
   // 清掉可能上一次跑的同名残留 (testId 来自 spec 名 + timestamp，正常情况不冲突)
-  await cleanupRuntimeClientCredentialForTestProfile(testDataDir).catch(() => undefined);
+  await cleanupRuntimeClientCredentialForTestProfile(testDataDir);
   await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => {});
   const testWorkspaceDir = path.join(testDataDir, 'workspace');
   const testSpaceDir = path.join(testDataDir, 'space');
@@ -156,15 +304,17 @@ export async function launchSpace(
   // 启动期立刻报 "bad option" 失败。这里显式剥掉。
   const baseEnv = { ...process.env } as Record<string, string | undefined>;
   delete baseEnv.ELECTRON_RUN_AS_NODE;
-  // macOS aliases /var to /private/var. Runtime exit recovery requires a
-  // canonical profile root, so give isolated test profiles the physical temp path.
-  if (process.platform === 'darwin') baseEnv.TMPDIR = await fs.realpath(os.tmpdir());
 
   let app: ElectronApplication;
+  const executablePath = opts?.executablePath ?? process.env.SPACE_E2E_EXECUTABLE;
   try {
+    await opts?.prepareProfile?.(testDataDir);
     app = await _electron.launch({
-      ...(opts?.executablePath ? { executablePath: opts.executablePath } : {}),
-      args: opts?.executablePath ? [] : [ELECTRON_MAIN],
+      ...(executablePath ? { executablePath } : {}),
+      ...(opts?.recordVideo ? { recordVideo: opts.recordVideo } : {}),
+      // Electron reads metadata only from an application directory. Launching
+      // main.js directly bypasses package.json and reports 0.0 on Linux.
+      args: executablePath ? [] : [...(opts?.electronArgs ?? []), ELECTRON_APP],
       env: {
         ...baseEnv,
         KODAX_TEST_ONBOARDING: testId,
@@ -183,12 +333,15 @@ export async function launchSpace(
       } as Record<string, string>,
     });
   } catch (error) {
-    await cleanupIsolatedSpace(undefined, testDataDir);
+    await cleanupIsolatedSpace(undefined, testDataDir).catch((cleanupError: unknown) => {
+      throw new AggregateError([error, cleanupError], 'Space launch and isolated cleanup failed', {
+        cause: error,
+      });
+    });
     throw error;
   }
 
   try {
-    await opts?.onLaunched?.(app);
     // 调试 hook：把 main process console + renderer console 都打到 test stdout，
     // 方便 30s 超时时定位卡在哪一步。CI 上可以静默掉。
     if (process.env.E2E_DEBUG === '1') {
@@ -218,6 +371,16 @@ export async function launchSpace(
     };
     app.on('window', instrumentPage);
     for (const candidate of app.windows()) instrumentPage(candidate);
+    // Startup observers must run before firstWindow/inspector stabilization can
+    // consume the very first paint interval they are intended to observe.
+    await opts?.onLaunched?.(app);
+    // Electron's bootstrap context may be replaced before its first window.
+    // General Main setup waits for that window; the early startup observer above
+    // owns its retry policy while the first-paint state is still observable.
+    await app.firstWindow();
+    // Cancel native confirmations; never force success or replace the real
+    // Runtime shutdown checks. The boot overlay may still cover the renderer.
+    await installNativeDialogCancellation(app);
     const page = await waitForMainRendererPage(app);
     app.off('window', instrumentPage);
     // 关键顺序：先挂 spec 传入的 listeners，再等 domcontentloaded。
@@ -238,7 +401,12 @@ export async function launchSpace(
     // The main process may show a boot splash first; wait for the real renderer
     // document before tests touch app localStorage or query app controls.
     await page.waitForLoadState('domcontentloaded');
-    await page.waitForFunction(() => document.getElementById('root') !== null);
+    await waitForRendererRoot(app, page);
+    // Windows hosts without a set-up sandbox get a setup offer card a few seconds after
+    // launch; unrelated specs must not have it float over their controls.
+    await page.evaluate(() => {
+      localStorage.setItem('kodax-space.sandbox-setup-offer.dismissed', '1');
+    });
 
     // hook：把 project dir 注入 store + recent list + reload，让 textarea / ModeSelector 都活
     // 抽到这里避免 3 个 spec 都拷一份相同 4 行代码 (review LOW: dedup)
@@ -266,13 +434,22 @@ export async function launchSpace(
 
     return {
       app,
+      executablePath: app.process().spawnfile,
       page,
       testDataDir,
       seedProject,
       close: () => cleanupIsolatedSpace(app, testDataDir),
     };
   } catch (error) {
-    await cleanupIsolatedSpace(app, testDataDir);
+    await cleanupIsolatedSpace(app, testDataDir).catch((cleanupError: unknown) => {
+      throw new AggregateError(
+        [error, cleanupError],
+        'Space renderer and isolated cleanup failed',
+        {
+          cause: error,
+        },
+      );
+    });
     throw error;
   }
 }

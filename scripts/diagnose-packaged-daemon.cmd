@@ -20,10 +20,10 @@ if not exist "%APP_EXE%" (
   exit /b 2
 )
 
-if defined KODAX_PROFILE_DIR (
-  set "CONFIG_HOME=%KODAX_PROFILE_DIR%"
-) else if defined KODAX_HOME (
+if defined KODAX_HOME (
   set "CONFIG_HOME=%KODAX_HOME%"
+) else if defined KODAX_PROFILE_DIR (
+  set "CONFIG_HOME=%KODAX_PROFILE_DIR%"
 ) else (
   set "CONFIG_HOME=%USERPROFILE%\.kodax"
 )
@@ -85,7 +85,7 @@ echo.
 echo If this command exits, the real exception and exit code will be printed.
 echo.
 
-"%APP_EXE%" --import "%SCRUB_IMPORT%" "%KODAX_CLI%" daemon serve --profile coder --home "%USERPROFILE%" --config-home "%CONFIG_HOME%" --sessions-dir "%SESSIONS_DIR%" >>"%DIAG_LOG%" 2>&1
+"%APP_EXE%" --import "%SCRUB_IMPORT%" "%KODAX_CLI%" daemon serve --home "%USERPROFILE%" --config-home "%CONFIG_HOME%" --sessions-dir "%SESSIONS_DIR%" >>"%DIAG_LOG%" 2>&1
 set "DAEMON_EXIT=%ERRORLEVEL%"
 
 >>"%DIAG_LOG%" echo.

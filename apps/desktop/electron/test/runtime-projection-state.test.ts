@@ -242,6 +242,59 @@ test('Runtime activity evidence is positive-only for active and queued work', ()
   );
 });
 
+test('a blocked product input remains live activity without an admitted Run', () => {
+  const queued: SpaceSessionLiveProjectionT = {
+    ...live('rt_1', 1),
+    queuedInputs: [
+      {
+        sessionId: 's_1',
+        inputId: 'blocked',
+        state: 'queued',
+        delivery: 'after-turn',
+        createdAt: 1,
+        contentPreview: 'Retain this input',
+        recovery: 'blocked',
+        admissionError: { code: 'execution_binding_rejected', message: 'Extension disabled' },
+      },
+    ],
+  };
+  const state = {
+    ...replaceRuntimeProfile(createRuntimeProjectionState(), profile('rt_1', 1)),
+    liveBySession: { s_1: queued },
+  };
+  assert.equal(sessionLiveProjectionHasActivity(queued), true);
+  assert.equal(runtimeSessionRequiresImmediateObservation(state, 's_1'), true);
+  assert.equal(runtimeSessionNeedsPeriodicReconciliation(state, 's_1'), true);
+  assert.equal(
+    sessionLiveProjectionHasActivity({
+      ...queued,
+      queuedInputs: queued.queuedInputs.map((input) => ({ ...input, state: 'cancelled' })),
+    }),
+    false,
+  );
+});
+
+test('a selected Partner restores its first Host view after history even without a queued Run', () => {
+  const initial = createRuntimeProjectionState();
+  const ready = replaceRuntimeProfile(initial, profile('rt_1', 1));
+  assert.equal(runtimeSessionNeedsObservation(initial, 's_1', 'partner'), false);
+  assert.equal(runtimeSessionNeedsObservation(ready, 's_1', 'partner'), true);
+  assert.equal(runtimeSessionNeedsObservation(ready, 's_1', 'code'), false);
+  const hydrated = { ...ready, liveBySession: { s_1: live('rt_1', 1) } };
+  assert.equal(runtimeSessionNeedsObservation(hydrated, 's_1', 'partner'), false);
+  assert.equal(runtimeSessionNeedsPeriodicReconciliation(hydrated, 's_1'), false);
+  assert.equal(
+    shouldBootstrapSelectedSessionLive({
+      runtimeReady: true,
+      needsObservation: true,
+      hasImmediateActivity: false,
+      historyAllowsObservation: false,
+      hasLiveProjection: false,
+    }),
+    false,
+  );
+});
+
 test('active selected Sessions bootstrap live state before history and despite a stale projection', () => {
   assert.equal(
     shouldBootstrapSelectedSessionLive({
@@ -782,4 +835,38 @@ test('a stale degraded connection also discards live authority until a fresh pro
     replaceSessionLiveProjection(restored, live('rt_1', 3)).liveBySession.s_1?.projectionRevision,
     3,
   );
+});
+
+test('iteration delta survives hydration and clears at the next root invocation', () => {
+  const activeRun = { runId: 'run_1', sessionId: 's_1', phase: 'running' as const };
+  const base = replaceSessionLiveProjection(
+    replaceRuntimeProfile(createRuntimeProjectionState(), profile('rt_1', 1)),
+    { ...live('rt_1', 1), activeRun },
+  );
+  const update: SpaceSessionLiveChangedT = {
+    sessionId: 's_1',
+    baseProjectionRevision: 1,
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt_1', seq: 2 },
+    change: {
+      domain: 'run',
+      activeRun,
+      queuedRuns: [],
+      iteration: { runId: 'run_1', current: 17, max: 500 },
+    },
+  };
+  const changed = applySessionLiveChange(base, update);
+  assert.deepEqual(changed.state.liveBySession.s_1?.iteration, {
+    runId: 'run_1',
+    current: 17,
+    max: 500,
+  });
+  const reset = applySessionLiveChange(changed.state, {
+    ...update,
+    baseProjectionRevision: 2,
+    projectionRevision: 3,
+    cursor: { runtimeId: 'rt_1', seq: 3 },
+    change: { domain: 'run', activeRun, queuedRuns: [], resetRunScopedState: true },
+  });
+  assert.equal(reset.state.liveBySession.s_1?.iteration, undefined);
 });

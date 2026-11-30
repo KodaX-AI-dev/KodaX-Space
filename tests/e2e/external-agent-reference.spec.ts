@@ -57,7 +57,7 @@ async function createProject(testId: string): Promise<string> {
 }
 
 async function createSession(space: SpaceInstance, prompt: string): Promise<string> {
-  const textarea = space.page.locator('textarea').first();
+  const textarea = space.page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
@@ -103,7 +103,7 @@ test('Reference Agent management, localization, and Workflow picker are product-
       .toBe('available');
 
     await page.getByTestId('settings-button').click();
-    await page.locator('#settings-tab-runtime').click();
+    await page.locator('#settings-tab-external-agents').click();
 
     await expect(page.getByRole('heading', { name: 'External agents' })).toBeVisible();
     const gates = page.getByTestId('external-agent-adapter-gates');
@@ -127,7 +127,7 @@ test('Reference Agent management, localization, and Workflow picker are product-
 
     await page.locator('#settings-tab-preferences').click();
     await page.getByRole('button', { name: '简体中文' }).click();
-    await page.locator('#settings-tab-runtime').click();
+    await page.locator('#settings-tab-external-agents').click();
     await expect(page.getByRole('heading', { name: '外部 Agent' })).toBeVisible();
     await expect(page.getByRole('button', { name: '运行合规任务' })).toBeVisible();
 
@@ -135,7 +135,8 @@ test('Reference Agent management, localization, and Workflow picker are product-
     await page.getByRole('button', { name: 'English' }).click();
     await page.getByRole('button', { name: 'Close settings' }).click();
 
-    await page.getByRole('button', { name: 'Open workflow panel' }).click();
+    await page.getByRole('button', { name: 'Activity views', exact: true }).click();
+    await page.getByRole('button', { name: 'Workflow', exact: true }).click();
     await page.getByText('Start workflow', { exact: true }).click();
     const picker = page.getByTestId('workflow-agent-target-picker');
     await expect(picker).toBeVisible();
@@ -195,7 +196,7 @@ test('Task Dock continues input-required tasks and preserves independent cancell
       'agent.external.task.list',
       { sessionId: secondSession.data.sessionId },
     );
-    expect(crossSessionList.ok).toBe(true);
+    expect(crossSessionList.ok, JSON.stringify(crossSessionList)).toBe(true);
     expect(crossSessionList.data.tasks).toHaveLength(0);
     const crossSessionEvents = await invoke(page, 'agent.external.task.events', {
       sessionId: secondSession.data.sessionId,

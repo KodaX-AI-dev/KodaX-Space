@@ -20,9 +20,11 @@ type RuntimeChannelRegistrar = <C extends RuntimeChannelName>(
 export function registerRuntimeProjectionChannels(
   controller: RuntimeProjectionController = runtimeProjectionController,
   register: RuntimeChannelRegistrar = registerChannel,
-  readSessionLiveSnapshot: (sessionId: string) => Promise<SpaceSessionLiveProjectionT> = (
-    sessionId,
-  ) => runtimeHostAdapter.readSessionLiveSnapshot(sessionId),
+  readSessionLiveSnapshot: (
+    sessionId: string,
+    retainObservation?: boolean,
+  ) => Promise<SpaceSessionLiveProjectionT> = (sessionId, retainObservation) =>
+    runtimeHostAdapter.readSessionLiveSnapshot(sessionId, retainObservation),
   requestRuntimeProfileRefresh: () => void = () =>
     runtimeHostAdapter.requestRuntimeProfileRefresh(),
 ): void {
@@ -32,5 +34,40 @@ export function registerRuntimeProjectionChannels(
     requestRuntimeProfileRefresh();
     return controller.profileSnapshot();
   });
-  register('session.liveSnapshot', ({ sessionId }) => readSessionLiveSnapshot(sessionId));
+  register('session.liveSnapshot', ({ sessionId, retainObservation }) =>
+    readSessionLiveSnapshot(sessionId, retainObservation),
+  );
+}
+
+export function registerRuntimeStatisticsChannels(): void {
+  registerChannel('runtime.retryStartup', () => {
+    runtimeHostAdapter.requestStartupRetry();
+    return { accepted: true };
+  });
+  registerChannel('runtime.extensionHealth', () => runtimeHostAdapter.extensionHealth());
+  registerChannel('session.productSnapshot', ({ sessionId }) =>
+    runtimeHostAdapter.selectedHost() === 'runtime'
+      ? runtimeHostAdapter.readSessionProductView(sessionId)
+      : null,
+  );
+  registerChannel('session.withdrawInput', (input) =>
+    runtimeHostAdapter.withdrawProductInput(input),
+  );
+  registerChannel('session.workMode', ({ sessionId }) =>
+    runtimeHostAdapter.readWorkMode(sessionId),
+  );
+  registerChannel('session.productItem', (input) => runtimeHostAdapter.readProductItem(input));
+  registerChannel('session.resolveHistoryTurn', ({ sessionId, selector }) =>
+    runtimeHostAdapter.resolveHistoryTurn(sessionId, selector),
+  );
+  registerChannel('session.productSearch', async ({ sessionId, query }) => {
+    const result = await runtimeHostAdapter.searchProductHistory(sessionId, query);
+    return { ...result, hits: [...result.hits] };
+  });
+  registerChannel('session.statistics', ({ sessionId }) =>
+    runtimeHostAdapter.readSessionStatistics(sessionId),
+  );
+  registerChannel('session.executionFacts', (input) =>
+    runtimeHostAdapter.readSessionExecutionFacts(input),
+  );
 }

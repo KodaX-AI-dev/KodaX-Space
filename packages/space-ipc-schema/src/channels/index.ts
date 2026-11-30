@@ -41,11 +41,18 @@ import {
   sessionPartnerExpertSetChannel,
   sessionPartnerExpertChangedChannel,
 } from './partner-expert.js';
-import { sandboxRefreshChannel, sandboxSetupChannel, sandboxStatusChannel } from './sandbox.js';
+import {
+  sandboxRefreshChannel,
+  sandboxSetupChannel,
+  sandboxSetupProgressChannel,
+  sandboxStatusChannel,
+} from './sandbox.js';
 import {
   runtimeConnectionChangedChannel,
   runtimeProfileChangedChannel,
   runtimeProfileSnapshotChannel,
+  runtimeRetryStartupChannel,
+  runtimeExtensionHealthChannel,
   sessionLiveChangedChannel,
   sessionLiveInvalidatedChannel,
   sessionLiveSnapshotChannel,
@@ -61,19 +68,32 @@ import {
   sessionCreateChannel,
   sessionPromoteEphemeralChannel,
   sessionSendChannel,
+  sessionWithdrawInputChannel,
   sessionCancelChannel,
   sessionListChannel,
   sessionDeleteChannel,
+  sessionFlagsListChannel,
+  sessionFlagsSetChannel,
+  sessionOutputFilesListChannel,
+  sessionOutputFilesChangedChannel,
   sessionSetTitleChannel,
   sessionSetReasoningModeChannel,
   sessionSetProviderChannel,
   sessionSetPermissionModeChannel,
   sessionSetAgentModeChannel,
   sessionForkChannel,
+  sessionRecoverChannel,
+  sessionResolveHistoryTurnChannel,
   sessionRewindChannel,
   sessionAgentsMdChannel,
   sessionAgentsMdSaveChannel,
   sessionHistoryChannel,
+  sessionWorkModeChannel,
+  sessionSetWorkModeChannel,
+  sessionProductSnapshotChannel,
+  sessionProductChangedChannel,
+  sessionProductItemChannel,
+  sessionProductSearchChannel,
   sessionLocalNoticeAppendChannel,
   sessionLocalNoticeReplaceChannel,
   sessionListRunningChannel,
@@ -86,6 +106,8 @@ import {
   projectRecentRemoveChannel,
   projectRecentRenameChannel,
   projectRecentSetArchivedChannel,
+  projectOrderSetChannel,
+  projectPinnedSetChannel,
   projectGitStatsChannel,
   projectGitStatusChannel,
   projectFileSearchChannel,
@@ -107,6 +129,7 @@ import {
   agentDiscoverChannel,
   agentActorSnapshotChannel,
   agentActorChangedChannel,
+  agentChildLiveChangedChannel,
   externalAgentStatusChannel,
   externalAgentRegistrationListChannel,
   externalAgentReferenceUpsertChannel,
@@ -142,6 +165,9 @@ import {
   providerListChannel,
   providerSetKeyChannel,
   providerRemoveKeyChannel,
+  providerShareKeyChannel,
+  providerUseEnvironmentChannel,
+  providerRetryCredentialChannel,
   providerTestChannel,
   providerSetDefaultChannel,
   providerAddCustomChannel,
@@ -238,7 +264,13 @@ import {
   windowSetBadgeCountChannel,
   windowStateChannel,
 } from './window.js';
-import { updaterCheckChannel, updaterInstallChannel, updaterStatusChannel } from './updater.js';
+import {
+  updaterCheckChannel,
+  updaterInstallChannel,
+  updaterStatusChannel,
+  updaterGetStateChannel,
+  updaterDownloadChannel,
+} from './updater.js';
 import {
   mcpbInstallChannel,
   mcpbUninstallChannel,
@@ -262,6 +294,7 @@ import {
 import {
   shellRevealPathChannel,
   shellOpenDirectoryChannel,
+  shellOpenFileChannel,
   shellOpenExternalChannel,
 } from './shell.js';
 import {
@@ -279,6 +312,7 @@ import {
   workflowListChannel,
   workflowGetChannel,
   workflowEventChannel,
+  workflowObservationChannel,
   workflowActivityChannel,
   workflowStopChannel,
   workflowPauseChannel,
@@ -314,9 +348,13 @@ import {
   learningListChannel,
 } from './learning.js';
 import { diagnosticsExportChannel, diagnosticsReportChannel } from './diagnostics.js';
+import { dataRootApplyChannel, dataRootChooseChannel, dataRootGetChannel } from './data-root.js';
 import { spaceControlRequestedChannel, spaceControlResolveChannel } from './space-control.js';
 
 const extensionInvokeChannels = {
+  [dataRootGetChannel.name]: dataRootGetChannel,
+  [dataRootChooseChannel.name]: dataRootChooseChannel,
+  [dataRootApplyChannel.name]: dataRootApplyChannel,
   [spaceExtensionsListChannel.name]: spaceExtensionsListChannel,
   [spaceExtensionsInstallChannel.name]: spaceExtensionsInstallChannel,
   [spaceExtensionsSetEnabledChannel.name]: spaceExtensionsSetEnabledChannel,
@@ -330,13 +368,27 @@ const extensionInvokeChannels = {
   [sessionPartnerExpertSetChannel.name]: sessionPartnerExpertSetChannel,
 } as const;
 
+const historyTurnInvokeChannels = {
+  [sessionForkChannel.name]: sessionForkChannel,
+  [sessionRecoverChannel.name]: sessionRecoverChannel,
+  [sessionResolveHistoryTurnChannel.name]: sessionResolveHistoryTurnChannel,
+  [sessionRewindChannel.name]: sessionRewindChannel,
+} as const;
+
+const runtimeInvokeChannels = {
+  [runtimeProfileSnapshotChannel.name]: runtimeProfileSnapshotChannel,
+  [runtimeRetryStartupChannel.name]: runtimeRetryStartupChannel,
+  [runtimeExtensionHealthChannel.name]: runtimeExtensionHealthChannel,
+  [sessionLiveSnapshotChannel.name]: sessionLiveSnapshotChannel,
+  [sessionStatisticsChannel.name]: sessionStatisticsChannel,
+  [sessionExecutionFactsChannel.name]: sessionExecutionFactsChannel,
+} as const;
+
 const sessionInvokeChannels = {
   [versionChannel.name]: versionChannel,
   [sandboxStatusChannel.name]: sandboxStatusChannel,
   [sandboxRefreshChannel.name]: sandboxRefreshChannel,
   [sandboxSetupChannel.name]: sandboxSetupChannel,
-  [runtimeProfileSnapshotChannel.name]: runtimeProfileSnapshotChannel,
-  [sessionLiveSnapshotChannel.name]: sessionLiveSnapshotChannel,
   [diagnosticsReportChannel.name]: diagnosticsReportChannel,
   [diagnosticsExportChannel.name]: diagnosticsExportChannel,
   [spaceControlResolveChannel.name]: spaceControlResolveChannel,
@@ -348,19 +400,26 @@ const sessionInvokeChannels = {
   [sessionCreateChannel.name]: sessionCreateChannel,
   [sessionPromoteEphemeralChannel.name]: sessionPromoteEphemeralChannel,
   [sessionSendChannel.name]: sessionSendChannel,
+  [sessionWithdrawInputChannel.name]: sessionWithdrawInputChannel,
   [sessionCancelChannel.name]: sessionCancelChannel,
   [sessionListChannel.name]: sessionListChannel,
   [sessionDeleteChannel.name]: sessionDeleteChannel,
+  [sessionFlagsListChannel.name]: sessionFlagsListChannel,
+  [sessionFlagsSetChannel.name]: sessionFlagsSetChannel,
+  [sessionOutputFilesListChannel.name]: sessionOutputFilesListChannel,
   [sessionSetTitleChannel.name]: sessionSetTitleChannel,
   [sessionSetReasoningModeChannel.name]: sessionSetReasoningModeChannel,
   [sessionSetProviderChannel.name]: sessionSetProviderChannel,
   [sessionSetPermissionModeChannel.name]: sessionSetPermissionModeChannel,
   [sessionSetAgentModeChannel.name]: sessionSetAgentModeChannel,
-  [sessionForkChannel.name]: sessionForkChannel,
-  [sessionRewindChannel.name]: sessionRewindChannel,
   [sessionAgentsMdChannel.name]: sessionAgentsMdChannel,
   [sessionAgentsMdSaveChannel.name]: sessionAgentsMdSaveChannel,
   [sessionHistoryChannel.name]: sessionHistoryChannel,
+  [sessionWorkModeChannel.name]: sessionWorkModeChannel,
+  [sessionSetWorkModeChannel.name]: sessionSetWorkModeChannel,
+  [sessionProductSnapshotChannel.name]: sessionProductSnapshotChannel,
+  [sessionProductItemChannel.name]: sessionProductItemChannel,
+  [sessionProductSearchChannel.name]: sessionProductSearchChannel,
   [sessionLocalNoticeAppendChannel.name]: sessionLocalNoticeAppendChannel,
   [sessionLocalNoticeReplaceChannel.name]: sessionLocalNoticeReplaceChannel,
   [sessionListRunningChannel.name]: sessionListRunningChannel,
@@ -370,6 +429,8 @@ const sessionInvokeChannels = {
   [projectRecentRemoveChannel.name]: projectRecentRemoveChannel,
   [projectRecentRenameChannel.name]: projectRecentRenameChannel,
   [projectRecentSetArchivedChannel.name]: projectRecentSetArchivedChannel,
+  [projectOrderSetChannel.name]: projectOrderSetChannel,
+  [projectPinnedSetChannel.name]: projectPinnedSetChannel,
   [projectGitStatsChannel.name]: projectGitStatsChannel,
   [projectGitStatusChannel.name]: projectGitStatusChannel,
   [projectFileSearchChannel.name]: projectFileSearchChannel,
@@ -416,6 +477,9 @@ const sessionInvokeChannels = {
   [providerListChannel.name]: providerListChannel,
   [providerSetKeyChannel.name]: providerSetKeyChannel,
   [providerRemoveKeyChannel.name]: providerRemoveKeyChannel,
+  [providerShareKeyChannel.name]: providerShareKeyChannel,
+  [providerUseEnvironmentChannel.name]: providerUseEnvironmentChannel,
+  [providerRetryCredentialChannel.name]: providerRetryCredentialChannel,
   [providerTestChannel.name]: providerTestChannel,
   [providerSetDefaultChannel.name]: providerSetDefaultChannel,
   [providerAddCustomChannel.name]: providerAddCustomChannel,
@@ -494,6 +558,8 @@ const coreInvokeChannels = {
   [windowControlChannel.name]: windowControlChannel,
   [windowSetBadgeCountChannel.name]: windowSetBadgeCountChannel,
   [updaterCheckChannel.name]: updaterCheckChannel,
+  [updaterGetStateChannel.name]: updaterGetStateChannel,
+  [updaterDownloadChannel.name]: updaterDownloadChannel,
   [updaterInstallChannel.name]: updaterInstallChannel,
   [mcpbInstallChannel.name]: mcpbInstallChannel,
   [mcpbUninstallChannel.name]: mcpbUninstallChannel,
@@ -508,6 +574,7 @@ const coreInvokeChannels = {
   [clipboardDiscardImageChannel.name]: clipboardDiscardImageChannel,
   [shellRevealPathChannel.name]: shellRevealPathChannel,
   [shellOpenDirectoryChannel.name]: shellOpenDirectoryChannel,
+  [shellOpenFileChannel.name]: shellOpenFileChannel,
   [shellOpenExternalChannel.name]: shellOpenExternalChannel,
   [artifactCreateChannel.name]: artifactCreateChannel,
   [artifactListChannel.name]: artifactListChannel,
@@ -550,7 +617,9 @@ const coreInvokeChannels = {
 
 // Keep the declaration type in named parts: flattening the growing registry exceeds
 // TypeScript's declaration serialization limit while losing none of the channel types.
-export const invokeChannels: typeof sessionInvokeChannels &
+export const invokeChannels: typeof runtimeInvokeChannels &
+  typeof sessionInvokeChannels &
+  typeof historyTurnInvokeChannels &
   typeof coreInvokeChannels &
   typeof extensionInvokeChannels &
   typeof connectorInvokeChannels &
@@ -559,7 +628,9 @@ export const invokeChannels: typeof sessionInvokeChannels &
   typeof voiceInvokeChannels = {
   ...voiceInvokeChannels,
   ...partnerComponentInvokeChannels,
+  ...runtimeInvokeChannels,
   ...sessionInvokeChannels,
+  ...historyTurnInvokeChannels,
   ...coreInvokeChannels,
   ...extensionInvokeChannels,
   ...connectorInvokeChannels,
@@ -575,11 +646,15 @@ export const pushChannels = {
   [runtimeConnectionChangedChannel.name]: runtimeConnectionChangedChannel,
   [runtimeProfileChangedChannel.name]: runtimeProfileChangedChannel,
   [sessionLiveChangedChannel.name]: sessionLiveChangedChannel,
+  [sessionProductChangedChannel.name]: sessionProductChangedChannel,
+  [sessionStatisticsChangedChannel.name]: sessionStatisticsChangedChannel,
   [sessionLiveInvalidatedChannel.name]: sessionLiveInvalidatedChannel,
   [agentActorChangedChannel.name]: agentActorChangedChannel,
+  [agentChildLiveChangedChannel.name]: agentChildLiveChangedChannel,
   [spaceControlRequestedChannel.name]: spaceControlRequestedChannel,
   [sessionEventChannel.name]: sessionEventChannel,
   [artifactChangedChannel.name]: artifactChangedChannel,
+  [sessionOutputFilesChangedChannel.name]: sessionOutputFilesChangedChannel,
   [partnerFileProposalsChangedChannel.name]: partnerFileProposalsChangedChannel,
   [partnerDeliveriesChangedChannel.name]: partnerDeliveriesChangedChannel,
   [partnerCheckpointsChangedChannel.name]: partnerCheckpointsChangedChannel,
@@ -596,10 +671,17 @@ export const pushChannels = {
   [terminalOutputChannel.name]: terminalOutputChannel,
   [terminalExitChannel.name]: terminalExitChannel,
   [workflowEventChannel.name]: workflowEventChannel,
+  [workflowObservationChannel.name]: workflowObservationChannel,
   [workflowActivityChannel.name]: workflowActivityChannel,
   [handoffChangedChannel.name]: handoffChangedChannel,
+  [sandboxSetupProgressChannel.name]: sandboxSetupProgressChannel,
   [learningChangedChannel.name]: learningChangedChannel,
 } as const;
 
 export type InvokeChannels = typeof invokeChannels;
 export type PushChannels = typeof pushChannels;
+import {
+  sessionStatisticsChannel,
+  sessionStatisticsChangedChannel,
+  sessionExecutionFactsChannel,
+} from './statistics.js';

@@ -16,9 +16,12 @@ import type {
   SpaceVersionOutput,
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from './store/appStore.js';
+import { migrateLegacyProjectOrder } from './store/projectOrderSync.js';
+import { loadSessionFlags } from './store/sessionFlagSync.js';
+import { replaceProductSessionView } from './store/productSessionView.js';
+import { replaceChildAgentLive } from './store/childAgentLive.js';
 import { pushToast } from './store/toastStore.js';
 import { useI18n } from './i18n/I18nProvider.js';
-import { SettingsModal } from './features/settings/SettingsModal.js';
 import { QuickAskPopover } from './features/quick-ask/QuickAskPopover.js';
 import { useSessionCompleteNotification } from './features/notifications/useSessionCompleteNotification.js';
 import { useAppBadgeCount } from './features/notifications/useAppBadgeCount.js';
@@ -46,11 +49,11 @@ import { createSessionEventBatcher } from './store/sessionEventBatcher.js';
 import { invokeWithTimeout } from './lib/ipcInvokeWithTimeout.js';
 import { SPACE_VERSION_REFRESH_EVENT } from './lib/versionEvents.js';
 import {
+  convergeNewestSessionHistory,
   historyPhaseAllowsRuntimeObservation,
   invalidateSessionHistoryPaging,
   reconcileTerminalSessionHistory,
   refreshDeferredSessionHistory,
-  revalidateNewestSessionHistory,
   sessionEventInvalidatesHistoryCache,
   sessionHistoryPagingSnapshot,
   useSessionHistoryPaging,
@@ -72,7 +75,6 @@ const MAX_BACKGROUND_LIVE_RECONCILIATIONS = 4;
 
 export default function App(): JSX.Element {
   const [version, setVersion] = useState<SpaceVersionOutput | null>(null);
-  const [showSettings, setShowSettings] = useState(false);
   // F018 Quick Ask popover —— Cmd/Ctrl+K toggles
   const [showQuickAsk, setShowQuickAsk] = useState(false);
   const { t } = useI18n();
@@ -111,6 +113,7 @@ export default function App(): JSX.Element {
             snapshotRequiredBySession: state.runtimeSnapshotRequiredBySession,
           },
           currentSessionId,
+          state.sessions.find((session) => session.sessionId === currentSessionId)?.surface,
         )
       : false,
   );
@@ -137,7 +140,7 @@ export default function App(): JSX.Element {
   );
   const setSessionFlag = useAppStore((s) => s.setSessionFlag);
   const unsubsRef = useRef<Array<() => void>>([]);
-  const requestCoderLiveSnapshotRef = useRef<
+  const requestSessionLiveSnapshotRef = useRef<
     (sessionId: string, options?: LiveSnapshotRequestOptions) => void
   >(() => {});
 
@@ -145,6 +148,15 @@ export default function App(): JSX.Element {
     const bridge = window.kodaxSpace;
     if (!bridge) return;
     let disposed = false;
+    let versionRequest = 0;
+    const refreshSpaceVersion = (): void => {
+      const request = ++versionRequest;
+      void bridge.invoke('space.version', undefined).then((result) => {
+        if (disposed || request !== versionRequest) return;
+        if (result.ok) setVersion(result.data);
+        else console.error('[space.version] refresh failed', result.error.code);
+      });
+    };
     const liveSnapshotRequests = new Set<string>();
     const liveSnapshotActiveIntents = new Map<string, { allowEqualHydration: boolean }>();
     const liveSnapshotReruns = new Map<string, LiveSnapshotRequestOptions>();
@@ -295,10 +307,34 @@ export default function App(): JSX.Element {
       // and tool positions; the accepted per-draft watermark rejects only later covered replays.
       sessionEventBatcher.pause(sessionId);
       let scheduledRetry = false;
-      void invokeWithTimeout(bridge, 'session.liveSnapshot', { sessionId })
+      void invokeWithTimeout(bridge, 'session.liveSnapshot', {
+        sessionId,
+        retainObservation: useAppStore.getState().currentSessionId === sessionId,
+      })
         .then((result) => {
           if (!result.ok) throw new Error(result.error?.message ?? 'Session live snapshot failed.');
           if (disposed) return;
+          void invokeWithTimeout(bridge, 'session.productSnapshot', { sessionId })
+            .then((product) => {
+              if (!product.ok) throw new Error(product.error.message);
+              if (
+                !disposed &&
+                product.data &&
+                product.data.runtimeId === useAppStore.getState().runtimeConnection.runtimeId
+              ) {
+                replaceProductSessionView(product.data);
+                useAppStore.getState().observeProductInputs(sessionId, product.data.items);
+              }
+            })
+            .catch((error: unknown) =>
+              console.warn('[session.productSnapshot] read failed:', error),
+            );
+          void invokeWithTimeout(bridge, 'session.statistics', { sessionId })
+            .then((summary) => {
+              if (!disposed && summary.ok)
+                useAppStore.getState().replaceSessionStatistics(summary.data);
+            })
+            .catch((error) => console.warn('[session.statistics] read failed:', error));
           // Install the incoming causal barrier while draining. This lets a large fragment backlog
           // collapse without joining a covered delta to a post-snapshot delta.
           const previousBarrier = useAppStore.getState().runtimeSnapshotCursorBySession[sessionId];
@@ -373,15 +409,14 @@ export default function App(): JSX.Element {
           }
         });
     };
-    requestCoderLiveSnapshotRef.current = requestLiveSnapshot;
-    const requestCurrentCoderLiveSnapshot = (
+    requestSessionLiveSnapshotRef.current = requestLiveSnapshot;
+    const requestCurrentSessionLiveSnapshot = (
       options: Pick<LiveSnapshotRequestOptions, 'rerunIfInFlight'> = {},
     ): void => {
       const state = useAppStore.getState();
       const sessionId = state.currentSessionId;
       if (!sessionId) return;
       const selected = state.sessions.find((session) => session.sessionId === sessionId);
-      if (selected?.surface === 'partner') return;
       if (
         !runtimeSessionNeedsObservation(
           {
@@ -390,6 +425,7 @@ export default function App(): JSX.Element {
             snapshotRequiredBySession: state.runtimeSnapshotRequiredBySession,
           },
           sessionId,
+          selected?.surface,
         )
       ) {
         return;
@@ -417,8 +453,6 @@ export default function App(): JSX.Element {
       const state = useAppStore.getState();
       const sessionId = state.currentSessionId;
       if (!sessionId) return;
-      const selected = state.sessions.find((session) => session.sessionId === sessionId);
-      if (selected?.surface === 'partner') return;
       const immediate = runtimeSessionRequiresImmediateObservation(
         {
           connection: state.runtimeConnection,
@@ -433,7 +467,7 @@ export default function App(): JSX.Element {
           console.error('[session.history] Runtime-ready wake failed', { sessionId, error });
         });
       }
-      requestCurrentCoderLiveSnapshot(options);
+      requestCurrentSessionLiveSnapshot(options);
     };
     const requestObservedActiveLiveSnapshots = (
       options: {
@@ -451,8 +485,7 @@ export default function App(): JSX.Element {
           sessionLiveProjectionHasActivity(projection) &&
           projection.cursor.runtimeId === state.runtimeConnection.runtimeId &&
           sessionId !== options.excludeSessionId &&
-          !liveSnapshotRequests.has(sessionId) &&
-          state.sessions.find((session) => session.sessionId === sessionId)?.surface !== 'partner',
+          !liveSnapshotRequests.has(sessionId),
       );
       const start =
         candidates.length === 0 ? 0 : backgroundReconciliationCursor % candidates.length;
@@ -469,12 +502,10 @@ export default function App(): JSX.Element {
       }
       return requested;
     };
-    const requestPeriodicCurrentCoderLiveSnapshot = (): string | undefined => {
+    const requestPeriodicCurrentSessionLiveSnapshot = (): string | undefined => {
       const state = useAppStore.getState();
       const sessionId = state.currentSessionId;
       if (!sessionId || liveSnapshotRequests.has(sessionId)) return undefined;
-      const selected = state.sessions.find((session) => session.sessionId === sessionId);
-      if (selected?.surface === 'partner') return undefined;
       if (
         !runtimeSessionNeedsPeriodicReconciliation(
           {
@@ -612,20 +643,19 @@ export default function App(): JSX.Element {
       if (!sessionId) return;
       const selected = state.sessions.find((session) => session.sessionId === sessionId);
       if (selected?.surface === 'partner') return;
-      void revalidateNewestSessionHistory(
-        sessionId,
-        selected?.surface ?? 'code',
-      ).catch((error: unknown) => {
-        console.error('[session.history] foreground convergence revalidate failed', {
-          sessionId,
-          error,
-        });
-      });
+      void convergeNewestSessionHistory(sessionId, selected?.surface ?? 'code').catch(
+        (error: unknown) => {
+          console.error('[session.history] foreground convergence revalidate failed', {
+            sessionId,
+            error,
+          });
+        },
+      );
     };
     const liveReconciliationTimer = setInterval(() => {
       if (document.hidden) return;
       requestRuntimeProfileSnapshot();
-      const current = requestPeriodicCurrentCoderLiveSnapshot();
+      const current = requestPeriodicCurrentSessionLiveSnapshot();
       requestObservedActiveLiveSnapshots({
         visibleOnly: true,
         ...(current !== undefined ? { excludeSessionId: current } : {}),
@@ -640,6 +670,13 @@ export default function App(): JSX.Element {
         const previous = useAppStore.getState().runtimeConnection;
         setCoderRuntimeConnection(connection);
         const accepted = useAppStore.getState().runtimeConnection;
+        if (
+          accepted.state !== previous.state ||
+          accepted.stale !== previous.stale ||
+          accepted.runtimeId !== previous.runtimeId
+        ) {
+          refreshSpaceVersion();
+        }
         if (accepted !== previous && shouldReconcileRuntimeConnection(previous, accepted)) {
           runtimeProfileBootstrapped = false;
           const currentSessionId = useAppStore.getState().currentSessionId;
@@ -661,6 +698,15 @@ export default function App(): JSX.Element {
           requestLiveSnapshot(change.sessionId);
         }
       }),
+      bridge.on('session.productChanged', (view) => {
+        if (view.runtimeId === useAppStore.getState().runtimeConnection.runtimeId) {
+          replaceProductSessionView(view);
+          useAppStore.getState().observeProductInputs(view.sessionId, view.items);
+        }
+      }),
+      bridge.on('session.statisticsChanged', (statistics) => {
+        useAppStore.getState().replaceSessionStatistics(statistics);
+      }),
       bridge.on('session.liveInvalidated', (invalidation) => {
         invalidateSessionLiveProjection(invalidation);
         requestLiveSnapshot(invalidation.sessionId);
@@ -668,6 +714,7 @@ export default function App(): JSX.Element {
       bridge.on('agent.actor.changed', (snapshot) => {
         replaceAgentActorSnapshot(snapshot);
       }),
+      bridge.on('agent.childLive.changed', replaceChildAgentLive),
     );
     const mountedConnection = useAppStore.getState().runtimeConnection;
     if (runtimeConnectionHasFreshLiveAuthority(mountedConnection)) {
@@ -680,15 +727,10 @@ export default function App(): JSX.Element {
 
     // Startup self-check plus explicit refreshes after mutable capability operations such as
     // user-confirmed sandbox setup. Reading space.version itself remains side-effect free.
-    const refreshSpaceVersion = (): void => {
-      void bridge.invoke('space.version', undefined).then((result) => {
-        if (!disposed && result.ok) setVersion(result.data);
-      });
-    };
     window.addEventListener(SPACE_VERSION_REFRESH_EVENT, refreshSpaceVersion);
     refreshSpaceVersion();
 
-    // FEATURE_004 启动时拉一次 provider 列表（main 已经把 keychain 中的 key 注入 env）
+    // Main projects approved credential sources; secrets remain behind its broker.
     bridge.invoke('provider.list', undefined).then((result) => {
       if (result.ok) {
         setProviders(
@@ -757,6 +799,11 @@ export default function App(): JSX.Element {
       const listR = await bridge.invoke('project.list', undefined).catch(() => null);
       const projects = listR && listR.ok ? listR.data.projects : [];
       useAppStore.getState().setProjects(projects);
+      if (listR && listR.ok) void migrateLegacyProjectOrder(bridge, listR.data.order);
+      void loadSessionFlags(bridge).then((ok) => {
+        if (!ok)
+          console.warn('[session.flags] load failed; pinned / archived tasks show unflagged');
+      });
 
       // 已经有 currentProjectPath（localStorage 恢复 / 用户已操作）→ 不覆盖
       if (useAppStore.getState().currentProjectPath) return;
@@ -789,6 +836,18 @@ export default function App(): JSX.Element {
           invalidateSessionHistoryPaging(event.sessionId);
         }
         sessionEventBatcher.push(event);
+        if (
+          event.kind === 'tool_result' &&
+          event.runtimeEvent &&
+          !event.sourceItemId &&
+          useAppStore
+            .getState()
+            .liveProjectionBySession[
+              event.sessionId
+            ]?.toolEvents?.some((tool) => tool.sourceItemId && tool.toolId === event.toolId && tool.runId === event.runtimeEvent?.runId)
+        ) {
+          requestLiveSnapshot(event.sessionId, { allowEqualHydration: true });
+        }
         if (event.kind === 'session_complete' || event.kind === 'session_error') {
           requestLiveSnapshot(event.sessionId);
         }
@@ -843,6 +902,7 @@ export default function App(): JSX.Element {
     );
 
     // F060 Workflow Harness — 启动期播种已知 run，然后订阅 SDK 进程事件实时流（按 runId 覆盖式 upsert）。
+    const workflowReadRevision = useAppStore.getState().workflowObservationRevision;
     bridge
       .invoke('workflow.list', undefined)
       .then((r) => {
@@ -851,13 +911,21 @@ export default function App(): JSX.Element {
           // transcript —— 改由 session.history 从 transcript 里 SDK 存的 `<task-completed>` 合成
           // 消息**原位**还原(见 ipc/session.ts)。原来那套侧存储重排在 SDK 压缩把 transcript
           // 时间戳压平后会乱序/置顶(治本待 SDK 逐条时间戳,见转交需求)。live 通知仍走 workflow.event。
-          seedWorkflowRuns(r.data.runs);
+          seedWorkflowRuns(r.data.runs, {
+            stale: r.data.stale,
+            expectedRevision: workflowReadRevision,
+          });
+        } else {
+          seedWorkflowRuns([], { stale: true, expectedRevision: workflowReadRevision });
         }
       })
       .catch(() => {
-        /* best-effort 播种；失败由后续实时事件补齐 */
+        seedWorkflowRuns([], { stale: true, expectedRevision: workflowReadRevision });
       });
     unsubsRef.current.push(
+      bridge.on('workflow.observation', (payload) => {
+        seedWorkflowRuns(payload.runs ?? [], { observationStatus: payload.status });
+      }),
       bridge.on('workflow.event', (payload) => {
         upsertWorkflowRun(payload);
         if (payload.sessionId !== undefined && payload.surface !== 'partner') {
@@ -909,7 +977,7 @@ export default function App(): JSX.Element {
       liveSnapshotRetryAttempts.clear();
       clearRuntimeProfileRetry();
       clearInterval(liveReconciliationTimer);
-      requestCoderLiveSnapshotRef.current = () => {};
+      requestSessionLiveSnapshotRef.current = () => {};
       window.removeEventListener('focus', reconcileWindowActivation);
       window.removeEventListener('blur', reconcileWindowActivation);
       window.removeEventListener(SPACE_VERSION_REFRESH_EVENT, refreshSpaceVersion);
@@ -959,11 +1027,7 @@ export default function App(): JSX.Element {
     ) {
       return;
     }
-    const selected = useAppStore
-      .getState()
-      .sessions.find((session) => session.sessionId === currentSessionId);
-    if (selected?.surface === 'partner') return;
-    requestCoderLiveSnapshotRef.current(currentSessionId, {
+    requestSessionLiveSnapshotRef.current(currentSessionId, {
       allowEqualHydration: true,
       rerunIfInFlight: false,
     });
@@ -990,11 +1054,7 @@ export default function App(): JSX.Element {
     ) {
       return;
     }
-    const selected = useAppStore
-      .getState()
-      .sessions.find((session) => session.sessionId === currentSessionId);
-    if (selected?.surface === 'partner') return;
-    requestCoderLiveSnapshotRef.current(currentSessionId, {
+    requestSessionLiveSnapshotRef.current(currentSessionId, {
       allowEqualHydration: true,
       rerunIfInFlight: false,
     });
@@ -1006,6 +1066,23 @@ export default function App(): JSX.Element {
     currentSessionNeedsRuntimeObservation,
     hasCurrentLiveProjection,
   ]);
+
+  // Keep the selected SDK Session observable after history, including cached idle revisits.
+  // Background Session reads still retire; each selection edge coalesces one fresh intent,
+  // including A → B → A when an older A response is still in flight. No periodic polling.
+  useEffect(() => {
+    if (
+      !currentSessionId ||
+      !coderRuntimeReady ||
+      !currentSessionHistoryAllowsObservation ||
+      useAppStore.getState().sessions.find((session) => session.sessionId === currentSessionId)
+        ?.provider === 'mock'
+    )
+      return;
+    requestSessionLiveSnapshotRef.current(currentSessionId, {
+      allowEqualHydration: true,
+    });
+  }, [currentSessionId, coderRuntimeReady, currentSessionHistoryAllowsObservation]);
 
   // Actor telemetry has an independent Runtime cursor. Seed it explicitly on
   // renderer reload; subsequent changes arrive through agent.actor.changed.
@@ -1026,12 +1103,7 @@ export default function App(): JSX.Element {
     const selected = state.sessions.find((session) => session.sessionId === currentSessionId);
     if (selected?.surface === 'partner') return;
     let disposed = false;
-    void invokeWithTimeout(
-      bridge,
-      'agent.actor.snapshot',
-      { sessionId: currentSessionId },
-      30_000,
-    )
+    void invokeWithTimeout(bridge, 'agent.actor.snapshot', { sessionId: currentSessionId }, 30_000)
       .then((result) => {
         if (disposed) return;
         if (!result.ok) {
@@ -1063,16 +1135,6 @@ export default function App(): JSX.Element {
     hasCurrentActorSnapshot,
     replaceAgentActorSnapshot,
   ]);
-
-  // (Esc 关 settings 面板已下放到 SettingsModal 自己 own —— 见 features/settings/SettingsModal.tsx)
-
-  // OC-11: SystemNotice 的 "Provider settings" 按钮派发 CustomEvent —— 这里接住
-  // 打开 Settings 模态，让 auth/quota 错误一键能跳转到改 key 的界面。
-  useEffect(() => {
-    const open = (): void => setShowSettings(true);
-    window.addEventListener('kodax-space.open-provider-settings', open);
-    return () => window.removeEventListener('kodax-space.open-provider-settings', open);
-  }, []);
 
   // F018 Quick Ask global shortcut: Cmd+K (macOS) / Ctrl+K (others)
   // 跟 VSCode Quick Open / Slack / Linear 一致的 muscle memory。
@@ -1156,13 +1218,10 @@ export default function App(): JSX.Element {
     };
   }, []);
 
-  // Settings overlay 仍 hoist 在这里；PermissionModal 由 Shell 内部 mount；askUser 走对话流内联卡（AskUserInline）。
+  // Shell owns the settings workspace and permissions; Quick Ask remains independent.
   return (
     <>
       <Shell version={version} />
-      {showSettings && (
-        <SettingsModal initialTab="providers" onClose={() => setShowSettings(false)} />
-      )}
       <QuickAskPopover open={showQuickAsk} onClose={() => setShowQuickAsk(false)} />
       <CompleteExitOverlay />
     </>

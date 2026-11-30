@@ -1,5 +1,11 @@
 # Partner 与 Space/Coder 集成契约
 
+> 2026-11-05 工作树已接入 SDK `0.7.97-beta.2`：可信 profile 使用 `requiredWorkMode:'agent'`，Host 在实际准入、排队消费和装配时核验，`execution_mode_mismatch` 保留原问题。约束不禁用 shell/write/子 Agent；恢复记录保留原要求。Workflow 是用户显式单次执行，不再提供保存/编辑等管理。当前验收见 [beta.2 接入](../releases/kodax-beta2-space-adaptation.md)，下列发布基线保留历史语境。
+
+> 2026-11-04 版本基线：Space `0.1.47-alpha.4` / Registry SDK `0.7.97-beta.1`。本轮发布状态、验收与未关闭边界见 [alpha.4 发布记录](../releases/v0.1.47-alpha.4-release-readiness.md)；下方带日期的旧记录保留历史语境。
+
+2026-11-03 补审：本地文件提案重新进入任务卡与按需详情审核，详情启动器提供审核、交付与 checkpoint 历史/回滚入口；不恢复旧永久 Workbench。详情按当前 Partner Session 挂载，切面或切会话不沿用旧审核状态。Host 工具注册拒绝明确矛盾的 Session 标记，仍兼容缺失旧字段，正常 shell/write/子 Agent 能力保留。验证状态及 SDK 外部缺口见 [补审记录](../releases/kodax-beta1-claude-followup.md)。
+
 ## 1. 文档职责与权威来源
 
 本文记录 Partner 与 Space/Coder 的共享接缝、Feature 映射、上游差异和集成证据。
@@ -64,6 +70,7 @@ Partner 融合：Local -> Ready -> Proposed -> Integrated
 | PF011           | —             | `v0.1.0` | Completed   | Integrated  | [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5), main `a2f7a1b0`, [beta.3](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46-beta.3) | 2026-09-14 |
 | PF012           | —             | `v0.1.0` | Completed   | Integrated  | [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5), main `a2f7a1b0`, [beta.3](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46-beta.3) | 2026-09-14 |
 | PF013           | —             | `v0.1.0` | Completed   | Integrated  | [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5), main `a2f7a1b0`, [beta.3](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46-beta.3) | 2026-09-14 |
+| PF014           | —             | `v0.1.0` | Completed   | Integrated  | main `74f55ee8`；[Space beta.4 主线整合与源码/Windows 成品验收](../releases/kodax-beta4-space-adaptation.md#本次主线整合与复验)，未发布                         | 2026-11-08 |
 
 ```text
 F146 <- PF001, PF002, PF003
@@ -78,7 +85,9 @@ F146 <- PF001, PF002, PF003
 
 ## 6. 当前集成快照
 
-当前源码为 Space `0.1.46-beta.4` / KodaX `0.7.96-rc.7`，尚未发布。beta.3 Release 已撤回，tag 与下述集成历史保留。beta.4 按共享 Coder 路径修复普通网页外跳，移除 Partner webview；本地文件、资料快照、专家、连接器及成果卡保留。连接组件在 Settings 按需安装，不阻塞开发启动；管理导航同时兼容当前库与已安装旧库。验证与边界见 [beta.4 readiness](../releases/v0.1.46-beta.4-release-readiness.md)。
+2026-11-14：当前源码升级为 SDK `0.7.97-beta.9`（Registry），Partner 会话同样使用每个 `KODAX_HOME` 一个 Host，见 [beta.9 适配](../releases/kodax-beta9-space-adaptation.md)、[beta.8 适配](../releases/kodax-beta8-space-adaptation.md)、[beta.7 适配](../releases/kodax-beta7-space-adaptation.md)。此前主线为 Space `0.1.47-alpha.4` 源码 / Registry SDK `0.7.97-beta.4`，PF014 代码提交 `74f55ee8` 已集成；已发布的 Space alpha.4 仍使用原始 SDK beta.1。本轮源码及 Windows 目录包验证不创建新发布，也不将外部账号、Coder 共享或自动替换已有库视为已验收。见 [beta.4 主线整合验收](../releases/kodax-beta4-space-adaptation.md#本次主线整合与复验)。
+
+此前 alpha.2 准备快照（历史）：宿主候选为 Space `0.1.47-alpha.2` / Registry SDK `0.7.97-alpha.6`，当时尚未发布。彼时最新稳定版为 Space `0.1.46`，已发布预发布版为 `0.1.47-alpha.1`。Partner 保留既有 inline owner、内置库和 Host API 边界；相关记录见 [alpha.2 readiness](../releases/v0.1.47-alpha.2-release-readiness.md)。beta.3 Release 撤回、beta.4 候选修复及以下集成记录均保留历史语境。
 
 ### beta.3 历史交付
 
@@ -153,3 +162,13 @@ F146 <- PF001, PF002, PF003
 2026-09-07 增量：PF007 专家组合能力与共享连接器引导完成本地验收，`Completed / Local`。岗位/任务共用机制，飞书平台预设退役兼容历史会话；产品管理与深度研究具备独立方法 Skill 及交付标准。全量 4,022 PASS / 4 跳过，实际 macOS arm64 隔离应用验证通过，双轴评审无未处理发现。未发布或合入 Space，Space F-ID 待集成时确认。见 [PF007 验收记录](features/PF007-expert-workflows-validation.md)。
 
 2026-09-07 增量：PF008 会话专家持续绑定完成本地验收，`Completed / Local`。专家复用同一 Partner Agent、上下文、每轮方法加载和连接器权限；输入框与详情明确持续使用及不可用状态。两个实际样板的多轮、Host/SDK 恢复、切换/移除和会话隔离通过；全量 4,027 PASS / 4 跳过，评审修复后 22 项 UI 回归及 macOS arm64 隔离桌面通过。未发布或合入 Space。见 [PF008 验收记录](features/PF008-persistent-expert-validation.md)。
+
+## 2026-11-02：alpha.12 共享 Host 候选接入
+
+这是源码准备，不能视作 Partner 已正式集成。普通 Partner/prompt-only 专家以 Agent 工作模式通过共享 Host 执行，Space 以 lease 提供 persona/验证、KB/来源、连接器、交付与 Artifact。用户已明确通用 shell/write/subagent 不按 Partner 身份禁用，正常权限、审批、沙箱、工作区、管理员及连接器绑定继续约束实际操作。Partner KB 与产品提案审批保留原业务入口，不等同于另一个 Session writer。
+
+专家默认 Skill 与 after-turn 消费时读取最新已提交业务绑定曾有 SDK 缺口（[交接段落](../releases/kodax-alpha12-partner-sdk-handoff.md)）；SDK beta.1 已交付 `productExecutionBinding`，Space 已接入，当前状态见 [§6](#6-当前集成快照)。现有 PF 状态不因本地库测试或 SDK CI 通过而改为集成完成。真实 Host、正式包、账户/外部服务和跨平台结果分别按 [候选清单](../releases/kodax-0.7.97-alpha.12-preparation.md) 与 F121 测试指南验收。
+
+## 2026-11-03：正式 SDK beta.1 接入
+
+Space 已锁定 Registry `@kodax-ai/kodax@0.7.97-beta.1`。默认 Skill、真实消费时业务绑定和 Host promotion 接缝已进入产品实现；主流程与队列不在 Main 展开 Skill。恢复使用原业务快照，无法证明旧范围则明确拒绝；Partner 不增加 shell/write/子 Agent 禁用名单。源码、正式包及实际测试结果以 [beta.1 验收](../releases/kodax-0.7.97-beta.1-integration.md) 为准，历史 PF 验收不替代本次共享 Host 验收，外部服务与跨平台验证仍分别记录。

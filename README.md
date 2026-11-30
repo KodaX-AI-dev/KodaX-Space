@@ -13,7 +13,7 @@
   <a href="https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest"><img alt="release" src="https://img.shields.io/github/v/release/KodaX-AI-dev/KodaX-Space?style=flat-square"></a>
   <a href="LICENSE"><img alt="license" src="https://img.shields.io/badge/license-KAI--FCL-orange?style=flat-square"></a>
   <a href="https://github.com/KodaX-AI-dev/KodaX-Space/actions/workflows/ci.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/KodaX-AI-dev/KodaX-Space/ci.yml?style=flat-square&label=ci"></a>
-  <img alt="KodaX SDK" src="https://img.shields.io/badge/KodaX_SDK-0.7.96--rc.9-2ea44f?style=flat-square">
+  <img alt="KodaX SDK" src="https://img.shields.io/badge/KodaX_SDK-0.7.97--rc.6-2ea44f?style=flat-square">
   <img alt="platforms" src="https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-34495e?style=flat-square">
 </p>
 
@@ -32,15 +32,17 @@
 
 ### Download a release
 
-Stable installers are published on the [latest stable release](https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest) page. The Partner library originally shipped in Space 0.1.46-beta.3, whose GitHub release was withdrawn while its tag remains as history. The current beta.4 candidate retains Partner and adds the rc.5 compatibility repairs; it has not been published. A beta does not replace the default stable download. See the [release readiness record](docs/releases/v0.1.46-beta.4-release-readiness.md).
+Preview target and release status: [`v0.1.47-rc.6`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47-rc.6), subject to the [qualification record](docs/releases/v0.1.47-rc.6-release-readiness.md). Stable downloads remain [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/latest); prereleases do not replace stable updates.
 
-| Platform | Package                                                 |
-| -------- | ------------------------------------------------------- |
-| Windows  | NSIS `Setup.exe`, `Portable.exe`, plus zipped fallbacks |
-| macOS    | Intel / Apple Silicon `.dmg`                            |
-| Linux    | `AppImage` and `.deb`                                   |
+| Platform | Package                                                                                   |
+| -------- | ----------------------------------------------------------------------------------------- |
+| Windows  | NSIS `Setup.exe`, `Portable.exe`, plus zipped fallbacks                                   |
+| macOS    | Intel / Apple Silicon `.dmg`                                                              |
+| Linux    | `AppImage` and `.deb`, x64 (`x86_64` / `amd64`) and arm64 (`arm64`), built for glibc 2.28 |
 
-Current public builds are unsigned. On first launch, Windows SmartScreen or macOS Gatekeeper may ask for manual confirmation. Only install builds from a trusted KodaX-AI distribution channel.
+From 0.1.47-rc.7, file names state the system: `KodaX-Space-<version>-windows-x64-Setup.exe`, `-macos-arm64.dmg`, `-linux-x86_64.AppImage`, and so on.
+
+Windows builds remain unsigned; macOS bundles use ad-hoc signing without Developer ID or notarization. On first launch, Windows SmartScreen or macOS Gatekeeper may ask for manual confirmation. Only install builds from a trusted KodaX-AI distribution channel.
 
 ### Run from source
 
@@ -79,7 +81,7 @@ npm run dev
     </td>
     <td valign="top">
       <h3>Governed automation</h3>
-      Permission modes, inline ask-user cards in the conversation stream, keychain-backed credentials, trusted IPC schemas, and local license gates keep agent work visible and reviewable.
+      Permission modes, inline ask-user cards in the conversation stream, permission-protected credential files and explicit source selection, trusted IPC schemas, and local license gates keep agent work visible and reviewable.
     </td>
     <td valign="top">
       <h3>Rich project context</h3>
@@ -90,153 +92,23 @@ npm run dev
 
 ## Current Source Baseline
 
-**The current source is Space 0.1.46-rc.2, pins the published prerelease KodaX 0.7.96-rc.9, and requires `sandboxRuntime:11`, `runtimeAutoModeGuardrail:6`, `sharedSessionSettings:2`, `providerCredentialBroker:2`, and `effectiveConfig:1`; support is never inferred from SemVer.** Windows credentials restore from the safeStorage/DPAPI-encrypted v1 vault without a native keyring load, per-account legacy migration preserves updates/deletes, and existing Runtime identities keep their secret (Issue 216; the packaged updater ships its `electron-updater` production dependency). Root/Desktop manifests, lockfile, installed bytes, packaged ASAR, and the fully unpacked universal native bundle resolve one Registry URL and SRI. Space exposes the canonical Plan, Edits, Auto[LLM], and Full Access profiles, and keeps the user's reasoning intent while the SDK owns effort negotiation and rejection caching (rc.8: unknown OpenAI-compatible models may attempt Off and every standard effort; the picker reports the last sent effort and fallback reasons without claiming effective strength). The 0.7.96 beta line retains sandbox-first execution and carries Windows wire protocol 10 with setup generation 11 (Codex-compatible profile/SSH ACL exclusions since beta.5), real target-start proof during explicit doctor/setup, setup-owned broad profile ACL convergence, a 64-port broker range for up to 32 exact network authorities, private per-command Temp roots, and version-safe daemon replacement behind `sandboxRuntime:11`. Run `kodax sandbox doctor` directly in a host terminal—or use Space Settings—not through a model-issued Bash tool. Space consumes the exact Registry bytes without patching them. The latest stable Space release remains v0.1.45 with KodaX 0.7.95; that historical artifact is unchanged.
+**The working tree pins the published SDK `0.7.97-rc.6` exactly (rc.6: the AMA work budget counts model turns of a Run and its sub-agents instead of tool calls, and a daemon response over 8 MiB fails only that request instead of closing the connection; rc.5: request images over 8000 px on a side are scaled, and a history the provider keeps rejecting can be continued in a new Session without a model call). Shipping with it: Results lists the files the session's runs changed in the project (F151), the transcript timeline shows each row's own icon instead of a coloured dot, custom providers have an optional image pixel cap, the File Viewer toolbar opens and reveals project files, and Linux arm64 `AppImage` and `deb` packages join the x64 ones (F150). Space 0.1.47-rc.6 keeps this SDK and ships F152: archived projects and tasks leave the sidebar for a Settings "Archived" page (search, type and project filters, open, unarchive, delete) reached from an always-visible sidebar footer entry and the archive notice's "View" action, and the live Run mark is the timeline rail's last node. A follow-up keeps the sidebar footer's Archived and Settings entries readable in a narrow sidebar (icons only), restyles the title bar brand, and stops a collapsed project's attention mark from counting pinned tasks. rc.4 (Windows sandbox setup asks for UAC once, survives a late approval and reports its progress and failure reasons while running in a separate process; MCP tools a server declares read-only run without asking in Plan and Accept edits, MCP calls can be cancelled, the Windows sandbox helper is provisioned without PowerShell, and video review works when ffmpeg is installed at a fixed location). rc.2 (RepoIntel defaults to the git tools `repo_overview` / `changed_scope` / `changed_diff`, the semantic index is opt-in with `repoIntelligenceMode` `full` or `light`, switching models no longer leaks thinking into replies, and `glm-5.4` is listed). rc.1 (a finished Run no longer leaves tool cards reading “running”, including calls an extension makes internally, and reopening an older Session removes such leftovers; the model catalog adds Claude Fable 5.2, GPT-6.x, Qwen3.8, GLM-5.3-highspeed and MiMo v2.6). beta.13 (a send refused while a Session recovers says so instead of showing a Host error; a Skill run saves the user's exact words; Session reads stay fast with thousands of Sessions). beta.12 gave every Stop a final result, recovers a Session whose sub-agent state was not saved in the background and shows the Provider's error text for failed Runs. beta.11 keeps a failed Run's error in the conversation, loads older history pages while a Run is working and runs packaged builtin Skills from `app.asar.unpacked`; beta.10 added the merged queued messages, the data copy to a new location and steer withdrawal.** See the [beta.9 adaptation](docs/releases/kodax-beta9-space-adaptation.md), the [beta.8 adaptation](docs/releases/kodax-beta8-space-adaptation.md), the [beta.7 adaptation](docs/releases/kodax-beta7-space-adaptation.md) and the earlier [beta.4](docs/releases/kodax-beta4-space-adaptation.md) / [beta.3](docs/releases/kodax-beta3-space-adaptation.md) / [beta.2](docs/releases/kodax-beta2-space-adaptation.md) integration records. The published Space `0.1.47-alpha.4` uses the original beta.1 build; its [qualification](docs/releases/v0.1.47-alpha.4-release-readiness.md) records that release. Root and Desktop resolve the same SDK; the lockfile and package gates verify the Registry bytes.
 
-KodaX 0.7.95 retains `conversationHistory:2`, `actorSettlementConvergence:2`, and `crashOutcomeModel:2`, and advances exit settlement to v2 and the Windows sandbox to v5. Same-boot `unconfirmed-owner` tickets are self-healing: the SDK retries process drain, ACL reset, and effect-fence release automatically, clearing the ticket only after an exact sandbox-user SID probe proves the account idle. A failed proof stays diagnosable and fail-closed for sandbox work without blocking unrelated non-sandbox work. Stale zero-byte authority locks are reclaimed through unchanged-byte/stat proof, and valid live or successor owners remain protected. The existing `sessionEventJournal:1` cursor `(sessionId, journalEpoch, seq)` remains explicit. Runtime Shell is sandbox-first; unavailable containment follows the existing permission policy without replay or a second classifier decision, and catastrophic destructive operations remain hard denials. `worker.configuredA2A` remains a KodaX CLI Worker-hosted embedded-runtime option, not a Space Settings toggle.
+- Shared Coder uses the public SDK input, current-view, history/search, statistics and lifecycle contracts. Current and historical windows stay separate; image, long-body, tool and Artifact identities survive refresh without duplicate conversation assembly.
+- New Coder sessions remain drafts until their first accepted input is saved. Old empty records are hidden only after complete SDK history proves them empty; files and recoverable state remain. Sidebar recency follows actual messages rather than settings or metadata writes.
+- SDK and Host capabilities are checked independently, including `productClient:1`, `sessionDrafts:1`, `sandboxRuntime:11`, `runtimeAutoModeGuardrail:6`, `sharedSessionSettings:2` and `effectiveConfig:1`; the Host also requires `providerCredentialBroker:2`. SemVer never substitutes for negotiation.
+- Space product questions use `space_manual`; `kodax_manual` retains SDK/CLI mechanisms. The SDK now declares `relationship_scan.depth` as an integer range, fixing the Gemini tool-schema incompatibility without a client patch.
+- Live Sidecar Verifier and `/verifier-log` are retired. Stall logging and historical records remain; evidence-based checks use tools and `visual-review`. The optional `@kodax-ai/artifacts` package remains unpublished; this release does not claim a new PPT tool.
 
-KodaX 0.7.89 keeps the canonical interrupt `entryId` and ordered Runtime identity. v0.1.42 tightens Space-side causal reconciliation so live snapshots, canonical history, delayed terminals, continued Runs, reconnect hydration, and Ctrl+R preserve exact Session/Run/Turn ownership without timestamp sorting or content-based deduplication. Explicit create-time provider/model choices remain bound through daemon admission.
+Existing sandbox, credential and exit boundaries remain in effect. macOS ad-hoc builds remain unnotarized and require a manual DMG update. Partner uses the shared Host in Agent mode, bundled library and explicit external-account acceptance limits.
 
-v0.1.45 additionally keeps already painted canonical history across Runtime-ready revalidation, including pages whose first overlap is an assistant or tool entry. Queued delivery remains attached to its causal turn, history paging uses a loading/retry state, and activity or terminal evidence is accepted only from the current Runtime identity. During compaction, the context meter is intentionally indeterminate until a new factual reading arrives. The release dependency gate honors proxy environment with bounded teardown, while app shutdown cancels any pending startup-recovery delay. Explicit Skill admission passes the exact `rawUserInput`; KodaX 0.7.95 now persists that original query and keeps the prepared `User request:` overlay model-only. A request containing multiple registered Skill references is rejected before expansion, hooks, or Run admission. Admitted Runs survive a daemon reconnect by exact `runId` recovery, an idempotent send produces exactly one conversation bubble, and a pending Run-recovery wait keeps its reconnect timer scheduled instead of draining the host event loop.
-
-The bottom bar separates root-Agent context pressure from cumulative Session token usage. The Context window meter uses the final automatic-compaction threshold and a privacy-safe six-part composition; completed physical requests are deduplicated by request ID across root, child, retry, fallback, repair, workflow-digest, and compaction-summary calls. F140 adds an Ask/keep-in-tray/complete-exit preference. A real quit on Windows, macOS, or Linux first attempts to stop the Coder daemon safely. If work blocks that attempt, Space offers Keep open or Force close; Force close cancels only this Space's work, preserves other clients, and exits without returning to the blocker loop. A Space-started orphan daemon still self-reaps after its final client disconnects and work becomes idle. Terminal plus Coder command tools share one selected Shell/profile-PATH contract without projecting arbitrary executables or secrets.
-
-F122-F124 continue to provide the Partner project-source, immutable evidence/citation, and automatic grounded-context loop. F121 remains `InProgress` only for the final human multi-client acceptance ledger; v0.1.45 still fails closed on missing daemon capabilities, including durable managed-Run, Actor settlement convergence v2, Session journal, conversation history v2, sandbox v5, crash-outcome v2, and exit-settlement contracts. See the [v0.1.45 release design](docs/features/v0.1.45.md) and [capability ledger](docs/KODAX_CAPABILITY_LEDGER.md).
-
-F135 also packages the redistributable `frontend-slides` and `huashu-design` skills as vetted Space builtins, so users do not install the skills separately. The distributed Huashua adaptation removes default promotional watermark/signature markup and instructions while retaining the upstream MIT license and authorship. Optional browser/video/TTS/AI-review pipelines still need their documented external runtimes or credentials. The locally installed `pdf`, `pptx`, `xlsx`, and `docx` skills are not bundled because their current license prohibits redistribution. F137 plans independently authored, Chinese-first replacements for `v0.1.61`; they are not part of this v0.1.45 maintenance release. See the [v0.1.61 design](docs/features/v0.1.61.md), [builtin skill maintenance](docs/BUILTIN_SKILLS.md), and the [v0.1.45 release-readiness record](docs/releases/v0.1.45-release-readiness.md).
-
-F136 makes the Windows background owner visible and controllable; F140 lets users choose Ask, keep running in the tray, or complete exit. Once complete exit passes its visible admission checks, Windows hides to the tray while SDK settlement continues, and reopening Space shows the same elapsed progress; ordinary successful exit stays quiet, while a failure restores the window with diagnostics. F145 projects unique unread or action-required Sessions to the Windows taskbar/tray, macOS Dock, and supported Linux launchers, clearing each Session only when it is read or its interaction is resolved. KodaX's opt-in `daemonOrphanExit:1` lifecycle adds a 30-second idle orphan grace only to daemons auto-started by Space.
-
-Resolved release blocker: KodaX 0.7.76 retains the centralized Windows
-`windowsHide` hardening introduced in 0.7.75, so ordinary daemon-backed Coder
-queries no longer flash short-lived child-process consoles. Space consumes the
-official Registry package without vendoring an SDK patch. See
-[Issue 091](docs/KNOWN_ISSUES.md#091-ordinary-windows-queries-can-flash-several-short-lived-command-windows-from-kodax-runtime-child-processes).
+See [release preparation](docs/releases/v0.1.47-rc.6-release-readiness.md), [version design](docs/features/v0.1.47.md), [user manual](docs/USER_MANUAL.zh-CN.md) and [capability ledger](docs/KODAX_CAPABILITY_LEDGER.md).
 
 ## Current Release
 
-**v0.1.45 - Inline Ask-User Cards and Exact KodaX 0.7.95**
+The latest stable release is [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46), published on 2026-10-06 with stable KodaX `0.7.96`. The release candidate's qualification and publication status are tracked in the links above; source readiness alone does not establish publication.
 
-Released on 2026-08-24 as [`v0.1.45`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.45), with package version `0.1.45` and the latest npm `@kodax-ai/kodax` release pinned exactly to `0.7.95`. The release replaces the full-screen ask-user modal with inline conversation cards, aligns to `conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5`, and recovers admitted Runs after a daemon reconnect.
-
-| Area             | Summary                                                                                                                                                                                                            |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Runtime contract | Exact Registry KodaX 0.7.95 bytes; Space requires conversation-history v2, exit-settlement v2, and sandbox v5 before the corresponding lifecycle paths are used.                                                   |
-| Ask-user flow    | `ask_user_question` and guardrail prompts render as focusable inline cards in the conversation stream; a dock recall bar counts pending answers and flash-locates the head card, which accepts 1-9/Enter/Esc keys. |
-| Run recovery     | Admitted Runs resume by exact `runId` across daemon reconnects, idempotent sends keep one bubble, and history revalidation keeps the painted canonical prefix.                                                     |
-| Documentation    | README files, manuals, capability ledger, release design/readiness, regression guides, changelog, and `kodax_manual` share the v0.1.45 boundary.                                                                   |
-
-See [CHANGELOG.md](CHANGELOG.md), the [v0.1.45 design](docs/features/v0.1.45.md), and the [v0.1.45 release record](docs/releases/v0.1.45-release-readiness.md).
-
-### Historical releases
-
-**v0.1.44 - Native Attention and Background Settlement**
-
-Released on 2026-08-20 as [`v0.1.44`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.44), with package version `0.1.44` and the latest npm `@kodax-ai/kodax` release pinned exactly to `0.7.93`. The release adds a cross-platform native attention badge, keeps admitted complete-exit settlement in the background, aligns Task Dock and Repointel with live Runtime activity, and improves recoverable external-task and Windows ACL guidance.
-
-| Area              | Summary                                                                                                                                                |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Runtime contract  | KodaX 0.7.93 exact Registry bytes retain the explicit exit, sandbox, crash-outcome, Actor-settlement, journal, and live-output gates.                  |
-| Native attention  | One count per unread/action-required Session is projected to Windows taskbar/tray, macOS Dock, and supported Linux launchers.                          |
-| Exit and recovery | Admitted Windows settlement continues in the tray; ordinary success stays quiet, failures restore the UI, and previous-boot ACL blocks are actionable. |
-| Activity surfaces | Canonical page heads, Task Dock live activity, Repointel repo-intel traces, and persisted external-task empty/error states remain aligned.             |
-| Documentation     | README files, manuals, capability ledger, release design/readiness, regression guides, changelog, and `kodax_manual` share the v0.1.44 boundary.       |
-
-See [CHANGELOG.md](CHANGELOG.md), the [v0.1.44 design](docs/features/v0.1.44.md), and the [v0.1.44 release record](docs/releases/v0.1.44-release-readiness.md).
-
-**v0.1.43 - Runtime Exit and Filesystem-Effect Convergence**
-
-Released on 2026-08-19 as [`v0.1.43`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.43), with package version `0.1.43` and exact Registry KodaX `0.7.92`. It introduced SDK-owned crash-resumable complete-exit settlement, sandbox Runtime v4, crash-outcome v2, and SDK effective live-output segments. See the [v0.1.43 design](docs/features/v0.1.43.md) and [release record](docs/releases/v0.1.43-release-readiness.md).
-
-**v0.1.42 - Causal Transcript and Latest KodaX Alignment**
-
-Released on 2026-08-16 as a source snapshot with package version `0.1.42` and npm `@kodax-ai/kodax` pinned to `0.7.89`. The snapshot preserves causal Session/Run/Turn ownership across renderer reconciliation and adopts Actor settlement convergence v2.
-
-| Area                 | Summary                                                                                                                                          |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Runtime contract     | KodaX 0.7.89 exact Registry bytes; Space requires explicit Actor settlement convergence v2 and never infers support from SemVer.                 |
-| Transcript integrity | Exact Session/Run/Turn ownership survives canonical/live folding, delayed terminals, continued Runs, reconnect, and Ctrl+R.                      |
-| Documentation        | README files, manuals, capability ledger, release design/readiness, regression guides, changelog, and `kodax_manual` share the v0.1.42 boundary. |
-
-See [CHANGELOG.md](CHANGELOG.md), the [v0.1.42 design](docs/features/v0.1.42.md), and the [v0.1.42 release record](docs/releases/v0.1.42-release-readiness.md).
-
-**v0.1.40 - KodaX 0.7.86 Sandbox and Owner-Reconciliation Release**
-
-Released on 2026-08-14 as [`v0.1.40`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.40), with package version `0.1.40` aligned to the exact npm-published KodaX 0.7.86 package. The release requires SDK and Runtime `sandboxRuntime:3`, covers the packaged Electron/ASAR Windows Shell chain, and delegates stale inline-owner recovery to the SDK's atomic owner-policy reconciliation.
-
-| Area                 | Summary                                                                                                                                                              |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime contract     | KodaX 0.7.86 exact Registry bytes; `sandboxRuntime:3`, `actorSettlementConvergence:1`, and `sessionEventJournal:1` are negotiated explicitly.                        |
-| Shell safety         | Sandbox-first Runtime Shell uses real containment when ready; unavailable containment keeps the normal permission policy without replay or a second classifier call. |
-| Packaged Windows     | Issue 128 coverage verifies staged helper paths, a real contained marker command, daemon sandbox v3, and shell behavior after restart.                               |
-| Owner reconciliation | Abandoned inline owners recover through the SDK; active, unreadable, and unverifiable owners fail closed, while close failures remain retryable.                     |
-| Documentation        | README files, manuals, capability ledger, release design/readiness, regression guides, changelog, and `kodax_manual` share the same boundary.                        |
-
-See [CHANGELOG.md](CHANGELOG.md), the [v0.1.40 design](docs/features/v0.1.40.md), and the [v0.1.40 release record](docs/releases/v0.1.40-release-readiness.md).
-
-**v0.1.39 - KodaX 0.7.85 Runtime Convergence Maintenance Release**
-
-Released on 2026-08-11 as [`v0.1.39`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.39), with package version `0.1.39` aligned to
-the exact npm-published KodaX 0.7.85 package. The release carries Actor
-settlement convergence, Session journal epoch isolation, durable-unknown
-after-turn admission, exact visible-Run Stop validation, input operation
-deduplication, history/live protection, and idle-exit client preservation.
-
-| Area                 | Summary                                                                                                                               |
-| -------------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime contract     | KodaX 0.7.85 exact Registry bytes; `actorSettlementConvergence:1` and `sessionEventJournal:1` are negotiated explicitly.              |
-| Unknown Run behavior | Input queues as after-turn work while the visible Run remains unknown; Space does not replay rejected drafts or fabricate completion. |
-| Session journal      | Live watermarks use `(sessionId, journalEpoch, seq)` and never compare sequence values across journal lineages or Sessions.           |
-| Runtime lifecycle    | Idle exit preserves the shared Runtime when only other clients remain active; Space-owned blockers remain visible and recoverable.    |
-| Documentation        | README files, manuals, capability ledger, release design/readiness, regression guide, and `kodax_manual` share the same boundary.     |
-
-See [CHANGELOG.md](CHANGELOG.md), the [v0.1.39 design](docs/features/v0.1.39.md), and the [v0.1.39 release record](docs/releases/v0.1.39-release-readiness.md).
-
-**v0.1.38 - KodaX 0.7.84 Maintenance Release**
-
-Released on 2026-08-07 as [`v0.1.38`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.38), with package version `0.1.38` aligned to
-the exact npm-published KodaX 0.7.84 package. The release carries the
-already-landed Session reactivation correction, bounded Agent progress and
-same-owner Stop reconciliation contract, tracked icon packaging, and the
-matching documentation/manual update.
-
-| Area             | Summary                                                                                                                           |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------- |
-| Runtime contract | KodaX 0.7.84 exact Registry bytes; Agent progress remains bounded and same-owner Stop can reconcile late Actor settlement.        |
-| Session recovery | An invalidated but rendered active Session keeps its projection while canonical history recovery is overtaken by an open Run.     |
-| Documentation    | README files, manuals, capability ledger, release design/readiness, regression guide, and `kodax_manual` share the same boundary. |
-| Packaging        | All Space workspace versions are 0.1.38 and the tracked Windows icon resource is included in the release path.                    |
-
-See [CHANGELOG.md](CHANGELOG.md), the [v0.1.38 design](docs/features/v0.1.38.md), and the [v0.1.38 release record](docs/releases/v0.1.38-release-readiness.md).
-
-**v0.1.37 - Recovery and Release Alignment**
-
-Released on 2026-08-06 as [`v0.1.37`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.37), with package version `0.1.37` aligned to the exact npm-published KodaX 0.7.83 package.
-
-| Area           | Summary                                                                                                                                                  |
-| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Recovery       | Session hydration, history paging, live projection, and Runtime recovery preserve project, surface, Session, request, and owner identity.                |
-| Safe close     | Shutdown remains visible until verified; Keep Open relaunches through a controlled path after Runtime authority closes.                                  |
-| KodaX baseline | Historical v0.1.37 used KodaX 0.7.83; the published v0.1.45 release now uses exact Registry KodaX 0.7.95 bytes documented above.                         |
-| Documentation  | The Chinese manual, capability ledger, release design, readiness record, regression guide, and in-app `kodax_manual` describe the same current boundary. |
-
-See [CHANGELOG.md](CHANGELOG.md), the [v0.1.37 design](docs/features/v0.1.37.md), and the [v0.1.37 release record](docs/releases/v0.1.37-release-readiness.md).
-
-**v0.1.36 - Session and Runtime Reconciliation Hardening**
-
-Released on 2026-08-05 as [`v0.1.36`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.36), with package version `0.1.36` aligned to KodaX 0.7.82. See the [v0.1.36 design](docs/features/v0.1.36.md) and [release record](docs/releases/v0.1.36-release-readiness.md).
-
-**v0.1.35 - Durable Managed Runs and Session History Integrity**
-
-Released on 2026-08-05 as [`v0.1.35`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.35), with package version `0.1.35` aligned to the exact npm-published KodaX 0.7.80 package.
-
-| Area              | Summary                                                                                                                                                                       |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| KodaX 0.7.80      | Exact Registry package and SRI; `managedRunDurability:1` is negotiated instead of inferred from SemVer.                                                                       |
-| Coder correctness | The admitted `runId` and streamed `turnId` bind optimistic queries to canonical durable history, preventing late refreshes from attaching output to an older query.           |
-| Auto mode         | Space preserves an explicit classifier timeout and otherwise uses the SDK's 45-second initial and 90-second retry defaults.                                                   |
-| Documentation     | README, manuals, capability ledger, design/test guide, developer docs, and `kodax_manual` describe the same boundary and keep Worker-hosted A2A separate from Space settings. |
-
-See [CHANGELOG.md](CHANGELOG.md), the [v0.1.35 design](docs/features/v0.1.35.md), and the [v0.1.35 release record](docs/releases/v0.1.35-release-readiness.md).
+The earlier Partner beta.3 Release was withdrawn; its tag and acceptance records remain historical. Later stable builds and this candidate retain the existing Partner integration. See [CHANGELOG](CHANGELOG.md) for the version history.
 
 ## Previous Releases
 
@@ -309,7 +181,7 @@ See [CHANGELOG.md](CHANGELOG.md) and [docs/features/v0.1.29.md](docs/features/v0
 | Review workspace   | Diff and file-review surface for changes that need inspection.                                                                                                                                                                                           |
 | Artifact workspace | Preview, inspect, and export generated artifacts.                                                                                                                                                                                                        |
 | Terminal workspace | Real PTY terminal tabs scoped to the selected project.                                                                                                                                                                                                   |
-| MCP and Skills     | Desktop management and display paths for KodaX MCP servers and skills, plus vetted builtin `frontend-slides` and `huashu-design` distributions.                                                                                                          |
+| MCP and Skills     | Desktop management and display paths for KodaX MCP servers and skills, plus vetted builtin skills such as `frontend-slides`.                                                                                                                             |
 | Memory Governance  | Review, approve, reject, and inspect memory proposals and approved references.                                                                                                                                                                           |
 | Partner surface    | Enabled workspace-first knowledge-work surface with Sources, KB, Outputs, checkpointed writes, Office/PDF convenience writers, and local policy/audit controls.                                                                                          |
 | External Agents    | KodaX 0.7.78 Runtime-configured Coder Agents use exclusive Actor ownership and unified Actor/Turn tasks; Space Reference Agents retain main-window administration and the durable Task Dock intervention path. MCP Tasks and governed HTTP remain gated. |
@@ -330,7 +202,7 @@ KodaX Space intentionally reuses KodaX ecosystem state where it should, and owns
 | `~/.kodax/sessions/`                     | Shared session history with KodaX CLI/REPL.                                                                                                                                                                                                           |
 | `~/.kodax/handoffs/`                     | Desktop handoff inbox for session continuity.                                                                                                                                                                                                         |
 | `~/.kodax/skills/` and project skills    | Discovered by the KodaX skills runtime.                                                                                                                                                                                                               |
-| API keys                                 | Stored through OS keychain when available; environment variables remain supported.                                                                                                                                                                    |
+| API keys                                 | Model keys use permission-protected plaintext SDK auth.json and explicitly selected environment sources. OS storage remains for legacy migration and some connectors/external CLIs.                                                                   |
 | `~/.kodax/space/`                        | Space-owned preferences, projects, UI state, and desktop-specific metadata.                                                                                                                                                                           |
 | `<profile-root>/runtime/`                | Shared Runtime daemon state and run/event journal; with the default profile this resolves to `~/.kodax/runtime/`.                                                                                                                                     |
 
@@ -355,16 +227,16 @@ KodaX-Space/
 
 Key technical choices:
 
-| Layer                 | Choice                                                                                                                                                                                                            |
-| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Shell                 | Electron 42                                                                                                                                                                                                       |
-| Renderer              | React 19, Vite, TypeScript, Zustand                                                                                                                                                                               |
-| UI/runtime separation | Renderer has no direct LLM/tool execution; privileged work stays in Electron main.                                                                                                                                |
-| KodaX integration     | Electron main uses published owner contracts; Coder defaults to the profile daemon and can use the Settings-selected Embedded fallback, while Partner and explicit host-provider services remain embedded inline. |
-| IPC                   | zod-validated contracts from `@kodax-space/space-ipc-schema`.                                                                                                                                                     |
-| Terminal              | xterm.js + node-pty.                                                                                                                                                                                              |
-| Preview               | Monaco, pdfjs, mammoth/docx, SheetJS/xlsx.                                                                                                                                                                        |
-| Tests                 | Node test runner, Playwright, typecheck, smoke packaging checks.                                                                                                                                                  |
+| Layer                 | Choice                                                                                                                                                                                                                                           |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Shell                 | Electron 42                                                                                                                                                                                                                                      |
+| Renderer              | React 19, Vite, TypeScript, Zustand                                                                                                                                                                                                              |
+| UI/runtime separation | Renderer has no direct LLM/tool execution; privileged work stays in Electron main.                                                                                                                                                               |
+| KodaX integration     | Coder and Partner use the SDK shared Host through public Product Client contracts. Coder defaults to Coding; Partner uses Agent with trusted business bindings. Electron main owns product tools and authorization, not a second Session writer. |
+| IPC                   | zod-validated contracts from `@kodax-space/space-ipc-schema`.                                                                                                                                                                                    |
+| Terminal              | xterm.js + node-pty.                                                                                                                                                                                                                             |
+| Preview               | Monaco, pdfjs, mammoth/docx, SheetJS/xlsx.                                                                                                                                                                                                       |
+| Tests                 | Node test runner, Playwright, typecheck, smoke packaging checks.                                                                                                                                                                                 |
 
 ## Development
 

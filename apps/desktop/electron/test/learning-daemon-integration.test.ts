@@ -22,7 +22,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { connectKodaXRuntime } from '@kodax-ai/kodax/runtime';
+import { connectKodaXRuntime, ensureKodaXRuntime } from '@kodax-ai/kodax/runtime';
 import {
   LearnedAreaStore,
   admitLearnedSkillBinding,
@@ -35,11 +35,9 @@ import {
 
 const homeDir = await mkdtemp(path.join(tmpdir(), 'kodax-space-f118-daemon-'));
 const configHome = path.join(homeDir, '.kodax');
-const profile = 'space-f118-' + process.pid;
 const requirements = {
   learningCenter: 1,
   skillLearningLoop: 1,
-  operationDeduplication: 1,
   daemonManagement: 1,
   daemonOrphanExit: 1,
 };
@@ -69,8 +67,6 @@ function stopDaemon() {
       process.env.KODAX_CLI_PATH,
       'daemon',
       'stop',
-      '--profile',
-      profile,
       '--home',
       homeDir,
       '--timeout-ms',
@@ -130,14 +126,12 @@ try {
   const primary = await seed('f118-primary-skill', 'a');
   const rejected = await seed('f118-rejected-skill', 'b');
 
-  space = await connectKodaXRuntime({
-    profile,
-    autoStart: true,
+  space = await ensureKodaXRuntime({
     daemonOrphanExitMs: 30_000,
     homeDir,
     sessionsDir: path.join(homeDir, 'sessions'),
     clientInfo: clientInfo('kodax-space-f118-probe'),
-    capabilities: { richEvents: true, operationDeduplication: true },
+    capabilities: { richEvents: true },
     requirements,
   });
   const baseline = await space.learning.get(primary.capabilityId);
@@ -176,12 +170,11 @@ try {
   const rejectedAfterAction = await space.learning.get(rejected.capabilityId);
 
   terminal = await connectKodaXRuntime({
-    profile,
     autoStart: false,
     homeDir,
     sessionsDir: path.join(homeDir, 'sessions'),
     clientInfo: clientInfo('kodax-terminal-f118-probe'),
-    capabilities: { richEvents: true, operationDeduplication: true },
+    capabilities: { richEvents: true },
     requirements,
   });
   const terminalPrimary = await terminal.learning.get(primary.capabilityId);

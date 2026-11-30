@@ -1,36 +1,27 @@
 # KodaX Space 产品需求文档（PRD）
 
-> **2026-09-14 beta.3 Partner integration candidate（过渡版，发布已撤回，随 beta.4 一同发布）**: Users of a Space build containing this change can open Partner and choose a bundled expert without installing a separate extension. The expert and method stay bound to the Partner session; service connections require explicit account and resource authorization. Existing user install/disable/uninstall choices survive restart. This is a beta delivery candidate, not a declaration that every external account or planned Coder integration has been accepted. See [user guide](USER_MANUAL.zh-CN.md#121-使用内置专家) and [release readiness](releases/v0.1.46-beta.3-release-readiness.md).
+> 2026-11-30 发布准备：版本基线更新为 Space `0.1.47-rc.6`，SDK 不变（npm Registry `@kodax-ai/kodax@0.7.97-rc.6`）。本候选对用户的可见变化：已归档的项目和任务不再出现在左侧栏，集中到设置的“已归档”页（“任务”组），按项目分组，可按项目名或任务标题搜索、按类型（全部 / 项目 / 任务）和项目筛选，点任务标题在中间打开，可取消归档，删除任务 / 移除项目需确认；侧栏底部“设置”左侧常驻“已归档”入口，显示数量和需要你处理的提醒，归档成功的提示带“查看”直达该页；侧栏不再有“已归档”分组及其展开 / 折叠状态。对话运行中，进度行的 Run 标记位于左侧时间线的末端，与头像和步骤图标同线，时间线到它为止；子 Agent 行不再有自己的竖线。侧栏底部不再显示“KodaX Space”文字，“已归档”在左、“设置”在右，侧栏很窄时两者只显示图标（数量与提醒保留）；标题栏的“KodaX Space”标题加大，“Space”用主题强调色；折叠项目的标记和运行数不含置顶任务，项目展开时放不下的、需要你处理的任务汇总在“展开显示 / 展示全部”旁的标记里。发布门与验证状态见 [rc.6 发布记录](releases/v0.1.47-rc.6-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境。
 
-> **2026-08-24 当前正式发布基线**：KodaX Space [`v0.1.45`](https://github.com/icetomoyo/KodaX-Space/releases/tag/v0.1.45) 对齐 npm 正式发布的精确 KodaX `0.7.95`，要求 `conversationHistory:2`、`runtimeExitSettlement:2` 与 `sandboxRuntime:5`。Session 历史在 Runtime-ready 重验时保留已加载 canonical 前缀；排队输入、live 回复、分页加载和当前 Runtime 身份保持同一因果投影。退出恢复自动重试临时 `unconfirmed-owner`，不要求人工删除标记，也不阻塞无关工作。v0.1.45 还把 ask_user 与 guardrail 授权从全屏模态改为对话流内的聚焦提问卡（召回停靠条与队首卡 1-9/Enter/Esc 键盘操作），恢复 daemon 重连后已准入的 Runs，并保证幂等发送只产生一个气泡。
->
-> **2026-09-22 当前源码候选**：Space package 为 `0.1.46-rc.2`，精确依赖锁定已发布的 KodaX `0.7.96-rc.9`，
-> SDK 包启动检查要求 `sandboxRuntime:11`、`runtimeAutoModeGuardrail:6`、`sharedSessionSettings:2` 与 `effectiveConfig:1`；`providerCredentialBroker:2` 由 daemon 准入 requirements 与连接后
-> Runtime capability 两层门禁验证。跨平台 native bundle 必须整体解包并通过 manifest hash smoke；
-> 权限档位保持 Plan、Edits、Auto[LLM]、Full Access。Beta.5 把 Windows setup generation 提升到 11（profile/SSH ACL 排除对齐 Codex 语义），连同显式 doctor/setup 的真实 target-start 证明、setup-only profile ACL 收敛、逐命令私有 Temp 与 64 端口 broker 范围；内置 deepseek 别名走官方 Anthropic 兼容端点，默认模型 deepseek-flash；Space
-> 不修改完整性锁定的依赖字节。正式发布基线保持上一段历史事实。
->
-> **2026-08-20 已发布历史基线**：KodaX Space [`v0.1.44`](https://github.com/icetomoyo/KodaX-Space/releases/tag/v0.1.44) 对齐 npm 正式发布的精确 KodaX `0.7.93`，要求 sandboxRuntime v4、crashOutcomeModel v2、Actor settlement convergence v2、Session-scoped event journal、liveOutputSegments v1 与本地 runtimeExitSettlement v1；v0.1.43 / v0.1.42 保留为历史正式产品基线。
-> Coder daemon 必须显式提供 `managedRunDurability:1`；Space 只消费其 canonical
-> managed-Run `runId`/`turnId`，不维护第二份 Run 状态。未配置的 Auto LLM classifier timeout
-> 使用 KodaX 的首次 45 秒、重试 90 秒默认值。root/Desktop 使用同一份完整性锁定的 npm Registry
-> KodaX `0.7.95` 正式包，lockfile 与物理安装匹配正式 Registry URL/SRI。Provider 实时输出以 SDK 的
-> response/request segment 投影为唯一真理；Space 不保留 checkpoint replay 执行回退。
-> 在任何 replacement daemon 启动前恢复持久退出票据。
+> 2026-11-29 发布准备：版本基线更新为 Space `0.1.47-rc.5` / npm Registry `@kodax-ai/kodax@0.7.97-rc.6`（自 rc.4 的 SDK rc.4 升级，含 rc.5 与 rc.6 两个 SDK 版本）。本候选对用户的可见变化：同一会话连续两次被同一 Provider 和模型以相同的内容错误拒绝时，“运行出错”条说明原因很可能在会话历史里，并提供“在新会话中继续”（Host 从本会话摘要派生新会话，不调用模型，原会话保持不变，不点不会有任何改变）；长 Run 结束后不再在每个会话反复闪“正在准备会话”（Issue 262）；AMA 工作预算按模型轮次计（默认 500 轮，450 轮时询问，每次批准再加 500 轮），工具调用多的 Run 不再在第 50 轮附近被询问；“成果”视图除 Artifact 外还列出“本会话运行期间变化的文件”（含脚本生成的文件，如重新生成的 `.pptx`），可预览、用系统默认应用打开、在文件管理器中显示（F151）；对话左侧时间线用每行自己的图标代替彩色圆点（你的头像、KodaX 头像、思考、工具、运行中的弧），压缩与切换模型标记横穿时间线；自定义 Provider 可选填“图片像素上限”，超过的图片发送前先缩小；文件查看器工具栏对项目文件提供“用系统默认应用打开”和“在文件管理器中显示”；自动压缩标记显示下一次请求的估算大小和发送前压缩到的大小；超过 8000 像素边长的图片在请求中自动缩放；Linux 新增 arm64 的 AppImage 与 deb（与 x64 同为 glibc 2.28 下限，F150）。修复：composer 编辑出错后不再接受输入、中文输入法组合被打断后 Enter 失效（Issue 260）；带附件的提问不再显示内部 `<attached_paths>` 文本，文件标签保留图标与扩展名（Issue 261）；消息操作改为固定的图标按钮，指针沿行移动时按钮不再位移。发布门与验证状态见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境。
 
-> Last updated: 2026-08-28
-> Status: 长期产品方向文档。当前正式发布基线为 KodaX Space 0.1.45（package 0.1.45）/ npm 正式发布的精确 KodaX 0.7.95。v0.1.45 在 v0.1.44 的既有 Runtime owner、canonical Actor/Turn、精确 history/live 与 compaction、完整物理请求诊断、F145 原生 Session 提醒、可配置 Shell、独立 integration 配置和正式打包门禁基础上，把 ask_user 与 guardrail 授权改为对话流内的聚焦提问卡（FEATURE_032 v2，全屏模态移除），并收口 KodaX 0.7.95 契约对齐（`conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5`）、daemon 重连后已准入 Run 的恢复与幂等发送的单一气泡。生命周期支持仍按能力协商，不通过 SemVer 推断；Issue 133 的 macOS/Linux process acceptance/cleanup retry gap 和 F138 完整 OS 隔离继续保持未完成。已交付能力与边界以 [USER_MANUAL.zh-CN.md](USER_MANUAL.zh-CN.md)、[KODAX_CAPABILITY_LEDGER.md](KODAX_CAPABILITY_LEDGER.md) 和 [FEATURE_LIST.md](FEATURE_LIST.md) 为准。
-> 对标：Anthropic Claude Desktop（Cowork / Code 双面板）+ OpenAI Codex Desktop App（多 agent 本机壳）
+> 2026-11-28 发布准备：版本基线更新为 Space `0.1.47-rc.4` / npm Registry `@kodax-ai/kodax@0.7.97-rc.4`（自 rc.2 的 SDK rc.2 升级，含 rc.3 与 rc.4）。本候选对用户的可见变化：Windows 需要命令沙箱 setup 时，启动几秒后右下角卡片提供“现在设置 / 以后再说”，setup 在独立进程中进行、窗口保持响应，整个过程只弹一次 UAC（最多等 10 分钟，稍后批准不再失败），卡片显示已用时间、当前阶段和界面语言的失败原因；文件查看器对无法显示的文件提供“用系统默认应用打开”；长 Run 中途打开实时视图时说明本轮提问在历史消息中；安装包不再带 `huashu-design` 内置 Skill 与 pdfjs canvas（Windows 安装器 215 MB → 157 MB）；Linux x64 包的原生组件按 glibc 2.28 构建；MCP 工具按 server 的只读声明决定是否免确认，MCP 调用可取消；Windows 沙箱辅助程序被安全软件移除时启动横幅给出提示（Issue 257）；安装 ffmpeg 后 Artifact 工具可审阅视频。发布门与验证状态见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境。
 
-> **当前落地摘要**：Coder 与 Partner 均可用；Partner 已具备 workspace-first Outputs、Sources/KB、checkpointed writes、Office/PDF 便利产物和本地 policy/audit。0.1.30 接入 KodaX 0.7.67 Reference External Agent 管理、Workflow/Worker 路由和 Task Dock 干预；v0.1.31 已发布 inline RuntimeHostAdapter 的 managed run、transcript、compact、fork、rewind；v0.1.32 由 KodaX 0.7.76 Coder daemon 在能力协商通过后提供 Runtime 配置的 A2A；v0.1.33 对齐 KodaX 0.7.77 并收口 Actor、精确回放、用量诊断、Shell、关闭行为和独立 integration 配置。底部把“距自动压缩的活动输入压力”和“Session 累计 Token 用量”拆为两个入口，避免把模型最大上下文、绝对阈值、输出容量预留和 Provider 账单混为一谈。MCP Tasks、受治理 HTTP、通用 Connector/浏览器控制/自动化/远程任务仍未作为当前能力开放。
->
-> **2026-07-30 v0.1.34 已发布增量**：精确接入 KodaX 0.7.78 的 exclusive Actor owner、Skill learning-loop、integration resilience、Auto guardrail v4 和公开 command-sandbox facade。Settings/诊断显示有界 integration health，Auto 只暴露 side-query 元数据，活动工具显示结构化 sandbox observation；main-owned startup/shutdown overlay、事务 MCP manager reload、跨平台 visible exit/orphan recovery、物理 sandbox helper 打包和 positional history replay 已通过发布门禁。完整 Learning Center UI、Memory Agent UI、Issue 133 剩余项与 F138 文档/native-resource OS 隔离仍按原计划推进。
->
-> **2026-07-12 路线重置**：从 `v0.1.31` 起，规范路线由 [FEATURE_LIST.md](FEATURE_LIST.md) 的 Runtime alignment、platform trust、workflow/review evidence、task/capability governance、Memory Agent、Learning Center 和 beta completion 版本链管理。旧 M0/M1/M2/M3 里程碑只作为产品演进历史，不再表示未交付状态或版本承诺。
+> 2026-11-21 发布准备：版本基线更新为 Space `0.1.47-beta.3` / npm Registry `@kodax-ai/kodax@0.7.97-beta.13`，四个 workspace 与 lockfile 统一版本。本预发布在 beta.2 之上将 SDK 精确固定到 beta.13 并要求 `actorSettlementConvergence` v3：每次 Stop 都到达最终结果，结算未持久化时 Run 以 `actor_settlement_not_persisted` 结束、失败详情带 Provider 原文 `failureDetail.detail` 行、Session 后台自愈期间拒发消息（composer 显示 `session_recovering`，Stop 提示“会话恢复中”而不再红色失败重试）；集成健康（MCP/Skills/扩展）改为每 2 秒的 Host 轻量查询，不再反复全量预检；Session ID 改用 UUIDv7，未命名会话以末 8 位标注；SA 模式退役（每个根 Run 走托管 Worker）。随发：侧栏未列出的位置也提示“需要你”的会话、新打开项目置顶、Settings 技能 ZIP 安装上限 32,768 文件且超限零写入（Issue 253）、Partner 产物文件链接按唯一最优候选打开且 `@`/文件列表跟随 `.gitignore`（`locate` 可无忽略重扫）、每个子 Agent 行显示自己的 ↑/↓ token、Run 标记稳定显示且跟随不因窗口失焦丢失。当前公共接口以 [beta.9 适配](releases/kodax-beta9-space-adaptation.md)、[beta.8 适配](releases/kodax-beta8-space-adaptation.md)与 [beta.7 适配](releases/kodax-beta7-space-adaptation.md)为准；发布门与验证状态见 [beta.3 发布记录](releases/v0.1.47-beta.3-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境，本轮不替换公开标签或安装包。beta.4 历史契约 v2 与 AGENTS.md 精确路径编辑不变。
 
----
+> 2026-11-08 当前工作树：Registry SDK `0.7.97-beta.3`，见 [完整适配与验收](releases/kodax-beta3-space-adaptation.md)。工作模式仅首轮 Run 接纳前选择；历史定位与整轮操作按实际 Host 能力开放；规则片段保留独立来源。以下带日期的旧版本记录保持历史语境。
+
+> 2026-11-05 工作树更新：SDK 已锁定正式 Registry `0.7.97-beta.2`，当前实现与验收以 [beta.2 接入记录](releases/kodax-beta2-space-adaptation.md) 为准；下列 alpha.4/beta.1 基线是已发布版本记录，本轮不替换公开标签或安装包。Workflow 作为用户显式单次功能，不再提供保存、修改等管理。
+
+> 更新日期：2026-11-04。版本基线为 Space `0.1.47-alpha.4` / npm Registry `@kodax-ai/kodax@0.7.97-beta.1`。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；发布门与验证状态见 [alpha.4 发布记录](releases/v0.1.47-alpha.4-release-readiness.md)，SDK 接缝和外部验证限制单独保留。
+> 当前公共接口以 [beta.1 接入](releases/kodax-0.7.97-beta.1-integration.md)、[完整验收](releases/kodax-beta1-full-acceptance.md)和[补审修复](releases/kodax-beta1-claude-followup.md)为准。带日期的旧版本设计保留历史语境。
+
+Coder 与 Partner 通过 RuntimeHostAdapter 使用 SDK 公开 Product 输入、observeView、历史分页/搜索、statistics 与 lifecycle 契约。当前 view 与历史窗口独立，Main/Renderer 不从普通正文 delta 或 journal/replay 重建第二份聊天。普通 Coder 草稿在首个有效输入保存后持久化；侧栏使用真实消息时间，历史空记录只读确认后隐藏。Space 手册入口为 `space_manual`，内建 `kodax_manual` 保留 SDK/CLI 机制。
+
+SDK 与 Host 分别校验 `productClient:1`、`sessionDrafts:1`、`sandboxRuntime:11`、`runtimeAutoModeGuardrail:6`、`sharedSessionSettings:2` 和 `effectiveConfig:1` 等所需契约；Host 还校验 `providerCredentialBroker:2`，不能以版本号代替能力检查。Windows native bundle 整体解包并校验 manifest hash，沙箱设置需用户显式触发（启动卡片只提供入口，setup 在独立子进程中运行）；保留已有凭据、权限和退出恢复；Partner 经同一共享 Host 使用 Agent 模式、消费时业务绑定和正常 shell/write/子 Agent 能力。Artifact 随主 SDK 包提供四个公共入口；DOCX/PPTX 可使用可信安装位置的 LibreOffice，渲染诊断和 Word/WPS 保真限制仍需保留。
 
 ## 0. 中文导读（一页摘要）
+
+2026-10-16 F147（本轮 alpha.4 集成）：用户已批准连续工作区与完整设置页面的融合方向。全部现有 Coder/Partner 功能、多项目并行、深浅/系统主题和三档视觉质量默认保留；任何功能删除须先对齐。正文、代码与长表格保持连续画布，玻璃和动效集中于局部 chrome，兼顾减少动态效果及后台/流式降载。参见 [功能保留清单](design/space-ui-integration.md) 与 [F147 设计](features/v0.1.47.md#feature_147-integrated-workspace-and-full-settings-surface)。
 
 KodaX Space 是 KodaX 生态的**桌面客户端**——不是另一个 IDE，也不是另一个 Chatbot，而是把 KodaX 已有的能力以**桌面级体验**重新组织，并扩展到非终端用户。
 
@@ -120,27 +111,27 @@ KodaX Space **不取代** CLI/REPL。三者关系：
 
 ### 2.1 Claude Desktop 当前能力（2026 Q1 状态）
 
-| 能力                                               | Claude Desktop                                                   | Codex Desktop App            | KodaX Space 立场                                                                      |
-| -------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------- |
-| 面板组织                                           | 三 tab（Chat / Cowork / Code，Code 实际埋在 Chat icon hover 下） | 单壳多 agent                 | **双面板（Code / Partner）+ Quick Ask popover**；不做独立 Chat                        |
-| MCP server 本地宿主                                | ✅ 原生                                                          | ✅ 通过 plugin/skill         | ✅ 必须对齐                                                                           |
-| 桌面扩展（`.mcpb` 一键安装）                       | ✅                                                               | ❌ 不兼容                    | ✅ 必须兼容 `.mcpb` 标准                                                              |
-| Skills / Plugins 仓库                              | 内建                                                             | 90+ plugins                  | ✅ 复用 KodaX skills + `.mcpb`；F135 随包提供审定的 `frontend-slides`/`huashu-design` |
-| Connector（GitHub/Slack/Notion 等图形化接入）      | ✅                                                               | ✅ 90+                       | `v0.2.3` 先做授权清晰、可撤销的只读 snapshot foundation                               |
-| Quick Entry / 全局热键                             | ✅ macOS only                                                    | —                            | ✅ Quick Ask / floating surfaces 已发布，继续做 Runtime 对齐                          |
-| 集成终端（应用内 shell）                           | ✅                                                               | ✅ 多 tab                    | ✅ 已发布                                                                             |
-| 文件面板（diff / PDF / docx 预览）                 | ✅                                                               | ✅ 富预览                    | ✅ diff、artifact 与 Office/PDF 预览已发布                                            |
-| In-app browser plugin（agent 操控本地 dev server） | —                                                                | ✅                           | `v0.2.0` governed Electron browser；不用 MCP 代替 host policy                         |
-| Routines / Automations（定时 / 事件触发）          | ✅ 云                                                            | ✅ 复用 thread               | 不做云；`v0.2.6` 建立本地、可见、可审计 scheduler                                     |
-| 远端 SSH session / devbox                          | ✅                                                               | ✅ alpha                     | 观察清单；没有版本承诺，先明确权限、所有权与恢复模型                                  |
-| Automatic Review Agent（高风险动作经审阅子 agent） | —                                                                | ✅                           | `v0.1.64` 做 Evidence Review，不创建第二套 Advisor primitive                          |
-| 多 agent 并行可视化                                | 较新                                                             | ✅ 卖点                      | ✅ Subagent/Workflow/External Agent 投影已发布                                        |
-| Cloud Sandbox / VM 执行                            | —                                                                | ✅ Cloud Tasks               | ❌ 与 ChatGPT Agent 划清                                                              |
-| 模型选择                                           | Anthropic only                                                   | OpenAI only                  | **12+ provider + 自定义** ← 关键差异                                                  |
-| 自托管                                             | ❌                                                               | ❌                           | ✅ ← 关键差异                                                                         |
-| 数据本地化                                         | 部分（经 Anthropic 服务器）                                      | 部分（云 task 上行）         | ✅ 默认 ← 关键差异                                                                    |
-| 开源                                               | ❌                                                               | ❌（CLI 开源、Desktop 闭源） | ✅ KodaX 内核 Apache 2.0                                                              |
-| Linux                                              | ❌                                                               | ❌                           | ✅ AppImage + deb release path already ships; channel/signing trust remains F101      |
+| 能力                                               | Claude Desktop                                                   | Codex Desktop App            | KodaX Space 立场                                                                 |
+| -------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------- |
+| 面板组织                                           | 三 tab（Chat / Cowork / Code，Code 实际埋在 Chat icon hover 下） | 单壳多 agent                 | **双面板（Code / Partner）+ Quick Ask popover**；不做独立 Chat                   |
+| MCP server 本地宿主                                | ✅ 原生                                                          | ✅ 通过 plugin/skill         | ✅ 必须对齐                                                                      |
+| 桌面扩展（`.mcpb` 一键安装）                       | ✅                                                               | ❌ 不兼容                    | ✅ 必须兼容 `.mcpb` 标准                                                         |
+| Skills / Plugins 仓库                              | 内建                                                             | 90+ plugins                  | ✅ 复用 KodaX skills + `.mcpb`；F135 随包提供审定的 `frontend-slides` 等 builtin |
+| Connector（GitHub/Slack/Notion 等图形化接入）      | ✅                                                               | ✅ 90+                       | `v0.2.3` 先做授权清晰、可撤销的只读 snapshot foundation                          |
+| Quick Entry / 全局热键                             | ✅ macOS only                                                    | —                            | ✅ Quick Ask / floating surfaces 已发布，继续做 Runtime 对齐                     |
+| 集成终端（应用内 shell）                           | ✅                                                               | ✅ 多 tab                    | ✅ 已发布                                                                        |
+| 文件面板（diff / PDF / docx 预览）                 | ✅                                                               | ✅ 富预览                    | ✅ diff、artifact 与 Office/PDF 预览已发布                                       |
+| In-app browser plugin（agent 操控本地 dev server） | —                                                                | ✅                           | `v0.2.0` governed Electron browser；不用 MCP 代替 host policy                    |
+| Routines / Automations（定时 / 事件触发）          | ✅ 云                                                            | ✅ 复用 thread               | 不做云；`v0.2.6` 建立本地、可见、可审计 scheduler                                |
+| 远端 SSH session / devbox                          | ✅                                                               | ✅ alpha                     | 观察清单；没有版本承诺，先明确权限、所有权与恢复模型                             |
+| Automatic Review Agent（高风险动作经审阅子 agent） | —                                                                | ✅                           | `v0.1.64` 做 Evidence Review，不创建第二套 Advisor primitive                     |
+| 多 agent 并行可视化                                | 较新                                                             | ✅ 卖点                      | ✅ Subagent/Workflow/External Agent 投影已发布                                   |
+| Cloud Sandbox / VM 执行                            | —                                                                | ✅ Cloud Tasks               | ❌ 与 ChatGPT Agent 划清                                                         |
+| 模型选择                                           | Anthropic only                                                   | OpenAI only                  | **12+ provider + 自定义** ← 关键差异                                             |
+| 自托管                                             | ❌                                                               | ❌                           | ✅ ← 关键差异                                                                    |
+| 数据本地化                                         | 部分（经 Anthropic 服务器）                                      | 部分（云 task 上行）         | ✅ 默认 ← 关键差异                                                               |
+| 开源                                               | ❌                                                               | ❌（CLI 开源、Desktop 闭源） | ✅ KodaX 内核 Apache 2.0                                                         |
+| Linux                                              | ❌                                                               | ❌                           | ✅ AppImage + deb release path already ships; channel/signing trust remains F101 |
 
 ### 2.2 与 Cursor / Windsurf / Cline 的差异
 
@@ -285,11 +276,11 @@ Repointel 的核心调用契约（`status / warm / preturn / context-pack / impa
 
 #### 5.1.1 Code Workspace（核心面板）
 
-- 项目选择器：列出最近打开的项目（git root + 工作区目录）
+- 项目选择器：列出打开过的项目（git root + 工作区目录；F149 起为一个手动顺序，新加入项目置顶一次，使用不再重排）
 - 多 session 抽屉：每个 session 一行卡片（标题 / provider / 当前模式 / 最后活动）
 - 主交互区：
   - 对话流（含 tool call 折叠卡片）
-  - 任务状态 + 当前 Agent 模式（AMA / SA）徽标
+  - 任务状态 + AMA 模式徽标；Space 隐藏已退役的 SA 入口，旧配置在后续执行前归一为 AMA
   - 当前 reasoning effort（由 KodaX reasoning profile 提供，UI 按模型声明展示）
 - 工具调用面板（右抽屉）：
   - bash：完整命令 + 输出 + 退出码
@@ -357,7 +348,7 @@ Repointel 的核心调用契约（`status / warm / preturn / context-pack / impa
 
 - 内置 12 provider 的开箱可用展示（已配 key 才亮起）
 - 自定义 provider（OpenAI/Anthropic-compatible）的图形化表单
-- API key 写入 OS keychain（Windows Credential Manager / macOS Keychain），不落 plain text
+- 模型 API Key 使用 SDK 权限保护的 `auth.json`（明文、原子写入），来源由用户明确选择；普通 settings/config、Renderer 和日志不保存秘密。OS 加密存储保留用于旧凭证迁移和仍依赖它的连接器。
 - 每 provider 卡片显示：模型清单 / capability matrix / 最近一次延迟
 - 一键"测试连接"
 
@@ -372,6 +363,7 @@ Repointel 的核心调用契约（`status / warm / preturn / context-pack / impa
 #### 5.1.6 Repointel 集成
 
 - 状态条（顶栏右侧）只展示 Runtime 已公开的 repository-intelligence 状态/诊断
+- 默认 `auto` 模式只提供基于 git 的仓库工具（`repo_overview` / `changed_scope` / `changed_diff`），许可证有效时芯片显示 “Git” 而非 “idle”；语义索引、注入上下文与预热需要用户在 KodaX 配置中把 `repoIntelligenceMode` 设为 `full` 或 `light`
 - warm/trace 操作仅在 Runtime capability 明确提供时出现；不把内部 hook 包装成稳定的“一键 warm”合同
 - 不暴露 Repointel 内部结果对象；只展示 KodaX 内核已公开的状态字段
 - 安装/未安装的引导：未安装时给一键安装指引（指向 KodaX-private 官方 release artifact）
@@ -411,7 +403,7 @@ Repointel 的核心调用契约（`status / warm / preturn / context-pack / impa
 - 主题（明 / 暗 / 跟随系统）
 - 多窗口（不同窗口 = 不同 session）
 - macOS Stage Manager / Mission Control 友好
-- 自动更新（Squirrel for Mac, NSIS / Squirrel for Win）
+- 设置内手动检查软件更新，确认下载与重启安装；正式版只接收正式版本，运行任务及其他客户端占用时阻止安装。未签名 macOS 构建手动下载安装包。
 - 桌面通知（长任务完成、需要审批时）
 - 内置终端多 tab（对标 Codex Desktop）
 - 文件富预览：PDF / docx / xlsx / pptx 只读渲染（对标 Codex Desktop）
@@ -690,7 +682,7 @@ Worker/独立子进程、私有 staging、超时取消、禁宏/链接更新和�
 | Electron RAM/启动慢                | 用户体验差                             | 紧凑首屏 + KodaX 内核懒加载（见 [ADR-001](ADR/ADR-001-shell-electron.md) 重审条件）                |
 | KodaX runtime 崩溃拖累 Space       | 用户丢失未保存对话                     | 监控崩溃工单，>5% 时切 utilityProcess（见 [ADR-003](ADR/ADR-003-kodax-integration-in-process.md)） |
 | Repointel 安装失败                 | "premium-native" 永远 fallback OSS     | 安装引导带 doctor 自检；trace 显式                                                                 |
-| Provider key 误存 plain text       | 安全事故                               | 必须走 OS keychain；CI 静态扫描禁字符串持久化                                                      |
+| Provider key 泄露或错误切换账号    | 安全事故                               | Key 仅存权限保护的 auth.json，固定已批准来源、绑定与 CAS；不得进入普通配置、Renderer 或日志        |
 | MCP 第三方扩展恶意行为             | 用户机器被破坏                         | 默认拒绝、显式 allow-list、扩展签名验证（M2）                                                      |
 | 与 Claude Desktop `.mcpb` 标准漂移 | 生态隔离                               | 紧跟上游格式；不为"差异化"而魔改                                                                   |
 | Anthropic 法务对"Cowork-like"宣传  | 合规风险                               | 不使用 "Cowork" 商标；术语用 "Partner" 或 "Knowledge Work"                                         |
@@ -719,7 +711,7 @@ Worker/独立子进程、私有 staging、超时取消、禁宏/链接更新和�
 
 | KodaX 内核 PRD 概念             | KodaX Space 中的体现                                                      |
 | ------------------------------- | ------------------------------------------------------------------------- |
-| Single-Agent First              | Coder 面板默认显示 H0/SA；不渲染多角色图                                  |
+| Agent mode                      | Space 统一 AMA；SA 不再作为可选模式，不渲染内部多角色图                   |
 | Harness On Demand（H0/H1/H2）   | Task Dock 显示真实 Harness/Agent 状态，仅在升级时显示 Round               |
 | Evidence Before Confidence      | 任务完成展示 contract / handoff / verdict 摘要卡片（可折叠）              |
 | Work-First UX                   | 用计划、Agent 与 Runtime 状态表达进度；不把内部 work units 伪装成轮数上限 |
@@ -735,7 +727,7 @@ Worker/独立子进程、私有 staging、超时取消、禁宏/链接更新和�
 - [KodaX PRD](../../KodaX/docs/PRD.md)
 - [KodaX HLD](../../KodaX/docs/HLD.md)
 - [KodaX ADR](../../KodaX/docs/ADR.md)
-- [KodaX-private 技术交底书（Repointel）](../../KodaX-private/技术交底书.md)
+- 公开架构与接入边界见 [ADR](ADR/README.md) 和 [KodaX 能力台账](KODAX_CAPABILITY_LEDGER.md)；内部 Repointel 设计资料未随本仓库公开。
 - Claude Desktop 桌面扩展规范（`.mcpb`，参 Anthropic 公开文档）
 
 ---

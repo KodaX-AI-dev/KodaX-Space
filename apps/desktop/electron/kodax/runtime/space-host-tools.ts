@@ -22,16 +22,18 @@ import {
   makeSpaceControlApplyHandler,
   makeSpaceControlInspectHandler,
 } from '../../space-control/tools.js';
-import type { SdkToolExecutionContextLike } from '../session-run-context.js';
+import { withSessionRunContext, type SdkToolExecutionContextLike } from '../session-run-context.js';
+import { buildSpaceManual } from '../space-manual-topics.js';
 
-type SpaceToolDefinition = {
+export type SpaceToolDefinition = {
   readonly name: string;
   readonly description: string;
-  readonly sideEffect: 'readonly' | 'mutates-state';
+  readonly sideEffect: 'readonly' | 'reads-network' | 'mutates-state';
+  readonly planModeAllowed?: boolean;
   readonly input_schema: Readonly<Record<string, unknown>>;
 };
 
-type SpaceToolHandler = (
+export type SpaceToolHandler = (
   input: Record<string, unknown>,
   context?: SdkToolExecutionContextLike,
 ) => Promise<string>;
@@ -41,12 +43,29 @@ function descriptor(definition: SpaceToolDefinition): RuntimeHostToolDescriptor 
     name: definition.name,
     description: definition.description,
     inputSchema: definition.input_schema,
-    sideEffect: definition.sideEffect === 'readonly' ? 'none' : 'non_idempotent',
+    sideEffect:
+      definition.sideEffect === 'readonly' ||
+      (definition.sideEffect === 'reads-network' && definition.planModeAllowed === true)
+        ? 'none'
+        : 'non_idempotent',
   };
 }
 
 export function spaceHostToolDescriptors(): readonly RuntimeHostToolDescriptor[] {
-  const definitions: SpaceToolDefinition[] = [CREATE_ARTIFACT_TOOL, CREATE_OFFICE_ARTIFACT_TOOL];
+  const definitions: SpaceToolDefinition[] = [
+    CREATE_ARTIFACT_TOOL,
+    CREATE_OFFICE_ARTIFACT_TOOL,
+    {
+      name: 'space_manual',
+      sideEffect: 'readonly',
+      description:
+        'Read the KodaX Space product manual. Use this for Space UI, providers, shortcuts, settings, workflows, and product usage questions; kodax_manual covers the underlying SDK/CLI.',
+      input_schema: {
+        type: 'object',
+        properties: { topic: { type: 'string' }, query: { type: 'string' } },
+      },
+    },
+  ];
   if (isSpaceControlToolExposureEnabled()) {
     definitions.push(SPACE_CONTROL_INSPECT_TOOL, SPACE_CONTROL_APPLY_TOOL);
   }
@@ -55,6 +74,29 @@ export function spaceHostToolDescriptors(): readonly RuntimeHostToolDescriptor[]
 
 function buildHandlers(): Readonly<Record<string, SpaceToolHandler>> {
   const handlers: Record<string, SpaceToolHandler> = {
+    space_manual: async (input) => {
+      const sdk = await import('@kodax-ai/kodax/coding');
+      const manual = buildSpaceManual(sdk);
+      const result = sdk.resolveKodaXManual(
+        {
+          topic: typeof input.topic === 'string' ? input.topic : undefined,
+          query: typeof input.query === 'string' ? input.query : undefined,
+        },
+        {
+          productName: manual.productName,
+          baseTopics: manual.baseTopics,
+          extraTopics: manual.topics,
+        },
+      );
+      return [
+        `# ${result.title}`,
+        result.content,
+        result.topics.length ? `Topics: ${JSON.stringify(result.topics)}` : '',
+        result.nextTopics.length ? `Related topics: ${result.nextTopics.join(', ')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n\n');
+    },
     [CREATE_ARTIFACT_TOOL.name]: makeCreateArtifactHandler({
       store: artifactStore,
       notifyChanged: (payload) => pushToRenderer('artifact.changed', payload),
@@ -73,10 +115,14 @@ function buildHandlers(): Readonly<Record<string, SpaceToolHandler>> {
 
 /** Register or resume stable-client implementations; possession is still granted per run. */
 export async function registerSpaceHostTools(
-  runtime: KodaXRuntime,
+  runtime: Pick<KodaXRuntime, 'hostTools' | 'sessions' | 'runs'>,
   resumeLeaseId?: string,
+  extra: readonly (SpaceToolDefinition & { readonly handler: SpaceToolHandler })[] = [],
 ): Promise<RuntimeHostToolLease> {
-  const implementations = buildHandlers();
+  const implementations = {
+    ...buildHandlers(),
+    ...Object.fromEntries(extra.map((tool) => [tool.name, tool.handler])),
+  };
   const results = new Map<string, Promise<{ content: string }>>();
   let leaseId: string | undefined = resumeLeaseId;
   const handlers: Record<string, RuntimeHostToolHandler> = {};
@@ -94,24 +140,34 @@ export async function registerSpaceHostTools(
           runtime.runs.get(invocation.runId),
           runtime.sessions.getSettings(invocation.sessionId),
         ]);
-        if (
-          run.sessionId !== invocation.sessionId ||
-          session.surface === 'partner' ||
-          session.profileId === 'kodax-space.partner'
-        ) {
+        if (run.sessionId !== invocation.sessionId) {
           return { content: 'Error: Space host tool is not authorized for this run.' };
         }
         const projectRoot = session.workspaceRoot ?? session.gitRoot;
         if (!projectRoot) return { content: 'Error: Coder session has no trusted project root.' };
+        const surface =
+          session.surface === 'partner' || session.profileId === 'kodax-space.partner'
+            ? 'partner'
+            : 'code';
         const context = {
           sessionId: invocation.sessionId,
           toolCallId: invocation.invocationId,
-          taskSurface: 'repl' as const,
+          taskSurface: settings.permissionMode === 'plan' ? ('plan' as const) : ('repl' as const),
           executionCwd: settings.executionCwd ?? projectRoot,
           gitRoot: session.gitRoot ?? projectRoot,
-          agentProfile: { surface: 'code' },
+          agentProfile: { surface },
         } as SdkToolExecutionContextLike;
-        return { content: await implementation({ ...invocation.input }, context) };
+        return withSessionRunContext(
+          {
+            sessionId: invocation.sessionId,
+            projectRoot,
+            surface,
+            permissionMode: settings.permissionMode,
+            toolCallId: invocation.invocationId,
+            taskSurface: context.taskSurface,
+          },
+          async () => ({ content: await implementation({ ...invocation.input }, context) }),
+        );
       })();
       results.set(invocation.invocationId, pending);
       // Bound memory without compromising retry idempotency for recent calls.
@@ -122,7 +178,10 @@ export async function registerSpaceHostTools(
 
   const lease = resumeLeaseId
     ? await runtime.hostTools.resume(resumeLeaseId, handlers)
-    : await runtime.hostTools.register(spaceHostToolDescriptors(), handlers);
+    : await runtime.hostTools.register(
+        [...spaceHostToolDescriptors(), ...extra.map(descriptor)],
+        handlers,
+      );
   leaseId = lease.id;
   return lease;
 }

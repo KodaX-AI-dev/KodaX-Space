@@ -18,6 +18,7 @@ import { useSurfaceStore } from '../store/surface.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { SettingsModal } from '../features/settings/SettingsModal.js';
 import { projectShellChrome } from './shellChromeProjection.js';
+import { repointelReadyMode } from './repointelPillMode.js';
 
 export function ChipBar(): JSX.Element | null {
   const projectPath = useAppStore((s) => s.currentProjectPath);
@@ -217,7 +218,7 @@ function ProjectChip({
   );
 }
 
-/** Branch chip — alpha.1 占位；v0.1.x 接 git。 */
+/** Static context chip; current branch facts are available in EnvironmentHub. */
 function BranchChip(): JSX.Element {
   const { t } = useI18n();
   return (
@@ -226,7 +227,7 @@ function BranchChip(): JSX.Element {
       title={t('chip.branchDetection')}
     >
       <GitBranch className="w-3 h-3 text-fg-muted" strokeWidth={2} aria-hidden />
-      <span className="truncate max-w-[120px]">main</span>
+      <span className="truncate max-w-[120px]">{t('chip.branchPlaceholder')}</span>
     </span>
   );
 }
@@ -249,6 +250,8 @@ const REPOINTEL_MODE_LABEL: Record<string, string> = {
   light: 'Light',
   full: 'Full',
   auto: 'auto',
+  // Default `auto`: git-based repo tools on, semantic index opt-in.
+  git: 'Git',
   // Legacy values (pre-0.7.57) kept for back-compat with older SDK traces.
   oss: 'OSS',
   'premium-shared': 'Premium (shared)',
@@ -276,6 +279,8 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
   const [statusErr, setStatusErr] = useState<string | null>(null);
   const ref = useRef<HTMLDivElement | null>(null);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const runtimeId = useAppStore((s) => s.runtimeConnection.runtimeId);
+  const refreshRevision = useAppStore((s) => s.repoIntelStatusRevision);
   const licenseStatus = useAppStore((s) => s.licenseStatus);
   // 订阅原始 events array，避免 selector 返回新数组引用造成 zustand re-render 风暴
   const events = useAppStore((s) =>
@@ -286,11 +291,15 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
     if (!events || events.length === 0) return EMPTY_TRACES;
     const collected: RepointelTraceSlim[] = [];
     for (let i = events.length - 1; i >= 0 && collected.length < 3; i--) {
-      const ev = events[i] as unknown as { kind: string; event?: RepointelTraceSlim };
-      if (ev.kind === 'repointel_trace' && ev.event) collected.push(ev.event);
+      const ev = events[i];
+      if (
+        ev?.kind === 'repointel_trace' &&
+        (!runtimeId || ev.runtimeEvent?.runtimeId === runtimeId)
+      )
+        collected.push(ev.event);
     }
     return collected.length === 0 ? EMPTY_TRACES : collected;
-  }, [events]);
+  }, [events, runtimeId]);
 
   useEffect(() => {
     if (!open) return;
@@ -308,9 +317,14 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
   useEffect(() => {
     if (!window.kodaxSpace) return;
     let cancelled = false;
+    setStatus(null);
     setStatusErr(null);
     void window.kodaxSpace
-      .invoke('repointel.status', { projectRoot: projectPath, probe: false })
+      .invoke('repointel.status', {
+        projectRoot: projectPath,
+        sessionId: currentSessionId ?? undefined,
+        probe: false,
+      })
       .then((result) => {
         if (cancelled) return;
         if (result.ok) setStatus(result.data);
@@ -319,7 +333,7 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
     return () => {
       cancelled = true;
     };
-  }, [projectPath, t]);
+  }, [projectPath, currentSessionId, runtimeId, licenseStatus, refreshRevision, open, t]);
 
   if (!currentSessionId) return null;
 
@@ -333,14 +347,12 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
 
   // Pill state: a live trace (repo-intel actually ran THIS session) wins and shows its
   // mode as "active"; otherwise fall back to engine READINESS from status (Full/Light when
-  // enabled + healthy) so a licensed, ready repo-intel isn't shown as a misleading "idle"
-  // just because this session hasn't invoked it yet. Only genuinely off/unknown → 'idle'.
+  // enabled + healthy, Git under the default auto mode) so a licensed, ready repo-intel
+  // isn't shown as a misleading "idle" just because this session hasn't invoked it yet.
+  // Only genuinely off/unknown → 'idle'.
   const latest = latestTraces[0];
   const liveMode = latest?.mode;
-  const readyMode =
-    status && (status.effectiveEngine === 'full' || status.effectiveEngine === 'light')
-      ? status.effectiveEngine
-      : undefined;
+  const readyMode = repointelReadyMode(status);
   const mode = liveMode ?? readyMode;
   const active = liveMode !== undefined;
   const modeLabel = mode ? (REPOINTEL_MODE_LABEL[mode] ?? mode) : 'idle';
@@ -349,7 +361,7 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
       ? 'bg-fg-muted'
       : mode === 'full' || mode === 'premium-shared' || mode === 'premium-native'
         ? 'bg-info'
-        : mode === 'light' || mode === 'oss'
+        : mode === 'light' || mode === 'oss' || mode === 'git'
           ? 'bg-ok'
           : 'bg-warn';
   const titleStatus = active

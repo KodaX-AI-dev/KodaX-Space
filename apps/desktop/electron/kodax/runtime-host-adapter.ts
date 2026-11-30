@@ -1,3 +1,16 @@
+import { projectExtensionHealth } from './runtime/runtime-extension-health.js';
+import { repoIntelSessionFields } from './repo-intel-gate.js';
+import { stripAttachmentPathOverlay } from './attachment-path-overlay.js';
+import {
+  captureProductInput,
+  takeBackProductInput,
+  readPendingProductInput,
+} from './runtime/product-input-intents.js';
+import { readExecutionFactsPage } from './runtime/execution-facts-page.js';
+import {
+  providerCredentialEpoch,
+  onProviderCredentialInvalidation,
+} from '../providers/credential-invalidation.js';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -18,11 +31,11 @@ import type {
   RuntimeEffectiveConfigSnapshot,
   RuntimeDaemonManagementState,
   RuntimeDaemonPreflight,
-  RuntimeDaemonRollbackResult,
   RuntimeForkSessionInput,
-  RuntimeInlineOwnerHandle,
+  RuntimeIntegrationHealth,
   RuntimeOwnerPolicyState,
   RuntimeOwnerState,
+  RuntimeRecoverSessionInput,
   RuntimeRewindSessionInput,
   RuntimeRunHandle,
   RuntimeRunResult,
@@ -51,14 +64,49 @@ import type {
   RuntimeTranscript,
   RuntimeTranscriptSliceEntry,
   RuntimeTypedEvent,
-  RuntimeExitSettlement,
-  RuntimeExitSettlementInput,
 } from '@kodax-ai/kodax/runtime';
 import type { KodaXOutputSegmentProjection } from '@kodax-ai/kodax/coding';
-export type { RuntimeExitSettlement, RuntimeExitSettlementInput } from '@kodax-ai/kodax/runtime';
+import type {
+  KodaXClientHostAuthorization,
+  RuntimeExecutionBindingRequest,
+  RuntimeExecutionAuthorization,
+  ClientObservation,
+  ClientStartupProgress,
+  ClientSessionView,
+  ClientHistoryPage,
+  ClientHistoryResyncReason,
+  ClientHistorySearchResult,
+  ClientHistoryTurnResolution,
+  ClientWorkflowStartInput,
+  ClientCommandResult,
+  ClientSubmitInput,
+} from '@kodax-ai/kodax/client';
+import type {
+  ChannelInput,
+  ChannelOutput,
+  SessionProductView,
+  SessionProductItem,
+} from '@kodax-space/space-ipc-schema';
+import { readSessionWorkMode, setSessionWorkMode } from './runtime/work-mode.js';
+import { projectProductItems } from './runtime/product-view.js';
+import { generateKodaxSessionId } from './session-id.js';
+import { ensureSpaceBuiltinSkillsOnHost } from '../skill/space-builtins.js';
+import type { HostItemReader } from './runtime/host-image.js';
+import { workflowPolicyStore } from './workflow-policy.js';
+export type {
+  RuntimeExitSettlement,
+  RuntimeExitSettlementInput,
+} from './runtime/runtime-client-exit.js';
+import {
+  settleRuntimeClientExit,
+  runtimeExitConfirmsHostStopped,
+  type RuntimeDaemonRollbackResult,
+  type RuntimeExitSettlement,
+  type RuntimeExitSettlementInput,
+} from './runtime/runtime-client-exit.js';
 import { effortToReasoningMode } from './reasoning-effort.js';
 import { resolveRuntimeToolInvocation } from './runtime-command.js';
-import { getKodaxRuntimeDir } from './data-paths.js';
+import { getKodaxDir } from './data-paths.js';
 import { stopCoderDaemonWhenSafe, type SafeDaemonStopResult } from './runtime-daemon-control.js';
 import {
   loadKodaxAutoModeDefaults,
@@ -73,10 +121,18 @@ import {
   preparePersistedSessionFreshnessTracking,
   SPACE_EPHEMERAL_SESSION_TAG,
 } from './session-store.js';
+import type { SessionHistoryItem } from '@kodax-space/space-ipc-schema';
+import {
+  recoverInterruptedHistory,
+  readWithinRecoveryDeadline,
+} from './runtime/interrupted-history.js';
+import { recoverRuntimeToolHistory } from './runtime/runtime-tool-history.js';
+import { readRuntimeSessionView } from './runtime/runtime-view-read.js';
 import { RuntimeClientIdentityStore } from './runtime/runtime-client-identity.js';
+import { RuntimeInputAuthorizationStore } from './runtime/runtime-input-authorization-store.js';
 import {
   CoderSessionProjectionReducer,
-  coderRuntimeSessionIds,
+  runtimeSessionIds,
   initializeCoderDaemonProjectionSdk,
   isPartnerRuntimeSessionIdentity,
   projectRuntimeProfile,
@@ -98,11 +154,13 @@ import { areLearningMutationsEnabled } from './learning-policy.js';
 import {
   canonProjectRoot,
   sessionEventChannel,
+  spaceCoderConnectionProjectionSchema,
   spaceRuntimeRunFailureKindSchema,
   workflowProcessSnapshotSchema,
   workflowRunSchema,
   type AgentActorTreeSnapshotT,
   type WorkflowActivityPayload,
+  type AgentChildLiveT,
   type WorkflowEventPayload,
   type WorkflowRunT,
   type DispatchableAgentListingT,
@@ -126,6 +184,7 @@ import {
 } from './runtime/runtime-agent-projection.js';
 import { RuntimeAgentTreeObserver } from './runtime/runtime-agent-tree-observer.js';
 import { buildChildActivity, isTransientChildEvent, type ChildMeta } from './workflow-activity.js';
+import { reduceChildAgentLive } from './child-agent-live.js';
 import {
   createCoderOwnerRecoveryRestartError,
   isCoderOwnerRecoveryRestartRequired,
@@ -134,6 +193,7 @@ import {
   createRuntimeStartupTiming,
   type RuntimeStartupTimingFactory,
 } from './runtime-startup-timing.js';
+import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 import {
   listKnownProviderIds,
   readProviderCredential,
@@ -245,6 +305,7 @@ export function runtimeConnectionSemanticallyEqual(
     left.runtimeId === right.runtimeId &&
     left.profile === right.profile &&
     left.reason === right.reason &&
+    isDeepStrictEqual(left.startupProgress, right.startupProgress) &&
     JSON.stringify(left.integrations) === JSON.stringify(right.integrations) &&
     left.capabilities.length === right.capabilities.length &&
     left.capabilities.every((capability, index) => {
@@ -272,9 +333,6 @@ export function runtimeSessionEventOrigin(runtimeId: string | undefined, event: 
         runtimeEvent: {
           runtimeId,
           runId: event.runId,
-          ...(event.cursor?.journalEpoch !== undefined
-            ? { journalEpoch: event.cursor.journalEpoch }
-            : {}),
           seq: event.seq,
         },
       }
@@ -295,7 +353,7 @@ function runtimeInputText(value: unknown): string | undefined {
     )
     .map((item) => item.text as string)
     .join('\n');
-  return text.trim() === '' ? undefined : text;
+  return text.trim() === '' ? undefined : stripAttachmentPathOverlay(text);
 }
 
 const MAX_RUNTIME_PROMPT_EVENT_TEXT = 262_144;
@@ -383,6 +441,54 @@ export type RuntimeConversationHistoryPageResult =
   | { readonly outcome: 'ready'; readonly page: RuntimeConversationHistoryPage | null }
   | { readonly outcome: 'data_changed' };
 
+/** Read only the missing beginning of an interrupted turn, not the whole conversation. */
+export async function expandInterruptedConversationPage(
+  page: RuntimeConversationHistoryPage,
+  runs: readonly Pick<RuntimeRunStatus, 'turnId' | 'phase'>[],
+  readOlder: (cursor: string) => Promise<RuntimeConversationHistoryPage | null>,
+  deadline = Date.now() + RUNTIME_READ_TIMEOUT_MS,
+): Promise<RuntimeConversationHistoryPage> {
+  const first = page.entries[0]?.entry.message;
+  const turnId =
+    first && typeof first === 'object' && 'turnId' in first && typeof first.turnId === 'string'
+      ? first.turnId
+      : undefined;
+  if (
+    !turnId ||
+    !runs.some(
+      (run) => run.turnId === turnId && ['interrupted', 'cancelled', 'failed'].includes(run.phase),
+    )
+  )
+    return page;
+  let result = page;
+  let bytes = Buffer.byteLength(JSON.stringify(page));
+  const visited = new Set<string>();
+  while (result.hasMore && result.nextCursor && Date.now() < deadline) {
+    const leading = result.entries[0]?.entry.message;
+    if (leading && typeof leading === 'object' && 'turnId' in leading && leading.turnId !== turnId)
+      break;
+    if (visited.has(result.nextCursor))
+      throw new Error('Interrupted history lookback cursor repeated.');
+    visited.add(result.nextCursor);
+    const older = await readWithinRecoveryDeadline(() => readOlder(result.nextCursor!), deadline);
+    if (!older || older.revision !== page.revision || older.sourceRevision !== page.sourceRevision)
+      throw new Error('Interrupted history changed during lookback.');
+    bytes += Buffer.byteLength(JSON.stringify(older));
+    if (
+      bytes > MAX_RUNTIME_CONVERSATION_TOTAL_BYTES ||
+      result.entries.length + older.entries.length > 2_000
+    )
+      break;
+    result = {
+      ...page,
+      entries: [...older.entries, ...result.entries],
+      hasMore: older.hasMore,
+      nextCursor: older.nextCursor,
+    };
+  }
+  return result;
+}
+
 const RUNTIME_READ_TIMEOUT_MS = 15_000;
 const RUNTIME_TRANSCRIPT_TOTAL_TIMEOUT_MS = 60_000;
 const MAX_RUNTIME_TRANSCRIPT_RESYNCS = 2;
@@ -400,9 +506,35 @@ function runtimeErrorCode(error: unknown): string | undefined {
     : undefined;
 }
 
+/** `writer_active` is a transient retry signal; turn callers treat it as `source_changed`. */
+type HistoryTurnChangedReason = Exclude<ClientHistoryResyncReason, 'writer_active'>;
+const HISTORY_RESYNC_REASONS = new Set<string>([
+  'revision_mismatch',
+  'source_changed',
+  'selection_expired',
+  'head_changed',
+] satisfies HistoryTurnChangedReason[]);
+
+/** Typed SDK history resync reason; never inferred from error text. */
+export function historyTurnChangedReason(error: unknown): HistoryTurnChangedReason | undefined {
+  if (runtimeErrorCode(error) !== 'resync_required') return undefined;
+  const reason = (error as { readonly data?: { readonly reason?: unknown } }).data?.reason;
+  return typeof reason === 'string' && HISTORY_RESYNC_REASONS.has(reason)
+    ? (reason as HistoryTurnChangedReason)
+    : 'source_changed';
+}
+
 function isRuntimeResyncRequired(error: unknown): boolean {
   const code = runtimeErrorCode(error);
   return code === 'resync_required' || code === 'data_changed';
+}
+
+/** A read crossed a live Session writer; a fresh read can succeed with no history change. */
+function isHistoryReadBoundaryConflict(error: unknown): boolean {
+  if (runtimeErrorCode(error) !== 'resync_required') return false;
+  return (
+    (error as { readonly data?: { readonly reason?: unknown } }).data?.reason === 'writer_active'
+  );
 }
 
 function isSessionIdentityReadConflict(error: unknown): boolean {
@@ -1067,6 +1199,10 @@ export function projectRuntimeContextSessionEvent(
       sessionId: event.sessionId,
       iter: payload.iter,
       maxIter: payload.maxIter,
+      ...projectContextIdentity(payload.meta),
+      ...(isTransientChildEvent(runtimeEventRecord(payload.meta) as ChildMeta)
+        ? { contextKind: 'child' }
+        : {}),
     };
   } else if (event.type === 'run.progress' && payload?.kind === 'iteration_end') {
     const info = runtimeEventRecord(payload.info);
@@ -1192,12 +1328,22 @@ type SpaceRuntimeConnectOptions = Omit<ConnectKodaXRuntimeOptions, 'requirements
     readonly managedRunDurability?: 1;
     /** Provider/tool fragments are bounded before Runtime sequence allocation and persistence. */
     readonly runtimeEventCoalescing?: 1;
-    /** Runtime event ordering and replay are scoped to one Session journal epoch. */
-    readonly sessionEventJournal?: 1;
     /** Provider-request-owned live output with explicit replacement semantics. */
     readonly liveOutputSegments?: 1;
   };
 };
+
+export type SpaceRuntimeSubmitInput = RuntimeSubmitInput & { readonly inputId?: string };
+export type SpaceRuntimeSubmitInputResult =
+  | {
+      readonly accepted: true;
+      readonly delivery: RuntimeSubmitInput['delivery'];
+      readonly sessionId: string;
+      readonly afterRunId: string;
+      readonly inputId: string;
+      readonly runId?: string;
+    }
+  | Extract<RuntimeSubmitInputResult, { readonly accepted: false }>;
 
 type RuntimeFactory = (options: SpaceRuntimeConnectOptions) => Promise<KodaXDaemonRuntime>;
 type RuntimeEventParser = (
@@ -1207,6 +1353,7 @@ type RuntimeEventParser = (
   | { readonly ok: false; readonly error: string };
 
 interface RuntimeProjectionPush {
+  (channel: 'session.productChanged', payload: SessionProductView): void;
   (
     channel: 'runtime.connectionChanged',
     payload: ReturnType<RuntimeProjectionController['profileSnapshot']>['connection'],
@@ -1229,10 +1376,27 @@ interface RuntimeProjectionPush {
     payload: import('@kodax-space/space-ipc-schema').AgentActorTreeSnapshotT,
   ): void;
   (channel: 'workflow.activity', payload: WorkflowActivityPayload): void;
+  (
+    channel: 'agent.childLive.changed',
+    payload: { sessionId: string; children: AgentChildLiveT[] },
+  ): void;
   (channel: 'workflow.event', payload: WorkflowEventPayload): void;
+  (
+    channel: 'workflow.observation',
+    payload: { status: 'recovering' | 'ready'; runs?: WorkflowRunT[] },
+  ): void;
+  (
+    channel: 'session.statisticsChanged',
+    payload: import('@kodax-space/space-ipc-schema').SpaceSessionStatisticsT,
+  ): void;
 }
 
-interface RuntimeIdentityStoreLike {
+interface RuntimeIdentityStoreLike extends Partial<
+  Pick<
+    RuntimeClientIdentityStore,
+    'retireInstance' | 'openExitRecovery' | 'clearExitRecovery' | 'abandonExitRecovery'
+  >
+> {
   openInstance(metadata: {
     readonly name: string;
     readonly title?: string;
@@ -1249,20 +1413,20 @@ interface RuntimeIdentityStoreLike {
 
 type RuntimeClientIdentity = Awaited<ReturnType<RuntimeIdentityStoreLike['openInstance']>>;
 
+export interface RuntimeInlineOwnerHandle {
+  readonly profile: string;
+  readonly ownerId: string;
+  readonly ownerPolicy: RuntimeOwnerPolicyState;
+  close(): void;
+}
+/** One Host serves each KODAX_HOME; the data root alone names it (ADR-075). */
 interface RuntimeOwnerControl {
   acquireInline(input: {
     readonly homeDir?: string;
-    readonly profile: string;
     readonly enableRollback?: boolean;
   }): Promise<RuntimeInlineOwnerHandle>;
-  getState(input: {
-    readonly homeDir?: string;
-    readonly profile: string;
-  }): Promise<RuntimeOwnerState>;
-  enableDaemon(input: {
-    readonly homeDir?: string;
-    readonly profile: string;
-  }): Promise<RuntimeOwnerPolicyState>;
+  getState(input: { readonly homeDir?: string }): Promise<RuntimeOwnerState>;
+  enableDaemon(input: { readonly homeDir?: string }): Promise<RuntimeOwnerPolicyState>;
 }
 
 interface SpaceCredentialLeaseBinding {
@@ -1294,35 +1458,15 @@ interface RuntimeActorObservationState {
   readonly ready: Promise<void>;
 }
 
-type DaemonShutdownVerification =
-  | { readonly status: 'succeeded' }
-  | { readonly status: 'failed'; readonly outcome?: { readonly error?: string } }
-  | { readonly status: 'replacement_running'; readonly runtimeId: string; readonly pid: number }
-  | {
-      readonly status: 'unverified';
-      readonly reason:
-        | 'daemon_active'
-        | 'containment_active'
-        | 'containment_unavailable'
-        | 'outcome_missing';
-    };
-
-interface DaemonShutdownVerificationInput {
-  readonly configHome: string;
-  readonly profile: string;
-  readonly owner: RuntimeDaemonManagementState['owner'];
-  readonly timeoutMs: number;
-}
-
-type DaemonShutdownVerifier = (
-  input: DaemonShutdownVerificationInput,
-) => Promise<DaemonShutdownVerification>;
-
 export type RuntimeExitSettler = (
   input: RuntimeExitSettlementInput,
 ) => Promise<RuntimeExitSettlement>;
 
 interface RuntimeSessionObservationState {
+  productQueue?: Parameters<CoderSessionProjectionReducer['replaceProductQueue']>[0];
+  inputRecovery?: Map<string, 'restoring' | 'ready' | 'unavailable' | 'blocked'>;
+  productObservation?: ClientObservation;
+  productViewQueue: Promise<void>;
   readonly sessionId: string;
   readonly runtime: KodaXDaemonRuntime;
   readonly observation: RuntimeSessionObservation;
@@ -1343,6 +1487,7 @@ export interface RuntimeHostAdapterOptions {
   readonly runtimeHomeDir?: string;
   readonly runtimeFactory?: RuntimeFactory;
   readonly identityStore?: RuntimeIdentityStoreLike;
+  readonly inputAuthorizationStore?: RuntimeInputAuthorizationStore;
   readonly projectionController?: RuntimeProjectionController;
   readonly push?: RuntimeProjectionPush;
   readonly credentialResolver?: RuntimeProviderCredentialResolver;
@@ -1351,15 +1496,13 @@ export interface RuntimeHostAdapterOptions {
   readonly ownerControl?: RuntimeOwnerControl;
   readonly autoModeDefaultsResolver?: () => Promise<KodaxAutoModeDefaults>;
   readonly idleDaemonStop?: () => Promise<SafeDaemonStopResult>;
-  /** Test seam for the SDK-owned durable shutdown verifier. */
-  readonly daemonShutdownVerifier?: DaemonShutdownVerifier;
   /** Test seam for the SDK-owned full exit settlement and recovery flow. */
   readonly runtimeExitSettler?: RuntimeExitSettler | null;
-  /** Test seam for confirming that the exact inspected daemon PID has exited. */
-  readonly daemonProcessExitWaiter?: (pid: number, timeoutMs: number) => Promise<boolean>;
   /**
    * Fallback cadence for integration-health projection. KodaX watches the
    * files inside the daemon but does not publish a management-change event.
+   * Only Hosts with the preflight-free health query are polled; an older Host
+   * is read once per attachment because its read runs a full daemon preflight.
    * Test/custom runtimes default to disabled unless they opt in explicitly.
    */
   readonly integrationHealthPollMs?: number;
@@ -1367,44 +1510,16 @@ export interface RuntimeHostAdapterOptions {
   readonly startupTimingFactory?: RuntimeStartupTimingFactory;
 }
 
-type RuntimeProviderCredentialResolver = (provider: string) => Promise<string | undefined>;
-
-const MAX_DIAGNOSTIC_ERROR = 512;
-const DAEMON_PROCESS_EXIT_TIMEOUT_MS = 15_000;
-
-async function verifyPublishedDaemonShutdown(
-  input: DaemonShutdownVerificationInput,
-): Promise<DaemonShutdownVerification> {
-  const sdk = await import('@kodax-ai/kodax/runtime');
-  const verifier = (
-    sdk as typeof sdk & {
-      readonly waitForRuntimeDaemonShutdown?: DaemonShutdownVerifier;
-    }
-  ).waitForRuntimeDaemonShutdown;
-  if (verifier === undefined) {
-    throw new Error(
-      'The installed KodaX SDK cannot authoritatively verify daemon shutdown. Install the matching SDK build.',
-    );
-  }
-  return verifier(input);
-}
-
-async function settlePublishedRuntimeExit(
-  input: RuntimeExitSettlementInput,
-): Promise<RuntimeExitSettlement> {
-  const sdk = await import('@kodax-ai/kodax/runtime');
-  const settle = (sdk as typeof sdk & { readonly settleKodaXRuntimeExit?: RuntimeExitSettler })
-    .settleKodaXRuntimeExit;
-  if (settle === undefined) {
-    throw new Error(
-      'The installed KodaX SDK cannot settle Runtime exit. Install the matching SDK build.',
-    );
-  }
-  return settle(input);
-}
+type RuntimeProviderCredentialResolver = (
+  provider: string,
+  connectionFingerprint?: string,
+  context?: RuntimeScopedCredentialRequest,
+) => Promise<string | undefined>;
 
 export function resolveRuntimeHostMode(value: string | undefined): RuntimeHostMode {
-  return value?.trim().toLowerCase() === 'legacy' ? 'legacy' : 'runtime';
+  // Persisted legacy settings follow the SDK's single-Host upgrade path; fixture-only legacy ports stay injectable.
+  void value;
+  return 'runtime';
 }
 
 export async function withDarwinRuntimeDaemonTmpdir<T>(
@@ -1430,12 +1545,23 @@ export async function withDarwinRuntimeDaemonTmpdir<T>(
   }
 }
 
+const MAX_DIAGNOSTIC_ERROR = 512;
+
 function runtimeCapabilityVersion(runtime: KodaXDaemonRuntime, name: string): number {
   const capability = runtime.capabilities?.[name];
   if (capability === true) return 1;
   if (typeof capability !== 'object' || capability === null) return 0;
   const version = (capability as { version?: unknown }).version;
   return Number.isSafeInteger(version) && Number(version) > 0 ? Number(version) : 0;
+}
+
+function supportsIntegrationHealthQuery(runtime: KodaXDaemonRuntime): boolean {
+  const capability = runtime.capabilities?.integrationConfigResilience;
+  return (
+    typeof capability === 'object' &&
+    capability !== null &&
+    (capability as { healthQuery?: unknown }).healthQuery === true
+  );
 }
 
 function projectSessionStopReceipt(
@@ -1463,6 +1589,20 @@ function projectSessionStopReceipt(
 }
 
 function assertSpaceDaemonRequiredCapabilities(runtime: KodaXDaemonRuntime): void {
+  for (const [name, version] of [
+    ['productClient', 1],
+    ['productInputRecovery', 1],
+    ['productExecutionModeConstraint', 1],
+    ['sessionDrafts', 1],
+    ['productExecutionAuthorization', 2],
+    ['productHistoryBoundaries', 1],
+    ['productActorAuthorization', 1],
+    ['productExitControl', 1],
+    ['productExecutionFacts', 1],
+  ] as const) {
+    if (runtimeCapabilityVersion(runtime, name) < version)
+      throw new Error(`KodaX Host requires ${name} v${version}.`);
+  }
   const cancellation = runtimeEventRecord(runtime.capabilities?.sessionCancellation);
   if (cancellation?.version !== 1 || cancellation.durableFrontier !== true) {
     throw new Error(
@@ -1512,15 +1652,9 @@ function assertSpaceDaemonRequiredCapabilities(runtime: KodaXDaemonRuntime): voi
         'Install a compatible KodaX package and restart the Coder daemon.',
     );
   }
-  if (runtimeCapabilityVersion(runtime, 'actorSettlementConvergence') < 2) {
+  if (runtimeCapabilityVersion(runtime, 'actorSettlementConvergence') < 3) {
     throw new Error(
-      'KodaX Runtime does not support the required actorSettlementConvergence v2 capability. ' +
-        'Install a compatible KodaX package and restart the Coder daemon.',
-    );
-  }
-  if (runtimeCapabilityVersion(runtime, 'daemonOrphanExit') < 1) {
-    throw new Error(
-      'KodaX Runtime does not support the required daemonOrphanExit v1 capability. ' +
+      'KodaX Runtime does not support the required actorSettlementConvergence v3 capability. ' +
         'Install a compatible KodaX package and restart the Coder daemon.',
     );
   }
@@ -1533,12 +1667,6 @@ function assertSpaceDaemonRequiredCapabilities(runtime: KodaXDaemonRuntime): voi
   if (runtimeCapabilityVersion(runtime, 'managedRunDurability') < 1) {
     throw new Error(
       'KodaX Runtime does not support the required managedRunDurability v1 capability. ' +
-        'Install a compatible KodaX package and restart the Coder daemon.',
-    );
-  }
-  if (runtimeCapabilityVersion(runtime, 'sessionEventJournal') < 1) {
-    throw new Error(
-      'KodaX Runtime does not support the required sessionEventJournal v1 capability. ' +
         'Install a compatible KodaX package and restart the Coder daemon.',
     );
   }
@@ -1579,7 +1707,14 @@ function runtimeInitializationDiagnostic(error: unknown): string {
       : preflight.blockers?.length
         ? ` Safe automatic restart is blocked by: ${preflight.blockers.join(', ')}.`
         : ' Safe replacement was attempted but did not complete; follow the SDK diagnostic before restarting KodaX Space.';
-  return `Coder daemon capability upgrade required.${blockers} ${diagnostic}`.slice(
+  const capability = (error as { capability?: unknown }).capability;
+  const requirement = typeof capability === 'string' ? ` (${capability})` : '';
+  const ownerProfile = (error as { ownerProfile?: unknown }).ownerProfile;
+  const owner = typeof ownerProfile === 'string' ? ` Host profile: ${ownerProfile}.` : '';
+  const recovery = isRetryableDaemonStartupFailure(error)
+    ? ' Space will retry automatically when the Host is idle.'
+    : '';
+  return `Coder daemon capability upgrade required${requirement}.${owner}${blockers}${recovery} ${diagnostic}`.slice(
     0,
     MAX_DIAGNOSTIC_ERROR,
   );
@@ -1587,8 +1722,32 @@ function runtimeInitializationDiagnostic(error: unknown): string {
 
 function isTransientDaemonHealthFailure(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return /^Runtime daemon is unhealthy; refusing to start a competing owner\.?$/i.test(
+  return /^Runtime daemon is unhealthy; refusing to start a competing owner\.?(?: \[state [^\r\n]*\])?$/i.test(
     message.trim(),
+  );
+}
+
+function isRetryableDaemonStartupFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  return (
+    (error.code === 'session_storage_owned' ||
+      error.code === 'daemon_capability_upgrade_required' ||
+      error.code === 'daemon_startup_failed') &&
+    'retryable' in error &&
+    error.retryable === true
+  );
+}
+
+function isTransientDaemonConnectFailure(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    'code' in error &&
+    (error.code === 'ENOENT' ||
+      error.code === 'ECONNREFUSED' ||
+      error.code === 'ECONNRESET' ||
+      error.code === 'EPIPE' ||
+      error.code === 'ETIMEDOUT')
   );
 }
 
@@ -1598,6 +1757,7 @@ function runtimeStartupFailureData(error: unknown): Readonly<Record<string, unkn
       ? (error as { readonly code?: unknown }).code
       : undefined;
   return {
+    failure: error,
     errorType: error instanceof Error ? error.name : typeof error,
     ...(typeof code === 'string' || typeof code === 'number' ? { errorCode: code } : {}),
   };
@@ -1624,6 +1784,9 @@ function projectRuntimeWorkflow(snapshot: unknown): WorkflowRunT | undefined {
   const metadata = base.data.hostMetadata;
   const candidate = {
     ...base.data,
+    // The published Product Client exposes pause/resume/stop, but no Host rename/delete.
+    managementCapabilities: { rename: false, delete: false },
+    resultSource: 'session',
     ...(metadata?.sessionId ? { sessionId: metadata.sessionId } : {}),
     ...(metadata?.surface === 'code' || metadata?.surface === 'partner'
       ? { surface: metadata.surface }
@@ -1638,27 +1801,13 @@ async function createPublishedRuntime(
   options: SpaceRuntimeConnectOptions,
 ): Promise<KodaXDaemonRuntime> {
   const sdk = await import('@kodax-ai/kodax/runtime');
-  assertSpaceRuntimeSdkRequiredCapabilities(
-    sdk as typeof sdk & {
-      readonly KODAX_RUNTIME_SDK_CAPABILITIES?: {
-        readonly actorSettlementConvergence?: number;
-        readonly conversationHistory?: number;
-        readonly crashOutcomeModel?: number;
-        readonly daemonOrphanExit?: number;
-        readonly daemonShutdownVerification?: number;
-        readonly effectiveConfig?: number;
-        readonly managedRunDurability?: number;
-        readonly runtimeExitSettlement?: number;
-        readonly runtimeEventCoalescing?: number;
-        readonly runtimeAutoModeGuardrail?: number;
-        readonly sandboxRuntime?: number;
-        readonly sessionEventJournal?: number;
-        readonly sharedSessionSettings?: number;
-        readonly liveOutputSegments?: number;
-      };
-    },
+  assertSpaceRuntimeSdkRequiredCapabilities(sdk);
+  const { autoStart, endpoint, transport, ...startup } = options;
+  return withDarwinRuntimeDaemonTmpdir(process.platform, () =>
+    autoStart
+      ? sdk.ensureKodaXRuntime(startup)
+      : sdk.connectKodaXRuntime({ ...startup, endpoint, transport }),
   );
-  return withDarwinRuntimeDaemonTmpdir(process.platform, () => sdk.connectKodaXRuntime(options));
 }
 
 export function assertSpaceRuntimeSdkRequiredCapabilities(sdk: {
@@ -1671,17 +1820,22 @@ export function assertSpaceRuntimeSdkRequiredCapabilities(sdk: {
     readonly effectiveConfig?: number;
     readonly liveOutputSegments?: number;
     readonly managedRunDurability?: number;
-    readonly runtimeExitSettlement?: number;
+    readonly productClient?: number;
+    readonly productInputRecovery?: number;
+    readonly productExecutionModeConstraint?: number;
+    readonly productHistoryLocation?: number;
+    readonly productHistoryTurnResolution?: number;
+    readonly sessionDrafts?: number;
     readonly runtimeEventCoalescing?: number;
     readonly runtimeAutoModeGuardrail?: number;
     readonly sandboxRuntime?: number;
-    readonly sessionEventJournal?: number;
+
     readonly sharedSessionSettings?: number;
   };
 }): void {
   const capabilities = sdk.KODAX_RUNTIME_SDK_CAPABILITIES;
   const missing = [
-    ...(capabilities?.actorSettlementConvergence === 2 ? [] : ['actorSettlementConvergence v2']),
+    ...(capabilities?.actorSettlementConvergence === 3 ? [] : ['actorSettlementConvergence v3']),
     ...(capabilities?.conversationHistory === 2 ? [] : ['conversationHistory v2']),
     ...(capabilities?.crashOutcomeModel === 2 ? [] : ['crashOutcomeModel v2']),
     ...(capabilities?.daemonOrphanExit === 1 ? [] : ['daemonOrphanExit v1']),
@@ -1689,11 +1843,20 @@ export function assertSpaceRuntimeSdkRequiredCapabilities(sdk: {
     ...(capabilities?.effectiveConfig === 1 ? [] : ['effectiveConfig v1']),
     ...(capabilities?.liveOutputSegments === 1 ? [] : ['liveOutputSegments v1']),
     ...(capabilities?.managedRunDurability === 1 ? [] : ['managedRunDurability v1']),
-    ...(capabilities?.runtimeExitSettlement === 2 ? [] : ['runtimeExitSettlement v2']),
+    ...(capabilities?.productClient === 1 ? [] : ['productClient v1']),
+    ...(capabilities?.productInputRecovery === 1 ? [] : ['productInputRecovery v1']),
+    ...(capabilities?.productExecutionModeConstraint === 1
+      ? []
+      : ['productExecutionModeConstraint v1']),
+    ...((capabilities?.productHistoryLocation ?? 0) >= 2 ? [] : ['productHistoryLocation v2']),
+    ...((capabilities?.productHistoryTurnResolution ?? 0) >= 2
+      ? []
+      : ['productHistoryTurnResolution v2']),
+    ...(capabilities?.sessionDrafts === 1 ? [] : ['sessionDrafts v1']),
     ...(capabilities?.runtimeEventCoalescing === 1 ? [] : ['runtimeEventCoalescing v1']),
     ...((capabilities?.runtimeAutoModeGuardrail ?? 0) >= 6 ? [] : ['runtimeAutoModeGuardrail v6']),
     ...((capabilities?.sandboxRuntime ?? 0) >= 11 ? [] : ['sandboxRuntime v11']),
-    ...(capabilities?.sessionEventJournal === 1 ? [] : ['sessionEventJournal v1']),
+
     ...((capabilities?.sharedSessionSettings ?? 0) >= 2 ? [] : ['sharedSessionSettings v2']),
   ];
   if (missing.length > 0) {
@@ -1705,17 +1868,17 @@ export function assertSpaceRuntimeSdkRequiredCapabilities(sdk: {
 }
 
 const publishedRuntimeOwnerControl: RuntimeOwnerControl = {
-  async acquireInline(input) {
-    const sdk = await import('@kodax-ai/kodax/runtime');
-    return sdk.acquireKodaXInlineOwner(input);
+  async acquireInline() {
+    throw new Error('This KodaX SDK retired the legacy inline Coder owner. Use the Runtime Host.');
   },
   async getState(input) {
     const sdk = await import('@kodax-ai/kodax/runtime');
-    return sdk.getKodaXRuntimeOwnerState(input);
+    return sdk.getKodaXRuntimeOwnerState({ homeDir: input.homeDir });
   },
-  async enableDaemon(input) {
-    const sdk = await import('@kodax-ai/kodax/runtime');
-    return sdk.enableKodaXDaemonOwner(input);
+  async enableDaemon() {
+    throw new Error(
+      'This KodaX SDK retired manual owner transitions. Restart with the Runtime Host.',
+    );
   },
 };
 
@@ -1797,7 +1960,7 @@ function capabilitiesFor(mode: RuntimeHostMode, state: RuntimeHostState): Runtim
       'runtime.workflows',
       'partial',
       'space-bridge',
-      'Space retains durable lifecycle, immediate stop projection, origin, library, and admin semantics.',
+      'The shared Host owns single-use execution, progress and final Session responses; Space provides the launcher and presentation.',
     ),
     capability(
       'runtime.catalog',
@@ -1805,7 +1968,12 @@ function capabilitiesFor(mode: RuntimeHostMode, state: RuntimeHostState): Runtim
       'space-bridge',
       'Runtime catalog is available, while existing Space provider and command projections remain authoritative.',
     ),
-    capability('runtime.mcp', 'partial', 'space-bridge', 'Space owns server processes and logs.'),
+    capability(
+      'runtime.mcp',
+      'partial',
+      'runtime',
+      'The shared Host owns MCP activation, processes and logs.',
+    ),
     capability(
       'runtime.artifacts',
       'partial',
@@ -1822,13 +1990,13 @@ function capabilitiesFor(mode: RuntimeHostMode, state: RuntimeHostState): Runtim
       'runtime.worker',
       'unavailable',
       'unavailable',
-      'Function-valued Space bindings are inline-only.',
+      'Function-valued Runtime injection is retired; public Host tool leases and Actor services remain available.',
     ),
     capability(
       'runtime.daemon',
       runtimeReady ? 'supported' : 'partial',
       'runtime',
-      'Coder only; Partner remains on its independent inline owner.',
+      'Coder and Partner use the same independent shared Host.',
     ),
   ];
 }
@@ -1848,7 +2016,11 @@ function canonicalRuntimeProjectRoot(projectRoot: string): string {
 
 function assertRuntimeSessionIdentity(
   session: RuntimeSession,
-  expected: { readonly sessionId: string; readonly projectRoot?: string },
+  expected: {
+    readonly sessionId: string;
+    readonly projectRoot?: string;
+    readonly surface?: RuntimeSessionIdentity['surface'];
+  },
 ): void {
   if (session.id !== expected.sessionId) {
     throw new RuntimeSessionIdentityConflictError(
@@ -1856,10 +2028,13 @@ function assertRuntimeSessionIdentity(
       `Runtime returned Session ${session.id}.`,
     );
   }
-  if (session.surface === 'partner' || session.profileId === 'kodax-space.partner') {
+  if (
+    expected.surface !== undefined &&
+    (isPartnerRuntimeSessionIdentity(session) ? 'partner' : 'code') !== expected.surface
+  ) {
     throw new RuntimeSessionIdentityConflictError(
       expected.sessionId,
-      'Partner Sessions must remain on the inline Partner owner.',
+      'Session surface does not match the trusted Space identity.',
     );
   }
   if (expected.projectRoot === undefined) return;
@@ -1899,12 +2074,6 @@ function isSessionSettingsRevisionConflict(error: unknown): boolean {
   return /(?:session settings revision .* stale|revision[_ ]conflict)/i.test(
     error instanceof Error ? error.message : String(error),
   );
-}
-
-function isDaemonStopTransportClosure(error: unknown): boolean {
-  if (isRuntimeDaemonDisconnectFailure(error)) return true;
-  const message = error instanceof Error ? error.message : String(error);
-  return /^Runtime daemon transport (?:closed|disconnected)\.?$/i.test(message.trim());
 }
 
 class RuntimeInitializationAuthorityLostError extends Error {
@@ -1952,15 +2121,70 @@ function isReconnectableInitializationFailure(error: unknown): boolean {
   return error instanceof RuntimeInitializationAuthorityLostError || isReconnectableFailure(error);
 }
 
+function isDaemonEnsureRecoveryFailure(error: unknown): boolean {
+  return (
+    isTransientDaemonHealthFailure(error) ||
+    isRetryableDaemonStartupFailure(error) ||
+    isTransientDaemonConnectFailure(error)
+  );
+}
+
 function isRunRecoveryInitializationFailure(error: unknown): boolean {
-  return isReconnectableInitializationFailure(error) || isTransientDaemonHealthFailure(error);
+  return isReconnectableInitializationFailure(error) || isDaemonEnsureRecoveryFailure(error);
 }
 
 function isReconnectableRunTransportLoss(error: unknown): boolean {
   return isRuntimeDaemonDisconnectFailure(error) && error.reconnectable;
 }
 
+/** SDK rc.6: the daemon failed only this oversized response; the connection stays up. */
+function isResponseTooLarge(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    'code' in error &&
+    error.code === 'response_too_large'
+  );
+}
+
+/**
+ * A Run result too large for one frame settles from the small status instead of awaiting again:
+ * Space reads only the phase and terminal fact. rc.6 rejects just the response
+ * (`response_too_large`); an older Host disconnects the shared transport (`invalid_frame`) and
+ * keeps the result in memory, so awaiting it again would disconnect every reconnect.
+ */
+function settledRunFromStatus(
+  failure: unknown,
+  status: RuntimeRunStatus,
+): RuntimeRunResult | undefined {
+  const oversized =
+    isResponseTooLarge(failure) ||
+    (isRuntimeDaemonDisconnectFailure(failure) && failure.code === 'invalid_frame');
+  if (!oversized || !status.terminal) return;
+  const { runId, sessionId, phase, terminal } = status;
+  return { runId, sessionId, phase, terminal };
+}
+
 export class RuntimeHostAdapter {
+  private readonly productCredentialLeases = new Map<
+    string,
+    Promise<{
+      readonly id: string;
+      readonly broker: RuntimeScopedCredentialBroker;
+      readonly providers: readonly string[];
+    }>
+  >();
+  private productRuntimeId: string | undefined;
+  private productClientInstanceId: string | undefined;
+  private readonly inputAuthorizationStore: RuntimeInputAuthorizationStore;
+  private readonly productRunAuthorizations = new Map<
+    string,
+    Awaited<ReturnType<KodaXClientHostAuthorization>>
+  >();
+  private workflowConcurrency:
+    | { readonly runtimeId: string; readonly maxConcurrency: number }
+    | undefined;
+  private readonly productLeaseAttachments = new WeakMap<object, Set<string>>();
   private mode: RuntimeHostMode;
   private readonly profileRoot: string;
   private readonly runtimeHomeDir: string | undefined;
@@ -1970,10 +2194,10 @@ export class RuntimeHostAdapter {
   private readonly projectionController: RuntimeProjectionController;
   private readonly push: RuntimeProjectionPush;
   private readonly credentialResolver: RuntimeProviderCredentialResolver;
+  private readonly unsubscribeCredentialInvalidation: () => void;
   private readonly credentialProvidersResolver: () => Promise<readonly string[]>;
   private readonly ownerControl: RuntimeOwnerControl;
   private readonly idleDaemonStop: () => Promise<SafeDaemonStopResult>;
-  private readonly daemonShutdownVerifier: DaemonShutdownVerifier;
   private readonly runtimeExitSettler: RuntimeExitSettler | undefined;
   private readonly integrationHealthPollMs: number;
   private readonly startupTimingFactory: RuntimeStartupTimingFactory;
@@ -1981,29 +2205,49 @@ export class RuntimeHostAdapter {
   private runtime: KodaXDaemonRuntime | null = null;
   private closingRuntime: KodaXDaemonRuntime | null = null;
   private initializePromise: Promise<void> | null = null;
+  private startupAbort: AbortController | undefined;
+  private startupPausedForExit = false;
+  private startupAttempt = 0;
   private closePromise: Promise<void> | null = null;
   private lastError: string | undefined;
   private startupOwnerPolicyFailure: string | undefined;
   private runtimeReadyRevision = 0;
   private readonly runtimeReadyObservers = new Set<(revision: number) => void>();
-  /** Stable daemon principal derived from Space's authenticated instanceId. */
-  private runtimePrincipalId: string | undefined;
+  private clientExitSettlement: Promise<RuntimeExitSettlement> | undefined;
+  private startupExitSettlement: Promise<RuntimeExitSettlement> | undefined;
   /** Exact Run identities accepted through this Space process, retained for child-workflow provenance. */
   private readonly spaceOwnedRunIds = new Set<string>();
   /** Exact Runtime Agent turn identities started through this Space process. */
   private readonly spaceOwnedAgentTurns = new Set<string>();
   private readonly activeRuns = new Map<string, string>();
   private readonly observations = new Map<string, RuntimeSessionObservationState>();
+  private readonly productViews = new Map<string, SessionProductView>();
+  private readonly childAgentLive = new Map<string, AgentChildLiveT[]>();
+  private readonly childAgentLiveTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  private foregroundObservationSessionId: string | undefined;
+  private foregroundObservationRequest = 0;
+  private readonly queueRebindAttempts = new WeakMap<RuntimeSessionObservationState, Set<string>>();
+  private readonly queueRebindTasks = new Map<
+    string,
+    {
+      readonly runtime: KodaXDaemonRuntime;
+      readonly state: RuntimeSessionObservationState;
+      dirty: boolean;
+      task: Promise<void>;
+    }
+  >();
+  private readonly confirmedPromotedViews = new WeakMap<KodaXDaemonRuntime, Set<string>>();
   private readonly observationPromises = new Map<string, Promise<void>>();
   private readonly observationOpenQueues = new WeakMap<KodaXDaemonRuntime, Promise<void>>();
-  private readonly persistedOwnershipTokens = new Map<string, string>();
-  /** Exact out-of-page Run generations whose persisted Session was verified as Coder. */
-  private readonly verifiedOutOfPageCoderRuns = new Map<string, ReadonlySet<string>>();
+  private readonly persistedIdentityTokens = new Map<string, string>();
+  private readonly sessionSurfaces = new Map<string, RuntimeSessionIdentity['surface']>();
+  /** Exact out-of-page Run generations whose persisted Session was verified for its trusted product surface. */
+  private readonly verifiedOutOfPageSessionRuns = new Map<string, ReadonlySet<string>>();
   /** Exact out-of-page Run generations rejected by an authoritative Partner identity. */
-  private readonly rejectedOutOfPagePartnerRuns = new Map<string, ReadonlySet<string>>();
-  private readonly outOfPageCoderVerificationWarnings = new Set<string>();
+  private readonly rejectedOutOfPageSessionRuns = new Map<string, ReadonlySet<string>>();
+  private readonly outOfPageVerificationWarnings = new Set<string>();
   /** Recent Coder membership plus independently verified out-of-page active Run Sessions. */
-  private runtimeCoderSessionIds = new Set<string>();
+  private runtimeSessionIds = new Set<string>();
   private readonly liveProjectionRevisions = new Map<
     string,
     { readonly runtimeId: string; readonly revision: number }
@@ -2013,6 +2257,8 @@ export class RuntimeHostAdapter {
     string,
     { readonly identityKey: string; readonly promise: Promise<boolean> }
   >();
+  /** Only explicit draft admissions can skip persisted history before their first saved input. */
+  private readonly unsentDrafts = new Map<string, string>();
   /** One immutable full-history materialization per Session at a time; never a stale result cache. */
   private readonly transcriptPromises = new Map<
     string,
@@ -2025,6 +2271,9 @@ export class RuntimeHostAdapter {
   >();
   private readonly transcriptGenerations = new Map<string, number>();
   private readonly desiredObservations = new Set<string>();
+  /** Keep the live observer through authorization and the owner's admission ACK. */
+  private readonly pendingRunAdmissionsBySession = new Map<string, number>();
+  private readonly acceptedInputObservationDemands = new Map<string, Map<string, string>>();
   /** Context compactions can outlive an individual Run terminal event. */
   private readonly activeCompactionsBySession = new Map<string, Set<string>>();
   /** Space-issued compact() calls whose command promise has not settled on this connection. */
@@ -2051,7 +2300,6 @@ export class RuntimeHostAdapter {
   private readonly compactionProjectionTasks = new Map<string, Promise<void>>();
   /** Next canonical user ordinal, but only for root turns observed from turn.started. */
   private readonly nextUserOrdinalByTurnId = new Map<string, number>();
-  private readonly terminalSidecarBlockRuns = new Map<string, string>();
   private readonly continuationCredentialLeases = new Map<string, string>();
   private readonly credentialLeases = new Map<string, SpaceCredentialLeaseBinding>();
   private readonly continuationPrompts = new Map<
@@ -2067,10 +2315,17 @@ export class RuntimeHostAdapter {
   >();
   private hostToolLeaseId: string | undefined;
   private readonly hostToolLeaseIds = new Set<string>();
+  private readonly hostToolAttachments = new WeakMap<
+    KodaXDaemonRuntime['hostTools'],
+    Set<string>
+  >();
   private connectionSubscription: RuntimeSubscription | undefined;
   private workflowSubscription: RuntimeSubscription | undefined;
+  private workflowRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private workflowWatchGeneration = 0;
+  private workflowEventRevision = 0;
+  private workflowRetryAttempt = 0;
   private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
-  private reconnectMustContinue = false;
   private readonly runRecoveryWaiters = new Set<{
     readonly resolve: () => void;
     readonly reject: (error: Error) => void;
@@ -2082,6 +2337,10 @@ export class RuntimeHostAdapter {
   private integrationHealthPollWarningShown = false;
   private profileRefreshFailureWarningShown = false;
   private reconnectAttempt = 0;
+  private consecutiveStartupFailures = 0;
+  /** Fast retries used up: UI shows the failure and Retry; only the slow timer keeps trying. */
+  private startupRetryExhausted = false;
+  private slowRetryBaseMs = 30_000;
   private readonly runtimeEventParser?: RuntimeEventParser;
   private inlineOwner: RuntimeInlineOwnerHandle | undefined;
   /**
@@ -2095,7 +2354,7 @@ export class RuntimeHostAdapter {
 
   constructor(options: RuntimeHostAdapterOptions = {}) {
     this.mode = options.mode ?? resolveRuntimeHostMode(process.env.KODAX_SPACE_RUNTIME_HOST);
-    this.profileRoot = path.resolve(options.profileRoot ?? getKodaxRuntimeDir());
+    this.profileRoot = path.resolve(options.profileRoot ?? getKodaxDir());
     this.runtimeHomeDir =
       options.runtimeHomeDir === undefined ? undefined : path.resolve(options.runtimeHomeDir);
     this.autoModeDefaultsResolver = options.autoModeDefaultsResolver ?? loadKodaxAutoModeDefaults;
@@ -2105,29 +2364,32 @@ export class RuntimeHostAdapter {
       new RuntimeClientIdentityStore(
         path.join(this.profileRoot, 'space', 'runtime-client-identity.json'),
       );
+    this.inputAuthorizationStore =
+      options.inputAuthorizationStore ??
+      new RuntimeInputAuthorizationStore(
+        options.runtimeFactory
+          ? undefined
+          : path.join(this.profileRoot, 'space', 'input-authorizations'),
+      );
     this.projectionController = options.projectionController ?? createPendingSdkRuntimeProjection();
     this.push = options.push ?? (() => undefined);
     this.runtimeEventParser = options.runtimeEventParser;
     this.ownerControl = options.ownerControl ?? publishedRuntimeOwnerControl;
     this.idleDaemonStop = options.idleDaemonStop ?? (() => stopCoderDaemonWhenSafe());
-    const legacyProcessExitWaiter = options.daemonProcessExitWaiter;
-    this.daemonShutdownVerifier =
-      options.daemonShutdownVerifier ??
-      (legacyProcessExitWaiter === undefined
-        ? verifyPublishedDaemonShutdown
-        : async (input) =>
-            (await legacyProcessExitWaiter(input.owner.pid, input.timeoutMs))
-              ? { status: 'succeeded' as const }
-              : { status: 'unverified' as const, reason: 'daemon_active' as const });
     this.runtimeExitSettler =
       options.runtimeExitSettler === undefined
-        ? settlePublishedRuntimeExit
+        ? (input) => this.settlePublishedRuntimeExit(input)
         : (options.runtimeExitSettler ?? undefined);
     this.integrationHealthPollMs =
       options.integrationHealthPollMs ?? (options.runtimeFactory === undefined ? 2_000 : 0);
     this.startupTimingFactory =
-      options.startupTimingFactory ?? ((scope) => createRuntimeStartupTiming(scope));
+      options.startupTimingFactory ??
+      ((scope) => createRuntimeStartupTiming(scope, { reportSlowOrFailed: true }));
     this.credentialResolver = options.credentialResolver ?? readProviderCredential;
+    this.unsubscribeCredentialInvalidation =
+      this.credentialResolver === readProviderCredential
+        ? onProviderCredentialInvalidation((provider) => this.invalidateProviderLeases(provider))
+        : () => undefined;
     this.credentialProvidersResolver =
       options.credentialProvidersResolver ??
       (options.credentialResolver ? async () => [] : listKnownProviderIds);
@@ -2154,6 +2416,8 @@ export class RuntimeHostAdapter {
     if (this.state !== 'uninitialized' || this.initializePromise !== null) {
       throw new Error('Coder owner policy can only be reconciled before initialization.');
     }
+    // The SDK launcher owns the one-way historical owner migration. Space never rewrites policy.
+    if (this.ownerControl === publishedRuntimeOwnerControl) return;
     const timing = this.startupTimingFactory('runtime-owner-policy');
     timing.mark('reconcile', 'start', { selectedHost: this.mode });
     if (this.mode !== 'runtime') {
@@ -2263,9 +2527,8 @@ export class RuntimeHostAdapter {
     autoStart: boolean,
   ): SpaceRuntimeConnectOptions {
     return {
-      profile: 'coder',
       autoStart,
-      daemonOrphanExitMs: 30_000,
+      ...(autoStart ? { daemonLifecycle: 'interactive' as const } : {}),
       ...(this.runtimeHomeDir !== undefined ? { homeDir: this.runtimeHomeDir } : {}),
       sessionsDir: path.join(this.profileRoot, 'sessions'),
       clientInfo: {
@@ -2279,7 +2542,6 @@ export class RuntimeHostAdapter {
         richEvents: true,
         permissionPrompts: true,
         contextDiagnostics: true,
-        operationDeduplication: true,
       },
       requirements: {
         externalAgents: true,
@@ -2288,13 +2550,14 @@ export class RuntimeHostAdapter {
         learningCenter: 1,
         skillLearningLoop: 1,
         a2aConfigReconciler: 1,
-        operationDeduplication: 1,
+
         sessionObservation: 1,
         afterTurnInput: 1,
         interruptInput: 1,
         askUserTransport: 1,
         permissionCas: 1,
         providerCredentialBroker: 2,
+        providerCredentialConnectionBinding: 1,
         effectiveConfig: 1,
         runBoundHostTools: 2,
         coderOwnerFencing: 1,
@@ -2312,12 +2575,23 @@ export class RuntimeHostAdapter {
         sharedSessionSettings: 2,
         durableRecoveryQueries: 1,
         daemonManagement: 1,
-        daemonOrphanExit: 1,
         managedRunDurability: 1,
-        actorSettlementConvergence: 2,
+        actorSettlementConvergence: 3,
         runtimeEventCoalescing: 1,
         sandboxRuntime: 11,
-        sessionEventJournal: 1,
+        productClient: 1,
+        productInputRecovery: 1,
+        productExecutionModeConstraint: 1,
+        sessionDrafts: 1,
+        productExecutionAuthorization: 2,
+        productExecutionBinding: 1,
+        sessionPromotion: 1,
+        productActorAuthorization: 1,
+        productHistoryBoundaries: 1,
+        productHistoryLocation: 2,
+        productHistoryTurnResolution: 2,
+        productExitControl: 1,
+        productExecutionFacts: 1,
         liveOutputSegments: 1,
         integrationConfigResilience: 1,
         runtimeAutoModeGuardrail: 6,
@@ -2325,7 +2599,22 @@ export class RuntimeHostAdapter {
     };
   }
 
-  initialize(clientVersion?: string): Promise<void> {
+  requestStartupRetry(): void {
+    if (this.state === 'closed' || this.startupPausedForExit || this.rollbackInProgress) {
+      throw new Error('Runtime startup is unavailable during shutdown or owner transition.');
+    }
+    if (this.initializePromise !== null || this.state === 'ready') return;
+    this.startupRetryExhausted = false;
+    this.consecutiveStartupFailures = 0;
+    this.reconnectAttempt = 0;
+    if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    // initialize records the complete failure and publishes availability; IPC
+    // acknowledges admission immediately rather than waiting on a slow launch.
+    void this.initialize(undefined, true).catch(() => undefined);
+  }
+
+  initialize(clientVersion?: string, autoStart = true, slowRetry = false): Promise<void> {
     const requestedClientVersion = clientVersion?.trim();
     if (requestedClientVersion) this.clientVersion = requestedClientVersion;
     if (this.rollbackInProgress) {
@@ -2345,24 +2634,74 @@ export class RuntimeHostAdapter {
     }
     if (this.state === 'ready') return Promise.resolve();
     if (this.state === 'closed') return Promise.reject(new Error('Runtime host is closed'));
+    // Foreground callers must not spawn startups past the fast retries; only the slow timer may.
+    if (this.startupRetryExhausted && !slowRetry)
+      return Promise.reject(
+        new Error('Automatic startup retries paused; use Retry startup to try again.'),
+      );
+    if (this.startupPausedForExit && this.initializePromise === null) {
+      return Promise.reject(new Error('Runtime startup is paused for complete exit.'));
+    }
     if (this.initializePromise !== null) return this.initializePromise;
     this.state = 'initializing';
+    const startupAbort = new AbortController();
+    this.startupAbort = startupAbort;
+    const startupAttempt = ++this.startupAttempt;
     const version = this.clientVersion;
     let pendingRuntime: KodaXDaemonRuntime | null = null;
     let attachedHostToolLeaseId: string | undefined;
     const timing = this.startupTimingFactory('runtime-host-initialize');
+    const launcherProgress: Array<{
+      stage: ClientStartupProgress['stage'];
+      reason?: string;
+      phase?: string;
+      changedAt: number;
+    }> = [];
     let activeStage = 'identity_open';
     timing.mark('initialize', 'start', { selectedHost: this.mode });
-    this.initializePromise = this.identityStore
-      .openInstance({ name: 'kodax-space', title: 'KodaX Space', version })
+    this.initializePromise = (
+      this.runtimeFactory === createPublishedRuntime
+        ? import('../providers/provider-storage.js').then((module) =>
+            module.initializeProviderCredentialStorage(),
+          )
+        : Promise.resolve()
+    )
+      .then(() =>
+        this.identityStore.openInstance({ name: 'kodax-space', title: 'KodaX Space', version }),
+      )
       .then(async (identity) => {
+        startupAbort.signal.throwIfAborted();
+        this.productClientInstanceId = identity.instanceId;
         timing.mark(activeStage, 'complete');
-        // The daemon authenticates valid instanceId values as principalId and
-        // copies that principal onto every Run origin.
-        this.runtimePrincipalId = identity.instanceId;
         activeStage = 'runtime_factory_connect';
-        const runtime = await this.runtimeFactory(this.createRuntimeConnectOptions(identity, true));
-        timing.mark(activeStage, 'complete', runtimeIdentityTimingData(runtime.identity));
+        const runtime = await this.runtimeFactory({
+          ...this.createRuntimeConnectOptions(identity, autoStart),
+          daemonStartupSignal: startupAbort.signal,
+          onStartupProgress: (progress) => {
+            if (this.startupAttempt !== startupAttempt || this.state !== 'initializing') return;
+            const reason = progress.stage === 'waiting' ? progress.reason : undefined;
+            const phase = progress.stage === 'initializing' ? progress.phase : undefined;
+            const last = launcherProgress.at(-1);
+            if (
+              last?.stage !== progress.stage ||
+              last?.reason !== reason ||
+              last?.phase !== phase
+            ) {
+              if (launcherProgress.length === 16) launcherProgress.shift();
+              launcherProgress.push({
+                stage: progress.stage,
+                ...(reason ? { reason } : {}),
+                ...(phase ? { phase } : {}),
+                changedAt: Date.now(),
+              });
+            }
+            this.publishStartupProgress(progress, autoStart ? 'connecting' : 'reconnecting');
+          },
+        });
+        timing.mark(activeStage, 'complete', {
+          ...runtimeIdentityTimingData(runtime.identity),
+          ...(launcherProgress.length > 0 ? { launcherProgress } : {}),
+        });
         pendingRuntime = runtime;
         return runtime;
       })
@@ -2381,6 +2720,12 @@ export class RuntimeHostAdapter {
         activeStage = 'capability_validation';
         assertSpaceDaemonRequiredCapabilities(runtime);
         this.assertRequiredScopes(runtime);
+        if (this.productRuntimeId !== runtime.identity.runtimeId) {
+          this.productCredentialLeases.clear();
+          this.productRunAuthorizations.clear();
+          this.productRuntimeId = runtime.identity.runtimeId;
+          this.hostToolLeaseId = undefined;
+        }
         timing.mark(activeStage, 'complete');
         activeStage = 'host_tools_module_import';
         const { registerSpaceHostTools } = await import('./runtime/space-host-tools.js');
@@ -2407,6 +2752,7 @@ export class RuntimeHostAdapter {
         }
         this.hostToolLeaseId = hostToolLease.id;
         this.hostToolLeaseIds.add(hostToolLease.id);
+        this.hostToolAttachments.set(runtime.hostTools, new Set([hostToolLease.id]));
         this.runtime = runtime;
         this.integrationHealth = undefined;
         this.integrationHealthFingerprint = '';
@@ -2433,30 +2779,20 @@ export class RuntimeHostAdapter {
         timing.mark(activeStage, 'complete');
         this.workflowSubscription?.close();
         activeStage = 'workflow_subscription_ready';
-        this.workflowSubscription = runtime.workflows.subscribe({}, (event) => {
-          const snapshot = projectRuntimeWorkflow(event.snapshot);
-          if (!snapshot) {
-            console.warn('[runtime] ignored malformed workflow snapshot from Coder daemon');
-            return;
-          }
-          const { sessionId, surface, projectRoot, ...processSnapshot } = snapshot;
-          const message = 'message' in event ? event.message : undefined;
-          this.push('workflow.event', {
-            type: event.type,
-            snapshot: processSnapshot,
-            ...(message !== undefined ? { message: message.slice(0, 8_192) } : {}),
-            ...(sessionId !== undefined ? { sessionId } : {}),
-            ...(surface !== undefined ? { surface } : {}),
-            ...(projectRoot !== undefined ? { projectRoot } : {}),
-          });
-        });
-        await this.workflowSubscription.ready;
+        await this.openWorkflowObservation(runtime);
         timing.mark(activeStage, 'complete');
         this.state = 'ready';
+        const workflowGeneration = this.workflowWatchGeneration;
+        void this.synchronizeWorkflowObservation(runtime, workflowGeneration).catch((error) => {
+          if (this.workflowWatchGeneration === workflowGeneration)
+            this.retryWorkflowObservation(runtime, error);
+        });
         this.lastError = undefined;
         if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
         this.reconnectTimer = undefined;
         this.reconnectAttempt = 0;
+        this.consecutiveStartupFailures = 0;
+        this.startupRetryExhausted = false;
         activeStage = 'credential_leases_resume';
         const credentialLeaseCount = this.credentialLeases.size;
         timing.mark(activeStage, 'complete', {
@@ -2481,6 +2817,12 @@ export class RuntimeHostAdapter {
         }
         pendingRuntime = null;
         this.resumeKnownCredentialLeases(runtime);
+        void this.resumeProductCredentialLeases(runtime).catch((error: unknown) => {
+          console.warn(
+            '[runtime] product credential lease recovery failed:',
+            sanitizeDiagnosticError(error),
+          );
+        });
         void this.restoreDesiredObservations(runtime);
         timing.mark('initialize', 'complete', runtimeIdentityTimingData(runtime.identity));
         this.initializePromise = null;
@@ -2494,11 +2836,13 @@ export class RuntimeHostAdapter {
             // Runtime attachment by throwing from its observer.
           }
         }
-        this.reconnectMustContinue = false;
         this.resolveRunRecoveryWaiters();
       })
       .catch(async (error: unknown) => {
-        timing.mark(activeStage, 'failed', runtimeStartupFailureData(error));
+        timing.mark(activeStage, startupAbort.signal.aborted ? 'skipped' : 'failed', {
+          ...runtimeStartupFailureData(error),
+          ...(launcherProgress.length > 0 ? { launcherProgress } : {}),
+        });
         if (error instanceof RuntimeInitializationAuthorityLostError) {
           pendingRuntime = null;
           this.initializePromise = null;
@@ -2523,19 +2867,29 @@ export class RuntimeHostAdapter {
         this.initializePromise = null;
         if (this.state === 'closed') throw error;
         this.lastError = runtimeInitializationDiagnostic(error);
-        const retryableHealthFailure = isTransientDaemonHealthFailure(error);
-        this.state = 'failed';
+        const retryableFailure = isRunRecoveryInitializationFailure(error);
+        if (!startupAbort.signal.aborted && isRetryableDaemonStartupFailure(error)) {
+          this.consecutiveStartupFailures += 1;
+          this.startupRetryExhausted = this.consecutiveStartupFailures >= 3;
+        }
+        this.state = startupAbort.signal.aborted ? 'uninitialized' : 'failed';
         this.publishUnavailable(
-          retryableHealthFailure ? 'reconnecting' : 'incompatible',
+          this.startupRetryExhausted
+            ? 'disconnected'
+            : retryableFailure || startupAbort.signal.aborted
+              ? 'reconnecting'
+              : 'incompatible',
           this.lastError,
         );
-        // The SDK deliberately refuses to start a competing daemon while a
-        // previous owner's health record is still within its safety window.
-        // That condition can clear without user action, so keep probing through
-        // the existing bounded backoff instead of leaving Coder permanently in
-        // a failed state until the first send happens to retry initialize().
-        if (retryableHealthFailure) this.scheduleReconnect(true);
+        // Restart authority stays in the SDK. Retry transient attach/startup failures
+        // with startup enabled when a missing or retiring Host may need replacement.
+        if (retryableFailure || startupAbort.signal.aborted)
+          this.scheduleReconnect(autoStart || isDaemonEnsureRecoveryFailure(error));
+        if (this.startupRetryExhausted) this.rejectRunRecoveryWaiters(error);
         throw error;
+      })
+      .finally(() => {
+        if (this.startupAbort === startupAbort) this.startupAbort = undefined;
       });
     return this.initializePromise;
   }
@@ -2639,8 +2993,12 @@ export class RuntimeHostAdapter {
     if (this.state === 'closed' || this.runtime !== attached) return;
     const initializationInProgress = this.initializePromise !== null;
     this.stopIntegrationHealthPolling();
+    if (this.runtime) this.productBindingLeases.delete(this.runtime.executionBindings);
     this.connectionSubscription?.close();
     this.connectionSubscription = undefined;
+    this.workflowWatchGeneration++;
+    if (this.workflowRetryTimer) clearTimeout(this.workflowRetryTimer);
+    this.workflowRetryTimer = undefined;
     this.workflowSubscription?.close();
     this.workflowSubscription = undefined;
     this.lastError = sanitizeDiagnosticError(error);
@@ -2652,10 +3010,10 @@ export class RuntimeHostAdapter {
     this.conversationPromises.clear();
     this.transcriptGenerations.clear();
     this.runtimeProfileSnapshotPromise = null;
-    this.runtimeCoderSessionIds.clear();
-    this.verifiedOutOfPageCoderRuns.clear();
-    this.rejectedOutOfPagePartnerRuns.clear();
-    this.outOfPageCoderVerificationWarnings.clear();
+    this.runtimeSessionIds.clear();
+    this.verifiedOutOfPageSessionRuns.clear();
+    this.rejectedOutOfPageSessionRuns.clear();
+    this.outOfPageVerificationWarnings.clear();
     this.integrationHealth = undefined;
     this.integrationHealthFingerprint = '';
     this.stopAllActorObservations();
@@ -2696,39 +3054,45 @@ export class RuntimeHostAdapter {
     }
   }
 
-  private scheduleReconnect(retryOnlyTransientHealthFailure = false): void {
-    if (this.state === 'closed' || this.rollbackInProgress) return;
-    if (!retryOnlyTransientHealthFailure) this.reconnectMustContinue = true;
+  private scheduleReconnect(ensureHost = false): void {
+    if (this.state === 'closed' || this.rollbackInProgress || this.startupPausedForExit) return;
     if (this.reconnectTimer) return;
-    const delay = Math.min(30_000, 1_000 * 2 ** Math.min(this.reconnectAttempt, 5));
+    // 30 s, 1 min, 2 min, 4 min, then every 5 min once the fast retries are exhausted.
+    const delay = this.startupRetryExhausted
+      ? Math.min(
+          300_000,
+          this.slowRetryBaseMs * 2 ** Math.min(Math.max(0, this.consecutiveStartupFailures - 3), 4),
+        )
+      : Math.min(30_000, 1_000 * 2 ** Math.min(this.reconnectAttempt, 5));
     this.reconnectTimer = setTimeout(() => {
       if (this.state === 'closed') {
         this.reconnectTimer = undefined;
-        this.reconnectMustContinue = false;
         return;
       }
-      void this.initialize()
+      void this.initialize(undefined, ensureHost, true)
         .then(() => {
           this.reconnectTimer = undefined;
           this.reconnectAttempt = 0;
-          this.reconnectMustContinue = false;
         })
         .catch((error: unknown) => {
           // Keep the timer registered until initialize() settles. Its own error
           // path may observe the same transient health failure and request a
           // retry; retaining this handle prevents two retry chains from racing.
           this.reconnectTimer = undefined;
+          if (this.state === 'closed' || this.rollbackInProgress) return;
           this.reconnectAttempt += 1;
           if (!isRunRecoveryInitializationFailure(error)) {
             this.rejectRunRecoveryWaiters(error);
-          }
-          if (!this.reconnectMustContinue) {
-            if (!isTransientDaemonHealthFailure(error)) return;
-            this.scheduleReconnect(true);
             return;
           }
-          this.publishUnavailable('disconnected', sanitizeDiagnosticError(error));
-          this.scheduleReconnect();
+          // Exhausted: initialize() already published `disconnected`; keep it.
+          if (!this.startupRetryExhausted) {
+            this.publishUnavailable(
+              'reconnecting',
+              this.lastError ?? sanitizeDiagnosticError(error),
+            );
+          }
+          this.scheduleReconnect(ensureHost || isDaemonEnsureRecoveryFailure(error));
         });
     }, delay);
     // An admitted Run waiting for recovery is real pending work: its reconnect
@@ -2736,12 +3100,12 @@ export class RuntimeHostAdapter {
     if (this.runRecoveryWaiters.size === 0) this.reconnectTimer.unref?.();
   }
 
-  private async requireRuntime(): Promise<KodaXDaemonRuntime> {
+  private async requireRuntime(autoStart = true): Promise<KodaXDaemonRuntime> {
     if (this.mode !== 'runtime') throw new Error('Runtime host is disabled by the legacy selector');
     if (this.rollbackInProgress) {
       throw new Error('Coder owner transition is in progress; Runtime operations are blocked.');
     }
-    await this.initialize();
+    await this.initialize(undefined, autoStart);
     if (this.rollbackInProgress) {
       throw new Error('Coder owner transition is in progress; Runtime operations are blocked.');
     }
@@ -2816,9 +3180,14 @@ export class RuntimeHostAdapter {
         available: available('runtimeEventCoalescing'),
       },
       {
-        id: 'runtime.events.sessionJournal',
-        version: version('sessionEventJournal'),
-        available: available('sessionEventJournal'),
+        id: 'runtime.statistics',
+        version: version('productExecutionFacts'),
+        available: available('productExecutionFacts'),
+      },
+      {
+        id: 'runtime.product.historyBoundaries',
+        version: version('productHistoryBoundaries'),
+        available: available('productHistoryBoundaries'),
       },
       {
         id: 'runtime.live.outputSegments',
@@ -2984,21 +3353,24 @@ export class RuntimeHostAdapter {
         'Coder daemon status runtimeId does not match the attached Runtime identity.',
       );
     }
-    const verifiedOutOfPageCoderSessionIds = await this.verifyOutOfPageCoderSessions(
-      runtime,
-      status,
-    );
+    for (const session of status.sessions) {
+      if (!this.sessionSurfaces.has(session.id))
+        this.sessionSurfaces.set(
+          session.id,
+          isPartnerRuntimeSessionIdentity(session) ? 'partner' : 'code',
+        );
+    }
+    const verifiedOutOfPageSessionIds = await this.verifyOutOfPageSessions(runtime, status);
     if (this.runtime !== runtime || this.state !== 'ready') return;
-    this.runtimeCoderSessionIds = new Set(
-      coderRuntimeSessionIds(status, verifiedOutOfPageCoderSessionIds),
-    );
+    this.runtimeSessionIds = new Set(runtimeSessionIds(status, verifiedOutOfPageSessionIds));
     this.profileRevision = Math.max(
       this.profileRevision + 1,
       previousProfile.projectionRevision + 1,
     );
     const projected = projectRuntimeProfile({
       status,
-      verifiedOutOfPageCoderSessionIds,
+      verifiedOutOfPageSessionIds,
+      sessionSurfaces: this.sessionSurfaces,
       userInputs,
       cursor,
       projectionRevision: this.profileRevision,
@@ -3020,20 +3392,20 @@ export class RuntimeHostAdapter {
     this.push('runtime.profileChanged', profile);
   }
 
-  private async verifyOutOfPageCoderSessions(
+  private async verifyOutOfPageSessions(
     runtime: KodaXDaemonRuntime,
     status: RuntimeStatusSnapshot,
   ): Promise<ReadonlySet<string>> {
     const liveRunIdsBySession = outOfPageLiveRunIdsBySession(status);
-    for (const sessionId of this.verifiedOutOfPageCoderRuns.keys()) {
-      if (!liveRunIdsBySession.has(sessionId)) this.verifiedOutOfPageCoderRuns.delete(sessionId);
+    for (const sessionId of this.verifiedOutOfPageSessionRuns.keys()) {
+      if (!liveRunIdsBySession.has(sessionId)) this.verifiedOutOfPageSessionRuns.delete(sessionId);
     }
-    for (const sessionId of this.rejectedOutOfPagePartnerRuns.keys()) {
-      if (!liveRunIdsBySession.has(sessionId)) this.rejectedOutOfPagePartnerRuns.delete(sessionId);
+    for (const sessionId of this.rejectedOutOfPageSessionRuns.keys()) {
+      if (!liveRunIdsBySession.has(sessionId)) this.rejectedOutOfPageSessionRuns.delete(sessionId);
     }
     const unresolved = [...liveRunIdsBySession].filter(([sessionId, runIds]) => {
-      const verified = this.verifiedOutOfPageCoderRuns.get(sessionId);
-      const rejected = this.rejectedOutOfPagePartnerRuns.get(sessionId);
+      const verified = this.verifiedOutOfPageSessionRuns.get(sessionId);
+      const rejected = this.rejectedOutOfPageSessionRuns.get(sessionId);
       return [verified, rejected].every(
         (known) => known === undefined || [...runIds].some((runId) => !known.has(runId)),
       );
@@ -3041,21 +3413,21 @@ export class RuntimeHostAdapter {
     if (unresolved.length > 0) await preparePersistedSessionFreshnessTracking();
     await Promise.all(
       unresolved.map(([sessionId, runIds]) =>
-        this.verifyOutOfPageCoderSession(runtime, sessionId, runIds),
+        this.verifyOutOfPageSession(runtime, sessionId, runIds),
       ),
     );
     if (this.runtime !== runtime || this.state !== 'ready') return new Set();
     return new Set(
       [...liveRunIdsBySession]
         .filter(([sessionId, runIds]) => {
-          const verified = this.verifiedOutOfPageCoderRuns.get(sessionId);
+          const verified = this.verifiedOutOfPageSessionRuns.get(sessionId);
           return verified !== undefined && [...runIds].every((runId) => verified.has(runId));
         })
         .map(([sessionId]) => sessionId),
     );
   }
 
-  private async verifyOutOfPageCoderSession(
+  private async verifyOutOfPageSession(
     runtime: KodaXDaemonRuntime,
     sessionId: string,
     runIds: ReadonlySet<string>,
@@ -3064,26 +3436,34 @@ export class RuntimeHostAdapter {
       const persisted = await loadPersistedSessionFresh(sessionId);
       if (this.runtime !== runtime || this.state !== 'ready') return;
       if (persisted === null) {
-        this.verifiedOutOfPageCoderRuns.delete(sessionId);
+        this.verifiedOutOfPageSessionRuns.delete(sessionId);
         return;
       }
-      if (isPartnerRuntimeSessionIdentity(persisted)) {
-        this.verifiedOutOfPageCoderRuns.delete(sessionId);
-        this.rejectedOutOfPagePartnerRuns.set(sessionId, new Set(runIds));
-        this.outOfPageCoderVerificationWarnings.delete(sessionId);
+      if (
+        (isPartnerRuntimeSessionIdentity(persisted) ? 'partner' : 'code') !==
+        (this.sessionSurfaces.get(sessionId) ??
+          (isPartnerRuntimeSessionIdentity(persisted) ? 'partner' : 'code'))
+      ) {
+        this.rejectedOutOfPageSessionRuns.set(sessionId, new Set(runIds));
+        this.verifiedOutOfPageSessionRuns.delete(sessionId);
         return;
       }
-      this.verifiedOutOfPageCoderRuns.set(sessionId, new Set(runIds));
-      this.rejectedOutOfPagePartnerRuns.delete(sessionId);
-      this.outOfPageCoderVerificationWarnings.delete(sessionId);
+      if (!this.sessionSurfaces.has(sessionId))
+        this.sessionSurfaces.set(
+          sessionId,
+          isPartnerRuntimeSessionIdentity(persisted) ? 'partner' : 'code',
+        );
+      this.verifiedOutOfPageSessionRuns.set(sessionId, new Set(runIds));
+      this.rejectedOutOfPageSessionRuns.delete(sessionId);
+      this.outOfPageVerificationWarnings.delete(sessionId);
     } catch (error: unknown) {
-      this.verifiedOutOfPageCoderRuns.delete(sessionId);
-      this.rejectedOutOfPagePartnerRuns.delete(sessionId);
-      if (this.outOfPageCoderVerificationWarnings.has(sessionId)) return;
+      this.verifiedOutOfPageSessionRuns.delete(sessionId);
+      this.rejectedOutOfPageSessionRuns.delete(sessionId);
+      if (this.outOfPageVerificationWarnings.has(sessionId)) return;
       console.warn(
         `[runtime] could not verify out-of-page Coder identity for ${sessionId}: ${sanitizeDiagnosticError(error)}`,
       );
-      this.outOfPageCoderVerificationWarnings.add(sessionId);
+      this.outOfPageVerificationWarnings.add(sessionId);
     }
   }
 
@@ -3161,15 +3541,16 @@ export class RuntimeHostAdapter {
     if (this.integrationHealthPollMs <= 0) return;
     const scheduleNext = (): void => {
       if (this.state !== 'ready' || this.runtime !== runtime || this.rollbackInProgress) return;
+      if (!supportsIntegrationHealthQuery(runtime)) return;
       this.integrationHealthPollTimer = setTimeout(() => {
         this.integrationHealthPollTimer = undefined;
         void this.pollIntegrationHealth(runtime).finally(scheduleNext);
       }, this.integrationHealthPollMs);
       this.integrationHealthPollTimer.unref?.();
     };
-    // Management inspection is auxiliary and may need a stable daemon-wide revision. Run it in
-    // its own background lane so a conflict or long read cannot delay profile, history, or live
-    // recovery. The in-flight guard prevents overlapping inspections if one remains pending.
+    // Integration health is auxiliary. Run it in its own background lane so a conflict or long
+    // read cannot delay profile, history, or live recovery. The in-flight guard prevents
+    // overlapping reads if one remains pending.
     void this.pollIntegrationHealth(runtime).finally(scheduleNext);
   }
 
@@ -3189,20 +3570,15 @@ export class RuntimeHostAdapter {
     }
     this.integrationHealthPollRuntime = runtime;
     try {
-      const management = await runtime.daemon.inspect();
+      const health = await this.readRuntimeIntegrationHealth(runtime);
       if (this.state !== 'ready' || this.runtime !== runtime || this.rollbackInProgress) return;
-      if (management.runtimeId !== runtime.identity.runtimeId) {
-        throw new Error(
-          'Coder daemon management runtimeId does not match the attached Runtime identity.',
-        );
-      }
-      const nextFingerprint = this.fingerprintIntegrationHealth(management.integrations);
+      const nextFingerprint = this.fingerprintIntegrationHealth(health);
       if (nextFingerprint === this.integrationHealthFingerprint) {
         this.integrationHealthPollWarningShown = false;
         return;
       }
       const previousHealth = this.integrationHealth;
-      const nextHealth = management.integrations;
+      const nextHealth = health;
       this.integrationHealth = nextHealth;
       try {
         await this.refreshProfile(this.currentProfileCursor());
@@ -3230,13 +3606,36 @@ export class RuntimeHostAdapter {
     }
   }
 
+  private publishStartupProgress(
+    progress: ClientStartupProgress,
+    state: 'connecting' | 'reconnecting',
+  ): void {
+    const { reason: _reason, ...current } = this.projectionController.profileSnapshot().connection;
+    if (isDeepStrictEqual(current.startupProgress, progress) && current.state === state) return;
+    const parsed = spaceCoderConnectionProjectionSchema.safeParse({
+      ...current,
+      state,
+      changedAt: Date.now(),
+      stale: true,
+      startupProgress: progress,
+    });
+    if (!parsed.success) {
+      console.warn('[runtime] ignored malformed local startup progress');
+      return;
+    }
+    if (this.projectionController.replaceConnection(parsed.data)) {
+      this.push('runtime.connectionChanged', parsed.data);
+    }
+  }
+
   private publishUnavailable(
     state: 'degraded' | 'incompatible' | 'reconnecting' | 'disconnected',
     reason: string,
   ): void {
     const current = this.projectionController.profileSnapshot();
+    const { startupProgress: _startupProgress, ...previous } = current.connection;
     const connection = {
-      ...current.connection,
+      ...previous,
       state,
       changedAt: Date.now(),
       stale: true,
@@ -3247,15 +3646,25 @@ export class RuntimeHostAdapter {
     }
   }
 
-  private async assertPersistedCoderOwnership(sessionId: string): Promise<void> {
+  private async assertPersistedSessionIdentity(
+    sessionId: string,
+    requestedSurface?: RuntimeSessionIdentity['surface'],
+  ): Promise<void> {
     await preparePersistedSessionFreshnessTracking();
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const before = persistedSessionFreshnessToken(sessionId);
       const persisted = await loadPersistedSessionFresh(sessionId);
       const after = persistedSessionFreshnessToken(sessionId);
       if (before !== after && attempt === 0) continue;
-      if (isPartnerRuntimeSessionIdentity(persisted)) {
-        this.persistedOwnershipTokens.delete(sessionId);
+      const expectedSurface =
+        requestedSurface ??
+        this.sessionSurfaces.get(sessionId) ??
+        (isPartnerRuntimeSessionIdentity(persisted) ? 'partner' : 'code');
+      if (
+        persisted !== null &&
+        (isPartnerRuntimeSessionIdentity(persisted) ? 'partner' : 'code') !== expectedSurface
+      ) {
+        this.persistedIdentityTokens.delete(sessionId);
         this.desiredObservations.delete(sessionId);
         this.activeCompactionsBySession.delete(sessionId);
         this.localCompactionCallsBySession.delete(sessionId);
@@ -3269,21 +3678,22 @@ export class RuntimeHostAdapter {
         this.projectionController.removeSessionLive(sessionId);
         throw new RuntimeSessionIdentityConflictError(
           sessionId,
-          'the persisted Session is owned by the inline Partner surface.',
+          'the persisted Session surface differs from its trusted Space identity.',
         );
       }
       // A second concurrent mutation must not make one read spin forever. Retain the older token
       // so the next independent request verifies ownership again instead of certifying an
       // identity read that raced the writer.
-      this.persistedOwnershipTokens.set(sessionId, before === after ? after : before);
+      if (persisted !== null) this.sessionSurfaces.set(sessionId, expectedSurface);
+      this.persistedIdentityTokens.set(sessionId, before === after ? after : before);
       return;
     }
   }
 
-  private async assertPersistedCoderOwnershipIfChanged(sessionId: string): Promise<void> {
+  private async assertPersistedSessionIdentityIfChanged(sessionId: string): Promise<void> {
     await preparePersistedSessionFreshnessTracking();
     const before = persistedSessionFreshnessToken(sessionId);
-    if (this.persistedOwnershipTokens.get(sessionId) === before) return;
+    if (this.persistedIdentityTokens.get(sessionId) === before) return;
     // Only positive active/queued Runtime evidence may bypass the mutable JSONL boundary. An idle
     // membership cache can outlive an external Partner retag and is therefore not identity proof.
     if (this.hasActiveRuntimeOwnershipEvidence(sessionId)) {
@@ -3292,11 +3702,11 @@ export class RuntimeHostAdapter {
       // ownership check instead of carrying this bypass into the idle Session.
       return;
     }
-    await this.assertPersistedCoderOwnership(sessionId);
+    await this.assertPersistedSessionIdentity(sessionId);
   }
 
   private hasActiveRuntimeOwnershipEvidence(sessionId: string): boolean {
-    if (!this.runtimeCoderSessionIds.has(sessionId)) return false;
+    if (!this.runtimeSessionIds.has(sessionId)) return false;
     const runtime = this.runtime;
     if (runtime === null || this.state !== 'ready') return false;
     const observed = this.observations.get(sessionId);
@@ -3315,24 +3725,33 @@ export class RuntimeHostAdapter {
       return false;
     }
     const session = profile.sessions.find((candidate) => candidate.sessionId === sessionId);
-    return session?.surface === 'code' && Boolean(session.activeRun || session.queuedRuns.length);
+    return session !== undefined && Boolean(session.activeRun || session.queuedRuns.length);
   }
 
-  private async assertCoderSession(
+  private async assertHostSession(
     runtime: KodaXDaemonRuntime,
     sessionId: string,
     options?: RuntimeReadOptions,
     expectedProjectRoot?: string,
     persistedOwnershipVerified = false,
+    requestedSurface?: RuntimeSessionIdentity['surface'],
   ): Promise<RuntimeSession> {
     for (let attempt = 1; ; attempt += 1) {
       try {
-        if (!persistedOwnershipVerified) await this.assertPersistedCoderOwnership(sessionId);
+        if (!persistedOwnershipVerified) await this.assertPersistedSessionIdentity(sessionId);
         const session = await runtime.sessions.load(sessionId, options);
         assertRuntimeSessionIdentity(session, {
           sessionId,
+          surface:
+            requestedSurface ??
+            this.sessionSurfaces.get(sessionId) ??
+            (isPartnerRuntimeSessionIdentity(session) ? 'partner' : 'code'),
           ...(expectedProjectRoot !== undefined ? { projectRoot: expectedProjectRoot } : {}),
         });
+        this.sessionSurfaces.set(
+          sessionId,
+          requestedSurface ?? (isPartnerRuntimeSessionIdentity(session) ? 'partner' : 'code'),
+        );
         return session;
       } catch (error: unknown) {
         if (
@@ -3371,10 +3790,10 @@ export class RuntimeHostAdapter {
     }
     const session = profile.sessions.find((candidate) => candidate.sessionId === input.sessionId);
     if (session === undefined) return false;
-    if (session.surface !== 'code') {
+    if (session.surface !== input.surface) {
       throw new RuntimeSessionIdentityConflictError(
         input.sessionId,
-        'the Runtime profile is not owned by the Coder surface.',
+        'the Runtime profile surface differs from the trusted Space identity.',
       );
     }
     // Older/bounded profile rows may omit project identity. That is not proof of a mismatch; keep
@@ -3392,36 +3811,46 @@ export class RuntimeHostAdapter {
     return true;
   }
 
-  async createSession(input: Omit<RuntimeSessionIdentity, 'sessionId'>): Promise<string> {
-    if (input.surface !== 'code') {
-      throw new Error('Partner sessions must remain on the inline Partner owner.');
-    }
+  async createSession(
+    input: Omit<RuntimeSessionIdentity, 'sessionId'>,
+    defaultWorkMode?: ChannelInput<'session.setWorkMode'>['workMode'],
+  ): Promise<string> {
     const runtime = await this.requireRuntime();
+    this.assertSurfaceCapability(runtime, input.surface);
     // Omitting sessionId selects the SDK's generated-session storage path. Supplying a newly
     // allocated ID would first search historical storage to prove that the ID does not exist.
     const session = await runtime.sessions.create({
       projectPath: input.projectRoot,
       gitRoot: input.projectRoot,
-      surface: 'space-desktop',
-      tag: input.ephemeral ? SPACE_EPHEMERAL_SESSION_TAG : 'code',
+      surface: input.surface === 'partner' ? 'partner' : 'space-desktop',
+      ...(input.surface === 'partner' ? { profileId: 'kodax-space.partner' } : {}),
+      ...(!input.ephemeral ? { draft: true } : {}),
+      tag: input.ephemeral ? SPACE_EPHEMERAL_SESSION_TAG : input.surface,
     });
     assertRuntimeSessionIdentity(session, {
       sessionId: session.id,
+      surface: input.surface,
       projectRoot: input.projectRoot,
     });
     if (this.runtime !== runtime || this.state !== 'ready') {
       throw new Error('Coder daemon connection changed while creating a Session.');
+    }
+    this.sessionSurfaces.set(session.id, input.surface);
+    if (!input.ephemeral) this.unsentDrafts.set(session.id, runtime.identity.runtimeId);
+    const workMode = input.surface === 'partner' ? 'agent' : defaultWorkMode;
+    if (workMode !== undefined) {
+      const current = await runtime.sessions.getSettingsVersioned(session.id);
+      await runtime.sessions.updateSettingsVersioned(
+        session.id,
+        { workMode },
+        { expectedRevision: current.revision },
+      );
     }
     this.scheduleProfileRefresh(this.currentProfileCursor());
     return session.id;
   }
 
   async ensureSession(input: RuntimeSessionIdentity): Promise<boolean> {
-    if (input.surface !== 'code') {
-      throw new Error(
-        `Partner session ${input.sessionId} must remain on the inline Partner owner.`,
-      );
-    }
     const identityKey = `${canonicalRuntimeProjectRoot(input.projectRoot)}\0${input.surface}\0${input.ephemeral ? '1' : '0'}`;
     const existing = this.ensureSessionPromises.get(input.sessionId);
     if (existing !== undefined) {
@@ -3433,6 +3862,9 @@ export class RuntimeHostAdapter {
       }
       return existing.promise;
     }
+    const knownSurface = this.sessionSurfaces.get(input.sessionId);
+    if (knownSurface !== undefined && knownSurface !== input.surface)
+      throw new RuntimeSessionIdentityConflictError(input.sessionId, 'Session surface changed.');
     const pending = this.ensureSessionUnlocked(input).finally(() => {
       if (this.ensureSessionPromises.get(input.sessionId)?.promise === pending) {
         this.ensureSessionPromises.delete(input.sessionId);
@@ -3444,12 +3876,20 @@ export class RuntimeHostAdapter {
 
   private async ensureSessionUnlocked(input: RuntimeSessionIdentity): Promise<boolean> {
     const runtime = await this.requireRuntime();
+    this.assertSurfaceCapability(runtime, input.surface);
     const profileVerified = this.hasVerifiedProfileSession(runtime, input);
     if (profileVerified && this.hasActiveRuntimeOwnershipEvidence(input.sessionId)) return false;
-    await this.assertPersistedCoderOwnership(input.sessionId);
+    await this.assertPersistedSessionIdentity(input.sessionId, input.surface);
     if (profileVerified) return false;
     try {
-      await this.assertCoderSession(runtime, input.sessionId, undefined, input.projectRoot, true);
+      await this.assertHostSession(
+        runtime,
+        input.sessionId,
+        undefined,
+        input.projectRoot,
+        true,
+        input.surface,
+      );
       return false;
     } catch (error: unknown) {
       if (!isSessionNotFoundError(error)) throw error;
@@ -3459,16 +3899,25 @@ export class RuntimeHostAdapter {
         sessionId: input.sessionId,
         projectPath: input.projectRoot,
         gitRoot: input.projectRoot,
-        surface: 'space-desktop',
-        tag: input.ephemeral ? SPACE_EPHEMERAL_SESSION_TAG : 'code',
+        surface: input.surface === 'partner' ? 'partner' : 'space-desktop',
+        tag: input.ephemeral ? SPACE_EPHEMERAL_SESSION_TAG : input.surface,
       });
       assertRuntimeSessionIdentity(created, {
         sessionId: input.sessionId,
         projectRoot: input.projectRoot,
+        surface: input.surface,
       });
+      this.sessionSurfaces.set(input.sessionId, input.surface);
     } catch (createError: unknown) {
       try {
-        await this.assertCoderSession(runtime, input.sessionId, undefined, input.projectRoot, true);
+        await this.assertHostSession(
+          runtime,
+          input.sessionId,
+          undefined,
+          input.projectRoot,
+          true,
+          input.surface,
+        );
         return false;
       } catch (reloadError: unknown) {
         if (!isSessionNotFoundError(reloadError)) throw reloadError;
@@ -3480,12 +3929,37 @@ export class RuntimeHostAdapter {
   }
 
   async listSessions(filter?: RuntimeSessionFilter): Promise<readonly RuntimeSessionSummary[]> {
-    if (filter?.surface === 'partner') {
-      throw new Error('Partner sessions are not listed through the Coder daemon.');
-    }
-    const { surface: _spaceSurface, ...runtimeFilter } = filter ?? {};
+    const { surface, ...runtimeFilter } = filter ?? {};
     const sessions = await (await this.requireRuntime()).sessions.list(runtimeFilter);
-    return sessions.filter((session) => !isPartnerRuntimeSessionIdentity(session));
+    return sessions.filter(
+      (session) =>
+        surface === undefined ||
+        (isPartnerRuntimeSessionIdentity(session) ? 'partner' : 'code') === surface,
+    );
+  }
+
+  private assertSurfaceCapability(
+    runtime: KodaXDaemonRuntime,
+    surface: RuntimeSessionIdentity['surface'],
+  ): void {
+    if (surface !== 'partner') return;
+    const admission = runtime.capabilities?.sessionAdmission;
+    const profile = runtime.capabilities?.productExecutionProfile;
+    if (
+      !admission ||
+      typeof admission !== 'object' ||
+      !('surfaces' in admission) ||
+      !Array.isArray(admission.surfaces) ||
+      !admission.surfaces.includes('partner') ||
+      !profile ||
+      typeof profile !== 'object' ||
+      !('version' in profile) ||
+      profile.version !== 2
+    ) {
+      throw Object.assign(new Error('Partner execution requires an upgraded shared Host.'), {
+        code: 'daemon_upgrade_required',
+      });
+    }
   }
 
   async transcript(sessionId: string): Promise<RuntimeTranscript | null> {
@@ -3514,15 +3988,50 @@ export class RuntimeHostAdapter {
     return pending;
   }
 
+  async recoverInterruptedConversationItems(
+    sessionId: string,
+    items: readonly SessionHistoryItem[],
+    completeTurnIds: readonly string[],
+    deadline = Date.now() + RUNTIME_READ_TIMEOUT_MS,
+  ): Promise<SessionHistoryItem[]> {
+    const runtime = await this.requireRuntime();
+    const generation = this.transcriptGenerations.get(sessionId) ?? 0;
+    const runs = await readWithinRecoveryDeadline(
+      () =>
+        runtime.runs.list({
+          sessionId,
+          phase: ['interrupted', 'cancelled', 'failed'],
+        }),
+      deadline,
+    );
+    const recovered = await recoverInterruptedHistory(
+      runtime.sessions,
+      runs,
+      sessionId,
+      items,
+      completeTurnIds,
+      deadline,
+    );
+    if (
+      this.runtime !== runtime ||
+      this.state !== 'ready' ||
+      (this.transcriptGenerations.get(sessionId) ?? 0) !== generation
+    ) {
+      throw new Error('Runtime changed while recovering interrupted history.');
+    }
+    return recovered;
+  }
+
   async conversationHistoryPage(input: {
     readonly sessionId: string;
     readonly cursor?: string;
     readonly revision?: string;
     readonly sourceRevision?: string;
     readonly limit?: number;
+    readonly recoveryDeadline?: number;
   }): Promise<RuntimeConversationHistoryPageResult> {
     const runtime = await this.requireRuntime();
-    await this.assertPersistedCoderOwnershipIfChanged(input.sessionId);
+    await this.assertPersistedSessionIdentityIfChanged(input.sessionId);
     const generation = this.transcriptGenerations.get(input.sessionId) ?? 0;
     // Ownership reconciliation uses Runtime status in the normal case and does not materialize the
     // Session body, preserving the bounded first-page guarantee. Runtime then resolves the exact
@@ -3534,6 +4043,34 @@ export class RuntimeHostAdapter {
         ...(input.cursor !== undefined ? { cursor: input.cursor } : {}),
         ...(input.limit !== undefined ? { limit: input.limit } : {}),
       });
+      if (page?.hasMore) {
+        const deadline = input.recoveryDeadline ?? Date.now() + RUNTIME_READ_TIMEOUT_MS;
+        try {
+          page = await expandInterruptedConversationPage(
+            page,
+            await readWithinRecoveryDeadline(
+              () =>
+                runtime.runs.list({
+                  sessionId: input.sessionId,
+                  phase: ['interrupted', 'cancelled', 'failed'],
+                }),
+              deadline,
+            ),
+            (cursor) =>
+              readRuntimeConversationHistoryPage(runtime, {
+                sessionId: input.sessionId,
+                cursor,
+                limit: input.limit,
+              }),
+            deadline,
+          );
+        } catch (error) {
+          console.warn(
+            '[runtime] Interrupted history lookback unavailable:',
+            sanitizeDiagnosticError(error),
+          );
+        }
+      }
     } catch (error) {
       if (isRuntimeResyncRequired(error)) return { outcome: 'data_changed' };
       // A Session the daemon has never persisted (fresh profile, mock host, or a
@@ -3566,7 +4103,7 @@ export class RuntimeHostAdapter {
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const generation = this.transcriptGenerations.get(sessionId) ?? 0;
       const runtime = await this.requireRuntime();
-      await this.assertCoderSession(runtime, sessionId, { timeoutMs: RUNTIME_READ_TIMEOUT_MS });
+      await this.assertHostSession(runtime, sessionId, { timeoutMs: RUNTIME_READ_TIMEOUT_MS });
       const conversation = await readPagedRuntimeConversationHistory(runtime, sessionId);
       if (this.runtime !== runtime || this.state !== 'ready') {
         throw new Error('Coder daemon connection changed while reading conversation history.');
@@ -3612,10 +4149,10 @@ export class RuntimeHostAdapter {
           : undefined;
       let transcript: RuntimeTranscript | null;
       if (observationSnapshot) {
-        await this.assertPersistedCoderOwnership(sessionId);
+        await this.assertPersistedSessionIdentity(sessionId);
         transcript = await readPagedRuntimeTranscript(runtime, sessionId, observationSnapshot);
       } else {
-        const loadedSession = await this.assertCoderSession(runtime, sessionId, {
+        const loadedSession = await this.assertHostSession(runtime, sessionId, {
           timeoutMs: RUNTIME_READ_TIMEOUT_MS,
         });
         transcript = await readPagedRuntimeTranscript(runtime, sessionId, undefined, loadedSession);
@@ -3642,7 +4179,7 @@ export class RuntimeHostAdapter {
    */
   async diagnoseSession(input: RuntimeSessionDiagnosticsInput): Promise<RuntimeSessionDiagnostics> {
     const runtime = await this.requireRuntime();
-    await this.assertPersistedCoderOwnership(input.sessionId);
+    await this.assertPersistedSessionIdentity(input.sessionId);
     const diagnostic = await runtime.sessions.diagnostics(input);
     if (
       this.runtime !== runtime ||
@@ -3654,9 +4191,67 @@ export class RuntimeHostAdapter {
     return diagnostic;
   }
 
+  async readSessionStatistics(sessionId: string) {
+    const runtime = await this.requireRuntime();
+    await this.assertPersistedSessionIdentityIfChanged(sessionId);
+    if (!runtime.statistics) throw new Error('Runtime does not expose productExecutionFacts v1.');
+    const summary = await runtime.statistics.read(sessionId);
+    if (summary.sessionId !== sessionId || this.runtime !== runtime || this.state !== 'ready') {
+      throw new Error('Statistics crossed a Runtime or Session boundary.');
+    }
+    const { spaceSessionStatisticsSchema } = await import('@kodax-space/space-ipc-schema');
+    return spaceSessionStatisticsSchema.parse({
+      ...summary,
+      runtimeId: runtime.identity.runtimeId,
+    });
+  }
+
+  async readSessionExecutionFacts(
+    input: import('@kodax-space/space-ipc-schema').ChannelInput<'session.executionFacts'>,
+  ) {
+    const runtime = await this.requireRuntime();
+    await this.assertPersistedSessionIdentityIfChanged(input.sessionId);
+    if (!runtime.statistics) throw new Error('Runtime does not expose productExecutionFacts v1.');
+    const options = { cursor: input.cursor, limit: input.limit };
+    const page =
+      input.kind === 'requests'
+        ? await readExecutionFactsPage(
+            (page) => runtime.statistics!.readRequests(input.sessionId, page),
+            options,
+          )
+        : await readExecutionFactsPage(
+            (page) => runtime.statistics!.readTools(input.sessionId, page),
+            options,
+          );
+    if (
+      this.runtime !== runtime ||
+      this.state !== 'ready' ||
+      page.items.some((item) => item.sessionId !== input.sessionId)
+    ) {
+      throw new Error('Execution facts crossed a Runtime or Session boundary.');
+    }
+    const { sessionExecutionFactsChannel } = await import('@kodax-space/space-ipc-schema');
+    return sessionExecutionFactsChannel.output.parse({
+      ...page,
+      kind: input.kind,
+      sessionId: input.sessionId,
+      runtimeId: runtime.identity.runtimeId,
+    });
+  }
+
+  private publishSessionStatistics(sessionId: string): void {
+    const runtime = this.runtime;
+    void this.readSessionStatistics(sessionId)
+      .then((summary) => this.push('session.statisticsChanged', summary))
+      .catch((error: unknown) => {
+        if (this.runtime !== runtime || this.state !== 'ready' || this.rollbackInProgress) return;
+        console.warn('[runtime] statistics recovery failed:', sanitizeDiagnosticError(error));
+      });
+  }
+
   async appendNotice(input: RuntimeAppendNoticeInput) {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, input.sessionId);
+    await this.assertHostSession(runtime, input.sessionId);
     const result = await runtime.sessions.appendNotice(input);
     if (result !== null) invalidatePersistedSessionCache(input.sessionId);
     return result;
@@ -3664,8 +4259,7 @@ export class RuntimeHostAdapter {
 
   async compactSession(input: RuntimeCompactSessionInput): Promise<RuntimeCompactSessionResult> {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, input.sessionId);
-    const operationId = input.operation?.operationId ?? `space-compact-${randomUUID()}`;
+    await this.assertHostSession(runtime, input.sessionId);
     // Compaction lifecycle is Runtime-owned. Subscribe before issuing the command so the
     // renderer cannot miss the canonical start/finished/end sequence and the host does not need
     // to synthesize a second, revision-less compatibility sequence.
@@ -3682,17 +4276,11 @@ export class RuntimeHostAdapter {
     try {
       registeredCredential =
         !input.credential && input.provider && input.provider !== 'mock'
-          ? await this.registerCompactionCredentialLease(
-              runtime,
-              input.provider,
-              input.sessionId,
-              operationId,
-            )
+          ? await this.registerCompactionCredentialLease(runtime, input.provider, input.sessionId)
           : undefined;
       const result = await runtime.sessions.compact({
         ...input,
         ...(registeredCredential ? { credential: registeredCredential.binding } : {}),
-        ...(input.provider !== 'mock' ? { operation: { ...input.operation, operationId } } : {}),
       });
       completedCompaction = result.compacted;
       if (result.compacted) invalidatePersistedSessionCache(input.sessionId);
@@ -3714,17 +4302,98 @@ export class RuntimeHostAdapter {
     }
   }
 
+  async resolveHistoryTurn(
+    sessionId: string,
+    selector: ChannelInput<'session.resolveHistoryTurn'>['selector'],
+  ): Promise<ChannelOutput<'session.resolveHistoryTurn'>> {
+    const runtime = await this.requireRuntime();
+    if (
+      !runtime.sessions.resolveHistoryTurn ||
+      runtimeCapabilityVersion(runtime, 'productHistoryTurnResolution') < 2
+    )
+      return { status: 'unsupported' };
+    if (
+      selector.kind === 'item' &&
+      !selector.revision &&
+      (selector.source === 'history' || (!selector.inputId && !selector.outputId))
+    )
+      return { status: 'unavailable', reason: 'unproven_source' };
+    const selected =
+      selector.kind !== 'item'
+        ? selector
+        : selector.source === 'history'
+          ? {
+              kind: 'item' as const,
+              source: 'history' as const,
+              itemId: selector.itemId,
+              revision: selector.revision!,
+            }
+          : { ...selector, source: 'view' as const };
+    let result: ClientHistoryTurnResolution;
+    try {
+      result = await runtime.sessions.resolveHistoryTurn(sessionId, selected, {
+        timeoutMs: RUNTIME_READ_TIMEOUT_MS,
+      });
+    } catch (error) {
+      const reason = historyTurnChangedReason(error);
+      if (reason) return { status: 'stale', reason };
+      throw error;
+    }
+    if (result.status !== 'ready') return result;
+    const activeRunId = (await this.findActiveRunId(sessionId)) ?? null;
+    if (this.runtime !== runtime) return { status: 'stale', reason: 'runtime_changed' };
+    const { historyBoundary, startBoundary, expectedHead, turnIndex, excerpt, hasLaterTurn } =
+      result;
+    return {
+      status: 'ready',
+      turn: { sessionId: result.sessionId, historyBoundary, startBoundary, expectedHead },
+      activeRunId,
+      turnIndex,
+      excerpt,
+      hasLaterTurn,
+    };
+  }
+
   async forkSession(input: RuntimeForkSessionInput) {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, input.sessionId);
-    const result = await runtime.sessions.fork(input);
+    await this.assertHostSession(runtime, input.sessionId);
+    const newSessionId =
+      input.newSessionId ??
+      (input.turn || input.historyBoundary ? await generateKodaxSessionId() : undefined);
+    const result = await runtime.sessions
+      .fork({ ...input, ...(newSessionId ? { newSessionId } : {}) })
+      .catch(async (error: unknown) => {
+        if (!newSessionId || !isRuntimeDaemonDisconnectFailure(error)) throw error;
+        // Read the reserved child after a lost acknowledgement. Issuing a second
+        // fork could otherwise leave the user with two children.
+        const child = await this.requireRuntime()
+          .then((host) => host.sessions.load(newSessionId))
+          .catch(() => undefined);
+        if (child?.id === newSessionId) return child;
+        throw Object.assign(
+          new Error(
+            `Fork acknowledgement lost. Check the session list for ${newSessionId} before trying again.`,
+            { cause: error },
+          ),
+          { code: 'history_write_unconfirmed' },
+        );
+      });
     if (result !== null) invalidatePersistedSessionCache(result.id);
+    return result;
+  }
+
+  /** Runtime-owned recovery: a new Session seeded from a summary; the source stays unchanged. */
+  async recoverSession(input: RuntimeRecoverSessionInput) {
+    const runtime = await this.requireRuntime();
+    await this.assertHostSession(runtime, input.sessionId);
+    const result = await runtime.sessions.recover(input);
+    invalidatePersistedSessionCache(result.id);
     return result;
   }
 
   async confirmSessionIdentityAlias(input: RuntimeConfirmIdentityAliasInput): Promise<void> {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, input.sessionId);
+    await this.assertHostSession(runtime, input.sessionId);
     // Never infer aliases or automatically retry CAS conflicts with a newer revision.
     await runtime.sessions.confirmIdentityAlias(input);
     invalidatePersistedSessionCache(input.sessionId);
@@ -3732,15 +4401,104 @@ export class RuntimeHostAdapter {
     this.scheduleProfileRefresh(this.currentProfileCursor());
   }
 
+  async withdrawProductInput(input: { sessionId: string; inputId: string }) {
+    const runtime = await this.requireRuntime();
+    await this.assertHostSession(runtime, input.sessionId);
+    if (!this.productClientInstanceId) throw new Error('Main client identity is unavailable.');
+    const original = await takeBackProductInput(
+      runtime.runs,
+      this.productClientInstanceId,
+      input,
+    ).catch((error: unknown) => {
+      if (runtimeErrorCode(error) === 'conflict') return undefined;
+      throw error;
+    });
+    if (!original) return { conflict: true as const };
+    const { issueSessionImageAttachment } =
+      await import('../window/session-attachment-protocol.js');
+    const attachments = await Promise.all(
+      (original.inputArtifacts ?? [])
+        .filter((item) => item.kind === 'image')
+        .map((item, ordinal) =>
+          issueSessionImageAttachment({
+            sessionId: input.sessionId,
+            artifactPath: item.path,
+            ordinal,
+          }),
+        ),
+    );
+    return { text: original.text, attachments };
+  }
+
+  async promoteSession(sessionId: string, tag: 'code' | 'partner'): Promise<void> {
+    const runtime = await this.requireRuntime();
+    const { promoteHostSession } = await import('./runtime/session-promotion.js');
+    await promoteHostSession(runtime, sessionId, tag);
+    invalidatePersistedSessionCache(sessionId);
+    this.invalidateTranscriptBoundary(sessionId);
+    this.scheduleProfileRefresh(this.currentProfileCursor());
+    try {
+      await this.readSessionProductView(sessionId);
+    } catch (error) {
+      console.warn(
+        '[runtime] Display refresh after committed promotion failed:',
+        sanitizeDiagnosticError(error),
+      );
+      this.push('session.liveInvalidated', {
+        sessionId,
+        runtimeId: runtime.identity.runtimeId,
+        reason: 'delivery_failed',
+        message: 'Session promoted; refresh its display.',
+      });
+    }
+  }
+
   async rewindSession(input: RuntimeRewindSessionInput) {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, input.sessionId);
-    const result = await runtime.sessions.rewind(input);
+    await this.assertHostSession(runtime, input.sessionId);
+    const result = await runtime.sessions.rewind(input).catch(async (error: unknown) => {
+      const targetEntryId = (input.turn?.historyBoundary ?? input.historyBoundary)?.entryId;
+      if (!targetEntryId || !isRuntimeDaemonDisconnectFailure(error)) throw error;
+      const checked = await this.resolveHistoryTurn(input.sessionId, { kind: 'latest' }).catch(
+        () => undefined,
+      );
+      if (
+        checked?.status === 'ready' &&
+        checked.turn.historyBoundary.entryId === targetEntryId &&
+        checked.turn.expectedHead === targetEntryId &&
+        !checked.activeRunId
+      ) {
+        return (await this.requireRuntime()).sessions.load(input.sessionId);
+      }
+      throw Object.assign(
+        new Error(
+          'Rewind acknowledgement lost. Refresh the saved conversation to check its head.',
+          { cause: error },
+        ),
+        { code: 'history_write_unconfirmed' },
+      );
+    });
     if (result !== null) {
       invalidatePersistedSessionCache(input.sessionId);
       // Mutation success is the authoritative invalidation boundary. A caller arriving
       // immediately after rewind must never join an in-flight pre-rewind history traversal.
       this.invalidateTranscriptBoundary(input.sessionId);
+      if (this.productViews.has(input.sessionId)) {
+        try {
+          await this.readSessionProductView(input.sessionId);
+        } catch (error) {
+          console.warn(
+            '[runtime] Display refresh after committed Rewind failed:',
+            sanitizeDiagnosticError(error),
+          );
+          this.push('session.liveInvalidated', {
+            sessionId: input.sessionId,
+            runtimeId: runtime.identity.runtimeId,
+            reason: 'delivery_failed',
+            message: 'Rewind committed; the SDK display needs refresh.',
+          });
+        }
+      }
       // Rewind can replace Actor state without producing a new Actor event.
       // Drop the cached cursor so renderer reload/rewind cannot resurrect the
       // pre-rewind child tree.
@@ -3769,13 +4527,15 @@ export class RuntimeHostAdapter {
     const runtime = await this.requireRuntime();
     let outcome: 'deleted' | 'not_found' = 'deleted';
     try {
-      await this.assertCoderSession(runtime, sessionId);
+      await this.assertHostSession(runtime, sessionId);
       await runtime.sessions.delete(sessionId);
     } catch (error) {
       if (!isSessionNotFoundError(error)) throw error;
       outcome = 'not_found';
     }
     this.desiredObservations.delete(sessionId);
+    if (this.foregroundObservationSessionId === sessionId)
+      this.foregroundObservationSessionId = undefined;
     this.activeCompactionsBySession.delete(sessionId);
     this.localCompactionCallsBySession.delete(sessionId);
     this.stopActorObservation(sessionId);
@@ -3792,17 +4552,18 @@ export class RuntimeHostAdapter {
     for (const [runId, continuation] of this.continuationPrompts) {
       if (continuation.sessionId === sessionId) this.continuationPrompts.delete(runId);
     }
-    for (const [runId, blockedSessionId] of this.terminalSidecarBlockRuns) {
-      if (blockedSessionId === sessionId) this.terminalSidecarBlockRuns.delete(runId);
-    }
     const sessionCredentialLeases = [...this.credentialLeases.values()]
       .filter((binding) => binding.sessionId === sessionId)
       .map((binding) => this.revokeCredentialLease(runtime, binding.leaseId));
     await Promise.all(sessionCredentialLeases);
     this.projectionController.removeSessionLive(sessionId);
-    this.persistedOwnershipTokens.delete(sessionId);
-    this.runtimeCoderSessionIds.delete(sessionId);
+    this.persistedIdentityTokens.delete(sessionId);
+    this.runtimeSessionIds.delete(sessionId);
     this.liveProjectionRevisions.delete(sessionId);
+    this.productViews.delete(sessionId);
+    this.childAgentLive.delete(sessionId);
+    this.unsentDrafts.delete(sessionId);
+    this.acceptedInputObservationDemands.delete(sessionId);
     invalidatePersistedSessionCache(sessionId);
     this.scheduleProfileRefresh(this.currentProfileCursor());
     return outcome;
@@ -3829,7 +4590,7 @@ export class RuntimeHostAdapter {
 
   async getSessionSettingsVersioned(sessionId: string) {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, sessionId);
+    await this.assertHostSession(runtime, sessionId);
     return runtime.sessions.getSettingsVersioned(sessionId);
   }
 
@@ -3851,8 +4612,9 @@ export class RuntimeHostAdapter {
       // IPC/RealSession already owns the project/surface scope. Settings APIs and Runtime apply
       // their own Session identity/revision checks, so a mutable full-history read here is both
       // redundant and capable of rejecting a healthy active Session with data_changed.
-      await this.assertPersistedCoderOwnership(sessionId);
+      await this.assertPersistedSessionIdentity(sessionId);
     }
+    this.assertPartnerWorkMode(sessionId, patch.workMode);
     let current = hasCurrentObservation
       ? structuredClone(observed.settings)
       : await runtime.sessions.getSettingsVersioned(sessionId);
@@ -3934,7 +4696,7 @@ export class RuntimeHostAdapter {
       return;
     }
     if (!this.hasActiveRuntimeOwnershipEvidence(sessionId)) {
-      await this.assertPersistedCoderOwnership(sessionId);
+      await this.assertPersistedSessionIdentity(sessionId);
     }
     this.desiredObservations.add(sessionId);
     if (this.observations.has(sessionId)) return;
@@ -3951,8 +4713,378 @@ export class RuntimeHostAdapter {
     return pending;
   }
 
-  async readSessionLiveSnapshot(sessionId: string): Promise<SpaceSessionLiveProjectionT> {
-    await this.assertPersistedCoderOwnershipIfChanged(sessionId);
+  async readSessionLiveSnapshot(
+    sessionId: string,
+    retainObservation = false,
+  ): Promise<SpaceSessionLiveProjectionT> {
+    const request = retainObservation ? ++this.foregroundObservationRequest : undefined;
+    if (retainObservation) await this.ensureObserved(sessionId);
+    const state = retainObservation ? this.observations.get(sessionId) : undefined;
+    if (state && request === this.foregroundObservationRequest) {
+      const previous = this.foregroundObservationSessionId;
+      this.foregroundObservationSessionId = sessionId;
+      if (previous && previous !== sessionId)
+        void this.retireObservationWhenSettled(previous).catch((error: unknown) => {
+          console.warn(
+            '[runtime] previous foreground observation retirement failed:',
+            sanitizeDiagnosticError(error),
+          );
+        });
+    }
+    await this.readObservedSessionLiveSnapshot(sessionId);
+    const observed = this.observations.get(sessionId);
+    if (observed && observed.runtime === this.runtime) {
+      const view = await readRuntimeSessionView(observed.runtime.sessions, sessionId);
+      if (this.observations.get(sessionId) !== observed || observed.runtime !== this.runtime) {
+        throw new Error('Runtime changed while restoring the input queue.');
+      }
+      this.updateProductQueue(observed, view.queue);
+    }
+    const projection = this.projectionController.sessionLiveSnapshot(sessionId);
+    const runtime = this.runtime;
+    if (!runtime || runtime.identity.runtimeId !== projection.cursor.runtimeId) {
+      throw new Error('Runtime changed while restoring the live transcript.');
+    }
+    const recovered = await recoverRuntimeToolHistory(runtime.sessions, projection);
+    if (this.runtime !== runtime || this.state !== 'ready') {
+      throw new Error('Runtime changed while replaying the live transcript tools.');
+    }
+    return recovered;
+  }
+
+  async readSessionProductView(sessionId: string): Promise<SessionProductView> {
+    await this.ensureObserved(sessionId);
+    // Observation also attaches Actor telemetry, whose first tree read claims the Actor runtime.
+    // A cold claim rewrites Session metadata and so the history revision; on large Sessions it
+    // lands after this read unless awaited. Attach failures are reported at the attach site.
+    await this.actorObservations.get(sessionId)?.ready.catch(() => undefined);
+    const state = this.observations.get(sessionId);
+    if (state) {
+      const readCurrent = async (): Promise<void> => {
+        const current = await readRuntimeSessionView(state.runtime.sessions, sessionId);
+        await this.confirmPromotedViewMetadata(state, current);
+        await this.replaceProductView(state, current);
+      };
+      const read = state.productViewQueue.then(readCurrent, readCurrent);
+      state.productViewQueue = read;
+      await read;
+      // Frames arriving during the read follow it, so a captured snapshot cannot roll them back.
+      await state.productViewQueue;
+      if (state.runtime !== this.runtime)
+        throw new Error('Runtime changed while reading Session view.');
+    }
+    const view = this.productViews.get(sessionId);
+    if (!view || view.runtimeId !== this.runtime?.identity.runtimeId) {
+      throw new Error('SDK did not supply the current Session view.');
+    }
+    this.retireObservationIfQuiescent(sessionId);
+    return view;
+  }
+
+  async readProductHistory(
+    sessionId: string,
+    cursor?: string,
+    around?: ChannelInput<'session.history'>['around'],
+  ): Promise<
+    | {
+        outcome: 'ready';
+        page: (Omit<ClientHistoryPage, 'items'> & { items: SessionProductItem[] }) | null;
+      }
+    | { outcome: 'data_changed' }
+  > {
+    const runtime = await this.requireRuntime();
+    await this.assertPersistedSessionIdentityIfChanged(sessionId);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const page = await this.readProductHistoryPage(
+          runtime,
+          sessionId,
+          cursor,
+          attempt === 0,
+          around,
+        );
+        if (this.runtime !== runtime)
+          throw new Error('Runtime changed while reading Session history.');
+        return { outcome: 'ready', page };
+      } catch (error) {
+        if (this.runtime !== runtime)
+          throw new Error('Runtime changed while reading Session history.');
+        // A lock conflict can precede a topology conflict after cold recovery. Both
+        // refreshes stay bounded and use public reads; input and Runs are never replayed.
+        // A refresh that fails is classified exactly like the read it replaced.
+        const failure =
+          attempt < 2 && !around && cursor === undefined && isHistoryReadBoundaryConflict(error)
+            ? await runtime.sessions.load(sessionId).then(
+                () => undefined,
+                (refreshError: unknown) => refreshError,
+              )
+            : error;
+        if (this.runtime !== runtime)
+          throw new Error('Runtime changed while refreshing Session history.');
+        if (failure === undefined) continue;
+        if (isRuntimeResyncRequired(failure)) {
+          getDiagnosticsLogger()?.warn('session-history', 'read_data_changed', undefined, {
+            continuation: cursor !== undefined,
+            located: around !== undefined,
+            attempt,
+            code: runtimeErrorCode(failure),
+            message: failure instanceof Error ? failure.message : String(failure),
+          });
+          return { outcome: 'data_changed' };
+        }
+        if (isSessionNotFoundError(failure)) return { outcome: 'ready', page: null };
+        throw failure;
+      }
+    }
+    return { outcome: 'data_changed' };
+  }
+
+  private async readProductHistoryPage(
+    runtime: KodaXDaemonRuntime,
+    sessionId: string,
+    cursor?: string,
+    refreshView = true,
+    around?: ChannelInput<'session.history'>['around'],
+  ): Promise<(Omit<ClientHistoryPage, 'items'> & { items: SessionProductItem[] }) | null> {
+    // First observation can update SDK-owned Session metadata. Establish it before capturing
+    // the newest history revision so its continuation cursor is not stale on arrival.
+    if (around && runtimeCapabilityVersion(runtime, 'productHistoryLocation') < 2) return null;
+    const startedAt = performance.now();
+    if (cursor === undefined && refreshView && !around)
+      await this.readSessionProductView(sessionId);
+    if (this.unsentDrafts.get(sessionId) === runtime.identity.runtimeId) return null;
+    const readAt = performance.now();
+    const page = await runtime.sessions.readHistory(
+      sessionId,
+      around
+        ? { around, limit: 30, timeoutMs: RUNTIME_READ_TIMEOUT_MS }
+        : { ...(cursor ? { cursor } : {}), limit: 150, timeoutMs: RUNTIME_READ_TIMEOUT_MS },
+    );
+    if (!page) return null;
+    const projectAt = performance.now();
+    const items = await projectProductItems(
+      sessionId,
+      page.items,
+      [],
+      this.productImageReader(runtime, sessionId, 'history'),
+    );
+    // F144 baseline: separates the SDK read (daemon IPC + KodaX parse) from Space projection.
+    getDiagnosticsLogger()?.debug('session-history', 'page_read', undefined, {
+      items: items.length,
+      viewMs: Math.round(readAt - startedAt),
+      sdkReadMs: Math.round(projectAt - readAt),
+      projectMs: Math.round(performance.now() - projectAt),
+    });
+    return { ...page, items };
+  }
+
+  async sessionGoal(
+    sessionId: string,
+    command:
+      | { readonly action: 'read' | 'pause' | 'resume' | 'clear' }
+      | { readonly action: 'create'; readonly objective: string; readonly tokenBudget?: number },
+  ) {
+    const { kodaxHost } = await import('./host.js');
+    const local = kodaxHost.get(sessionId);
+    if (local)
+      await this.ensureSession({
+        sessionId,
+        projectRoot: local.projectRoot,
+        surface: local.surface,
+        ephemeral: local.ephemeral ?? false,
+      });
+    const runtime = await this.requireRuntime();
+    await this.assertHostSession(runtime, sessionId);
+    switch (command.action) {
+      case 'read':
+        return runtime.sessions.readGoal(sessionId);
+      case 'pause':
+        return runtime.sessions.pauseGoal(sessionId);
+      case 'resume':
+        return runtime.sessions.resumeGoal(sessionId);
+      case 'clear':
+        await runtime.sessions.clearGoal(sessionId);
+        return null;
+      case 'create':
+        return runtime.sessions.createGoal({
+          sessionId,
+          objective: command.objective,
+          ...(command.tokenBudget !== undefined ? { tokenBudget: command.tokenBudget } : {}),
+        });
+    }
+  }
+
+  async readWorkMode(sessionId: string) {
+    const runtime = await this.requireRuntime();
+    await this.assertHostSession(runtime, sessionId);
+    return readSessionWorkMode(runtime, sessionId);
+  }
+
+  async updateWorkMode(input: ChannelInput<'session.setWorkMode'>) {
+    const runtime = await this.requireRuntime();
+    await this.assertHostSession(runtime, input.sessionId);
+    this.assertPartnerWorkMode(input.sessionId, input.workMode);
+    const result = await setSessionWorkMode(
+      runtime,
+      input.sessionId,
+      input.workMode,
+      input.expectedRevision,
+    );
+    if (this.runtime !== runtime)
+      throw new Error('Host changed while setting work mode; refresh the Session.');
+    if (!this.observations.has(input.sessionId))
+      this.projectionController.removeSessionLive(input.sessionId);
+    // Idle observations may already be retired; commands must still refresh every client UI.
+    this.push('session.liveInvalidated', {
+      sessionId: input.sessionId,
+      runtimeId: runtime.identity.runtimeId,
+      reason: 'settings_changed',
+      message: 'Session work mode changed; refresh the Host settings.',
+    });
+    return result;
+  }
+
+  private assertPartnerWorkMode(
+    sessionId: string,
+    workMode: RuntimeSessionSettingsPatch['workMode'],
+  ): void {
+    if (
+      this.sessionSurfaces.get(sessionId) === 'partner' &&
+      workMode !== undefined &&
+      workMode !== 'agent'
+    )
+      throw Object.assign(new Error('Partner Sessions use Agent work mode.'), {
+        code: 'invalid_input',
+      });
+  }
+
+  async readProductItem(input: {
+    sessionId: string;
+    itemId: string;
+    source: 'view' | 'history';
+    part: 'text' | 'input' | 'original';
+    offset: number;
+  }) {
+    const runtime = await this.requireRuntime();
+    await this.assertPersistedSessionIdentityIfChanged(input.sessionId);
+    const options = { part: input.part, offset: input.offset };
+    const chunk =
+      input.source === 'history'
+        ? await runtime.sessions.readHistoryEntry(input.sessionId, input.itemId, options)
+        : await runtime.sessions.readViewItem(input.sessionId, input.itemId, options);
+    if (this.runtime !== runtime) throw new Error('Runtime changed while reading Session item.');
+    return chunk;
+  }
+
+  async searchProductHistory(sessionId: string, query: string): Promise<ClientHistorySearchResult> {
+    const runtime = await this.requireRuntime();
+    await this.assertPersistedSessionIdentityIfChanged(sessionId);
+    const result = await runtime.sessions.searchHistory(sessionId, { query });
+    if (this.runtime !== runtime)
+      throw new Error('Runtime changed while searching Session history.');
+    return result;
+  }
+
+  /** beta.1 may retain the old tag in its view; only a formal read can confirm promotion. */
+  private async confirmPromotedViewMetadata(
+    state: RuntimeSessionObservationState,
+    view: ClientSessionView,
+  ): Promise<void> {
+    if (
+      view.session.tag !== SPACE_EPHEMERAL_SESSION_TAG ||
+      this.confirmedPromotedViews.get(state.runtime)?.has(state.sessionId)
+    )
+      return;
+    const metadata = await state.runtime.sessions.load(state.sessionId);
+    if (metadata.id !== state.sessionId)
+      throw new Error('Host returned another Session metadata record.');
+    if (metadata.tag !== 'code' && metadata.tag !== 'partner') return;
+    const confirmed = this.confirmedPromotedViews.get(state.runtime) ?? new Set<string>();
+    confirmed.add(state.sessionId);
+    this.confirmedPromotedViews.set(state.runtime, confirmed);
+  }
+
+  private async replaceProductView(
+    state: RuntimeSessionObservationState,
+    view: ClientSessionView,
+  ): Promise<void> {
+    if (view.session.id !== state.sessionId)
+      throw new Error('SDK view belongs to another Session.');
+    if (
+      view.session.tag === SPACE_EPHEMERAL_SESSION_TAG &&
+      !this.confirmedPromotedViews.get(state.runtime)?.has(state.sessionId)
+    )
+      return;
+    const previous = this.productViews.get(state.sessionId);
+    const activity =
+      view.activity && (view.activity.streaming || view.activity.reasoning)
+        ? {
+            runId: view.activity.runId,
+            ...(view.activity.streaming ? { streaming: view.activity.streaming } : {}),
+            ...(view.activity.reasoning
+              ? {
+                  reasoning: {
+                    ...view.activity.reasoning,
+                    fallbacks: view.activity.reasoning.fallbacks.map((value) => ({ ...value })),
+                  },
+                }
+              : {}),
+          }
+        : undefined;
+    const items = await projectProductItems(
+      state.sessionId,
+      view.items,
+      previous?.runtimeId === state.runtime.identity.runtimeId ? previous.items : [],
+      this.productImageReader(state.runtime, state.sessionId, 'view'),
+    );
+    if (this.runtime !== state.runtime || this.observations.get(state.sessionId) !== state) return;
+    if (
+      (view.session.msgCount ?? 0) > 0 ||
+      view.items.some((item) => item.type === 'user' && item.outputState === 'committed')
+    )
+      this.unsentDrafts.delete(state.sessionId);
+    if (
+      previous?.runtimeId !== state.runtime.identity.runtimeId ||
+      !isDeepStrictEqual(previous.items, items) ||
+      !isDeepStrictEqual(previous.activity, activity)
+    ) {
+      const next = {
+        sessionId: state.sessionId,
+        runtimeId: state.runtime.identity.runtimeId,
+        revision: (previous?.revision ?? 0) + 1,
+        ...(activity ? { activity } : {}),
+        items,
+      };
+      this.productViews.set(state.sessionId, next);
+      this.push('session.productChanged', next);
+    }
+    // Admission demand protects the asynchronous image projection as well as SDK delivery.
+    await this.reconcileInputObservationDemands(state, view);
+  }
+
+  private productImageReader(
+    runtime: KodaXDaemonRuntime,
+    sessionId: string,
+    source: 'view' | 'history',
+  ): HostItemReader {
+    return async (itemId, options) => {
+      if (this.runtime !== runtime || this.state !== 'ready')
+        throw new Error('Image belongs to a previous Host.');
+      await this.assertPersistedSessionIdentityIfChanged(sessionId);
+      const result =
+        source === 'history'
+          ? await runtime.sessions.readHistoryEntry(sessionId, itemId, options)
+          : await runtime.sessions.readViewItem(sessionId, itemId, options);
+      if (this.runtime !== runtime || this.state !== 'ready')
+        throw new Error('Host changed while reading an image.');
+      return result;
+    };
+  }
+
+  private async readObservedSessionLiveSnapshot(
+    sessionId: string,
+  ): Promise<SpaceSessionLiveProjectionT> {
+    await this.assertPersistedSessionIdentityIfChanged(sessionId);
     const currentObservation = this.observations.get(sessionId);
     if (
       currentObservation !== undefined &&
@@ -4096,36 +5228,6 @@ export class RuntimeHostAdapter {
     return revision;
   }
 
-  private previousLiveProjection(
-    sessionId: string,
-    cursor: SpaceSessionLiveProjectionT['cursor'],
-  ): SpaceSessionLiveProjectionT | undefined {
-    try {
-      const previous = this.projectionController.sessionLiveSnapshot(sessionId);
-      if (
-        previous.cursor.runtimeId === cursor.runtimeId &&
-        previous.cursor.journalEpoch === cursor.journalEpoch &&
-        previous.cursor.seq <= cursor.seq
-      ) {
-        return previous;
-      }
-    } catch (error: unknown) {
-      if (!(error instanceof RuntimeProjectionUnavailableError)) throw error;
-    }
-    return undefined;
-  }
-
-  private restoreCurrentSidecarMessages(
-    current: SpaceSessionLiveProjectionT,
-    previous: SpaceSessionLiveProjectionT | undefined,
-  ): SpaceSessionLiveProjectionT['sidecarMessages'] {
-    const owner = current.activeRun ?? current.lastTerminalRun;
-    if (!previous || !owner?.turnId) return [];
-    return (previous.sidecarMessages ?? []).filter(
-      (item) => item.runId === owner.runId && item.turnId === owner.turnId,
-    );
-  }
-
   private recordLiveProjectionRevision(projection: SpaceSessionLiveProjectionT): void {
     this.liveProjectionRevisions.set(projection.sessionId, {
       runtimeId: projection.cursor.runtimeId,
@@ -4186,7 +5288,14 @@ export class RuntimeHostAdapter {
    */
   private retireObservationIfQuiescent(sessionId: string): boolean {
     const state = this.observations.get(sessionId);
-    if (!state || this.activeRuns.has(sessionId)) return false;
+    if (
+      !state ||
+      this.foregroundObservationSessionId === sessionId ||
+      this.activeRuns.has(sessionId) ||
+      this.pendingRunAdmissionsBySession.has(sessionId) ||
+      this.acceptedInputObservationDemands.has(sessionId)
+    )
+      return false;
     const projection = state.reducer.snapshot();
     const queuedInputActive = projection.queuedInputs.some(
       (input) => input.state === 'queued' || input.state === 'delivering',
@@ -4247,12 +5356,12 @@ export class RuntimeHostAdapter {
     sessionId: string,
   ): Promise<AgentActorTreeSnapshotT> {
     let runtime = initialRuntime;
-    await this.assertCoderSession(runtime, sessionId, { timeoutMs: RUNTIME_READ_TIMEOUT_MS });
+    await this.assertHostSession(runtime, sessionId, { timeoutMs: RUNTIME_READ_TIMEOUT_MS });
     await this.ensureObserved(sessionId);
     // ensureObserved may reconnect the daemon. Never attach the Actor cursor to
     // the pre-reconnect client captured above.
     runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, sessionId, { timeoutMs: RUNTIME_READ_TIMEOUT_MS });
+    await this.assertHostSession(runtime, sessionId, { timeoutMs: RUNTIME_READ_TIMEOUT_MS });
     try {
       const state = await this.ensureActorObserved(runtime, sessionId);
       const snapshot = state.observer.current() ?? (await state.observer.refreshNow());
@@ -4328,7 +5437,7 @@ export class RuntimeHostAdapter {
     } = {},
   ): Promise<void> {
     if (!options.trustPersistedOwnership) {
-      await this.assertPersistedCoderOwnership(sessionId);
+      await this.assertPersistedSessionIdentity(sessionId);
     }
     const runtime = options.attachedRuntime ?? (await this.requireRuntime());
     if (
@@ -4359,20 +5468,15 @@ export class RuntimeHostAdapter {
       }
       const session = observation.snapshot.session;
       if (!options.trustPersistedOwnership) {
-        await this.assertPersistedCoderOwnership(sessionId);
+        await this.assertPersistedSessionIdentity(sessionId);
       }
       if (this.runtime !== runtime || this.state !== 'ready') {
         throw new Error('Coder daemon connection changed while validating session observation.');
       }
       assertRuntimeSessionIdentity(session, { sessionId });
       const replayed = this.projectObservationSnapshot(observation.snapshot);
-      const previousProjection = this.previousLiveProjection(sessionId, replayed.projection.cursor);
       const initialProjection = {
         ...replayed.projection,
-        sidecarMessages: this.restoreCurrentSidecarMessages(
-          replayed.projection,
-          previousProjection,
-        ),
         projectionRevision: Math.max(
           replayed.projection.projectionRevision,
           this.previousLiveProjectionRevision(sessionId, replayed.projection.cursor.runtimeId) + 1,
@@ -4388,7 +5492,13 @@ export class RuntimeHostAdapter {
       state = {
         sessionId,
         runtime,
-        observation,
+        observation: {
+          ...observation,
+          close: () => {
+            state?.productObservation?.close();
+            observation.close();
+          },
+        },
         reducer,
         activeRunId: initial.activeRun?.runId,
         bindingRunIds: new Set(
@@ -4405,6 +5515,7 @@ export class RuntimeHostAdapter {
         settings: structuredClone(observation.snapshot.settings),
         transcriptSnapshotFresh: true,
         eventQueue: Promise.resolve(),
+        productViewQueue: Promise.resolve(),
       };
       if (this.runtime !== runtime || this.state !== 'ready') {
         throw new Error('Coder daemon connection changed while opening a session observation.');
@@ -4420,7 +5531,7 @@ export class RuntimeHostAdapter {
             sanitizeDiagnosticError(error),
           );
         });
-      this.advanceProfileCursor(runtime, observation.snapshot.cursor.seq);
+      this.advanceProfileCursor(runtime, observation.snapshot.seq);
       // A retired observation deliberately leaves its final projection cached for cheap reads.
       // Once a new daemon observation has been installed, that snapshot supersedes the cache even
       // when its daemon cursor is unchanged. Remove the old cache atomically before applying the
@@ -4430,6 +5541,55 @@ export class RuntimeHostAdapter {
         throw new Error(`Runtime rejected the authoritative live snapshot for ${sessionId}.`);
       }
       this.recordLiveProjectionRevision(initial);
+      this.publishSessionStatistics(sessionId);
+      state.productObservation = await runtime.sessions.observeView(
+        sessionId,
+        (view) => {
+          if (!state || this.observations.get(sessionId) !== state || this.runtime !== runtime)
+            return;
+          this.updateProductQueue(state, view.queue);
+          const currentState = state;
+          currentState.productViewQueue = currentState.productViewQueue.then(
+            () => this.replaceProductView(currentState, view),
+            () => this.replaceProductView(currentState, view),
+          );
+          void currentState.productViewQueue.catch((error: unknown) => {
+            console.warn(
+              '[runtime] SDK Session view delivery failed:',
+              sanitizeDiagnosticError(error),
+            );
+          });
+        },
+        {
+          onStatus: (status) => {
+            if (
+              status.state === 'live' ||
+              (status.state === 'closed' && status.reason === 'client') ||
+              !state ||
+              this.runtime !== runtime ||
+              this.observations.get(sessionId) !== state ||
+              this.rollbackInProgress
+            )
+              return;
+            void this.handleObservationInvalidation(state, {
+              code: 'observation_invalidated',
+              reason: 'delivery_failed',
+              runtimeId: runtime.identity.runtimeId,
+              message: status.message ?? 'Product view is unavailable.',
+            }).catch((error) =>
+              console.warn(
+                '[runtime] product view recovery failed:',
+                sanitizeDiagnosticError(error),
+              ),
+            );
+          },
+        },
+      );
+      if (this.observations.get(sessionId) !== state || this.runtime !== runtime) {
+        state.productObservation.close();
+        return;
+      }
+      await state.productViewQueue;
       for (const event of buffered) {
         this.enqueueRuntimeEvent(state, event);
       }
@@ -4474,7 +5634,7 @@ export class RuntimeHostAdapter {
           this.push('session.event', {
             kind: 'queued_user_prompt_started',
             sessionId: continuation.sessionId,
-            queueId: run.runId,
+            queueId: run.productInput?.inputId ?? run.runId,
             queueMode: 'after-turn',
             content: continuation.content,
             ...(run.turnId ? { turnId: run.turnId, turnUserOrdinal: 0 } : {}),
@@ -4668,7 +5828,42 @@ export class RuntimeHostAdapter {
     state: RuntimeSessionObservationState,
   ): Promise<void> {
     const { registerSpaceHostTools } = await import('./runtime/space-host-tools.js');
+    // Accepted queued inputs do not have Runs yet. Their captured credential
+    // allowlist may differ from every Run in the observation snapshot.
+    for (const input of state.reducer.snapshot().queuedInputs) {
+      try {
+        const captured = await this.readCapturedInputAuthorization(
+          runtime,
+          state.sessionId,
+          input.inputId,
+        );
+        if (this.runtime !== runtime || this.observations.get(state.sessionId) !== state) return;
+        if (captured) await this.restoreProductAuthorization(runtime, state.sessionId, captured);
+      } catch (error) {
+        if (this.runtime !== runtime || this.observations.get(state.sessionId) !== state) return;
+        // Revoked/expired authority stays rejected. It must not prevent another
+        // accepted input or the unrelated active Run from restoring its lease.
+        console.warn(
+          `[runtime] queued input binding recovery failed for ${input.inputId}:`,
+          sanitizeDiagnosticError(error),
+        );
+      }
+    }
     for (const run of snapshot.runs) {
+      if (run.productInput) {
+        const captured = await this.readCapturedInputAuthorization(
+          runtime,
+          run.sessionId,
+          run.productInput.inputId,
+        );
+        if (captured) {
+          await this.restoreProductAuthorization(runtime, run.sessionId, captured);
+          this.productRunAuthorizations.set(run.runId, captured);
+        }
+        // Product leases belong to a Session's captured input authorization. A
+        // per-Run legacy broker would overwrite that shared lease on reconnect.
+        continue;
+      }
       const credential = run.requirements?.credential;
       if (
         credential &&
@@ -4693,7 +5888,6 @@ export class RuntimeHostAdapter {
             providers,
             run.sessionId,
             runBinding,
-            run.origin?.operationId,
           ),
         };
         try {
@@ -4738,11 +5932,46 @@ export class RuntimeHostAdapter {
     }
   }
 
+  private async captureResolvedRunAuthorization(
+    runtime: KodaXDaemonRuntime,
+    runId: string,
+    identity?: { readonly sessionId: string; readonly inputId: string },
+  ): Promise<void> {
+    if (this.resolvedProductInputs.size === 0) return;
+    const run = identity ? undefined : await runtime.runs.get(runId);
+    const sessionId = identity?.sessionId ?? run?.sessionId;
+    const inputId = identity?.inputId ?? run?.productInput?.inputId;
+    const resolved =
+      sessionId && inputId
+        ? this.resolvedProductInputs.get(this.resolvedInputKey(runtime, sessionId, inputId))
+        : undefined;
+    if (!sessionId || !inputId || !resolved || this.runtime !== runtime) return;
+    this.productRunAuthorizations.set(runId, resolved);
+    try {
+      await this.captureInputAuthorization(runtime, sessionId, inputId, resolved);
+    } catch (error) {
+      // Host acceptance already committed. Losing a local recovery record must not imply "not sent".
+      console.warn(
+        '[runtime] Admitted Partner authorization could not be saved:',
+        sanitizeDiagnosticError(error),
+      );
+    }
+  }
+
   private enqueueRuntimeEvent(
     state: RuntimeSessionObservationState,
     event: RuntimeTypedEvent,
   ): void {
     if (event.type === 'run.started') {
+      if (this.sessionSurfaces.get(event.sessionId) === 'partner')
+        void this.captureResolvedRunAuthorization(state.runtime, event.runId).catch(
+          (error: unknown) => {
+            console.warn(
+              '[runtime] Admitted Partner authorization could not be saved:',
+              sanitizeDiagnosticError(error),
+            );
+          },
+        );
       state.activeRunId = event.runId;
       state.bindingRunIds.add(event.runId);
     } else if (event.type === 'run.queued') {
@@ -4866,14 +6095,19 @@ export class RuntimeHostAdapter {
     }
     // These transcript events synthesize user-visible rows from the same projection state. If the
     // reducer rejected their run/turn owner, bridging them anyway would bypass the causal gate and
-    // make retired queries or verifier messages reappear until the next reload.
-    const bridgeRequiresProjectionAcceptance =
-      event.type === 'sidecar.message' || event.type === 'run.input.delivered';
+    // make retired queries reappear until the next reload.
+    const bridgeRequiresProjectionAcceptance = event.type === 'run.input.delivered';
     if (!bridgeRequiresProjectionAcceptance || change) {
       await this.bridgeRuntimeEvent(event, runtime.identity.runtimeId);
     }
     if (runtimeEventChangesProfile(event.type)) {
       this.scheduleProfileRefresh(event.seq);
+    }
+    if (
+      this.productViews.has(event.sessionId) &&
+      ['run.completed', 'run.failed', 'run.cancelled', 'run.interrupted'].includes(event.type)
+    ) {
+      await this.readSessionProductView(event.sessionId);
     }
     this.retireObservationIfQuiescent(event.sessionId);
   }
@@ -4897,7 +6131,7 @@ export class RuntimeHostAdapter {
     const { kodaxHost, resolveEffectiveProviderModel } = await import('./host.js');
     if (!isCurrentRevision()) return;
     const session = kodaxHost.get(sessionId);
-    if (!session || session.surface !== 'code') return;
+    if (!session) return;
     const previousProvider = session.provider;
     if (typeof settings.provider === 'string' && settings.provider.length > 0) {
       session.provider = settings.provider;
@@ -4912,8 +6146,6 @@ export class RuntimeHostAdapter {
       session.model = resolveEffectiveProviderModel(session.provider, settings.model);
     } else if (session.provider !== previousProvider) {
       session.model = resolveEffectiveProviderModel(session.provider, undefined);
-    } else {
-      session.model = session.model ?? resolveEffectiveProviderModel(session.provider, undefined);
     }
     session.thinking = settings.thinking;
     const effortMode = effortToReasoningMode(settings.effort);
@@ -4960,14 +6192,54 @@ export class RuntimeHostAdapter {
     return ordinal;
   }
 
+  /** Child stream deltas arrive many times a second; the renderer needs at most four frames. */
+  private foldChildAgentLive(event: RuntimeTypedEvent): void {
+    const children = reduceChildAgentLive(
+      this.childAgentLive.get(event.sessionId) ?? [],
+      event,
+      Date.now(),
+    );
+    if (!children) return;
+    this.childAgentLive.set(event.sessionId, children);
+    if (this.childAgentLiveTimers.has(event.sessionId)) return;
+    const timer = setTimeout(() => {
+      this.childAgentLiveTimers.delete(event.sessionId);
+      this.push('agent.childLive.changed', {
+        sessionId: event.sessionId,
+        children: this.childAgentLive.get(event.sessionId) ?? [],
+      });
+    }, 250);
+    timer.unref?.();
+    this.childAgentLiveTimers.set(event.sessionId, timer);
+  }
+
   private async bridgeRuntimeEvent(event: RuntimeTypedEvent, runtimeId?: string): Promise<void> {
+    this.foldChildAgentLive(event);
+    if (
+      this.productViews.has(event.sessionId) &&
+      ['assistant.delta', 'thinking.delta', 'thinking.finished', 'output.segment.started'].includes(
+        event.type,
+      )
+    )
+      return;
+    if (
+      event.type === 'provider.cache.diagnostics' ||
+      event.type === 'run.completed' ||
+      event.type === 'run.failed' ||
+      event.type === 'run.cancelled' ||
+      event.type === 'context.compaction.ended'
+    )
+      this.publishSessionStatistics(event.sessionId);
     const payload =
       event.payload !== null && typeof event.payload === 'object'
         ? (event.payload as Readonly<Record<string, unknown>>)
         : undefined;
     const contextEvent = projectRuntimeContextSessionEvent(event);
     if (contextEvent) {
-      this.push('session.event', contextEvent);
+      this.push('session.event', {
+        ...contextEvent,
+        ...runtimeSessionEventOrigin(runtimeId, event),
+      });
       if (event.type === 'context.compaction.finished') {
         this.projectCommittedCompactionBoundary(event);
       }
@@ -5100,6 +6372,7 @@ export class RuntimeHostAdapter {
       const trace = runtimeEventRecord(payload?.trace);
       const parsed = sessionEventChannel.payload.safeParse({
         kind: 'repointel_trace',
+        ...runtimeSessionEventOrigin(runtimeId, event),
         sessionId: event.sessionId,
         event: {
           kind: payload?.stage,
@@ -5229,27 +6502,6 @@ export class RuntimeHostAdapter {
       }
       return;
     }
-    if (event.type === 'sidecar.message') {
-      const sentAt = Date.parse(event.time);
-      const parsed = sessionEventChannel.payload.safeParse({
-        ...runtimeSessionEventOrigin(runtimeId, event),
-        ...runtimeTranscriptTurnIdentity(event),
-        kind: 'sidecar_message',
-        sessionId: event.sessionId,
-        ...(Number.isFinite(sentAt) ? { sentAt } : {}),
-        message: payload,
-      });
-      if (!parsed.success || parsed.data.kind !== 'sidecar_message') return;
-      this.push('session.event', parsed.data);
-      if (
-        parsed.data.message.verdict === 'blocked' &&
-        parsed.data.message.recipient === 'user' &&
-        parsed.data.message.delivery === 'terminal-block'
-      ) {
-        this.terminalSidecarBlockRuns.set(event.runId, event.sessionId);
-      }
-      return;
-    }
     if (event.type === 'run.input.delivered') {
       const sentAt = Date.parse(event.time);
       const inputs = Array.isArray(payload?.inputs) ? payload.inputs : [];
@@ -5352,7 +6604,6 @@ export class RuntimeHostAdapter {
       return;
     }
     if (event.type === 'run.completed') {
-      this.terminalSidecarBlockRuns.delete(event.runId);
       this.pushTerminalInterruptFailures(event.sessionId, payload, 'run_completed');
       this.push('session.event', {
         ...runtimeSessionEventOrigin(runtimeId, event),
@@ -5377,20 +6628,7 @@ export class RuntimeHostAdapter {
             ? 'run_cancelled'
             : 'run_interrupted',
       );
-      const terminalSidecarBlock =
-        event.type === 'run.failed' &&
-        this.terminalSidecarBlockRuns.get(event.runId) === event.sessionId;
-      this.terminalSidecarBlockRuns.delete(event.runId);
       if (event.turnId) this.nextUserOrdinalByTurnId.delete(event.turnId);
-      if (terminalSidecarBlock) {
-        this.push('session.event', {
-          ...runtimeSessionEventOrigin(runtimeId, event),
-          kind: 'session_complete',
-          sessionId: event.sessionId,
-          ...(event.turnId ? { turnId: event.turnId } : {}),
-        });
-        return;
-      }
       const terminal = runtimeEventRecord(payload?.terminal);
       const failureDetailResult = parseRuntimeFailureDetail(payload?.failureDetail);
       if (failureDetailResult.issuePaths.length > 0) {
@@ -5634,7 +6872,624 @@ export class RuntimeHostAdapter {
     }
   }
 
+  private updateProductQueue(
+    state: RuntimeSessionObservationState,
+    queue: readonly {
+      readonly inputId: string;
+      readonly text: string;
+      readonly enqueuedAt: number;
+      readonly admissionError?: {
+        readonly code:
+          | 'execution_binding_unavailable'
+          | 'execution_binding_rejected'
+          | 'execution_binding_changed'
+          | 'default_skill_unavailable'
+          | 'execution_mode_mismatch';
+        readonly message: string;
+      };
+    }[],
+  ): void {
+    state.productQueue = queue;
+    const enriched = queue.map((item) => ({
+      ...item,
+      recovery: state.inputRecovery?.get(item.inputId),
+    }));
+    const change = state.reducer.replaceProductQueue(enriched);
+    if (!change) return;
+    const projection = state.reducer.snapshot();
+    if (this.projectionController.replaceSessionLive(projection)) {
+      this.recordLiveProjectionRevision(projection);
+      this.push('session.liveChanged', change);
+    }
+    this.scheduleQueuedInputRecovery(state);
+  }
+
+  private setInputRecovery(
+    state: RuntimeSessionObservationState,
+    inputId: string,
+    status: 'restoring' | 'ready' | 'unavailable' | 'blocked',
+  ): void {
+    if (this.runtime !== state.runtime || this.observations.get(state.sessionId) !== state) return;
+    state.inputRecovery ??= new Map();
+    state.inputRecovery.set(inputId, status);
+    this.updateProductQueue(state, state.productQueue ?? []);
+  }
+
+  private queueRebindKey(sessionId: string, inputId: string, reason = 'initial'): string {
+    return JSON.stringify([sessionId, inputId, reason]);
+  }
+
+  private markQueueRebindAttempt(state: RuntimeSessionObservationState, key: string): boolean {
+    const attempts = this.queueRebindAttempts.get(state) ?? new Set<string>();
+    if (attempts.has(key)) return false;
+    attempts.add(key);
+    this.queueRebindAttempts.set(state, attempts);
+    if (attempts.size > 512) attempts.delete(attempts.values().next().value!);
+    return true;
+  }
+
+  private scheduleQueuedInputRecovery(state: RuntimeSessionObservationState): void {
+    if (
+      this.runtime !== state.runtime ||
+      this.state !== 'ready' ||
+      this.observations.get(state.sessionId) !== state
+    )
+      return;
+    const existing = this.queueRebindTasks.get(state.sessionId);
+    if (existing?.state === state) {
+      existing.dirty = true;
+      return;
+    }
+    const queue = state.productQueue ?? [];
+    const pending = queue.filter(
+      (input) =>
+        !this.queueRebindAttempts
+          .get(state)
+          ?.has(this.queueRebindKey(state.sessionId, input.inputId, input.admissionError?.code)),
+    );
+    if (!pending.length) return;
+    const job = { runtime: state.runtime, state, dirty: false, task: Promise.resolve() };
+    this.queueRebindTasks.set(state.sessionId, job);
+    job.task = (async () => {
+      for (const input of pending)
+        await this.recoverQueuedProductInput(state, input.inputId, input.admissionError?.code);
+    })()
+      .catch((error) =>
+        console.warn('[runtime] queued recovery stopped:', sanitizeDiagnosticError(error)),
+      )
+      .finally(() => {
+        if (this.queueRebindTasks.get(state.sessionId) !== job) return;
+        this.queueRebindTasks.delete(state.sessionId);
+        if (job.dirty) this.scheduleQueuedInputRecovery(state);
+      });
+  }
+
+  private async recoverQueuedProductInput(
+    state: RuntimeSessionObservationState,
+    inputId: string,
+    reason?: string,
+  ): Promise<void> {
+    const runtime = state.runtime;
+    const current = () =>
+      this.runtime === runtime &&
+      this.state === 'ready' &&
+      this.observations.get(state.sessionId) === state;
+    if (
+      !current() ||
+      !this.productClientInstanceId ||
+      !this.markQueueRebindAttempt(state, this.queueRebindKey(state.sessionId, inputId, reason))
+    )
+      return;
+    this.setInputRecovery(state, inputId, 'restoring');
+    try {
+      const fact = await runtime.runs.getInput(state.sessionId, inputId);
+      if (!current() || fact?.state !== 'queued' || fact.runId) return;
+      const original = await readPendingProductInput(
+        this.productClientInstanceId,
+        state.sessionId,
+        inputId,
+      );
+      if (!current()) return;
+      if (!original) {
+        this.setInputRecovery(state, inputId, 'unavailable');
+        return;
+      }
+      if (reason !== undefined && reason !== 'execution_binding_unavailable') {
+        this.setInputRecovery(state, inputId, 'blocked');
+        return;
+      }
+      const session = await this.assertHostSession(runtime, state.sessionId);
+      const projectRoot = session.workspaceRoot ?? session.gitRoot;
+      if (!current() || !projectRoot) return;
+      await this.ensureExecutionSession(state.sessionId, projectRoot);
+      if (!current()) return;
+      await this.acceptProductIntent(runtime, original, true, current);
+      if (current()) this.setInputRecovery(state, inputId, 'ready');
+    } catch (error) {
+      if (current()) {
+        this.setInputRecovery(state, inputId, 'blocked');
+        console.warn('[runtime] queued input remains pending:', sanitizeDiagnosticError(error));
+      }
+    }
+  }
+
+  private resolvedInputKey(
+    runtime: KodaXDaemonRuntime,
+    sessionId: string,
+    inputId: string,
+  ): string {
+    return JSON.stringify([runtime.identity.runtimeId, sessionId, inputId]);
+  }
+
+  private readonly productBindingLeases = new WeakMap<object, Promise<{ readonly id: string }>>();
+  private readonly resolvedProductInputs = new Map<string, RuntimeExecutionAuthorization>();
+
+  private readonly authorizeProductExecution: KodaXClientHostAuthorization = async (
+    request,
+    services,
+  ) => {
+    const sessionId = 'sessionId' in request.input ? request.input.sessionId : undefined;
+    if (
+      sessionId &&
+      this.sessionSurfaces.get(sessionId) === 'partner' &&
+      (request.kind === 'recovery' ||
+        (request.kind === 'input' && request.input.delivery !== 'steer'))
+    ) {
+      const runtime = this.runtime;
+      if (!runtime || this.state !== 'ready')
+        throw new Error('Main authorization Host is unavailable.');
+      if (runtimeCapabilityVersion(runtime, 'productExecutionBinding') !== 1)
+        throw Object.assign(new Error('Partner execution requires an upgraded Host.'), {
+          code: 'daemon_upgrade_required',
+        });
+      let pending = this.productBindingLeases.get(runtime.executionBindings);
+      if (!pending) {
+        pending = runtime.executionBindings.register(async (binding, scoped, signal) => {
+          signal.throwIfAborted();
+          if (this.runtime !== runtime || this.state !== 'ready')
+            throw new Error('Main authorization Host retired.');
+          const execution =
+            binding.phase === 'recovery'
+              ? {
+                  kind: 'recovery' as const,
+                  input: { sessionId: binding.sessionId, runId: binding.recovery!.runId },
+                }
+              : { kind: 'input' as const, input: binding.input! };
+          const authorization = await this.resolveProductExecution(execution, scoped, binding);
+          signal.throwIfAborted();
+          if (this.runtime !== runtime || this.state !== 'ready')
+            throw new Error('Main authorization Host retired.');
+          if (!authorization) throw new Error('Partner execution authorization is unavailable.');
+          if (binding.input)
+            this.resolvedProductInputs.set(
+              this.resolvedInputKey(runtime, binding.sessionId, binding.input.inputId),
+              authorization,
+            );
+          if (binding.recovery)
+            this.productRunAuthorizations.set(binding.recovery.runId, authorization);
+          return authorization;
+        });
+        this.productBindingLeases.set(runtime.executionBindings, pending);
+        void pending.catch(() => this.productBindingLeases.delete(runtime.executionBindings));
+      }
+      return { binding: { leaseId: (await pending).id } };
+    }
+    return this.resolveProductExecution(request, services);
+  };
+
+  private readonly resolveProductExecution = async (
+    request: Parameters<KodaXClientHostAuthorization>[0],
+    services: Parameters<KodaXClientHostAuthorization>[1],
+    bindingRequest?: RuntimeExecutionBindingRequest,
+  ): ReturnType<KodaXClientHostAuthorization> => {
+    const runtime = this.runtime;
+    if (!runtime || this.state !== 'ready')
+      throw new Error('Main authorization Host is unavailable.');
+    if (
+      services.identity.runtimeId !== runtime.identity.runtimeId ||
+      services.identity.profile !== runtime.identity.profile
+    )
+      throw new Error('Main authorization Host identity changed.');
+    if (request.kind === 'provider_probe') return this.authorizeProviderProbe(request, services);
+    const sessionId = 'sessionId' in request.input ? request.input.sessionId : undefined;
+    if (!sessionId) throw new Error('Space execution requires an identified Coder Session.');
+    await ensureSpaceBuiltinSkillsOnHost(runtime, this.profileRoot);
+    await this.ensureObserved(sessionId);
+    if (request.kind === 'agent_spawn' && request.input.agent.kind === 'external') return undefined;
+    const inputId = 'inputId' in request.input ? request.input.inputId : undefined;
+    if (inputId && !bindingRequest) {
+      const captured = await this.readCapturedInputAuthorization(runtime, sessionId, inputId);
+      if (captured) {
+        await this.restoreProductAuthorization(runtime, sessionId, captured);
+        return captured;
+      }
+    }
+    if (
+      request.kind === 'input' &&
+      request.input.delivery === 'steer' &&
+      request.input.targetRunId
+    ) {
+      const target = await runtime.runs.get(request.input.targetRunId);
+      if (target.sessionId !== sessionId)
+        throw new Error('Steer target belongs to a different Session.');
+      const captured =
+        (target.productInput
+          ? this.resolvedProductInputs.get(
+              this.resolvedInputKey(runtime, sessionId, target.productInput.inputId),
+            )
+          : undefined) ??
+        (this.productRunAuthorizations.get(target.runId)?.binding
+          ? undefined
+          : this.productRunAuthorizations.get(target.runId)) ??
+        (target.productInput
+          ? await this.readCapturedInputAuthorization(
+              runtime,
+              sessionId,
+              target.productInput.inputId,
+            )
+          : undefined);
+      if (!captured)
+        throw new Error(
+          'The original Main authorization for this Run is unavailable; start a new input after it settles.',
+        );
+      await this.restoreProductAuthorization(runtime, sessionId, captured);
+      await this.captureInputAuthorization(runtime, sessionId, request.input.inputId, captured);
+      return captured;
+    }
+    const recovery =
+      request.kind === 'recovery' ? await runtime.runs.get(request.input.runId) : undefined;
+    if (recovery && recovery.sessionId !== sessionId)
+      throw new Error('Recovery belongs to another Session.');
+    const view = await readRuntimeSessionView(runtime.sessions, sessionId);
+    const selectedProvider = recovery ? recovery.provider : view.settings.provider;
+    if (!selectedProvider)
+      throw new Error('Host did not supply an effective Provider for execution.');
+    const providers = await resolveCredentialProviderIds(
+      selectedProvider,
+      this.credentialProvidersResolver,
+    );
+    const key = JSON.stringify([sessionId, providers]);
+    let lease = this.productCredentialLeases.get(key);
+    const attachments = this.productLeaseAttachments.get(services.credentials) ?? new Set<string>();
+    this.productLeaseAttachments.set(services.credentials, attachments);
+    if (!lease) {
+      const leaseBinding: { leaseId?: string } = {};
+      const broker = createScopedRuntimeCredentialBroker({
+        leaseBinding,
+        providers,
+        sessionId,
+        authorize: (call) => isAuthorizedRunCredentialPurpose(call.target, call.purpose),
+        credentialEpoch:
+          this.credentialResolver === readProviderCredential ? providerCredentialEpoch : undefined,
+        requireConnectionProof: this.credentialResolver === readProviderCredential,
+        readCredential: this.credentialResolver,
+      });
+      lease = services.credentials.registerScoped({ providers }, broker).then((value) => {
+        leaseBinding.leaseId = value.id;
+        attachments.add(value.id);
+        return { id: value.id, broker, providers };
+      });
+      this.productCredentialLeases.set(key, lease);
+      void lease.catch(() => {
+        if (this.productCredentialLeases.get(key) === lease)
+          this.productCredentialLeases.delete(key);
+      });
+    }
+    const credential = await lease;
+    if (!attachments.has(credential.id)) {
+      await services.credentials.resumeScoped(credential.id, credential.broker);
+      attachments.add(credential.id);
+    }
+    if (!this.hostToolLeaseId)
+      throw new Error('Space Host Tools have not attached to the current Host.');
+    const policy = workflowPolicyStore.get();
+    await this.syncWorkflowConcurrency(runtime, policy.maxConcurrency);
+    const independentActor = request.kind === 'agent_spawn' || request.kind === 'agent_followup';
+    const partner =
+      !independentActor && this.sessionSurfaces.get(sessionId) === 'partner'
+        ? await (
+            await import('./runtime/partner-host-tools.js')
+          ).registerPartnerHostExecution(runtime, sessionId, undefined, {
+            explicitMethod: request.kind === 'command' || request.kind === 'tool',
+            ...(request.kind === 'input' ? { query: request.input.text } : {}),
+            ...(recovery
+              ? {
+                  recovery: {
+                    agentProfile:
+                      bindingRequest?.recovery?.profile.agentProfile ??
+                      recovery.effectiveConfig?.agentProfile,
+                    ...(bindingRequest?.recovery
+                      ? {
+                          binding: bindingRequest.recovery.snapshot,
+                          profile: bindingRequest.recovery.profile,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
+          })
+        : undefined;
+    if (partner) {
+      this.hostToolLeaseIds.add(partner.lease.id);
+      this.hostToolAttachments.get(runtime.hostTools)?.add(partner.lease.id);
+    }
+    const authorization = {
+      ...(partner
+        ? {
+            profile: await services.createExecutionProfile(partner.context, partner.lease.tools),
+            businessBinding: partner.businessBinding,
+          }
+        : {}),
+      credential: { leaseId: credential.id, mode: 'scoped' as const, providers },
+      hostTools: { leaseId: partner?.lease.id ?? this.hostToolLeaseId },
+      ...(!['agent_spawn', 'agent_followup'].includes(request.kind)
+        ? { workflowHostPolicy: { maxAgents: policy.maxAgents, tokenBudget: policy.tokenBudget } }
+        : {}),
+    };
+    if (inputId && !bindingRequest)
+      await this.captureInputAuthorization(runtime, sessionId, inputId, authorization);
+    return authorization;
+  };
+
+  private authorizationServices(
+    runtime: KodaXDaemonRuntime,
+    input: { readonly sessionId?: string },
+  ): Parameters<KodaXClientHostAuthorization>[1] {
+    return {
+      identity: runtime.identity,
+      credentials: runtime.credentials,
+      hostTools: runtime.hostTools,
+      executionBindings: runtime.executionBindings,
+      createExecutionProfile: async (context, hostTools = []) => {
+        if (runtimeCapabilityVersion(runtime, 'productExecutionProfile') !== 2)
+          throw Object.assign(new Error('Execution profiles require an upgraded Host.'), {
+            code: 'daemon_upgrade_required',
+          });
+        if (!input.sessionId || !runtime.catalog.executionTools)
+          throw new Error('The Session Host tool catalog is unavailable.');
+        const catalog = await runtime.catalog.executionTools(input.sessionId);
+        const { createExecutionProfile } = await import('@kodax-ai/kodax/client');
+        const names = new Set(catalog.map((tool) => tool.name));
+        for (const tool of hostTools) {
+          if (names.has(tool.name))
+            throw new Error(`Host tool collides with a registered tool: ${tool.name}`);
+          names.add(tool.name);
+        }
+        return createExecutionProfile(context, [
+          ...catalog,
+          ...hostTools.map((tool) => ({
+            name: tool.name,
+            sideEffect:
+              tool.sideEffect === 'none' ? ('readonly' as const) : ('mutates-state' as const),
+            planModeAllowed: tool.sideEffect === 'none',
+          })),
+        ]);
+      },
+    };
+  }
+
+  private async authorizeProviderProbe(
+    request: Extract<Parameters<KodaXClientHostAuthorization>[0], { kind: 'provider_probe' }>,
+    services: Parameters<KodaXClientHostAuthorization>[1],
+  ) {
+    const provider = request.input.provider;
+    const binding: { leaseId?: string } = {};
+    const epoch =
+      this.credentialResolver === readProviderCredential
+        ? providerCredentialEpoch(provider)
+        : undefined;
+    const lease = await services.credentials.registerScoped(
+      { providers: [provider] },
+      async (call) => {
+        if (
+          call.leaseId !== binding.leaseId ||
+          call.provider !== provider ||
+          call.purpose !== 'utility' ||
+          call.target.kind !== 'operation' ||
+          call.target.operation !== 'provider.reasoning.probe' ||
+          call.sessionId !== call.target.operationId ||
+          (this.credentialResolver === readProviderCredential &&
+            (!/^[a-f0-9]{64}$/.test(call.connectionFingerprint ?? '') ||
+              epoch !== providerCredentialEpoch(provider)))
+        )
+          return undefined;
+        const value = await this.credentialResolver(provider, call.connectionFingerprint, call);
+        return this.credentialResolver !== readProviderCredential ||
+          epoch === providerCredentialEpoch(provider)
+          ? value
+          : undefined;
+      },
+    );
+    binding.leaseId = lease.id;
+    return { credential: { leaseId: lease.id, mode: 'scoped' as const, providers: [provider] } };
+  }
+
+  async probeReasoningEfforts(
+    input: Extract<
+      Parameters<KodaXClientHostAuthorization>[0],
+      { kind: 'provider_probe' }
+    >['input'],
+  ) {
+    const runtime = await this.requireRuntime();
+    if (runtimeCapabilityVersion(runtime, 'providerProbeAuthorization') !== 1)
+      throw Object.assign(new Error('Provider probes require an upgraded Host.'), {
+        code: 'daemon_upgrade_required',
+      });
+    const authorization = await this.authorizeProviderProbe(
+      { kind: 'provider_probe', input },
+      this.authorizationServices(runtime, {}),
+    );
+    try {
+      return await runtime.catalog.probeReasoningEfforts({
+        ...input,
+        credential: authorization.credential,
+      });
+    } finally {
+      await runtime.credentials.revoke(authorization.credential.leaseId);
+    }
+  }
+
+  private async readCapturedInputAuthorization(
+    runtime: KodaXDaemonRuntime,
+    sessionId: string,
+    inputId: string,
+  ) {
+    if (!this.productClientInstanceId) throw new Error('Main client identity is unavailable.');
+    return this.inputAuthorizationStore.read(
+      runtime.identity.runtimeId,
+      this.productClientInstanceId,
+      sessionId,
+      inputId,
+    );
+  }
+
+  private async captureInputAuthorization(
+    runtime: KodaXDaemonRuntime,
+    sessionId: string,
+    inputId: string,
+    authorization: NonNullable<Awaited<ReturnType<KodaXClientHostAuthorization>>>,
+  ) {
+    if (!this.productClientInstanceId) throw new Error('Main client identity is unavailable.');
+    await this.inputAuthorizationStore.capture(
+      runtime.identity.runtimeId,
+      this.productClientInstanceId,
+      { sessionId, inputId, authorization },
+    );
+  }
+
+  private async restoreProductAuthorization(
+    runtime: KodaXDaemonRuntime,
+    sessionId: string,
+    authorization: NonNullable<Awaited<ReturnType<KodaXClientHostAuthorization>>>,
+  ) {
+    const credential = authorization.credential;
+    const attachments = this.productLeaseAttachments.get(runtime.credentials) ?? new Set<string>();
+    this.productLeaseAttachments.set(runtime.credentials, attachments);
+    if (credential && !attachments.has(credential.leaseId)) {
+      const broker = createScopedRuntimeCredentialBroker({
+        leaseBinding: { leaseId: credential.leaseId },
+        providers: credential.providers,
+        sessionId,
+        authorize: (call) => isAuthorizedRunCredentialPurpose(call.target, call.purpose),
+        credentialEpoch:
+          this.credentialResolver === readProviderCredential ? providerCredentialEpoch : undefined,
+        requireConnectionProof: this.credentialResolver === readProviderCredential,
+        readCredential: this.credentialResolver,
+      });
+      await runtime.credentials.resumeScoped(credential.leaseId, broker);
+      attachments.add(credential.leaseId);
+      this.productCredentialLeases.set(
+        JSON.stringify([sessionId, credential.providers]),
+        Promise.resolve({ id: credential.leaseId, broker, providers: credential.providers }),
+      );
+    }
+    if (
+      authorization.hostTools &&
+      !this.hostToolAttachments.get(runtime.hostTools)?.has(authorization.hostTools.leaseId)
+    ) {
+      const { registerSpaceHostTools } = await import('./runtime/space-host-tools.js');
+      const lease =
+        this.sessionSurfaces.get(sessionId) === 'partner'
+          ? (
+              await (
+                await import('./runtime/partner-host-tools.js')
+              ).registerPartnerHostExecution(runtime, sessionId, authorization.hostTools.leaseId, {
+                recovery: {
+                  agentProfile: authorization.profile?.agentProfile,
+                  profile: authorization.profile,
+                  ...(authorization.businessBinding
+                    ? {
+                        binding: {
+                          businessBinding: authorization.businessBinding,
+                          ...(authorization.profile?.defaultSkill
+                            ? { defaultSkill: authorization.profile.defaultSkill }
+                            : {}),
+                        },
+                      }
+                    : {}),
+                },
+              })
+            ).lease
+          : await registerSpaceHostTools(runtime, authorization.hostTools.leaseId);
+      this.hostToolLeaseIds.add(lease.id);
+      this.hostToolAttachments.get(runtime.hostTools)?.add(lease.id);
+    }
+  }
+
+  private async syncWorkflowConcurrency(
+    runtime: KodaXDaemonRuntime,
+    maxConcurrency: number,
+  ): Promise<void> {
+    if (
+      this.workflowConcurrency?.runtimeId === runtime.identity.runtimeId &&
+      this.workflowConcurrency.maxConcurrency === maxConcurrency
+    )
+      return;
+    const config = runtimeEventRecord(await runtime.config.read());
+    if (runtimeEventRecord(config?.workflow)?.maxConcurrency !== maxConcurrency) {
+      await runtime.config.patch({ workflow: { maxConcurrency } });
+    }
+    if (this.runtime !== runtime || this.state !== 'ready')
+      throw new Error('Host changed while applying Workflow concurrency.');
+    this.workflowConcurrency = { runtimeId: runtime.identity.runtimeId, maxConcurrency };
+  }
+
+  private async resumeProductCredentialLeases(runtime: KodaXDaemonRuntime): Promise<void> {
+    const attachments = this.productLeaseAttachments.get(runtime.credentials) ?? new Set<string>();
+    this.productLeaseAttachments.set(runtime.credentials, attachments);
+    for (const pending of this.productCredentialLeases.values()) {
+      const lease = await pending;
+      if (attachments.has(lease.id)) continue;
+      await runtime.credentials.resumeScoped(lease.id, lease.broker);
+      attachments.add(lease.id);
+    }
+  }
+
   async startManagedRun(input: RuntimeDaemonStartRunInput): Promise<RuntimeRunHandle> {
+    const sessionId = input.sessionId;
+    this.pendingRunAdmissionsBySession.set(
+      sessionId,
+      (this.pendingRunAdmissionsBySession.get(sessionId) ?? 0) + 1,
+    );
+    try {
+      return await this.admitManagedRun(input);
+    } finally {
+      const remaining = (this.pendingRunAdmissionsBySession.get(sessionId) ?? 1) - 1;
+      if (remaining > 0) this.pendingRunAdmissionsBySession.set(sessionId, remaining);
+      else this.pendingRunAdmissionsBySession.delete(sessionId);
+      this.retireObservationIfQuiescent(sessionId);
+    }
+  }
+
+  private async syncRepoIntelligencePolicy(sessionId: string): Promise<void> {
+    const fields = await repoIntelSessionFields();
+    await this.ensureObserved(sessionId);
+    await this.updateSessionSettings(sessionId, fields);
+  }
+
+  async inspectRepoIntelligence(sessionId: string, prewarm = false) {
+    const runtime = await this.requireRuntime();
+    await this.assertHostSession(runtime, sessionId);
+    if (runtimeCapabilityVersion(runtime, 'repoIntelligenceDiagnostics') !== 1)
+      throw Object.assign(new Error('Repository diagnostics require an upgraded Host.'), {
+        code: 'daemon_upgrade_required',
+      });
+    if (prewarm) await this.syncRepoIntelligencePolicy(sessionId);
+    const read = prewarm
+      ? runtime.catalog.prewarmRepoIntelligence
+      : runtime.catalog.inspectRepoIntelligence;
+    if (!read) throw new Error('Host repository diagnostics are unavailable.');
+    const status = await read.call(runtime.catalog, sessionId);
+    if (
+      this.runtime !== runtime ||
+      status.runtimeId !== runtime.identity.runtimeId ||
+      status.sessionId !== sessionId
+    )
+      throw new Error('Repository diagnostics belong to another Host or Session.');
+    return status;
+  }
+
+  private async admitManagedRun(input: RuntimeDaemonStartRunInput): Promise<RuntimeRunHandle> {
     const runtime = await this.requireRuntime();
     if (
       input.options?.toolInvocation &&
@@ -5649,38 +7504,73 @@ export class RuntimeHostAdapter {
     // Session writers may make that read report data_changed even though Runtime can safely
     // validate and admit the exact Session operation itself.
     await this.ensureObserved(input.sessionId);
-    const provider = input.options?.provider;
-    const operationId =
-      input.operation?.operationId ??
-      (!input.credential && provider && provider !== 'mock'
-        ? `space-run-${randomUUID()}`
-        : undefined);
-    const registeredCredential =
-      !input.credential && provider && provider !== 'mock' && operationId
-        ? await this.registerCredentialLease(runtime, provider, input.sessionId, operationId)
-        : undefined;
-    const credentialBinding = input.credential ?? registeredCredential?.binding;
-    let handle: RuntimeRunHandle;
-    try {
-      handle = await runtime.runs.start({
-        ...input,
-        ...(credentialBinding ? { credential: credentialBinding } : {}),
-        ...(operationId ? { operation: { ...input.operation, operationId } } : {}),
-        ...(!input.hostTools && this.hostToolLeaseId
-          ? { hostTools: { leaseId: this.hostToolLeaseId } }
-          : {}),
-      });
-    } catch (error) {
-      if (registeredCredential) {
-        await this.revokeCredentialLease(runtime, registeredCredential.leaseId);
-      }
-      this.retireObservationIfQuiescent(input.sessionId);
-      throw error;
-    }
-    if (registeredCredential) {
-      const lease = this.credentialLeases.get(registeredCredential.leaseId);
-      if (lease?.runBinding) lease.runBinding.boundRunId = handle.runId;
-    }
+    const items =
+      input.input === undefined ? [] : Array.isArray(input.input) ? input.input : [input.input];
+    await this.syncRepoIntelligencePolicy(input.sessionId);
+    const text =
+      input.options?.context?.rawUserInput ??
+      input.prompt ??
+      items
+        .filter((item) => item.type === 'text')
+        .map((item) => (item.type === 'text' ? item.text : ''))
+        .join('\n');
+    const inputId = input.inputId ?? `space-input-${randomUUID()}`;
+    const artifacts = items.flatMap((item) => {
+      if (item.type !== 'image' && item.type !== 'file' && item.type !== 'video') return [];
+      const { type, ...artifact } = item;
+      return [{ ...artifact, kind: type }];
+    });
+    const tool = input.options?.toolInvocation;
+    const request = tool
+      ? {
+          kind: 'tool' as const,
+          input: {
+            sessionId: input.sessionId,
+            inputId,
+            name: tool.name,
+            input: tool.input,
+            rawInput: text,
+          },
+        }
+      : {
+          kind: 'input' as const,
+          input: {
+            sessionId: input.sessionId,
+            inputId,
+            text,
+            delivery: 'immediate' as const,
+            ...(artifacts.length ? { inputArtifacts: artifacts } : {}),
+          },
+        };
+    const authorization = await this.authorizeProductExecution(
+      request,
+      this.authorizationServices(runtime, request.input),
+    );
+    const accepted =
+      request.kind === 'tool'
+        ? await runtime.runs.start({
+            sessionId: input.sessionId,
+            inputId,
+            prompt: text,
+            options: { toolInvocation: { name: request.input.name, input: request.input.input } },
+            authorization,
+          })
+        : await runtime.runs.acceptInput({ ...request.input, authorization });
+    if (!accepted.runId) throw new Error('Immediate product input did not return an admitted Run.');
+    this.productRunAuthorizations.set(
+      accepted.runId,
+      this.resolvedProductInputs.get(this.resolvedInputKey(runtime, input.sessionId, inputId)) ??
+        authorization,
+    );
+    await this.captureResolvedRunAuthorization(runtime, accepted.runId, {
+      sessionId: input.sessionId,
+      inputId,
+    });
+    const handle: RuntimeRunHandle = {
+      runId: accepted.runId,
+      sessionId: input.sessionId,
+      result: 'result' in accepted ? accepted.result : runtime.runs.await(accepted.runId),
+    };
     this.spaceOwnedRunIds.add(handle.runId);
     this.activeRuns.set(input.sessionId, handle.runId);
     const result = this.awaitRunResultAcrossReconnects(
@@ -5691,10 +7581,6 @@ export class RuntimeHostAdapter {
     ).finally(async () => {
       if (this.activeRuns.get(input.sessionId) === handle.runId) {
         this.activeRuns.delete(input.sessionId);
-      }
-      const activeRuntime = this.runtime;
-      if (registeredCredential && activeRuntime !== null && this.state === 'ready') {
-        await this.revokeCredentialLease(activeRuntime, registeredCredential.leaseId);
       }
       this.retireObservationIfQuiescent(input.sessionId);
     });
@@ -5708,6 +7594,7 @@ export class RuntimeHostAdapter {
     initial: Promise<RuntimeRunResult>,
   ): Promise<RuntimeRunResult> {
     let runtime = attached;
+    let runOwner = attached;
     let failure: unknown;
     try {
       return await initial;
@@ -5715,10 +7602,18 @@ export class RuntimeHostAdapter {
       failure = error;
     }
     for (;;) {
+      if (isResponseTooLarge(failure)) {
+        const settled = settledRunFromStatus(
+          failure,
+          await this.exactRunStatus(runtime, sessionId, runId),
+        );
+        if (settled) return settled;
+        throw failure;
+      }
       if (!isReconnectableRunTransportLoss(failure)) throw failure;
       const disconnectFailure = failure;
       try {
-        runtime = await this.requireRuntime();
+        runtime = await this.requireRuntime(false);
       } catch (error: unknown) {
         if (!isRunRecoveryInitializationFailure(error)) throw error;
         const recovery = this.waitForRunRecovery();
@@ -5730,10 +7625,9 @@ export class RuntimeHostAdapter {
         continue;
       }
       try {
-        const status = await runtime.runs.get(runId);
-        if (status.runId !== runId || status.sessionId !== sessionId) {
-          throw new Error('Coder daemon returned a recovered Run with a different identity.');
-        }
+        const status = await this.exactRunStatus(runtime, sessionId, runId);
+        const settled = settledRunFromStatus(disconnectFailure, status);
+        if (settled) return settled;
         if (this.runtime !== runtime || this.state !== 'ready') {
           // runs.get() described the exact admitted Run, but the attachment that answered
           // may have disconnected before we could await its terminal result. Preserve the
@@ -5743,11 +7637,65 @@ export class RuntimeHostAdapter {
           failure = disconnectFailure;
           continue;
         }
+        runOwner = await this.resumeCheckpointedRun(runOwner, runtime, status);
+        if (this.runtime !== runtime || this.state !== 'ready') {
+          failure = disconnectFailure;
+          continue;
+        }
         return await runtime.runs.await(runId);
       } catch (error: unknown) {
         failure = error;
       }
     }
+  }
+
+  private async exactRunStatus(
+    runtime: KodaXDaemonRuntime,
+    sessionId: string,
+    runId: string,
+  ): Promise<RuntimeRunStatus> {
+    const status = await runtime.runs.get(runId);
+    if (status.runId !== runId || status.sessionId !== sessionId) {
+      throw new Error('Coder daemon returned a recovered Run with a different identity.');
+    }
+    return status;
+  }
+
+  /** Resume a generation boundary on a replacement Host without resubmitting any input. */
+  private async resumeCheckpointedRun(
+    attached: KodaXDaemonRuntime,
+    runtime: KodaXDaemonRuntime,
+    status: RuntimeRunStatus,
+  ): Promise<KodaXDaemonRuntime> {
+    if (
+      runtime.identity.runtimeId === attached.identity.runtimeId ||
+      status.phase !== 'recovering' ||
+      !status.contextRecovery?.checkpoint ||
+      status.stop ||
+      status.terminal
+    )
+      return runtime;
+    const { sessionId, runId } = status;
+    const authorization = await this.authorizeProductExecution(
+      { kind: 'recovery', input: { sessionId, runId } },
+      this.authorizationServices(runtime, { sessionId }),
+    );
+    const settings = await runtime.sessions.getSettings(sessionId);
+    if (this.runtime !== runtime || this.state !== 'ready') return attached;
+    const recovered = await runtime.runs.recover({
+      runId,
+      options: {
+        provider: settings.provider,
+        model: settings.model,
+        reasoningMode: settings.reasoningMode,
+      },
+      authorization,
+    });
+    if (recovered.runId !== runId || recovered.sessionId !== sessionId)
+      throw new Error('Checkpoint recovery returned a different Run identity.');
+    // The verified acknowledgement establishes Run ownership even if this
+    // connection closes before the caller can await the result.
+    return runtime;
   }
 
   private waitForRunRecovery(): Promise<void> {
@@ -5777,72 +7725,41 @@ export class RuntimeHostAdapter {
   private enterClosedState(): void {
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
-    this.reconnectMustContinue = false;
     this.state = 'closed';
+    if (this.projectionController.profileSnapshot().connection.startupProgress) {
+      this.publishUnavailable('disconnected', 'Runtime startup stopped.');
+    }
     this.rejectRunRecoveryWaiters(new Error('Runtime host closed during Run recovery.'));
-  }
-
-  private async registerCredentialLease(
-    runtime: KodaXDaemonRuntime,
-    provider: string,
-    sessionId: string,
-    operationId: string,
-  ): Promise<
-    | {
-        readonly binding: RuntimeCredentialBinding;
-        readonly leaseId: string;
-      }
-    | undefined
-  > {
-    const providers = await resolveCredentialProviderIds(
-      provider,
-      this.credentialProvidersResolver,
-    );
-    const runBinding: NonNullable<SpaceCredentialLeaseBinding['runBinding']> = {};
-    const leaseBinding: { leaseId?: string } = {};
-    const broker = this.createRunCredentialBroker(
-      leaseBinding,
-      providers,
-      sessionId,
-      runBinding,
-      operationId,
-    );
-    const lease = await runtime.credentials.registerScoped({ providers }, broker);
-    leaseBinding.leaseId = lease.id;
-    const tracked: SpaceCredentialLeaseBinding = {
-      leaseId: lease.id,
-      providers,
-      sessionId,
-      runBinding,
-      broker,
-    };
-    this.credentialLeases.set(lease.id, tracked);
-    return {
-      binding: { leaseId: lease.id, mode: 'scoped', providers },
-      leaseId: lease.id,
-    };
   }
 
   private async registerCompactionCredentialLease(
     runtime: KodaXDaemonRuntime,
     provider: string,
     sessionId: string,
-    operationId: string,
   ): Promise<{ readonly binding: RuntimeCredentialBinding; readonly leaseId: string }> {
     const providers = await resolveCredentialProviderIds(
       provider,
       this.credentialProvidersResolver,
     );
     const leaseBinding: { leaseId?: string } = {};
+    let boundOperationId: string | undefined;
     const broker = createScopedRuntimeCredentialBroker({
       leaseBinding,
       providers,
       sessionId,
-      authorize: (request) =>
-        request.purpose === 'compaction' &&
-        request.target.kind === 'operation' &&
-        request.target.operation === 'session.compact' &&
-        request.target.operationId === operationId,
+      authorize: (request) => {
+        if (
+          request.purpose !== 'compaction' ||
+          request.target.kind !== 'operation' ||
+          request.target.operation !== 'session.compact'
+        )
+          return false;
+        boundOperationId ??= request.target.operationId;
+        return request.target.operationId === boundOperationId;
+      },
+      credentialEpoch:
+        this.credentialResolver === readProviderCredential ? providerCredentialEpoch : undefined,
+      requireConnectionProof: this.credentialResolver === readProviderCredential,
       readCredential: this.credentialResolver,
     });
     const lease = await runtime.credentials.registerScoped({ providers }, broker);
@@ -5864,7 +7781,7 @@ export class RuntimeHostAdapter {
     providers: readonly string[],
     sessionId: string,
     runBinding: { boundRunId?: string },
-    operationId?: string,
+    _operationId?: string,
   ): RuntimeScopedCredentialBroker {
     return createScopedRuntimeCredentialBroker({
       leaseBinding,
@@ -5874,7 +7791,6 @@ export class RuntimeHostAdapter {
         if (!isAuthorizedRunCredentialPurpose(request.target, request.purpose)) return false;
         const target = request.target;
         if (target.kind === 'run') {
-          if (operationId !== undefined && target.operationId !== operationId) return false;
           if (runBinding.boundRunId !== undefined && target.runId !== runBinding.boundRunId) {
             return false;
           }
@@ -5887,6 +7803,9 @@ export class RuntimeHostAdapter {
           target.parentRunId === runBinding.boundRunId
         );
       },
+      credentialEpoch:
+        this.credentialResolver === readProviderCredential ? providerCredentialEpoch : undefined,
+      requireConnectionProof: this.credentialResolver === readProviderCredential,
       readCredential: this.credentialResolver,
     });
   }
@@ -5920,6 +7839,30 @@ export class RuntimeHostAdapter {
     }
   }
 
+  private async invalidateProviderLeases(provider: string): Promise<void> {
+    const runtime = this.runtime;
+    const ids = new Set<string>();
+    for (const [key, pending] of [...this.productCredentialLeases]) {
+      const lease = await pending;
+      if (lease.providers.includes(provider)) {
+        this.productCredentialLeases.delete(key);
+        ids.add(lease.id);
+      }
+    }
+    for (const [id, lease] of [...this.credentialLeases]) {
+      if (lease.providers.includes(provider)) {
+        this.credentialLeases.delete(id);
+        ids.add(id);
+      }
+    }
+    if (runtime) {
+      const results = await Promise.allSettled(
+        [...ids].map((id) => runtime.credentials.revoke(id)),
+      );
+      if (results.some((result) => result.status === 'rejected'))
+        throw new Error('Credential was fenced locally but Host cleanup failed.');
+    }
+  }
   private async revokeCredentialLease(runtime: KodaXDaemonRuntime, leaseId: string): Promise<void> {
     this.credentialLeases.delete(leaseId);
     for (const [runId, candidate] of this.continuationCredentialLeases) {
@@ -6092,6 +8035,20 @@ export class RuntimeHostAdapter {
     });
     if (!receipt) return undefined;
     const stop = projectSessionStopReceipt(input, receipt);
+    // The result transport may lag behind the owner's confirmed terminal receipt. Retire only
+    // this Run's admission hints; a newer Run and the SDK-owned product view remain authoritative.
+    if (
+      this.runtime === runtime &&
+      this.state === 'ready' &&
+      stop.state === 'confirmed' &&
+      ['completed', 'cancelled', 'failed', 'interrupted'].includes(stop.phase)
+    ) {
+      if (this.activeRuns.get(sessionId) === stop.runId) this.activeRuns.delete(sessionId);
+      const observed = this.observations.get(sessionId);
+      if (observed?.runtime === runtime && observed.activeRunId === stop.runId) {
+        observed.activeRunId = undefined;
+      }
+    }
     this.scheduleProfileRefresh(this.currentProfileCursor());
     return stop;
   }
@@ -6101,152 +8058,222 @@ export class RuntimeHostAdapter {
    * forced Space exit. Session identity is deliberately not used as client
    * ownership: several Runtime clients may attach to one Session concurrently.
    */
-  async stopSpaceOwnedRuntimeWorkForForcedExit(): Promise<{
+  /** `preserveHost`: peers keep the Host, so only this client's exit is requested. */
+  async stopSpaceOwnedRuntimeWorkForForcedExit(options?: {
+    readonly preserveHost?: boolean;
+  }): Promise<{
     readonly attempted: number;
     readonly failed: number;
+    readonly message?: string;
   }> {
     if (!this.hasReadyRuntime()) {
       return { attempted: 0, failed: 0 };
     }
-    const runtime = await this.requireRuntime();
-    const preflight = await runtime.status.preflight();
-    if (this.runtime !== runtime || this.state !== 'ready') {
-      throw new Error('Coder Runtime changed before forced-exit cancellation could start.');
-    }
-
-    const operations: Promise<unknown>[] = [];
-    const principalId = this.runtimePrincipalId;
-    const runIds = new Set(
-      [...preflight.activeRuns, ...preflight.queuedRuns]
-        .filter(
-          (run) =>
-            this.spaceOwnedRunIds.has(run.runId) ||
-            (principalId !== undefined && run.origin?.principalId === principalId),
-        )
-        .map((run) => run.runId),
+    const settlement = await this.requestClientExitSettlement(
+      await this.requireRuntime(),
+      options?.preserveHost !== true,
     );
-    for (const runId of runIds) operations.push(runtime.runs.abort(runId));
-
-    if (runtime.agents.enabled) {
-      const actors = new Set<string>();
-      for (const turn of preflight.activeAgentTurns) {
-        const actorKey = `${turn.sessionId}\u0000${turn.actorPath}`;
-        const turnKey = `${actorKey}\u0000${turn.turnId}`;
-        if (!this.spaceOwnedAgentTurns.has(turnKey) || actors.has(actorKey)) continue;
-        actors.add(actorKey);
-        operations.push(
-          runtime.agents.interrupt(turn.sessionId, turn.actorPath, 'KodaX Space force close'),
-        );
-      }
-    }
-
-    let workflowLookupFailures = 0;
-    const workflowSnapshots = await Promise.allSettled(
-      preflight.activeWorkflows.map((workflow) => runtime.workflows.get(workflow.runId)),
-    );
-    for (let index = 0; index < workflowSnapshots.length; index += 1) {
-      const result = workflowSnapshots[index];
-      const summary = preflight.activeWorkflows[index];
-      if (!result || !summary) continue;
-      if (result.status === 'rejected') {
-        workflowLookupFailures += 1;
-        continue;
-      }
-      const sourceRunId = (result.value as { readonly sourceRunId?: unknown } | undefined)
-        ?.sourceRunId;
-      if (
-        typeof sourceRunId === 'string' &&
-        (runIds.has(sourceRunId) || this.spaceOwnedRunIds.has(sourceRunId))
-      ) {
-        operations.push(runtime.workflows.stop(summary.runId));
-      }
-    }
-
-    const results = await Promise.allSettled(operations);
+    const cleanup = settlement.receipt?.cleanup;
     return {
-      attempted: operations.length,
-      failed:
-        workflowLookupFailures + results.filter((result) => result.status === 'rejected').length,
+      attempted: cleanup
+        ? cleanup.runIds.length +
+          cleanup.actorTurns.length +
+          cleanup.operationIds.length +
+          cleanup.withdrawnInputs.length
+        : 0,
+      ...(settlement.status === 'blocked'
+        ? { failed: 1, message: settlement.message }
+        : { failed: 0 }),
     };
   }
 
-  async submitInput(input: RuntimeSubmitInput) {
-    const runtime = await this.requireRuntime();
-    // submitInput is a control-plane operation against an already identified active Run. The
-    // daemon validates the session/run boundary authoritatively. A full persisted-history read
-    // here races the active Run's own writer lock and can make a healthy Session impossible to
-    // address, exactly like the former Stop preflight bug.
-    await this.ensureObserved(input.sessionId);
-    const isInterrupt = input.delivery === 'interrupt';
-    if (isInterrupt && (input.credential !== undefined || input.hostTools !== undefined)) {
-      throw new Error(
-        'Interrupt input must reuse the active run credential and host-tool bindings.',
-      );
-    }
-    const operationId =
-      input.operation?.operationId ??
-      (!isInterrupt && !input.credential ? `space-after-turn-${randomUUID()}` : undefined);
-    const registeredCredential =
-      !isInterrupt && !input.credential && operationId
-        ? await this.registerCredentialLease(
-            runtime,
-            (await runtime.runs.get(input.afterRunId)).provider,
-            input.sessionId,
-            operationId,
-          )
-        : undefined;
-    const credentialBinding = input.credential ?? registeredCredential?.binding;
-    let result: RuntimeSubmitInputResult;
-    try {
-      result = await runtime.runs.submitInput({
-        ...input,
-        ...(!isInterrupt && credentialBinding ? { credential: credentialBinding } : {}),
-        ...(operationId ? { operation: { ...input.operation, operationId } } : {}),
-        ...(!isInterrupt && !input.hostTools && this.hostToolLeaseId
-          ? { hostTools: { leaseId: this.hostToolLeaseId } }
-          : {}),
+  /** The first caller fixes the shutdown intent; later callers share its one SDK receipt. */
+  private requestClientExitSettlement(
+    runtime?: KodaXDaemonRuntime,
+    shutdownHost = true,
+  ): Promise<RuntimeExitSettlement> {
+    if (!this.clientExitSettlement) {
+      this.clientExitSettlement = (
+        this.runtimeExitSettler ?? ((input) => this.settlePublishedRuntimeExit(input))
+      )({
+        configHome: this.runtimeConfigHome(),
+        ...(runtime ? { runtime } : {}),
+        shutdownHost,
       });
-    } catch (error) {
-      if (registeredCredential) {
-        await this.revokeCredentialLease(runtime, registeredCredential.leaseId);
+    }
+    return this.clientExitSettlement;
+  }
+
+  private releaseInputObservationDemand(sessionId: string, inputId: string): void {
+    const pending = this.acceptedInputObservationDemands.get(sessionId);
+    if (!pending) return;
+    pending.delete(inputId);
+    if (pending.size === 0) this.acceptedInputObservationDemands.delete(sessionId);
+  }
+
+  private async reconcileInputObservationDemands(
+    state: RuntimeSessionObservationState,
+    view: ClientSessionView,
+  ): Promise<void> {
+    if (this.runtime !== state.runtime || this.observations.get(state.sessionId) !== state) return;
+    const pending = this.acceptedInputObservationDemands.get(state.sessionId);
+    if (!pending) return;
+    const visible = new Set(view.queue.map((input) => input.inputId));
+    for (const item of view.items)
+      if (item.type === 'user')
+        for (const inputId of [item.inputId, ...(item.inputIds ?? [])])
+          if (inputId) visible.add(inputId);
+    for (const [inputId, runtimeId] of pending) {
+      if (runtimeId !== state.runtime.identity.runtimeId || visible.has(inputId)) {
+        this.releaseInputObservationDemand(state.sessionId, inputId);
+        continue;
       }
-      this.retireObservationIfQuiescent(input.sessionId);
-      throw error;
-    }
-    if ((!result.accepted || result.delivery !== 'after_turn') && registeredCredential) {
-      await this.revokeCredentialLease(runtime, registeredCredential.leaseId);
-    } else if (result.accepted && registeredCredential) {
-      const lease = this.credentialLeases.get(registeredCredential.leaseId);
-      if (lease?.runBinding) lease.runBinding.boundRunId = result.runId;
-      this.continuationCredentialLeases.set(result.runId, registeredCredential.leaseId);
-    }
-    if (result.accepted && result.delivery === 'after_turn') {
-      const items = Array.isArray(input.input) ? input.input : [input.input];
-      const content = items
-        .filter(
-          (item): item is Extract<(typeof items)[number], { type: 'text' }> => item.type === 'text',
+      if (this.activeRuns.has(state.sessionId) || state.reducer.snapshot().activeRun) continue;
+      try {
+        const fact = await state.runtime.runs.getInput(state.sessionId, inputId);
+        if (this.runtime !== state.runtime || this.observations.get(state.sessionId) !== state)
+          return;
+        const run =
+          fact?.state === 'submitted' && fact.runId
+            ? (view.runs.find((run) => run.runId === fact.runId) ??
+              (await state.runtime.runs.get(fact.runId)))
+            : undefined;
+        if (this.runtime !== state.runtime || this.observations.get(state.sessionId) !== state)
+          return;
+        // null is not rejection: a lost reply may race admission, or belong to a retired Host.
+        // Batched after_turn inputs and undelivered steer inputs need this identity query.
+        if (
+          fact &&
+          (fact.state === 'dropped' ||
+            fact.state === 'withdrawn' ||
+            (run &&
+              ['completed', 'cancelled', 'failed', 'interrupted', 'unknown'].includes(run.phase)))
         )
-        .map((item) => item.text)
-        .join('\n');
-      if (content) {
-        this.continuationPrompts.set(result.runId, {
-          sessionId: input.sessionId,
-          content: content.slice(0, 1_048_576),
-        });
+          this.releaseInputObservationDemand(state.sessionId, inputId);
+      } catch (error) {
+        if (this.runtime !== state.runtime || this.observations.get(state.sessionId) !== state)
+          return;
+        console.warn(
+          '[runtime] input acceptance remains unconfirmed:',
+          sanitizeDiagnosticError(error),
+        );
       }
     }
-    if (result.accepted) this.spaceOwnedRunIds.add(result.runId);
-    if (!result.accepted) {
-      // `stale_run` is an expected admission result, but it also means the local Run boundary
-      // used for this send is no longer safe for another mutation. Refresh the independent
-      // Runtime profile so the renderer can converge without retrying or changing delivery mode.
-      // This does not pretend to repair a daemon whose status and event stream disagree.
-      if (result.reason === 'stale_run') {
-        this.scheduleProfileRefresh(this.currentProfileCursor());
-      }
-      this.retireObservationIfQuiescent(input.sessionId);
+  }
+
+  async submitInput(input: SpaceRuntimeSubmitInput): Promise<SpaceRuntimeSubmitInputResult> {
+    const sessionId = input.sessionId;
+    this.pendingRunAdmissionsBySession.set(
+      sessionId,
+      (this.pendingRunAdmissionsBySession.get(sessionId) ?? 0) + 1,
+    );
+    try {
+      return await this.admitProductInput(input);
+    } finally {
+      const remaining = (this.pendingRunAdmissionsBySession.get(sessionId) ?? 1) - 1;
+      if (remaining > 0) this.pendingRunAdmissionsBySession.set(sessionId, remaining);
+      else this.pendingRunAdmissionsBySession.delete(sessionId);
+      this.retireObservationIfQuiescent(sessionId);
     }
-    return result;
+  }
+
+  private async admitProductInput(
+    input: SpaceRuntimeSubmitInput,
+  ): Promise<SpaceRuntimeSubmitInputResult> {
+    const runtime = await this.requireRuntime();
+    await this.ensureObserved(input.sessionId);
+    if (input.credential !== undefined || input.hostTools !== undefined) {
+      throw new Error('Space input bindings are selected by trusted Main.');
+    }
+    const items = Array.isArray(input.input) ? input.input : [input.input];
+    const text = items
+      .filter((item) => item.type === 'text')
+      .map((item) => (item.type === 'text' ? item.text : ''))
+      .join('\n');
+    const inputId = input.inputId ?? `space-input-${randomUUID()}`;
+    const request = {
+      kind: 'input' as const,
+      input: {
+        sessionId: input.sessionId,
+        inputId,
+        text,
+        delivery: input.delivery === 'interrupt' ? ('steer' as const) : ('after_turn' as const),
+        ...(input.delivery === 'interrupt' ? { targetRunId: input.afterRunId } : {}),
+        inputArtifacts: items.flatMap((item) => {
+          if (item.type !== 'image' && item.type !== 'file' && item.type !== 'video') return [];
+          const { type, ...artifact } = item;
+          return [{ ...artifact, kind: type }];
+        }),
+      },
+    };
+    if (!this.productClientInstanceId) throw new Error('Main client identity is unavailable.');
+    await captureProductInput(this.productClientInstanceId, request.input);
+    const accepted = await this.acceptProductIntent(runtime, request.input);
+    if (accepted.state === 'dropped' || accepted.state === 'withdrawn') {
+      this.releaseInputObservationDemand(input.sessionId, inputId);
+      return {
+        accepted: false,
+        delivery: input.delivery,
+        sessionId: input.sessionId,
+        afterRunId: input.afterRunId,
+        reason: 'stale_run',
+      };
+    }
+    return {
+      accepted: true,
+      delivery: input.delivery,
+      sessionId: input.sessionId,
+      afterRunId: input.afterRunId,
+      inputId: accepted.inputId,
+      ...(accepted.runId ? { runId: accepted.runId } : {}),
+    };
+  }
+
+  private async acceptProductIntent(
+    runtime: KodaXDaemonRuntime,
+    input: ClientSubmitInput,
+    rebinding = false,
+    observationCurrent: () => boolean = () => true,
+  ) {
+    const current = () =>
+      this.runtime === runtime && this.state === 'ready' && observationCurrent();
+    if (!current()) throw new Error('The input belongs to a retired Host attachment.');
+    await this.syncRepoIntelligencePolicy(input.sessionId);
+    const authorization = await this.authorizeProductExecution(
+      { kind: 'input', input },
+      this.authorizationServices(runtime, input),
+    );
+    if (!current()) throw new Error('Host changed while authorizing the input.');
+    if (rebinding) {
+      const fact = await runtime.runs.getInput(input.sessionId, input.inputId);
+      if (!current()) throw new Error('Host changed while checking the queued input.');
+      if (!fact) throw new Error('The Host no longer confirms this queued input.');
+      if (fact.state !== 'queued' || fact.runId) return fact;
+    }
+    const pending =
+      this.acceptedInputObservationDemands.get(input.sessionId) ?? new Map<string, string>();
+    pending.set(input.inputId, runtime.identity.runtimeId);
+    this.acceptedInputObservationDemands.set(input.sessionId, pending);
+    const observed = this.observations.get(input.sessionId);
+    if (observed?.runtime === runtime)
+      this.markQueueRebindAttempt(observed, this.queueRebindKey(input.sessionId, input.inputId));
+    const accepted = await runtime.runs.acceptInput({ ...input, authorization });
+    if (accepted.runId) {
+      this.spaceOwnedRunIds.add(accepted.runId);
+      this.productRunAuthorizations.set(
+        accepted.runId,
+        this.resolvedProductInputs.get(
+          this.resolvedInputKey(runtime, input.sessionId, input.inputId),
+        ) ?? authorization,
+      );
+      await this.captureResolvedRunAuthorization(runtime, accepted.runId, {
+        sessionId: input.sessionId,
+        inputId: input.inputId,
+      });
+    }
+    if (accepted.state === 'dropped' || accepted.state === 'withdrawn')
+      this.releaseInputObservationDemand(input.sessionId, input.inputId);
+    return accepted;
   }
 
   hasPendingPermission(requestId: string): boolean {
@@ -6292,10 +8319,245 @@ export class RuntimeHostAdapter {
     return runtime.permissions.revokeGrant(grantId, expectedRevision);
   }
 
+  async resolveRuntimeCommandInfo(name: string, projectRoot: string) {
+    const runtime = await this.requireRuntime();
+    const command = await runtime.catalog.resolveCommand({ name, projectRoot });
+    if (!command) return null;
+    const prepared = await runtime.invocations.prepareCommand({ name: command.name, projectRoot });
+    return { ...command, promptCommand: prepared.kind === 'prepared' };
+  }
+
+  private async ensureExecutionSession(sessionId: string, projectRoot: string): Promise<void> {
+    let surface = this.sessionSurfaces.get(sessionId);
+    if (surface === undefined) {
+      const { kodaxHost } = await import('./host.js');
+      surface = kodaxHost.get(sessionId)?.surface;
+    }
+    if (surface === undefined) {
+      await this.assertPersistedSessionIdentity(sessionId);
+      surface = this.sessionSurfaces.get(sessionId);
+    }
+    if (surface === undefined) {
+      try {
+        const session = await this.assertHostSession(
+          await this.requireRuntime(),
+          sessionId,
+          undefined,
+          projectRoot,
+        );
+        surface = isPartnerRuntimeSessionIdentity(session) ? 'partner' : 'code';
+      } catch (error) {
+        if (!isSessionNotFoundError(error)) throw error;
+        surface = 'code';
+      }
+    }
+    await this.ensureSession({ sessionId, projectRoot, surface, ephemeral: false });
+    await this.syncRepoIntelligencePolicy(sessionId);
+    if (surface === 'partner') {
+      const runtime = await this.requireRuntime();
+      const mode = await readSessionWorkMode(runtime, sessionId);
+      if (!mode.supported)
+        throw Object.assign(new Error('Partner Agent mode requires an upgraded Host.'), {
+          code: 'daemon_upgrade_required',
+        });
+      if (mode.workMode !== 'agent')
+        await setSessionWorkMode(runtime, sessionId, 'agent', mode.revision);
+      if (runtime !== this.runtime)
+        throw new Error('Host changed while preparing Partner Agent mode.');
+    }
+  }
+
+  async executeProductCommand(input: {
+    sessionId: string;
+    projectRoot: string;
+    name: string;
+    args: readonly string[];
+    inputId: string;
+  }): Promise<ClientCommandResult> {
+    await this.ensureExecutionSession(input.sessionId, input.projectRoot);
+    const runtime = await this.requireRuntime();
+    await this.ensureObserved(input.sessionId);
+    const command = {
+      sessionId: input.sessionId,
+      name: input.name,
+      args: input.args,
+      inputId: input.inputId,
+    };
+    const request = {
+      kind: input.name === 'review' ? ('review' as const) : ('command' as const),
+      input: command,
+    };
+    const authorization = await this.authorizeProductExecution(
+      request,
+      this.authorizationServices(runtime, request.input),
+    );
+    const result =
+      input.name === 'review'
+        ? await runtime.invocations.startReview({ ...command, authorization })
+        : await runtime.invocations.executeCommand({ ...command, authorization });
+    if (result.kind === 'started') {
+      this.productRunAuthorizations.set(result.runId, authorization);
+      this.spaceOwnedRunIds.add(result.runId);
+      this.activeRuns.set(input.sessionId, result.runId);
+      void this.awaitRunResultAcrossReconnects(
+        runtime,
+        input.sessionId,
+        result.runId,
+        runtime.runs.await(result.runId),
+      )
+        .finally(() => {
+          if (this.activeRuns.get(input.sessionId) === result.runId)
+            this.activeRuns.delete(input.sessionId);
+          this.retireObservationIfQuiescent(input.sessionId);
+        })
+        .catch((error: unknown) =>
+          console.warn(
+            '[runtime] command result observation failed:',
+            sanitizeDiagnosticError(error),
+          ),
+        );
+    }
+    return result;
+  }
+
+  async startWorkflow(
+    input: ClientWorkflowStartInput,
+  ): Promise<{ runId: string } | { error: string }> {
+    if (!input.sessionId) throw new Error('A Coder Session is required for workflow execution.');
+    await this.ensureExecutionSession(input.sessionId, input.projectRoot);
+    const runtime = await this.requireRuntime();
+    const authorization = await this.authorizeProductExecution(
+      { kind: 'workflow', input },
+      this.authorizationServices(runtime, input),
+    );
+    const result = await runtime.workflows.start({
+      ...input,
+      settingsDefaults: 'product',
+      authorization,
+    });
+    return result.kind === 'started' ? { runId: result.runId } : { error: result.reason };
+  }
+
+  async workflowRunDirectory(runId: string): Promise<string> {
+    const runtime = await this.requireRuntime();
+    const run = (await runtime.workflows.list({ runId, limit: 1 })).find(
+      (candidate) => candidate.runId === runId,
+    );
+    if (!run) throw new Error('Workflow is not owned by the current Host.');
+    return run.runDir;
+  }
+
+  async readWorkflowResult(runId: string): Promise<string | undefined> {
+    const runtime = await this.requireRuntime();
+    const run = await this.getWorkflow(runId);
+    if (!run?.sessionId) throw new Error('Host Workflow has no owning Session.');
+    const { readHostWorkflowResult } = await import('./runtime/workflow-result.js');
+    const result = await readHostWorkflowResult(runtime.sessions, run.sessionId, runId);
+    if (this.runtime !== runtime) throw new Error('Host changed while reading Workflow result.');
+    return result;
+  }
+
+  private async openWorkflowObservation(
+    runtime: KodaXDaemonRuntime,
+    reconcile = false,
+  ): Promise<void> {
+    const generation = ++this.workflowWatchGeneration;
+    const current = () =>
+      this.runtime === runtime &&
+      this.state !== 'closed' &&
+      generation === this.workflowWatchGeneration;
+    this.workflowEventRevision = 0;
+    const subscription = runtime.workflows.subscribe(
+      {},
+      (event) => {
+        if (!current()) return;
+        this.workflowEventRevision++;
+        const snapshot = projectRuntimeWorkflow(event.snapshot);
+        if (!snapshot) {
+          console.warn('[runtime] ignored malformed workflow snapshot');
+          return;
+        }
+        const { sessionId, surface, projectRoot, ...processSnapshot } = snapshot;
+        const message = 'message' in event ? event.message : undefined;
+        this.push('workflow.event', {
+          type: event.type,
+          snapshot: processSnapshot,
+          ...(message !== undefined ? { message: message.slice(0, 8192) } : {}),
+          ...(sessionId !== undefined ? { sessionId } : {}),
+          ...(surface !== undefined ? { surface } : {}),
+          ...(projectRoot !== undefined ? { projectRoot } : {}),
+        });
+      },
+      (error) => {
+        if (current()) this.retryWorkflowObservation(runtime, error);
+      },
+    );
+    if (!current()) {
+      subscription.close();
+      return;
+    }
+    this.workflowSubscription = subscription;
+    await subscription.ready;
+    if (!current()) {
+      subscription.close();
+      return;
+    }
+    if (reconcile) await this.synchronizeWorkflowObservation(runtime, generation);
+  }
+
+  private async synchronizeWorkflowObservation(
+    runtime: KodaXDaemonRuntime,
+    generation: number,
+  ): Promise<void> {
+    const current = () =>
+      this.runtime === runtime &&
+      this.state === 'ready' &&
+      this.workflowWatchGeneration === generation;
+    if (!current()) return;
+    for (let pass = 0; pass < 3; pass++) {
+      const before = this.workflowEventRevision;
+      const runs = await this.listWorkflows();
+      if (!current()) return;
+      if (before !== this.workflowEventRevision) continue;
+      this.push('workflow.observation', { status: 'ready', runs });
+      this.workflowRetryAttempt = 0;
+      return;
+    }
+    throw new Error('Workflow snapshot changed during reconciliation.');
+  }
+
+  private retryWorkflowObservation(runtime: KodaXDaemonRuntime, error: unknown): void {
+    if (this.runtime !== runtime || this.state === 'closed' || this.workflowRetryTimer) return;
+    this.workflowWatchGeneration++;
+    this.workflowSubscription?.close();
+    this.workflowSubscription = undefined;
+    this.push('workflow.observation', { status: 'recovering' });
+    console.warn('[runtime] workflow observation recovering:', sanitizeDiagnosticError(error));
+    const delay = Math.min(30_000, 100 * 2 ** Math.min(this.workflowRetryAttempt++, 9));
+    this.workflowRetryTimer = setTimeout(() => {
+      this.workflowRetryTimer = undefined;
+      if (this.runtime !== runtime || this.state !== 'ready') return;
+      const generation = this.workflowWatchGeneration + 1;
+      void this.openWorkflowObservation(runtime, true).catch((failure) => {
+        if (this.workflowWatchGeneration === generation)
+          this.retryWorkflowObservation(runtime, failure);
+      });
+    }, delay);
+    this.workflowRetryTimer.unref?.();
+  }
+
+  async extensionHealth() {
+    const runtime = await this.requireRuntime();
+    const catalog = await runtime.catalog.extensions();
+    if (this.runtime !== runtime || this.state !== 'ready')
+      throw new Error('Extension catalog Host changed.');
+    return projectExtensionHealth(catalog);
+  }
+
   async listWorkflows(input?: { readonly sessionId?: string }): Promise<WorkflowRunT[]> {
     const runtime = await this.requireRuntime();
     const snapshots = await runtime.workflows.list({ limit: 500 });
-    return snapshots
+    return (await Promise.all(snapshots.map((run) => runtime.workflows.get(run.runId))))
       .map(projectRuntimeWorkflow)
       .filter((item): item is WorkflowRunT => item !== undefined)
       .filter((item) => input?.sessionId === undefined || item.sessionId === input.sessionId)
@@ -6408,6 +8670,18 @@ export class RuntimeHostAdapter {
     return runtime.catalog.deleteCustomProvider(name);
   }
 
+  async memoryForProject(projectRoot: string) {
+    return (await this.requireRuntime()).memory.forProject(projectRoot);
+  }
+
+  async listRuntimeMcpConfig() {
+    return (await this.requireRuntime()).mcp.listServers();
+  }
+
+  async listRuntimeMcpStatus() {
+    return (await this.requireRuntime()).mcp.status();
+  }
+
   async reloadRuntimeMcp() {
     const runtime = await this.requireRuntime();
     return runtime.mcp.reloadServers();
@@ -6424,6 +8698,7 @@ export class RuntimeHostAdapter {
 
   async listRuntimeSkills(projectRoot: string) {
     const runtime = await this.requireRuntime();
+    await ensureSpaceBuiltinSkillsOnHost(runtime, this.profileRoot);
     return runtime.catalog.skills({ projectRoot });
   }
 
@@ -6526,7 +8801,7 @@ export class RuntimeHostAdapter {
 
   async listRuntimeActorTasks(sessionId: string, agentId?: string): Promise<ExternalAgentTaskT[]> {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, sessionId);
+    await this.assertHostSession(runtime, sessionId);
     const tree = await runtime.agents.tree(sessionId);
     const details = await Promise.all(
       tree.actors
@@ -6553,7 +8828,7 @@ export class RuntimeHostAdapter {
     readonly expectedConfigurationRevision?: string;
   }): Promise<ExternalAgentTaskT> {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, input.sessionId);
+    await this.assertHostSession(runtime, input.sessionId);
     const preflight = await runtime.agents.preflight({
       agentId: input.agentId,
       query: {
@@ -6622,7 +8897,7 @@ export class RuntimeHostAdapter {
 
   private async runtimeActorTaskContext(sessionId: string, taskId: string) {
     const runtime = await this.requireRuntime();
-    await this.assertCoderSession(runtime, sessionId);
+    await this.assertHostSession(runtime, sessionId);
     const identity = decodeRuntimeActorTaskId(taskId);
     const detail = await runtime.agents.detail(sessionId, identity.actorPath);
     const turn = detail.turns.find((item) => item.turnId === identity.turnId);
@@ -6662,25 +8937,43 @@ export class RuntimeHostAdapter {
 
   async respondUserInput(
     requestId: string,
-    reply: { readonly cancelled?: true; readonly value?: unknown },
+    reply: {
+      readonly cancelled?: true;
+      readonly reason?: 'skipped' | 'non_interactive';
+      readonly value?: unknown;
+    },
   ): Promise<boolean> {
     const runtime = await this.requireRuntime();
     const request = (await runtime.userInputs.listPending()).find((item) => item.id === requestId);
     if (!request) return false;
-    const resolution = reply.cancelled
-      ? await runtime.userInputs.dismiss(requestId, {
-          expectedRevision: request.revision,
-          runId: request.runId,
-        })
-      : await runtime.userInputs.respond(requestId, reply.value, {
-          expectedRevision: request.revision,
-          runId: request.runId,
-        });
+    const resolution = await runtime.userInputs.respond(
+      requestId,
+      reply.cancelled ? { unanswered: true, reason: reply.reason ?? 'skipped' } : reply.value,
+      { expectedRevision: request.revision, runId: request.runId },
+    );
     return resolution.accepted;
   }
 
   async preflightDaemonStop(): Promise<RuntimeDaemonPreflight> {
     return (await this.inspectDaemonStop()).preflight;
+  }
+
+  async readIntegrationHealth(): Promise<RuntimeIntegrationHealth | undefined> {
+    return this.readRuntimeIntegrationHealth(await this.requireRuntime());
+  }
+
+  /** Reads health without the daemon preflight when the Host supports it (KodaX Issue 430). */
+  private async readRuntimeIntegrationHealth(
+    runtime: KodaXDaemonRuntime,
+  ): Promise<RuntimeIntegrationHealth | undefined> {
+    if (supportsIntegrationHealthQuery(runtime)) return runtime.daemon.integrations();
+    const management = await runtime.daemon.inspect();
+    if (management.runtimeId !== runtime.identity.runtimeId) {
+      throw new Error(
+        'Coder daemon management runtimeId does not match the attached Runtime identity.',
+      );
+    }
+    return management.integrations;
   }
 
   async inspectDaemonStop(): Promise<RuntimeDaemonManagementState> {
@@ -6719,19 +9012,29 @@ export class RuntimeHostAdapter {
       throw error;
     }
     this.rollbackInProgress = true;
-    let rollback: RuntimeDaemonRollbackResult;
     try {
-      rollback = await runtime.daemon.stopForInline({
-        expectedRuntimeId: management.runtimeId,
-        expectedRevision: management.revision,
-        expectedOwnerPolicyRevision: management.ownerPolicy.revision,
-        ...(operationId !== undefined ? { operation: { operationId } } : {}),
+      const settlement = await this.settlePublishedRuntimeExit({
+        configHome: this.runtimeConfigHome(),
+        runtime,
+        requestId: operationId,
       });
+      if (settlement.status === 'blocked') throw new Error(settlement.message);
+      const owner = await this.ownerControl.getState(this.runtimeOwnerTarget());
+      if (owner.ownerStatus !== 'unowned') throw new Error('Another client still owns the Host.');
+      await this.completeInlineRollbackOwnerTransition(management.runtimeId);
     } catch (error) {
       this.rollbackInProgress = false;
       throw error;
     }
-    await this.completeInlineRollbackOwnerTransition(rollback.runtimeId);
+    const state = await this.ownerControl.getState(this.runtimeOwnerTarget());
+    if (state.policy.mode !== 'inline')
+      throw new Error('Inline owner transition was not confirmed.');
+    const rollback: RuntimeDaemonRollbackResult = {
+      accepted: true,
+      runtimeId: management.runtimeId,
+      revision: management.revision,
+      ownerPolicy: { ...state.policy, mode: 'inline' },
+    };
     return rollback;
   }
 
@@ -6744,7 +9047,7 @@ export class RuntimeHostAdapter {
    * only after daemon policy is restored, leaving the profile both unowned and
    * ready for the next launch.
    */
-  async stopDaemonForCompleteExit(operationId?: string): Promise<void> {
+  async stopDaemonForCompleteExit(_operationId?: string): Promise<boolean> {
     if (this.mode !== 'runtime') {
       // Embedded Coder has no detached daemon. Closing the inline owner is the
       // complete shutdown operation and preserves the persisted inline policy.
@@ -6756,173 +9059,103 @@ export class RuntimeHostAdapter {
           'Embedded Coder shutdown did not finish cleanly; restart required.',
         );
       }
-      return;
+      return false;
     }
-    if (this.runtimeExitSettler !== undefined) {
-      await this.stopDaemonWithRuntimeExitSettlement();
-      return;
-    }
-    if (this.hasReadyRuntime()) {
-      const management = await this.inspectDaemonStop();
-      const runtimeId = management.runtimeId;
-      const daemonPid = management.owner.pid;
-      try {
-        await this.prepareInlineRollbackFromManagement(management, operationId);
-      } catch (error) {
-        // The daemon can finish stopping while the short-lived owner-policy
-        // coordination lock prevents Space from acquiring the replacement
-        // inline fence. completeInlineRollbackOwnerTransition() compensates by
-        // restoring an unowned daemon policy, then rethrows the original fence
-        // error because embedded-mode switching still requires inline
-        // ownership. Complete exit has a different terminal condition: once
-        // that compensated state is authoritatively verified, no second quit
-        // request is necessary.
-        if (!this.rollbackInProgress && this.state === 'closed') {
-          try {
-            // Compensation restores daemon policy without retaining a fence.
-            // Reacquire inline ownership before verifying the old shutdown;
-            // owner snapshots alone cannot exclude a replacement daemon.
-            await this.acquireCompensatedCompleteExitFence();
-          } catch (verificationError) {
-            const errors = [error, verificationError];
-            const message =
-              'Coder daemon stopped, but the recovered owner state could not be verified for complete exit.';
-            throw createCoderOwnerRecoveryRestartError(errors, message);
-          }
-        } else {
-          if (!isDaemonStopTransportClosure(error)) throw error;
+    return this.stopDaemonWithRuntimeExitSettlement();
+  }
 
-          // A successful rollback stops the daemon that carries its own RPC
-          // response. On some transports the close can win that final response,
-          // leaving the client with only an ambiguous transport error. Never infer
-          // success from the error: re-establish the transition guard and prove the
-          // exact daemon owner was released before continuing.
-          this.rollbackInProgress = true;
-          try {
-            await this.completeInlineRollbackOwnerTransition(runtimeId);
-          } catch (reconciliationError) {
-            const errors = [error, reconciliationError];
-            const message =
-              'Coder daemon transport closed before rollback confirmation, and owner release could not be verified.';
-            throw createCoderOwnerRecoveryRestartError(errors, message);
-          }
-        }
-      }
-      try {
-        const verification = await this.daemonShutdownVerifier({
-          configHome:
-            this.runtimeHomeDir === undefined
-              ? this.profileRoot
-              : path.join(this.runtimeHomeDir, '.kodax'),
-          profile: 'coder',
-          owner: management.owner,
-          timeoutMs: DAEMON_PROCESS_EXIT_TIMEOUT_MS,
-        });
-        this.assertDaemonShutdownVerified(verification, daemonPid);
-      } catch (error) {
-        try {
-          await this.restoreDaemonOwner();
-        } catch (restoreError) {
-          const errors = [error, restoreError];
-          const message =
-            'Coder daemon shutdown was not verified, and daemon owner policy recovery failed.';
-          if (isCoderOwnerRecoveryRestartRequired(restoreError)) {
-            throw createCoderOwnerRecoveryRestartError(errors, message);
-          }
-          throw new AggregateError(errors, message);
-        }
-        throw createCoderOwnerRecoveryRestartError(
-          [error],
-          'Coder daemon shutdown was not authoritatively verified; restart required.',
-        );
-      }
-      await this.restoreDaemonOwner();
-      await this.assertUnownedDaemonPolicy();
-      return;
-    }
-    if (this.state === 'initializing' || this.initializePromise !== null) {
-      throw new Error('Wait for Coder initialization to settle before complete exit.');
-    }
+  /** Cancel local startup waits before draining admitted requests; keep SDK exit verification. */
+  pauseStartupForCompleteExit(): () => void {
+    this.startupPausedForExit = true;
+    if (this.reconnectTimer !== undefined) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    this.startupAbort?.abort(
+      new DOMException('Runtime startup paused for complete exit.', 'AbortError'),
+    );
+    return () => {
+      if (!this.startupPausedForExit) return;
+      this.startupPausedForExit = false;
+      if (this.mode === 'runtime' && !this.hasReadyRuntime()) this.scheduleReconnect(true);
+    };
+  }
 
+  private async settlePublishedRuntimeExit(
+    input: RuntimeExitSettlementInput,
+  ): Promise<RuntimeExitSettlement> {
+    const metadata = {
+      name: 'kodax-space',
+      title: 'KodaX Space',
+      version: this.clientVersion,
+    };
+    const recovery = await this.identityStore.openExitRecovery?.(metadata);
+    const identity =
+      !input.runtime && recovery ? recovery : await this.identityStore.openInstance(metadata);
+    let passive: KodaXDaemonRuntime | undefined;
+    if (!input.runtime && !input.recoverOnly && !recovery) {
+      try {
+        passive = await this.runtimeFactory(this.createRuntimeConnectOptions(identity, false));
+      } catch (error: unknown) {
+        const owner = await this.ownerControl.getState(this.runtimeOwnerTarget());
+        if (owner.ownerStatus !== 'unowned') throw error;
+      }
+    }
     try {
-      const ownerBeforeStop = await this.ownerControl.getState({
-        ...this.runtimeOwnerTarget(),
+      const result = await settleRuntimeClientExit({
+        ...input,
+        runtime: input.runtime ?? passive,
+        homeDir: this.runtimeHomeDir,
+        clientInfo: identity,
+        onAccepted: async (receipt) => {
+          await this.identityStore.retireInstance?.(identity.instanceId, receipt);
+        },
       });
-      if (ownerBeforeStop.ownerStatus === 'unreadable') {
-        throw new Error('Coder owner state is unreadable before shutdown.');
+      if (result.status !== 'blocked' && !input.runtime) {
+        const confirmed = await this.identityStore.openExitRecovery?.(metadata);
+        if (confirmed) await this.identityStore.clearExitRecovery?.(confirmed.instanceId);
       }
-      if (
-        ownerBeforeStop.ownerStatus === 'owned' &&
-        (ownerBeforeStop.owner === null || ownerBeforeStop.owner.kind === 'inline')
-      ) {
-        throw new Error('Coder owner is not a daemon; shutdown could not be confirmed.');
-      }
-
-      const stopped = await this.idleDaemonStop();
-      if (!stopped.stopped && stopped.reason !== 'missing') {
-        throw new Error(
-          stopped.message ??
-            `Coder daemon shutdown could not be confirmed (${stopped.reason ?? 'unknown reason'}).`,
-        );
-      }
-      if (ownerBeforeStop.ownerStatus === 'unowned') {
-        if (stopped.stopped || stopped.reason !== 'missing') {
-          throw new Error(
-            'Coder daemon CLI reported a shutdown without a captured owner; shutdown could not be confirmed.',
+      return result;
+    } finally {
+      if (passive)
+        void passive
+          .close()
+          .catch((error) =>
+            console.warn('[runtime] exit attachment close failed:', sanitizeDiagnosticError(error)),
           );
-        }
-      } else {
-        if (!stopped.stopped || ownerBeforeStop.owner === null) {
-          throw new Error('The captured Coder daemon owner was not authoritatively stopped.');
-        }
-        const verification = await this.daemonShutdownVerifier({
-          configHome:
-            this.runtimeHomeDir === undefined
-              ? this.profileRoot
-              : path.join(this.runtimeHomeDir, '.kodax'),
-          profile: 'coder',
-          owner: ownerBeforeStop.owner,
-          timeoutMs: DAEMON_PROCESS_EXIT_TIMEOUT_MS,
-        });
-        this.assertDaemonShutdownVerified(verification, ownerBeforeStop.owner.pid);
-      }
-
-      const ownerState = await this.ownerControl.getState({
-        ...this.runtimeOwnerTarget(),
-      });
-      if (ownerState.ownerStatus !== 'unowned') {
-        throw new Error(
-          ownerState.ownerStatus === 'unreadable'
-            ? 'Coder owner state is unreadable after shutdown.'
-            : 'A Coder owner is active after shutdown; shutdown could not be confirmed.',
-        );
-      }
-      if (ownerState.policy.mode !== 'daemon') {
-        await this.ownerControl.enableDaemon({
-          ...this.runtimeOwnerTarget(),
-        });
-      }
-      await this.assertUnownedDaemonPolicy();
-      await this.close();
-    } catch (error) {
-      if (isCoderOwnerRecoveryRestartRequired(error)) throw error;
-      throw createCoderOwnerRecoveryRestartError(
-        [error],
-        'Idle Coder daemon shutdown could not be confirmed; restart required.',
-      );
     }
   }
 
+  /**
+   * Stop re-reading an exit the SDK cannot verify, so the next startup is not blocked again.
+   * The SDK owner lock and sandbox admission still guard against a live competing Host.
+   */
+  abandonPendingRuntimeExit(): Promise<boolean> {
+    return this.identityStore.abandonExitRecovery?.() ?? Promise.resolve(false);
+  }
+
   /** Resume SDK-owned exit recovery before startup owner reconciliation. */
-  async resumePendingRuntimeExitSettlement(): Promise<RuntimeExitSettlement> {
-    const settler = this.runtimeExitSettler ?? settlePublishedRuntimeExit;
+  resumePendingRuntimeExitSettlement(): Promise<RuntimeExitSettlement> {
+    // A UI wait can expire while the SDK is still inspecting the old owner.
+    // Explicit retries join that inspection instead of running cleanup concurrently.
+    this.startupExitSettlement ??= this.readPendingRuntimeExitSettlement().finally(() => {
+      this.startupExitSettlement = undefined;
+    });
+    return this.startupExitSettlement;
+  }
+
+  private async readPendingRuntimeExitSettlement(): Promise<RuntimeExitSettlement> {
+    const settler = this.runtimeExitSettler ?? ((input) => this.settlePublishedRuntimeExit(input));
     try {
       const settlement = await settler({
         configHome: this.runtimeConfigHome(),
-        profile: 'coder',
+        recoverOnly: true,
       });
       return settlement;
     } catch (error: unknown) {
+      this.startupTimingFactory('runtime-exit-recovery').mark(
+        'inspection',
+        'failed',
+        runtimeStartupFailureData(error),
+      );
       return {
         status: 'blocked',
         reason: 'cleanup_unverified',
@@ -6932,7 +9165,8 @@ export class RuntimeHostAdapter {
     }
   }
 
-  private async stopDaemonWithRuntimeExitSettlement(): Promise<void> {
+  private async stopDaemonWithRuntimeExitSettlement(): Promise<boolean> {
+    if (this.startupPausedForExit) await this.initializePromise?.catch(() => undefined);
     if (this.state === 'initializing' || this.initializePromise !== null) {
       throw new Error('Wait for Coder initialization to settle before complete exit.');
     }
@@ -6943,11 +9177,7 @@ export class RuntimeHostAdapter {
     this.reconnectTimer = undefined;
     let settlement: RuntimeExitSettlement;
     try {
-      settlement = await this.runtimeExitSettler!({
-        configHome: this.runtimeConfigHome(),
-        profile: 'coder',
-        ...(runtime === undefined ? {} : { runtime }),
-      });
+      settlement = await this.requestClientExitSettlement(runtime);
     } catch (error: unknown) {
       if (isCoderOwnerRecoveryRestartRequired(error)) throw error;
       throw createCoderOwnerRecoveryRestartError(
@@ -6957,6 +9187,7 @@ export class RuntimeHostAdapter {
     }
     if (settlement.status === 'blocked') {
       if (settlement.nextAction === 'keep-open') {
+        this.clientExitSettlement = undefined;
         this.rollbackInProgress = previousRollbackState;
         if (this.state === 'uninitialized') this.scheduleReconnect();
         throw new Error(settlement.message);
@@ -6966,12 +9197,20 @@ export class RuntimeHostAdapter {
         `Coder Runtime exit settlement is blocked (${settlement.reason}).`,
       );
     }
-    // The SDK has already closed (or bounded) this transport while proving the
-    // daemon lifecycle. Do not re-await the same client close singleflight.
+    // The receipt already proves personal cleanup. Transport close can remain
+    // pending during disconnect; it must not hold up a verified application exit.
+    this.enterClosedState();
+    if (runtime)
+      void runtime
+        .close()
+        .catch((error) =>
+          console.warn('[runtime] exit transport close failed:', sanitizeDiagnosticError(error)),
+        );
     this.runtime = null;
     this.closingRuntime = null;
     await this.close();
     this.rollbackInProgress = previousRollbackState;
+    return runtimeExitConfirmsHostStopped(settlement);
   }
 
   async prepareEmbeddedRestart(operationId?: string): Promise<void> {
@@ -7187,79 +9426,24 @@ export class RuntimeHostAdapter {
     }
   }
 
-  private async acquireCompensatedCompleteExitFence(): Promise<void> {
-    await this.assertUnownedDaemonPolicy();
-    this.rollbackInProgress = true;
-    try {
-      this.inlineOwner = await this.ownerControl.acquireInline({
-        ...this.runtimeOwnerTarget(),
-        enableRollback: true,
-      });
-    } catch (error) {
-      try {
-        // acquireInline() can commit inline policy before fence acquisition.
-        // Always compensate a failed retry before returning to the UI.
-        await this.restoreDaemonOwner();
-      } catch (restoreError) {
-        const errors = [error, restoreError];
-        const message =
-          'Space could not reacquire the complete-exit owner fence or restore daemon policy.';
-        if (isCoderOwnerRecoveryRestartRequired(restoreError)) {
-          throw createCoderOwnerRecoveryRestartError(errors, message);
-        }
-        throw new AggregateError(errors, message);
-      }
-      throw error;
-    }
-  }
-
-  private assertDaemonShutdownVerified(
-    verification: DaemonShutdownVerification,
-    pid: number,
-  ): void {
-    if (verification.status === 'succeeded') return;
-    if (verification.status === 'failed') {
-      throw new Error(
-        verification.outcome?.error ?? `Coder daemon ${pid} reported failed final cleanup.`,
-      );
-    }
-    if (verification.status === 'replacement_running') {
-      throw new Error(
-        `Coder daemon ${pid} stopped, but replacement ${verification.runtimeId}/${verification.pid} is running.`,
-      );
-    }
-    throw new Error(
-      `Coder daemon ${pid} shutdown could not be confirmed (${verification.reason}).`,
-    );
-  }
-
-  private async assertUnownedDaemonPolicy(): Promise<void> {
-    const state = await this.ownerControl.getState({
-      ...this.runtimeOwnerTarget(),
-    });
-    if (state.ownerStatus !== 'unowned' || state.policy.mode !== 'daemon') {
-      throw new Error(
-        state.ownerStatus === 'unreadable'
-          ? 'Coder owner state is unreadable after shutdown.'
-          : 'Coder daemon shutdown did not leave a verified unowned daemon policy.',
-      );
-    }
-  }
-
   async close(): Promise<void> {
     if (this.closePromise !== null) return this.closePromise;
     const runtime = this.closingRuntime ?? this.runtime;
     if (runtime !== null) this.closingRuntime = runtime;
     const initializing = this.initializePromise;
+    this.unsubscribeCredentialInvalidation();
+    if (this.runtime) this.productBindingLeases.delete(this.runtime.executionBindings);
     this.connectionSubscription?.close();
     this.connectionSubscription = undefined;
+    this.workflowWatchGeneration++;
+    if (this.workflowRetryTimer) clearTimeout(this.workflowRetryTimer);
+    this.workflowRetryTimer = undefined;
     this.workflowSubscription?.close();
     this.workflowSubscription = undefined;
     this.stopIntegrationHealthPolling();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
     this.runtime = null;
-    this.runtimePrincipalId = undefined;
     this.hostToolLeaseId = undefined;
     this.hostToolLeaseIds.clear();
     this.spaceOwnedRunIds.clear();
@@ -7273,17 +9457,19 @@ export class RuntimeHostAdapter {
     this.activeCompactionsBySession.clear();
     this.localCompactionCallsBySession.clear();
     this.nextUserOrdinalByTurnId.clear();
-    this.terminalSidecarBlockRuns.clear();
     this.continuationCredentialLeases.clear();
     this.credentialLeases.clear();
     this.continuationPrompts.clear();
     this.profileCursors.clear();
-    this.persistedOwnershipTokens.clear();
-    this.runtimeCoderSessionIds.clear();
-    this.verifiedOutOfPageCoderRuns.clear();
-    this.rejectedOutOfPagePartnerRuns.clear();
-    this.outOfPageCoderVerificationWarnings.clear();
+    this.persistedIdentityTokens.clear();
+    this.runtimeSessionIds.clear();
+    this.verifiedOutOfPageSessionRuns.clear();
+    this.rejectedOutOfPageSessionRuns.clear();
+    this.outOfPageVerificationWarnings.clear();
     this.liveProjectionRevisions.clear();
+    this.productViews.clear();
+    this.unsentDrafts.clear();
+    this.acceptedInputObservationDemands.clear();
     this.runtimeProfileSnapshotPromise = null;
     this.integrationHealth = undefined;
     this.integrationHealthFingerprint = '';
@@ -7298,6 +9484,7 @@ export class RuntimeHostAdapter {
     this.desiredObservations.clear();
     this.runtimeReadyObservers.clear();
     this.enterClosedState();
+    this.startupAbort?.abort(new Error('Runtime host closed during startup'));
     const closing = (async () => {
       const errors: unknown[] = [];
       try {
@@ -7342,9 +9529,8 @@ export class RuntimeHostAdapter {
     }
   }
 
-  private runtimeOwnerTarget(): { readonly homeDir?: string; readonly profile: string } {
+  private runtimeOwnerTarget(): { readonly homeDir?: string } {
     return {
-      profile: 'coder',
       ...(this.runtimeHomeDir !== undefined ? { homeDir: this.runtimeHomeDir } : {}),
     };
   }

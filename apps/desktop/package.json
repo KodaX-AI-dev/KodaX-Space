@@ -1,6 +1,6 @@
 {
   "name": "@kodax-space/desktop",
-  "version": "0.1.46-rc.2",
+  "version": "0.1.47-rc.6",
   "description": "KodaX Space desktop app — Electron main + Vite renderer",
   "private": true,
   "type": "module",
@@ -8,14 +8,16 @@
     "dev": "vite",
     "build": "vite build",
     "preview": "vite preview",
-    "test": "node ../../scripts/ensure-sqlite-native.mjs node && node --test --test-timeout=300000 --test-force-exit --test-concurrency=1 --import tsx \"electron/**/*.test.ts\" \"renderer/src/**/*.test.ts\" \"renderer/src/**/*.test.tsx\""
+    "test": "node ../../scripts/ensure-sqlite-native.mjs node && node --test --test-timeout=300000 --test-force-exit --test-concurrency=1 --import ../../scripts/test/isolated-credential-profile.mjs --import tsx \"electron/**/*.test.ts\" \"renderer/src/**/*.test.ts\" \"renderer/src/**/*.test.tsx\""
   },
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.9",
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
-    "@kodax-ai/kodax": "0.7.96-rc.9",
+    "@kodax-ai/kodax": "0.7.97-rc.6",
     "@kodax-space/space-ipc-schema": "*",
     "@kodax-space/space-ui-kit": "*",
+    "@lexical/clipboard": "0.53.0",
+    "@lexical/react": "0.53.0",
     "@monaco-editor/react": "^4.7.0",
     "@napi-rs/keyring": "^1.3.0",
     "@xterm/addon-fit": "^0.10.0",
@@ -24,9 +26,11 @@
     "electron-updater": "^6.8.3",
     "highlight.js": "11.11.1",
     "html-to-text": "10.0.1",
+    "ignore": "^7.0.6",
     "imapflow": "1.7.8",
     "jszip": "^3.10.1",
     "katex": "0.16.47",
+    "lexical": "0.53.0",
     "lucide-react": "^1.17.0",
     "mailparser": "3.9.22",
     "mammoth": "^1.8.0",

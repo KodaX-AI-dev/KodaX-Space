@@ -1,17 +1,25 @@
 import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { useAppStore } from '../../renderer/src/store/appStore.js';
+import {
+  installProductItemContent,
+  productTranscriptSnapshot,
+  replaceProductSessionView,
+} from '../../renderer/src/store/productSessionView.js';
 import { composeMessages } from '../../renderer/src/features/session/composeMessages.js';
 import { messageForSelectorTurn } from '../../renderer/src/features/session/turnIndex.js';
 import { runtimeTerminalEvidenceCandidates } from '../../renderer/src/store/runtimeProjectionState.js';
 import {
   activateSessionHistoryPaging,
+  convergeNewestSessionHistory,
   deactivateSessionHistoryPaging,
   hasReadySessionHistory,
   historyPhaseAllowsRuntimeObservation,
   invalidateSessionHistoryPaging,
   loadOlderSessionHistory,
+  loadNewerSessionHistory,
   olderHistoryWindowSeamScrollTop,
+  openLocatedHistory,
   PREPEND_ANCHOR_CORRECTION_FRAME_OFFSETS,
   preservesPrependAnchorForBoundaryInput,
   reconcileTerminalSessionHistory,
@@ -19,6 +27,7 @@ import {
   revalidateNewestSessionHistory,
   resetSessionHistoryPagingLifecycle,
   restoreNewestSessionHistory,
+  returnToLiveSessionHistory,
   sessionEventInvalidatesHistoryCache,
   sessionHistoryPagingSnapshot,
   wakeWaitingSessionHistory,
@@ -592,9 +601,9 @@ test('an unresolved terminal history page cannot prune an omitted live owner', a
   assert.equal(
     useAppStore
       .getState()
-      .userMessagesBySession[sessionId]?.some(
-        (message) => message.content === 'ambiguous live query',
-      ),
+      .userMessagesBySession[
+        sessionId
+      ]?.some((message) => message.content === 'ambiguous live query'),
     true,
   );
 });
@@ -2312,6 +2321,75 @@ test('Runtime observation waits for the canonical history activation to settle',
   assert.equal(historyPhaseAllowsRuntimeObservation('ready'), true);
   assert.equal(historyPhaseAllowsRuntimeObservation('error'), true);
 });
+
+for (const surface of ['code', 'partner'] as const)
+  test(`terminal Runtime startup failure ends ${surface} history waiting and still recovers on readiness`, async (t) => {
+    const sessionId = `history-paging-credential-failure-${surface}`;
+    const previousConnection = useAppStore.getState().runtimeConnection;
+    t.after(() => useAppStore.setState({ runtimeConnection: previousConnection }));
+    const reason = 'Saved Runtime credential cannot be decrypted. Restore the existing credential.';
+    useAppStore.setState({
+      sessions: [],
+      currentSessionId: sessionId,
+      eventsBySession: {},
+      userMessagesBySession: {},
+      runtimeConnection: {
+        state: 'incompatible',
+        changedAt: 1,
+        stale: true,
+        reason,
+        capabilities: [],
+      },
+    });
+    let calls = 0;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: {
+        kodaxSpace: {
+          invoke: mockHistoryInvoke(async () => {
+            calls += 1;
+            return calls === 1
+              ? {
+                  ok: true as const,
+                  data: { items: [], page: { outcome: 'runtime_unavailable' as const } },
+                }
+              : {
+                  ok: true as const,
+                  data: {
+                    items: [{ kind: 'user' as const, content: 'restored' }],
+                    page: {
+                      outcome: 'ready' as const,
+                      revision: 'recovered',
+                      hasMore: false,
+                      windowMode: 'replace' as const,
+                      hasNewer: false,
+                    },
+                  },
+                };
+          }),
+        },
+      },
+    });
+    await restoreNewestSessionHistory(sessionId, surface);
+    const failed = sessionHistoryPagingSnapshot(sessionId);
+    assert.equal(failed.phase, 'error');
+    assert.equal(failed.runtimeFailureReason, reason);
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    assert.equal(calls, 1, 'permanent credential failure must not poll history');
+    useAppStore.setState({
+      runtimeConnection: {
+        state: 'ready',
+        changedAt: 2,
+        stale: false,
+        runtimeId: 'recovered-runtime',
+        capabilities: [],
+      },
+    });
+    await wakeWaitingSessionHistory(sessionId);
+    assert.equal(sessionHistoryPagingSnapshot(sessionId).phase, 'ready');
+    assert.equal(sessionHistoryPagingSnapshot(sessionId).runtimeFailureReason, undefined);
+  });
 
 test('Runtime ready wakes waiting history immediately and cancels the old retry timer', async () => {
   const sessionId = 'history-paging-runtime-ready-wake';
@@ -5685,4 +5763,570 @@ test('an identical newest read is an idempotent no-op (fold not re-run)', async 
   const secondEvents = useAppStore.getState().eventsBySession[sessionId];
   assert.equal(secondEvents, firstEvents);
   assert.equal(useAppStore.getState().userMessagesBySession[sessionId], firstMessages);
+});
+
+test('adjacent SDK pages stay continuous and only explicit newest selects the advancing live view', async () => {
+  const sessionId = 'sdk-product-bidirectional';
+  seedPagingStore(sessionId);
+  const requested: (string | undefined)[] = [];
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      kodaxSpace: {
+        invoke: mockHistoryInvoke(async (_channel: string, input: { cursor?: string }) => {
+          requested.push(input.cursor);
+          const index = input.cursor === 'oldest' ? 2 : input.cursor === 'middle' ? 1 : 0;
+          return {
+            ok: true,
+            data: {
+              items: [],
+              productItems: [
+                { id: ['newest', 'middle', 'oldest'][index], type: 'user', text: 'prompt' },
+              ],
+              page: {
+                outcome: 'ready',
+                revision: 'r',
+                sourceRevision: 's',
+                windowMode: 'replace',
+                hasMore: index < 2,
+                hasNewer: index > 0,
+                ...(index > 0 ? { newerCursor: index === 2 ? 'middle' : 'newest' } : {}),
+                ...(index < 2 ? { nextCursor: index === 0 ? 'middle' : 'oldest' } : {}),
+              },
+            },
+          };
+        }),
+      },
+    },
+  });
+  await restoreNewestSessionHistory(sessionId, 'code');
+  await loadOlderSessionHistory(sessionId);
+  await loadOlderSessionHistory(sessionId);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['oldest', 'middle', 'newest'],
+  );
+  replaceProductSessionView({
+    sessionId,
+    runtimeId: 'runtime',
+    revision: 2,
+    items: [{ id: 'live-new', type: 'user', text: 'new prompt' }],
+  });
+  await loadNewerSessionHistory(sessionId);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['oldest', 'middle', 'newest'],
+  );
+  await loadOlderSessionHistory(sessionId);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['oldest', 'middle', 'newest'],
+  );
+  await loadNewerSessionHistory(sessionId);
+  await loadNewerSessionHistory(sessionId);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['oldest', 'middle', 'newest'],
+  );
+  await loadNewerSessionHistory(sessionId);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['oldest', 'middle', 'newest'],
+  );
+  await restoreNewestSessionHistory(sessionId, 'code');
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['live-new'],
+  );
+  assert.deepEqual(requested, [undefined, 'middle', 'oldest', undefined]);
+  assert.deepEqual(useAppStore.getState().eventsBySession[sessionId] ?? [], []);
+});
+
+test('failed and superseded forward reads retain the selected page and navigation position', async () => {
+  const sessionId = 'sdk-product-forward-race';
+  seedPagingStore(sessionId);
+  let forward = false;
+  let rejectForward = false;
+  let release: (() => void) | undefined;
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      kodaxSpace: {
+        invoke: mockHistoryInvoke(
+          async (
+            _channel: string,
+            input: { cursor?: string; around?: { searchItemId?: string } },
+          ) => {
+            if (forward && input.cursor === 'middle') {
+              if (rejectForward) throw new Error('history temporarily unavailable');
+              await new Promise<void>((resolve) => {
+                release = resolve;
+              });
+            }
+            const index =
+              input.around || input.cursor === 'oldest' ? 2 : input.cursor === 'middle' ? 1 : 0;
+            return {
+              ok: true,
+              data: {
+                items: [],
+                productItems: [
+                  {
+                    id: ['newest', 'middle', 'oldest'][index],
+                    type: 'user',
+                    text: 'prompt',
+                    historyBoundary: { entryId: 'found', sourceRevision: 's' },
+                  },
+                ],
+                page: {
+                  outcome: 'ready',
+                  locatedBoundaryId: 'found',
+                  revision: 'r',
+                  sourceRevision: 's',
+                  windowMode: 'replace',
+                  hasMore: index < 2,
+                  hasNewer: index > 0,
+                  ...(index > 0 ? { newerCursor: index === 2 ? 'middle' : 'newest' } : {}),
+                  ...(index < 2 ? { nextCursor: index === 0 ? 'middle' : 'oldest' } : {}),
+                },
+              },
+            };
+          },
+        ),
+      },
+    },
+  });
+  await restoreNewestSessionHistory(sessionId, 'code');
+  await openLocatedHistory(sessionId, { searchItemId: 'oldest' }, new AbortController().signal);
+  forward = true;
+  rejectForward = true;
+  await assert.rejects(loadNewerSessionHistory(sessionId), /temporarily unavailable/);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['oldest'],
+  );
+  rejectForward = false;
+  const pending = loadNewerSessionHistory(sessionId);
+  assert.ok(release, 'retry must still request the adjacent middle page');
+  await restoreNewestSessionHistory(sessionId, 'code');
+  release();
+  await pending;
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['newest'],
+  );
+  assert.equal(sessionHistoryPagingSnapshot(sessionId).hasNewer, false);
+});
+
+test('SDK paging keeps history as a separate frozen window and never folds its text into live events', async () => {
+  const sessionId = 'sdk-product-paging';
+  seedPagingStore(sessionId);
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      kodaxSpace: {
+        invoke: mockHistoryInvoke(async (_channel: string, input: { cursor?: string }) => ({
+          ok: true as const,
+          data: {
+            items: [],
+            productItems: [
+              {
+                id: input.cursor ? 'old-history' : 'new-history',
+                type: 'user' as const,
+                text: 'history prompt',
+              },
+            ],
+            page: {
+              outcome: 'ready' as const,
+              revision: 'revision',
+              sourceRevision: 'revision',
+              hasMore: !input.cursor,
+              ...(input.cursor ? {} : { nextCursor: 'older' }),
+              windowMode: 'replace' as const,
+              hasNewer: !!input.cursor,
+            },
+          },
+        })),
+      },
+    },
+  });
+  replaceProductSessionView({
+    sessionId,
+    runtimeId: 'runtime',
+    revision: 1,
+    items: [{ id: 'sdk-live', type: 'user', text: 'SDK live prompt' }],
+  });
+  await restoreNewestSessionHistory(sessionId, 'code');
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['sdk-live'],
+  );
+  assert.deepEqual(useAppStore.getState().eventsBySession[sessionId] ?? [], []);
+  await loadOlderSessionHistory(sessionId);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['new-history'],
+  );
+  await loadOlderSessionHistory(sessionId);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['old-history', 'new-history'],
+  );
+  await revalidateNewestSessionHistory(sessionId, 'code');
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['old-history', 'new-history'],
+  );
+  assert.equal(sessionHistoryPagingSnapshot(sessionId).hasNewer, true);
+  replaceProductSessionView({ sessionId, runtimeId: 'runtime', revision: 2, items: [] });
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['old-history', 'new-history'],
+  );
+  await restoreNewestSessionHistory(sessionId, 'code');
+  assert.deepEqual(productTranscriptSnapshot(sessionId)?.items, []);
+});
+
+test('evicting a history session also releases its SDK output and completed body cache', async () => {
+  const sessionId = 'sdk-product-evicted';
+  seedPagingStore(sessionId);
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      kodaxSpace: {
+        invoke: mockHistoryInvoke(async () => ({
+          ok: true as const,
+          data: {
+            items: [],
+            productItems: [],
+            page: {
+              outcome: 'ready' as const,
+              revision: 'r',
+              sourceRevision: 'r',
+              hasMore: false,
+              windowMode: 'replace' as const,
+              hasNewer: false,
+            },
+          },
+        })),
+      },
+    },
+  });
+  replaceProductSessionView({
+    sessionId,
+    runtimeId: 'rt',
+    revision: 1,
+    items: [{ id: 'output', type: 'assistant', text: 'answer' }],
+  });
+  await restoreNewestSessionHistory(sessionId, 'code');
+  for (let index = 0; index < 33; index += 1)
+    await restoreNewestSessionHistory(`sdk-product-cache-${index}`, 'code');
+  assert.equal(productTranscriptSnapshot(sessionId), undefined);
+});
+
+for (const changed of ['data_changed', 'revision', 'sourceRevision', 'epoch'] as const)
+  test(`continuous saved pages reject ${changed} changes without losing their retained suffix`, async () => {
+    const sessionId = `continuous-${changed}`;
+    seedPagingStore(sessionId);
+    let change = false;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      writable: true,
+      value: {
+        kodaxSpace: {
+          invoke: mockHistoryInvoke(async (_channel: string, input: { cursor?: string }) => {
+            if (change && changed === 'epoch') invalidateSessionHistoryPaging(sessionId);
+            return {
+              ok: true,
+              data: {
+                items: [],
+                productItems: [{ id: input.cursor ?? 'newest', type: 'user', text: 'same prompt' }],
+                page:
+                  change && changed === 'data_changed'
+                    ? { outcome: 'data_changed' }
+                    : {
+                        outcome: 'ready',
+                        revision: change && changed === 'revision' ? 'r2' : 'r',
+                        sourceRevision: change && changed === 'sourceRevision' ? 's2' : 's',
+                        hasMore: true,
+                        nextCursor: input.cursor ? 'oldest' : 'middle',
+                        hasNewer: !!input.cursor,
+                        windowMode: 'replace',
+                      },
+              },
+            };
+          }),
+        },
+      },
+    });
+    await restoreNewestSessionHistory(sessionId, 'code');
+    await loadOlderSessionHistory(sessionId);
+    const before = productTranscriptSnapshot(sessionId)?.items;
+    assert.deepEqual(
+      before?.map((item) => item.id),
+      ['middle', 'newest'],
+    );
+    change = true;
+    await loadOlderSessionHistory(sessionId);
+    assert.equal(productTranscriptSnapshot(sessionId)?.items, before);
+    assert.equal(sessionHistoryPagingSnapshot(sessionId).savedPageChanged, true);
+    assert.equal(sessionHistoryPagingSnapshot(sessionId).phase, 'error');
+  });
+
+test('located history extends both edges, retains completed bodies, deduplicates IDs only and restores its origin', async () => {
+  const sessionId = 'continuous-located-edges';
+  seedPagingStore(sessionId);
+  const requests: (string | undefined)[] = [];
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      kodaxSpace: {
+        invoke: mockHistoryInvoke(
+          async (_channel: string, input: { cursor?: string; around?: unknown }) => {
+            requests.push(input.cursor);
+            const located = !!input.around;
+            const ids = located
+              ? ['middle']
+              : input.cursor === 'older'
+                ? ['oldest', 'middle']
+                : input.cursor === 'newer'
+                  ? ['middle', 'newest']
+                  : ['origin'];
+            return {
+              ok: true,
+              data: {
+                items: [],
+                productItems: ids.map((id) => ({
+                  id,
+                  type: 'assistant',
+                  text: 'same preview',
+                  totalTextLength: 80,
+                  historyBoundary: { entryId: 'found', sourceRevision: 's' },
+                })),
+                page: {
+                  outcome: 'ready',
+                  revision: 'r',
+                  sourceRevision: 's',
+                  windowMode: 'replace',
+                  hasMore: located,
+                  hasNewer: located,
+                  ...(located
+                    ? { locatedBoundaryId: 'found', nextCursor: 'older', newerCursor: 'newer' }
+                    : {}),
+                },
+              },
+            };
+          },
+        ),
+      },
+    },
+  });
+  await restoreNewestSessionHistory(sessionId, 'code');
+  const located = await openLocatedHistory(
+    sessionId,
+    { searchItemId: 'middle' },
+    new AbortController().signal,
+  );
+  assert.ok(located && located !== 'stale');
+  const middle = productTranscriptSnapshot(sessionId)!.items[0]!;
+  installProductItemContent(sessionId, middle, 'text', 'x'.repeat(80));
+  await loadOlderSessionHistory(sessionId);
+  assert.equal(sessionHistoryPagingSnapshot(sessionId).newerCursor, 'newer');
+  await loadNewerSessionHistory(sessionId);
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['oldest', 'middle', 'newest'],
+  );
+  assert.equal(productTranscriptSnapshot(sessionId)?.items[1]?.text, 'x'.repeat(80));
+  assert.equal(sessionHistoryPagingSnapshot(sessionId).hasMore, false);
+  assert.equal(sessionHistoryPagingSnapshot(sessionId).newerCursor, undefined);
+  const count = requests.length;
+  await loadNewerSessionHistory(sessionId);
+  assert.equal(requests.length, count);
+  located.restore();
+  assert.deepEqual(
+    productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+    ['origin'],
+  );
+  assert.equal(sessionHistoryPagingSnapshot(sessionId).hasNewer, false);
+});
+
+test('a failed background revalidation during a Run keeps the loaded older-page boundary', async () => {
+  const sessionId = 'live-browse-after-failed-revalidation';
+  seedPagingStore(sessionId);
+  let newestChanged = false;
+  const requests: (string | undefined)[] = [];
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      kodaxSpace: {
+        invoke: mockHistoryInvoke(async (_channel: string, input: { cursor?: string }) => {
+          requests.push(input.cursor);
+          return {
+            ok: true,
+            data: {
+              items: [],
+              productItems: [{ id: input.cursor ?? 'newest', type: 'user', text: 'q' }],
+              page:
+                newestChanged && input.cursor === undefined
+                  ? { outcome: 'data_changed' }
+                  : {
+                      outcome: 'ready',
+                      revision: 'r',
+                      sourceRevision: 's',
+                      hasMore: !input.cursor,
+                      ...(input.cursor ? {} : { nextCursor: 'older' }),
+                      hasNewer: !!input.cursor,
+                      windowMode: input.cursor ? 'prepend' : 'replace',
+                    },
+            },
+          };
+        }),
+      },
+    },
+  });
+  replaceProductSessionView({
+    sessionId,
+    runtimeId: 'rt',
+    revision: 1,
+    items: [{ id: 'live', type: 'assistant', text: 'streaming' }],
+  });
+  try {
+    await restoreNewestSessionHistory(sessionId, 'code');
+    useAppStore.setState({ pendingSendBySession: { [sessionId]: true } });
+    newestChanged = true;
+    await revalidateNewestSessionHistory(sessionId, 'code');
+    await loadOlderSessionHistory(sessionId);
+    assert.equal(productTranscriptSnapshot(sessionId)?.browsingOlder, true);
+    requests.length = 0;
+    await loadOlderSessionHistory(sessionId);
+    // The older page still belongs to the same revision; the SDK, not a stale epoch, decides.
+    assert.deepEqual(requests, ['older']);
+    assert.notEqual(sessionHistoryPagingSnapshot(sessionId).savedPageChanged, true);
+    assert.equal(sessionHistoryPagingSnapshot(sessionId).phase, 'ready');
+    assert.equal(sessionHistoryPagingSnapshot(sessionId).hasMore, false);
+  } finally {
+    useAppStore.setState({ pendingSendBySession: {} });
+    deactivateSessionHistoryPaging(sessionId);
+  }
+});
+
+test('returning to live during a Run selects the live view without waiting for a newest read', async () => {
+  const sessionId = 'live-return-without-newest-read';
+  seedPagingStore(sessionId);
+  let newestChanged = false;
+  let releaseNewest: (() => void) | undefined;
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      kodaxSpace: {
+        invoke: mockHistoryInvoke(async (_channel: string, input: { cursor?: string }) => {
+          if (newestChanged && input.cursor === undefined) {
+            await new Promise<void>((resolve) => (releaseNewest = resolve));
+          }
+          return {
+            ok: true,
+            data: {
+              items: [],
+              productItems: [{ id: input.cursor ?? 'newest', type: 'user', text: 'q' }],
+              page:
+                newestChanged && input.cursor === undefined
+                  ? { outcome: 'data_changed' }
+                  : {
+                      outcome: 'ready',
+                      revision: 'r',
+                      sourceRevision: 's',
+                      hasMore: !input.cursor,
+                      ...(input.cursor ? {} : { nextCursor: 'older' }),
+                      hasNewer: !!input.cursor,
+                      windowMode: input.cursor ? 'prepend' : 'replace',
+                    },
+            },
+          };
+        }),
+      },
+    },
+  });
+  replaceProductSessionView({
+    sessionId,
+    runtimeId: 'rt',
+    revision: 1,
+    items: [{ id: 'live', type: 'assistant', text: 'streaming' }],
+  });
+  try {
+    await restoreNewestSessionHistory(sessionId, 'code');
+    useAppStore.setState({ pendingSendBySession: { [sessionId]: true } });
+    await loadOlderSessionHistory(sessionId);
+    await loadOlderSessionHistory(sessionId);
+    assert.equal(productTranscriptSnapshot(sessionId)?.browsingOlder, true);
+    newestChanged = true;
+    await returnToLiveSessionHistory(sessionId, 'code');
+    assert.equal(productTranscriptSnapshot(sessionId)?.browsingOlder, false);
+    assert.deepEqual(
+      productTranscriptSnapshot(sessionId)?.items.map((item) => item.id),
+      ['live'],
+    );
+    const state = sessionHistoryPagingSnapshot(sessionId);
+    assert.equal(state.phase, 'ready');
+    assert.equal(state.hasNewer, false);
+    // The background refresh failing must not pull the user back into saved pages.
+    releaseNewest?.();
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(productTranscriptSnapshot(sessionId)?.browsingOlder, false);
+    assert.equal(sessionHistoryPagingSnapshot(sessionId).phase, 'ready');
+  } finally {
+    useAppStore.setState({ pendingSendBySession: {} });
+    deactivateSessionHistoryPaging(sessionId);
+  }
+});
+
+test('periodic convergence skips the newest read while a Run is open', async () => {
+  const sessionId = 'converge-skips-open-run';
+  seedPagingStore(sessionId);
+  let requests = 0;
+  Object.defineProperty(globalThis, 'window', {
+    configurable: true,
+    writable: true,
+    value: {
+      kodaxSpace: {
+        invoke: mockHistoryInvoke(async () => {
+          requests += 1;
+          return {
+            ok: true,
+            data: {
+              items: [],
+              productItems: [{ id: 'newest', type: 'user', text: 'q' }],
+              page: {
+                outcome: 'ready',
+                revision: 'r',
+                sourceRevision: 's',
+                hasMore: false,
+                hasNewer: false,
+                windowMode: 'replace',
+              },
+            },
+          };
+        }),
+      },
+    },
+  });
+  try {
+    await restoreNewestSessionHistory(sessionId, 'code');
+    useAppStore.setState({ pendingSendBySession: { [sessionId]: true } });
+    requests = 0;
+    await convergeNewestSessionHistory(sessionId, 'code');
+    assert.equal(requests, 0);
+    useAppStore.setState({ pendingSendBySession: {} });
+    await convergeNewestSessionHistory(sessionId, 'code');
+    assert.equal(requests, 1);
+  } finally {
+    useAppStore.setState({ pendingSendBySession: {} });
+    deactivateSessionHistoryPaging(sessionId);
+  }
 });

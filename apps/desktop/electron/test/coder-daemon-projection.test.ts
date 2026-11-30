@@ -24,6 +24,55 @@ import {
 
 await initializeCoderDaemonProjectionSdk();
 
+test('an unchanged first product queue does not invalidate the restored live projection', () => {
+  const projection = projectRuntimeSessionSnapshot(observation, []);
+  projection.queuedInputs = [];
+  const reducer = new CoderSessionProjectionReducer(projection, observation.runs);
+  assert.equal(reducer.replaceProductQueue([]), undefined);
+  assert.deepEqual(reducer.snapshot(), projection);
+  const added = reducer.replaceProductQueue([
+    { inputId: 'new-intent', text: 'Keep this question', enqueuedAt: 1 },
+  ]);
+  assert.equal(added?.change.domain, 'queue');
+  assert.equal(reducer.snapshot().queuedInputs[0]?.inputId, 'new-intent');
+  assert.equal(
+    reducer.replaceProductQueue([
+      { inputId: 'new-intent', text: 'Keep this question', enqueuedAt: 1 },
+    ]),
+    undefined,
+  );
+  const restored = new CoderSessionProjectionReducer(reducer.snapshot(), observation.runs);
+  assert.equal(
+    restored.replaceProductQueue([
+      { inputId: 'new-intent', text: 'Keep this question', enqueuedAt: 1 },
+    ]),
+    undefined,
+  );
+  assert.equal(restored.replaceProductQueue([])?.change.domain, 'queue');
+  assert.deepEqual(restored.snapshot().queuedInputs, []);
+  assert.equal(restored.replaceProductQueue([]), undefined);
+});
+
+for (const code of ['default_skill_unavailable', 'execution_mode_mismatch'] as const)
+  test(`a blocked queued intent keeps ${code} without inventing a Run or dropping the original input`, () => {
+    const reducer = new CoderSessionProjectionReducer(
+      projectRuntimeSessionSnapshot(observation, []),
+      observation.runs,
+    );
+    const admissionError = {
+      code,
+      message: 'Selected method is unavailable.',
+    };
+    reducer.replaceProductQueue([
+      { inputId: 'blocked-method', text: 'Original question', enqueuedAt: 1, admissionError },
+    ]);
+    const queued = reducer.snapshot().queuedInputs[0]!;
+    assert.deepEqual(queued.admissionError, admissionError);
+    assert.equal(queued.state, 'queued');
+    assert.equal(queued.runId, undefined);
+    assert.equal(queued.contentPreview, 'Original question');
+  });
+
 test('profile refresh classification excludes transcript hot-path events', () => {
   for (const type of [
     'assistant.delta',
@@ -97,7 +146,7 @@ test('Runtime transcript events carry the daemon cursor used by snapshot reconci
   const event = {
     id: 'event_7',
     seq: 7,
-    cursor: { sessionId: 's_1', journalEpoch: 'journal_epoch_1', seq: 7 },
+
     time: '2026-07-28T00:00:00.000Z',
     type: 'assistant.delta',
     sessionId: 's_1',
@@ -109,7 +158,6 @@ test('Runtime transcript events carry the daemon cursor used by snapshot reconci
     runtimeEvent: {
       runtimeId: 'rt_1',
       runId: 'run_1',
-      journalEpoch: 'journal_epoch_1',
       seq: 7,
     },
   });
@@ -149,6 +197,17 @@ const queued = {
   },
 } as const;
 
+test('Runtime Run projection retains terminal identity and unknown effects after a daemon crash', () => {
+  const terminal = {
+    revision: 3,
+    kind: 'interrupted',
+    code: 'daemon_crashed',
+    effectOutcome: 'unknown',
+  } as const;
+  const projected = projectRuntimeRun({ ...running, phase: 'interrupted', terminal });
+  assert.deepEqual('terminal' in projected && projected.terminal, terminal);
+});
+
 test('Runtime Run projection preserves credential-safe provider failure details', () => {
   const projected = projectRuntimeRun({
     ...running,
@@ -160,6 +219,7 @@ test('Runtime Run projection preserves credential-safe provider failure details'
       providerErrorCode: 'tls_error',
       safeMessage: 'The secure provider connection failed.',
       requestId: 'req_projection',
+      detail: 'connect ECONNRESET 203.0.113.7:443',
     },
     terminal: {
       revision: 1,
@@ -178,9 +238,71 @@ test('Runtime Run projection preserves credential-safe provider failure details'
     providerErrorCode: 'tls_error',
     safeMessage: 'The secure provider connection failed.',
     requestId: 'req_projection',
+    detail: 'connect ECONNRESET 203.0.113.7:443',
   });
   assert.equal(projected.retriable, true);
   assert.equal(projected.action, 'check_network');
+});
+
+test('Runtime Run projection keeps the SDK rc.5 history rejection for the recovery offer', () => {
+  const detail = {
+    failureKind: 'request' as const,
+    stage: 'transport' as const,
+    providerErrorCode: 'upstream_client_error' as const,
+    safeMessage: 'The provider rejected the request.',
+    httpStatus: 400,
+    historyRejected: true as const,
+  };
+  const projected = projectRuntimeRun({ ...running, phase: 'failed', failureDetail: detail });
+  assert.deepEqual(projected.failureDetail, detail);
+});
+
+test('Runtime Run projection retains local Skill loading and policy failures', () => {
+  for (const [stage, providerErrorCode] of [
+    ['skill_load', 'skill_not_found'],
+    ['skill_load', 'skill_not_registered'],
+    ['skill_load', 'skill_registry_unavailable'],
+    ['skill_policy', 'skill_policy_restore_failed'],
+  ] as const) {
+    const detail = {
+      failureKind: 'local_execution' as const,
+      stage,
+      providerErrorCode,
+      skillName: 'draft-response',
+      safeMessage: 'Skill "draft-response" could not be prepared.',
+    };
+    const projected = projectRuntimeRun({ ...running, phase: 'failed', failureDetail: detail });
+    assert.deepEqual(projected.failureDetail, detail);
+    assert.equal(projected.terminalReason, detail.safeMessage);
+    assert.equal(projected.retriable, false);
+    assert.equal(projected.action, undefined);
+  }
+});
+
+test('recovering Run projection preserves capacity wait facts without exporting checkpoints', () => {
+  const projected = projectRuntimeRun({
+    ...running,
+    phase: 'recovering',
+    contextRecovery: {
+      waitingSince: '2026-10-28T00:00:00Z',
+      children: [
+        { waitingSince: '2026-10-28T00:00:00Z', requiredTokens: 150_000, availableTokens: 128_000 },
+      ],
+      checkpoint: {
+        version: 1,
+        sessionId: running.sessionId,
+        activeEntryId: null,
+        messagesDigest: 'b'.repeat(64),
+      },
+    },
+  });
+  assert.deepEqual(projected.contextRecovery, {
+    waitingSince: Date.parse('2026-10-28T00:00:00Z'),
+    requiredTokens: 150_000,
+    availableTokens: 128_000,
+  });
+  assert.equal(projected.phase, 'recovering');
+  assert.equal(projected.failureDetail, undefined);
 });
 
 test('Runtime Run projection omits malformed optional identifiers', () => {
@@ -203,6 +325,9 @@ test('Runtime Run projection omits malformed optional identifiers', () => {
           requestId: 'unsafe=request value',
           retryAfterMs: -1,
           contextTokens: { required: -1, available: 10 },
+          detail: '',
+          // A malformed Host value: the SDK contract only ever sends true.
+          historyRejected: false as unknown as true,
         },
       });
     } finally {
@@ -228,6 +353,8 @@ test('Runtime Run projection omits malformed optional identifiers', () => {
           'requestId',
           'retryAfterMs',
           'contextTokens.required',
+          'detail',
+          'historyRejected',
         ],
       },
     ],
@@ -347,7 +474,7 @@ test('run.updated keeps settlement uncertainty active and publishes its safe dia
   const update = reducer.apply({
     id: 'event_settlement_unknown',
     seq: 42,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 42 },
+
     time: '2026-08-28T08:00:00.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -435,11 +562,7 @@ const askUser = {
 
 const observation = {
   runtimeId: 'rt_shared',
-  cursor: {
-    sessionId: 's_code',
-    journalEpoch: 'journal_epoch_shared',
-    seq: 41,
-  },
+  seq: 41,
   transcriptRevision: 'transcript_rev_41',
   session: {
     id: 's_code',
@@ -531,7 +654,7 @@ test('atomic observation maps run, draft, tool, Todo, and interaction truth', ()
 
   assert.equal(projection.cursor.runtimeId, 'rt_shared');
   assert.equal(projection.cursor.sessionId, 's_code');
-  assert.equal(projection.cursor.journalEpoch, 'journal_epoch_shared');
+  assert.equal(projection.cursor.journalEpoch, undefined);
   assert.equal(projection.cursor.seq, 41);
   assert.equal(projection.activeRun?.runId, 'run_active');
   assert.equal(projection.activeRun?.turnId, 'turn_active');
@@ -747,7 +870,7 @@ test('equal delivered timestamps still project one deterministic repair witness'
 test('a terminal observation never projects residual or foreign Run drafts as answer text', () => {
   const terminalObservation = {
     ...observation,
-    cursor: { ...observation.cursor, seq: 42 },
+    seq: 42,
     runs: [
       {
         ...running,
@@ -866,7 +989,6 @@ test('queued projection exposes the exact send operation and public queue identi
               origin: {
                 principalId: 'client:interrupt-author',
                 clientName: 'interrupt-author',
-                operationId: 'operation-interrupt',
               },
             },
           ],
@@ -876,7 +998,6 @@ test('queued projection exposes the exact send operation and public queue identi
           origin: {
             principalId: 'client:after-turn-author',
             clientName: 'after-turn-author',
-            operationId: 'operation-after-turn',
           },
         },
       ],
@@ -888,18 +1009,15 @@ test('queued projection exposes the exact send operation and public queue identi
     projection.queuedInputs.map((input) => ({
       inputId: input.inputId,
       delivery: input.delivery,
-      operationId: input.originOperationId,
     })),
     [
       {
         inputId: 'run_queued',
         delivery: 'after-turn',
-        operationId: 'operation-after-turn',
       },
       {
         inputId: 'input_interrupt_operation',
         delivery: 'interrupt',
-        operationId: 'operation-interrupt',
       },
     ],
   );
@@ -931,7 +1049,7 @@ test('durable run state retains the current delivered interrupt as a bounded rep
   const change = reducer.apply({
     id: 'event_input_delivered_42',
     seq: 42,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 42 },
+
     time: '2026-07-14T08:01:30.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -974,7 +1092,7 @@ test('durable run state retains the current delivered interrupt as a bounded rep
   reducer.apply({
     id: 'event_run_updated_43',
     seq: 43,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 43 },
+
     time: '2026-07-14T08:01:31.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -1026,7 +1144,7 @@ test('a new root turn drops delivered and sidecar recovery owned by the previous
   reducer.apply({
     id: 'event_turn_a_delivered_42',
     seq: 42,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 42 },
+
     time: '2026-07-14T08:01:30.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -1045,28 +1163,10 @@ test('a new root turn drops delivered and sidecar recovery owned by the previous
       ],
     },
   } as RuntimeTypedEvent);
-  reducer.apply({
-    id: 'event_turn_a_sidecar_43',
-    seq: 43,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 43 },
-    time: '2026-07-14T08:01:31.000Z',
-    sessionId: 's_code',
-    runId: 'run_active',
-    turnId: 'turn_active',
-    type: 'sidecar.message',
-    payload: {
-      source: 'sidecar-verifier',
-      verdict: 'revise',
-      recipient: 'main-agent',
-      delivery: 'synthetic-user-message',
-      content: 'Turn A feedback.',
-    },
-  } as RuntimeTypedEvent);
-
   const started = reducer.apply({
     id: 'event_turn_b_started_44',
     seq: 44,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 44 },
+
     time: '2026-07-14T08:01:32.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -1084,149 +1184,6 @@ test('a new root turn drops delivered and sidecar recovery owned by the previous
 
   assert.equal(started?.change.domain, 'run');
   assert.deepEqual(reducer.snapshot().queuedInputs, []);
-  assert.deepEqual(reducer.snapshot().sidecarMessages, []);
-});
-
-test('sidecar verifier messages are retained by the live projection reducer', () => {
-  const reducer = new CoderSessionProjectionReducer(
-    projectRuntimeSessionSnapshot(observation, []),
-    observation.runs,
-  );
-  const change = reducer.apply({
-    id: 'event_sidecar_42',
-    seq: 42,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 42 },
-    time: '2026-07-14T08:04:00.000Z',
-    sessionId: 's_code',
-    runId: 'run_active',
-    turnId: 'turn_active',
-    type: 'sidecar.message',
-    payload: {
-      source: 'sidecar-verifier',
-      verdict: 'revise',
-      recipient: 'main-agent',
-      delivery: 'synthetic-user-message',
-      content: 'Please revise the answer.',
-    },
-  } as RuntimeTypedEvent);
-
-  assert.equal(change?.change.domain, 'sidecar');
-  assert.deepEqual(reducer.snapshot().sidecarMessages, [
-    {
-      eventId: 'event_sidecar_42',
-      runId: 'run_active',
-      turnId: 'turn_active',
-      seq: 42,
-      createdAt: Date.parse('2026-07-14T08:04:00.000Z'),
-      message: {
-        source: 'sidecar-verifier',
-        verdict: 'revise',
-        recipient: 'main-agent',
-        delivery: 'synthetic-user-message',
-        content: 'Please revise the answer.',
-      },
-    },
-  ]);
-  for (let seq = 43; seq <= 142; seq++) {
-    reducer.apply({
-      id: `event_sidecar_${seq}`,
-      seq,
-      cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq },
-      time: '2026-07-14T08:04:00.000Z',
-      sessionId: 's_code',
-      runId: 'run_active',
-      turnId: 'turn_active',
-      type: 'sidecar.message',
-      payload: {
-        source: 'sidecar-verifier',
-        verdict: 'revise',
-        recipient: 'main-agent',
-        delivery: 'synthetic-user-message',
-        content: `Revision ${seq}`,
-      },
-    } as RuntimeTypedEvent);
-  }
-  assert.equal(reducer.snapshot().sidecarMessages?.length, 100);
-  assert.equal(reducer.snapshot().sidecarMessages?.[0]?.eventId, 'event_sidecar_43');
-  assert.equal(reducer.snapshot().sidecarMessages?.[99]?.eventId, 'event_sidecar_142');
-});
-
-test('terminal recovery retains its own sidecar until a new active Run takes ownership', () => {
-  const reducer = new CoderSessionProjectionReducer(
-    projectRuntimeSessionSnapshot(observation, []),
-    observation.runs,
-  );
-  reducer.apply({
-    id: 'event_terminal_sidecar_42',
-    seq: 42,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 42 },
-    time: '2026-07-14T08:04:00.000Z',
-    sessionId: 's_code',
-    runId: 'run_active',
-    turnId: 'turn_active',
-    type: 'sidecar.message',
-    payload: {
-      source: 'sidecar-verifier',
-      verdict: 'revise',
-      recipient: 'main-agent',
-      delivery: 'synthetic-user-message',
-      content: 'Keep through the terminal refresh race.',
-    },
-  } as RuntimeTypedEvent);
-  reducer.apply({
-    id: 'event_terminal_sidecar_completed_43',
-    seq: 43,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 43 },
-    time: '2026-07-14T08:04:01.000Z',
-    sessionId: 's_code',
-    runId: 'run_active',
-    turnId: 'turn_active',
-    type: 'run.completed',
-    payload: {
-      ...running,
-      phase: 'completed',
-      endedAt: '2026-07-14T08:04:01.000Z',
-    },
-  } as RuntimeTypedEvent);
-  assert.equal(
-    reducer.snapshot().sidecarMessages?.[0]?.message.content,
-    'Keep through the terminal refresh race.',
-  );
-  reducer.apply({
-    id: 'event_terminal_sidecar_late_44',
-    seq: 44,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 44 },
-    time: '2026-07-14T08:04:02.000Z',
-    sessionId: 's_code',
-    runId: 'run_active',
-    turnId: 'turn_active',
-    type: 'sidecar.message',
-    payload: {
-      source: 'sidecar-verifier',
-      verdict: 'revise',
-      recipient: 'main-agent',
-      delivery: 'synthetic-user-message',
-      content: 'A terminal-owner verifier receipt remains recoverable.',
-    },
-  } as RuntimeTypedEvent);
-  assert.equal(reducer.snapshot().sidecarMessages?.length, 2);
-
-  reducer.apply({
-    id: 'event_terminal_sidecar_next_run_45',
-    seq: 45,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 45 },
-    time: '2026-07-14T08:05:00.000Z',
-    sessionId: 's_code',
-    runId: 'run_queued',
-    turnId: 'turn_next',
-    type: 'run.started',
-    payload: {
-      ...queued,
-      turnId: 'turn_next',
-      phase: 'running',
-      runningAt: '2026-07-14T08:05:00.000Z',
-    },
-  } as RuntimeTypedEvent);
   assert.deepEqual(reducer.snapshot().sidecarMessages, []);
 });
 
@@ -1312,6 +1269,32 @@ test('permission projection uses sanitized description, assessed risk, and setti
   }
 });
 
+test('plan approval retains the full Host plan and exact request identity without a preview', () => {
+  const plan = '# Final plan\n' + 'Review this step before approval.\n'.repeat(300) + 'END OF PLAN';
+  const projected = projectRuntimeSessionSnapshot(
+    {
+      ...observation,
+      pendingPermissions: [
+        {
+          id: 'plan-approval',
+          sessionId: 's_code',
+          runId: 'run_active',
+          toolName: 'exit_plan_mode',
+          plan,
+          createdAt: '2026-10-20T01:00:00.000Z',
+        },
+      ],
+    } as RuntimeSessionObservationSnapshot,
+    [],
+  );
+  const interaction = projected.interactions[0];
+  assert.equal(interaction?.kind, 'permission');
+  if (interaction?.kind !== 'permission') throw new Error('Expected plan approval');
+  assert.equal(interaction.request.reqId, 'plan-approval');
+  assert.equal('plan' in interaction.request && interaction.request.plan, plan);
+  assert.equal(interaction.request.allowAlwaysScope, undefined);
+});
+
 test('permission projection never offers a persistent grant for dangerous commands', () => {
   const dangerousObservation = {
     ...observation,
@@ -1331,6 +1314,28 @@ test('permission projection never offers a persistent grant for dangerous comman
     assert.equal(interaction.request.risk, 'danger');
     assert.equal(interaction.request.allowAlwaysScope, undefined);
   }
+});
+
+test('permission projection keeps each asking extension and its own reason, even for dangerous commands', () => {
+  const asked = {
+    ...observation,
+    pendingPermissions: [
+      {
+        ...permission,
+        id: 'permission_extension_ask',
+        inputPreview: JSON.stringify({ command: 'rm -rf /' }),
+        extensionAsks: [{ extension: 'sandbox', reason: 'Recursive delete needs approval' }],
+      },
+    ],
+  } as unknown as RuntimeSessionObservationSnapshot;
+
+  const interaction = projectRuntimeSessionSnapshot(asked, []).interactions[0];
+  assert.equal(interaction?.kind, 'permission');
+  if (interaction?.kind !== 'permission') throw new Error('Expected permission');
+  assert.equal(interaction.request.risk, 'danger');
+  assert.deepEqual(interaction.request.extensionAsks, [
+    { extension: 'sandbox', reason: 'Recursive delete needs approval' },
+  ]);
 });
 
 test('permission projection hides Always allow when Runtime omits a persistent suggestion', () => {
@@ -1489,7 +1494,7 @@ test('permission projection omits non-object previews and marks truncated object
   }
 });
 
-test('profile projection excludes Partner and attributes active/queued runs', () => {
+test('profile projection preserves both surfaces and attributes active/queued runs', () => {
   const status = {
     runtimeId: 'rt_shared',
     mode: 'daemon',
@@ -1561,17 +1566,17 @@ test('profile projection excludes Partner and attributes active/queued runs', ()
 
   assert.deepEqual(
     projection.sessions.map((session) => session.sessionId),
-    ['s_code'],
+    ['s_code', 's_partner', 's_tag_only_partner', 's_profile_partner'],
   );
   assert.equal(projection.sessions[0]?.activeRun?.runId, 'run_active');
   assert.deepEqual(
     projection.sessions[0]?.queuedRuns.map((run) => run.runId),
     ['run_queued'],
   );
-  assert.equal(projection.interactions.length, 2);
+  assert.equal(projection.interactions.length, 4);
   assert.deepEqual(
     projection.interactions.map((interaction) => interaction.request.sessionId),
-    ['s_code', 's_code'],
+    ['s_code', 's_tag_only_partner', 's_code', 's_profile_partner'],
   );
   assert.deepEqual(projection.connection.integrations, {
     state: 'degraded',
@@ -1620,7 +1625,7 @@ test('profile projection retains verified Coder activity omitted from the bounde
 
   const projection = projectRuntimeProfile({
     status,
-    verifiedOutOfPageCoderSessionIds: new Set(['s_omitted_active']),
+    verifiedOutOfPageSessionIds: new Set(['s_omitted_active']),
     userInputs: [],
     cursor: 42,
     projectionRevision: 8,
@@ -1711,6 +1716,46 @@ test('tool sandbox events update active-tool diagnostics without creating transc
     reason: 'not_ready',
     execution: 'normal_permission_policy',
   });
+});
+
+test('tool sandbox events keep degraded read roots and every Runtime fallback reason', () => {
+  const reducer = new CoderSessionProjectionReducer(
+    projectRuntimeSessionSnapshot(observation, [askUser]),
+    observation.runs,
+  );
+  const sandboxEvent = (seq: number, sandbox: Record<string, unknown>) =>
+    ({
+      id: `event_sandbox_${seq}`,
+      seq,
+      time: '2026-07-14T08:04:00.000Z',
+      sessionId: 's_code',
+      runId: 'run_active',
+      type: 'tool.sandbox',
+      payload: { update: { id: 'tool_1', observation: sandbox }, meta: { toolCallId: 'tool_1' } },
+    }) as unknown as RuntimeTypedEvent;
+  const degraded = {
+    version: 1,
+    state: 'applied',
+    backend: 'windows-restricted-user',
+    policyId: 'kodax-workspace-shell-v1',
+    degradedReadRoots: ['C:\\Users\\me\\.cargo'],
+  };
+
+  assert.ok(reducer.apply(sandboxEvent(42, degraded)));
+  assert.deepEqual(reducer.snapshot().activeTools[0]?.sandbox, degraded);
+  for (const [seq, reason] of [
+    [43, 'session_reset_pending'],
+    [44, 'acl_transition_pending'],
+  ] as const) {
+    const fallback = {
+      version: 1,
+      state: 'fallback',
+      reason,
+      execution: 'normal_permission_policy',
+    };
+    assert.ok(reducer.apply(sandboxEvent(seq, fallback)));
+    assert.deepEqual(reducer.snapshot().activeTools[0]?.sandbox, fallback);
+  }
 });
 
 test('event reducer advances one semantic domain per Runtime cursor', () => {
@@ -1857,7 +1902,7 @@ test('a new root turn in the same Run resets the previous turn live projection',
   reducer.apply({
     id: 'event_next_root_status_42',
     seq: 42,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 42 },
+
     time: '2026-07-14T08:04:00.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -1871,7 +1916,7 @@ test('a new root turn in the same Run resets the previous turn live projection',
   const started = reducer.apply({
     id: 'event_next_root_turn_43',
     seq: 43,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 43 },
+
     time: '2026-07-14T08:04:01.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -1898,7 +1943,7 @@ test('a new root turn in the same Run resets the previous turn live projection',
   reducer.apply({
     id: 'event_next_root_segment_44',
     seq: 44,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 44 },
+
     time: '2026-07-14T08:04:02.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -1913,7 +1958,7 @@ test('a new root turn in the same Run resets the previous turn live projection',
   reducer.apply({
     id: 'event_next_root_text_45',
     seq: 45,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 45 },
+
     time: '2026-07-14T08:04:03.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -1928,7 +1973,7 @@ test('a new root turn in the same Run resets the previous turn live projection',
   reducer.apply({
     id: 'event_next_root_thinking_46',
     seq: 46,
-    cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq: 46 },
+
     time: '2026-07-14T08:04:04.000Z',
     sessionId: 's_code',
     runId: 'run_active',
@@ -1960,7 +2005,7 @@ test('explicit output segments replace only the abandoned attempt and append con
     reducer.apply({
       id: `event_segment_${seq}`,
       seq,
-      cursor: { sessionId: 's_code', journalEpoch: 'journal_epoch_shared', seq },
+
       time: `2026-07-14T08:04:${String(seq).padStart(2, '0')}.000Z`,
       sessionId: 's_code',
       runId: 'run_active',
@@ -2167,4 +2212,49 @@ test('projection restores multi-question input and advances revisioned settings'
     revision: 4,
     value: { provider: 'openai', model: 'gpt-next', permissionMode: 'plan' },
   });
+});
+
+test('root iteration survives snapshots, updates independently and resets for the next turn', () => {
+  const snapshot = {
+    ...observation,
+    live: { ...observation.live, iterationsByRun: { [running.runId]: { current: 17, max: 500 } } },
+  };
+  const projection = projectRuntimeSessionSnapshot(snapshot, []);
+  assert.deepEqual(projection.iteration, { runId: running.runId, current: 17, max: 500 });
+  const reducer = new CoderSessionProjectionReducer(projection, snapshot.runs);
+  const event = {
+    id: 'iter_1',
+    seq: projection.cursor.seq + 1,
+    time: running.startedAt,
+    type: 'run.progress' as const,
+    sessionId: running.sessionId,
+    runId: running.runId,
+    payload: { kind: 'iteration_start' as const, iter: 18, maxIter: 500 },
+  };
+  reducer.apply(event);
+  assert.equal(reducer.snapshot().iteration?.current, 18);
+  reducer.apply({
+    ...event,
+    seq: event.seq + 1,
+    payload: { ...event.payload, iter: 4, maxIter: 200, meta: { contextKind: 'child' } },
+  });
+  assert.equal(reducer.snapshot().iteration?.current, 18);
+  reducer.apply({
+    ...event,
+    seq: event.seq + 2,
+    payload: { kind: 'iteration_start', iter: 1, maxIter: 0 },
+  });
+  assert.deepEqual(reducer.snapshot().iteration, { runId: running.runId, current: 1, max: 0 });
+  reducer.apply({
+    ...event,
+    seq: event.seq + 3,
+    type: 'turn.started',
+    payload: {
+      turnId: 'next_turn',
+      sessionId: running.sessionId,
+      seq: event.seq + 3,
+      deliveryKind: 'interrupt',
+    },
+  });
+  assert.equal(reducer.snapshot().iteration, undefined);
 });

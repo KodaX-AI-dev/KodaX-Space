@@ -8,15 +8,174 @@ import type {
 import {
   presentRuntimeSandbox,
   selectEffectiveRuntimeActiveRun,
+  selectLiveWork,
   selectActivitySnapshot,
   selectActivityGeneration,
   selectRuntimeStopIdentity,
+  selectRuntimeDisplayPhase,
   snapshotFromEvents,
   snapshotFromRuntimeProfileSession,
   snapshotFromRuntimeProjection,
 } from '../../renderer/src/shell/ActivitySpinner.js';
 
 const sid = 's_activity_spinner';
+
+test('display phase selects the newest terminal snapshot without hiding a successor', () => {
+  const live = {
+    ...idleProjection(),
+    lastTerminalRun: { runId: 'old', sessionId: sid, phase: 'completed' as const, completedAt: 10 },
+  };
+  const profile = {
+    sessionId: sid,
+    surface: 'code' as const,
+    createdAt: 1,
+    lastActivityAt: 20,
+    queuedRuns: [],
+    lastTerminalRun: {
+      runId: 'recovered',
+      sessionId: sid,
+      phase: 'interrupted' as const,
+      completedAt: 20,
+    },
+  };
+  assert.equal(selectRuntimeDisplayPhase(undefined, false, live, profile, true), 'interrupted');
+  assert.equal(
+    selectRuntimeDisplayPhase(
+      undefined,
+      false,
+      { ...live, lastTerminalRun: profile.lastTerminalRun },
+      { ...profile, lastTerminalRun: live.lastTerminalRun },
+      true,
+    ),
+    'interrupted',
+  );
+  // Optimistic send/events must not inherit the preceding Run's terminal state.
+  assert.equal(selectRuntimeDisplayPhase(undefined, true, live, profile, true), undefined);
+  assert.equal(selectRuntimeDisplayPhase(undefined, false, live, profile, false), undefined);
+  assert.equal(
+    selectRuntimeDisplayPhase(
+      { runId: 'next', sessionId: sid, phase: 'running' },
+      true,
+      live,
+      profile,
+      true,
+    ),
+    'running',
+  );
+});
+
+test('restart recovery clears stale unknown activity regardless of IPC delivery order', () => {
+  const unknown = {
+    runId: 'run-crashed',
+    sessionId: sid,
+    phase: 'unknown' as const,
+    startedAt: 10,
+    stop: {
+      requestedAt: 20,
+      state: 'unknown' as const,
+      outcome: 'unknown' as const,
+      reason: 'stop',
+    },
+  };
+  const terminal = {
+    runId: unknown.runId,
+    sessionId: sid,
+    phase: 'interrupted' as const,
+    completedAt: 30,
+  };
+  for (const terminalSource of ['live', 'profile']) {
+    const live = {
+      ...idleProjection(),
+      cursor: { runtimeId: 'restarted-runtime', seq: 1 },
+      ...(terminalSource === 'live' ? { lastTerminalRun: terminal } : { activeRun: unknown }),
+    };
+    const profile = {
+      sessionId: sid,
+      surface: 'code' as const,
+      createdAt: 10,
+      lastActivityAt: 30,
+      queuedRuns: [],
+      ...(terminalSource === 'profile' ? { lastTerminalRun: terminal } : { activeRun: unknown }),
+    };
+    const events: SessionEvent[] = [
+      {
+        kind: 'session_start',
+        sessionId: sid,
+        provider: 'mock',
+        runtimeEvent: { runtimeId: 'dead-runtime', runId: unknown.runId, seq: 900 },
+      },
+    ];
+    assert.equal(
+      selectEffectiveRuntimeActiveRun(live, events, profile, true, {
+        runtimeId: 'restarted-runtime',
+        seq: 2,
+      }),
+      undefined,
+    );
+    assert.equal(
+      selectActivitySnapshot(live, events, false, undefined, profile, true, {
+        runtimeId: 'restarted-runtime',
+        seq: 2,
+      }).streaming,
+      false,
+    );
+    const successor = {
+      runId: 'run-successor',
+      sessionId: sid,
+      phase: 'running' as const,
+      startedAt: 40,
+    };
+    assert.equal(
+      selectActivitySnapshot(
+        { ...live, activeRun: successor },
+        events,
+        false,
+        undefined,
+        profile,
+        true,
+        { runtimeId: 'restarted-runtime', seq: 2 },
+      ).streaming,
+      true,
+    );
+  }
+});
+
+test('same-Run unknown state cannot be hidden by the other IPC snapshot', () => {
+  const run = { runId: 'run-race', sessionId: sid, phase: 'running' as const, stageChangedAt: 10 };
+  for (const unknownSource of ['live', 'profile']) {
+    const unknown = { ...run, phase: 'unknown' as const, stageChangedAt: 20 };
+    const live = { ...idleProjection(), activeRun: unknownSource === 'live' ? unknown : run };
+    const profile = {
+      sessionId: sid,
+      surface: 'code' as const,
+      createdAt: 1,
+      lastActivityAt: 20,
+      activeRun: unknownSource === 'profile' ? unknown : run,
+      queuedRuns: [],
+    };
+    assert.equal(selectEffectiveRuntimeActiveRun(live, [], profile, true)?.phase, 'unknown');
+    assert.match(selectActivitySnapshot(live, [], false, undefined, profile).status, /unknown/i);
+    const recovered = { ...run, stageChangedAt: 30 };
+    const nextLive = { ...live, activeRun: unknownSource === 'live' ? unknown : recovered };
+    const nextProfile = {
+      ...profile,
+      activeRun: unknownSource === 'profile' ? unknown : recovered,
+    };
+    assert.equal(
+      selectEffectiveRuntimeActiveRun(nextLive, [], nextProfile, true)?.phase,
+      'running',
+    );
+    assert.equal(
+      selectEffectiveRuntimeActiveRun(
+        { ...live, activeRun: { ...live.activeRun, stageChangedAt: undefined } },
+        [],
+        { ...profile, activeRun: { ...profile.activeRun, stageChangedAt: undefined } },
+        true,
+      )?.phase,
+      'unknown',
+    );
+  }
+});
 
 function idleProjection(): SpaceSessionLiveProjectionT {
   return {
@@ -410,6 +569,25 @@ test('Runtime profile keeps spinner and Stop active while the session observatio
   assert.equal(direct?.streaming, true);
   assert.equal(direct?.status, 'Recovering…');
   assert.deepEqual(selected, direct);
+});
+
+test('capacity recovery stays active and carries the model-selection hint facts', () => {
+  const snapshot = snapshotFromRuntimeProfileSession({
+    sessionId: sid,
+    surface: 'code',
+    createdAt: 10,
+    lastActivityAt: 20,
+    activeRun: {
+      runId: 'run_capacity_wait',
+      sessionId: sid,
+      phase: 'recovering',
+      contextRecovery: { waitingSince: 10, requiredTokens: 150_000, availableTokens: 128_000 },
+    },
+    queuedRuns: [],
+  });
+  assert.equal(snapshot?.streaming, true);
+  assert.equal(snapshot?.status, 'Waiting for context capacity…');
+  assert.deepEqual(snapshot?.contextCapacity, { required: 150_000, available: 128_000 });
 });
 
 test('profile-only unknown state exposes the exact effective active Run to composer controls', () => {
@@ -1049,4 +1227,212 @@ test('Runtime sandbox presentation distinguishes applied and unselected decision
     title: 'Sandboxing was not selected for this tool.',
     tone: 'muted',
   });
+});
+
+test('Runtime sandbox presentation warns about unreadable setup roots and pending fallbacks', () => {
+  assert.deepEqual(
+    presentRuntimeSandbox({
+      version: 1,
+      state: 'applied',
+      backend: 'windows-restricted-user',
+      policyId: 'kodax-workspace-shell-v1',
+      degradedReadRoots: ['C:\\Users\\me\\.cargo', 'C:\\Users\\me\\.rustup'],
+    }),
+    {
+      label: 'Sandbox degraded',
+      title:
+        'Sandbox active (windows-restricted-user) but cannot read C:\\Users\\me\\.cargo, C:\\Users\\me\\.rustup; run `kodax sandbox setup`.',
+      tone: 'warning',
+    },
+  );
+  for (const [reason, text] of [
+    ['session_reset_pending', 'sandbox session is resetting'],
+    ['acl_transition_pending', 'sandbox access is being updated'],
+  ] as const) {
+    assert.equal(
+      presentRuntimeSandbox({
+        version: 1,
+        state: 'fallback',
+        reason,
+        execution: 'normal_permission_policy',
+      }).title,
+      `${text}; this tool continues under the normal permission policy.`,
+    );
+  }
+});
+
+test('iteration bridge ignores a previous journal epoch after snapshot recovery', () => {
+  const projection: SpaceSessionLiveProjectionT = {
+    ...idleProjection(),
+    cursor: { runtimeId: 'rt_1', sessionId: sid, journalEpoch: 'new', seq: 2 },
+    activeRun: { runId: 'root_run', sessionId: sid, phase: 'running', startedAt: 1 },
+    iteration: { runId: 'root_run', current: 1, max: 500 },
+  };
+  const event: SessionEvent = {
+    kind: 'iteration_start',
+    sessionId: sid,
+    iter: 99,
+    maxIter: 500,
+    runtimeEvent: { runtimeId: 'rt_1', runId: 'root_run', journalEpoch: 'old', seq: 99 },
+  };
+  assert.deepEqual(
+    selectActivitySnapshot(projection, [event], false, undefined, undefined, true).iter,
+    { current: 1, max: 500 },
+  );
+});
+
+test('runtime activity preserves actual root iteration and excludes another run', () => {
+  const projection = {
+    ...idleProjection(),
+    activeRun: { runId: 'root_run', sessionId: sid, phase: 'running' as const, startedAt: 1 },
+    iteration: { runId: 'root_run', current: 17, max: 500 },
+  };
+  assert.deepEqual(snapshotFromRuntimeProjection(projection)?.iter, { current: 17, max: 500 });
+  assert.deepEqual(selectActivitySnapshot(projection, [], false, undefined, undefined, true).iter, {
+    current: 17,
+    max: 500,
+  });
+  const compacting = selectActivitySnapshot(
+    projection,
+    [{ kind: 'compact_start', sessionId: sid }],
+    false,
+    undefined,
+    undefined,
+    true,
+  );
+  assert.equal(compacting.compacting, true);
+  assert.deepEqual(compacting.iter, { current: 17, max: 500 });
+  assert.equal(
+    snapshotFromRuntimeProjection({
+      ...projection,
+      iteration: { ...projection.iteration, runId: 'old_run' },
+    })?.iter,
+    undefined,
+  );
+});
+
+test('root iteration bridge repairs a missing live snapshot only for the same active run', () => {
+  const activeRun = { runId: 'root_run', sessionId: sid, phase: 'running' as const, startedAt: 1 };
+  const origin = { runtimeId: 'rt_1', runId: 'root_run', seq: 20 };
+  const events: SessionEvent[] = [
+    { kind: 'session_start', sessionId: sid, provider: 'mock', runtimeEvent: origin },
+    { kind: 'iteration_start', sessionId: sid, iter: 17, maxIter: 500, runtimeEvent: origin },
+    {
+      kind: 'iteration_start',
+      sessionId: sid,
+      iter: 4,
+      maxIter: 200,
+      contextKind: 'child',
+      runtimeEvent: { ...origin, seq: 21 },
+    },
+  ];
+  const profile = {
+    surface: 'code' as const,
+    sessionId: sid,
+    activeRun,
+    queuedRuns: [],
+    createdAt: 1,
+    lastActivityAt: 1,
+  };
+  assert.deepEqual(
+    selectActivitySnapshot(undefined, events, false, undefined, profile, true).iter,
+    { current: 17, max: 500 },
+  );
+  const next = { ...idleProjection(), activeRun, cursor: { runtimeId: 'rt_1', seq: 25 } };
+  assert.equal(
+    selectActivitySnapshot(next, events, false, undefined, profile, true).iter,
+    undefined,
+  );
+});
+
+test('saved recovery without reliable token counts gives an actionable non-numeric status', () => {
+  const snapshot = snapshotFromRuntimeProfileSession({
+    sessionId: sid,
+    surface: 'code',
+    createdAt: 10,
+    lastActivityAt: 20,
+    activeRun: {
+      runId: 'capacity_unknown',
+      sessionId: sid,
+      phase: 'recovering',
+      contextRecovery: { waitingSince: 10 },
+    },
+    queuedRuns: [],
+  });
+  assert.equal(snapshot?.streaming, true);
+  assert.equal(snapshot?.status, 'Recovering saved progress…');
+  assert.equal(snapshot?.contextCapacity, undefined);
+});
+
+test('a requested stop reads as Stopping until the Run ends', () => {
+  const run = (phase: 'running' | 'cancelling', stop: boolean) =>
+    snapshotFromRuntimeProjection({
+      ...idleProjection(),
+      activeRun: {
+        runId: 'run_stop',
+        sessionId: sid,
+        phase,
+        startedAt: 10,
+        ...(stop
+          ? {
+              stop: {
+                requestedAt: 12,
+                state: 'confirmed',
+                outcome: 'unknown',
+                reason: 'User stop.',
+              },
+            }
+          : {}),
+      },
+    } satisfies SpaceSessionLiveProjectionT)?.status;
+  assert.equal(run('cancelling', false), 'Stopping…');
+  assert.equal(run('running', true), 'Stopping…');
+  assert.notEqual(run('running', false), 'Stopping…');
+});
+
+test('the live group works only while the Run is running, and a queued-only Run has no tail', () => {
+  const active = (phase: 'running' | 'waiting_permission' | 'cancelling', stop = false) =>
+    ({
+      runId: 'run_live',
+      sessionId: sid,
+      phase,
+      startedAt: 10,
+      ...(stop
+        ? {
+            stop: {
+              requestedAt: 12,
+              state: 'confirmed' as const,
+              outcome: 'unknown' as const,
+              reason: 'User stop.',
+            },
+          }
+        : {}),
+    }) as const;
+  const streaming = { streaming: true, status: 'Working…', startedAt: 10 };
+  assert.deepEqual(selectLiveWork(streaming, active('running')), { tailLive: true, working: true });
+  assert.deepEqual(selectLiveWork(streaming, active('waiting_permission')), {
+    tailLive: true,
+    working: false,
+  });
+  assert.deepEqual(selectLiveWork(streaming, active('running', true)), {
+    tailLive: true,
+    working: false,
+  });
+  assert.deepEqual(selectLiveWork({ ...streaming, compacting: true }, active('running')), {
+    tailLive: true,
+    working: false,
+  });
+  // Legacy and pending streams have no Runtime Run to consult.
+  assert.deepEqual(selectLiveWork(streaming, undefined), { tailLive: true, working: true });
+  assert.deepEqual(selectLiveWork({ streaming: false, status: '', startedAt: null }, undefined), {
+    tailLive: false,
+    working: false,
+  });
+
+  const queued = snapshotFromRuntimeProjection({
+    ...idleProjection(),
+    queuedRuns: [{ runId: 'run_next', sessionId: sid, phase: 'queued', queuedAt: 10 }],
+  } satisfies SpaceSessionLiveProjectionT)!;
+  assert.equal(queued.queuedOnly, true);
+  assert.deepEqual(selectLiveWork(queued, undefined), { tailLive: false, working: false });
 });

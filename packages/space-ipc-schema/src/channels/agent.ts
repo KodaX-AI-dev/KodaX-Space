@@ -65,10 +65,20 @@ export type AgentFailure = z.infer<typeof agentFailureSchema>;
 // KodaX 0.7.72+ unified Actor/Turn telemetry. This is deliberately separate
 // from managed_task_status: the latter owns the foreground AMA Worker, while
 // this snapshot is the canonical native/recursive/Workflow/external Agent tree.
+export const agentIterationProgressSchema = z
+  .object({
+    current: z.number().int().nonnegative(),
+    // Zero denotes an unbounded Runner invocation.
+    max: z.number().int().nonnegative(),
+  })
+  .strict();
+export type AgentIterationProgressT = z.infer<typeof agentIterationProgressSchema>;
+
 const agentActorProgressItemSchema = z
   .object({
     sequence: z.number().int().nonnegative(),
     kind: z.enum(['status', 'tool', 'assistant']),
+    iteration: agentIterationProgressSchema.optional(),
     summary: z.string().max(4096),
     createdAt: z.string().min(1).max(128),
   })
@@ -80,6 +90,8 @@ const agentActorLatestTurnSchema = z
     state: z.enum(['accepted', 'running', 'completed', 'failed', 'interrupted']),
     summary: z.string().max(4096),
     summaryTruncated: z.boolean(),
+    iteration: agentIterationProgressSchema.optional(),
+    terminationReason: z.literal('iteration_limit').optional(),
     recentActivity: z.array(agentActorProgressItemSchema).max(32),
   })
   .strict();
@@ -129,6 +141,48 @@ export const agentActorChangedChannel = {
   payload: agentActorTreeSnapshotSchema,
 } as const;
 
+// Live-only work of each running child agent, folded by Main from the SDK's child stream events.
+// Never persisted; a child leaves the list when its activity ends.
+const agentChildLiveSchema = z
+  .object({
+    id: z.string().min(1).max(2048),
+    label: z.string().min(1).max(2048),
+    startedAt: z.number().finite(),
+    /** The child's context agent (a workflow actor path), which its step usage reports under. */
+    agentId: z.string().min(1).max(2048).optional(),
+    /** ↑ input (cache included) and ↓ output summed over the child's finished steps. */
+    tokens: z
+      .object({ up: z.number().finite().nonnegative(), down: z.number().finite().nonnegative() })
+      .strict()
+      .optional(),
+    /** Tail of the thinking (or reply) text streamed since the child's last tool call. */
+    thinking: z.string().max(400).optional(),
+    /** The child's latest tool call; input keeps only short string fields. */
+    tool: z
+      .object({
+        id: z.string().min(1).max(512),
+        name: z.string().min(1).max(256),
+        input: z.record(z.string(), z.string().max(240)).optional(),
+        status: z.enum(['running', 'done', 'failed']),
+        startedAt: z.number().finite(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
+export const agentChildLiveChangedChannel = {
+  name: 'agent.childLive.changed',
+  direction: 'push',
+  payload: z
+    .object({
+      sessionId: z.string().min(1).max(256),
+      children: z.array(agentChildLiveSchema).max(64),
+    })
+    .strict(),
+} as const;
+
+export type AgentChildLiveT = z.infer<typeof agentChildLiveSchema>;
 export type AgentActorTreeSnapshotT = z.infer<typeof agentActorTreeSnapshotSchema>;
 export type AgentActorSummaryT = z.infer<typeof agentActorSummarySchema>;
 export type AgentActorLatestTurnT = z.infer<typeof agentActorLatestTurnSchema>;

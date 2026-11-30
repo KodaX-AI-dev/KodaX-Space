@@ -13,7 +13,7 @@ async function openSettings(page: Page): Promise<void> {
 }
 
 function settingsDialog(page: Page) {
-  return page.locator('[role="dialog"]').filter({ has: page.locator('#settings-modal-title') });
+  return page.getByTestId('settings-workspace');
 }
 
 async function openProviders(page: Page): Promise<void> {
@@ -80,7 +80,7 @@ interface InteractiveSnapshot {
 }
 
 async function collectSettingsInteractives(page: Page): Promise<readonly InteractiveSnapshot[]> {
-  return page.locator('[role="dialog"]').evaluate((dialog) => {
+  return page.getByTestId('settings-workspace').evaluate((dialog) => {
     const selectors = [
       'button',
       'input',
@@ -209,6 +209,7 @@ test('Settings preferences controls are keyboardable, minimal, and persist edits
     // KodaX 0.7.58 removed host-side natural-language workflow auto-start, so the
     // invocation-mode buttons (Off/Confirm/Auto) no longer exist — only the runtime
     // caps under "Advanced limits" remain (expanded by default).
+    await dialog.locator('#settings-tab-context').click();
     const advanced = dialog.getByRole('button', { name: 'Advanced limits' });
     await expect(advanced).toHaveAttribute('aria-expanded', 'true');
     await advanced.click();
@@ -241,17 +242,18 @@ test('Settings interactive inventory has no unnamed controls across dynamic stat
     await openSettings(page);
 
     await expectNamedInteractionSurface(page, 'preferences panel', [
-      'Preferences',
-      'Providers',
+      'General',
+      'Models & providers',
       'Close settings',
       'Default workspace',
       'Browse',
       'Save workspace',
       TASK_FOCUS_TOGGLE,
-      'Advanced limits',
     ]);
 
-    // Advanced limits is expanded by default in the 0.7.58 layout (no invocation modes).
+    await settingsDialog(page).locator('#settings-tab-context').click();
+    // The policy arrives asynchronously after the Context panel mounts.
+    await expect(settingsDialog(page).getByLabel('Max agents')).toBeVisible();
     await expectNamedInteractionSurface(page, 'preferences advanced limits', [
       'Max agents',
       'Max concurrency',
@@ -315,9 +317,9 @@ test('Settings language switch localizes provider settings and custom form', asy
     await openSettings(page);
 
     await page.getByRole('button', { name: '简体中文' }).click();
-    await expect(page.getByRole('tab', { name: '偏好' })).toBeVisible();
+    await expect(page.getByRole('tab', { name: '常规' })).toBeVisible();
 
-    await page.getByRole('tab', { name: '服务商' }).click();
+    await page.getByRole('tab', { name: '模型与服务商' }).click();
     await expect(page.locator('#settings-panel-providers')).toBeVisible();
     await expect(page.getByText('已配置', { exact: true })).toBeVisible();
     await expect(page.getByText('密钥存储', { exact: true })).toBeVisible();
@@ -326,7 +328,7 @@ test('Settings language switch localizes provider settings and custom form', asy
     await expect(page.getByRole('heading', { name: '添加自定义服务商' })).toBeVisible();
     await expect(page.getByText('凭证来源', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '粘贴 API Key' })).toBeVisible();
-    await expect(page.getByRole('button', { name: '使用环境变量' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '使用环境变量', exact: true })).toBeVisible();
     await expect(page.getByText('默认模型', { exact: true })).toBeVisible();
     await expect(page.getByText('模型列表', { exact: true })).toBeVisible();
     await expect(page.getByText('Model aliases')).toHaveCount(0);
@@ -519,10 +521,7 @@ test('Provider cards support default switching, key editing, removal, and deleti
 
     // Confirm path: dialog Delete button actually removes the card.
     await beta.getByRole('button', { name: 'Delete' }).click();
-    await page
-      .locator(CONFIRM_DIALOG)
-      .getByRole('button', { name: 'Delete' })
-      .click();
+    await page.locator(CONFIRM_DIALOG).getByRole('button', { name: 'Delete' }).click();
     await expect(beta).toHaveCount(0);
   } finally {
     await space.close();
@@ -593,17 +592,14 @@ test('Provider cards cover add-key Enter, test failure, and default cleanup stat
 
     // Delete now uses the in-app ConfirmDialog; click its confirm button.
     await gamma.getByRole('button', { name: 'Delete' }).click();
-    await page
-      .locator(CONFIRM_DIALOG)
-      .getByRole('button', { name: 'Delete' })
-      .click();
+    await page.locator(CONFIRM_DIALOG).getByRole('button', { name: 'Delete' }).click();
     await expect(gamma).toHaveCount(0);
   } finally {
     await space.close();
   }
 });
 
-test('Settings modal close controls are predictable and non-destructive', async () => {
+test('Settings workspace close controls are predictable and non-destructive', async () => {
   const space = await launchSpace(`${TEST_ID}-close-controls`);
   try {
     const { page } = space;
@@ -616,7 +612,9 @@ test('Settings modal close controls are predictable and non-destructive', async 
 
     await page.getByTestId('settings-button').click();
     await expect(page.locator('#settings-modal-title')).toBeVisible();
-    await page.mouse.click(8, 8);
+    await page.locator('#settings-modal-title').click();
+    await expect(page.locator('#settings-modal-title')).toBeVisible();
+    await page.keyboard.press('Escape');
     await expect(page.locator('#settings-modal-title')).toHaveCount(0);
   } finally {
     await space.close();

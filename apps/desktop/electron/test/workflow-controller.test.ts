@@ -3,8 +3,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import type { ClientWorkflowStartInput } from '@kodax-ai/kodax/client';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   WorkflowController,
@@ -12,11 +13,50 @@ import {
   withDefaultWorkflowAgentTarget,
 } from '../kodax/workflow-controller.js';
 import { _setRepoIntelEntitlementForTesting } from '../kodax/repo-intel-gate.js';
+import { getKodaxDir } from '../kodax/data-paths.js';
 import type {
   WorkflowRunManagerLike,
   WorkflowLifecycleLike,
 } from '../kodax/workflow-controller.js';
 import { workflowEventChannel, workflowProcessSnapshotSchema } from '@kodax-space/space-ipc-schema';
+
+test('explicit Coder workflow starts and generated requests have one Host execution owner', async () => {
+  const controller = new WorkflowController();
+  const inputs: ClientWorkflowStartInput[] = [];
+  controller.setHostOwner({
+    enabled: () => true,
+    ownsRun: async () => false,
+    start: async (input) => {
+      inputs.push(input);
+      return { runId: 'host-run' };
+    },
+    runDirectory: async () => {
+      throw new Error('not needed');
+    },
+  });
+  const session = {
+    sessionId: 'session',
+    projectRoot: 'C:/project',
+    surface: 'code' as const,
+    provider: 'mock',
+    reasoningMode: 'high',
+    agentMode: 'ama',
+  };
+  assert.deepEqual(await controller.start({ target: 'review', source: 'builtin', session }), {
+    runId: 'host-run',
+  });
+  assert.deepEqual(await controller.createGeneratedWorkflow('review this project', session), {
+    runId: 'host-run',
+  });
+  assert.deepEqual(
+    inputs.map((input) => input.source),
+    [
+      { kind: 'name', name: 'review' },
+      { kind: 'request', request: 'review this project' },
+    ],
+  );
+  assert.equal(inputs[0]?.sessionId, 'session');
+});
 
 // ---- fake run manager（可手动 emit 进程事件 + 持有 snapshot）----
 interface FakeSnap {
@@ -1198,6 +1238,33 @@ test('listLibrary: real SDK returns parallel-investigation among built-ins', asy
   }
 });
 
+test('listLibrary reads personal workflows from the SDK agent home', async () => {
+  const { dir, file } = freshFile();
+  const searched: { personal: string; project?: string }[] = [];
+  try {
+    _setCodingSdkForTesting({
+      async discoverSavedWorkflows(dirs: { personal: string; project?: string }) {
+        searched.push(dirs);
+        return [];
+      },
+    });
+    const ctrl = new WorkflowController(() => {}, file);
+    await ctrl.init(fakeManager());
+    await ctrl.listLibrary(dir);
+    // KodaX 0.7.97-beta.5+ reads personal workflows from KODAX_HOME, not ~/.kodax.
+    assert.deepEqual(searched, [
+      {
+        personal: join(getKodaxDir(), 'workflows'),
+        project: join(dir, '.kodax', 'workflows'),
+      },
+    ]);
+    assert.notEqual(getKodaxDir(), join(homedir(), '.kodax'));
+  } finally {
+    _setCodingSdkForTesting(null);
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('forwarded payload + snapshot pass the IPC zod schema (no drift / field loss)', async () => {
   const { dir, file } = freshFile();
   try {
@@ -1303,7 +1370,11 @@ test('workflow launch forwards user effort intent for SDK negotiation', async ()
     const ctrl = new WorkflowController(() => {}, file);
     const manager = fakeManager();
     await ctrl.init(manager);
-    for (const [reasoningMode, effort] of [['auto', 'auto'], ['off', 'none'], ['deep', 'max']]) {
+    for (const [reasoningMode, effort] of [
+      ['auto', 'auto'],
+      ['off', 'none'],
+      ['deep', 'max'],
+    ]) {
       await ctrl.createGeneratedWorkflow('do a thing', { ...LAUNCH_SESSION, reasoningMode });
       const options = manager.started.at(-1)?.options as Record<string, unknown>;
       assert.equal(options.effort, effort);

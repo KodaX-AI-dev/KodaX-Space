@@ -25,7 +25,12 @@ import { askUserBroker } from '../permission/ask-user-broker.js';
 import { installSessionStoreMock, type MockSessionState } from './_helpers/session-store-mock.js';
 import { setSessionStoreImpl } from '../kodax/session-store.js';
 import { _resetMemoryStoreForTesting, setKey } from '../providers/keychain.js';
-import { getScopedProviderCredential } from '@kodax-ai/kodax/llm';
+import { getBuiltin } from '../providers/catalog.js';
+import {
+  getScopedProviderCredential,
+  getProvider,
+  withProviderRequestCredential,
+} from '@kodax-ai/kodax/llm';
 
 // Stub webContents：捕获所有 session.event payload 到数组里
 type CapturedSend = { channel: string; payload: unknown };
@@ -91,7 +96,19 @@ test('createSession: returns sessionId starting with "s_" + createdAt timestamp'
   assert.equal(kodaxHost.get(result.sessionId)?.sessionId, result.sessionId);
 });
 
-test('embedded manual compact receives the exact Space keychain credential', async () => {
+test('retired SA preferences create and update Space sessions as AMA', () => {
+  const created = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock', agentMode: 'sa' });
+  assert.equal(kodaxHost.get(created.sessionId)?.agentMode, 'ama');
+  assert.equal(kodaxHost.setAgentMode(created.sessionId, 'sa'), true);
+  assert.equal(kodaxHost.get(created.sessionId)?.agentMode, 'ama');
+});
+
+test('independent SDK compact fixture receives the exact Space keychain credential', async (t) => {
+  const selected = runtimeHostAdapter.isRuntimeSelected;
+  runtimeHostAdapter.isRuntimeSelected = () => false;
+  t.after(() => {
+    runtimeHostAdapter.isRuntimeSelected = selected;
+  });
   _resetMemoryStoreForTesting();
   await setKey('anthropic', 'compact-credential');
   let scopedCredential: string | undefined;
@@ -103,7 +120,12 @@ test('embedded manual compact receives the exact Space keychain credential', asy
     loadSession: async () => null,
     watchSessions: () => ({ close: () => undefined }),
     compactSession: async () => {
-      scopedCredential = getScopedProviderCredential('anthropic');
+      scopedCredential = await withProviderRequestCredential(
+        getProvider('anthropic'),
+        'compaction',
+        undefined,
+        async () => getScopedProviderCredential('anthropic'),
+      );
       return {
         compacted: true,
         tokensBefore: 100,
@@ -124,45 +146,46 @@ test('embedded manual compact receives the exact Space keychain credential', asy
   assert.equal(scopedCredential, 'compact-credential');
 });
 
-test('daemon manual compact delegates Space keychain credentials to the Runtime adapter', async (t) => {
-  _resetMemoryStoreForTesting();
-  const originalEnv = process.env.ANTHROPIC_API_KEY;
-  delete process.env.ANTHROPIC_API_KEY;
-  await setKey('anthropic', 'compact-credential');
-  let compactInput: unknown;
-  const adapter = runtimeHostAdapter as unknown as {
-    compactSession(input: unknown): Promise<{
-      compacted: boolean;
-      tokensBefore: number;
-      tokensAfter: number;
-    }>;
-  };
-  const originalCompactSession = adapter.compactSession;
-  adapter.compactSession = async (input) => {
-    compactInput = input;
-    return { compacted: true, tokensBefore: 100, tokensAfter: 40 };
-  };
-  t.after(() => {
-    adapter.compactSession = originalCompactSession;
-    if (originalEnv === undefined) delete process.env.ANTHROPIC_API_KEY;
-    else process.env.ANTHROPIC_API_KEY = originalEnv;
-  });
-  const { sessionId } = kodaxHost.createSession({
-    projectRoot: '/r',
-    provider: 'anthropic',
-    surface: 'code',
-  });
+for (const surface of ['code', 'partner'] as const)
+  test(`shared Host manual compact delegates ${surface} credentials to the Runtime adapter`, async (t) => {
+    _resetMemoryStoreForTesting();
+    const originalEnv = process.env.ANTHROPIC_API_KEY;
+    delete process.env.ANTHROPIC_API_KEY;
+    await setKey('anthropic', 'compact-credential');
+    let compactInput: unknown;
+    const adapter = runtimeHostAdapter as unknown as {
+      compactSession(input: unknown): Promise<{
+        compacted: boolean;
+        tokensBefore: number;
+        tokensAfter: number;
+      }>;
+    };
+    const originalCompactSession = adapter.compactSession;
+    adapter.compactSession = async (input) => {
+      compactInput = input;
+      return { compacted: true, tokensBefore: 100, tokensAfter: 40 };
+    };
+    t.after(() => {
+      adapter.compactSession = originalCompactSession;
+      if (originalEnv === undefined) delete process.env.ANTHROPIC_API_KEY;
+      else process.env.ANTHROPIC_API_KEY = originalEnv;
+    });
+    const { sessionId } = kodaxHost.createSession({
+      projectRoot: '/r',
+      provider: 'anthropic',
+      surface,
+    });
 
-  const result = await kodaxHost.requestCompact(sessionId);
+    const result = await kodaxHost.requestCompact(sessionId);
 
-  assert.equal(result.ok, true);
-  assert.equal(result.compacted, true);
-  assert.deepEqual(compactInput, {
-    sessionId,
-    provider: 'anthropic',
-    model: 'claude-sonnet-4-6',
+    assert.equal(result.ok, true);
+    assert.equal(result.compacted, true);
+    assert.deepEqual(compactInput, {
+      sessionId,
+      provider: 'anthropic',
+      model: getBuiltin('anthropic')?.defaultModel,
+    });
   });
-});
 
 test('daemon manual compact surfaces a missing exact credential from the Runtime adapter', async (t) => {
   _resetMemoryStoreForTesting();
@@ -188,8 +211,8 @@ test('daemon manual compact surfaces a missing exact credential from the Runtime
 
   const result = await kodaxHost.requestCompact(sessionId);
 
-  assert.equal(result.ok, true);
-  assert.equal(result.compacted, false);
+  assert.equal(result.ok, false);
+  assert.equal(result.compacted, undefined);
   assert.match(result.reason ?? '', /no exact Space credential/i);
 });
 
@@ -283,8 +306,8 @@ test('Runtime-owned manual compact cannot fall back to embedded storage while Ru
 
   const result = await kodaxHost.requestCompact(sessionId);
 
-  assert.equal(result.ok, true);
-  assert.equal(result.compacted, false);
+  assert.equal(result.ok, false);
+  assert.equal(result.compacted, undefined);
   assert.match(result.reason ?? '', /Runtime unavailable while reconnecting/i);
   assert.equal(embeddedCompactCalled, false);
   assert.equal(runtimeCompactCalled, true);
@@ -646,7 +669,9 @@ test('concurrent send on same session is rejected (no queueing in F003 Mock)', a
   await waitFor(() => getEvents().some((e) => e.kind === 'session_complete'));
 });
 
-test('delete: removes session from list (in-memory + persisted)', async () => {
+test('delete: removes session from list (in-memory + persisted)', async (t) => {
+  // Independent file-store fixture; production shared Host paths are tested separately.
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
   const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
   assert.equal(kodaxHost.listInFlight().length, 1);
   const deleted = await kodaxHost.delete(sessionId);
@@ -659,7 +684,74 @@ test('delete: removes session from list (in-memory + persisted)', async () => {
   assert.equal(second, true);
 });
 
-test('disposeAll preserves durable attachments until the Session is deleted', async () => {
+test('shared Host deletion refuses a disconnected historical writer', async (t) => {
+  const sessionId = 's_disconnected_delete';
+  mockState.seedTagged(sessionId, '/r', 'partner');
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
+  t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => false);
+  await assert.rejects(kodaxHost.delete(sessionId), /Host.*unavailable/);
+  assert.equal(mockState.has(sessionId), true);
+});
+
+test('Host not_found does not authorize a second writer to delete existing canonical data', async (t) => {
+  const sessionId = 's_unresolved_delete';
+  mockState.seedTagged(sessionId, '/r', 'partner');
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
+  t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => true);
+  t.mock.method(runtimeHostAdapter, 'deleteSession', async () => 'not_found');
+  assert.equal(await kodaxHost.delete(sessionId), false);
+  assert.equal(mockState.has(sessionId), true);
+});
+
+test('Quick Ask promotion preserves the session when the Host has no metadata command', async (t) => {
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: '/r',
+    provider: 'anthropic',
+    surface: 'partner',
+    ephemeral: true,
+  });
+  mockState.seedTagged(sessionId, '/r', 'space-ephemeral');
+  let persistenceCalls = 0;
+  t.mock.method(kodaxHost, 'persistRuntime', async () => {
+    persistenceCalls++;
+    return true;
+  });
+  t.mock.method(runtimeHostAdapter, 'promoteSession', async () => {
+    throw Object.assign(new Error('Upgrade Host'), { code: 'daemon_upgrade_required' });
+  });
+  await assert.rejects(kodaxHost.promoteEphemeral(sessionId), { code: 'daemon_upgrade_required' });
+  assert.equal(kodaxHost.get(sessionId)?.ephemeral, true);
+  assert.equal(persistenceCalls, 0, 'no mutation before capability admission');
+});
+
+test('failed shared Host fork cleanup never changes writers after disconnect', async (t) => {
+  const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
+  const forkId = 's_fork_disconnected';
+  let connected = true;
+  t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => connected);
+  t.mock.method(runtimeHostAdapter, 'forkSession', async () => {
+    mockState.seed(forkId, '/r');
+    connected = false;
+    return { newSessionId: forkId, createdAt: 1 };
+  });
+  t.mock.method(kodaxHost, 'persistRuntime', async () => false);
+  let hostCleanupCalls = 0;
+  t.mock.method(runtimeHostAdapter, 'deleteSession', async () => {
+    hostCleanupCalls++;
+    throw new Error('Host disconnected');
+  });
+  await assert.rejects(
+    kodaxHost.fork(sessionId, 0, { boundaryId: 'entry', sourceRevision: 'revision' }),
+    /metadata could not be persisted/,
+  );
+  assert.equal(mockState.has(forkId), true, 'unverified cleanup retains canonical data');
+  assert.equal(hostCleanupCalls, 1, 'cleanup stays with the original Host owner');
+});
+
+test('disposeAll preserves durable attachments until the Session is deleted', async (t) => {
+  // Independent file-store fixture; production shared Host paths are tested separately.
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
   const previousTestProfile = process.env.KODAX_TEST_ONBOARDING;
   process.env.KODAX_TEST_ONBOARDING = `host-attachments-${process.pid}`;
   _resetDataPathsCacheForTesting();
@@ -742,7 +834,9 @@ test('disposeAll removes unsent draft attachments', async () => {
   }
 });
 
-test('delete: returns false and preserves persisted state when SDK reports session_running', async () => {
+test('delete: returns false and preserves persisted state when SDK reports session_running', async (t) => {
+  // Independent file-store fixture; production shared Host paths are tested separately.
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
   const sessionId = 's_busy_elsewhere';
   mockState.seed(sessionId, '/r', 'Busy elsewhere');
   mockState.setDeleteBusy(true);
@@ -753,7 +847,42 @@ test('delete: returns false and preserves persisted state when SDK reports sessi
   assert.equal(mockState.has(sessionId), true);
 });
 
-test('delete: preserves committed attachments while SDK reports session_running', async () => {
+test('delete: SDK delete_failed is an error rather than a running-session result', async (t) => {
+  // Independent file-store fixture; production shared Host paths are tested separately.
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
+  const sessionId = 's_delete_failed';
+  setSessionStoreImpl({
+    listSessions: async () => [],
+    forkSession: async () => null,
+    rewindSession: async () => null,
+    deleteSession: async () => ({ error: { code: 'delete_failed' } }),
+    loadSession: async () => null,
+    watchSessions: () => ({ close: () => undefined }),
+  });
+
+  await assert.rejects(() => kodaxHost.delete(sessionId), { code: 'session_delete_failed' });
+});
+
+test('delete: Runtime failure remains an error and restores the local session', async (t) => {
+  const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
+  mockState.seed(sessionId, '/r', 'Deletion failed');
+  t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => true);
+  const failure = new Error('Runtime transport disconnected');
+  t.mock.method(runtimeHostAdapter, 'deleteSession', async () => {
+    throw failure;
+  });
+
+  await assert.rejects(
+    () => kodaxHost.delete(sessionId),
+    (error) => error === failure,
+  );
+  assert.ok(kodaxHost.get(sessionId), 'failed delete should restore the local session');
+  assert.equal(mockState.has(sessionId), true);
+});
+
+test('delete: preserves committed attachments while SDK reports session_running', async (t) => {
+  // Independent file-store fixture; production shared Host paths are tested separately.
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
   const previousTestProfile = process.env.KODAX_TEST_ONBOARDING;
   process.env.KODAX_TEST_ONBOARDING = `host-busy-attachments-${process.pid}`;
   _resetDataPathsCacheForTesting();
@@ -843,6 +972,15 @@ test('ensureTitle: collapses whitespace / newlines into single spaces', () => {
   assert.equal(kodaxHost.get(sessionId)?.title, 'hello world foo');
 });
 
+test('ensureTitle: an attached file link reads as its file name', () => {
+  const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
+  kodaxHost.ensureTitle(
+    sessionId,
+    'Restyle\n\n[deck \\[v2\\].pptx](<file:///D:/Work/deck%20%5Bv2%5D.pptx>)',
+  );
+  assert.equal(kodaxHost.get(sessionId)?.title, 'Restyle deck [v2].pptx');
+});
+
 test('ensureTitle: empty/whitespace-only prompt yields "Untitled"', () => {
   const { sessionId } = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
   kodaxHost.ensureTitle(sessionId, '   \n\t   ');
@@ -890,7 +1028,9 @@ test('setTitle: in-flight rename survives fallback to persisted list', async () 
   assert.equal(renamed?.title, 'Live renamed title');
 });
 
-test('delete clears a persisted title override', async () => {
+test('delete clears a persisted title override', async (t) => {
+  // Independent file-store fixture; production shared Host paths are tested separately.
+  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
   const sessionId = 's_deleted_rename';
   mockState.seed(sessionId, '/r', 'Old title');
   await kodaxHost.setTitle(sessionId, 'Temporary title');

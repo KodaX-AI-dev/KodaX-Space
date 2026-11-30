@@ -5,23 +5,62 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   NODE_OPTIONS: --max-old-space-size=4096
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    outputs:
+      run_tests: ${{ steps.changes.outputs.run_tests }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - id: changes
+        run: node scripts/ci-changes.mjs
+
+  lint:
+    name: Static checks
+    needs: changes
+    if: needs.changes.outputs.run_tests == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run lint
+
   smoke:
+    needs: changes
+    if: needs.changes.outputs.run_tests == 'true'
     name: Smoke build (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
-    # Bound any hung unit test or lingering post-test handle to a failed run
-    # with logs instead of a multi-hour stuck job.
-    timeout-minutes: 45
+    # Intel cold runs can exhaust 45 minutes before reaching the new history tests.
+    # Keep individual test deadlines; bound the full job with logs on every platform.
+    timeout-minutes: ${{ matrix.os == 'macos-15-intel' && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         # node-gyp 12.2+ recognizes the VS 2026 (v18) toolchain on
         # windows-latest, so the build can track the current runner image.
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # Playwright 1.60 browser dependencies target Ubuntu 24.04, not 26.04.
+        os: [windows-latest, macos-latest, macos-15-intel, ubuntu-24.04]
     steps:
       - uses: actions/checkout@v4
 
@@ -34,12 +73,24 @@ jobs:
       - name: Install
         run: npm ci
 
+      # Electron 42 downloads lazily on first require; keep network setup outside test deadlines.
+      - name: Prepare Electron binary
+        timeout-minutes: 10
+        run: node node_modules/electron/install.js
+        env:
+          ELECTRON_MIRROR: https://github.com/electron/electron/releases/download/
+
       - name: Install Unicode PDF font (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
 
-      - name: Build packages (needed for typecheck cross-package + tests)
-        run: npm run build:packages
+      - name: Prepare browser unit test runtime (Linux)
+        if: runner.os == 'Linux'
+        run: npx playwright install --with-deps chromium
+
+      - name: Prepare browser unit test runtime
+        if: runner.os != 'Linux'
+        run: npx playwright install chromium
 
       - name: Typecheck
         # FEATURE_002+ 起强制——renderer 误用未注册 channel / handler 返回 schema-错配 shape 都被 TS 拦
@@ -74,3 +125,14 @@ jobs:
 
       - name: Verify packaging hooks
         run: node --check scripts/after-pack-win-rcedit.cjs
+
+  gate:
+    name: Build gate
+    needs: [changes, lint, smoke]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: node scripts/ci-changes.mjs gate
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}

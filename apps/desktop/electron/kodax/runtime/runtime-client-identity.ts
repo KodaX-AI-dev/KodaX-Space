@@ -6,6 +6,7 @@ import { z } from 'zod';
 
 import { replaceFileIfUnchanged, writeNewFileExclusive } from '../atomic-file.js';
 import { getSpaceDataDir } from '../data-paths.js';
+import { createRuntimeClientFileSecretStore } from './runtime-client-secret-file.js';
 
 const MAX_IDENTITY_BYTES = 4 * 1024;
 const CLIENT_ID_RE =
@@ -39,6 +40,21 @@ const stableRuntimeClientIdentitySchema = z
     instanceId: z.string().regex(INSTANCE_ID_RE),
     secretAccount: z.string().regex(SECRET_ACCOUNT_RE),
     createdAt: z.number().int().nonnegative(),
+    exitRecovery: z
+      .object({
+        instanceId: z.string().regex(INSTANCE_ID_RE),
+        secretAccount: z.string().regex(SECRET_ACCOUNT_RE),
+        createdAt: z.number().int().nonnegative(),
+        requestId: z.string().min(1).max(256),
+        runtimeId: z.string().min(1).max(256),
+        /** Written before ADR-075 (one Host per KODAX_HOME); accepted on read, never used. */
+        profile: z
+          .string()
+          .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/)
+          .optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict();
 
@@ -54,7 +70,7 @@ export interface RuntimeClientInstanceIdentity {
 }
 
 export interface RuntimeClientSecretStore {
-  read(account: string): Promise<string | undefined>;
+  read(account: string, identity?: StableRuntimeClientIdentity): Promise<string | undefined>;
   write(account: string, secret: string): Promise<void>;
 }
 
@@ -68,9 +84,24 @@ type IdentityReadResult =
         | z.infer<typeof legacyRuntimeClientIdentitySchema>
         | z.infer<typeof v2RuntimeClientIdentitySchema>;
     }
-  | { readonly kind: 'valid'; readonly identity: StableRuntimeClientIdentity };
+  | {
+      readonly kind: 'valid';
+      readonly identity: StableRuntimeClientIdentity;
+      readonly hash: string;
+    };
 
 class RuntimeClientIdentityAliasError extends Error {}
+
+/**
+ * The legacy secret cannot be obtained: the OS keychain is locked, absent or unreachable
+ * (`persistent_key_unavailable`, set by providers/keychain.ts) or answered without it
+ * (`client_secret_missing`, e.g. a reset login keyring).
+ */
+function isLegacySecretUnobtainable(error: unknown): boolean {
+  if (error === null || typeof error !== 'object') return false;
+  const code = (error as { readonly code?: unknown }).code;
+  return code === 'persistent_key_unavailable' || code === 'client_secret_missing';
+}
 
 function sha256(bytes: Buffer): string {
   return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
@@ -93,44 +124,13 @@ function identityBytes(identity: StableRuntimeClientIdentity): Buffer {
   return Buffer.from(`${JSON.stringify(identity, null, 2)}\n`, 'utf8');
 }
 
-function defaultSecretStore(): RuntimeClientSecretStore {
-  if (process.env.KODAX_TEST_ONBOARDING) {
-    // Real Runtime tests need a restart-stable secret, while Provider test
-    // credentials remain in memory. The profile owns this separate keyring
-    // entry; runtime-test-credential-cleanup removes it before profile deletion.
-    const service = 'kodax-space-test-runtime';
-    const keyring = async () => {
-      const moduleId = '@napi-rs/keyring/keytar.js';
-      return (await import(moduleId)) as typeof import('@napi-rs/keyring/keytar.js');
-    };
-    return {
-      async read(account) {
-        return (await (await keyring()).getPassword(service, account)) ?? undefined;
-      },
-      async write(account, secret) {
-        await (await keyring()).setPassword(service, account, secret);
-      },
-    };
-  }
-  return {
-    async read(account) {
-      const keychain = await import('../../providers/keychain.js');
-      return keychain.getPersistentKey(account);
-    },
-    async write(account, secret) {
-      const keychain = await import('../../providers/keychain.js');
-      await keychain.setPersistentKey(account, secret);
-    },
-  };
-}
-
 /**
  * Owns Space's stable daemon client identity without importing the KodaX SDK.
  *
  * The persistent clientId identifies the installed Space profile. The KodaX
  * daemon contract also requires clientInfo.instanceId and a separate secret to
- * remain stable for the Space installation. The protected file stores only the
- * keychain account name; secret material never enters the Runtime data tree.
+ * remain stable for the Space installation. The protected identity file stores
+ * an account reference; auth.json keeps the secret in a reserved client binding.
  */
 export class RuntimeClientIdentityStore {
   readonly #filePath: string;
@@ -144,12 +144,19 @@ export class RuntimeClientIdentityStore {
     filePath = path.join(getSpaceDataDir(), 'runtime-client-identity.json'),
     directory = path.dirname(filePath),
     uuid: () => string = randomUUID,
-    secretStore: RuntimeClientSecretStore = defaultSecretStore(),
+    secretStore?: RuntimeClientSecretStore,
   ) {
     this.#filePath = filePath;
     this.#directory = directory;
     this.#uuid = uuid;
-    this.#secretStore = secretStore;
+    this.#secretStore =
+      secretStore ??
+      createRuntimeClientFileSecretStore({
+        authFile: path.join(
+          path.basename(directory) === 'space' ? path.dirname(directory) : directory,
+          'auth.json',
+        ),
+      });
   }
 
   loadOrCreate(): Promise<StableRuntimeClientIdentity> {
@@ -169,7 +176,7 @@ export class RuntimeClientIdentityStore {
     readonly version: string;
   }): Promise<RuntimeClientInstanceIdentity> {
     const stable = await this.loadOrCreate();
-    const instanceSecret = await this.#loadSecret(stable.secretAccount);
+    const instanceSecret = await this.#loadSecret(stable.secretAccount, false, stable);
     return {
       clientId: stable.clientId,
       instanceId: stable.instanceId,
@@ -180,13 +187,129 @@ export class RuntimeClientIdentityStore {
     };
   }
 
+  async retireInstance(
+    instanceId: string,
+    exit: { readonly requestId: string; readonly runtimeId: string },
+  ): Promise<void> {
+    const current = await this.loadOrCreate();
+    if (current.exitRecovery?.instanceId === instanceId) return;
+    if (current.instanceId !== instanceId || current.exitRecovery)
+      throw new Error('Runtime exit identity changed before retirement.');
+    const next: StableRuntimeClientIdentity = {
+      ...current,
+      instanceId: `space_instance_${this.#uuid()}`,
+      secretAccount: `runtime_client_${this.#uuid()}`,
+      exitRecovery: {
+        instanceId,
+        secretAccount: current.secretAccount,
+        createdAt: current.createdAt,
+        requestId: exit.requestId,
+        runtimeId: exit.runtimeId,
+      },
+    };
+    await this.#loadSecret(next.secretAccount, true);
+    await this.#replaceStable(current, next);
+  }
+
+  async openExitRecovery(metadata: {
+    readonly name: string;
+    readonly title?: string;
+    readonly version: string;
+  }): Promise<RuntimeClientInstanceIdentity | undefined> {
+    const current = await this.loadOrCreate();
+    const previous = current.exitRecovery;
+    if (!previous) return undefined;
+    const identity = { ...current, ...previous };
+    return {
+      ...metadata,
+      clientId: current.clientId,
+      instanceId: previous.instanceId,
+      instanceSecret: await this.#loadSecret(previous.secretAccount, false, identity),
+    };
+  }
+
+  async clearExitRecovery(instanceId: string): Promise<void> {
+    const current = await this.loadOrCreate();
+    if (!current.exitRecovery) return;
+    if (current.exitRecovery.instanceId !== instanceId)
+      throw new Error('Runtime recovery identity changed.');
+    const { exitRecovery: _exitRecovery, ...next } = current;
+    await this.#replaceStable(current, next);
+  }
+
+  /**
+   * Drop a pending exit recovery without reading its secret. Startup must converge even when
+   * the SDK can never verify that exit; the SDK keeps its receipts as diagnostic evidence.
+   */
+  async abandonExitRecovery(): Promise<boolean> {
+    const installed = await this.#read();
+    if (installed.kind !== 'valid' || !installed.identity.exitRecovery) return false;
+    const { exitRecovery: _exitRecovery, ...next } = installed.identity;
+    await replaceFileIfUnchanged(
+      this.#filePath,
+      identityBytes(next),
+      installed.hash,
+      'Runtime client identity changed concurrently.',
+      MAX_IDENTITY_BYTES,
+    );
+    // Reload so an unreadable current secret can now be replaced instead of rejected.
+    this.#stablePromise = undefined;
+    return true;
+  }
+
+  async #replaceStable(
+    current: StableRuntimeClientIdentity,
+    next: StableRuntimeClientIdentity,
+  ): Promise<void> {
+    const installed = await this.#read();
+    if (
+      installed.kind !== 'valid' ||
+      JSON.stringify(installed.identity) !== JSON.stringify(current)
+    ) {
+      throw new Error('Runtime client identity changed concurrently.');
+    }
+    await replaceFileIfUnchanged(
+      this.#filePath,
+      identityBytes(next),
+      installed.hash,
+      'Runtime client identity changed concurrently.',
+      MAX_IDENTITY_BYTES,
+    );
+    this.#stablePromise = Promise.resolve(next);
+  }
+
+  async #replaceUnreadableIdentity(
+    current: StableRuntimeClientIdentity,
+  ): Promise<StableRuntimeClientIdentity> {
+    const next: StableRuntimeClientIdentity = {
+      ...current,
+      instanceId: `space_instance_${this.#uuid()}`,
+      secretAccount: `runtime_client_${this.#uuid()}`,
+    };
+    await this.#loadSecret(next.secretAccount, true);
+    await this.#replaceStable(current, next);
+    return next;
+  }
+
   async #loadOrCreate(): Promise<StableRuntimeClientIdentity> {
     await fs.mkdir(this.#directory, { recursive: true, mode: 0o700 });
 
     for (let attempt = 0; attempt < 4; attempt += 1) {
       const current = await this.#read();
       if (current.kind === 'valid') {
-        await this.#loadSecret(current.identity.secretAccount);
+        try {
+          await this.#loadSecret(current.identity.secretAccount, false, current.identity);
+        } catch (error) {
+          // A locked or missing OS keychain must not make every start fail. Without a
+          // pending exit that needs the old secret, the legacy identity is unusable
+          // and only protects a Host that no recovery record refers to.
+          if (!isLegacySecretUnobtainable(error) || current.identity.exitRecovery) throw error;
+          console.warn(
+            '[runtime-client] legacy client secret is unreadable; replacing the instance identity:',
+            error instanceof Error ? error.message : String(error),
+          );
+          return this.#replaceUnreadableIdentity(current.identity);
+        }
         return current.identity;
       }
 
@@ -237,19 +360,26 @@ export class RuntimeClientIdentityStore {
     throw new Error('Unable to establish a stable Runtime client identity.');
   }
 
-  #loadSecret(account: string, allowCreate = false): Promise<string> {
+  #loadSecret(
+    account: string,
+    allowCreate = false,
+    identity?: StableRuntimeClientIdentity,
+  ): Promise<string> {
     if (this.#secretPromise?.account !== account) {
       const pending = (async () => {
-        const existing = await this.#secretStore.read(account);
+        const existing = await this.#secretStore.read(account, identity);
         if (existing !== undefined) {
           if (existing.length < 32 || existing.length > 512) {
-            throw new Error('Runtime client secret stored in the OS keychain is invalid.');
+            throw new Error('Runtime client secret stored in the credential file is invalid.');
           }
           return existing;
         }
         if (!allowCreate) {
-          throw new Error(
-            'Existing Runtime client secret is missing; restore the credential before reconnecting.',
+          throw Object.assign(
+            new Error(
+              'Existing Runtime client secret is missing; restore the credential before reconnecting.',
+            ),
+            { code: 'client_secret_missing' },
           );
         }
         const candidate = `space_secret_${this.#uuid()}`;
@@ -347,7 +477,16 @@ export class RuntimeClientIdentityStore {
       })();
       const parsed = stableRuntimeClientIdentitySchema.safeParse(raw);
       if (parsed.success) {
-        return { kind: 'valid', identity: Object.freeze({ ...parsed.data }) };
+        return {
+          kind: 'valid',
+          hash: sha256(bytes),
+          identity: Object.freeze({
+            ...parsed.data,
+            ...(parsed.data.exitRecovery
+              ? { exitRecovery: Object.freeze({ ...parsed.data.exitRecovery }) }
+              : {}),
+          }),
+        };
       }
       const legacy = legacyRuntimeClientIdentitySchema.safeParse(raw);
       if (legacy.success) {

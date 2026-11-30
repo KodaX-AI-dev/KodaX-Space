@@ -1,3 +1,4 @@
+import type { ClientWorkflowStartInput } from '@kodax-ai/kodax/client';
 // WorkflowController (F060) — Space main 侧的工作流进程事件管线。
 //
 // 对标 KodaX SDK FEATURE_229(0.7.50):工作流进度是可订阅的一等进程。本控制器:
@@ -13,12 +14,11 @@
 // ~/.kodax/space/workflow-origins.json,进程重启仍可归属。SDK 补 origin 字段后此映射可下线。
 
 import { promises as fs, readFileSync, readdirSync, statSync } from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import type { WorkflowRunT, WorkflowEventPayload } from '@kodax-space/space-ipc-schema';
-import { getSpaceDataDir } from './data-paths.js';
+import { getKodaxDir, getSpaceDataDir } from './data-paths.js';
 import { pushToRenderer } from '../ipc/push.js';
 import { artifactStore } from '../artifact/store.js';
 import { detectArtifactKind } from '../artifact/workflow-artifact-bridge.js';
@@ -1078,6 +1078,44 @@ interface OriginsFile {
 const defaultPush: PushFn = (payload) => pushToRenderer('workflow.event', payload);
 
 export class WorkflowController {
+  private hostOwner:
+    | {
+        enabled(): boolean;
+        ownsRun(runId: string): Promise<boolean>;
+        start(input: ClientWorkflowStartInput): Promise<WorkflowStartResult>;
+        runDirectory(runId: string): Promise<string>;
+      }
+    | undefined;
+
+  setHostOwner(owner: NonNullable<WorkflowController['hostOwner']>): void {
+    this.hostOwner = owner;
+  }
+
+  private startOnHost(
+    session: LaunchSession,
+    source: ClientWorkflowStartInput['source'],
+    args?: unknown,
+    metadata?: ClientWorkflowStartInput['metadata'],
+  ): Promise<WorkflowStartResult> {
+    if (!this.hostOwner) throw new Error('Host workflow owner is unavailable.');
+    return this.hostOwner.start({
+      sessionId: session.sessionId,
+      projectRoot: session.projectRoot,
+      source,
+      args,
+      provider: session.provider,
+      ...(session.model ? { model: session.model } : {}),
+      metadata: {
+        ...metadata,
+        hostMetadata: {
+          sessionId: session.sessionId,
+          surface: session.surface,
+          projectRoot: session.projectRoot,
+        },
+      },
+    });
+  }
+
   private manager: WorkflowRunManagerLike | null = null;
   /** F062 run 生命周期控制器(stop/pause/resume/rename/delete/prune)。 */
   private lifecycle: WorkflowLifecycleLike | null = null;
@@ -1277,11 +1315,15 @@ export class WorkflowController {
 
   /** 改 run 显示名(不改 runId)。 */
   async rename(runId: string, displayName: string): Promise<boolean> {
+    if (this.hostOwner?.enabled() && (await this.hostOwner.ownsRun(runId)))
+      throw new Error('The current Host SDK does not support rename for shared workflows.');
     return (await this.lifecycle?.renameWorkflowRun(runId, displayName)) ?? false;
   }
 
   /** 删终态 run(活跃 run 被 SDK 拒,除非 force)。删后清本地归属。 */
   async deleteRun(runId: string, force?: boolean): Promise<boolean> {
+    if (this.hostOwner?.enabled() && (await this.hostOwner.ownsRun(runId)))
+      throw new Error('The current Host SDK does not support delete for shared workflows.');
     const ok =
       (await this.lifecycle?.deleteWorkflowRun(runId, force ? { force } : undefined)) ?? false;
     if (ok) {
@@ -1308,7 +1350,7 @@ export class WorkflowController {
 
   // ---- F063 库 / 启动 / preflight ----
 
-  /** 列出可启动的工作流:built-in(内置)+ saved(用户/项目 ~/.kodax/workflows)。*/
+  /** 列出可启动的工作流:built-in(内置)+ saved(个人 <agent home>/workflows + 项目 .kodax/workflows)。*/
   async listLibrary(projectRoot?: string): Promise<WorkflowLibrary> {
     const sdk = await loadCodingSdk();
     if (!sdk) return { builtin: [], patterns: [], saved: [] };
@@ -1375,26 +1417,25 @@ export class WorkflowController {
    * 从一个 session 发起工作流:解析 module → 用 session 字段建精简 KodaXOptions →
    * manager.startFromOptions → 登记归属。事件经 F060 订阅自然回流到 renderer。
    */
-  /**
-   * SECURITY (Partner boundary): workflows spawn child agents with full tool
-   * access, which would bypass the Partner toolVisibilityPolicy / agentProfile.
-   * This is the single authoritative gate for every workflow-launch path (slash
-   * command, workflow.* IPC channels, and any future caller) — the slash-layer
-   * check in builtin.ts is a fast-fail UX nicety, this is the real fence.
-   */
-  private assertCoderSurface(session: LaunchSession): { error: string } | null {
-    if (session.surface === 'partner') {
-      return {
-        error:
-          '[partner] Workflows run under the Coder surface. Partner cannot create, run, or re-run a workflow — switch to a Coder session.',
-      };
-    }
-    return null;
-  }
-
   async start(input: LaunchInput): Promise<{ runId: string } | { error: string }> {
-    const partnerBlocked = this.assertCoderSurface(input.session);
-    if (partnerBlocked) return partnerBlocked;
+    if (this.hostOwner?.enabled()) {
+      if (input.agentTarget)
+        return {
+          error: 'The shared Host does not expose a workflow-wide external Agent target override.',
+        };
+      if (input.source === 'builtin')
+        return this.startOnHost(input.session, { kind: 'name', name: input.target }, input.args);
+      const sdk = await loadCodingSdk();
+      if (!sdk?.loadSavedWorkflowCapsule)
+        return { error: 'saved workflow capsule loading unavailable' };
+      const capsule = asWorkflowCapsule(await sdk.loadSavedWorkflowCapsule(input.target));
+      return this.startOnHost(
+        input.session,
+        { kind: 'inline', manifest: capsule.manifest, source: capsule.source },
+        input.args,
+        { savedWorkflowName: capsule.manifest.name },
+      );
+    }
     const sdk = await loadCodingSdk();
     const manager = this.manager;
     if (!sdk || !manager) return { error: 'workflow runtime unavailable' };
@@ -1487,8 +1528,13 @@ export class WorkflowController {
     request: string,
     session: LaunchSession,
   ): Promise<WorkflowStartResult> {
-    const partnerBlocked = this.assertCoderSurface(session);
-    if (partnerBlocked) return partnerBlocked;
+    if (this.hostOwner?.enabled())
+      return this.startOnHost(
+        session,
+        { kind: 'request', request },
+        { request },
+        { source: 'command', goal: request },
+      );
     const sdk = await loadCodingSdk();
     const generateWorkflow = sdk?.generateWorkflowFromOptions;
     if (!generateWorkflow) return { error: 'workflow generation unavailable' };
@@ -1523,11 +1569,11 @@ export class WorkflowController {
     args: unknown,
     session: LaunchSession,
   ): Promise<WorkflowStartResult> {
-    const partnerBlocked = this.assertCoderSurface(session);
-    if (partnerBlocked) return partnerBlocked;
     const sdk = await loadCodingSdk();
     if (!sdk?.loadGeneratedWorkflowFromRun) return { error: 'workflow rerun unavailable' };
-    const runDir = generatedRunDir(this.runBaseDir, runId);
+    const runDir = this.hostOwner?.enabled()
+      ? await this.hostOwner.runDirectory(runId)
+      : generatedRunDir(this.runBaseDir, runId);
     if (runDir === null) return { error: 'invalid runId' };
     let loaded: LoadedGeneratedWorkflowLite;
     try {
@@ -1538,6 +1584,15 @@ export class WorkflowController {
       }
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
+    }
+    if (this.hostOwner?.enabled()) {
+      const capsule = asWorkflowCapsule(loaded.capsule);
+      return this.startOnHost(
+        session,
+        { kind: 'inline', manifest: capsule.manifest, source: capsule.source },
+        args,
+        { source: 'command', sourceRunId: runId },
+      );
     }
     const scriptSnapshot = scriptSnapshotFromCapsule(loaded.capsule);
     return this.startWorkflowModule({
@@ -1561,7 +1616,9 @@ export class WorkflowController {
   ): Promise<WorkflowSavedResult> {
     const sdk = await loadCodingSdk();
     if (!sdk?.saveGeneratedWorkflowFromRun) return { error: 'workflow save unavailable' };
-    const runDir = generatedRunDir(this.runBaseDir, runId);
+    const runDir = this.hostOwner?.enabled()
+      ? await this.hostOwner.runDirectory(runId)
+      : generatedRunDir(this.runBaseDir, runId);
     if (runDir === null) return { error: 'invalid runId' };
     try {
       const ref = await sdk.saveGeneratedWorkflowFromRun({
@@ -1625,11 +1682,14 @@ export class WorkflowController {
   }): Promise<WorkflowSavedResult> {
     // C3: reviseWorkflow generates + persists an executable workflow (an LLM scan of the project),
     // so it MUST carry the same Partner gate as start/create/rerun — this is the real authz fence.
-    const partnerBlocked = this.assertCoderSurface(input.session);
-    if (partnerBlocked) return partnerBlocked;
     if (input.replace && !input.saved) {
       return { error: 'revise --replace requires a saved workflow name target' };
     }
+    if (this.hostOwner?.enabled())
+      return {
+        error:
+          'The shared Host does not expose non-executing workflow revision and persistence yet.',
+      };
     const sdk = await loadCodingSdk();
     const generateWorkflow = sdk?.generateWorkflowFromOptions;
     if (!generateWorkflow) return { error: 'workflow revision unavailable' };
@@ -2223,11 +2283,10 @@ async function loadCodingSdk(): Promise<CodingSdkSubset | null> {
   }
 }
 
-
-/** saved 工作流搜索目录:个人 ~/.kodax/workflows + 项目 <root>/.kodax/workflows。*/
+/** Saved workflow dirs: personal `<agent home>/workflows`, where the SDK also reads them, plus project. */
 function savedWorkflowDirs(projectRoot?: string): { personal: string; project?: string } {
   return {
-    personal: path.join(os.homedir(), '.kodax', 'workflows'),
+    personal: path.join(getKodaxDir(), 'workflows'),
     ...(projectRoot ? { project: path.join(projectRoot, '.kodax', 'workflows') } : {}),
   };
 }

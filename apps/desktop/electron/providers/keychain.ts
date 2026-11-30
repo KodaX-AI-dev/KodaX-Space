@@ -1,3 +1,4 @@
+// Legacy migration and remaining connector OS storage. New model Provider keys use SDK auth.json.
 // Keychain 封装 — FEATURE_004
 //
 // Windows/macOS 使用 Electron safeStorage 加密的本地 vault；旧 keyring 按账号迁移：
@@ -41,7 +42,9 @@ import path from 'node:path';
 import { getSpaceDataDir } from '../kodax/data-paths.js';
 import {
   CredentialVaultCorruptError,
+  CredentialVaultDecryptionError,
   EncryptedCredentialVault,
+  readCredentialVaultMetadata,
 } from './encrypted-credential-vault.js';
 
 interface KeyringApi {
@@ -79,6 +82,7 @@ function loadKeyring(): Promise<KeyringApi | null> {
   keyringPromise = import(/* @vite-ignore */ moduleId)
     .then((mod) => (mod as { default?: KeyringApi }).default ?? (mod as unknown as KeyringApi))
     .catch((err) => {
+      keyringPromise = null;
       console.warn('[keychain] failed to load @napi-rs/keyring', err);
       return null;
     });
@@ -112,7 +116,10 @@ function loadVault(): Promise<EncryptedCredentialVault | null> {
       console.warn('[keychain] encrypted credential vault unavailable', err);
       return null;
     }
-  })();
+  })().then((vault) => {
+    if (!vault) vaultPromise = null;
+    return vault;
+  });
   return vaultPromise;
 }
 
@@ -175,16 +182,33 @@ async function requirePersistentVault(): Promise<EncryptedCredentialVault> {
   return vault;
 }
 
-/** Runtime authority must never fall back to an ephemeral secret or swallow storage errors. */
-export async function getPersistentKey(account: string): Promise<string | undefined> {
-  if (process.platform === 'darwin' && skippedMacosReads.has(account)) {
-    throw new Error('Credential access was cancelled or failed; retry after relaunch.');
+function cancelledMacosRead(error: unknown): boolean {
+  const seen = new Set<Error>();
+  while (error instanceof Error && !seen.has(error)) {
+    seen.add(error);
+    const description = `${'code' in error ? String(error.code) : ''} ${error.message}`;
+    if (/(?:^|[\s(])-(?:128|25293)(?=$|[\s).,:;])|\b(?:cancell?ed|denied)\b/i.test(description))
+      return true;
+    error = error.cause;
   }
+  return false;
+}
+/** Runtime authority must never fall back to an ephemeral secret or swallow storage errors. */
+export async function getPersistentKey(
+  account: string,
+  verifyRecoverySecret?: (candidate: string) => Promise<boolean>,
+): Promise<string | undefined> {
+  if (backendStatus === 'memory' && !process.env.KODAX_TEST_ONBOARDING) backendStatus = 'unknown';
+  if (process.platform === 'darwin' && skippedMacosReads.has(account))
+    throw new Error(
+      'Credential access was cancelled or denied; retry after relaunch or an explicit save.',
+    );
   const queued = persistentReadQueue.get(account);
   if (queued) return queued;
-  const pending = readPersistentKey(account)
+  const pending = readPersistentKey(account, verifyRecoverySecret)
     .catch((error: unknown) => {
-      if (process.platform === 'darwin') skippedMacosReads.add(account);
+      if (process.platform === 'darwin' && cancelledMacosRead(error))
+        skippedMacosReads.add(account);
       throw error;
     })
     .finally(() => persistentReadQueue.delete(account));
@@ -192,21 +216,72 @@ export async function getPersistentKey(account: string): Promise<string | undefi
   return pending;
 }
 
-async function readPersistentKey(account: string): Promise<string | undefined> {
+async function readPersistentKey(
+  account: string,
+  verifyRecoverySecret?: (candidate: string) => Promise<boolean>,
+): Promise<string | undefined> {
   if ((await detectBackend()) !== 'keychain') {
-    throw new Error('OS-protected storage is required for the Runtime client secret.');
+    // Callers distinguish "the keychain cannot be read now" from a real storage failure.
+    throw Object.assign(
+      new Error('OS-protected storage is required for the Runtime client secret.'),
+      { code: 'persistent_key_unavailable' },
+    );
   }
   const vault = await loadVault();
   if (vault) {
-    const stored = await vault.get(account);
+    const stored = await vault.get(account).catch(async (error: unknown) => {
+      if (
+        process.platform !== 'win32' ||
+        !verifyRecoverySecret ||
+        !(error instanceof CredentialVaultDecryptionError)
+      )
+        throw error;
+      const keyring = await loadKeyring();
+      const legacy = await keyring?.getPassword(SERVICE_NAME, account);
+      if (legacy == null || !(await verifyRecoverySecret(legacy))) {
+        throw new Error(
+          'Runtime credential could not be decrypted and its original identity could not be verified. Restore the original credential or contact support.',
+        );
+      }
+      return vault.recover(account, error.ciphertext, legacy);
+    });
     if (stored !== undefined) return stored;
     if (await vault.isLegacyRevoked(account)) return undefined;
   }
   const keyring = await loadKeyring();
   if (!keyring) return undefined;
-  const legacy = await keyring.getPassword(SERVICE_NAME, account);
+  const legacy = await readKeyringItem(keyring, account);
   if (legacy === null) return undefined;
   return vault ? vault.importLegacy(account, legacy) : legacy;
+}
+
+/** Bound for one Linux Secret Service read; a locked item can wait on an unlock prompt nobody sees. */
+const LINUX_SECRET_READ_TIMEOUT_MS = 10_000;
+
+/**
+ * On Linux the backend probe can succeed while one item still fails (locked collection) or
+ * never answers. Both mean "cannot be read now", coded so the caller can decide instead of
+ * blocking startup on a raw native error or a hang. Other platforms keep their own semantics
+ * (macOS access prompts legitimately wait for the user).
+ */
+async function readKeyringItem(keyring: KeyringApi, account: string): Promise<string | null> {
+  if (process.platform !== 'linux') return keyring.getPassword(SERVICE_NAME, account);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`Secret Service did not answer within ${LINUX_SECRET_READ_TIMEOUT_MS} ms.`)),
+      LINUX_SECRET_READ_TIMEOUT_MS,
+    );
+  });
+  try {
+    return await Promise.race([keyring.getPassword(SERVICE_NAME, account), timeout]);
+  } catch (error) {
+    throw Object.assign(new Error('The OS keyring could not return the stored secret.', { cause: error }), {
+      code: 'persistent_key_unavailable',
+    });
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function setPersistentKey(account: string, secret: string): Promise<void> {
@@ -325,7 +400,7 @@ export async function getKey(account: string): Promise<string | undefined> {
   }
   const read = (async () => {
     try {
-      const value = await keyring.getPassword(SERVICE_NAME, account);
+      const value = await readKeyringItem(keyring, account);
       if (value !== null) keychainSecretCache.set(account, value);
       return value ?? undefined;
     } catch (err) {
@@ -536,6 +611,33 @@ export async function hasKey(account: string): Promise<boolean> {
   const macosResult = await macosHasGenericPassword(account);
   if (macosResult !== undefined) return macosResult;
   return (await listAccounts()).includes(account);
+}
+
+/** Strict, account-scoped migration discovery; never treat a damaged vault as absent. */
+export function retryMigrationAccess(account: string): void {
+  skippedMacosReads.delete(account);
+  if (backendStatus === 'memory') backendStatus = 'unknown';
+}
+
+export async function hasMigrationKey(account: string): Promise<boolean> {
+  if (process.env.KODAX_TEST_ONBOARDING) return memoryStore.has(account);
+  if (process.platform === 'win32' || process.platform === 'darwin') {
+    const metadata = await readCredentialVaultMetadata(VAULT_FILE);
+    if (metadata?.accounts.includes(account)) return true;
+    if (metadata?.revokedAccounts.includes(account)) return false;
+  }
+  if (process.platform === 'darwin') {
+    const result = await macosHasGenericPassword(account);
+    if (result === undefined) throw new Error('Legacy credential metadata is unavailable.');
+    return result;
+  }
+  const keyring = await loadKeyring();
+  if (!keyring) throw new Error('Legacy credential metadata is unavailable.');
+  try {
+    return (await readKeyringItem(keyring, account)) !== null;
+  } catch {
+    throw new Error('Legacy credential metadata is unavailable.');
+  }
 }
 
 export async function listConfiguredAccounts(

@@ -1,5 +1,6 @@
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
+import { sessionEventChannel } from '@kodax-space/space-ipc-schema';
 import type {
   SessionHistoryItem,
   SessionMeta,
@@ -441,6 +442,42 @@ test('queued interrupt terminal event fails only its public queue id and survive
     ],
   );
   assert.equal(queued[1]?.failureReason, 'run_completed');
+});
+
+test('lost queued authorization preserves the exact after-turn input as failed after completion', () => {
+  const store = useAppStore.getState();
+  const localId = store.appendQueuedUserMessage(SID, {
+    content: 'Keep this original query',
+    queueMode: 'after-turn',
+  });
+  assert.ok(localId);
+  store.markQueuedUserMessageAccepted(SID, localId, 'revoked-input', 'after-turn');
+  store.appendEvent(
+    sessionEventChannel.payload.parse({
+      kind: 'queued_user_prompt_failed',
+      sessionId: SID,
+      queueId: 'revoked-input',
+      queueMode: 'after-turn',
+      content: 'Keep this original query',
+      reason: 'authorization_unavailable',
+    }),
+  );
+  store.appendEvent({ kind: 'session_complete', sessionId: SID });
+  assert.deepEqual(
+    useAppStore
+      .getState()
+      .queuedUserMessagesBySession[
+        SID
+      ]?.map(({ queueId, content, status, failureReason }) => ({ queueId, content, status, failureReason })),
+    [
+      {
+        queueId: 'revoked-input',
+        content: 'Keep this original query',
+        status: 'failed',
+        failureReason: 'authorization_unavailable',
+      },
+    ],
+  );
 });
 
 test('queued interrupt terminal event wins an event-before-ack race by preview content', () => {
@@ -2329,22 +2366,36 @@ test('forkSessionBuffers copies local notices without adding user turns', () => 
   );
 });
 
+/** Notice copy follows the system languages; pin them so assertions never depend on the host OS. */
+function withSystemLanguages<T>(languages: readonly string[], run: () => T): T {
+  const original = Object.getOwnPropertyDescriptor(navigator, 'languages');
+  Object.defineProperty(navigator, 'languages', { value: languages, configurable: true });
+  try {
+    return run();
+  } finally {
+    if (original) Object.defineProperty(navigator, 'languages', original);
+    else delete (navigator as { languages?: readonly string[] }).languages;
+  }
+}
+
 test('appendEvent turns todo drift warnings into session notifications', () => {
   const store = useAppStore.getState();
-  store.appendEvent({
-    kind: 'todo_drift_warning',
-    sessionId: SID,
-    warning: {
-      kind: 'work_started_without_claimed_todo',
-      toolName: 'write',
-      toolCallId: 'tool_1',
-      count: 1,
-      pendingCount: 2,
-      openCount: 2,
-      firstPendingTodoId: 'todo_1',
-      firstPendingTodoSubject: 'Update tests',
-    },
-  });
+  withSystemLanguages(['en-US'], () =>
+    store.appendEvent({
+      kind: 'todo_drift_warning',
+      sessionId: SID,
+      warning: {
+        kind: 'work_started_without_claimed_todo',
+        toolName: 'write',
+        toolCallId: 'tool_1',
+        count: 1,
+        pendingCount: 2,
+        openCount: 2,
+        firstPendingTodoId: 'todo_1',
+        firstPendingTodoSubject: 'Update tests',
+      },
+    }),
+  );
 
   const state = useAppStore.getState();
   const events = state.eventsBySession[SID] ?? [];

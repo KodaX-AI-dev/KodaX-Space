@@ -19,7 +19,11 @@ export interface RetainedComposerSendOperation {
 }
 
 export type ComposerSendOperationSettlement =
-  'accepted' | 'retained' | 'rolled-back' | 'settled' | 'stale';
+  | 'accepted'
+  | 'retained'
+  | 'rolled-back'
+  | 'settled'
+  | 'stale';
 
 type AcceptedSessionSend = Extract<ChannelOutput<'session.send'>, { readonly accepted: true }>;
 

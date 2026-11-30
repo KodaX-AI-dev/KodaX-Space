@@ -23,7 +23,9 @@
 //
 // Ctrl+I 切换打开；底部 effort 块保持以前用法。
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useProductSessionTranscript } from '../store/productSessionView.js';
+import { isSurfaceInteractive } from '../lib/surfaceVisibility.js';
 import { BrainCircuit, ChevronDown } from 'lucide-react';
 import type { ProviderInfo, SessionMeta, SessionEvent } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
@@ -33,7 +35,11 @@ import { useI18n } from '../i18n/I18nProvider.js';
 import { setSpaceReasoningDefault } from '../space-control/semanticActions.js';
 import type { MessageKey } from '../i18n/messages.js';
 import { resolveActiveModel } from './resolveActiveModel.js';
-import { sdkEffortToReasoningMode, visibleEffortLadder, latestReasoningResolution } from './effortLadder.js';
+import {
+  sdkEffortToReasoningMode,
+  visibleEffortLadder,
+  latestReasoningResolution,
+} from './effortLadder.js';
 
 // Re-export the pure ladder helpers (kept as this module's public API; logic lives in effortLadder.ts).
 export { sdkEffortToReasoningMode, visibleEffortLadder };
@@ -67,7 +73,10 @@ export function ModelEffortSelector(): JSX.Element {
   const currentSurface = useSurfaceStore((s) => s.currentSurface);
   const sessions = useAppStore((s) => s.sessions);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
-  const events = useAppStore((s) => currentSessionId ? (s.eventsBySession[currentSessionId] ?? EMPTY_EVENTS) : EMPTY_EVENTS);
+  const productView = useProductSessionTranscript(currentSessionId)?.view;
+  const events = useAppStore((s) =>
+    currentSessionId ? (s.eventsBySession[currentSessionId] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
+  );
   const providers = useAppStore((s) => s.providers);
   const defaultProviderId = useAppStore((s) => s.defaultProviderId);
   const kodaxDefaults = useAppStore((s) => s.kodaxDefaults);
@@ -84,6 +93,7 @@ export function ModelEffortSelector(): JSX.Element {
 
   const session = sessions.find((x) => x.sessionId === currentSessionId);
   const [open, setOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
   const [busy, setBusy] = useState(false);
   // 右列展示哪个 provider 的 models — 默认跟随 active provider；
   // 用户在左列点别的 provider 时只改这个，不立即 commit (等点 model 才 commit)。
@@ -100,14 +110,20 @@ export function ModelEffortSelector(): JSX.Element {
   // Ctrl+I 打开/关闭
   useEffect(() => {
     function onKey(e: KeyboardEvent): void {
+      if (!isSurfaceInteractive(rootRef.current)) return;
+      if (e.key === 'Escape' && open) {
+        e.preventDefault();
+        setOpen(false);
+        return;
+      }
       if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'i') {
         e.preventDefault();
-        setOpen((v) => !v);
+        if (!busy) setOpen((v) => !v);
       }
     }
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [open, busy]);
 
   // 当前 active provider/model/effort（用 session > pending > defaults）
   const activeProviderId =
@@ -135,14 +151,30 @@ export function ModelEffortSelector(): JSX.Element {
     kodaxDefaults?.reasoningMode ??
     'auto';
   const activeEffort = sdkEffortToReasoningMode(configuredEffort) ?? 'auto';
-  const resolution = latestReasoningResolution(events, activeProviderId, activeModel, activeEffort);
+  let resolution =
+    session?.provider === 'mock'
+      ? latestReasoningResolution(events, activeProviderId, activeModel, activeEffort)
+      : undefined;
+  if (productView) {
+    const reported = productView.activity?.reasoning;
+    resolution =
+      reported &&
+      reported.provider.toLowerCase() === activeProviderId?.toLowerCase() &&
+      reported.model === activeModel &&
+      sdkEffortToReasoningMode(reported.requestedEffort) === activeEffort
+        ? reported
+        : undefined;
+  }
   const sentMode = resolution?.sentEffort ? sdkEffortToReasoningMode(resolution.sentEffort) : null;
-  const resolutionLabel = resolution ? t('modelPicker.reasoning.sent', {
-    effort: sentMode ? effortLabel(sentMode, t) : t('modelPicker.reasoning.omitted'),
-  }) : null;
-  const fallbackLabel = resolution?.fallbacks.map((fallback) =>
-    t(`modelPicker.reasoning.reason.${fallback.reason}`)).filter((value, index, all) => all.indexOf(value) === index).join(' · ');
-
+  const resolutionLabel = resolution
+    ? t('modelPicker.reasoning.sent', {
+        effort: sentMode ? effortLabel(sentMode, t) : t('modelPicker.reasoning.omitted'),
+      })
+    : null;
+  const fallbackLabel = resolution?.fallbacks
+    .map((fallback) => t(`modelPicker.reasoning.reason.${fallback.reason}`))
+    .filter((value, index, all) => all.indexOf(value) === index)
+    .join(' · ');
 
   // Effort ladder built from the active model's SDK-declared efforts (falls back
   // to a stable fallback ladder when unknown). The model's own default rung is
@@ -169,6 +201,7 @@ export function ModelEffortSelector(): JSX.Element {
   async function commitProviderAndModel(providerId: string, model: string): Promise<void> {
     if (busy) return;
     setBusy(true);
+    setOpen(false);
     try {
       if (session && window.kodaxSpace) {
         const providerChanged = providerId !== session.provider;
@@ -195,6 +228,12 @@ export function ModelEffortSelector(): JSX.Element {
             return;
           }
           upsertSession({ ...session, provider: providerId, model });
+          if (r.data.marker) {
+            void useAppStore.getState().appendLocalNotice(session.sessionId, r.data.message ?? '', {
+              variant: 'output',
+              marker: r.data.marker,
+            });
+          }
         }
         // The picker also defines the next-Session model preference. Keep this
         // fresh even when the selected model was already active and no slash
@@ -230,23 +269,23 @@ export function ModelEffortSelector(): JSX.Element {
       }
     } finally {
       setBusy(false);
-      setOpen(false);
     }
   }
 
   async function pickEffort(mode: ReasoningMode): Promise<void> {
     if (busy) return;
     setBusy(true);
-    // Always update pending as the user's next-session preference.
-    setPendingReasoningMode(mode);
     try {
       if (session && window.kodaxSpace) {
         const r = await window.kodaxSpace.invoke('session.setReasoningMode', {
           sessionId: session.sessionId,
           mode,
         });
-        if (r.ok) upsertSession({ ...session, reasoningMode: mode });
+        if (!r.ok) throw new Error(r.error.message);
+        if (!r.data.ok) throw new Error(t('modelPicker.applyEffortFailed'));
+        upsertSession({ ...session, reasoningMode: mode });
       }
+      setPendingReasoningMode(mode);
       if (!(await setSpaceReasoningDefault(mode))) {
         pushToast(t('modelPicker.saveDefaultsFailed'), 'error');
       } else {
@@ -291,6 +330,7 @@ export function ModelEffortSelector(): JSX.Element {
   // Keep Ctrl+T as a legacy cycle shortcut. Cycles only the model-supported rungs.
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      if (!isSurfaceInteractive(rootRef.current)) return;
       const key = e.key.toLowerCase();
       const isLegacyCycle = e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && key === 't';
       const isEffortCycle = e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey && key === 'e';
@@ -334,13 +374,15 @@ export function ModelEffortSelector(): JSX.Element {
   }
 
   return (
-    <div className="relative min-w-0">
+    <div ref={rootRef} className="relative min-w-0" aria-busy={busy}>
       <button
         type="button"
         data-testid="model-effort-selector"
         onClick={openPicker}
+        disabled={busy}
+        aria-expanded={open}
         className={[
-          'h-7 max-w-[240px] min-w-0 px-2 rounded-md border border-border-default',
+          'composer-control composer-model-control h-7 max-w-[240px] min-w-0 px-2 rounded-md border border-border-default',
           'bg-surface-2 text-fg-secondary hover:bg-hover-bg hover:text-fg-primary',
           'flex items-center gap-1.5 transition-colors',
           currentSurface === 'partner' ? 'partner-model-selector' : '',
@@ -371,7 +413,7 @@ export function ModelEffortSelector(): JSX.Element {
 
       {open && (
         <div
-          className="absolute right-0 bottom-full mb-2 w-[460px] bg-surface-4 border border-border-default rounded-lg shadow-xl text-xs z-50"
+          className="workspace-menu absolute right-0 bottom-full mb-2 w-[460px] max-w-[calc(100vw-32px)] bg-surface-4 border border-border-default rounded-lg shadow-xl text-xs z-50"
           onMouseLeave={() => setOpen(false)}
         >
           {/* 2 列：Provider | Model */}
@@ -441,7 +483,7 @@ export function ModelEffortSelector(): JSX.Element {
                         key={m}
                         type="button"
                         onClick={() => void commitProviderAndModel(previewProvider?.id ?? '', m)}
-                        disabled={!previewProvider}
+                        disabled={busy || !previewProvider}
                         className={`w-full text-left px-3 py-1 hover:bg-hover-bg flex items-center gap-2 ${
                           isActive ? 'text-fg-primary' : 'text-fg-secondary'
                         }`}
@@ -462,7 +504,8 @@ export function ModelEffortSelector(): JSX.Element {
 
           {resolutionLabel && (
             <p className="px-3 py-1 text-fg-muted" data-testid="reasoning-resolution">
-              {resolutionLabel}{fallbackLabel ? ` · ${fallbackLabel}` : ''}
+              {resolutionLabel}
+              {fallbackLabel ? ` · ${fallbackLabel}` : ''}
             </p>
           )}
           {modelEfforts?.supportedEfforts === undefined && (
@@ -487,6 +530,7 @@ export function ModelEffortSelector(): JSX.Element {
                     key={m}
                     type="button"
                     onClick={() => void pickEffort(m)}
+                    disabled={busy}
                     title={isModelDefault ? t('modelPicker.effort.modelDefault') : undefined}
                     className={`min-w-14 flex-1 text-center px-1 py-1 rounded hover:bg-hover-bg ${
                       selected ? 'bg-surface-3 text-fg-primary' : 'text-fg-secondary'

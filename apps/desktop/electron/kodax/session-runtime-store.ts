@@ -19,7 +19,7 @@ import { replaceFileIfUnchanged, writeNewFileExclusive } from './atomic-file.js'
 
 const MAX_RUNTIME_FILE_BYTES = 256 * 1024;
 const persistedAgentModeSchema = z.preprocess(
-  (value) => (value === 'amaw' || value === 'ama-workflow' ? 'ama' : value),
+  (value) => (value === 'sa' || value === 'amaw' || value === 'ama-workflow' ? 'ama' : value),
   z.enum(['ama', 'sa']),
 );
 
@@ -37,6 +37,14 @@ const sessionRuntimeSchema = z
     agentMode: persistedAgentModeSchema.optional(),
     partnerExpert: partnerExpertSnapshotSchema.optional(),
     partnerConnectors: partnerConnectorSnapshotsSchema.optional(),
+    promotion: z
+      .object({
+        requestId: z.string().min(1).max(256),
+        expectedRevision: z.string().min(1),
+        tag: z.enum(['code', 'partner']),
+      })
+      .strict()
+      .optional(),
     updatedAt: z.string().min(1),
   })
   .strict();
@@ -50,6 +58,11 @@ export interface SessionRuntimeSettings {
   readonly agentMode?: AgentMode;
   readonly partnerExpert?: PartnerExpertSnapshotT;
   readonly partnerConnectors?: readonly PartnerConnectorSnapshotT[];
+  readonly promotion?: {
+    readonly requestId: string;
+    readonly expectedRevision: string;
+    readonly tag: 'code' | 'partner';
+  };
 }
 
 interface SessionRuntimeFile extends SessionRuntimeSettings {
@@ -89,21 +102,22 @@ function settingsFromParsed(parsed: z.infer<typeof sessionRuntimeSchema>): Sessi
     ...(parsed.partnerConnectors !== undefined
       ? { partnerConnectors: parsed.partnerConnectors }
       : {}),
+    ...(parsed.promotion ? { promotion: parsed.promotion } : {}),
   };
 }
 
 function hasRetiredAgentMode(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const agentMode = (raw as Record<string, unknown>).agentMode;
-  return agentMode === 'amaw' || agentMode === 'ama-workflow';
+  return agentMode === 'sa' || agentMode === 'amaw' || agentMode === 'ama-workflow';
 }
 
 function hasRetiredAutoModeSettings(raw: unknown): boolean {
   return Boolean(
     raw &&
-      typeof raw === 'object' &&
-      !Array.isArray(raw) &&
-      Object.prototype.hasOwnProperty.call(raw, 'autoModeEngine'),
+    typeof raw === 'object' &&
+    !Array.isArray(raw) &&
+    Object.prototype.hasOwnProperty.call(raw, 'autoModeEngine'),
   );
 }
 
@@ -125,6 +139,7 @@ function buildSessionRuntimeFile(
     ...(settings.partnerConnectors !== undefined
       ? { partnerConnectors: settings.partnerConnectors }
       : {}),
+    ...(settings.promotion ? { promotion: settings.promotion } : {}),
     updatedAt,
   };
 }
@@ -249,10 +264,7 @@ export class SessionRuntimeStore {
     }
   }
 
-  private async migrateRetiredSettingsUnlocked(
-    sessionId: string,
-    filePath: string,
-  ): Promise<void> {
+  private async migrateRetiredSettingsUnlocked(sessionId: string, filePath: string): Promise<void> {
     const current = await this.inspect(sessionId, filePath);
     if (current.kind !== 'valid' || !current.needsSettingsMigration) return;
     const bytes = Buffer.from(

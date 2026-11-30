@@ -36,11 +36,7 @@ import type { SlashCommandDef, SlashHandlerContext, SlashHandlerResult } from '.
 import { kodaxHost, providerDescriptor } from '../kodax/host.js';
 import { learningSafetyService } from '../ipc/learning.js';
 import { isRepoIntelEntitled } from '../kodax/repo-intel-gate.js';
-import {
-  workflowController,
-  type LaunchSession,
-  type SavedWorkflowLite,
-} from '../kodax/workflow-controller.js';
+import { workflowController, type LaunchSession } from '../kodax/workflow-controller.js';
 import { loadPersistedSession } from '../kodax/session-store.js';
 import {
   createSpaceSdkExtensionRuntime,
@@ -57,7 +53,7 @@ import { memoryGovernanceService } from '../memory/memory-service.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 
 const PERMISSION_MODES: readonly PermissionMode[] = ['plan', 'accept-edits', 'auto', 'full-access'];
-const AGENT_MODES: readonly AgentMode[] = ['ama', 'sa'];
+const AGENT_MODES: readonly AgentMode[] = ['ama'];
 const REASONING_EXAMPLES = ['off', 'auto', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
 
 function isPermissionMode(s: string): s is PermissionMode {
@@ -72,7 +68,7 @@ function parseReasoningMode(s: string): ReasoningMode | undefined {
 function normalizeAgentMode(s: string): AgentMode | 'toggle' | 'retired' | undefined {
   const lower = s.toLowerCase();
   if (lower === 'toggle') return 'toggle';
-  if (lower === 'amaw' || lower === 'ama-workflow') return 'retired';
+  if (lower === 'sa' || lower === 'amaw' || lower === 'ama-workflow') return 'retired';
   return AGENT_MODES.includes(lower as AgentMode) ? (lower as AgentMode) : undefined;
 }
 
@@ -95,6 +91,30 @@ async function commitRuntimeSlashMutation(
     };
   }
   return { ok: false, message: `session not found: ${sessionId}` };
+}
+
+type ModelRef = { provider: string; model?: string };
+
+function sessionModelRef(sessionId: string): ModelRef | undefined {
+  const session = kodaxHost.get(sessionId);
+  if (!session) return undefined;
+  // Name the provider default concretely so the marker reads "A → B", not "A → default".
+  const model = session.model ?? getBuiltin(session.provider)?.defaultModel;
+  return { provider: session.provider, ...(model ? { model } : {}) };
+}
+
+/** A model switch that took effect also returns a timeline marker naming both ends. */
+async function commitModelSlashMutation(
+  sessionId: string,
+  mutate: () => boolean,
+  successMessage: string,
+): Promise<SlashHandlerResult> {
+  const from = sessionModelRef(sessionId);
+  const result = await commitRuntimeSlashMutation(sessionId, mutate, successMessage);
+  const to = sessionModelRef(sessionId);
+  if (!result.ok || !from || !to) return result;
+  if (from.provider === to.provider && from.model === to.model) return result;
+  return { ...result, marker: { kind: 'model_change', from, to } };
 }
 
 function compactSlashMessage(message: string, max = 1900): string {
@@ -211,11 +231,12 @@ function learningProposalMatchesFilter(
 
 function usesRuntimeSession(sessionId: string): boolean {
   const session = kodaxHost.get(sessionId);
-  return session?.surface === 'code' && runtimeHostAdapter.isRuntimeSelected();
+  return session !== undefined && runtimeHostAdapter.isRuntimeSelected();
 }
 
 function usesRuntimeLearning(sessionId: string): boolean {
-  return usesRuntimeSession(sessionId);
+  // Partner proposal approval and KB remain Space product state, independent of the Session writer.
+  return kodaxHost.get(sessionId)?.surface === 'code' && usesRuntimeSession(sessionId);
 }
 
 function runtimeLearningMatchesFilter(
@@ -1215,50 +1236,20 @@ type WorkflowInvocation =
   | { readonly kind: 'pause'; readonly runId: string }
   | { readonly kind: 'resume'; readonly runId: string }
   | { readonly kind: 'stop'; readonly runId: string }
-  | {
-      readonly kind: 'delete';
-      readonly target: string;
-      readonly force?: boolean;
-      readonly scope?: 'run' | 'saved' | 'conflict';
-    }
-  | { readonly kind: 'prune'; readonly rawArgs: readonly string[] }
-  | { readonly kind: 'save'; readonly runId: string; readonly name: string }
-  | { readonly kind: 'rename'; readonly target: string; readonly newName: string }
-  | {
-      readonly kind: 'revise';
-      readonly target: string;
-      readonly request: string;
-      readonly replace?: boolean;
-    }
-  | { readonly kind: 'rerun'; readonly runId: string; readonly rawArgs: string }
+  | { readonly kind: 'retired' }
   | { readonly kind: 'create'; readonly request: string }
   | { readonly kind: 'start'; readonly name: string; readonly rawArgs: string };
 
-/**
- * Read-only `/workflow` subcommands that never spawn child agents. Everything
- * else is execution-class (create/start/rerun/revise) or run-lifecycle
- * (pause/resume/stop/delete/prune/save/rename) and is fenced off from the
- * Partner surface — a Partner workflow would spawn full-tool-access children
- * that bypass the Partner toolVisibilityPolicy / agentProfile entirely. This
- * mirrors the SDK's own posture (SA strips the workflow tool cluster and rejects
- * execution-class `/workflow` subcommands; FEATURE_246 / ADR-047).
- */
-const WORKFLOW_INSPECTION_KINDS: ReadonlySet<WorkflowInvocation['kind']> = new Set([
-  'help',
-  'list',
-  'runs',
-  'show',
-]);
-
-export function isPartnerAllowedWorkflowKind(kind: WorkflowInvocation['kind']): boolean {
-  return WORKFLOW_INSPECTION_KINDS.has(kind);
+/** Partner uses the general Agent surface; Host authorization governs Workflow effects. */
+export function isPartnerAllowedWorkflowKind(kind: string): boolean {
+  void kind;
+  return true;
 }
 
 const DEFAULT_WORKFLOW_RUNS_LIMIT = 20;
-const DEFAULT_WORKFLOW_PRUNE_KEEP = 50;
 const MAX_WORKFLOW_RUNS_LIMIT = 200;
 const WORKFLOW_ARG_HINT =
-  'pending | help | list | runs [--all|--limit N] | show [runId] | pause <runId> | resume <runId> | stop [runId] | delete [--force] [--run|--saved] <runId|savedName> | prune --dry-run|--keep N|--older-than Nd | rerun <runId|savedName> [args] | save <runId> <name> | rename <runId|alias|savedName> <newName> | revise [--replace] <runId|alias|savedName> <change> | create <request> | <name> [args]';
+  'help | list | runs | show [runId] | pause <runId> | resume <runId> | stop [runId] | create <request> | <name> [args]';
 
 function parseWorkflowInvocation(args: readonly string[]): WorkflowInvocation {
   const first = args[0]?.toLowerCase();
@@ -1274,38 +1265,8 @@ function parseWorkflowInvocation(args: readonly string[]): WorkflowInvocation {
   if (first === 'pause') return { kind: 'pause', runId: args[1] ?? '' };
   if (first === 'resume') return { kind: 'resume', runId: args[1] ?? '' };
   if (first === 'stop') return { kind: 'stop', runId: args[1] ?? '' };
-  if (first === 'delete') {
-    const rest = args.slice(1);
-    const force = rest.includes('--force');
-    const saved = rest.includes('--saved');
-    const run = rest.includes('--run');
-    const target =
-      rest.find((arg) => arg !== '--force' && arg !== '--saved' && arg !== '--run') ?? '';
-    const scope = saved && run ? 'conflict' : saved ? 'saved' : run ? 'run' : undefined;
-    return {
-      kind: 'delete',
-      target,
-      ...(force ? { force: true } : {}),
-      ...(scope ? { scope } : {}),
-    };
-  }
-  if (first === 'prune') return { kind: 'prune', rawArgs: args.slice(1) };
-  if (first === 'save') return { kind: 'save', runId: args[1] ?? '', name: args[2] ?? '' };
-  if (first === 'rename')
-    return { kind: 'rename', target: args[1] ?? '', newName: args.slice(2).join(' ').trim() };
-  if (first === 'revise') {
-    const raw = args.slice(1);
-    const replace = raw.includes('--replace');
-    const cleaned = raw.filter((arg) => arg !== '--replace');
-    return {
-      kind: 'revise',
-      target: cleaned[0] ?? '',
-      request: cleaned.slice(1).join(' ').trim(),
-      ...(replace ? { replace: true } : {}),
-    };
-  }
-  if (first === 'rerun')
-    return { kind: 'rerun', runId: args[1] ?? '', rawArgs: args.slice(2).join(' ').trim() };
+  if (['delete', 'prune', 'save', 'rename', 'revise', 'rerun'].includes(first))
+    return { kind: 'retired' };
   if (first === 'create') return { kind: 'create', request: args.slice(1).join(' ').trim() };
   return { kind: 'start', name: args[0]!, rawArgs: args.slice(1).join(' ').trim() };
 }
@@ -1327,15 +1288,6 @@ function parseNonNegativeInteger(value: string | undefined): number | undefined 
   if (!value) return undefined;
   const parsed = Number(value);
   return Number.isInteger(parsed) && parsed >= 0 ? parsed : undefined;
-}
-
-function parseOlderThanMs(value: string | undefined): number | undefined {
-  if (!value) return undefined;
-  const match = /^(\d+)([dh]?)$/i.exec(value.trim());
-  if (!match) return undefined;
-  const amount = Number(match[1]);
-  if (!Number.isInteger(amount) || amount <= 0) return undefined;
-  return (match[2]?.toLowerCase() === 'h' ? amount * 60 * 60 : amount * 24 * 60 * 60) * 1000;
 }
 
 function parseWorkflowRunsOptions(args: readonly string[]): {
@@ -1364,48 +1316,6 @@ function parseWorkflowRunsOptions(args: readonly string[]): {
   return { all, limit };
 }
 
-function parseWorkflowPruneOptions(args: readonly string[]): {
-  readonly dryRun: boolean;
-  readonly keep?: number;
-  readonly olderThanDays?: number;
-  readonly error?: string;
-} {
-  let dryRun = false;
-  let keep: number | undefined;
-  let olderThanDays: number | undefined;
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (arg === '--dry-run') {
-      dryRun = true;
-      continue;
-    }
-    if (arg === '--keep') {
-      const parsed = parseNonNegativeInteger(args[index + 1]);
-      if (parsed === undefined) return { dryRun, error: '--keep expects a non-negative integer' };
-      keep = parsed;
-      index += 1;
-      continue;
-    }
-    if (arg === '--older-than') {
-      const parsed = parseOlderThanMs(args[index + 1]);
-      if (parsed === undefined)
-        return { dryRun, error: '--older-than expects a value like 7d or 24h' };
-      olderThanDays = Math.ceil(parsed / (24 * 60 * 60 * 1000));
-      index += 1;
-      continue;
-    }
-    return { dryRun, error: `unknown option: ${arg ?? ''}` };
-  }
-  if (dryRun && keep === undefined && olderThanDays === undefined) {
-    return { dryRun, keep: DEFAULT_WORKFLOW_PRUNE_KEEP };
-  }
-  return {
-    dryRun,
-    ...(keep !== undefined ? { keep } : {}),
-    ...(olderThanDays !== undefined ? { olderThanDays } : {}),
-  };
-}
-
 function workflowHelp(): string {
   return [
     'Usage:',
@@ -1417,12 +1327,6 @@ function workflowHelp(): string {
     '  /workflow pause <runId>',
     '  /workflow resume <runId>',
     '  /workflow stop [runId]',
-    '  /workflow delete [--force] [--run|--saved] <runId|savedName>',
-    '  /workflow prune --dry-run|--keep N|--older-than Nd',
-    '  /workflow rerun <runId|savedName> [args]',
-    '  /workflow save <runId> <name>',
-    '  /workflow rename <runId|savedName> <newName>',
-    '  /workflow revise [--replace] <runId|savedName> <change>',
     '  /workflow create <request>',
     '  /workflow <name> [args]',
   ].join('\n');
@@ -1460,16 +1364,6 @@ function findWorkflowRun(sessionId: string, target: string): WorkflowRunT | unde
   });
 }
 
-function findSavedWorkflow(
-  saved: readonly SavedWorkflowLite[],
-  target: string,
-): SavedWorkflowLite | undefined {
-  const lower = target.toLowerCase();
-  return saved.find(
-    (w) => w.name === target || w.name.toLowerCase() === lower || w.path === target,
-  );
-}
-
 function workflowRunDetails(run: WorkflowRunT, full = false): string {
   const lines = [
     formatWorkflowRun(run),
@@ -1489,19 +1383,6 @@ function workflowRunDetails(run: WorkflowRunT, full = false): string {
     }
   }
   return lines.filter(Boolean).join('\n');
-}
-
-function formatSavedAction(
-  prefix: string,
-  result: { readonly name?: string; readonly path?: string; readonly previousPath?: string },
-): string {
-  return [
-    `${prefix}: ${result.name ?? ''}`.trim(),
-    result.path ? `Path: ${result.path}` : '',
-    result.previousPath ? `Previous: ${result.previousPath}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
 }
 
 type ToggleValue = 'on' | 'off';
@@ -1579,7 +1460,12 @@ function parseGoalCreateArgs(args: readonly string[]):
   return objective ? { objective, tokenBudget } : { error: 'objective is required' };
 }
 
-function formatGoalStatus(goal: SlashGoalState | undefined): string {
+function formatGoalStatus(
+  goal:
+    | { objective: string; status: string; tokenBudget: number | null; tokensUsed: number }
+    | null
+    | undefined,
+): string {
   if (!goal) return 'No goal set. Use /goal <objective> [--tokens N] to create one.';
   const lines = [
     `Goal: ${goal.objective}`,
@@ -1604,7 +1490,69 @@ function goalHelp(): string {
   ].join('\n');
 }
 
+async function handleHostGoal(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
+  const action = ctx.args[0]?.toLowerCase();
+  if (action === 'help' || action === '--help' || action === '-h')
+    return { ok: true, echo: true, message: goalHelp() };
+  if (action === 'complete' || action === 'blocked')
+    return {
+      ok: false,
+      message: 'The Host manages goal completion and blocking. Use /goal pause to suspend it.',
+    };
+  if (action === 'clear') {
+    await runtimeHostAdapter.sessionGoal(ctx.sessionId, { action: 'clear' });
+    return { ok: true, echo: true, message: 'Goal cleared.' };
+  }
+  if (!action || action === 'status' || action === 'pause' || action === 'resume') {
+    const goal = await runtimeHostAdapter.sessionGoal(ctx.sessionId, {
+      action: action === 'pause' || action === 'resume' ? action : 'read',
+    });
+    return { ok: true, echo: true, message: formatGoalStatus(goal) };
+  }
+  const parsed = parseGoalCreateArgs(ctx.args);
+  if ('error' in parsed) return { ok: false, message: `${goalHelp()}\n${parsed.error}` };
+  const goal = await runtimeHostAdapter.sessionGoal(ctx.sessionId, {
+    action: 'create',
+    objective: parsed.objective,
+    ...(parsed.tokenBudget === null ? {} : { tokenBudget: parsed.tokenBudget }),
+  });
+  return { ok: true, echo: true, message: formatGoalStatus(goal) };
+}
+
 export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
+  {
+    name: 'work-mode',
+    description:
+      'Read work mode or select Agent, Coding or experimental Script before the first run',
+    argsHint: '[agent|coding|script]',
+    source: 'builtin',
+    handler: async ({ sessionId, args }) => {
+      const session = kodaxHost.get(sessionId);
+      if (session?.surface !== 'code' || !runtimeHostAdapter.isRuntimeSelected())
+        return { ok: false, message: 'Work modes require a Coder Host session.' };
+      const mode = args[0];
+      if (args.length > 1 || (mode !== undefined && !['agent', 'coding', 'script'].includes(mode)))
+        return { ok: false, message: 'Usage: /work-mode [agent|coding|script]' };
+      const current = await runtimeHostAdapter.readWorkMode(sessionId);
+      if (!current.supported)
+        return { ok: false, message: 'This Host requires an upgrade to support work modes.' };
+      if (mode !== undefined && current.locked && mode !== current.workMode)
+        return {
+          ok: false,
+          message:
+            'Work mode is fixed for this conversation. Start a new session to choose another mode.',
+        };
+      const selected =
+        mode === 'agent' || mode === 'coding' || mode === 'script'
+          ? await runtimeHostAdapter.updateWorkMode({
+              sessionId,
+              workMode: mode,
+              expectedRevision: current.revision,
+            })
+          : current;
+      return { ok: true, echo: true, message: `Work mode: ${selected.workMode}` };
+    },
+  },
   {
     name: 'mode',
     description: 'Show or switch permission mode',
@@ -1806,13 +1754,9 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       // 'default' 清除 override
       const isClear = target === 'default';
       if (isClear) {
-        const defaultModel = providerDescriptor(
-          providerId,
-          await loadKodaxCustomProviders(),
-        )?.defaultModel;
-        return commitRuntimeSlashMutation(
+        return commitModelSlashMutation(
           ctx.sessionId,
-          () => kodaxHost.setModel(ctx.sessionId, defaultModel),
+          () => kodaxHost.setModel(ctx.sessionId, undefined),
           'model -> provider default (cleared override)',
         );
       }
@@ -1830,7 +1774,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
             message: `Unknown model "${targetModel}" for provider ${providerId}.\nAvailable: ${providerInfo.models.join(', ')}`,
           };
         }
-        return commitRuntimeSlashMutation(
+        return commitModelSlashMutation(
           ctx.sessionId,
           () => kodaxHost.setModel(ctx.sessionId, targetModel),
           `model -> ${providerId}/${targetModel} (applies on next send)`,
@@ -1864,7 +1808,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
             message: `Unknown model "${targetModel}" for provider ${targetProvider}.\nAvailable: ${targetProviderInfo.models.join(', ')}`,
           };
         }
-        return commitRuntimeSlashMutation(
+        return commitModelSlashMutation(
           ctx.sessionId,
           () => {
             const providerOk = kodaxHost.setProvider(ctx.sessionId, targetProvider);
@@ -1875,7 +1819,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       }
 
       if (target === 'mock' || isBuiltinId(target)) {
-        return commitRuntimeSlashMutation(
+        return commitModelSlashMutation(
           ctx.sessionId,
           () => {
             const providerOk = kodaxHost.setProvider(ctx.sessionId, target);
@@ -1904,7 +1848,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
         };
       }
 
-      return commitRuntimeSlashMutation(
+      return commitModelSlashMutation(
         ctx.sessionId,
         () => kodaxHost.setModel(ctx.sessionId, target),
         `model -> ${target} (applies on next send)`,
@@ -1975,8 +1919,8 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'agent-mode',
     aliases: ['am'],
-    description: 'Switch agent mode (ama=adaptive multi-agent / sa=single-agent)',
-    argsHint: '[ama|sa|toggle]',
+    description: 'Use AMA adaptive multi-agent mode',
+    argsHint: '[ama]',
     source: 'builtin',
     handler: async (ctx) => {
       const session = kodaxHost.get(ctx.sessionId);
@@ -1985,7 +1929,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       if (!raw) {
         return {
           ok: true,
-          message: `Agent mode: ${session.agentMode.toUpperCase()}\nUsage: /agent-mode [ama|sa|toggle]`,
+          message: 'Agent mode: AMA\nUsage: /agent-mode [ama]',
           echo: true,
         };
       }
@@ -1994,7 +1938,9 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
         return {
           ok: false,
           message:
-            'AMAW was retired in KodaX 0.7.72; use AMA. Workflow remains available through explicit Workflow intent, /workflow, named patterns, and SDK requests.',
+            raw.toLowerCase() === 'sa'
+              ? 'SA has been retired in Space; use AMA.'
+              : 'AMAW was retired in KodaX 0.7.72; use AMA. Workflow remains available through explicit Workflow intent, /workflow, named patterns, and SDK requests.',
         };
       }
       if (!parsed) {
@@ -2026,19 +1972,12 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       if (ctx.args[0]?.toLowerCase() === 'pending') return handleLearningPending(ctx, 'workflow');
 
       const invocation = parseWorkflowInvocation(ctx.args);
-
-      // Partner boundary: only read-only inspection is reachable from a Partner
-      // session. Blocks the /workflow create|start|rerun|revise|pause|resume|
-      // stop|delete|prune|save|rename escape hatch that would otherwise spawn
-      // full-tool-access child agents outside the Partner tool policy.
-      if (session.surface === 'partner' && !isPartnerAllowedWorkflowKind(invocation.kind)) {
+      if (invocation.kind === 'retired')
         return {
           ok: false,
           message:
-            '[partner] Workflows run under the Coder surface. In Partner, /workflow supports only inspection (list / runs / show / help). Switch to a Coder session to create, run, or manage a workflow.',
-          echo: true,
+            'Workflow is a single-use operation in Space. Use /workflow create or explicitly start a definition; saved definitions and conversation results are retained without management actions.',
         };
-      }
 
       if (invocation.kind === 'help') {
         return { ok: true, message: workflowHelp(), echo: true };
@@ -2157,201 +2096,6 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
           : { ok: false, message: `workflow ${invocation.kind} failed: ${selected.runId}` };
       }
 
-      if (invocation.kind === 'delete') {
-        if (!invocation.target)
-          return {
-            ok: false,
-            message: 'Usage: /workflow delete [--force] [--run|--saved] <runId|savedName>',
-          };
-        if (invocation.scope === 'conflict')
-          return { ok: false, message: 'choose only one delete scope: --run or --saved' };
-        const library = await workflowController.listLibrary(session.projectRoot);
-        const run =
-          invocation.scope === 'saved'
-            ? undefined
-            : findWorkflowRun(ctx.sessionId, invocation.target);
-        const saved =
-          invocation.scope === 'run'
-            ? undefined
-            : findSavedWorkflow(library.saved, invocation.target);
-        if (run && saved && invocation.scope === undefined) {
-          return {
-            ok: false,
-            message: `ambiguous delete target: ${invocation.target}; use --run or --saved`,
-          };
-        }
-        if (saved && !run) {
-          const result = await workflowController.deleteSavedWorkflow(
-            saved.name,
-            session.projectRoot,
-            saved.source,
-          );
-          return 'error' in result
-            ? { ok: false, message: result.error }
-            : {
-                ok: true,
-                message: formatSavedAction('Deleted saved workflow', result),
-                echo: true,
-              };
-        }
-        if (!run) return { ok: false, message: `workflow target not found: ${invocation.target}` };
-        const ok = await workflowController.deleteRun(run.runId, invocation.force);
-        return ok
-          ? {
-              ok: true,
-              message: `Deleted workflow run ${run.runId}${invocation.force ? ' with --force' : ''}.`,
-              echo: true,
-            }
-          : { ok: false, message: `workflow delete failed: ${run.runId}` };
-      }
-
-      if (invocation.kind === 'prune') {
-        const options = parseWorkflowPruneOptions(invocation.rawArgs);
-        if (options.error)
-          return {
-            ok: false,
-            message: `Usage: /workflow prune --dry-run | --keep N | --older-than Nd\n${options.error}`,
-          };
-        if (!options.dryRun && options.keep === undefined && options.olderThanDays === undefined) {
-          return {
-            ok: false,
-            message:
-              'Usage: /workflow prune --dry-run | --keep N | --older-than Nd\nNo cleanup rule was provided.',
-          };
-        }
-        const result = await workflowController.prune(options);
-        const lines = [
-          options.dryRun ? 'Workflow prune preview:' : 'Workflow prune:',
-          `Candidates: ${result.candidates.length ? result.candidates.join(', ') : '(none)'}`,
-          `Protected active runs: ${result.protectedRuns}`,
-          options.dryRun ? 'Dry run only.' : `Deleted: ${result.deleted}`,
-        ];
-        return { ok: true, message: compactSlashMessage(lines.join('\n')), echo: true };
-      }
-
-      if (invocation.kind === 'save') {
-        if (!invocation.runId || !invocation.name)
-          return { ok: false, message: 'Usage: /workflow save <runId> <name>' };
-        const run = findWorkflowRun(ctx.sessionId, invocation.runId);
-        if (!run) return { ok: false, message: `workflow run not found: ${invocation.runId}` };
-        const result = await workflowController.saveGeneratedWorkflowFromRun(
-          run.runId,
-          invocation.name,
-          session.projectRoot,
-        );
-        return 'error' in result
-          ? { ok: false, message: result.error }
-          : { ok: true, message: formatSavedAction('Saved workflow', result), echo: true };
-      }
-
-      if (invocation.kind === 'rename') {
-        if (!invocation.target || !invocation.newName)
-          return { ok: false, message: 'Usage: /workflow rename <runId|savedName> <newName>' };
-        const library = await workflowController.listLibrary(session.projectRoot);
-        const run = findWorkflowRun(ctx.sessionId, invocation.target);
-        const saved = findSavedWorkflow(library.saved, invocation.target);
-        if (run && saved)
-          return {
-            ok: false,
-            message: `ambiguous rename target: ${invocation.target}; use the concrete runId or saved workflow name`,
-          };
-        if (run) {
-          const ok = await workflowController.rename(run.runId, invocation.newName);
-          return ok
-            ? {
-                ok: true,
-                message: `Renamed workflow run ${run.runId} to ${invocation.newName}.`,
-                echo: true,
-              }
-            : { ok: false, message: `workflow rename failed: ${run.runId}` };
-        }
-        if (saved) {
-          const result = await workflowController.renameSavedWorkflow(
-            saved.name,
-            invocation.newName,
-            session.projectRoot,
-            saved.source,
-          );
-          return 'error' in result
-            ? { ok: false, message: result.error }
-            : {
-                ok: true,
-                message: formatSavedAction('Renamed saved workflow', result),
-                echo: true,
-              };
-        }
-        return { ok: false, message: `workflow target not found: ${invocation.target}` };
-      }
-
-      if (invocation.kind === 'revise') {
-        if (!invocation.target || !invocation.request) {
-          return {
-            ok: false,
-            message: 'Usage: /workflow revise [--replace] <runId|savedName> <change request>',
-          };
-        }
-        const library = await workflowController.listLibrary(session.projectRoot);
-        const run = findWorkflowRun(ctx.sessionId, invocation.target);
-        const saved = findSavedWorkflow(library.saved, invocation.target);
-        if (run && saved)
-          return {
-            ok: false,
-            message: `ambiguous revise target: ${invocation.target}; use the concrete runId or saved workflow name`,
-          };
-        if (invocation.replace && !saved)
-          return { ok: false, message: 'revise --replace requires a saved workflow name target' };
-        if (!run && !saved)
-          return { ok: false, message: `workflow target not found: ${invocation.target}` };
-        const result = await workflowController.reviseWorkflow({
-          target: run?.runId ?? saved!.name,
-          request: invocation.request,
-          ...(invocation.replace ? { replace: true } : {}),
-          session: launchSession,
-          ...(saved ? { saved } : {}),
-        });
-        return 'error' in result
-          ? { ok: false, message: result.error }
-          : {
-              ok: true,
-              message: formatSavedAction(
-                invocation.replace ? 'Replaced saved workflow' : 'Saved workflow revision',
-                result,
-              ),
-              echo: true,
-            };
-      }
-
-      if (invocation.kind === 'rerun') {
-        if (!invocation.runId)
-          return { ok: false, message: 'Usage: /workflow rerun <runId|savedName> [args]' };
-        const library = await workflowController.listLibrary(session.projectRoot);
-        const run = findWorkflowRun(ctx.sessionId, invocation.runId);
-        const saved = findSavedWorkflow(library.saved, invocation.runId);
-        if (run && saved)
-          return {
-            ok: false,
-            message: `ambiguous rerun target: ${invocation.runId}; use /workflow ${saved.name} for saved or a concrete runId`,
-          };
-        const args = parseWorkflowArgs(invocation.rawArgs);
-        const result = saved
-          ? await workflowController.start({
-              target: saved.path,
-              source: 'saved',
-              args,
-              session: launchSession,
-            })
-          : run
-            ? await workflowController.rerunGeneratedWorkflow(run.runId, args, launchSession)
-            : { error: `workflow target not found: ${invocation.runId}` };
-        return 'error' in result
-          ? { ok: false, message: result.error }
-          : {
-              ok: true,
-              message: `workflow started: ${saved?.name ?? run?.workflowName ?? invocation.runId} (${result.runId})`,
-              echo: true,
-            };
-      }
-
       if (invocation.kind === 'create') {
         if (!invocation.request) return { ok: false, message: 'Usage: /workflow create <request>' };
         const result = await workflowController.createGeneratedWorkflow(
@@ -2436,7 +2180,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
 
   {
     name: 'cost',
-    description: 'Show estimated token usage / cost for current session',
+    description: 'Show recorded session token usage (no monetary estimate)',
     source: 'builtin',
     handler: async (ctx) => {
       const s = kodaxHost.get(ctx.sessionId);
@@ -2475,6 +2219,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
         ok: true,
         message: `Compacted context: ${tokensBefore.toLocaleString('en-US')} → ${tokensAfter.toLocaleString('en-US')} tokens (${reductionPercent.toFixed(1)}% reduction).`,
         echo: true,
+        marker: { kind: 'compaction', tokensBefore, tokensAfter },
       };
     },
   },
@@ -2559,7 +2304,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
           return {
             ok: true,
             message:
-              '[repointel] trace is read-only in Space v0.1.22; use /repointel trace to show recent session trace events.',
+              '[repointel] trace is read-only in Space; use /repointel trace to show recent session trace events.',
             echo: true,
           };
         }
@@ -2575,6 +2320,14 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
             message:
               '[repointel] repo-intelligence is a licensed capability. Activate a license (Settings → License) to enable prewarm and repo-aware assistance.',
             echo: true,
+          };
+        }
+        if (runtimeHostAdapter.isRuntimeSelected()) {
+          const status = await runtimeHostAdapter.inspectRepoIntelligence(ctx.sessionId, true);
+          return {
+            ok: true,
+            echo: true,
+            message: `[repointel] Host status=${status.status}, initialized=${status.initialized}, effective=${status.effectiveEngine}.${status.warnings.length ? '\n' + status.warnings.join('\n') : ''}`,
           };
         }
         const sdk = await loadSpaceSdkCoding();
@@ -2736,47 +2489,6 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   },
 
   {
-    name: 'verifier-log',
-    description: 'Show or toggle Sidecar Verifier one-line logs',
-    argsHint: '[on|off]',
-    source: 'builtin',
-    handler: async (ctx) => {
-      const usesRuntime = usesRuntimeSession(ctx.sessionId);
-      const runtimeConfig = usesRuntime
-        ? await runtimeHostAdapter.readEffectiveRuntimeConfig()
-        : undefined;
-      const parsed = parseToggleValue(ctx.args[0]);
-      if (!ctx.args[0]) {
-        const enabled = usesRuntime
-          ? runtimeEffectiveToggle(runtimeEffectiveEntry(runtimeConfig, 'verifierLog'))
-          : process.env.KODAX_VERIFIER_LOG === '1';
-        const source = usesRuntime
-          ? runtimeEffectiveSourceNote(runtimeEffectiveEntry(runtimeConfig, 'verifierLog'))
-          : undefined;
-        return {
-          ok: true,
-          message: usesRuntime
-            ? `Sidecar Verifier log: ${enabled ? 'on' : 'off'}\n${source}\nUsage: /verifier-log [on|off]`
-            : `Sidecar Verifier log: ${enabled ? 'on' : 'off'}\nUsage: /verifier-log [on|off]`,
-          echo: true,
-        };
-      }
-      if (!parsed) return { ok: false, message: 'Usage: /verifier-log [on|off]' };
-      if (usesRuntime) {
-        await runtimeHostAdapter.patchRuntimeConfig({ verifierLog: parsed === 'on' });
-      } else if (parsed === 'on') process.env.KODAX_VERIFIER_LOG = '1';
-      else delete process.env.KODAX_VERIFIER_LOG;
-      return {
-        ok: true,
-        message: usesRuntime
-          ? `Sidecar Verifier log config saved: ${parsed}.`
-          : `Sidecar Verifier log: ${parsed} for this Space process`,
-        echo: true,
-      };
-    },
-  },
-
-  {
     name: 'stall-log',
     description: 'Show or toggle Stall Sidecar one-line logs',
     argsHint: '[on|off]',
@@ -2819,13 +2531,14 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
 
   {
     name: 'goal',
-    description: 'Track a lightweight active goal for the current session',
-    argsHint: '[status|pause|resume|complete|blocked|clear|help|<objective> [--tokens N]]',
+    description: 'Manage the Host-persisted goal and measured usage for this session',
+    argsHint: '[status|pause|resume|clear|help|<objective> [--tokens N]]',
     source: 'builtin',
     handler: async (ctx) => {
       if (!kodaxHost.get(ctx.sessionId)) {
         return { ok: false, message: `session not found: ${ctx.sessionId}` };
       }
+      if (kodaxHost.get(ctx.sessionId)?.provider !== 'mock') return handleHostGoal(ctx);
       const sub = ctx.args[0]?.toLowerCase();
       const current = goalBySession.get(ctx.sessionId);
       if (!sub || sub === 'status') {
@@ -2959,8 +2672,8 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     source: 'builtin',
     handler: async (ctx) => {
       const session = kodaxHost.get(ctx.sessionId);
-      if (session?.surface !== 'code' || !runtimeHostAdapter.isRuntimeSelected()) {
-        return { ok: false, message: 'Identity repair requires a Coder Runtime session.' };
+      if (!session || !runtimeHostAdapter.isRuntimeSelected()) {
+        return { ok: false, message: 'Identity repair requires a Host session.' };
       }
       const [
         sourceEntryId,
@@ -3087,8 +2800,8 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
 
   {
     name: 'fork',
-    description: 'Fork the current branch into a new session',
-    argsHint: '[entry-id|label]',
+    description: 'Fork a loaded turn into a new session (latest by default)',
+    argsHint: '[turn]',
     source: 'builtin',
     handler: async (ctx) => {
       if (!kodaxHost.get(ctx.sessionId)) {
@@ -3101,7 +2814,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'rewind',
     description: 'Rewind the current session to a previous turn',
-    argsHint: '[entry-id|label]',
+    argsHint: '[turn]',
     source: 'builtin',
     handler: async (ctx) => {
       if (!kodaxHost.get(ctx.sessionId)) {

@@ -4,9 +4,70 @@ import { createElement, type ComponentType, type PropsWithChildren } from 'react
 import { renderToStaticMarkup } from 'react-dom/server';
 
 import { I18nProvider } from '../../../i18n/I18nProvider.js';
-import { SystemNotice } from './bubbles.js';
+import { AssistantBubble, SystemNotice, QueuedUserBubble } from './bubbles.js';
 
 const TestI18nProvider = I18nProvider as ComponentType<PropsWithChildren<Record<string, never>>>;
+
+test('a user-withdrawn queued input is distinct from failed delivery', () => {
+  withEnglishLocale(() => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        TestI18nProvider,
+        null,
+        createElement(QueuedUserBubble, {
+          kind: 'queued_user',
+          id: 'withdrawn',
+          content: 'question',
+          queueMode: 'after-turn',
+          status: 'failed',
+          withdrawn: true,
+          sentAt: 0,
+        }),
+      ),
+    );
+    assert.match(markup, /Withdrawn/);
+    // Only inputs with images stay as a bubble; the text has already gone back to the composer.
+    assert.match(markup, /add the images again/);
+    assert.doesNotMatch(markup, /Not delivered|run ended before insertion/);
+  });
+});
+
+test('a Host-confirmed queued input can be taken back even without an admission error', () => {
+  withEnglishLocale(() => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        TestI18nProvider,
+        null,
+        createElement(QueuedUserBubble, {
+          kind: 'queued_user',
+          id: 'local-input',
+          queueId: 'host-input',
+          content: 'Original question',
+          queueMode: 'after-turn',
+          status: 'queued',
+          sentAt: 0,
+        }),
+      ),
+    );
+    assert.match(markup, /Take back message/);
+    assert.match(markup, /Original question/);
+    assert.doesNotMatch(markup, /execution_binding_rejected/);
+  });
+});
+
+test('thinking text without a Host estimate does not invent a token count', () => {
+  withEnglishLocale(() => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        TestI18nProvider,
+        null,
+        createElement(AssistantBubble, { text: '', thinking: 'reasoning '.repeat(100) }),
+      ),
+    );
+    assert.match(markup, /Thinking/);
+    assert.doesNotMatch(markup, /tokens/);
+  });
+});
 
 function withEnglishLocale(render: () => void): void {
   const previousDescriptor = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
@@ -24,6 +85,41 @@ function withEnglishLocale(render: () => void): void {
     }
   }
 }
+
+test('SDK structured child reports are neutral, collapsed and readable without exposing the transport envelope', () => {
+  withEnglishLocale(() => {
+    const markup = renderToStaticMarkup(
+      createElement(
+        TestI18nProvider,
+        null,
+        createElement(SystemNotice, {
+          kind: 'system_notice',
+          id: 'report',
+          variant: 'info',
+          text: '**Review**: "checkpoint"\n\n`&quot;`',
+          taskResult: {
+            type: 'task_result',
+            source: 'child_task',
+            status: 'unknown',
+            reportFormat: 'markdown',
+          },
+        }),
+      ),
+    );
+    assert.match(markup, /data-notice-variant="info"/);
+    assert.doesNotMatch(markup, /text-warn|border-warn|agent-completed|msg_2_117/);
+    assert.match(markup, /<details/);
+    assert.doesNotMatch(markup, /<details[^>]* open/);
+    assert.match(markup, /Task report/);
+    assert.match(markup, /<strong[^>]*>Review<\/strong>/);
+    assert.match(markup, /checkpoint/);
+    assert.match(
+      markup,
+      /<code[^>]*>&amp;quot;<\/code>/,
+      'decode only the transport layer, preserving literal code',
+    );
+  });
+});
 
 test('provider failure notice renders the SDK safe message and structured diagnostics', () => {
   withEnglishLocale(() => {
@@ -52,12 +148,62 @@ test('provider failure notice renders the SDK safe message and structured diagno
     );
 
     assert.match(markup, /Provider authentication failed\./);
-    assert.match(markup, /Runtime failure details/);
+    assert.match(markup, /Run failed/);
+    assert.match(
+      markup,
+      /aria-expanded="false"[^>]*>Details/,
+      'diagnostics stay behind a collapsed Details toggle on the notice row',
+    );
+    assert.doesNotMatch(markup, /Runtime failure details/);
+    assert.match(
+      markup,
+      /class="[^"]*text-fg-secondary[^"]*">Provider authentication failed./,
+      'the error message itself reads as body text, not as a red alarm',
+    );
     assert.match(markup, /authentication_failed/);
     assert.match(markup, /credential/);
     assert.match(markup, /401/);
     assert.match(markup, /req_failure_details/);
     assert.match(markup, /run_failure_details/);
+  });
+});
+
+test('malformed report envelopes and ordinary entities stay literal, and report HTML cannot execute', () => {
+  withEnglishLocale(() => {
+    const render = (text: string) =>
+      renderToStaticMarkup(
+        createElement(
+          TestI18nProvider,
+          null,
+          createElement(SystemNotice, { kind: 'system_notice', id: 'info', variant: 'info', text }),
+        ),
+      );
+    assert.match(render('Ordinary &quot;literal&quot;'), /Ordinary &amp;quot;literal&amp;quot;/);
+    assert.match(render('<agent-completed>\nmissing close'), /&lt;agent-completed&gt;/);
+    const hostile = render(
+      '<agent-completed state="completed">\n&lt;script&gt;alert(1)&lt;/script&gt;\n\n**Report preserved**\n</agent-completed>',
+    );
+    assert.doesNotMatch(hostile, /<script>|onclick=/);
+    assert.match(hostile, /Report preserved/);
+  });
+});
+
+test('unknown tags and multiple report envelopes are preserved verbatim', () => {
+  withEnglishLocale(() => {
+    for (const text of [
+      '<agent-completed-extra>\n&quot;unknown&quot;\n</agent-completed>',
+      '<agent-completed>\nfirst\n</agent-completed>\n<agent-completed>\nsecond\n</agent-completed>',
+    ]) {
+      const markup = renderToStaticMarkup(
+        createElement(
+          TestI18nProvider,
+          null,
+          createElement(SystemNotice, { kind: 'system_notice', id: 'info', variant: 'info', text }),
+        ),
+      );
+      assert.match(markup, /&lt;agent-completed/);
+      assert.doesNotMatch(markup, /Task report/);
+    }
   });
 });
 
@@ -87,4 +233,110 @@ test('context-capacity notice shows the required and available token counts', ()
     assert.match(markup, /context_capacity_exceeded/);
     assert.match(markup, /143400 \/ 131072/);
   });
+});
+
+test('a failed Run shows the redacted Provider error text as a detail row', () => {
+  const markup = renderNotice({
+    id: 'detail_notice',
+    variant: 'error',
+    text: 'Provider request failed.',
+    failureKind: 'provider',
+    failureDetail: {
+      failureKind: 'provider',
+      stage: 'transport',
+      providerErrorCode: 'provider_error',
+      safeMessage: 'Provider request failed.',
+      detail: 'model "gpt-x" does not exist\ncaused by: 404 Not Found',
+    },
+  });
+  assert.match(markup, /Error detail/);
+  assert.match(markup, /model &quot;gpt-x&quot; does not exist\ncaused by: 404 Not Found/);
+});
+
+test('a Stop whose Actor state was not saved reads as a recovering Session, not a model error', () => {
+  const markup = renderNotice({
+    id: 'recovering_notice',
+    variant: 'error',
+    text: 'Actor settlement persistence is unknown.',
+    runtimeRunId: 'run_fenced',
+    action: 'retry',
+    terminal: {
+      revision: 3,
+      kind: 'failed',
+      code: 'actor_settlement_not_persisted',
+      effectOutcome: 'unknown',
+    },
+  });
+  assert.match(markup, /Run stopped/);
+  assert.match(markup, /This session is recovering/);
+  assert.match(markup, /Execution ended with unknown effects/);
+  assert.doesNotMatch(markup, /Run failed|Actor settlement persistence is unknown|>Retry</);
+  assert.doesNotMatch(markup, /font-medium text-danger/);
+  assert.match(markup, /actor_settlement_not_persisted/, 'the terminal code stays in Details');
+});
+
+function renderNotice(props: Omit<Parameters<typeof SystemNotice>[0], 'kind'>): string {
+  let markup = '';
+  withEnglishLocale(() => {
+    markup = renderToStaticMarkup(
+      createElement(
+        TestI18nProvider,
+        null,
+        createElement(SystemNotice, { kind: 'system_notice', ...props }),
+      ),
+    );
+  });
+  return markup;
+}
+
+test('history lineage events render as a thin divider instead of a card', () => {
+  const compaction = renderNotice({
+    id: 'compaction',
+    variant: 'lineage',
+    lineageKind: 'compaction',
+    text: '',
+  });
+  assert.match(compaction, /role="separator"/);
+  assert.match(compaction, /Conversation compacted/);
+  assert.doesNotMatch(compaction, /conversation-notice|border-warn|text-warn/);
+
+  const truncated = renderNotice({
+    id: 'truncated',
+    variant: 'lineage',
+    lineageKind: 'history_truncation',
+    historyTruncationScope: 'turn',
+    omittedItems: 12,
+    text: '',
+  });
+  assert.match(truncated, /role="separator"/);
+  assert.match(truncated, /12 items omitted from this long turn/);
+});
+
+test('a branch summary divider keeps its summary collapsed until opened', () => {
+  const markup = renderNotice({
+    id: 'branch',
+    variant: 'lineage',
+    lineageKind: 'branch_summary',
+    text: 'Tried zod on the other branch and dropped it.',
+  });
+  assert.match(markup, /<details/);
+  assert.doesNotMatch(markup, /<details[^>]* open/);
+  assert.match(markup, /<summary[^>]*>[\s\S]*Returned from another branch[\s\S]*<\/summary>/);
+  assert.match(markup, /Tried zod on the other branch and dropped it\./);
+  assert.doesNotMatch(markup, /Returned from another branch: /);
+});
+
+test('workflow and sidecar notices are neutral, not warnings', () => {
+  for (const variant of ['workflow', 'sidecar'] as const) {
+    const markup = renderNotice({ id: variant, variant, text: '[workflow] agent spawned' });
+    assert.match(markup, new RegExp(`data-notice-variant="${variant}"`));
+    assert.doesNotMatch(markup, /text-warn|border-warn|text-danger/);
+  }
+});
+
+test('a one-line notice keeps its copy action on the same row, revealed on hover or focus', () => {
+  const markup = renderNotice({ id: 'workflow', variant: 'workflow', text: 'Collector done' });
+  assert.match(markup, /group\/notice/);
+  assert.match(markup, /group-hover\/notice:opacity-100[^"]*focus-within:opacity-100/);
+  assert.doesNotMatch(markup, /conversation-message-footer[^"]*mt-2/);
 });

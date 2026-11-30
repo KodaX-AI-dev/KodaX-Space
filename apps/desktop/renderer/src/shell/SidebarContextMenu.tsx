@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Portal } from '../components/Portal.js';
 import { clampSidebarContextMenuPosition } from './sidebarContextMenuModel.js';
+import { isSurfaceInteractive } from '../lib/surfaceVisibility.js';
 
 export interface SidebarContextMenuItem {
   readonly id: string;
@@ -32,6 +33,7 @@ export function SidebarContextMenu({
   testId,
 }: SidebarContextMenuProps): JSX.Element {
   const ref = useRef<HTMLDivElement | null>(null);
+  const returnFocusTarget = useRef(typeof document === 'undefined' ? null : document.activeElement);
   const [measuredHeight, setMeasuredHeight] = useState(estimatedHeight);
   const viewportWidth = typeof window !== 'undefined' ? window.innerWidth : 1280;
   const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
@@ -49,7 +51,8 @@ export function SidebarContextMenu({
   );
 
   useLayoutEffect(() => {
-    const height = ref.current?.getBoundingClientRect().height;
+    // Anchor against the final layout size, independent of the arrival scale.
+    const height = ref.current?.offsetHeight;
     if (height !== undefined && height > 0 && Math.abs(height - measuredHeight) > 0.5) {
       setMeasuredHeight(height);
     }
@@ -64,9 +67,12 @@ export function SidebarContextMenu({
     }
 
     function onKeyDown(event: KeyboardEvent): void {
+      if (!isSurfaceInteractive(menu)) return;
       if (event.key === 'Escape') {
         event.preventDefault();
         onClose();
+        const target = returnFocusTarget.current;
+        if (target instanceof HTMLElement && target.isConnected) target.focus();
         return;
       }
       if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -96,7 +102,7 @@ export function SidebarContextMenu({
     <Portal>
       <div
         ref={ref}
-        className="fixed z-[100] overflow-hidden rounded-xl border border-border-default/80 bg-surface-4 p-1.5 text-[13px] leading-5 text-fg-primary shadow-2xl"
+        className="workspace-menu fixed z-[100] overflow-hidden rounded-xl border border-border-default/80 bg-surface-4 p-1.5 text-[13px] leading-5 text-fg-primary shadow-2xl"
         style={{ left: position.left, top: position.top, width }}
         role="menu"
         aria-label={ariaLabel}

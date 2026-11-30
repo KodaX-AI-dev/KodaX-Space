@@ -16,9 +16,14 @@ const projectSchema = z.object({
   lastUsedAt: z.number().int().nonnegative(),
   /** F043 v0.1.8: 归档项目默认在 LeftSidebar 隐藏；未设字段 = 未归档 */
   archived: z.boolean().optional(),
+  /** F149: 置顶项目在置顶区内的位置（0 = 最上）；缺省 = 未置顶。project.list 从 projects.json 的 pinned 派生。 */
+  pinnedIndex: z.number().int().nonnegative().optional(),
 });
 
 export type Project = z.infer<typeof projectSchema>;
+
+/** F149: 完整的项目主列表顺序；上限只挡畸形输入（与 main 端 projects.json 一致）。*/
+const projectOrderSchema = z.array(z.string().min(1).max(4096)).max(4096);
 
 // ---- project.list ----
 export const projectListChannel = {
@@ -27,7 +32,27 @@ export const projectListChannel = {
   input: z.undefined(),
   output: z.object({
     projects: z.array(projectSchema),
+    /** projects.json 中已保存的主列表顺序；空 = 尚未保存（projects 仍按补齐后的顺序返回）。 */
+    order: projectOrderSchema,
   }),
+} as const;
+
+// ---- project.order.set ----
+//
+// 持久化用户拖排的项目顺序到 projects.json，dev 与打包版共享同一顺序。
+export const projectOrderSetChannel = {
+  name: 'project.order.set',
+  direction: 'invoke',
+  input: z.object({ order: projectOrderSchema }),
+  output: z.object({}),
+} as const;
+
+/** F149: 替换置顶项目列表（canon 路径，置顶区顺序）；与 project.order.set 对称。 */
+export const projectPinnedSetChannel = {
+  name: 'project.pinned.set',
+  direction: 'invoke',
+  input: z.object({ pinned: projectOrderSchema }),
+  output: z.object({}),
 } as const;
 
 // ---- project.openDialog ----
@@ -175,10 +200,10 @@ export const projectGitDiffChannel = {
 // SuggestionsDisplay 等价)。
 //
 // 实现策略 (main 端):
-//   - 启动期 lazy 扫: 每个 project 第一次查询时 walk projectRoot 收集相对路径,filter
-//     掉 node_modules / .git / dist / build 等 (heuristics + .gitignore basic patterns)。
-//     结果存 module-level cache + 30s TTL,后续命中 cache 立即返回。
-//   - 单次扫上限 50_000 文件 (大 monorepo 防内存炸),超出截断。
+//   - 启动期 lazy 扫: 每个 project 第一次查询时 walk projectRoot 收集相对路径,按项目根
+//     .gitignore 过滤,内置只跳依赖/版本库/缓存目录 (node_modules / .git / __pycache__ 等);
+//     隐藏目录照常收录。结果存 module-level cache + 30s TTL,后续命中 cache 立即返回。
+//   - 单次扫上限 50_000 文件 (大 monorepo 防内存炸),超出截断并返回 truncated=true。
 //   - query 是简单 substring (case-insensitive)。subsequence/fuzzy 后续优化。
 //
 // **不返回内容**: 只回相对路径 (raw string)。文件读还是走 files.read。
@@ -192,11 +217,15 @@ export const projectFileSearchChannel = {
     query: z.string().max(512),
     /** 默认 30 条,popover 显示足够 */
     limit: z.number().int().positive().max(100).optional(),
+    /** 点击链接定位刚生成的文件时用：跳过 cache 重扫,不套 .gitignore,结果不写 cache */
+    locate: z.boolean().optional(),
+    /** `@` 补全同时列文件夹（结尾带 `/`）；定位与文件面板只要文件，不传 */
+    includeDirectories: z.boolean().optional(),
   }),
   output: z.object({
-    /** posix 风格相对路径,如 'src/foo/bar.ts' */
+    /** posix 风格相对路径,如 'src/foo/bar.ts';文件夹结尾带 '/',如 'src/foo/' */
     paths: z.array(z.string().min(1).max(2048)).max(100),
-    /** 是否截断 — true 表示还有更多匹配未返回,UI 显示"+N more" hint */
+    /** 是否截断 — true 表示还有更多匹配未返回,或遍历撞到文件数上限 */
     truncated: z.boolean(),
   }),
 } as const;
@@ -312,14 +341,7 @@ export const projectGitFileDiffChannel = {
     isBinary: z.boolean().optional(),
     /** available=false 时给前端精准文案的 hint。 */
     reason: z
-      .enum([
-        'ok',
-        'file-too-large',
-        'is-binary',
-        'not-a-git-repo',
-        'no-such-file',
-        'git-error',
-      ])
+      .enum(['ok', 'file-too-large', 'is-binary', 'not-a-git-repo', 'no-such-file', 'git-error'])
       .optional(),
   }),
 } as const;

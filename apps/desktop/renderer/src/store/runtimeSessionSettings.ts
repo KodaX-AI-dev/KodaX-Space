@@ -5,6 +5,7 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 
 import { sdkEffortToReasoningMode } from '../shell/effortLadder.js';
+import { sessionMatchesScope } from '../lib/sessionScope.js';
 
 /**
  * Apply daemon-owned settings to the renderer's session projection.
@@ -16,11 +17,12 @@ import { sdkEffortToReasoningMode } from '../shell/effortLadder.js';
 export function mergeRuntimeSettingsIntoSessions(
   sessions: readonly SessionMeta[],
   projection: SpaceSessionLiveProjectionT,
+  previous?: SpaceSessionLiveProjectionT,
 ): readonly SessionMeta[] {
   const settings = projection.settings?.value;
   if (!settings) return sessions;
   return sessions.map((session) => {
-    if (session.sessionId !== projection.sessionId || session.surface !== 'code') return session;
+    if (session.sessionId !== projection.sessionId) return session;
     const effortMode = settings.effort ? sdkEffortToReasoningMode(settings.effort) : null;
     const legacyMode = settings.reasoningMode
       ? sdkEffortToReasoningMode(settings.reasoningMode)
@@ -38,10 +40,12 @@ export function mergeRuntimeSettingsIntoSessions(
     };
     if (settings.model) {
       next.model = settings.model;
-    } else if (settings.provider && settings.provider !== session.provider) {
-      // An omitted model is not a request to erase the effective model on an
-      // unrelated partial settings update. Only discard the previous model
-      // when the provider itself changed, so the new provider default can win.
+    } else if (
+      previous?.settings?.value.model !== undefined ||
+      (settings.provider && settings.provider !== session.provider)
+    ) {
+      // Preserve a pending create-time selection until Host settings confirm it.
+      // Once confirmed, a later absent model is an authoritative clear.
       delete next.model;
     }
     return next;
@@ -58,29 +62,83 @@ export function mergeRuntimeSettingsIntoSessions(
 export function mergeRuntimeActivityIntoSessions(
   sessions: readonly SessionMeta[],
   profile: SpaceRuntimeProfileProjectionT | null,
+  previousSessions: readonly SessionMeta[] = [],
 ): readonly SessionMeta[] {
-  if (!profile || profile.sessions.length === 0 || sessions.length === 0) return sessions;
+  if (sessions.length === 0) return sessions;
 
   const runtimeBySessionId = new Map(
-    profile.sessions.map((session) => [session.sessionId, session] as const),
+    profile?.sessions.map((session) => [session.sessionId, session] as const),
+  );
+  const activityBySessionId = new Map(
+    profile?.sessionActivity?.map((activity) => [activity.sessionId, activity.lastActivityAt]),
+  );
+  const previousBySessionId = new Map(
+    previousSessions.map((session) => [session.sessionId, session]),
   );
   let changed = false;
   const merged = sessions.map((session) => {
-    if ((session.surface ?? 'code') !== 'code') return session;
-    const runtimeSession = runtimeBySessionId.get(session.sessionId);
-    if (!runtimeSession) return session;
-
-    const createdAt = session.createdAt > 0 ? session.createdAt : runtimeSession.createdAt;
-    const lastActivityAt = Math.max(
-      createdAt,
-      session.lastActivityAt,
-      runtimeSession.lastActivityAt,
+    const candidate = previousBySessionId.get(session.sessionId);
+    const previous =
+      candidate &&
+      sessionMatchesScope(candidate, {
+        projectRoot: session.projectRoot,
+        surface: session.surface,
+      })
+        ? candidate
+        : undefined;
+    const next = mergeSessionActivity(
+      session,
+      runtimeBySessionId.get(session.sessionId),
+      previous,
+      activityBySessionId.get(session.sessionId) ?? 0,
     );
-    if (createdAt === session.createdAt && lastActivityAt === session.lastActivityAt) {
-      return session;
-    }
-    changed = true;
-    return { ...session, createdAt, lastActivityAt };
+    changed ||= next !== session;
+    return next;
   });
   return changed ? merged : sessions;
+}
+
+function mergeSessionActivity(
+  session: SessionMeta,
+  runtimeSession: SpaceRuntimeProfileProjectionT['sessions'][number] | undefined,
+  previous: SessionMeta | undefined,
+  runtimeActivityAt: number,
+): SessionMeta {
+  const messageTimes = [
+    session.lastMessageAt,
+    runtimeSession?.lastMessageAt,
+    previous?.lastMessageAt,
+  ].filter((time): time is number => time !== undefined);
+  const lastMessageAt = messageTimes.length > 0 ? Math.max(...messageTimes) : undefined;
+  const localInputTimes = [session.lastLocalInputAt, previous?.lastLocalInputAt].filter(
+    (time): time is number => time !== undefined,
+  );
+  const lastLocalInputAt = localInputTimes.length > 0 ? Math.max(...localInputTimes) : undefined;
+  const createdAt = session.createdAt > 0 ? session.createdAt : (runtimeSession?.createdAt ?? 0);
+  const lastActivityAt =
+    lastMessageAt !== undefined
+      ? Math.max(lastMessageAt, lastLocalInputAt ?? 0)
+      : Math.max(
+          createdAt,
+          session.lastActivityAt,
+          runtimeSession?.lastActivityAt ?? 0,
+          runtimeActivityAt,
+          previous?.lastActivityAt ?? 0,
+          lastLocalInputAt ?? 0,
+        );
+  if (
+    createdAt === session.createdAt &&
+    lastActivityAt === session.lastActivityAt &&
+    lastMessageAt === session.lastMessageAt &&
+    lastLocalInputAt === session.lastLocalInputAt
+  ) {
+    return session;
+  }
+  return {
+    ...session,
+    createdAt,
+    lastActivityAt,
+    ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
+    ...(lastLocalInputAt !== undefined ? { lastLocalInputAt } : {}),
+  };
 }

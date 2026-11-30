@@ -24,13 +24,13 @@ test('Partner agent profile steers knowledge work without leaving managed task h
   assert.match(profile.instructions, /evidence-first/);
   assert.match(profile.instructions, /artifact/);
   assert.match(profile.instructions, /checkpointed workspace-file tools/);
-  assert.match(profile.instructions, /lightweight working agent/);
+  assert.match(profile.instructions, /selected permission mode/);
   assert.match(profile.instructions, /small task-local helper tools/);
   assert.match(profile.instructions, /run_partner_helper/);
   assert.match(profile.instructions, /Partner run output workspace/);
   assert.match(profile.instructions, /Partner KB tools/);
-  assert.match(profile.instructions, /heavy execution/);
-  assert.match(profile.instructions, /unrestricted shell/);
+  assert.match(profile.instructions, /approvals/);
+  assert.match(profile.instructions, /including shell, file writes and child agents/);
   assert.equal(profile.verification.rubricFamily, 'partner-research');
   assert.ok(profile.verification.requiredChecks?.includes('source-faithfulness'));
 });
@@ -110,11 +110,12 @@ test('Partner prompt overlay includes selected sources', () => {
   assert.match(overlay, /README\.md/);
 });
 
-test('SDK buildSystemPromptSnapshot includes Partner runtime context as prompt-overlay section', async () => {
+test('SDK managed Worker context includes Partner runtime context as prompt-overlay section', async () => {
   _clearPartnerSpaceToolPoliciesForTesting();
   const sdk = await import('@kodax-ai/kodax/coding');
   const overlay = buildPartnerPromptOverlay();
-  const snapshot = await sdk.buildSystemPromptSnapshot(
+  // beta.12 removed buildSystemPromptSnapshot; the managed Worker reads these capability sections.
+  const sections = await sdk.buildCapabilityContextSections(
     {
       provider: 'mock',
       context: {
@@ -125,9 +126,10 @@ test('SDK buildSystemPromptSnapshot includes Partner runtime context as prompt-o
     },
     false,
   );
-  const section = snapshot.sections.find((s) => s.id === 'prompt-overlay');
+  const section = sections.find((s) => s.id === 'prompt-overlay');
   assert.ok(section, 'prompt-overlay section should be present');
   assert.equal(section?.content, overlay);
-  assert.match(snapshot.rendered, /KodaX Space Partner run context/);
-  assert.doesNotMatch(snapshot.rendered, /KodaX Space Partner surface profile/);
+  const rendered = sdk.renderPromptSections(sections);
+  assert.match(rendered, /KodaX Space Partner run context/);
+  assert.doesNotMatch(rendered, /KodaX Space Partner surface profile/);
 });

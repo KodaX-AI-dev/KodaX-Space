@@ -37,6 +37,7 @@ import {
 } from '../../../lib/openPath.js';
 import { useAppStore } from '../../../store/appStore.js';
 import { useI18n } from '../../../i18n/I18nProvider.js';
+import { useProductBodyPreview } from './ProductItemBody.js';
 import {
   parsePartnerDeliveryUri,
   projectPartnerConnectorResource,
@@ -317,6 +318,34 @@ export function markdownUrlTransform(url: string): string {
       : defaultUrlTransform(url);
 }
 
+type MarkdownImageProps = ComponentPropsWithoutRef<'img'> & { readonly node?: unknown };
+
+// Sizes of images already shown, by source. A row that mounts again (transcript windowing) reserves
+// the image's box before it decodes, instead of growing under the reader once it does.
+const IMAGE_SIZE_CAP = 500;
+const imageSizes = new Map<string, { readonly width: number; readonly height: number }>();
+
+function MarkdownImage({ node, src, ...props }: MarkdownImageProps): JSX.Element {
+  void node;
+  const size = typeof src === 'string' ? imageSizes.get(src) : undefined;
+  return (
+    <img
+      {...props}
+      {...size}
+      src={src}
+      className="h-auto max-w-full"
+      onLoad={(event) => {
+        const { naturalWidth: width, naturalHeight: height } = event.currentTarget;
+        if (typeof src !== 'string' || width === 0 || height === 0) return;
+        imageSizes.delete(src);
+        imageSizes.set(src, { width, height });
+        const oldest = imageSizes.keys().next().value;
+        if (imageSizes.size > IMAGE_SIZE_CAP && oldest !== undefined) imageSizes.delete(oldest);
+      }}
+    />
+  );
+}
+
 type MarkdownCodeProps = ComponentPropsWithoutRef<'code'> & { readonly node?: unknown };
 
 function MarkdownCode({ className, children, node, ...props }: MarkdownCodeProps): JSX.Element {
@@ -365,6 +394,9 @@ function MarkdownCode({ className, children, node, ...props }: MarkdownCodeProps
 
 function MarkdownInner({ content }: MarkdownProps): JSX.Element {
   const { effectiveLocale } = useI18n();
+  const preview = useProductBodyPreview();
+  // A truncated fence or link has no complete target or code block to copy yet.
+  if (preview) return <span className="whitespace-pre-wrap">{content}</span>;
   // OC-19 module-level LRU 命中即返。命中率高=稳定内容反复 render；流式 delta 不会命中。
   const cacheKey = `${effectiveLocale}\0${content}`;
   const cached = lruCache.get(cacheKey);
@@ -394,6 +426,7 @@ function MarkdownInner({ content }: MarkdownProps): JSX.Element {
           // group/codeblock 让 CopyCodeButton 的 hover 作用域限定到本 pre 而非整个消息
           pre: MarkdownPre,
           code: MarkdownCode,
+          img: MarkdownImage,
 
           // ---- 链接 ----
           // Coder 网页链接走系统浏览器；Partner 先解析会话资料/成果，再走右侧网页预览。

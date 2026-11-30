@@ -5,7 +5,11 @@ import { VoiceInputButton } from '../features/voice/VoiceInputButton.js';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, FileText, Folder, Plus, X } from 'lucide-react';
-import { readPendingSessionStops, writePendingSessionStops } from './pendingSessionStop';
+import {
+  readPendingSessionStops,
+  settlePendingSessionStops,
+  writePendingSessionStops,
+} from './pendingSessionStop';
 import {
   MAX_SOURCE_IMAGE_BYTES,
   type ChannelInput,
@@ -16,6 +20,7 @@ import {
   type SessionMeta,
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore, type UserImageAttachment } from '../store/appStore.js';
+import { mergeRestoredDraft } from '../store/composerRestore.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { ChipBar } from './ChipBar.js';
 import { ModelEffortSelector } from './ModelEffortSelector.js';
@@ -25,6 +30,7 @@ import { QueueIndicator } from './QueueIndicator.js';
 import { AttachMenu } from './AttachMenu.js';
 import { PartnerAttachMenu } from './PartnerAttachMenu.js';
 import { AgentPicker } from './AgentPicker.js';
+import { ComposerEditor, type ComposerEditorHandle } from './ComposerEditor.js';
 import { AtPathPopover } from './AtPathPopover.js';
 import { SlashCommandPopover, type SlashPickerItem } from './SlashCommandPopover.js';
 import {
@@ -44,19 +50,26 @@ import {
   clipboardImageFiles,
   createPendingAttachmentGate,
   inlineImageMediaType,
+  type InlineImageMediaType,
   isSupportedInlineImage,
   type PendingAttachmentGate,
 } from './attachmentFiles.js';
 import { useActivityState } from './ActivitySpinner.js';
-import { AgentModeSelector } from './AgentModeSelector.js';
+import { ExecutionFactsIndicator } from './ExecutionFactsIndicator.js';
+import { AgentModeSelector, PartnerWorkModeIndicator } from './AgentModeSelector.js';
 // Retired StashNotice; file changes now live in RightSidebar.ChangesSection.
 import { RetryBanner } from './RetryBanner.js';
 import { AskUserDockBar } from '../features/ask-user/AskUserInline.js';
 import { NotificationsSurface } from './NotificationsSurface.js';
+import { ComposerNotice } from './ComposerNotice.js';
 import { pushToast } from '../store/toastStore.js';
 import { sessionMatchesScope } from '../lib/sessionScope.js';
 import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
-import { collectAbsoluteAttachmentPaths, compactPathForDisplay } from '../lib/fileReferences.js';
+import {
+  collectAbsoluteAttachmentPaths,
+  compactPathForDisplay,
+  projectFileReference,
+} from '../lib/fileReferences.js';
 import { KodaXDogMascot } from '../components/KodaXDogMascot.js';
 import { KodaXDogSpriteMascot } from '../components/KodaXDogSpriteMascot.js';
 import { FileNameText } from '../components/FileNameText.js';
@@ -116,6 +129,12 @@ const SLASH_ARGS_MAX = 20;
 
 const EMPTY_INPUT_HISTORY: readonly string[] = [];
 
+import {
+  commandHistoryTurnSelector,
+  performHistoryTurnAction,
+  usesProductHistoryActions,
+} from '../lib/historyTurnAction.js';
+
 type QueueMode = 'interrupt' | 'after-turn';
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -135,6 +154,8 @@ export function rejectedSessionSendText(result: RejectedSessionSend, t: Translat
       return t('bottom.sendRejected.interruptWindowClosed');
     case 'session_data_changed':
       return t('bottom.sendRejected.sessionDataChanged');
+    case 'session_recovering':
+      return t('message.sessionRecovering');
     case 'session_history_unavailable':
       return t('bottom.sendRejected.sessionHistoryUnavailable');
     case 'cancelled_before_admission':
@@ -489,11 +510,26 @@ function workflowPendingMessage(
 // remounts; resetting on app restart is fine (warm again next run).
 const prewarmedProjects = new Set<string>();
 function maybePrewarmRepoIntel(value: string, projectRoot: string | null): void {
-  if (!projectRoot || value.length === 0 || prewarmedProjects.has(projectRoot)) return;
+  const { currentSessionId, runtimeConnection } = useAppStore.getState();
+  const key = JSON.stringify([projectRoot, currentSessionId, runtimeConnection.runtimeId]);
+  if (!projectRoot || !currentSessionId || value.length === 0 || prewarmedProjects.has(key)) return;
   if (!window.kodaxSpace) return;
-  prewarmedProjects.add(projectRoot); // optimistic — never retry-spam per keystroke
+  prewarmedProjects.add(key); // one attempt per Host/Session, never retry per keystroke
+  if (prewarmedProjects.size > 128)
+    prewarmedProjects.delete(prewarmedProjects.values().next().value!);
   // Fire-and-forget: must never disrupt typing, so swallow everything.
-  void window.kodaxSpace.invoke('repointel.prewarm', { projectRoot }).catch(() => {});
+  void window.kodaxSpace
+    .invoke('repointel.prewarm', { projectRoot, sessionId: currentSessionId })
+    .then((result) => {
+      if (result.ok && result.data.started)
+        useAppStore
+          .getState()
+          .invalidateRepoIntelStatus(
+            currentSessionId,
+            result.data.runtimeId ?? runtimeConnection.runtimeId,
+          );
+    })
+    .catch(() => {});
 }
 
 export function BottomBar(): JSX.Element {
@@ -561,6 +597,10 @@ export function BottomBar(): JSX.Element {
     return () => window.removeEventListener(NEW_CONVERSATION_EVENT, invalidateVoiceDraft);
   }, [invalidateVoiceDraft]);
   const [busy, setBusy] = useState(false);
+  const [workModeBusy, setWorkModeBusy, workModeBusyRef] = useTrackedState(false);
+  const creatingSessionRef = useRef<{ scope: string; promise: Promise<string | null> } | undefined>(
+    undefined,
+  );
   const [busySlashName, setBusySlashName] = useState<string | null>(null);
   const [isAttaching, setIsAttaching] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -579,10 +619,29 @@ export function BottomBar(): JSX.Element {
   const pendingStop = sessionPendingStops.find(
     (request) => request.runId === currentRuntimeStopRunId,
   );
+  const liveTerminalRunId = useAppStore((s) =>
+    currentSessionId
+      ? s.liveProjectionBySession[currentSessionId]?.lastTerminalRun?.runId
+      : undefined,
+  );
+  const profileTerminalRunId = useAppStore((s) =>
+    currentSessionId
+      ? s.runtimeProfile?.sessions.find((session) => session.sessionId === currentSessionId)
+          ?.lastTerminalRun?.runId
+      : undefined,
+  );
+  useEffect(() => {
+    if (!currentSessionId) return;
+    const terminalRunIds = [liveTerminalRunId, profileTerminalRunId].filter(
+      (runId): runId is string => runId !== undefined,
+    );
+    const records = settlePendingSessionStops(localStorage, currentSessionId, terminalRunIds);
+    if (records) setPendingStops(records);
+  }, [currentSessionId, liveTerminalRunId, profileTerminalRunId, pendingStops]);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Paste/drop warnings are local to the composer.
   const [imageErr, setImageErr] = useState<string | null>(null);
-  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const textareaRef = useRef<ComposerEditorHandle | null>(null);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const draftRef = useRef<string>('');
   const [caret, setCaret] = useState(0);
@@ -622,6 +681,7 @@ export function BottomBar(): JSX.Element {
           'button',
           'input',
           'textarea',
+          '[contenteditable]',
           'select',
           'a',
           '[role="button"]',
@@ -670,29 +730,6 @@ export function BottomBar(): JSX.Element {
     [setPrompt],
   );
 
-  const maxHeightRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    const ta = textareaRef.current;
-    if (!ta) return;
-    if (maxHeightRef.current === null) {
-      const cs = window.getComputedStyle(ta);
-      let lh = parseFloat(cs.lineHeight);
-      if (!Number.isFinite(lh)) {
-        const fs = parseFloat(cs.fontSize) || 14;
-        lh = fs * 1.4;
-      }
-      const padTop = parseFloat(cs.paddingTop) || 0;
-      const padBottom = parseFloat(cs.paddingBottom) || 0;
-      maxHeightRef.current = Math.round(lh * 12 + padTop + padBottom);
-    }
-    ta.style.height = 'auto';
-    const next = Math.min(ta.scrollHeight, maxHeightRef.current);
-
-    ta.style.height = `${next}px`;
-    ta.style.overflowY = ta.scrollHeight > maxHeightRef.current ? 'auto' : 'hidden';
-  }, [prompt]);
-
   useEffect(() => {
     const onFocus = (): void => focusComposerSoon();
     window.addEventListener('kodax-space.focus-textarea', onFocus);
@@ -736,6 +773,26 @@ export function BottomBar(): JSX.Element {
     return () => window.removeEventListener('kodax-space.compose-prefill', onPrefill);
   }, [setPrompt, invalidateVoiceDraft]);
 
+  // A queued input taken back returns here; it waits in the store while another session is open.
+  const pendingRestore = useAppStore((s) =>
+    currentSessionId ? s.composerRestoreBySession[currentSessionId] : undefined,
+  );
+  useEffect(() => {
+    if (!currentSessionId || pendingRestore === undefined) return;
+    const restored = useAppStore.getState().consumeComposerRestore(currentSessionId);
+    if (restored === undefined) return;
+    const next = mergeRestoredDraft(promptRef.current, restored);
+    setPrompt(next);
+    draftRef.current = next;
+    requestAnimationFrame(() => {
+      const ta = textareaRef.current;
+      if (!ta) return;
+      ta.focus();
+      ta.setSelectionRange(next.length, next.length);
+      setCaret(next.length);
+    });
+  }, [currentSessionId, pendingRestore, promptRef, setPrompt]);
+
   useEffect(() => {
     return registerInsertReceiver((text) => {
       const safe = text.length > 4096 ? text.slice(0, 4096) : text;
@@ -744,6 +801,19 @@ export function BottomBar(): JSX.Element {
   }, [insertAtCaret]);
 
   async function ensureSession(): Promise<string | null> {
+    const scope = `${currentSurface}:${currentProjectPath}:${useAppStore.getState().currentSessionId}`;
+    if (creatingSessionRef.current?.scope === scope) return creatingSessionRef.current.promise;
+    const promise = createComposerSession();
+    creatingSessionRef.current = { scope, promise };
+    try {
+      return await promise;
+    } finally {
+      if (creatingSessionRef.current?.promise === promise) creatingSessionRef.current = undefined;
+    }
+  }
+
+  async function createComposerSession(): Promise<string | null> {
+    let currentSessionId = useAppStore.getState().currentSessionId;
     if (currentSessionId) {
       const activeSession = useAppStore
         .getState()
@@ -759,6 +829,7 @@ export function BottomBar(): JSX.Element {
         return currentSessionId;
       }
       setCurrentSession(null);
+      currentSessionId = null;
     }
     if (!window.kodaxSpace) return null;
     if (!currentProjectPath) {
@@ -831,6 +902,7 @@ export function BottomBar(): JSX.Element {
       const latest = useAppStore.getState();
       const latestSurface = useSurfaceStore.getState().currentSurface;
       const shouldActivate =
+        latest.currentSessionId === currentSessionId &&
         shouldActivateSessionForCurrentScope(stub, {
           currentProjectPath: latest.currentProjectPath,
           currentSurface: latestSurface,
@@ -849,6 +921,8 @@ export function BottomBar(): JSX.Element {
               connectorSnapshots: data.partnerConnectors ?? [],
             })));
       if (shouldActivate) {
+        if (currentSurface === 'code')
+          useAppStore.setState({ welcomeDraftSessionId: stub.sessionId });
         setCurrentSession(stub.sessionId);
       }
       setPendingProviderId(null);
@@ -871,7 +945,7 @@ export function BottomBar(): JSX.Element {
         })
         .catch(() => {});
       // A changed Partner draft must not send with an earlier expert or clear the new draft.
-      if (currentSurface === 'partner' && expertDraft && !shouldActivate) return null;
+      if (!shouldActivate) return null;
       return stub.sessionId;
     };
 
@@ -923,7 +997,7 @@ export function BottomBar(): JSX.Element {
     setImageErr(null);
 
     // Validate before creating a session for pasted or dropped images.
-    const accepted: Array<{ file: File; mediaType: PendingImage['mediaType'] }> = [];
+    const accepted: Array<{ file: File; mediaType: InlineImageMediaType }> = [];
     for (const b of blobs) {
       const mediaType = inlineImageMediaType(b);
       if (!mediaType) {
@@ -1179,7 +1253,7 @@ export function BottomBar(): JSX.Element {
     startAttachmentOperation(() => attachLocalFiles(files, 'drag-drop'));
   }
 
-  const activeSlash = getActiveSlashCompletion(prompt, caret);
+  const activeSlash = caret < 0 ? null : getActiveSlashCompletion(prompt, caret);
   const slashDismissed =
     activeSlash !== null &&
     dismissedSlash !== null &&
@@ -1212,7 +1286,7 @@ export function BottomBar(): JSX.Element {
     try {
       if (immediateEcho) {
         const echoPersisted = appendUserMessage(sessionId, commandEcho);
-        // The compact preflight reads this same Session; wait until its echo releases the writer.
+        // Persist the command receipt before compaction can change the visible session window.
         if (name === 'compact') await echoPersisted;
       }
       if (optimisticWorkflow) {
@@ -1222,6 +1296,7 @@ export function BottomBar(): JSX.Element {
         'slash.exec',
         {
           sessionId,
+          operationId: crypto.randomUUID(),
           name,
           args,
           ...(currentProjectPath ? { expectedProjectRoot: currentProjectPath } : {}),
@@ -1241,12 +1316,21 @@ export function BottomBar(): JSX.Element {
         );
         return false;
       }
-      const { ok, message, echo, clearStream, unknownCommand } = result.data;
+      const { ok, message, echo, clearStream, unknownCommand, marker } = result.data;
+      if (ok && name.toLowerCase() === 'repointel' && args[0]?.toLowerCase() === 'warm')
+        useAppStore
+          .getState()
+          .invalidateRepoIntelStatus(sessionId, useAppStore.getState().runtimeConnection.runtimeId);
       if (unknownCommand) {
         return true;
       }
       if (ok && message?.startsWith('__action__:')) {
         await dispatchSlashAction(sessionId, name, args, message.slice('__action__:'.length));
+        return false;
+      }
+      if (ok && marker) {
+        // The timeline marker states the outcome (A → B, tokens saved); an echo would repeat it.
+        void appendUserMessage(sessionId, message ?? commandEcho, { variant: 'output', marker });
         return false;
       }
       if (echo && message) {
@@ -1359,7 +1443,7 @@ export function BottomBar(): JSX.Element {
         `  cache writes: ${cacheWriteTokens?.toLocaleString() ?? 'not reported'}`,
         `  output tokens: ${outputTokens.toLocaleString()}`,
         `  total: ${totalTokens.toLocaleString()}`,
-        '  (cost estimate requires per-model pricing - v0.1.7+)',
+        `  ${t('bottom.costUnavailable')}`,
       ];
       appendUserMessage(sessionId, lines.join('\n'));
       return;
@@ -1422,6 +1506,7 @@ export function BottomBar(): JSX.Element {
       }
       const traces = events.filter((ev) => ev.kind === 'repointel_trace');
       const result = await invokeComposerIpc('repointel.status', {
+        sessionId,
         projectRoot: state.currentProjectPath ?? undefined,
       });
       if (!result.ok) {
@@ -1608,7 +1693,7 @@ export function BottomBar(): JSX.Element {
       const probeById = new Map(probeResults.map((x) => [x.id, x]));
 
       const lines: string[] = [
-        `[doctor] ${providers.length} provider(s), default = ${r.data.defaultProviderId ?? '(none)'}, keychain = ${r.data.keychainBackend}`,
+        `[doctor] ${providers.length} provider(s), default = ${r.data.defaultProviderId ?? '(none)'}, credential storage = ${r.data.keychainBackend}`,
       ];
       for (const p of providers) {
         const isDefault = p.id === r.data.defaultProviderId ? ' [default]' : '';
@@ -1672,28 +1757,25 @@ export function BottomBar(): JSX.Element {
         appendUserMessage(sessionId, '[extensions] no project / IPC unavailable');
         return;
       }
-      const r = await invokeComposerIpc('mcp.discover', { projectRoot: currentProjectPath });
+      const r = await invokeComposerIpc('runtime.extensionHealth', undefined);
       if (!r.ok) {
-        appendUserMessage(
-          sessionId,
-          `[extensions] discover failed: ${r.error?.message ?? 'unknown'}`,
-        );
+        appendUserMessage(sessionId, `[extensions] Host catalog unavailable: ${r.error.message}`);
         return;
       }
-      const lines = [`[extensions] ${r.data.servers.length} MCP extension/server(s):`];
-      if (r.data.servers.length === 0) lines.push('  none configured');
-      for (const server of r.data.servers.slice(0, 30)) {
-        const target =
-          server.transport === 'http'
-            ? (server.url ?? '(no url)')
-            : [server.command, ...(server.args ?? [])].filter(Boolean).join(' ');
-        lines.push(`  ${server.name}  ${server.source}  ${server.transport}  ${target}`);
-      }
-      if (r.data.servers.length > 30) lines.push(`  ... ${r.data.servers.length - 30} more`);
-      if (r.data.errors.length > 0) {
-        lines.push('Errors:');
-        lines.push(...r.data.errors.slice(0, 8).map((e) => `  ${e.path}: ${e.error}`));
-      }
+      const lines = [
+        `[extensions] shared Host: ${r.data.state}`,
+        ...r.data.extensions.map((entry) => `  ${entry.name}: loaded`),
+        `Skills: ${r.data.builtins.skills}; Artifact tools: ${r.data.builtins.artifacts}`,
+        `Tools: ${r.data.tools.join(', ') || '(none reported)'}`,
+      ];
+      if (r.data.failures.length)
+        lines.push(
+          'Failure history (does not replace current catalog):',
+          ...r.data.failures.map(
+            (failure) =>
+              `  ${failure.occurredAt} ${failure.stage}: ${failure.target}: ${failure.message}`,
+          ),
+        );
       appendUserMessage(sessionId, lines.join('\n'));
       return;
     }
@@ -1834,6 +1916,18 @@ export function BottomBar(): JSX.Element {
       return;
     }
 
+    if (action === 'fork-session' || action === 'rewind-session') {
+      const session = state.sessions.find((candidate) => candidate.sessionId === sessionId);
+      if (session && usesProductHistoryActions(session)) {
+        const operation = action === 'fork-session' ? 'fork' : 'rewind';
+        const selector = commandHistoryTurnSelector(args, operation);
+        if (!selector) {
+          appendUserMessage(sessionId, t('session.turnInvalidIndex'));
+          return;
+        }
+        return performHistoryTurnAction(session, operation, selector, t);
+      }
+    }
     if (action === 'fork-session') {
       if (!window.kodaxSpace) {
         appendUserMessage(sessionId, '[fork] IPC unavailable');
@@ -1867,7 +1961,7 @@ export function BottomBar(): JSX.Element {
       const forkPointTurnIdx = requestedIdx ?? latestTurnIndex;
       const forkPointMessage = messageForSelectorTurn(userMsgs, forkPointTurnIdx);
       const historyBoundary = forkPointMessage?.historyBoundary;
-      if (session.surface === 'code' && historyBoundary === undefined) {
+      if (session.provider !== 'mock' && historyBoundary === undefined) {
         appendUserMessage(
           sessionId,
           '[fork] exact persisted history boundary is not available yet',
@@ -1879,8 +1973,9 @@ export function BottomBar(): JSX.Element {
         { sessionId, forkPointTurnIdx, ...(historyBoundary ? { historyBoundary } : {}) },
         { timeoutMs: null },
       );
-      if (!r.ok) {
-        appendUserMessage(sessionId, `[fork] failed: ${r.error?.message ?? 'unknown'}`);
+      if (!r.ok || 'changed' in r.data) {
+        const message = r.ok ? t('session.turnChanged') : (r.error?.message ?? 'unknown');
+        appendUserMessage(sessionId, `[fork] failed: ${message}`);
         return;
       }
       const childTitle =
@@ -1961,7 +2056,7 @@ export function BottomBar(): JSX.Element {
         userMsgs,
         rewindPastTurnIdx,
       );
-      if (session.surface === 'code' && historyBoundary === undefined) {
+      if (session.provider !== 'mock' && historyBoundary === undefined) {
         appendUserMessage(
           sessionId,
           '[rewind] exact persisted history boundary is not available yet',
@@ -2036,13 +2131,15 @@ export function BottomBar(): JSX.Element {
     promptOverride?: string,
   ): Promise<void> {
     if (!window.kodaxSpace) return;
-    if (busy || attachmentGateRef.current!.isPending()) return;
+    if (busy || workModeBusyRef.current || attachmentGateRef.current!.isPending()) return;
     if (partnerExpertBusy) {
       setErr(t('extensions.expertSaving'));
       return;
     }
     const effectiveQueueMode = queueModeForRuntimePhase(queueMode, currentRuntimePhase);
-    const promptAtSend = promptOverride ?? prompt;
+    // The editor's committed text, not the last rendered draft: Enter can arrive before React
+    // renders a paste.
+    const promptAtSend = promptOverride ?? textareaRef.current?.value ?? prompt;
     const trimmed = promptAtSend.trim();
     const fileRefPrompt = pendingFileReferencePrompt(trimmed, pendingFileRefs);
     const textAndFilePrompt = combinePromptAndFileReferences(trimmed, fileRefPrompt);
@@ -2376,6 +2473,15 @@ export function BottomBar(): JSX.Element {
         ? replaceActiveSlashCompletion(prompt, activeSlash, insertText)
         : { text: insertText, caret: insertText.length };
     setDismissedSlash(null);
+    if ((item.kind === 'slash' || item.kind === 'skill') && textareaRef.current) {
+      textareaRef.current.insertToken(activeSlash?.start ?? 0, activeSlash?.end ?? prompt.length, {
+        kind: item.kind === 'skill' ? 'skill' : 'command',
+        label: item.kind === 'skill' ? item.displayName : `/${item.meta.name}`,
+        value: insertText.trimEnd(),
+        detail: item.kind === 'skill' ? item.meta.path : item.meta.description,
+      });
+      return;
+    }
     setPrompt(replacement.text);
     requestAnimationFrame(() => {
       const ta = textareaRef.current;
@@ -2497,7 +2603,7 @@ export function BottomBar(): JSX.Element {
       });
   }
 
-  function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
+  function onKeyDown(e: React.KeyboardEvent<HTMLDivElement>): void {
     if (e.key === 'Escape' && isStreaming && !compactingSlash && !slashMode && !attachOpen) {
       e.preventDefault();
       handleCancel();
@@ -2519,7 +2625,8 @@ export function BottomBar(): JSX.Element {
     // Let the textarea handle movement between visual lines (including soft wraps). History
     // navigation starts only after the collapsed caret reaches the absolute text boundary.
     if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && inputHistory.length > 0) {
-      const ta = e.currentTarget;
+      const ta = textareaRef.current;
+      if (!ta) return;
       const value = ta.value;
       const direction: InputHistoryDirection = e.key === 'ArrowUp' ? 'up' : 'down';
       const selectionStart = ta.selectionStart ?? 0;
@@ -2559,20 +2666,22 @@ export function BottomBar(): JSX.Element {
   // Send is enabled for text, inline images, or pending file references.
   const canSend =
     !busy &&
+    !workModeBusy &&
     !partnerExpertBusy &&
     !isAttaching &&
     runControls.canSendDuringActivity &&
     !!currentProjectPath &&
     (prompt.trim().length > 0 || pendingImages.length > 0 || pendingFileRefs.length > 0);
-  const sendButtonTitle = canSend
-    ? currentRuntimePhase === 'unknown'
+  const sendButtonTitle =
+    currentRuntimePhase === 'unknown'
       ? t('bottom.sendTitle.afterTurn')
-      : t('bottom.sendTitle.ready')
-    : !currentProjectPath
-      ? t('bottom.openFolderFirst')
-      : busy || isAttaching
-        ? t('bottom.sendTitle.busy')
-        : t('bottom.sendTitle.empty');
+      : canSend
+        ? t('bottom.sendTitle.ready')
+        : !currentProjectPath
+          ? t('bottom.openFolderFirst')
+          : busy || isAttaching
+            ? t('bottom.sendTitle.busy')
+            : t('bottom.sendTitle.empty');
   const placeholderText = !currentProjectPath
     ? t('bottom.placeholder.openFolder')
     : currentSurface === 'partner'
@@ -2585,13 +2694,27 @@ export function BottomBar(): JSX.Element {
 
   return (
     <div
-      className="ix-zone px-3 pt-1 pb-3 flex-shrink-0 space-y-1"
+      className="workspace-composer ix-zone px-5 pt-2 pb-4 flex-shrink-0 space-y-2"
       onDragEnter={onDragEnter}
       onDragOver={onDragOver}
       onDragLeave={onDragLeave}
       onDrop={onDrop}
     >
-      {err && <div className="text-danger text-xs font-mono px-1">{err}</div>}
+      {err && (
+        <ComposerNotice
+          tone="danger"
+          role="alert"
+          onDismiss={() => setErr(null)}
+          dismissLabel={t('notification.dismissAria')}
+        >
+          {err}
+        </ComposerNotice>
+      )}
+      {!err && currentRuntimePhase === 'unknown' && (
+        <ComposerNotice tone="warning" role="status">
+          {t('bottom.runUnconfirmed')}
+        </ComposerNotice>
+      )}
 
       <NotificationsSurface />
 
@@ -2604,7 +2727,7 @@ export function BottomBar(): JSX.Element {
       <div className="relative">
         {mascotMode === 'legacy' && (
           <KodaXDogMascot
-            className="pointer-events-none absolute -top-1 right-4 z-10 h-7 w-[35px] opacity-90 drop-shadow-[0_4px_6px_rgb(0_0_0_/_0.10)]"
+            className="pointer-events-none absolute -top-[27px] right-3 z-10 h-7 w-[35px] opacity-90 drop-shadow-[0_4px_6px_rgb(0_0_0_/_0.10)]"
             inputActive={mascotInputActive}
             working={busy || isAttaching || isStreaming}
           />
@@ -2621,14 +2744,17 @@ export function BottomBar(): JSX.Element {
         <div
           onMouseDownCapture={(e) => focusComposerFromContainer(e.target)}
           className={[
-            'glass lift rounded-2xl border bg-surface-2 px-3 pt-2 pb-2 space-y-1.5 transition-colors',
+            'composer-surface glass lift rounded-xl border bg-surface-2 px-4 pt-3 pb-3 space-y-2 transition-colors',
             currentSurface === 'partner' ? 'partner-composer-panel' : '',
             draggingFiles
               ? 'border-accent/70 bg-accent/5'
               : 'border-border-default focus-within:border-accent/50',
           ].join(' ')}
         >
-          <div data-testid="composer-context-toolbar" className="flex items-center gap-1.5">
+          <div
+            data-testid="composer-context-toolbar"
+            className="composer-context-toolbar flex items-center gap-1.5"
+          >
             <ChipBar />
             {currentSurface === 'partner' && <PartnerConnectorChips />}
             {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
@@ -2707,21 +2833,24 @@ export function BottomBar(): JSX.Element {
           )}
 
           <div className="relative">
-            <textarea
+            <ComposerEditor
+              key={currentProjectPath ?? ''}
               ref={textareaRef}
+              removeLabel={t('bottom.remove')}
+              closeLabel={t('common.close')}
+              copyLabel={t('composer.copyReference')}
+              onCopyReference={(value) => {
+                void navigator.clipboard.writeText(value).then(
+                  () => pushToast(t('composer.referenceCopied'), 'success'),
+                  () => pushToast(t('fileActions.copyFailed'), 'error'),
+                );
+              }}
               value={prompt}
-              onChange={(e) => {
-                setPrompt(e.target.value);
-                setCaret(e.target.selectionStart ?? e.target.value.length);
-                // Best-effort: warm repo-intel during the typing window (once per project).
-                maybePrewarmRepoIntel(e.target.value, currentProjectPath);
+              onChange={(value) => {
+                setPrompt(value);
+                maybePrewarmRepoIntel(value, currentProjectPath);
               }}
-              onSelect={(e) => {
-                setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0);
-              }}
-              onClick={(e) => {
-                setCaret((e.target as HTMLTextAreaElement).selectionStart ?? 0);
-              }}
+              onSelectionChange={setCaret}
               onKeyDown={(e) => {
                 if (slashKeyHandlerRef.current) {
                   const consumed = slashKeyHandlerRef.current(e.nativeEvent);
@@ -2738,7 +2867,7 @@ export function BottomBar(): JSX.Element {
                 onKeyDown(e);
                 requestAnimationFrame(() => {
                   const ta = textareaRef.current;
-                  if (ta) setCaret(ta.selectionStart ?? 0);
+                  if (ta) setCaret(ta.selectionStart === ta.selectionEnd ? ta.selectionStart : -1);
                 });
               }}
               onPaste={(e) => {
@@ -2758,13 +2887,8 @@ export function BottomBar(): JSX.Element {
                 e.preventDefault();
                 startAttachmentOperation(attachNativeClipboardImage);
               }}
-              aria-disabled={composerReadOnly}
               readOnly={composerReadOnly}
-              rows={2}
               placeholder={placeholderText}
-              className={`w-full bg-transparent text-sm text-fg-primary placeholder-fg-muted resize-none focus:outline-none px-0.5 py-1 pr-28 ${
-                composerReadOnly ? 'opacity-70 cursor-wait' : ''
-              }`}
             />
             <div className="absolute right-1 bottom-1 pointer-events-auto flex items-center gap-2">
               <QueueIndicator />
@@ -2784,19 +2908,18 @@ export function BottomBar(): JSX.Element {
                 caret={caret}
                 projectRoot={currentProjectPath}
                 onAccept={(replacement, tokenStart, tokenEnd) => {
-                  const next = prompt.slice(0, tokenStart) + replacement + prompt.slice(tokenEnd);
-                  setPrompt(next);
-                  const newCaret = tokenStart + replacement.length;
-                  requestAnimationFrame(() => {
-                    const live = textareaRef.current;
-                    if (!live) return;
-                    live.focus();
-                    try {
-                      live.setSelectionRange(newCaret, newCaret);
-                    } catch {
-                      /* ignore */
-                    }
-                    setCaret(newCaret);
+                  // Folder candidates end with `/`; the slash stays on the wire so history knows.
+                  const folder = replacement.endsWith('/');
+                  const relative = folder ? replacement.slice(0, -1) : replacement;
+                  textareaRef.current?.insertToken(tokenStart, tokenEnd, {
+                    kind: folder ? 'folder' : 'file',
+                    label: relative.split('/').at(-1) ?? relative,
+                    detail: `${currentProjectPath}/${relative}`,
+                    value: projectFileReference(
+                      currentProjectPath ?? '',
+                      replacement,
+                      window.kodaxSpace?.platform ?? 'win32',
+                    ),
                   });
                 }}
                 registerKeyHandler={(h) => {
@@ -2837,7 +2960,7 @@ export function BottomBar(): JSX.Element {
                   type="button"
                   data-testid="composer-attach-menu-trigger"
                   onClick={() => setAttachOpen((v) => !v)}
-                  className="flex h-6 w-6 items-center justify-center rounded-md text-fg-muted hover:bg-hover-bg hover:text-fg-primary"
+                  className="flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted hover:bg-hover-bg hover:text-fg-primary"
                   title={t('bottom.attachCommands')}
                   aria-label={t('bottom.openAttachMenu')}
                 >
@@ -2854,7 +2977,12 @@ export function BottomBar(): JSX.Element {
                       input.click();
                     }}
                     onAddFolder={() => startAttachmentOperation(attachFolder)}
-                    onInsertText={(text) => setPrompt((p) => (p ? `${p} ${text}` : text))}
+                    onInsertText={(text, token) => {
+                      if (token && textareaRef.current) {
+                        const end = textareaRef.current.value.length;
+                        textareaRef.current.insertToken(end, end, token);
+                      } else setPrompt((p) => (p ? `${p} ${text}` : text));
+                    }}
                     partnerConnectorContent={
                       <PartnerConnectorMenuContent
                         onClose={() => setAttachOpen(false)}
@@ -2876,13 +3004,26 @@ export function BottomBar(): JSX.Element {
                       input.click();
                     }}
                     onAddFolder={() => startAttachmentOperation(attachFolder)}
-                    onInsertText={(text) => setPrompt((p) => (p ? `${p} ${text}` : text))}
+                    onInsertText={(text, token) => {
+                      if (token && textareaRef.current) {
+                        const end = textareaRef.current.value.length;
+                        textareaRef.current.insertToken(end, end, token);
+                      } else setPrompt((p) => (p ? `${p} ${text}` : text));
+                    }}
                   />
                 )}
               </div>
               {currentSurface !== 'partner' && <AgentPicker insertAtCaret={insertAtCaret} />}
               <ModeSelector />
-              {currentSurface !== 'partner' && <AgentModeSelector />}
+              <ExecutionFactsIndicator />
+              {currentSurface === 'partner' && <PartnerWorkModeIndicator />}
+              {currentSurface !== 'partner' && (
+                <AgentModeSelector
+                  ensureSession={ensureSession}
+                  disabled={busy || isAttaching || workModeBusy}
+                  onBusyChange={setWorkModeBusy}
+                />
+              )}
             </div>
             <div
               className={[
@@ -3010,6 +3151,7 @@ export function BottomBar(): JSX.Element {
               )}
             </div>
           </div>
+          <span className="composer-focus-light" aria-hidden="true" />
         </div>
       </div>
     </div>

@@ -165,7 +165,12 @@ test(
     await page.frameLocator('iframe').getByRole('heading', { name: 'Research report' }).waitFor();
     await assertPreviewFillsPanel(page);
     await page.getByRole('button', { name: 'Open outputs', exact: true }).click();
-    await page.frameLocator('iframe').getByRole('heading', { name: 'Research report' }).waitFor();
+    await page.getByRole('tab', { name: 'Task artifacts', exact: true }).waitFor();
+    await page
+      .getByRole('tabpanel')
+      .frameLocator('iframe')
+      .getByRole('heading', { name: 'Research report' })
+      .waitFor();
     await assertPreviewFillsPanel(page);
     assert.deepEqual(errors, []);
   },

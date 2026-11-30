@@ -1,6 +1,6 @@
 // Shell — F011-revised (alpha.1)
 //
-// Claude Desktop 风 layout 总入口，替代旧 App.tsx。
+// F147 continuous workspace shell; business surfaces keep their existing owners.
 //
 //   ┌───────────────────────────────────────────────────────────┐
 //   │                    顶部空白 (drag region)                  │
@@ -20,25 +20,13 @@
 // 不在这里做的：
 //   - IPC 连接 / store 订阅 → 留在各子组件
 //   - popout 业务实现 → 留 popouts/ 子目录
-//   - Permission modal / Settings overlay → 复用旧 App 的实现挂载点
+//   - Permission modal / Settings workspace → Shell 统一托管其挂载点
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import {
-  ArrowLeft,
-  ArrowRight,
-  Check,
-  ChevronDown,
-  Copy,
-  Info,
-  Minus,
-  PawPrint,
-  Square,
-  X,
-} from 'lucide-react';
+import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ArrowLeft, ArrowRight, Check, ChevronDown, Info, PawPrint } from 'lucide-react';
 import type {
   LanguageModeT,
   LicenseStatusT,
-  SpaceCapabilityStatus,
   SpaceVersionOutput,
   SpaceExtensionT,
 } from '@kodax-space/space-ipc-schema';
@@ -46,18 +34,22 @@ import { LeftSidebar } from './LeftSidebar.js';
 import { ResizeHandle } from './ResizeHandle.js';
 import { useSmartPopoutDirector } from '../features/popout-director/useSmartPopoutDirector.js';
 import type {
+  ArtifactFocusRequest,
   FocusArtifactEventDetail,
   OpenFileViewerEventDetail,
 } from '../features/artifact/transientArtifact.js';
 import { Breadcrumb } from './Breadcrumb.js';
 import { CommandToolbar, type PopoutKind } from './CommandToolbar.js';
 import { BottomBar } from './BottomBar.js';
+import { WindowControls } from './WindowControls.js';
 import { ConversationStreamV2 } from './ConversationStreamV2.js';
 import { AskUserDockBar, FOCUS_ASK_USER_EVENT } from '../features/ask-user/AskUserInline.js';
 import { PopoutOverlay } from './popouts/PopoutOverlay.js';
 import { FilesPanel } from './popouts/FilesPanel.js';
 import { PermissionModal } from '../features/permission/PermissionModal.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
+import { OPEN_ARCHIVED_SETTINGS_EVENT } from '../lib/archivedNavigation.js';
+import { SandboxSetupCard } from '../features/settings/SandboxSetupCard.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { VisualQualityToggle } from './VisualQualityToggle.js';
 import { GlassAurora } from './GlassAurora.js';
@@ -65,11 +57,12 @@ import { useSpotlight } from '../lib/useSpotlight.js';
 import { RightSidebar } from './RightSidebar.js';
 import { EnvironmentHub } from './EnvironmentHub.js';
 import { PinnedTaskSummary } from './PinnedTaskSummary.js';
+import { RuntimeStartupStatus } from './RuntimeStartupStatus.js';
+import { RuntimeDiagnostics } from './RuntimeDiagnostics.js';
 import { HelpOverlayController } from './HelpOverlay.js';
 import { CommandPaletteController } from './CommandPalette.js';
 import { ToastContainer } from './ToastContainer.js';
 import { ZoomController } from './ZoomController.js';
-import { UpdateBanner } from '../features/updater/UpdateBanner.js';
 import { useAppStore, clampSidebarWidthPx } from '../store/appStore.js';
 import { pushToast } from '../store/toastStore.js';
 import { useSurfaceStore } from '../store/surface.js';
@@ -104,7 +97,6 @@ import {
   type ExtensionViewSelection,
   type ExtensionViewContext,
 } from '../features/extensions/extensionViewPolicy.js';
-import { AdminAuditPanel } from '../features/partner/AdminAuditPanel.js';
 import {
   consumePartnerDetailOpenRequest,
   partnerDetailRequestForContext,
@@ -114,13 +106,18 @@ import {
   type PartnerDetailWorkspaceContext,
 } from '../features/partner/partnerDetailWorkspace.js';
 import { HandoffInbox } from './HandoffInbox.js';
-import { SettingsModal, type SettingsTab } from '../features/settings/SettingsModal.js';
+import { SettingsModal } from '../features/settings/SettingsModal.js';
+import {
+  legacySettingsTab,
+  type SettingsPageInput,
+} from '../features/settings/settingsNavigation.js';
 import {
   SpaceControlBroker,
   type TaskDockWidthPreset,
 } from '../space-control/SpaceControlBroker.js';
 import { setSpaceLanguage, setSpaceTheme } from '../space-control/semanticActions.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { SPACE_VERSION_REFRESH_EVENT } from '../lib/versionEvents.js';
 import type { MessageKey } from '../i18n/messages.js';
 import { isPopoutKind, SHELL_POPOUT_EVENT, type ShellPopoutRequest } from './popoutControl.js';
 import {
@@ -153,8 +150,8 @@ const RIGHT_SIDEBAR_DEFAULT_MAX_WIDTH = 520;
 const RIGHT_SIDEBAR_DEFAULT_RATIO = 0.3;
 const RIGHT_SIDEBAR_MIN_WIDTH = 180;
 const PARTNER_DETAIL_DEFAULT_WIDTH = 440;
-const SHELL_PANEL_HORIZONTAL_PADDING_PX = 20;
-const SHELL_PANEL_GAP_PX = 10;
+const SHELL_PANEL_HORIZONTAL_PADDING_PX = 0;
+const SHELL_PANEL_GAP_PX = 0;
 const RESIZE_HANDLE_WIDTH_PX = 4;
 const CODER_MIN_CENTER_PX = 520;
 const PARTNER_RIGHT_SIDEBAR_MAX_RATIO = 0.75;
@@ -367,6 +364,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const leftSidebarOpen = useAppStore((s) => s.leftSidebarOpen);
   const rightSidebarOpen = useAppStore((s) => s.rightSidebarOpen);
   const currentSessionIdForPlan = useAppStore((s) => s.currentSessionId);
+  const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const currentProjectPathForPartnerDetail = useAppStore((s) => s.currentProjectPath);
   const { snapshot: extensionCatalog } = useSpaceExtensions();
   const [extensionSelection, setExtensionSelection] = useState<ExtensionViewSelection | null>(null);
@@ -459,8 +457,10 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const [rightSidebarWidthSettling, setRightSidebarWidthSettling] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsTab>('preferences');
+  const settingsNavigationMountedRef = useRef(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsPageInput>('preferences');
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusT | null>(null);
+  const licenseRefreshRequestRef = useRef(0);
   const popoutBoundsRef = useRef<HTMLDivElement | null>(null);
   const rightSidebarWidthSettlingTimerRef = useRef<number | null>(null);
   const rightSidebarWidthPersistTimerRef = useRef<Record<'code' | 'partner', number | null>>({
@@ -471,6 +471,20 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     section: null,
     nonce: 0,
   });
+  const [artifactFocusRequest, setArtifactFocusRequest] = useState<ArtifactFocusRequest | null>(
+    null,
+  );
+  const consumeArtifactFocusRequest = useCallback((request: ArtifactFocusRequest): void => {
+    setArtifactFocusRequest((current) => (current === request ? null : current));
+  }, []);
+  useEffect(() => {
+    setArtifactFocusRequest(null);
+  }, [currentSessionIdForPlan, currentProjectPathForPartnerDetail, currentSurface]);
+  const visibleArtifactFocusRequest =
+    artifactFocusRequest?.sessionId === currentSessionIdForPlan &&
+    artifactFocusRequest.projectRoot === currentProjectPathForPartnerDetail
+      ? artifactFocusRequest
+      : null;
   const [partnerDetailOpenRequest, setPartnerDetailOpenRequest] =
     useState<PartnerDetailOpenRequest | null>(null);
   const partnerDetailOpenRevisionRef = useRef(0);
@@ -609,7 +623,9 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
 
   const refreshLicenseStatus = useCallback((): void => {
     if (!window.kodaxSpace) return;
+    const request = ++licenseRefreshRequestRef.current;
     void window.kodaxSpace.invoke('license.getStatus', {}).then((result) => {
+      if (request !== licenseRefreshRequestRef.current) return;
       if (result.ok) {
         setLicenseStatus(result.data);
         // Mirror into the store so entitlement-gated surfaces (e.g. the Repointel
@@ -624,7 +640,11 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   useEffect(() => {
     refreshLicenseStatus();
     window.addEventListener('kodax-space.license-changed', refreshLicenseStatus);
-    return () => window.removeEventListener('kodax-space.license-changed', refreshLicenseStatus);
+    window.addEventListener(SPACE_VERSION_REFRESH_EVENT, refreshLicenseStatus);
+    return () => {
+      window.removeEventListener('kodax-space.license-changed', refreshLicenseStatus);
+      window.removeEventListener(SPACE_VERSION_REFRESH_EVENT, refreshLicenseStatus);
+    };
   }, [refreshLicenseStatus]);
 
   // P4a: Ctrl+\ toggles focus mode in Coder. Partner avoids this global shortcut
@@ -632,7 +652,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const [fullscreenRead, setFullscreenRead] = useState(false);
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (currentSurface === 'partner') return;
+      if (currentSurface === 'partner' || settingsOpen) return;
       if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key === '\\') {
         e.preventDefault();
         setFullscreenRead((v) => !v);
@@ -640,7 +660,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentSurface]);
+  }, [currentSurface, settingsOpen]);
 
   const preferredLeftSidebarVisible = leftSidebarOpen && !fullscreenRead;
   const preferredRightSidebarVisible = rightSidebarOpen && !fullscreenRead;
@@ -945,13 +965,42 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     [openRightSidebarAtBalancedWidth, openRightSidebarAtDefaultWidth, openRightSidebarAtMaxWidth],
   );
 
-  const openSettingsAt = useCallback((tab: SettingsTab): void => {
-    setSettingsInitialTab(tab);
-    setSettingsOpen(true);
-  }, []);
+  const openSettingsAt = useCallback(
+    (tab: SettingsPageInput): void => {
+      if (!settingsOpen) settingsNavigationMountedRef.current = leftSidebarVisible;
+      setSettingsInitialTab(tab);
+      setSettingsOpen(true);
+    },
+    [leftSidebarVisible, settingsOpen],
+  );
   const openPreferencesSettings = useCallback((): void => {
     openSettingsAt('preferences');
   }, [openSettingsAt]);
+  const openSandboxSettings = useCallback((): void => {
+    openSettingsAt('sandbox');
+  }, [openSettingsAt]);
+  const closeSettings = useCallback((): void => setSettingsOpen(false), []);
+  const navigateWorkspace = useCallback((): void => {
+    closeSettings();
+    closeExtensionView();
+  }, [closeExtensionView, closeSettings]);
+
+  useEffect(() => {
+    closeSettings();
+  }, [currentSessionIdForPlan, currentSurface, closeSettings]);
+
+  useEffect(() => {
+    const openProviders = (): void => openSettingsAt('providers');
+    const openArchived = (): void => openSettingsAt('archived');
+    window.addEventListener('kodax-space.open-provider-settings', openProviders);
+    window.addEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
+    window.addEventListener(NEW_CONVERSATION_EVENT, closeSettings);
+    return () => {
+      window.removeEventListener('kodax-space.open-provider-settings', openProviders);
+      window.removeEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
+      window.removeEventListener(NEW_CONVERSATION_EVENT, closeSettings);
+    };
+  }, [closeSettings, openSettingsAt]);
 
   const showLeftSidebar = useCallback((): void => {
     if (fullscreenRead) setFullscreenRead(false);
@@ -1018,6 +1067,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
 
   useEffect(() => {
     const onTaskDockFocus = (event: Event): void => {
+      setArtifactFocusRequest(null);
       const section = (event as CustomEvent<TaskDockFocusRequest>).detail?.section;
       if (isTaskDockSectionId(section)) {
         setTaskDockFocusRequest((current) => ({ section, nonce: current.nonce + 1 }));
@@ -1088,8 +1138,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     setRightSidebarOpenForCurrentSurface,
   ]);
 
-  // F059c: 对话里点 artifact 卡片 → 若右侧栏关着先打开它（RightSidebar 内部再切到 Artifact
-  // tab + 选中）。否则点了卡片"什么都没发生"。
+  // Retain the target until RightSidebar mounts; a synchronous event cannot reach a closed panel.
   useEffect(() => {
     const openCoderDetail = (): void => {
       openRightSidebarAtBalancedWidth();
@@ -1107,6 +1156,11 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
         });
         return;
       }
+      setArtifactFocusRequest({
+        sessionId: currentSessionIdForPlan,
+        projectRoot: currentProjectPathForPartnerDetail,
+        detail: (event as CustomEvent<FocusArtifactEventDetail>).detail ?? {},
+      });
       openCoderDetail();
     };
     const onOpenFileViewer = (event: Event): void => {
@@ -1117,6 +1171,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
         }
         return;
       }
+      setArtifactFocusRequest(null);
       openCoderDetail();
     };
     window.addEventListener('kodax-space.focus-artifact', onFocusArtifact);
@@ -1125,7 +1180,13 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       window.removeEventListener('kodax-space.focus-artifact', onFocusArtifact);
       window.removeEventListener('kodax-space.open-file-viewer', onOpenFileViewer);
     };
-  }, [currentSessionIdForPlan, currentSurface, openPartnerDetail, openRightSidebarAtBalancedWidth]);
+  }, [
+    currentSessionIdForPlan,
+    currentProjectPathForPartnerDetail,
+    currentSurface,
+    openPartnerDetail,
+    openRightSidebarAtBalancedWidth,
+  ]);
 
   useEffect(() => {
     const onOpenFilesWorkspace = (): void => {
@@ -1205,10 +1266,11 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const setActivePopoutKindInStore = useAppStore((s) => s.setActivePopoutKind);
   const activePopoutKindFromStore = useAppStore((s) => s.activePopoutKind);
   const openFilesInLeftSidebar = useCallback((): void => {
+    closeSettings();
     showLeftSidebar();
     setLeftSidebarMode('files');
     setActivePopoutRaw(null);
-  }, [showLeftSidebar]);
+  }, [closeSettings, showLeftSidebar]);
   useEffect(() => {
     setActivePopoutKindInStore(activePopout);
   }, [activePopout, setActivePopoutKindInStore]);
@@ -1398,13 +1460,14 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     return () => window.removeEventListener(FOCUS_ASK_USER_EVENT, onFocusAskUser);
   }, [rightSidebarWorkspaceMode, setRightSidebarWidthMode]);
   const platformClass = getRendererPlatformClass();
-  const isWindows = platformClass === 'platform-win32';
 
   return (
     <div
       ref={shellRootRef}
       data-space-shell-ready
-      className={`h-screen flex flex-col bg-surface text-fg-primary overflow-hidden relative isolate ${platformClass} ${
+      data-workspace-mode={settingsOpen ? 'settings' : 'conversation'}
+      style={{ '--settings-navigation-width': `${leftWidth}px` } as CSSProperties}
+      className={`space-shell h-screen flex flex-col bg-surface text-fg-primary overflow-hidden relative isolate ${platformClass} ${
         rightSidebarWidthSettling ? 'right-sidebar-width-settling' : ''
       }`}
     >
@@ -1423,8 +1486,14 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
           focusMode={fullscreenRead}
           diagnosticsOpen={diagnosticsOpen}
           onToggleLeftSidebar={toggleLeftSidebar}
-          onToggleRightSidebar={toggleRightSidebar}
-          onToggleFocusMode={() => setFullscreenRead((v) => !v)}
+          onToggleRightSidebar={() => {
+            closeSettings();
+            toggleRightSidebar();
+          }}
+          onToggleFocusMode={() => {
+            closeSettings();
+            setFullscreenRead((v) => !v);
+          }}
           onToggleDiagnostics={() => setDiagnosticsOpen((v) => !v)}
           onOpenSettings={() => openSettingsAt('preferences')}
         />
@@ -1460,11 +1529,13 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
           <VisualQualityToggle />
           <ThemeToggle />
         </div>
-        {isWindows && <WindowsWindowControls />}
+        <WindowControls platformClass={platformClass} />
         {diagnosticsOpen && (
           <RuntimeDiagnostics
             version={version}
-            licenseStatus={licenseStatus}
+            licenseText={
+              licenseStatus ? licenseDiagnosticsText(licenseStatus, t) : t('shell.loading')
+            }
             onClose={closeDiagnostics}
           />
         )}
@@ -1472,11 +1543,18 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
 
       {/* F060: 面板区。Liquid Glass —— 立体感来自光影材质（光向描边 + 光标 specular + 分层柔影），
           不靠运动；模态/命令面板放在面板区之外保持 position:fixed 正常。 */}
-      <div className="flex flex-1 min-h-0 gap-2.5 p-2.5">
-        {leftSidebarVisible && (
-          <>
+      <div className="workspace-layout relative z-10 flex flex-1 min-h-0">
+        {(leftSidebarMode === 'files' ||
+          (settingsOpen ? settingsNavigationMountedRef.current : leftSidebarVisible)) && (
+          <div
+            className="workspace-project-navigation contents"
+            style={settingsOpen || !leftSidebarVisible ? { display: 'none' } : undefined}
+            inert={settingsOpen || !leftSidebarVisible || undefined}
+            aria-hidden={settingsOpen || !leftSidebarVisible || undefined}
+          >
             {leftSidebarMode === 'files' ? (
               <FilesPanel
+                active={!settingsOpen && leftSidebarVisible}
                 width={leftWidth}
                 asSidebar
                 onBack={() => setLeftSidebarMode('navigation')}
@@ -1491,9 +1569,10 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                 pluginsAvailable={enabledExtensions.length > 0}
                 pluginsActive={visibleExtension !== null}
                 onOpenPlugins={() => {
+                  closeSettings();
                   if (enabledExtensions[0]) openExtensionView(enabledExtensions[0]);
                 }}
-                onNavigate={closeExtensionView}
+                onNavigate={navigateWorkspace}
               />
             )}
             <ResizeHandle
@@ -1506,166 +1585,193 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                 setLeftSidebarWidth(clampSidebarWidthPx(px));
               }}
             />
-          </>
-        )}
-
-        {currentSurface === 'partner' ? (
-          // F045: Partner surface 只替换主区（对话区）。LeftSidebar 是全局导航
-          // （项目 / session / SurfaceTabs），两 surface 共用；右侧栏外壳也由 Shell 统一托管。
-          <>
-            {/* Keep the conversation mounted so opening a library never resets its draft. */}
-            <div
-              style={{ display: visibleExtension ? 'none' : 'contents' }}
-              aria-hidden={visibleExtension ? true : undefined}
-            >
-              <PartnerWorkspace
-                leftSidebarOpen={leftSidebarVisible}
-                rightSidebarOpen={rightSidebarVisible}
-                workspaceMode={rightSidebarWorkspaceMode}
-                onToggleLeftSidebar={toggleLeftSidebar}
-                onToggleRightSidebar={toggleRightSidebar}
-                onOpenDetail={openPartnerDetail}
-              />
-            </div>
-            {visibleExtension && (
-              <PartnerExtensionView
-                key={`${visibleExtension.id}:${visibleExtension.version}:${visibleExtension.installedAt}`}
-                extension={visibleExtension}
-                extensions={enabledExtensions}
-                onSelect={openExtensionView}
-                onClose={closeExtensionView}
-                onManage={() => openSettingsAt('extensions')}
-                initialTab={extensionTab}
-                navigationRevision={extensionNavigationRevision}
-                onExpertSelected={() => {
-                  closeExtensionView();
-                  window.dispatchEvent(new Event('kodax-space.focus-textarea'));
-                }}
-                onExpertDetails={(expert) => {
-                  closeExtensionView();
-                  openPartnerDetail({ kind: 'expert', expert });
-                }}
-                onConnectorDetails={(connector) => {
-                  setConnectorDialog({
-                    selection: createExtensionViewSelection(visibleExtension, extensionContext),
-                    request: {
-                      context: extensionContext,
-                      extensionId: visibleExtension.id,
-                      connector,
-                    },
-                  });
-                }}
-              />
-            )}
-          </>
-        ) : (
-          /* 中央阅读区：默认实色；全特效档使用半透明玻璃，并在滚动/拖拽期间临时卸下
-              大面积 backdrop-filter，避免内容位移和极光动画叠加触发 re-composite。 */
-          <div
-            className="center-pane flex-1 flex flex-col min-w-0 relative bg-surface rounded-xl border border-border-default overflow-hidden lift"
-            data-testid="coder-workspace"
-            style={rightSidebarWorkspaceMode ? { display: 'none' } : undefined}
-          >
-            <div className="ix-zone flex items-center px-3 h-10 border-b border-border-default flex-shrink-0 gap-1">
-              {/* 左侧栏切换按钮 — 始终常驻，让收起后仍能一键展开 */}
-              <SidebarToggleButton
-                side="left"
-                open={leftSidebarVisible}
-                onClick={toggleLeftSidebar}
-              />
-              <Breadcrumb />
-              <CommandToolbar active={activePopout} onToggle={setActivePopout} />
-              <EnvironmentHub />
-              {fullscreenRead && (
-                <button
-                  type="button"
-                  onClick={() => setFullscreenRead(false)}
-                  className="ml-1 text-[11px] px-2 py-0.5 rounded border border-border-default text-fg-muted hover:text-fg-primary"
-                  title={t('shell.exitFocusModeTitle')}
-                >
-                  ↗ {t('shell.exitFocusMode')}
-                </button>
-              )}
-              {/* 右侧栏切换按钮 */}
-              <SidebarToggleButton
-                side="right"
-                open={rightSidebarVisible}
-                onClick={toggleRightSidebar}
-              />
-            </div>
-
-            <div ref={popoutBoundsRef} className="relative flex flex-1 min-h-0 flex-col">
-              <PinnedTaskSummary />
-              {currentHistoryWarning !== undefined && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  data-testid="conversation-history-warning"
-                  className="flex flex-shrink-0 items-start gap-2 border-b border-warning/25 bg-warning/10 px-3 py-2 text-[11px] text-fg-secondary"
-                >
-                  <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-warning" />
-                  <span>
-                    {t(
-                      currentHistoryWarning === 'ambiguous'
-                        ? 'session.historyAmbiguousWarning'
-                        : 'session.historyPartialWarning',
-                    )}
-                  </span>
-                </div>
-              )}
-              <ConversationStreamV2 key={currentSessionIdForPlan ?? 'no-session'} />
-
-              {activePopout !== null && (
-                <PopoutOverlay
-                  kind={activePopout}
-                  boundsRef={popoutBoundsRef}
-                  onClose={() => setActivePopout(null)}
-                />
-              )}
-            </div>
-
-            <BottomBar />
           </div>
         )}
 
-        {rightSidebarVisible && !rightSidebarWorkspaceMode && !visibleExtension && (
-          <ResizeHandle
-            side="right"
-            width={rightWidth}
-            defaultWidth={surfaceRightSidebarDefaultWidth(
-              currentSurface,
-              leftSidebarVisible,
-              leftWidth,
-              viewportWidth,
+        <div className="workspace-host flex min-h-0 min-w-0 flex-1">
+          <div
+            className="workspace-body contents"
+            style={settingsOpen ? { display: 'none' } : undefined}
+            inert={settingsOpen || undefined}
+            aria-hidden={settingsOpen || undefined}
+          >
+            {currentSurface === 'partner' ? (
+              // F045: Partner surface 只替换主区（对话区）。LeftSidebar 是全局导航
+              // （项目 / session / SurfaceTabs），两 surface 共用；右侧栏外壳也由 Shell 统一托管。
+              <>
+                {/* Keep the conversation mounted so opening a library never resets its draft. */}
+                <div
+                  style={{ display: visibleExtension ? 'none' : 'contents' }}
+                  aria-hidden={visibleExtension ? true : undefined}
+                >
+                  <PartnerWorkspace
+                    leftSidebarOpen={leftSidebarVisible}
+                    rightSidebarOpen={rightSidebarVisible}
+                    workspaceMode={rightSidebarWorkspaceMode}
+                    onToggleLeftSidebar={toggleLeftSidebar}
+                    onToggleRightSidebar={toggleRightSidebar}
+                    onOpenDetail={openPartnerDetail}
+                  />
+                </div>
+                {visibleExtension && (
+                  <PartnerExtensionView
+                    key={`${visibleExtension.id}:${visibleExtension.version}:${visibleExtension.installedAt}`}
+                    extension={visibleExtension}
+                    extensions={enabledExtensions}
+                    onSelect={openExtensionView}
+                    onClose={closeExtensionView}
+                    onManage={() => openSettingsAt('extensions')}
+                    initialTab={extensionTab}
+                    navigationRevision={extensionNavigationRevision}
+                    onExpertSelected={() => {
+                      closeExtensionView();
+                      window.dispatchEvent(new Event('kodax-space.focus-textarea'));
+                    }}
+                    onExpertDetails={(expert) => {
+                      closeExtensionView();
+                      openPartnerDetail({ kind: 'expert', expert });
+                    }}
+                    onConnectorDetails={(connector) => {
+                      setConnectorDialog({
+                        selection: createExtensionViewSelection(visibleExtension, extensionContext),
+                        request: {
+                          context: extensionContext,
+                          extensionId: visibleExtension.id,
+                          connector,
+                        },
+                      });
+                    }}
+                  />
+                )}
+              </>
+            ) : (
+              /* 连续正文画布在所有档位保持实色；玻璃留在静态 chrome，避免长文滚动重复采样。 */
+              <div
+                className="center-pane flex-1 flex flex-col min-w-0 relative bg-surface overflow-hidden"
+                data-testid="coder-workspace"
+                style={rightSidebarWorkspaceMode ? { display: 'none' } : undefined}
+              >
+                <div className="workspace-header ix-zone flex items-center px-4 h-14 border-b border-border-default flex-shrink-0 gap-1">
+                  {/* 左侧栏切换按钮 — 始终常驻，让收起后仍能一键展开 */}
+                  <SidebarToggleButton
+                    side="left"
+                    open={leftSidebarVisible}
+                    onClick={toggleLeftSidebar}
+                  />
+                  <Breadcrumb />
+                  <CommandToolbar active={activePopout} onToggle={setActivePopout} />
+                  <EnvironmentHub />
+                  {fullscreenRead && (
+                    <button
+                      type="button"
+                      onClick={() => setFullscreenRead(false)}
+                      className="ml-1 text-[11px] px-2 py-0.5 rounded border border-border-default text-fg-muted hover:text-fg-primary"
+                      title={t('shell.exitFocusModeTitle')}
+                    >
+                      ↗ {t('workspace.exitFocus')}
+                    </button>
+                  )}
+                  {/* 右侧栏切换按钮 */}
+                  <SidebarToggleButton
+                    side="right"
+                    open={rightSidebarVisible}
+                    onClick={toggleRightSidebar}
+                  />
+                </div>
+
+                <div ref={popoutBoundsRef} className="relative flex flex-1 min-h-0 flex-col">
+                  <PinnedTaskSummary />
+                  <RuntimeStartupStatus />
+                  {currentHistoryWarning !== undefined && (
+                    <div
+                      role="status"
+                      aria-live="polite"
+                      data-testid="conversation-history-warning"
+                      className="flex flex-shrink-0 items-start gap-2 border-b border-warning/25 bg-warning/10 px-3 py-2 text-[11px] text-fg-secondary"
+                    >
+                      <Info className="mt-0.5 h-3.5 w-3.5 flex-shrink-0 text-warning" />
+                      <span>
+                        {t(
+                          currentHistoryWarning === 'ambiguous'
+                            ? 'session.historyAmbiguousWarning'
+                            : 'session.historyPartialWarning',
+                        )}
+                      </span>
+                    </div>
+                  )}
+                  <ConversationStreamV2
+                    key={
+                      currentSessionIdForPlan === welcomeDraftSessionId
+                        ? 'no-session'
+                        : (currentSessionIdForPlan ?? 'no-session')
+                    }
+                  />
+
+                  {activePopout !== null && (
+                    <PopoutOverlay
+                      suspended={settingsOpen}
+                      kind={activePopout}
+                      boundsRef={popoutBoundsRef}
+                      onClose={() => setActivePopout(null)}
+                      focused={fullscreenRead}
+                      onToggleFocus={() => setFullscreenRead((value) => !value)}
+                    />
+                  )}
+                </div>
+
+                <BottomBar />
+              </div>
             )}
-            onPreview={(px) => setRightWidthDraft(clampRightSidebarWidth(px))}
-            onCommit={(px) => {
-              setRightWidthDraft(null);
-              setRightSidebarWidthMode('custom');
-              commitRightSidebarWidth(currentSurface, clampRightSidebarNonMaxWidth(px));
-            }}
-          />
-        )}
-        {currentSurface === 'code' && rightSidebarVisible && (
-          <RightSidebar
-            width={rightWidth}
-            widthMode={rightSidebarWidthMode}
-            onDefaultWidth={openRightSidebarAtDefaultWidth}
-            onHalfWidth={openRightSidebarAtBalancedWidth}
-            onMaxWidth={openRightSidebarAtMaxWidth}
-            onClose={() => setRightSidebarOpenForCurrentSurface(false)}
-            shellFocusRequest={taskDockFocusRequest}
-          />
-        )}
-        {mountedPartnerDetailContext && (
-          <PartnerRightSidebar
-            key={partnerDetailContextKey ?? 'partner-detail'}
-            open={currentSurface === 'partner' && rightSidebarVisible && !visibleExtension}
-            width={currentSurface === 'partner' ? rightWidth : partnerRightSidebarWidth}
-            openRequest={visiblePartnerDetailOpenRequest}
-            onConsumeOpenRequest={consumePartnerDetailRequest}
-          />
-        )}
+
+            {rightSidebarVisible && !rightSidebarWorkspaceMode && !visibleExtension && (
+              <ResizeHandle
+                side="right"
+                width={rightWidth}
+                defaultWidth={surfaceRightSidebarDefaultWidth(
+                  currentSurface,
+                  leftSidebarVisible,
+                  leftWidth,
+                  viewportWidth,
+                )}
+                onPreview={(px) => setRightWidthDraft(clampRightSidebarWidth(px))}
+                onCommit={(px) => {
+                  setRightWidthDraft(null);
+                  setRightSidebarWidthMode('custom');
+                  commitRightSidebarWidth(currentSurface, clampRightSidebarNonMaxWidth(px));
+                }}
+              />
+            )}
+            {currentSurface === 'code' && rightSidebarVisible && (
+              <RightSidebar
+                width={rightWidth}
+                widthMode={rightSidebarWidthMode}
+                onDefaultWidth={openRightSidebarAtDefaultWidth}
+                onHalfWidth={openRightSidebarAtBalancedWidth}
+                onMaxWidth={openRightSidebarAtMaxWidth}
+                onClose={() => setRightSidebarOpenForCurrentSurface(false)}
+                shellFocusRequest={taskDockFocusRequest}
+                artifactFocusRequest={visibleArtifactFocusRequest}
+                onArtifactFocusConsumed={consumeArtifactFocusRequest}
+              />
+            )}
+            {mountedPartnerDetailContext && (
+              <PartnerRightSidebar
+                key={partnerDetailContextKey ?? 'partner-detail'}
+                open={currentSurface === 'partner' && rightSidebarVisible && !visibleExtension}
+                width={currentSurface === 'partner' ? rightWidth : partnerRightSidebarWidth}
+                openRequest={visiblePartnerDetailOpenRequest}
+                onConsumeOpenRequest={consumePartnerDetailRequest}
+              />
+            )}
+          </div>
+          {settingsOpen && (
+            <SettingsModal
+              initialTab={settingsInitialTab}
+              onTabChange={setSettingsInitialTab}
+              onClose={closeSettings}
+            />
+          )}
+        </div>
       </div>
 
       {/* 模态/命令面板：在面板区之外，保证 position:fixed 相对视口正常铺满 */}
@@ -1694,26 +1800,20 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
           }}
         />
       )}
+      <SandboxSetupCard onOpenSettings={openSandboxSettings} />
       <ConfirmDialog />
       {/* FEATURE_032 v2：max 模式下 center-pane 隐藏，停靠条在此兜底常驻
           （点击「查看」会退出 max 模式并定位到队首卡，见上方 FOCUS_ASK_USER_EVENT 监听） */}
-      {rightSidebarWorkspaceMode && (
+      {rightSidebarWorkspaceMode && !settingsOpen && (
         <div className="pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2">
           <div className="pointer-events-auto">
             <AskUserDockBar />
           </div>
         </div>
       )}
-      {settingsOpen && (
-        <SettingsModal
-          initialTab={settingsInitialTab}
-          onTabChange={setSettingsInitialTab}
-          onClose={() => setSettingsOpen(false)}
-        />
-      )}
       <SpaceControlBroker
         settingsOpen={settingsOpen}
-        settingsTab={settingsInitialTab}
+        settingsTab={legacySettingsTab(settingsInitialTab)}
         taskDockWidthMode={rightSidebarWidthMode}
         onOpenSettings={openSettingsAt}
         onSetTaskDockWidthMode={setTaskDockWidthPreset}
@@ -1723,7 +1823,6 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
 
       <ToastContainer />
       <ZoomController />
-      <UpdateBanner />
     </div>
   );
 }
@@ -2126,8 +2225,8 @@ export function AppTopMenu({
         </div>
       ))}
 
-      <span className="ml-2 hidden max-w-[180px] truncate text-[11px] text-fg-faint sm:inline">
-        KodaX Space
+      <span className="ml-2 hidden max-w-[180px] truncate text-[13px] font-semibold tracking-tight text-fg-primary sm:inline">
+        KodaX <span className="text-accent-ink">Space</span>
       </span>
     </div>
   );
@@ -2139,75 +2238,6 @@ interface TitlebarIconButtonProps {
   readonly disabled?: boolean;
   readonly onClick: () => void;
   readonly children: JSX.Element;
-}
-
-function WindowsWindowControls(): JSX.Element {
-  const { t } = useI18n();
-  const [maximized, setMaximized] = useState(false);
-
-  const refreshState = useCallback(async (): Promise<void> => {
-    if (!window.kodaxSpace) return;
-    const result = await window.kodaxSpace.invoke('window.state', undefined);
-    if (result.ok) setMaximized(result.data.maximized);
-  }, []);
-
-  useEffect(() => {
-    void refreshState();
-    const onStateHint = (): void => void refreshState();
-    window.addEventListener('focus', onStateHint);
-    window.addEventListener('resize', onStateHint);
-    return () => {
-      window.removeEventListener('focus', onStateHint);
-      window.removeEventListener('resize', onStateHint);
-    };
-  }, [refreshState]);
-
-  const runControl = useCallback(
-    async (action: 'minimize' | 'toggleMaximize' | 'close'): Promise<void> => {
-      if (!window.kodaxSpace) return;
-      const result = await window.kodaxSpace.invoke('window.control', { action });
-      if (result.ok) setMaximized(result.data.maximized);
-    },
-    [],
-  );
-
-  const maximizeLabel = maximized ? t('windowControls.restore') : t('windowControls.maximize');
-
-  return (
-    <div className="window-controls app-no-drag" aria-label={t('windowControls.group')}>
-      <button
-        type="button"
-        className="window-control-button"
-        onClick={() => void runControl('minimize')}
-        title={t('windowControls.minimize')}
-        aria-label={t('windowControls.minimize')}
-      >
-        <Minus className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-      </button>
-      <button
-        type="button"
-        className="window-control-button"
-        onClick={() => void runControl('toggleMaximize')}
-        title={maximizeLabel}
-        aria-label={maximizeLabel}
-      >
-        {maximized ? (
-          <Copy className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden />
-        ) : (
-          <Square className="h-3.5 w-3.5" strokeWidth={1.7} aria-hidden />
-        )}
-      </button>
-      <button
-        type="button"
-        className="window-control-button window-control-button--close"
-        onClick={() => void runControl('close')}
-        title={t('windowControls.close')}
-        aria-label={t('windowControls.close')}
-      >
-        <X className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-      </button>
-    </div>
-  );
 }
 
 function TitlebarIconButton({
@@ -2280,25 +2310,6 @@ function AppMenuDropdown({ items, onClose }: AppMenuDropdownProps): JSX.Element 
   );
 }
 
-interface RuntimeDiagnosticsProps {
-  readonly version: SpaceVersionOutput | null;
-  readonly licenseStatus: LicenseStatusT | null;
-  readonly onClose: () => void;
-}
-
-function statusClass(status: SpaceCapabilityStatus): string {
-  switch (status) {
-    case 'supported':
-      return 'border-ok/40 bg-ok/10 text-ok';
-    case 'partial':
-      return 'border-warn/40 bg-warn/10 text-warn';
-    case 'blocked':
-      return 'border-danger/40 bg-danger/10 text-danger';
-    case 'planned':
-      return 'border-border-default bg-surface-3 text-fg-muted';
-  }
-}
-
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
 const LICENSE_EDITION_KEY: Record<LicenseStatusT['edition'], MessageKey> = {
@@ -2344,93 +2355,4 @@ function shortDate(value: string): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
   return date.toISOString().slice(0, 10);
-}
-
-function RuntimeDiagnostics({
-  version,
-  licenseStatus,
-  onClose,
-}: RuntimeDiagnosticsProps): JSX.Element {
-  const { t } = useI18n();
-  const currentSurface = useSurfaceStore((state) => state.currentSurface);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return;
-      e.preventDefault();
-      onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
-  return (
-    <div className="app-no-drag absolute right-3 top-8 z-50 w-[min(420px,calc(100vw-24px))] rounded-lg border border-border-default bg-surface/95 p-3 text-xs text-fg-secondary shadow-2xl backdrop-blur-xl">
-      <div className="mb-2 flex items-start justify-between gap-3">
-        <div>
-          <div className="text-[11px] uppercase text-fg-faint">{t('shell.runtime')}</div>
-          <div className="mt-0.5 font-mono text-fg-primary">
-            Space v{version?.spaceVersion ?? '?.?.?'} / KodaX SDK{' '}
-            {version?.kodaxSdkVersion ?? 'unknown'}
-          </div>
-        </div>
-        <button
-          type="button"
-          onClick={onClose}
-          className="rounded-md px-1.5 py-0.5 text-[11px] text-fg-muted hover:bg-hover-bg hover:text-fg-primary"
-          aria-label={t('shell.closeDiagnostics')}
-          title={t('common.close')}
-        >
-          Esc
-        </button>
-      </div>
-
-      <div className="mb-2 grid grid-cols-[96px_1fr] gap-x-2 gap-y-1 font-mono text-[11px]">
-        <span className="text-fg-faint">{t('shell.license')}</span>
-        <span>{licenseStatus ? licenseDiagnosticsText(licenseStatus, t) : t('shell.loading')}</span>
-        <span className="text-fg-faint">{t('shell.contract')}</span>
-        <span>{version?.capabilityContract ?? t('shell.loading')}</span>
-        <span className="text-fg-faint">{t('shell.dependency')}</span>
-        <span>{version?.kodaxDependencySpec ?? 'unknown'}</span>
-        <span className="text-fg-faint">{t('shell.platform')}</span>
-        <span>
-          {version
-            ? `${version.platform} / electron ${version.electronVersion} / chromium ${version.chromeVersion}`
-            : t('shell.loading')}
-        </span>
-      </div>
-
-      <div className="max-h-60 space-y-1 overflow-auto pr-1">
-        {(version?.capabilities ?? []).map((capability) => (
-          <div
-            key={capability.id}
-            className="rounded-md border border-border-default bg-surface-2 px-2 py-1.5"
-          >
-            <div className="flex items-center justify-between gap-2">
-              <span className="min-w-0 truncate font-medium text-fg-primary">
-                {capability.label}
-              </span>
-              <span
-                className={`flex-shrink-0 rounded border px-1.5 py-0.5 font-mono text-[10px] ${statusClass(
-                  capability.status,
-                )}`}
-              >
-                {capability.status}
-              </span>
-            </div>
-            <div className="mt-1 text-[11px] leading-4 text-fg-muted">{capability.detail}</div>
-          </div>
-        ))}
-        {!version && (
-          <div className="rounded-md border border-border-default bg-surface-2 px-2 py-2 text-fg-muted">
-            {t('shell.loadingDiagnostics')}
-          </div>
-        )}
-      </div>
-      {currentSurface === 'partner' && (
-        <div className="mt-2 max-h-48 overflow-auto rounded-md border border-border-default bg-surface-2">
-          <AdminAuditPanel />
-        </div>
-      )}
-    </div>
-  );
 }

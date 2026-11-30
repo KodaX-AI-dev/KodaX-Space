@@ -1,4 +1,6 @@
 import { VoiceSettingsPanel } from '../voice/VoiceSettingsPanel.js';
+import { ExtensionHealth } from './ExtensionHealth.js';
+import { NativeCompletionNotificationSettings } from './NativeCompletionNotificationSettings.js';
 import {
   useCallback,
   useEffect,
@@ -9,8 +11,11 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
 } from 'react';
-import { createPortal } from 'react-dom';
 import {
+  ArrowLeft,
+  Info,
+  Palette,
+  Wrench,
   Mic,
   Archive,
   AlertTriangle,
@@ -18,6 +23,7 @@ import {
   CheckCircle2,
   Database,
   FileArchive,
+  FolderArchive,
   FolderOpen,
   KeyRound,
   Languages,
@@ -29,7 +35,6 @@ import {
   Play,
   Plus,
   RefreshCw,
-  RotateCcw,
   Search,
   Server,
   Settings2,
@@ -44,15 +49,14 @@ import {
 import {
   KODAX_COMPACTION_TRIGGER_PERCENT_MAX,
   KODAX_COMPACTION_TRIGGER_PERCENT_MIN,
+  type DataRootGetOutput,
   type DispatchableAgentListingT,
   type KodaxConfigOverviewT,
   type KodaxIntegrationMigrationPlanT,
-  type CoderRuntimeModeT,
   type ExternalAgentRegistrationSummaryT,
   type LanguageModeT,
   type LicenseStatusT,
   type ProviderInfo,
-  type SandboxStatusT,
   type SupportedLocaleT,
   type TerminalShellPreferenceT,
   type WindowCloseBehaviorT,
@@ -62,6 +66,8 @@ import { localeDisplayName, useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 import { pushToast } from '../../store/toastStore.js';
 import { requestConfirm } from '../../store/confirmStore.js';
+import { useSandboxSetupStore } from '../../store/sandboxSetupStore.js';
+import { sandboxSetupFailureText } from './SandboxSetupCard.js';
 import { ProviderCard } from '../provider/ProviderCard.js';
 import { CustomProviderForm } from '../provider/CustomProviderForm.js';
 import {
@@ -72,27 +78,28 @@ import {
 } from '../provider/providerEditorState.js';
 import { WorkflowPolicySection } from '../workflow/WorkflowPolicySection.js';
 import { setSpaceLanguage } from '../../space-control/semanticActions.js';
-import { requestSpaceVersionRefresh } from '../../lib/versionEvents.js';
 import { SpaceExtensionsProvider } from '../extensions/SpaceExtensionsProvider.js';
 import { ExtensionSettingsPanel } from '../extensions/ExtensionSettingsPanel.js';
+import { AppearanceSettings } from './AppearanceSettings.js';
+import { ArchivedSettings } from './ArchivedSettings.js';
+import { UpdateSettings } from '../updater/UpdateSettings.js';
 
-export type SettingsTab =
-  | 'voice'
-  | 'providers'
-  | 'preferences'
-  | 'runtime'
-  | 'diagnostics'
-  | 'license'
-  | 'extensions';
+import {
+  resolveSettingsPage,
+  type SettingsPageId,
+  type SettingsPageInput,
+} from './settingsNavigation.js';
+export type { SettingsTab } from './settingsNavigation.js';
 
 interface SettingsModalProps {
-  readonly initialTab?: SettingsTab;
-  readonly onTabChange?: (tab: SettingsTab) => void;
+  readonly initialTab?: SettingsPageInput;
+  readonly onTabChange?: (tab: SettingsPageId) => void;
   readonly onClose: () => void;
 }
 
 interface SettingsTabMeta {
-  readonly id: SettingsTab;
+  readonly id: SettingsPageId;
+  readonly group: 'application' | 'tasks' | 'capabilities' | 'system' | 'footer';
   readonly labelKey: MessageKey;
   readonly descriptionKey: MessageKey;
   readonly Icon: LucideIcon;
@@ -101,51 +108,103 @@ interface SettingsTabMeta {
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
 const TABS: readonly SettingsTabMeta[] = [
-  { id: 'voice', labelKey: 'voice.title', descriptionKey: 'voice.description', Icon: Mic },
   {
     id: 'preferences',
-    labelKey: 'settings.preferences',
-    descriptionKey: 'settings.preferences.description',
+    group: 'application',
+    labelKey: 'settings.nav.general',
+    descriptionKey: 'settings.nav.general.description',
     Icon: SlidersHorizontal,
   },
   {
+    id: 'appearance',
+    group: 'application',
+    labelKey: 'settings.appearance',
+    descriptionKey: 'settings.appearance.description',
+    Icon: Palette,
+  },
+  {
+    id: 'voice',
+    group: 'application',
+    labelKey: 'voice.title',
+    descriptionKey: 'voice.description',
+    Icon: Mic,
+  },
+  {
     id: 'providers',
-    labelKey: 'settings.providers',
+    group: 'tasks',
+    labelKey: 'settings.nav.providers',
     descriptionKey: 'settings.providers.description',
     Icon: KeyRound,
   },
   {
-    id: 'runtime',
-    labelKey: 'settings.runtime',
-    descriptionKey: 'settings.runtime.description',
-    Icon: Database,
+    id: 'context',
+    group: 'tasks',
+    labelKey: 'settings.nav.context',
+    descriptionKey: 'settings.nav.context.description',
+    Icon: Archive,
+  },
+  {
+    id: 'archived',
+    group: 'tasks',
+    labelKey: 'settings.nav.archived',
+    descriptionKey: 'settings.nav.archived.description',
+    Icon: FolderArchive,
+  },
+  {
+    id: 'external-agents',
+    group: 'capabilities',
+    labelKey: 'settings.externalAgents.title',
+    descriptionKey: 'settings.externalAgents.description',
+    Icon: Bot,
+  },
+  {
+    id: 'mcp',
+    group: 'capabilities',
+    labelKey: 'settings.mcp.title',
+    descriptionKey: 'settings.mcp.description',
+    Icon: Network,
+  },
+  {
+    id: 'skills',
+    group: 'capabilities',
+    labelKey: 'settings.skills.title',
+    descriptionKey: 'settings.skills.description',
+    Icon: FileArchive,
   },
   {
     id: 'extensions',
-    labelKey: 'extensions.title',
+    group: 'capabilities',
+    labelKey: 'settings.nav.extensions',
     descriptionKey: 'extensions.settingsDescription',
     Icon: PackageOpen,
   },
   {
-    id: 'license',
-    labelKey: 'settings.license',
-    descriptionKey: 'settings.license.description',
+    id: 'sandbox',
+    group: 'system',
+    labelKey: 'settings.nav.sandbox',
+    descriptionKey: 'settings.nav.sandbox.description',
     Icon: ShieldCheck,
   },
   {
     id: 'diagnostics',
-    labelKey: 'settings.diagnostics',
-    descriptionKey: 'settings.diagnostics.description',
-    Icon: FileArchive,
+    group: 'system',
+    labelKey: 'settings.nav.diagnostics',
+    descriptionKey: 'settings.nav.diagnostics.description',
+    Icon: Wrench,
+  },
+  {
+    id: 'about',
+    group: 'footer',
+    labelKey: 'settings.nav.about',
+    descriptionKey: 'settings.nav.about.description',
+    Icon: Info,
   },
 ];
+const GROUPS = ['application', 'tasks', 'capabilities', 'system', 'footer'] as const;
+const RUNTIME_PAGES: readonly SettingsPageId[] = ['context', 'mcp', 'skills', 'diagnostics'];
 
 export function SettingsModal(props: SettingsModalProps): JSX.Element {
-  return (
-    <SpaceExtensionsProvider>
-      <SettingsModalContent {...props} />
-    </SpaceExtensionsProvider>
-  );
+  return <SettingsModalContent {...props} />;
 }
 
 function SettingsModalContent({
@@ -154,111 +213,189 @@ function SettingsModalContent({
   onClose,
 }: SettingsModalProps): JSX.Element {
   const { t } = useI18n();
-  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [tab, setTab] = useState<SettingsPageId>(() => resolveSettingsPage(initialTab));
+  const [visited, setVisited] = useState<ReadonlySet<SettingsPageId>>(
+    () => new Set([resolveSettingsPage(initialTab)]),
+  );
+  const [externalAgentsEnabled, setExternalAgentsEnabled] = useState<boolean | null>(null);
+  const runtimeState = useAppStore((state) => state.runtimeConnection.state);
+  const currentProjectPath = useAppStore((state) => state.currentProjectPath);
+  const visibleTabs = TABS.filter(
+    (item) => item.id !== 'external-agents' || externalAgentsEnabled === true,
+  );
+  const scrollRef = useRef<HTMLDivElement>(null);
   const activeTab = TABS.find((t) => t.id === tab) ?? TABS[0];
 
-  function selectTab(next: SettingsTab): void {
+  function selectTab(next: SettingsPageId): void {
     setTab(next);
+    setVisited((previous) => new Set([...previous, next]));
+    scrollRef.current?.scrollTo({ top: 0 });
     onTabChange?.(next);
     window.requestAnimationFrame(() => {
-      document.getElementById(`settings-tab-${next}`)?.focus();
+      const button = document.getElementById(`settings-tab-${next}`);
+      button?.focus({ preventScroll: true });
+      button?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     });
   }
 
   useEffect(() => {
-    setTab(initialTab);
+    const next = resolveSettingsPage(initialTab);
+    setTab(next);
+    setVisited((previous) => new Set([...previous, next]));
+    scrollRef.current?.scrollTo({ top: 0 });
+    if (initialTab === 'license') {
+      requestAnimationFrame(() =>
+        document.getElementById('settings-license-section')?.scrollIntoView({ block: 'start' }),
+      );
+    }
   }, [initialTab]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void window.kodaxSpace
+      ?.invoke('agent.external.status', {})
+      .then((result) => {
+        if (cancelled) return;
+        if (result.ok) setExternalAgentsEnabled(result.data.enabled);
+        else pushToast(result.error.message, 'error');
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) pushToast(String(error), 'error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [runtimeState]);
+
+  useEffect(() => {
+    if (tab !== 'external-agents' || externalAgentsEnabled !== false) return;
+    setTab('preferences');
+    setVisited((previous) => new Set([...previous, 'preferences']));
+    onTabChange?.('preferences');
+    requestAnimationFrame(() => document.getElementById('settings-tab-preferences')?.focus());
+  }, [externalAgentsEnabled, tab, onTabChange]);
+
   function handleTabListKeyDown(e: ReactKeyboardEvent<HTMLElement>): void {
-    const currentIndex = TABS.findIndex((t) => t.id === tab);
+    const currentIndex = visibleTabs.findIndex((t) => t.id === tab);
     if (currentIndex < 0) return;
 
     let nextIndex: number | null = null;
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
-      nextIndex = (currentIndex + 1) % TABS.length;
+      nextIndex = (currentIndex + 1) % visibleTabs.length;
     } else if (e.key === 'ArrowUp' || e.key === 'ArrowLeft') {
-      nextIndex = (currentIndex - 1 + TABS.length) % TABS.length;
+      nextIndex = (currentIndex - 1 + visibleTabs.length) % visibleTabs.length;
     } else if (e.key === 'Home') {
       nextIndex = 0;
     } else if (e.key === 'End') {
-      nextIndex = TABS.length - 1;
+      nextIndex = visibleTabs.length - 1;
     }
 
     if (nextIndex === null) return;
     e.preventDefault();
-    selectTab(TABS[nextIndex].id);
+    selectTab(visibleTabs[nextIndex].id);
   }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose();
+      if (e.key !== 'Escape' || e.defaultPrevented) return;
+      // A nested confirmation/editor owns Escape before this page does.
+      const visibleModal = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
+      ).some((node) => !node.closest('[inert]') && node.getClientRects().length > 0);
+      if (visibleModal) return;
+      onClose();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const modal = (
+  useEffect(() => {
+    const previous = document.activeElement;
+    document.getElementById('settings-tab-' + resolveSettingsPage(initialTab))?.focus();
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus();
+    };
+    // Focus moves only when entering the workspace, not on every tab change.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  return (
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center bg-black/55 px-4 py-4 backdrop-blur-md"
-      role="dialog"
-      aria-modal="true"
+      className="settings-workspace min-h-0 min-w-0 flex flex-1 text-sm text-fg-primary"
+      data-testid="settings-workspace"
+      role="region"
       aria-labelledby="settings-modal-title"
-      onMouseDown={onClose}
     >
-      <div
-        className="glass lift ix-zone flex h-[min(780px,calc(100vh-32px))] w-[min(1120px,calc(100vw-32px))] min-h-[560px] overflow-hidden rounded-xl border border-border-default bg-surface-2 text-sm text-fg-primary"
-        onMouseDown={(e) => e.stopPropagation()}
-      >
-        <aside className="flex w-64 shrink-0 flex-col border-r border-border-default bg-surface/55">
-          <div className="border-b border-border-default px-4 py-4">
+      <div className="settings-layout flex min-h-0 min-w-0 flex-1 overflow-hidden">
+        <aside className="settings-navigation glass ix-zone flex shrink-0 flex-col border-r border-border-default">
+          <div className="px-4 py-5">
+            <button
+              type="button"
+              onClick={onClose}
+              className="settings-back mb-6 flex w-full items-center gap-2 rounded-lg text-sm text-fg-secondary hover:bg-hover-bg hover:text-fg-primary"
+            >
+              <ArrowLeft size={16} aria-hidden />
+              {t('settings.backToWorkspace')}
+              <kbd className="ml-auto text-xs text-fg-muted" aria-hidden>
+                Esc
+              </kbd>
+            </button>
             <div className="mb-1 flex items-center gap-2">
-              <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-border-default bg-surface-3 text-accent-ink">
+              <div className="settings-mark flex h-8 w-8 items-center justify-center rounded-lg text-accent-ink">
                 <Settings2 className="h-4 w-4" strokeWidth={1.8} aria-hidden />
               </div>
               <div className="min-w-0">
-                <h2 id="settings-modal-title" className="text-base font-semibold leading-tight">
+                <h2 id="settings-modal-title" className="text-xl font-semibold leading-tight">
                   {t('common.settings')}
                 </h2>
-                <p className="truncate text-[11px] text-fg-muted">{t('settings.subtitle')}</p>
+                <p className="mt-1 truncate text-xs text-fg-muted">{t('settings.subtitle')}</p>
               </div>
             </div>
           </div>
 
           <nav
             role="tablist"
+            aria-orientation="vertical"
             aria-label={t('settings.sections')}
-            className="flex-1 space-y-1 px-3 py-3"
+            className="settings-nav-list min-h-0 flex-1 overflow-y-auto px-3 py-2"
             onKeyDown={handleTabListKeyDown}
           >
-            {TABS.map((t) => (
-              <SettingsNavButton
-                key={t.id}
-                tab={t}
-                label={t.labelKey}
-                description={t.descriptionKey}
-                active={tab === t.id}
-                onClick={() => selectTab(t.id)}
-              />
+            {GROUPS.map((group) => (
+              <div key={group} className={`settings-nav-group settings-nav-group--${group}`}>
+                {group !== 'footer' && (
+                  <div className="settings-nav-group-label">{t(`settings.group.${group}`)}</div>
+                )}
+                {visibleTabs
+                  .filter((item) => item.group === group)
+                  .map((item) => (
+                    <SettingsNavButton
+                      key={item.id}
+                      tab={item}
+                      label={item.labelKey}
+                      description={item.descriptionKey}
+                      active={tab === item.id}
+                      onClick={() => selectTab(item.id)}
+                    />
+                  ))}
+              </div>
             ))}
           </nav>
-
-          <div className="m-3 rounded-lg border border-border-default bg-surface-2 p-3">
-            <div className="mb-1 flex items-center gap-2 text-xs font-medium text-fg-primary">
-              <ShieldCheck className="h-3.5 w-3.5 text-ok" strokeWidth={1.8} aria-hidden />
-              {t('settings.keySafety.title')}
-            </div>
-            <p className="text-[11px] leading-5 text-fg-muted">
-              {t('settings.keySafety.description')}
-            </p>
-          </div>
         </aside>
 
-        <section className="flex min-w-0 flex-1 flex-col">
-          <header className="flex min-h-[72px] shrink-0 items-center gap-3 border-b border-border-default px-5 py-3">
+        <section className="settings-content flex min-h-0 min-w-0 flex-1 flex-col bg-surface">
+          <header className="workspace-header flex min-h-[72px] shrink-0 items-center gap-3 border-b border-border-default px-6 py-4">
             <activeTab.Icon className="h-5 w-5 text-fg-secondary" strokeWidth={1.8} aria-hidden />
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-semibold leading-tight">{t(activeTab.labelKey)}</div>
-              <div className="truncate text-xs text-fg-muted">{t(activeTab.descriptionKey)}</div>
+              <h1 className="text-2xl font-semibold tracking-tight leading-tight">
+                {t(
+                  tab === 'context'
+                    ? 'settings.nav.context.title'
+                    : tab === 'mcp'
+                      ? 'settings.nav.mcp.title'
+                      : activeTab.labelKey,
+                )}
+              </h1>
+              <div className="mt-1 text-sm text-fg-muted">{t(activeTab.descriptionKey)}</div>
             </div>
             <button
               type="button"
@@ -271,77 +408,128 @@ function SettingsModalContent({
             </button>
           </header>
 
-          <div className="min-h-0 flex-1 overflow-y-auto bg-surface/30">
-            <div
-              id="settings-panel-voice"
-              role="tabpanel"
-              aria-labelledby="settings-tab-voice"
-              hidden={tab !== 'voice'}
-              className="h-full"
-            >
-              <VoiceSettingsPanel active={tab === 'voice'} />
-            </div>
-            <div
-              id="settings-panel-preferences"
-              role="tabpanel"
-              aria-labelledby="settings-tab-preferences"
-              hidden={tab !== 'preferences'}
-              className="h-full"
-            >
+          <div ref={scrollRef} className="settings-scroll min-h-0 flex-1 overflow-y-auto">
+            <SettingsPage id="preferences" active={tab} mounted={visited.has('preferences')}>
               <PreferencesPanel />
-            </div>
-            <div
-              id="settings-panel-providers"
-              role="tabpanel"
-              aria-labelledby="settings-tab-providers"
-              hidden={tab !== 'providers'}
-              className="h-full"
-            >
+            </SettingsPage>
+            <SettingsPage id="voice" active={tab} mounted={visited.has('voice')}>
+              <VoiceSettingsPanel active={tab === 'voice'} />
+            </SettingsPage>
+            <SettingsPage id="appearance" active={tab} mounted={visited.has('appearance')}>
+              <div>
+                <AppearanceSettings />
+              </div>
+            </SettingsPage>
+            <SettingsPage id="providers" active={tab} mounted={visited.has('providers')}>
               <ProvidersPanel />
-            </div>
-            <div
-              id="settings-panel-runtime"
-              role="tabpanel"
-              aria-labelledby="settings-tab-runtime"
-              hidden={tab !== 'runtime'}
-              className="h-full"
+            </SettingsPage>
+            {RUNTIME_PAGES.some((id) => visited.has(id)) && (
+              <RuntimePanels
+                key={currentProjectPath ?? ''}
+                page={tab}
+                visited={visited}
+                onNavigate={selectTab}
+              />
+            )}
+            <SettingsPage
+              id="external-agents"
+              active={tab}
+              mounted={externalAgentsEnabled === true && visited.has('external-agents')}
             >
-              <RuntimePanel />
-            </div>
-            <div
-              id="settings-panel-extensions"
-              role="tabpanel"
-              aria-labelledby="settings-tab-extensions"
-              hidden={tab !== 'extensions'}
-              className="h-full"
-            >
-              <ExtensionSettingsPanel active={tab === 'extensions'} />
-            </div>
-            <div
-              id="settings-panel-diagnostics"
-              role="tabpanel"
-              aria-labelledby="settings-tab-diagnostics"
-              hidden={tab !== 'diagnostics'}
-              className="h-full"
-            >
-              <DiagnosticsPanel />
-            </div>
-            <div
-              id="settings-panel-license"
-              role="tabpanel"
-              aria-labelledby="settings-tab-license"
-              hidden={tab !== 'license'}
-              className="h-full"
-            >
-              <LicensePanel />
-            </div>
+              <div>
+                <ExternalAgentsSection
+                  key={currentProjectPath ?? ''}
+                  projectRoot={currentProjectPath ?? undefined}
+                />
+              </div>
+            </SettingsPage>
+            <SettingsPage id="archived" active={tab} mounted={visited.has('archived')}>
+              <ArchivedSettings onOpenTask={onClose} />
+            </SettingsPage>
+            <SettingsPage id="sandbox" active={tab} mounted={visited.has('sandbox')}>
+              <div>
+                <SandboxReadinessSection />
+              </div>
+            </SettingsPage>
+            <SettingsPage id="extensions" active={tab} mounted={visited.has('extensions')}>
+              <SpaceExtensionsProvider>
+                <ExtensionSettingsPanel active={tab === 'extensions'} />
+              </SpaceExtensionsProvider>
+            </SettingsPage>
+            <SettingsPage id="about" active={tab} mounted={visited.has('about')}>
+              <AboutPanel />
+            </SettingsPage>
           </div>
         </section>
       </div>
     </div>
   );
+}
 
-  return createPortal(modal, document.body);
+function SettingsPage({
+  id,
+  active,
+  mounted,
+  children,
+}: {
+  readonly id: SettingsPageId;
+  readonly active: SettingsPageId;
+  readonly mounted: boolean;
+  readonly children: ReactNode;
+}): JSX.Element | null {
+  if (!mounted) return null;
+  return (
+    <div
+      id={`settings-panel-${id}`}
+      role="tabpanel"
+      aria-labelledby={`settings-tab-${id}`}
+      hidden={active !== id}
+      className={`settings-page settings-page--${id}`}
+    >
+      {children}
+    </div>
+  );
+}
+
+function AboutPanel(): JSX.Element {
+  const { t } = useI18n();
+  const [version, setVersion] = useState('');
+  useEffect(() => {
+    let cancelled = false;
+    void window.kodaxSpace
+      ?.invoke('space.version', undefined)
+      .then((result) => {
+        if (cancelled) return;
+        if (result.ok) setVersion(result.data.spaceVersion);
+        else pushToast(result.error.message, 'error');
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) pushToast(String(error), 'error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return (
+    <div>
+      <div className="settings-about-brand">
+        <span className="text-xl font-semibold">KodaX Space</span>
+        <span className="font-mono text-sm text-fg-muted">
+          {version ? `v${version}` : t('common.loading')}
+        </span>
+      </div>
+      <SettingsSection
+        title={t('update.title')}
+        description={t('update.manualPolicy')}
+        icon={RefreshCw}
+      >
+        <UpdateSettings />
+      </SettingsSection>
+      <div id="settings-license-section">
+        <LicensePanel />
+      </div>
+    </div>
+  );
 }
 
 function DiagnosticsPanel(): JSX.Element {
@@ -369,7 +557,7 @@ function DiagnosticsPanel(): JSX.Element {
   }
 
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-5">
+    <div>
       <SettingsSection
         title={t('settings.diagnostics.title')}
         description={t('settings.diagnostics.description')}
@@ -428,15 +616,15 @@ function SettingsNavButton({
       tabIndex={active ? 0 : -1}
       onClick={onClick}
       className={[
-        'flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left',
+        'settings-nav-button flex w-full items-start gap-3 rounded-lg px-3 py-2.5 text-left',
         active
-          ? 'border border-border-default bg-surface-3 text-fg-primary shadow-sm'
+          ? 'border border-border-default bg-surface-3 text-fg-primary'
           : 'border border-transparent text-fg-secondary hover:bg-hover-bg hover:text-fg-primary',
       ].join(' ')}
     >
       <tab.Icon className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden />
       <span className="min-w-0">
-        <span className="block text-sm font-medium leading-tight">{t(label)}</span>
+        <span className="block text-[15px] font-medium leading-tight">{t(label)}</span>
         <span className="mt-0.5 block text-[11px] leading-4 text-fg-muted">{t(description)}</span>
       </span>
     </button>
@@ -512,6 +700,8 @@ function PreferencesPanel(): JSX.Element {
       <TerminalShellSection />
       {window.kodaxSpace?.platform === 'win32' && <WindowCloseBehaviorSection />}
 
+      <DataRootSection />
+
       <SettingsSection
         title={t('settings.workspace.title')}
         description={t('settings.workspace.description')}
@@ -579,16 +769,8 @@ function PreferencesPanel(): JSX.Element {
       >
         <div className="space-y-3">
           <SmartPopoutToggle />
-          <NativeCompletionNotificationToggle />
+          <NativeCompletionNotificationSettings />
         </div>
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('settings.workflowHost.title')}
-        description={t('settings.workflowHost.description')}
-        icon={Settings2}
-      >
-        <WorkflowPolicySection />
       </SettingsSection>
     </div>
   );
@@ -659,6 +841,7 @@ function TerminalShellSection(): JSX.Element {
 
   return (
     <SettingsSection
+      layout="row"
       title={t('settings.terminalShell.title')}
       description={t('settings.terminalShell.description')}
       icon={SquareTerminal}
@@ -703,6 +886,198 @@ const WINDOW_CLOSE_BEHAVIOR_OPTIONS: readonly {
     labelKey: 'settings.windowCloseBehavior.quitCompletely',
   },
 ];
+
+interface PendingDataRoot {
+  readonly path: string;
+  readonly hasData: boolean;
+}
+
+function DataRootSection(): JSX.Element {
+  const { t } = useI18n();
+  const [info, setInfo] = useState<DataRootGetOutput | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<PendingDataRoot | null>(null);
+  const [copyData, setCopyData] = useState(true);
+
+  useEffect(() => {
+    let cancelled = false;
+    void window.kodaxSpace
+      ?.invoke('dataRoot.get', undefined)
+      .then((result) => {
+        if (cancelled) return;
+        if (result.ok) setInfo(result.data);
+        else pushToast(result.error.message, 'error');
+      })
+      .catch((error: unknown) => {
+        if (!cancelled) pushToast(String(error), 'error');
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  function reject(reason: string, detail: string | undefined): void {
+    const message = t(`settings.dataRoot.reject.${reason}` as MessageKey);
+    pushToast(detail ? `${message} (${detail})` : message, 'error');
+  }
+
+  // Copy is offered only into an empty folder; an existing KodaX folder is used as it is.
+  const canCopy = pending !== null && !pending.hasData;
+
+  async function apply(target: string | null, copy: boolean): Promise<void> {
+    if (!window.kodaxSpace) return;
+    const destination = target ?? info?.envRoot ?? info?.defaultRoot ?? '';
+    const confirmed = await requestConfirm({
+      title: t('settings.dataRoot.confirmTitle'),
+      message: t(
+        copy ? 'settings.dataRoot.confirmCopyMessage' : 'settings.dataRoot.confirmMessage',
+        {
+          path: destination,
+        },
+      ),
+      confirmLabel: t('settings.dataRoot.confirm'),
+    });
+    if (!confirmed) return;
+    setBusy(true);
+    try {
+      const result = await window.kodaxSpace.invoke('dataRoot.apply', {
+        path: target,
+        copyData: copy,
+      });
+      if (!result.ok) {
+        pushToast(`${t('settings.dataRoot.failed')} ${result.error.message}`, 'error');
+      } else if (result.data.status === 'rejected') {
+        reject(result.data.reason, result.data.detail);
+      } else if (result.data.status === 'blocked') {
+        pushToast(t('settings.dataRoot.blocked'), 'error');
+      }
+    } catch (error: unknown) {
+      pushToast(`${t('settings.dataRoot.failed')} ${String(error)}`, 'error');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function change(): Promise<void> {
+    if (!window.kodaxSpace || busy) return;
+    const picked = await window.kodaxSpace
+      .invoke('dataRoot.choose', undefined)
+      .catch((error: unknown) => {
+        pushToast(`${t('settings.dataRoot.failed')} ${String(error)}`, 'error');
+        return null;
+      });
+    if (picked === null) return;
+    if (!picked.ok) {
+      pushToast(`${t('settings.dataRoot.failed')} ${picked.error.message}`, 'error');
+      return;
+    }
+    if (picked.data.status === 'cancelled') return;
+    if (picked.data.status === 'rejected') {
+      reject(picked.data.reason, picked.data.detail);
+      return;
+    }
+    setCopyData(true);
+    setPending({ path: picked.data.path, hasData: picked.data.hasData });
+  }
+
+  const buttonClass =
+    'inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-primary hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-50';
+
+  return (
+    <SettingsSection
+      title={t('settings.dataRoot.title')}
+      description={t('settings.dataRoot.description')}
+      icon={Database}
+    >
+      {info && (
+        <div className="space-y-3">
+          <div className="rounded-lg border border-border-default bg-surface px-3 py-3 text-xs leading-5">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+              {t('settings.dataRoot.current')} ·{' '}
+              {t(`settings.dataRoot.source.${info.source}` as MessageKey)}
+            </div>
+            <div className="mt-1 break-all font-mono text-fg-primary">{info.current}</div>
+          </div>
+          {info.source === 'setting' && info.envRoot !== null && info.envRoot !== info.current && (
+            <div className="rounded-lg border border-info/30 bg-info/8 px-3 py-3 text-xs leading-5 text-fg-secondary">
+              {t('settings.dataRoot.envConflict', { path: info.envRoot })}
+            </div>
+          )}
+          {info.pointerRoot !== null && info.source !== 'setting' && info.source !== 'test' && (
+            <div className="rounded-lg border border-warn/30 bg-warn/8 px-3 py-3 text-xs leading-5 text-fg-secondary">
+              {t('settings.dataRoot.pointerUnavailable', { path: info.pointerRoot })}
+            </div>
+          )}
+          <p className="text-xs leading-5 text-fg-muted">{t('settings.dataRoot.note')}</p>
+          {pending !== null && (
+            <div className="space-y-2 rounded-lg border border-border-default bg-surface px-3 py-3 text-xs leading-5">
+              <div className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+                {t('settings.dataRoot.newLocation')}
+              </div>
+              <div className="break-all font-mono text-fg-primary">{pending.path}</div>
+              {canCopy && (
+                <label className="flex items-start gap-2 text-fg-secondary">
+                  <input
+                    type="checkbox"
+                    checked={copyData}
+                    onChange={(event) => setCopyData(event.target.checked)}
+                    disabled={busy}
+                    className="mt-1"
+                  />
+                  <span>{t('settings.dataRoot.copyOption')}</span>
+                </label>
+              )}
+              {pending.hasData && (
+                <p className="text-fg-muted">{t('settings.dataRoot.usesExisting')}</p>
+              )}
+              <div className="flex flex-wrap gap-2">
+                <button
+                  type="button"
+                  onClick={() => void apply(pending.path, canCopy && copyData)}
+                  disabled={busy}
+                  className={buttonClass}
+                >
+                  {t('settings.dataRoot.confirm')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPending(null)}
+                  disabled={busy}
+                  className={buttonClass}
+                >
+                  {t('settings.dataRoot.cancel')}
+                </button>
+              </div>
+            </div>
+          )}
+          {info.editable && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => void change()}
+                disabled={busy}
+                className={buttonClass}
+              >
+                <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.8} />
+                {t('settings.dataRoot.change')}
+              </button>
+              {info.pointerRoot !== null && (
+                <button
+                  type="button"
+                  onClick={() => void apply(null, false)}
+                  disabled={busy}
+                  className={buttonClass}
+                >
+                  {t('settings.dataRoot.restore')}
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+    </SettingsSection>
+  );
+}
 
 function WindowCloseBehaviorSection(): JSX.Element {
   const { t } = useI18n();
@@ -757,6 +1132,7 @@ function WindowCloseBehaviorSection(): JSX.Element {
 
   return (
     <SettingsSection
+      layout="row"
       title={t('settings.windowCloseBehavior.title')}
       description={t('settings.windowCloseBehavior.description')}
       icon={LogOut}
@@ -791,187 +1167,46 @@ function WindowCloseBehaviorSection(): JSX.Element {
 
 type SkillInstallBusy = 'user-directory' | 'user-archive' | 'project-directory' | 'project-archive';
 
-const CODER_RUNTIME_MODES: readonly {
-  readonly value: CoderRuntimeModeT;
-  readonly titleKey: MessageKey;
-  readonly badgeKey: MessageKey;
-  readonly descriptionKey: MessageKey;
-}[] = [
-  {
-    value: 'daemon',
-    titleKey: 'settings.coderRuntimeMode.daemon',
-    badgeKey: 'settings.coderRuntimeMode.recommended',
-    descriptionKey: 'settings.coderRuntimeMode.daemonDescription',
-  },
-  {
-    value: 'embedded',
-    titleKey: 'settings.coderRuntimeMode.embedded',
-    badgeKey: 'settings.coderRuntimeMode.compatibility',
-    descriptionKey: 'settings.coderRuntimeMode.embeddedDescription',
-  },
-];
-
-function CoderRuntimeModeSection(): JSX.Element {
+function RuntimeHostSection(): JSX.Element {
   const { t } = useI18n();
-  const [currentMode, setCurrentMode] = useState<CoderRuntimeModeT>('daemon');
-  const [selectedMode, setSelectedMode] = useState<CoderRuntimeModeT>('daemon');
-  const [loaded, setLoaded] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (!window.kodaxSpace) return;
-    let cancelled = false;
-    void window.kodaxSpace
-      .invoke('settings.get', {})
-      .then((result) => {
-        if (cancelled) return;
-        if (!result.ok) {
-          setError(t('settings.coderRuntimeMode.loadFailed'));
-          return;
-        }
-        setCurrentMode(result.data.coderRuntimeMode);
-        setSelectedMode(result.data.coderRuntimeMode);
-        setLoaded(true);
-      })
-      .catch(() => {
-        if (!cancelled) setError(t('settings.coderRuntimeMode.loadFailed'));
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [t]);
-
-  async function switchAndRestart(): Promise<void> {
-    if (!window.kodaxSpace || busy || selectedMode === currentMode) return;
-    setBusy(true);
-    setError(null);
-    try {
-      const result = await window.kodaxSpace.invoke('settings.setCoderRuntimeMode', {
-        coderRuntimeMode: selectedMode,
-      });
-      if (!result.ok) {
-        const message = result.error.message;
-        const localized = message.includes('no Space task is running')
-          ? t('settings.coderRuntimeMode.activeTaskBlocked')
-          : message.includes('cannot stop safely') ||
-              message.includes('owner is still active') ||
-              message.includes('owner state is unreadable')
-            ? t('settings.coderRuntimeMode.safetyBlocked')
-            : t('settings.coderRuntimeMode.switchFailed');
-        setError(localized);
-        pushToast(localized, 'error');
-        return;
-      }
-      setCurrentMode(result.data.settings.coderRuntimeMode);
-      setSelectedMode(result.data.settings.coderRuntimeMode);
-      if (result.data.restarting) {
-        pushToast(t('settings.coderRuntimeMode.restartScheduled'), 'success', 2200);
-      }
-    } catch {
-      const message = t('settings.coderRuntimeMode.switchFailed');
-      setError(message);
-      pushToast(message, 'error');
-    } finally {
-      setBusy(false);
-    }
-  }
-
-  const changed = loaded && selectedMode !== currentMode;
-
   return (
     <SettingsSection
       title={t('settings.coderRuntimeMode.title')}
       description={t('settings.coderRuntimeMode.description')}
       icon={Server}
     >
-      <fieldset disabled={!loaded || busy} className="grid gap-2 sm:grid-cols-2">
-        <legend className="sr-only">{t('settings.coderRuntimeMode.label')}</legend>
-        {CODER_RUNTIME_MODES.map((mode) => {
-          const selected = selectedMode === mode.value;
-          const current = loaded && currentMode === mode.value;
-          return (
-            <label key={mode.value} className="cursor-pointer">
-              <input
-                type="radio"
-                name="coder-runtime-mode"
-                value={mode.value}
-                checked={selected}
-                disabled={!loaded || busy}
-                onChange={() => {
-                  setSelectedMode(mode.value);
-                  setError(null);
-                }}
-                className="peer sr-only"
-              />
-              <span
-                className={[
-                  'block rounded-lg border p-3 text-left transition-colors peer-focus-visible:outline-none peer-focus-visible:ring-2 peer-focus-visible:ring-info/70 peer-focus-visible:ring-offset-2 peer-focus-visible:ring-offset-surface disabled:cursor-not-allowed',
-                  !loaded || busy ? 'cursor-not-allowed opacity-60' : '',
-                  selected
-                    ? 'border-info/60 bg-info/10'
-                    : 'border-border-default bg-surface hover:bg-hover-bg',
-                ].join(' ')}
-              >
-                <span className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold text-fg-primary">{t(mode.titleKey)}</span>
-                  <span className="flex flex-wrap justify-end gap-1">
-                    {current ? (
-                      <span className="rounded-full border border-info/35 bg-info/10 px-2 py-0.5 text-[10px] font-medium text-info">
-                        {t('settings.coderRuntimeMode.current')}
-                      </span>
-                    ) : null}
-                    <span
-                      className={[
-                        'rounded-full border px-2 py-0.5 text-[10px] font-medium',
-                        mode.value === 'daemon'
-                          ? 'border-ok/35 bg-ok/10 text-ok'
-                          : 'border-warn/35 bg-warn/10 text-warn',
-                      ].join(' ')}
-                    >
-                      {t(mode.badgeKey)}
-                    </span>
-                  </span>
-                </span>
-                <span className="mt-1.5 block text-[11px] leading-5 text-fg-muted">
-                  {t(mode.descriptionKey)}
-                </span>
-              </span>
-            </label>
-          );
-        })}
-      </fieldset>
-
-      <div className="mt-3 rounded-lg border border-warn/35 bg-warn/8 px-3 py-2 text-[11px] leading-5 text-fg-secondary">
-        {t('settings.coderRuntimeMode.fallbackNotice')}
-      </div>
-      <p className="mt-2 text-[11px] leading-5 text-fg-muted">
-        {t('settings.coderRuntimeMode.restartHint')}
+      <p className="text-xs text-fg-secondary">
+        {t('settings.coderRuntimeMode.daemonDescription')}
       </p>
-
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => void switchAndRestart()}
-          disabled={!changed || busy}
-          className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-info/50 bg-info/12 px-3 text-xs font-medium text-info hover:bg-info/20 disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {busy ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
-          ) : (
-            <RotateCcw className="h-3.5 w-3.5" strokeWidth={1.8} />
-          )}
-          {busy
-            ? t('settings.coderRuntimeMode.switching')
-            : t('settings.coderRuntimeMode.switchAndRestart')}
-        </button>
-        {error && <span className="text-xs text-danger">{error}</span>}
-      </div>
     </SettingsSection>
   );
 }
 
-function RuntimePanel(): JSX.Element {
+function SettingsError({
+  message,
+}: {
+  readonly message: string | null | undefined;
+}): JSX.Element | null {
+  if (!message) return null;
+  return (
+    <div
+      role="alert"
+      className="rounded-lg border border-danger/40 bg-danger/12 px-3 py-2 text-xs text-danger"
+    >
+      {message}
+    </div>
+  );
+}
+
+function RuntimePanels({
+  page,
+  visited,
+  onNavigate,
+}: {
+  readonly page: SettingsPageId;
+  readonly visited: ReadonlySet<SettingsPageId>;
+  readonly onNavigate: (page: SettingsPageId) => void;
+}): JSX.Element {
   const { t, effectiveLocale } = useI18n();
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const runtimeConnection = useAppStore((s) => s.runtimeConnection);
@@ -985,8 +1220,18 @@ function RuntimePanel(): JSX.Element {
   const [triggerPercent, setTriggerPercent] = useState('');
   const [triggerTokens, setTriggerTokens] = useState('');
   const [contextWindow, setContextWindow] = useState('');
-  const [err, setErr] = useState<string | null>(null);
+  const [errors, setErrors] = useState<Partial<Record<SettingsPageId, string>>>({});
+  const [overviewError, setOverviewError] = useState<string | null>(null);
+  const [technicalDetailsOpen, setTechnicalDetailsOpen] = useState(false);
+  const setErr = useCallback((message: string | null, target: SettingsPageId): void => {
+    setErrors((previous) => ({ ...previous, [target]: message ?? undefined }));
+  }, []);
   const [saved, setSaved] = useState(false);
+  const formInitialized = useRef(false);
+  const overviewRequest = useRef(0);
+  const projectRef = useRef(currentProjectPath);
+  projectRef.current = currentProjectPath;
+  const diagnosticsVisited = visited.has('diagnostics');
 
   function syncCompactionForm(next: KodaxConfigOverviewT): void {
     setTriggerPercent(next.compaction.triggerPercent?.toString() ?? '');
@@ -996,41 +1241,71 @@ function RuntimePanel(): JSX.Element {
 
   async function refresh(): Promise<void> {
     if (!window.kodaxSpace) return;
+    const request = ++overviewRequest.current;
+    const project = currentProjectPath;
     setLoading(true);
-    setErr(null);
+    setOverviewError(null);
     try {
-      const [overviewResult, migrationResult] = await Promise.all([
-        window.kodaxSpace.invoke('settings.kodaxConfig.get', {
-          ...(currentProjectPath ? { projectRoot: currentProjectPath } : {}),
-        }),
-        window.kodaxSpace.invoke('settings.kodaxConfig.planIntegrationMigration', {}),
-      ]);
-      if (!overviewResult.ok) {
-        setErr(`${overviewResult.error.code}: ${overviewResult.error.message}`);
+      const result = await window.kodaxSpace.invoke('settings.kodaxConfig.get', {
+        ...(project ? { projectRoot: project } : {}),
+      });
+      if (request !== overviewRequest.current || project !== projectRef.current) return;
+      if (!result.ok) {
+        setOverviewError(`${result.error.code}: ${result.error.message}`);
         return;
       }
-      setOverview(overviewResult.data);
-      syncCompactionForm(overviewResult.data);
-      if (migrationResult.ok) {
-        setMigrationPlan(migrationResult.data);
-      } else {
-        setMigrationPlan(null);
-        setErr(`${migrationResult.error.code}: ${migrationResult.error.message}`);
+      setOverview(result.data);
+      if (!formInitialized.current) {
+        syncCompactionForm(result.data);
+        formInitialized.current = true;
       }
+    } catch (error) {
+      if (request === overviewRequest.current) setOverviewError(String(error));
     } finally {
-      setLoading(false);
+      if (request === overviewRequest.current) setLoading(false);
     }
   }
 
+  const refreshMigration = useCallback(async (): Promise<void> => {
+    if (!window.kodaxSpace) return;
+    setErr(null, 'diagnostics');
+    try {
+      const result = await window.kodaxSpace.invoke(
+        'settings.kodaxConfig.planIntegrationMigration',
+        {},
+      );
+      if (result.ok) {
+        setMigrationPlan(result.data);
+        if (result.data.mcp.action === 'create' || result.data.extensions.action === 'create') {
+          setTechnicalDetailsOpen(true);
+        }
+      } else setErr(`${result.error.code}: ${result.error.message}`, 'diagnostics');
+    } catch (error) {
+      setErr(String(error), 'diagnostics');
+    }
+  }, [setErr]);
+
   useEffect(() => {
+    formInitialized.current = false;
+    setOverview(null);
+    setSaved(false);
     void refresh();
+    return () => {
+      overviewRequest.current += 1;
+    };
+    // Project changes invalidate resource reads and the previous form baseline.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentProjectPath]);
 
+  useEffect(() => {
+    if (diagnosticsVisited) void refreshMigration();
+  }, [diagnosticsVisited, refreshMigration]);
+
   async function saveCompaction(): Promise<void> {
+    const setOperationError = (message: string | null): void => setErr(message, 'context');
     if (!window.kodaxSpace) return;
     setSaving(true);
-    setErr(null);
+    setOperationError(null);
     setSaved(false);
     try {
       const parsedTrigger = parseOptionalInt(
@@ -1071,7 +1346,7 @@ function RuntimePanel(): JSX.Element {
         },
       });
       if (!result.ok) {
-        setErr(`${result.error.code}: ${result.error.message}`);
+        setOperationError(`${result.error.code}: ${result.error.message}`);
         return;
       }
       setOverview(result.data);
@@ -1086,24 +1361,25 @@ function RuntimePanel(): JSX.Element {
         runtimeReloadFailed ? 'warning' : 'success',
         runtimeReloadFailed ? 3200 : 1800,
       );
-      if (runtimeReloadFailed) setErr(t('settings.runtimeConfig.reloadFailed'));
+      if (runtimeReloadFailed) setOperationError(t('settings.runtimeConfig.reloadFailed'));
     } catch (e) {
-      setErr(e instanceof Error ? e.message : String(e));
+      setOperationError(e instanceof Error ? e.message : String(e));
     } finally {
       setSaving(false);
     }
   }
 
   async function reloadMcp(): Promise<void> {
+    const setOperationError = (message: string | null): void => setErr(message, 'mcp');
     if (!window.kodaxSpace) return;
     setMcpReloading(true);
-    setErr(null);
+    setOperationError(null);
     try {
       const result = await window.kodaxSpace.invoke('mcp.reload', {
         ...(currentProjectPath ? { projectRoot: currentProjectPath } : {}),
       });
       if (!result.ok) {
-        setErr(`${result.error.code}: ${result.error.message}`);
+        setOperationError(`${result.error.code}: ${result.error.message}`);
         return;
       }
       pushToast(
@@ -1118,6 +1394,7 @@ function RuntimePanel(): JSX.Element {
   }
 
   async function applyIntegrationMigration(): Promise<void> {
+    const setOperationError = (message: string | null): void => setErr(message, 'diagnostics');
     if (!window.kodaxSpace || !migrationPlan) return;
     const confirmed = await requestConfirm({
       title: t('settings.integrationMigration.confirmTitle'),
@@ -1130,14 +1407,14 @@ function RuntimePanel(): JSX.Element {
     if (!confirmed) return;
 
     setMigrationApplying(true);
-    setErr(null);
+    setOperationError(null);
     try {
       const result = await window.kodaxSpace.invoke(
         'settings.kodaxConfig.applyIntegrationMigration',
         {},
       );
       if (!result.ok) {
-        setErr(`${result.error.code}: ${result.error.message}`);
+        setOperationError(`${result.error.code}: ${result.error.message}`);
         return;
       }
       const domains = result.data.applied
@@ -1157,10 +1434,10 @@ function RuntimePanel(): JSX.Element {
       const reloadFailed =
         result.data.runtimeReload.status === 'failed' || !reloadResult.ok || !reloadResult.data.ok;
       window.dispatchEvent(new Event('kodax:integration-config-changed'));
-      await refresh();
-      if (reloadFailed) setErr(t('settings.integrationMigration.reloadFailed'));
+      await Promise.all([refresh(), refreshMigration()]);
+      if (reloadFailed) setOperationError(t('settings.integrationMigration.reloadFailed'));
     } catch (error) {
-      setErr(error instanceof Error ? error.message : String(error));
+      setOperationError(error instanceof Error ? error.message : String(error));
     } finally {
       setMigrationApplying(false);
     }
@@ -1170,14 +1447,15 @@ function RuntimePanel(): JSX.Element {
     source: 'directory' | 'archive',
     target: 'user' | 'project',
   ): Promise<void> {
+    const setOperationError = (message: string | null): void => setErr(message, 'skills');
     if (!window.kodaxSpace) return;
     if (target === 'project' && !currentProjectPath) {
-      setErr(t('settings.skills.projectUnavailable'));
+      setOperationError(t('settings.skills.projectUnavailable'));
       return;
     }
     const busyKey = `${target}-${source}` as SkillInstallBusy;
     setInstalling(busyKey);
-    setErr(null);
+    setOperationError(null);
     try {
       const result = await window.kodaxSpace.invoke('skill.install', {
         source,
@@ -1185,14 +1463,14 @@ function RuntimePanel(): JSX.Element {
         ...(target === 'project' && currentProjectPath ? { projectRoot: currentProjectPath } : {}),
       });
       if (!result.ok) {
-        setErr(`${result.error.code}: ${result.error.message}`);
+        setOperationError(`${result.error.code}: ${result.error.message}`);
         return;
       }
       if (result.data.cancelled) return;
       if (currentProjectPath) {
         await window.kodaxSpace
           .invoke('skill.discover', { projectRoot: currentProjectPath, forceReload: true })
-          .catch(() => undefined);
+          .catch((error: unknown) => pushToast(String(error), 'warning'));
       }
       pushToast(
         t('settings.skills.installed', { name: result.data.name ?? 'skill' }),
@@ -1216,458 +1494,468 @@ function RuntimePanel(): JSX.Element {
   const migrationNeeded =
     migrationPlan?.mcp.action === 'create' || migrationPlan?.extensions.action === 'create';
   return (
-    <div className="mx-auto max-w-4xl space-y-4 p-5">
-      {err && (
-        <div className="rounded-lg border border-danger/40 bg-danger/12 px-3 py-2 text-xs text-danger">
-          {err}
-        </div>
-      )}
-
-      <CoderRuntimeModeSection />
-
-      <SandboxReadinessSection />
-
-      <SettingsSection
-        title={t('settings.integrationHealth.title')}
-        description={t('settings.integrationHealth.description')}
-        icon={Network}
-      >
-        <div className="mb-3 flex items-center gap-2 text-xs">
-          {runtimeConnection.integrations?.state === 'healthy' ? (
-            <CheckCircle2 className="h-4 w-4 text-ok" strokeWidth={1.8} aria-hidden />
-          ) : runtimeConnection.integrations?.state === 'degraded' ? (
-            <AlertTriangle className="h-4 w-4 text-warn" strokeWidth={1.8} aria-hidden />
-          ) : (
-            <Loader2 className="h-4 w-4 text-fg-muted" strokeWidth={1.8} aria-hidden />
-          )}
-          <span className="font-medium text-fg-primary">
-            {runtimeConnection.integrations
-              ? t(
-                  `settings.integrationHealth.${runtimeConnection.integrations.state}` as MessageKey,
-                )
-              : t('settings.integrationHealth.unavailable')}
-          </span>
-        </div>
-        {runtimeConnection.integrations ? (
-          <div className="space-y-2">
-            {runtimeConnection.integrations.domains.map((domain) => (
-              <div
-                key={domain.domain}
-                className="rounded-lg border border-border-default bg-surface px-3 py-2.5"
-              >
-                <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs font-semibold uppercase text-fg-primary">
-                    {domain.domain}
-                  </span>
-                  <span
-                    className={['text-[11px]', domain.diagnostic ? 'text-warn' : 'text-ok'].join(
-                      ' ',
-                    )}
-                  >
-                    {domain.diagnostic
-                      ? t('settings.integrationHealth.degraded')
-                      : t('settings.integrationHealth.healthy')}
-                  </span>
-                </div>
-                <div className="mt-1 break-all font-mono text-[11px] text-fg-muted">
-                  {domain.path}
-                </div>
-                <div className="mt-1 text-[11px] text-fg-muted">
-                  {t('settings.integrationHealth.source', {
-                    source: domain.source ?? 'default',
-                  })}
-                  {' · '}
-                  {domain.watching
-                    ? t('settings.integrationHealth.watching')
-                    : t('settings.integrationHealth.notWatching')}
-                </div>
-                <div className="mt-1 text-[11px] text-fg-muted">
-                  {t('settings.integrationHealth.revision', {
-                    revision: String(domain.revision ?? 0),
-                  })}
-                  {' · '}
-                  {domain.lastReloadAt
-                    ? t('settings.integrationHealth.lastReload', {
-                        time: new Date(domain.lastReloadAt).toLocaleString(effectiveLocale),
-                      })
-                    : t('settings.integrationHealth.neverReloaded')}
-                </div>
-                {domain.diagnostic && (
-                  <div className="mt-2 rounded-md border border-warn/30 bg-warn/8 px-2 py-1.5 text-[11px] leading-5 text-warn">
-                    {domain.diagnostic.message}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="text-xs leading-5 text-fg-muted">
-            {t('settings.integrationHealth.pending')}
-          </p>
-        )}
-      </SettingsSection>
-
-      <ExternalAgentsSection projectRoot={currentProjectPath ?? undefined} />
-
-      <SettingsSection
-        title={t('settings.kodaxConfig.title')}
-        description={t('settings.kodaxConfig.description')}
-        icon={Database}
-      >
-        <div className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2">
-          <RuntimeField
-            label={t('settings.kodaxConfig.configPath')}
-            value={overview?.configPath ?? t('common.loading')}
-            mono
-            wide
-          />
-          <RuntimeField
-            label={t('settings.kodaxConfig.configExists')}
-            value={
-              overview
-                ? overview.configExists
-                  ? t('settings.runtime.yes')
-                  : t('settings.runtime.no')
-                : t('common.loading')
-            }
-          />
-          <RuntimeField
-            label={t('settings.kodaxConfig.scope')}
-            value={t('settings.kodaxConfig.sharedScope')}
-            wide
-          />
-        </div>
-        {loading && !overview && (
-          <div className="mt-3 inline-flex items-center gap-2 text-xs text-fg-muted">
-            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
-            {t('common.loading')}
-          </div>
-        )}
-        {overview && overview.errors.length > 0 && (
-          <div className="mt-3 space-y-1 border-t border-border-default pt-3">
-            {overview.errors.map((item) => (
-              <div key={`${item.path}-${item.error}`} className="text-xs leading-5 text-warn">
-                <span className="font-mono">{item.path}</span>: {item.error}
-              </div>
-            ))}
-          </div>
-        )}
-        {migrationNeeded && migrationPlan && (
-          <div className="mt-4 rounded-lg border border-warn/40 bg-warn/10 p-3">
-            <div className="flex items-start gap-2">
-              <AlertTriangle
-                className="mt-0.5 h-4 w-4 shrink-0 text-warn"
-                strokeWidth={1.8}
-                aria-hidden
-              />
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-medium text-fg-primary">
-                  {t('settings.integrationMigration.title')}
-                </div>
-                <p className="mt-1 text-[11px] leading-5 text-fg-muted">
-                  {t('settings.integrationMigration.description')}
-                </p>
-                <div className="mt-2 space-y-1 text-[11px] leading-5 text-fg-secondary">
-                  <div>
-                    {t('settings.integrationMigration.previewMcp', {
-                      count: migrationPlan.mcp.entries,
-                      path: migrationPlan.mcp.destination,
-                    })}
-                  </div>
-                  <div>
-                    {t('settings.integrationMigration.previewExtensions', {
-                      count: migrationPlan.extensions.entries,
-                      path: migrationPlan.extensions.destination,
-                    })}
-                  </div>
-                </div>
-                {migrationPlan.warnings.length > 0 && (
-                  <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] leading-5 text-warn">
-                    {migrationPlan.warnings.map((warning) => (
-                      <li key={warning}>{warning}</li>
-                    ))}
-                  </ul>
-                )}
-                <button
-                  type="button"
-                  onClick={() => void applyIntegrationMigration()}
-                  disabled={migrationApplying}
-                  className="mt-3 inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-warn/50 bg-warn/15 px-3 text-xs font-medium text-warn hover:bg-warn/25 disabled:cursor-not-allowed disabled:opacity-50"
-                >
-                  {migrationApplying && (
-                    <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
-                  )}
-                  {migrationApplying
-                    ? t('settings.integrationMigration.applying')
-                    : t('settings.integrationMigration.apply')}
-                </button>
-              </div>
+    <>
+      <SettingsPage id="context" active={page} mounted={visited.has('context')}>
+        <div>
+          <SettingsError message={errors['context'] ?? overviewError} />
+          <p className="settings-scope-note">{t('settings.scope.shared')}</p>
+          <SettingsSection
+            title={t('settings.compaction.title')}
+            description={t('settings.compaction.description')}
+            icon={Archive}
+          >
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="block">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+                  {t('settings.compaction.triggerPercent')}
+                </span>
+                <input
+                  type="number"
+                  disabled={!overview || saving}
+                  min={KODAX_COMPACTION_TRIGGER_PERCENT_MIN}
+                  max={KODAX_COMPACTION_TRIGGER_PERCENT_MAX}
+                  aria-label={t('settings.compaction.triggerPercent')}
+                  value={triggerPercent}
+                  onChange={(e) => {
+                    setTriggerPercent(e.target.value);
+                    setSaved(false);
+                  }}
+                  placeholder="75"
+                  className="mt-2 h-9 w-full rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-primary outline-none focus:border-info"
+                />
+                <span className="mt-1 block text-[11px] leading-5 text-fg-muted">
+                  {t('settings.compaction.triggerPercentHint')}
+                </span>
+              </label>
+              <label className="block">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+                  {t('settings.compaction.triggerTokens')}
+                </span>
+                <input
+                  type="number"
+                  disabled={!overview || saving}
+                  min={0}
+                  max={10_000_000}
+                  aria-label={t('settings.compaction.triggerTokens')}
+                  value={triggerTokens}
+                  onChange={(e) => {
+                    setTriggerTokens(e.target.value);
+                    setSaved(false);
+                  }}
+                  placeholder="0"
+                  className="mt-2 h-9 w-full rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-primary outline-none focus:border-info"
+                />
+                <span className="mt-1 block text-[11px] leading-5 text-fg-muted">
+                  {t('settings.compaction.triggerTokensHint')}
+                </span>
+              </label>
+              <label className="block">
+                <span className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+                  {t('settings.compaction.contextWindow')}
+                </span>
+                <input
+                  type="number"
+                  disabled={!overview || saving}
+                  min={1024}
+                  max={10_000_000}
+                  aria-label={t('settings.compaction.contextWindow')}
+                  value={contextWindow}
+                  onChange={(e) => {
+                    setContextWindow(e.target.value);
+                    setSaved(false);
+                  }}
+                  placeholder={t('settings.compaction.contextWindowPlaceholder')}
+                  className="mt-2 h-9 w-full rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-primary outline-none focus:border-info"
+                />
+                <span className="mt-1 block text-[11px] leading-5 text-fg-muted">
+                  {t('settings.compaction.contextWindowHint')}
+                </span>
+              </label>
             </div>
-          </div>
-        )}
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('settings.compaction.title')}
-        description={t('settings.compaction.description')}
-        icon={Archive}
-      >
-        <div className="grid gap-3 sm:grid-cols-2">
-          <label className="block">
-            <span className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
-              {t('settings.compaction.triggerPercent')}
-            </span>
-            <input
-              type="number"
-              min={KODAX_COMPACTION_TRIGGER_PERCENT_MIN}
-              max={KODAX_COMPACTION_TRIGGER_PERCENT_MAX}
-              value={triggerPercent}
-              onChange={(e) => {
-                setTriggerPercent(e.target.value);
-                setSaved(false);
-              }}
-              placeholder="75"
-              className="mt-2 h-9 w-full rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-primary outline-none focus:border-info"
-            />
-            <span className="mt-1 block text-[11px] leading-5 text-fg-muted">
-              {t('settings.compaction.triggerPercentHint')}
-            </span>
-          </label>
-          <label className="block">
-            <span className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
-              {t('settings.compaction.triggerTokens')}
-            </span>
-            <input
-              type="number"
-              min={0}
-              max={10_000_000}
-              value={triggerTokens}
-              onChange={(e) => {
-                setTriggerTokens(e.target.value);
-                setSaved(false);
-              }}
-              placeholder="0"
-              className="mt-2 h-9 w-full rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-primary outline-none focus:border-info"
-            />
-            <span className="mt-1 block text-[11px] leading-5 text-fg-muted">
-              {t('settings.compaction.triggerTokensHint')}
-            </span>
-          </label>
-          <label className="block">
-            <span className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
-              {t('settings.compaction.contextWindow')}
-            </span>
-            <input
-              type="number"
-              min={1024}
-              max={10_000_000}
-              value={contextWindow}
-              onChange={(e) => {
-                setContextWindow(e.target.value);
-                setSaved(false);
-              }}
-              placeholder={t('settings.compaction.contextWindowPlaceholder')}
-              className="mt-2 h-9 w-full rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-primary outline-none focus:border-info"
-            />
-            <span className="mt-1 block text-[11px] leading-5 text-fg-muted">
-              {t('settings.compaction.contextWindowHint')}
-            </span>
-          </label>
-        </div>
-        <div className="mt-4 flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => void saveCompaction()}
-            disabled={saving}
-            className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-ok/50 bg-ok/15 px-3 text-xs font-medium text-ok hover:bg-ok/25 disabled:cursor-not-allowed disabled:opacity-50"
+            <div className="mt-4 flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void saveCompaction()}
+                disabled={saving || !overview}
+                className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-ok/50 bg-ok/15 px-3 text-xs font-medium text-ok hover:bg-ok/25 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />}
+                {saving ? t('common.saving') : t('settings.compaction.save')}
+              </button>
+              {saved && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-ok">
+                  <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+                  {t('common.saved')}
+                </span>
+              )}
+            </div>
+          </SettingsSection>
+          <SettingsSection
+            title={t('settings.workflowHost.title')}
+            description={t('settings.workflowHost.description')}
+            icon={Settings2}
           >
-            {saving && <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />}
-            {saving ? t('common.saving') : t('settings.compaction.save')}
-          </button>
-          {saved && (
-            <span className="inline-flex items-center gap-1.5 text-xs text-ok">
-              <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-              {t('common.saved')}
-            </span>
-          )}
+            <WorkflowPolicySection />
+          </SettingsSection>
         </div>
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('settings.mcp.title')}
-        description={t('settings.mcp.description')}
-        icon={Network}
-      >
-        <div className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2">
-          <RuntimeField
-            label={t('settings.mcp.globalConfig')}
-            value={overview?.mcp.globalPath ?? t('common.loading')}
-            mono
-          />
-          <RuntimeField label={t('settings.mcp.projectConfig')} value={projectConfigLabel} mono />
-          <RuntimeField label={t('settings.mcp.globalSource')} value={globalMcpSource} />
-          <RuntimeField label={t('settings.mcp.projectSource')} value={projectMcpSource} />
-          <RuntimeField
-            label={t('settings.mcp.globalServers')}
-            value={overview ? String(overview.mcp.globalServers) : t('common.loading')}
-          />
-          <RuntimeField
-            label={t('settings.mcp.projectServers')}
-            value={overview ? String(overview.mcp.projectServers) : t('common.loading')}
-          />
-          <RuntimeField
-            label={t('settings.mcp.recommendationLabel')}
-            value={t('settings.mcp.recommendation')}
-            wide
-          />
+      </SettingsPage>
+      <SettingsPage id="mcp" active={page} mounted={visited.has('mcp')}>
+        <div>
+          <SettingsError message={errors['mcp'] ?? overviewError} />
+          <SettingsSection title={t('settings.mcp.sourcesTitle')} icon={Network}>
+            <div className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2">
+              <RuntimeField
+                label={t('settings.mcp.globalConfig')}
+                value={overview?.mcp.globalPath ?? t('common.loading')}
+                mono
+              />
+              <RuntimeField
+                label={t('settings.mcp.projectConfig')}
+                value={projectConfigLabel}
+                mono
+              />
+              <RuntimeField label={t('settings.mcp.globalSource')} value={globalMcpSource} />
+              <RuntimeField label={t('settings.mcp.projectSource')} value={projectMcpSource} />
+              <RuntimeField
+                label={t('settings.mcp.globalServers')}
+                value={overview ? String(overview.mcp.globalServers) : t('common.loading')}
+              />
+              <RuntimeField
+                label={t('settings.mcp.projectServers')}
+                value={overview ? String(overview.mcp.projectServers) : t('common.loading')}
+              />
+              <RuntimeField
+                label={t('settings.mcp.recommendationLabel')}
+                value={t('settings.mcp.recommendation')}
+                wide
+              />
+            </div>
+            <div className="mt-4">
+              <button
+                type="button"
+                onClick={() => void reloadMcp()}
+                disabled={mcpReloading}
+                className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-primary hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${mcpReloading ? 'animate-spin' : ''}`}
+                  strokeWidth={1.8}
+                />
+                {t('settings.mcp.reload')}
+              </button>
+              <button
+                type="button"
+                className="ml-3 text-xs text-fg-secondary underline underline-offset-4"
+                onClick={() => {
+                  setTechnicalDetailsOpen(true);
+                  onNavigate('diagnostics');
+                  requestAnimationFrame(() => {
+                    document.getElementById('settings-config-details-summary')?.focus();
+                    document
+                      .getElementById('settings-config-details')
+                      ?.scrollIntoView({ block: 'start' });
+                  });
+                }}
+              >
+                {t('settings.mcp.openMigration')}
+              </button>
+            </div>
+          </SettingsSection>
         </div>
-        <div className="mt-4">
-          <button
-            type="button"
-            onClick={() => void reloadMcp()}
-            disabled={mcpReloading}
-            className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-primary hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-50"
+      </SettingsPage>
+      <SettingsPage id="skills" active={page} mounted={visited.has('skills')}>
+        <div>
+          <SettingsError message={errors['skills'] ?? overviewError} />
+          <SettingsSection title={t('settings.skills.locationsTitle')} icon={FileArchive}>
+            <div className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2">
+              <RuntimeField
+                label={t('settings.skills.userDir')}
+                value={overview?.skills.userSkillsDir ?? t('common.loading')}
+                mono
+              />
+              <RuntimeField label={t('settings.skills.projectDir')} value={projectSkillDir} mono />
+            </div>
+            <div className="mt-4 flex flex-wrap gap-2">
+              <SkillInstallButton
+                label={t('settings.skills.installUserFolder')}
+                busy={installing === 'user-directory'}
+                icon={FolderOpen}
+                onClick={() => void installSkill('directory', 'user')}
+              />
+              <SkillInstallButton
+                label={t('settings.skills.installUserZip')}
+                busy={installing === 'user-archive'}
+                icon={Upload}
+                onClick={() => void installSkill('archive', 'user')}
+              />
+              <SkillInstallButton
+                label={t('settings.skills.installProjectFolder')}
+                busy={installing === 'project-directory'}
+                icon={FolderOpen}
+                disabled={!currentProjectPath}
+                onClick={() => void installSkill('directory', 'project')}
+              />
+              <SkillInstallButton
+                label={t('settings.skills.installProjectZip')}
+                busy={installing === 'project-archive'}
+                icon={Upload}
+                disabled={!currentProjectPath}
+                onClick={() => void installSkill('archive', 'project')}
+              />
+            </div>
+          </SettingsSection>
+        </div>
+      </SettingsPage>
+      <SettingsPage id="diagnostics" active={page} mounted={diagnosticsVisited}>
+        <div>
+          <SettingsError message={errors['diagnostics'] ?? overviewError} />
+          <DiagnosticsPanel />
+          <ExtensionHealth />
+          <SettingsSection
+            title={t('settings.integrationHealth.title')}
+            description={t('settings.integrationHealth.description')}
+            icon={Network}
           >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${mcpReloading ? 'animate-spin' : ''}`}
-              strokeWidth={1.8}
-            />
-            {t('settings.mcp.reload')}
-          </button>
+            <div className="mb-3 flex items-center gap-2 text-xs">
+              {runtimeConnection.integrations?.state === 'healthy' ? (
+                <CheckCircle2 className="h-4 w-4 text-ok" strokeWidth={1.8} aria-hidden />
+              ) : runtimeConnection.integrations?.state === 'degraded' ? (
+                <AlertTriangle className="h-4 w-4 text-warn" strokeWidth={1.8} aria-hidden />
+              ) : (
+                <Loader2 className="h-4 w-4 text-fg-muted" strokeWidth={1.8} aria-hidden />
+              )}
+              <span className="font-medium text-fg-primary">
+                {runtimeConnection.integrations
+                  ? t(
+                      `settings.integrationHealth.${runtimeConnection.integrations.state}` as MessageKey,
+                    )
+                  : t('settings.integrationHealth.unavailable')}
+              </span>
+            </div>
+            {runtimeConnection.integrations ? (
+              <div className="space-y-2">
+                {runtimeConnection.integrations.domains.map((domain) => (
+                  <div
+                    key={domain.domain}
+                    className="rounded-lg border border-border-default bg-surface px-3 py-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-xs font-semibold uppercase text-fg-primary">
+                        {domain.domain}
+                      </span>
+                      <span
+                        className={[
+                          'text-[11px]',
+                          domain.diagnostic ? 'text-warn' : 'text-ok',
+                        ].join(' ')}
+                      >
+                        {domain.diagnostic
+                          ? t('settings.integrationHealth.degraded')
+                          : t('settings.integrationHealth.healthy')}
+                      </span>
+                    </div>
+                    <div className="mt-1 break-all font-mono text-[11px] text-fg-muted">
+                      {domain.path}
+                    </div>
+                    <div className="mt-1 text-[11px] text-fg-muted">
+                      {t('settings.integrationHealth.source', {
+                        source: domain.source ?? 'default',
+                      })}
+                      {' · '}
+                      {domain.watching
+                        ? t('settings.integrationHealth.watching')
+                        : t('settings.integrationHealth.notWatching')}
+                    </div>
+                    <div className="mt-1 text-[11px] text-fg-muted">
+                      {t('settings.integrationHealth.revision', {
+                        revision: String(domain.revision ?? 0),
+                      })}
+                      {' · '}
+                      {domain.lastReloadAt
+                        ? t('settings.integrationHealth.lastReload', {
+                            time: new Date(domain.lastReloadAt).toLocaleString(effectiveLocale),
+                          })
+                        : t('settings.integrationHealth.neverReloaded')}
+                    </div>
+                    {domain.diagnostic && (
+                      <div className="mt-2 rounded-md border border-warn/30 bg-warn/8 px-2 py-1.5 text-[11px] leading-5 text-warn">
+                        {domain.diagnostic.message}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-xs leading-5 text-fg-muted">
+                {t('settings.integrationHealth.pending')}
+              </p>
+            )}
+          </SettingsSection>
+          <details
+            id="settings-config-details"
+            className="settings-technical-details"
+            open={technicalDetailsOpen}
+            onToggle={(event) => setTechnicalDetailsOpen(event.currentTarget.open)}
+          >
+            <summary id="settings-config-details-summary">
+              {t('settings.nav.technicalDetails')}
+            </summary>
+            <RuntimeHostSection />
+            <SettingsSection
+              title={t('settings.configApplication.title')}
+              description={t('settings.configApplication.description')}
+              icon={Settings2}
+            >
+              {overview?.application ? (
+                <details className="text-xs text-fg-secondary">
+                  <summary>{t('settings.configApplication.details')}</summary>
+                  {(['immediate', 'next_run', 'extension_reload', 'restart'] as const).map(
+                    (timing) => (
+                      <p key={timing} className="mt-2">
+                        {t(`settings.configApplication.${timing}`)}:{' '}
+                        {Object.entries(overview.application!)
+                          .filter(([, value]) => value === timing)
+                          .map(([key]) => key)
+                          .join(', ') || '—'}
+                      </p>
+                    ),
+                  )}
+                </details>
+              ) : (
+                <p className="text-xs text-fg-muted">{t('settings.configApplication.unknown')}</p>
+              )}
+            </SettingsSection>
+            <SettingsSection
+              title={t('settings.kodaxConfig.title')}
+              description={t('settings.kodaxConfig.description')}
+              icon={Database}
+            >
+              <div className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2">
+                <RuntimeField
+                  label={t('settings.kodaxConfig.configPath')}
+                  value={overview?.configPath ?? t('common.loading')}
+                  mono
+                  wide
+                />
+                <RuntimeField
+                  label={t('settings.kodaxConfig.configExists')}
+                  value={
+                    overview
+                      ? overview.configExists
+                        ? t('settings.runtime.yes')
+                        : t('settings.runtime.no')
+                      : t('common.loading')
+                  }
+                />
+                <RuntimeField
+                  label={t('settings.kodaxConfig.scope')}
+                  value={t('settings.kodaxConfig.sharedScope')}
+                  wide
+                />
+              </div>
+              {loading && !overview && (
+                <div className="mt-3 inline-flex items-center gap-2 text-xs text-fg-muted">
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                  {t('common.loading')}
+                </div>
+              )}
+              {overview && overview.errors.length > 0 && (
+                <div className="mt-3 space-y-1 border-t border-border-default pt-3">
+                  {overview.errors.map((item) => (
+                    <div key={`${item.path}-${item.error}`} className="text-xs leading-5 text-warn">
+                      <span className="font-mono">{item.path}</span>: {item.error}
+                    </div>
+                  ))}
+                </div>
+              )}
+              {migrationNeeded && migrationPlan && (
+                <div className="mt-4 rounded-lg border border-warn/40 bg-warn/10 p-3">
+                  <div className="flex items-start gap-2">
+                    <AlertTriangle
+                      className="mt-0.5 h-4 w-4 shrink-0 text-warn"
+                      strokeWidth={1.8}
+                      aria-hidden
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-medium text-fg-primary">
+                        {t('settings.integrationMigration.title')}
+                      </div>
+                      <p className="mt-1 text-[11px] leading-5 text-fg-muted">
+                        {t('settings.integrationMigration.description')}
+                      </p>
+                      <div className="mt-2 space-y-1 text-[11px] leading-5 text-fg-secondary">
+                        <div>
+                          {t('settings.integrationMigration.previewMcp', {
+                            count: migrationPlan.mcp.entries,
+                            path: migrationPlan.mcp.destination,
+                          })}
+                        </div>
+                        <div>
+                          {t('settings.integrationMigration.previewExtensions', {
+                            count: migrationPlan.extensions.entries,
+                            path: migrationPlan.extensions.destination,
+                          })}
+                        </div>
+                      </div>
+                      {migrationPlan.warnings.length > 0 && (
+                        <ul className="mt-2 list-disc space-y-1 pl-4 text-[11px] leading-5 text-warn">
+                          {migrationPlan.warnings.map((warning) => (
+                            <li key={warning}>{warning}</li>
+                          ))}
+                        </ul>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void applyIntegrationMigration()}
+                        disabled={migrationApplying}
+                        className="mt-3 inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-warn/50 bg-warn/15 px-3 text-xs font-medium text-warn hover:bg-warn/25 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        {migrationApplying && (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />
+                        )}
+                        {migrationApplying
+                          ? t('settings.integrationMigration.applying')
+                          : t('settings.integrationMigration.apply')}
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </SettingsSection>
+          </details>
         </div>
-      </SettingsSection>
-
-      <SettingsSection
-        title={t('settings.skills.title')}
-        description={t('settings.skills.description')}
-        icon={FileArchive}
-      >
-        <div className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2">
-          <RuntimeField
-            label={t('settings.skills.userDir')}
-            value={overview?.skills.userSkillsDir ?? t('common.loading')}
-            mono
-          />
-          <RuntimeField label={t('settings.skills.projectDir')} value={projectSkillDir} mono />
-        </div>
-        <div className="mt-4 flex flex-wrap gap-2">
-          <SkillInstallButton
-            label={t('settings.skills.installUserFolder')}
-            busy={installing === 'user-directory'}
-            icon={FolderOpen}
-            onClick={() => void installSkill('directory', 'user')}
-          />
-          <SkillInstallButton
-            label={t('settings.skills.installUserZip')}
-            busy={installing === 'user-archive'}
-            icon={Upload}
-            onClick={() => void installSkill('archive', 'user')}
-          />
-          <SkillInstallButton
-            label={t('settings.skills.installProjectFolder')}
-            busy={installing === 'project-directory'}
-            icon={FolderOpen}
-            disabled={!currentProjectPath}
-            onClick={() => void installSkill('directory', 'project')}
-          />
-          <SkillInstallButton
-            label={t('settings.skills.installProjectZip')}
-            busy={installing === 'project-archive'}
-            icon={Upload}
-            disabled={!currentProjectPath}
-            onClick={() => void installSkill('archive', 'project')}
-          />
-        </div>
-      </SettingsSection>
-    </div>
+      </SettingsPage>
+    </>
   );
 }
 
 function SandboxReadinessSection(): JSX.Element {
   const { t, effectiveLocale } = useI18n();
-  const [status, setStatus] = useState<SandboxStatusT | null>(null);
-  const [busy, setBusy] = useState<'load' | 'refresh' | 'setup' | null>('load');
-  const [error, setError] = useState<string | null>(null);
-
-  const readStatus = useCallback(async (): Promise<void> => {
-    if (!window.kodaxSpace) return;
-    setBusy((current) => current ?? 'load');
-    setError(null);
-    try {
-      const result = await window.kodaxSpace.invoke('sandbox.status', undefined);
-      if (!result.ok) {
-        setError(t('settings.sandbox.loadFailed'));
-        return;
-      }
-      setStatus(result.data);
-    } catch {
-      setError(t('settings.sandbox.loadFailed'));
-    } finally {
-      setBusy(null);
-    }
-  }, [t]);
+  const status = useSandboxSetupStore((s) => s.status);
+  const busy = useSandboxSetupStore((s) => s.busy);
+  const requestError = useSandboxSetupStore((s) => s.error);
+  const load = useSandboxSetupStore((s) => s.load);
+  const refresh = useSandboxSetupStore((s) => s.refresh);
+  const runSetup = useSandboxSetupStore((s) => s.setup);
+  const error =
+    requestError === 'load'
+      ? t('settings.sandbox.loadFailed')
+      : requestError === 'refresh'
+        ? t('settings.sandbox.refreshFailed')
+        : null;
 
   useEffect(() => {
-    void readStatus();
-  }, [readStatus]);
-
-  async function refresh(): Promise<void> {
-    if (!window.kodaxSpace || busy !== null) return;
-    setBusy('refresh');
-    setError(null);
-    try {
-      const result = await window.kodaxSpace.invoke('sandbox.refresh', undefined);
-      if (!result.ok) {
-        setError(t('settings.sandbox.refreshFailed'));
-        return;
-      }
-      setStatus(result.data);
-      requestSpaceVersionRefresh();
-    } catch {
-      setError(t('settings.sandbox.refreshFailed'));
-    } finally {
-      setBusy(null);
-    }
-  }
+    void load();
+  }, [load]);
 
   async function setup(): Promise<void> {
-    if (!window.kodaxSpace || busy !== null || !status?.setup.canSetup) return;
+    if (busy !== null || !status?.setup.canSetup) return;
     const confirmed = await requestConfirm({
       title: t('settings.sandbox.confirmTitle'),
       message: t('settings.sandbox.confirmMessage'),
       confirmLabel: t('settings.sandbox.confirm'),
     });
-    if (!confirmed) return;
-
-    setBusy('setup');
-    setError(null);
-    try {
-      const result = await window.kodaxSpace.invoke('sandbox.setup', {
-        expectedRevision: status.revision,
-        confirmation: 'allow-sandbox-setup',
-      });
-      if (!result.ok) {
-        setError(t('settings.sandbox.setupFailed'));
-        const refreshed = await window.kodaxSpace.invoke('sandbox.refresh', undefined);
-        if (refreshed.ok) setStatus(refreshed.data);
-        requestSpaceVersionRefresh();
-        return;
-      }
-      setStatus(result.data);
-      requestSpaceVersionRefresh();
-      const outcome = result.data.lastOperation?.outcome;
-      if (outcome === 'ready') {
-        pushToast(t('settings.sandbox.setupSucceeded'), 'success', 2400);
-      } else if (outcome === 'cancelled') {
-        pushToast(t('settings.sandbox.cancelled'), 'warning', 2400);
-      } else {
-        pushToast(t('settings.sandbox.setupUnavailable'), 'warning', 3000);
-      }
-    } catch {
-      setError(t('settings.sandbox.setupFailed'));
-    } finally {
-      setBusy(null);
-    }
+    if (confirmed) await runSetup();
   }
 
   const readiness = status?.readiness ?? 'checking';
@@ -1760,6 +2048,21 @@ function SandboxReadinessSection(): JSX.Element {
           {error}
         </div>
       )}
+
+      {busy !== 'setup' &&
+        (requestError === 'setup' ||
+          (status?.lastOperation?.kind === 'setup' &&
+            status.readiness !== 'ready' &&
+            (status.lastOperation.reason ?? status.lastOperation.message))) && (
+          <div
+            data-testid="sandbox-last-setup"
+            className="mt-3 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-xs text-danger"
+          >
+            {t('settings.sandbox.lastSetup', {
+              message: sandboxSetupFailureText(t, status, requestError),
+            })}
+          </div>
+        )}
 
       {status?.setup.canSetup && (
         <div className="mt-3 rounded-lg border border-warn/35 bg-warn/8 px-3 py-2 text-[11px] leading-5 text-fg-secondary">
@@ -2022,11 +2325,7 @@ function ExternalAgentsSection({
   if (status && !status.enabled) return null;
 
   return (
-    <SettingsSection
-      title={t('settings.externalAgents.title')}
-      description={t('settings.externalAgents.description')}
-      icon={Bot}
-    >
+    <SettingsSection title={t('settings.externalAgents.registrationsTitle')} icon={Bot}>
       <div className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2">
         <RuntimeField
           label={t('settings.externalAgents.sdk')}
@@ -2485,6 +2784,13 @@ function SkillInstallButton({
 function LanguageSection(): JSX.Element {
   const { languageMode, effectiveLocale, setLanguageMode, t } = useI18n();
   const [busy, setBusy] = useState<LanguageModeT | null>(null);
+  const [languageSaved, setLanguageSaved] = useState(false);
+  useEffect(() => {
+    if (!languageSaved) return;
+    // Notify after the new locale renders, rather than using the previous handler's translation.
+    pushToast(t('toast.languageSaved'), 'success', 1800);
+    setLanguageSaved(false);
+  }, [languageSaved, t]);
   const options: ReadonlyArray<{ readonly mode: LanguageModeT; readonly label: MessageKey }> = [
     { mode: 'system', label: 'language.followSystem' },
     { mode: 'zh-CN', label: 'language.zhCN' },
@@ -2496,7 +2802,7 @@ function LanguageSection(): JSX.Element {
     setBusy(next);
     try {
       const ok = await setSpaceLanguage(next, setLanguageMode);
-      if (ok) pushToast(t('toast.languageSaved'), 'success', 1800);
+      if (ok) setLanguageSaved(true);
       else pushToast(t('toast.languageSaveFailed'), 'error');
     } finally {
       setBusy(null);
@@ -2505,6 +2811,7 @@ function LanguageSection(): JSX.Element {
 
   return (
     <SettingsSection
+      layout="row"
       title={t('settings.language.title')}
       description={t('settings.language.description')}
       icon={Languages}
@@ -2554,30 +2861,6 @@ function SmartPopoutToggle(): JSX.Element {
         </span>
         <span className="mt-1 block text-xs leading-5 text-fg-muted">
           {t('settings.smartPopout.description')}
-        </span>
-      </span>
-    </label>
-  );
-}
-
-function NativeCompletionNotificationToggle(): JSX.Element {
-  const { t } = useI18n();
-  const enabled = useAppStore((s) => s.nativeCompletionNotificationsEnabled);
-  const setEnabled = useAppStore((s) => s.setNativeCompletionNotificationsEnabled);
-  return (
-    <label className="flex cursor-pointer items-start gap-3 rounded-lg border border-border-default bg-surface px-3 py-3">
-      <input
-        type="checkbox"
-        checked={enabled}
-        onChange={(e) => setEnabled(e.target.checked)}
-        className="mt-1 h-4 w-4 accent-ok"
-      />
-      <span className="min-w-0 flex-1">
-        <span className="block text-sm font-medium text-fg-primary">
-          {t('settings.notifications.title')}
-        </span>
-        <span className="mt-1 block text-xs leading-5 text-fg-muted">
-          {t('settings.notifications.description')}
         </span>
       </span>
     </label>
@@ -2913,6 +3196,7 @@ function ProvidersPanel(): JSX.Element {
 
   return (
     <div className="space-y-4 p-5">
+      <p className="settings-scope-note">{t('settings.keySafety.description')}</p>
       <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
         <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
           <ProviderStat
@@ -2933,14 +3217,22 @@ function ProvidersPanel(): JSX.Element {
           <ProviderStat
             label={t('settings.providers.keyStorage')}
             value={
-              keychainBackend === 'memory'
-                ? t('settings.providers.keyStorage.memory')
-                : t('settings.providers.keyStorage.keychain')
+              keychainBackend === 'file'
+                ? t('settings.providers.keyStorage.file')
+                : keychainBackend === 'unknown'
+                  ? t('provider.keySource.unknown')
+                  : keychainBackend === 'memory'
+                    ? t('settings.providers.keyStorage.memory')
+                    : t('settings.providers.keyStorage.keychain')
             }
             detail={
-              keychainBackend === 'memory'
-                ? t('settings.providers.keyStorage.memoryDetail')
-                : t('settings.providers.keyStorage.keychainDetail')
+              keychainBackend === 'file'
+                ? t('settings.providers.keyStorage.fileDetail')
+                : keychainBackend === 'unknown'
+                  ? t('settings.providers.keyStorage.unknownDetail')
+                  : keychainBackend === 'memory'
+                    ? t('settings.providers.keyStorage.memoryDetail')
+                    : t('settings.providers.keyStorage.keychainDetail')
             }
           />
         </div>
@@ -2985,18 +3277,6 @@ function ProvidersPanel(): JSX.Element {
       {err && (
         <div className="rounded-lg border border-danger/40 bg-danger/12 px-3 py-2 text-xs text-danger">
           {err}
-        </div>
-      )}
-
-      {keychainBackend === 'memory' && (
-        <div className="flex gap-3 rounded-lg border border-warn/45 bg-warn/12 px-3 py-3 text-xs text-warn">
-          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden />
-          <div className="leading-5">
-            <div className="font-semibold">{t('settings.providers.keychainUnavailable.title')}</div>
-            <div className="text-warn/90">
-              {t('settings.providers.keychainUnavailable.description')}
-            </div>
-          </div>
         </div>
       )}
 
@@ -3083,7 +3363,7 @@ function ProvidersPanel(): JSX.Element {
           {t('settings.providers.storage.title')}
         </h3>
         <div className="grid gap-2 text-xs leading-5 text-fg-muted sm:grid-cols-2">
-          <div>{t('settings.providers.storage.keychain')}</div>
+          <div>{t('settings.providers.storage.file')}</div>
           <div>{t('settings.providers.storage.customProviders')}</div>
           <div>{t('settings.providers.storage.rendererState')}</div>
           <div>{t('settings.providers.storage.defaultProvider')}</div>
@@ -3191,24 +3471,28 @@ function SettingsSection({
   description,
   icon: Icon,
   children,
+  layout,
 }: {
   readonly title: string;
-  readonly description: string;
+  readonly description?: string;
   readonly icon: LucideIcon;
   readonly children: ReactNode;
+  readonly layout?: 'row';
 }): JSX.Element {
   return (
-    <section className="rounded-lg border border-border-default bg-surface-2 p-4">
-      <div className="mb-4 flex items-start gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-default bg-surface-3 text-fg-secondary">
+    <section
+      className={`settings-section border-b border-border-default py-6${layout ? ' settings-section--row' : ''}`}
+    >
+      <div className="settings-section-heading mb-4 flex items-start gap-3">
+        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-fg-secondary">
           <Icon className="h-4 w-4" strokeWidth={1.8} aria-hidden />
         </div>
         <div className="min-w-0">
-          <h3 className="text-sm font-semibold text-fg-primary">{title}</h3>
-          <p className="mt-0.5 text-xs leading-5 text-fg-muted">{description}</p>
+          <h3 className="text-base font-semibold text-fg-primary">{title}</h3>
+          {description && <p className="mt-1 text-sm leading-6 text-fg-muted">{description}</p>}
         </div>
       </div>
-      {children}
+      <div className="settings-section-content min-w-0">{children}</div>
     </section>
   );
 }

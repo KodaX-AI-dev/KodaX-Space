@@ -2,7 +2,7 @@
 //
 // 7 个 invoke channel：
 //   provider.list           列出 built-in + custom providers + configured 状态
-//   provider.setKey         写 key（main → keychain；renderer 永不持有 key）
+//   provider.setKey         写 key（main → SDK auth.json；renderer 永不持有 key）
 //   provider.removeKey      删 key
 //   provider.test           HTTP probe 测连接
 //   provider.setDefault     设默认 provider
@@ -33,9 +33,16 @@ import {
   setKey,
   deleteKey,
   getKey,
-  listConfiguredAccounts,
   getBackendStatus,
-} from '../providers/keychain.js';
+  describeProviderCredential,
+  moveProviderCredential,
+  assertProviderCredentialState,
+  removeProviderWithCredentials,
+  shareProviderCredential,
+  useProviderEnvironment,
+  retryProviderCredential,
+} from '../providers/provider-storage.js';
+import { describeProviderList } from '../providers/credential-presentation.js';
 import { testProvider } from '../providers/test-connection.js';
 import { validateBaseUrl } from '../providers/url-guard.js';
 import { validateApiKeyEnv } from '../providers/env-guard.js';
@@ -57,7 +64,6 @@ import {
   listKnownProviderIds,
   providerCredentialSource,
   readProviderCredential,
-  resolveProviderCredentialInfo,
   setManagedProviderCredentialEnv,
 } from '../providers/credentials.js';
 
@@ -107,22 +113,8 @@ function validateApiKey(key: string): string | null {
   return null;
 }
 
-/**
- * 把 keychain 中的 key 注入 process.env。
- *   - main 启动后调一次（载入所有已配置的 key）
- *   - setKey / removeKey 后实时增量更新 env
- *   - 注入策略：按 provider 的 apiKeyEnv（如 ANTHROPIC_API_KEY）。
- *     多个 provider 共享同一 apiKeyEnv（e.g. codex-cli + openai 都用 OPENAI_API_KEY）时，
- *     仅进程环境兼容层由默认 provider 胜出；Space-owned LLM 调用仍按 Provider identity
- *     解析并 exact-scope，绝不把这个全局值视为另一个 Provider 的授权。
- *
- * review H4-code（2026-05-17）：原本只 set，不 unset。删 key 后 env 残留——
- * UI 显示 NOT SET 但 SDK 仍能用旧 key 直到进程重启。修复：构造"本次该出现的
- * apiKeyEnv 集合"，把所有由 Space 管的 apiKeyEnv 先清空，再按集合重新填回。
- * 这样多 provider 共享 env 时也能正确处理：删了 codex-cli 但 openai 还在 → OPENAI_API_KEY 保留 openai 的 key
- *
- * review M4-sec：未知 account（旧版本残留、provider 被改名等）现在会 log warn
- * 而不是静默 drop——便于排查"我配了 key 但 SDK 看不见"
+/** Compatibility name: restore previously managed env values and initialize file storage.
+ * New secrets are resolved by the Main broker, never injected into process.env.
  */
 export function injectAllKeysToEnv(): Promise<void> {
   const next = injectAllKeysToEnvQueue
@@ -133,58 +125,8 @@ export function injectAllKeysToEnv(): Promise<void> {
 }
 
 async function injectAllKeysToEnvUnlocked(): Promise<void> {
-  await providerConfigStore.load();
-  const defaultId = providerConfigStore.getDefaultProviderId();
-  // 1) 收集 keychain 里实际有 key 的 apiKeyEnv 名（按 account → provider info → env name）。
-  //    只清这些，留住 shell-exported 的 ZHIPU_API_KEY / DEEPSEEK_API_KEY 等 — 用户在
-  //    shell rc 里 export 的 key 是 KodaX/Claude Code 等工具的常用配置方式，删了之后
-  //    Space provider.list 会显示"未配置"，与用户预期完全不符 (regression discovered
-  //    via e2e 测试发现：zhipu-coding 在 shell 有 ZHIPU_API_KEY 但 list 显示未配置)。
   restoreManagedProviderEnvs();
-
-  // 2) 按 account 重新注入；未知 account 自动清掉（旧 dev key / 测试残留）
-  //    v0.1.6: 之前只 log warn 不删，导致用户启动每次报一遍"a/b/c/x skipping"。
-  //    detect 条件保守：account 不匹配任何已知 provider id (built-in catalog 稳定 +
-  //    custom_<hex> CSPRNG 永不重生) → 安全删除。
-  if (process.platform === 'darwin') {
-    if (defaultId) await ensureProviderKeyInjected(defaultId);
-    return;
-  }
-
-  const accounts = await listConfiguredAccounts(await listKnownProviderIds());
-  const orphanAccounts: string[] = [];
-  for (const acct of accounts) {
-    const info = await resolveProviderCredentialInfo(acct);
-    if (!info) {
-      orphanAccounts.push(acct);
-      continue;
-    }
-    const value = await getKey(acct);
-    if (value) setManagedEnv(info.apiKeyEnv, value);
-  }
-  if (orphanAccounts.length > 0) {
-    console.info(
-      `[provider] cleaning up ${orphanAccounts.length} orphan keychain account(s): ${orphanAccounts.join(', ')}`,
-    );
-    for (const acct of orphanAccounts) {
-      try {
-        await deleteKey(acct);
-      } catch (err) {
-        console.warn(
-          `[provider] failed to delete orphan account "${acct}":`,
-          err instanceof Error ? err.message : err,
-        );
-      }
-    }
-  }
-  // 4) 默认 provider 的 key 最后注入一次——保证共享 env 时它胜出
-  if (defaultId) {
-    const info = await resolveProviderCredentialInfo(defaultId);
-    if (info) {
-      const value = await getKey(defaultId);
-      if (value) setManagedEnv(info.apiKeyEnv, value);
-    }
-  }
+  await getBackendStatus();
 }
 
 async function resolveKnownProvider(id: string): Promise<KnownProvider | undefined> {
@@ -204,7 +146,7 @@ export function registerProviderChannels(): void {
   // provider.list
   registerChannel('provider.list', async () => {
     await providerConfigStore.load();
-    const keychainAccounts = new Set(await listConfiguredAccounts(await listKnownProviderIds()));
+    const keychainAccounts = new Set<string>();
     const defaultId = providerConfigStore.getDefaultProviderId();
 
     // v0.1.6：configured 同时认两种来源——
@@ -253,6 +195,7 @@ export function registerProviderChannels(): void {
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
         ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
+        ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
         ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
       });
     }
@@ -276,14 +219,16 @@ export function registerProviderChannels(): void {
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
         ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
+        ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
         ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
       });
     }
 
+    const detailed = await describeProviderList(list);
     const effectiveDefaultId =
-      defaultId && list.some((p) => p.id === defaultId && p.configured) ? defaultId : null;
-    const providers = list.map((p) => ({ ...p, isDefault: p.id === effectiveDefaultId }));
-    const keychainBackend = await getBackendStatus();
+      defaultId && detailed.some((p) => p.id === defaultId && p.configured) ? defaultId : null;
+    const providers = detailed.map((p) => ({ ...p, isDefault: p.id === effectiveDefaultId }));
+    const keychainBackend = 'file' as const;
     return { providers, defaultProviderId: effectiveDefaultId, keychainBackend };
   });
 
@@ -297,18 +242,35 @@ export function registerProviderChannels(): void {
     const keyErr = validateApiKey(input.apiKey);
     if (keyErr) throw new Error(keyErr);
 
-    await setKey(input.providerId, input.apiKey);
+    await setKey(input.providerId, input.apiKey, input.expected);
     await injectAllKeysToEnv();
     return { ok: true };
   });
 
   // provider.removeKey
   registerChannel('provider.removeKey', async (input) => {
-    const removed = await deleteKey(input.providerId);
+    const removed = await deleteKey(input.providerId, input.expected);
     // 重新跑一遍全量注入——如果该 provider 跟其他共享 apiKeyEnv，
     // 删它的 key 之后那个 env 应回到另一个共享者的值（或被默认 provider 覆盖）
     await injectAllKeysToEnv();
     return { ok: removed };
+  });
+
+  registerChannel('provider.shareKey', async (input) => {
+    if (!(await resolveKnownProvider(input.providerId))) throw new Error('unknown providerId');
+    await shareProviderCredential(input.providerId, input.expected, input.mode);
+    await injectAllKeysToEnv();
+    return { ok: true };
+  });
+  registerChannel('provider.retryCredential', async (input) => {
+    if (!(await resolveKnownProvider(input.providerId))) throw new Error('unknown providerId');
+    await retryProviderCredential(input.providerId, input.expected);
+    return { ok: true };
+  });
+  registerChannel('provider.useEnvironment', async (input) => {
+    if (!(await resolveKnownProvider(input.providerId))) throw new Error('unknown providerId');
+    await useProviderEnvironment(input.providerId, input.expected);
+    return { ok: true };
   });
 
   // provider.test
@@ -370,11 +332,12 @@ export function registerProviderChannels(): void {
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
         ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
+        ...(input.imagePixelCap !== undefined ? { imagePixelCap: input.imagePixelCap } : {}),
         ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
       });
 
       await refreshSdkCustomProviderRegistry();
-      return { ok: true, providerId: id };
+      return { ok: true, providerId: id, credentialState: await describeProviderCredential(id) };
     }),
   );
 
@@ -382,6 +345,11 @@ export function registerProviderChannels(): void {
   registerChannel('provider.updateCustom', (input) =>
     customProviderMutationQueue.run(async () => {
       await providerConfigStore.load();
+      const beforeCredential = await assertProviderCredentialState(
+        input.providerId,
+        input.expectedCredential,
+      );
+      let movedCredential: Awaited<ReturnType<typeof moveProviderCredential>>;
 
       const urlCheck = validateBaseUrl(input.baseUrl, {
         skipValidation: input.skipBaseUrlValidation === true,
@@ -403,6 +371,7 @@ export function registerProviderChannels(): void {
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
         ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
+        ...(input.imagePixelCap !== undefined ? { imagePixelCap: input.imagePixelCap } : {}),
         ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
       };
 
@@ -438,36 +407,23 @@ export function registerProviderChannels(): void {
 
         const existingKey =
           nextProviderIdCandidate !== input.providerId ? await getKey(input.providerId) : undefined;
-        let keyMoved = false;
-        if (existingKey) {
-          await setKey(nextProviderIdCandidate, existingKey);
-          const oldKeyRemoved = await deleteKey(input.providerId);
-          if (!oldKeyRemoved) {
-            await deleteKey(nextProviderIdCandidate).catch(() => undefined);
-            throw new Error('failed to remove old provider key during rename');
-          }
-          keyMoved = true;
-        }
+        const previousCredential =
+          existingKey || beforeCredential.origin === 'env'
+            ? await describeProviderCredential(input.providerId)
+            : undefined;
 
-        let updated: Awaited<ReturnType<typeof updateKodaxConfigCustomProvider>>;
-        try {
-          updated = await updateKodaxConfigCustomProvider(input.providerId, update);
-          if (!updated.updated) {
-            throw new Error('unknown writable custom providerId');
-          }
-        } catch (err) {
-          if (keyMoved && existingKey) {
-            await setKey(input.providerId, existingKey).catch(() => undefined);
-            await deleteKey(nextProviderIdCandidate).catch(() => undefined);
-          }
-          throw err;
-        }
+        const updated = await updateKodaxConfigCustomProvider(
+          input.providerId,
+          update,
+          previousCredential
+            ? async (name) => {
+                movedCredential = await moveProviderCredential(name, previousCredential);
+              }
+            : undefined,
+        );
+        if (!updated.updated) throw new Error('unknown writable custom providerId');
         nextProviderId = updated.providerId;
         if (nextProviderId !== input.providerId) {
-          if (keyMoved && nextProviderId !== nextProviderIdCandidate && existingKey) {
-            await setKey(nextProviderId, existingKey);
-            await deleteKey(nextProviderIdCandidate).catch(() => undefined);
-          }
           if (providerConfigStore.getDefaultProviderId() === input.providerId) {
             await providerConfigStore.setDefault(nextProviderId);
           }
@@ -477,27 +433,44 @@ export function registerProviderChannels(): void {
       await refreshSdkCustomProviderRegistry();
       await injectAllKeysToEnv();
       await reloadCoderConfigBestEffort('provider.updateCustom');
-      return { ok: true, providerId: nextProviderId };
+      const afterCredential = await describeProviderCredential(nextProviderId);
+      const sameConnection =
+        beforeCredential.binding.connectionFingerprint ===
+        afterCredential.binding.connectionFingerprint;
+      const credentialState = movedCredential ?? {
+        ...afterCredential,
+        revision: sameConnection ? beforeCredential.revision : null,
+        configured: sameConnection && beforeCredential.configured,
+      };
+      return { ok: true, providerId: nextProviderId, credentialState };
     }),
   );
   // provider.removeCustom
   registerChannel('provider.removeCustom', (input) =>
     customProviderMutationQueue.run(async () => {
       await providerConfigStore.load();
-      let removed = false;
+      const removed = await removeProviderWithCredentials(
+        input.providerId,
+        input.expected,
+        async () => {
+          let removed = false;
 
-      if (providerConfigStore.getCustom(input.providerId)) {
-        removed = await removeSpaceCustomProvider(input.providerId);
-      } else {
-        removed = await removeKodaxConfigCustomProvider(input.providerId);
-        if (removed && providerConfigStore.getDefaultProviderId() === input.providerId) {
-          await providerConfigStore.clearDefault();
-        }
-      }
+          if (providerConfigStore.getCustom(input.providerId)) {
+            removed = await removeSpaceCustomProvider(input.providerId);
+          } else {
+            removed = await removeKodaxConfigCustomProvider(input.providerId);
+            if (removed && providerConfigStore.getDefaultProviderId() === input.providerId) {
+              await providerConfigStore.clearDefault();
+            }
+          }
+
+          return removed;
+        },
+      );
 
       if (removed) {
         // 删 custom 时同步删 keychain 中的 key
-        await deleteKey(input.providerId);
+
         await injectAllKeysToEnv();
         if (input.providerId !== 'mock' && !isBuiltinId(input.providerId)) {
           await refreshSdkCustomProviderRegistry();
@@ -575,6 +548,10 @@ export function registerProviderChannels(): void {
       ).getReasoningProfile?.(input.model);
       const reasoningProfile = providerReasoningProfile ?? capabilities?.reasoningProfile;
       const reasoning = projectReasoningProfile(reasoningProfile);
+      const multimodalSupport = (await import('../providers/model-images.js')).modelImageSupport(
+        capabilities,
+        provider.getCapabilityProfile(input.model),
+      );
       return {
         contextWindow: cw,
         source,
@@ -584,6 +561,7 @@ export function registerProviderChannels(): void {
         ...(reasoning.supportedEfforts ? { supportedEfforts: reasoning.supportedEfforts } : {}),
         ...(reasoning.defaultEffort ? { defaultEffort: reasoning.defaultEffort } : {}),
         canDisableThinking: reasoning.canDisableThinking,
+        ...(multimodalSupport !== undefined ? { multimodalSupport } : {}),
       };
     } catch (err) {
       // resolveProvider 不识别 custom_* id 时会 throw — 报 fallback 200k 让 UI 渲染

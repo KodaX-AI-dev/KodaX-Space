@@ -1,4 +1,4 @@
-import { test, expect, type Page } from '@playwright/test';
+import { test, expect } from '@playwright/test';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -18,7 +18,7 @@ async function createProject(testId: string): Promise<string> {
 }
 
 async function createSession(space: SpaceInstance, prompt: string): Promise<string> {
-  const textarea = space.page.locator('textarea').first();
+  const textarea = space.page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
@@ -115,10 +115,6 @@ function seededExpandEvents(sessionId: string): SessionEvent[] {
   return events;
 }
 
-function lastToolCluster(page: Page) {
-  return page.getByTestId('process-receipt-tool_cluster').last();
-}
-
 test('conversation expansion lazy-mounts hidden tool details and defers Monaco diff mount', async () => {
   test.skip(
     !!process.env.CI && process.platform === 'win32',
@@ -136,9 +132,21 @@ test('conversation expansion lazy-mounts hidden tool details and defers Monaco d
 
     const sessionId = await createSession(space, 'seed lazy expansion audit');
     await emitSessionEvents(space, seededExpandEvents(sessionId));
-    await expect(lastToolCluster(page)).toBeVisible({ timeout: 8_000 });
+    // The heavy injected batch digests over several seconds, and the real prompt's
+    // own reply cluster can render before (or after) ours. Target our cluster by its
+    // tool-name summary (tool names are not localized) instead of DOM position, then
+    // wait until no chip is live so the click lands on the settled grouping — a
+    // mid-digest toggle expands an id that the settle regrouping reassigns.
+    const lazyCluster = page
+      .getByTestId('process-receipt-tool_cluster')
+      .filter({ hasText: 'bash' })
+      .filter({ hasText: 'edit' });
+    await expect(lazyCluster).toBeVisible({ timeout: 20_000 });
+    await expect(
+      page.locator('[data-testid="process-receipt-tool_cluster"] [data-live]'),
+    ).toHaveCount(0, { timeout: 15_000 });
 
-    await lastToolCluster(page).getByRole('button').first().click();
+    await lazyCluster.getByRole('button').first().click();
     await expect(page.getByTestId('tool-call-card')).toHaveCount(7, { timeout: 8_000 });
     await expect(page.getByTestId('tool-call-card-details')).toHaveCount(1);
 

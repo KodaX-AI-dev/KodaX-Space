@@ -37,9 +37,11 @@ import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.j
 import { SessionLineagePanel } from '../features/session/SessionLineagePanel.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { invokeWithTimeout } from '../lib/ipcInvokeWithTimeout.js';
-import { deleteSessionWithFeedback } from '../lib/deleteSession.js';
+import { confirmDeleteSession } from '../lib/deleteSession.js';
+import { performHistoryTurnAction, usesProductHistoryActions } from '../lib/historyTurnAction.js';
 import { requestConfirm } from '../store/confirmStore.js';
 import { pushToast } from '../store/toastStore.js';
+import { toggleSessionFlagPersisted } from '../store/sessionFlagSync.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import {
   latestSelectorTurnIndex,
@@ -69,6 +71,8 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
   const latestTurnIndex = latestSelectorTurnIndex(userMessages);
   const previousTurnIndex = previousSelectorTurnIndex(userMessages);
   const sessionFlags = useAppStore((s) => s.sessionFlags[sessionId]);
+  // F149: archive first, then delete — delete only for archived tasks; archived tasks can't be pinned.
+  const archived = sessionFlags?.archivedAt !== undefined;
   const toggleFlag = useAppStore((s) => s.toggleSessionFlag);
   const session = sessions.find((x) => x.sessionId === sessionId);
 
@@ -87,7 +91,7 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
         w: () => void doRewind(),
         l: () => setShowLineage((v) => !v),
         p: () => {
-          toggleFlag(sessionId, 'pinned');
+          void toggleSessionFlagPersisted(sessionId, 'pinned', t('sidebar.sessionFlagSaveFailed'));
           onClose();
         },
         u: () => {
@@ -95,11 +99,17 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
           onClose();
         },
         a: () => {
-          toggleFlag(sessionId, 'archived');
+          void toggleSessionFlagPersisted(
+            sessionId,
+            'archived',
+            t('sidebar.sessionFlagSaveFailed'),
+          );
           onClose();
         },
         escape: () => onClose(),
       };
+      if (archived) delete map.p;
+      else delete map.d;
       const fn = map[key];
       if (fn) {
         e.preventDefault();
@@ -109,7 +119,7 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [renaming, sessionId, latestTurnIndex, previousTurnIndex]);
+  }, [renaming, sessionId, latestTurnIndex, previousTurnIndex, archived]);
 
   async function doRename(): Promise<void> {
     const trimmed = newTitle.trim();
@@ -130,18 +140,10 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
   }
 
   async function doDelete(): Promise<void> {
-    if (!window.kodaxSpace) return;
-    const confirmed = await requestConfirm({
-      title: t('menu.session.deleteTitle'),
-      message: t('menu.session.deleteMessage', { title: session?.title ?? sessionId }),
-      confirmLabel: t('menu.session.delete'),
-      danger: true,
-    });
-    if (!confirmed) return;
-    // 统一流程：在途守卫 + "删除中"反馈 + 收起动画后移除（见 lib/deleteSession.ts）。
+    // 统一流程：确认 + 在途守卫 + "删除中"反馈 + 收起动画后移除（见 lib/deleteSession.ts）。
     // 键盘 D 连按 / 多入口并发由该流程内部守卫。本地数据仍等 IPC 成功才动（F033 MEDIUM-4）。
-    await deleteSessionWithFeedback(sessionId, t);
-    onClose();
+    const outcome = await confirmDeleteSession(sessionId, session?.title ?? sessionId, t);
+    if (outcome !== 'ignored') onClose();
   }
 
   /**
@@ -152,6 +154,10 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
    */
   async function doFork(): Promise<void> {
     if (!window.kodaxSpace || !session) return;
+    if (usesProductHistoryActions(session)) {
+      onClose();
+      return performHistoryTurnAction(session, 'fork', { kind: 'latest' }, t);
+    }
     if (latestTurnIndex === undefined) {
       pushToast(t('menu.session.noTurnsToFork'), 'info');
       onClose();
@@ -159,7 +165,7 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
     }
     const forkPointTurnIdx = latestTurnIndex;
     const historyBoundary = messageForSelectorTurn(userMessages, forkPointTurnIdx)?.historyBoundary;
-    if (session.surface === 'code' && historyBoundary === undefined) {
+    if (session.provider !== 'mock' && historyBoundary === undefined) {
       pushToast(t('session.historyBoundaryUnavailable'), 'warning');
       onClose();
       return;
@@ -169,10 +175,10 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
       forkPointTurnIdx,
       ...(historyBoundary ? { historyBoundary } : {}),
     });
-    if (!r.ok) {
+    if (!r.ok || 'changed' in r.data) {
       pushToast(
         t('menu.session.forkFailed', {
-          message: r.error?.message ?? t('common.unknownError'),
+          message: r.ok ? t('session.turnChanged') : (r.error?.message ?? t('common.unknownError')),
         }),
         'error',
       );
@@ -224,6 +230,10 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
    */
   async function doRewind(): Promise<void> {
     if (!window.kodaxSpace || !session) return;
+    if (usesProductHistoryActions(session)) {
+      onClose();
+      return performHistoryTurnAction(session, 'rewind', { kind: 'previous' }, t);
+    }
     if (previousTurnIndex === undefined) {
       pushToast(t('menu.session.noEarlierTurn'), 'info');
       onClose();
@@ -249,7 +259,7 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
       userMessages,
       rewindPastTurnIdx,
     );
-    if (session.surface === 'code' && historyBoundary === undefined) {
+    if (session.provider !== 'mock' && historyBoundary === undefined) {
       pushToast(t('session.historyBoundaryUnavailable'), 'warning');
       onClose();
       return;
@@ -348,15 +358,23 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
         disabled
         hint={t('menu.session.externalAppHint')}
       />
-      <MenuRow
-        Icon={sessionFlags?.pinned ? PinOff : Pin}
-        label={sessionFlags?.pinned ? t('menu.session.unpin') : t('menu.session.pin')}
-        shortcut="P"
-        onClick={() => {
-          toggleFlag(sessionId, 'pinned');
-          onClose();
-        }}
-      />
+      {!archived && (
+        <MenuRow
+          Icon={sessionFlags?.pinnedAt !== undefined ? PinOff : Pin}
+          label={
+            sessionFlags?.pinnedAt !== undefined ? t('menu.session.unpin') : t('menu.session.pin')
+          }
+          shortcut="P"
+          onClick={() => {
+            void toggleSessionFlagPersisted(
+              sessionId,
+              'pinned',
+              t('sidebar.sessionFlagSaveFailed'),
+            );
+            onClose();
+          }}
+        />
+      )}
       <MenuRow
         Icon={Circle}
         label={sessionFlags?.unread ? t('menu.session.markRead') : t('menu.session.markUnread')}
@@ -377,16 +395,24 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
         label={t('menu.session.fork')}
         shortcut="F"
         onClick={() => void doFork()}
-        disabled={latestTurnIndex === undefined}
-        hint={latestTurnIndex === undefined ? t('menu.session.noTurnsToFork') : undefined}
+        disabled={!usesProductHistoryActions(session) && latestTurnIndex === undefined}
+        hint={
+          !usesProductHistoryActions(session) && latestTurnIndex === undefined
+            ? t('menu.session.noTurnsToFork')
+            : undefined
+        }
       />
       <MenuRow
         Icon={Undo2}
         label={t('menu.session.rewindOneTurn')}
         shortcut="W"
         onClick={() => void doRewind()}
-        disabled={previousTurnIndex === undefined}
-        hint={previousTurnIndex === undefined ? t('menu.session.noEarlierTurn') : undefined}
+        disabled={!usesProductHistoryActions(session) && previousTurnIndex === undefined}
+        hint={
+          !usesProductHistoryActions(session) && previousTurnIndex === undefined
+            ? t('menu.session.noEarlierTurn')
+            : undefined
+        }
       />
       <MenuRow
         Icon={Network}
@@ -410,25 +436,33 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
         label={t('menu.session.moveToGroup')}
         shortcut=""
         disabled
-        hint="v0.1.x"
+        hint={t('menu.session.moveToGroupUnavailable')}
       />
       <MenuRow
-        Icon={sessionFlags?.archived ? ArchiveRestore : Archive}
-        label={sessionFlags?.archived ? t('menu.session.unarchive') : t('menu.session.archive')}
+        Icon={archived ? ArchiveRestore : Archive}
+        label={archived ? t('menu.session.unarchive') : t('menu.session.archive')}
         shortcut="A"
         onClick={() => {
-          toggleFlag(sessionId, 'archived');
+          void toggleSessionFlagPersisted(
+            sessionId,
+            'archived',
+            t('sidebar.sessionFlagSaveFailed'),
+          );
           onClose();
         }}
       />
-      <div className="border-t border-border-default my-1" />
-      <MenuRow
-        Icon={Trash2}
-        label={t('menu.session.delete')}
-        shortcut="D"
-        onClick={() => void doDelete()}
-        danger
-      />
+      {archived && (
+        <>
+          <div className="border-t border-border-default my-1" />
+          <MenuRow
+            Icon={Trash2}
+            label={t('menu.session.delete')}
+            shortcut="D"
+            onClick={() => void doDelete()}
+            danger
+          />
+        </>
+      )}
     </div>
   );
 }

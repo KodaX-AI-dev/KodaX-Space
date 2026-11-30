@@ -13,6 +13,7 @@ import { useAppStore } from '../store/appStore.js';
 import { Caret } from '../components/Caret.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import type { MessageKey } from '../i18n/messages.js';
+import type { ComposerToken } from './ComposerTokenNode.js';
 import { safeSkillSlashText, skillSlashInsertText } from './skillSlash.js';
 
 interface PartnerAttachMenuProps {
@@ -20,7 +21,7 @@ interface PartnerAttachMenuProps {
   readonly onClose: () => void;
   readonly onAddFiles: () => void;
   readonly onAddFolder: () => void;
-  readonly onInsertText: (text: string) => void;
+  readonly onInsertText: (text: string, token?: ComposerToken) => void;
   readonly partnerConnectorContent: ReactNode;
   readonly partnerExpertContent: ReactNode;
 }
@@ -123,7 +124,7 @@ export function PartnerAttachMenu({
   return (
     <div
       data-testid="partner-attach-menu"
-      className="absolute bottom-full left-0 z-50 mb-1 w-60 rounded-lg border border-border-default bg-surface-4 py-1 text-xs shadow-xl"
+      className="workspace-menu absolute bottom-full left-0 z-50 mb-1 w-60 rounded-lg border border-border-default bg-surface-4 py-1 text-xs shadow-xl"
       onMouseLeave={onClose}
     >
       <PartnerAttachRow
@@ -198,7 +199,11 @@ export function PartnerAttachMenu({
               key={command.cmd}
               type="button"
               onClick={() => {
-                onInsertText(`${command.cmd} `);
+                onInsertText(`${command.cmd} `, {
+                  kind: 'command',
+                  label: command.cmd,
+                  value: command.cmd,
+                });
                 onClose();
               }}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover-bg"
@@ -245,7 +250,12 @@ export function PartnerAttachMenu({
               type="button"
               title={`${skill.path} (${skill.source})`}
               onClick={() => {
-                onInsertText(skillSlashInsertText(skill.name, slashCommands));
+                onInsertText(skillSlashInsertText(skill.name, slashCommands), {
+                  kind: 'skill',
+                  label: safeSkillSlashText(skill.name, slashCommands),
+                  value: safeSkillSlashText(skill.name, slashCommands),
+                  detail: skill.path,
+                });
                 onClose();
               }}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover-bg"
@@ -310,7 +320,7 @@ function PartnerFlyout({
           onBack();
           requestAnimationFrame(() => document.getElementById(ownerId)?.focus());
         }}
-        className={`max-h-80 overflow-y-auto rounded-lg border border-border-default bg-surface-4 py-1 shadow-xl ${matchRootSize ? 'w-60' : 'w-72'}`}
+        className={`workspace-menu max-h-80 overflow-y-auto rounded-lg border border-border-default bg-surface-4 py-1 shadow-xl ${matchRootSize ? 'w-60' : 'w-72'}`}
       >
         {!hideHeader && (
           <header className="sticky top-0 z-10 border-b border-border-default bg-surface-4 px-3 py-2 text-xs font-medium text-fg-secondary">

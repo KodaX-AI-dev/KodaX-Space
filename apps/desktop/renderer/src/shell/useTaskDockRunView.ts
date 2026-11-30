@@ -8,7 +8,7 @@ import {
   type BuildTaskDockRunInput,
   type TaskDockRunViewModel,
 } from './taskDockProjection.js';
-import { useIsStreaming } from './ActivitySpinner.js';
+import { useActivityState } from './ActivitySpinner.js';
 
 const EMPTY_EVENTS: readonly SessionEvent[] = [];
 
@@ -29,10 +29,11 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
   const { t } = useI18n();
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const connectionState = useAppStore((s) => s.runtimeConnection.state);
   const pendingSend = useAppStore((s) =>
     currentSessionId ? (s.pendingSendBySession[currentSessionId] ?? false) : false,
   );
-  const isStreaming = useIsStreaming();
+  const { isStreaming, iteration: rootIteration, runtimePhase } = useActivityState();
   const todos = useAppStore((s) =>
     currentSessionId ? s.todoListBySession[currentSessionId] : undefined,
   );
@@ -62,10 +63,13 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
   const view = useMemo(
     () =>
       getCachedTaskDockRunView({
+        connectionState,
         hasProject,
         hasSession,
         pendingSend,
         isStreaming,
+        runtimePhase,
+        rootIteration,
         todos,
         managedStatus,
         actorSnapshot,
@@ -76,10 +80,13 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
         t,
       }),
     [
+      connectionState,
       hasProject,
       hasSession,
       pendingSend,
       isStreaming,
+      runtimePhase,
+      rootIteration,
       todos,
       managedStatus,
       actorSnapshot,
@@ -105,10 +112,14 @@ export function getCachedTaskDockRunView(input: BuildTaskDockRunInput): TaskDock
 
 function sameRunViewInput(a: BuildTaskDockRunInput, b: BuildTaskDockRunInput): boolean {
   return (
+    a.connectionState === b.connectionState &&
     a.hasProject === b.hasProject &&
     a.hasSession === b.hasSession &&
     a.pendingSend === b.pendingSend &&
     a.isStreaming === b.isStreaming &&
+    a.runtimePhase === b.runtimePhase &&
+    a.rootIteration?.current === b.rootIteration?.current &&
+    a.rootIteration?.max === b.rootIteration?.max &&
     a.todos === b.todos &&
     a.managedStatus === b.managedStatus &&
     a.actorSnapshot === b.actorSnapshot &&

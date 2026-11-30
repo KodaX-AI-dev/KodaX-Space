@@ -14,7 +14,8 @@
 // Shift-Tab / Ctrl+M 循环 4 档；数字键 1/2/3/4 直接切。
 
 import { useEffect, useRef, useState } from 'react';
-import { ShieldCheck } from 'lucide-react';
+import { isSurfaceInteractive } from '../lib/surfaceVisibility.js';
+import { ChevronDown, ShieldCheck } from 'lucide-react';
 import type { PermissionMode } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { useSurfaceStore } from '../store/surface.js';
@@ -101,6 +102,7 @@ export function ModeSelector(): JSX.Element {
 
   const [open, setOpen] = useState(false);
   const modeMutations = useRef(new Map<string, OptimisticMutationState<PermissionMode>>());
+  const rootRef = useRef<HTMLDivElement>(null);
   // v0.1.4：spinner 修复 —— "切 auto 时 session 还在跑"的提示从 main 端 push
   // session_error 改成 renderer 端 pushToast，避免 ActivitySpinner 误判 session 已结束
   const isStreaming = useIsStreaming();
@@ -120,6 +122,12 @@ export function ModeSelector(): JSX.Element {
   // 不再 gate 在 session 上——无 session 时也能 toggle pending mode
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
+      if (!isSurfaceInteractive(rootRef.current)) return;
+      if (e.key === 'Escape' && open) {
+        e.preventDefault();
+        setOpen(false);
+        return;
+      }
       if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
         setOpen((v) => !v);
@@ -256,12 +264,13 @@ export function ModeSelector(): JSX.Element {
       : baseLabel;
 
   return (
-    <div className="relative">
+    <div ref={rootRef} className="relative">
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
         className={[
-          'text-xs px-2 py-0.5 rounded bg-surface-2 border border-border-default text-fg-secondary hover:bg-hover-bg flex items-center gap-1',
+          'composer-control text-sm px-2 py-0.5 rounded bg-surface-2 border border-border-default text-fg-secondary hover:bg-hover-bg flex items-center gap-1',
           currentSurface === 'partner' ? 'partner-permission-selector' : '',
         ].join(' ')}
         title={
@@ -287,14 +296,14 @@ export function ModeSelector(): JSX.Element {
         )}
         {currentSurface !== 'partner' && (
           <span className="text-fg-muted" aria-hidden>
-            +
+            <ChevronDown className="h-3 w-3" />
           </span>
         )}
       </button>
 
       {open && (
         <div
-          className="absolute left-0 bottom-full mb-1 w-64 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 text-xs z-50"
+          className="workspace-menu absolute left-0 bottom-full mb-1 w-64 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 text-xs z-50"
           onMouseLeave={() => setOpen(false)}
         >
           <div className="px-3 py-1 flex justify-between items-center text-fg-muted text-[11px] uppercase tracking-wider">

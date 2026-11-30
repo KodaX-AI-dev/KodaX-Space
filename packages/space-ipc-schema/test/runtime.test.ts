@@ -63,7 +63,7 @@ test('runtime projection channels are registered in schema-derived allowlists', 
   assert.equal(sessionLiveInvalidatedChannel.name, 'session.liveInvalidated');
 });
 
-test('profile projection is bounded and accepts only trusted Coder session ownership', () => {
+test('profile projection is bounded and accepts only trusted session ownership on both surfaces', () => {
   const valid = {
     connection,
     projectionRevision: 3,
@@ -112,7 +112,7 @@ test('profile projection is bounded and accepts only trusted Coder session owner
       ...valid,
       sessions: [{ ...valid.sessions[0], surface: 'partner' }],
     }).success,
-    false,
+    true,
   );
   assert.equal(
     spaceRuntimeProfileProjectionSchema.safeParse({
@@ -193,6 +193,27 @@ test('run projection preserves bounded future provider diagnostics without forwa
     }).success,
     false,
   );
+});
+
+test('run projection carries the SDK rc.5 history rejection only as true', () => {
+  const run = (historyRejected: unknown) =>
+    spaceRuntimeRunProjectionSchema.safeParse({
+      runId: 'run_history_rejected',
+      sessionId: 'session_history_rejected',
+      phase: 'failed',
+      failureDetail: {
+        failureKind: 'request',
+        stage: 'transport',
+        providerErrorCode: 'upstream_client_error',
+        safeMessage: 'The provider rejected the request.',
+        httpStatus: 400,
+        historyRejected,
+      },
+    });
+  const accepted = run(true);
+  assert.equal(accepted.success, true);
+  if (accepted.success) assert.equal(accepted.data.failureDetail?.historyRejected, true);
+  assert.equal(run(false).success, false);
 });
 
 test('Runtime failure identifiers reject values outside the SDK safe character set', () => {

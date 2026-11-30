@@ -8,7 +8,7 @@
 //   - 用户首次启动 → store 给 fallback ~/kodax_workspace + 自动 mkdir -p
 //   - 用户改默认 → 通过 Settings UI 写回这里
 //
-// 这里**只**写标量配置 — secrets / API keys 走 keychain，永远不进 settings.json。
+// Scalar settings only. Model secrets use SDK auth.json through the Main credential broker.
 
 import { promises as fs } from 'node:fs';
 import { createHash } from 'node:crypto';
@@ -17,6 +17,7 @@ import os from 'node:os';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { z } from 'zod';
+import { assertNoGitInstallPrompt } from '../kodax/git-install-prompt.js';
 import {
   coderRuntimeModeSchema,
   reasoningModeSchema,
@@ -36,7 +37,7 @@ import {
 const execFileAsync = promisify(execFile);
 
 const persistedAgentModeSchema = z.preprocess(
-  (value) => (value === 'amaw' || value === 'ama-workflow' ? 'ama' : value),
+  (value) => (value === 'sa' || value === 'amaw' || value === 'ama-workflow' ? 'ama' : value),
   z.enum(['ama', 'sa']),
 );
 
@@ -47,6 +48,7 @@ const SETTINGS_FILE = path.join(SPACE_DATA_DIR, 'settings.json');
 const MAX_SETTINGS_MIGRATION_BYTES = 1024 * 1024;
 
 const runtimeDefaultFieldSchemas = {
+  workMode: z.enum(['agent', 'coding', 'script']).optional(),
   permissionMode: z.enum(['plan', 'accept-edits', 'auto', 'full-access']).optional(),
   /** Legacy input accepted only so normalizeRawSettings can remove it. */
   autoModeEngine: z.enum(['llm', 'rules']).optional(),
@@ -87,7 +89,8 @@ export interface SpaceSettings {
 const DEFAULT_WORKSPACE = path.join(os.homedir(), 'kodax_workspace');
 
 function defaultCoderRuntimeMode(runtimeHostEnvironment: string | undefined): CoderRuntimeModeT {
-  return runtimeHostEnvironment?.trim().toLowerCase() === 'legacy' ? 'embedded' : 'daemon';
+  void runtimeHostEnvironment;
+  return 'daemon';
 }
 
 function normalizeSettings(
@@ -102,7 +105,7 @@ function normalizeSettings(
       languageMode: v3.data.languageMode,
       terminalShell: v3.data.terminalShell,
       windowCloseBehavior: v3.data.windowCloseBehavior,
-      coderRuntimeMode: v3.data.coderRuntimeMode,
+      coderRuntimeMode: 'daemon',
       runtimeDefaults: cleanRuntimeDefaults(v3.data.runtimeDefaults),
     };
   }
@@ -143,13 +146,22 @@ function hasRetiredAgentMode(raw: unknown): boolean {
     return false;
   }
   const agentMode = (runtimeDefaults as Record<string, unknown>).agentMode;
-  return agentMode === 'amaw' || agentMode === 'ama-workflow';
+  return agentMode === 'sa' || agentMode === 'amaw' || agentMode === 'ama-workflow';
 }
 
 function hasPreV3Schema(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
   const version = (raw as Record<string, unknown>).version;
   return version === 1 || version === 2;
+}
+
+function hasRetiredRuntimeMode(raw: unknown): boolean {
+  return (
+    !!raw &&
+    typeof raw === 'object' &&
+    'coderRuntimeMode' in raw &&
+    raw.coderRuntimeMode === 'embedded'
+  );
 }
 
 function migrateRetiredAgentMode(raw: unknown): unknown {
@@ -191,6 +203,11 @@ function cleanRuntimeDefaults(defaults: unknown): SpaceRuntimeDefaultsT {
   if (!defaults || typeof defaults !== 'object' || Array.isArray(defaults)) return {};
   const raw = defaults as Record<string, unknown>;
   const cleaned: SpaceRuntimeDefaultsT = {};
+
+  if (raw.workMode !== undefined) {
+    const parsed = runtimeDefaultFieldSchemas.workMode.safeParse(raw.workMode);
+    if (parsed.success) cleaned.workMode = parsed.data;
+  }
 
   if (raw.permissionMode !== undefined) {
     const parsed = runtimeDefaultFieldSchemas.permissionMode.safeParse(raw.permissionMode);
@@ -239,7 +256,11 @@ export class SettingsStore {
       const parsed = normalizeSettings(decoded, this.runtimeHostEnvironment);
       if (parsed) {
         this.cached = parsed;
-        if (hasPreV3Schema(decoded) || hasRetiredAgentMode(decoded)) {
+        if (
+          hasPreV3Schema(decoded) ||
+          hasRetiredAgentMode(decoded) ||
+          hasRetiredRuntimeMode(decoded)
+        ) {
           // Persist schema upgrades and retired modes exactly once. Replace only
           // the exact bytes read above, so a concurrent Space instance cannot
           // lose newer settings. Failure is non-fatal; a later launch retries.
@@ -253,13 +274,13 @@ export class SettingsStore {
         }
         return { ...this.cached, runtimeDefaults: { ...this.cached.runtimeDefaults } };
       }
-      console.warn(`[SettingsStore] ${this.filePath} schema invalid, falling back to defaults`);
+      throw new Error('Space settings are invalid; the original file has been preserved.');
     } catch (err) {
       const e = err as NodeJS.ErrnoException;
       if (e.code === 'ENOENT') {
         settingsFileMissing = true;
       } else {
-        console.warn(`[SettingsStore] read failed (${e.code}), falling back to defaults`);
+        throw err;
       }
     }
     // Fallback
@@ -315,6 +336,7 @@ export class SettingsStore {
       /* fallthrough — 需要 init */
     }
     try {
+      await assertNoGitInstallPrompt(absDir);
       // -q 抑制 stdout；只在 absDir 当前层级初始化（不继承父级 git）
       await execFileAsync('git', ['init', '-q'], { cwd: absDir, timeout: 5_000 });
       console.info(`[SettingsStore] git init at ${absDir}`);
@@ -344,6 +366,8 @@ export class SettingsStore {
   }
 
   async setCoderRuntimeMode(coderRuntimeMode: CoderRuntimeModeT): Promise<SpaceSettings> {
+    if (coderRuntimeMode !== 'daemon')
+      throw new Error('Embedded execution is retired. Space uses a shared Host.');
     return this.update((current) => ({ ...current, coderRuntimeMode }));
   }
 
@@ -396,9 +420,10 @@ export class SettingsStore {
     normalized: SpaceSettings,
     originalBytes: Buffer,
   ): Promise<void> {
-    const migrated = hasPreV3Schema(decoded)
-      ? migratePreV3Settings(decoded, normalized)
-      : migrateRetiredAgentMode(decoded);
+    const migrated =
+      hasPreV3Schema(decoded) || hasRetiredRuntimeMode(decoded)
+        ? migratePreV3Settings(decoded, normalized)
+        : migrateRetiredAgentMode(decoded);
     const migratedBytes = Buffer.from(JSON.stringify(migrated, null, 2), 'utf-8');
     this.writeLock = this.writeLock
       .catch(() => undefined)
@@ -432,7 +457,11 @@ export class SettingsStore {
         const decoded = JSON.parse(currentBytes.toString('utf-8')) as unknown;
         const current = normalizeSettings(decoded, this.runtimeHostEnvironment);
         if (current) {
-          if (hasPreV3Schema(decoded) || hasRetiredAgentMode(decoded)) {
+          if (
+            hasPreV3Schema(decoded) ||
+            hasRetiredAgentMode(decoded) ||
+            hasRetiredRuntimeMode(decoded)
+          ) {
             await this.migrateSettings(decoded, current, currentBytes).catch(() => undefined);
           }
           return current;

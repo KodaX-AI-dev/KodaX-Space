@@ -9,8 +9,8 @@
 //   npm run e2e:run      —— 只跑（假定已 build）
 //   npm run e2e:headed   —— 显示窗口（debug 用）
 //
-// CI 待接：v0.1.x 暂不进 release.yml，避免给三平台 build 加 ~5min；
-// 先在本地 + 手动触发的 e2e job 里跑。
+// ci.yml runs the source suite in shards. release.yml runs the SDK acceptance
+// subset against each platform's packaged executable with the same retry policy.
 
 import { defineConfig } from '@playwright/test';
 
@@ -19,13 +19,15 @@ export default defineConfig({
   // Electron 启动 + main process bootstrap 不快，给宽松超时。
   // CI runner（尤其 Windows）负载重时整体慢 2-3x，给更长的 expect 超时 + 多一次重试，
   // 减少「本地/Linux 绿、Windows 因运行器慢而红」的漂移 flake。
-  timeout: process.env.CI ? 45_000 : 30_000,
-  expect: { timeout: process.env.CI ? 10_000 : 5_000 },
+  timeout: process.env.CI ? 90_000 : 30_000,
+  expect: { timeout: process.env.CI ? 25_000 : 5_000 },
   // 顺序跑 —— 单 process / spec 模型下并发起多个 Electron 会撞资源
   fullyParallel: false,
   workers: 1,
   retries: process.env.CI ? 2 : 0,
-  reporter: [['list']],
+  reporter: process.env.CI
+    ? [['list'], ['json', { outputFile: 'test-results/playwright.json' }]]
+    : [['list']],
   use: {
     // 默认抓 trace 到本地，方便排查
     trace: 'retain-on-failure',

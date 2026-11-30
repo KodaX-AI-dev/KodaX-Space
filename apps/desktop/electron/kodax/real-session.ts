@@ -1,3 +1,4 @@
+import { PartnerMethodUnavailableError } from './runtime/partner-method-error.js';
 // RealKodaXSession — F011-real / alpha.1 KodaX 0.7.40 full surface
 //
 // 实接 @kodax-ai/kodax 内核。镜像 ManagedSession 接口。Mock 与 Real 同 shape。
@@ -93,6 +94,14 @@ function isSessionPreAdmissionDataChanged(error: unknown): boolean {
   return code === 'data_changed' || code === 'resync_required';
 }
 
+/** KodaX Issue 428: the Host definitively rejects admission while it heals an Actor settlement. */
+function isSessionRecoveringRejection(error: unknown): boolean {
+  if (!error || typeof error !== 'object' || (error as { code?: unknown }).code !== 'conflict')
+    return false;
+  const conflict = (error as { data?: { conflict?: unknown } }).data?.conflict;
+  return conflict === 'actor_settlement_not_persisted' || conflict === 'actor_settlement_retrying';
+}
+
 function isSessionHistoryReadTimeout(error: unknown): boolean {
   if (error && typeof error === 'object' && 'code' in error && error.code === 'read_timeout') {
     return true;
@@ -105,6 +114,7 @@ function isSessionHistoryReadTimeout(error: unknown): boolean {
 
 import type {
   AskUserAnswer as SdkAskUserAnswer,
+  AskUserUnanswered,
   AskUserSelectionAnswer as SdkAskUserSelectionAnswer,
   AutoModeToolGuardrail,
   Guardrail,
@@ -142,7 +152,7 @@ interface RuntimeAdmissionState {
   readonly restoreDraftOnBoundaryConflict: boolean;
   phase: 'preparing' | 'starting' | RuntimeAdmissionOutcome;
   runId?: string;
-  rejectionReason?: 'session_data_changed';
+  rejectionReason?: 'session_data_changed' | 'session_recovering' | 'unsupported_capability';
   readonly promise: Promise<RuntimeAdmissionOutcome>;
   readonly resolve: (outcome: RuntimeAdmissionOutcome) => void;
 }
@@ -270,6 +280,7 @@ import {
 } from '../ipc/queue.js';
 import { reasoningModeToEffort, runtimeSettingEffort } from './reasoning-effort.js';
 import { runtimeHostAdapter } from './runtime-host-adapter.js';
+import { notAdmitted } from './send-admission.js';
 
 type SpaceReasoning = ReasoningMode;
 
@@ -481,7 +492,7 @@ export class RealKodaXSession implements ManagedSession {
     this.model = opts.model;
     this.reasoningMode = opts.reasoningMode;
     this.permissionMode = opts.permissionMode;
-    this.agentMode = opts.agentMode ?? 'ama';
+    this.agentMode = 'ama';
     this.surface = opts.surface ?? 'code';
     this.partnerExpert = opts.partnerExpert ? structuredClone(opts.partnerExpert) : undefined;
     this.partnerConnectors = opts.partnerConnectors
@@ -534,7 +545,8 @@ export class RealKodaXSession implements ManagedSession {
       // survived. `null` carries delete semantics; the adapter's versioned
       // no-op check avoids a write when the Runtime value already matches.
       shellExecution: shellExecution ?? null,
-      agentMode: this.agentMode,
+      agentMode: 'ama',
+      ...(this.surface === 'partner' ? { workMode: 'agent' as const } : {}),
     });
     // Runtime permissions are live settings: a mode selected while the daemon
     // was initializing or while the versioned update was in flight must govern
@@ -580,9 +592,13 @@ export class RealKodaXSession implements ManagedSession {
     );
     if (references.length === 0) return undefined;
 
-    const registry = await getSkillRegistry(this.projectRoot);
-    const registeredReferences = references.filter(
-      ({ reference }) => registry.get(reference.name) !== undefined,
+    const knownSkills = runtimeHostAdapter.isRuntimeSelected()
+      ? new Set(
+          (await runtimeHostAdapter.listRuntimeSkills(this.projectRoot)).map((skill) => skill.name),
+        )
+      : new Set((await getSkillRegistry(this.projectRoot)).list().map((skill) => skill.name));
+    const registeredReferences = references.filter(({ reference }) =>
+      knownSkills.has(reference.name),
     );
     if (registeredReferences.length > 1) {
       return {
@@ -602,7 +618,7 @@ export class RealKodaXSession implements ManagedSession {
       argumentsText: rawUserInput
         .slice(candidate.reference.end, nextReferenceStart ?? rawUserInput.length)
         .trim(),
-      registered: registry.get(candidate.reference.name) !== undefined,
+      registered: knownSkills.has(candidate.reference.name),
     };
   }
 
@@ -793,10 +809,9 @@ export class RealKodaXSession implements ManagedSession {
     const runPermissionMode = this.permissionMode;
     const runPartnerExpert = this.partnerExpert ? structuredClone(this.partnerExpert) : null;
     const runPartnerConnectors = structuredClone(this.partnerConnectors ?? []);
-    const toolInvocation =
-      this.surface === 'code' && runtimeHostAdapter.isRuntimeSelected()
-        ? await runtimeHostAdapter.resolveToolInvocation(prompt, this.projectRoot)
-        : undefined;
+    const toolInvocation = runtimeHostAdapter.isRuntimeSelected()
+      ? await runtimeHostAdapter.resolveToolInvocation(prompt, this.projectRoot)
+      : undefined;
     const explicitSkillReference = toolInvocation
       ? undefined
       : await this.resolveExplicitSkillReference(prompt);
@@ -810,7 +825,7 @@ export class RealKodaXSession implements ManagedSession {
       return { accepted: false, reason: 'skill_not_found', queueMode };
     }
 
-    if (this.surface === 'code' && !runtimeHostAdapter.isRuntimeSelected()) {
+    if (!runtimeHostAdapter.isRuntimeSelected()) {
       // Keep the admission gate held until the embedded owner has been proven.
       // Otherwise send() can report acceptance and only fail later inside the
       // fire-and-forget stream task after a failed owner recovery.
@@ -820,14 +835,14 @@ export class RealKodaXSession implements ManagedSession {
       }
     }
 
-    if (this.surface === 'code' && runtimeHostAdapter.isRuntimeSelected()) {
+    if (runtimeHostAdapter.isRuntimeSelected()) {
       let activeRunId: string | undefined;
       try {
         await runtimeHostAdapter.initialize();
         await runtimeHostAdapter.ensureSession({
           sessionId: this.sessionId,
           projectRoot: this.projectRoot,
-          surface: 'code',
+          surface: this.surface,
           ephemeral: this.ephemeral,
         });
         await runtimeHostAdapter.ensureObserved(this.sessionId);
@@ -839,7 +854,9 @@ export class RealKodaXSession implements ManagedSession {
         }
         if (this.currentAbort || activeRunId) {
           if (!activeRunId) {
-            throw new Error('The Coder daemon is still accepting the current run; retry shortly.');
+            throw notAdmitted(
+              new Error('The Coder daemon is still accepting the current run; retry shortly.'),
+            );
           }
           // A daemon session may outlive Space while its local settings sidecar is
           // missing or stale. Reconcile before attaching a continuation; a fresh run
@@ -859,28 +876,27 @@ export class RealKodaXSession implements ManagedSession {
         if (isSessionHistoryReadTimeout(error)) {
           return { accepted: false, reason: 'session_history_unavailable', queueMode };
         }
-        throw error;
+        throw notAdmitted(error);
       }
       if (this.currentAbort || activeRunId) {
         if (toolInvocation)
-          throw new Error(
-            'Wait for the current Run to finish before executing an explicit command.',
+          throw notAdmitted(
+            new Error('Wait for the current Run to finish before executing an explicit command.'),
           );
         if (explicitSkillReference !== undefined) {
           return { accepted: false, reason: 'skill_requires_idle', queueMode };
         }
         if (!activeRunId) {
-          throw new Error('The Coder daemon is still accepting the current run; retry shortly.');
+          throw notAdmitted(
+            new Error('The Coder daemon is still accepting the current run; retry shortly.'),
+          );
         }
         // Preserve the delivery mode selected by the user. In particular, normal
         // Enter means interrupt while Ctrl/Cmd+Enter means after-turn. A Runtime
         // that does not advertise interruptInput must reject that request
         // factually; silently creating an after-turn continuation changes both the
         // delivery boundary and batching semantics.
-        // Daemon after-turn inputs do not expose per-input prompt overlays yet.
-        // Preserve attachment/Partner context by placing the overlay beside the
-        // queued prompt only on this compatibility path. Fresh runs and the
-        // embedded queue keep it in system context via options.context.
+        // Attachment and Partner context are business input text; Host owns system context.
         const continuationPrompt = options?.promptOverlay
           ? `${prompt}\n\n${options.promptOverlay}`
           : prompt;
@@ -890,9 +906,7 @@ export class RealKodaXSession implements ManagedSession {
           afterRunId: activeRunId,
           delivery,
           input: this.buildRuntimeInput(continuationPrompt, artifacts),
-          ...(options?.operationId !== undefined
-            ? { operation: { operationId: options.operationId } }
-            : {}),
+          ...(options?.operationId !== undefined ? { inputId: options.operationId } : {}),
         });
         if (!result.accepted) {
           return { accepted: false, reason: result.reason, queueMode };
@@ -907,31 +921,13 @@ export class RealKodaXSession implements ManagedSession {
         return {
           accepted: true,
           queued: true,
-          queueId: result.delivery === 'interrupt' ? result.inputId : result.runId,
+          queueId: result.inputId,
           queueMode,
         };
       }
-      const skillPreparation =
-        explicitSkillReference !== undefined
-          ? await this.prepareExplicitSkillExecution(
-              prompt,
-              explicitSkillReference,
-              runPermissionMode,
-              admissionSignal,
-            )
-          : undefined;
+      // The Host resolves Skills, prepares dynamic context, and runs their hooks exactly once.
       if (admissionSignal?.aborted || this.disposed) {
-        await skillPreparation?.prepared?.finalize(
-          new Error('Session send cancelled before admission'),
-        );
         return { accepted: false, reason: 'cancelled_before_admission', queueMode };
-      }
-      if (skillPreparation?.rejectionReason !== undefined) {
-        return {
-          accepted: false,
-          reason: skillPreparation.rejectionReason,
-          queueMode,
-        };
       }
       const admission = this.startRun(
         prompt,
@@ -940,7 +936,7 @@ export class RealKodaXSession implements ManagedSession {
         runPermissionMode,
         options?.operationId,
         true,
-        skillPreparation?.prepared,
+        undefined,
         runPartnerExpert,
         runPartnerConnectors,
         toolInvocation,
@@ -1059,10 +1055,9 @@ export class RealKodaXSession implements ManagedSession {
     toolInvocation?: RuntimeDaemonKodaXOptions['toolInvocation'],
   ): RuntimeAdmissionState | null {
     const abort = new AbortController();
-    const runtimeAdmission =
-      this.surface === 'code' && runtimeHostAdapter.isRuntimeSelected()
-        ? createRuntimeAdmissionState(abort, restoreDraftOnBoundaryConflict)
-        : null;
+    const runtimeAdmission = runtimeHostAdapter.isRuntimeSelected()
+      ? createRuntimeAdmissionState(abort, restoreDraftOnBoundaryConflict)
+      : null;
     this.currentAbort = abort;
     this.runtimeAdmission = runtimeAdmission;
     this.lastActivityAt = Date.now();
@@ -1075,6 +1070,7 @@ export class RealKodaXSession implements ManagedSession {
     const prepareAndRun = async (): Promise<Error | undefined> => {
       if (
         preparedSkill === undefined &&
+        !runtimeHostAdapter.isRuntimeSelected() &&
         this.surface === 'partner' &&
         runPartnerExpert?.useSkill !== false &&
         runPartnerExpert?.expert.skillRef
@@ -1263,7 +1259,7 @@ export class RealKodaXSession implements ManagedSession {
       currentAbort !== null && this.runtimeAdmission?.abort === currentAbort
         ? this.runtimeAdmission
         : null;
-    const runtimeCoder = this.surface === 'code' && runtimeHostAdapter.isRuntimeSelected();
+    const runtimeCoder = runtimeHostAdapter.isRuntimeSelected();
     if (runtimeCoder && runId !== undefined && admission?.runId !== runId) {
       return runtimeHostAdapter.cancelSessionRuns(this.sessionId, runId, requestId, retry);
     }
@@ -1288,12 +1284,22 @@ export class RealKodaXSession implements ManagedSession {
           return { kind: 'local_cancelled_before_admission' };
         }
       }
-      return runtimeHostAdapter.cancelSessionRuns(
+      const stop = await runtimeHostAdapter.cancelSessionRuns(
         this.sessionId,
         runId ?? admission?.runId,
         requestId,
         retry,
       );
+      if (
+        stop?.state === 'confirmed' &&
+        ['completed', 'cancelled', 'failed', 'interrupted'].includes(stop.phase) &&
+        stop.sessionId === this.sessionId &&
+        stop.runId === admission?.runId
+      ) {
+        if (this.currentAbort === currentAbort) this.currentAbort = null;
+        if (this.runtimeAdmission === admission) this.runtimeAdmission = null;
+      }
+      return stop;
     }
     // Stop should also drop queued follow-up prompts so cancel means
     // "do not continue". Drain failure must not block abort.
@@ -1331,12 +1337,7 @@ export class RealKodaXSession implements ManagedSession {
     this.disposed = true;
     for (const admissionAbort of this.sendAdmissionAborts) admissionAbort.abort();
     if (this.currentAbort) this.currentAbort.abort();
-    if (
-      abortRuntimeRun &&
-      hadCurrentRun &&
-      this.surface === 'code' &&
-      runtimeHostAdapter.isRuntimeSelected()
-    ) {
+    if (abortRuntimeRun && hadCurrentRun && runtimeHostAdapter.isRuntimeSelected()) {
       // A run may already be active, in which case the immediate abort handles
       // it. If runs.start() is still being acknowledged, runCoderDaemon repeats
       // the idempotent abort after admission completes.
@@ -1365,7 +1366,7 @@ export class RealKodaXSession implements ManagedSession {
     promptOverlay?: string,
     admission?: RuntimeAdmissionState | null,
     operationId?: string,
-    explicitSkill?: PreparedExplicitSkillExecution,
+    _explicitSkill?: PreparedExplicitSkillExecution,
     toolInvocation?: RuntimeDaemonKodaXOptions['toolInvocation'],
   ): Promise<Error | undefined> {
     const sid = this.sessionId;
@@ -1374,51 +1375,10 @@ export class RealKodaXSession implements ManagedSession {
       // send() has already established the exact Runtime Session identity before it reports
       // acceptance. Repeating that history-grade load here races normal Session writers and can
       // turn an accepted prompt into a later topology error.
-      const shellExecution = await this.syncRuntimeSessionSettings();
+      await this.syncRuntimeSessionSettings();
       await runtimeHostAdapter.ensureObserved(sid);
-
-      const [skillsPrompt, runConfig, sdk] = await Promise.all([
-        buildSkillsPromptForSurface('code', this.projectRoot),
-        loadKodaxRunConfig(),
-        loadSdkCoding(),
-      ]);
-      const selfManual = buildSpaceManual(sdk);
-      const workflowPolicy = workflowPolicyStore.get();
       const options: RuntimeDaemonKodaXOptions = {
         ...(toolInvocation ? { toolInvocation } : {}),
-        provider: this.provider,
-        effort: reasoningModeToEffort(this.reasoningMode),
-        agentMode: this.agentMode,
-        ...(this.model !== undefined ? { model: this.model } : {}),
-        ...(explicitSkill?.modelOverride !== undefined
-          ? { modelOverride: explicitSkill.modelOverride }
-          : {}),
-        ...(this.thinking !== undefined ? { thinking: this.thinking } : {}),
-        compaction: runConfig.compaction,
-        context: {
-          gitRoot: this.projectRoot,
-          executionCwd: this.projectRoot,
-          ...(shellExecution ? { shellExecution } : {}),
-          contextDiagnostics: true,
-          // Runtime daemon transport has no exitPlanMode approval callback. Hiding
-          // the unusable tool prevents a generic permission prompt followed by the
-          // inevitable "Only available in interactive REPL" tool error.
-          excludeTools: ['exit_plan_mode'],
-          ...(promptOverlay ? { promptOverlay } : {}),
-          ...(skillsPrompt ? { skillsPrompt } : {}),
-          ...(explicitSkill !== undefined
-            ? {
-                // Keep the exact slash text as the durable user record. The separately prepared
-                // prompt below is model-safe and carries the trusted expanded Skill context.
-                rawUserInput: prompt,
-                skillInvocation: explicitSkill.skillInvocation,
-              }
-            : {}),
-        },
-        selfManual,
-        workflowHostPolicy: buildWorkflowHostPolicy(workflowPolicy),
-        workflowRunsBaseDir: workflowController.getRunBaseDir(),
-        workflow: { maxConcurrency: workflowPolicy.maxConcurrency },
       };
       if (signal.aborted) {
         this.settleRuntimeAdmission(admission, 'not_admitted', !this.disposed);
@@ -1427,10 +1387,13 @@ export class RealKodaXSession implements ManagedSession {
       if (admission) admission.phase = 'starting';
       const startInput = {
         sessionId: sid,
-        input: this.buildRuntimeInput(explicitSkill?.executionPrompt ?? prompt, artifacts),
+        input: this.buildRuntimeInput(
+          promptOverlay ? `${prompt}\n\n${promptOverlay}` : prompt,
+          artifacts,
+        ),
         mode: 'managed_task' as const,
         options,
-        ...(operationId !== undefined ? { operation: { operationId } } : {}),
+        ...(operationId !== undefined ? { inputId: operationId } : {}),
       };
       let handle: Awaited<ReturnType<typeof runtimeHostAdapter.startManagedRun>>;
       let boundaryRetry = 0;
@@ -1477,6 +1440,15 @@ export class RealKodaXSession implements ManagedSession {
       }
       return runtimeTerminalFailure(await handle.result);
     } catch (error) {
+      if (
+        error instanceof PartnerMethodUnavailableError &&
+        admission &&
+        admission.phase !== 'admitted'
+      ) {
+        admission.rejectionReason = 'unsupported_capability';
+        this.settleRuntimeAdmission(admission, 'not_admitted');
+        return error;
+      }
       if (signal.aborted || this.disposed) {
         this.settleRuntimeAdmission(admission, 'not_admitted', signal.aborted && !this.disposed);
         return error instanceof Error ? error : new Error(String(error));
@@ -1487,9 +1459,11 @@ export class RealKodaXSession implements ManagedSession {
         admission.restoreDraftOnBoundaryConflict &&
         admission.phase !== 'admitted' &&
         admission.phase !== 'not_admitted' &&
-        isSessionPreAdmissionDataChanged(error)
+        (isSessionPreAdmissionDataChanged(error) || isSessionRecoveringRejection(error))
       ) {
-        admission.rejectionReason = 'session_data_changed';
+        admission.rejectionReason = isSessionRecoveringRejection(error)
+          ? 'session_recovering'
+          : 'session_data_changed';
         this.settleRuntimeAdmission(admission, 'not_admitted');
         return error instanceof Error ? error : new Error(String(error));
       }
@@ -1535,7 +1509,7 @@ export class RealKodaXSession implements ManagedSession {
     runPartnerConnectors: NonNullable<ManagedSession['partnerConnectors']> = [],
     toolInvocation?: RuntimeDaemonKodaXOptions['toolInvocation'],
   ): Promise<Error | undefined> {
-    if (this.surface === 'code' && runtimeHostAdapter.isRuntimeSelected()) {
+    if (runtimeHostAdapter.isRuntimeSelected()) {
       return this.runCoderDaemon(
         prompt,
         signal,
@@ -1547,9 +1521,7 @@ export class RealKodaXSession implements ManagedSession {
         toolInvocation,
       );
     }
-    if (this.surface === 'code') {
-      await runtimeHostAdapter.ensureLegacyOwner();
-    }
+    await runtimeHostAdapter.ensureLegacyOwner();
     await this.requirePartnerExpertAvailable(runPartnerExpert ?? null);
     const sid = this.sessionId;
     // Embedded mode changes are documented as next-run settings. The immutable
@@ -1671,6 +1643,7 @@ export class RealKodaXSession implements ManagedSession {
     ensurePartnerFileProposalToolsRegistered(sdk);
     ensurePartnerHelperRunnerToolsRegistered(sdk);
     ensureSpaceControlToolsRegistered(sdk);
+    const { isAskUserUnanswered } = await import('@kodax-ai/kodax/agent');
 
     type SdkAskUserQuestionOptions = Parameters<NonNullable<KodaXEvents['askUser']>>[0];
     type SdkAskUserMultiOptions = Parameters<NonNullable<KodaXEvents['askUserMulti']>>[0];
@@ -1697,7 +1670,7 @@ export class RealKodaXSession implements ManagedSession {
     const askUserArrayResultsSupported = supportsAskUserArrayResults(sdk);
     const requestSdkUserQuestion = async (
       options: FutureSdkAskUserQuestionOptions,
-    ): Promise<SdkAskUserAnswer | undefined> => {
+    ): Promise<SdkAskUserAnswer | AskUserUnanswered | undefined> => {
       const kind = options.kind ?? 'select';
       if (kind === 'select' && (!options.options || options.options.length === 0)) {
         console.warn(
@@ -1728,24 +1701,26 @@ export class RealKodaXSession implements ManagedSession {
           : {}),
       });
       if (answer === undefined) return undefined;
+      if (isAskUserUnanswered(answer)) return answer;
       return askUserArrayResultsSupported ? answer : legacyAskUserAnswer(answer);
     };
 
     const requestSdkUserInput = async (
       options: SdkAskUserInputOptions,
-    ): Promise<string | undefined> => {
+    ): Promise<string | AskUserUnanswered | undefined> => {
       const answer = await askUserBroker.requestQuestion({
         sessionId: sid,
         kind: 'input',
         question: options.question,
         ...(options.default !== undefined ? { default: options.default } : {}),
       });
-      return answer === undefined ? undefined : askUserAnswerToInputText(answer);
+      if (answer === undefined || isAskUserUnanswered(answer)) return answer;
+      return askUserAnswerToInputText(answer);
     };
 
     const requestSdkUserMulti = async (
       options: SdkAskUserMultiOptions,
-    ): Promise<Record<string, SdkAskUserAnswer> | undefined> => {
+    ): Promise<Record<string, SdkAskUserAnswer> | AskUserUnanswered | undefined> => {
       const answers: Record<string, SdkAskUserAnswer> = {};
       let questionIndex = 0;
       while (questionIndex < options.questions.length) {
@@ -1815,6 +1790,7 @@ export class RealKodaXSession implements ManagedSession {
             : {}),
         });
         if (answer === undefined) return undefined;
+        if (isAskUserUnanswered(answer)) return answer;
         if (!Array.isArray(answer) && answer === ASK_USER_BACK_SIGNAL) {
           questionIndex = Math.max(0, questionIndex - 1);
           continue;
@@ -2052,8 +2028,18 @@ export class RealKodaXSession implements ManagedSession {
           ...(info.turnId ? { turnId: info.turnId } : {}),
         });
       },
-      onIterationStart: (iter, maxIter) => {
-        emitLive({ kind: 'iteration_start', sessionId: sid, iter, maxIter });
+      onIterationStart: (iter, maxIter, meta) => {
+        emitLive({
+          kind: 'iteration_start',
+          sessionId: sid,
+          iter,
+          maxIter,
+          ...(isTransientChildEvent(meta)
+            ? { contextKind: 'child' as const }
+            : meta?.contextKind
+              ? { contextKind: meta.contextKind }
+              : {}),
+        });
       },
       onIterationEnd: (info) => {
         // Forward root and child Agent Provider usage. The renderer keeps child iterations
@@ -2288,32 +2274,6 @@ export class RealKodaXSession implements ManagedSession {
         });
       },
 
-      onSidecarMessage: (message) => {
-        emitLive({
-          kind: 'sidecar_message',
-          sessionId: message.sessionId ?? sid,
-          message: {
-            source: message.source,
-            verdict: message.verdict,
-            recipient: message.recipient,
-            delivery: message.delivery,
-            content: clampSessionEventText(message.content) ?? '',
-            ...(message.suggestedFix !== undefined
-              ? { suggestedFix: clampSessionEventText(message.suggestedFix)! }
-              : {}),
-            ...(message.trace !== undefined
-              ? { trace: clampSessionEventText(message.trace)! }
-              : {}),
-            ...(toAgentProfileSummary((message as { agentProfile?: unknown }).agentProfile)
-              ? {
-                  agentProfile: toAgentProfileSummary(
-                    (message as { agentProfile?: unknown }).agentProfile,
-                  )!,
-                }
-              : {}),
-          },
-        });
-      },
       onTodoDriftWarning: (warning) => {
         emitLive({
           kind: 'todo_drift_warning',
@@ -2438,7 +2398,6 @@ export class RealKodaXSession implements ManagedSession {
             ...(toVerificationSummary(config.verification)
               ? { verification: toVerificationSummary(config.verification)! }
               : {}),
-            ...(config.verifier !== undefined ? { verifier: config.verifier } : {}),
           },
         });
       },
@@ -2467,10 +2426,14 @@ export class RealKodaXSession implements ManagedSession {
         return new Error('Session run cancelled before embedded admission');
       }
       try {
+        const defaultModel =
+          this.model === undefined
+            ? (await loadSdkLlm())?.getProvider(this.provider).getModel()
+            : undefined;
         const bootstrap = await bootstrapAutoMode({
           projectRoot: this.projectRoot,
           getCurrentProviderName: () => this.provider,
-          getCurrentModel: () => this.model ?? '',
+          getCurrentModel: () => this.model ?? defaultModel ?? '',
           log: (level, msg) =>
             level === 'warn'
               ? console.warn(`[auto-mode ${sid}] ${msg}`)
@@ -2681,8 +2644,8 @@ export class RealKodaXSession implements ManagedSession {
       const options: KodaXOptions = {
         provider: this.provider,
         effort: reasoningModeToEffort(this.reasoningMode),
-        // KodaX agent 形态：AMA / SA。显式传以便用户切换生效。
-        agentMode: this.agentMode,
+        // SA is retired in Space, including resumed historical sessions.
+        agentMode: 'ama',
         // SDK 0.7.42 wired (P0): /model + /thinking 设置在下一 turn 生效
         ...(this.model !== undefined ? { model: this.model } : {}),
         ...(explicitSkill?.modelOverride !== undefined
@@ -2734,23 +2697,16 @@ export class RealKodaXSession implements ManagedSession {
       try {
         // Runtime-selected Coder runs fail closed. They must never fall through to the
         // inline driver because that would bypass the daemon owner fence and could execute
-        // tools twice. Partner and explicitly fenced legacy Coder runs stay on the inline path.
-        let useRuntime = false;
-        if (this.surface === 'code' && runtimeHostAdapter.isRuntimeSelected()) {
-          await runtimeHostAdapter.initialize();
-          useRuntime = true;
+        // tools twice. Only explicitly injected historical test owners reach this driver.
+        if (runtimeHostAdapter.isRuntimeSelected()) {
+          throw new Error(
+            'Coder switched to the daemon while inline input was being prepared; retry the input.',
+          );
         }
-
-        if (useRuntime) {
-          await runtimeHostAdapter.ensureSession({
-            sessionId: sid,
-            projectRoot: this.projectRoot,
-            surface: this.surface,
-            ephemeral: this.ephemeral,
-          });
-          // Preserve both Space AsyncLocalStorage scopes. Runtime starts runManagedTask
-          // while resolving runs.start(), so the detached SDK run inherits these scopes.
-          const handle = await withSessionRunContext(
+        // Historical fixture driver; production always uses the shared Host.
+        await this.requirePartnerExpertAvailable(runPartnerExpert ?? null);
+        await runWithSpaceProviderCredentialLease(this.provider, () =>
+          withSessionRunContext(
             {
               sessionId: sid,
               surface: this.surface,
@@ -2759,68 +2715,18 @@ export class RealKodaXSession implements ManagedSession {
             },
             () =>
               runWithSessionQueueScope(sid, () =>
-                runtimeHostAdapter.startManagedRun({
-                  sessionId: sid,
-                  prompt: explicitSkill?.executionPrompt ?? prompt,
-                  mode: 'managed_task',
-                  options,
-                }),
+                sdk.runManagedTask(options, explicitSkill?.executionPrompt ?? prompt),
               ),
-          );
-          const outcome = await handle.result;
-          runFinalizationError = runtimeTerminalFailure(outcome);
-          if ((outcome.phase === 'failed' || outcome.phase === 'interrupted') && !signal.aborted) {
-            await emitTerminalError(
-              outcome.error ??
-                pendingTerminalError ??
-                new Error(`KodaX Runtime run ${outcome.phase}`),
-            );
-          } else if (outcome.phase === 'cancelled' && !signal.aborted && !terminalEmitted) {
-            terminalEmitted = true;
-            flushStreamDeltas(true);
-            emitRawLive(
-              {
-                kind: 'session_error',
-                sessionId: sid,
-                error: 'cancelled',
-                category: 'cancelled',
-                retriable: true,
-              },
-              true,
-            );
-          } else if (pendingTerminalError !== null && !signal.aborted) {
-            await emitTerminalError(pendingTerminalError);
-            runFinalizationError =
-              pendingTerminalError instanceof Error
-                ? pendingTerminalError
-                : new Error(String(pendingTerminalError));
-          }
-        } else {
-          // Partner inline driver, or the explicitly selected legacy Coder rollback driver.
-          await this.requirePartnerExpertAvailable(runPartnerExpert ?? null);
-          await runWithSpaceProviderCredentialLease(this.provider, () =>
-            withSessionRunContext(
-              {
-                sessionId: sid,
-                surface: this.surface,
-                projectRoot: this.projectRoot,
-                permissionMode: runPermissionMode,
-              },
-              () =>
-                runWithSessionQueueScope(sid, () =>
-                  sdk.runManagedTask(options, explicitSkill?.executionPrompt ?? prompt),
-                ),
-            ),
-          );
-          // SA errors resolve success:false while AMA errors throw; the shared callback
-          // latch normalizes both paths to one Space terminal event.
-          if (pendingTerminalError !== null && !signal.aborted) {
-            await emitTerminalError(pendingTerminalError);
-            runFinalizationError =
-              pendingTerminalError instanceof Error
-                ? pendingTerminalError
-                : new Error(String(pendingTerminalError));
-          }
+          ),
+        );
+        // SA errors resolve success:false while AMA errors throw; the shared callback
+        // latch normalizes both paths to one Space terminal event.
+        if (pendingTerminalError !== null && !signal.aborted) {
+          await emitTerminalError(pendingTerminalError);
+          runFinalizationError =
+            pendingTerminalError instanceof Error
+              ? pendingTerminalError
+              : new Error(String(pendingTerminalError));
         }
       } catch (err) {
         if (err instanceof DOMException && err.name === 'AbortError') {

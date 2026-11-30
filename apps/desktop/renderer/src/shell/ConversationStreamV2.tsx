@@ -1,3 +1,6 @@
+import { useTranscriptFind, type FindReveal } from './transcriptFind.js';
+import { useTranscriptWindow } from './useTranscriptWindow.js';
+import { isSurfaceInteractive } from '../lib/surfaceVisibility.js';
 // ConversationStreamV2 — alpha.1
 //
 // 跟 Claude Desktop 截图对齐的对话流：
@@ -25,7 +28,8 @@ import {
   type TouchEvent as ReactTouchEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
-import type { SessionEvent, SessionMeta } from '@kodax-space/space-ipc-schema';
+import type { SessionEvent, SessionMeta, SessionProductItem } from '@kodax-space/space-ipc-schema';
+import { performHistoryTurnAction, usesProductHistoryActions } from '../lib/historyTurnAction.js';
 import {
   useAppStore,
   type LocalNoticeMessage,
@@ -34,8 +38,29 @@ import {
   type WorkflowNoticeMessage,
 } from '../store/appStore.js';
 import { composeMessages, type ConversationMessage } from '../features/session/composeMessages.js';
+import { projectProductConversation } from '../features/session/productConversation.js';
+import { coalesceModelChangeMarkers } from '../features/session/timelineMarkers.js';
+import {
+  TimelineRailNode,
+  messageRailCenter,
+  messageRailNode,
+  receiptRailNode,
+} from '../features/session/messages/TimelineRail.js';
+import {
+  useProductSessionTranscript,
+  productTranscriptSnapshot,
+  liveViewReachesHistoryStart,
+} from '../store/productSessionView.js';
+import { isProductItemPreview } from '../lib/productItemContent.js';
+import { ThinkingText } from '../features/session/messages/ThinkingText.js';
+import {
+  ProductBodyOwnerContext,
+  ProductItemBody,
+} from '../features/session/messages/ProductItemBody.js';
+import { ProductHistorySearch } from '../features/session/ProductHistorySearch.js';
 import {
   appendRuntimeFailureNotices,
+  decorateProductFailureNotices,
   runtimeFailureProfileHasCurrentAuthority,
 } from '../features/session/runtimeFailureNotice.js';
 import { runtimeFailureProjectionMatches } from '../features/session/runtimeFailureProjection.js';
@@ -45,12 +70,31 @@ import {
   selectorTurnIndexesByMessageId,
 } from '../features/session/turnIndex.js';
 import { patchComposedStreamTail } from './conversationStreamIncremental.js';
+import { TRANSCRIPT_FONT_CLASSES } from './transcriptTypography.js';
 import {
   FOCUS_ARTIFACT_EVENT,
   snapshotFromCreateArtifactTool,
   type TransientArtifactSnapshot,
 } from '../features/artifact/transientArtifact.js';
 import { AskUserInlineStack } from '../features/ask-user/AskUserInline.js';
+import { EASE_EXPO } from '../lib/motion.js';
+import {
+  ClusterTallies,
+  formatPulseTokens,
+  LiveThinkingLine,
+  LiveToolFeed,
+  motionAllowed,
+  useSecondClock,
+} from './ToolClusterLive.js';
+import {
+  clusterEndedAt,
+  clusterOutputTokens,
+  clusterStartedAt,
+  familyTallies,
+  formatPulseDuration,
+  liveToolRows,
+  thinkingTail,
+} from './toolClusterPulse.js';
 
 // **稳定空数组**：useAppStore selector 里返回 `?? []` literal 会每次 render 创建新引用，
 // zustand 默认 Object.is 比对触发 subscribe re-render → re-eval selector → 又新 [] → 无限循环
@@ -60,11 +104,11 @@ const EMPTY_USER_MESSAGES: readonly UserMessage[] = [];
 const EMPTY_LOCAL_NOTICES: readonly LocalNoticeMessage[] = [];
 const EMPTY_QUEUED_USER_MESSAGES: readonly QueuedUserMessage[] = [];
 const EMPTY_WORKFLOW_NOTICES: readonly WorkflowNoticeMessage[] = [];
-const EMPTY_MATCH_IDS: readonly string[] = [];
+
 const INSTANT_PROGRAMMATIC_SCROLL_GUARD_MS = 120;
 const SMOOTH_PROGRAMMATIC_SCROLL_GUARD_MS = 400;
 // 追底判定与 jump-to-bottom 按钮显隐共用此阈值，两者严格互补（< 阈值追底，>= 阈值显示按钮），避免双阈值死区。
-// 例外：older-window-seam 历史分页恢复（restoreScrollSnapshot）刻意不追底且隐藏按钮——浏览更早历史时不打扰，另有 return-to-newest 按钮兜底。
+// 冻结历史窗口始终保留同一个回到最新按钮；物理页底不能开启实时追底。
 const BOTTOM_DISTANCE_PX = 32;
 const USER_SCROLL_INTENT_DELTA_PX = 4;
 const HISTORY_LOAD_THRESHOLD_PX = 240;
@@ -84,13 +128,20 @@ import {
   LocalNoticeBubble,
   QueuedUserBubble,
 } from '../features/session/messages/bubbles.js';
+import {
+  openRowDisclosure,
+  RowDisclosureOwner,
+  RowDisclosureSession,
+  useRevealOnce,
+} from '../features/session/messages/rowDisclosure.js';
 import { WelcomeDashboard } from './WelcomeDashboard.js';
-import { ActivitySpinner, useIsStreaming } from './ActivitySpinner.js';
+import { ActivitySpinner, useActivityState } from './ActivitySpinner.js';
 import { Caret } from '../components/Caret.js';
 import { Reveal } from '../components/Reveal.js';
 import { Collapse } from '../components/Collapse.js';
 import { ScrollCapBox } from '../components/ScrollCapBox.js';
-import { ChevronDown, FileOutput, LoaderCircle, Maximize2 } from 'lucide-react';
+import { ChevronDown, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
+import { ArtifactActionsMenu } from '../features/artifact/ArtifactActionsMenu.js';
 import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { requestConfirm } from '../store/confirmStore.js';
@@ -99,10 +150,13 @@ import { useI18n } from '../i18n/I18nProvider.js';
 import type { MessageKey } from '../i18n/messages.js';
 import {
   loadOlderSessionHistory,
+  loadNewerSessionHistory,
+  openLocatedHistory,
   olderHistoryWindowSeamScrollTop,
   PREPEND_ANCHOR_CORRECTION_FRAME_OFFSETS,
   preservesPrependAnchorForBoundaryInput,
   restoreNewestSessionHistory,
+  returnToLiveSessionHistory,
   useSessionHistoryPaging,
 } from './sessionHistoryPaging.js';
 // 聚合后的 view-only message kind —— 两层折叠对齐 Claude Desktop "Ran 6 commands ⌄":
@@ -118,6 +172,7 @@ import {
 // title 取 step 前 assistant_text 的首句 (preceding `assistant_text.text` 或 `thinking`)。
 type ToolCallMsg = Extract<ConversationMessage, { kind: 'tool_call' }>;
 type SubCluster = {
+  productItem?: SessionProductItem;
   id: string;
   title: string;
   tools: ToolCallMsg[];
@@ -137,9 +192,8 @@ type ToolClusterMessage = {
   subClusters: SubCluster[];
   totalTools: number;
   turnIndex?: number;
-  /** 组内折进来的 thinking 估算 token 总量（4 chars ≈ 1 token）。groupTools 里预算一次，
-   *  避免 ToolCluster 每次 render 都 reduce 全部 thinking 字符串。0 = 没折进任何推理。 */
-  thinkingTokens: number;
+  /** The turn began before the shown window, so `totalTools` counts only part of it. */
+  partial?: true;
 };
 
 type ArtifactMessage = {
@@ -149,7 +203,7 @@ type ArtifactMessage = {
   title: string;
   artifactKind: string;
   version?: number;
-  status: 'running' | 'done';
+  status: 'running' | 'done' | 'interrupted';
   summary?: string;
   snapshot?: TransientArtifactSnapshot;
 };
@@ -161,6 +215,8 @@ type ArtifactMessage = {
  * thinking 拆出来在 cluster 前单独出一条折叠记录。
  */
 type ThinkingMessage = {
+  productItem?: SessionProductItem;
+  sourceItemId: string;
   kind: 'thinking';
   id: string;
   thinking: string;
@@ -168,7 +224,7 @@ type ThinkingMessage = {
 };
 
 type ViewMessage =
-  | Exclude<ConversationMessage, { kind: 'tool_call' }>
+  | (Exclude<ConversationMessage, { kind: 'tool_call' }> & { sourceItemId?: string })
   | ToolClusterMessage
   | ArtifactMessage
   | ThinkingMessage;
@@ -211,12 +267,19 @@ type Translate = (key: MessageKey, vars?: Record<string, string | number>) => st
 type QueryJumpAnchor = {
   id: string;
   content: string;
-  ordinal: number;
+};
+
+type SavedItemReference = {
+  readonly itemId: string;
+  readonly revision?: string;
+  readonly inputId?: string;
+  readonly outputId?: string;
 };
 
 type ViewportScrollAnchor = {
   id: string;
   offsetTop: number;
+  savedItemId?: string;
 };
 
 type ScrollSnapshot = {
@@ -231,6 +294,13 @@ const QUERY_JUMP_MIN_ANCHORS = 3;
 const QUERY_JUMP_TOP_PADDING_PX = 10;
 const QUERY_JUMP_TITLE_CHARS = 44;
 const QUERY_JUMP_BODY_CHARS = 116;
+// Odd, so the reader's marker sits in the middle; a long transcript shows this run around it.
+const QUERY_JUMP_MAX_MARKERS = 31;
+/** A marker and the gap after it (`h-2.5`, `gap-1`); the rail's `py-2` less the last marker's gap. */
+const QUERY_JUMP_MARKER_PITCH_PX = 14;
+const QUERY_JUMP_RAIL_PADDING_PX = 12;
+/** Markers kept between the active marker and a cut end before the run recentres. */
+const QUERY_JUMP_EDGE_MARKERS = 5;
 const RESTORED_REVEAL_TAIL_ITEMS = 24;
 function compactInlineText(text: string): string {
   return text.replace(/\s+/g, ' ').trim();
@@ -239,13 +309,6 @@ function compactInlineText(text: string): string {
 function truncateText(text: string, maxChars: number): string {
   if (text.length <= maxChars) return text;
   return `${text.slice(0, Math.max(0, maxChars - 1)).trimEnd()}...`;
-}
-
-function formatCompactCount(value: number): string {
-  if (!Number.isFinite(value)) return '0';
-  if (value < 1000) return String(value);
-  const precision = value < 10000 ? 1 : 0;
-  return `${(value / 1000).toFixed(precision).replace(/\.0$/, '')}k`;
 }
 
 function messageTopWithinScroller(scroller: HTMLDivElement, target: HTMLElement): number {
@@ -324,9 +387,32 @@ function isProcessReceiptMessage(message: ViewMessage): message is ProcessReceip
   return message.kind === 'thinking' || message.kind === 'tool_cluster';
 }
 
+/**
+ * Keyed by the first step only, so the row keeps its DOM while receipts join it and while a
+ * thinking chip becomes the tool group that the same step opens.
+ */
 function makeReceiptRowId(receipts: readonly ProcessReceiptMessage[]): string {
-  return `receipts_${receipts.map((receipt) => receipt.id).join('_')}`;
+  const first = receipts[0];
+  if (first?.kind !== 'tool_cluster') return `receipts_${first?.id}`;
+  const step = first.subClusters[0];
+  return `receipts_${step?.id}${step?.thinking !== undefined ? '_thinking' : ''}`;
 }
+
+/** Whether a row renders the message, receipt, tool or source item with this id. */
+function renderItemContains(item: ConversationRenderItem, id: string): boolean {
+  if (item.kind === 'message')
+    return (
+      item.message.id === id || ('sourceItemId' in item.message && item.message.sourceItemId === id)
+    );
+  return item.receipts.some((receipt) =>
+    receipt.kind === 'thinking'
+      ? receipt.id === id || receipt.sourceItemId === id
+      : receipt.id === id ||
+        receipt.subClusters.some((step) => step.tools.some((tool) => tool.id === id)),
+  );
+}
+
+const EMPTY_PINS: ReadonlySet<string> = new Set();
 
 function buildConversationRenderItems(messages: readonly ViewMessage[]): ConversationRenderItem[] {
   const items: ConversationRenderItem[] = [];
@@ -374,6 +460,7 @@ function subClustersShareProjection(
       left.turnIndex === right.turnIndex &&
       left.syntheticTitle === right.syntheticTitle &&
       left.thinking === right.thinking &&
+      left.productItem === right.productItem &&
       left.tools.length === right.tools.length &&
       left.tools.every((tool, toolIndex) => tool === right.tools[toolIndex])
     );
@@ -383,6 +470,13 @@ function subClustersShareProjection(
 function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): boolean {
   if (previous === next) return true;
   if (previous.kind !== next.kind || previous.id !== next.id) return false;
+  if ('productItem' in previous || 'productItem' in next) {
+    if (
+      !('productItem' in previous && 'productItem' in next) ||
+      previous.productItem !== next.productItem
+    )
+      return false;
+  }
   switch (previous.kind) {
     case 'user':
       return (
@@ -396,6 +490,7 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
         next.kind === 'local_notice' &&
         previous.content === next.content &&
         previous.variant === next.variant &&
+        previous.marker === next.marker &&
         previous.sentAt === next.sentAt
       );
     case 'queued_user':
@@ -406,6 +501,8 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
         previous.queueMode === next.queueMode &&
         previous.status === next.status &&
         previous.failureReason === next.failureReason &&
+        previous.admissionError?.code === next.admissionError?.code &&
+        previous.queueId === next.queueId &&
         previous.sentAt === next.sentAt
       );
     case 'assistant_text':
@@ -420,6 +517,7 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
     case 'system_notice':
       return (
         next.kind === 'system_notice' &&
+        JSON.stringify(previous.taskResult) === JSON.stringify(next.taskResult) &&
         previous.variant === next.variant &&
         previous.text === next.text &&
         previous.lineageKind === next.lineageKind &&
@@ -437,7 +535,7 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
         next.kind === 'tool_cluster' &&
         previous.totalTools === next.totalTools &&
         previous.turnIndex === next.turnIndex &&
-        previous.thinkingTokens === next.thinkingTokens &&
+        previous.partial === next.partial &&
         subClustersShareProjection(previous.subClusters, next.subClusters)
       );
     case 'thinking':
@@ -599,8 +697,10 @@ function estimateRenderItemHeight(
   }
   const message = item.message;
   switch (message.kind) {
-    case 'user':
     case 'local_notice':
+      if (message.marker) return 36;
+      return estimateTextBlockHeight(message.content, 64);
+    case 'user':
     case 'queued_user':
       return estimateTextBlockHeight(message.content, 64);
     case 'assistant_text':
@@ -627,9 +727,15 @@ function pickToolString(input: Record<string, unknown> | undefined, key: string)
 }
 
 function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
-  if (tool.toolName !== 'create_artifact') return null;
+  if (tool.toolName !== 'create_artifact' || tool.status === 'interrupted') return null;
+  // A bounded SDK body is cut off: the card still opens the stored artifact by id, but no
+  // snapshot is built from the partial content.
+  const preview =
+    tool.productItem !== undefined &&
+    (isProductItemPreview(tool.productItem, 'input') ||
+      isProductItemPreview(tool.productItem, 'text'));
   const match = typeof tool.result === 'string' ? ARTIFACT_RESULT_RE.exec(tool.result) : null;
-  if (tool.status === 'done' && !match) return null;
+  if ((tool.status === 'done' || preview) && !match) return null;
 
   const artifactId = match?.[1]?.trim() ?? null;
   const parsedVersion = match ? Number(match[2]) : undefined;
@@ -637,11 +743,13 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
   const title = pickToolString(tool.input, 'title') ?? 'Artifact';
   const artifactKind = pickToolString(tool.input, 'kind') ?? 'artifact';
   const summary = pickToolString(tool.input, 'summary');
-  const snapshot = snapshotFromCreateArtifactTool({
-    status: tool.status,
-    input: tool.input,
-    result: tool.result,
-  });
+  const snapshot = preview
+    ? undefined
+    : snapshotFromCreateArtifactTool({
+        status: tool.status,
+        input: tool.input,
+        result: tool.result,
+      });
 
   return {
     kind: 'artifact',
@@ -656,35 +764,42 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
   };
 }
 
+/** The window opens inside a turn: its first content row is not a query. */
+function startsMidTurn(messages: readonly ConversationMessage[]): boolean {
+  const first = messages.find((m) => m.kind !== 'local_notice' && m.kind !== 'system_notice');
+  return first !== undefined && first.kind !== 'user' && first.kind !== 'queued_user';
+}
+
+/** Marks the tool groups before the window's first query: their turn began outside it. */
+function markCutTurnHead(messages: readonly ViewMessage[]): ViewMessage[] {
+  const firstQuery = messages.findIndex((m) => m.kind === 'user' || m.kind === 'queued_user');
+  const end = firstQuery < 0 ? messages.length : firstQuery;
+  return messages.map((m, index) =>
+    index < end && m.kind === 'tool_cluster' ? { ...m, partial: true } : m,
+  );
+}
+
 function groupTools(
   messages: readonly ConversationMessage[],
   view: 'normal' | 'thinking' | 'verbose' | 'summary',
   t: Translate,
-  countThinkingTokens: (id: string, thinking: string) => number = (_id, thinking) =>
-    approxTokens(thinking),
 ): ViewMessage[] {
   // normal/summary = 紧凑：thinking-only step 的推理折进工具组，连续 thinking→cmd 收敛成一个 cluster。
   // thinking/verbose = 摊开：thinking 仍是独立可读行，每个 step 各自成组（看清每一步在想什么）。
   const foldThinking = view === 'normal' || view === 'summary';
   const out: ViewMessage[] = [];
   let pendingCluster: SubCluster[] = [];
-  let clusterCounter = 0;
 
   const flushCluster = (): void => {
     if (pendingCluster.length === 0) return;
     const totalTools = pendingCluster.reduce((acc, sc) => acc + sc.tools.length, 0);
-    const thinkingTokens = pendingCluster.reduce(
-      (acc, sc) => acc + (sc.thinking ? countThinkingTokens(sc.id, sc.thinking) : 0),
-      0,
-    );
     const turnIndex = pendingCluster.find((sc) => sc.turnIndex !== undefined)?.turnIndex;
     out.push({
       kind: 'tool_cluster',
-      id: `cluster_${clusterCounter++}_${pendingCluster[0].id}`,
+      id: `cluster_${pendingCluster[0].id}`,
       subClusters: pendingCluster,
       totalTools,
       ...(turnIndex !== undefined ? { turnIndex } : {}),
-      thinkingTokens,
     });
     pendingCluster = [];
   };
@@ -726,6 +841,8 @@ function groupTools(
             out.push({
               kind: 'thinking',
               id: `${m.id}_thinking`,
+              sourceItemId: m.id,
+              ...(m.productItem ? { productItem: m.productItem } : {}),
               thinking: m.thinking!,
               ...(m.turnIndex !== undefined ? { turnIndex: m.turnIndex } : {}),
             });
@@ -733,7 +850,9 @@ function groupTools(
           // 复用现有 assistant_text view-kind —— AssistantBubble 已经会渲染 markdown + footer
           out.push({
             kind: 'assistant_text',
-            id: `${m.id}_text`,
+            id: m.id,
+            sourceItemId: m.id,
+            ...(m.productItem ? { productItem: m.productItem } : {}),
             text: m.text,
             sentAt: m.sentAt,
             ...(m.turnIndex !== undefined ? { turnIndex: m.turnIndex } : {}),
@@ -756,6 +875,7 @@ function groupTools(
             ...(m.turnIndex !== undefined ? { turnIndex: m.turnIndex } : {}),
             syntheticTitle: true,
             thinking: m.thinking!,
+            ...(m.productItem ? { productItem: m.productItem } : {}),
           });
         } else {
           // thinking/verbose 视图：thinking 仍独立成行（默认展开），每个 step 各自成组。
@@ -764,6 +884,8 @@ function groupTools(
             out.push({
               kind: 'thinking',
               id: `${m.id}_thinking`,
+              sourceItemId: m.id,
+              ...(m.productItem ? { productItem: m.productItem } : {}),
               thinking: m.thinking!,
               ...(m.turnIndex !== undefined ? { turnIndex: m.turnIndex } : {}),
             });
@@ -778,13 +900,29 @@ function groupTools(
         }
         i = j - 1; // 跳过 consumed tool_calls (for loop ++ 再 +1 到 j)
       } else {
-        flushCluster();
         const hasThinking = Boolean(m.thinking && m.thinking.length > 0);
         const hasText = m.text.length > 0;
+        if (foldThinking && hasThinking && !hasText && pendingCluster.length > 0) {
+          // 工具之后的 thinking-only step（工具调用之间或答复前在想）：留在当前工具组里。运行中的
+          // 动作流不会在每次思考时收起又重开，答复到达时思考也不会从组里跳出成独立 chip。
+          pendingCluster.push({
+            id: m.id,
+            title: '',
+            tools: [],
+            ...(m.turnIndex !== undefined ? { turnIndex: m.turnIndex } : {}),
+            syntheticTitle: true,
+            thinking: m.thinking!,
+            ...(m.productItem ? { productItem: m.productItem } : {}),
+          });
+          continue;
+        }
+        flushCluster();
         if (hasThinking) {
           out.push({
             kind: 'thinking',
             id: `${m.id}_thinking`,
+            sourceItemId: m.id,
+            ...(m.productItem ? { productItem: m.productItem } : {}),
             thinking: m.thinking!,
             ...(m.turnIndex !== undefined ? { turnIndex: m.turnIndex } : {}),
           });
@@ -792,7 +930,9 @@ function groupTools(
         if (hasText && hasThinking) {
           out.push({
             kind: 'assistant_text',
-            id: `${m.id}_text`,
+            id: m.id,
+            sourceItemId: m.id,
+            ...(m.productItem ? { productItem: m.productItem } : {}),
             text: m.text,
             sentAt: m.sentAt,
             ...(m.turnIndex !== undefined ? { turnIndex: m.turnIndex } : {}),
@@ -828,9 +968,41 @@ function groupTools(
 
 export function ConversationStreamV2(): JSX.Element {
   const { t } = useI18n();
-  const isStreaming = useIsStreaming();
+  const activity = useActivityState();
+  const isStreaming = activity.isStreaming;
   const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
+  const actionSession = useAppStore((s) =>
+    s.sessions.find((session) => session.sessionId === s.currentSessionId),
+  );
+  const usesSavedTurns = usesProductHistoryActions(actionSession);
+  const productTranscript = useProductSessionTranscript(currentSessionId);
+  const selectedSource =
+    productTranscript?.browsingOlder || !productTranscript?.view ? 'history' : 'view';
+  const selectedRuntime = productTranscript?.view?.runtimeId;
+  const bodyOwner = useMemo(
+    () =>
+      currentSessionId
+        ? ({
+            sessionId: currentSessionId,
+            source: selectedSource,
+            runtimeId: selectedRuntime,
+          } as const)
+        : undefined,
+    [currentSessionId, selectedSource, selectedRuntime],
+  );
   const historyPaging = useSessionHistoryPaging(currentSessionId);
+  const canOpenSavedPage =
+    !!productTranscript?.view &&
+    !productTranscript.browsingOlder &&
+    productTranscript.historyItems.length > 0 &&
+    historyPaging.phase === 'ready' &&
+    // A live view that already starts at the conversation's beginning has nothing older to browse.
+    (historyPaging.hasMore ||
+      !liveViewReachesHistoryStart(productTranscript.view.items, productTranscript.historyItems));
+  const historyRuntimeReason = useAppStore((s) =>
+    s.runtimeConnection.state === 'ready' ? undefined : s.runtimeConnection.reason,
+  );
   const [olderHistoryFeedback, setOlderHistoryFeedback] = useState<{
     readonly sessionId: string;
     readonly phase: 'loading' | 'error';
@@ -848,7 +1020,7 @@ export function ConversationStreamV2(): JSX.Element {
       ? s.runtimeProfile?.sessions.find((session) => session.sessionId === currentSessionId)
       : undefined,
   );
-  const userMessages = useAppStore((s) =>
+  const legacyUserMessages = useAppStore((s) =>
     currentSessionId
       ? (s.userMessagesBySession[currentSessionId] ?? EMPTY_USER_MESSAGES)
       : EMPTY_USER_MESSAGES,
@@ -868,6 +1040,29 @@ export function ConversationStreamV2(): JSX.Element {
       ? (s.workflowNoticesBySession[currentSessionId] ?? EMPTY_WORKFLOW_NOTICES)
       : EMPTY_WORKFLOW_NOTICES,
   );
+  const productConversation = useMemo(
+    () =>
+      productTranscript
+        ? projectProductConversation(
+            productTranscript.items,
+            productTranscript.browsingOlder ? [] : legacyUserMessages,
+            productTranscript.browsingOlder ? [] : queuedUserMessages,
+            usesSavedTurns ? undefined : productTranscript.historyItems,
+            productTranscript.browsingOlder
+              ? {}
+              : { local: localNotices, workflow: workflowNotices },
+          )
+        : undefined,
+    [
+      productTranscript,
+      legacyUserMessages,
+      queuedUserMessages,
+      localNotices,
+      workflowNotices,
+      usesSavedTurns,
+    ],
+  );
+  const userMessages = productConversation?.userMessages ?? legacyUserMessages;
   // 用来判断 "is this session loading history?" — persisted session 在 SDK summary
   // 有 msgCount > 0,而 in-memory buffer 还是空的 → history.IPC 在 flight,显示骨架更友好
   const currentSessionMsgCount = useAppStore((s) => {
@@ -876,9 +1071,7 @@ export function ConversationStreamV2(): JSX.Element {
     return s.sessions.find((x) => x.sessionId === sid)?.msgCount ?? 0;
   });
   const transcriptFontSize = useAppStore((s) => s.transcriptFontSize);
-  // 字号映射 — TranscriptViewMenu 的 sm / base / lg → Tailwind class
-  const fontClass =
-    transcriptFontSize === 'sm' ? 'text-xs' : transcriptFontSize === 'lg' ? 'text-base' : 'text-sm';
+  const fontClass = TRANSCRIPT_FONT_CLASSES[transcriptFontSize];
 
   // transcriptView 决定折叠策略（之前这个状态存了但渲染层从没读 → 4 个视图点了没反应）：
   //   normal   = 紧凑：thinking 折进工具组，cluster 默认折叠
@@ -895,12 +1088,9 @@ export function ConversationStreamV2(): JSX.Element {
     readonly sessionId: string | null;
     readonly items: readonly ConversationRenderItem[];
   } | null>(null);
-  const thinkingTokenCacheRef = useRef<{
-    sessionId: string | null;
-    entries: Map<string, { readonly source: string; readonly tokens: number }>;
-  }>({ sessionId: null, entries: new Map() });
 
   const eventMessages = useMemo(() => {
+    if (productConversation) return productConversation.messages;
     const cache = composeCacheRef.current;
     const inputsUnchangedExceptEvents =
       cache?.sessionId === currentSessionId &&
@@ -928,7 +1118,15 @@ export function ConversationStreamV2(): JSX.Element {
             includeAuditLineage: false,
           });
     return nextMessages;
-  }, [currentSessionId, events, userMessages, localNotices, queuedUserMessages, workflowNotices]);
+  }, [
+    currentSessionId,
+    events,
+    userMessages,
+    localNotices,
+    queuedUserMessages,
+    workflowNotices,
+    productConversation,
+  ]);
   useLayoutEffect(() => {
     composeCacheRef.current = {
       sessionId: currentSessionId,
@@ -949,57 +1147,52 @@ export function ConversationStreamV2(): JSX.Element {
     eventMessages,
   ]);
   const messages = useMemo(
-    () => appendRuntimeFailureNotices(eventMessages, runtimeLive, runtimeProfileSession),
-    [eventMessages, runtimeLive, runtimeProfileSession],
+    () =>
+      coalesceModelChangeMarkers(
+        productConversation
+          ? decorateProductFailureNotices(eventMessages, runtimeLive, runtimeProfileSession)
+          : appendRuntimeFailureNotices(eventMessages, runtimeLive, runtimeProfileSession),
+      ),
+    [eventMessages, runtimeLive, runtimeProfileSession, productConversation],
   );
-  const groupedProjection = useMemo(() => {
-    const pendingTokenEntries = new Map<
-      string,
-      { readonly source: string; readonly tokens: number }
-    >();
-    const countThinkingTokens = (id: string, thinking: string): number => {
-      const committed = thinkingTokenCacheRef.current;
-      const cached =
-        committed.sessionId === currentSessionId ? committed.entries.get(id) : undefined;
-      if (cached?.source === thinking) return cached.tokens;
-      const pending = pendingTokenEntries.get(id);
-      if (pending?.source === thinking) return pending.tokens;
-      const tokens = approxTokens(thinking);
-      pendingTokenEntries.set(id, { source: thinking, tokens });
-      return tokens;
-    };
-    const fresh = groupTools(messages, transcriptView, t, countThinkingTokens);
+  const [locatedSearchItem, setLocatedSearchItem] = useState<string | null>(null);
+  // The reading position "Back to results" restores; kept mounted until the restore has run.
+  const [returnAnchorId, setReturnAnchorId] = useState<string | null>(null);
+  const pendingSearchFocus = useRef<{
+    readonly itemId: string;
+    readonly itemIds: readonly string[];
+  } | null>(null);
+  const readingView =
+    locatedSearchItem && transcriptView !== 'verbose' ? 'thinking' : transcriptView;
+  // The query of the window's first turn is in saved history only.
+  const turnStartSaved = canOpenSavedPage && startsMidTurn(messages);
+  const viewMessages = useMemo(() => {
+    const grouped = groupTools(messages, readingView, t);
+    const fresh = turnStartSaved ? markCutTurnHead(grouped) : grouped;
     const previous = viewMessagesCacheRef.current;
-    const viewMessages =
-      previous?.sessionId === currentSessionId
-        ? retainStableViewMessages(previous.messages, fresh)
-        : fresh;
-    return { viewMessages, pendingTokenEntries };
-  }, [messages, transcriptView, t, currentSessionId]);
-  const viewMessages = groupedProjection.viewMessages;
+    return previous?.sessionId === currentSessionId
+      ? retainStableViewMessages(previous.messages, fresh)
+      : fresh;
+  }, [messages, readingView, t, currentSessionId, turnStartSaved]);
   useLayoutEffect(() => {
-    let cache = thinkingTokenCacheRef.current;
-    if (cache.sessionId !== currentSessionId) {
-      cache = { sessionId: currentSessionId, entries: new Map() };
-      thinkingTokenCacheRef.current = cache;
-    }
-    for (const [id, entry] of groupedProjection.pendingTokenEntries) {
-      if (cache.entries.size >= 2_500 && !cache.entries.has(id)) {
-        const oldest = cache.entries.keys().next().value;
-        if (oldest !== undefined) cache.entries.delete(oldest);
-      }
-      cache.entries.set(id, entry);
-    }
     viewMessagesCacheRef.current = { sessionId: currentSessionId, messages: viewMessages };
-  }, [currentSessionId, groupedProjection.pendingTokenEntries, viewMessages]);
+  }, [currentSessionId, viewMessages]);
   // summary 视图：滤掉 thinking 行和工具组，只保留对话正文。其余视图原样渲染。
   const displayMessages = useMemo(
     () =>
-      transcriptView === 'summary'
+      readingView === 'summary'
         ? viewMessages.filter((m) => m.kind !== 'thinking' && m.kind !== 'tool_cluster')
         : viewMessages,
-    [viewMessages, transcriptView],
+    [viewMessages, readingView],
   );
+  const savedHistorySelected = !productTranscript?.view || productTranscript.browsingOlder;
+  const showHistoryBoundary =
+    historyPaging.phase === 'ready' &&
+    (canOpenSavedPage ||
+      historyPaging.hasMore ||
+      (savedHistorySelected &&
+        displayMessages.length > 0 &&
+        historyPaging.conversationStatus !== undefined));
   const historyBoundaryLoading =
     historyPaging.phase === 'loading' &&
     displayMessages.some(
@@ -1058,10 +1251,10 @@ export function ConversationStreamV2(): JSX.Element {
   const queryJumpAnchors = useMemo<readonly QueryJumpAnchor[]>(() => {
     const anchors: QueryJumpAnchor[] = [];
     for (const m of displayMessages) {
-      if (m.kind !== 'user' && !(m.kind === 'local_notice' && m.variant === 'echo')) continue;
+      if (m.kind !== 'user') continue;
       const content = compactInlineText(m.content);
       if (!content) continue;
-      anchors.push({ id: m.id, content, ordinal: anchors.length + 1 });
+      anchors.push({ id: m.id, content });
     }
     return anchors;
   }, [displayMessages]);
@@ -1089,22 +1282,53 @@ export function ConversationStreamV2(): JSX.Element {
   const scrollSnapshotRef = useRef<ScrollSnapshot | null>(null);
   const observedScrollerSizeRef = useRef<{ width: number; height: number } | null>(null);
   const scrollerWasHiddenRef = useRef(false);
-  const touchStartYRef = useRef<number | null>(null);
+  const lastTouchYRef = useRef<number | null>(null);
   const autoFollowRafRef = useRef<number | null>(null);
   const jumpToBottomRafRef = useRef<number | null>(null);
   const scrollSyncRafRef = useRef<number | null>(null);
+  // The row a pending history restore returns to stays mounted until it has: a viewport move before the restore (Chromium on some appends) would otherwise window it away.
+  const [historyRestoreAnchor, setHistoryRestoreAnchor] = useState<string | null>(null);
   const prependAnchorRestoreRef = useRef<{
     readonly token: symbol;
+    readonly direction: 'older' | 'newer';
     phase: 'loading' | 'restoring';
+    positionRestored: boolean;
     rafId: number | null;
     snapshot: ScrollSnapshot;
     readonly scroller: HTMLDivElement;
   } | null>(null);
+  const syncHistoryRestorePin = useCallback((): void => {
+    const anchor = prependAnchorRestoreRef.current?.snapshot.anchor;
+    setHistoryRestoreAnchor(anchor ? (anchor.savedItemId ?? anchor.id) : null);
+  }, []);
+  const cancelPrependAnchorRestore = useCallback((): void => {
+    const active = prependAnchorRestoreRef.current;
+    if (active?.rafId !== null && active?.rafId !== undefined) {
+      cancelAnimationFrame(active.rafId);
+    }
+    prependAnchorRestoreRef.current = null;
+    syncHistoryRestorePin();
+  }, [syncHistoryRestorePin]);
+
+  const handlePrependUserScrollIntent = useCallback((): void => {
+    const active = prependAnchorRestoreRef.current;
+    if (active === null) return;
+    // The continuation cannot be cancelled after dispatch without also preventing its DOM apply.
+    // While it is in flight, real scroll events refresh the pending snapshot for either direction.
+    // Once layout restoration starts, every new gesture wins and cancels the remaining RAFs.
+    if (active.phase === 'loading') return;
+    cancelPrependAnchorRestore();
+  }, [cancelPrependAnchorRestore]);
+
   const restoreScrollSnapshotRef = useRef<
     | ((
         scroller: HTMLDivElement,
         snapshot: ScrollSnapshot,
-        missingAnchorFallback?: 'ratio' | 'older-window-seam',
+        missingAnchorFallback?:
+          | 'ratio'
+          | 'older-window-seam'
+          | 'retained-prepend'
+          | 'retained-append',
       ) => boolean)
     | null
   >(null);
@@ -1113,6 +1337,14 @@ export function ConversationStreamV2(): JSX.Element {
     ((scroller: HTMLDivElement, guardMs?: number) => void) | null
   >(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
+  const latestJumpOwnerRef = useRef<symbol | null>(null);
+  const [latestJumpRequest, setLatestJumpRequest] = useState<{
+    sessionId: string;
+    token: symbol;
+    completed: boolean;
+    returnPosition?: ScrollSnapshot;
+  } | null>(null);
+  const liveReadingPosition = useRef<ScrollSnapshot | null>(null);
   const [activeQueryAnchorId, setActiveQueryAnchorId] = useState<string | null>(null);
   const [hoverQueryAnchorId, setHoverQueryAnchorId] = useState<string | null>(null);
   // 每个 tool_group 的展开状态；默认折叠
@@ -1122,78 +1354,101 @@ export function ConversationStreamV2(): JSX.Element {
   // 自己实现"按消息文本子串匹配 + ring 高亮 + ↑↓ 导航"。
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchScope, setSearchScope] = useState<'page' | 'session'>('page');
+  const sessionSearch = !!productTranscript && searchScope === 'session';
+  const searchResultsRef = useRef<HTMLDivElement>(null);
+  const returnFromLocatedSearch = useRef<(() => void) | null>(null);
+  const searchOrigin = useRef<{
+    sessionId: string | null;
+    snapshot: ScrollSnapshot | null;
+    focus: HTMLElement | null;
+  } | null>(null);
   const [currentMatchIdx, setCurrentMatchIdx] = useState(0);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
 
-  // 全局 Ctrl+F 打开搜索框（焦点不在 input 也行）。BottomBar textarea 上 Ctrl+F
-  // 默认就 no-op（Electron BrowserWindow 没有 native find），window 层 preventDefault 即可。
-  // Esc 关闭并清空 query。
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
-        e.preventDefault();
-        setSearchOpen(true);
-        // focus 落到搜索框（下一帧，等 input 挂载）
-        requestAnimationFrame(() => searchInputRef.current?.focus());
-      }
-      if (e.key === 'Escape' && searchOpen) {
-        setSearchOpen(false);
-        setSearchQuery('');
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [searchOpen]);
+  // Matches loaded rows, mounted or not; verbose view also matches the tool details it shows.
+  const findMatches = useTranscriptFind(
+    renderItems,
+    searchOpen && !sessionSearch ? searchQuery : '',
+    clustersForceExpand,
+  );
+  const matchIds = useMemo(() => findMatches.map((match) => match.id), [findMatches]);
+  const [findJump, setFindJump] = useState<{ readonly id: string } | null>(null);
+  // A rail target the window had not mounted: pinned, then scrolled to once it renders.
+  const [queryJump, setQueryJump] = useState<{ readonly id: string } | null>(null);
 
-  // 计算匹配的 message id 列表（按 displayMessages 顺序），用于 ring 高亮 + nav。
-  // 必须用 displayMessages 而非 viewMessages：summary 视图滤掉了 thinking / tool_cluster，
-  // 若仍按 viewMessages 索引会数到屏幕上根本不存在的 DOM 节点（计数虚高、跳转/高亮失效）。
-  // 大小写不敏感；空 query → 空数组。
-  const matchIds = useMemo<readonly string[]>(() => {
-    const q = searchQuery.trim().toLowerCase();
-    if (!q) return EMPTY_MATCH_IDS;
-    const ids: string[] = [];
-    for (const m of displayMessages) {
-      let txt = '';
-      switch (m.kind) {
-        case 'user':
-          txt = m.content;
-          break;
-        case 'queued_user':
-          txt = m.content;
-          break;
-        case 'assistant_text':
-          txt = m.text + (m.thinking ?? '');
-          break;
-        case 'system_notice':
-          txt = m.text;
-          break;
-        case 'artifact':
-          txt = [
-            m.title,
-            m.artifactKind,
-            m.summary ?? '',
-            m.artifactId ?? '',
-            m.version !== undefined ? `v${m.version}` : '',
-            m.status,
-          ].join(' ');
-          break;
-        case 'tool_cluster':
-          txt = m.subClusters
-            .flatMap((sc) => [
-              sc.title,
-              sc.thinking ?? '',
-              ...sc.tools.map(
-                (t) => `${t.toolName} ${JSON.stringify(t.input ?? {})} ${t.result ?? ''}`,
-              ),
-            ])
-            .join(' ');
-          break;
-      }
-      if (txt.toLowerCase().includes(q)) ids.push(m.id);
-    }
-    return ids;
-  }, [searchQuery, displayMessages]);
+  // F144: only rows near the viewport are mounted; spacers stand for the rest.
+  const windowRef = useRef<HTMLDivElement | null>(null);
+  const windowRows = useMemo(
+    () =>
+      renderItems.map((item) => ({
+        id: item.id,
+        kind: item.kind === 'receipts' ? 'receipts' : item.message.kind,
+        estimate: estimateRenderItemHeight(
+          item,
+          expanded,
+          clustersForceExpand,
+          thinkingForceExpand,
+        ),
+      })),
+    [renderItems, expanded, clustersForceExpand, thinkingForceExpand],
+  );
+  // The streaming row and the rows a search jump, its return or a history restore target stay
+  // mounted, so the code that scrolls to them finds their element.
+  // The run's working row: the last one above any queued follow-up or local notice, and never on
+  // an older history page.
+  // A queued-only Run has not started, so the previous Run's tail is settled.
+  const liveTail = useMemo(() => {
+    if (!activity.tailLive || productTranscript?.browsingOlder) return undefined;
+    return [...renderItems]
+      .reverse()
+      .find(
+        (item) =>
+          item.kind !== 'message' ||
+          (item.message.kind !== 'queued_user' && item.message.kind !== 'local_notice'),
+      );
+  }, [activity.tailLive, productTranscript?.browsingOlder, renderItems]);
+  const liveTailId = liveTail?.id;
+  // The newest reply keeps its copy / fork / rewind actions visible; older ones show on hover.
+  const latestReplyId = useMemo(
+    () =>
+      [...renderItems]
+        .reverse()
+        .find((item) => item.kind === 'message' && item.message.kind === 'assistant_text')?.id,
+    [renderItems],
+  );
+  // The spinner steps back while a working live group or thinking chip shows the work.
+  const liveWorkVisible = activity.working && liveTail?.kind === 'receipts';
+  const pinnedRows = useMemo(() => {
+    const ids = [
+      findJump?.id,
+      queryJump?.id,
+      locatedSearchItem,
+      returnAnchorId,
+      historyRestoreAnchor,
+    ];
+    const targets = ids.flatMap((id) => {
+      const row = id ? renderItems.find((item) => renderItemContains(item, id)) : undefined;
+      return row ? [row.id] : [];
+    });
+    if (liveTailId) targets.push(liveTailId);
+    return targets.length === 0 ? EMPTY_PINS : new Set(targets);
+  }, [
+    findJump,
+    queryJump,
+    locatedSearchItem,
+    returnAnchorId,
+    historyRestoreAnchor,
+    renderItems,
+    liveTailId,
+  ]);
+  const windowParts = useTranscriptWindow({
+    scrollRef,
+    windowRef,
+    rows: windowRows,
+    layoutKey: currentSessionId,
+    pinned: pinnedRows,
+  });
 
   const captureViewportScrollAnchor = useCallback(
     (scroller: HTMLDivElement): ViewportScrollAnchor | null => {
@@ -1253,37 +1508,175 @@ export function ConversationStreamV2(): JSX.Element {
     setCurrentMatchIdx(0);
   }, [searchQuery]);
 
-  // 当前匹配滚到中间
+  const visibleMatchIndex = Math.min(currentMatchIdx, matchIds.length - 1);
+  // Open whatever folds the current hit; the jump below runs once that expansion has rendered.
   useEffect(() => {
-    if (matchIds.length === 0) return;
-    const id = matchIds[Math.min(currentMatchIdx, matchIds.length - 1)];
-    const el = scrollRef.current?.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
-    if (el && el instanceof HTMLElement) {
-      const pendingPrepend = prependAnchorRestoreRef.current;
-      const loadingPrepend = pendingPrepend?.phase === 'loading';
-      el.scrollIntoView({ block: 'center', behavior: loadingPrepend ? 'auto' : 'smooth' });
-      if (loadingPrepend && pendingPrepend.scroller === scrollRef.current) {
-        pendingPrepend.snapshot = rememberScrollSnapshot(pendingPrepend.scroller);
+    const match = findMatches[visibleMatchIndex];
+    if (!match) {
+      setFindJump(null);
+      return;
+    }
+    if (match.reveal) revealFindMatch(match.reveal);
+    setFindJump({ id: match.id });
+    function revealFindMatch(reveal: FindReveal): void {
+      if (reveal.kind === 'receipt') {
+        setExpanded((previous) =>
+          previous.has(reveal.id) ? previous : new Set(previous).add(reveal.id),
+        );
+      } else if (currentSessionId) {
+        openRowDisclosure(currentSessionId, reveal.ownerId, reveal.part);
       }
     }
-  }, [currentMatchIdx, matchIds, rememberScrollSnapshot]);
+  }, [visibleMatchIndex, findMatches, currentSessionId]);
+  // 当前匹配滚到中间
+  useLayoutEffect(() => {
+    if (!findJump) return;
+    const el = scrollRef.current?.querySelector(`[data-msg-id="${CSS.escape(findJump.id)}"]`);
+    if (el && el instanceof HTMLElement) {
+      handlePrependUserScrollIntent();
+      scrollbarDragRef.current = null;
+      const pendingPrepend = prependAnchorRestoreRef.current;
+      // The jump's own scroll is ignored as programmatic, so it must leave the bottom explicitly;
+      // otherwise the next content resize (windowing, streaming) follows back to the bottom.
+      wasAtBottomRef.current = false;
+      markProgrammaticScroll(INSTANT_PROGRAMMATIC_SCROLL_GUARD_MS);
+      // Instant: a smooth scroll aims at a position computed from spacer estimates; it would land
+      // beside a far hit once the rows on the way mount at their real heights.
+      el.scrollIntoView({ block: 'center', behavior: 'auto' });
+      if (pendingPrepend?.phase === 'loading' && pendingPrepend.scroller === scrollRef.current) {
+        pendingPrepend.snapshot = rememberScrollSnapshot(pendingPrepend.scroller);
+        syncHistoryRestorePin();
+      }
+    }
+  }, [findJump, rememberScrollSnapshot, handlePrependUserScrollIntent, syncHistoryRestorePin]);
 
   function nextMatch(): void {
     if (matchIds.length === 0) return;
     handlePrependUserScrollIntent();
-    setCurrentMatchIdx((i) => (i + 1) % matchIds.length);
+    setCurrentMatchIdx((visibleMatchIndex + 1) % matchIds.length);
   }
   function prevMatch(): void {
     if (matchIds.length === 0) return;
     handlePrependUserScrollIntent();
-    setCurrentMatchIdx((i) => (i - 1 + matchIds.length) % matchIds.length);
+    setCurrentMatchIdx((visibleMatchIndex - 1 + matchIds.length) % matchIds.length);
   }
-  function closeSearch(): void {
+  const closeSearch = useCallback((): void => {
     setSearchOpen(false);
     setSearchQuery('');
-  }
+    const origin = searchOrigin.current;
+    searchOrigin.current = null;
+    if (origin && origin.sessionId === currentSessionId) {
+      const scroller = scrollRef.current;
+      if (scroller && origin.snapshot) {
+        if (origin.snapshot.atBottom) scrollToBottomNowRef.current?.(scroller);
+        else restoreScrollSnapshotRef.current?.(scroller, origin.snapshot);
+      }
+      if (origin.focus?.isConnected) origin.focus.focus({ preventScroll: true });
+    }
+  }, [currentSessionId]);
 
-  const currentMatchId = matchIds[Math.min(currentMatchIdx, matchIds.length - 1)];
+  // 全局 Ctrl+F 打开搜索框（焦点不在 input 也行）。BottomBar textarea 上 Ctrl+F
+  // 默认就 no-op（Electron BrowserWindow 没有 native find），window 层 preventDefault 即可。
+  // Esc 关闭并清空 query。
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (!isSurfaceInteractive(scrollRef.current)) return;
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        if (returnFromLocatedSearch.current) {
+          returnFromLocatedSearch.current();
+          return;
+        }
+        if (!searchOpen) {
+          searchOrigin.current = {
+            sessionId: currentSessionId,
+            snapshot: scrollRef.current && rememberScrollSnapshot(scrollRef.current),
+            focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
+          };
+          setSearchScope('page');
+          setSearchOpen(true);
+        }
+        // focus 落到搜索框（下一帧，等 input 挂载）
+        requestAnimationFrame(() => searchInputRef.current?.focus());
+      }
+      if (e.key === 'Escape' && searchOpen) {
+        if (returnFromLocatedSearch.current) returnFromLocatedSearch.current();
+        else closeSearch();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [currentSessionId, searchOpen, closeSearch, rememberScrollSnapshot]);
+
+  async function locateSearchHit(
+    itemId: string,
+    signal: AbortSignal,
+  ): Promise<'located' | 'stale' | 'missing'> {
+    const scroller = scrollRef.current;
+    if (!currentSessionId || !scroller) return 'missing';
+    const snapshot = rememberScrollSnapshot(scroller);
+    const located = await openLocatedHistory(currentSessionId, { searchItemId: itemId }, signal);
+    if (located === 'stale') return 'stale';
+    if (!located) return 'missing';
+    const previousExpansion = expanded;
+    pendingSearchFocus.current = { itemId: located.itemId, itemIds: located.itemIds };
+    setLocatedSearchItem(located.itemId);
+    returnFromLocatedSearch.current = () => {
+      located.restore();
+      pendingSearchFocus.current = null;
+      setLocatedSearchItem(null);
+      setExpanded(previousExpansion);
+      setReturnAnchorId(
+        snapshot.anchor ? (snapshot.anchor.savedItemId ?? snapshot.anchor.id) : null,
+      );
+      returnFromLocatedSearch.current = null;
+      requestAnimationFrame(() => {
+        setReturnAnchorId(null);
+        if (
+          scrollRef.current !== scroller ||
+          useAppStore.getState().currentSessionId !== currentSessionId
+        )
+          return;
+        if (snapshot.atBottom) scrollToBottomNow(scroller);
+        else restoreViewportScrollAnchor(scroller, snapshot.anchor);
+        const result = searchResultsRef.current?.querySelector<HTMLButtonElement>(
+          `[data-hit-id="${CSS.escape(itemId)}"]`,
+        );
+        (result ?? searchInputRef.current)?.focus({ preventScroll: true });
+      });
+    };
+    return 'located';
+  }
+  useLayoutEffect(() => {
+    const source = pendingSearchFocus.current;
+    if (!locatedSearchItem || source?.itemId !== locatedSearchItem) return;
+    const receipts = viewMessages.filter(
+      (message) =>
+        (message.kind === 'tool_cluster' &&
+          message.subClusters.some((step) =>
+            step.tools.some((tool) => source.itemIds.includes(tool.id)),
+          )) ||
+        (message.kind === 'thinking' && source.itemIds.includes(message.sourceItemId)),
+    );
+    const revealIds = [...source.itemIds, ...receipts.map((receipt) => receipt.id)];
+    if (revealIds.some((id) => !expanded.has(id))) {
+      setExpanded((previous) => new Set([...previous, ...revealIds]));
+      return;
+    }
+    const row = scrollRef.current?.querySelector<HTMLElement>(
+      `[data-source-item="${CSS.escape(locatedSearchItem)}"]`,
+    );
+    if (!row) return;
+    handlePrependUserScrollIntent();
+    scrollbarDragRef.current = null;
+    pendingSearchFocus.current = null;
+    wasAtBottomRef.current = false;
+    row.focus({ preventScroll: true });
+    markProgrammaticScroll();
+    row.scrollIntoView({ block: 'center', behavior: 'instant' });
+  }, [locatedSearchItem, viewMessages, expanded, handlePrependUserScrollIntent]);
+
+  const currentMatchId = matchIds[visibleMatchIndex];
   const matchSet = useMemo(() => new Set(matchIds), [matchIds]);
 
   // OC-18 markAuto guard：区分**程序滚动**和**用户滚动**。
@@ -1302,13 +1695,65 @@ export function ConversationStreamV2(): JSX.Element {
   //   监测短时间间隔 (<1s) 必须用单调 monotonic clock.
   // ResizeObserver 的 instant follow 只需要短守卫；jumpToBottom 的 smooth scroll 用 400ms。
   const programmaticScrollIgnoreUntilRef = useRef<number>(0);
+  // A gesture lifts the guard before the scroll event its last guarded write still owes. That
+  // event reports the pre-gesture position and must not re-engage follow.
+  const owedProgrammaticScrollRef = useRef<{ top: number; until: number } | null>(null);
+  // Scroll events alone do not authorize crossing a history window boundary.
+  const historyScrollIntentRef = useRef<'older' | 'newer' | null>(null);
+  const scrollbarDragRef = useRef<{
+    pointerId: number;
+    direction: 'older' | 'newer' | null;
+  } | null>(null);
+
+  useEffect(() => {
+    // Preserve the last real direction when native scroll arrives after pointerup.
+    const releaseScrollbar = (event: PointerEvent): void => {
+      const drag = scrollbarDragRef.current;
+      if (drag?.pointerId !== event.pointerId) return;
+      const scroller = scrollRef.current;
+      if (event.type === 'pointercancel') historyScrollIntentRef.current = null;
+      else if (drag.direction) historyScrollIntentRef.current = drag.direction;
+      else if (scroller) {
+        const olderDistance = scroller.scrollTop;
+        const newerDistance = getDistanceFromBottom(scroller);
+        historyScrollIntentRef.current =
+          olderDistance <= HISTORY_LOAD_THRESHOLD_PX && olderDistance < newerDistance
+            ? 'older'
+            : newerDistance < BOTTOM_DISTANCE_PX && newerDistance < olderDistance
+              ? 'newer'
+              : null;
+      }
+      scrollbarDragRef.current = null;
+    };
+    window.addEventListener('pointerup', releaseScrollbar, true);
+    window.addEventListener('pointercancel', releaseScrollbar, true);
+    return () => {
+      window.removeEventListener('pointerup', releaseScrollbar, true);
+      window.removeEventListener('pointercancel', releaseScrollbar, true);
+      scrollbarDragRef.current = null;
+    };
+  }, []);
 
   function markProgrammaticScroll(guardMs = INSTANT_PROGRAMMATIC_SCROLL_GUARD_MS): void {
+    historyScrollIntentRef.current = null;
     programmaticScrollIgnoreUntilRef.current = performance.now() + guardMs;
   }
 
   function clearProgrammaticScrollGuard(): void {
     programmaticScrollIgnoreUntilRef.current = 0;
+  }
+
+  function liftProgrammaticScrollGuardForGesture(scroller: HTMLDivElement): void {
+    const until = programmaticScrollIgnoreUntilRef.current;
+    owedProgrammaticScrollRef.current =
+      performance.now() < until ? { top: scroller.scrollTop, until } : null;
+    clearProgrammaticScrollGuard();
+  }
+
+  function isOwedProgrammaticScroll(scroller: HTMLDivElement): boolean {
+    const owed = owedProgrammaticScrollRef.current;
+    owedProgrammaticScrollRef.current = null;
+    return owed !== null && performance.now() < owed.until && scroller.scrollTop === owed.top;
   }
 
   function cancelJumpToBottomAnimation(): void {
@@ -1317,29 +1762,24 @@ export function ConversationStreamV2(): JSX.Element {
     jumpToBottomRafRef.current = null;
   }
 
-  function cancelPrependAnchorRestore(): void {
-    const active = prependAnchorRestoreRef.current;
-    if (active?.rafId !== null && active?.rafId !== undefined) {
-      cancelAnimationFrame(active.rafId);
-    }
-    prependAnchorRestoreRef.current = null;
-  }
-
-  function handlePrependUserScrollIntent(): void {
-    const active = prependAnchorRestoreRef.current;
-    if (active === null) return;
-    // The continuation cannot be cancelled after dispatch without also preventing its DOM apply.
-    // While it is in flight, real scroll events refresh the pending snapshot for either direction.
-    // Once layout restoration starts, every new gesture wins and cancels the remaining RAFs.
-    if (active.phase === 'loading') return;
-    cancelPrependAnchorRestore();
-  }
-
   function refreshPendingPrependSnapshot(scroller: HTMLDivElement): void {
     const pending = prependAnchorRestoreRef.current;
     if (pending?.phase === 'loading' && pending.scroller === scroller) {
-      pending.snapshot = rememberScrollSnapshot(scroller);
+      pending.snapshot = capturePendingHistorySnapshot(scroller, pending.direction);
+      syncHistoryRestorePin();
     }
+  }
+
+  function capturePendingHistorySnapshot(
+    scroller: HTMLDivElement,
+    direction: 'older' | 'newer',
+  ): ScrollSnapshot {
+    const snapshot = rememberScrollSnapshot(scroller);
+    // A newer page is usually requested at the bottom edge, where snapshots carry no anchor.
+    // Retaining raw scrollTop would let any height change above the reading position (e.g. the
+    // history boundary hiding while loading) move the rows, so appends anchor on a row too.
+    if (direction === 'older' || snapshot.anchor !== null) return snapshot;
+    return { ...snapshot, anchor: captureViewportScrollAnchor(scroller) };
   }
 
   function scrollToBottomNow(
@@ -1360,7 +1800,9 @@ export function ConversationStreamV2(): JSX.Element {
     anchor = viewportScrollAnchorRef.current,
   ): boolean {
     if (!anchor) return false;
-    const target = scroller.querySelector(`[data-msg-id="${CSS.escape(anchor.id)}"]`);
+    const target = anchor.savedItemId
+      ? scroller.querySelector(`[data-source-item="${CSS.escape(anchor.savedItemId)}"]`)
+      : scroller.querySelector(`[data-msg-id="${CSS.escape(anchor.id)}"]`);
     if (!(target instanceof HTMLElement)) return false;
 
     const targetTop = messageTopWithinScroller(scroller, target);
@@ -1380,7 +1822,11 @@ export function ConversationStreamV2(): JSX.Element {
   function restoreScrollSnapshot(
     scroller: HTMLDivElement,
     snapshot: ScrollSnapshot,
-    missingAnchorFallback: 'ratio' | 'older-window-seam' = 'ratio',
+    missingAnchorFallback:
+      | 'ratio'
+      | 'older-window-seam'
+      | 'retained-prepend'
+      | 'retained-append' = 'ratio',
   ): boolean {
     if (snapshot.atBottom) return false;
     if (restoreViewportScrollAnchor(scroller, snapshot.anchor)) return true;
@@ -1399,13 +1845,20 @@ export function ConversationStreamV2(): JSX.Element {
       viewportScrollAnchorRef.current = captureViewportScrollAnchor(scroller);
       setShowJumpToBottom(false);
       syncActiveQueryAnchorFromScrollPosition(scroller);
+      rememberScrollSnapshot(scroller);
       return true;
     }
 
     const previousMaxTop = Math.max(1, snapshot.scrollHeight - snapshot.clientHeight);
     const nextMaxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const ratio = Math.max(0, Math.min(1, snapshot.scrollTop / previousMaxTop));
-    const nextTop = Math.max(0, Math.min(nextMaxTop, nextMaxTop * ratio));
+    const retainedTop =
+      missingAnchorFallback === 'retained-prepend'
+        ? snapshot.scrollTop + scroller.scrollHeight - snapshot.scrollHeight
+        : missingAnchorFallback === 'retained-append'
+          ? snapshot.scrollTop
+          : nextMaxTop * ratio;
+    const nextTop = Math.max(0, Math.min(nextMaxTop, retainedTop));
     markProgrammaticScroll();
     scroller.scrollTop = nextTop;
     wasAtBottomRef.current = nextMaxTop - nextTop < BOTTOM_DISTANCE_PX;
@@ -1466,7 +1919,7 @@ export function ConversationStreamV2(): JSX.Element {
 
   function syncFollowStateFromScrollPosition(el: HTMLDivElement): void {
     const distance = getDistanceFromBottom(el);
-    const atBottom = distance < BOTTOM_DISTANCE_PX;
+    const atBottom = distance < BOTTOM_DISTANCE_PX && !productTranscript?.browsingOlder;
     wasAtBottomRef.current = atBottom;
     rememberScrollSnapshot(el);
     setShowJumpToBottom(!atBottom);
@@ -1488,10 +1941,29 @@ export function ConversationStreamV2(): JSX.Element {
     syncActiveQueryAnchorFromScrollPosition(el);
   }
 
-  function syncFollowStateOnNextFrame(scroller: HTMLDivElement): void {
+  /**
+   * After a downward gesture settles at the bottom: read the next newer page, or, when the reader
+   * was already at the end of the newest saved page and pushes further, continue into the live view.
+   * Merely reaching that end keeps the read pages (already-read content never changes source).
+   */
+  function continueTowardNewer(scroller: HTMLDivElement, startedAtBottom: boolean): void {
+    syncFollowStateFromScrollPosition(scroller);
+    if (getDistanceFromBottom(scroller) >= BOTTOM_DISTANCE_PX) return;
+    const pastSavedEnd =
+      startedAtBottom &&
+      productTranscript?.browsingOlder &&
+      !!productTranscript.view &&
+      historyPaging.phase === 'ready' &&
+      !historyPaging.newerCursor;
+    if (pastSavedEnd) returnToNewestHistory();
+    else requestAdjacentHistory(scroller, 'newer');
+  }
+
+  function followUserScrollTowardNewer(scroller: HTMLDivElement): void {
+    const startedAtBottom = getDistanceFromBottom(scroller) < BOTTOM_DISTANCE_PX;
     requestAnimationFrame(() => {
       if (scrollRef.current !== scroller) return;
-      syncFollowStateFromScrollPosition(scroller);
+      continueTowardNewer(scroller, startedAtBottom);
     });
   }
 
@@ -1515,10 +1987,17 @@ export function ConversationStreamV2(): JSX.Element {
   scheduleAutoFollowRef.current = scheduleAutoFollow;
   scrollToBottomNowRef.current = scrollToBottomNow;
 
-  function requestOlderHistoryAtCurrentAnchor(scroller: HTMLDivElement): void {
+  function requestAdjacentHistory(
+    scroller: HTMLDivElement,
+    direction: 'older' | 'newer' = 'older',
+    openSavedExplicitly = false,
+  ): void {
     if (
       currentSessionId === null ||
-      !historyPaging.hasMore ||
+      !(direction === 'older'
+        ? historyPaging.hasMore || canOpenSavedPage
+        : historyPaging.hasNewer && (!productTranscript || !!historyPaging.newerCursor)) ||
+      latestJumpRequest !== null ||
       historyPaging.phase === 'loading' ||
       prependAnchorRestoreRef.current !== null
     ) {
@@ -1528,21 +2007,55 @@ export function ConversationStreamV2(): JSX.Element {
     const token = Symbol(`prepend-anchor:${requestedSessionId}`);
     const restoreState: {
       readonly token: symbol;
+      readonly direction: 'older' | 'newer';
       phase: 'loading' | 'restoring';
+      positionRestored: boolean;
       rafId: number | null;
       snapshot: ScrollSnapshot;
       readonly scroller: HTMLDivElement;
     } = {
       token,
+      direction,
       phase: 'loading',
+      positionRestored: false,
       rafId: null,
-      snapshot: rememberScrollSnapshot(scroller),
+      snapshot: capturePendingHistorySnapshot(scroller, direction),
       scroller,
     };
+    if (direction === 'older' && canOpenSavedPage) {
+      const origin = restoreState.snapshot;
+      const anchor = restoreState.snapshot.anchor;
+      if (anchor && productTranscript) {
+        const row = scroller.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(anchor.id)}"]`);
+        const live = productTranscript.items.find((item) => item.id === row?.dataset.sourceItem);
+        const boundary = live?.historyBoundary;
+        if (live && boundary) {
+          const sameSource = (item: SessionProductItem) =>
+            item.type === live.type &&
+            item.historyBoundary?.entryId === boundary.entryId &&
+            item.historyBoundary.sourceRevision === boundary.sourceRevision;
+          const matches = productTranscript.historyItems.filter(sameSource);
+          if (matches.length === 1 && productTranscript.items.filter(sameSource).length === 1) {
+            restoreState.snapshot = {
+              ...restoreState.snapshot,
+              anchor: { ...anchor, savedItemId: matches[0]!.id },
+            };
+          }
+        }
+      }
+      if (!restoreState.snapshot.anchor?.savedItemId && !openSavedExplicitly) return;
+      if (!restoreState.snapshot.anchor?.savedItemId)
+        restoreState.snapshot = { ...origin, anchor: null };
+      liveReadingPosition.current = origin;
+    }
     prependAnchorRestoreRef.current = restoreState;
-    setOlderHistoryFeedback({ sessionId: requestedSessionId, phase: 'loading' });
+    syncHistoryRestorePin();
+    if (direction === 'older')
+      setOlderHistoryFeedback({ sessionId: requestedSessionId, phase: 'loading' });
     wasAtBottomRef.current = false;
-    void loadOlderSessionHistory(requestedSessionId)
+    void (direction === 'older' ? loadOlderSessionHistory : loadNewerSessionHistory)(
+      requestedSessionId,
+    )
       .then(() => {
         if (prependAnchorRestoreRef.current?.token !== token) return;
         setOlderHistoryFeedback(null);
@@ -1570,10 +2083,10 @@ export function ConversationStreamV2(): JSX.Element {
             return;
           }
           if (correctionFrames.some((frame) => frame === settleFrame)) {
-            // `content-visibility` can replace intrinsic estimates only after the first restored
-            // scroll exposes the seam. Re-apply the original canonical anchor at sparse checkpoints
+            // Windowed rows replace spacer estimates with real heights only after the first
+            // restored scroll exposes the seam. Re-apply the original canonical anchor at sparse checkpoints
             // across a bounded settling window so delayed corrections cannot move the user's view.
-            if (snapshot.atBottom) {
+            if (snapshot.atBottom && direction === 'older') {
               markProgrammaticScroll();
               scroller.scrollTop = scroller.scrollHeight;
               wasAtBottomRef.current = true;
@@ -1581,30 +2094,103 @@ export function ConversationStreamV2(): JSX.Element {
               scrollSnapshotRef.current = null;
               setShowJumpToBottom(false);
             } else {
-              restoreScrollSnapshotRef.current?.(scroller, snapshot, 'older-window-seam');
+              restoreScrollSnapshotRef.current?.(
+                scroller,
+                direction === 'newer' ? { ...snapshot, atBottom: false } : snapshot,
+                direction === 'older'
+                  ? canOpenSavedPage
+                    ? 'older-window-seam'
+                    : 'retained-prepend'
+                  : 'retained-append',
+              );
             }
           }
+          restoreState.positionRestored = true;
           const finalSettleFrame = correctionFrames[correctionFrames.length - 1];
-          if (settleFrame < finalSettleFrame) {
+          // A held thumb pulls the view back under it a frame after a restore write; while that
+          // write's guard lasts, stay restoring so the pull still counts as the drag.
+          const holdsThumb =
+            scrollbarDragRef.current !== null &&
+            performance.now() < programmaticScrollIgnoreUntilRef.current;
+          if (settleFrame < finalSettleFrame || holdsThumb) {
             settleFrame += 1;
             restoreState.rafId = requestAnimationFrame(restoreAfterLayout);
           } else {
             prependAnchorRestoreRef.current = null;
+            syncHistoryRestorePin();
           }
         };
         restoreState.rafId = requestAnimationFrame(restoreAfterLayout);
       })
       .catch(() => {
-        if (prependAnchorRestoreRef.current?.token === token) cancelPrependAnchorRestore();
-        setOlderHistoryFeedback({ sessionId: requestedSessionId, phase: 'error' });
+        if (
+          prependAnchorRestoreRef.current?.token !== token ||
+          useAppStore.getState().currentSessionId !== requestedSessionId
+        )
+          return;
+        cancelPrependAnchorRestore();
+        if (direction === 'older')
+          setOlderHistoryFeedback({ sessionId: requestedSessionId, phase: 'error' });
+        else pushToast(t('conversation.historyLoadFailed'), 'error');
       });
   }
 
+  function acceptRestoringScrollbarMovement(scroller: HTMLDivElement): void {
+    const snapshot = scrollSnapshotRef.current;
+    if (
+      scrollbarDragRef.current === null ||
+      prependAnchorRestoreRef.current?.phase !== 'restoring' ||
+      !prependAnchorRestoreRef.current.positionRestored ||
+      !snapshot ||
+      snapshot.scrollHeight !== scroller.scrollHeight ||
+      snapshot.clientHeight !== scroller.clientHeight ||
+      snapshot.scrollTop === scroller.scrollTop ||
+      (scrollbarDragRef.current.direction !== null &&
+        scrollbarDragRef.current.direction !==
+          (scroller.scrollTop > snapshot.scrollTop ? 'newer' : 'older') &&
+        performance.now() < programmaticScrollIgnoreUntilRef.current)
+    )
+      return;
+    // Restoration records its own position synchronously. A new held drag wins over later RAFs.
+    clearProgrammaticScrollGuard();
+    handlePrependUserScrollIntent();
+  }
+
+  function updateScrollbarDragDirection(
+    scroller: HTMLDivElement,
+    snapshot: ScrollSnapshot | null,
+  ): void {
+    const drag = scrollbarDragRef.current;
+    if (!drag) return;
+    if (drag.direction === null) {
+      // The first pixel offset can follow relayout instead of the held thumb.
+      const olderDistance = scroller.scrollTop;
+      const newerDistance = getDistanceFromBottom(scroller);
+      if (olderDistance <= HISTORY_LOAD_THRESHOLD_PX && olderDistance < newerDistance)
+        drag.direction = 'older';
+      else if (newerDistance < BOTTOM_DISTANCE_PX && newerDistance < olderDistance)
+        drag.direction = 'newer';
+    } else if (
+      prependAnchorRestoreRef.current === null &&
+      snapshot?.scrollHeight === scroller.scrollHeight &&
+      snapshot.clientHeight === scroller.clientHeight &&
+      snapshot.scrollTop !== scroller.scrollTop
+    ) {
+      drag.direction = scroller.scrollTop > snapshot.scrollTop ? 'newer' : 'older';
+    }
+    if (drag.direction) historyScrollIntentRef.current = drag.direction;
+  }
+
   function handleScroll(e: React.UIEvent<HTMLDivElement>): void {
+    acceptRestoringScrollbarMovement(e.currentTarget);
     // 守卫期内的 scroll 事件来自 ResizeObserver / smooth scroll 自己的 scrollTop 赋值，
     // 不视为用户上滚
     if (performance.now() < programmaticScrollIgnoreUntilRef.current) return;
     const scroller = e.currentTarget;
+    if (isOwedProgrammaticScroll(scroller)) return;
+    // In the background follow pauses, so the end drifts away and the browser may still move the
+    // view (scroll anchoring). Only a gesture stops following there; focus then catches up.
+    if (wasAtBottomRef.current && !isDocumentActiveForAutoFollow()) return;
     if (scrollSyncRafRef.current !== null) return;
     scrollSyncRafRef.current = requestAnimationFrame(() => {
       scrollSyncRafRef.current = null;
@@ -1612,11 +2198,29 @@ export function ConversationStreamV2(): JSX.Element {
       if (performance.now() < programmaticScrollIgnoreUntilRef.current) return;
       // Freeze at the user's latest real position, not the threshold position where the async
       // request happened to start. The snapshot becomes immutable when phase turns restoring.
+      const snapshot = scrollSnapshotRef.current;
+      const previousTop = snapshot?.scrollTop ?? scroller.scrollTop;
+      const movedDown = scroller.scrollTop > previousTop;
+      const movedUp = scroller.scrollTop < previousTop;
+      const scrollbarDrag = scrollbarDragRef.current;
+      const nativeRelayout =
+        scrollbarDrag !== null &&
+        snapshot !== null &&
+        (snapshot.scrollHeight !== scroller.scrollHeight ||
+          snapshot.clientHeight !== scroller.clientHeight);
+      updateScrollbarDragDirection(scroller, snapshot);
       refreshPendingPrependSnapshot(scroller);
       syncFollowStateFromScrollPosition(scroller);
       syncActiveQueryAnchorFromScrollPosition(scroller);
-      if (scroller.scrollTop <= HISTORY_LOAD_THRESHOLD_PX) {
-        requestOlderHistoryAtCurrentAnchor(scroller);
+      // Native scrollbar drags emit scroll, not continuous DOM pointermove.
+      const intent = scrollbarDrag?.direction ?? historyScrollIntentRef.current;
+      // Relayout can reduce pixel top while a held thumb still reaches the newer edge.
+      const towardOlder = intent === 'older' && (movedUp || nativeRelayout);
+      const towardNewer = intent === 'newer' && (movedDown || nativeRelayout);
+      if (towardOlder && scroller.scrollTop <= HISTORY_LOAD_THRESHOLD_PX) {
+        requestAdjacentHistory(scroller);
+      } else if (towardNewer && getDistanceFromBottom(scroller) < BOTTOM_DISTANCE_PX) {
+        requestAdjacentHistory(scroller, 'newer');
       }
     });
   }
@@ -1635,10 +2239,12 @@ export function ConversationStreamV2(): JSX.Element {
       return;
     }
     cancelJumpToBottomAnimation();
-    clearProgrammaticScrollGuard();
     const scroller = e.currentTarget;
+    liftProgrammaticScrollGuardForGesture(scroller);
     const deltaY = e.deltaY;
+    if (deltaY !== 0) historyScrollIntentRef.current = deltaY < 0 ? 'older' : 'newer';
     const scrollTopBefore = scroller.scrollTop;
+    const startedAtBottom = getDistanceFromBottom(scroller) < BOTTOM_DISTANCE_PX;
     const preserveBoundaryRestore = preservesPrependAnchorForBoundaryInput(
       prependAnchorRestoreRef.current?.phase,
       deltaY < 0,
@@ -1649,7 +2255,7 @@ export function ConversationStreamV2(): JSX.Element {
     if (deltaY < 0 && scrollTopBefore > 0) {
       disengageFollowForUserScrollIntent(scroller);
     } else if (deltaY < 0 && scrollTopBefore <= HISTORY_LOAD_THRESHOLD_PX) {
-      requestOlderHistoryAtCurrentAnchor(scroller);
+      requestAdjacentHistory(scroller);
     }
 
     requestAnimationFrame(() => {
@@ -1660,7 +2266,7 @@ export function ConversationStreamV2(): JSX.Element {
         if (!movedUp && !leftBottom && scrollTopBefore <= 0) return;
         disengageFollowForUserScrollIntent(scroller);
       } else if (deltaY > 0) {
-        syncFollowStateFromScrollPosition(scroller);
+        continueTowardNewer(scroller, startedAtBottom);
       }
     });
   }
@@ -1672,6 +2278,8 @@ export function ConversationStreamV2(): JSX.Element {
       case 'ArrowUp':
       case 'PageUp':
       case 'Home':
+        historyScrollIntentRef.current = 'older';
+        liftProgrammaticScrollGuardForGesture(scroller);
         if (
           !preservesPrependAnchorForBoundaryInput(
             prependAnchorRestoreRef.current?.phase,
@@ -1682,8 +2290,11 @@ export function ConversationStreamV2(): JSX.Element {
           handlePrependUserScrollIntent();
         }
         disengageFollowForUserScrollIntent(scroller);
+        if (scroller.scrollTop <= 1) requestAdjacentHistory(scroller);
         break;
       case ' ':
+        historyScrollIntentRef.current = e.shiftKey ? 'older' : 'newer';
+        liftProgrammaticScrollGuardForGesture(scroller);
         if (e.shiftKey) {
           if (
             !preservesPrependAnchorForBoundaryInput(
@@ -1697,25 +2308,31 @@ export function ConversationStreamV2(): JSX.Element {
           disengageFollowForUserScrollIntent(scroller);
         } else {
           handlePrependUserScrollIntent();
-          syncFollowStateOnNextFrame(scroller);
+          followUserScrollTowardNewer(scroller);
         }
         break;
       case 'ArrowDown':
       case 'PageDown':
       case 'End':
+        historyScrollIntentRef.current = 'newer';
+        liftProgrammaticScrollGuardForGesture(scroller);
         handlePrependUserScrollIntent();
-        syncFollowStateOnNextFrame(scroller);
+        followUserScrollTowardNewer(scroller);
         break;
     }
   }
 
   function handlePointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
     cancelJumpToBottomAnimation();
+    historyScrollIntentRef.current = null;
+    scrollbarDragRef.current = null;
     const scroller = e.currentTarget;
     const scrollbarWidth = scroller.offsetWidth - scroller.clientWidth;
-    if (scrollbarWidth <= 0) return;
+    if (scrollbarWidth <= 0 || e.button !== 0) return;
     const rect = scroller.getBoundingClientRect();
     if (e.clientX >= rect.right - scrollbarWidth) {
+      scrollbarDragRef.current = { pointerId: e.pointerId, direction: null };
+      liftProgrammaticScrollGuardForGesture(scroller);
       handlePrependUserScrollIntent();
       disengageFollowForUserScrollIntent(scroller);
     }
@@ -1723,16 +2340,22 @@ export function ConversationStreamV2(): JSX.Element {
 
   function handleTouchStart(e: ReactTouchEvent<HTMLDivElement>): void {
     cancelJumpToBottomAnimation();
-    touchStartYRef.current = e.touches[0]?.clientY ?? null;
+    historyScrollIntentRef.current = null;
+    scrollbarDragRef.current = null;
+    lastTouchYRef.current = e.touches[0]?.clientY ?? null;
   }
 
   function handleTouchMove(e: ReactTouchEvent<HTMLDivElement>): void {
     const scroller = e.currentTarget;
-    const startY = touchStartYRef.current;
+    const previousY = lastTouchYRef.current;
     const currentY = e.touches[0]?.clientY;
-    if (startY === null || currentY === undefined) return;
-    const deltaY = currentY - startY;
-    if (deltaY > USER_SCROLL_INTENT_DELTA_PX) {
+    if (previousY === null || currentY === undefined) return;
+    const deltaY = currentY - previousY;
+    if (Math.abs(deltaY) <= USER_SCROLL_INTENT_DELTA_PX) return;
+    lastTouchYRef.current = currentY;
+    if (deltaY > 0) {
+      historyScrollIntentRef.current = 'older';
+      liftProgrammaticScrollGuardForGesture(scroller);
       if (
         !preservesPrependAnchorForBoundaryInput(
           prependAnchorRestoreRef.current?.phase,
@@ -1743,9 +2366,11 @@ export function ConversationStreamV2(): JSX.Element {
         handlePrependUserScrollIntent();
       }
       disengageFollowForUserScrollIntent(scroller);
-    } else if (deltaY < -USER_SCROLL_INTENT_DELTA_PX) {
+    } else {
+      historyScrollIntentRef.current = 'newer';
+      liftProgrammaticScrollGuardForGesture(scroller);
       handlePrependUserScrollIntent();
-      syncFollowStateOnNextFrame(scroller);
+      followUserScrollTowardNewer(scroller);
     }
   }
 
@@ -1835,14 +2460,62 @@ export function ConversationStreamV2(): JSX.Element {
 
   useEffect(() => {
     cancelPrependAnchorRestore();
+    latestJumpOwnerRef.current = null;
+    historyScrollIntentRef.current = null;
+    scrollbarDragRef.current = null;
+    lastTouchYRef.current = null;
+    liveReadingPosition.current = null;
+    returnFromLocatedSearch.current = null;
+    setLocatedSearchItem(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    setLatestJumpRequest(null);
     if (scrollRef.current) {
       scrollToBottomNowRef.current?.(scrollRef.current);
       wasAtBottomRef.current = true;
       setShowJumpToBottom(false);
       setExpanded(new Set());
     }
-    return () => cancelPrependAnchorRestore();
-  }, [currentSessionId]);
+    return () => {
+      latestJumpOwnerRef.current = null;
+      cancelPrependAnchorRestore();
+    };
+  }, [currentSessionId, cancelPrependAnchorRestore]);
+
+  useLayoutEffect(() => {
+    if (!latestJumpRequest?.completed || latestJumpRequest.sessionId !== currentSessionId) return;
+    if (historyPaging.phase === 'error') {
+      latestJumpOwnerRef.current = null;
+      setLatestJumpRequest(null);
+      pushToast(t('conversation.historyLoadFailed'), 'error');
+      return;
+    }
+    if (
+      historyPaging.phase !== 'ready' ||
+      historyPaging.hasNewer ||
+      productTranscript?.browsingOlder
+    )
+      return;
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    // The selected SDK window is now committed to the DOM; only this Session may move its viewport.
+    const position = latestJumpRequest.returnPosition;
+    if (position && !position.atBottom) {
+      restoreScrollSnapshotRef.current?.(scroller, position);
+      const anchor = position.anchor;
+      if (anchor)
+        scroller
+          .querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(anchor.id)}"]`)
+          ?.focus({ preventScroll: true });
+    } else {
+      scrollToBottomNowRef.current?.(scroller);
+      wasAtBottomRef.current = true;
+      setShowJumpToBottom(false);
+    }
+    liveReadingPosition.current = null;
+    latestJumpOwnerRef.current = null;
+    setLatestJumpRequest(null);
+  }, [latestJumpRequest, currentSessionId, historyPaging, productTranscript, t]);
 
   useEffect(() => {
     if (!showQueryJumpRail) {
@@ -1861,16 +2534,13 @@ export function ConversationStreamV2(): JSX.Element {
   }, [currentSessionId, queryJumpAnchors, showQueryJumpRail]);
 
   function jumpToBottom(): void {
+    if (historyPaging.hasNewer || prependAnchorRestoreRef.current?.phase === 'loading') {
+      returnToNewestHistory();
+      return;
+    }
     const scroller = scrollRef.current;
     if (!scroller) return;
     handlePrependUserScrollIntent();
-    if (prependAnchorRestoreRef.current?.phase === 'loading') {
-      scrollToBottomNow(scroller);
-      wasAtBottomRef.current = true;
-      setShowJumpToBottom(false);
-      setActiveQueryAnchorId(queryJumpAnchors[queryJumpAnchors.length - 1]?.id ?? null);
-      return;
-    }
     markProgrammaticScroll(SMOOTH_PROGRAMMATIC_SCROLL_GUARD_MS);
     wasAtBottomRef.current = true;
     viewportScrollAnchorRef.current = null;
@@ -1879,21 +2549,45 @@ export function ConversationStreamV2(): JSX.Element {
     animateJumpToBottom(scroller);
   }
 
-  function returnToNewestHistory(): void {
-    if (!currentSessionId) return;
+  function returnToNewestHistory(returnPosition?: ScrollSnapshot): void {
+    if (!currentSessionId || latestJumpRequest !== null) return;
     // This replaces the paging lifecycle token, so the stale continuation cannot apply data.
     // Its viewport RAF must be fenced independently before the newest request starts.
     cancelPrependAnchorRestore();
+    cancelJumpToBottomAnimation();
+    const sessionId = currentSessionId;
+    returnFromLocatedSearch.current = null;
+    setLocatedSearchItem(null);
+    setSearchOpen(false);
+    setSearchQuery('');
+    const token = Symbol('latest-history');
+    latestJumpOwnerRef.current = token;
+    setLatestJumpRequest({ sessionId, token, completed: false, returnPosition });
     const session = useAppStore
       .getState()
       .sessions.find((candidate) => candidate.sessionId === currentSessionId);
     const surface = session?.surface ?? useSurfaceStore.getState().currentSurface;
-    void restoreNewestSessionHistory(currentSessionId, surface)
+    void returnToLiveSessionHistory(sessionId, surface)
       .then(() => {
-        const scroller = scrollRef.current;
-        if (scroller) scrollToBottomNow(scroller);
+        if (
+          latestJumpOwnerRef.current !== token ||
+          useAppStore.getState().currentSessionId !== sessionId
+        )
+          return;
+        setLatestJumpRequest((request) =>
+          request?.token === token ? { ...request, completed: true } : request,
+        );
       })
-      .catch(() => pushToast(t('conversation.historyLoadFailed'), 'error'));
+      .catch(() => {
+        if (
+          latestJumpOwnerRef.current !== token ||
+          useAppStore.getState().currentSessionId !== sessionId
+        )
+          return;
+        latestJumpOwnerRef.current = null;
+        setLatestJumpRequest((request) => (request?.token === token ? null : request));
+        pushToast(t('conversation.historyLoadFailed'), 'error');
+      });
   }
 
   function jumpToQueryAnchor(id: string): void {
@@ -1901,12 +2595,19 @@ export function ConversationStreamV2(): JSX.Element {
     if (!scroller) return;
     handlePrependUserScrollIntent();
     const target = scroller.querySelector(`[data-msg-id="${CSS.escape(id)}"]`);
-    if (!(target instanceof HTMLElement)) return;
+    if (target instanceof HTMLElement) scrollToQueryAnchor(scroller, target, id);
+    else {
+      setActiveQueryAnchorId(id);
+      setQueryJump({ id });
+    }
+  }
 
+  function scrollToQueryAnchor(scroller: HTMLDivElement, target: HTMLElement, id: string): void {
     const maxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
     const targetTop = messageTopWithinScroller(scroller, target);
     const top = Math.max(0, Math.min(maxTop, targetTop - QUERY_JUMP_TOP_PADDING_PX));
-    markProgrammaticScroll(SMOOTH_PROGRAMMATIC_SCROLL_GUARD_MS);
+    const loadingPrepend = prependAnchorRestoreRef.current?.phase === 'loading';
+    markProgrammaticScroll(INSTANT_PROGRAMMATIC_SCROLL_GUARD_MS);
     wasAtBottomRef.current = maxTop - top < BOTTOM_DISTANCE_PX;
     const anchor = wasAtBottomRef.current ? null : { id, offsetTop: targetTop - top };
     viewportScrollAnchorRef.current = anchor;
@@ -1919,10 +2620,19 @@ export function ConversationStreamV2(): JSX.Element {
     };
     setShowJumpToBottom(maxTop - top >= BOTTOM_DISTANCE_PX);
     setActiveQueryAnchorId(id);
-    const loadingPrepend = prependAnchorRestoreRef.current?.phase === 'loading';
-    scroller.scrollTo({ top, behavior: loadingPrepend ? 'auto' : 'smooth' });
+    // Instant: a smooth scroll aims at spacer estimates; rows mounting on the way move the target.
+    scroller.scrollTo({ top, behavior: 'auto' });
     if (loadingPrepend) refreshPendingPrependSnapshot(scroller);
   }
+  const scrollToQueryAnchorRef = useRef(scrollToQueryAnchor);
+  scrollToQueryAnchorRef.current = scrollToQueryAnchor;
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!queryJump || !scroller) return;
+    const target = scroller.querySelector(`[data-msg-id="${CSS.escape(queryJump.id)}"]`);
+    if (target instanceof HTMLElement)
+      scrollToQueryAnchorRef.current(scroller, target, queryJump.id);
+  }, [queryJump]);
 
   const toggleGroup = useCallback((id: string): void => {
     setExpanded((prev) => {
@@ -1933,19 +2643,38 @@ export function ConversationStreamV2(): JSX.Element {
     });
   }, []);
 
+  const productItemsById = useMemo(
+    () => new Map(productTranscript?.items.map((item) => [item.id, item])),
+    [productTranscript?.items],
+  );
+  const productTurnAction = useCallback(
+    (reference: SavedItemReference, operation: 'fork' | 'rewind') => {
+      if (!actionSession) return;
+      void performHistoryTurnAction(
+        actionSession,
+        operation,
+        { kind: 'item', source: selectedSource, ...reference },
+        t,
+      );
+    },
+    [actionSession, selectedSource, t],
+  );
   const forkFromTurn = useCallback(
     async (turnIndex: number): Promise<void> => {
       if (!currentSessionId || !window.kodaxSpace) return;
       const state = useAppStore.getState();
       const session = state.sessions.find((s) => s.sessionId === currentSessionId);
       if (!session) return;
-      const userMsgs = state.userMessagesBySession[currentSessionId] ?? [];
+      const product = productTranscriptSnapshot(currentSessionId);
+      const userMsgs = product
+        ? projectProductConversation(product.items, [], [], product.historyItems).userMessages
+        : (state.userMessagesBySession[currentSessionId] ?? []);
       const selectorIndexes = selectorTurnIndexesByMessageId(userMsgs);
       const selectedMessage = userMsgs.find(
         (message) => selectorIndexes.get(message.id) === turnIndex,
       );
       const localNoticeCutoffSentAt = localNoticeCutoffSentAtForSelectorTurn(userMsgs, turnIndex);
-      if (session.surface === 'code' && selectedMessage?.historyBoundary === undefined) {
+      if (session.provider !== 'mock' && selectedMessage?.historyBoundary === undefined) {
         pushToast(t('session.historyBoundaryUnavailable'), 'warning');
         return;
       }
@@ -1958,10 +2687,12 @@ export function ConversationStreamV2(): JSX.Element {
           : {}),
         ...(localNoticeCutoffSentAt !== undefined ? { localNoticeCutoffSentAt } : {}),
       });
-      if (!r.ok) {
+      if (!r.ok || 'changed' in r.data) {
         pushToast(
           t('menu.session.forkFailed', {
-            message: r.error?.message ?? t('common.unknownError'),
+            message: r.ok
+              ? t('session.turnChanged')
+              : (r.error?.message ?? t('common.unknownError')),
           }),
           'error',
         );
@@ -2008,13 +2739,16 @@ export function ConversationStreamV2(): JSX.Element {
       const state = useAppStore.getState();
       const session = state.sessions.find((candidate) => candidate.sessionId === currentSessionId);
       if (!session) return;
-      const userMsgs = state.userMessagesBySession[currentSessionId] ?? [];
+      const product = productTranscriptSnapshot(currentSessionId);
+      const userMsgs = product
+        ? projectProductConversation(product.items, [], [], product.historyItems).userMessages
+        : (state.userMessagesBySession[currentSessionId] ?? []);
       if (turnIndex < 0 || !canRewindSelectorTurn(userMsgs, turnIndex)) return;
       const selectorIndexes = selectorTurnIndexesByMessageId(userMsgs);
       const selectedMessage = userMsgs.find(
         (message) => selectorIndexes.get(message.id) === turnIndex,
       );
-      if (session.surface === 'code' && selectedMessage?.historyBoundary === undefined) {
+      if (session.provider !== 'mock' && selectedMessage?.historyBoundary === undefined) {
         pushToast(t('session.historyBoundaryUnavailable'), 'warning');
         return;
       }
@@ -2057,216 +2791,428 @@ export function ConversationStreamV2(): JSX.Element {
     [currentSessionId, t],
   );
 
-  if (!currentSessionId) {
+  if (
+    !currentSessionId ||
+    (currentSessionId === welcomeDraftSessionId && displayMessages.length === 0 && !isStreaming)
+  ) {
     return <WelcomeDashboard />;
   }
 
+  const renderRow = (item: ConversationRenderItem, index: number): JSX.Element => {
+    const sdkItem =
+      usesSavedTurns &&
+      item.kind === 'message' &&
+      (item.message.kind === 'user' || item.message.kind === 'assistant_text')
+        ? productItemsById.get(item.message.sourceItemId ?? item.message.id)
+        : undefined;
+    return (
+      <ConversationRenderRow
+        key={item.id}
+        item={item}
+        index={index}
+        animateEntry={index >= renderItems.length - RESTORED_REVEAL_TAIL_ITEMS}
+        liveTail={item.id === liveTailId}
+        liveWorking={item.id === liveTailId && activity.working}
+        latestReply={item.id === latestReplyId}
+        queryOwnerId={queryOwnerByRenderItemId.get(item.id)}
+        feedSize={renderItems.length}
+        expanded={expanded}
+        clustersForceExpand={clustersForceExpand}
+        thinkingForceExpand={thinkingForceExpand}
+        currentMatchId={currentMatchId}
+        matchSet={matchSet}
+        userMessages={userMessages}
+        onToggle={toggleGroup}
+        onForkTurn={forkFromTurn}
+        onProductTurn={usesSavedTurns ? productTurnAction : undefined}
+        productItemId={sdkItem?.outputState === 'draft' ? undefined : sdkItem?.id}
+        sourceRevision={
+          selectedSource === 'history'
+            ? historyPaging.revision
+            : sdkItem?.historyBoundary?.sourceRevision
+        }
+        inputId={
+          selectedSource === 'view' && !sdkItem?.historyBoundary ? sdkItem?.inputId : undefined
+        }
+        outputId={
+          selectedSource === 'view' && !sdkItem?.historyBoundary ? sdkItem?.outputId : undefined
+        }
+        onRewindTurn={rewindToTurn}
+      />
+    );
+  };
+
   return (
-    <div className="relative flex-1 overflow-hidden" data-testid="conversation-stream">
+    <>
       <div
-        ref={scrollRef}
-        data-testid="conversation-scroll-container"
-        onScroll={handleScroll}
-        onWheelCapture={handleWheel}
-        onKeyDownCapture={handleKeyDown}
-        onPointerDownCapture={handlePointerDown}
-        onTouchStartCapture={handleTouchStart}
-        onTouchMoveCapture={handleTouchMove}
-        className={`ix-zone h-full overflow-auto px-8 py-5 ${fontClass}`}
+        className="relative flex-1 overflow-hidden"
+        data-testid="conversation-stream"
+        data-session-id={currentSessionId}
       >
-        {/* 左右只留几个字符的 padding，不限宽 —— 用户反馈 max-w-3xl 在宽屏留太多空白。
+        <div
+          ref={scrollRef}
+          data-testid="conversation-scroll-container"
+          onScroll={handleScroll}
+          onWheelCapture={handleWheel}
+          onKeyDownCapture={handleKeyDown}
+          onPointerDownCapture={handlePointerDown}
+          onTouchStartCapture={handleTouchStart}
+          onTouchMoveCapture={handleTouchMove}
+          className={`ix-zone h-full overflow-auto px-8 py-5 ${fontClass}`}
+          data-transcript-font={transcriptFontSize}
+        >
+          {/* 左右只留几个字符的 padding，不限宽 —— 用户反馈 max-w-3xl 在宽屏留太多空白。
             左侧保留 transcript timeline marker，query jump rail 独立悬浮在更靠左的位置。*/}
-        <div ref={contentRef} className="relative pl-10 sm:pl-12">
-          {renderItems.length > 0 && (
-            <div
-              className="conversation-timeline-decoration absolute left-[20px] top-2 bottom-2 w-px bg-border-default/55 sm:left-[28px]"
-              aria-hidden
-            />
-          )}
-          <div className="space-y-3">
-            {(olderHistoryFeedback?.sessionId === currentSessionId ||
-              historyBoundaryLoading ||
-              historyBoundaryWaiting) && (
-              <HistoryPagingSentinel
-                phase={
-                  olderHistoryFeedback?.sessionId === currentSessionId
-                    ? olderHistoryFeedback.phase
-                    : historyBoundaryWaiting
-                      ? 'waiting'
-                      : 'loading'
-                }
-                onRetry={() => {
-                  const scroller = scrollRef.current;
-                  if (scroller !== null) requestOlderHistoryAtCurrentAnchor(scroller);
-                }}
+          <div ref={contentRef} className="relative pl-10 sm:pl-12">
+            {renderItems.length > 0 && (
+              <div
+                className="conversation-timeline-decoration absolute left-[19px] top-2 bottom-2 w-0.5 bg-border-default sm:left-[27px]"
+                aria-hidden
               />
             )}
-            {olderHistoryFeedback?.sessionId !== currentSessionId &&
-              currentSessionId !== null &&
-              displayMessages.length > 0 &&
-              historyPaging.phase === 'error' && (
+            <div
+              ref={windowRef}
+              className="space-y-6"
+              data-transcript-window="true"
+              // Windowed rows come and go; a feed tells assistive tech each row's place in the whole.
+              role="feed"
+            >
+              {showHistoryBoundary && (
+                <div
+                  data-testid="conversation-history-boundary"
+                  className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-md border border-border-default bg-surface-2/60 px-4 py-3 text-sm"
+                >
+                  {canOpenSavedPage || historyPaging.hasMore ? (
+                    <>
+                      <button
+                        type="button"
+                        className="rounded-md border border-border-strong bg-surface-3 px-3 py-2 font-medium text-fg-primary hover:bg-surface-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                        onClick={() => {
+                          if (scrollRef.current)
+                            requestAdjacentHistory(scrollRef.current, 'older', canOpenSavedPage);
+                        }}
+                      >
+                        {t(
+                          canOpenSavedPage
+                            ? 'conversation.openSavedPage'
+                            : 'conversation.loadEarlier',
+                        )}
+                      </button>
+                      <span className="text-xs text-fg-secondary">
+                        {t(
+                          !canOpenSavedPage
+                            ? 'conversation.scrollForEarlier'
+                            : turnStartSaved
+                              ? 'conversation.savedPageTurnStart'
+                              : 'conversation.savedPageDestination',
+                        )}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="text-xs text-fg-secondary">
+                      {t(
+                        historyPaging.conversationStatus === 'resolved'
+                          ? 'conversation.historyStart'
+                          : 'conversation.availableHistory',
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
+              {(olderHistoryFeedback?.sessionId === currentSessionId ||
+                historyBoundaryLoading ||
+                historyBoundaryWaiting) && (
                 <HistoryPagingSentinel
-                  phase="error"
+                  reason={historyPaging.runtimeFailureReason}
+                  phase={
+                    olderHistoryFeedback?.sessionId === currentSessionId
+                      ? olderHistoryFeedback.phase
+                      : historyBoundaryWaiting
+                        ? 'waiting'
+                        : 'loading'
+                  }
                   onRetry={() => {
-                    if (historyPaging.surface !== undefined) {
-                      // Failure is already painted by this error sentinel; the
-                      // rejection itself must not escape as an unhandled error.
-                      void restoreNewestSessionHistory(
-                        currentSessionId,
-                        historyPaging.surface,
-                      ).catch(() => {});
-                    }
+                    const scroller = scrollRef.current;
+                    if (scroller !== null) requestAdjacentHistory(scroller);
                   }}
                 />
               )}
-            {displayMessages.length === 0 &&
-              (historyPaging.phase === 'waiting' && currentSessionMsgCount > 0 ? (
-                <HistoryPagingSentinel phase="waiting" onRetry={() => undefined} />
-              ) : historyPaging.phase === 'error' && historyPaging.runtimeUnavailable === true ? (
-                // Runtime 不可用导致正文读不到:重试已终止。明确告知文件未损坏,避免被当成空白/损坏。
-                <div
-                  className="text-fg-faint text-sm"
-                  role="status"
-                  data-testid="history-runtime-unavailable"
-                >
-                  {t('conversation.historyRuntimeUnavailable')}
+              {olderHistoryFeedback?.sessionId !== currentSessionId &&
+                currentSessionId !== null &&
+                displayMessages.length > 0 &&
+                historyPaging.phase === 'error' && (
+                  <HistoryPagingSentinel
+                    phase="error"
+                    reason={
+                      historyPaging.savedPageChanged
+                        ? t('conversation.savedPageChanged')
+                        : historyPaging.runtimeFailureReason
+                    }
+                    retryLabel={
+                      historyPaging.savedPageChanged ? t('conversation.returnToNewest') : undefined
+                    }
+                    onRetry={() => {
+                      if (historyPaging.savedPageChanged) {
+                        returnToNewestHistory();
+                        return;
+                      }
+                      if (historyPaging.surface !== undefined) {
+                        // Failure is already painted by this error sentinel; the
+                        // rejection itself must not escape as an unhandled error.
+                        void restoreNewestSessionHistory(
+                          currentSessionId,
+                          historyPaging.surface,
+                        ).catch(() => {});
+                      }
+                    }}
+                  />
+                )}
+              {displayMessages.length === 0 &&
+                (historyPaging.phase === 'waiting' ? (
+                  <HistoryPagingSentinel
+                    phase="waiting"
+                    reason={historyRuntimeReason}
+                    onRetry={() => undefined}
+                  />
+                ) : historyPaging.phase === 'error' && historyPaging.runtimeUnavailable === true ? (
+                  // Runtime 不可用导致正文读不到:重试已终止。明确告知文件未损坏,避免被当成空白/损坏。
+                  <div
+                    className="text-fg-faint text-sm"
+                    role="alert"
+                    data-testid="history-runtime-unavailable"
+                  >
+                    {historyPaging.runtimeFailureReason ??
+                      historyRuntimeReason ??
+                      t('conversation.historyRuntimeUnavailable')}
+                  </div>
+                ) : historyPaging.phase === 'error' ? (
+                  <HistoryPagingSentinel
+                    phase="error"
+                    onRetry={() => {
+                      if (currentSessionId)
+                        void restoreNewestSessionHistory(
+                          currentSessionId,
+                          historyPaging.surface ?? 'code',
+                        ).catch(() => {
+                          /* The paging state renders the error. */
+                        });
+                    }}
+                  />
+                ) : historyPaging.phase === 'loading' ||
+                  (historyPaging.phase === 'idle' && currentSessionMsgCount > 0) ? (
+                  <HistoryRestoreSkeleton />
+                ) : (
+                  !canOpenSavedPage && (
+                    <div className="text-fg-faint italic text-sm">
+                      {t('conversation.emptyPrompt')}
+                    </div>
+                  )
+                ))}
+              <RowDisclosureSession sessionId={currentSessionId}>
+                <ProductBodyOwnerContext.Provider value={bodyOwner}>
+                  {windowParts.flatMap((part) =>
+                    part.kind === 'spacer' ? (
+                      <div
+                        key={`spacer:${renderItems[part.start].id}`}
+                        aria-hidden
+                        data-window-spacer={renderItems[part.start].id}
+                        style={{ height: part.height, overflowAnchor: 'none' }}
+                      />
+                    ) : (
+                      renderItems
+                        .slice(part.start, part.end)
+                        .map((item, offset) => renderRow(item, part.start + offset))
+                    ),
+                  )}
+                </ProductBodyOwnerContext.Provider>
+              </RowDisclosureSession>
+              {/* Run progress follows the work at the transcript end; scrolled away, the return
+                button carries it. An older page is not where the Run is working. */}
+              {isStreaming && !productTranscript?.browsingOlder && (
+                <div className="pt-1" data-testid="activity-spinner-row">
+                  <ActivitySpinner liveWorkVisible={liveWorkVisible} />
                 </div>
-              ) : currentSessionMsgCount > 0 ? (
-                // 有 SDK summary msgCount 但 buffer 空 → history IPC 正在 flight,显示骨架
-                // 比 "Send a prompt to start" 更准确,也免去用户盯着空白屏幕等几百毫秒
-                <HistoryRestoreSkeleton />
-              ) : (
-                <div className="text-fg-faint italic text-sm">{t('conversation.emptyPrompt')}</div>
-              ))}
-            {renderItems.map((item, index) => (
-              <ConversationRenderRow
-                key={item.id}
-                item={item}
-                index={index}
-                animateEntry={index >= renderItems.length - RESTORED_REVEAL_TAIL_ITEMS}
-                liveTail={isStreaming && index === renderItems.length - 1}
-                queryOwnerId={queryOwnerByRenderItemId.get(item.id)}
-                expanded={expanded}
-                clustersForceExpand={clustersForceExpand}
-                thinkingForceExpand={thinkingForceExpand}
-                currentMatchId={currentMatchId}
-                matchSet={matchSet}
-                userMessages={userMessages}
-                onToggle={toggleGroup}
-                onForkTurn={forkFromTurn}
-                onRewindTurn={rewindToTurn}
-              />
-            ))}
-            {/* 流式 spinner —— v0.1.4：从 BottomBar 搬到这里，把"正在做什么"
-            放在对话流末尾。ActivitySpinner 自己 return null 时本块也不渲染。 */}
-            <StreamingSpinnerRow />
-            {/* 流内聚焦卡：pending askUser 渲染在对话流尾部，无模态遮罩 */}
-            <AskUserInlineStack />
+              )}
+              {/* 流内聚焦卡：pending askUser 渲染在对话流尾部，无模态遮罩 */}
+              <AskUserInlineStack />
+            </div>
           </div>
         </div>
-      </div>
 
-      {showQueryJumpRail && (
-        <QueryJumpRail
-          anchors={queryJumpAnchors}
-          activeId={activeQueryAnchorId}
-          hoverId={hoverQueryAnchorId}
-          onHover={setHoverQueryAnchorId}
-          onJump={jumpToQueryAnchor}
-        />
-      )}
-
-      {/* P4a 搜索框 — 右上角浮窗 */}
-      {searchOpen && (
-        <div
-          data-testid="transcript-search-bar"
-          className="absolute top-2 right-4 z-30 flex items-center gap-1 bg-surface-2 border border-border-strong rounded shadow-xl px-2 py-1"
-        >
-          <input
-            ref={searchInputRef}
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                if (e.shiftKey) prevMatch();
-                else nextMatch();
-              } else if (e.key === 'Escape') {
-                e.preventDefault();
-                closeSearch();
-              }
-            }}
-            placeholder={t('conversation.searchPlaceholder')}
-            className="bg-transparent text-xs outline-none w-44 text-fg-primary placeholder:text-fg-muted"
+        {showQueryJumpRail && (
+          <QueryJumpRail
+            anchors={queryJumpAnchors}
+            activeId={activeQueryAnchorId}
+            hoverId={hoverQueryAnchorId}
+            onHover={setHoverQueryAnchorId}
+            onJump={jumpToQueryAnchor}
           />
-          <span className="text-[11px] text-fg-muted font-mono w-12 text-right select-none">
-            {searchQuery
-              ? matchIds.length === 0
-                ? '0/0'
-                : `${currentMatchIdx + 1}/${matchIds.length}`
-              : ''}
-          </span>
-          <button
-            type="button"
-            onClick={prevMatch}
-            disabled={matchIds.length === 0}
-            className="text-fg-muted hover:text-fg-primary px-1 disabled:opacity-30"
-            title={t('conversation.previousMatchTitle')}
-            aria-label={t('conversation.previousMatch')}
-          >
-            ↑
-          </button>
-          <button
-            type="button"
-            onClick={nextMatch}
-            disabled={matchIds.length === 0}
-            className="text-fg-muted hover:text-fg-primary px-1 disabled:opacity-30"
-            title={t('conversation.nextMatchTitle')}
-            aria-label={t('conversation.nextMatch')}
-          >
-            ↓
-          </button>
-          <button
-            type="button"
-            onClick={closeSearch}
-            className="text-fg-muted hover:text-fg-primary px-1"
-            title={t('conversation.closeSearchTitle')}
-            aria-label={t('conversation.closeSearch')}
-          >
-            ✕
-          </button>
-        </div>
-      )}
+        )}
 
-      {/* 跳到底：对标 Codex —— 悬浮圆形 chevron。用 surface-4（float 浮层级：浅色纯白 / 深色提亮灰）
+        {/* P4a 搜索框 — 右上角浮窗 */}
+        {searchOpen && (
+          <div
+            data-testid="transcript-search-bar"
+            hidden={!!locatedSearchItem}
+            className={
+              locatedSearchItem
+                ? 'hidden'
+                : 'absolute top-2 right-4 z-30 flex max-w-[calc(100%-2rem)] flex-wrap items-center gap-1 bg-surface-2 border border-border-strong rounded shadow-xl px-2 py-1'
+            }
+          >
+            <input
+              ref={searchInputRef}
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              onKeyDown={(e) => {
+                if (sessionSearch && (e.key === 'ArrowDown' || e.key === 'Enter')) {
+                  e.preventDefault();
+                  const first =
+                    searchResultsRef.current?.querySelector<HTMLButtonElement>('button');
+                  if (e.key === 'Enter') first?.click();
+                  else first?.focus();
+                  return;
+                }
+                if (e.key === 'Enter') {
+                  e.preventDefault();
+                  if (e.shiftKey) prevMatch();
+                  else nextMatch();
+                } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                  e.preventDefault();
+                  if (e.key === 'ArrowDown') nextMatch();
+                  else prevMatch();
+                }
+              }}
+              placeholder={t('conversation.searchPlaceholder')}
+              className="bg-transparent text-xs outline-none w-44 text-fg-primary placeholder:text-fg-muted"
+            />
+            {productTranscript && (
+              <select
+                aria-label={t('conversation.searchScope')}
+                value={searchScope}
+                className="bg-surface-2 text-xs text-fg-secondary"
+                onChange={(event) => {
+                  setSearchScope(event.target.value === 'session' ? 'session' : 'page');
+                  searchInputRef.current?.focus();
+                }}
+              >
+                <option value="page">{t('conversation.findPage')}</option>
+                <option value="session">{t('conversation.findSession')}</option>
+              </select>
+            )}
+            {sessionSearch && currentSessionId && (
+              <div ref={searchResultsRef}>
+                <ProductHistorySearch
+                  key={currentSessionId}
+                  sessionId={currentSessionId}
+                  query={searchQuery}
+                  onLocate={locateSearchHit}
+                />
+              </div>
+            )}
+            {!sessionSearch && (
+              <>
+                <span className="text-[11px] text-fg-muted font-mono w-12 text-right select-none">
+                  {searchQuery
+                    ? matchIds.length === 0
+                      ? '0/0'
+                      : `${visibleMatchIndex + 1}/${matchIds.length}`
+                    : ''}
+                </span>
+                <button
+                  type="button"
+                  onClick={prevMatch}
+                  disabled={matchIds.length === 0}
+                  className="text-fg-muted hover:text-fg-primary px-1 disabled:opacity-30"
+                  title={t('conversation.previousMatchTitle')}
+                  aria-label={t('conversation.previousMatch')}
+                >
+                  ↑
+                </button>
+                <button
+                  type="button"
+                  onClick={nextMatch}
+                  disabled={matchIds.length === 0}
+                  className="text-fg-muted hover:text-fg-primary px-1 disabled:opacity-30"
+                  title={t('conversation.nextMatchTitle')}
+                  aria-label={t('conversation.nextMatch')}
+                >
+                  ↓
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              onClick={closeSearch}
+              className="text-fg-muted hover:text-fg-primary px-1"
+              title={t('conversation.closeSearchTitle')}
+              aria-label={t('conversation.closeSearch')}
+            >
+              ✕
+            </button>
+            {!sessionSearch && productTranscript && searchQuery.trim() && matchIds.length === 0 && (
+              <button
+                type="button"
+                className="basis-full rounded px-2 py-1 text-left text-xs text-info hover:bg-surface-3"
+                onClick={() => {
+                  setSearchScope('session');
+                  searchInputRef.current?.focus();
+                }}
+              >
+                {t('conversation.findSession')}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* 跳到底：对标 Codex —— 悬浮圆形 chevron。用 surface-4（float 浮层级：浅色纯白 / 深色提亮灰）
           + .lift 柔影，明确浮在对话流之上，深浅两色都清晰可见（旧用 surface-3 在深色里几乎隐形）。
           chevron 用 2.5 描边补足「细 V 不够显眼」；hover 时 outline 微光环（用 outline 不用 ring，
           避免和 .lift 的 box-shadow 抢同一属性、hover 反而丢掉浮影）。
-          外层 div 负责居中定位，内层 button 的 .ix-pop 悬停缩放不和居中 translate 打架。 */}
-      {historyPaging.hasNewer === true && (
-        <button
-          type="button"
-          onClick={returnToNewestHistory}
-          className="absolute bottom-14 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border-default bg-surface-4 px-3 py-1.5 text-xs text-fg-secondary lift hover:text-fg-primary"
-        >
-          {t('conversation.returnToNewest')}
-        </button>
-      )}
-      {showJumpToBottom && (
-        <div className="reveal-marker absolute bottom-4 left-1/2 -ml-4 z-10">
+          外层 div 撑满宽度用 flex 居中——不能用 translate 居中：.reveal-marker 的弹出动画写 transform
+          且 fill both，会覆盖 translate，把按钮推偏半个自身宽度（缩放后更明显）。 */}
+        {productTranscript?.browsingOlder && liveReadingPosition.current && !searchOpen && (
           <button
             type="button"
-            onClick={jumpToBottom}
-            aria-label={t('conversation.jumpToBottom')}
-            title={t('conversation.jumpToBottom')}
-            className="ix-pop w-8 h-8 rounded-full flex items-center justify-center bg-surface-4 border border-border-default lift text-fg-secondary hover:text-fg-primary hover:outline hover:outline-2 hover:outline-offset-2 hover:outline-border-strong"
+            className="absolute top-2 right-4 z-20 rounded bg-surface-2 px-3 py-1 text-xs"
+            onClick={() => returnToNewestHistory(liveReadingPosition.current ?? undefined)}
           >
-            <ChevronDown className="w-4 h-4" strokeWidth={2.5} aria-hidden />
+            {t('conversation.backToReading')}
           </button>
-        </div>
-      )}
-    </div>
+        )}
+        {locatedSearchItem && (
+          <button
+            type="button"
+            className="absolute top-2 right-4 z-30 rounded bg-surface-2 px-3 py-1 text-xs"
+            onClick={() => returnFromLocatedSearch.current?.()}
+          >
+            {t('conversation.backToResults')}
+          </button>
+        )}
+        {(showJumpToBottom || historyPaging.hasNewer || latestJumpRequest !== null) && (
+          <div className="reveal-marker pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center">
+            <button
+              type="button"
+              onClick={jumpToBottom}
+              aria-label={t('conversation.jumpToBottom')}
+              title={t('conversation.returnToNewest')}
+              disabled={latestJumpRequest !== null}
+              aria-busy={latestJumpRequest !== null}
+              className="ix-pop pointer-events-auto h-9 rounded-full flex items-center justify-center gap-2 px-3 text-xs bg-surface-4 border border-border-default lift text-fg-secondary hover:text-fg-primary hover:outline hover:outline-2 hover:outline-offset-2 hover:outline-border-strong"
+            >
+              {latestJumpRequest !== null ? (
+                <LoaderCircle className="w-4 h-4 animate-spin" aria-hidden />
+              ) : (
+                <ChevronDown className="w-4 h-4" strokeWidth={2.5} aria-hidden />
+              )}
+              <span>{t('conversation.returnToNewest')}</span>
+              {isStreaming && <ActivitySpinner compact />}
+            </button>
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -2302,29 +3248,53 @@ function QueryJumpRail({
   onJump,
 }: QueryJumpRailProps): JSX.Element | null {
   const { t } = useI18n();
+  const railRef = useRef<HTMLElement>(null);
+  // A rail taller than the transcript would overflow it, so the run shrinks to the odd count that fits.
+  const room = useParentHeight(railRef) + QUERY_JUMP_MARKER_PITCH_PX - QUERY_JUMP_RAIL_PADDING_PX;
+  const fit = Math.max(1, 2 * Math.floor(room / (2 * QUERY_JUMP_MARKER_PITCH_PX)) - 1);
+  const span = Math.min(anchors.length, QUERY_JUMP_MAX_MARKERS, fit);
+  const edgeMarkers = Math.min(QUERY_JUMP_EDGE_MARKERS, span >> 1);
+  const activeIndex = anchors.findIndex((anchor) => anchor.id === activeId);
+  const current = activeIndex >= 0 ? activeIndex : anchors.length - 1;
+  const clampStart = (value: number) => Math.max(0, Math.min(anchors.length - span, value));
+  // The run stays put while the pointer is on it: a click moves the active marker, and a run
+  // recentred under the pointer would hand the hover to another query. Otherwise it recentres
+  // only once the active marker nears a cut end, so reading moves the marker, not the run.
+  const [heldStart, setHeldStart] = useState(() => clampStart(current - (span >> 1)));
+  const start = clampStart(heldStart);
+  const end = start + span;
+  const nearCut =
+    (start > 0 && current < start + edgeMarkers) ||
+    (end < anchors.length && current >= end - edgeMarkers) ||
+    current < start ||
+    current >= end;
+  if (hoverId === null && nearCut) setHeldStart(clampStart(current - (span >> 1)));
   if (anchors.length < QUERY_JUMP_MIN_ANCHORS) return null;
-
   const rawHoverIndex = anchors.findIndex((anchor) => anchor.id === hoverId);
   const hoverIndex = rawHoverIndex >= 0 ? rawHoverIndex : null;
 
   return (
     <nav
+      ref={railRef}
       className="absolute left-3 top-1/2 z-20 -translate-y-1/2"
       aria-label={t('conversation.queryJumpPoints')}
       onMouseLeave={() => onHover(null)}
     >
       <div className="flex flex-col items-start gap-1 py-2">
-        {anchors.map((anchor, index) => {
+        {anchors.slice(start, end).map((anchor, offset) => {
+          const index = start + offset;
           const isActive = anchor.id === activeId;
           const isHovered = anchor.id === hoverId;
           const metrics = queryAnchorMetrics(index, hoverIndex, isActive);
+          // An end marker with more queries beyond it fades, so the run reads as cut off.
+          const cut = (index === start && start > 0) || (index === end - 1 && end < anchors.length);
           const previewTitle = truncateText(anchor.content, QUERY_JUMP_TITLE_CHARS);
           const previewBody = truncateText(anchor.content, QUERY_JUMP_BODY_CHARS);
           return (
             <button
               key={anchor.id}
               type="button"
-              aria-label={`Jump to query ${anchor.ordinal}`}
+              aria-label={previewTitle}
               aria-current={anchor.id === activeId ? 'location' : undefined}
               onClick={() => onJump(anchor.id)}
               onFocus={() => onHover(anchor.id)}
@@ -2337,7 +3307,10 @@ function QueryJumpRail({
                   'h-px rounded-full transition-all duration-150 ease-out',
                   isHovered || isActive ? 'bg-fg-primary' : 'bg-fg-muted group-hover:bg-fg-primary',
                 ].join(' ')}
-                style={{ width: `${metrics.width}px`, opacity: metrics.opacity }}
+                style={{
+                  width: `${metrics.width}px`,
+                  opacity: cut ? metrics.opacity / 2 : metrics.opacity,
+                }}
                 aria-hidden
               />
               {isHovered && (
@@ -2348,9 +3321,6 @@ function QueryJumpRail({
                   <span className="mt-0.5 block line-clamp-2 text-[12px] leading-5 text-fg-muted">
                     {previewBody}
                   </span>
-                  <span className="mt-1.5 block font-mono text-[11px] leading-4 text-fg-faint">
-                    #{anchor.ordinal}
-                  </span>
                 </span>
               )}
             </button>
@@ -2359,6 +3329,21 @@ function QueryJumpRail({
       </div>
     </nav>
   );
+}
+
+/** The client height of the element's parent, kept current; unbounded until first measured. */
+function useParentHeight(ref: React.RefObject<HTMLElement | null>): number {
+  const [height, setHeight] = useState(Number.POSITIVE_INFINITY);
+  useLayoutEffect(() => {
+    const parent = ref.current?.parentElement;
+    if (!parent) return;
+    const update = () => setHeight(parent.clientHeight);
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, [ref]);
+  return height;
 }
 
 function searchRingClassFor(
@@ -2374,6 +3359,7 @@ function searchRingClassFor(
 function ProcessReceiptRow({
   receipts,
   followTail,
+  working,
   expanded,
   clustersForceExpand,
   thinkingForceExpand,
@@ -2383,6 +3369,8 @@ function ProcessReceiptRow({
 }: {
   receipts: readonly ProcessReceiptMessage[];
   followTail: boolean;
+  /** The Run is producing work; a waiting Run keeps the live tail still. */
+  working: boolean;
   expanded: ReadonlySet<string>;
   clustersForceExpand: boolean;
   thinkingForceExpand: boolean;
@@ -2400,14 +3388,21 @@ function ProcessReceiptRow({
     >
       {receipts.map((receipt) => {
         const ringClass = searchRingClassFor(receipt.id, currentMatchId, matchSet);
-        const receiptStyle: CSSProperties =
-          receipt.kind === 'tool_cluster'
-            ? { flex: '0 1 auto', minWidth: 0, maxWidth: 'min(30rem, 100%)' }
-            : { flex: '0 0 auto', minWidth: 0, maxWidth: '100%' };
+        // The live tail fills the rest of the line so its feed can follow the column width.
+        // A settled tool group sizes to its content; only its tool-name summary truncates when
+        // the row is narrower, so tallies, labels and stats are never clipped.
+        const live = followTail && receipt === receipts.at(-1);
+        const receiptStyle: CSSProperties = {
+          flex: live ? '1 1 auto' : receipt.kind === 'tool_cluster' ? '0 1 auto' : '0 0 auto',
+          minWidth: 0,
+          maxWidth: '100%',
+        };
         return (
           <div
             key={receipt.id}
             data-msg-id={receipt.id}
+            data-source-item={receipt.kind === 'thinking' ? receipt.sourceItemId : undefined}
+            tabIndex={-1}
             data-testid={`process-receipt-${receipt.kind}`}
             className={`relative min-w-0 max-w-full search-ring-anim hover:z-10 focus-within:z-10 ${ringClass}`}
             style={receiptStyle}
@@ -2415,14 +3410,18 @@ function ProcessReceiptRow({
             {receipt.kind === 'tool_cluster' ? (
               <ToolCluster
                 cluster={receipt}
-                followTail={followTail && receipt === receipts.at(-1)}
+                followTail={live}
+                working={live && working}
                 expanded={expanded.has(receipt.id) || clustersForceExpand}
+                expandedItems={expanded}
                 onToggle={() => onToggle(receipt.id)}
               />
             ) : (
               <ThinkingBlock
+                productItem={receipt.productItem}
                 thinking={receipt.thinking}
-                followTail={followTail && receipt === receipts.at(-1)}
+                followTail={live}
+                working={live && working}
                 expanded={expanded.has(receipt.id) || thinkingForceExpand}
                 onToggle={() => onToggle(receipt.id)}
               />
@@ -2434,16 +3433,15 @@ function ProcessReceiptRow({
   );
 }
 
-type ConversationIntrinsicStyle = CSSProperties & {
-  readonly '--conversation-intrinsic-size': string;
-};
-
 const ConversationRenderRow = memo(function ConversationRenderRow({
   item,
   index,
   animateEntry,
   liveTail,
+  liveWorking,
+  latestReply,
   queryOwnerId,
+  feedSize,
   expanded,
   clustersForceExpand,
   thinkingForceExpand,
@@ -2452,13 +3450,22 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   userMessages,
   onToggle,
   onForkTurn,
+  onProductTurn,
+  productItemId,
+  sourceRevision,
+  inputId,
+  outputId,
   onRewindTurn,
 }: {
   readonly item: ConversationRenderItem;
   readonly index: number;
   readonly animateEntry: boolean;
   readonly liveTail: boolean;
+  readonly liveWorking: boolean;
+  readonly latestReply: boolean;
   readonly queryOwnerId: string | undefined;
+  /** Rows in the whole transcript; the window mounts only some of them. */
+  readonly feedSize: number;
   readonly expanded: ReadonlySet<string>;
   readonly clustersForceExpand: boolean;
   readonly thinkingForceExpand: boolean;
@@ -2467,19 +3474,15 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   readonly userMessages: readonly UserMessage[];
   readonly onToggle: (id: string) => void;
   readonly onForkTurn: (turnIndex: number) => Promise<void>;
+  readonly onProductTurn?: (reference: SavedItemReference, action: 'fork' | 'rewind') => void;
+  readonly productItemId?: string;
+  readonly sourceRevision?: string;
+  readonly inputId?: string;
+  readonly outputId?: string;
   readonly onRewindTurn: (turnIndex: number) => Promise<void>;
 }): JSX.Element {
-  const intrinsicStyle = useMemo<ConversationIntrinsicStyle>(
-    () => ({
-      '--conversation-intrinsic-size': `${estimateRenderItemHeight(
-        item,
-        expanded,
-        clustersForceExpand,
-        thinkingForceExpand,
-      )}px`,
-    }),
-    [item, expanded, clustersForceExpand, thinkingForceExpand],
-  );
+  const animate = useRevealOnce(item.id, animateEntry);
+  const feedPosition = { role: 'article', 'aria-posinset': index + 1, 'aria-setsize': feedSize };
 
   if (item.kind === 'receipts') {
     return (
@@ -2487,48 +3490,64 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         className="relative"
         data-query-anchor-id={queryOwnerId}
         data-testid="conversation-render-row"
+        data-window-row={item.id}
+        {...feedPosition}
       >
-        <TimelineMarker tone={receiptMarkerTone(item.receipts)} animate={animateEntry} />
-        <div
-          className="conversation-occlusion-item"
-          data-live-tail={liveTail ? 'true' : undefined}
-          style={intrinsicStyle}
-        >
-          <ProcessReceiptRow
-            receipts={item.receipts}
-            followTail={liveTail}
-            expanded={expanded}
-            clustersForceExpand={clustersForceExpand}
-            thinkingForceExpand={thinkingForceExpand}
-            currentMatchId={currentMatchId}
-            matchSet={matchSet}
-            onToggle={onToggle}
-          />
-        </div>
+        <TimelineRailNode
+          node={receiptRailNode(
+            item.receipts.map((receipt) => receipt.kind),
+            liveTail ? { working: liveWorking } : null,
+          )}
+          animate={animate}
+        />
+        <ProcessReceiptRow
+          receipts={item.receipts}
+          followTail={liveTail}
+          working={liveWorking}
+          expanded={expanded}
+          clustersForceExpand={clustersForceExpand}
+          thinkingForceExpand={thinkingForceExpand}
+          currentMatchId={currentMatchId}
+          matchSet={matchSet}
+          onToggle={onToggle}
+        />
       </div>
     );
   }
 
   const message = item.message;
+  const reference = productItemId
+    ? {
+        itemId: productItemId,
+        revision: sourceRevision,
+        ...(inputId ? { inputId } : {}),
+        ...(outputId ? { outputId } : {}),
+      }
+    : undefined;
+  const savedActions =
+    onProductTurn && reference
+      ? {
+          savedTurn: true,
+          onFork: () => onProductTurn(reference, 'fork'),
+          onRewind: () => onProductTurn(reference, 'rewind'),
+        }
+      : undefined;
   const ringClass = searchRingClassFor(message.id, currentMatchId, matchSet);
+  const railNode = messageRailNode(message);
   let inner: JSX.Element;
   switch (message.kind) {
     case 'user':
       inner = (
         <UserBubble
           content={message.content}
+          turnActions={savedActions}
           attachments={message.attachments}
           sentAt={message.sentAt}
         />
       );
       break;
     case 'local_notice':
-      inner =
-        message.variant === 'echo' ? (
-          <UserBubble content={message.content} sentAt={message.sentAt} />
-        ) : (
-          <LocalNoticeBubble {...message} />
-        );
+      inner = <LocalNoticeBubble {...message} />;
       break;
     case 'queued_user':
       inner = <QueuedUserBubble {...message} />;
@@ -2541,13 +3560,15 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
           sentAt={message.sentAt}
           turnIndex={message.turnIndex}
           completed={message.completed}
+          savedActions={savedActions}
+          latest={latestReply}
           canRewind={
-            message.turnIndex !== undefined
+            !onProductTurn && message.turnIndex !== undefined
               ? canRewindSelectorTurn(userMessages, message.turnIndex)
               : false
           }
-          onForkTurn={(turnIndex) => void onForkTurn(turnIndex)}
-          onRewindTurn={(turnIndex) => void onRewindTurn(turnIndex)}
+          onForkTurn={onProductTurn ? undefined : (turnIndex) => void onForkTurn(turnIndex)}
+          onRewindTurn={onProductTurn ? undefined : (turnIndex) => void onRewindTurn(turnIndex)}
         />
       );
       break;
@@ -2559,83 +3580,47 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
       break;
   }
   return (
-    <div
-      className="relative"
-      data-query-anchor-id={queryOwnerId}
-      data-testid="conversation-render-row"
-    >
-      <TimelineMarker tone={messageMarkerTone(message)} animate={animateEntry} />
+    <RowDisclosureOwner id={item.id}>
       <div
-        data-msg-id={message.id}
-        data-stable-scroll-anchor="true"
-        data-live-tail={liveTail ? 'true' : undefined}
-        className={`conversation-occlusion-item search-ring-anim ${ringClass}`}
-        style={intrinsicStyle}
+        className="relative"
+        data-query-anchor-id={queryOwnerId}
+        data-testid="conversation-render-row"
+        data-window-row={item.id}
+        {...feedPosition}
       >
-        <Reveal index={index} animate={animateEntry} className="conversation-message-body">
-          {inner}
-        </Reveal>
+        {railNode && (
+          <TimelineRailNode node={railNode} center={messageRailCenter(message)} animate={animate} />
+        )}
+        <div
+          data-msg-id={message.id}
+          data-source-item={'sourceItemId' in message ? message.sourceItemId : message.id}
+          tabIndex={-1}
+          data-stable-scroll-anchor="true"
+          className={`search-ring-anim ${ringClass}`}
+        >
+          <Reveal index={index} animate={animate} className="conversation-message-body">
+            <ProductItemBody item={'productItem' in message ? message.productItem : undefined}>
+              {inner}
+            </ProductItemBody>
+          </Reveal>
+        </div>
       </div>
-    </div>
+    </RowDisclosureOwner>
   );
 });
 
-type MarkerTone = 'user' | 'queued' | 'assistant' | 'system' | 'tool' | 'artifact' | 'thinking';
-
-const MARKER_TONE_CLASS: Record<MarkerTone, string> = {
-  user: 'bg-run',
-  queued: 'bg-warn',
-  assistant: 'bg-ok',
-  system: 'bg-warn',
-  tool: 'bg-fg-faint dark:bg-fg-muted',
-  artifact: 'bg-accent-ink',
-  thinking: 'bg-thinking',
-};
-
-function messageMarkerTone(message: StandardViewMessage): MarkerTone {
-  switch (message.kind) {
-    case 'user':
-      return 'user';
-    case 'local_notice':
-      return message.variant === 'echo' ? 'user' : 'system';
-    case 'queued_user':
-      return 'queued';
-    case 'assistant_text':
-      return 'assistant';
-    case 'system_notice':
-      return 'system';
-    case 'artifact':
-      return 'artifact';
-  }
-}
-
-function receiptMarkerTone(receipts: readonly ProcessReceiptMessage[]): MarkerTone {
-  if (receipts.some((receipt) => receipt.kind === 'thinking')) return 'thinking';
-  return 'tool';
-}
-
-function TimelineMarker({
-  tone,
-  animate = true,
-}: {
-  tone: MarkerTone;
-  animate?: boolean;
-}): JSX.Element {
-  return (
-    <span
-      aria-hidden
-      className={`conversation-timeline-decoration ${animate ? 'reveal-marker' : ''} absolute left-[-25px] top-[0.65rem] z-10 h-2.5 w-2.5 rounded-full border border-surface ring-1 ring-border-default/60 ${MARKER_TONE_CLASS[tone]}`}
-    />
-  );
-}
-
 function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX.Element {
   const { t } = useI18n();
+  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const projectRoot = useAppStore((s) => {
     const cur = s.currentSessionId;
     return cur ? (s.sessions.find((x) => x.sessionId === cur)?.projectRoot ?? null) : null;
   });
   const canOpen = artifact.status === 'done' && Boolean(artifact.artifactId);
+  const workspacePath =
+    artifact.snapshot?.fileSource === undefined || artifact.snapshot.fileSource === 'workspace'
+      ? artifact.snapshot?.path
+      : undefined;
   const kindLabel = artifact.artifactKind.trim() ? artifact.artifactKind.toUpperCase() : 'ARTIFACT';
   const meta = [kindLabel, artifact.version !== undefined ? `v${artifact.version}` : null]
     .filter(Boolean)
@@ -2650,8 +3635,8 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
     );
   }
 
-  function openWindow(e: MouseEvent<HTMLButtonElement>): void {
-    e.stopPropagation();
+  function openWindow(e?: MouseEvent<HTMLButtonElement>): void {
+    e?.stopPropagation();
     if (!artifact.artifactId) return;
     window.kodaxSpace
       ?.invoke('artifact.openWindow', {
@@ -2660,97 +3645,124 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
         ...(projectRoot ? { projectRoot } : {}),
         title: artifact.title,
       })
-      .catch(() => {});
+      .then((result) => {
+        if (!result.ok) pushToast(result.error.message, 'error');
+      })
+      .catch((error: unknown) => pushToast(String(error), 'error'));
   }
 
   return (
-    <div
-      className={[
-        'group/artifact flex min-h-11 w-full items-center gap-1 rounded-md border px-1 py-1 text-xs',
-        canOpen
-          ? 'border-border-default bg-surface-2/45 hover:border-accent/45 hover:bg-surface-3/55 transition-colors'
-          : 'border-border-default bg-surface-2/35',
-      ].join(' ')}
-    >
-      <button
-        type="button"
-        onClick={focusInPanel}
-        disabled={!canOpen}
-        className="flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left disabled:cursor-default"
-        title={canOpen ? t('conversation.viewArtifact') : t('conversation.creatingArtifact')}
+    <>
+      <div
+        onContextMenu={(event) => {
+          if (!canOpen) return;
+          event.preventDefault();
+          event.stopPropagation();
+          setMenu({ x: event.clientX, y: event.clientY });
+        }}
+        className={[
+          'group/artifact flex min-h-11 w-full items-center gap-1 rounded-md border px-1 py-1 text-xs',
+          canOpen
+            ? 'border-border-default bg-surface-2/45 hover:border-accent/45 hover:bg-surface-3/55 transition-colors'
+            : 'border-border-default bg-surface-2/35',
+        ].join(' ')}
       >
-        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border border-accent/30 bg-accent/10 text-accent-ink">
-          {canOpen ? (
-            <FileOutput className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-          ) : (
-            <span className="activity-spinner-comet" aria-hidden />
-          )}
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="block text-[10px] font-medium uppercase tracking-wide text-fg-muted">
-            {canOpen ? t('conversation.artifactCreated') : t('conversation.creatingArtifact')}
-          </span>
-          <span className="block truncate text-sm font-medium text-fg-primary">
-            {artifact.title}
-          </span>
-          <span className="block truncate text-[11px] text-fg-muted">
-            <span className="uppercase tracking-wide">{meta}</span>
-            {artifact.summary ? <span> / {artifact.summary}</span> : null}
-          </span>
-        </span>
-        {canOpen && (
-          <span className="shrink-0 pr-1 text-[11px] font-medium text-accent-ink opacity-85 group-hover/artifact:opacity-100">
-            {t('conversation.open')}
-          </span>
-        )}
-      </button>
-      {canOpen && (
         <button
           type="button"
-          onClick={openWindow}
-          title={t('conversation.openArtifactWindow')}
-          aria-label={t('conversation.openArtifactWindow')}
-          className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-surface-3 hover:text-fg-primary"
+          onClick={focusInPanel}
+          disabled={!canOpen}
+          className="flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left disabled:cursor-default"
+          title={canOpen ? t('conversation.viewArtifact') : t('conversation.creatingArtifact')}
         >
-          <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[10px] font-medium uppercase tracking-wide text-fg-muted">
+              {canOpen ? t('conversation.artifactCreated') : t('conversation.creatingArtifact')}
+            </span>
+            <span className="block truncate text-sm font-medium text-fg-primary">
+              {artifact.title}
+            </span>
+            <span className="block truncate text-[11px] text-fg-muted">
+              <span className="uppercase tracking-wide">{meta}</span>
+              {artifact.summary ? <span> / {artifact.summary}</span> : null}
+            </span>
+          </span>
+          {canOpen && (
+            <span className="shrink-0 pr-1 text-[11px] font-medium text-accent-ink opacity-85 group-hover/artifact:opacity-100">
+              {t('conversation.open')}
+            </span>
+          )}
         </button>
+        {canOpen && (
+          <button
+            type="button"
+            aria-label={t('artifact.actions')}
+            title={t('artifact.actions')}
+            aria-haspopup="menu"
+            aria-expanded={menu !== null}
+            onClick={(event) => {
+              event.stopPropagation();
+              const rect = event.currentTarget.getBoundingClientRect();
+              setMenu({ x: rect.left, y: rect.bottom });
+            }}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-surface-3 hover:text-fg-primary"
+          >
+            <Ellipsis className="h-3.5 w-3.5" aria-hidden />
+          </button>
+        )}
+        {canOpen && (
+          <button
+            type="button"
+            onClick={openWindow}
+            title={t('conversation.openArtifactWindow')}
+            aria-label={t('conversation.openArtifactWindow')}
+            className="flex h-8 w-8 shrink-0 items-center justify-center rounded text-fg-muted hover:bg-surface-3 hover:text-fg-primary"
+          >
+            <Maximize2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+          </button>
+        )}
+      </div>
+      {menu && artifact.artifactId && (
+        <ArtifactActionsMenu
+          id={artifact.artifactId}
+          version={artifact.version}
+          title={artifact.title}
+          path={workspacePath}
+          projectRoot={projectRoot}
+          {...menu}
+          onClose={() => setMenu(null)}
+          onOpenWindow={() => openWindow()}
+        />
       )}
-    </div>
-  );
-}
-/**
- * 流式 spinner 行 —— 对话流末尾的"正在做什么"指示。
- * 不在 streaming 时整行返 null。
- */
-function StreamingSpinnerRow(): JSX.Element | null {
-  const isStreaming = useIsStreaming();
-  if (!isStreaming) return null;
-  return (
-    <div className="relative">
-      <ActivitySpinner />
-    </div>
+    </>
   );
 }
 /**
  * ThinkingBlock — receipt strip + expandable pre-wrap text.
- * approxTokens 复用 bubbles.tsx 的算法（4 chars ≈ 1 token），但这里 inline 实现避免循环依赖。
+ * Token estimates belong to Host activity; transcript text only identifies the state.
  */
 function ThinkingBlock({
+  productItem,
   thinking,
   followTail,
+  working,
   expanded,
   onToggle,
 }: {
   thinking: string;
+  productItem?: SessionProductItem;
   followTail: boolean;
+  working: boolean;
   expanded: boolean;
   onToggle: () => void;
 }): JSX.Element {
   const { t } = useI18n();
-  const tokens = Math.max(1, Math.round(thinking.length / 4));
-  const tokenLabel = t('message.thinkingSummary', { tokens: formatCompactCount(tokens) });
+  const tokenLabel = t('transcript.view.thinking');
+  // A thinking-only tail step streams its latest line, like the live tool group's think line.
+  const live = followTail && !expanded;
   return (
-    <div className="inline-flex w-fit min-w-0 max-w-full flex-col">
+    <div
+      className={`${live ? 'flex w-full' : 'inline-flex w-fit'}${live && !working ? ' tool-pulse-paused' : ''} min-w-0 max-w-full flex-col`}
+    >
       <button
         type="button"
         onClick={onToggle}
@@ -2761,12 +3773,18 @@ function ThinkingBlock({
           'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-strong',
         ].join(' ')}
         aria-expanded={expanded}
+        data-live={live ? 'true' : undefined}
       >
         <Caret open={expanded} />
         <span className="rounded border border-thinking/20 bg-thinking/10 px-1.5 py-0.5 text-thinking/90">
-          {tokenLabel}
+          <span className={live ? 'text-sweep text-sweep--thinking' : undefined}>{tokenLabel}</span>
         </span>
       </button>
+      {live && (
+        <div className="tool-pulse-feed">
+          <LiveThinkingLine text={thinkingTail(thinking)} />
+        </div>
+      )}
       {expanded ? (
         <Collapse open={expanded}>
           <ScrollCapBox
@@ -2778,12 +3796,14 @@ function ThinkingBlock({
               restoreCap: t('message.restoreCap'),
             }}
             className={[
-              'mt-1.5 ml-3 pl-2 border-l text-xs whitespace-pre-wrap',
+              'live-thinking-text mt-1.5 ml-3 pl-2 border-l whitespace-pre-wrap',
               'dark:border-thinking/60 dark:text-thinking/80',
               'border-thinking/50 text-thinking/90',
             ].join(' ')}
           >
-            {thinking}
+            <ProductItemBody item={productItem}>
+              <ThinkingText text={thinking} />
+            </ProductItemBody>
           </ScrollCapBox>
         </Collapse>
       ) : null}
@@ -2794,42 +3814,72 @@ function ThinkingBlock({
 interface ToolClusterProps {
   cluster: ToolClusterMessage;
   followTail: boolean;
+  working: boolean;
   expanded: boolean;
+  expandedItems: ReadonlySet<string>;
   onToggle: () => void;
-}
-
-/** 4 chars ≈ 1 token —— 跟 ThinkingBlock 同一套估算（避免引 bubbles 造成循环依赖）。 */
-function approxTokens(text: string): number {
-  return Math.max(1, Math.round(text.length / 4));
 }
 
 /**
  * 单层折叠 cluster：一次点击 = 全部展开（thinking + 所有 ToolCallCard），不再有内层 ▸/⌄。
  *
- *   折叠态：`› Ran 6 commands · bash/read · Thinking (~826 tokens)`
+ *   折叠态：`› Ran 6 commands · bash/read · Thinking`
  *   展开态：按 step 顺序，每步先一段紫色 thinking（若有）再该步的工具卡，全部直接可见。
  *
  * 设计取舍（2026-06-08 用户反馈）：连续的 thinking→cmd→thinking→cmd 在 normal 视图下太占地方，
  *   把 thinking 折进工具组收敛成一个 cluster；展开逻辑保持"一次点开看全部"最简单，
- *   thinking 用整组 token 总量在 header 给个量级提示。
+ *   thinking 在 header 标识，token 估算统一由 Host activity 提供。
  *
  * 历史：v0.1.0 起曾两层折叠（外+内 sub-cluster），用户 2026-06-02 反馈两层不直观，降回单层。
  */
-function ToolCluster({ cluster, followTail, expanded, onToggle }: ToolClusterProps): JSX.Element {
+function ToolCluster({
+  cluster,
+  followTail,
+  working,
+  expanded,
+  expandedItems,
+  onToggle,
+}: ToolClusterProps): JSX.Element {
   const { t } = useI18n();
   const allTools = cluster.subClusters.flatMap((sc) => sc.tools);
   const running = allTools.find((t) => t.status === 'running');
-  const label =
-    cluster.totalTools === 1
+  // followTail 只在流式运行中的尾部工具组为 true —— 这正是「运行中的工作感」要动起来的那一组。
+  const live = followTail;
+  const feedOpen = live && !expanded;
+  // A waiting Run (approval, answer, agents, compaction) keeps the group open but still.
+  const paused = live && !working;
+  const now = useSecondClock(live && working);
+  const startedAt = clusterStartedAt(cluster.subClusters, allTools);
+  const endedAt = live ? now : clusterEndedAt(allTools);
+  const elapsedMs =
+    startedAt !== undefined && endedAt !== undefined ? Math.max(0, endedAt - startedAt) : undefined;
+  const outputTokens = clusterOutputTokens(cluster.subClusters, allTools);
+  const lastStep = cluster.subClusters.at(-1);
+  const chipRef = useRef<HTMLButtonElement>(null);
+  const wasLive = useRef(live);
+  useEffect(() => {
+    // 收回成静态标签的一瞬：一次 ok 色外扩光环，提示「这一组做完了」。
+    if (wasLive.current && !live && chipRef.current && motionAllowed()) {
+      chipRef.current.animate(
+        [
+          { boxShadow: '0 0 0 0 rgb(var(--ok) / 0.45)' },
+          { boxShadow: '0 0 0 7px rgb(var(--ok) / 0)' },
+        ],
+        { duration: 650, easing: EASE_EXPO },
+      );
+    }
+    wasLive.current = live;
+  }, [live]);
+  const label = cluster.partial
+    ? cluster.totalTools === 1
+      ? t('conversation.ranAtLeastOneCommand')
+      : t('conversation.ranAtLeastCommands', { count: cluster.totalTools })
+    : cluster.totalTools === 1
       ? t('conversation.ranOneCommand')
       : t('conversation.ranCommands', { count: cluster.totalTools });
-  // 组内折进来的 thinking 总 token —— header 给个量级提示，让用户知道"这组里藏了多少推理"。
-  // 在 groupTools 里预算好（见 ToolClusterMessage.thinkingTokens），这里直接读。
-  const thinkingTokens = cluster.thinkingTokens;
-  const thinkingLabel =
-    thinkingTokens > 0
-      ? t('message.thinkingSummary', { tokens: formatCompactCount(thinkingTokens) })
-      : null;
+  const thinkingLabel = cluster.subClusters.some((step) => step.thinking)
+    ? t('transcript.view.thinking')
+    : null;
   const toolNames = Array.from(new Set(allTools.map((tool) => tool.toolName))).filter(Boolean);
   const visibleToolNames = toolNames.slice(0, 3);
   const hiddenToolNameCount = Math.max(0, toolNames.length - visibleToolNames.length);
@@ -2843,45 +3893,77 @@ function ToolCluster({ cluster, followTail, expanded, onToggle }: ToolClusterPro
   //   - syntheticTitle=false (assistant 真说了话作为前导) 时**必须**显示，
   //     否则 assistant 真实回复内容会从对话流消失（v0.1.4 回归 bug 修复）
   const showStepLabel = (sc: SubCluster): boolean => {
+    if (sc.tools.length === 0) return false; // 尾部正在思考的 step，没有工具可汇总
     if (!sc.syntheticTitle) return true;
     if (cluster.subClusters.length > 1) return true; // 多 sub-cluster 时仍需区分边界
     return false;
   };
 
   return (
-    <div className="inline-flex w-fit min-w-0 max-w-full flex-col items-start text-xs">
-      <button
-        type="button"
-        onClick={onToggle}
-        className={[
-          'group/receipt inline-flex h-8 w-fit min-w-0 max-w-full items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-md border px-2 py-1',
-          'border-border-default/70 bg-surface-2/45 font-mono text-[11px] text-fg-muted',
-          'transition-colors hover:border-border-strong hover:bg-hover-bg hover:text-fg-primary',
-          'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-strong',
-        ].join(' ')}
-        aria-expanded={expanded}
-      >
-        <Caret open={expanded} />
-        <span className="shrink-0 text-fg-secondary group-hover/receipt:text-fg-primary">
-          {label}
-        </span>
-        {toolNameSummary && (
-          <span className="min-w-0 truncate text-fg-faint">
-            <span className="mr-1">·</span>
-            {toolNameSummary}
+    <div
+      className={`${feedOpen ? 'flex w-full' : 'inline-flex w-fit items-start'}${paused ? ' tool-pulse-paused' : ''} min-w-0 max-w-full flex-col text-xs`}
+    >
+      <div className="flex min-w-0 max-w-full items-center gap-2.5">
+        <button
+          ref={chipRef}
+          type="button"
+          onClick={onToggle}
+          className={[
+            'group/receipt relative inline-flex h-8 w-fit min-w-0 max-w-full items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-md border px-2 py-1',
+            'border-border-default/70 bg-surface-2/45 font-mono text-[11px] text-fg-muted',
+            'transition-colors hover:border-border-strong hover:bg-hover-bg hover:text-fg-primary',
+            'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-strong',
+            live ? 'tool-pulse-chip is-live' : '',
+          ].join(' ')}
+          aria-expanded={expanded}
+          data-live={live ? 'true' : undefined}
+        >
+          <Caret open={expanded} />
+          <span
+            key={live ? cluster.totalTools : 'settled'}
+            className={`shrink-0 text-fg-secondary group-hover/receipt:text-fg-primary${live ? ' tool-pulse-count' : ''}`}
+          >
+            <span className={live ? 'text-sweep' : undefined}>{label}</span>
+          </span>
+          {toolNameSummary && (
+            <span className="min-w-0 truncate text-fg-faint">
+              <span className="mr-1">·</span>
+              {toolNameSummary}
+            </span>
+          )}
+          {thinkingLabel && !live && (
+            <span className="shrink-0 rounded border border-thinking/20 bg-thinking/10 px-1.5 py-0.5 text-thinking/90">
+              {thinkingLabel}
+            </span>
+          )}
+          {running && !feedOpen && (
+            <span className="shrink-0 rounded border border-warn/25 bg-warn/10 px-1.5 py-0.5 text-warn">
+              {running.awaitingApproval
+                ? t('conversation.awaitingApproval')
+                : t('conversation.runningTool', { tool: running.toolName })}
+            </span>
+          )}
+          <ClusterTallies tallies={familyTallies(allTools, now)} live={live} />
+        </button>
+        {(elapsedMs !== undefined || outputTokens > 0) && (
+          <span
+            className="tool-pulse-stats"
+            data-testid="tool-cluster-stats"
+            data-live={live ? 'true' : undefined}
+          >
+            {elapsedMs !== undefined && <span>{formatPulseDuration(elapsedMs, live)}</span>}
+            {outputTokens > 0 && (
+              <span className="text-fg-muted">↓ {formatPulseTokens(outputTokens)} tok</span>
+            )}
           </span>
         )}
-        {thinkingLabel && (
-          <span className="shrink-0 rounded border border-thinking/20 bg-thinking/10 px-1.5 py-0.5 text-thinking/90">
-            {thinkingLabel}
-          </span>
-        )}
-        {running && (
-          <span className="shrink-0 rounded border border-warn/25 bg-warn/10 px-1.5 py-0.5 text-warn">
-            {t('conversation.runningTool', { tool: running.toolName })}
-          </span>
-        )}
-      </button>
+      </div>
+      <Collapse open={feedOpen} lazyMount>
+        <LiveToolFeed
+          thinking={lastStep && lastStep.tools.length === 0 ? thinkingTail(lastStep.thinking) : ''}
+          rows={liveToolRows(allTools, now)}
+        />
+      </Collapse>
       {expanded ? (
         <Collapse open={expanded}>
           <ScrollCapBox
@@ -2908,7 +3990,9 @@ function ToolCluster({ cluster, followTail, expanded, onToggle }: ToolClusterPro
                         'border-thinking/50 text-thinking/90',
                       ].join(' ')}
                     >
-                      {sc.thinking}
+                      <ProductItemBody item={sc.productItem}>
+                        <ThinkingText text={sc.thinking} />
+                      </ProductItemBody>
                     </div>
                   )}
                   {showStepLabel(sc) && (
@@ -2923,7 +4007,7 @@ function ToolCluster({ cluster, followTail, expanded, onToggle }: ToolClusterPro
                   )}
                   <div className="space-y-2">
                     {sc.tools.map((t) => (
-                      <ToolCallCard key={t.id} {...t} />
+                      <ToolCallCard key={t.id} {...t} reveal={expandedItems.has(t.id)} />
                     ))}
                   </div>
                 </div>
@@ -2938,9 +4022,13 @@ function ToolCluster({ cluster, followTail, expanded, onToggle }: ToolClusterPro
 
 function HistoryPagingSentinel({
   phase,
+  reason,
+  retryLabel,
   onRetry,
 }: {
   readonly phase: 'loading' | 'waiting' | 'error';
+  readonly reason?: string;
+  readonly retryLabel?: string;
   readonly onRetry: () => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -2955,11 +4043,12 @@ function HistoryPagingSentinel({
       >
         <LoaderCircle className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden />
         <span>
-          {t(
-            phase === 'waiting'
-              ? 'session.waitingForHistoryRuntime'
-              : 'session.loadingEarlierHistory',
-          )}
+          {reason ??
+            t(
+              phase === 'waiting'
+                ? 'session.waitingForHistoryRuntime'
+                : 'session.loadingEarlierHistory',
+            )}
         </span>
       </div>
     );
@@ -2970,13 +4059,13 @@ function HistoryPagingSentinel({
       role="alert"
       data-testid="history-paging-error"
     >
-      <span>{t('conversation.historyLoadFailed')}</span>
+      <span>{reason ?? t('conversation.historyLoadFailed')}</span>
       <button
         type="button"
         onClick={onRetry}
         className="rounded border border-danger/40 px-2 py-1 hover:bg-danger/10"
       >
-        {t('message.action.retry')}
+        {retryLabel ?? t('message.action.retry')}
       </button>
     </div>
   );

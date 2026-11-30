@@ -5,6 +5,52 @@ import type { MessageKey } from '../../renderer/src/i18n/messages.js';
 import { buildTaskDockRunView } from '../../renderer/src/shell/taskDockProjection.js';
 import { getCachedTaskDockRunView } from '../../renderer/src/shell/useTaskDockRunView.js';
 
+test('recovered terminal Run outranks leftover plan and budget state', () => {
+  for (const runtimePhase of ['interrupted', 'cancelled', 'completed', 'failed'] as const) {
+    const view = buildTaskDockRunView({
+      hasProject: true,
+      hasSession: true,
+      pendingSend: false,
+      isStreaming: false,
+      runtimePhase,
+      todos: [{ id: 'narration', content: 'Synthesize narration', status: 'in_progress' }],
+      managedStatus: {
+        agentMode: 'ama',
+        harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
+        budgetApprovalRequired: true,
+      },
+    });
+    assert.equal(
+      view.mode,
+      runtimePhase === 'failed' ? 'error' : runtimePhase === 'completed' ? 'completed' : 'idle',
+    );
+    if (runtimePhase === 'interrupted' || runtimePhase === 'cancelled')
+      assert.match(view.headline, /stopped/i);
+  }
+});
+
+test('unknown Runtime takes precedence over stale active todos and streaming', () => {
+  const view = buildTaskDockRunView({
+    hasProject: true,
+    hasSession: true,
+    pendingSend: false,
+    isStreaming: true,
+    runtimePhase: 'unknown',
+    todos: [{ id: 'narration', content: 'Synthesize narration', status: 'in_progress' }],
+  });
+  assert.equal(view.mode, 'attention');
+  assert.match(view.headline, /unconfirmed/i);
+});
+
+test('task dock cache follows Run recovery even when the streaming flag does not change', () => {
+  const input = { hasProject: true, hasSession: true, pendingSend: false, isStreaming: true };
+  getCachedTaskDockRunView({ ...input, runtimePhase: 'running' });
+  const unknown = getCachedTaskDockRunView({ ...input, runtimePhase: 'unknown' });
+  const recovered = getCachedTaskDockRunView({ ...input, runtimePhase: 'running' });
+  assert.equal(unknown.mode, 'attention');
+  assert.equal(recovered.mode, 'running');
+});
+
 test('task dock run projection prioritizes blocking permission attention', () => {
   const view = buildTaskDockRunView({
     hasProject: true,
@@ -347,3 +393,24 @@ function workflowRunFixture(): WorkflowRunT {
     },
   };
 }
+
+test('task dock cached root status follows the latest runtime iteration', () => {
+  const input = {
+    hasProject: true,
+    hasSession: true,
+    pendingSend: false,
+    isStreaming: true,
+    managedStatus: {
+      agentMode: 'ama' as const,
+      harnessProfile: 'H2_PLAN_EXECUTE_EVAL' as const,
+      activeWorkerId: 'root-worker',
+      activeWorkerTitle: 'Root Agent',
+    },
+    rootIteration: { current: 17, max: 500 },
+  };
+  const first = getCachedTaskDockRunView(input);
+  assert.ok(first.detail?.includes('17/500'));
+  const second = getCachedTaskDockRunView({ ...input, rootIteration: { current: 18, max: 500 } });
+  assert.ok(second.detail?.includes('18/500'));
+  assert.notStrictEqual(first, second);
+});

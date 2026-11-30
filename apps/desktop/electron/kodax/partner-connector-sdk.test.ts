@@ -44,6 +44,17 @@ await fs.writeFile(
 );
 const keychain = await import('../providers/keychain.js');
 keychain._resetMemoryStoreForTesting();
+// These are independent /coding library contracts with an in-process recording provider.
+// The production shared-Host/lease path is covered by runtime-host-adapter and packaged regressions.
+const { runtimeHostAdapter } = await import('./runtime-host-adapter.js');
+const selectedRuntime = runtimeHostAdapter.isRuntimeSelected;
+const ensureOwner = runtimeHostAdapter.ensureLegacyOwner;
+runtimeHostAdapter.isRuntimeSelected = () => false;
+runtimeHostAdapter.ensureLegacyOwner = async () => undefined;
+after(() => {
+  runtimeHostAdapter.isRuntimeSelected = selectedRuntime;
+  runtimeHostAdapter.ensureLegacyOwner = ensureOwner;
+});
 const { RealKodaXSession } = await import('./real-session.js');
 const { setRendererTarget } = await import('../ipc/push.js');
 setRendererTarget(() => null);
@@ -54,7 +65,7 @@ const { getSpaceExpertCatalog, getSpaceExtensionStore } =
 const { registerSpaceBuiltinSkills } = await import('../skill/space-builtins.js');
 const repositoryRoot = path.resolve(import.meta.dirname, '../../../..');
 const workflowExperts: PartnerExpertSnapshotT[] = [];
-const systemPrompts: string[] = [];
+const requestPrompts: string[] = [];
 let workflowRun: { binding: PartnerConnectorSnapshotT; stage: number } | undefined;
 const binding: PartnerConnectorSnapshotT = {
   extensionId: 'kodax.partner-library',
@@ -75,9 +86,13 @@ let requestTencent = false;
 let requested = false;
 let beforeRead: (() => void) | undefined;
 class RecordingProvider extends KodaXBaseProvider {
+  protected override getReasoningApi(): string {
+    return 'openai-chat-completions';
+  }
   readonly name = 'space-connector-sdk-test';
   readonly supportsThinking = false;
   protected readonly config = {
+    baseUrl: 'https://example.invalid/v1',
     apiKeyEnv: 'CONNECTOR_TEST_UNUSED',
     model: 'test',
     supportsThinking: false,
@@ -89,7 +104,17 @@ class RecordingProvider extends KodaXBaseProvider {
     ...args: Parameters<InstanceType<typeof KodaXBaseProvider>['stream']>
   ): Promise<Awaited<ReturnType<InstanceType<typeof KodaXBaseProvider>['stream']>>> {
     toolLists.push(args[1].map((tool) => tool.name));
-    if (args[2].includes('KodaX Space Partner surface profile:')) systemPrompts.push(args[2]);
+    if (args[2].includes('KodaX Space Partner surface profile:')) {
+      const wireText = args[0].map((message) =>
+        typeof message.content === 'string'
+          ? message.content
+          : message.content
+              .filter((block) => block.type === 'text')
+              .map((block) => block.text)
+              .join('\n'),
+      );
+      requestPrompts.push([args[2], ...wireText].join('\n'));
+    }
     if (
       workflowRun &&
       workflowRun.stage < 2 &&
@@ -282,7 +307,7 @@ afterEach(async () => {
   requested = false;
   beforeRead = undefined;
   workflowRun = undefined;
-  systemPrompts.length = 0;
+  requestPrompts.length = 0;
 });
 after(async () => {
   unregister();
@@ -557,7 +582,7 @@ test('both shipped expert methods read and deliver through Feishu and Tencent in
         expert,
       );
       workflowRun = { binding: selected, stage: 0 };
-      systemPrompts.length = 0;
+      requestPrompts.length = 0;
       assert.equal(
         (await session.send(`读取指定资料，形成研究与需求报告，并在${selected.name}创建文档。`))
           .accepted,
@@ -580,10 +605,12 @@ test('both shipped expert methods read and deliver through Feishu and Tencent in
         expert.expert.id === 'product-management'
           ? '证据 → 用户问题 → 需求 → 验收'
           : '多个转载不能算独立交叉验证';
-      assert.ok(systemPrompts.length >= 3);
-      assert.ok(systemPrompts.every((system) => system.includes(method)));
+      assert.ok(requestPrompts.length >= 3);
+      assert.ok(requestPrompts.every((system) => system.includes(method)));
       assert.ok(
-        systemPrompts.every((system) => system.includes(expert.expert.workflow!.qualityChecks[0]!)),
+        requestPrompts.every((system) =>
+          system.includes(expert.expert.workflow!.qualityChecks[0]!),
+        ),
       );
       assert.equal(session.partnerExpert?.expert.id, expert.expert.id);
       await session.dispose();

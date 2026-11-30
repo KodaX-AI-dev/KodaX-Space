@@ -19,6 +19,8 @@ import path from 'node:path';
 import {
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX,
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
+  CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX,
+  CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN,
   KODAX_COMPACTION_TRIGGER_PERCENT_MAX,
   KODAX_COMPACTION_TRIGGER_PERCENT_MIN,
   KODAX_SANDBOX_ENV_NAME_MAX,
@@ -34,7 +36,7 @@ import {
   readKodaxMcpIntegration,
   type KodaxMcpIntegrationSnapshot,
 } from '../mcp/kodax-user-config-loader.js';
-import { getKodaxRuntimeDir } from './data-paths.js';
+import { getKodaxDir } from './data-paths.js';
 import { effortToReasoningMode, isSpaceReasoningMode } from './reasoning-effort.js';
 import type { PermissionMode, ReasoningMode } from '@kodax-space/space-ipc-schema';
 
@@ -67,7 +69,7 @@ export interface KodaxRunConfig {
 export interface KodaxConfigCustomProvider {
   readonly id: string;
   readonly displayName: string;
-  readonly protocol: 'anthropic' | 'openai';
+  readonly protocol: SdkCustomProviderConfig['protocol'];
   readonly baseUrl: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
@@ -76,6 +78,7 @@ export interface KodaxConfigCustomProvider {
   readonly promptCacheAffinity?: boolean;
   readonly imageInput?: boolean;
   readonly contextWindow?: number;
+  readonly imagePixelCap?: number;
   readonly reasoning?: CustomProviderReasoning;
 }
 
@@ -90,11 +93,12 @@ export interface KodaxConfigCustomProviderUpdate {
   readonly promptCacheAffinity?: boolean;
   readonly imageInput?: boolean;
   readonly contextWindow?: number;
+  readonly imagePixelCap?: number;
   readonly reasoning?: CustomProviderReasoning;
 }
 export interface SpaceCustomProviderForSdk {
   readonly id: string;
-  readonly protocol: 'anthropic' | 'openai';
+  readonly protocol: SdkCustomProviderConfig['protocol'];
   readonly baseUrl: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
@@ -103,6 +107,7 @@ export interface SpaceCustomProviderForSdk {
   readonly promptCacheAffinity?: boolean;
   readonly imageInput?: boolean;
   readonly contextWindow?: number;
+  readonly imagePixelCap?: number;
   readonly reasoning?: CustomProviderReasoning;
 }
 
@@ -346,6 +351,7 @@ export async function loadKodaxRunConfig(): Promise<KodaxRunConfig> {
 export async function updateKodaxConfigCustomProvider(
   providerId: string,
   update: KodaxConfigCustomProviderUpdate,
+  moveCredential?: (providerId: string) => Promise<void>,
 ): Promise<{ readonly updated: boolean; readonly providerId: string }> {
   const raw = await loadWritableKodaxConfig();
   const providers = Array.isArray(raw.customProviders) ? [...raw.customProviders] : [];
@@ -380,8 +386,58 @@ export async function updateKodaxConfigCustomProvider(
     provider: raw.provider === providerId ? nextProviderId : raw.provider,
     customProviders: providers,
   };
-  saveWritableKodaxConfig(nextConfig);
+  if (moveCredential) await commitProviderRename(raw, nextConfig, nextProviderId, moveCredential);
+  else saveWritableKodaxConfig(nextConfig);
   return { updated: true, providerId: nextProviderId };
+}
+
+async function commitProviderRename(
+  previous: SdkLoadConfigReturn,
+  next: SdkLoadConfigReturn,
+  name: string,
+  moveCredential: (providerId: string) => Promise<void>,
+): Promise<void> {
+  const { withCoreConfigWriteLock, readCoreConfig, writeCoreConfigAtomically } =
+    await import('@kodax-ai/kodax/repl');
+  const file = getKodaxConfigPath();
+  const read = (): Record<string, unknown> => {
+    const value: unknown = readCoreConfig(file);
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new Error('Invalid provider configuration.');
+    return value as Record<string, unknown>;
+  };
+  const matches = (value: Record<string, unknown>, expected: SdkLoadConfigReturn) =>
+    JSON.stringify(value.customProviders ?? []) ===
+      JSON.stringify(expected.customProviders ?? []) && value.provider === expected.provider;
+  const apply = (expected: SdkLoadConfigReturn, value: SdkLoadConfigReturn) =>
+    withCoreConfigWriteLock(file, () => {
+      const current = read();
+      if (!matches(current, expected))
+        throw new Error('Provider configuration changed concurrently. Refresh before retrying.');
+      writeCoreConfigAtomically(
+        file,
+        JSON.stringify(
+          { ...current, provider: value.provider, customProviders: value.customProviders },
+          null,
+          2,
+        ),
+      );
+      invalidateUserDefaultsCache();
+    });
+  apply(previous, next);
+  try {
+    await moveCredential(name);
+  } catch (error) {
+    try {
+      apply(next, previous);
+    } catch (rollback) {
+      throw new AggregateError(
+        [error, rollback],
+        'Credential move failed and configuration rollback conflicted. Concurrent values were preserved.',
+      );
+    }
+    throw error;
+  }
 }
 
 export async function removeKodaxConfigCustomProvider(providerId: string): Promise<boolean> {
@@ -525,6 +581,7 @@ function normalizeKodaxConfigCustomProvider(
   const promptCacheAffinity = raw.promptCacheAffinity === true ? true : undefined;
   const imageInput = raw.imageInput === true ? true : undefined;
   const contextWindow = normalizeCustomProviderContextWindow(raw.contextWindow);
+  const imagePixelCap = sharedImagePixelCap(raw);
   const reasoning = normalizeReasoningConfig(raw.reasoning);
   return {
     id: name,
@@ -538,6 +595,7 @@ function normalizeKodaxConfigCustomProvider(
     ...(promptCacheAffinity ? { promptCacheAffinity } : {}),
     ...(imageInput ? { imageInput } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
+    ...(imagePixelCap !== undefined ? { imagePixelCap } : {}),
     ...(reasoning ? { reasoning } : {}),
   };
 }
@@ -569,6 +627,34 @@ function normalizeCustomProviderContextWindow(raw: unknown): number | undefined 
     : undefined;
 }
 
+function normalizeImagePixelCap(raw: unknown): number | undefined {
+  return typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw >= CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN &&
+    raw <= CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX
+    ? raw
+    : undefined;
+}
+
+/**
+ * The provider-level cap Space edits: set only when the default model and every listed model
+ * declare the same `imagePixelCap`. Per-model caps set in the KodaX CLI read as unset.
+ */
+function sharedImagePixelCap(record: Readonly<Record<string, unknown>>): number | undefined {
+  const models: readonly unknown[] = Array.isArray(record.models) ? record.models : [];
+  const capById = new Map<string, unknown>();
+  for (const model of models) {
+    const id = customProviderModelId(model);
+    if (id && typeof model === 'object' && model !== null)
+      capById.set(id, (model as { readonly imagePixelCap?: unknown }).imagePixelCap);
+  }
+  const ids = new Set([record.model, ...models.map(customProviderModelId)]);
+  const caps = new Set(
+    [...ids].map((id) => (typeof id === 'string' ? capById.get(id) : undefined)),
+  );
+  return caps.size === 1 ? normalizeImagePixelCap([...caps][0]) : undefined;
+}
+
 function spaceCustomProviderToSdk(provider: SpaceCustomProviderForSdk): SdkCustomProviderConfig {
   const config: Record<string, unknown> = {
     name: provider.id,
@@ -577,7 +663,12 @@ function spaceCustomProviderToSdk(provider: SpaceCustomProviderForSdk): SdkCusto
     apiKeyEnv: provider.apiKeyEnv,
     model: provider.defaultModel,
   };
-  if (provider.models && provider.models.length > 0) {
+  if (provider.imagePixelCap !== undefined) {
+    // The SDK reads the cap per model descriptor, so the default model is listed too.
+    const cap = provider.imagePixelCap;
+    const ids = new Set([provider.defaultModel, ...(provider.models ?? [])]);
+    config.models = [...ids].map((id) => ({ id, imagePixelCap: cap }));
+  } else if (provider.models && provider.models.length > 0) {
     config.models = [...provider.models];
   }
   if (provider.promptCacheAffinity === true) {
@@ -612,6 +703,12 @@ export function normalizeSpaceCustomProviderForSdk(
   if (
     provider.contextWindow !== undefined &&
     normalizeCustomProviderContextWindow(provider.contextWindow) === undefined
+  ) {
+    return null;
+  }
+  if (
+    provider.imagePixelCap !== undefined &&
+    normalizeImagePixelCap(provider.imagePixelCap) === undefined
   ) {
     return null;
   }
@@ -657,7 +754,7 @@ const MODELED_COMPACTION_KEYS = new Set([
 ]);
 
 function getKodaxConfigPath(): string {
-  return path.join(getKodaxRuntimeDir(), 'config.json');
+  return path.join(getKodaxDir(), 'config.json');
 }
 
 async function loadRawConfigForOverview(
@@ -691,7 +788,7 @@ async function buildKodaxConfigOverview(
   projectRoot: string | undefined,
   errors: KodaxConfigOverviewT['errors'],
 ): Promise<KodaxConfigOverviewT> {
-  const kodaxDir = getKodaxRuntimeDir();
+  const kodaxDir = getKodaxDir();
   const configPath = getKodaxConfigPath();
   const configExists = await pathIsFile(configPath);
   const globalMcpSummary = await readGlobalMcpConfigSummary(raw, errors);
@@ -822,7 +919,7 @@ async function readGlobalMcpConfigSummary(
   globalConfigExists: boolean;
   globalServers: number;
 }> {
-  const configHome = getKodaxRuntimeDir();
+  const configHome = getKodaxDir();
   const globalPath = getKodaxMcpIntegrationPath(configHome);
   const globalConfigExists = await pathIsFile(globalPath);
 
@@ -971,9 +1068,16 @@ export function mergeSdkCustomProviderConfig(
       existingModelsById.set(id, model);
     }
   }
+  // A shared cap is Space's to clear; per-model CLI caps survive an edit that sets none.
+  const clearSharedCap = sharedImagePixelCap(existingRecord) !== undefined;
   const mergedModels = rebuiltModels?.map((model) => {
     const id = customProviderModelId(model);
-    return (id && existingModelsById.get(id)) ?? model;
+    const existingModel = id ? existingModelsById.get(id) : undefined;
+    if (!existingModel || typeof existingModel !== 'object') return model;
+    if (typeof model === 'object' && model !== null) return { ...existingModel, ...model };
+    if (!clearSharedCap) return existingModel;
+    const { imagePixelCap: _cleared, ...rest } = existingModel as Record<string, unknown>;
+    return rest;
   });
 
   return {
@@ -998,6 +1102,7 @@ function customProviderUpdateToSdk(
     promptCacheAffinity: update.promptCacheAffinity,
     imageInput: update.imageInput,
     contextWindow: update.contextWindow,
+    imagePixelCap: update.imagePixelCap,
     ...(update.reasoning !== undefined ? { reasoning: update.reasoning } : {}),
   });
 }
@@ -1021,8 +1126,11 @@ function normalizeModelList(models: unknown): readonly string[] | undefined {
   return seen.size > 0 ? [...seen] : undefined;
 }
 
-function isSupportedCustomProtocol(v: unknown): v is 'anthropic' | 'openai' {
-  return v === 'anthropic' || v === 'openai';
+function isSupportedCustomProtocol(v: unknown): v is SdkCustomProviderConfig['protocol'] {
+  return (
+    typeof v === 'string' &&
+    ['anthropic', 'openai', 'google', 'bedrock', 'mistral', 'pi-messages'].includes(v)
+  );
 }
 
 function isNonEmptyString(v: unknown): v is string {

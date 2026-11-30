@@ -16,24 +16,29 @@
 // ADR-004 v2 决策：常驻 Coder/Partner tab。F045 起 Partner 可点（抽到 SurfaceTabs 组件，
 // 接 surface store）；LeftSidebar 是两 surface 共用的全局导航（项目 / session / surface tab）。
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import {
+  Archive,
+  ArchiveRestore,
   Plus,
   ChevronDown,
   Ellipsis,
   FolderTree,
   Monitor,
   Pin,
+  PinOff,
   Blocks,
   SquarePen,
+  Trash2,
 } from 'lucide-react';
 import { SurfaceTabs } from './SurfaceTabs.js';
+import { moveWithinVisible } from './sortPreview.js';
+import { useDragSort, type DragSort } from './useDragSort.js';
 import { useAppStore } from '../store/appStore.js';
 import { startNewConversation } from '../store/newConversation.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { Caret } from '../components/Caret.js';
 import {
-  canonProjectRoot,
   type SessionMeta,
   type RunningSessionInfoT,
   type SupportedLocaleT,
@@ -41,17 +46,27 @@ import {
 import { SessionContextMenu } from './SessionContextMenu.js';
 import { ProjectContextMenu } from './ProjectContextMenu.js';
 import { ProjectSessionPicker } from './ProjectSessionPicker.js';
-import { RecentsFilterMenu } from './RecentsFilterMenu.js';
+import { sortPinnedSessions, sortProjectSessions } from './sessionOrder.js';
+import { useSessionsOutsideWindow } from './useSessionsOutsideWindow.js';
 import { SidebarFooter } from './SidebarFooter.js';
-import { WorkflowNavPanel } from '../features/workflow/WorkflowNavPanel.js';
 import { useSessionStatusMap, type SessionStatus } from '../features/session/useSessionStatus.js';
 import { SessionAwaitingIndicator } from '../features/session/SessionAwaitingIndicator.js';
 import { prioritizeAttentionItems } from '../features/session/sessionInteractionRouting.js';
+import {
+  sessionAttentionKind,
+  summarizeAttention,
+  summarizeSessionAttention,
+  type SessionAttentionContext,
+} from '../features/session/sessionAttention.js';
+import { ProjectAttentionBadge } from './ProjectAttentionBadge.js';
 import { pushToast } from '../store/toastStore.js';
+import { toggleSessionFlagPersisted } from '../store/sessionFlagSync.js';
+import { savePinnedProjects, saveProjectOrder } from '../store/projectOrderSync.js';
 import type { Project } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { invokeWithTimeout } from '../lib/ipcInvokeWithTimeout.js';
-import { ROW_COLLAPSE_CLASS } from '../lib/deleteSession.js';
+import { confirmDeleteSession, ROW_COLLAPSE_CLASS } from '../lib/deleteSession.js';
+import { canonProjectRootBrowser } from '../lib/projectPath.js';
 import { runningPeerAction } from './runningPeerAction.js';
 import {
   sessionLoadScopeKey,
@@ -87,14 +102,42 @@ export function LeftSidebar({
   const sessions = useAppStore((s) => s.sessions);
   const projects = useAppStore((s) => s.projects);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const setCurrentSession = useAppStore((s) => s.setCurrentSession);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   // F045: 当前工作面（Coder / Partner）。session 列表按 surface 分面——切 surface 重新拉。
   const currentSurface = useSurfaceStore((s) => s.currentSurface);
   const shellChrome = projectShellChrome(currentSurface);
   const visibleSessions = useMemo(
-    () => sessions.filter((s) => (s.surface ?? 'code') === currentSurface),
-    [sessions, currentSurface],
+    () =>
+      sessions.filter(
+        (s) => (s.surface ?? 'code') === currentSurface && s.sessionId !== welcomeDraftSessionId,
+      ),
+    [sessions, currentSurface, welcomeDraftSessionId],
+  );
+  // One status subscription for both surfaces: the current list and the other surface's tab.
+  const listedSessionIds = useMemo(
+    () => sessions.filter((s) => s.sessionId !== welcomeDraftSessionId).map((s) => s.sessionId),
+    [sessions, welcomeDraftSessionId],
+  );
+  const statusMap = useSessionStatusMap(listedSessionIds);
+  const sessionFlags = useAppStore((s) => s.sessionFlags);
+  const otherSurfaceAttention = useMemo(
+    () =>
+      summarizeSessionAttention(
+        sessions
+          .filter(
+            (s) =>
+              (s.surface ?? 'code') !== currentSurface && s.sessionId !== welcomeDraftSessionId,
+          )
+          .map((s) => s.sessionId),
+        {
+          statusFor: (id) => statusMap[id] ?? 'idle',
+          isUnread: (id) => sessionFlags[id]?.unread === true,
+          currentSessionId,
+        },
+      ),
+    [sessions, currentSurface, welcomeDraftSessionId, statusMap, sessionFlags, currentSessionId],
   );
 
   const [sessionLoadStateByScope, setSessionLoadStateByScope] = useState<
@@ -178,10 +221,10 @@ export function LeftSidebar({
     <aside
       data-testid="left-sidebar"
       style={width !== undefined ? { width: `${width}px` } : undefined}
-      className="glass lift ix-zone flex flex-col border border-border-default rounded-xl overflow-hidden bg-surface flex-shrink-0 text-[13px]"
+      className="workspace-navigation glass ix-zone flex min-h-0 flex-col overflow-hidden bg-surface flex-shrink-0 text-[13px]"
     >
       {/* Surface tab — F045: [Coder][Partner] 切换（Partner 自本版起可点） */}
-      <SurfaceTabs />
+      <SurfaceTabs otherSurfaceAttention={otherSurfaceAttention} />
 
       {/* New session + menus */}
       <div className="p-2 space-y-1">
@@ -189,18 +232,17 @@ export function LeftSidebar({
           type="button"
           onClick={handleNewSession}
           disabled={!currentProjectPath}
-          className="w-full text-left text-xs px-2 py-1.5 rounded hover:bg-hover-bg text-fg-primary flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+          className="sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg text-fg-primary flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
           title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('sidebar.newSession')}
         >
           <Plus className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
           {t('sidebar.newSession')}
         </button>
-        {shellChrome.showWorkflowNavigation && <WorkflowNavPanel />}
         <button
           type="button"
           onClick={handleOpenFiles}
           disabled={!currentProjectPath}
-          className={`w-full text-left text-xs px-2 py-1.5 rounded hover:bg-hover-bg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent ${
+          className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent ${
             filesActive ? 'bg-surface-3 text-fg-primary' : 'text-fg-primary'
           }`}
           title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('files.openProjectFiles')}
@@ -215,7 +257,7 @@ export function LeftSidebar({
             data-testid="partner-plugins-nav"
             onClick={onOpenPlugins}
             aria-pressed={pluginsActive}
-            className={`w-full text-left text-xs px-2 py-1.5 rounded hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${pluginsActive ? 'bg-surface-3' : ''}`}
+            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${pluginsActive ? 'bg-surface-3' : ''}`}
           >
             <Blocks className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
             {t('extensions.plugins')}
@@ -228,19 +270,15 @@ export function LeftSidebar({
           peers.length === 0 时整段隐藏不占空间。 */}
       <RunningPeersPanel />
 
-      {/* Recents 标题 + 过滤按钮 (对齐 Claude Desktop 截图 3 的 ⚙) */}
-      <RecentsHeader />
-
       <div className="flex-1 overflow-y-auto px-1.5 pb-2">
-        {visibleSessions.length === 0 && projects.length === 0 && (
-          <div className="text-xs text-fg-muted px-2 py-3">
-            {currentProjectPath ? t('sidebar.noSessionsYet') : t('sidebar.openFolderToStart')}
-          </div>
-        )}
         {/* F040: 多项目可折叠树。currentProjectPath 默认展开 + 高亮；
-            其它项目折叠。状态点驱动来自 useSessionStatusMap。 */}
+            其它项目折叠。状态点驱动来自 useSessionStatusMap。
+            F149: 置顶区在最上，其下是 Projects 标题（含显示已归档开关），再下是主列表。 */}
         <ProjectTree
+          header={<RecentsHeader />}
           sessions={visibleSessions}
+          loadedIds={listedSessionIds}
+          statusMap={statusMap}
           currentSessionId={currentSessionId}
           onSelect={(sessionId) => {
             onNavigate?.();
@@ -249,6 +287,11 @@ export function LeftSidebar({
           sessionLoadStateByScope={sessionLoadStateByScope}
           onRefreshProjectSessions={loadProjectSessions}
         />
+        {visibleSessions.length === 0 && projects.length === 0 && (
+          <div className="text-xs text-fg-muted px-2 py-3">
+            {currentProjectPath ? t('sidebar.noSessionsYet') : t('sidebar.openFolderToStart')}
+          </div>
+        )}
       </div>
 
       <SidebarFooter onOpenSettings={onOpenSettings} />
@@ -259,12 +302,11 @@ export function LeftSidebar({
 /**
  * F040: 多项目可折叠树外层。
  *
- * 顶层 = 已打开过的所有项目（store.projects），按 lastUsedAt 倒序。当前项目默认展开
- * 且高亮；其它项目折叠态。展开状态持久化到 localStorage（store.expandedProjects）。
+ * 顶层 = 已打开过的所有项目（store.projects），新加的（不在拖排顺序里）在最上、新→旧，其后按用户拖排顺序。
+ * 当前项目默认展开且高亮；其它项目折叠态。展开状态持久化到 localStorage（store.expandedProjects）。
  *
- * 每项目内复用 SessionTree（传 projectRootOverride 强制按本项目 path 过滤，不受
- * recentsFilter.projectScope 影响）。状态点：useSessionStatusMap 一次拍全部 session
- * 状态，按需传给每个 SessionTree。
+ * 每项目内复用 SessionTree（传 projectRoot 只渲染本项目 session）。状态点：
+ * useSessionStatusMap 一次拍全部 session 状态，按需传给每个 SessionTree。
  *
  * 折叠项目节点显示运行数计数（🟢N），让用户一眼看到哪个项目里有 agent 在跑。
  *
@@ -275,14 +317,25 @@ export function LeftSidebar({
  *     这不应发生（projectStore 用 SDK listSessions 来源 + project.recent.add），
  *     如果真发生说明 SDK 给了脏数据，安全做法是隐藏不暴露
  */
+// 拖动中的项目行抬起显示。按住鼠标期间 button 一直 :active,全局按钮光泽会停在行上,拖动时关掉。
+const DRAG_SOURCE_ROW_CLASS =
+  'bg-surface-3 shadow-lg ring-1 ring-border-default/60 [&_button]:before:hidden';
+
 function ProjectTree({
+  header,
   sessions,
+  loadedIds,
+  statusMap,
   currentSessionId,
   onSelect,
   sessionLoadStateByScope,
   onRefreshProjectSessions,
 }: {
+  /** 置顶区与主列表之间的标题行（Projects）。 */
+  readonly header: ReactNode;
   readonly sessions: readonly SessionMeta[];
+  readonly loadedIds: readonly string[];
+  readonly statusMap: Readonly<Record<string, SessionStatus>>;
   readonly currentSessionId: string | null;
   readonly onSelect: (sessionId: string) => void;
   readonly sessionLoadStateByScope: SessionLoadStateByScope;
@@ -295,20 +348,12 @@ function ProjectTree({
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const expandedProjects = useAppStore((s) => s.expandedProjects);
   const toggleProjectExpanded = useAppStore((s) => s.toggleProjectExpanded);
-  // v0.1.9 Step 7 — 拖排顺序 + archived 折叠状态 (持久化)
-  const projectOrder = useAppStore((s) => s.projectOrder);
-  const reorderProjects = useAppStore((s) => s.reorderProjects);
-  const archivedExpanded = useAppStore((s) => s.archivedProjectsExpanded);
-  const setArchivedExpanded = useAppStore((s) => s.setArchivedProjectsExpanded);
 
   // F043: 项目级 contextmenu 状态 + inline rename
   const [projCtxMenu, setProjCtxMenu] = useState<{ project: Project; x: number; y: number } | null>(
     null,
   );
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
-  // v0.1.9 Step 7 — DnD: 拖动中的 source canon path (UI 高亮 + drop 时算位置)
-  const [dragSrcCanon, setDragSrcCanon] = useState<string | null>(null);
-  const [dragOverCanon, setDragOverCanon] = useState<string | null>(null);
   // v0.1.9: "+N more sessions" picker overlay — 哪个项目正在浏览全量
   const [pickerProject, setPickerProject] = useState<Project | null>(null);
   const [projectSessionLimits, setProjectSessionLimits] = useState<Record<string, number>>({});
@@ -353,36 +398,57 @@ function ProjectTree({
     }
   }, [setProjects, t]);
 
-  // 全 session id 列表 → 一次拿状态 map（reducer 内部按 id 切片，比每个 SessionRow 单独 hook 省 N 次 store subscribe）
-  const allSessionIds = useMemo(() => sessions.map((s) => s.sessionId), [sessions]);
-  const statusMap = useSessionStatusMap(allSessionIds);
+  // F149: project.list 已按 projects.json 的手动顺序返回（新项目在最上），这里不再重排。
+  // 置顶项目进置顶区（按 pinnedIndex），不改主列表 order——取消置顶即回原位。
+  // F152: 已归档项目不在侧栏，统一在设置的「已归档」页。
+  const ordered = useMemo(() => projects.filter(isMainListProject), [projects]);
+  const pinnedProjects = useMemo(() => pinnedProjectList(projects), [projects]);
 
-  // 项目排序优先级:
-  //   1. v0.1.9 Step 7: 用户拖排过 (projectOrder 非空) → 按 projectOrder 排,新项目追加到尾
-  //   2. 旧默认: lastUsedAt 倒序
-  // F043: archived 项目从主列表剔出,单独"Archived (N)"分组展示。
-  const ordered = useMemo(() => {
-    const active = projects.filter((p) => p.archived !== true);
-
-    if (projectOrder.length > 0) {
-      // 用户已拖排过: 按 projectOrder 索引排,不在里面的追加(按 lastUsedAt 内部排)。
-      const orderIdx = new Map<string, number>();
-      projectOrder.forEach((p, i) => orderIdx.set(p, i));
-      return [...active].sort((a, b) => {
-        const aIdx = orderIdx.get(canonProjectRootBrowser(a.path)) ?? Infinity;
-        const bIdx = orderIdx.get(canonProjectRootBrowser(b.path)) ?? Infinity;
-        if (aIdx !== bIdx) return aIdx - bIdx;
-        return b.lastUsedAt - a.lastUsedAt;
+  // 拖排只移动可见行，隐藏项目留在原槽位；完整顺序写进 projects.json (dev 与打包版共享)。
+  const moveProject = useCallback(
+    (from: number, to: number): void => {
+      const next = moveWithinVisible(projects, isMainListProject, from, to);
+      setProjects(next);
+      if (!window.kodaxSpace) return;
+      const order = next.map((p) => canonProjectRootBrowser(p.path));
+      void saveProjectOrder(window.kodaxSpace, order).then((saved) => {
+        if (saved) return;
+        pushToast(t('sidebar.projectOrderSaveFailed'), 'error');
+        void refreshProjects();
       });
-    }
-
-    return [...active].sort((a, b) => b.lastUsedAt - a.lastUsedAt);
-  }, [projects, projectOrder]);
-
-  const archived = useMemo(
-    () => projects.filter((p) => p.archived === true).sort((a, b) => b.lastUsedAt - a.lastUsedAt),
-    [projects],
+    },
+    [projects, setProjects, refreshProjects, t],
   );
+  const dragSort = useDragSort(ordered.length, moveProject);
+
+  // F149: 置顶 / 取消置顶 / 置顶区拖排都写完整置顶列表 (projects.json 的 pinned)。
+  const setPinned = useCallback(
+    (pinned: readonly string[]): void => {
+      setProjects(withPinnedIndex(projects, pinned));
+      if (!window.kodaxSpace) return;
+      void savePinnedProjects(window.kodaxSpace, pinned).then((saved) => {
+        if (saved) return;
+        pushToast(t('sidebar.projectPinSaveFailed'), 'error');
+        void refreshProjects();
+      });
+    },
+    [projects, setProjects, refreshProjects, t],
+  );
+  const pinnedPaths = useMemo(
+    () => pinnedProjects.map((p) => canonProjectRootBrowser(p.path)),
+    [pinnedProjects],
+  );
+  const movePinnedProject = useCallback(
+    (from: number, to: number): void => {
+      const next = [...pinnedPaths];
+      const [moved] = next.splice(from, 1);
+      if (moved === undefined) return;
+      next.splice(to, 0, moved);
+      setPinned(next);
+    },
+    [pinnedPaths, setPinned],
+  );
+  const pinnedDragSort = useDragSort(pinnedProjects.length, movePinnedProject);
 
   // 按 projectRoot 把 sessions 分组（用 canonProjectRoot 比较，避免 windows 大小写 / trailing
   // slash / 分隔符差异）。reviewer MED-2: 用不可变 spread 而非 push 原地改，遵循项目 immutability 规则。
@@ -395,6 +461,16 @@ function ProjectTree({
     return map;
   }, [sessions]);
 
+  // F152: 已归档的任务离开所属项目的列表，统一在设置的「已归档」页。
+  const sessionFlags = useAppStore((s) => s.sessionFlags);
+  const projectSessions = useCallback(
+    (proj: Project): readonly SessionMeta[] =>
+      (sessionsByProject.get(canonProjectRootBrowser(proj.path)) ?? []).filter(
+        (s) => sessionFlags[s.sessionId]?.archivedAt === undefined,
+      ),
+    [sessionsByProject, sessionFlags],
+  );
+
   // statusFor 闭包：从 statusMap 取，O(1)。给每个 SessionTree 共享同一个 closure。
   // reviewer MED-1: useCallback 让 reference 稳定跟 statusMap 走，避免 statusMap 没变时
   // 每次 ProjectTree 渲染都新建函数让下游 SessionTree 误重渲染。
@@ -402,17 +478,23 @@ function ProjectTree({
     (sid: string): SessionStatus => statusMap[sid] ?? 'idle',
     [statusMap],
   );
+  const attentionContext = useMemo<SessionAttentionContext>(
+    () => ({
+      statusFor,
+      isUnread: (sid) => sessionFlags[sid]?.unread === true,
+      currentSessionId,
+    }),
+    [statusFor, sessionFlags, currentSessionId],
+  );
 
-  // F043 review HIGH-1 修：blur=cancel, Enter=commit。原 onBlur 也调 submit 会让
-  // Enter → setRenamingPath(null) → input unmount → blur 触发第二次 submit，并发两条 IPC。
-  // 现在 onBlur 直接 setRenamingPath(null) 不动 IPC；只有 Enter 走 commit。
+  // RenameInput fences Enter + blur so a rename sends exactly one mutation.
   const onRenameCommit = useCallback(
     async (proj: Project, newName: string): Promise<void> => {
       setRenamingPath(null);
       const trimmed = newName.trim();
       if (trimmed.length === 0 || trimmed === proj.name) return; // no-op / unchanged
       if (!window.kodaxSpace) return;
-      const r = await window.kodaxSpace.invoke('project.recent.rename', {
+      const r = await invokeWithTimeout(window.kodaxSpace, 'project.recent.rename', {
         path: proj.path,
         name: trimmed,
       });
@@ -425,90 +507,63 @@ function ProjectTree({
     [refreshProjects, t],
   );
 
-  // ⚠️ 早 return 必须放在所有 hooks 之后 —— 否则首次启动 (projects 空) 提前 return 会跳过
-  //    下面的 onRenameCommit useCallback，项目注入后又执行，hooks 顺序不一致 → React #310 → 白屏。
-  //    这是个反复踩过的坑：新增 hook 一律加在这行之前。
-  if (ordered.length === 0 && archived.length === 0) return null;
-
-  const renderProject = (proj: Project, treatAsCurrent: boolean): JSX.Element => {
-    const projCanon = canonProjectRootBrowser(proj.path);
+  const renderProject = (
+    proj: Project,
+    treatAsCurrent: boolean,
+    sort?: { readonly index: number; readonly drag: DragSort },
+  ): JSX.Element => {
     const defaultExpanded = treatAsCurrent;
     const explicit = proj.path in expandedProjects ? expandedProjects[proj.path] : undefined;
     const isExpanded = explicit !== undefined ? explicit : defaultExpanded;
-    const projSessions = sessionsByProject.get(projCanon) ?? [];
+    const projSessions = projectSessions(proj);
     const sessionLoadState =
       sessionLoadStateByScope[sessionLoadScopeKey(proj.path, currentSurface)] ??
       (window.kodaxSpace ? 'loading' : 'loaded');
     const isInitialSessionLoad = sessionLoadState === 'loading' && projSessions.length === 0;
     const visibleLimit = projectSessionLimits[proj.path] ?? SESSIONS_PER_PROJECT_INITIAL_VISIBLE;
-    const runningCount = projSessions.reduce(
+    // 项目行的汇总只算项目下列出的任务；置顶任务显示在置顶区，不重复算进项目。
+    const listedSessions = projSessions.filter(
+      (s) => sessionFlags[s.sessionId]?.pinnedAt === undefined,
+    );
+    const runningCount = listedSessions.reduce(
       (acc, s) => (statusMap[s.sessionId] === 'running' ? acc + 1 : acc),
       0,
     );
-    const awaitingCount = projSessions.reduce(
-      (acc, s) => (statusMap[s.sessionId] === 'awaiting' ? acc + 1 : acc),
-      0,
-    );
+    // 折叠时项目行汇总"需要你"的 session（待确认 > 出错 > 完成未读），打开后随状态自然消减。
+    const attention = isExpanded
+      ? null
+      : summarizeSessionAttention(
+          listedSessions.map((s) => s.sessionId),
+          attentionContext,
+        );
     const isRenaming = renamingPath === proj.path;
 
-    // v0.1.9 Step 7 — DnD: 项目 row 整行 draggable。archived 项目不参与排序(语义上"已归档"
-    // 用户的 mental model 跟主列表不同),只对 active list 启用。
-    // review HIGH-3: 上下文菜单开着时禁拖 — 用户右键打开菜单后随手 mousedown 可能误触
-    // dragstart,造成菜单 + drag 状态打架。
-    const isArchivedRow = proj.archived === true;
+    // 项目 row 整行可拖排 (指针拖动,见 useDragSort)。重命名中 /
+    // 上下文菜单开着时禁拖,避免和输入框选字、菜单交互打架。
     const isCtxMenuOnRow = projCtxMenu?.project.path === proj.path;
-    const isDragSource = dragSrcCanon === projCanon;
-    const isDragOverTarget = dragOverCanon === projCanon && dragSrcCanon !== null && !isDragSource;
+    const canDrag = sort !== undefined && !isRenaming && !isCtxMenuOnRow;
+    const isDragSource = sort !== undefined && sort.drag.draggingIndex === sort.index;
     return (
-      <div key={proj.path} className={`mb-1 ${isDragSource ? 'opacity-40' : ''}`}>
+      <div
+        key={proj.path}
+        ref={sort?.drag.itemRef(sort.index)}
+        style={sort?.drag.itemStyle(sort.index)}
+        className="mb-1"
+      >
         <div
-          draggable={!isArchivedRow && !isRenaming && !isCtxMenuOnRow}
-          onDragStart={(e) => {
-            if (isArchivedRow) return;
-            setDragSrcCanon(projCanon);
-            e.dataTransfer.effectAllowed = 'move';
-            // 必须 setData 才能在 Firefox / 某些 Linux 上触发 drag (Chrome 不严要求,但写上更稳)
-            try {
-              e.dataTransfer.setData('text/plain', proj.path);
-            } catch {
-              /* fail silently */
-            }
-          }}
-          onDragEnd={() => {
-            setDragSrcCanon(null);
-            setDragOverCanon(null);
-          }}
-          onDragOver={(e) => {
-            if (isArchivedRow || dragSrcCanon === null || dragSrcCanon === projCanon) return;
-            e.preventDefault(); // 允许 drop
-            e.dataTransfer.dropEffect = 'move';
-            if (dragOverCanon !== projCanon) setDragOverCanon(projCanon);
-          }}
-          onDragLeave={(e) => {
-            // review HIGH-1: onDragLeave 也会在 cursor 移入 row 内子元素时触发(button / span 等),
-            // 直接清 dragOverCanon 会让 outline 在 row 内闪烁。只有 cursor 真的离开整个 row
-            // (relatedTarget 不在 row DOM 之内) 时才清。
-            if (dragOverCanon !== projCanon) return;
-            const related = e.relatedTarget as Node | null;
-            if (related && (e.currentTarget as HTMLElement).contains(related)) return;
-            setDragOverCanon(null);
-          }}
-          onDrop={(e) => {
-            if (isArchivedRow) return;
-            e.preventDefault();
-            const src = dragSrcCanon;
-            setDragSrcCanon(null);
-            setDragOverCanon(null);
-            if (!src || src === projCanon) return;
-            reorderProjects(src, projCanon);
+          onPointerDown={(e) => {
+            if (sort === undefined || !canDrag) return;
+            if ((e.target as HTMLElement).closest('[data-drag-ignore]')) return;
+            sort.drag.onHandlePointerDown(sort.index, e);
           }}
           className={`group/projectrow w-full text-xs px-2 py-1 rounded flex items-center gap-1.5 ${
             treatAsCurrent
               ? 'text-fg-primary font-semibold'
               : 'text-fg-secondary hover:bg-hover-bg hover:text-fg-primary'
-          } ${isDragOverTarget ? 'outline outline-1 outline-info/60' : ''}`}
+          } ${isDragSource ? DRAG_SOURCE_ROW_CLASS : ''}`}
           onContextMenu={(e) => {
             e.preventDefault();
+            (e.target as HTMLElement).closest('button')?.focus();
             setProjCtxMenu({ project: proj, x: e.clientX, y: e.clientY });
           }}
           title={proj.path}
@@ -523,23 +578,11 @@ function ProjectTree({
             <Caret open={isExpanded} />
           </button>
           {isRenaming ? (
-            <input
-              type="text"
-              defaultValue={proj.name}
-              autoFocus
-              maxLength={256}
-              className="flex-1 bg-surface-2 border border-border-strong rounded px-1 py-0.5 text-xs text-fg-primary outline-none focus:border-border-strong"
-              onBlur={() => setRenamingPath(null)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  void onRenameCommit(proj, e.currentTarget.value);
-                } else if (e.key === 'Escape') {
-                  e.preventDefault();
-                  setRenamingPath(null);
-                }
-              }}
-              onClick={(e) => e.stopPropagation()}
+            <RenameInput
+              initial={proj.name}
+              ariaLabel={t('menu.project.rename')}
+              onCommit={(value) => void onRenameCommit(proj, value)}
+              onCancel={() => setRenamingPath(null)}
             />
           ) : (
             <button
@@ -551,20 +594,7 @@ function ProjectTree({
               {proj.name}
             </button>
           )}
-          {awaitingCount > 0 && !isRenaming && (
-            <span
-              className="text-warn text-[11px] flex-shrink-0 font-mono inline-flex items-center gap-1"
-              aria-label={t('sidebar.awaitingCountAria', { count: awaitingCount })}
-              title={t('sidebar.awaitingCountTitle', { count: awaitingCount })}
-            >
-              <SessionAwaitingIndicator
-                mini
-                decorative
-                label={t('sidebar.awaitingCountTitle', { count: awaitingCount })}
-              />
-              {awaitingCount}
-            </span>
-          )}
+          {attention && !isRenaming && <ProjectAttentionBadge summary={attention} />}
           {runningCount > 0 && !isRenaming && (
             <span
               className="text-run text-[11px] flex-shrink-0 font-mono inline-flex items-center gap-1"
@@ -575,7 +605,7 @@ function ProjectTree({
               {runningCount}
             </span>
           )}
-          {isInitialSessionLoad && runningCount === 0 && awaitingCount === 0 && !isRenaming && (
+          {isInitialSessionLoad && runningCount === 0 && !attention?.top && !isRenaming && (
             <span
               className="sidebar-session-load-spinner"
               aria-hidden
@@ -585,6 +615,7 @@ function ProjectTree({
           {/* F132: Codex-aligned project actions — menu first, then new task. */}
           {!isRenaming && (
             <span
+              data-drag-ignore
               className={`flex shrink-0 items-center gap-0.5 transition-opacity ${
                 treatAsCurrent
                   ? 'opacity-100'
@@ -648,7 +679,7 @@ function ProjectTree({
                 sessions={projSessions}
                 currentSessionId={currentSessionId}
                 onSelect={onSelect}
-                projectRootOverride={proj.path}
+                scope={{ projectRoot: proj.path }}
                 statusFor={statusFor}
                 maxVisible={visibleLimit}
                 initialVisible={SESSIONS_PER_PROJECT_INITIAL_VISIBLE}
@@ -664,47 +695,38 @@ function ProjectTree({
     );
   };
 
-  return (
-    // review HIGH-2: 包一个 wrapper 让 onDragLeave / onDragEnd 兜底 — 用户拖出 sidebar
-    // 整个 area 后 (浏览器有时不会发 row 的 onDragLeave),outline 不会被永久 stuck。
-    <div
-      onDragLeave={(e) => {
-        const related = e.relatedTarget as Node | null;
-        // related 不在 wrapper 内 = 拖出本 list
-        if (related && (e.currentTarget as HTMLElement).contains(related)) return;
-        if (dragOverCanon !== null) setDragOverCanon(null);
-      }}
-      onDragEnd={() => {
-        // 浏览器有时只在 source 上发 onDragEnd,有时在 document 上 — wrapper 多挂一道,
-        // 兜底清掉拖动状态。
-        if (dragSrcCanon !== null) setDragSrcCanon(null);
-        if (dragOverCanon !== null) setDragOverCanon(null);
-      }}
-    >
-      {ordered.map((proj) => {
-        const projCanon = canonProjectRootBrowser(proj.path);
-        const isCurrent = currentProjectPath
-          ? projCanon === canonProjectRootBrowser(currentProjectPath)
-          : false;
-        return renderProject(proj, isCurrent);
-      })}
+  const isCurrentProject = (proj: Project): boolean =>
+    currentProjectPath !== null &&
+    canonProjectRootBrowser(proj.path) === canonProjectRootBrowser(currentProjectPath);
 
-      {archived.length > 0 && (
-        <div className="mt-3 pt-2 border-t border-border-default/40">
-          <button
-            type="button"
-            onClick={() => setArchivedExpanded(!archivedExpanded)}
-            className="w-full text-left text-[11px] uppercase tracking-wider text-fg-muted hover:text-fg-secondary px-2 py-1 flex items-center gap-1.5"
-            aria-expanded={archivedExpanded}
-          >
-            <Caret open={archivedExpanded} />
-            {t('sidebar.archived')} ({archived.length})
-          </button>
-          {archivedExpanded && (
-            <div className="opacity-60">{archived.map((proj) => renderProject(proj, false))}</div>
-          )}
-        </div>
-      )}
+  return (
+    <div>
+      <PinnedArea
+        key={currentSurface}
+        sessions={sessions}
+        loadedIds={loadedIds}
+        statusMap={statusMap}
+        currentSessionId={currentSessionId}
+        onSelect={onSelect}
+        projects={
+          pinnedProjects.length === 0 ? null : (
+            <div
+              data-testid="sidebar-pinned-projects"
+              onClickCapture={pinnedDragSort.onClickCapture}
+            >
+              {pinnedProjects.map((proj, index) =>
+                renderProject(proj, isCurrentProject(proj), { index, drag: pinnedDragSort }),
+              )}
+            </div>
+          )
+        }
+      />
+      {header}
+      <div onClickCapture={dragSort.onClickCapture}>
+        {ordered.map((proj, index) =>
+          renderProject(proj, isCurrentProject(proj), { index, drag: dragSort }),
+        )}
+      </div>
 
       {projCtxMenu && (
         <ProjectContextMenu
@@ -712,12 +734,13 @@ function ProjectTree({
           x={projCtxMenu.x}
           y={projCtxMenu.y}
           onClose={() => setProjCtxMenu(null)}
-          onPinProject={() => {
-            const first = ordered[0];
-            if (!first) return;
-            reorderProjects(
-              canonProjectRootBrowser(projCtxMenu.project.path),
-              canonProjectRootBrowser(first.path),
+          onTogglePin={() => {
+            const target = canonProjectRootBrowser(projCtxMenu.project.path);
+            // 新置顶的放在置顶区最上；取消置顶回到主列表原位（order 未动）。
+            setPinned(
+              pinnedPaths.includes(target)
+                ? pinnedPaths.filter((p) => p !== target)
+                : [target, ...pinnedPaths],
             );
           }}
           onStartRename={() => {
@@ -734,10 +757,9 @@ function ProjectTree({
           projectName={pickerProject.name}
           projectPath={pickerProject.path}
           surface={currentSurface}
-          // 把本项目所有 session 按 lastActivityAt desc 排好传进去
-          sessions={(sessionsByProject.get(canonProjectRootBrowser(pickerProject.path)) ?? [])
-            .slice()
-            .sort((a, b) => b.lastActivityAt - a.lastActivityAt)}
+          sessions={projectSessions(pickerProject)}
+          includeArchived={pickerProject.archived === true}
+          statusFor={statusFor}
           currentSessionId={currentSessionId}
           onSelect={(sid) => {
             useAppStore.getState().setCurrentProject(pickerProject.path);
@@ -783,9 +805,11 @@ interface SessionTreeProps {
   readonly sessions: readonly SessionMeta[];
   readonly currentSessionId: string | null;
   readonly onSelect: (sessionId: string) => void;
-  /** F040: 多项目模式时由 ProjectTree 传该项目路径，覆盖 filter.projectScope 行为，
-   *  让每个 SessionTree 严格只渲染自己项目的 session。缺省走原来的 projectScope filter。 */
-  readonly projectRootOverride?: string;
+  /**
+   * F040: 项目树只渲染该项目未置顶的 session；F149 'pinned' = 置顶区，只渲染置顶的。
+   * 归档与否由调用方先筛好（已归档的在设置「已归档」页，不进侧栏）。
+   */
+  readonly scope: { readonly projectRoot: string } | 'pinned';
   /** F040: 每行末尾的状态点。idle 不渲染（避免噪音）；缺省整个 sidebar 都不显示状态。 */
   readonly statusFor?: (sessionId: string) => SessionStatus;
   /** 默认显示上限。超过 cap 时下方渲染展开/全部/折叠动作；undefined = 不 cap (legacy). */
@@ -797,11 +821,24 @@ interface SessionTreeProps {
   readonly onCollapseVisible?: () => void;
 }
 
-// v0.1.5: canonProjectRootBrowser 替换为 schema 包共享 util（F040/F041 review MED-3）。
-// 旧实现跟 main 侧 normalize 算法略有差异 (Windows UNC / 多重分隔符) → 现在两边走同一函数。
-const IS_WIN = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
-function canonProjectRootBrowser(p: string): string {
-  return canonProjectRoot(p, IS_WIN);
+/** 项目主列表显示的项目（已归档的在设置「已归档」页，置顶的进置顶区）。 */
+function isMainListProject(p: Project): boolean {
+  return p.archived !== true && p.pinnedIndex === undefined;
+}
+
+/** F149: 置顶区的项目，按置顶区顺序。 */
+function pinnedProjectList(projects: readonly Project[]): Project[] {
+  return projects
+    .filter((p) => p.archived !== true && p.pinnedIndex !== undefined)
+    .sort((a, b) => (a.pinnedIndex ?? 0) - (b.pinnedIndex ?? 0));
+}
+
+/** F149: 按新的置顶列表 (canon 路径) 重写每个项目的 pinnedIndex（乐观更新用）。 */
+function withPinnedIndex(projects: readonly Project[], pinned: readonly string[]): Project[] {
+  return projects.map(({ pinnedIndex: _old, ...p }) => {
+    const index = pinned.indexOf(canonProjectRootBrowser(p.path));
+    return index < 0 ? p : { ...p, pinnedIndex: index };
+  });
 }
 
 // 项目下默认显示 5 个最近 session；每次轻量展开 5 个，最多内联 20 个。
@@ -810,11 +847,76 @@ const SESSIONS_PER_PROJECT_INITIAL_VISIBLE = 5;
 const SESSIONS_PER_PROJECT_STEP = 5;
 const SESSIONS_PER_PROJECT_INLINE_MAX = 20;
 
+/**
+ * F149: 置顶区——"置顶"标题下，先是当前工作面的置顶任务（最近置顶的在最上，不受项目加载窗口
+ * 与项目展开状态影响），再是置顶项目。两者都没有时整段不渲染。
+ * 窗口外的置顶任务按 id 补齐；点开时先切到它的项目（同 "+N more"）。
+ */
+function PinnedArea({
+  sessions,
+  loadedIds,
+  statusMap,
+  currentSessionId,
+  onSelect,
+  projects,
+}: {
+  readonly sessions: readonly SessionMeta[];
+  readonly loadedIds: readonly string[];
+  readonly statusMap: Readonly<Record<string, SessionStatus>>;
+  readonly currentSessionId: string | null;
+  readonly onSelect: (sessionId: string) => void;
+  /** 置顶项目行；null = 没有置顶项目。 */
+  readonly projects: ReactNode;
+}): JSX.Element | null {
+  const { t } = useI18n();
+  const currentSurface = useSurfaceStore((s) => s.currentSurface);
+  const sessionFlags = useAppStore((s) => s.sessionFlags);
+  const pinnedIds = useMemo(
+    () => Object.keys(sessionFlags).filter((id) => sessionFlags[id]?.pinnedAt !== undefined),
+    [sessionFlags],
+  );
+  const loaded = useMemo(() => new Set(loadedIds), [loadedIds]);
+  const fetched = useSessionsOutsideWindow(pinnedIds, loaded, currentSurface);
+  const outside = useMemo(() => fetched.filter((s) => !loaded.has(s.sessionId)), [fetched, loaded]);
+  const candidates = useMemo(() => [...sessions, ...outside], [sessions, outside]);
+  const outsideIds = useMemo(() => outside.map((s) => s.sessionId), [outside]);
+  const outsideStatus = useSessionStatusMap(outsideIds);
+  const statusFor = useCallback(
+    (sid: string): SessionStatus => statusMap[sid] ?? outsideStatus[sid] ?? 'idle',
+    [statusMap, outsideStatus],
+  );
+  const hasTasks = candidates.some((s) => sessionFlags[s.sessionId]?.pinnedAt !== undefined);
+  if (!hasTasks && projects === null) return null;
+  return (
+    <section data-testid="sidebar-pinned-area" aria-label={t('sidebar.pinned')}>
+      <div className={SIDEBAR_SECTION_HEADING_CLASS}>
+        <span>{t('sidebar.pinned')}</span>
+      </div>
+      {hasTasks && (
+        <div data-testid="sidebar-pinned-tasks">
+          <SessionTree
+            sessions={candidates}
+            currentSessionId={currentSessionId}
+            onSelect={(sessionId) => {
+              const target = outside.find((s) => s.sessionId === sessionId);
+              if (target) useAppStore.getState().setCurrentProject(target.projectRoot);
+              onSelect(sessionId);
+            }}
+            scope="pinned"
+            statusFor={statusFor}
+          />
+        </div>
+      )}
+      {projects}
+    </section>
+  );
+}
+
 function SessionTree({
   sessions,
   currentSessionId,
   onSelect,
-  projectRootOverride,
+  scope,
   statusFor,
   maxVisible,
   initialVisible,
@@ -825,58 +927,43 @@ function SessionTree({
 }: SessionTreeProps): JSX.Element {
   const { t } = useI18n();
   const sessionFlags = useAppStore((s) => s.sessionFlags);
-  const filter = useAppStore((s) => s.recentsFilter);
-  const currentProjectPath = useAppStore((s) => s.currentProjectPath);
 
-  // 应用 filter：status / lastActivity / projectScope
-  // F040：projectRootOverride 设了的话 projectScope filter 被替换为强等于该路径，
-  //       让 ProjectTree 多项目模式下每个 SessionTree 严格只渲染自己项目的 session。
+  // 每个 SessionTree 只渲染自己项目的 session。
+  // F149: 置顶任务只在置顶区出现。scope 对象每次渲染新建，memo 只依赖它的项目路径。
+  const scopeRoot = scope === 'pinned' ? null : scope.projectRoot;
   const visible = useMemo(() => {
-    const now = Date.now();
-    const cutoff =
-      filter.lastActivity === 'today'
-        ? now - 24 * 3600 * 1000
-        : filter.lastActivity === '7d'
-          ? now - 7 * 24 * 3600 * 1000
-          : filter.lastActivity === '30d'
-            ? now - 30 * 24 * 3600 * 1000
-            : 0;
-    const overrideCanon = projectRootOverride ? canonProjectRootBrowser(projectRootOverride) : null;
-    const curCanon = currentProjectPath ? canonProjectRootBrowser(currentProjectPath) : null;
-    return sessions.filter((s) => {
-      const f = sessionFlags[s.sessionId];
-      if (filter.status === 'active' && f?.archived) return false;
-      if (filter.status === 'archived' && !f?.archived) return false;
-      if (overrideCanon !== null) {
-        if (canonProjectRootBrowser(s.projectRoot) !== overrideCanon) return false;
-      } else if (filter.projectScope === 'current' && curCanon) {
-        if (canonProjectRootBrowser(s.projectRoot) !== curCanon) return false;
-      }
-      if (cutoff > 0 && s.lastActivityAt < cutoff) return false;
-      return true;
-    });
-  }, [sessions, sessionFlags, filter, currentProjectPath, projectRootOverride]);
+    const projectCanon = scopeRoot === null ? null : canonProjectRootBrowser(scopeRoot);
+    const inScope = (s: SessionMeta): boolean =>
+      (sessionFlags[s.sessionId]?.pinnedAt !== undefined) === (projectCanon === null) &&
+      (projectCanon === null || canonProjectRootBrowser(s.projectRoot) === projectCanon);
+    return sessions.filter(inScope);
+  }, [sessions, sessionFlags, scopeRoot]);
 
-  // 排序：pinned 顶部 + sortBy 选项决定二级排序
-  const rendered = useMemo(() => {
-    const tree = buildSessionTreeOrder(visible, (id) => Boolean(sessionFlags[id]?.pinned));
-    if (filter.sortBy === 'recency') return tree;
-    // 对 flat tree 二次排序（树形结构下 alphabetical/created 仅排 root；children 保 DFS 序）
-    return tree.slice().sort((a, b) => {
-      if (a.depth !== b.depth) return a.depth - b.depth;
-      if (filter.sortBy === 'alphabetical') {
-        return (a.session.title ?? '').localeCompare(b.session.title ?? '');
-      }
-      // created
-      return b.session.createdAt - a.session.createdAt;
-    });
-  }, [visible, sessionFlags, filter.sortBy]);
+  const rendered = useMemo(
+    () =>
+      scopeRoot === null
+        ? sortPinnedSessions(visible, (id) => sessionFlags[id]?.pinnedAt)
+        : sortProjectSessions(visible, statusFor),
+    [visible, statusFor, scopeRoot, sessionFlags],
+  );
   // 右键菜单状态：哪个 session + 屏幕坐标
   const [ctxMenu, setCtxMenu] = useState<{ session: SessionMeta; x: number; y: number } | null>(
     null,
   );
   // 内联 rename：哪个 session 正在编辑（点 Rename / 双击触发）
   const [renamingSessionId, setRenamingSessionId] = useState<string | null>(null);
+
+  const attentionOf = useCallback(
+    (session: SessionMeta) =>
+      statusFor === undefined
+        ? null
+        : sessionAttentionKind({
+            status: statusFor(session.sessionId),
+            unread: sessionFlags[session.sessionId]?.unread === true,
+            isCurrent: session.sessionId === currentSessionId,
+          }),
+    [statusFor, sessionFlags, currentSessionId],
+  );
 
   // cap visible 行数。当前 Session 优先，其次是正在等待用户处理的 Session，避免关键交互
   // 被默认展示上限藏住；其余行仍保持原有顺序。
@@ -885,11 +972,19 @@ function SessionTree({
     return prioritizeAttentionItems(rendered, {
       maxVisible,
       currentId: currentSessionId,
-      getId: (node) => node.session.sessionId,
-      isAwaiting: (node) => statusFor?.(node.session.sessionId) === 'awaiting',
+      getId: (session) => session.sessionId,
+      needsAttention: (session) => attentionOf(session) !== null,
     });
-  }, [rendered, maxVisible, currentSessionId, statusFor]);
+  }, [rendered, maxVisible, currentSessionId, attentionOf]);
   const overflowCount = maxVisible !== undefined ? rendered.length - cappedRendered.length : 0;
+  // 需要你的任务多过首屏行数时，收起的那部分汇总在「展开显示 / 显示全部」旁边。
+  const hiddenAttention = useMemo(() => {
+    if (overflowCount === 0) return null;
+    const shown = new Set(cappedRendered.map((s) => s.sessionId));
+    return summarizeAttention(
+      rendered.filter((s) => !shown.has(s.sessionId)).map((s) => attentionOf(s)),
+    );
+  }, [overflowCount, cappedRendered, rendered, attentionOf]);
   const effectiveInitialVisible = initialVisible ?? maxVisible ?? rendered.length;
   const effectiveMaxInlineVisible = maxInlineVisible ?? maxVisible ?? rendered.length;
   const canExpandInline =
@@ -911,11 +1006,10 @@ function SessionTree({
 
   return (
     <>
-      {cappedRendered.map(({ session, depth }) => (
+      {cappedRendered.map((session) => (
         <SessionRow
           key={session.sessionId}
           session={session}
-          depth={depth}
           isSelected={session.sessionId === currentSessionId}
           flags={sessionFlags[session.sessionId]}
           isRenaming={renamingSessionId === session.sessionId}
@@ -949,6 +1043,7 @@ function SessionTree({
               {t('sidebar.showAll')}
             </button>
           )}
+          {hiddenAttention && <ProjectAttentionBadge summary={hiddenAttention} />}
           {canCollapse && (
             <button
               type="button"
@@ -977,54 +1072,8 @@ function SessionTree({
   );
 }
 
-interface SessionTreeNode {
-  readonly session: SessionMeta;
-  readonly depth: number;
-}
-
-/** DFS pre-order，root 按 (pinned 优先) → lastActivityAt 倒序；children 同样倒序。 */
-export function buildSessionTreeOrder(
-  sessions: readonly SessionMeta[],
-  isPinned: (sessionId: string) => boolean = () => false,
-): readonly SessionTreeNode[] {
-  const byId = new Map<string, SessionMeta>(sessions.map((s) => [s.sessionId, s]));
-  const childrenByParent = new Map<string, SessionMeta[]>();
-  const roots: SessionMeta[] = [];
-  for (const s of sessions) {
-    if (s.parentSessionId !== undefined && byId.has(s.parentSessionId)) {
-      const bucket = childrenByParent.get(s.parentSessionId) ?? [];
-      bucket.push(s);
-      childrenByParent.set(s.parentSessionId, bucket);
-    } else {
-      roots.push(s);
-    }
-  }
-  // pinned 在前，其后按 lastActivityAt 倒序
-  const orderFn = (a: SessionMeta, b: SessionMeta): number => {
-    const pa = isPinned(a.sessionId) ? 1 : 0;
-    const pb = isPinned(b.sessionId) ? 1 : 0;
-    if (pa !== pb) return pb - pa;
-    return b.lastActivityAt - a.lastActivityAt;
-  };
-  roots.sort(orderFn);
-  for (const list of childrenByParent.values()) list.sort(orderFn);
-
-  const out: SessionTreeNode[] = [];
-  const visited = new Set<string>();
-  function walk(s: SessionMeta, depth: number): void {
-    if (visited.has(s.sessionId)) return; // cycle guard
-    visited.add(s.sessionId);
-    out.push({ session: s, depth });
-    const kids = childrenByParent.get(s.sessionId) ?? [];
-    for (const c of kids) walk(c, depth + 1);
-  }
-  for (const r of roots) walk(r, 0);
-  return out;
-}
-
 function SessionRow({
   session,
-  depth,
   isSelected,
   flags,
   isRenaming,
@@ -1035,9 +1084,8 @@ function SessionRow({
   onCancelRename,
 }: {
   session: SessionMeta;
-  depth: number;
   isSelected: boolean;
-  flags: { pinned?: boolean; archived?: boolean; unread?: boolean } | undefined;
+  flags: { pinnedAt?: number; archivedAt?: number; unread?: boolean } | undefined;
   isRenaming: boolean;
   /** F040: per-session 状态点。'idle' 不渲染。 */
   status?: SessionStatus;
@@ -1052,8 +1100,7 @@ function SessionRow({
   // 两者由 lib/deleteSession.ts 流程驱动。
   const deleting = useAppStore((s) => s.deletingSessionIds.has(session.sessionId));
   const removing = useAppStore((s) => s.removingSessionIds.has(session.sessionId));
-  const indent = Math.min(depth, 4); // 不无限缩进；4 层就够
-  const padLeft = `${1.6 + indent * 0.9}rem`;
+  const padLeft = '1.6rem';
   const timeLabel = formatSidebarTime(session.lastActivityAt, effectiveLocale);
   const runtimeFallbackLabel =
     session.runtimeMetadataSource === 'current-default-fallback'
@@ -1077,13 +1124,14 @@ function SessionRow({
       sessionId: session.sessionId,
       title: trimmed,
     });
-    if (r.ok) upsertSession({ ...session, title: trimmed });
+    if (r.ok && r.data.ok) upsertSession({ ...session, title: trimmed });
+    else pushToast(t('sidebar.renameFailed'), 'error');
   }
 
   if (isRenaming) {
     return (
       <div
-        className="grid min-h-[1.625rem] grid-cols-[minmax(0,1fr)] items-center rounded px-2 py-1 text-xs bg-surface-3 text-fg-primary"
+        className="group/sessionrow grid min-h-[1.625rem] grid-cols-[minmax(0,1fr)] items-center rounded px-2 py-1 text-xs bg-surface-3 text-fg-primary"
         style={{ paddingLeft: padLeft }}
       >
         <RenameInput
@@ -1103,7 +1151,7 @@ function SessionRow({
         removing ? 'grid-rows-[0fr] opacity-0' : 'grid-rows-[1fr]'
       }`}
     >
-      <div className="min-h-0 overflow-hidden">
+      <div className="group/sessionitem relative min-h-0 overflow-hidden">
         <button
           type="button"
           data-testid="sidebar-session-row"
@@ -1114,21 +1162,35 @@ function SessionRow({
           onDoubleClick={onStartRename}
           onContextMenu={(e) => {
             e.preventDefault();
+            e.currentTarget.focus();
             onContextMenu(e.clientX, e.clientY);
           }}
           aria-busy={deleting}
+          aria-current={isSelected ? 'page' : undefined}
           className={`group/sessionrow w-full min-w-0 text-left text-xs px-2 py-1 rounded grid grid-cols-[minmax(0,1fr)_4.25rem] items-center gap-2 min-h-[1.625rem] transition-opacity duration-150 ${
-            deleting ? 'opacity-40 pointer-events-none' : ''
+            deleting
+              ? 'opacity-40 pointer-events-none'
+              : flags?.archivedAt !== undefined
+                ? 'opacity-60'
+                : ''
           } ${
             isSelected
               ? 'bg-surface-3 text-fg-primary'
               : 'text-fg-secondary hover:bg-hover-bg hover:text-fg-primary'
           }`}
           style={{ paddingLeft: padLeft }}
-          title={`${session.title ?? session.sessionId} - ${timeLabel}${statusLabel ? ` - ${statusLabel}` : ''}${runtimeFallbackLabel ? ` - ${runtimeFallbackLabel}` : ''} (${t('sidebar.session.renameHint')})`}
+          title={`${session.title?.trim() || t('sidebar.session.untitled')} - ${timeLabel}${statusLabel ? ` - ${statusLabel}` : ''}${runtimeFallbackLabel ? ` - ${runtimeFallbackLabel}` : ''} (${t('sidebar.session.renameHint')})`}
         >
-          <span className="min-w-0 truncate">{session.title ?? t('sidebar.session.untitled')}</span>
-          <span className="flex min-w-0 items-center justify-end gap-1.5 text-[11px] text-fg-muted">
+          <span className="min-w-0 truncate">
+            {session.title?.trim() || t('sidebar.session.untitled')}
+          </span>
+          <span
+            className={`sidebar-session-meta flex min-w-0 items-center justify-end gap-1.5 text-xs text-fg-muted ${
+              deleting
+                ? ''
+                : 'group-hover/sessionitem:invisible group-focus-within/sessionitem:invisible'
+            }`}
+          >
             {deleting ? (
               <span
                 className="sidebar-status-spinner sidebar-status-spinner--mini"
@@ -1160,7 +1222,7 @@ function SessionRow({
                     title={statusLabel ?? undefined}
                   />
                 )}
-                {flags?.pinned && (
+                {flags?.pinnedAt !== undefined && (
                   <span aria-label={t('sidebar.status.pinned')} title={t('sidebar.status.pinned')}>
                     <Pin className="h-3 w-3 text-fg-muted" strokeWidth={1.9} aria-hidden />
                   </span>
@@ -1170,8 +1232,120 @@ function SessionRow({
             )}
           </span>
         </button>
+        {!deleting && <SessionRowActions session={session} flags={flags} />}
       </div>
     </div>
+  );
+}
+
+/** F149: 任务行悬停按钮——置顶 / 归档；已归档的是取消归档 / 删除（先确认）。不切换当前任务。 */
+function SessionRowActions({
+  session,
+  flags,
+}: {
+  session: SessionMeta;
+  flags: { pinnedAt?: number; archivedAt?: number } | undefined;
+}): JSX.Element {
+  const { t } = useI18n();
+  const title = session.title?.trim() || t('sidebar.session.untitled');
+  const archived = flags?.archivedAt !== undefined;
+  const pinned = flags?.pinnedAt !== undefined;
+  const toggle = (flag: 'pinned' | 'archived'): void => {
+    void toggleSessionFlagPersisted(session.sessionId, flag, t('sidebar.sessionFlagSaveFailed'));
+  };
+  const hoverClass =
+    'absolute inset-y-0 right-1 opacity-0 group-hover/sessionitem:opacity-100 group-focus-within/sessionitem:opacity-100';
+  if (archived) {
+    return (
+      <ArchivedItemActions
+        name={title}
+        unarchiveLabel={t('menu.session.unarchive')}
+        deleteLabel={t('menu.session.delete')}
+        onUnarchive={() => toggle('archived')}
+        onDelete={() => void confirmDeleteSession(session.sessionId, title, t)}
+        className={hoverClass}
+      />
+    );
+  }
+  const archiveLabel = t('menu.session.archive');
+  const pinLabel = pinned ? t('menu.session.unpin') : t('menu.session.pin');
+  return (
+    <div className={`${hoverClass} flex items-center gap-0.5`}>
+      <button
+        type="button"
+        className={ROW_ACTION_BUTTON_CLASS}
+        aria-label={`${pinLabel}: ${title}`}
+        title={pinLabel}
+        onClick={() => toggle('pinned')}
+      >
+        {pinned ? (
+          <PinOff className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+        ) : (
+          <Pin className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+        )}
+      </button>
+      <button
+        type="button"
+        className={ROW_ACTION_BUTTON_CLASS}
+        aria-label={`${archiveLabel}: ${title}`}
+        title={archiveLabel}
+        onClick={() => toggle('archived')}
+      >
+        <Archive className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+      </button>
+    </div>
+  );
+}
+
+const ROW_ACTION_BUTTON_CLASS =
+  'inline-flex h-6 w-6 items-center justify-center rounded-md text-fg-muted hover:bg-hover-bg hover:text-fg-primary';
+
+/**
+ * F149: 已归档任务的悬停按钮——取消归档 + 删除（只剩旧数据里"置顶且已归档"的任务会出现在侧栏）。
+ * 删除常驻红色垃圾桶，点击后先弹确认，避免误删。
+ */
+function ArchivedItemActions({
+  name,
+  unarchiveLabel,
+  deleteLabel,
+  onUnarchive,
+  onDelete,
+  className,
+}: {
+  readonly name: string;
+  readonly unarchiveLabel: string;
+  readonly deleteLabel: string;
+  readonly onUnarchive: () => void;
+  readonly onDelete: () => void;
+  readonly className: string;
+}): JSX.Element {
+  return (
+    <span data-drag-ignore className={`flex shrink-0 items-center gap-0.5 ${className}`}>
+      <button
+        type="button"
+        className={ROW_ACTION_BUTTON_CLASS}
+        aria-label={`${unarchiveLabel}: ${name}`}
+        title={unarchiveLabel}
+        onClick={(e) => {
+          e.stopPropagation();
+          onUnarchive();
+        }}
+      >
+        <ArchiveRestore className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+      </button>
+      <button
+        type="button"
+        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-danger hover:bg-danger/10"
+        aria-label={`${deleteLabel}: ${name}`}
+        title={deleteLabel}
+        onClick={(e) => {
+          e.stopPropagation();
+          onDelete();
+        }}
+      >
+        <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+      </button>
+    </span>
   );
 }
 
@@ -1193,18 +1367,26 @@ function formatSidebarTime(timestamp: number, locale: SupportedLocaleT): string 
   return isZh ? `${yr} 年` : `${yr}y`;
 }
 
-/** Inline rename input — Enter 提交、Esc / blur 取消（避免静默改名误操作） */
+/** Inline rename input — Enter / blur save; Escape cancels. */
 function RenameInput({
   initial,
+  ariaLabel,
   onCommit,
   onCancel,
 }: {
   initial: string;
+  ariaLabel?: string;
   onCommit: (value: string) => void;
   onCancel: () => void;
 }): JSX.Element {
   const { t } = useI18n();
   const [value, setValue] = useState(initial);
+  const finished = useRef(false);
+  const commit = (): void => {
+    if (finished.current) return;
+    finished.current = true;
+    onCommit(value);
+  };
   return (
     <input
       type="text"
@@ -1212,20 +1394,22 @@ function RenameInput({
       autoFocus
       onChange={(e) => setValue(e.target.value)}
       onKeyDown={(e) => {
+        if (e.nativeEvent.isComposing) return;
         if (e.key === 'Enter') {
           e.preventDefault();
-          onCommit(value);
+          commit();
         } else if (e.key === 'Escape') {
           e.preventDefault();
+          finished.current = true;
           onCancel();
         }
       }}
-      onBlur={onCancel}
+      onBlur={commit}
       onFocus={(e) => e.currentTarget.select()}
       className="flex-1 bg-transparent text-fg-primary text-xs outline-none border-b border-border-strong focus:border-warn px-0.5 -mx-0.5"
       placeholder={t('sidebar.session.renamePlaceholder')}
       maxLength={256}
-      aria-label={t('sidebar.session.renameAria')}
+      aria-label={ariaLabel ?? t('sidebar.session.renameAria')}
     />
   );
 }
@@ -1331,7 +1515,7 @@ function RunningPeersPanel(): JSX.Element | null {
           >
             <Monitor size={12} aria-hidden className="flex-shrink-0 text-fg-faint" />
             <span className="truncate flex-1">{cwdName}</span>
-            <span className="text-[9px] text-fg-muted font-mono flex-shrink-0">{ageLabel}</span>
+            <span className="text-[11px] text-fg-muted font-mono flex-shrink-0">{ageLabel}</span>
           </button>
         );
       })}
@@ -1341,54 +1525,16 @@ function RunningPeersPanel(): JSX.Element | null {
 
 const EMPTY_PEERS: readonly RunningSessionInfoT[] = [];
 
+// 置顶区与 Projects 的标题行。在滚动区内（px-1.5），px-2.5 与原来区外的 px-4 对齐。
+const SIDEBAR_SECTION_HEADING_CLASS =
+  'px-2.5 pt-4 pb-2 text-xs text-fg-muted flex justify-between items-center';
+
 function RecentsHeader(): JSX.Element {
   const { t } = useI18n();
-  const [menuOpen, setMenuOpen] = useState(false);
-  const buttonRef = useRef<HTMLButtonElement | null>(null);
-  const filter = useAppStore((s) => s.recentsFilter);
-  // 显示当前过滤 summary，给用户暗示"我现在看的是哪部分"
-  const filterStatusLabel =
-    filter.status === 'active'
-      ? ''
-      : filter.status === 'archived'
-        ? t('sidebar.filter.status.archived')
-        : t('sidebar.filter.status.all');
-  const filterSortLabel =
-    filter.sortBy === 'alphabetical'
-      ? t('sidebar.filter.sort.alphabetical')
-      : filter.sortBy === 'created'
-        ? t('sidebar.filter.sort.created')
-        : t('sidebar.filter.sort.recency');
-  const summary =
-    filter.status !== 'active' ||
-    filter.lastActivity !== 'all' ||
-    filter.sortBy !== 'recency' ||
-    filter.groupBy !== 'none'
-      ? `${filterStatusLabel ? `${filterStatusLabel} · ` : ''}${filterSortLabel}`
-      : null;
   return (
-    <div className="px-3 pt-3 pb-1 text-[11px] uppercase tracking-wider text-fg-muted flex justify-between items-center flex-shrink-0 relative">
-      {/* F043 v0.1.9: 改为"Projects" — 实际形态就是项目折叠树，原 Recents 概念被
-          ProjectTree 取代；点 ⇅ 仍调过滤菜单（session 级 active/archived/sort 等）。 */}
+    <div className={SIDEBAR_SECTION_HEADING_CLASS}>
+      {/* F043 v0.1.9: "Projects" — 项目折叠树。已归档的任务与项目在设置「已归档」页（F152）。 */}
       <span>{t('sidebar.projects')}</span>
-      <div className="flex items-center gap-2">
-        {summary && <span className="normal-case text-fg-muted text-[9px]">{summary}</span>}
-        <button
-          ref={buttonRef}
-          type="button"
-          onClick={() => setMenuOpen((v) => !v)}
-          className="text-fg-muted hover:text-fg-primary normal-case"
-          aria-label={t('sidebar.filter.aria')}
-          title={t('sidebar.filter.title')}
-        >
-          ⇅
-        </button>
-      </div>
-      <RecentsFilterMenu
-        open={menuOpen}
-        onClose={() => setMenuOpen(false)}
-        anchorEl={buttonRef.current}
-      />
     </div>
   );
 }
@@ -1415,7 +1561,7 @@ function FutureFeaturesDisclosure(): JSX.Element {
           aria-hidden
         />
         <span className="min-w-0 truncate">{t('sidebar.moreFeatures')}</span>
-        <span className="ml-auto shrink-0 rounded border border-border-default px-1.5 py-0.5 text-[9px] leading-none text-fg-muted">
+        <span className="ml-auto shrink-0 rounded border border-border-default px-1.5 py-0.5 text-[11px] leading-none text-fg-muted">
           {t('sidebar.comingSoon')}
         </span>
       </button>

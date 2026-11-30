@@ -6,7 +6,8 @@
 import { BrowserWindow, dialog } from 'electron';
 import { spawn } from 'node:child_process';
 import { promises as fs } from 'node:fs';
-import path from 'node:path';
+import { debuglog } from 'node:util';
+import { canonProjectRoot } from '@kodax-space/space-ipc-schema';
 import { registerChannel } from './register.js';
 import { validateProjectRoot } from './validate.js';
 import {
@@ -16,14 +17,36 @@ import {
   type GitChangeFile,
 } from './project-git-changes.js';
 import { projectStore } from '../projects/store.js';
+import { assertNoGitInstallPrompt } from '../kodax/git-install-prompt.js';
 import { resolveInsideProject, toPosixRelative } from './files-core.js';
+import { projectSearchEntries, rankProjectPaths, walkProjectFiles } from './project-file-walk.js';
 import type { ProjectGitStatsDaily } from '@kodax-space/space-ipc-schema';
 
 export function registerProjectChannels(): void {
   // project.list
   registerChannel('project.list', async () => {
     const projects = await projectStore.list();
-    return { projects };
+    const pinned = await projectStore.pinned();
+    return {
+      projects: projects.map((p) => {
+        const pinnedIndex = pinned.indexOf(canonProjectRoot(p.path, process.platform === 'win32'));
+        return pinnedIndex < 0 ? p : { ...p, pinnedIndex };
+      }),
+      // 空 = projects.json 还没存过顺序（升级前的旧文件），renderer 据此决定是否迁移旧 localStorage 顺序。
+      order: (await projectStore.hasSavedOrder()) ? await projectStore.order() : [],
+    };
+  });
+
+  // project.pinned.set — F149 置顶项目列表（含置顶区顺序）；只影响显示，不碰 allowlist。
+  registerChannel('project.pinned.set', async (input) => {
+    await projectStore.setPinned(input.pinned);
+    return {};
+  });
+
+  // project.order.set — 用户拖排的项目顺序；只影响显示顺序，不碰 allowlist。
+  registerChannel('project.order.set', async (input) => {
+    await projectStore.setOrder(input.order);
+    return {};
   });
 
   // project.openDialog
@@ -493,126 +516,63 @@ export function registerProjectChannels(): void {
   // project.fileSearch — @path autocomplete 后端
   //
   // 实现:
-  //   1) Module-level cache: projectRoot → { ts, paths[] }; 30s TTL。命中直接 filter。
-  //   2) Cache miss: walkProjectFiles 异步遍历, 跳过 IGNORED_DIRS, 上限 50_000 文件。
+  //   1) walkProjectFiles (project-file-walk.ts) 遍历：项目根 .gitignore + 内置依赖/版本库/缓存目录，
+  //      上限 50_000 文件；撞上限时 truncated=true。
+  //   2) Module-level cache: projectRoot → { ts, paths[] }; 30s TTL。
+  //      locate（点击链接定位）时重扫、不套 .gitignore、结果不写 cache。
   //   3) Query substring 大小写不敏感; 排序: 1) basename 命中 2) path 命中 3) 字典序。
+  //   4) includeDirectories (只有 @ 补全用) 额外列文件夹, 以结尾 `/` 标记。
   //
   // 性能: 50k 文件的子串扫 ~5-15ms, popover 体感秒级以下。
   registerChannel('project.fileSearch', async (input) => {
     const projectRoot = await projectStore.assertAllowed(input.projectRoot);
     const limit = input.limit ?? 30;
-    const query = input.query.trim().toLowerCase();
-
-    let paths: readonly string[];
-    const cached = fileSearchCache.get(projectRoot);
+    const cached = input.locate ? undefined : fileSearchCache.get(projectRoot);
+    let listing: FileSearchListing;
     if (cached && Date.now() - cached.ts < FILE_SEARCH_TTL_MS) {
-      paths = cached.paths;
+      listing = cached;
     } else {
-      const raw = await walkProjectFiles(projectRoot, FILE_SEARCH_HARD_CAP).catch(() => []);
-      // 入 cache 前 pre-sort: BFS walk 顺序不是字典序,如果搜索 loop 早退会丢前面应该
-      // 排序到顶的项 (审查 M4)。一次性 sort 50k 字符串 ~10-20ms,缓存命中后零成本。
-      raw.sort();
-      paths = raw;
-      fileSearchCache.set(projectRoot, { ts: Date.now(), paths });
-      // LRU 兜底防 cache 涨爆
-      while (fileSearchCache.size > 16) {
-        const k = fileSearchCache.keys().next().value;
-        if (k === undefined) break;
-        fileSearchCache.delete(k);
+      const walked = await walkProjectFiles(projectRoot, {
+        hardCap: FILE_SEARCH_HARD_CAP,
+        respectGitignore: !input.locate,
+      });
+      // 入 cache 前 pre-sort: 排序结果直接决定同级命中的先后，缓存命中后零成本 (审查 M4)。
+      listing = {
+        ts: Date.now(),
+        files: projectSearchEntries(walked, false),
+        withDirectories: projectSearchEntries(walked, true),
+        capped: walked.capped,
+      };
+      if (!input.locate) {
+        fileSearchCache.set(projectRoot, listing);
+        // LRU 兜底防 cache 涨爆
+        while (fileSearchCache.size > 16) {
+          const k = fileSearchCache.keys().next().value;
+          if (k === undefined) break;
+          fileSearchCache.delete(k);
+        }
       }
     }
-
-    // 空 query → 前 N 个 (alphabetical) 给 user 一个起步清单
-    if (query.length === 0) {
-      const out = paths.slice(0, limit);
-      return { paths: [...out], truncated: paths.length > limit };
-    }
-
-    // 过滤 + 排序: basename 命中优先于 path 命中。paths 已预排序,扫一遍即得到
-    // 字典序的 basenameHits / pathHits。**不早退** — 否则可能漏掉后段优先级更高
-    // 的项 (审查 M4)。50k 字符串扫一遍 ~5-15ms,对 UI 可接受。
-    const basenameHits: string[] = [];
-    const pathHits: string[] = [];
-    for (const p of paths) {
-      const base = p.slice(p.lastIndexOf('/') + 1).toLowerCase();
-      if (base.includes(query)) {
-        basenameHits.push(p);
-      } else if (p.toLowerCase().includes(query)) {
-        pathHits.push(p);
-      }
-    }
-    const merged = [...basenameHits, ...pathHits];
-    const truncated = merged.length > limit;
-    return { paths: merged.slice(0, limit), truncated };
+    const ranked = rankProjectPaths(
+      input.includeDirectories ? listing.withDirectories : listing.files,
+      input.query,
+      limit,
+    );
+    return { paths: ranked.paths, truncated: listing.capped || ranked.truncated };
   });
 }
 
-// ---- project.fileSearch cache + walker ----
+// ---- project.fileSearch cache ----
 
 const FILE_SEARCH_TTL_MS = 30_000;
 const FILE_SEARCH_HARD_CAP = 50_000;
-const fileSearchCache = new Map<string, { ts: number; paths: readonly string[] }>();
-
-// 启发式跳过: 不扫这些目录(performance + 内容不会被 @path 引用)
-const IGNORED_DIRS = new Set<string>([
-  'node_modules',
-  '.git',
-  '.svn',
-  '.hg',
-  '.idea',
-  '.vscode',
-  'dist',
-  'build',
-  'out',
-  'target',
-  '.next',
-  '.nuxt',
-  '.turbo',
-  '.cache',
-  '.parcel-cache',
-  '__pycache__',
-  '.venv',
-  'venv',
-  'coverage',
-  '.coverage',
-  '.pytest_cache',
-]);
-
-/** Walk projectRoot 收集 posix 相对路径,跳过 IGNORED_DIRS。BFS 限上限文件数。 */
-async function walkProjectFiles(root: string, hardCap: number): Promise<string[]> {
-  const results: string[] = [];
-  const queue: string[] = ['']; // 相对路径,空串 = root 本身
-  while (queue.length > 0 && results.length < hardCap) {
-    const rel = queue.shift()!;
-    const absDir = rel === '' ? root : path.join(root, rel);
-    let entries;
-    try {
-      entries = await fs.readdir(absDir, { withFileTypes: true });
-    } catch {
-      continue; // permissions / 不存在 — 静默跳过
-    }
-    for (const ent of entries) {
-      if (results.length >= hardCap) break;
-      const childRel = rel === '' ? ent.name : `${rel}/${ent.name}`;
-      // 显式跳 symlink: 任何 link (无论指 dir / file / 其他) 都不走入,防 cycle (审查 M1)。
-      // node_modules/.bin 内的 symlink 链 + monorepo 跨链都会触发,不 skip 会无限循环。
-      // skip 后用户在 picker 里看不到 link target,但相对于死循环这是可接受 trade-off。
-      if (ent.isSymbolicLink()) continue;
-      if (ent.isDirectory()) {
-        if (IGNORED_DIRS.has(ent.name)) continue;
-        if (ent.name.startsWith('.')) {
-          // 隐藏目录(.something) 多数也跳过,但 .kodax / .github 等用户可能想引用 → 白名单
-          if (ent.name !== '.kodax' && ent.name !== '.github') continue;
-        }
-        queue.push(childRel);
-      } else if (ent.isFile()) {
-        results.push(childRel);
-      }
-      // sockets / FIFO 等其他类型自动 fall-through 不处理
-    }
-  }
-  return results;
-}
+type FileSearchListing = {
+  readonly ts: number;
+  readonly files: readonly string[];
+  readonly withDirectories: readonly string[];
+  readonly capped: boolean;
+};
+const fileSearchCache = new Map<string, FileSearchListing>();
 
 // gitStatus cache (类比 gitStats 但 key 更简单 — 不带 sinceDays)
 type GitStatusOutput = {
@@ -685,6 +645,15 @@ interface GitRunResult {
  *   - 1MB stdout 上限（histogram 365 行 / numstat 大 repo 也够）；超过截断不抛
  */
 async function runGit(cwd: string, args: readonly string[]): Promise<GitRunResult> {
+  try {
+    await assertNoGitInstallPrompt(cwd);
+  } catch (error) {
+    debuglog('kodax:macos-git')(
+      'Background Git preflight failed: %s',
+      error instanceof Error ? error.message : String(error),
+    );
+    return { ok: false, stdout: '' };
+  }
   return new Promise((resolve) => {
     let stdout = '';
     let truncated = false;

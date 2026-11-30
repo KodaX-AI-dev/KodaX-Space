@@ -1,17 +1,17 @@
 {
   "schemaVersion": 1,
-  "sourcesSha256": "b286135f1126b97b516067b116947318caa254f4434ec2e7810681df6af29008",
+  "sourcesSha256": "330f19f3a235f6ce5f1234f09b10531ffbe3ceff9b4e1cc9761071d453ac4935",
   "skills": [
     {
       "name": "feishu-office-suite",
       "sourcePath": "first-party-skills/feishu-office-suite",
-      "revision": "first-party:cbcd8adfd3444903b2c348e0cb63c01e56b28da4ae16d10810fd3eb48e99ad88",
+      "revision": "first-party:c0843f76af07af7289ae8a8690d4bc9f4dcf61b0c251048fb26c8657d1b0c6cc",
       "patches": [],
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 3576,
-          "sha256": "11170c9b63fd81b565d7cabf51bf5785ccd3ae23e86c74a75a416d55abccc469"
+          "bytes": 3823,
+          "sha256": "1622b3574305eafeb7447c5228a336771ee4f11630afb15e05db31a9273dc516"
         }
       ]
     },
@@ -19,7 +19,12 @@
       "name": "frontend-slides",
       "repository": "https://github.com/zarazhangrui/frontend-slides.git",
       "revision": "9906a34d640d2111f724544cbc50f7f130569ae1",
-      "patches": [],
+      "patches": [
+        {
+          "path": "builtin-skill-patches/frontend-slides-space-adaptation.patch",
+          "sha256": "cfecb74ada260be15ed459f87b4f6e6bcd95f5c9556b60a2ef61b75b09108c1e"
+        }
+      ],
       "files": [
         {
           "path": "animation-patterns.md",
@@ -408,8 +413,8 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 28187,
-          "sha256": "832994fe1dfcce2aa7ceca9a1b7b708eca94becef242713999855f4e946cf4d5"
+          "bytes": 3686,
+          "sha256": "0b0af9284ca7bd25f056d0a08ca8f31ffe041164c6c00a1ba3ba07d3a6ffe0d4"
         },
         {
           "path": "STYLE_PRESETS.md",
@@ -420,927 +425,6 @@
           "path": "viewport-base.css",
           "bytes": 2742,
           "sha256": "7424eb3fca809d85eedb3019a7b5bff571dc553c7b73b02120d068e12b2a6a03"
-        }
-      ]
-    },
-    {
-      "name": "huashu-design",
-      "repository": "https://github.com/alchaincyf/huashu-design.git",
-      "revision": "c9b06710b057a45fe6165e52aa8690f55182ea13",
-      "patches": [
-        {
-          "path": "builtin-skill-patches/huashu-design-no-watermark.patch",
-          "sha256": "f26b61da6de43a8a461275e2156fc3d23391268152d58fca829a46aab8f1d257"
-        },
-        {
-          "path": "builtin-skill-patches/huashu-design-builtin-portability.patch",
-          "sha256": "a57cf73c168965b4c80777295b3f4217319476ebec8511ff1d4d389a4953fcee"
-        },
-        {
-          "path": "builtin-skill-patches/huashu-design-remove-promotional-signatures.patch",
-          "sha256": "e06b08a869d230801172c9777fc938bf2f09ebb328c79a20ebd671e4bc43691f"
-        }
-      ],
-      "files": [
-        {
-          "path": ".env.example",
-          "bytes": 280,
-          "sha256": "5aee74d6cbd16f727e5fcd82927b8428c51474920a2d5aa16f3590dbabadea62"
-        },
-        {
-          "path": "assets/android_frame.jsx",
-          "bytes": 4506,
-          "sha256": "8c1c951518e5f0d39c07212d0bb9e8f1b5363b4ad4d1f903dca26d6a485e08bf"
-        },
-        {
-          "path": "assets/animations.jsx",
-          "bytes": 10528,
-          "sha256": "5cbb50b6d0c78af36678d13e47df363aec6c6e7d011131f503c1f99d45158b9d"
-        },
-        {
-          "path": "assets/banner.svg",
-          "bytes": 9502,
-          "sha256": "d8660a8e0cd300a773b21308b651ffdd4258ecdc723505724216e47425016b05"
-        },
-        {
-          "path": "assets/bgm-ad.mp3",
-          "bytes": 4950071,
-          "sha256": "538e4dbf911afd6c6502e8ea008e994f2f6c5219cd498dbda4053f02f0b7dd95"
-        },
-        {
-          "path": "assets/bgm-educational-alt.mp3",
-          "bytes": 4468765,
-          "sha256": "e100757b60afa69ffd6200012dcaba3d7c2c55e8f543cc25c1765ce59e795f46"
-        },
-        {
-          "path": "assets/bgm-educational.mp3",
-          "bytes": 4047162,
-          "sha256": "f4d7fa4d6f612c92bbac39706757b331a333dc5ca125aff5f8d3c36b5903ebd3"
-        },
-        {
-          "path": "assets/bgm-tech.mp3",
-          "bytes": 4818429,
-          "sha256": "37f55c71ef0aea6312efb8c735ecbf028b06219b42cc265bddc482d7b4adc2e9"
-        },
-        {
-          "path": "assets/bgm-tutorial-alt.mp3",
-          "bytes": 3937926,
-          "sha256": "ead7cefd527b3fee1ef4c83c82b284690717c89b6aeb4ece4b91603059a7bd3c"
-        },
-        {
-          "path": "assets/bgm-tutorial.mp3",
-          "bytes": 5542744,
-          "sha256": "2a49275922e2e197109d5c9969e6832e09f4c140da1edde22aa508fcddb9a46b"
-        },
-        {
-          "path": "assets/browser_window.jsx",
-          "bytes": 3975,
-          "sha256": "59e412322a5ca34d68716978b4e1147efc95ba65f6fd4d4a99abcc96909f7d55"
-        },
-        {
-          "path": "assets/deck_index.html",
-          "bytes": 21320,
-          "sha256": "83d63a9ed531fb4f4a7b47c23c13024cb0b1831ab4883fc902bda351724c6820"
-        },
-        {
-          "path": "assets/deck_stage.js",
-          "bytes": 11678,
-          "sha256": "a7a2af14c2f8001d2c7e2590dacbf8110b38b37da7b82cbce12382286e8ed6cf"
-        },
-        {
-          "path": "assets/design_canvas.jsx",
-          "bytes": 5195,
-          "sha256": "5376c8ebdc59ec8b969161cb815d9455ccd233e6d6baa0d49f8af337883ed3d6"
-        },
-        {
-          "path": "assets/director-notes-samples/launch-film-30s-sample.md",
-          "bytes": 79731,
-          "sha256": "2590caee7302082183c31630301946bb5650ac715eb3ed55c9bcccae6d642976"
-        },
-        {
-          "path": "assets/ios_frame.jsx",
-          "bytes": 4753,
-          "sha256": "e19b4dd028aed54f8c20cea8b070c349e89f2ebcb9ff6b29fd37a9b2381789bd"
-        },
-        {
-          "path": "assets/macos_window.jsx",
-          "bytes": 2536,
-          "sha256": "ebe16aea22d9421dc64b649c4c6f985545abf976fdcd525f16dc010235c87b96"
-        },
-        {
-          "path": "assets/narration_stage.jsx",
-          "bytes": 20715,
-          "sha256": "a60a6421e26ca6b6d20feed7233873e1c19dea47bb00e60be3c686c3fa596bef"
-        },
-        {
-          "path": "assets/personal-asset-index.example.json",
-          "bytes": 1878,
-          "sha256": "84a84f5a3459bd0057bb1efd05582136fcc62b226a60555f345ef1ca350a74bc"
-        },
-        {
-          "path": "assets/sfx/container/card-flip.mp3",
-          "bytes": 12164,
-          "sha256": "346cc1953650959216780ba6e167ce5819f9cf87fa6e01c170249f2f941d5b59"
-        },
-        {
-          "path": "assets/sfx/container/card-snap.mp3",
-          "bytes": 8821,
-          "sha256": "0870f1b9c0e1d7457f12a9204d627b8e1755b449d6299022edc304f3feb60b7b"
-        },
-        {
-          "path": "assets/sfx/container/modal-open.mp3",
-          "bytes": 10493,
-          "sha256": "5a493c07db344478e1c69821bacabdc9fe3ed1e9743afc2c7c4a1ead328f7cdd"
-        },
-        {
-          "path": "assets/sfx/container/stack-collapse.mp3",
-          "bytes": 13836,
-          "sha256": "69f5f5764251c5e08c2700561caf5df668aead8d411375e13a6a072b631692df"
-        },
-        {
-          "path": "assets/sfx/feedback/achievement.mp3",
-          "bytes": 24703,
-          "sha256": "b8fb9d8806d6bde21c8a2a9d78f751fa79ddfb82fe09a5e5c49e069c14cdc754"
-        },
-        {
-          "path": "assets/sfx/feedback/error-tone.mp3",
-          "bytes": 12164,
-          "sha256": "a85727f1afe67c948e5246e17ebfb5c144db9d5ccb414e4fa1011563230541c6"
-        },
-        {
-          "path": "assets/sfx/feedback/notification-pop.mp3",
-          "bytes": 10493,
-          "sha256": "e455a187df06e7e0b9b51d1722ddcf225abaa704cb0d0b7fd2d56eb7d0b3ace5"
-        },
-        {
-          "path": "assets/sfx/feedback/success-chime.mp3",
-          "bytes": 17180,
-          "sha256": "95a1aa98d046f08d412e59d50ea00d955f486964ea4368537e2754eb2313502c"
-        },
-        {
-          "path": "assets/sfx/impact/brand-stamp.mp3",
-          "bytes": 17180,
-          "sha256": "2fd4d6fe3df413d6c19dbd3da93f39df93b30c31eb106dc000a36f7dc6737ab7"
-        },
-        {
-          "path": "assets/sfx/impact/drop-thud.mp3",
-          "bytes": 12164,
-          "sha256": "57ba7f12272a258e02280ec6839c00980ebe6b7e800080c899c9c03787bffc40"
-        },
-        {
-          "path": "assets/sfx/impact/logo-reveal-v2.mp3",
-          "bytes": 24703,
-          "sha256": "7fe974ee3267ff30071dfa03722da448600e4834d79a5451377b187ecf88241b"
-        },
-        {
-          "path": "assets/sfx/impact/logo-reveal.mp3",
-          "bytes": 24703,
-          "sha256": "7fe974ee3267ff30071dfa03722da448600e4834d79a5451377b187ecf88241b"
-        },
-        {
-          "path": "assets/sfx/keyboard/delete-key.mp3",
-          "bytes": 8821,
-          "sha256": "a554ca3a23535ea62da265b35ec9542299aafaa1c0334adf432b02b40a67e0da"
-        },
-        {
-          "path": "assets/sfx/keyboard/enter.mp3",
-          "bytes": 8821,
-          "sha256": "f97e86cfb43f04900e43c771dee38f777e48ddd86a00389e3dd1e4d98c7f496b"
-        },
-        {
-          "path": "assets/sfx/keyboard/space-tap.mp3",
-          "bytes": 8821,
-          "sha256": "b138014934488629241fb7132e99ea850c34b1865d712bc3c67de5962e6fc411"
-        },
-        {
-          "path": "assets/sfx/keyboard/type-fast.mp3",
-          "bytes": 24703,
-          "sha256": "bc2dcab144e81b08f4b6e1a0d482f2497d2da4d9975d6e354e8396c02ae9cc8d"
-        },
-        {
-          "path": "assets/sfx/keyboard/type.mp3",
-          "bytes": 13836,
-          "sha256": "5a5850c157fd7b7ab54c722399a3e1c3d3214667bdb68ba40003aa036adcb879"
-        },
-        {
-          "path": "assets/sfx/magic/ai-process.mp3",
-          "bytes": 20106,
-          "sha256": "600d06dcaa8eeb18226bbd37bb354c8ea323debc5d9edc021137533f29847901"
-        },
-        {
-          "path": "assets/sfx/magic/sparkle.mp3",
-          "bytes": 13836,
-          "sha256": "e2a23a322d5e1d973f1e5df406ec754c1543a53b1ea1ce3ec54b632b254e0743"
-        },
-        {
-          "path": "assets/sfx/magic/transform.mp3",
-          "bytes": 17180,
-          "sha256": "835c037a1390b18118e04d4915256958b2bf8bf8196a726aea9ec81fbf629a04"
-        },
-        {
-          "path": "assets/sfx/progress/complete-done.mp3",
-          "bytes": 13836,
-          "sha256": "1e43d66e8c9da873e942f5f71d4eebce3decf71a581c17be12c4997ec6434c0d"
-        },
-        {
-          "path": "assets/sfx/progress/generate-start.mp3",
-          "bytes": 13836,
-          "sha256": "88b9599e41334ec21e1cc8ceb89f2b7209a2526bc81cd891f0c49a64301379d2"
-        },
-        {
-          "path": "assets/sfx/progress/loading-tick.mp3",
-          "bytes": 8821,
-          "sha256": "72dba49889cbe89903865502476d19abf0a6b51b9b6c21eabc62bc1a278e0a46"
-        },
-        {
-          "path": "assets/sfx/terminal/command-execute.mp3",
-          "bytes": 8821,
-          "sha256": "d47b1cb64682b7e6fe005ed87a65f454948f4a7e6d4d4acd848a5b8d7a5a3cf1"
-        },
-        {
-          "path": "assets/sfx/terminal/cursor-blink.mp3",
-          "bytes": 8821,
-          "sha256": "bb0d13bdf7bc476e9e9ba20afb6643e7b868bbe41c7b82a670f6133e5ab91b66"
-        },
-        {
-          "path": "assets/sfx/terminal/output-appear.mp3",
-          "bytes": 10493,
-          "sha256": "c55596314afe8130a9e06a9698fbea2db4c66052a3608e75d2a6b9da53bb3637"
-        },
-        {
-          "path": "assets/sfx/transition/dissolve.mp3",
-          "bytes": 13836,
-          "sha256": "39e8c79015f98aa3c3b251fa289d0d154cf9264d8edcc16d323a02912c9a2e72"
-        },
-        {
-          "path": "assets/sfx/transition/slide-in.mp3",
-          "bytes": 10493,
-          "sha256": "f0050b0c649306fd900fd4fd90db0472f0fc58e250821fd6ed877a6cea0f8dc8"
-        },
-        {
-          "path": "assets/sfx/transition/swipe-horizontal.mp3",
-          "bytes": 12164,
-          "sha256": "b8da68f93a57e8cc27bf62ec796991d3c459d09a2c8cf342755bb97bfb143eff"
-        },
-        {
-          "path": "assets/sfx/transition/whoosh-fast.mp3",
-          "bytes": 8821,
-          "sha256": "941f258f25c3dd7bd9d381e65d8ece7556eb4b666360c99f7adb4ccd0c15637e"
-        },
-        {
-          "path": "assets/sfx/transition/whoosh.mp3",
-          "bytes": 10493,
-          "sha256": "6a665acf18881c9b70288676929491584a0b99471fbebb1962cf91925daded43"
-        },
-        {
-          "path": "assets/sfx/ui/click-soft.mp3",
-          "bytes": 8821,
-          "sha256": "48ab6362e64156c8a907b7705608eaa484494e878eaa4fae77ad32f703990bf3"
-        },
-        {
-          "path": "assets/sfx/ui/click.mp3",
-          "bytes": 8821,
-          "sha256": "c3acef5b24b47c6895bf4d74c3b47d9b25cf3b63e0db81303dcd6fe9d7bb9560"
-        },
-        {
-          "path": "assets/sfx/ui/focus.mp3",
-          "bytes": 8821,
-          "sha256": "6c395c13bbf4eaa99d6434c3cb96622990e840d3cebe7c539626117aba74b936"
-        },
-        {
-          "path": "assets/sfx/ui/hover-subtle.mp3",
-          "bytes": 8821,
-          "sha256": "565ef4d0d8dfcdc6696ef57ec142fffb90ef980f24af753cbe3a1f8ca807e57a"
-        },
-        {
-          "path": "assets/sfx/ui/tap-finger.mp3",
-          "bytes": 8821,
-          "sha256": "abe259fac618b97e28463122cda1ffc739649815da346b5ed279fd617f28a3c3"
-        },
-        {
-          "path": "assets/sfx/ui/toggle-on.mp3",
-          "bytes": 8821,
-          "sha256": "5cb28331ecc00dc18386808ad3502f712af2b617ac7fec1748674209c98c5c7c"
-        },
-        {
-          "path": "assets/showcases/cover/cover-build.html",
-          "bytes": 5664,
-          "sha256": "9d35f6687f3cac442dd5d8e2e5ed431d7d3d70b17b60dc44eefecdb3f4d84cd9"
-        },
-        {
-          "path": "assets/showcases/cover/cover-build.png",
-          "bytes": 116336,
-          "sha256": "a5494a78ae0e6b7553a961fcd830a817cc75c6d9c85e5f5a714b42f74b587824"
-        },
-        {
-          "path": "assets/showcases/cover/cover-pentagram.html",
-          "bytes": 4914,
-          "sha256": "8480a08fe2231822e6236c0aad41741faece30a5bf0059f9fece76ef0190dfec"
-        },
-        {
-          "path": "assets/showcases/cover/cover-pentagram.png",
-          "bytes": 36047,
-          "sha256": "d8482c018e4bb15957f95eb0d5f349a318fbd223d5e62d728f667351244bae92"
-        },
-        {
-          "path": "assets/showcases/cover/cover-takram.html",
-          "bytes": 11823,
-          "sha256": "c8436fb562d34a76931bc936bcbd907be2d29ea33b476d306b3a80b5c9594b1b"
-        },
-        {
-          "path": "assets/showcases/cover/cover-takram.png",
-          "bytes": 155362,
-          "sha256": "8aa520e057fd5acf7030db6568dd10b493c898f175d7f7d71836b66e30ca6817"
-        },
-        {
-          "path": "assets/showcases/INDEX.md",
-          "bytes": 5534,
-          "sha256": "4c5599259228eda3a55707c044b336064779a47ccc1797bc3851c03186d18cc3"
-        },
-        {
-          "path": "assets/showcases/infographic/infographic-build.html",
-          "bytes": 11696,
-          "sha256": "b69e1cad7ca1db69c0b2498ceec55ef4746fc23c4288169a41c497dbc1321234"
-        },
-        {
-          "path": "assets/showcases/infographic/infographic-build.png",
-          "bytes": 108710,
-          "sha256": "fa9afbfdf559ed0c541f8dc77aedd3796a7a98dcbb75ad2c6e2ac0121f0c0c1b"
-        },
-        {
-          "path": "assets/showcases/infographic/infographic-pentagram.html",
-          "bytes": 13911,
-          "sha256": "c427b9c5fd351463caac85445c0bef83d702ab39e54407bc6ae6a3f93c04b632"
-        },
-        {
-          "path": "assets/showcases/infographic/infographic-pentagram.png",
-          "bytes": 159021,
-          "sha256": "15692b204e9f7ead259983441476e69a12a8f65aa81f72d9ec0619b5cbeccc17"
-        },
-        {
-          "path": "assets/showcases/infographic/infographic-takram.html",
-          "bytes": 22396,
-          "sha256": "3a6f65940c847186f881101b6958d822880bdad81a39c8121653c756cc37b8ee"
-        },
-        {
-          "path": "assets/showcases/infographic/infographic-takram.png",
-          "bytes": 162976,
-          "sha256": "5eba3094dd2a860083c150665772c7d96a5bf93a47f3cfbe5d797f51989ae3ea"
-        },
-        {
-          "path": "assets/showcases/ppt/ppt-build.html",
-          "bytes": 9083,
-          "sha256": "8140f3860e039ea18f090c53b32b2bebcd926de56a6e099250d4aced66ef45f8"
-        },
-        {
-          "path": "assets/showcases/ppt/ppt-build.png",
-          "bytes": 84423,
-          "sha256": "6aa21e66a1077e24521939dd3bfbf907a7ed6266a40870cd925ee1a03e2b3c69"
-        },
-        {
-          "path": "assets/showcases/ppt/ppt-pentagram.html",
-          "bytes": 11955,
-          "sha256": "a4b9461533cdd58e339235f4dad9396a47a389f84f1f19a72d230409d1ef8b1a"
-        },
-        {
-          "path": "assets/showcases/ppt/ppt-pentagram.png",
-          "bytes": 101335,
-          "sha256": "e426bd70703fd6557772006c8db84a6230eab154d1ec6730b9069a327547c7bf"
-        },
-        {
-          "path": "assets/showcases/ppt/ppt-takram.html",
-          "bytes": 15656,
-          "sha256": "77273fcb09a128d9fe9ef41ba38ee90ae3474640614c591ac645b5ba83812ff6"
-        },
-        {
-          "path": "assets/showcases/ppt/ppt-takram.png",
-          "bytes": 467187,
-          "sha256": "88bc00e535912eb9bd7d22dc50c9b737704ae81a257af0d3d9273847f3816a2c"
-        },
-        {
-          "path": "assets/showcases/website-ai-nav/ainav-build.html",
-          "bytes": 9621,
-          "sha256": "9ad1fe678e9ba0fcc6fb7753d07f141b17e9fd27c72225b59521f63e841c9fed"
-        },
-        {
-          "path": "assets/showcases/website-ai-nav/ainav-build.png",
-          "bytes": 85064,
-          "sha256": "a1f380d9aa9dbb891c73682b0d9627760e2c1e39370ed29338cb4372da3f861c"
-        },
-        {
-          "path": "assets/showcases/website-ai-nav/ainav-pentagram.html",
-          "bytes": 10553,
-          "sha256": "d729fbbc6dcf067c8bf97eb654e4c6063908e89d09f91e769a73fca990038d70"
-        },
-        {
-          "path": "assets/showcases/website-ai-nav/ainav-pentagram.png",
-          "bytes": 105575,
-          "sha256": "04b65a201170453d4f4261f9fed835b3e516b2ecbeb528560991c33d0a582dd0"
-        },
-        {
-          "path": "assets/showcases/website-ai-nav/ainav-takram.html",
-          "bytes": 12747,
-          "sha256": "f553f875fe60498e177e5c99c0444895b444fe37c5969364f7f6af53c909e42f"
-        },
-        {
-          "path": "assets/showcases/website-ai-nav/ainav-takram.png",
-          "bytes": 121675,
-          "sha256": "8c16c90993f499aadd35d8a597d9793824181c17e7e5ed29a17f4f4b53958400"
-        },
-        {
-          "path": "assets/showcases/website-ai-writing/aiwriting-build.html",
-          "bytes": 14066,
-          "sha256": "9f35620be810d44ce44e5828684efb5d31c68f6a4ae6dfd77947e800236f786b"
-        },
-        {
-          "path": "assets/showcases/website-ai-writing/aiwriting-build.png",
-          "bytes": 130604,
-          "sha256": "171556a04eb950ae17469a0f040d64b6ee145324f43d76f1d6a8b551582f85d1"
-        },
-        {
-          "path": "assets/showcases/website-ai-writing/aiwriting-pentagram.html",
-          "bytes": 14226,
-          "sha256": "15a913d13ebfceb4631931e0a5aa0d616b42854b4fafe76ccdf50fd11c67e352"
-        },
-        {
-          "path": "assets/showcases/website-ai-writing/aiwriting-pentagram.png",
-          "bytes": 150195,
-          "sha256": "c7eba9cf29218c5a0896d594791c7f1540c37e12855c0969d10b19ba0c2ec71d"
-        },
-        {
-          "path": "assets/showcases/website-ai-writing/aiwriting-takram.html",
-          "bytes": 18003,
-          "sha256": "d038d88ffed699a8f7867737731d175484c97552c32bdeb5d6ba18e90bbb59f3"
-        },
-        {
-          "path": "assets/showcases/website-ai-writing/aiwriting-takram.png",
-          "bytes": 157158,
-          "sha256": "3c18cc8997f817cba5b4363edb5b7687ee564740f63511ce7d8535d49688704e"
-        },
-        {
-          "path": "assets/showcases/website-devdocs/devdocs-build.html",
-          "bytes": 9928,
-          "sha256": "772b8a0de4be25b310c412398d9392da31947e1a97cb4ea5213fe001157acd81"
-        },
-        {
-          "path": "assets/showcases/website-devdocs/devdocs-build.png",
-          "bytes": 68230,
-          "sha256": "9d5f29a7c6985ac923217f5d1b3f829f254fde237f7726ef6d8f01ef18c1ac1f"
-        },
-        {
-          "path": "assets/showcases/website-devdocs/devdocs-pentagram.html",
-          "bytes": 12801,
-          "sha256": "d2486d80dc12b0930a757f294f5679c2877ff0233ee016d90921b7eb8306ec32"
-        },
-        {
-          "path": "assets/showcases/website-devdocs/devdocs-pentagram.png",
-          "bytes": 117051,
-          "sha256": "a40c2b6b029110a79a81ccfaebcfd02f2c9dee3f0eaec333483c13bbdb2afa1b"
-        },
-        {
-          "path": "assets/showcases/website-devdocs/devdocs-takram.html",
-          "bytes": 13106,
-          "sha256": "c0e0f30700539996f21261f6d2ae13cb097d0ae1698d9b39742b818def2752b9"
-        },
-        {
-          "path": "assets/showcases/website-devdocs/devdocs-takram.png",
-          "bytes": 111854,
-          "sha256": "40ac110037d94c5caf3e7210e66cd1fc1909b754ed21a4ae0191cf6150374549"
-        },
-        {
-          "path": "assets/showcases/website-homepage/homepage-build.html",
-          "bytes": 8314,
-          "sha256": "4c207d33dca1cb0d9a5eb4cf63583d30aa2d88b4576668881bd8437f68539090"
-        },
-        {
-          "path": "assets/showcases/website-homepage/homepage-build.png",
-          "bytes": 61708,
-          "sha256": "2be9f198345749735b403e364e7835d30fbd4521d455c817caab5db023282146"
-        },
-        {
-          "path": "assets/showcases/website-homepage/homepage-pentagram.html",
-          "bytes": 8491,
-          "sha256": "315dc0a438dce2668dde109f97ecaec6ac9e6f49d99aad1f69cd95dcf26c7738"
-        },
-        {
-          "path": "assets/showcases/website-homepage/homepage-pentagram.png",
-          "bytes": 57093,
-          "sha256": "5199e4d1d26e0d333a74a2e54b793ff29dccf6c88e577f9c8efd42ad18d2e485"
-        },
-        {
-          "path": "assets/showcases/website-homepage/homepage-takram.html",
-          "bytes": 10543,
-          "sha256": "08f0f7625edbc91733979de526d5a2a270b02f84089aa15b27cc9cd47bbc8a04"
-        },
-        {
-          "path": "assets/showcases/website-homepage/homepage-takram.png",
-          "bytes": 127610,
-          "sha256": "daaf7e9f1f99bc8dd8ee81fe5dcca3b6f37493c0afbce097b247a834c26b7e78"
-        },
-        {
-          "path": "assets/showcases/website-saas/saas-build.html",
-          "bytes": 12901,
-          "sha256": "dcaade14100656640375cd86409af3298077a16dc34ce880f2bf630f6a6fa059"
-        },
-        {
-          "path": "assets/showcases/website-saas/saas-build.png",
-          "bytes": 99745,
-          "sha256": "ac0158d2581567d755dd8fd759d0b453b30fdef189f926efe8662c70f3fb41aa"
-        },
-        {
-          "path": "assets/showcases/website-saas/saas-pentagram.html",
-          "bytes": 15050,
-          "sha256": "7de234517804ffe59698f1b74eed296fc926296bb996c1718e32be0299e90c73"
-        },
-        {
-          "path": "assets/showcases/website-saas/saas-pentagram.png",
-          "bytes": 96559,
-          "sha256": "6017150ea044cbcb00f121f549b0e9cffce583c2a06063b0a6479b18793fbf72"
-        },
-        {
-          "path": "assets/showcases/website-saas/saas-takram.html",
-          "bytes": 18209,
-          "sha256": "122f274623e47b33516caabcc57648a98fb4512d8ca27f6f145c16feec63c08c"
-        },
-        {
-          "path": "assets/showcases/website-saas/saas-takram.png",
-          "bytes": 123532,
-          "sha256": "5f877b12ca5fb876a92f8b44f1f7968de4366dd30c88479e7bf3f361dd2df455"
-        },
-        {
-          "path": "demos/c1-ios-prototype-en.html",
-          "bytes": 34440,
-          "sha256": "f7e520c4e53bd49858b84e34e656636f4fc969e011a5ce238bfaa1784b781b07"
-        },
-        {
-          "path": "demos/c1-ios-prototype.html",
-          "bytes": 34426,
-          "sha256": "bccc5c4af9da1234bb6411bfba8860c17dc2ca66d638307d57542553e38503ea"
-        },
-        {
-          "path": "demos/c2-slides-pptx-en.html",
-          "bytes": 32589,
-          "sha256": "7b34dd0d667153322bbeecbf5875519c5fbfd49355ede3e676c7c40b29cb75db"
-        },
-        {
-          "path": "demos/c2-slides-pptx.html",
-          "bytes": 32658,
-          "sha256": "748c24cb57c321a82969b969e6087811c50a27471c39368899026b323e7a419e"
-        },
-        {
-          "path": "demos/c3-motion-design-en.html",
-          "bytes": 36007,
-          "sha256": "4c873c5972648acc5c92354c12e612a780ad15585d2a1b201c12d647b845c5c5"
-        },
-        {
-          "path": "demos/c3-motion-design.html",
-          "bytes": 36021,
-          "sha256": "0a513a16f7142388ffd92c716a700f29f5d3913f2a34858d2c2a5f6be1723994"
-        },
-        {
-          "path": "demos/c4-tweaks-en.html",
-          "bytes": 30556,
-          "sha256": "739d6e818a8f90c2ef831f72883e96d23e7f8a368423ad365e94d64aaa4b7d21"
-        },
-        {
-          "path": "demos/c4-tweaks.html",
-          "bytes": 30604,
-          "sha256": "e39b99e55b75673a40a58cdbc7c3a7e6e00e971e68b69e56418f17dc903c06ba"
-        },
-        {
-          "path": "demos/c5-infographic-en.html",
-          "bytes": 24071,
-          "sha256": "1bc20b67c53daddd44c3703934f6ee34f4bf9b982d4b358b1a312b9258f3aef4"
-        },
-        {
-          "path": "demos/c5-infographic.html",
-          "bytes": 23953,
-          "sha256": "9c2b7907803783349885f643bbc92b9f2da2b1c69099640ae85e3cfed3053edf"
-        },
-        {
-          "path": "demos/c6-expert-review-en.html",
-          "bytes": 25791,
-          "sha256": "20018c0a26254f6c7e103ecff70881c95a1f65eb900478c64e52e2651c0c74f8"
-        },
-        {
-          "path": "demos/c6-expert-review.html",
-          "bytes": 26231,
-          "sha256": "f422ea362e4e9f72884fadb79497e312201fb94065d80ec181ea41a9f4fc964a"
-        },
-        {
-          "path": "demos/hero-animation-v10-en.html",
-          "bytes": 47953,
-          "sha256": "9096c40be0b4fa22abb5eeabb2692bf3c752ff76f51dcd434394cbaa1e99e3e4"
-        },
-        {
-          "path": "demos/md-html-narration/md-html-demo.html",
-          "bytes": 37051,
-          "sha256": "70710dbe6674ec237330850afe6dbfcf183af8cbdd4f281c825b390041c1b4d7"
-        },
-        {
-          "path": "demos/md-html-narration/script.md",
-          "bytes": 3452,
-          "sha256": "2e368457a248cf4ac1c03bbfe7ccb088097222b7528fd526e892579b478c5354"
-        },
-        {
-          "path": "demos/voiceover-demo/script.md",
-          "bytes": 589,
-          "sha256": "99245dbda4b4d09716ae14aa6a8cea45865035d45b88d2c6519723f3f26cb7fa"
-        },
-        {
-          "path": "demos/voiceover-demo/什么是token.html",
-          "bytes": 11143,
-          "sha256": "044497d93579e198fba31052cc545153f1e53b441020e47197e7dd4154e4b13b"
-        },
-        {
-          "path": "demos/w1-brand-protocol-en.html",
-          "bytes": 19968,
-          "sha256": "d40def3c4901f9bf32e9f7930d91ee63bdd2d306803b72e48e3157c54a5bbeae"
-        },
-        {
-          "path": "demos/w1-brand-protocol.html",
-          "bytes": 20301,
-          "sha256": "676cbd54e5e98048b1740aacf8bdef73f45edb2d37bb4c96114574b71c37ab50"
-        },
-        {
-          "path": "demos/w2-junior-designer-en.html",
-          "bytes": 30701,
-          "sha256": "0c3f5c6f600ff82becd306da0806c7a721aed5849767d7cb3c5dcd1ff2c4dc9d"
-        },
-        {
-          "path": "demos/w2-junior-designer.html",
-          "bytes": 31160,
-          "sha256": "59d958d293a266583596cca54553b5e4d94886d26800a12703e2257f615a7154"
-        },
-        {
-          "path": "demos/w3-fallback-advisor-en.html",
-          "bytes": 23248,
-          "sha256": "f5a72403afad91e3d7548112c1f23c16e4d8b20736471d57fdece4c144657e5f"
-        },
-        {
-          "path": "demos/w3-fallback-advisor.html",
-          "bytes": 25717,
-          "sha256": "9a89b90e95259ca099805628dd32975215c5ba5e7245643b528cac51cf10dbfc"
-        },
-        {
-          "path": "LICENSE",
-          "bytes": 1086,
-          "sha256": "6d6a2a9caf2e6d2b76974050427053b2892d8aa4c33fd168ce63a537fcee9d96"
-        },
-        {
-          "path": "package-lock.json",
-          "bytes": 28566,
-          "sha256": "0c334005bfe0da4ad5fa1ea805a1d99d3290f636add29faa861c841ddaac6a69"
-        },
-        {
-          "path": "package.json",
-          "bytes": 133,
-          "sha256": "144b28fbf3911f2969589bbddb3208bb02e98bfb33988723d33d3a724ad3b7d5"
-        },
-        {
-          "path": "references/ai-video-review.md",
-          "bytes": 3318,
-          "sha256": "0de497ee52e188fa83b5e710678f3f2dc341b53c0dc5466f40700c3f79c6476c"
-        },
-        {
-          "path": "references/animation-best-practices.md",
-          "bytes": 22446,
-          "sha256": "347a751b3114199e52c2349c2ad6a00c619a5cee5f50cec114ded0d0fbdc9ffe"
-        },
-        {
-          "path": "references/animation-pitfalls.md",
-          "bytes": 28479,
-          "sha256": "f42a81ed1e1cb9386eb957e3687dfe980dff7691d1687ebf019712918added9d"
-        },
-        {
-          "path": "references/animations.md",
-          "bytes": 7427,
-          "sha256": "84472fb92832298dde3f2371422e0d01d2f70e863cbf815c6738fa63fc535c04"
-        },
-        {
-          "path": "references/app-prototype.md",
-          "bytes": 9893,
-          "sha256": "964492c5d298c30445080ec176969c538da283f039b514047db1abe9a8634a43"
-        },
-        {
-          "path": "references/apple-gallery-showcase.md",
-          "bytes": 11327,
-          "sha256": "e4a8fb9a8783ad706be86c0ebed85ebf6079b71e13783f04c05b4f4120d81b43"
-        },
-        {
-          "path": "references/audio-design-rules.md",
-          "bytes": 9613,
-          "sha256": "aa8c76e64100507b7f264a78b9408028935b2bdafe2bbde695ed4a49555a75a0"
-        },
-        {
-          "path": "references/brand-asset-protocol.md",
-          "bytes": 15418,
-          "sha256": "bc476983114f00057134d47b229fb4496a37bbac2fcbb4bf9f86139165e1528d"
-        },
-        {
-          "path": "references/cinematic-patterns.md",
-          "bytes": 11086,
-          "sha256": "1266cb4feb14e44997b6abcc33091991565402ec6a7b22698628b31a4da472b8"
-        },
-        {
-          "path": "references/content-guidelines.md",
-          "bytes": 8389,
-          "sha256": "3c0bcf0e94b4f6cc64b11e871ba8d53607ad6ec7317f08dc3f7f5bb6708088a7"
-        },
-        {
-          "path": "references/critique-guide.md",
-          "bytes": 9022,
-          "sha256": "3636ed8422bb88a11bc3e1db00b252b707f20cf83f6ec900077abb020ff7a8ce"
-        },
-        {
-          "path": "references/design-context.md",
-          "bytes": 6704,
-          "sha256": "93a7e6be5f6cb29076d3651747d5033701362ddd03283b1ddf11b105757430b6"
-        },
-        {
-          "path": "references/design-styles.md",
-          "bytes": 45926,
-          "sha256": "f1904cd217fe3c974d7bc4ae6ea57cbbfef9e5362e86f836ed45fd74af8f0fea"
-        },
-        {
-          "path": "references/editable-pptx.md",
-          "bytes": 15942,
-          "sha256": "b5b56aa3e94bc5858b1b0405b86a3c4f5f983ddf0df4584d63caf44328a8e2d7"
-        },
-        {
-          "path": "references/gsap-recipes.md",
-          "bytes": 29343,
-          "sha256": "c97bd1e5f043b754d86c1d5d3090a072bb7ebeaeb5b90c6c96333325dcd4f774"
-        },
-        {
-          "path": "references/hero-animation-case-study.md",
-          "bytes": 11391,
-          "sha256": "bb42bbcfd6e67b9ea33fe914e1bc1b737e75cf0c54c95fb5e939569a8f79451a"
-        },
-        {
-          "path": "references/hyperframes-backend.md",
-          "bytes": 7177,
-          "sha256": "7851629849e0f9fc6d0dc8a8061259f4db1574dd784fd1cb28a3118f4f073e26"
-        },
-        {
-          "path": "references/launch-film-director-notes.md",
-          "bytes": 14681,
-          "sha256": "0041485606659acdeeb2b83fddf8a1166f357448b2876ba0c0cba4cdc4360f73"
-        },
-        {
-          "path": "references/multi-perspective-parallel-case-study.md",
-          "bytes": 11093,
-          "sha256": "e1f80cc2e3e12d04405f897f3da49b371dbc7782c5ba23152a956c2780e738da"
-        },
-        {
-          "path": "references/react-setup.md",
-          "bytes": 9318,
-          "sha256": "84533868f53023ea9484a9fd77b0fe79f0aa200bc4030f7810a1f1c95df0c4b5"
-        },
-        {
-          "path": "references/scene-templates.md",
-          "bytes": 7144,
-          "sha256": "c91852062d923787896076368fff883bed2eb8b53087f1efdc2f81ed3014a314"
-        },
-        {
-          "path": "references/sfx-library.md",
-          "bytes": 9762,
-          "sha256": "43e5e00a23e72b78b1872fbf88c38f829a2d3feb5cc5dc49260cdeb98f1958f9"
-        },
-        {
-          "path": "references/slide-decks.md",
-          "bytes": 36185,
-          "sha256": "657b72f1071ac574fbe8671969e2e6e78057c26cdfadd55dc145401f86d45154"
-        },
-        {
-          "path": "references/tweaks-system.md",
-          "bytes": 9015,
-          "sha256": "88569174eaa1d790e5f261a287e44ea39f6b8bce926493d21ad5ff4e7c2ef441"
-        },
-        {
-          "path": "references/typography.md",
-          "bytes": 18348,
-          "sha256": "661ec64c19df00ef0e90fc388a1e61f5adbdd3b7fe0f4c536f9ba60901c3dee7"
-        },
-        {
-          "path": "references/verification.md",
-          "bytes": 5038,
-          "sha256": "4f350d25ecadd8ddbbfb0aa590bb28d569fff406dd46c316eba4e0f840ecfff6"
-        },
-        {
-          "path": "references/video-export.md",
-          "bytes": 10970,
-          "sha256": "6a5ea373dc78fa2abde02a13f4f80ebbdf2495a5de668b611116faa1ae91dcda"
-        },
-        {
-          "path": "references/voiceover-pipeline.md",
-          "bytes": 19751,
-          "sha256": "ef847e9a7c72cd9f1f52330dbbcb52c4e7118f413a783786c353af8fd903d4f8"
-        },
-        {
-          "path": "references/workflow.md",
-          "bytes": 7090,
-          "sha256": "57c032774cb789949bb5ef5840cefc137f31573cc2449fc8f699a794bf40d4ee"
-        },
-        {
-          "path": "scripts/add-music.sh",
-          "bytes": 4150,
-          "sha256": "d3d07de431975f15c05e04826e5df588f4a4eebecd70fa55b51bc79af7658a1b"
-        },
-        {
-          "path": "scripts/ai-review-video.py",
-          "bytes": 19301,
-          "sha256": "fbf21e3a6ad2bfcb294ad1452d76a3d1f5ec5007c2fa253a03c221ea6c1a918a"
-        },
-        {
-          "path": "scripts/convert-formats.sh",
-          "bytes": 3000,
-          "sha256": "4fdf469a1f1c44b40858cea8484d92fcae48096de1dedc3d4b9d640b5026277b"
-        },
-        {
-          "path": "scripts/design-gate-hook.sh",
-          "bytes": 3122,
-          "sha256": "53ae09cf9c948466e2a0ad430083091e92e9ab7214bbc217c852e2685e967388"
-        },
-        {
-          "path": "scripts/export_deck_pdf.mjs",
-          "bytes": 3209,
-          "sha256": "323f3d5963e8b9245d468f051d4b676e67d9b97cc73b62d98239a13c65d8cc31"
-        },
-        {
-          "path": "scripts/export_deck_pptx.mjs",
-          "bytes": 3800,
-          "sha256": "c44ec586b3a059f00cd4d1a214973a73cbb89765f8359286990536840857e0ad"
-        },
-        {
-          "path": "scripts/export_deck_stage_pdf.mjs",
-          "bytes": 4781,
-          "sha256": "d024a6b5fa84c1d25caf4c1acf47ca24a5c9e8c7ed3c45befa9fabac82765b04"
-        },
-        {
-          "path": "scripts/fetch_images.py",
-          "bytes": 4442,
-          "sha256": "6bb273e785513c965a14445a2daaabbf9afc38f1dd93802c28a35374c53def89"
-        },
-        {
-          "path": "scripts/gen_deck_thumbs.mjs",
-          "bytes": 3037,
-          "sha256": "7a6ec5c4351e36aaeeec66f5488a3ef12574bb994b3f81c4b35fd33144066e33"
-        },
-        {
-          "path": "scripts/html2pptx.js",
-          "bytes": 46385,
-          "sha256": "389a0cfb5406a37b2dd73beed6c2e3078e9491f1285328e36a92490e4f90bd67"
-        },
-        {
-          "path": "scripts/mix-voiceover.sh",
-          "bytes": 4461,
-          "sha256": "cae4cfdfabbf918a6bd9fa7a2cac63e463903b348461360a19ca163d98b960ed"
-        },
-        {
-          "path": "scripts/narrate-pipeline.mjs",
-          "bytes": 11804,
-          "sha256": "bc1ee768b57ca0a2b58e1d22fdeb31af2277854155e97e16db6474ec11e132f7"
-        },
-        {
-          "path": "scripts/render-narration.sh",
-          "bytes": 5425,
-          "sha256": "30703fff8de2f7d94ceb0714dd8ce3c712ff1b7f5dd9803d41bcdc1c6a0330b2"
-        },
-        {
-          "path": "scripts/render-video-seek.js",
-          "bytes": 9778,
-          "sha256": "c6b68e89fc4f1709baf2b8a5e7910dfad5716aeb6bc40fb6aa4daaf92c7e9abb"
-        },
-        {
-          "path": "scripts/render-video.js",
-          "bytes": 12293,
-          "sha256": "2c56bba90d045a3108651e4602617466f839adb36a29a0576019f9884f5b2a36"
-        },
-        {
-          "path": "scripts/sfx-cues.sh",
-          "bytes": 1628,
-          "sha256": "842cda4237dd88d84b4de634bf23507ec01aacb621ce5f6ac17e2a1c60857244"
-        },
-        {
-          "path": "scripts/tts-doubao.mjs",
-          "bytes": 8684,
-          "sha256": "3b35f57ec9e631b81a4999ddd34e865d32bcdd5e32375e526b4332a2be2a32ec"
-        },
-        {
-          "path": "scripts/verify-video.sh",
-          "bytes": 4996,
-          "sha256": "cd7cf69f282f19dede1cd5aeae9c829a44b587f86f9518a51343dba264a81d85"
-        },
-        {
-          "path": "scripts/verify.py",
-          "bytes": 5451,
-          "sha256": "7a0a3243f51a1c816944a948a5caba239c63c9890327a60d80934d493153e9e4"
-        },
-        {
-          "path": "SKILL.md",
-          "bytes": 59264,
-          "sha256": "a71c83f70337c877220a886e3214ec84aab4cd1defd3dbe7145b05aec75093ff"
         }
       ]
     },
@@ -1360,24 +444,24 @@
     {
       "name": "partner-deep-research",
       "sourcePath": "first-party-skills/partner-deep-research",
-      "revision": "first-party:2b5359ce0ba9e312276403896d2f6f9f7bc6dedc4242ed627f7a895be5908fbf",
+      "revision": "first-party:83585fb5f312d31348631d5ea3615a9b2655f827302e78e038e37db74a296024",
       "patches": [],
       "files": [
         {
           "path": "SKILL.md",
-          "bytes": 2477,
-          "sha256": "76b24d3e290f443e6e4eb25385c6381a1904e52c4089298c15f2d1ced0521302"
+          "bytes": 2545,
+          "sha256": "71d0d400502efcfd14bd03b678eb0b63df128c4d9046446abd9f4b6b730b8db6"
         }
       ]
     },
     {
       "name": "copywriting",
       "repository": "https://github.com/coreyhaines31/marketingskills.git",
-      "revision": "5b2c0007766c6a1cf1d53fd8fc73e979e0821022",
+      "revision": "17772c7a80b7b8c7a47af30f648374cd8bd8adc5",
       "patches": [
         {
           "path": "builtin-skill-patches/copywriting-space-adaptation.patch",
-          "sha256": "f2ad052d7ea107a3d027f9d5c026bc66e914901dcb2588b49bcc47e0b36bebab"
+          "sha256": "1220c9ac2e4fbc482ae44ec06377f851a600b88d0ba13606a0aaa4712b6397bf"
         }
       ],
       "files": [
@@ -1387,30 +471,35 @@
           "sha256": "b70d71e24e40fce5da8f4b6f9cd862096a048e433db7f3c8cac5e348e6d34591"
         },
         {
+          "path": "references/ai-tells.md",
+          "bytes": 20804,
+          "sha256": "b98c3a19b3a75c714d69e80a0076e4c07244b0e833c2ce81ff2631224fb7f7b2"
+        },
+        {
           "path": "references/copy-frameworks.md",
-          "bytes": 14328,
-          "sha256": "d98818886525908bf17dd6412d0b72731b313d6eef3e1ab6b365828a3a342779"
+          "bytes": 14352,
+          "sha256": "352122944bf9e891ceb0e003adce41591d111e9d97057700626249919dfe430d"
         },
         {
           "path": "references/natural-transitions.md",
-          "bytes": 5684,
-          "sha256": "4ff23f8943af2f65b072f26f1c53ce55f19cc26d7be211c11cae8e34b43e859f"
+          "bytes": 5561,
+          "sha256": "9bd61b0de5be2c4de4ce130c68236b4f290b12737823827a458bb2b4c8584683"
         },
         {
           "path": "SKILL.md",
-          "bytes": 9808,
-          "sha256": "0316ee5e7536a5c37159a7e454abeb039739a38b9361c9a30b41564e60aed630"
+          "bytes": 2738,
+          "sha256": "7a9305ed474a231e0ec740bd891a9d75771deaf313b3f4409363cff56b49b874"
         }
       ]
     },
     {
       "name": "customer-research",
       "repository": "https://github.com/coreyhaines31/marketingskills.git",
-      "revision": "5b2c0007766c6a1cf1d53fd8fc73e979e0821022",
+      "revision": "17772c7a80b7b8c7a47af30f648374cd8bd8adc5",
       "patches": [
         {
           "path": "builtin-skill-patches/customer-research-space-adaptation.patch",
-          "sha256": "5fa0ea845677dc011055ce716d2b85af1534db37af3585bb29b4a7e399ff238f"
+          "sha256": "d6d28e62b31aa50b3785ed65b6f671f563eab51f15681589b86e194004d29d75"
         }
       ],
       "files": [
@@ -1426,13 +515,13 @@
         },
         {
           "path": "references/source-guides.md",
-          "bytes": 16282,
-          "sha256": "60f846755448579d5321a92268a5a27216f86bfd694eabf2848eb6efd300f39d"
+          "bytes": 16240,
+          "sha256": "7490a8d04f209d4c8c987530e79d0883a6b42027b86a920fc751cf8ea9904892"
         },
         {
           "path": "SKILL.md",
-          "bytes": 16187,
-          "sha256": "40c18fcfe936624393960e4c9b114badf89329f61c4855ed69da7c6254c14442"
+          "bytes": 2400,
+          "sha256": "aa3729fbafaa3596ab601135447d8e9b2fc1367bfbec787666aa7003f800bdd6"
         }
       ]
     },
@@ -1495,7 +584,7 @@
       "patches": [
         {
           "path": "builtin-skill-patches/process-doc-space-adaptation.patch",
-          "sha256": "42d61cea2e105109c17460a60fa533e5e73a1519df496cec73e92b4385c6df76"
+          "sha256": "aeded7b9d1690511976ee9b15b3253db8737b9b27c0fab765cc82b315def0d36"
         }
       ],
       "files": [
@@ -1506,8 +595,8 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 3913,
-          "sha256": "6f0575f74458998aac1bab1b293f8ecfb80708a15e2c4819f7569afb042c3cf5"
+          "bytes": 3964,
+          "sha256": "4a67e069bad3e30657a567a081bbf4c0eba3b989aa21b00efeabe06622f9e6df"
         }
       ]
     },
@@ -1518,7 +607,7 @@
       "patches": [
         {
           "path": "builtin-skill-patches/draft-response-space-adaptation.patch",
-          "sha256": "72cef3a2cdc597cf73e5e811d3b101cb46fd3c2f8930b4b6cbb6d7e4375f69b6"
+          "sha256": "30e3c80ce763640285a448a2675a0d0d70267e5924d29902dcf3b608335ce62d"
         }
       ],
       "files": [
@@ -1529,8 +618,8 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 13040,
-          "sha256": "29587653225325ee1b922be776ca9bce235007c371713ed6add1e50422130997"
+          "bytes": 1801,
+          "sha256": "70ce86da15bbb4111bcc3cbff17d18ce850d5d3b8a2bca6bfcc79413f7ee87e4"
         }
       ]
     },
@@ -1541,7 +630,7 @@
       "patches": [
         {
           "path": "builtin-skill-patches/knowledge-synthesis-space-adaptation.patch",
-          "sha256": "0dad9513425c34db9a628d4ddb92d2d4997141763bb797fd964dc3fbf94b5c36"
+          "sha256": "dd4357c75d39e5e0e5a637982acc0e3ab88c0e17eb2dafe0a1a9b5bcec786354"
         }
       ],
       "files": [
@@ -1552,8 +641,8 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 9837,
-          "sha256": "345e9e20ebb2acc31b35b0bc2e89e6bfee023ee871e96ef2ba54cd259a6e1ade"
+          "bytes": 1680,
+          "sha256": "f48cbb5ac8d5a7ce261cd21c51f58765e8a03796433f3965b9cfde8a1c727843"
         }
       ]
     },
@@ -1564,7 +653,7 @@
       "patches": [
         {
           "path": "builtin-skill-patches/status-report-space-adaptation.patch",
-          "sha256": "39080b4e8a8cad39de1922261e4c6d3e821753e9392fdbf7700000de39c0317f"
+          "sha256": "b091a3f9b1905f00526f17600eb22a8f4a27a8d6252aa358db3e53cab061c649"
         }
       ],
       "files": [
@@ -1575,19 +664,19 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 4084,
-          "sha256": "c80458407c529f9ddcf84dda603f35a7f1e407d5e829a72ba663504fe1424647"
+          "bytes": 4275,
+          "sha256": "d9ecfce56871421191d0b5a6e024433d03456a91075171e158ff2f774a13a68b"
         }
       ]
     },
     {
       "name": "call-prep",
       "repository": "https://github.com/anthropics/knowledge-work-plugins.git",
-      "revision": "1f517b9de47e827c80cd933ed364e16838072239",
+      "revision": "c75fda00ff0e41c8ee331ae312c8a07f1967653b",
       "patches": [
         {
           "path": "builtin-skill-patches/call-prep-space-adaptation.patch",
-          "sha256": "e15982f462c7d328f1aa2e2540c363e2a5380d65fbe0bcc3d33ce9c8c9a3a35e"
+          "sha256": "4f820d54d0d113acacd1a30e0ab2f2d2c4cfe018dadde4b16a6f240e934f7caa"
         }
       ],
       "files": [
@@ -1598,8 +687,8 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 9665,
-          "sha256": "ace85d9bda95d12736435e404f0a90a205d55344d5d2bb46b0cc98a909ab5b62"
+          "bytes": 1847,
+          "sha256": "44ee2cb4912f17827dbaed3765f38930c336e6a267cf0241b32f0cbb655ec8ef"
         }
       ]
     },
@@ -1610,7 +699,7 @@
       "patches": [
         {
           "path": "builtin-skill-patches/interview-prep-space-adaptation.patch",
-          "sha256": "a47b8571870ea89d73dd3204efdbdc03e17f1909dec265b2ce89f0db1208afd4"
+          "sha256": "0189a4204971647e9c72564ed11d311ca0892522ebf285af0882b8d9a32ac1dd"
         }
       ],
       "files": [
@@ -1621,8 +710,8 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 2661,
-          "sha256": "dc69487a5d7e856d33e5b75238650ad6b77e30ab1d31637b4e144342e50b6d92"
+          "bytes": 2733,
+          "sha256": "ce24c594f54a52aad67ee36e9528dc2c3b64d27d535e82826fc6da605b9d41a4"
         }
       ]
     },
@@ -1633,7 +722,7 @@
       "patches": [
         {
           "path": "builtin-skill-patches/onboarding-space-adaptation.patch",
-          "sha256": "d7e5a773e015f71f4ef277705a4db4eedba0dc0e30869c7daf8e024d36192d74"
+          "sha256": "858800b9ba3a039f470895813419983232dee3fa3276ac3db613d18d60986062"
         }
       ],
       "files": [
@@ -1644,8 +733,8 @@
         },
         {
           "path": "SKILL.md",
-          "bytes": 4226,
-          "sha256": "0c8cae86b66b0ef1dc784731f8ffafa09c406d02a49f178e84d86bbbd0227539"
+          "bytes": 4438,
+          "sha256": "d3cbe7c5347bfde4adc697d4a4c90ab1418c650ad4f44643cb71e838bdf80709"
         }
       ]
     }

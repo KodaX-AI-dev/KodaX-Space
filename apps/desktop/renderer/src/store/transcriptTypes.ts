@@ -9,7 +9,7 @@ export type UserImageAttachment =
   | {
       readonly id: string;
       readonly kind: 'image';
-      readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp';
+      readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
       readonly label?: string;
       readonly bytes?: number;
       readonly status: 'available';
@@ -23,7 +23,7 @@ export type UserImageAttachment =
   | {
       readonly id: string;
       readonly kind: 'image';
-      readonly mediaType?: 'image/png' | 'image/jpeg' | 'image/webp';
+      readonly mediaType?: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
       readonly label?: string;
       readonly bytes?: number;
       readonly status: 'missing' | 'unsupported';
@@ -47,6 +47,11 @@ export interface UserMessage {
   readonly operationId?: string;
   readonly operationReservation?: SendOperationReservation;
   readonly sendAdmissionSettled?: true;
+  /** session.send failed without saying whether the Runtime took it, and the draft went back to
+   *  the composer. Hidden until an exact retry or a Runtime projection claims it. */
+  readonly sendFailedAmbiguously?: true;
+  /** The SDK product view has carried this operation's input, so the view owns its display. */
+  readonly productInputObserved?: true;
   readonly canonicalIndex?: number;
   /** Absolute visible turn index before bounded history-window truncation. */
   readonly historyTurnIndex?: number;
@@ -100,21 +105,29 @@ export interface UserMessage {
 }
 
 export interface QueuedUserMessage {
+  readonly recovery?: import('@kodax-space/space-ipc-schema').SpaceSessionLiveProjectionT['queuedInputs'][number]['recovery'];
+  readonly admissionError?: SpaceQueueAdmissionError;
   readonly id: string;
   readonly queueId?: string;
   /** Exact session.send operation identity, available before the queue ACK returns. */
   readonly operationId?: string;
   readonly operationReservation?: SendOperationReservation;
   readonly sendAdmissionSettled?: true;
+  /** Same as UserMessage.sendFailedAmbiguously. */
+  readonly sendFailedAmbiguously?: true;
   readonly content: string;
   readonly matchContent: string;
   readonly attachments?: readonly UserImageAttachment[];
   readonly queueMode: 'interrupt' | 'after-turn';
   readonly status: 'pending-ack' | 'queued' | 'failed';
   readonly failureReason?: Extract<SessionEvent, { kind: 'queued_user_prompt_failed' }>['reason'];
+  readonly withdrawn?: true;
   readonly sentAt: number;
 }
 
 export interface SendOperationReservation {
   readonly requestGeneration: number;
 }
+
+export type SpaceQueueAdmissionError =
+  import('@kodax-space/space-ipc-schema').SpaceSessionLiveProjectionT['queuedInputs'][number]['admissionError'];

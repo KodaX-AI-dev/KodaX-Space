@@ -2,31 +2,39 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
+import { readFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 
 const PROBE_MARKER = 'KODAX_RUNTIME_PROBE=';
-const PROBE_TIMEOUT_MS = 30_000;
-const EXPECTED_KODAX_VERSION = '0.7.96-rc.9';
+// Cold macOS CI runners (Intel above all) can take well past 30 s to boot the published
+// Runtime worker; the probe asserts behaviour, not boot latency, so keep a generous cap.
+const PROBE_TIMEOUT_MS = 60_000;
+const require = createRequire(import.meta.url);
+const EXPECTED_KODAX_VERSION = (
+  require('../../../../package-lock.json') as {
+    readonly packages: { readonly 'node_modules/@kodax-ai/kodax': { readonly version: string } };
+  }
+).packages['node_modules/@kodax-ai/kodax'].version;
 const INSTALLED_KODAX_VERSION = (
-  createRequire(import.meta.url)('@kodax-ai/kodax/package.json') as { readonly version: string }
+  require('@kodax-ai/kodax/package.json') as { readonly version: string }
 ).version;
 const SHARED_DAEMON_TIMEOUT_MS = 45_000;
 const SHARED_DAEMON_MARKER = 'KODAX_SHARED_DAEMON_HOST=';
 const SHARED_DAEMON_CONTEXT_MARKER = 'KODAX_SHARED_DAEMON_CONTEXT=';
 const SHARED_DAEMON_OWNER_MARKER = 'KODAX_SHARED_DAEMON_OWNER=';
 const CLEANUP_COMMAND_TIMEOUT_MS = 15_000;
-const require = createRequire(import.meta.url);
 const KODAX_CLI_PATH = path.join(
   path.dirname(require.resolve('@kodax-ai/kodax/package.json')),
   'dist',
   'kodax_cli.js',
 );
 
+/** The isolated temp home alone names the probe Host (ADR-075). */
 interface SharedDaemonProbeContext {
-  readonly profile: string;
   readonly homeDir: string;
 }
 
@@ -91,8 +99,6 @@ function isSharedDaemonProbeContext(
       : '';
   const relativeToTemp = resolvedHome ? path.relative(path.resolve(tmpdir()), resolvedHome) : '';
   return (
-    typeof parsed?.profile === 'string' &&
-    parsed.profile.startsWith('space-f121-') &&
     resolvedHome.length > 0 &&
     relativeToTemp.length > 0 &&
     !relativeToTemp.startsWith('..') &&
@@ -222,13 +228,10 @@ function commandLineMatchesProbeOwner(
   const daemonIndex = normalizedArgs.findIndex(
     (arg, index) => arg === 'daemon' && normalizedArgs[index + 1] === 'serve',
   );
-  const profileIndex = normalizedArgs.indexOf('--profile');
   const homeIndex = normalizedArgs.indexOf('--home');
   return (
     args.some((arg) => normalizePath(arg) === normalizePath(KODAX_CLI_PATH)) &&
     daemonIndex >= 0 &&
-    profileIndex >= 0 &&
-    normalizedArgs[profileIndex + 1] === owner.profile.toLowerCase() &&
     homeIndex >= 0 &&
     args[homeIndex + 1] !== undefined &&
     normalizePath(args[homeIndex + 1]!) === normalizePath(owner.homeDir)
@@ -251,8 +254,6 @@ async function stopOwnedSharedDaemon(
           KODAX_CLI_PATH,
           'daemon',
           'stop',
-          '--profile',
-          owner.profile,
           '--home',
           owner.homeDir,
           '--timeout-ms',
@@ -282,7 +283,7 @@ async function stopOwnedSharedDaemon(
   if (commandLine === undefined || !commandLineMatchesProbeOwner(commandLine, owner)) {
     throw new Error(
       `Refused to terminate PID ${owner.pid}: compatibility daemon identity no longer matches ` +
-        `${owner.profile} at ${owner.homeDir}. daemon stop: ${stopResult.stderr || stopResult.stdout}`,
+        `${owner.homeDir}. daemon stop: ${stopResult.stderr || stopResult.stdout}`,
     );
   }
 
@@ -302,8 +303,6 @@ async function stopSharedDaemonContext(context: SharedDaemonProbeContext): Promi
     KODAX_CLI_PATH,
     'daemon',
     'stop',
-    '--profile',
-    context.profile,
     '--home',
     context.homeDir,
     '--timeout-ms',
@@ -313,7 +312,7 @@ async function stopSharedDaemonContext(context: SharedDaemonProbeContext): Promi
   ]);
   if (result.code !== 0) {
     throw new Error(
-      `Could not stop compatibility daemon ${context.profile}: ${result.stderr || result.stdout}`,
+      `Could not stop compatibility daemon at ${context.homeDir}: ${result.stderr || result.stdout}`,
     );
   }
   await removeSharedDaemonHome(context.homeDir);
@@ -326,7 +325,6 @@ const SHARED_DAEMON_REQUIREMENTS = {
   learningCenter: 1,
   skillLearningLoop: 1,
   a2aConfigReconciler: 1,
-  operationDeduplication: 1,
   sessionObservation: 1,
   afterTurnInput: 1,
   interruptInput: 1,
@@ -352,18 +350,18 @@ const SHARED_DAEMON_REQUIREMENTS = {
   daemonManagement: 1,
   daemonOrphanExit: 1,
   managedRunDurability: 1,
-  actorSettlementConvergence: 2,
+  actorSettlementConvergence: 3,
   liveOutputSegments: 1,
   runtimeEventCoalescing: 1,
   sandboxRuntime: 11,
-  sessionEventJournal: 1,
+  productHistoryBoundaries: 1,
   integrationConfigResilience: 1,
   runtimeAutoModeGuardrail: 6,
 } as const;
 
 const PUBLISHED_SHARED_DAEMON_PEER_PROBE = String.raw`
 import path from 'node:path';
-import { connectKodaXRuntime } from '@kodax-ai/kodax/runtime';
+import { connectKodaXRuntime, ensureKodaXRuntime } from '@kodax-ai/kodax/runtime';
 
 const requirements = JSON.parse(process.env.KODAX_PROBE_REQUIREMENTS);
 let runtime;
@@ -371,7 +369,6 @@ let observation;
 let readinessSubscription;
 try {
   runtime = await connectKodaXRuntime({
-    profile: process.env.KODAX_PROBE_PROFILE,
     autoStart: false,
     homeDir: process.env.KODAX_PROBE_HOME,
     sessionsDir: path.join(process.env.KODAX_PROBE_HOME, 'sessions'),
@@ -382,7 +379,7 @@ try {
       instanceId: process.env.KODAX_PROBE_INSTANCE_ID,
       instanceSecret: process.env.KODAX_PROBE_INSTANCE_SECRET,
     },
-    capabilities: { richEvents: true, operationDeduplication: true },
+    capabilities: { richEvents: true },
     requirements,
   });
   observation = await runtime.sessions.observe(process.env.KODAX_PROBE_SESSION_ID, () => {});
@@ -427,16 +424,25 @@ try {
   const preflight = await runtime.status.preflight();
   const learningSnapshot = await runtime.learning.getSnapshot();
   let partnerError;
+  let partnerSession;
   try {
-    await runtime.sessions.create({
-      sessionId: 'partner-must-stay-inline',
-      title: 'Partner must stay inline',
+    const created = await runtime.sessions.create({
+      sessionId: 'shared-partner-probe',
+      title: 'Shared Partner probe',
       projectPath: process.cwd(),
       surface: 'partner',
+      profileId: 'kodax-space.partner',
       tag: 'partner',
     });
+    partnerSession = { id: created.id, surface: created.surface, profileId: created.profileId };
   } catch (error) {
     partnerError = { code: error?.code, message: String(error?.message ?? error) };
+  }
+  let unknownSurfaceError;
+  try {
+    await runtime.sessions.create({ sessionId: 'unsupported-surface-probe', surface: 'unsupported-compatibility-probe' });
+  } catch (error) {
+    unknownSurfaceError = { code: error?.code, message: String(error?.message ?? error) };
   }
   process.stdout.write('KODAX_SHARED_DAEMON_PEER=' + JSON.stringify({
     runtimeId: runtime.identity.runtimeId,
@@ -456,7 +462,10 @@ try {
     clientCount: preflight.clientCount,
     activeWorkflows: Array.isArray(preflight.activeWorkflows),
     activeAgentTurns: Array.isArray(preflight.activeAgentTurns),
+    executionProfileVersion: runtime.capabilities.productExecutionProfile?.version,
+    partnerSession,
     partnerError,
+    unknownSurfaceError,
   }));
 } finally {
   readinessSubscription?.close();
@@ -474,13 +483,12 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdtemp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { connectKodaXRuntime } from '@kodax-ai/kodax/runtime';
+import { connectKodaXRuntime, ensureKodaXRuntime } from '@kodax-ai/kodax/runtime';
 
 const requirements = JSON.parse(process.env.KODAX_PROBE_REQUIREMENTS);
 const homeDir = await mkdtemp(path.join(tmpdir(), 'kodax-space-shared-daemon-'));
-const profile = 'space-f121-' + process.pid;
 process.stdout.write(
-  'KODAX_SHARED_DAEMON_CONTEXT=' + JSON.stringify({ profile, homeDir }) + '\n',
+  'KODAX_SHARED_DAEMON_CONTEXT=' + JSON.stringify({ homeDir }) + '\n',
 );
 process.env.KODAX_INTERNAL_DAEMON_TEST_PARENT_PID = String(process.pid);
 
@@ -491,7 +499,6 @@ function runPeer(sessionId) {
       env: {
         ...process.env,
         KODAX_PROBE_HOME: homeDir,
-        KODAX_PROBE_PROFILE: profile,
         KODAX_PROBE_SESSION_ID: sessionId,
         KODAX_PROBE_INSTANCE_ID: randomUUID(),
         KODAX_PROBE_INSTANCE_SECRET: randomBytes(32).toString('base64url'),
@@ -535,9 +542,7 @@ let result;
 let managementBaseline;
 let daemonPid;
 try {
-  runtime = await connectKodaXRuntime({
-    profile,
-    autoStart: true,
+  runtime = await ensureKodaXRuntime({
     daemonOrphanExitMs: 30_000,
     homeDir,
     sessionsDir: path.join(homeDir, 'sessions'),
@@ -548,14 +553,14 @@ try {
       instanceId: randomUUID(),
       instanceSecret: randomBytes(32).toString('base64url'),
     },
-    capabilities: { richEvents: true, operationDeduplication: true },
+    capabilities: { richEvents: true },
     requirements,
   });
   managementBaseline = await runtime.daemon.inspect();
   daemonPid = managementBaseline.owner.pid;
   process.stdout.write(
     'KODAX_SHARED_DAEMON_OWNER=' +
-      JSON.stringify({ pid: daemonPid, profile, homeDir }) +
+      JSON.stringify({ pid: daemonPid, homeDir }) +
       '\n',
   );
   if (process.env.KODAX_SHARED_DAEMON_FAILURE_MODE === 'hang-after-owner') {
@@ -576,6 +581,7 @@ try {
   });
   const clientBaseline = await runtime.status.preflight();
   const peer = await runPeer(session.id);
+  const partnerSession = peer.partnerSession ? await runtime.sessions.load(peer.partnerSession.id) : undefined;
   let eventTimeout;
   const eventType = await Promise.race([
     settingsEvent,
@@ -610,7 +616,7 @@ try {
   const actorSettlementConvergenceCapability = runtime.capabilities.actorSettlementConvergence;
   const liveOutputSegmentsCapability = runtime.capabilities.liveOutputSegments;
   const runtimeEventCoalescingCapability = runtime.capabilities.runtimeEventCoalescing;
-  const sessionEventJournalCapability = runtime.capabilities.sessionEventJournal;
+  const productHistoryBoundariesCapability = runtime.capabilities.productHistoryBoundaries;
   const runtimeAutoModeGuardrailCapability = runtime.capabilities.runtimeAutoModeGuardrail;
   result = {
     daemonPid,
@@ -620,6 +626,7 @@ try {
     cursor: observation.snapshot.cursor,
     transcriptRevision: observation.snapshot.transcriptRevision,
     peer,
+    partnerSession: partnerSession && { id: partnerSession.id, surface: partnerSession.surface, profileId: partnerSession.profileId },
     eventType,
     settings,
     clientBaseline: clientBaseline.clientCount,
@@ -653,10 +660,10 @@ try {
       a2aConfigReconciler: a2aConfigCapability?.version === 1,
       daemonOrphanExit: daemonOrphanExitCapability?.version === 1,
       managedRunDurability: managedRunDurabilityCapability?.version === 1,
-      actorSettlementConvergence: actorSettlementConvergenceCapability?.version === 2,
+      actorSettlementConvergence: actorSettlementConvergenceCapability?.version === 3,
       liveOutputSegments: liveOutputSegmentsCapability?.version === 1,
       runtimeEventCoalescing: runtimeEventCoalescingCapability?.version === 1,
-      sessionEventJournal: sessionEventJournalCapability?.version === 1,
+      productHistoryBoundaries: productHistoryBoundariesCapability?.version === 1,
       integrationConfigResilience: integrationConfigCapability?.version === 1,
       integrationHealth: managementAfterDetach.integrations?.state,
       integrationDomains: managementAfterDetach.integrations?.domains.map(
@@ -682,6 +689,8 @@ import path from 'node:path';
 import {
   connectKodaXRuntime,
   createKodaXRuntime,
+  getKodaXRuntimeOwnerState,
+  waitForRuntimeDaemonShutdown,
   KODAX_DAEMON_PROTOCOL_VERSION,
   KODAX_RUNTIME_SDK_CAPABILITIES,
 } from '@kodax-ai/kodax/runtime';
@@ -693,30 +702,33 @@ import {
   migrateA2ALegacyTaskOwners,
 } from '@kodax-ai/kodax/a2a';
 
+async function closeProbeOwner(value, root) {
+  const state = await getKodaXRuntimeOwnerState({ homeDir: root });
+  if (!state.owner || state.owner.runtimeId !== value.identity.runtimeId) throw new Error('Probe owner changed');
+  await value.daemon.shutdown();
+  await value.close();
+  const verified = await waitForRuntimeDaemonShutdown({ configHome: path.join(root, '.kodax'), owner: state.owner, timeoutMs: 15000 });
+  if (verified.status !== 'succeeded') throw new Error('Probe owner shutdown was not verified');
+}
+
 const homeDir = await mkdtemp(path.join(tmpdir(), 'kodax-space-runtime-child-'));
 let runtime;
 try {
   runtime = await createKodaXRuntime({
-    mode: 'embedded',
-    isolation: 'worker',
+    mode: 'daemon',
     requirements: {
-      hardDispose: true,
       learningCenter: 1,
       actorControlPlane: 1,
       conversationHistory: 2,
     },
     homeDir,
     sessionsDir: path.join(homeDir, 'sessions'),
-    worker: {
-      resourceLimits: { maxOldGenerationSizeMb: 128 },
-      shutdownTimeoutMs: 1500,
-    },
     clientInfo: { name: 'kodax-space-runtime-compat', version: '0.1.31' },
   });
   const created = await runtime.sessions.create({
     title: 'Space SDK compatibility probe',
     projectPath: process.cwd(),
-    surface: 'release-probe',
+    surface: 'code',
   });
   const loaded = await runtime.sessions.load(created.id);
   const sessionStatus = await runtime.sessions.status(created.id);
@@ -730,130 +742,26 @@ try {
     limit: 1,
   });
   const learningSnapshot = await runtime.learning.getSnapshot();
-  let downgradeRejected = false;
+  let privateOwnerRejected = false;
   try {
-    await createKodaXRuntime({
-      mode: 'embedded',
-      isolation: 'inline',
-      requirements: { hardDispose: true },
-      homeDir,
-      sessionsDir: path.join(homeDir, 'inline-sessions'),
-    });
-  } catch (error) {
-    downgradeRejected = /hardDispose|Worker/i.test(String(error));
-  }
-  const externalRuntime = await createKodaXRuntime({
-    mode: 'embedded',
-    isolation: 'inline',
-    homeDir: path.join(homeDir, 'external-owner'),
-    externalAgents: {
-      factories: [createReferenceAgentExecutorFactory({
-        executorId: 'space-reference',
-        protocol: 'http',
-      })],
-      policy: ({ registration }) => ({ allowed: registration.enabled }),
-      defaultContext: { actorId: 'kodax-space-runtime-compat' },
-    },
-    requirements: { externalAgents: true, externalAgentAdmin: 1, actorControlPlane: 1 },
-  });
-  let externalAgentResult;
-  try {
-    const registration = {
-      agentId: 'external:space-reference',
-      displayName: 'Space Reference Agent',
-      enabled: true,
-      managementOwner: 'kodax-space-runtime-compat',
-      executorId: 'space-reference',
-      protocol: 'http',
-      configurationRevision: 'space-reference-v1',
-      endpointIdentityHash: 'sha256:space-reference',
-      skills: ['conformance'],
-      inputModalities: ['text'],
-      outputModalities: ['text'],
-      capabilities: {
-        streaming: 'supported',
-        durableTasks: 'supported',
-        inputRequired: 'conditional',
-        cancellation: 'supported',
-        artifacts: 'unsupported',
-      },
-      effects: { remote: 'none', workspace: 'none' },
-    };
-    await externalRuntime.admin.agentRegistrations.upsert(registration, {
-      expectedConfigurationRevision: null,
-      expectedManagementOwner: null,
-    });
-    const disabled = await externalRuntime.admin.agentRegistrations.setEnabled(
-      registration.agentId,
-      false,
-      {
-        expectedConfigurationRevision: registration.configurationRevision,
-        expectedManagementOwner: registration.managementOwner,
-      },
-    );
-    const enabled = await externalRuntime.admin.agentRegistrations.setEnabled(
-      registration.agentId,
-      true,
-      {
-        expectedConfigurationRevision: registration.configurationRevision,
-        expectedManagementOwner: registration.managementOwner,
-      },
-    );
-    const dispatchable = await externalRuntime.agents.listDispatchable({
-      actorId: 'kodax-space-runtime-compat',
-      readOnly: true,
-    });
-    const externalSession = await externalRuntime.sessions.create({
-      title: 'Space external Actor compatibility probe',
-      projectPath: process.cwd(),
-      surface: 'release-probe',
-    });
-    const started = await externalRuntime.agents.spawn(externalSession.id, {
-      taskName: 'reference',
-      kind: 'external',
-      objective: 'space-reference-round-trip',
-      metadata: { agentId: registration.agentId },
-    });
-    const deadline = Date.now() + 5_000;
-    let terminal = await externalRuntime.agents.output(
-      externalSession.id,
-      started.actorPath,
-      started.turnId,
-    );
-    while (terminal.state === 'accepted' || terminal.state === 'running') {
-      if (Date.now() >= deadline) throw new Error('Timed out waiting for the external Actor turn.');
-      await new Promise((resolve) => setTimeout(resolve, 10));
-      terminal = await externalRuntime.agents.output(
-        externalSession.id,
-        started.actorPath,
-        started.turnId,
-      );
-    }
-    const actorEvents = await externalRuntime.agents.events(externalSession.id, 0);
-    const actorControlPlaneCapability = externalRuntime.capabilities.actorControlPlane;
-    externalAgentResult = {
-      capability: externalRuntime.agents.enabled,
-      actorControlPlane: actorControlPlaneCapability?.version === 1,
-      disabled: disabled?.enabled === false,
-      enabled: externalRuntime.agents.enabled,
-      reenabled: enabled?.enabled === true,
-      listed: dispatchable.some((item) => item.descriptor.agentId === registration.agentId),
-      state: terminal.state,
-      output: terminal.output,
-      events: actorEvents.length > 0,
-    };
-  } finally {
-    await externalRuntime.close();
-  }
-  const inlineHome = path.join(homeDir, 'inline-owner');
+    await createKodaXRuntime({ mode: 'daemon', homeDir: path.join(homeDir, 'retired-private'),
+      isolation: 'inline', externalAgents: { factories: [] } });
+  } catch (error) { privateOwnerRejected = error?.code === 'runtime_host_migration_required'; }
+  if (!privateOwnerRejected) throw new Error('Private Host options were accepted by the public constructor');
+  const externalAgentResult = {
+    capability: runtime.agents.enabled,
+    actorControlPlane: runtime.capabilities.actorControlPlane?.version === 1,
+    privateOwnerRejected,
+  };
+
+  const inlineHome = path.join(homeDir, 'shared-managed-owner');
   const inlineRuntime = await createKodaXRuntime({
-    mode: 'embedded',
-    isolation: 'inline',
+    mode: 'daemon',
     homeDir: inlineHome,
     sessionsDir: path.join(inlineHome, 'sessions'),
     clientInfo: { name: 'kodax-space-runtime-inline', version: '0.1.31' },
   });
-  let inlineManagedResult;
+  let sharedManagedResult;
   try {
     const inlineSession = await inlineRuntime.sessions.create({
       title: 'Space inline managed-run probe',
@@ -867,13 +775,15 @@ try {
       executionCwd: process.cwd(),
     });
     const eventTypes = [];
+    const failedEvents = [];
     const subscription = inlineRuntime.events.subscribe(
       { sessionId: inlineSession.id },
-      (event) => eventTypes.push(event.type),
+      (event) => { eventTypes.push(event.type); if (event.type === 'run.failed') failedEvents.push(event); },
     );
     let callbackErrors = 0;
     let callbackCompletes = 0;
     try {
+      await subscription.ready;
       const handle = await inlineRuntime.runs.start({
         sessionId: inlineSession.id,
         prompt: 'exercise managed runtime failure normalization',
@@ -882,18 +792,16 @@ try {
         options: {
           provider: 'space-probe-missing',
           agentMode: 'sa',
-          events: {
-            onError: () => { callbackErrors += 1; },
-            onComplete: () => { callbackCompletes += 1; },
-          },
         },
       });
       const result = await handle.result;
-      const failedEvents = await inlineRuntime.events.replay({
-        runId: handle.runId,
-        type: 'run.failed',
-      });
-      inlineManagedResult = {
+      // The result RPC and event subscription use independent deliveries.
+      // Require the actual terminal event before taking the evidence snapshot.
+      const eventDeadline = Date.now() + 5_000;
+      while (failedEvents.length === 0 && Date.now() < eventDeadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      sharedManagedResult = {
         phase: result.phase,
         error: result.error?.message,
         failedEventCount: failedEvents.length,
@@ -906,7 +814,7 @@ try {
       subscription.close();
     }
   } finally {
-    await inlineRuntime.close();
+    await closeProbeOwner(inlineRuntime, inlineHome);
   }
   process.stdout.write('KODAX_RUNTIME_PROBE=' + JSON.stringify({
     createAvailable: typeof createKodaXRuntime === 'function',
@@ -961,18 +869,17 @@ try {
       runtime: runtime.capabilities.managedRunDurability?.version === 1,
     },
     actorSettlementConvergence: {
-      sdk: KODAX_RUNTIME_SDK_CAPABILITIES.actorSettlementConvergence === 2,
-      runtime: runtime.capabilities.actorSettlementConvergence?.version === 2,
+      sdk: KODAX_RUNTIME_SDK_CAPABILITIES.actorSettlementConvergence === 3,
+      runtime: runtime.capabilities.actorSettlementConvergence?.version === 3,
     },
     sandboxRuntime: {
       sdk: KODAX_RUNTIME_SDK_CAPABILITIES.sandboxRuntime === 11,
       runtime: runtime.capabilities.sandboxRuntime?.version === 11,
     },
-    sessionEventJournal: {
-      sdk: KODAX_RUNTIME_SDK_CAPABILITIES.sessionEventJournal === 1,
-      runtime: runtime.capabilities.sessionEventJournal?.version === 1,
+    productHistoryBoundaries: {
+      sdk: KODAX_RUNTIME_SDK_CAPABILITIES.productClient === 1,
+      runtime: runtime.capabilities.productHistoryBoundaries?.version === 1,
     },
-    downgradeRejected,
     a2aExports: {
       bearerAuth: typeof createBearerEnvA2AAuthentication === 'function',
       oauthJwtAuth: typeof createOAuth2JwtA2AAuthentication === 'function',
@@ -980,10 +887,10 @@ try {
       migrateTaskOwners: typeof migrateA2ALegacyTaskOwners === 'function',
     },
     externalAgentResult,
-    inlineManagedResult,
+    sharedManagedResult,
   }));
 } finally {
-  await runtime?.close();
+  if (runtime) await closeProbeOwner(runtime, homeDir);
   await rm(homeDir, { recursive: true, force: true });
 }
 `;
@@ -1070,7 +977,19 @@ interface SharedDaemonHostResult {
     readonly clientCount: number;
     readonly activeWorkflows: boolean;
     readonly activeAgentTurns: boolean;
+    readonly executionProfileVersion?: number;
+    readonly partnerSession?: {
+      readonly id: string;
+      readonly surface: string;
+      readonly profileId: string;
+    };
     readonly partnerError?: { readonly code?: string; readonly message?: string };
+    readonly unknownSurfaceError?: { readonly code?: string; readonly message?: string };
+  };
+  readonly partnerSession?: {
+    readonly id: string;
+    readonly surface: string;
+    readonly profileId: string;
   };
   readonly eventType: string;
   readonly settings: { readonly revision: number; readonly value: Record<string, unknown> };
@@ -1108,7 +1027,7 @@ interface SharedDaemonHostResult {
     readonly actorSettlementConvergence: boolean;
     readonly liveOutputSegments: boolean;
     readonly runtimeEventCoalescing: boolean;
-    readonly sessionEventJournal: boolean;
+    readonly productHistoryBoundaries: boolean;
     readonly integrationConfigResilience: boolean;
     readonly integrationHealth?: string;
     readonly integrationDomains?: readonly string[];
@@ -1276,6 +1195,41 @@ test('installed KodaX version matches the exact Space dependency pin', () => {
   assert.equal(INSTALLED_KODAX_VERSION, EXPECTED_KODAX_VERSION);
 });
 
+test('Space pins the same SDK in both manifests and verifies local candidate integrity', () => {
+  const root = require('../../../../package.json') as { dependencies: Record<string, string> };
+  const desktop = require('../../package.json') as { dependencies: Record<string, string> };
+  const lock = require('../../../../package-lock.json') as {
+    packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
+  };
+  const expected = '0.7.97-rc.6';
+  const rootPin = root.dependencies['@kodax-ai/kodax']!;
+  const desktopPin = desktop.dependencies['@kodax-ai/kodax']!;
+  assert.equal(INSTALLED_KODAX_VERSION, expected);
+  assert.equal(lock.packages['apps/desktop/node_modules/@kodax-ai/kodax'], undefined);
+  if (rootPin.startsWith('file:')) {
+    const rootPath = path.dirname(require.resolve('../../../../package.json'));
+    const candidate = path.resolve(rootPath, rootPin.slice(5));
+    assert.equal(path.basename(candidate), `kodax-ai-kodax-${expected}.tgz`);
+    assert.equal(path.resolve(rootPath, 'apps/desktop', desktopPin.slice(5)), candidate);
+    assert.equal(desktopPin.startsWith('file:'), true);
+    assert.equal(
+      path.resolve(rootPath, lock.packages['node_modules/@kodax-ai/kodax']!.resolved!.slice(5)),
+      candidate,
+    );
+    assert.equal(
+      lock.packages['node_modules/@kodax-ai/kodax']?.integrity,
+      `sha512-${createHash('sha512').update(readFileSync(candidate)).digest('base64')}`,
+    );
+    return;
+  }
+  assert.equal(rootPin, expected);
+  assert.equal(desktopPin, expected);
+  assert.equal(
+    lock.packages['node_modules/@kodax-ai/kodax']?.resolved,
+    `https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-${expected}.tgz`,
+  );
+});
+
 test(
   `KodaX ${EXPECTED_KODAX_VERSION} persists raw explicit-Skill input instead of its execution overlay`,
   { timeout: SHARED_DAEMON_TIMEOUT_MS + 5_000 },
@@ -1285,9 +1239,13 @@ test(
     await mkdir(projectPath);
     const credentialName = 'KODAX_SPACE_RAW_SKILL_PROBE_KEY';
     const previousCredential = process.env[credentialName];
+    const providerBodies: string[] = [];
     const server = createServer((request, response) => {
-      request.resume();
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk: string) => (body += chunk));
       request.once('end', () => {
+        providerBodies.push(body);
         response.writeHead(200, { 'content-type': 'text/event-stream' });
         response.end(
           `data: ${JSON.stringify({
@@ -1335,8 +1293,7 @@ test(
     let runtime: Awaited<ReturnType<typeof sdk.createKodaXRuntime>> | undefined;
     try {
       runtime = await sdk.createKodaXRuntime({
-        mode: 'embedded',
-        isolation: 'inline',
+        mode: 'daemon',
         homeDir,
         sessionsDir: path.join(homeDir, 'sessions'),
       });
@@ -1346,34 +1303,57 @@ test(
         surface: 'code',
         tag: 'code',
       });
-      const rawUserInput = '/code-review src/a.ts';
-      const executionPrompt = 'User request: expanded private execution overlay';
-      const handle = await runtime.runs.start({
+      // Space sends the raw text through acceptInput; the Host prepares the Skill itself.
+      const skillMarker = 'PRIVATE-SKILL-BODY-MARKER';
+      const skillDir = path.join(projectPath, '.kodax', 'skills', 'probe-review');
+      await mkdir(skillDir, { recursive: true });
+      await writeFile(
+        path.join(skillDir, 'SKILL.md'),
+        `---
+name: probe-review
+description: raw input probe
+---
+${skillMarker}
+`,
+      );
+      const rawUserInput = '/probe-review src/a.ts';
+      const accepted = await runtime.runs.acceptInput({
         sessionId: session.id,
-        prompt: executionPrompt,
-        mode: 'coding',
-        options: {
-          provider: 'space-raw-skill-probe',
-          model: 'space-probe-model',
-          maxIter: 1,
-          agentMode: 'sa',
-          lsp: false,
-          context: { rawUserInput, disableAutoTaskReroute: true, repoIntelligenceMode: 'off' },
-        },
+        inputId: 'space-input-raw-skill',
+        text: rawUserInput,
+        delivery: 'immediate',
       });
-      assert.equal((await handle.result).phase, 'completed');
+      assert.ok(accepted.runId);
+      assert.equal((await runtime.runs.await(accepted.runId)).phase, 'completed');
       const transcript = await runtime.sessions.transcript(session.id);
       assert.ok(transcript);
       const userMessages = transcript.messages.filter((message) => message.role === 'user');
       assert.equal(userMessages.length, 1);
       assert.equal(userMessages[0]?.content, rawUserInput);
-      assert.equal(JSON.stringify(transcript.messages).includes(executionPrompt), false);
+      assert.equal(JSON.stringify(transcript.messages).includes(skillMarker), false);
+      assert.ok(
+        providerBodies.some((body) => body.includes(skillMarker)),
+        'the Host must still expand the Skill for the model',
+      );
     } finally {
-      await runtime?.close();
+      if (runtime) {
+        const state = await sdk.getKodaXRuntimeOwnerState({ homeDir });
+        assert.equal(
+          state.owner?.runtimeId,
+          runtime.identity.runtimeId,
+          'never stop a replacement Host',
+        );
+        await runtime.daemon.shutdown();
+        await runtime.close();
+        const verified = await sdk.waitForRuntimeDaemonShutdown({
+          configHome: path.join(homeDir, '.kodax'),
+          owner: state.owner!,
+          timeoutMs: 15000,
+        });
+        assert.equal(verified.status, 'succeeded');
+      }
       await new Promise<void>((resolve) => server.close(() => resolve()));
-      // The runtime's memory-review flush can land one write after close();
-      // retry the rmdir like removeSharedDaemonHome so teardown cannot fail
-      // the already-verified test body.
+      // The owner is verified stopped before deleting its isolated home.
       await rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
       if (previousCredential === undefined) delete process.env[credentialName];
       else process.env[credentialName] = previousCredential;
@@ -1382,19 +1362,27 @@ test(
 );
 
 test(
-  `KodaX ${INSTALLED_KODAX_VERSION} Runtime satisfies Worker and external-agent compatibility`,
+  `KodaX ${INSTALLED_KODAX_VERSION} Runtime satisfies Host and external-agent compatibility`,
   {
-    timeout: PROBE_TIMEOUT_MS + 5_000,
+    // One retry fits in the budget: a cold worker boot on a loaded runner can exceed a
+    // single probe without saying anything about compatibility (macos-15-intel, 2 of 6
+    // attempts today), and a retry child either boots or reports a real incompatibility.
+    timeout: PROBE_TIMEOUT_MS * 2 + 10_000,
   },
   async () => {
-    const result = await runPublishedRuntimeWorkerProbe();
+    let result: Record<string, unknown>;
+    try {
+      result = await runPublishedRuntimeWorkerProbe();
+    } catch (error) {
+      if (!(error instanceof Error) || !error.message.includes('probe exceeded')) throw error;
+      result = await runPublishedRuntimeWorkerProbe();
+    }
     assert.equal(result.version, INSTALLED_KODAX_VERSION);
     assert.equal(result.createAvailable, true);
     assert.equal(result.connectAvailable, true);
     assert.ok(Number.isSafeInteger(result.protocolVersion));
-    assert.equal(result.mode, 'embedded');
-    assert.equal(result.isolation, 'worker');
-    assert.ok(Number.isSafeInteger(result.workerThreadId));
+    assert.equal(result.mode, 'daemon');
+    assert.equal(result.isolation, 'process', 'public construction connects to the shared Host');
     assert.equal(result.sessionRoundTrip, true);
     assert.deepEqual(result.sessionLifecycle, {
       statusPhase: 'idle',
@@ -1427,8 +1415,7 @@ test(
     assert.deepEqual(result.managedRunDurability, { sdk: true, runtime: true });
     assert.deepEqual(result.actorSettlementConvergence, { sdk: true, runtime: true });
     assert.deepEqual(result.sandboxRuntime, { sdk: true, runtime: true });
-    assert.deepEqual(result.sessionEventJournal, { sdk: true, runtime: true });
-    assert.equal(result.downgradeRejected, true);
+    assert.deepEqual(result.productHistoryBoundaries, { sdk: true, runtime: true });
     assert.deepEqual(result.a2aExports, {
       bearerAuth: true,
       oauthJwtAuth: true,
@@ -1438,15 +1425,9 @@ test(
     assert.deepEqual(result.externalAgentResult, {
       capability: true,
       actorControlPlane: true,
-      disabled: true,
-      enabled: true,
-      reenabled: true,
-      listed: true,
-      state: 'completed',
-      output: 'space-reference-round-trip',
-      events: true,
+      privateOwnerRejected: true,
     });
-    const inlineManagedResult = result.inlineManagedResult as {
+    const sharedManagedResult = result.sharedManagedResult as {
       phase?: unknown;
       error?: unknown;
       failedEventCount?: unknown;
@@ -1455,19 +1436,19 @@ test(
       callbackCompletes?: unknown;
       settings?: Record<string, unknown>;
     };
-    assert.equal(inlineManagedResult.phase, 'failed');
-    assert.equal(inlineManagedResult.error, 'Provider is not registered in the catalog.');
-    assert.equal(inlineManagedResult.failedEventCount, 1);
+    assert.equal(sharedManagedResult.phase, 'failed');
+    assert.equal(sharedManagedResult.error, 'Provider is not registered in the catalog.');
+    assert.equal(sharedManagedResult.failedEventCount, 1);
     // Provider resolution fails before the coding loop owns callbacks. Space must
     // therefore normalize RuntimeRunResult.error instead of relying on onError/onComplete.
-    assert.equal(inlineManagedResult.callbackErrors, 0);
-    assert.equal(inlineManagedResult.callbackCompletes, 0);
+    assert.equal(sharedManagedResult.callbackErrors, 0);
+    assert.equal(sharedManagedResult.callbackCompletes, 0);
     assert.ok(
-      Array.isArray(inlineManagedResult.eventTypes) &&
-        inlineManagedResult.eventTypes.includes('run.started') &&
-        inlineManagedResult.eventTypes.includes('run.failed'),
+      Array.isArray(sharedManagedResult.eventTypes) &&
+        sharedManagedResult.eventTypes.includes('run.started') &&
+        sharedManagedResult.eventTypes.includes('run.failed'),
     );
-    assert.deepEqual(inlineManagedResult.settings, {
+    assert.deepEqual(sharedManagedResult.settings, {
       provider: 'space-probe-missing',
       permissionMode: 'accept-edits',
       executionCwd: process.cwd(),
@@ -1537,7 +1518,6 @@ test(`KodaX ${EXPECTED_KODAX_VERSION} exports a bounded non-empty auto-resume se
 test('shared daemon cleanup accepts only complete, scoped compatibility ownership markers', () => {
   const owner: SharedDaemonOwnerMarker = {
     pid: 12345,
-    profile: 'space-f121-987',
     homeDir: path.join(tmpdir(), 'kodax-space-shared-daemon-test-owner'),
   };
   const prefix = `${SHARED_DAEMON_OWNER_MARKER}${JSON.stringify(owner)}`;
@@ -1548,35 +1528,35 @@ test('shared daemon cleanup accepts only complete, scoped compatibility ownershi
     parseSharedDaemonOwner(
       `${SHARED_DAEMON_OWNER_MARKER}${JSON.stringify({
         ...owner,
-        profile: 'coder',
+        homeDir: path.join(tmpdir(), 'kodax-user-home'),
       })}\n`,
     ),
     undefined,
   );
   assert.equal(
     commandLineMatchesProbeOwner(
-      `"node" "${KODAX_CLI_PATH}" daemon serve --profile ${owner.profile} --home "${owner.homeDir}"`,
+      `"node" "${KODAX_CLI_PATH}" daemon serve --home "${owner.homeDir}" --config-home "${owner.homeDir}/.kodax"`,
       owner,
     ),
     true,
   );
   assert.equal(
     commandLineMatchesProbeOwner(
-      `"node" "${KODAX_CLI_PATH}" daemon serve --profile coder --home "${owner.homeDir}"`,
+      `"node" "${KODAX_CLI_PATH}" daemon serve --home "${owner.homeDir}-other"`,
       owner,
     ),
     false,
   );
   assert.equal(
     commandLineMatchesProbeOwner(
-      `"node" "other-cli.js" daemon serve --profile ${owner.profile} --home "${owner.homeDir}"`,
+      `"node" "other-cli.js" daemon serve --home "${owner.homeDir}"`,
       owner,
     ),
     false,
   );
   assert.equal(
     commandLineMatchesProbeOwner(
-      `"node" "${KODAX_CLI_PATH}" daemon serve --profile=${owner.profile} --home "${owner.homeDir}"`,
+      `"node" "${KODAX_CLI_PATH}" daemon serve --home="${owner.homeDir}"`,
       owner,
     ),
     false,
@@ -1675,7 +1655,7 @@ test(
     assert.equal(result.management.actorSettlementConvergence, true);
     assert.equal(result.management.liveOutputSegments, true);
     assert.equal(result.management.runtimeEventCoalescing, true);
-    assert.equal(result.management.sessionEventJournal, true);
+    assert.equal(result.management.productHistoryBoundaries, true);
     assert.equal(result.management.integrationConfigResilience, true);
     assert.equal(result.management.integrationHealth, 'healthy');
     assert.deepEqual([...result.management.integrationDomains!].sort(), [
@@ -1686,6 +1666,20 @@ test(
     assert.equal(result.management.permissionGrantAdmin, true);
     assert.equal(result.management.runtimeAutoModeGuardrail, true);
     assert.equal(result.connectionState, 'connected');
-    assert.equal(result.peer.partnerError?.code, 'session_not_admitted');
+    if (result.peer.executionProfileVersion === 2) {
+      assert.equal(result.peer.partnerError, undefined);
+      assert.deepEqual(result.peer.partnerSession, {
+        id: 'shared-partner-probe',
+        surface: 'partner',
+        profileId: 'kodax-space.partner',
+      });
+      assert.deepEqual(result.partnerSession, result.peer.partnerSession);
+    } else {
+      assert.equal(result.peer.executionProfileVersion, undefined);
+      assert.equal(result.peer.partnerSession, undefined);
+      assert.equal(result.partnerSession, undefined);
+      assert.equal(result.peer.partnerError?.code, 'session_not_admitted');
+    }
+    assert.equal(result.peer.unknownSurfaceError?.code, 'session_not_admitted');
   },
 );

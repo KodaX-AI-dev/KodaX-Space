@@ -20,6 +20,7 @@ import {
   sessionForkChannel,
   sessionRewindChannel,
   sessionAgentsMdChannel,
+  sessionAgentsMdSaveChannel,
   sessionSetAgentModeChannel,
   sessionSetReasoningModeChannel,
 } from '../src/index.js';
@@ -132,6 +133,21 @@ test('session.history keeps readable history when SDK rejects an invalid identit
   assert.deepEqual(result.items, [{ kind: 'user', content: 'unmerged query' }]);
   assert.equal(result.conversation?.status, 'partial');
   assert.equal(result.conversation?.issues[0]?.code, 'identity_repair_invalid');
+});
+
+test('session.history preserves the SDK partial result at an unprovable compaction boundary', () => {
+  const result = sessionHistoryChannel.output.parse({
+    ...historyEnvelope,
+    items: [{ kind: 'user', content: 'verified recent query' }],
+    conversation: {
+      status: 'partial',
+      sourceRevision: 'sha256:truncated-source',
+      issues: [{ code: 'compaction_history_truncated', occurrenceCount: 1, entryCount: 1 }],
+    },
+  });
+  assert.deepEqual(result.items, [{ kind: 'user', content: 'verified recent query' }]);
+  assert.equal(result.conversation?.status, 'partial');
+  assert.equal(result.conversation?.issues[0]?.code, 'compaction_history_truncated');
 });
 
 test('session image previews are bounded capability URLs in send acknowledgements and history', () => {
@@ -1082,7 +1098,7 @@ test('session.event payload: queued_user_prompt_started variant', () => {
   );
 });
 
-test('session.event payload: queued_user_prompt_failed variant is bounded and interrupt-only', () => {
+test('session.event payload: queued failure preserves interrupt semantics and admits lost after-turn authority', () => {
   const evt = {
     kind: 'queued_user_prompt_failed' as const,
     sessionId: 's_1',
@@ -1092,6 +1108,14 @@ test('session.event payload: queued_user_prompt_failed variant is bounded and in
     reason: 'run_completed' as const,
   };
   assert.equal(sessionEventChannel.payload.safeParse(evt).success, true);
+  assert.equal(
+    sessionEventChannel.payload.safeParse({
+      ...evt,
+      queueMode: 'after-turn',
+      reason: 'authorization_unavailable',
+    }).success,
+    true,
+  );
   assert.equal(
     sessionEventChannel.payload.safeParse({ ...evt, queueMode: 'after-turn' }).success,
     false,
@@ -1383,6 +1407,45 @@ test('session.fork + session.rewind channels are registered', () => {
   assert.ok(INVOKE_CHANNEL_NAMES.has('session.rewind'));
 });
 
+test('session.recover is registered and takes only the source sessionId', () => {
+  assert.ok(INVOKE_CHANNEL_NAMES.has('session.recover'));
+  const channel = invokeChannels['session.recover'];
+  assert.equal(channel.input.safeParse({ sessionId: 's_1' }).success, true);
+  assert.equal(channel.input.safeParse({ sessionId: '' }).success, false);
+  assert.equal(
+    channel.output.safeParse({ newSessionId: 's_2', createdAt: 1, title: 'Recovered' }).success,
+    true,
+  );
+});
+
+test('session.outputFiles.list and .changed are registered with the Results file contract', () => {
+  assert.ok(INVOKE_CHANNEL_NAMES.has('session.outputFiles.list'));
+  const list = invokeChannels['session.outputFiles.list'];
+  assert.equal(list.input.safeParse({ sessionId: 's_1' }).success, true);
+  assert.equal(list.input.safeParse({ sessionId: '' }).success, false);
+
+  const file = { path: '/p/out.pptx', relPath: 'out.pptx', change: 'modified', changedAt: 1 };
+  assert.equal(
+    list.output.safeParse({
+      files: [file, { ...file, change: 'created', runId: 'r_1' }],
+      incomplete: false,
+    }).success,
+    true,
+  );
+  // A deleted file has nothing to preview or open, so the change enum refuses it.
+  assert.equal(
+    list.output.safeParse({ files: [{ ...file, change: 'deleted' }], incomplete: false }).success,
+    false,
+  );
+  assert.equal(list.output.safeParse({ files: [file] }).success, false);
+
+  assert.ok(pushChannels['session.outputFiles.changed']);
+  assert.ok(PUSH_CHANNEL_NAMES.has('session.outputFiles.changed'));
+  const changed = pushChannels['session.outputFiles.changed'].payload;
+  assert.equal(changed.safeParse({ sessionId: 's_1' }).success, true);
+  assert.equal(changed.safeParse({ sessionId: '' }).success, false);
+});
+
 test('session.fork input requires sessionId + non-negative forkPointTurnIdx', () => {
   assert.equal(
     sessionForkChannel.input.safeParse({ sessionId: 's_1', forkPointTurnIdx: 0 }).success,
@@ -1516,24 +1579,64 @@ test('session.agentsMd output accepts global + project scopes', () => {
   const out = {
     files: [
       { path: '/home/u/.kodax/AGENTS.md', content: '# global', scope: 'global' as const },
-      { path: '/proj/AGENTS.md', content: '# project', scope: 'project' as const },
+      { path: '/proj/.kodax/AGENTS.md', content: '# project', scope: 'project' as const },
     ],
+    targets: {
+      global: '/home/u/.kodax/AGENTS.md',
+      project: '/proj/AGENTS.md',
+      projectKodax: '/proj/.kodax/AGENTS.md',
+    },
   };
   assert.equal(sessionAgentsMdChannel.output.safeParse(out).success, true);
+  assert.equal(
+    sessionAgentsMdChannel.output.safeParse({ files: out.files }).success,
+    false,
+    'create targets are required so the renderer never infers paths from scope',
+  );
+});
+
+test('session.agentsMd.save saves an exact path instead of a scope', () => {
+  assert.equal(
+    sessionAgentsMdSaveChannel.input.safeParse({
+      sessionId: 's_1',
+      path: '/proj/.kodax/AGENTS.md',
+      content: '# x',
+    }).success,
+    true,
+  );
+  assert.equal(
+    sessionAgentsMdSaveChannel.input.safeParse({ sessionId: 's_1', scope: 'project', content: '' })
+      .success,
+    false,
+  );
 });
 
 test('session.agentsMd output rejects unknown scope', () => {
   const out = {
     files: [{ path: '/x/AGENTS.md', content: '', scope: 'workspace' }],
+    targets: {
+      global: '/g/AGENTS.md',
+      project: '/x/AGENTS.md',
+      projectKodax: '/x/.kodax/AGENTS.md',
+    },
   };
   assert.equal(sessionAgentsMdChannel.output.safeParse(out).success, false);
 });
 
 test('session.agentsMd output enforces array cap (DoS guard)', () => {
-  const files = Array.from({ length: 17 }, (_, i) => ({
+  const files = Array.from({ length: 513 }, (_, i) => ({
     path: `/p${i}/AGENTS.md`,
     content: '',
     scope: 'project' as const,
   }));
-  assert.equal(sessionAgentsMdChannel.output.safeParse({ files }).success, false);
+  const targets = {
+    global: '/g/AGENTS.md',
+    project: '/p0/AGENTS.md',
+    projectKodax: '/p0/.kodax/AGENTS.md',
+  };
+  assert.equal(
+    sessionAgentsMdChannel.output.safeParse({ files: files.slice(0, 512), targets }).success,
+    true,
+  );
+  assert.equal(sessionAgentsMdChannel.output.safeParse({ files, targets }).success, false);
 });

@@ -116,6 +116,10 @@ export const workflowProcessSnapshotSchema = z.object({
   workflowName: z.string().max(SHORT),
   displayName: z.string().max(SHORT).optional(),
   status: workflowProcessStatusSchema,
+  /** Space admission facts: absent for legacy local runs; never inferred from a UI action. */
+  managementCapabilities: z.object({ rename: z.boolean(), delete: z.boolean() }).optional(),
+  /** This Host commits its final response to the owning Session, rather than a local notice. */
+  resultSource: z.literal('session').optional(),
   startedAt: z.string().max(SHORT),
   updatedAt: z.string().max(SHORT),
   elapsedMs: z.number().nonnegative().optional(),
@@ -169,6 +173,16 @@ export const workflowEventChannel = {
     projectRoot: z.string().max(4096).optional(),
   }),
 } as const;
+/** A recovered snapshot is observation state; it must not synthesize workflow events. */
+export const workflowObservationChannel = {
+  name: 'workflow.observation',
+  direction: 'push',
+  payload: z.object({
+    status: z.enum(['recovering', 'ready']),
+    runs: z.array(workflowRunSchema).max(500).optional(),
+  }),
+} as const;
+
 export type WorkflowEventPayload = z.infer<typeof workflowEventChannel.payload>;
 
 const workflowTaskVerificationResultSchema = z.object({
@@ -212,7 +226,7 @@ export const workflowListChannel = {
     .optional(),
   // .max 上限与 WorkflowController.list 的 limit / renderer MAX_WORKFLOW_RUNS 对齐,
   // 防一次 list 返回过大 payload 阻塞 IPC。
-  output: z.object({ runs: z.array(workflowRunSchema).max(500) }),
+  output: z.object({ runs: z.array(workflowRunSchema).max(500), stale: z.boolean().optional() }),
 } as const;
 
 // ---- Invoke: workflow.get(按 runId 取单个) ----
@@ -263,14 +277,18 @@ export const workflowRenameChannel = {
     runId: z.string().min(1).max(SHORT),
     displayName: z.string().min(1).max(SHORT),
   }),
-  output: okResult,
+  output: okResult.extend({
+    unavailableReason: z.literal('host-management-unavailable').optional(),
+  }),
 } as const;
 
 export const workflowDeleteChannel = {
   name: 'workflow.delete',
   direction: 'invoke',
   input: z.object({ runId: z.string().min(1).max(SHORT), force: z.boolean().optional() }),
-  output: okResult,
+  output: okResult.extend({
+    unavailableReason: z.literal('host-management-unavailable').optional(),
+  }),
 } as const;
 
 export const workflowRerunChannel = {

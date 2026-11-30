@@ -4,7 +4,12 @@
 // state instead of mirroring unpublished KodaX daemon transport payloads.
 
 import { z } from 'zod';
-import { autoModeDecisionDiagnosticsSchema } from './permission.js';
+import { agentIterationProgressSchema } from './agent.js';
+import {
+  autoModeDecisionDiagnosticsSchema,
+  permissionExtensionAsksSchema,
+  permissionPlanSchema,
+} from './permission.js';
 
 const MAX_ID = 128;
 const MAX_REASON = 512;
@@ -31,10 +36,10 @@ export const spaceRuntimeCursorSchema = z
   })
   .strict()
   .superRefine((value, ctx) => {
-    if ((value.sessionId === undefined) !== (value.journalEpoch === undefined)) {
+    if (value.journalEpoch !== undefined && value.sessionId === undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message: 'session-bound Runtime cursors require both sessionId and journalEpoch',
+        message: 'legacy journalEpoch requires a sessionId',
       });
     }
   });
@@ -92,6 +97,33 @@ export const spaceCoderConnectionStateSchema = z.enum([
   'disconnected',
 ]);
 
+const startupProgressSchema = z.union([
+  z
+    .object({
+      stage: z.literal('initializing'),
+      phase: z.enum([
+        'modules',
+        'extensions',
+        'runtime',
+        'recovery',
+        'mcp',
+        'sessions',
+        'a2a',
+        'listener',
+      ]),
+    })
+    .strict(),
+  z
+    .object({ stage: z.enum(['checking', 'starting', 'upgrading', 'connecting', 'ready']) })
+    .strict(),
+  z
+    .object({
+      stage: z.literal('waiting'),
+      reason: z.enum(['connected_clients', 'host_starting', 'host_stopping']),
+    })
+    .strict(),
+]);
+
 export const spaceCoderConnectionProjectionSchema = z
   .object({
     state: spaceCoderConnectionStateSchema,
@@ -102,9 +134,18 @@ export const spaceCoderConnectionProjectionSchema = z
     reason: z.string().min(1).max(MAX_REASON).optional(),
     capabilities: z.array(spaceRuntimeCapabilitySchema).max(128),
     integrations: spaceRuntimeIntegrationHealthSchema.optional(),
+    /** Local startup observation; never evidence that Session subscriptions are ready. */
+    startupProgress: startupProgressSchema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
+    if (value.startupProgress && value.state !== 'connecting' && value.state !== 'reconnecting') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'startup progress requires a pending connection',
+        path: ['startupProgress'],
+      });
+    }
     if (value.state === 'ready' && value.stale) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -216,6 +257,8 @@ export const spaceRuntimeFailureStageSchema = z.enum([
   'runtime_control',
   'runtime_settlement',
   'local_execution',
+  'skill_load',
+  'skill_policy',
 ]);
 
 export const spaceRuntimeProviderErrorCodeSchema = z.enum([
@@ -238,6 +281,10 @@ export const spaceRuntimeProviderErrorCodeSchema = z.enum([
   'cancelled',
   'runtime_settlement_failed',
   'local_execution_error',
+  'skill_not_found',
+  'skill_not_registered',
+  'skill_registry_unavailable',
+  'skill_policy_restore_failed',
   'context_capacity_exceeded',
   'provider_error',
 ]);
@@ -255,6 +302,12 @@ export const spaceRuntimeFailureDetailSchema = z
     // Keep a bounded default path for codes introduced by a newer compatible Runtime.
     providerErrorCode: spaceRuntimeProviderErrorCodeSchema.or(spaceRuntimeFailureIdentifierSchema),
     safeMessage: z.string().min(1).max(MAX_RUNTIME_FAILURE_MESSAGE),
+    // Redacted Provider or local error text (SDK ADR-078); safeMessage stays the fixed summary.
+    detail: z.string().min(1).max(MAX_RUNTIME_FAILURE_MESSAGE).optional(),
+    skillName: z
+      .string()
+      .regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/)
+      .optional(),
     httpStatus: z.number().int().min(100).max(599).optional(),
     upstreamErrorCode: spaceRuntimeFailureIdentifierSchema.optional(),
     requestId: spaceRuntimeFailureIdentifierSchema.optional(),
@@ -266,9 +319,50 @@ export const spaceRuntimeFailureDetailSchema = z
       })
       .strip()
       .optional(),
+    // SDK rc.5 (ADR-087): the same content rejection also ended the previous Run, so the
+    // history is the likely cause. Space offers session.recover; nothing changes automatically.
+    historyRejected: z.literal(true).optional(),
   })
   // Strip additive diagnostic fields instead of rejecting the complete safe fact.
   .strip();
+
+const runtimeTerminalFactSchema = z.object({
+  revision: z.number().int().nonnegative(),
+  kind: z.enum(['completed', 'failed', 'cancelled', 'interrupted']),
+  code: z.enum([
+    'completed',
+    'run_failed',
+    'blocked',
+    'cancelled',
+    'interrupted',
+    'runtime_restarted',
+    'daemon_crashed',
+    'credential_unavailable',
+    'host_not_dispatched',
+    'host_outcome_unknown',
+    'actor_settlement_not_persisted',
+  ]),
+  effectOutcome: z.enum(['none', 'known', 'unknown']),
+  failureKind: spaceRuntimeRunFailureKindSchema.optional(),
+});
+
+const effectiveTaskConfigSchema = z.object({
+  agentMode: z.enum(['sa', 'ama', 'amaw']),
+  workMode: z.enum(['agent', 'coding', 'script']),
+  toolScope: z.array(z.string().max(512)).max(4096),
+  modelToolScope: z.array(z.string().max(512)).max(4096).optional(),
+  agentProfile: z
+    .object({
+      surface: z.string().optional(),
+      id: z.string().optional(),
+      version: z.string().optional(),
+      name: z.string().optional(),
+      instructions: z.string().max(262144).optional(),
+      verification: z.record(z.unknown()).optional(),
+    })
+    .optional(),
+  verification: z.record(z.unknown()).optional(),
+});
 
 export const spaceRuntimeRunProjectionSchema = z
   .object({
@@ -279,6 +373,16 @@ export const spaceRuntimeRunProjectionSchema = z
      *  lets the renderer deterministically claim a lost-ACK optimistic user message. */
     originOperationId: idSchema.optional(),
     phase: spaceRuntimeRunPhaseSchema,
+    workMode: z.enum(['agent', 'coding', 'script']).optional(),
+    effectiveConfig: effectiveTaskConfigSchema.optional(),
+    contextRecovery: z
+      .object({
+        waitingSince: timestampSchema,
+        requiredTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+        availableTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      })
+      .strict()
+      .optional(),
     stage: spaceRuntimeRunStageSchema.optional(),
     stageChangedAt: timestampSchema.optional(),
     activeSubtaskCount: z.number().int().nonnegative().optional(),
@@ -287,6 +391,7 @@ export const spaceRuntimeRunProjectionSchema = z
     completedAt: timestampSchema.optional(),
     queuePosition: z.number().int().positive().max(MAX_QUEUE_ITEMS).optional(),
     terminalReason: z.string().min(1).max(MAX_REASON).optional(),
+    terminal: runtimeTerminalFactSchema.optional(),
     failureKind: spaceRuntimeRunFailureKindSchema.optional(),
     failureDetail: spaceRuntimeFailureDetailSchema.optional(),
     action: z.enum(['retry', 'open_provider_settings', 'check_network', 'change_model']).optional(),
@@ -386,11 +491,12 @@ function addRunOwnershipIssues(
 export const spaceRuntimeSessionProfileSchema = z
   .object({
     sessionId: idSchema,
-    surface: z.literal('code'),
+    surface: z.enum(['code', 'partner']),
     title: z.string().max(256).optional(),
     projectRoot: z.string().min(1).max(4096).optional(),
     createdAt: timestampSchema,
     lastActivityAt: timestampSchema,
+    lastMessageAt: timestampSchema.optional(),
     activeRun: spaceRuntimeRunProjectionSchema.optional(),
     queuedRuns: z.array(spaceRuntimeRunProjectionSchema).max(MAX_QUEUE_ITEMS),
     lastTerminalRun: spaceRuntimeRunProjectionSchema.optional(),
@@ -437,6 +543,8 @@ const runtimePermissionRequestSchema = z.object({
   sessionId: idSchema,
   risk: z.enum(['low', 'medium', 'high', 'danger']),
   reason: z.string().max(512),
+  plan: permissionPlanSchema.optional(),
+  extensionAsks: permissionExtensionAsksSchema.optional(),
   toolCall: runtimeInteractionToolCallSchema,
   autoModeDiagnostics: autoModeDecisionDiagnosticsSchema.optional(),
   suggestedPattern: z.string().min(1).max(512).optional(),
@@ -569,6 +677,19 @@ export const spaceRuntimeProfileProjectionSchema = z
     projectionRevision: z.number().int().nonnegative(),
     cursor: spaceRuntimeCursorSchema.optional(),
     sessions: z.array(spaceRuntimeSessionProfileSchema).max(MAX_PROFILE_SESSIONS),
+    // Activity evidence only: consumers join this to known Coder session metadata.
+    // It does not grant live authority or require a Session observation.
+    sessionActivity: z
+      .array(
+        z
+          .object({
+            sessionId: idSchema,
+            lastActivityAt: timestampSchema,
+          })
+          .strict(),
+      )
+      .max(1_000)
+      .optional(),
     interactions: z.array(spaceRuntimeInteractionSchema).max(MAX_INTERACTIONS),
     notifications: z.array(spaceRuntimeNotificationSchema).max(MAX_NOTIFICATIONS),
   })
@@ -610,6 +731,7 @@ const spaceRuntimeOutputSegmentStateSchema = z
     providerRequestId: idSchema,
     mode: z.enum(['replace', 'append']),
     startedAtSeq: z.number().int().nonnegative().optional(),
+    startedAt: timestampSchema.optional(),
     assistantText: z.string().max(MAX_DRAFT),
     thinkingText: z.string().max(MAX_DRAFT),
     assistantTextStartOffset: z.number().int().nonnegative(),
@@ -655,13 +777,21 @@ export const spaceRuntimeToolSandboxSchema = z.discriminatedUnion('state', [
         'unsupported',
       ]),
       policyId: z.literal('kodax-workspace-shell-v1'),
+      /** Windows setup roots the sandboxed command could not read; `kodax sandbox setup` restores them. */
+      degradedReadRoots: z.array(z.string().min(1).max(4096)).max(64).optional(),
     })
     .strict(),
   z
     .object({
       version: z.literal(1),
       state: z.literal('fallback'),
-      reason: z.enum(['not_ready', 'prepare_failed', 'backend_failed']),
+      reason: z.enum([
+        'not_ready',
+        'prepare_failed',
+        'backend_failed',
+        'session_reset_pending',
+        'acl_transition_pending',
+      ]),
       execution: z.literal('normal_permission_policy'),
     })
     .strict(),
@@ -682,6 +812,29 @@ export const spaceRuntimeActiveToolSchema = z
     sandbox: spaceRuntimeToolSandboxSchema.optional(),
   })
   .strict();
+
+// Retained tools for the current Turn. View recovery carries a snapshot boundary, not a replay cursor.
+const toolEventOrigin = {
+  runId: idSchema,
+  turnId: z.string().min(1).max(256),
+  seq: z.number().int().nonnegative(),
+  sentAt: timestampSchema,
+  toolId: z.string().min(1),
+  toolName: z.string().min(1),
+  sourceItemId: z.string().min(1).max(256).optional(),
+};
+const spaceRuntimeToolEventSchema = z.discriminatedUnion('kind', [
+  z
+    .object({ ...toolEventOrigin, kind: z.literal('tool_start'), input: z.record(z.unknown()) })
+    .strict(),
+  z
+    .object({
+      ...toolEventOrigin,
+      kind: z.literal('tool_result'),
+      content: z.string().max(524_288),
+    })
+    .strict(),
+]);
 
 export const spaceRuntimeTodoSchema = z
   .object({
@@ -715,6 +868,7 @@ export const spaceRuntimeSessionSettingsSchema = z
         permissionMode: z.enum(['plan', 'accept-edits', 'auto', 'full-access']).optional(),
         executionCwd: z.string().min(1).max(4096).optional(),
         agentMode: z.enum(['ama', 'sa']).optional(),
+        workMode: z.enum(['agent', 'coding', 'script']).optional(),
         autoModeClassifierModel: z.string().min(1).max(128).optional(),
         compactionTriggerPercent: z.number().min(15).max(90).optional(),
         compactionTriggerTokens: z.number().int().positive().max(10_000_000).optional(),
@@ -735,6 +889,21 @@ export const spaceRuntimeQueuedInputSchema = z
     /** Exact Session-journal position of run.input.delivered when Space observed it. */
     deliverySeq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
     contentPreview: z.string().max(4096).optional(),
+    /** Main-owned recovery progress, independent of Host admission errors. */
+    recovery: z.enum(['restoring', 'ready', 'unavailable', 'blocked']).optional(),
+    admissionError: z
+      .object({
+        code: z.enum([
+          'execution_binding_unavailable',
+          'execution_binding_rejected',
+          'execution_binding_changed',
+          'default_skill_unavailable',
+          'execution_mode_mismatch',
+        ]),
+        message: z.string().max(512),
+      })
+      .strict()
+      .optional(),
     entryId: z.string().min(1).max(256).optional(),
     turnId: z.string().min(1).max(256).optional(),
     turnUserOrdinal: z.number().int().nonnegative().max(1_000_000).optional(),
@@ -775,6 +944,8 @@ export const spaceRuntimeSidecarMessageSchema = z
   })
   .strict();
 
+const runIterationSchema = agentIterationProgressSchema.extend({ runId: idSchema });
+
 export const spaceSessionLiveProjectionSchema = z
   .object({
     sessionId: idSchema,
@@ -782,12 +953,14 @@ export const spaceSessionLiveProjectionSchema = z
     cursor: spaceRuntimeCursorSchema,
     transcriptRevision: z.string().min(1).max(256),
     activeRun: spaceRuntimeRunProjectionSchema.optional(),
+    iteration: runIterationSchema.optional(),
     queuedRuns: z.array(spaceRuntimeRunProjectionSchema).max(MAX_QUEUE_ITEMS),
     lastTerminalRun: spaceRuntimeRunProjectionSchema.optional(),
     assistantDraft: spaceRuntimeDraftSchema.optional(),
     thinkingDraft: spaceRuntimeDraftSchema.optional(),
     outputSegment: spaceRuntimeOutputSegmentProjectionSchema.optional(),
     activeTools: z.array(spaceRuntimeActiveToolSchema).max(MAX_ACTIVE_TOOLS),
+    toolEvents: z.array(spaceRuntimeToolEventSchema).max(10_000).optional(),
     todos: z.array(spaceRuntimeTodoSchema).max(MAX_TODOS),
     managedTask: spaceRuntimeManagedTaskSchema.optional(),
     settings: spaceRuntimeSessionSettingsSchema.optional(),
@@ -825,6 +998,7 @@ export const spaceSessionLiveProjectionSchema = z
 const runChangeSchema = z
   .object({
     domain: z.literal('run'),
+    iteration: runIterationSchema.optional(),
     activeRun: spaceRuntimeRunProjectionSchema.nullable(),
     queuedRuns: z.array(spaceRuntimeRunProjectionSchema).max(MAX_QUEUE_ITEMS),
     lastTerminalRun: spaceRuntimeRunProjectionSchema.optional(),
@@ -966,11 +1140,41 @@ export const spaceSessionLiveChangedSchema = z
     }
   });
 
+export const runtimeExtensionHealthChannel = {
+  name: 'runtime.extensionHealth',
+  direction: 'invoke',
+  input: z.undefined(),
+  output: z.object({
+    state: z.enum(['ready', 'degraded', 'unavailable']),
+    active: z.boolean(),
+    builtins: z.object({ skills: z.boolean(), artifacts: z.boolean() }),
+    extensions: z.array(z.object({ name: z.string().max(160), loaded: z.boolean() })).max(128),
+    tools: z.array(z.string().max(160)).max(256),
+    failures: z
+      .array(
+        z.object({
+          stage: z.string().max(32),
+          message: z.string().max(280),
+          target: z.string().max(160),
+          occurredAt: z.string().max(64),
+        }),
+      )
+      .max(16),
+  }),
+} as const;
+
 export const runtimeProfileSnapshotChannel = {
   name: 'runtime.profileSnapshot',
   direction: 'invoke',
   input: z.undefined(),
   output: spaceRuntimeProfileProjectionSchema,
+} as const;
+
+export const runtimeRetryStartupChannel = {
+  name: 'runtime.retryStartup',
+  direction: 'invoke',
+  input: z.undefined(),
+  output: z.object({ accepted: z.literal(true) }).strict(),
 } as const;
 
 export const runtimeProfileChangedChannel = {
@@ -988,7 +1192,7 @@ export const runtimeConnectionChangedChannel = {
 export const sessionLiveSnapshotChannel = {
   name: 'session.liveSnapshot',
   direction: 'invoke',
-  input: z.object({ sessionId: idSchema }).strict(),
+  input: z.object({ sessionId: idSchema, retainObservation: z.boolean().optional() }).strict(),
   output: spaceSessionLiveProjectionSchema,
 } as const;
 
@@ -1003,6 +1207,7 @@ export const spaceSessionLiveInvalidatedSchema = z
     sessionId: idSchema,
     runtimeId: idSchema,
     reason: z.enum([
+      'settings_changed',
       'event_overflow',
       'event_order',
       'delivery_failed',

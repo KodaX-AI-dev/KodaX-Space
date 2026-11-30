@@ -20,7 +20,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { MAX_NORMALIZED_IMAGE_BYTES, MAX_SOURCE_IMAGE_BYTES } from '@kodax-space/space-ipc-schema';
 import { registerChannel } from './register.js';
-import { getKodaxRuntimeDir } from '../kodax/data-paths.js';
+import { getKodaxDir } from '../kodax/data-paths.js';
 
 const SESSION_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
 const FORK_ATTACHMENT_OWNERS_FILE = '.fork-attachment-owners.json';
@@ -88,12 +88,12 @@ const pendingProcessScope = `${process.pid}-${randomUUID()}`;
 // 而 host.test.ts → host.ts → 这里的 module load 链不应当因此而崩。registerClipboardChannels
 // 才是会被 main 调的入口，到时候 electron 已经在 main 进程里跑起来了。
 function durableClipboardRoot(): string {
-  return path.join(getKodaxRuntimeDir(), 'space', 'session-attachments');
+  return path.join(getKodaxDir(), 'space', 'session-attachments');
 }
 
 async function electronTempDir(): Promise<string> {
   if (process.env.KODAX_TEST_ONBOARDING) {
-    return path.join(getKodaxRuntimeDir(), 'space', 'test-temp');
+    return path.join(getKodaxDir(), 'space', 'test-temp');
   }
   if (!process.versions.electron) {
     return os.tmpdir();
@@ -108,17 +108,17 @@ async function electronTempDir(): Promise<string> {
 
 async function legacyClipboardRoot(): Promise<string> {
   if (process.env.KODAX_TEST_ONBOARDING) {
-    return path.join(getKodaxRuntimeDir(), 'space', 'test-legacy-clipboard');
+    return path.join(getKodaxDir(), 'space', 'test-legacy-clipboard');
   }
   return path.join(await electronTempDir(), 'kodax-space', 'clipboard');
 }
 
 async function pendingClipboardBaseRoot(): Promise<string> {
   if (process.env.KODAX_TEST_ONBOARDING) {
-    return path.join(getKodaxRuntimeDir(), 'space', 'test-pending-attachments');
+    return path.join(getKodaxDir(), 'space', 'test-pending-attachments');
   }
   const profileScope = createHash('sha256')
-    .update(path.resolve(getKodaxRuntimeDir()))
+    .update(path.resolve(getKodaxDir()))
     .digest('hex')
     .slice(0, 16);
   return path.join(await electronTempDir(), 'kodax-space', 'pending-attachments', profileScope);
@@ -154,7 +154,7 @@ export async function saveClipboardImage(
   input: {
     readonly sessionId: string;
     readonly base64: string;
-    readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp';
+    readonly mediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
   },
   sdk: Pick<MediaSdk, 'normalizePastedImage' | 'validateImageBytes'> | undefined = undefined,
 ): Promise<{
@@ -184,7 +184,7 @@ export async function saveClipboardImage(
   // 4K 截图会超规格发给模型。这里补跑 normalizePastedImage 对齐媒体契约。best-effort：媒体子包
   // 不可用或不支持某种格式时保留原始 buffer；新 SDK 在写盘前独立检查真实损坏。
   let outBuf: Buffer = rawBuf;
-  let outMediaType: 'image/png' | 'image/jpeg' | 'image/webp' = input.mediaType;
+  let outMediaType: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif' = input.mediaType;
   let media = sdk;
   try {
     media ??= await loadMediaSdk();
@@ -232,10 +232,15 @@ export async function saveClipboardImage(
     );
   }
 
+  if (outMediaType === 'image/gif') {
+    // normalizePastedImage 把 GIF 重编码为静态 PNG；仍是 GIF 说明规范化失败，不原样保存。
+    throw new Error(
+      'clipboard.saveImage: GIF could not be converted to a static image. Use PNG, JPEG or WebP.',
+    );
+  }
   const ext = EXT_BY_MEDIA[outMediaType];
   if (!ext) {
-    // enum 已限三选一，且 normalizePastedImage 只输出 png/jpeg —— 到这里说明 enum 与
-    // EXT_BY_MEDIA 失配，是开发者改 schema 没改 handler 的 bug，不是用户输入。
+    // enum 已限定类型，到这里说明 enum 与 EXT_BY_MEDIA 失配，是开发者改 schema 没改 handler 的 bug，不是用户输入。
     throw new Error(`clipboard.saveImage: unsupported mediaType ${outMediaType}`);
   }
   monotonicCounter = (monotonicCounter + 1) & 0xffff;

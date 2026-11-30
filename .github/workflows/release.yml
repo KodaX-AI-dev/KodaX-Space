@@ -4,8 +4,9 @@
 #   1. workflow_dispatch (manual)：手动跑，artifact 上传到 workflow run（不发 Release）
 #   2. push tag v* (e.g. v0.1.0-alpha.0)：自动 build + 创建 GitHub Release，artifact 上传到 Release
 #
-# 矩阵：windows-latest + macOS x64 + macOS arm64 + ubuntu-latest
-# 跑时长预期：每个 OS ~10-15 分钟（含 npm ci + electron-builder + asar）
+# 矩阵：windows-latest + macOS x64 + macOS arm64 + Linux x64 (ubuntu-latest) + Linux arm64 (ubuntu-24.04-arm)
+# Source checks run concurrently in ci/build; publication requires the same SHA.
+# Build artifacts survive acceptance failures, so failed acceptance can be rerun.
 #
 # v0.1.3.1 修复（2026-06-02）：默认 prerelease=false。之前 `prerelease: true` hardcode
 # 让 GitHub 主页不显示 Latest release + electron-updater (releaseType: release) 找不到
@@ -30,12 +31,40 @@ on:
       - 'v*'
 
 permissions:
-  contents: write # need to create Release + upload assets
+  contents: read
+  actions: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 env:
   NODE_OPTIONS: --max-old-space-size=4096
 
 jobs:
+  source:
+    name: Qualify source SHA
+    runs-on: ubuntu-latest
+    timeout-minutes: 65
+    permissions:
+      contents: read
+      actions: write # Dispatch missing full checks; never automatically rerun failures.
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+      - name: Require complete CI and build for this commit
+        run: node scripts/ci-source-gate.mjs qualify
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: source-checks
+          path: source-checks.json
+          overwrite: true
+          if-no-files-found: error
+
   build:
     name: Build installer (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
@@ -48,17 +77,23 @@ jobs:
           # node-gyp 12.2+ recognizes the VS 2026 (v18) toolchain shipped by
           # windows-latest.
           - os: windows-latest
-            artifact_glob: 'out/*.exe'
             build_script: build:win
+            unpacked: win-unpacked
           - os: macos-15-intel
-            artifact_glob: 'out/*.dmg'
             build_script: build:mac:x64
+            unpacked: mac
           - os: macos-latest
-            artifact_glob: 'out/*.dmg'
             build_script: build:mac:arm64
+            unpacked: mac-arm64
           - os: ubuntu-latest
-            artifact_glob: 'out/*.AppImage out/*.deb'
             build_script: build:linux
+            unpacked: linux-unpacked
+            manylinux: manylinux_2_28_x86_64
+          # F150: native arm64 runner; there is no cross-compiled arm64 build.
+          - os: ubuntu-24.04-arm
+            build_script: build:linux:arm64
+            unpacked: linux-arm64-unpacked
+            manylinux: manylinux_2_28_aarch64
     steps:
       - uses: actions/checkout@v4
 
@@ -71,18 +106,19 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Install Unicode PDF font (Linux)
-        if: matrix.os == 'ubuntu-latest'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei
+      - name: Install Linux runtime test dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei xvfb gnome-keyring libsecret-1-0
 
-      - name: Build workspace packages
-        run: npm run build:packages
-
-      - name: Typecheck (gate before pack)
-        run: npm run typecheck
-
-      - name: Lint (gate before pack)
-        run: npm run lint
+      # The runner's glibc drifts with ubuntu-latest (2.42 by rc.2); RHEL 8-family
+      # targets such as Anolis OS 8 have 2.28. Recompile the shipped native modules
+      # in a glibc 2.28 container before packaging picks them up.
+      - name: Rebuild Linux native modules for glibc 2.28
+        if: runner.os == 'Linux'
+        run: >-
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp
+          -v "$PWD:/work" -w /work quay.io/pypa/${{ matrix.manylinux }}
+          bash scripts/linux-native-glibc228.sh
 
       - name: Configure npm script-shell (Windows)
         if: runner.os == 'Windows'
@@ -91,15 +127,6 @@ jobs:
         # 改成 bash，让 Git Bash 展 glob（macOS/Linux 默认就是 bash）。
         shell: bash
         run: npm config set script-shell bash
-
-      - name: Unit tests
-        shell: bash
-        # SKIP_PTY_TESTS=1: F011 PTY 单测 spawn 真 shell，CI headless 环境（特别是 macOS）
-        # spawn /bin/zsh 时 PTY 行为不稳，本地 dev 机器跑得通；CI 上跳过这 8 个测试，
-        # 不阻塞 release pipeline。逻辑正确性靠本地 dev 验证 + 出包 smoke + 用户实际运行。
-        env:
-          SKIP_PTY_TESTS: '1'
-        run: npm test
 
       - name: Prepare Windows sandbox for packaged Shell gate
         if: runner.os == 'Windows'
@@ -122,6 +149,18 @@ jobs:
           # 关闭 native rebuild 在 CI（keytar 在 v0.1.0 是 optional + memory fallback）
           npm_config_build_from_source: 'false'
 
+      - name: Verify Linux glibc 2.28 compatibility
+        if: runner.os == 'Linux'
+        run: node scripts/check-linux-glibc.mjs "out/${{ matrix.unpacked }}"
+
+      - name: Verify macOS application signature
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          app="out/${{ matrix.unpacked }}/KodaX Space.app"
+          codesign --verify --deep --strict "$app"
+          codesign --display --verbose=2 "$app"
+
       - name: Create Windows zip fallback downloads
         if: runner.os == 'Windows'
         shell: pwsh
@@ -139,27 +178,27 @@ jobs:
           }
           Get-ChildItem -LiteralPath out -Filter '*.zip' | Format-Table -AutoSize
 
-      - name: Smoke check installer
-        env:
-          KODAX_HOME: ${{ runner.os == 'Windows' && format('{0}/kodax-space-pack-smoke-home/.kodax', runner.temp) || '' }}
-        run: npm run smoke:pack
-
-      # 拦"installer build 通过但 renderer 启动崩"这一类 v0.1.7-shape regression：
-      # 真起 packed Electron + 等 5s + 抓 console.error / pageerror / React 错误码。
-      # 只在 Linux runner 跑一次就够（renderer JS bundle 跨平台一致），用 xvfb 给 X display。
-      - name: Install xvfb for renderer boot smoke (Linux only)
-        if: matrix.os == 'ubuntu-latest'
-        # --no-install-recommends 跳掉非必要 deps，省 ~10s（xvfb 通常已预装在 ubuntu-latest runner 上）
-        run: sudo apt-get install -y --no-install-recommends xvfb
-
-      - name: Renderer boot smoke (last gate before release)
-        if: matrix.os == 'ubuntu-latest'
+      # pack.mjs already performed dependency/boot/exit smokes. Preserve executable
+      # permissions and macOS symlinks in a tarball, not loose uploaded files.
+      - name: Archive and fingerprint candidate
         shell: bash
-        env:
-          KODAX_FORCE_MOCK: '1'
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" npx playwright test tests/e2e/renderer-boot.spec.ts --reporter=list
+        run: |
+          tar -czf out/app.tgz -C out "${{ matrix.unpacked }}"
+          node scripts/release-candidate.mjs record out "${{ matrix.os }}"
 
-      - name: Upload installer artifacts (workflow_dispatch path)
+      - name: Upload executable candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: candidate-${{ matrix.os }}
+          path: |
+            out/app.tgz
+            out/candidate.json
+          compression-level: 0
+          retention-days: 14
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Upload installer artifacts
         uses: actions/upload-artifact@v4
         with:
           name: installer-${{ matrix.os }}
@@ -171,15 +210,138 @@ jobs:
             out/*.zip
             out/*.blockmap
             out/latest*.yml
+            out/candidate.json
+          compression-level: 0
           retention-days: 30
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Preserve packaging smoke evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaging-smoke-${{ matrix.os }}-${{ github.run_attempt }}
+          path: test-results/
+          retention-days: 14
+          if-no-files-found: ignore
+
+  acceptance:
+    name: Packaged acceptance (${{ matrix.os }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    # The F144 10k-row windowing baseline adds a few minutes on the slowest runners.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            executable: 'out/win-unpacked/KodaX Space.exe'
+          - os: macos-15-intel
+            executable: 'out/mac/KodaX Space.app/Contents/MacOS/KodaX Space'
+          - os: macos-latest
+            executable: 'out/mac-arm64/KodaX Space.app/Contents/MacOS/KodaX Space'
+          - os: ubuntu-latest
+            executable: 'out/linux-unpacked/kodax-space'
+          - os: ubuntu-24.04-arm
+            executable: 'out/linux-arm64-unpacked/kodax-space'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version-file: '.nvmrc'
+          cache: 'npm'
+      - run: npm ci
+      - name: Install Linux runtime test dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends fonts-wqy-zenhei xvfb gnome-keyring libsecret-1-0
+      - uses: actions/download-artifact@v4
+        with:
+          name: candidate-${{ matrix.os }}
+          path: out
+      - name: Verify and unpack exact candidate
+        shell: bash
+        run: |
+          node scripts/release-candidate.mjs verify out "${{ matrix.os }}"
+          tar -xzf out/app.tgz -C out
+
+      - name: Prepare Windows native artifacts
+        if: runner.os == 'Windows'
+        run: node scripts/test/warm-kodax-native-artifacts.mjs
+        env:
+          KODAX_HOME: ${{ runner.temp }}/kodax-space-acceptance-warmup/.kodax
+
+      # Exercise each platform's packaged main process, Renderer and Registry SDK.
+      # Retries match the main CI policy (playwright.config.ts CI retries=2):
+      # loaded-runner races rotate between the slowest runners each round, and
+      # Playwright still retains every failed attempt's evidence for flaky
+      # tests, while a deterministic failure fails all attempts and stays red.
+      - name: Packaged SDK consumer acceptance
+        shell: bash
+        env:
+          SPACE_E2E_EXECUTABLE: ${{ github.workspace }}/${{ matrix.executable }}
+        run: |
+          specs=(tests/e2e/renderer-boot.spec.ts tests/e2e/native-notifications.spec.ts tests/e2e/partner-bundled.spec.ts tests/e2e/sdk-unified-contract.spec.ts tests/e2e/sdk-product-output.spec.ts tests/e2e/sdk-restored-history.spec.ts tests/e2e/sdk-history-navigation.spec.ts tests/e2e/shared-host-history-recovery.spec.ts tests/e2e/sdk-migration-gaps.spec.ts)
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum --server-args="-screen 0 1280x800x24" bash -euo pipefail -c '
+              printf "%s\n" "kodax-space-ci" |
+                gnome-keyring-daemon --unlock --components=secrets >/dev/null
+              npm run e2e:run -- "$@" --retries=2 --max-failures=1
+            ' -- "${specs[@]}"
+          else
+            npm run e2e:run -- "${specs[@]}" --retries=2 --max-failures=1
+          fi
+
+      # F144: the windowed transcript on each packaged platform. Fails when mounted rows exceed the
+      # bound; the recorded first paint, heap, prepend latency, drift and long-scroll frames are
+      # uploaded with the acceptance evidence.
+      - name: Packaged transcript windowing baseline
+        shell: bash
+        env:
+          SPACE_E2E_EXECUTABLE: ${{ github.workspace }}/${{ matrix.executable }}
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            dbus-run-session -- xvfb-run --auto-servernum --server-args="-screen 0 1280x1024x24" bash -euo pipefail -c '
+              printf "%s\n" "kodax-space-ci" |
+                gnome-keyring-daemon --unlock --components=secrets >/dev/null
+              node scripts/perf-baseline.mjs --grep coder-10k
+            '
+          else
+            node scripts/perf-baseline.mjs --grep coder-10k
+          fi
+
+      - name: Record accepted candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: accepted-${{ matrix.os }}
+          path: out/candidate.json
+          overwrite: true
+          if-no-files-found: error
+
+      - name: Summarize packaged E2E attempts
+        if: always()
+        run: node scripts/ci-report.mjs
+
+      - name: Upload packaged acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: packaged-sdk-results-${{ matrix.os }}-${{ github.run_attempt }}
+          path: |
+            test-results/
+            playwright-report/
+            artifacts/perf-baselines/f144/
+          retention-days: 14
+          if-no-files-found: ignore
 
   release:
     name: Create GitHub Release
-    needs: build
+    needs: [source, build, acceptance]
     runs-on: ubuntu-latest
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
+      actions: read
     steps:
       - uses: actions/checkout@v4
 
@@ -192,10 +354,30 @@ jobs:
       - name: Install release tooling
         run: npm ci --ignore-scripts --no-audit --no-fund
 
-      - name: Download all artifacts
+      - name: Download installers
         uses: actions/download-artifact@v4
         with:
+          pattern: installer-*
           path: ./artifacts
+
+      - name: Download acceptance receipts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: accepted-*
+          path: ./artifacts
+
+      - name: Download source evidence
+        uses: actions/download-artifact@v4
+        with:
+          name: source-checks
+          path: ./source-evidence
+
+      - name: Recheck source and accepted installer checksums
+        run: |
+          node scripts/ci-source-gate.mjs verify source-evidence/source-checks.json
+          node scripts/release-candidate.mjs publish artifacts
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
 
       - name: Stage release files
         run: |
@@ -259,14 +441,16 @@ jobs:
             '',
             '## Installation Notes',
             '',
-            '> **Unsigned installers:** first launch may trigger OS trust prompts.',
+            '> **Trust prompts:** Windows installers are unsigned; macOS uses ad-hoc signing without Developer ID or notarization.',
             '',
-            '- Windows: use `Setup.exe` for normal install, `Portable.exe` for no-install launch, or the matching `.zip` fallback if the browser blocks direct `.exe` downloads.',
+            'Each file name says its system and CPU: `KodaX-Space-<version>-windows-x64-…`, `-macos-x64` (Intel) / `-macos-arm64` (Apple Silicon), `-linux-x86_64` / `-linux-amd64` (x64) / `-linux-arm64`.',
+            '',
+            '- Windows: use `windows-x64-Setup.exe` for normal install, `windows-x64-Portable.exe` for no-install launch, or the matching `.zip` fallback if the browser blocks direct `.exe` downloads.',
             '- Windows SmartScreen: click "More info" -> "Run anyway"',
-            '- macOS: Gatekeeper -> right-click -> Open -> confirm',
+            '- macOS: open the `.dmg` (or unzip the `.zip`); Gatekeeper -> right-click -> Open -> confirm',
             '- Linux: `chmod +x *.AppImage` then run; or `sudo dpkg -i *.deb`',
             '',
-            'KodaX Space is a local-first tool for trusted users; installers remain unsigned for this release.',
+            'KodaX Space is a local-first tool for trusted users. Ad-hoc signing supports macOS notifications but does not establish Apple developer trust; allow notifications and icon badges in System Settings when requested.',
             '',
             '## Verify Checksums',
             '',

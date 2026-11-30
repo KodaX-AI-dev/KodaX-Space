@@ -3,12 +3,6 @@ import { isWindowsAclRecoveryText } from '../kodax/sandbox-controller.js';
 
 type BlockedRuntimeExitSettlement = Extract<RuntimeExitSettlement, { readonly status: 'blocked' }>;
 
-export interface RuntimeExitRecoveryBlockedNotice {
-  readonly title: string;
-  readonly message: string;
-  readonly detail: string;
-}
-
 export interface RuntimeExitFailureDialogPresentation {
   readonly title: string;
   readonly message: string;
@@ -64,95 +58,6 @@ export function runtimeExitFailureDialog(
         : 'Keep Space open to preserve the current state. Force close stops work owned by this Space and exits completely.',
     buttons: [firstAction, zh ? '强行关闭 Space' : 'Force close Space'],
   };
-}
-
-export interface RuntimeExitRecoveryDiagnosticsAction {
-  readonly diagnosticsDirectory: () => string;
-  readonly ensureDirectory: (directory: string) => void;
-  readonly openDirectory: (directory: string) => Promise<string>;
-  readonly onOpenError: (error: string) => void;
-}
-
-export async function handleRuntimeExitRecoveryDialogResponse(
-  response: number,
-  action: RuntimeExitRecoveryDiagnosticsAction,
-): Promise<'closed' | 'opened' | 'failed'> {
-  if (response !== 0) return 'closed';
-  const directory = action.diagnosticsDirectory();
-  try {
-    action.ensureDirectory(directory);
-    const openError = await action.openDirectory(directory);
-    if (!openError) return 'opened';
-    action.onOpenError(openError);
-    return 'failed';
-  } catch (error: unknown) {
-    const message = error instanceof Error ? error.message : String(error);
-    action.onOpenError(message.slice(0, 512));
-    return 'failed';
-  }
-}
-
-export function runtimeExitRecoveryBlockedNotice(
-  settlement: BlockedRuntimeExitSettlement,
-  locale: 'zh-CN' | 'en',
-): RuntimeExitRecoveryBlockedNotice {
-  const zh = locale === 'zh-CN';
-  if (isWindowsAclRecoveryText(settlement.message)) {
-    const action = zh
-      ? runtimeExitRecoveryActionZh(settlement.nextAction)
-      : runtimeExitRecoveryActionEn(settlement.nextAction);
-    return {
-      title: zh ? 'Runtime 退出恢复被阻止' : 'Runtime exit recovery blocked',
-      message: zh
-        ? 'Space 未启动新的 Coder Runtime'
-        : 'Space did not start a competing Coder Runtime',
-      detail: zh
-        ? `Windows 命令沙箱的 ACL 所有者状态暂时无法安全确认。${action} 请勿手动删除 ACL marker。`
-        : `The Windows command sandbox ACL owner state could not be verified safely. ${action} Do not delete ACL markers manually.`,
-    };
-  }
-  const action = zh
-    ? runtimeExitRecoveryActionZh(settlement.nextAction)
-    : runtimeExitRecoveryActionEn(settlement.nextAction);
-  return {
-    title: zh ? 'Runtime 退出恢复被阻止' : 'Runtime exit recovery blocked',
-    message: zh
-      ? 'Space 未启动新的 Coder Runtime'
-      : 'Space did not start a competing Coder Runtime',
-    detail: zh
-      ? `${action} 错误代码：${settlement.reason}。`
-      : `${action} Error code: ${settlement.reason}.`,
-  };
-}
-
-function runtimeExitRecoveryActionZh(
-  nextAction: BlockedRuntimeExitSettlement['nextAction'],
-): string {
-  if (nextAction === 'restart-system') {
-    return '请重启 Windows 后重新打开 Space；若问题仍存在，请在此阻断窗口选择“打开诊断目录”并联系支持。';
-  }
-  if (nextAction === 'relaunch-space') {
-    return '请完全退出并重新打开 Space；若问题仍存在，请在此阻断窗口选择“打开诊断目录”并联系支持。';
-  }
-  if (nextAction === 'retry-automatically') {
-    return 'Space 会继续自动验证和恢复；恢复完成前不会启动竞争的 Coder Runtime。';
-  }
-  return '请勿反复重启或手动删除恢复文件；请在此阻断窗口选择“打开诊断目录”并联系支持。';
-}
-
-function runtimeExitRecoveryActionEn(
-  nextAction: BlockedRuntimeExitSettlement['nextAction'],
-): string {
-  if (nextAction === 'restart-system') {
-    return 'Restart Windows and reopen Space. If the problem returns, choose “Open diagnostics folder” in this blocking window and contact support.';
-  }
-  if (nextAction === 'relaunch-space') {
-    return 'Fully exit and reopen Space. If the problem returns, choose “Open diagnostics folder” in this blocking window and contact support.';
-  }
-  if (nextAction === 'retry-automatically') {
-    return 'Space will keep verifying and recovering automatically without starting a competing Coder Runtime.';
-  }
-  return 'Do not repeatedly restart or delete recovery files. Choose “Open diagnostics folder” in this blocking window and contact support.';
 }
 
 export type RuntimeExitRecoveryStartupDecision =
@@ -238,9 +143,62 @@ export async function resolveRuntimeExitRecoveryStartup(
 ): Promise<RuntimeExitRecoveryStartupDecision> {
   if (recoveryStartupCancelled(input)) return { action: 'cancelled' };
   if (!(input.scanPending ?? input.requested)) return { action: 'continue' };
+  const budget = new AbortController();
+  const timer = setTimeout(() => budget.abort(), 30_000);
+  const shutdownSignal = input.shutdownSignal
+    ? AbortSignal.any([input.shutdownSignal, budget.signal])
+    : budget.signal;
+  let lastSettlement: RuntimeExitSettlement | undefined;
+  try {
+    const decision = await resolveBoundedRuntimeExitRecovery({
+      ...input,
+      shutdownSignal,
+      settle: async () => {
+        lastSettlement = await input.settle();
+        return lastSettlement;
+      },
+    });
+    if (budget.signal.aborted && !recoveryStartupCancelled(input)) {
+      return {
+        action: 'block',
+        settlement: {
+          status: 'blocked',
+          reason: 'verification_timeout',
+          nextAction: 'retry-automatically',
+          message: 'Runtime exit verification is still pending after 30 seconds.',
+          ...(lastSettlement?.receipt ? { receipt: lastSettlement.receipt } : {}),
+        },
+      };
+    }
+    return decision;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function waitForRecoveryOperation<T>(
+  operation: () => Promise<T>,
+  signal?: AbortSignal,
+): Promise<T | undefined> {
+  if (signal?.aborted) return Promise.resolve(undefined);
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => resolve(undefined);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    void Promise.resolve()
+      .then(operation)
+      .then(resolve, reject)
+      .finally(() => {
+        signal?.removeEventListener('abort', onAbort);
+      });
+  });
+}
+
+async function resolveBoundedRuntimeExitRecovery(
+  input: RuntimeExitRecoveryStartupInput,
+): Promise<RuntimeExitRecoveryStartupDecision> {
   let automaticRetryAttempt = 0;
-  let settlement = await input.settle();
-  if (recoveryStartupCancelled(input)) return { action: 'cancelled' };
+  let settlement = await waitForRecoveryOperation(input.settle, input.shutdownSignal);
+  if (!settlement || recoveryStartupCancelled(input)) return { action: 'cancelled' };
   while (
     settlement.status === 'blocked' &&
     settlement.nextAction === 'retry-automatically' &&
@@ -249,8 +207,8 @@ export async function resolveRuntimeExitRecoveryStartup(
     automaticRetryAttempt += 1;
     const completedWait = await waitBeforeRecoveryRetry(input, automaticRetryAttempt);
     if (!completedWait || recoveryStartupCancelled(input)) return { action: 'cancelled' };
-    settlement = await input.settle();
-    if (recoveryStartupCancelled(input)) return { action: 'cancelled' };
+    settlement = await waitForRecoveryOperation(input.settle, input.shutdownSignal);
+    if (!settlement || recoveryStartupCancelled(input)) return { action: 'cancelled' };
   }
   if (settlement.status !== 'blocked') {
     return input.requested ? { action: 'exit', settlement } : { action: 'continue', settlement };
@@ -261,6 +219,12 @@ export async function resolveRuntimeExitRecoveryStartup(
   return { action: 'block', settlement };
 }
 
+/**
+ * Startup always converges. The exit check is bounded and advisory: a verdict that cannot
+ * prove a clean exit (a persisted `cleanup_failed`, an expired 30-second wait, ...) never
+ * changes on its own, so blocking on it would trap every later launch. The SDK owner lock
+ * and sandbox admission remain the guards against a live competing Host.
+ */
 export async function runRuntimeStartupBoundary(input: {
   readonly recoveryRequested: boolean;
   readonly scanPendingExit: boolean;
@@ -271,10 +235,12 @@ export async function runRuntimeStartupBoundary(input: {
   ) => Promise<void>;
   readonly continueAutomaticRetry?: () => boolean;
   readonly shutdownSignal?: AbortSignal;
+  /** Records the verdict and stops re-reading it; must not throw. */
+  readonly releaseBlockedExit: (settlement: BlockedRuntimeExitSettlement) => Promise<void>;
   readonly reconcileOwnerPolicy: () => Promise<boolean>;
   readonly prepareStartup: () => Promise<void>;
   readonly initializeRuntime: (ownerPolicyReady: boolean) => void;
-}): Promise<RuntimeExitRecoveryStartupDecision> {
+}): Promise<Exclude<RuntimeExitRecoveryStartupDecision, { readonly action: 'block' }>> {
   const decision = await resolveRuntimeExitRecoveryStartup({
     requested: input.recoveryRequested,
     scanPending: input.scanPendingExit,
@@ -287,11 +253,17 @@ export async function runRuntimeStartupBoundary(input: {
       : {}),
     ...(input.shutdownSignal !== undefined ? { shutdownSignal: input.shutdownSignal } : {}),
   });
-  if (decision.action !== 'continue') return decision;
+  if (decision.action === 'cancelled' || decision.action === 'exit') return decision;
+  if (decision.action === 'block') {
+    await input.releaseBlockedExit(decision.settlement);
+    if (shutdownSignalAborted(input.shutdownSignal)) return { action: 'cancelled' };
+  }
   const ownerPolicyReady = await input.reconcileOwnerPolicy();
   if (shutdownSignalAborted(input.shutdownSignal)) return { action: 'cancelled' };
   await input.prepareStartup();
   if (shutdownSignalAborted(input.shutdownSignal)) return { action: 'cancelled' };
   input.initializeRuntime(ownerPolicyReady);
-  return decision;
+  return decision.settlement === undefined
+    ? { action: 'continue' }
+    : { action: 'continue', settlement: decision.settlement };
 }

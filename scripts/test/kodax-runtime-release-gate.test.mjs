@@ -36,6 +36,28 @@ test('Registry tarball fetch fails with a bounded timeout', async () => {
   assert.equal(aborted, true);
 });
 
+test('a slow network can extend the Registry timeout only through an explicit positive value', async () => {
+  const hang = (_resolved, { signal }) =>
+    new Promise((_resolve, reject) => {
+      signal.addEventListener('abort', () => reject(new Error('fetch aborted')), { once: true });
+    });
+  await assert.rejects(
+    fetchRegistryTarball('https://registry.npmjs.org/example.tgz', {
+      env: { SPACE_PACK_REGISTRY_TIMEOUT_MS: '15' },
+      fetchImpl: hang,
+    }),
+    /timed out after 15 ms/i,
+  );
+  for (const value of ['0', '-1', 'soon', '1.5'])
+    await assert.rejects(
+      fetchRegistryTarball('https://registry.npmjs.org/example.tgz', {
+        env: { SPACE_PACK_REGISTRY_TIMEOUT_MS: value },
+        fetchImpl: hang,
+      }),
+      /SPACE_PACK_REGISTRY_TIMEOUT_MS must be a positive integer/,
+    );
+});
+
 test('Registry tarball fetch honors the configured environment proxy', async () => {
   let dispatcher;
   const fetchImpl = async (_resolved, options) => {
@@ -167,13 +189,7 @@ async function writeReleaseDependencyFixture(root, versions = {}) {
   );
   for (const relative of KODAX_NATIVE_PACKAGE_FILES) {
     if (relative === versions.omitNativeFile) continue;
-    const target = path.join(
-      root,
-      'node_modules',
-      '@kodax-ai',
-      'kodax',
-      ...relative.split('/'),
-    );
+    const target = path.join(root, 'node_modules', '@kodax-ai', 'kodax', ...relative.split('/'));
     await mkdir(path.dirname(target), { recursive: true });
     await writeFile(target, `fixture:${relative}\n`, 'utf8');
   }
@@ -203,12 +219,24 @@ test('release dependency gate rejects a KodaX package without the universal nati
   const fixture = await writeReleaseDependencyFixture(root, { omitNativeFile: missing });
 
   await assert.rejects(
-    assertKodaxReleaseDependencyState(
-      root,
-      path.join(root, 'node_modules', '@kodax-ai', 'kodax'),
-      { readRegistryTarball: () => readFile(fixture.tarballPath) },
-    ),
+    assertKodaxReleaseDependencyState(root, path.join(root, 'node_modules', '@kodax-ai', 'kodax'), {
+      readRegistryTarball: () => readFile(fixture.tarballPath),
+    }),
     /missing native artifact.*kodax-windows-sandbox\.exe/i,
+  );
+});
+
+test('release dependency gate rejects a package missing the Windows containment programs', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'space-kodax-program-gate-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const fixture = await writeReleaseDependencyFixture(root, {
+    omitNativeFile: 'dist/windows-effect-job-programs.json',
+  });
+  await assert.rejects(
+    assertKodaxReleaseDependencyState(root, path.join(root, 'node_modules', '@kodax-ai', 'kodax'), {
+      readRegistryTarball: () => readFile(fixture.tarballPath),
+    }),
+    /missing native artifact.*windows-effect-job-programs\.json/i,
   );
 });
 

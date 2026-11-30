@@ -10,7 +10,14 @@
 // 后续 chore：加 RealKodaXSession 实现并由配置开关切换。
 
 import { randomUUID } from 'node:crypto';
-import type { SessionEvent, SpaceRuntimeRunStopReceiptT } from '@kodax-space/space-ipc-schema';
+import type {
+  ChannelInput,
+  ChannelOutput,
+  HistoryTurnTarget,
+  SessionEvent,
+  SpaceRuntimeRunStopReceiptT,
+} from '@kodax-space/space-ipc-schema';
+import { canonProjectRoot } from '@kodax-space/space-ipc-schema';
 import { pushToRenderer } from '../ipc/push.js';
 import { permissionBroker } from '../permission/broker.js';
 import { askUserBroker } from '../permission/ask-user-broker.js';
@@ -52,7 +59,7 @@ import {
   cloneClipboardAttachmentsForFork,
 } from '../ipc/clipboard.js';
 import { revokeSessionAttachmentPreviews } from '../window/session-attachment-protocol.js';
-import { runtimeHostAdapter } from './runtime-host-adapter.js';
+import { historyTurnChangedReason, runtimeHostAdapter } from './runtime-host-adapter.js';
 import { runtimeSettingEffort } from './reasoning-effort.js';
 
 // alpha.2: Real KodaX 内核 vs Mock 切换。
@@ -90,7 +97,13 @@ const defaultFactory: SessionFactory = (opts) => {
  * F008 时升级成"用 cheap LLM 给一个 ≤ 8 字总结"。
  */
 function autoTitleFromPrompt(prompt: string): string {
-  return sanitizeTitle(prompt, 50);
+  // An attached file is a `[name](<file://...>)` link in the prompt; the title shows its name.
+  const readable = prompt
+    .replace(/\[((?:\\.|[^\]\\]){1,500})\]\s*\(<file:\/\/[^>]+>\)/gi, (_link, label: string) =>
+      label.replace(/\\([\\[\]])/g, '$1'),
+    )
+    .replace(/[\r\n]+/g, ' ');
+  return sanitizeTitle(readable, 50);
 }
 
 /** F033: fork 时剥末尾 ` (fork)` 后缀，避免连续 fork 累积成 "X (fork) (fork) (fork)"。*/
@@ -115,10 +128,8 @@ export function providerDescriptor(
 }
 
 /**
- * Resolve the concrete model Space must persist and pass to Runtime-owned
- * services. The main provider can tolerate an omitted model by applying its
- * own default, but side services such as the Auto LLM classifier require the
- * effective model to be explicit.
+ * Resolve a concrete selection or legacy fallback. A cleared Session override
+ * stays absent; services resolve their effective model when executing.
  */
 export function resolveEffectiveProviderModel(
   providerId: string,
@@ -180,6 +191,69 @@ export function sanitizeTitle(input: string, maxLen: number): string {
   return scalars.slice(0, maxLen - 3).join('') + '...';
 }
 
+function sameHistoryTurn(a: HistoryTurnTarget, b: HistoryTurnTarget): boolean {
+  return (
+    a.sessionId === b.sessionId &&
+    a.expectedHead === b.expectedHead &&
+    a.historyBoundary.entryId === b.historyBoundary.entryId &&
+    a.historyBoundary.sourceRevision === b.historyBoundary.sourceRevision &&
+    a.startBoundary.entryId === b.startBoundary.entryId &&
+    a.startBoundary.sourceRevision === b.startBoundary.sourceRevision
+  );
+}
+
+async function rewindConfirmedTurn(
+  sessionId: string,
+  turnIndex: number,
+  confirmed: NonNullable<ChannelInput<'session.rewind'>['confirmedTurn']>,
+): Promise<ChannelOutput<'session.rewind'>> {
+  if (confirmed.turn.sessionId !== sessionId) return { ok: false, reason: 'target_changed' };
+  const target = await runtimeHostAdapter.resolveHistoryTurn(sessionId, confirmed.selector);
+  if (
+    target.status !== 'ready' ||
+    !target.hasLaterTurn ||
+    target.turnIndex !== turnIndex ||
+    target.activeRunId !== confirmed.activeRunId ||
+    !sameHistoryTurn(target.turn, confirmed.turn)
+  )
+    return { ok: false, reason: 'target_changed' };
+  if (target.activeRunId) {
+    // A lost cancellation receipt leaves the run's state uncertain. Never truncate in that case.
+    const stop = await runtimeHostAdapter
+      .cancelSessionRuns(sessionId, target.activeRunId)
+      .catch(() => undefined);
+    if (
+      !stop?.accepted ||
+      stop.state !== 'confirmed' ||
+      (stop.phase !== 'cancelled' && stop.phase !== 'interrupted')
+    )
+      return { ok: false, reason: 'stop_unconfirmed' };
+  }
+  try {
+    // The SDK validates the complete turn and its expected head under the storage lock.
+    const diskRewound = await runtimeHostAdapter.rewindSession({ sessionId, turn: target.turn });
+    if (!diskRewound)
+      return {
+        ok: false,
+        reason: target.activeRunId ? 'stopped_history_changed' : 'target_changed',
+      };
+    return { ok: true, diskRewound: true };
+  } catch (error) {
+    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
+    // `conflict` is active work; `resync_required` is an expired target. Both leave history intact.
+    if (code === 'conflict')
+      return { ok: false, reason: target.activeRunId ? 'stop_unconfirmed' : 'session_busy' };
+    if (code === 'resync_required')
+      return {
+        ok: false,
+        reason: target.activeRunId ? 'stopped_history_changed' : 'target_changed',
+      };
+    if (target.activeRunId) return { ok: false, reason: 'stopped_write_unknown' };
+    if (code === 'history_write_unconfirmed') return { ok: false, reason: 'write_unknown' };
+    throw error;
+  }
+}
+
 /**
  * FEATURE_038 合并视图项：in-flight 来自 in-memory runtime ManagedSession；
  * persisted 来自 SDK listSessions（只有 SDK 给的字段，无 Space 运行时设置）。
@@ -207,6 +281,7 @@ export type ListMergedItem =
       readonly title?: string;
       readonly createdAt: number;
       readonly lastActivityAt: number;
+      readonly lastMessageAt?: string;
       readonly parentSessionId?: string;
       readonly forkPointTurnIdx?: number;
     }
@@ -216,6 +291,7 @@ export type ListMergedItem =
       readonly title: string;
       readonly msgCount: number;
       readonly createdAt?: string;
+      readonly lastMessageAt?: string;
       readonly projectRoot?: string;
       /** F045: 从 SDK summary.tag 反推的工作面归属（无 tag 归 'code'）。*/
       readonly surface: ManagedSession['surface'];
@@ -304,7 +380,10 @@ class KodaXHost {
     if (this.sessions.has(sessionId)) {
       throw new Error(`Session already exists in Space: ${sessionId}`);
     }
-    const effectiveModel = resolveEffectiveProviderModel(opts.provider, opts.model);
+    const effectiveModel =
+      opts.existingSessionId !== undefined && opts.model === undefined
+        ? undefined
+        : resolveEffectiveProviderModel(opts.provider, opts.model);
     const session = this.factory({
       sessionId,
       projectRoot: opts.projectRoot,
@@ -313,7 +392,7 @@ class KodaXHost {
       reasoningMode: opts.reasoningMode ?? 'auto',
       // FEATURE_029: canonical 缺省 'accept-edits' — 与 sessionMetaSchema.default 同步
       permissionMode: opts.permissionMode ?? 'accept-edits',
-      agentMode: opts.agentMode ?? 'ama',
+      agentMode: 'ama',
       surface,
       partnerExpert: opts.partnerExpert,
       partnerConnectors: opts.partnerConnectors,
@@ -353,16 +432,9 @@ class KodaXHost {
   async persistRuntime(sessionId: string): Promise<boolean> {
     const session = this.sessions.get(sessionId);
     if (!session) return false;
-    await providerConfigStore.load().catch(() => undefined);
-    const kodaxCustomProviders = await loadKodaxCustomProviders().catch(() => []);
-    const effectiveModel = resolveEffectiveProviderModel(
-      session.provider,
-      session.model,
-      kodaxCustomProviders,
-    );
     return getSessionRuntimeStore().set(sessionId, {
       provider: session.provider,
-      model: effectiveModel,
+      model: session.model,
       thinking: session.thinking,
       reasoningMode: session.reasoningMode,
       permissionMode: session.permissionMode,
@@ -497,7 +569,10 @@ class KodaXHost {
         restore();
         return 'session-not-found';
       }
-      if (session.surface === 'code' && runtimeHostAdapter.hasReadyRuntime()) {
+      if (
+        (session.surface === 'code' || session instanceof RealKodaXSession) &&
+        runtimeHostAdapter.hasReadyRuntime()
+      ) {
         // A newly-created Space session is intentionally admitted to the daemon
         // lazily. Settings can be changed before the first send, so admit it here
         // as well and seed the complete settings snapshot instead of applying only
@@ -517,7 +592,7 @@ class KodaXHost {
           {
             sessionId,
             projectRoot: session.projectRoot,
-            surface: 'code',
+            surface: session.surface,
             ephemeral: session.ephemeral === true,
           },
         );
@@ -525,7 +600,10 @@ class KodaXHost {
       if (await this.persistRuntime(sessionId)) {
         return 'ok';
       }
-      if (session.surface === 'code' && runtimeHostAdapter.hasReadyRuntime()) {
+      if (
+        (session.surface === 'code' || session instanceof RealKodaXSession) &&
+        runtimeHostAdapter.hasReadyRuntime()
+      ) {
         const reasoningContextChanged =
           before.provider !== session.provider ||
           before.model !== session.model ||
@@ -657,15 +735,15 @@ class KodaXHost {
       sessionId,
       includeSessionSidecar: true,
     });
-    const requestedModel = usePersistedIdentity
-      ? (persistedRuntime?.model ??
-        providerDescriptor(provider, kodaxCustomProviders)?.defaultModel)
-      : configuredModel;
-    const model =
-      requestedModel && modelBelongsToProvider(provider, requestedModel, kodaxCustomProviders)
-        ? requestedModel
+    const requestedModel = usePersistedIdentity ? persistedRuntime?.model : configuredModel;
+    const validModel =
+      requestedModel && modelBelongsToProvider(provider, requestedModel, kodaxCustomProviders);
+    const model = validModel
+      ? requestedModel
+      : requestedModel
+        ? resolveEffectiveProviderModel(provider, undefined, kodaxCustomProviders)
         : undefined;
-    if (requestedModel && model === undefined) {
+    if (requestedModel && !validModel) {
       console.warn(
         `[host.tryResume] ignoring model "${requestedModel}" because it does not belong to provider "${provider}"`,
       );
@@ -761,6 +839,11 @@ class KodaXHost {
     const s = this.sessions.get(sessionId);
     if (!s) return false;
     if (s.ephemeral !== true) return true;
+    if (s instanceof RealKodaXSession && runtimeHostAdapter.isRuntimeSelected()) {
+      await runtimeHostAdapter.promoteSession(sessionId, s.surface);
+      s.ephemeral = false;
+      return true;
+    }
     if (!(await this.persistRuntime(sessionId))) return false;
     if (!(await retagPersistedSession({ sessionId, tag: s.surface }))) return false;
     s.ephemeral = false;
@@ -787,25 +870,37 @@ class KodaXHost {
       surface: opts?.surface,
     });
 
-    const items: ListMergedItem[] = inFlight.map((s) => ({
-      kind: 'in-flight',
-      sessionId: s.sessionId,
-      projectRoot: s.projectRoot,
-      provider: s.provider,
-      reasoningMode: s.reasoningMode,
-      permissionMode: s.permissionMode,
-      agentMode: s.agentMode,
-      surface: s.surface,
-      partnerExpert: s.partnerExpert,
-      partnerConnectors: s.partnerConnectors,
-      model: s.model,
-      thinking: s.thinking,
-      title: s.title,
-      createdAt: s.createdAt,
-      lastActivityAt: s.lastActivityAt,
-      parentSessionId: s.parentSessionId,
-      forkPointTurnIdx: s.forkPointTurnIdx,
-    }));
+    const persistedById = new Map(persisted.map((s) => [s.sessionId, s]));
+    const items: ListMergedItem[] = inFlight.map((s) => {
+      const summary = persistedById.get(s.sessionId);
+      const sameScope =
+        summary?.surface === s.surface &&
+        (summary.projectRoot === undefined ||
+          canonProjectRoot(summary.projectRoot, process.platform === 'win32') ===
+            canonProjectRoot(s.projectRoot, process.platform === 'win32'));
+      return {
+        kind: 'in-flight',
+        sessionId: s.sessionId,
+        projectRoot: s.projectRoot,
+        provider: s.provider,
+        reasoningMode: s.reasoningMode,
+        permissionMode: s.permissionMode,
+        agentMode: s.agentMode,
+        surface: s.surface,
+        partnerExpert: s.partnerExpert,
+        partnerConnectors: s.partnerConnectors,
+        model: s.model,
+        thinking: s.thinking,
+        title: s.title,
+        createdAt: s.createdAt,
+        lastActivityAt: s.lastActivityAt,
+        ...(sameScope && summary.lastMessageAt !== undefined
+          ? { lastMessageAt: summary.lastMessageAt }
+          : {}),
+        parentSessionId: s.parentSessionId,
+        forkPointTurnIdx: s.forkPointTurnIdx,
+      };
+    });
 
     for (const p of persisted) {
       if (inFlightIds.has(p.sessionId)) continue; // in-flight wins
@@ -815,6 +910,7 @@ class KodaXHost {
         title: p.title,
         msgCount: p.msgCount,
         createdAt: p.createdAt,
+        ...(p.lastMessageAt !== undefined ? { lastMessageAt: p.lastMessageAt } : {}),
         projectRoot: p.projectRoot,
         surface: p.surface,
       });
@@ -851,10 +947,7 @@ class KodaXHost {
       // FEATURE_032：同样取消 askUser pending，否则 modal 残留
       askUserBroker.cancelSession(sessionId, 'session_cancelled');
     };
-    const runtimeCoder =
-      s instanceof RealKodaXSession &&
-      s.surface === 'code' &&
-      runtimeHostAdapter.isRuntimeSelected();
+    const runtimeCoder = s instanceof RealKodaXSession && runtimeHostAdapter.isRuntimeSelected();
     if (runtimeCoder) {
       const stop = await s.cancel(runId, requestId, retry);
       if (!stop) return { cancelled: false };
@@ -939,15 +1032,12 @@ class KodaXHost {
 
   /**
    * v0.7.42 wired (P0): 切 model 覆盖 provider 默认。不重启 session——下一条 prompt
-   * 通过 runKodaX options.model 生效。传 undefined 清除 override 时立即物化 provider
-   * 默认模型，避免 Runtime-owned side services 把“没有 override”误读成空模型。
+   * 通过 runKodaX options.model 生效。undefined 清除 override，由 Host 解析实际默认值。
    */
   setModel(sessionId: string, model: string | undefined): boolean {
     const s = this.sessions.get(sessionId);
     if (!s) return false;
-    const effectiveModel = resolveEffectiveProviderModel(s.provider, model);
-    s.model =
-      effectiveModel ?? (model === undefined && s.provider !== 'mock' ? s.model : undefined);
+    s.model = model === undefined ? undefined : resolveEffectiveProviderModel(s.provider, model);
     return true;
   }
 
@@ -979,7 +1069,7 @@ class KodaXHost {
     const s = this.sessions.get(sessionId);
     if (!s) return { ok: false, reason: `session not found: ${sessionId}` };
 
-    const usesRuntime = s.surface === 'code' && runtimeHostAdapter.isRuntimeSelected();
+    const usesRuntime = s instanceof RealKodaXSession && runtimeHostAdapter.isRuntimeSelected();
     // Runtime-backed sessions emit their own revisioned lifecycle. The compatibility events below
     // are retained only for embedded/legacy sessions, which do not have a daemon observation.
     if (!usesRuntime) pushToRenderer('session.event', { kind: 'compact_start', sessionId });
@@ -996,14 +1086,7 @@ class KodaXHost {
         ...(customInstructions?.trim() ? { customInstructions: customInstructions.trim() } : {}),
       };
       const result = usesRuntime
-        ? await runtimeHostAdapter
-            .compactSession({ sessionId, ...compactInput })
-            .catch((err: unknown) => ({
-              compacted: false,
-              tokensBefore: 0,
-              tokensAfter: 0,
-              reason: err instanceof Error ? err.message : String(err),
-            }))
+        ? await runtimeHostAdapter.compactSession({ sessionId, ...compactInput })
         : await runWithExactProviderCredential(s.provider, () =>
             compactPersistedSession(sessionId, compactInput),
           );
@@ -1031,6 +1114,8 @@ class KodaXHost {
         tokensAfter: result.tokensAfter,
         ...(result.reason ? { reason: result.reason } : {}),
       };
+    } catch (error) {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
     } finally {
       if (!usesRuntime) pushToRenderer('session.event', { kind: 'compact_end', sessionId });
     }
@@ -1057,16 +1142,40 @@ class KodaXHost {
   }
 
   /**
-   * 切 agent 形态 (AMA ↔ SA)。
+   * Space uses AMA; legacy SA requests converge on the supported mode.
    * 立即赋值到 session.agentMode，下条 prompt 走新形态 (real-session 闭包 live-read)。
    * 不重启 in-flight session — 当前 turn 仍以旧形态完成。幂等：相同值直接返回。
    */
-  setAgentMode(sessionId: string, agentMode: ManagedSession['agentMode']): boolean {
+  setAgentMode(sessionId: string, _agentMode: ManagedSession['agentMode']): boolean {
     const s = this.sessions.get(sessionId);
     if (!s) return false;
-    if (s.agentMode === agentMode) return true;
-    s.agentMode = agentMode;
+    s.agentMode = 'ama';
     return true;
+  }
+
+  private async cleanupFailedFork(sessionId: string, usesRuntime: boolean): Promise<void> {
+    try {
+      const deleted = usesRuntime
+        ? await runtimeHostAdapter
+            .deleteSession(sessionId)
+            .then(
+              async (outcome) =>
+                outcome === 'deleted' || (await loadPersistedSession(sessionId)) === null,
+            )
+        : (await deletePersistedSession({ sessionId })) === 'ok';
+      if (!deleted) {
+        console.warn(
+          `[host.fork] cleanup remains unverified for ${sessionId}; attachments retained`,
+        );
+        return;
+      }
+      await cleanupClipboardForSession(sessionId);
+    } catch (error: unknown) {
+      console.warn(
+        `[host.fork] original owner cleanup failed for ${sessionId}; data retained:`,
+        error,
+      );
+    }
   }
 
   /**
@@ -1088,40 +1197,54 @@ class KodaXHost {
     sourceSessionId: string,
     forkPointTurnIdx: number,
     historyBoundary?: { readonly boundaryId: string; readonly sourceRevision: string },
-  ): Promise<{ newSessionId: string; createdAt: number } | null> {
+    turn?: HistoryTurnTarget,
+  ): Promise<ChannelOutput<'session.fork'> | null> {
     const src = this.sessions.get(sourceSessionId);
     if (!src) return null;
 
     const forkTitle = src.title !== undefined ? `${stripForkSuffix(src.title)} (fork)` : undefined;
-    const usesRuntime = src.surface === 'code';
+    const usesRuntime = src.surface === 'code' || src instanceof RealKodaXSession;
     if (usesRuntime && !runtimeHostAdapter.hasReadyRuntime()) {
       throw new Error('Runtime is unavailable for an exact Coder Session fork.');
     }
-    if (usesRuntime && historyBoundary === undefined) {
+    if (usesRuntime && historyBoundary === undefined && turn === undefined) {
       throw new Error('An exact persisted history boundary is required for a Coder Session fork.');
     }
-    const runtimeBoundary = usesRuntime
-      ? {
-          entryId: historyBoundary!.boundaryId,
-          sourceRevision: historyBoundary!.sourceRevision,
-        }
-      : null;
+    if (
+      turn &&
+      (!usesRuntime || historyBoundary !== undefined || turn.sessionId !== sourceSessionId)
+    )
+      throw new Error('A resolved history turn must be the only Fork target of its Coder Session.');
+    const runtimeBoundary =
+      usesRuntime && historyBoundary
+        ? { entryId: historyBoundary.boundaryId, sourceRevision: historyBoundary.sourceRevision }
+        : null;
     const persistedBoundary = usesRuntime
       ? null
       : historyBoundary !== undefined
         ? { kind: 'conversation' as const, historyBoundary }
         : await findPersistedTurnEndBoundary(sourceSessionId, forkPointTurnIdx);
-    if ((usesRuntime && runtimeBoundary === null) || (!usesRuntime && persistedBoundary === null)) {
+    if (
+      (usesRuntime && runtimeBoundary === null && !turn) ||
+      (!usesRuntime && persistedBoundary === null)
+    ) {
       throw new Error(
         `invalid_index: turn ${forkPointTurnIdx} has no authoritative boundary in session ${sourceSessionId}`,
       );
     }
+    let changed: ReturnType<typeof historyTurnChangedReason>;
     const sdkResult = usesRuntime
-      ? await runtimeHostAdapter.forkSession({
-          sessionId: sourceSessionId,
-          historyBoundary: runtimeBoundary!,
-          ...(forkTitle !== undefined ? { title: forkTitle } : {}),
-        })
+      ? await runtimeHostAdapter
+          .forkSession({
+            sessionId: sourceSessionId,
+            ...(turn ? { turn } : { historyBoundary: runtimeBoundary! }),
+            ...(forkTitle !== undefined ? { title: forkTitle } : {}),
+          })
+          .catch((error: unknown) => {
+            changed = turn ? historyTurnChangedReason(error) : undefined;
+            if (changed) return null;
+            throw error;
+          })
       : await forkPersistedSession({
           sourceSessionId,
           ...(persistedBoundary?.kind === 'conversation'
@@ -1129,6 +1252,7 @@ class KodaXHost {
             : { selector: persistedBoundary!.selector }),
           title: forkTitle,
         });
+    if (changed) return { changed };
     if (!sdkResult) return null; // SDK 找不到 source（盘上没记录），不视作错误（fork 一个未持久化的全新 session 是合法的）
 
     // 用 SDK 返回的 sessionId 实例化（不走 createSession 因为后者自己 randomUUID）
@@ -1137,14 +1261,25 @@ class KodaXHost {
     try {
       await cloneClipboardAttachmentsForFork(sourceSessionId, sessionId);
     } catch (error) {
-      if (src.surface === 'code' && runtimeHostAdapter.hasReadyRuntime()) {
-        await runtimeHostAdapter.deleteSession(sessionId).catch(() => undefined);
-      } else {
-        await deletePersistedSession({ sessionId }).catch(() => undefined);
-      }
-      await cleanupClipboardForSession(sessionId).catch(() => undefined);
+      await this.cleanupFailedFork(sessionId, usesRuntime);
       throw error;
     }
+    await this.adoptDerivedSession(src, sessionId, forkTitle, usesRuntime, forkPointTurnIdx);
+    return { newSessionId: sessionId, createdAt };
+  }
+
+  /**
+   * Registers a Session the SDK already wrote (fork or recover) with the source's runtime
+   * settings. A failed factory or metadata write deletes the new Session again, so callers
+   * either get a usable child or a definite failure.
+   */
+  private async adoptDerivedSession(
+    src: ManagedSession,
+    sessionId: string,
+    title: string | undefined,
+    usesRuntime: boolean,
+    forkPointTurnIdx?: number,
+  ): Promise<void> {
     // reviewer HIGH-1：factory 可能抛（MockKodaXSession / RealKodaXSession 构造路径）。
     // SDK 已经写盘，但 factory 失败时 in-memory 实例缺失 → 盘上 orphan session。
     // 用 try/catch 回滚：擦盘后重抛，调用方拿到的是确定的失败状态。
@@ -1164,8 +1299,8 @@ class KodaXHost {
         surface: src.surface,
         partnerExpert: src.partnerExpert,
         partnerConnectors: src.partnerConnectors,
-        parentSessionId: sourceSessionId,
-        forkPointTurnIdx,
+        parentSessionId: src.sessionId,
+        ...(forkPointTurnIdx !== undefined ? { forkPointTurnIdx } : {}),
         emit: (event: SessionEvent) => {
           pushToRenderer('session.event', event);
         },
@@ -1185,29 +1320,38 @@ class KodaXHost {
       });
     } catch (err) {
       // best-effort 回滚：擦掉刚写盘的 fork——失败也无所谓，下一次 list/cleanup 会发现
-      if (src.surface === 'code' && runtimeHostAdapter.hasReadyRuntime()) {
-        await runtimeHostAdapter.deleteSession(sessionId).catch(() => undefined);
-      } else {
-        await deletePersistedSession({ sessionId }).catch(() => undefined);
-      }
-      await cleanupClipboardForSession(sessionId).catch(() => undefined);
+      await this.cleanupFailedFork(sessionId, usesRuntime);
       throw err;
     }
     this.sessions.set(sessionId, session);
     session.thinking = src.thinking;
-    session.title = forkTitle ?? session.title;
+    session.title = title ?? session.title;
     if (!(await this.persistRuntime(sessionId))) {
       await session.dispose().catch(() => undefined);
       this.sessions.delete(sessionId);
-      if (src.surface === 'code' && runtimeHostAdapter.hasReadyRuntime()) {
-        await runtimeHostAdapter.deleteSession(sessionId).catch(() => undefined);
-      } else {
-        await deletePersistedSession({ sessionId }).catch(() => undefined);
-      }
-      await cleanupClipboardForSession(sessionId).catch(() => undefined);
-      throw new Error('fork runtime metadata could not be persisted');
+      await this.cleanupFailedFork(sessionId, usesRuntime);
+      throw new Error('derived session runtime metadata could not be persisted');
     }
-    return { newSessionId: sessionId, createdAt };
+  }
+
+  /**
+   * SDK rc.5 history rejection: Runtime sessions.recover writes a new Session seeded from a
+   * deterministic summary (no model call); Space registers it like a fork child. The source
+   * Session is not changed. Only Runtime-backed Sessions can recover.
+   */
+  async recover(sourceSessionId: string): Promise<ChannelOutput<'session.recover'> | null> {
+    const src = this.sessions.get(sourceSessionId);
+    if (!src) return null;
+    if (!(src.surface === 'code' || src instanceof RealKodaXSession)) {
+      throw new Error('Only Runtime sessions can be recovered into a new session.');
+    }
+    if (!runtimeHostAdapter.hasReadyRuntime()) {
+      throw new Error('Runtime is unavailable for session recovery.');
+    }
+    const recovered = await runtimeHostAdapter.recoverSession({ sessionId: sourceSessionId });
+    const createdAt = Date.now();
+    await this.adoptDerivedSession(src, recovered.id, recovered.title, true);
+    return { newSessionId: recovered.id, createdAt, title: recovered.title };
   }
 
   /**
@@ -1231,23 +1375,26 @@ class KodaXHost {
     sessionId: string,
     rewindPastTurnIdx: number,
     historyBoundary?: { readonly boundaryId: string; readonly sourceRevision: string },
-  ): Promise<{
-    ok: boolean;
-    reason?: 'session_not_found' | 'invalid_index' | 'session_busy';
-    /**
-     * reviewer HIGH-3: 报告盘上 rewind 是否成功。
-     * false 当 session 不在盘上 OR lineage 没有更早的 user entry 可退——in-flight
-     * 已 cancel 但持久化未变更，renderer 应当提示用户"已暂停，但历史未截断"
-     * 而非默默 truncate UI buffer。
-     */
-    diskRewound?: boolean;
-  }> {
+    confirmedTurn?: ChannelInput<'session.rewind'>['confirmedTurn'],
+  ): Promise<ChannelOutput<'session.rewind'>> {
     const s = this.sessions.get(sessionId);
     if (!s) return { ok: false, reason: 'session_not_found' };
-    const usesRuntime = s.surface === 'code';
+    const usesRuntime = s.surface === 'code' || s instanceof RealKodaXSession;
     if (usesRuntime && !runtimeHostAdapter.hasReadyRuntime()) {
       throw new Error('Runtime is unavailable for an exact Coder Session rewind.');
     }
+    if (confirmedTurn) {
+      if (!usesRuntime || historyBoundary !== undefined)
+        throw new Error(
+          'A confirmed history turn must be the only Rewind target of a Coder Session.',
+        );
+      const result = await rewindConfirmedTurn(sessionId, rewindPastTurnIdx, confirmedTurn);
+      if (result.diskRewound) s.lastActivityAt = Date.now();
+      return result;
+    }
+    // Real Runtime sessions (Coder and Partner) rewind only through a confirmed SDK turn.
+    if (s instanceof RealKodaXSession || (s.surface === 'code' && s.provider !== 'mock'))
+      return { ok: false, reason: 'target_changed' };
     if (usesRuntime && historyBoundary === undefined) {
       throw new Error(
         'An exact persisted history boundary is required for a Coder Session rewind.',
@@ -1320,8 +1467,13 @@ class KodaXHost {
     await this.resumePromises.get(sessionId)?.catch(() => undefined);
     await this.runtimeMutationLocks.get(sessionId)?.catch(() => undefined);
     const s = this.sessions.get(sessionId);
-    const persisted = s ? undefined : await loadPersistedSession(sessionId);
-    const surface = s?.surface ?? sdkTagToSurface(persisted?.tag) ?? 'code';
+    if (
+      runtimeHostAdapter.isRuntimeSelected() &&
+      !runtimeHostAdapter.hasReadyRuntime() &&
+      s?.provider !== 'mock'
+    ) {
+      throw new Error('Shared Host is unavailable. Reconnect before deleting the Session.');
+    }
     if (s) {
       permissionBroker.cancelSession(sessionId, 'session_disposed');
       askUserBroker.cancelSession(sessionId, 'session_disposed');
@@ -1329,35 +1481,35 @@ class KodaXHost {
       this.sessions.delete(sessionId);
     }
     // 持久化擦盘——即便 in-memory 不存在也尝试擦（用户对 historical session 直接删）
-    const diskDeleteResult =
-      surface === 'code' && runtimeHostAdapter.hasReadyRuntime()
-        ? await runtimeHostAdapter
+    const diskDeleteResult = await (
+      runtimeHostAdapter.hasReadyRuntime()
+        ? runtimeHostAdapter
             .deleteSession(sessionId)
-            .then((outcome) =>
-              outcome === 'not_found'
-                ? deletePersistedSession({ sessionId })
-                : Promise.resolve('ok' as const),
+            .then(async (outcome) =>
+              outcome === 'not_found' && (await loadPersistedSession(sessionId)) !== null
+                ? ('not_found' as const)
+                : ('ok' as const),
             )
-            .catch((error: unknown) => {
-              console.warn(
-                `[host.delete] Runtime rejected deletion for ${sessionId}:`,
-                error instanceof Error ? error.message : String(error),
-              );
-              return 'session_running' as const;
-            })
-        : await deletePersistedSession({ sessionId });
+        : deletePersistedSession({ sessionId })
+    ).catch((error: unknown) => ({ error }));
     if (diskDeleteResult !== 'ok') {
       if (s) {
         const restored = await this.resumePersistedSession(sessionId, this.disposeEpoch, {
           ignoreDeleteFence: true,
         }).catch((error: unknown) => {
-          console.warn(`[host.delete] failed to restore busy session ${sessionId}:`, error);
+          console.warn(
+            `[host.delete] failed to restore session ${sessionId} after deletion failed:`,
+            error,
+          );
           return false;
         });
         if (!restored) {
-          console.warn(`[host.delete] busy session ${sessionId} is no longer attached locally`);
+          console.warn(
+            `[host.delete] session ${sessionId} is no longer attached after deletion failed`,
+          );
         }
       }
+      if (typeof diskDeleteResult === 'object') throw diskDeleteResult.error;
       return false;
     }
     await getSessionTitleStore().delete(sessionId);

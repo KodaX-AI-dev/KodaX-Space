@@ -2,15 +2,18 @@ import { createHash, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { SessionImageAttachment } from '@kodax-space/space-ipc-schema';
 import { resolveSessionAttachmentPreviewFile } from '../ipc/clipboard.js';
+import { HOST_IMAGE_MEDIA_TYPES, type HostImage } from '../kodax/runtime/host-image.js';
 import { APP_PROTOCOL_HOST, APP_PROTOCOL_ORIGIN } from './app-protocol-policy.js';
 
 const ROUTE_PREFIX = '/session-attachment/';
 const MAX_PREVIEW_CAPABILITIES = 32_768;
 
-interface PreviewCapability {
-  readonly sessionId: string;
-  readonly artifactPath: string;
-}
+type PreviewCapability =
+  | {
+      readonly sessionId: string;
+      readonly artifactPath: string;
+    }
+  | { readonly sessionId: string; readonly read: () => Promise<HostImage> };
 
 const previewCapabilities = new Map<string, PreviewCapability>();
 
@@ -34,6 +37,31 @@ function issueToken(capability: PreviewCapability): string {
     previewCapabilities.delete(oldest);
   }
   return token;
+}
+
+function isHostImageMediaType(value: string): value is HostImage['mediaType'] {
+  return HOST_IMAGE_MEDIA_TYPES.has(value);
+}
+
+/** A lazy Host capability avoids reading binary bodies while restoring the transcript. */
+export function issueHostImageAttachment(
+  sessionId: string,
+  itemId: string,
+  ordinal: number,
+  read: () => Promise<HostImage>,
+  mediaType: string,
+): SessionImageAttachment {
+  const base = { id: stableAttachmentId(sessionId, itemId, ordinal), kind: 'image' as const };
+  if (!isHostImageMediaType(mediaType)) return { ...base, status: 'unsupported' };
+  const token = issueToken({ sessionId, read });
+  const root = `${APP_PROTOCOL_ORIGIN}${ROUTE_PREFIX}${token}`;
+  return {
+    ...base,
+    status: 'available',
+    mediaType,
+    thumbnailUrl: `${root}?variant=thumbnail`,
+    previewUrl: `${root}?variant=original`,
+  };
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -140,6 +168,14 @@ export async function handleSessionAttachmentProtocolRequest(
   const capability = previewCapabilities.get(token);
   if (capability === undefined) return failure(404, 'not-found');
   try {
+    if ('read' in capability) {
+      const image = await capability.read();
+      if (previewCapabilities.get(token) !== capability) return failure(404, 'not-found');
+      return new Response(method === 'HEAD' ? null : new Uint8Array(image.bytes), {
+        status: 200,
+        headers: responseHeaders(image.mediaType, image.bytes.length),
+      });
+    }
     const resolved = await resolveSessionAttachmentPreviewFile(
       capability.sessionId,
       capability.artifactPath,

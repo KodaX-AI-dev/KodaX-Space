@@ -30,6 +30,7 @@ import {
   setSessionRuntimeStoreForTesting,
 } from '../kodax/session-runtime-store.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
+import { installSessionStoreMock } from './_helpers/session-store-mock.js';
 
 let captured: Array<{ channel: string; payload: unknown }>;
 let tempProjectRoots: string[];
@@ -76,6 +77,16 @@ async function runCmd(name: string, sessionId: string, args: string[] = []) {
   assert.ok(handler, `handler /${name} should be registered`);
   return handler!.handler({ sessionId, args });
 }
+
+test('/help describes the supported turn selector and token-only cost report', async () => {
+  const fork = await runCmd('help', 'help-only', ['fork']);
+  const rewind = await runCmd('help', 'help-only', ['rewind']);
+  const cost = await runCmd('help', 'help-only', ['cost']);
+  assert.match(fork.message ?? '', /\/fork \[turn\]/);
+  assert.match(rewind.message ?? '', /\/rewind \[turn\]/);
+  assert.doesNotMatch(`${fork.message}\n${rewind.message}`, /entry-id|label/);
+  assert.match(cost.message ?? '', /token usage \(no monetary estimate\)/);
+});
 
 function effectiveRuntimeConfig(
   values: Readonly<Record<string, unknown>>,
@@ -178,7 +189,7 @@ test('listSlashCommands returns all builtin commands in alpha order', () => {
   // 持续随 KodaX SDK 暴露新命令而增长——做集合包含断言，而不锁死完整数量
   // 避免每次加新内置命令都得改这个测试
   const required = new Set([
-    'agent-mode',
+    'work-mode',
     'auto',
     'clear',
     'compact',
@@ -215,7 +226,6 @@ test('listSlashCommands returns all builtin commands in alpha order', () => {
     'stall-log',
     'status',
     'thinking',
-    'verifier-log',
     'workflow',
   ]);
   const sorted = cmds.slice().sort();
@@ -224,6 +234,19 @@ test('listSlashCommands returns all builtin commands in alpha order', () => {
   }
   // 排序正确性仍校验
   assert.deepEqual(sorted, [...cmds].sort());
+  assert.equal(cmds.includes('agent-mode'), false);
+  assert.equal(typeof getSlashHandler('agent-mode')?.handler, 'function');
+});
+
+test('retired verifier logging is absent from the Space command catalog and help', async () => {
+  assert.equal(getSlashHandler('verifier-log'), undefined);
+  assert.equal(
+    listSlashCommands().some((command) => command.name === 'verifier-log'),
+    false,
+  );
+  const help = await runCmd('help', 'unused-session');
+  assert.doesNotMatch(help.message ?? '', /verifier-log/);
+  assert.ok(getSlashHandler('stall-log'));
 });
 
 test('/fallback reads and patches the selected Coder daemon config', async (t) => {
@@ -312,9 +335,7 @@ test('/fallback does not infer shared daemon state from the Electron environment
 });
 
 test('daemon observability slash commands patch Runtime config instead of Electron env', async (t) => {
-  const originalVerifierOverride = process.env.KODAX_VERIFIER_LOG;
   const originalStallOverride = process.env.KODAX_STALL_LOG;
-  delete process.env.KODAX_VERIFIER_LOG;
   delete process.env.KODAX_STALL_LOG;
   const adapter = runtimeHostAdapter as unknown as {
     isRuntimeSelected(): boolean;
@@ -328,16 +349,13 @@ test('daemon observability slash commands patch Runtime config instead of Electr
   };
   const patches: Record<string, unknown>[] = [];
   adapter.isRuntimeSelected = () => true;
-  adapter.readEffectiveRuntimeConfig = async () =>
-    effectiveRuntimeConfig({ verifierLog: true, stallLog: false });
+  adapter.readEffectiveRuntimeConfig = async () => effectiveRuntimeConfig({ stallLog: false });
   adapter.patchRuntimeConfig = async (patch) => {
     patches.push(patch);
     return {};
   };
   t.after(() => {
     Object.assign(adapter, originals);
-    if (originalVerifierOverride === undefined) delete process.env.KODAX_VERIFIER_LOG;
-    else process.env.KODAX_VERIFIER_LOG = originalVerifierOverride;
     if (originalStallOverride === undefined) delete process.env.KODAX_STALL_LOG;
     else process.env.KODAX_STALL_LOG = originalStallOverride;
   });
@@ -347,18 +365,14 @@ test('daemon observability slash commands patch Runtime config instead of Electr
     provider: 'mock',
     surface: 'code',
   });
-  assert.match((await runCmd('verifier-log', sessionId)).message ?? '', /on/);
   assert.match((await runCmd('stall-log', sessionId)).message ?? '', /off/);
-  await runCmd('verifier-log', sessionId, ['off']);
   await runCmd('stall-log', sessionId, ['on']);
 
-  assert.deepEqual(patches, [{ verifierLog: false }, { stallLog: true }]);
+  assert.deepEqual(patches, [{ stallLog: true }]);
 });
 
 test('daemon observability commands do not infer shared daemon state from Electron env', async (t) => {
-  const originalVerifierOverride = process.env.KODAX_VERIFIER_LOG;
   const originalStallOverride = process.env.KODAX_STALL_LOG;
-  process.env.KODAX_VERIFIER_LOG = '1';
   process.env.KODAX_STALL_LOG = '0';
   const adapter = runtimeHostAdapter as unknown as {
     isRuntimeSelected(): boolean;
@@ -373,8 +387,7 @@ test('daemon observability commands do not infer shared daemon state from Electr
   const patches: Record<string, unknown>[] = [];
   adapter.isRuntimeSelected = () => true;
   adapter.readEffectiveRuntimeConfig = async () =>
-    effectiveRuntimeConfig({ verifierLog: '1', stallLog: '1' }, 'environment', {
-      verifierLog: false,
+    effectiveRuntimeConfig({ stallLog: '1' }, 'environment', {
       stallLog: true,
     });
   adapter.patchRuntimeConfig = async (patch) => {
@@ -383,8 +396,6 @@ test('daemon observability commands do not infer shared daemon state from Electr
   };
   t.after(() => {
     Object.assign(adapter, originals);
-    if (originalVerifierOverride === undefined) delete process.env.KODAX_VERIFIER_LOG;
-    else process.env.KODAX_VERIFIER_LOG = originalVerifierOverride;
     if (originalStallOverride === undefined) delete process.env.KODAX_STALL_LOG;
     else process.env.KODAX_STALL_LOG = originalStallOverride;
   });
@@ -394,23 +405,19 @@ test('daemon observability commands do not infer shared daemon state from Electr
     provider: 'mock',
     surface: 'code',
   });
-  assert.match((await runCmd('verifier-log', sessionId)).message ?? '', /log: off/i);
   assert.match((await runCmd('stall-log', sessionId)).message ?? '', /log: on/i);
   assert.match(
-    (await runCmd('verifier-log', sessionId)).message ?? '',
-    /effective Runtime source: environment \(not applied\)/i,
+    (await runCmd('stall-log', sessionId)).message ?? '',
+    /effective Runtime source: environment/i,
   );
-  assert.equal((await runCmd('verifier-log', sessionId, ['off'])).ok, true);
   assert.equal((await runCmd('stall-log', sessionId, ['on'])).ok, true);
-  assert.deepEqual(patches, [{ verifierLog: false }, { stallLog: true }]);
+  assert.deepEqual(patches, [{ stallLog: true }]);
 });
 
-test('Partner config commands stay on the embedded process when Runtime is selected', async (t) => {
+test('Partner configuration uses the same shared Host without changing Electron defaults', async (t) => {
   const originalFallback = process.env.KODAX_FALLBACK_PROVIDERS;
-  const originalVerifier = process.env.KODAX_VERIFIER_LOG;
   const originalStall = process.env.KODAX_STALL_LOG;
   process.env.KODAX_FALLBACK_PROVIDERS = 'partner-old';
-  process.env.KODAX_VERIFIER_LOG = '0';
   process.env.KODAX_STALL_LOG = '1';
   const adapter = runtimeHostAdapter as unknown as {
     isRuntimeSelected(): boolean;
@@ -423,18 +430,21 @@ test('Partner config commands stay on the embedded process when Runtime is selec
     patchRuntimeConfig: adapter.patchRuntimeConfig,
   };
   adapter.isRuntimeSelected = () => true;
-  adapter.readEffectiveRuntimeConfig = async () => {
-    throw new Error('Partner command must not read Runtime config');
-  };
-  adapter.patchRuntimeConfig = async () => {
-    throw new Error('Partner command must not patch Runtime config');
+  const patches: Record<string, unknown>[] = [];
+  adapter.readEffectiveRuntimeConfig = async () =>
+    effectiveRuntimeConfig(
+      { fallbackProviders: ['host-selected'], stallLog: true },
+      'persisted',
+      true,
+    );
+  adapter.patchRuntimeConfig = async (patch) => {
+    patches.push(patch);
+    return {};
   };
   t.after(() => {
     Object.assign(adapter, originals);
     if (originalFallback === undefined) delete process.env.KODAX_FALLBACK_PROVIDERS;
     else process.env.KODAX_FALLBACK_PROVIDERS = originalFallback;
-    if (originalVerifier === undefined) delete process.env.KODAX_VERIFIER_LOG;
-    else process.env.KODAX_VERIFIER_LOG = originalVerifier;
     if (originalStall === undefined) delete process.env.KODAX_STALL_LOG;
     else process.env.KODAX_STALL_LOG = originalStall;
   });
@@ -446,16 +456,14 @@ test('Partner config commands stay on the embedded process when Runtime is selec
 
   const fallbackStatus = await runCmd('fallback', sessionId, ['status']);
   const fallbackUpdate = await runCmd('fallback', sessionId, ['partner-new']);
-  const verifierUpdate = await runCmd('verifier-log', sessionId, ['on']);
   const stallUpdate = await runCmd('stall-log', sessionId, ['off']);
 
-  assert.match(fallbackStatus.message ?? '', /partner-old/);
-  assert.match(fallbackUpdate.message ?? '', /current Space process/i);
-  assert.equal(verifierUpdate.ok, true);
+  assert.match(fallbackStatus.message ?? '', /host-selected/);
+  assert.match(fallbackUpdate.message ?? '', /saved/i);
   assert.equal(stallUpdate.ok, true);
-  assert.equal(process.env.KODAX_FALLBACK_PROVIDERS, 'partner-new');
-  assert.equal(process.env.KODAX_VERIFIER_LOG, '1');
-  assert.equal(process.env.KODAX_STALL_LOG, undefined);
+  assert.equal(process.env.KODAX_FALLBACK_PROVIDERS, 'partner-old');
+  assert.deepEqual(patches, [{ fallbackProviders: ['partner-new'] }, { stallLog: false }]);
+  assert.equal(process.env.KODAX_STALL_LOG, '1');
 });
 
 test('/mode full-access switches to the canonical direct-host profile', async () => {
@@ -684,7 +692,7 @@ test('/model default clears the override', async () => {
   assert.equal((await runtimeStore.read(sessionId))?.model, undefined);
 });
 
-test('/model default materializes a real provider default for Runtime side services', async () => {
+test('/model default clears the persisted real-provider override for the Host to resolve', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
     provider: 'anthropic',
@@ -692,8 +700,57 @@ test('/model default materializes a real provider default for Runtime side servi
   });
   const result = await runCmd('model', sessionId, ['default']);
   assert.equal(result.ok, true);
-  assert.equal(kodaxHost.get(sessionId)?.model, 'claude-sonnet-4-6');
-  assert.equal((await runtimeStore.read(sessionId))?.model, 'claude-sonnet-4-6');
+  assert.equal(kodaxHost.get(sessionId)?.model, undefined);
+  assert.equal((await runtimeStore.read(sessionId))?.model, undefined);
+});
+
+test('/model default remains cleared when Main resumes the persisted Session', async (t) => {
+  const persisted = installSessionStoreMock();
+  t.after(() => persisted.reset());
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:\\tmp\\project',
+    provider: 'anthropic',
+    model: 'claude-opus-4-7',
+  });
+  persisted.seedTagged(sessionId, 'C:\\tmp\\project', 'code');
+  await runCmd('model', sessionId, ['default']);
+  await kodaxHost.disposeAll();
+  assert.equal(await kodaxHost.tryResume(sessionId), true);
+  assert.equal(kodaxHost.get(sessionId)?.model, undefined);
+  assert.equal((await runtimeStore.read(sessionId))?.model, undefined);
+});
+
+test('/model returns a timeline marker naming both models only when the model changes', async () => {
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:\\tmp\\proj',
+    provider: 'anthropic',
+    model: 'claude-sonnet-4-6',
+  });
+  const switched = await runCmd('model', sessionId, ['claude-opus-4-7']);
+  assert.deepEqual(switched.marker, {
+    kind: 'model_change',
+    from: { provider: 'anthropic', model: 'claude-sonnet-4-6' },
+    to: { provider: 'anthropic', model: 'claude-opus-4-7' },
+  });
+  const unchanged = await runCmd('model', sessionId, ['claude-opus-4-7']);
+  assert.equal(unchanged.ok, true);
+  assert.equal(unchanged.marker, undefined);
+});
+
+test('/compact returns a compaction marker with the measured token counts', async (t) => {
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:\\tmp\\proj',
+    provider: 'mock',
+  });
+  t.mock.method(kodaxHost, 'requestCompact', async () => ({
+    ok: true,
+    compacted: true,
+    tokensBefore: 142_000,
+    tokensAfter: 31_000,
+  }));
+  const result = await runCmd('compact', sessionId);
+  assert.equal(result.echo, true);
+  assert.deepEqual(result.marker, { kind: 'compaction', tokensBefore: 142_000, tokensAfter: 31_000 });
 });
 
 test('/model without arg returns usage', async () => {
@@ -729,6 +786,41 @@ test('/goal creates and reports an in-session goal', async () => {
   const status = await runCmd('goal', sessionId, ['status']);
   assert.equal(status.ok, true);
   assert.ok(status.message?.includes('ship workflow'));
+});
+
+test('/goal status reads the Host objective and measured usage instead of a process-local map', async (t) => {
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:\\tmp\\proj',
+    provider: 'anthropic',
+  });
+  t.mock.method(runtimeHostAdapter, 'sessionGoal', async () => ({
+    version: 1 as const,
+    id: 'host-goal',
+    objective: 'Persisted Host goal',
+    status: 'active' as const,
+    tokenBudget: 100,
+    tokensUsed: 73,
+    timeUsedSeconds: 2,
+    blockerTurnCount: 0,
+    lastBlockerKind: null,
+    createdAt: 1,
+    updatedAt: 2,
+  }));
+  const status = await runCmd('goal', sessionId, ['status']);
+  assert.equal(status.ok, true);
+  assert.match(status.message ?? '', /Persisted Host goal/);
+  assert.match(status.message ?? '', /Tokens used: 73/);
+});
+
+test('/model default clears the override instead of pinning the current provider default', async () => {
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:\\tmp\\proj',
+    provider: 'anthropic',
+  });
+  kodaxHost.setModel(sessionId, 'explicit-model');
+  const result = await runCmd('model', sessionId, ['default']);
+  assert.equal(result.ok, true);
+  assert.equal(kodaxHost.get(sessionId)?.model, undefined);
 });
 
 test('clearSlashGoalForSession drops per-session goal state', async () => {
@@ -805,14 +897,17 @@ test('/agent-mode rejects retired AMAW inputs with a migration hint', async () =
   assert.equal(kodaxHost.get(sessionId)?.agentMode, 'ama');
 });
 
-test('/agent-mode toggle cycles AMA -> SA', async () => {
+test('/agent-mode keeps legacy toggle on AMA and rejects retired SA', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
     provider: 'mock',
   });
   assert.equal(kodaxHost.get(sessionId)?.agentMode, 'ama');
   assert.equal((await runCmd('agent-mode', sessionId, ['toggle'])).ok, true);
-  assert.equal(kodaxHost.get(sessionId)?.agentMode, 'sa');
+  assert.equal(kodaxHost.get(sessionId)?.agentMode, 'ama');
+  const retired = await runCmd('agent-mode', sessionId, ['sa']);
+  assert.equal(retired.ok, false);
+  assert.match(retired.message ?? '', /SA.*retired.*use AMA/);
   assert.equal((await runCmd('agent-mode', sessionId, ['toggle'])).ok, true);
   assert.equal(kodaxHost.get(sessionId)?.agentMode, 'ama');
 });
@@ -938,29 +1033,26 @@ test('/workflow runs works before workflow manager init', async () => {
   assert.ok(result.message?.includes('No workflow runs'));
 });
 
-test('/workflow help lists full workflow subcommands', async () => {
+test('/workflow help offers single-use execution without persistence management', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
     provider: 'mock',
   });
   const result = await runCmd('workflow', sessionId, ['help']);
   assert.equal(result.ok, true);
-  assert.ok(result.message?.includes('/workflow delete'));
-  assert.ok(result.message?.includes('/workflow prune'));
-  assert.ok(result.message?.includes('/workflow rerun'));
-  assert.ok(result.message?.includes('/workflow revise'));
+  for (const command of ['delete', 'prune', 'rerun', 'revise', 'save', 'rename'])
+    assert.ok(!result.message?.includes(`/workflow ${command}`));
   assert.ok(result.message?.includes('/workflow create'));
 });
 
-test('/workflow prune --dry-run works before lifecycle init', async () => {
+test('/workflow management refuses to mutate retained definitions and history', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
     provider: 'mock',
   });
   const result = await runCmd('workflow', sessionId, ['prune', '--dry-run']);
-  assert.equal(result.ok, true);
-  assert.equal(result.echo, true);
-  assert.ok(result.message?.includes('Workflow prune preview'));
+  assert.equal(result.ok, false);
+  assert.match(result.message ?? '', /single-use/);
 });
 
 test('/workflow create without request returns usage', async () => {

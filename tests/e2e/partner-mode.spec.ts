@@ -123,7 +123,7 @@ async function readPartnerSources(
 }
 
 async function sendPartnerPrompt(page: Page, prompt: string): Promise<void> {
-  const textarea = page.locator('textarea').first();
+  const textarea = page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
@@ -471,7 +471,7 @@ test('Partner supports normal composer use, slash clear, mode shortcut, and resu
     await sendPartnerPrompt(page, followUp);
     await expect(await readSessions(page, projectDir, 'partner')).toHaveLength(1);
 
-    const textarea = page.locator('textarea').first();
+    const textarea = page.getByTestId('composer-input');
     await textarea.fill('/clear');
     await page.getByLabel('Send message').click();
     await expect(
@@ -669,9 +669,21 @@ test('Partner sources can be attached and removed, and deleting the session reco
 
     const row = page.getByTestId('sidebar-session-row').filter({ hasText: prompt }).first();
     await expect(row).toBeVisible();
+    // F149: archive first, then delete from Settings › Archived (F152, via the footer entry).
     await row.click({ button: 'right' });
-    await page.getByRole('menuitem', { name: /^Delete\b/ }).click();
+    await page.getByRole('menuitem', { name: /^Archive\b/ }).click();
+    await page.getByTestId('archived-entry').click();
+    const archivedPage = page.getByTestId('archived-settings');
+    await archivedPage
+      .locator('li')
+      .filter({ hasText: prompt })
+      .first()
+      .getByRole('button', { name: /^Delete task/ })
+      .click();
     await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    // Deleting the open task closes Settings; otherwise leave it explicitly.
+    if (await archivedPage.isVisible()) await page.keyboard.press('Escape');
+    await expect(archivedPage).toBeHidden();
 
     await expect(page.getByTestId('sidebar-session-row').filter({ hasText: prompt })).toHaveCount(
       0,
@@ -679,14 +691,14 @@ test('Partner sources can be attached and removed, and deleting the session reco
         timeout: 10_000,
       },
     );
-    const composer = page.locator('textarea').first();
+    const composer = page.getByTestId('composer-input');
     await expect(composer).toHaveAttribute(
-      'placeholder',
+      'data-placeholder',
       /Describe a task - sending will create a Partner session/,
     );
     await expect(composer).toBeEnabled();
     await composer.fill('typing after partner delete still works');
-    await expect(composer).toHaveValue('typing after partner delete still works');
+    await expect(composer).toHaveText('typing after partner delete still works');
   } finally {
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});

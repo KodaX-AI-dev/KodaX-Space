@@ -9,6 +9,66 @@ import type { AgentActorTreeSnapshotT, SessionEvent } from '@kodax-space/space-i
 
 type Status = Parameters<typeof buildAgentStatuses>[0];
 
+test('Runtime root state never overrides a legacy child sorted before the main worker', () => {
+  for (const includeMain of [false, true]) {
+    const agents = buildAgentStatuses(
+      makeStatus({
+        activeWorkerId: 'child',
+        activeWorkerTitle: 'Child',
+        events: includeMain ? [{ key: 'main', kind: 'completed', summary: 'Waiting' }] : [],
+      }),
+      undefined,
+      undefined,
+      undefined,
+      'unknown',
+    );
+    assert.equal(agents.find((agent) => agent.id === 'child')?.state, 'active');
+    assert.equal(agents.find((agent) => agent.id === '__kodax-space:main__')?.state, 'waiting');
+  }
+});
+
+test('root status follows the foreground Run even when the control Actor has no Turn', () => {
+  const snapshot: AgentActorTreeSnapshotT = {
+    runtimeId: 'runtime',
+    revision: 1,
+    eventCursor: 1,
+    maxConcurrentThreads: 4,
+    sessionId: 'session',
+    rootPath: '/root',
+    activeNonRootTurns: 0,
+    actors: [
+      {
+        path: '/root',
+        taskName: 'root',
+        kind: 'native',
+        state: 'running',
+        revision: 1,
+        createdAt: '2026-09-28T08:00:00Z',
+        updatedAt: '2026-09-28T08:00:00Z',
+      },
+    ],
+  };
+  assert.equal(
+    buildAgentStatuses(undefined, undefined, snapshot, undefined, 'running')[0].state,
+    'active',
+  );
+  const unknown = buildAgentStatuses(undefined, undefined, snapshot, undefined, 'unknown')[0];
+  assert.equal(unknown.state, 'waiting');
+  assert.match(unknown.latest ?? '', /unconfirmed/i);
+  assert.equal(buildAgentStatuses(undefined, undefined, snapshot)[0].state, 'idle');
+  for (const [phase, state] of [
+    ['interrupted', 'interrupted'],
+    ['cancelled', 'interrupted'],
+    ['completed', 'completed'],
+    ['failed', 'error'],
+  ] as const) {
+    assert.equal(
+      buildAgentStatuses(undefined, undefined, snapshot, undefined, phase)[0].state,
+      state,
+    );
+  }
+});
+
 function makeStatus(overrides: Partial<NonNullable<Status>> = {}): NonNullable<Status> {
   return {
     agentMode: 'ama',
@@ -271,3 +331,42 @@ function makeActor(
       : {}),
   };
 }
+
+test('root and child display their own runtime limits and expose exhaustion', () => {
+  const actor = {
+    path: '/root/child',
+    taskName: 'child',
+    kind: 'native' as const,
+    state: 'idle' as const,
+    createdAt: 'now',
+    updatedAt: 'now',
+    revision: 1,
+    latestTurn: {
+      turnId: 't1',
+      state: 'failed' as const,
+      summary: 'partial output',
+      summaryTruncated: false,
+      iteration: { current: 200, max: 200 },
+      terminationReason: 'iteration_limit' as const,
+      recentActivity: [],
+    },
+  };
+  const snapshot = {
+    runtimeId: 'rt',
+    sessionId: 's',
+    rootPath: '/root' as const,
+    revision: 1,
+    eventCursor: 1,
+    activeNonRootTurns: 0,
+    maxConcurrentThreads: 4,
+    actors: [{ ...actor, path: '/root', latestTurn: undefined }, actor],
+  };
+  const agents = buildAgentStatuses(undefined, undefined, snapshot, { current: 17, max: 500 });
+  assert.match(agents[0]!.latest!, new RegExp('17/500'));
+  assert.match(agents[1]!.latest!, new RegExp('200/200'));
+  assert.equal(agents[1]!.terminationReason, 'iteration_limit');
+  assert.equal(agents[1]!.state, 'error');
+  const unbounded = buildAgentStatuses(undefined, undefined, snapshot, { current: 18, max: 0 });
+  assert.match(unbounded[0]!.latest!, /18/);
+  assert.doesNotMatch(unbounded[0]!.latest!, new RegExp('18/0'));
+});

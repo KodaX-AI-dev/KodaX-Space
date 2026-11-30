@@ -1,169 +1,301 @@
-// AgentModeSelector — KodaX agent 形态切换
-//
-// KodaX 0.7.72 起的两种工作形态：
-//   - AMA (默认) — Adaptive Multi-Agent: scout/planner/generator/evaluator 多角色协作，
-//     更聪明，对复杂任务效果好；token 消耗高，需要 provider 并发余量
-//   - SA — Single Agent: 单 agent loop，结构最简单，token + 并发都省。接口并发受限
-//     (rate limit / 多用户共享 quota / fallback to cheaper provider) 时显式降级
-//
-// UI 行为：
-//   - 紧贴 ModeSelector 旁的小 chip：显示 "AMA" / "SA"
-//   - 点开 popup 列两个选项 + 说明
-//   - 切换不重启 session — 下一条 prompt 走新形态
-//   - 无 session 时存进 pendingAgentMode；session.create 时入参传给 main
-//
-// 默认全 ama；用户主动选 sa 才走 fallback。
-
-import { useEffect, useState } from 'react';
-import type { AgentMode } from '@kodax-space/space-ipc-schema';
-import { useAppStore } from '../store/appStore.js';
-import { pushToast } from '../store/toastStore.js';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { Code2, LockKeyhole, Sparkles, SquareTerminal } from 'lucide-react';
+import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../i18n/I18nProvider.js';
-import type { MessageKey } from '../i18n/messages.js';
+import { useAppStore } from '../store/appStore.js';
+import { useSurfaceStore } from '../store/surface.js';
+import { pushToast } from '../store/toastStore.js';
+import { useIsStreaming } from './ActivitySpinner.js';
 
-// AMA/SA 是协议层面的形态代号（同 provider id / harness profile 一样不做翻译）；
-// 完整名称 + 说明才是需要按 locale 切换的用户提示文案（#14 修复：之前 DESCRIPTIONS 混着
-// 中英文，跟当前语言设置无关，导致英文界面下弹出中文 tooltip）。
-const LABELS: Record<AgentMode, string> = {
-  ama: 'AMA',
-  sa: 'SA',
-};
-
-const FULL_NAME_KEYS: Record<AgentMode, MessageKey> = {
-  ama: 'agentMode.fullName.ama',
-  sa: 'agentMode.fullName.sa',
-};
-
-const DESCRIPTION_KEYS: Record<AgentMode, MessageKey> = {
-  ama: 'agentMode.description.ama',
-  sa: 'agentMode.description.sa',
-};
-
-const OPTIONS: readonly AgentMode[] = ['ama', 'sa'];
-
-function nextAgentMode(current: AgentMode): AgentMode {
-  const idx = OPTIONS.indexOf(current);
-  return OPTIONS[(idx + 1) % OPTIONS.length] ?? 'ama';
+/** Work mode is a shared Host setting, independent of AMA and permissions. */
+interface WorkModeControlProps {
+  readonly ensureSession: () => Promise<string | null>;
+  readonly disabled: boolean;
+  readonly onBusyChange: (busy: boolean) => void;
 }
 
-export function AgentModeSelector(): JSX.Element {
+export function AgentModeSelector(props: WorkModeControlProps): JSX.Element {
   const { t } = useI18n();
-  const sessions = useAppStore((s) => s.sessions);
-  const currentSessionId = useAppStore((s) => s.currentSessionId);
-  const upsertSession = useAppStore((s) => s.upsertSession);
-  const runtimeDefaults = useAppStore((s) => s.runtimeDefaults);
-  const pendingAgentMode = useAppStore((s) => s.pendingAgentMode);
-  const setPendingAgentMode = useAppStore((s) => s.setPendingAgentMode);
-  const setRuntimeDefaults = useAppStore((s) => s.setRuntimeDefaults);
+  const sessionId = useAppStore((s) => s.currentSessionId);
+  const runtimeId = useAppStore((s) => s.runtimeConnection.runtimeId);
+  const project = useAppStore((s) => s.currentProjectPath);
+  const provider = useAppStore(
+    (s) => s.sessions.find((session) => session.sessionId === sessionId)?.provider,
+  );
+  if (provider === 'mock')
+    return (
+      <span className="text-xs text-fg-muted" title={t('workMode.mock')}>
+        Mock
+      </span>
+    );
+  return (
+    <WorkModeSelector
+      key={project + ':' + sessionId + ':' + runtimeId}
+      sessionId={sessionId}
+      {...props}
+    />
+  );
+}
 
-  const session = sessions.find((x) => x.sessionId === currentSessionId);
-  const current: AgentMode =
-    session?.agentMode ?? pendingAgentMode ?? runtimeDefaults.agentMode ?? 'ama';
+/** Partner's intended Agent mode must never masquerade as current Host state. */
+export function PartnerWorkModeIndicator(): JSX.Element {
+  const sessionId = useAppStore((state) => state.currentSessionId);
+  const runtimeId = useAppStore((state) => state.runtimeConnection.runtimeId);
+  const revision = useAppStore((state) =>
+    sessionId ? state.liveProjectionBySession[sessionId]?.settings?.revision : undefined,
+  );
+  return (
+    <PartnerWorkModeFact
+      key={JSON.stringify([sessionId, runtimeId, revision])}
+      sessionId={sessionId}
+    />
+  );
+}
 
-  const [open, setOpen] = useState(false);
-  const [busy, setBusy] = useState(false);
+function PartnerWorkModeFact({ sessionId }: { sessionId: string | null }): JSX.Element {
+  const { t } = useI18n();
+  const { state, connection } = useWorkModeState(sessionId);
+  const actual = connection === 'ready' ? state?.workMode : undefined;
+  const label = !sessionId
+    ? t('workMode.partnerDefault')
+    : actual === 'agent'
+      ? 'Agent'
+      : actual
+        ? t('workMode.partnerPending', { mode: actual })
+        : t('workMode.unknown');
+  return (
+    <span data-testid="partner-work-mode" className="text-xs text-fg-secondary">
+      {label}
+    </span>
+  );
+}
 
-  async function pick(mode: AgentMode): Promise<void> {
-    if (busy || mode === current) {
-      setOpen(false);
-      return;
-    }
-    setBusy(true);
-    // Always update pending as the user's next-session preference.
-    setPendingAgentMode(mode);
-    try {
-      if (session && window.kodaxSpace) {
-        upsertSession({ ...session, agentMode: mode });
-        const r = await window.kodaxSpace.invoke('session.setAgentMode', {
-          sessionId: session.sessionId,
-          agentMode: mode,
-        });
-        if (!r.ok) {
-          upsertSession({ ...session, agentMode: current });
+function useWorkModeState(sessionId: string | null) {
+  const active = useIsStreaming();
+  const admittedRunId = useAppStore((s) =>
+    sessionId
+      ? (s.liveProjectionBySession[sessionId]?.activeRun?.runId ??
+        s.runtimeProfile?.sessions.find((session) => session.sessionId === sessionId)?.activeRun
+          ?.runId)
+      : undefined,
+  );
+  const revision = useAppStore((s) =>
+    sessionId ? s.liveProjectionBySession[sessionId]?.settings?.revision : undefined,
+  );
+  const connection = useAppStore((s) => s.runtimeConnection.state);
+  const [state, setState] = useState<ChannelOutput<'session.workMode'>>();
+  const [refresh, setRefresh] = useState(0);
+  useEffect(() => {
+    if (!sessionId || !window.kodaxSpace || connection !== 'ready') return;
+    let disposed = false;
+    void window.kodaxSpace
+      .invoke('session.workMode', { sessionId })
+      .then((result) => {
+        if (disposed) return;
+        // A reconcile read can resolve after a newer saved mode; never move backwards.
+        if (result.ok)
+          setState((current) =>
+            current && current.revision > result.data.revision ? current : result.data,
+          );
+        else {
+          setState(undefined);
+          pushToast(result.error.message, 'warning');
         }
-      }
-      if (window.kodaxSpace) {
-        const r = await window.kodaxSpace.invoke('settings.setRuntimeDefaults', {
-          runtimeDefaults: { agentMode: mode },
+      })
+      .catch((error: unknown) => {
+        if (!disposed) {
+          setState(undefined);
+          pushToast(String(error), 'warning');
+        }
+      });
+    return () => {
+      disposed = true;
+    };
+  }, [sessionId, revision, connection, refresh, active, admittedRunId]);
+
+  return { state, setState, setRefresh, connection };
+}
+
+function useWorkModeControl(sessionId: string | null, props: WorkModeControlProps) {
+  const { state, setState, setRefresh, connection } = useWorkModeState(sessionId);
+  const [busy, setBusy] = useState(false);
+  const pending = useRef(false);
+  async function change(workMode: ChannelInput<'session.setWorkMode'>['workMode']): Promise<void> {
+    if (pending.current || props.disabled || !window.kodaxSpace) return;
+    const origin = useAppStore.getState();
+    pending.current = true;
+    setBusy(true);
+    props.onBusyChange(true);
+    try {
+      const target = sessionId ?? (await props.ensureSession());
+      if (!target) return;
+      const stillSelected = () => {
+        const latest = useAppStore.getState();
+        return (
+          latest.currentSessionId === target &&
+          latest.currentProjectPath === origin.currentProjectPath &&
+          latest.runtimeConnection.runtimeId === origin.runtimeConnection.runtimeId &&
+          useSurfaceStore.getState().currentSurface === 'code'
+        );
+      };
+      if (!stillSelected()) return;
+      const current =
+        state ??
+        (await window.kodaxSpace.invoke('session.workMode', { sessionId: target }).then((reply) => {
+          if (!reply.ok) throw new Error(reply.error.message);
+          return reply.data;
+        }));
+      if (!stillSelected() || !current) return;
+      if (!current.supported) throw new Error('Upgrade the Host to choose a work mode.');
+      if (current.locked)
+        throw new Error('Work mode is fixed. Start a new session to choose another mode.');
+      const result = await window.kodaxSpace!.invoke('session.setWorkMode', {
+        sessionId: target,
+        workMode,
+        expectedRevision: current.revision,
+      });
+      if (!result.ok) {
+        pushToast(result.error.message, 'warning');
+        setRefresh((value) => value + 1);
+      } else if (stillSelected()) {
+        setState(result.data);
+        const saved = await window.kodaxSpace.invoke('settings.setRuntimeDefaults', {
+          runtimeDefaults: { workMode: result.data.workMode },
         });
-        if (!r.ok) pushToast(r.error?.message ?? t('modelPicker.saveDefaultsFailed'), 'error');
-        else setRuntimeDefaults(r.data.runtimeDefaults ?? {});
+        if (!saved.ok) throw new Error(saved.error.message);
+        useAppStore.getState().setRuntimeDefaults(saved.data.runtimeDefaults);
       }
-    } catch (err) {
-      pushToast(err instanceof Error ? err.message : t('modelPicker.saveDefaultsFailed'), 'error');
+    } catch (error) {
+      pushToast(String(error), 'warning');
+      setRefresh((value) => value + 1);
     } finally {
+      pending.current = false;
       setBusy(false);
-      setOpen(false);
+      props.onBusyChange(false);
     }
   }
+  return { state, connection, busy, change };
+}
 
-  // P3: Alt+M cycles AMA / SA.
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.altKey && !e.ctrlKey && !e.shiftKey && (e.key === 'm' || e.key === 'M')) {
-        e.preventDefault();
-        void pick(nextAgentMode(current));
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current, busy]);
-
-  // 无 session 时选中的模式就是即将创建会话的模式，无需再标注“(next)”。
-  const labelText = LABELS[current];
-
-  return (
-    <div className="relative">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className="text-xs px-2 py-0.5 rounded bg-surface-2 border border-border-default text-fg-secondary hover:bg-hover-bg flex items-center gap-1"
-        title={t('agentMode.buttonTitle', { name: t(FULL_NAME_KEYS[current]) })}
+function WorkModeSelector({
+  sessionId,
+  ...props
+}: WorkModeControlProps & { sessionId: string | null }): JSX.Element {
+  const { t } = useI18n();
+  const active = useIsStreaming();
+  const project = useAppStore((s) => s.currentProjectPath);
+  const defaultWorkMode = useAppStore((s) => s.runtimeDefaults.workMode ?? 'coding');
+  const { state, connection, busy, change } = useWorkModeControl(sessionId, props);
+  const unavailable = !project || (!!sessionId && !state?.supported) || connection !== 'ready';
+  if (state?.supported && state.locked) {
+    const mode = WORK_MODES.find((mode) => mode.value === state.workMode)!;
+    const Icon = mode.icon;
+    return (
+      <span
+        data-testid="work-mode-current"
+        className="work-mode-current"
+        title={t('workMode.locked')}
       >
-        <span>{labelText}</span>
-        <span className="text-fg-muted" aria-hidden>
-          +
-        </span>
-      </button>
+        <Icon size={14} aria-hidden />
+        <span>{mode.label}</span>
+        {mode.value === 'script' && (
+          <span className="work-mode-experimental">{t('workMode.experimental')}</span>
+        )}
+        <LockKeyhole size={11} aria-hidden />
+      </span>
+    );
+  }
+  return (
+    <div className="work-mode-control">
+      <WorkModeSegments
+        value={state?.workMode ?? (sessionId === null ? defaultWorkMode : undefined)}
+        disabled={unavailable || active || busy || props.disabled}
+        title={
+          !state?.supported && state
+            ? t('workMode.upgrade')
+            : busy
+              ? t('workMode.saving')
+              : active
+                ? t('workMode.wait')
+                : t('workMode.beforeFirstRun')
+        }
+        onChange={(value) => void change(value)}
+      />
+      <span className="sr-only" role="status">
+        {busy || props.disabled ? t('workMode.saving') : ''}
+      </span>
+    </div>
+  );
+}
 
-      {open && (
-        <div
-          className="absolute left-0 bottom-full mb-1 w-72 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 text-xs z-50"
-          onMouseLeave={() => setOpen(false)}
+const WORK_MODES = [
+  { value: 'agent', label: 'Agent', icon: Sparkles },
+  { value: 'coding', label: 'Coding', icon: Code2 },
+  { value: 'script', label: 'Script', icon: SquareTerminal },
+] as const;
+type WorkMode = (typeof WORK_MODES)[number]['value'];
+
+function WorkModeSegments({
+  value,
+  disabled,
+  title,
+  onChange,
+}: {
+  readonly value: WorkMode | undefined;
+  readonly disabled: boolean;
+  readonly title: string;
+  readonly onChange: (mode: WorkMode) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const selected = WORK_MODES.findIndex((mode) => mode.value === value);
+  return (
+    <div
+      data-testid="work-mode-selector"
+      role="radiogroup"
+      aria-label={t('workMode.label')}
+      className="work-mode-segments"
+      title={title}
+      style={{ '--work-mode-index': Math.max(0, selected) } as CSSProperties}
+    >
+      {selected >= 0 && <span className="work-mode-highlight" aria-hidden />}
+      {WORK_MODES.map(({ value: mode, label, icon: Icon }, index) => (
+        <button
+          key={mode}
+          type="button"
+          role="radio"
+          aria-checked={value === mode}
+          disabled={disabled}
+          aria-label={mode === 'script' ? t('workMode.script') : label}
+          tabIndex={selected === index || (selected < 0 && index === 0) ? 0 : -1}
+          onClick={() => {
+            if (value !== mode) onChange(mode);
+          }}
+          onKeyDown={(event) => {
+            const offset =
+              event.key === 'ArrowRight' || event.key === 'ArrowDown'
+                ? 1
+                : event.key === 'ArrowLeft' || event.key === 'ArrowUp'
+                  ? -1
+                  : 0;
+            if (!offset && event.key !== 'Home' && event.key !== 'End') return;
+            event.preventDefault();
+            const next =
+              event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (index + offset + 3) % 3;
+            const buttons =
+              event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button');
+            buttons?.[next]?.focus();
+            if (WORK_MODES[next].value !== value) onChange(WORK_MODES[next].value);
+          }}
         >
-          <div className="px-3 py-1 text-fg-muted text-[11px] uppercase tracking-wider">
-            {t('agentMode.popupTitle')}
-          </div>
-          {OPTIONS.map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => void pick(m)}
-              className={`w-full text-left px-3 py-1.5 hover:bg-hover-bg ${
-                current === m ? 'text-fg-primary' : 'text-fg-secondary'
-              }`}
-              title={t(DESCRIPTION_KEYS[m])}
-            >
-              <div className="flex items-center gap-2">
-                <span className="font-mono w-12">{LABELS[m]}</span>
-                <span className="flex-1 text-xs">{t(FULL_NAME_KEYS[m])}</span>
-                {current === m && (
-                  <span className="text-ok" aria-hidden>
-                    ✓
-                  </span>
-                )}
-              </div>
-              <div className="ml-12 text-[11px] text-fg-muted leading-tight">
-                {t(DESCRIPTION_KEYS[m])}
-              </div>
-            </button>
-          ))}
-          <div className="border-t border-border-default mt-1 pt-1 px-3 py-1 text-[11px] text-fg-muted leading-tight">
-            {t('agentMode.footer')}
-          </div>
-        </div>
-      )}
+          <Icon size={14} aria-hidden />
+          <span>{label}</span>
+          {mode === 'script' && (
+            <span className="work-mode-experimental" aria-hidden>
+              {t('workMode.experimental')}
+            </span>
+          )}
+        </button>
+      ))}
     </div>
   );
 }

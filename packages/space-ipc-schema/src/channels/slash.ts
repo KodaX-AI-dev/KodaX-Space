@@ -13,6 +13,7 @@
 // handler 实现走 Space 自己的 host / store / settings 路径。
 
 import { z } from 'zod';
+import { localNoticeMarkerSchema } from './session.js';
 
 // ---- 命令元数据（discover 输出）----
 //
@@ -27,9 +28,13 @@ const slashCommandTokenSchema = z.union([
 ]);
 
 const slashCommandMetaSchema = z.object({
-  name: z.string().regex(/^[a-z][a-z0-9-]*$/, {
-    message: 'command name must be kebab-case',
-  }).min(1).max(64),
+  name: z
+    .string()
+    .regex(/^[a-z][a-z0-9-]*$/, {
+      message: 'command name must be kebab-case',
+    })
+    .min(1)
+    .max(64),
   aliases: z.array(slashCommandTokenSchema).max(8).optional(),
   description: z.string().max(512),
   /** 参数提示文字，如 '<plan|accept-edits|auto>'。可空表示无参。*/
@@ -68,6 +73,7 @@ export const slashExecChannel = {
   input: z.object({
     sessionId: z.string().min(1),
     name: slashCommandTokenSchema,
+    operationId: z.string().min(1).max(128).optional(),
     args: z.array(z.string().max(2048)).max(20),
     /** Optional renderer-side guardrail; main rejects if the session scope drifted. */
     expectedProjectRoot: z.string().min(1).max(4096).optional(),
@@ -78,6 +84,8 @@ export const slashExecChannel = {
     message: z.string().max(2048).optional(),
     echo: z.boolean().optional(),
     clearStream: z.boolean().optional(),
+    /** The command changed a conversation boundary (compaction, model); shown as a timeline marker. */
+    marker: localNoticeMarkerSchema.optional(),
     /**
      * F035 reviewer HIGH-3: 显式 routing 信号——main 找不到 name 对应的 slash command
      * 时 true。renderer 据此走 skill fallback (skill.invoke)，**不**再靠 message

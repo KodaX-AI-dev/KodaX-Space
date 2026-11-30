@@ -97,6 +97,7 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
     await page.goto('https://starter.test');
     await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
     const cards = page.getByTestId('partner-starter-tasks');
+    const composer = page.getByTestId('composer-input');
     const ids = [
       'deep-research',
       'data-analysis',
@@ -113,7 +114,8 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
       const card = cards.getByRole('button').filter({ hasText: expert.name });
       await card.click();
       await page.waitForFunction(
-        (text) => document.querySelector('textarea')!.value.includes(text),
+        (text) =>
+          document.querySelector('[data-testid="composer-input"]')!.textContent!.includes(text),
         expert.starterTasks[0],
       );
       const requests = await page.evaluate(() => Reflect.get(window, 'calls'));
@@ -124,21 +126,23 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
         { extensionId: manifest.id, expertId: id, revision: expert.revision, useSkill: true },
       );
       await cards.getByRole('status').waitFor({ state: 'detached' });
-      assert.equal(await page.locator('textarea').inputValue(), expert.starterTasks[0]);
+      assert.equal(await composer.innerText(), expert.starterTasks[0]);
     }
-    await page.locator('textarea').fill('用户修改过的草稿。');
-    await page.locator('textarea').press('End');
+    await composer.fill('用户修改过的草稿。');
+    await composer.press('End');
     await page.getByRole('button', { name: '插入方法草稿', exact: true }).click();
     await page.waitForFunction(
-      () => document.querySelector('textarea')!.value === '用户修改过的草稿。补充方法草稿。',
+      () =>
+        document.querySelector('[data-testid="composer-input"]')!.textContent ===
+        '用户修改过的草稿。补充方法草稿。',
     );
-    const before = await page.locator('textarea').inputValue();
+    const before = await composer.innerText();
     await page.evaluate(() => {
       Reflect.set(window, 'fail', true);
     });
     await cards.getByRole('button').filter({ hasText: '深度研究' }).click();
     await cards.getByRole('alert').waitFor();
-    assert.equal(await page.locator('textarea').inputValue(), before);
+    assert.equal(await composer.innerText(), before);
     await page.evaluate(() => {
       Reflect.set(window, 'fail', false);
       Reflect.set(window, 'hold', true);
@@ -152,7 +156,7 @@ createRoot(document.getElementById('root')).render(<I18nProvider><SpaceExtension
     await page.getByRole('button', { name: '换项目' }).click();
     await page.evaluate(() => Reflect.get(window, 'release')());
     await cards.getByRole('status').waitFor({ state: 'detached' });
-    assert.equal(await page.locator('textarea').inputValue(), before);
+    assert.equal(await composer.innerText(), before);
     const requests = await page.evaluate(() => Reflect.get(window, 'calls'));
     assert.ok(
       !requests.some((call: { channel: string }) =>

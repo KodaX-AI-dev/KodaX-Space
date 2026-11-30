@@ -9,8 +9,10 @@
 #               out/KodaX-Space-${version}-${arch}.zip     (auto-update, x64 + arm64)
 #   - Linux:    out/KodaX-Space-${version}-x86_64.AppImage (AppImage, x64)
 #               out/KodaX-Space-${version}-amd64.deb       (deb, x64)
+#               out/KodaX-Space-${version}-arm64.AppImage  (AppImage, arm64, F150)
+#               out/KodaX-Space-${version}-arm64.deb       (deb, arm64, F150)
 #
-# 体积目标：< 200 MB（asar 压缩 + 排除 test/cache/source map）
+# 体积目标：< 200 MB（排除 test/cache/source map 与运行时不用的依赖；Electron 本体约占一半）
 
 appId: ai.kodax.space
 productName: KodaX Space
@@ -52,13 +54,13 @@ files:
   # Ship the complete runtime chain through extraResources instead.
   - '!**/node_modules/@anthropic-ai/sandbox-runtime/**'
   - 'package.json'
-  # KodaX builtin skills are runtime resources, not documentation. Restore
-  # SKILL.md plus Markdown support files after the broad Markdown exclusion
-  # below; otherwise development discovers them but packaged apps do not.
-  - from: node_modules/@kodax-ai/kodax/dist/builtin
-    to: node_modules/@kodax-ai/kodax/dist/builtin
-    filter:
-      - '**/*.{md,markdown}'
+  # pdfjs-dist lists @napi-rs/canvas (~36 MB native Skia) only as an optional
+  # dependency for rendering pages inside Node. Nothing here does that: the SDK
+  # injects build/pdf.mjs into a Chromium page as text, and Space's source
+  # extraction worker bundles the standard build for text only. The legacy/
+  # build is unused for the same reason.
+  - '!**/node_modules/@napi-rs/canvas*/**'
+  - '!**/node_modules/pdfjs-dist/legacy/**'
   - '!**/node_modules/*/{CHANGELOG.md,README.md,readme.md,HISTORY.md,LICENSE,license,*.d.ts.map}'
   - '!**/node_modules/.cache/**'
   # 只排除 100% 测试框架约定目录（jest 的 __tests__/__mocks__，永不属于运行时）。
@@ -79,6 +81,22 @@ files:
   - '!**/.env.*'
   - '!**/*.{key,pem}'
   - '!**/{credentials,secrets}.json'
+  # KodaX builtin skills are runtime resources, not documentation. Restore
+  # SKILL.md plus Markdown support files after the broad Markdown exclusion
+  # above; otherwise development discovers them but packaged apps do not.
+  # ⚠️ Keep these from/to entries LAST. electron-builder groups string patterns
+  # that follow a from/to entry into a separate set and merges that set AHEAD of
+  # the earlier patterns, so every exclusion above would sit before the
+  # dist-electron / apps/desktop/dist includes and be re-included by them (this
+  # once shipped ~44 MB of renderer source maps).
+  - from: node_modules/@kodax-ai/kodax/dist/builtin
+    to: node_modules/@kodax-ai/kodax/dist/builtin
+    filter:
+      - '**/*.{md,markdown}'
+  - from: node_modules/@kodax-ai/kodax/dist/artifacts/skills
+    to: node_modules/@kodax-ai/kodax/dist/artifacts/skills
+    filter:
+      - '**/*.{md,markdown}'
 
 asar: true
 
@@ -92,6 +110,10 @@ electronLanguages:
   - zh-CN
 
 extraResources:
+  - from: resources/space-builtins.mjs
+    to: space-builtins.mjs
+  - from: resources/space-artifacts.mjs
+    to: space-artifacts.mjs
   - from: dist-electron/bundled-extensions/kodax.partner-library.space-extension
     to: bundled-extensions/kodax.partner-library.space-extension
   # Feishu's official CLI is a host-managed component, never plugin code. The
@@ -197,6 +219,18 @@ extraResources:
 asarUnpack:
   - '**/*.node'
   - '**/node_modules/@kodax-ai/kodax/dist/native/**'
+  # Artifact workers execute under real Node, which cannot read ASAR paths.
+  # Keep their relative assets, package scope and renderer dependency tree physical.
+  - '**/node_modules/@kodax-ai/kodax/package.json'
+  - '**/node_modules/@kodax-ai/kodax/dist/artifacts/**'
+  # Builtin Skill scripts are run by a real `node`; the SDK resolves the builtin
+  # root to this unpacked copy.
+  - '**/node_modules/@kodax-ai/kodax/dist/builtin/**'
+  # Packages those scripts import; a real `node` resolves them only from physical node_modules.
+  - '**/node_modules/{yaml,fflate}/**'
+  - '**/node_modules/{jszip,lie,immediate,pako,readable-stream,core-util-is,inherits,isarray,process-nextick-args,safe-buffer,string_decoder,util-deprecate,setimmediate,pngjs,pptxgenjs,https,image-size,queue,pdfjs-dist,docx-renderer,konva,lodash-es,fast-xml-parser,strnum,anynum,playwright-core,echarts,tslib,zrender,mtx-decompressor}/**'
+  - '**/node_modules/@aiden0z/pptx-renderer/**'
+  - '**/node_modules/@silvia-odwyer/photon-node/**'
   - '**/node_modules/@napi-rs/keyring-*/**'
   - '**/node_modules/better-sqlite3/**'
   # Keep better-sqlite3's native-binding resolver chain on the filesystem next to
@@ -215,11 +249,17 @@ mac:
   target:
     - target: dmg
     - target: zip
-  # 不签名（FEATURE_027 已 drop）
-  identity: null
+  # Electron 42 UNNotification requires a valid code signature. Ad-hoc signing
+  # needs no certificate and does not provide Developer ID trust or notarization.
+  identity: '-'
+  # SDK native artifacts are hash-pinned. Seal resources in the outer bundle
+  # without rewriting their existing signatures or vendor bytes.
+  signIgnore:
+    - 'Contents/Resources/'
   hardenedRuntime: false
   icon: resources/icon.png # electron-builder 自动从 PNG 生成 icns
-  artifactName: 'KodaX-Space-${version}-${arch}.${ext}'
+  # Every artifact name carries its OS: mac and linux share arch names (arm64).
+  artifactName: 'KodaX-Space-${version}-macos-${arch}.${ext}'
 
 win:
   target:
@@ -245,30 +285,28 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: always
   createStartMenuShortcut: true
-  # 仅清理 %APPDATA%/kodax-space。KodaX Windows sandbox 的共享机器级状态不属于应用数据。
-  deleteAppDataOnUninstall: true
+  # .kodax/space retains encrypted credentials after uninstall. Preserve the
+  # Electron Local State key as well, or reinstall strands those credentials.
+  deleteAppDataOnUninstall: false
   shortcutName: KodaX Space
-  artifactName: 'KodaX-Space-Setup-${version}.${ext}'
+  artifactName: 'KodaX-Space-${version}-windows-${arch}-Setup.${ext}'
 
 # Portable 单文件免安装版（F010 v0.1.9 起）：双击直接运行，无需安装、无写注册表。
 # 数据目录：便携版**与 dev / 安装版一致，都用 ~/.kodax**（不再跟随 exe 目录）。
 # 早期版本曾按 PORTABLE_EXECUTABLE_DIR 把 Space 数据重定向到 <exe>/.kodax，但 SDK 的
 # sessions 不跟随 → 便携版里"session 正常、workflow 全空"的半便携不一致。现已取消该重定向
-# （见 apps/desktop/electron/kodax/data-paths.ts）。需要独立数据档用 KODAX_PROFILE_DIR。
+# （见 apps/desktop/electron/kodax/data-paths.ts）。需要独立数据档用 KODAX_HOME（KODAX_PROFILE_DIR 已弃用）。
 portable:
-  artifactName: 'KodaX-Space-Portable-${version}.${ext}'
+  artifactName: 'KodaX-Space-${version}-windows-${arch}-Portable.${ext}'
 
 linux:
   category: Development
+  # F150: arch comes from the CLI (build:linux --x64 / build:linux:arm64 --arm64), as on macOS.
   target:
-    - target: AppImage
-      arch:
-        - x64
-    - target: deb
-      arch:
-        - x64
+    - AppImage
+    - deb
   icon: resources/icon.png
-  artifactName: 'KodaX-Space-${version}-${arch}.${ext}'
+  artifactName: 'KodaX-Space-${version}-linux-${arch}.${ext}'
   synopsis: Provider-neutral, local-first AI agent desktop client
   description: KodaX Space — desktop client for the KodaX ecosystem (Coder + Partner dual-panel).
   maintainer: icetomoyo <icetomoyo@gmail.com>

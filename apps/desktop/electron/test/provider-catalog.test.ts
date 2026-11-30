@@ -18,6 +18,7 @@ import {
   buildFallbackProviders,
   getBuiltin,
   isBuiltinId,
+  loadCliBridgeModels,
 } from '../providers/catalog.js';
 
 test('catalog includes at least 13 built-in providers (SDK can add more)', () => {
@@ -66,10 +67,11 @@ test('KodaX 0.7.77 Kimi catalog exposes public K3 and preserves Kimi Code tiers'
   assert.ok(kimiCode.models?.includes('kimi-for-coding-highspeed'));
 });
 
-test('KodaX 0.7.72 MiniMax Coding defaults to MiniMax M3', () => {
+test('KodaX alpha.11 MiniMax Coding defaults to M3.1 Flash and retains M3', () => {
   const minimax = getBuiltin('minimax-coding');
   assert.ok(minimax);
-  assert.equal(minimax.defaultModel, 'MiniMax-M3');
+  assert.equal(minimax.defaultModel, 'MiniMax-M3.1-Flash');
+  assert.ok(minimax.models?.includes('MiniMax-M3'));
 });
 
 test('catalog has fallback data for all 16 anchor providers (disaster recovery)', () => {
@@ -125,12 +127,14 @@ test('apiKeyEnv values match KodaX upstream catalog (env var naming convention)'
   }
 });
 
-test('zhipu-coding catalog tracks the KodaX 0.7.96 GLM-5.3 family', () => {
+test('zhipu-coding catalog tracks the KodaX rc.2 GLM-5.3 family and glm-5.4', () => {
   const provider = getBuiltin('zhipu-coding');
   assert.ok(provider);
   assert.equal(provider.defaultModel, 'glm-5.3');
   assert.deepEqual(provider.models, [
     'glm-5.3',
+    'glm-5.4',
+    'glm-5.3-highspeed',
     'glm-5.3-flash',
     'glm-5.2',
     'glm-5-turbo',
@@ -174,6 +178,20 @@ test('KodaX 0.7.89 disaster fallbacks promote GLM-5.3 for overseas coding routes
   assert.equal(providers.find((item) => item.id === 'ark-coding')?.defaultModel, 'glm-5.3');
 });
 
+test('disaster fallbacks follow the published SDK default models', async () => {
+  const llm = await import('@kodax-ai/kodax/llm');
+  const fallbacks = new Map(buildFallbackProviders().map((p) => [p.id, p.defaultModel]));
+  const drift = BUILTIN_PROVIDERS.filter((p) => !isCliBridgeId(p.id))
+    .filter((p) => fallbacks.get(p.id) !== p.defaultModel)
+    .map((p) => `${p.id}: fallback ${fallbacks.get(p.id)} vs SDK ${p.defaultModel}`);
+  assert.deepEqual(drift, []);
+  assert.equal(fallbacks.get('codex-cli'), llm.getCodexCliDefaultModel());
+});
+
+function isCliBridgeId(id: string): boolean {
+  return id === 'codex-cli' || id === 'gemini-cli';
+}
+
 test('zai-coding catalog follows the KodaX 0.7.89 GLM-5.3 default', () => {
   const provider = getBuiltin('zai-coding');
   assert.ok(provider, 'zai-coding must be in the catalog');
@@ -203,4 +221,21 @@ test('isBuiltinId true for known, false for unknown / custom_ prefix', () => {
   assert.equal(isBuiltinId('anthropic'), true);
   assert.equal(isBuiltinId('made-up'), false);
   assert.equal(isBuiltinId('custom_abc12345'), false);
+});
+
+// Last: these replace the CLI bridge entries for the rest of this file.
+test('CLI bridge models come from the SDK, led by the local CLI default', async () => {
+  await loadCliBridgeModels(async (id) =>
+    id === 'codex-cli' ? ['gpt-6-astra', 'gpt-5.4'] : ['auto-gemini-3', 'gemini-2.5-pro'],
+  );
+  assert.equal(getBuiltin('codex-cli')?.defaultModel, 'gpt-6-astra');
+  assert.deepEqual(getBuiltin('codex-cli')?.models, ['gpt-6-astra', 'gpt-5.4']);
+  assert.deepEqual(getBuiltin('gemini-cli')?.models, ['auto-gemini-3', 'gemini-2.5-pro']);
+  assert.equal(getBuiltin('anthropic')?.protocol, 'anthropic');
+});
+
+test('the published SDK supplies the CLI bridge model lists', async () => {
+  await loadCliBridgeModels();
+  assert.ok(getBuiltin('gemini-cli')?.models?.includes('auto-gemini-3'));
+  assert.ok(getBuiltin('codex-cli')?.models?.includes('gpt-5.4'));
 });

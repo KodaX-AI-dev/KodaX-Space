@@ -1,3 +1,7 @@
+import type {
+  RuntimeExitSettlement,
+  RuntimeInlineOwnerHandle,
+} from '../kodax/runtime-host-adapter.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test, { afterEach, beforeEach } from 'node:test';
@@ -7,13 +11,12 @@ import type {
   KodaXDaemonRuntime,
   RuntimeConnectionState,
   RuntimeDaemonManagementState,
-  RuntimeInlineOwnerHandle,
+  RuntimeIntegrationHealth,
   RuntimeRunHandle,
   RuntimeRunResult,
   RuntimeRunStatus,
   RuntimeScopedCredentialBroker,
   RuntimeSession,
-  RuntimeSessionCursor,
   RuntimeSessionObservationSnapshot,
   RuntimeSessionSettings,
   RuntimeSessionStatus,
@@ -21,7 +24,10 @@ import type {
   RuntimeTypedEvent,
 } from '@kodax-ai/kodax/runtime';
 import type { AgentEvent, AgentTreeSnapshot } from '@kodax-ai/kodax/agent';
+import type { ClientSessionView, ClientViewItem } from '@kodax-ai/kodax/client';
+import { viewReader } from '../kodax/runtime/runtime-view-test-fixture.js';
 import { isCoderOwnerRecoveryRestartRequired } from '../kodax/coder-owner-recovery-error.js';
+import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
 import {
   initializeCoderDaemonProjectionSdk,
   projectRuntimeRun,
@@ -35,6 +41,7 @@ import {
   withDarwinRuntimeDaemonTmpdir,
 } from '../kodax/runtime-host-adapter.js';
 import { kodaxHost } from '../kodax/host.js';
+import { _setRepoIntelEntitlementForTesting } from '../kodax/repo-intel-gate.js';
 import {
   SessionRuntimeStore,
   setSessionRuntimeStoreForTesting,
@@ -53,6 +60,1526 @@ import {
 import { encodeRuntimeActorTaskId } from '../kodax/runtime/runtime-agent-projection.js';
 
 await initializeCoderDaemonProjectionSdk();
+
+test('work-mode changes invalidate idle UI only after a successful Host CAS', async (t) => {
+  const fake = createFakeRuntime('rt_test', false);
+  const observe = fake.runtime.sessions.observe;
+  fake.runtime.sessions.observe = async (...args) => {
+    const observation = await observe(...args);
+    return {
+      ...observation,
+      snapshot: {
+        ...observation.snapshot,
+        settings: await fake.runtime.sessions.getSettingsVersioned(args[0]),
+      },
+    };
+  };
+  Object.assign(fake.runtime.capabilities!, {
+    sharedSessionSettings: { version: 2, keys: ['workMode'] },
+  });
+  const invalidations: unknown[] = [];
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    push: (channel, value) => {
+      if (channel === 'session.liveInvalidated') invalidations.push(value);
+    },
+  });
+  t.after(() => adapter.close());
+  const id = await adapter.createSession({
+    projectRoot: 'C:\\repo',
+    surface: 'code',
+    ephemeral: false,
+  });
+  const before = await adapter.readWorkMode(id);
+  await adapter.readSessionLiveSnapshot(id);
+  const observedBeforeChange = fake.calls.observed.length;
+  const result = await adapter.updateWorkMode({
+    sessionId: id,
+    workMode: 'agent',
+    expectedRevision: before.revision,
+  });
+  assert.equal(result.workMode, 'agent');
+  assert.deepEqual(invalidations, [
+    {
+      sessionId: id,
+      runtimeId: fake.runtime.identity.runtimeId,
+      reason: 'settings_changed',
+      message: 'Session work mode changed; refresh the Host settings.',
+    },
+  ]);
+  await assert.rejects(
+    adapter.updateWorkMode({
+      sessionId: id,
+      workMode: 'script',
+      expectedRevision: before.revision,
+    }),
+    /revision conflict/,
+  );
+  assert.equal(invalidations.length, 1);
+  assert.equal((await adapter.readWorkMode(id)).workMode, 'agent');
+  assert.equal(fake.calls.observed.length, observedBeforeChange);
+  assert.equal((await adapter.readSessionLiveSnapshot(id)).settings?.value.workMode, 'agent');
+});
+
+test('an unsent trusted Session reaches the Host goal API without bypassing its conversation requirement', async (t) => {
+  installPersistedSessionLookup();
+  const fake = createFakeRuntime();
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  const { sessionId } = kodaxHost.createSession({ projectRoot: 'C:\\repo', provider: 'anthropic' });
+  t.after(async () => {
+    await kodaxHost.disposeAll();
+    await adapter.close();
+  });
+  let created = 0;
+  fake.runtime.sessions.createGoal = async (input) => {
+    created += 1;
+    assert.ok(fake.sessions.has(input.sessionId));
+    throw Object.assign(
+      new Error('Session has no conversation entries yet; send an input before setting a goal.'),
+      { code: 'conflict' },
+    );
+  };
+  await assert.rejects(
+    adapter.sessionGoal(sessionId, { action: 'create', objective: 'Before first message' }),
+    /send an input before setting a goal/,
+  );
+  assert.equal(created, 1);
+});
+
+test('shared Host admissions apply the current repo-intelligence entitlement and trace policy', async (t) => {
+  installPersistedSessionLookup();
+  const fake = createFakeRuntime();
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  t.after(async () => {
+    _setRepoIntelEntitlementForTesting(null);
+    await adapter.close();
+  });
+  await adapter.ensureSession({
+    sessionId: 's_1',
+    projectRoot: 'C:\\repo',
+    surface: 'code',
+    ephemeral: false,
+  });
+  for (const entitled of [false, true, false]) {
+    _setRepoIntelEntitlementForTesting(async () => entitled);
+    const handle = await adapter.startManagedRun({
+      sessionId: 's_1',
+      prompt: 'Read repository',
+      options: { provider: 'mock' },
+    });
+    const settings = (await fake.runtime.sessions.getSettingsVersioned('s_1')).value;
+    assert.equal(settings.repoIntelligenceMode, entitled ? undefined : 'off');
+    assert.equal(settings.repoIntelligenceTrace, entitled);
+    await adapter.abortSessionRun('s_1');
+    await handle.result;
+  }
+});
+
+test('a promoted Quick Ask displays the unchanged SDK items only after authoritative Host metadata confirms its formal tag', async () => {
+  const fake = createFakeRuntime();
+  const sessionId = 's_promoted_view';
+  fake.sessions.add(sessionId);
+  const load = fake.runtime.sessions.load;
+  let formal = false;
+  fake.runtime.sessions.load = async (...args) => ({
+    ...(await load(...args)),
+    tag: formal ? 'code' : 'space-ephemeral',
+  });
+  const sdkView: ClientSessionView = {
+    session: { id: sessionId, tag: 'space-ephemeral', title: 'Quick answer' },
+    items: [{ id: 'original-answer', type: 'assistant', text: 'Original saved answer' }],
+    queue: [],
+    interactions: [],
+    runs: [],
+    settings: {},
+  };
+  fake.runtime.sessions.observeView = async (_id, listener) => {
+    listener(sdkView);
+    return { close() {} };
+  };
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  try {
+    await assert.rejects(adapter.readSessionProductView(sessionId), /did not supply/);
+    formal = true;
+    const visible = await adapter.readSessionProductView(sessionId);
+    assert.deepEqual(
+      visible.items.map((item) => [item.id, item.text]),
+      [['original-answer', 'Original saved answer']],
+    );
+    assert.equal(sdkView.session.tag, 'space-ephemeral', 'Space does not rewrite the SDK frame');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a rejected cold identity request cannot poison the following Partner admission', async () => {
+  const fake = createFakeRuntime();
+  Object.assign(fake.runtime.capabilities!, {
+    productExecutionProfile: { version: 2 },
+    sessionAdmission: { version: 1, surfaces: ['space-desktop', 'partner'], partnerDenied: false },
+  });
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  try {
+    await adapter.initialize();
+    const sessionId = 's_cold_partner_identity';
+    fake.sessions.add(sessionId);
+    const record = {
+      id: sessionId,
+      title: 'Original Partner',
+      surface: 'partner',
+      tag: 'partner',
+      workspaceRoot: 'C:\\repo',
+      gitRoot: 'C:\\repo',
+    };
+    installPersistedSessionLookup(new Map([[sessionId, record]]));
+    fake.runtime.sessions.load = async () => record;
+    await assert.rejects(
+      adapter.ensureSession({
+        sessionId,
+        projectRoot: 'C:\\repo',
+        surface: 'code',
+        ephemeral: false,
+      }),
+      /surface|identity/i,
+    );
+    assert.equal(
+      await adapter.ensureSession({
+        sessionId,
+        projectRoot: 'C:\\repo',
+        surface: 'partner',
+        ephemeral: false,
+      }),
+      false,
+    );
+    assert.equal((await adapter.getSessionSettingsVersioned(sessionId)).revision, 0);
+    assert.equal(fake.calls.created.length, 0, 'a rejected identity never creates a replacement');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a workflow resolves an older Partner outside the initial profile before its first operation', async () => {
+  const fake = createFakeRuntime('rt_test', true);
+  fake.runtime.catalog.executionTools = async () => [
+    { name: 'bash', sideEffect: 'mutates-shell', planModeAllowed: false },
+  ];
+  Object.assign(fake.runtime.capabilities!, {
+    productExecutionProfile: { version: 2 },
+    sessionAdmission: { version: 1, surfaces: ['space-desktop', 'partner'], partnerDenied: false },
+    sharedSessionSettings: { version: 2, keys: ['workMode'] },
+  });
+  fake.runtime.workflows.start = async (input) => {
+    assert.equal(input.authorization?.profile?.requiredWorkMode, 'agent');
+    assert.equal(
+      (await fake.runtime.sessions.getSettingsVersioned(input.sessionId!)).value.workMode,
+      'agent',
+    );
+    return { kind: 'started', runId: 'wf_cold_partner' };
+  };
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  try {
+    await adapter.initialize();
+    const sessionId = 's_unlisted_partner_workflow';
+    fake.sessions.add(sessionId);
+    fake.settings.set(sessionId, { revision: 0, value: { workMode: 'agent' } });
+    const record = {
+      id: sessionId,
+      title: 'Older Partner',
+      surface: 'partner',
+      tag: 'partner',
+      workspaceRoot: 'C:\\repo',
+      gitRoot: 'C:\\repo',
+    };
+    installPersistedSessionLookup(new Map([[sessionId, record]]));
+    fake.runtime.sessions.load = async () => record;
+    assert.deepEqual(
+      await adapter.startWorkflow({
+        sessionId,
+        projectRoot: 'C:\\repo',
+        source: { kind: 'name', name: 'fixture' },
+      }),
+      { runId: 'wf_cold_partner' },
+    );
+    assert.equal(
+      await adapter.ensureSession({
+        sessionId,
+        projectRoot: 'C:\\repo',
+        surface: 'partner',
+        ephemeral: false,
+      }),
+      false,
+    );
+    assert.equal(fake.calls.created.length, 0);
+  } finally {
+    await adapter.close();
+  }
+});
+
+for (const invalidate of [false, true])
+  test(`cold queued Partner inputs rebind once using only the original owned complete intent (invalidate=${invalidate})`, async () => {
+    const fake = createFakeRuntime('rt_cold_queue', true);
+    Object.assign(fake.runtime.capabilities!, {
+      productExecutionProfile: { version: 2 },
+      productExecutionBinding: { version: 1 },
+      sessionAdmission: { version: 1, surfaces: ['partner'], partnerDenied: false },
+      sharedSessionSettings: { version: 2, keys: ['workMode'] },
+    });
+    Object.assign(fake.runtime, {
+      executionBindings: {
+        register: async () => ({ id: 'fresh-binding' }),
+        revoke: async () => true,
+      },
+    });
+    const sessionId = 's_cold_owned_queue';
+    fake.sessions.add(sessionId);
+    fake.settings.set(sessionId, { revision: 0, value: { workMode: 'agent' } });
+    const record = {
+      id: sessionId,
+      title: 'Queue',
+      surface: 'partner',
+      tag: 'partner',
+      workspaceRoot: 'C:\\repo',
+      gitRoot: 'C:\\repo',
+    };
+    installPersistedSessionLookup(new Map([[sessionId, record]]));
+    fake.runtime.sessions.load = async () => record;
+    const observe = fake.runtime.sessions.observe;
+    fake.runtime.sessions.observe = async (...args) => {
+      const value = await observe(...args);
+      return { ...value, snapshot: { ...value.snapshot, session: record } };
+    };
+    const original = {
+      sessionId,
+      inputId: 'owned-queue',
+      text: 'original '.repeat(700) + 'END',
+      delivery: 'after_turn' as const,
+      inputArtifacts: [
+        { kind: 'file' as const, path: 'C:\\repo\\original.txt', name: 'original.txt' },
+      ],
+    };
+    const { captureProductInput } = await import('../kodax/runtime/product-input-intents.js');
+    await captureProductInput('space_instance_stable', original);
+    await captureProductInput('space_instance_stable', { ...original, inputId: 'blocked-owned' });
+    await captureProductInput('another-principal', {
+      ...original,
+      inputId: 'foreign-queue',
+      text: 'Other account text',
+    });
+    fake.runtime.sessions.observeView = async (_id, listener) => {
+      listener({
+        session: record,
+        items: [],
+        interactions: [],
+        runs: [],
+        settings: { workMode: 'agent' },
+        queue: [
+          'owned-queue',
+          'foreign-queue',
+          'settled-queue',
+          'blocked-owned',
+          'blocked-missing',
+        ].map((inputId) => ({
+          inputId,
+          text: 'bounded preview',
+          enqueuedAt: 1,
+          ...(inputId.startsWith('blocked')
+            ? {
+                admissionError: {
+                  code: 'default_skill_unavailable' as const,
+                  message: 'Unavailable method',
+                },
+              }
+            : {}),
+        })),
+      });
+      return { close() {} };
+    };
+    let releaseRead = () => {};
+    let waiting = false;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let reads = 0;
+    fake.runtime.runs.getInput = async (_sid, inputId) => {
+      if (invalidate && inputId === 'owned-queue' && reads++ === 0) {
+        waiting = true;
+        await readGate;
+      }
+      return {
+        sessionId,
+        inputId,
+        state: inputId === 'settled-queue' ? 'submitted' : 'queued',
+        ...(inputId === 'settled-queue' ? { runId: 'already-started' } : {}),
+      };
+    };
+    const accepted: Parameters<KodaXDaemonRuntime['runs']['acceptInput']>[0][] = [];
+    fake.runtime.runs.acceptInput = async (input) => {
+      accepted.push(input);
+      return { sessionId, inputId: input.inputId, state: 'queued' };
+    };
+    const adapter = new RuntimeHostAdapter({
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+    });
+    try {
+      await adapter.readSessionProductView(sessionId);
+      if (invalidate) {
+        await waitForTest(() => waiting);
+        fake.invalidateObservation(sessionId);
+        await waitForTest(() => fake.calls.observed.length >= 2);
+      }
+      await waitForTest(() => accepted.length === 1);
+      releaseRead();
+      assert.deepEqual(accepted[0], {
+        ...original,
+        authorization: { binding: { leaseId: 'fresh-binding' } },
+      });
+      assert.equal(
+        (await fake.runtime.sessions.getSettingsVersioned(sessionId)).value.workMode,
+        'agent',
+      );
+      await adapter.readSessionProductView(sessionId);
+      assert.equal(accepted.length, 1, 'view reads do not rebind or replay the same input again');
+      let queue = (await adapter.readSessionLiveSnapshot(sessionId)).queuedInputs;
+      for (
+        let attempt = 0;
+        attempt < 50 &&
+        queue.find((item) => item.inputId === 'blocked-missing')?.recovery !== 'unavailable';
+        attempt++
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        queue = (await adapter.readSessionLiveSnapshot(sessionId)).queuedInputs;
+      }
+      assert.equal(queue.find((item) => item.inputId === 'owned-queue')?.recovery, 'ready');
+      assert.equal(queue.find((item) => item.inputId === 'foreign-queue')?.recovery, 'unavailable');
+      assert.equal(queue.find((item) => item.inputId === 'blocked-owned')?.recovery, 'blocked');
+      assert.equal(
+        queue.find((item) => item.inputId === 'blocked-missing')?.recovery,
+        'unavailable',
+      );
+    } finally {
+      releaseRead();
+      await adapter.close();
+    }
+  });
+
+test('Partner drafts belong to the shared Host and select Agent without creating a private writer', async () => {
+  const fake = createFakeRuntime();
+  Object.assign(fake.runtime.capabilities!, {
+    productExecutionProfile: { version: 2 },
+    sessionAdmission: { version: 1, surfaces: ['space-desktop', 'partner'], partnerDenied: false },
+    sharedSessionSettings: { version: 2, keys: ['workMode'] },
+  });
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    profileRoot: path.resolve('C:\\isolated-profile'),
+  });
+  try {
+    await adapter.initialize();
+    const id = await adapter.createSession({
+      projectRoot: 'C:\\repo',
+      surface: 'partner',
+      ephemeral: false,
+    });
+    const session = await fake.runtime.sessions.load(id);
+    assert.equal(session.surface, 'partner');
+    assert.equal((await fake.runtime.sessions.getSettingsVersioned(id)).value.workMode, 'agent');
+    const settings = await fake.runtime.sessions.getSettingsVersioned(id);
+    await assert.rejects(
+      adapter.updateWorkMode({
+        sessionId: id,
+        workMode: 'coding',
+        expectedRevision: settings.revision,
+      }),
+      /Partner.*Agent/i,
+    );
+    assert.equal(
+      await adapter.ensureSession({
+        sessionId: id,
+        projectRoot: 'C:\\repo',
+        surface: 'partner',
+        ephemeral: false,
+      }),
+      false,
+    );
+    await assert.rejects(
+      adapter.ensureSession({
+        sessionId: id,
+        projectRoot: 'C:\\repo',
+        surface: 'code',
+        ephemeral: false,
+      }),
+      /surface|identity|Partner/i,
+    );
+  } finally {
+    await adapter.close();
+  }
+});
+
+for (const failAudit of [false, true])
+  test(`Partner shared Host retains accepted execution and generic tools (audit failure=${failAudit})`, async (t) => {
+    const fake = createFakeRuntime();
+    Object.assign(fake.runtime.capabilities!, {
+      productExecutionProfile: { version: 2 },
+      productExecutionBinding: { version: 1 },
+      sessionAdmission: { version: 1, surfaces: ['space-desktop', 'partner'] },
+    });
+    fake.runtime.catalog.executionTools = async () => [
+      { name: 'bash', sideEffect: 'mutates-shell', planModeAllowed: false },
+      { name: 'spawn_agent', sideEffect: 'mutates-state', planModeAllowed: false },
+    ];
+    let resolver: import('@kodax-ai/kodax/client').RuntimeExecutionBindingResolver | undefined;
+    Object.assign(fake.runtime, {
+      executionBindings: {
+        register: async (
+          callback: import('@kodax-ai/kodax/client').RuntimeExecutionBindingResolver,
+        ) => {
+          resolver = callback;
+          return { id: 'binding_1' };
+        },
+        revoke: async () => true,
+      },
+    });
+    const accept = fake.runtime.runs.acceptInput;
+    fake.runtime.runs.acceptInput = async (input) => {
+      const { createExecutionProfile } = await import('@kodax-ai/kodax/client');
+      const authorization = await resolver!(
+        { phase: 'admission', sessionId: input.sessionId, input },
+        {
+          identity: fake.runtime.identity,
+          credentials: fake.runtime.credentials,
+          hostTools: fake.runtime.hostTools,
+          executionBindings: fake.runtime.executionBindings,
+          createExecutionProfile: async (context) =>
+            createExecutionProfile(
+              context,
+              await fake.runtime.catalog.executionTools!(input.sessionId),
+            ),
+        },
+        new AbortController().signal,
+      );
+      return accept({ ...input, authorization });
+    };
+    const { RuntimeInputAuthorizationStore } =
+      await import('../kodax/runtime/runtime-input-authorization-store.js');
+    const inputAuthorizationStore = new RuntimeInputAuthorizationStore();
+    if (failAudit)
+      t.mock.method(inputAuthorizationStore, 'capture', async () => {
+        throw new Error('Local audit disk unavailable');
+      });
+    const adapter = new RuntimeHostAdapter({
+      inputAuthorizationStore,
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+      credentialResolver: async () => 'test-key',
+      credentialProvidersResolver: async () => ['anthropic'],
+    });
+    try {
+      const sessionId = await adapter.createSession({
+        projectRoot: 'C:\\repo',
+        surface: 'partner',
+        ephemeral: false,
+      });
+      const run = await adapter.startManagedRun({ sessionId, prompt: 'research' });
+      const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
+      assert.equal(started.authorization?.profile?.agentProfile?.surface, 'partner');
+      assert.equal(
+        started.authorization?.profile?.agentProfile?.verification?.rubricFamily,
+        'partner-research',
+      );
+      assert.equal(started.authorization?.profile?.tools, undefined);
+      assert.ok(
+        !started.authorization?.profile?.agentProfile?.instructions?.includes(
+          'Do not request unrestricted shell',
+        ),
+      );
+      const tools = fake.calls.hostToolRegistrations.at(-1) as {
+        descriptors: readonly { name: string }[];
+      };
+      assert.ok(tools.descriptors.some((tool) => tool.name === 'write_partner_deliverable'));
+      fake.pending.get(run.runId)?.resolve({ runId: run.runId, sessionId, phase: 'completed' });
+      await run.result;
+    } finally {
+      await adapter.close();
+    }
+  });
+
+test('Provider probes use operation authority without a Session and revoke it after the read', async () => {
+  const fake = createFakeRuntime();
+  Object.assign(fake.runtime.capabilities!, { providerProbeAuthorization: { version: 1 } });
+  fake.runtime.catalog.probeReasoningEfforts = async () => {
+    const broker = fake.calls.scopedCredentialBrokers.at(-1)!;
+    const request = {
+      requestId: 'request',
+      leaseId: 'scoped_credential_1',
+      provider: 'anthropic',
+      sessionId: 'probe',
+      target: {
+        kind: 'operation' as const,
+        operation: 'provider.reasoning.probe' as const,
+        operationId: 'probe',
+      },
+      purpose: 'utility' as const,
+    };
+    assert.equal(await broker(request), 'probe-fixture-key');
+    assert.equal(await broker({ ...request, purpose: 'primary' }), undefined);
+    assert.equal(await broker({ ...request, sessionId: 'a-session' }), undefined);
+    assert.equal(await broker({ ...request, provider: 'other' }), undefined);
+    return [];
+  };
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    credentialResolver: async () => 'probe-fixture-key',
+  });
+  try {
+    assert.deepEqual(
+      await adapter.probeReasoningEfforts({ provider: 'anthropic', efforts: ['high'] }),
+      [],
+    );
+    assert.deepEqual(fake.calls.loaded, []);
+    assert.deepEqual(fake.calls.credentialRevokes, ['scoped_credential_1']);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('Space creates Coder drafts when the SDK advertises draft admission', async () => {
+  const fake = createFakeRuntime();
+  assert.ok(fake.runtime.capabilities);
+  Object.assign(fake.runtime.capabilities, { sessionDrafts: { version: 1 } });
+  let draft: boolean | undefined;
+  const create = fake.runtime.sessions.create.bind(fake.runtime.sessions);
+  fake.runtime.sessions.create = async (input) => {
+    draft = input?.draft;
+    return create(input);
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async (options) => {
+      assert.equal(options.requirements?.sessionDrafts, 1);
+      return fake.runtime;
+    },
+    identityStore: testIdentityStore,
+  });
+  try {
+    const id = await adapter.createSession(
+      { projectRoot: 'C:\\repo', surface: 'code', ephemeral: false },
+      'script',
+    );
+    assert.equal(draft, true);
+    assert.equal((await fake.runtime.sessions.getSettingsVersioned(id)).value.workMode, 'script');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('Space rejects an SDK without draft admission before starting a Host', async () => {
+  const sdk = await import('@kodax-ai/kodax/runtime');
+  const { sessionDrafts: _drafts, ...capabilities } = sdk.KODAX_RUNTIME_SDK_CAPABILITIES;
+  assert.throws(
+    () =>
+      assertSpaceRuntimeSdkRequiredCapabilities({
+        KODAX_RUNTIME_SDK_CAPABILITIES: capabilities,
+      }),
+    /sessionDrafts v1/,
+  );
+});
+
+test('SDK product snapshots replace live items, recover invalidation, and commit before observation retirement', async () => {
+  const sessionId = 's_product_output';
+  const fake = createFakeRuntime();
+  fake.sessions.add(sessionId);
+  let items: readonly ClientViewItem[] = [
+    { id: 'input', type: 'user', inputId: 'accepted', text: 'prompt' },
+  ];
+  const listeners = new Set<(view: ClientSessionView) => void>();
+  const view = (): ClientSessionView => ({
+    session: { id: sessionId, title: 'Product' },
+    items,
+    queue: [],
+    interactions: [],
+    runs: [],
+    settings: {},
+  });
+  fake.runtime.sessions.observeView = async (_id, listener) => {
+    listeners.add(listener);
+    listener(view());
+    return {
+      close: () => {
+        listeners.delete(listener);
+      },
+    };
+  };
+  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observe = async (...args) => {
+    const observation = await originalObserve(...args);
+    return {
+      ...observation,
+      snapshot: {
+        ...observation.snapshot,
+        runs: [
+          {
+            runId: 'run_product',
+            sessionId,
+            phase: 'running' as const,
+            provider: 'mock',
+            mode: 'managed_task' as const,
+            startedAt: '2026-10-14T00:00:00.000Z',
+          },
+        ],
+      },
+    };
+  };
+  const pushed: { channel: string; value: unknown }[] = [];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    push: (channel, value) => {
+      pushed.push({ channel, value });
+    },
+  });
+  try {
+    assert.deepEqual(
+      (await adapter.readSessionProductView(sessionId)).items.map((item) => item.id),
+      ['input'],
+    );
+    items = [
+      ...items,
+      {
+        id: 'output',
+        type: 'assistant',
+        outputId: 'answer',
+        outputState: 'draft',
+        text: 'partial',
+      },
+    ];
+    for (const listener of listeners) listener(view());
+    assert.deepEqual(
+      (await adapter.readSessionProductView(sessionId)).items.map((item) => item.id),
+      ['input', 'output'],
+    );
+    fake.invalidateObservation(sessionId);
+    await waitForTest(() => fake.calls.observed.length >= 2);
+    assert.deepEqual(
+      (await adapter.readSessionProductView(sessionId)).items.map((item) => item.id),
+      ['input', 'output'],
+    );
+    // Terminal notification can precede the observer's final frame. The snapshot reader is authoritative.
+    items = [
+      items[0]!,
+      {
+        id: 'output',
+        type: 'assistant',
+        outputId: 'answer',
+        outputState: 'committed',
+        text: 'complete',
+      },
+    ];
+    fake.emit({
+      id: 'product-terminal',
+      seq: 10,
+      time: '2026-10-14T00:01:00.000Z',
+      sessionId,
+      runId: 'run_product',
+      type: 'run.completed',
+      payload: {
+        runId: 'run_product',
+        sessionId,
+        phase: 'completed',
+        provider: 'mock',
+        startedAt: '2026-10-14T00:00:00.000Z',
+      },
+    });
+    await waitForTest(() =>
+      pushed.some(
+        (push) =>
+          push.channel === 'session.productChanged' &&
+          (push.value as { items: ClientViewItem[] }).items.some(
+            (item) => item.text === 'complete',
+          ),
+      ),
+    );
+    assert.equal((await adapter.readSessionProductView(sessionId)).items[1]?.text, 'complete');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('SDK product history maps expired cursor boundaries to data_changed without hiding unrelated failures', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_history');
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    for (const code of ['data_changed', 'resync_required']) {
+      fake.runtime.sessions.readHistory = async () => {
+        throw Object.assign(new Error('SDK boundary expired'), { code });
+      };
+      assert.deepEqual(await adapter.readProductHistory('s_history', 'expired-cursor'), {
+        outcome: 'data_changed',
+      });
+    }
+    fake.runtime.sessions.readHistory = async () => {
+      throw new Error('Transport unavailable');
+    };
+    await assert.rejects(adapter.readProductHistory('s_history'), /Transport unavailable/);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('an admitted unsent draft has no persisted history to retry, but saved empty sessions still read history', async (t) => {
+  const fake = createFakeRuntime('rt_test', false);
+  Object.assign(fake.runtime.capabilities!, {
+    sharedSessionSettings: { version: 2, keys: ['workMode'] },
+  });
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  t.after(() => adapter.close());
+  const id = await adapter.createSession({
+    projectRoot: 'C:\\repo',
+    surface: 'code',
+    ephemeral: false,
+  });
+  const mode = await adapter.readWorkMode(id);
+  await adapter.updateWorkMode({
+    sessionId: id,
+    workMode: 'agent',
+    expectedRevision: mode.revision,
+  });
+  let reads = 0;
+  fake.runtime.sessions.readHistory = async () => {
+    reads++;
+    throw Object.assign(new Error('Session moved before page preparation'), {
+      code: 'resync_required',
+    });
+  };
+  for (let attempt = 0; attempt < 3; attempt++) {
+    assert.deepEqual(await adapter.readProductHistory(id), { outcome: 'ready', page: null });
+  }
+  assert.equal(reads, 0, 'a known unsent draft must not enter persisted history');
+  fake.sessions.add('saved-empty');
+  assert.deepEqual(await adapter.readProductHistory('saved-empty'), { outcome: 'data_changed' });
+  assert.equal(reads, 1, 'zero messages alone must never identify a Session as a draft');
+  fake.runtime.sessions.observeView = async (sessionId, listener) =>
+    viewReader(
+      [{ id: 'first-input', type: 'user', text: 'First saved input', outputState: 'committed' }],
+      sessionId,
+    ).observeView(sessionId, listener);
+  fake.runtime.sessions.readHistory = async () => {
+    reads++;
+    return {
+      revision: 'saved',
+      sourceRevision: 'saved',
+      status: 'resolved',
+      issues: [],
+      items: [],
+      oversized: [],
+    };
+  };
+  await adapter.readSessionProductView(id);
+  await adapter.readProductHistory(id);
+  assert.equal(reads, 2, 'the first canonical user input must release draft history suppression');
+});
+
+test('newest history returns a usable cursor after initial SDK observation updates its source', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_first_history');
+  let revision = 'before-observation';
+  fake.runtime.sessions.observeView = async (id, listener) => {
+    revision = 'after-observation';
+    return viewReader([], id).observeView(id, listener);
+  };
+  fake.runtime.sessions.readHistory = async () => ({
+    revision,
+    sourceRevision: revision,
+    status: 'resolved',
+    issues: [],
+    items: [],
+    oversized: [],
+    nextCursor: `cursor-${revision}`,
+  });
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    const result = await adapter.readProductHistory('s_first_history');
+    assert.equal(result.outcome === 'ready' && result.page?.revision, 'after-observation');
+    assert.equal(result.outcome === 'ready' && result.page?.nextCursor, 'cursor-after-observation');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('newest history waits for the observation Actor claim before capturing its cursor', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_claim_history');
+  let revision = 'before-claim';
+  const agents = fake.runtime.agents as unknown as {
+    tree(sessionId: string): Promise<unknown>;
+  };
+  const originalTree = agents.tree.bind(agents);
+  agents.tree = async (sessionId) => {
+    // SDK contract: a cold Runtime's Actor claim rewrites Session metadata and so the revision.
+    // Large Sessions make that rewrite land well after the view observation settles.
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    revision = 'after-claim';
+    return originalTree(sessionId);
+  };
+  fake.runtime.sessions.readHistory = async () => ({
+    revision,
+    sourceRevision: revision,
+    status: 'resolved',
+    issues: [],
+    items: [],
+    oversized: [],
+    nextCursor: `cursor-${revision}`,
+  });
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    const result = await adapter.readProductHistory('s_claim_history');
+    assert.equal(result.outcome === 'ready' && result.page?.nextCursor, 'cursor-after-claim');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a cold newest-history topology conflict reloads through the Host once without replaying input', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_cold_history');
+  let conflict = false;
+  let reloads = 0;
+  let reads = 0;
+  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
+  fake.runtime.sessions.load = async (id) => {
+    if (conflict) reloads++;
+    return load(id);
+  };
+  fake.runtime.sessions.readHistory = async () => {
+    reads++;
+    if (reloads === 0) {
+      conflict = true;
+      throw Object.assign(
+        new Error('Session file changed during the read boundary: s_cold_history.jsonl'),
+        { code: 'resync_required', data: { reason: 'writer_active' } },
+      );
+    }
+    return {
+      revision: 'cold-source',
+      sourceRevision: 'cold-source',
+      status: 'resolved',
+      issues: [],
+      items: [],
+      oversized: [],
+    };
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    const result = await adapter.readProductHistory('s_cold_history');
+    assert.equal(result.outcome === 'ready' && result.page?.sourceRevision, 'cold-source');
+    assert.equal(reads, 2);
+    assert.equal(reloads, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a recovered newest history boundary is read without reopening an invalidating view observation', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_view_history');
+  let fresh = false;
+  let conflict = false;
+  const observe = fake.runtime.sessions.observeView!.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observeView = async (id, listener) => {
+    fresh = false;
+    return observe(id, listener);
+  };
+  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
+  fake.runtime.sessions.load = async (id) => {
+    const result = await load(id);
+    if (conflict) fresh = true;
+    return result;
+  };
+  fake.runtime.sessions.readHistory = async () => {
+    if (!fresh) {
+      conflict = true;
+      throw Object.assign(new Error('Session main file moved during the read boundary'), {
+        code: 'resync_required',
+        data: { reason: 'writer_active' },
+      });
+    }
+    return {
+      revision: 'usable',
+      sourceRevision: 'usable',
+      status: 'resolved',
+      issues: [],
+      items: [],
+      oversized: [],
+    };
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    const result = await adapter.readProductHistory('s_view_history');
+    assert.equal(result.outcome === 'ready' && result.page?.sourceRevision, 'usable');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('cold history recovers a lock conflict followed by a topology conflict through bounded Host loads', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_history_cascade');
+  let reads = 0;
+  let reloads = 0;
+  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
+  fake.runtime.sessions.load = async (id) => {
+    if (reads > 0) reloads++;
+    return load(id);
+  };
+  fake.runtime.sessions.readHistory = async () => {
+    reads++;
+    if (reads < 3)
+      throw Object.assign(
+        new Error(
+          reads === 1
+            ? `Session data changed during the read boundary: ${'a'.repeat(64)}.lock`
+            : 'Session location topology changed during the read boundary for s_history_cascade',
+        ),
+        { code: 'resync_required', data: { reason: 'writer_active' } },
+      );
+    return {
+      revision: 'restored',
+      sourceRevision: 'restored',
+      status: 'resolved',
+      issues: [],
+      items: [],
+      oversized: [],
+    };
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    const result = await adapter.readProductHistory('s_history_cascade');
+    assert.equal(result.outcome === 'ready' && result.page?.sourceRevision, 'restored');
+    assert.equal(reads, 3);
+    assert.equal(reloads, 2);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('newest history reports data_changed when its refresh load also crosses a writer', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_refresh_conflict');
+  let reads = 0;
+  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
+  fake.runtime.sessions.load = async (id) => {
+    if (reads > 0)
+      throw Object.assign(new Error('Session data changed during the load boundary'), {
+        code: 'data_changed',
+      });
+    return load(id);
+  };
+  fake.runtime.sessions.readHistory = async () => {
+    reads++;
+    throw Object.assign(new Error('Session data changed during the read boundary'), {
+      code: 'resync_required',
+      data: { reason: 'writer_active' },
+    });
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    assert.deepEqual(await adapter.readProductHistory('s_refresh_conflict'), {
+      outcome: 'data_changed',
+    });
+    assert.equal(reads, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('newest history retries a writer_active resync once through a Host load', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_sdk_history');
+  let reads = 0;
+  let reloads = 0;
+  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
+  fake.runtime.sessions.load = async (id) => {
+    if (reads > 0) reloads++;
+    return load(id);
+  };
+  fake.runtime.sessions.readHistory = async () => {
+    reads++;
+    if (reads === 1) {
+      throw Object.assign(new Error('Session data changed during the read boundary'), {
+        code: 'resync_required',
+        data: { reason: 'writer_active' },
+      });
+    }
+    return {
+      revision: 'retried',
+      sourceRevision: 'retried',
+      status: 'resolved',
+      issues: [],
+      items: [],
+      oversized: [],
+    };
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    const result = await adapter.readProductHistory('s_sdk_history');
+    assert.equal(result.outcome === 'ready' && result.page?.sourceRevision, 'retried');
+    assert.equal(reloads, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+for (const [label, fields] of [
+  ['no reason', { code: 'resync_required' }],
+  ['source_changed', { code: 'resync_required', data: { reason: 'source_changed' } }],
+  ['revision_mismatch', { code: 'resync_required', data: { reason: 'revision_mismatch' } }],
+  ['raw data_changed', { code: 'data_changed', data: { reason: 'writer_active' } }],
+] as const) {
+  test(`history resyncs other than writer_active do not trigger a Host load: ${label}`, async () => {
+    const fake = createFakeRuntime();
+    fake.sessions.add('s_unknown_history');
+    let conflict = false;
+    let reloads = 0;
+    const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
+    fake.runtime.sessions.load = async (id) => {
+      if (conflict) reloads++;
+      return load(id);
+    };
+    fake.runtime.sessions.readHistory = async () => {
+      conflict = true;
+      // The message names a write lock; detection must rely on the typed reason only.
+      throw Object.assign(
+        new Error(`Session data changed during the read boundary: ${'d'.repeat(64)}.lock`),
+        fields,
+      );
+    };
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:/isolated-profile'),
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+    });
+    try {
+      assert.deepEqual(await adapter.readProductHistory('s_unknown_history'), {
+        outcome: 'data_changed',
+      });
+      assert.equal(reloads, 0);
+    } finally {
+      await adapter.close();
+    }
+  });
+}
+
+for (const boundary of [
+  { cursor: undefined, reads: 3, reloads: 2 },
+  { cursor: 'continuation', reads: 1, reloads: 0 },
+]) {
+  test(`topology recovery is bounded and preserves cursor identity (${boundary.cursor ?? 'newest'})`, async () => {
+    const fake = createFakeRuntime();
+    fake.sessions.add('s_topology_bound');
+    let conflict = false;
+    let reads = 0;
+    let reloads = 0;
+    const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
+    fake.runtime.sessions.load = async (id) => {
+      if (conflict) reloads++;
+      return load(id);
+    };
+    fake.runtime.sessions.readHistory = async () => {
+      conflict = true;
+      reads++;
+      throw Object.assign(
+        new Error(
+          'Session location topology changed during the read boundary for s_topology_bound',
+        ),
+        { code: 'resync_required', data: { reason: 'writer_active' } },
+      );
+    };
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:/isolated-profile'),
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+    });
+    try {
+      assert.deepEqual(await adapter.readProductHistory('s_topology_bound', boundary.cursor), {
+        outcome: 'data_changed',
+      });
+      assert.equal(reads, boundary.reads);
+      assert.equal(reloads, boundary.reloads);
+    } finally {
+      await adapter.close();
+    }
+  });
+}
+
+test('history contract v2 returns the complete SDK turn and typed resync reasons', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('v2-host');
+  Object.assign(fake.runtime.capabilities!, {
+    productHistoryTurnResolution: { version: 2 },
+    productHistoryLocation: { version: 2 },
+  });
+  const turn = {
+    sessionId: 'v2-host',
+    historyBoundary: { entryId: 'end', sourceRevision: 'source', kind: 'turn_end' as const },
+    startBoundary: { entryId: 'start', sourceRevision: 'source' },
+    expectedHead: 'end',
+  };
+  const resolveOptions: unknown[] = [];
+  let resolved: () => Promise<unknown> = async () => ({
+    status: 'ready',
+    ...turn,
+    turnIndex: 3,
+    excerpt: 'Question 4',
+    hasLaterTurn: false,
+  });
+  Object.assign(fake.runtime.sessions, {
+    resolveHistoryTurn: async (_id: string, _selector: unknown, options: unknown) => {
+      resolveOptions.push(options);
+      return resolved();
+    },
+  });
+  const reads: unknown[] = [];
+  fake.runtime.sessions.readHistory = async (_id, options) => {
+    reads.push(options);
+    return {
+      revision: 'page',
+      sourceRevision: 'source',
+      status: 'resolved',
+      issues: [],
+      oversized: [],
+      items: [],
+    };
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    assert.deepEqual(await adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), {
+      status: 'ready',
+      turn,
+      activeRunId: null,
+      turnIndex: 3,
+      excerpt: 'Question 4',
+      hasLaterTurn: false,
+    });
+    assert.deepEqual(resolveOptions, [{ timeoutMs: 15_000 }]);
+    resolved = async () => {
+      throw Object.assign(new Error('expired'), {
+        code: 'resync_required',
+        data: { reason: 'selection_expired' },
+      });
+    };
+    assert.deepEqual(await adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), {
+      status: 'stale',
+      reason: 'selection_expired',
+    });
+    resolved = async () => {
+      throw Object.assign(new Error('writer'), {
+        code: 'resync_required',
+        data: { reason: 'writer_active' },
+      });
+    };
+    assert.deepEqual(await adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), {
+      status: 'stale',
+      reason: 'source_changed',
+    });
+    resolved = async () => {
+      throw Object.assign(new Error('busy'), { code: 'conflict' });
+    };
+    await assert.rejects(() => adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), /busy/);
+    await adapter.readProductHistory('v2-host', undefined, {
+      historyBoundary: { entryId: 'end', sourceRevision: 'source' },
+    });
+    await adapter.readProductHistory('v2-host', 'older');
+    assert.deepEqual(reads.slice(-2), [
+      {
+        around: { historyBoundary: { entryId: 'end', sourceRevision: 'source' } },
+        limit: 30,
+        timeoutMs: 15_000,
+      },
+      { cursor: 'older', limit: 150, timeoutMs: 15_000 },
+    ]);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('an older Host keeps history readable and reports unsupported turn actions', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('old-host');
+  fake.runtime.sessions.readHistory = async () => ({
+    revision: 'page',
+    sourceRevision: 'source',
+    status: 'resolved',
+    issues: [],
+    oversized: [],
+    items: [{ id: 'opaque', type: 'user', text: 'Still readable' }],
+  });
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    assert.deepEqual(await adapter.resolveHistoryTurn('old-host', { kind: 'latest' }), {
+      status: 'unsupported',
+    });
+    const page = await adapter.readProductHistory('old-host');
+    assert.ok(page.outcome === 'ready');
+    assert.equal(page.page?.items[0]?.text, 'Still readable');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('newest history refreshes the SDK view after a quiescent observer has retired', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_mutated');
+  let items: readonly ClientViewItem[] = [
+    { id: 'removed-input', type: 'user', text: 'before rewind' },
+  ];
+  fake.runtime.sessions.observeView = async (id, listener) =>
+    viewReader(items, id).observeView(id, listener);
+  fake.runtime.sessions.readHistory = async () => ({
+    revision: 'source',
+    sourceRevision: 'source',
+    status: 'resolved',
+    issues: [],
+    items,
+    oversized: [],
+  });
+  const pushed: unknown[] = [];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    push: (channel, value) => {
+      if (channel === 'session.productChanged') pushed.push(value);
+    },
+  });
+  try {
+    await adapter.readSessionProductView('s_mutated');
+    items = [{ id: 'retained-input', type: 'user', text: 'after rewind' }];
+    await adapter.readProductHistory('s_mutated');
+    assert.equal((pushed.at(-1) as { items: ClientViewItem[] }).items[0]?.text, 'after rewind');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a product snapshot reads the current SDK view even while an earlier observer is attached', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_active_view');
+  let items: readonly ClientViewItem[] = [{ id: 'old-input', type: 'user', text: 'old' }];
+  fake.runtime.sessions.observeView = async (id, listener) =>
+    viewReader(items, id).observeView(id, listener);
+  const observe = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observe = async (...args) => {
+    const value = await observe(...args);
+    return {
+      ...value,
+      snapshot: {
+        ...value.snapshot,
+        runs: [
+          {
+            runId: 'running',
+            sessionId: 's_active_view',
+            phase: 'running' as const,
+            provider: 'mock',
+            startedAt: '2026-10-14T00:00:00Z',
+          },
+        ],
+      },
+    };
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    await adapter.readSessionProductView('s_active_view');
+    items = [{ id: 'new-input', type: 'user', text: 'current' }];
+    assert.equal((await adapter.readSessionProductView('s_active_view')).items[0]?.text, 'current');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a fresh product snapshot cannot overwrite an observer frame delivered after its capture', async () => {
+  const fake = createFakeRuntime();
+  const sessionId = 's_snapshot_order';
+  fake.sessions.add(sessionId);
+  let primaryListener: ((view: ClientSessionView) => void) | undefined;
+  let publishNewerOnClose = false;
+  const view = (text: string, revision: number): ClientSessionView => ({
+    session: { id: sessionId, title: 'Snapshot order' },
+    items: [{ id: 'same-output', type: 'assistant', text, textRevision: revision }],
+    queue: [],
+    interactions: [],
+    runs: [],
+    settings: {},
+  });
+  fake.runtime.sessions.observeView = async (_id, listener) => {
+    primaryListener ??= listener;
+    listener(view('captured A', 1));
+    return {
+      close() {
+        if (!publishNewerOnClose) return;
+        publishNewerOnClose = false;
+        primaryListener?.(view('newer B', 2));
+      },
+    };
+  };
+  const observe = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observe = async (...args) => {
+    const value = await observe(...args);
+    return {
+      ...value,
+      snapshot: {
+        ...value.snapshot,
+        runs: [
+          {
+            runId: 'running',
+            sessionId,
+            phase: 'running' as const,
+            provider: 'mock',
+            startedAt: '2026-10-14T00:00:00Z',
+          },
+        ],
+      },
+    };
+  };
+  const pushed: unknown[] = [];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    push: (channel, value) => {
+      if (channel === 'session.productChanged') pushed.push(value);
+    },
+  });
+  try {
+    await adapter.readSessionProductView(sessionId);
+    publishNewerOnClose = true;
+    assert.equal((await adapter.readSessionProductView(sessionId)).items[0]?.text, 'newer B');
+    assert.equal((pushed.at(-1) as { items: readonly ClientViewItem[] }).items[0]?.text, 'newer B');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('committed Rewind remains successful when its display refresh needs recovery', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_committed');
+  const invalidations: unknown[] = [];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    push: (channel, value) => {
+      if (channel === 'session.liveInvalidated') invalidations.push(value);
+    },
+  });
+  try {
+    await adapter.readSessionProductView('s_committed');
+    fake.runtime.sessions.observeView = async () => {
+      throw new Error('Display transport unavailable');
+    };
+    const result = await adapter.rewindSession({ sessionId: 's_committed', selector: 'entry_0' });
+    assert.equal(result?.id, 's_committed');
+    assert.equal(invalidations.length, 1);
+  } finally {
+    await adapter.close();
+  }
+});
 
 test('terminal Stop retries delegate acceptance to the owner and never retarget the Run', async () => {
   const fake = createFakeRuntime();
@@ -137,6 +1664,8 @@ test('terminal Stop retries delegate acceptance to the owner and never retarget 
 });
 
 for (const [capability, value] of [
+  ['productInputRecovery', undefined],
+  ['productExecutionModeConstraint', undefined],
   ['sessionCancellation', undefined],
   ['sessionCancellation', { version: 1, durableFrontier: false }],
   ['toolInvocation', undefined],
@@ -250,18 +1779,17 @@ const testRuntimeEventParser = (event: unknown) => ({
 
 type TestRuntimeEvent = {
   [Type in RuntimeEventType]: Omit<RuntimeTypedEvent<Type>, 'cursor'> & {
-    readonly cursor?: RuntimeSessionCursor;
+    readonly cursor?: {
+      readonly sessionId: string;
+      readonly journalEpoch: string;
+      readonly seq: number;
+    };
   };
 }[RuntimeEventType];
-
-function testRuntimeCursor(sessionId: string, seq: number): RuntimeSessionCursor {
-  return { sessionId, journalEpoch: 'journal_epoch_1', seq };
-}
 
 function withTestRuntimeCursor(event: TestRuntimeEvent): RuntimeTypedEvent {
   return {
     ...event,
-    cursor: event.cursor ?? testRuntimeCursor(event.sessionId, event.seq),
   } as RuntimeTypedEvent;
 }
 
@@ -297,7 +1825,7 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
   assert.doesNotThrow(() =>
     assertSpaceRuntimeSdkRequiredCapabilities({
       KODAX_RUNTIME_SDK_CAPABILITIES: {
-        actorSettlementConvergence: 2,
+        actorSettlementConvergence: 3,
         conversationHistory: 2,
         crashOutcomeModel: 2,
         daemonOrphanExit: 1,
@@ -305,11 +1833,15 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
         effectiveConfig: 1,
         liveOutputSegments: 1,
         managedRunDurability: 1,
-        runtimeExitSettlement: 2,
+        productClient: 1,
+        productInputRecovery: 1,
+        productExecutionModeConstraint: 1,
+        productHistoryLocation: 2,
+        productHistoryTurnResolution: 2,
+        sessionDrafts: 1,
         runtimeEventCoalescing: 1,
         runtimeAutoModeGuardrail: 6,
         sandboxRuntime: 11,
-        sessionEventJournal: 1,
         sharedSessionSettings: 2,
       },
     }),
@@ -318,7 +1850,7 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
     () =>
       assertSpaceRuntimeSdkRequiredCapabilities({
         KODAX_RUNTIME_SDK_CAPABILITIES: {
-          actorSettlementConvergence: 1,
+          actorSettlementConvergence: 3,
           conversationHistory: 2,
           crashOutcomeModel: 2,
           daemonOrphanExit: 1,
@@ -326,21 +1858,46 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
           effectiveConfig: 1,
           liveOutputSegments: 1,
           managedRunDurability: 1,
-          runtimeExitSettlement: 2,
+          productClient: 1,
+          productInputRecovery: 1,
+          productExecutionModeConstraint: 1,
+          productHistoryLocation: 1,
+          productHistoryTurnResolution: 1,
+          sessionDrafts: 1,
           runtimeEventCoalescing: 1,
           runtimeAutoModeGuardrail: 6,
           sandboxRuntime: 11,
-          sessionEventJournal: 1,
           sharedSessionSettings: 2,
         },
       }),
-    /installed KodaX SDK.*actorSettlementConvergence v2/i,
+    /productHistoryLocation v2 and productHistoryTurnResolution v2/,
   );
   assert.throws(
     () =>
       assertSpaceRuntimeSdkRequiredCapabilities({
         KODAX_RUNTIME_SDK_CAPABILITIES: {
           actorSettlementConvergence: 2,
+          conversationHistory: 2,
+          crashOutcomeModel: 2,
+          daemonOrphanExit: 1,
+          daemonShutdownVerification: 1,
+          effectiveConfig: 1,
+          liveOutputSegments: 1,
+          managedRunDurability: 1,
+          productClient: 1,
+          runtimeEventCoalescing: 1,
+          runtimeAutoModeGuardrail: 6,
+          sandboxRuntime: 11,
+          sharedSessionSettings: 2,
+        },
+      }),
+    /installed KodaX SDK.*actorSettlementConvergence v3/i,
+  );
+  assert.throws(
+    () =>
+      assertSpaceRuntimeSdkRequiredCapabilities({
+        KODAX_RUNTIME_SDK_CAPABILITIES: {
+          actorSettlementConvergence: 3,
           conversationHistory: 1,
           crashOutcomeModel: 2,
           daemonOrphanExit: 1,
@@ -348,11 +1905,10 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
           effectiveConfig: 1,
           liveOutputSegments: 1,
           managedRunDurability: 1,
-          runtimeExitSettlement: 2,
+          productClient: 1,
           runtimeEventCoalescing: 1,
           runtimeAutoModeGuardrail: 6,
           sandboxRuntime: 11,
-          sessionEventJournal: 1,
           sharedSessionSettings: 2,
         },
       }),
@@ -362,7 +1918,7 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
     () =>
       assertSpaceRuntimeSdkRequiredCapabilities({
         KODAX_RUNTIME_SDK_CAPABILITIES: {
-          actorSettlementConvergence: 2,
+          actorSettlementConvergence: 3,
           conversationHistory: 2,
           crashOutcomeModel: 2,
           daemonOrphanExit: 1,
@@ -370,10 +1926,9 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
           effectiveConfig: 1,
           liveOutputSegments: 1,
           managedRunDurability: 1,
-          runtimeExitSettlement: 2,
+          productClient: 1,
           runtimeAutoModeGuardrail: 6,
           sandboxRuntime: 11,
-          sessionEventJournal: 1,
           sharedSessionSettings: 2,
         },
       }),
@@ -381,7 +1936,7 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
   );
   assert.throws(
     () => assertSpaceRuntimeSdkRequiredCapabilities({}),
-    /installed KodaX SDK.*actorSettlementConvergence v2.*conversationHistory v2.*crashOutcomeModel v2.*daemonOrphanExit v1.*daemonShutdownVerification v1.*effectiveConfig v1.*liveOutputSegments v1.*managedRunDurability v1.*runtimeExitSettlement v2.*runtimeEventCoalescing v1.*runtimeAutoModeGuardrail v6.*sandboxRuntime v11.*sessionEventJournal v1.*sharedSessionSettings v2/i,
+    /installed KodaX SDK.*actorSettlementConvergence v3.*conversationHistory v2.*crashOutcomeModel v2.*daemonOrphanExit v1.*daemonShutdownVerification v1.*effectiveConfig v1.*liveOutputSegments v1.*managedRunDurability v1.*productClient v1.*runtimeEventCoalescing v1.*runtimeAutoModeGuardrail v6.*sandboxRuntime v11.*sharedSessionSettings v2/i,
   );
 });
 
@@ -437,7 +1992,7 @@ async function waitForTest(predicate: () => boolean, timeoutMs = 1_000): Promise
   }
 }
 
-function createFakeRuntime(runtimeId = 'rt_test') {
+function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
   const calls = {
     created: [] as unknown[],
     loaded: [] as string[],
@@ -453,6 +2008,7 @@ function createFakeRuntime(runtimeId = 'rt_test') {
     rewound: [] as unknown[],
     close: 0,
     observationCloses: 0,
+    inputReads: 0,
     observed: [] as string[],
     settingsUpdates: [] as Array<{
       sessionId: string;
@@ -475,6 +2031,7 @@ function createFakeRuntime(runtimeId = 'rt_test') {
     hostToolRevokes: [] as string[],
     submitted: [] as unknown[],
     daemonInspections: 0,
+    integrationReads: 0,
     daemonStops: [] as unknown[],
     permissionGrantRevokes: [] as Array<{ grantId: string; expectedRevision: number }>,
     permissionResponses: [] as Array<{
@@ -588,7 +2145,6 @@ function createFakeRuntime(runtimeId = 'rt_test') {
     state: 'connected',
     connectionId: 'connection_1',
     runtimeEpoch: 'runtime_epoch_1',
-    journalEpoch: 'journal_epoch_1',
     reconnectable: true,
   };
   let runSeq = 0;
@@ -602,12 +2158,21 @@ function createFakeRuntime(runtimeId = 'rt_test') {
       isolation: 'process',
     },
     capabilities: {
+      productClient: { version: 1 },
+      productInputRecovery: { version: 1 },
+      productExecutionModeConstraint: { version: 1 },
+      sessionDrafts: { version: 1 },
+      productExecutionAuthorization: { version: 2 },
+      productHistoryBoundaries: { version: 1 },
+      productActorAuthorization: { version: 1 },
+      productExitControl: { version: 1 },
+      productExecutionFacts: { version: 1 },
       externalAgentAdmin: { version: 1 },
       actorControlPlane: { version: 1, methodNamespace: 'agents' },
       learningCenter: { version: 1 },
       skillLearningLoop: { version: 1 },
       a2aConfigReconciler: { version: 1 },
-      integrationConfigResilience: { version: 1 },
+      integrationConfigResilience: { version: 1, healthQuery: true },
       operationDeduplication: { version: 1, retentionMs: 900_000 },
       sessionObservation: { version: 1, maxBufferedEvents: 256 },
       afterTurnInput: { version: 1 },
@@ -648,7 +2213,7 @@ function createFakeRuntime(runtimeId = 'rt_test') {
         bootstrapGrace: true,
       },
       managedRunDurability: { version: 1 },
-      actorSettlementConvergence: { version: 2 },
+      actorSettlementConvergence: { version: 3 },
       liveOutputSegments: { version: 1 },
       runtimeEventCoalescing: { version: 1 },
       sessionEventJournal: { version: 1 },
@@ -678,6 +2243,21 @@ function createFakeRuntime(runtimeId = 'rt_test') {
       'daemon:admin',
     ],
     sessions: {
+      async observeView(
+        sessionId: string,
+        listener: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[1],
+      ) {
+        listener({
+          session: { id: sessionId, title: '' },
+          queue: [],
+          items: [],
+          interactions: [],
+          runs: [],
+          settings: { provider: 'anthropic', ...settings.get(sessionId)?.value },
+        });
+        return { close() {} };
+      },
+      readViewItem: viewReader([]).readViewItem,
       async load(sessionId: string) {
         calls.loaded.push(sessionId);
         if (!sessions.has(sessionId)) throw new Error(`Session not found: ${sessionId}`);
@@ -840,7 +2420,7 @@ function createFakeRuntime(runtimeId = 'rt_test') {
         return {
           snapshot: {
             runtimeId,
-            cursor: testRuntimeCursor(sessionId, 0),
+            seq: 0,
             transcriptRevision: `transcript_${sessionId}_0`,
             session: { id: sessionId, title: '', surface: 'code' },
             transcript: {
@@ -876,7 +2456,8 @@ function createFakeRuntime(runtimeId = 'rt_test') {
         return {};
       },
       async getSettingsVersioned(sessionId: string) {
-        return settings.get(sessionId) ?? { revision: 0, value: {} };
+        const current = settings.get(sessionId) ?? { revision: 0, value: {} };
+        return workModeLocked === undefined ? current : { ...current, workModeLocked };
       },
       async updateSettingsVersioned(
         sessionId: string,
@@ -916,6 +2497,29 @@ function createFakeRuntime(runtimeId = 'rt_test') {
       },
     },
     runs: {
+      async getInput() {
+        calls.inputReads += 1;
+        return null;
+      },
+      async acceptInput(input: Parameters<KodaXDaemonRuntime['runs']['acceptInput']>[0]) {
+        if (input.delivery !== 'immediate') {
+          calls.submitted.push(input);
+          return { state: 'queued' as const, sessionId: input.sessionId, inputId: input.inputId };
+        }
+        const handle = await runtime.runs.start({
+          sessionId: input.sessionId,
+          prompt: input.text,
+          inputId: input.inputId,
+          authorization: input.authorization,
+        });
+        void handle.result.catch(() => undefined);
+        return {
+          state: 'submitted' as const,
+          sessionId: input.sessionId,
+          inputId: input.inputId,
+          runId: handle.runId,
+        };
+      },
       async start(input: { sessionId: string }): Promise<RuntimeRunHandle> {
         calls.started.push(input);
         const runId = `run_${++runSeq}`;
@@ -1198,6 +2802,11 @@ function createFakeRuntime(runtimeId = 'rt_test') {
           ...(integrationHealth ? { integrations: structuredClone(integrationHealth) } : {}),
         } as RuntimeDaemonManagementState;
       },
+      integrations: async () => {
+        calls.integrationReads += 1;
+        if (!integrationHealth) throw new Error('fixture integration health is unset');
+        return structuredClone(integrationHealth);
+      },
       stopForInline: async (input: unknown) => {
         calls.daemonStops.push(input);
         return {
@@ -1221,6 +2830,57 @@ function createFakeRuntime(runtimeId = 'rt_test') {
       },
     },
     diagnostics: {},
+    lifecycle: {
+      async requestExit(input: { requestId: string; shutdownHost?: boolean }) {
+        calls.daemonStops.push(input);
+        return {
+          requestId: input.requestId,
+          runtimeId,
+          clientId: 'client-fixture',
+          accepted: true as const,
+          requestedAt: '2026-10-11T00:00:00Z',
+          updatedAt: '2026-10-11T00:00:00Z',
+          cleanup: {
+            state: 'succeeded' as const,
+            runIds: [],
+            operationIds: [],
+            actorTurns: [],
+            withdrawnInputs: [],
+            issues: [],
+          },
+          host: {
+            requested: input.shutdownHost ?? true,
+            state: 'succeeded' as const,
+            owner: { runtimeId, pid: 123 },
+          },
+        };
+      },
+      readExit: async () => null,
+      listPendingExits: async () => [],
+    },
+    statistics: {
+      read: async (sessionId: string) => ({
+        sessionId,
+        revision: 0,
+        coverage: 'complete',
+        issues: [],
+        usage: {
+          inputTokens: 0,
+          outputTokens: 0,
+          totalTokens: 0,
+          cacheReadTokens: 0,
+          cacheWriteTokens: 0,
+          thoughtTokens: 0,
+        },
+        requestCount: 0,
+        requestsWithoutUsage: 0,
+        physicalRequestCount: 0,
+        operationCount: 0,
+        contexts: [],
+      }),
+      readRequests: async () => ({ revision: 0, items: [] }),
+      readTools: async () => ({ revision: 0, items: [] }),
+    },
     admin: { agentRegistrations: {} },
     agents: {
       enabled: true,
@@ -1354,10 +3014,10 @@ test('Runtime effective config preserves daemon source provenance without creden
   await adapter.close();
 });
 
-test('resolveRuntimeHostMode defaults to runtime and accepts explicit legacy rollback', () => {
+test('resolveRuntimeHostMode upgrades a retired legacy setting to the shared Runtime Host', () => {
   assert.equal(resolveRuntimeHostMode(undefined), 'runtime');
   assert.equal(resolveRuntimeHostMode('runtime'), 'runtime');
-  assert.equal(resolveRuntimeHostMode('legacy'), 'legacy');
+  assert.equal(resolveRuntimeHostMode('legacy'), 'runtime');
   assert.equal(resolveRuntimeHostMode('unexpected'), 'runtime');
 });
 
@@ -1450,6 +3110,7 @@ test('daemon startup reconciles an unowned inline policy before Runtime initiali
     data?: Readonly<Record<string, unknown>>;
   }> = [];
   const fake = createFakeRuntime();
+  const ownerTargets: object[] = [];
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
     profileRoot: 'C:\\isolated-profile',
@@ -1462,17 +3123,21 @@ test('daemon startup reconciles an unowned inline policy before Runtime initiali
       acquireInline: async () => {
         throw new Error('not used');
       },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
+      getState: async (target) => {
+        ownerTargets.push(target);
+        return {
+          profile: 'coder',
+          policy: {
+            mode: 'inline',
+            revision: 3,
+            updatedAt: '2026-07-28T00:00:00.000Z',
+          },
+          ownerStatus: 'unowned',
+          owner: null,
+        };
+      },
+      enableDaemon: async (target) => {
+        ownerTargets.push(target);
         calls.push('enable-daemon');
         return {
           mode: 'daemon',
@@ -1492,6 +3157,8 @@ test('daemon startup reconciles an unowned inline policy before Runtime initiali
   await adapter.reconcileStartupOwnerPolicy();
   await adapter.initialize('0.1.33');
   assert.deepEqual(calls, ['enable-daemon', 'runtime']);
+  // The SDK rejects a Host profile; the data root alone names the Host (ADR-075).
+  assert.deepEqual(ownerTargets, [{}, {}]);
   assert.deepEqual(
     timingEvents.map(({ scope, stage, phase }) => `${scope}:${stage}:${phase}`),
     [
@@ -2235,7 +3902,11 @@ test('runtime selection attaches one Coder daemon with stable identity and requi
 
   await Promise.all([adapter.initialize('0.1.30'), adapter.initialize('ignored-after-start')]);
   assert.equal(options.length, 1);
-  assert.equal(options[0]?.profile, 'coder');
+  assert.equal(
+    options[0] !== undefined && 'profile' in options[0],
+    false,
+    'One Host serves each KODAX_HOME',
+  );
   assert.equal(options[0]?.autoStart, true);
   assert.equal(
     options[0]?.homeDir,
@@ -2243,7 +3914,8 @@ test('runtime selection attaches one Coder daemon with stable identity and requi
     'default daemon selection must follow KODAX_HOME instead of treating the .kodax root as CLI homeDir',
   );
   assert.equal(options[0]?.sessionsDir, path.join(profileRoot, 'sessions'));
-  assert.equal(options[0]?.daemonOrphanExitMs, 30_000);
+  assert.equal(options[0]?.daemonOrphanExitMs, undefined);
+  assert.equal(options[0]?.daemonLifecycle, 'interactive');
   assert.equal(options[0]?.clientInfo?.version, '0.1.30');
   assert.equal(options[0]?.clientInfo?.instanceId, 'space_instance_stable');
   assert.equal(options[0]?.clientInfo?.instanceSecret, 'space_secret_stable_0123456789abcdef');
@@ -2267,13 +3939,13 @@ test('runtime selection attaches one Coder daemon with stable identity and requi
   assert.equal(options[0]?.requirements?.sharedSessionSettings, 2);
   assert.equal(options[0]?.requirements?.durableRecoveryQueries, 1);
   assert.equal(options[0]?.requirements?.daemonManagement, 1);
-  assert.equal(options[0]?.requirements?.daemonOrphanExit, 1);
-  assert.equal(options[0]?.requirements?.actorSettlementConvergence, 2);
+  assert.equal(options[0]?.requirements?.daemonOrphanExit, undefined);
+  assert.equal(options[0]?.requirements?.actorSettlementConvergence, 3);
   assert.equal(options[0]?.requirements?.daemonShutdownVerification, undefined);
   assert.equal(options[0]?.requirements?.runtimeEventCoalescing, 1);
   assert.equal(options[0]?.requirements?.crashOutcomeModel, 2);
   assert.equal(options[0]?.requirements?.sandboxRuntime, 11);
-  assert.equal(options[0]?.requirements?.sessionEventJournal, 1);
+
   assert.equal(options[0]?.requirements?.integrationConfigResilience, 1);
   assert.equal(options[0]?.requirements?.runtimeAutoModeGuardrail, 6);
   assert.equal(adapter.snapshot().state, 'ready');
@@ -2302,6 +3974,236 @@ test('runtime selection attaches one Coder daemon with stable identity and requi
     1,
     'profile refresh must not inspect management state',
   );
+});
+
+test('local startup progress reaches IPC without granting Session readiness', async () => {
+  const fake = createFakeRuntime();
+  const controller = createPendingSdkRuntimeProjection(100);
+  const updates: unknown[] = [];
+  let report: ConnectKodaXRuntimeOptions['onStartupProgress'];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    identityStore: testIdentityStore,
+    projectionController: controller,
+    runtimeFactory: async (options) => {
+      report = options.onStartupProgress;
+      assert.ok(report);
+      for (const progress of [
+        { stage: 'checking' },
+        { stage: 'upgrading' },
+        { stage: 'waiting', reason: 'connected_clients' },
+        { stage: 'ready' },
+      ] as const) {
+        report(progress);
+        assert.deepEqual(controller.profileSnapshot().connection.startupProgress, progress);
+        assert.equal(controller.profileSnapshot().connection.state, 'connecting');
+        assert.equal(controller.profileSnapshot().connection.stale, true);
+        assert.equal(adapter.snapshot().state, 'initializing');
+      }
+      const count = updates.length;
+      report({ stage: 'ready' });
+      assert.equal(updates.length, count, 'duplicate stages must not trigger another IPC push');
+      return fake.runtime;
+    },
+    push: (channel, payload) => {
+      if (channel === 'runtime.connectionChanged') updates.push(payload);
+    },
+  });
+  try {
+    await adapter.initialize();
+    assert.equal(controller.profileSnapshot().connection.state, 'ready');
+    assert.equal(controller.profileSnapshot().connection.startupProgress, undefined);
+    const count = updates.length;
+    report?.({ stage: 'starting' });
+    assert.equal(
+      updates.length,
+      count,
+      'a retired launcher callback cannot change a ready attachment',
+    );
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('closing Space cancels SDK startup instead of waiting for its readiness deadline', async () => {
+  let rejectConnect: ((error: Error) => void) | undefined;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    identityStore: testIdentityStore,
+    runtimeFactory: async (options) =>
+      new Promise<KodaXDaemonRuntime>((_resolve, reject) => {
+        rejectConnect = reject;
+        options.daemonStartupSignal?.addEventListener(
+          'abort',
+          () => reject(options.daemonStartupSignal!.reason),
+          { once: true },
+        );
+      }),
+  });
+  const initializing = adapter.initialize();
+  const rejected = assert.rejects(initializing, /Runtime host closed during startup/);
+  try {
+    await waitForTest(() => rejectConnect !== undefined);
+    const closing = adapter.close();
+    const outcome = await Promise.race([
+      closing.then(() => 'closed'),
+      new Promise<string>((resolve) => setTimeout(() => resolve('still-waiting'), 500)),
+    ]);
+    assert.equal(outcome, 'closed');
+    await rejected;
+    assert.equal(adapter.snapshot().state, 'closed');
+  } finally {
+    rejectConnect?.(new Error('Runtime host closed during startup'));
+    await Promise.all([rejected, adapter.close()]);
+  }
+});
+
+test('complete exit cancels pending startup, and cancelling exit permits a fresh attachment', async () => {
+  const fake = createFakeRuntime();
+  let startupEntered = false;
+  let attempts = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    identityStore: testIdentityStore,
+    runtimeFactory: async (options) => {
+      if (++attempts > 1) return fake.runtime;
+      startupEntered = true;
+      return new Promise<KodaXDaemonRuntime>((_resolve, reject) => {
+        options.daemonStartupSignal?.addEventListener(
+          'abort',
+          () => reject(options.daemonStartupSignal!.reason),
+          { once: true },
+        );
+      });
+    },
+    runtimeExitSettler: async () => ({ status: 'clean', repairs: [] }),
+  });
+  const initializing = adapter.initialize();
+  const startupResult = initializing.catch((error: unknown) => String(error));
+  await waitForTest(() => startupEntered);
+  try {
+    const resume = adapter.pauseStartupForCompleteExit();
+    assert.match(String(await startupResult), /complete exit/);
+    await assert.rejects(adapter.initialize(), /complete exit/);
+    resume();
+    await adapter.initialize();
+    assert.equal(adapter.hasReadyRuntime(), true);
+    assert.equal(attempts, 2);
+    await adapter.stopDaemonForCompleteExit();
+    assert.equal(adapter.snapshot().state, 'closed');
+  } finally {
+    await adapter.close();
+    await startupResult;
+  }
+});
+
+test('closing while client identity opens never starts a late Host', async () => {
+  let releaseIdentity:
+    | ((identity: Awaited<ReturnType<typeof testIdentityStore.openInstance>>) => void)
+    | undefined;
+  let factoryCalls = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    identityStore: {
+      openInstance: async () =>
+        new Promise((resolve) => {
+          releaseIdentity = resolve;
+        }),
+    },
+    runtimeFactory: async () => {
+      factoryCalls++;
+      return createFakeRuntime().runtime;
+    },
+  });
+  const initializing = adapter.initialize();
+  const rejected = assert.rejects(initializing, /Runtime host closed during startup/);
+  await waitForTest(() => releaseIdentity !== undefined);
+  const closing = adapter.close();
+  releaseIdentity!(await testIdentityStore.openInstance({ version: 'test' }));
+  await Promise.all([rejected, closing]);
+  assert.equal(factoryCalls, 0);
+  assert.equal(adapter.snapshot().state, 'closed');
+});
+
+test('closing during startup clears the pending display and ignores late launcher progress', async () => {
+  const fake = createFakeRuntime();
+  const controller = createPendingSdkRuntimeProjection(100);
+  let release!: () => void;
+  let started!: () => void;
+  const pending = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let report: ConnectKodaXRuntimeOptions['onStartupProgress'];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    identityStore: testIdentityStore,
+    projectionController: controller,
+    runtimeFactory: async (options) => {
+      report = options.onStartupProgress;
+      assert.ok(report);
+      report({ stage: 'starting' });
+      started();
+      await pending;
+      return fake.runtime;
+    },
+  });
+  const initializing = adapter.initialize();
+  await entered;
+  const closing = adapter.close();
+  try {
+    assert.equal(controller.profileSnapshot().connection.startupProgress, undefined);
+    report?.({ stage: 'ready' });
+    assert.equal(controller.profileSnapshot().connection.state, 'disconnected');
+  } finally {
+    release();
+    await Promise.all([initializing, closing]);
+  }
+});
+
+test('failed startup clears progress and fences callbacks from an earlier attempt', async () => {
+  const fake = createFakeRuntime();
+  const controller = createPendingSdkRuntimeProjection(100);
+  let retired: ConnectKodaXRuntimeOptions['onStartupProgress'];
+  let attempt = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    identityStore: testIdentityStore,
+    projectionController: controller,
+    runtimeFactory: async (options) => {
+      assert.ok(options.onStartupProgress);
+      if (++attempt === 1) {
+        retired = options.onStartupProgress;
+        retired({ stage: 'starting' });
+        throw new Error('fixture startup failure');
+      }
+      options.onStartupProgress({ stage: 'connecting' });
+      retired?.({ stage: 'waiting', reason: 'host_stopping' });
+      assert.deepEqual(controller.profileSnapshot().connection.startupProgress, {
+        stage: 'connecting',
+      });
+      return fake.runtime;
+    },
+  });
+  try {
+    await assert.rejects(adapter.initialize(), /fixture startup failure/);
+    assert.equal(controller.profileSnapshot().connection.startupProgress, undefined);
+    await adapter.initialize();
+    assert.equal(adapter.snapshot().state, 'ready');
+    await adapter.close();
+    retired?.({ stage: 'starting' });
+    assert.equal(controller.profileSnapshot().connection.startupProgress, undefined);
+  } finally {
+    await adapter.close();
+  }
 });
 
 test('integration health polling projects daemon watcher changes without reconnecting Coder', async () => {
@@ -2405,9 +4307,9 @@ test('integration health polling projects daemon watcher changes without reconne
 test('a stuck integration inspection from a retired Runtime does not block the replacement', async () => {
   const retired = createFakeRuntime();
   const replacement = createFakeRuntime();
-  retired.runtime.daemon.inspect = () => {
-    retired.calls.daemonInspections += 1;
-    return new Promise<RuntimeDaemonManagementState>(() => undefined);
+  retired.runtime.daemon.integrations = () => {
+    retired.calls.integrationReads += 1;
+    return new Promise<RuntimeIntegrationHealth>(() => undefined);
   };
   replacement.setIntegrationHealth({
     state: 'degraded',
@@ -2441,20 +4343,74 @@ test('a stuck integration inspection from a retired Runtime does not block the r
   });
 
   await adapter.initialize();
-  await waitForTest(() => retired.calls.daemonInspections === 1);
+  await waitForTest(() => retired.calls.integrationReads === 1);
   retired.disconnect(true);
   await waitForTest(() => adapter.snapshot().state === 'uninitialized');
   await adapter.initialize();
 
   await waitForTest(
     () =>
-      replacement.calls.daemonInspections > 0 &&
+      replacement.calls.integrationReads > 0 &&
       controller.profileSnapshot().connection.integrations?.state === 'degraded',
   );
   assert.equal(
     controller.profileSnapshot().connection.integrations?.domains[0]?.diagnostic?.message,
     'replacement Runtime health',
   );
+  await adapter.close();
+});
+
+test('integration health polling uses the cheap health query, never the management preflight', async () => {
+  const fake = createFakeRuntime();
+  const controller = new RuntimeProjectionController(
+    createPendingSdkRuntimeProjection(100).profileSnapshot(),
+  );
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    projectionController: controller,
+    integrationHealthPollMs: 5,
+  });
+
+  await adapter.initialize();
+  await waitForTest(() => fake.calls.integrationReads >= 3);
+
+  assert.equal(controller.profileSnapshot().connection.integrations?.state, 'healthy');
+  assert.equal(fake.calls.daemonInspections, 0);
+  assert.equal((await adapter.readIntegrationHealth())?.state, 'healthy');
+  assert.equal(fake.calls.daemonInspections, 0);
+  await adapter.close();
+});
+
+test('an older Host without the health query is inspected once instead of polled', async () => {
+  const fake = createFakeRuntime();
+  Object.assign(fake.runtime.capabilities!, { integrationConfigResilience: { version: 1 } });
+  const controller = new RuntimeProjectionController(
+    createPendingSdkRuntimeProjection(100).profileSnapshot(),
+  );
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    projectionController: controller,
+    integrationHealthPollMs: 5,
+  });
+
+  await adapter.initialize();
+  await waitForTest(
+    () => controller.profileSnapshot().connection.integrations?.state === 'healthy',
+  );
+  await new Promise<void>((resolve) => setTimeout(resolve, 50));
+
+  assert.equal(fake.calls.daemonInspections, 1);
+  assert.equal(fake.calls.integrationReads, 0);
+  assert.equal((await adapter.readIntegrationHealth())?.state, 'healthy');
+  assert.equal(fake.calls.daemonInspections, 2);
   await adapter.close();
 });
 
@@ -3314,7 +5270,7 @@ test('same-runtime-id reconnect restores an active live projection', async () =>
   await adapter.close();
 });
 
-test('active observation trusts the SDK output segment snapshot without replay fallback', async () => {
+test('active observation retains SDK text and recovers tools from the current view', async () => {
   const fake = createFakeRuntime('rt_recovered_observation');
   const sessionId = 's_recovered_observation';
   const runId = 'run_recovered_observation';
@@ -3326,7 +5282,7 @@ test('active observation trusts the SDK output segment snapshot without replay f
       ...observation,
       snapshot: {
         ...observation.snapshot,
-        cursor: testRuntimeCursor(sessionId, 7),
+        seq: 7,
         runs: [
           {
             runId,
@@ -3360,117 +5316,21 @@ test('active observation trusts the SDK output segment snapshot without replay f
     };
   };
   let replayCalls = 0;
-  fake.runtime.events.replay = async (filter) => {
-    replayCalls += 1;
-    assert.equal(filter.runId, runId);
-    assert.deepEqual(filter.type, [
-      'turn.started',
-      'run.progress',
-      'assistant.delta',
-      'thinking.delta',
-      'thinking.finished',
-      'tool.finished',
-      'provider.recovery',
-    ]);
-    assert.equal(filter.limit, undefined);
-    return [
-      withTestRuntimeCursor({
-        id: 'event_recovered_root_start',
-        seq: 1,
-        time: '2026-08-14T00:00:00.050Z',
-        type: 'turn.started',
-        sessionId,
-        runId,
-        payload: {
-          sessionId,
-          seq: 1,
-          turnId: 'turn_recovered_observation',
-          deliveryKind: 'initial',
-          contextKind: 'root',
+  fake.runtime.sessions.observeView = async (id, listener) => {
+    replayCalls++;
+    return viewReader(
+      [
+        {
+          id: 'recovered-tool',
+          type: 'tool',
+          text: '',
+          sourceRunId: runId,
+          sourceTurnId: 'turn_recovered_observation',
+          tool: { callId: 'tool', name: 'read', status: 'running', inputText: '{}' },
         },
-      }),
-      withTestRuntimeCursor({
-        id: 'event_recovered_iteration',
-        seq: 2,
-        time: '2026-08-14T00:00:00.100Z',
-        type: 'run.progress',
-        sessionId,
-        runId,
-        turnId: 'turn_recovered_observation',
-        payload: { kind: 'iteration_start', iter: 1, maxIter: 200 },
-      }),
-      withTestRuntimeCursor({
-        id: 'event_abandoned_text',
-        seq: 3,
-        time: '2026-08-14T00:00:00.200Z',
-        type: 'assistant.delta',
-        sessionId,
-        runId,
-        turnId: 'turn_recovered_observation',
-        payload: { text: 'abandoned' },
-      }),
-      withTestRuntimeCursor({
-        id: 'event_abandoned_thinking',
-        seq: 4,
-        time: '2026-08-14T00:00:00.300Z',
-        type: 'thinking.delta',
-        sessionId,
-        runId,
-        turnId: 'turn_recovered_observation',
-        payload: { text: 'abandoned thinking' },
-      }),
-      withTestRuntimeCursor({
-        id: 'event_recovered_boundary',
-        seq: 5,
-        time: '2026-08-14T00:00:00.400Z',
-        type: 'provider.recovery',
-        sessionId,
-        runId,
-        turnId: 'turn_recovered_observation',
-        payload: {
-          event: {
-            stage: 'mid_stream_text',
-            errorClass: 'connection_failure',
-            attempt: 1,
-            maxAttempts: 4,
-            delayMs: 0,
-            recoveryAction: 'stable_boundary_retry',
-            ladderStep: 2,
-            fallbackUsed: false,
-          },
-        },
-      }),
-      withTestRuntimeCursor({
-        id: 'event_replacement_text',
-        seq: 6,
-        time: '2026-08-14T00:00:00.500Z',
-        type: 'assistant.delta',
-        sessionId,
-        runId,
-        turnId: 'turn_recovered_observation',
-        payload: { text: 'replacement' },
-      }),
-      withTestRuntimeCursor({
-        id: 'event_replacement_thinking',
-        seq: 7,
-        time: '2026-08-14T00:00:00.600Z',
-        type: 'thinking.delta',
-        sessionId,
-        runId,
-        turnId: 'turn_recovered_observation',
-        payload: { text: 'replacement thinking' },
-      }),
-      withTestRuntimeCursor({
-        id: 'event_after_snapshot_cursor',
-        seq: 8,
-        time: '2026-08-14T00:00:00.700Z',
-        type: 'assistant.delta',
-        sessionId,
-        runId,
-        turnId: 'turn_recovered_observation',
-        payload: { text: 'future event' },
-      }),
-    ];
+      ],
+      id,
+    ).observeView(id, listener);
   };
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
@@ -3484,7 +5344,8 @@ test('active observation trusts the SDK output segment snapshot without replay f
   await adapter.ensureObserved(sessionId);
 
   const live = await adapter.readSessionLiveSnapshot(sessionId);
-  assert.equal(replayCalls, 0);
+  assert.ok(replayCalls >= 1);
+  assert.equal(live.toolEvents?.[0]?.toolId, 'tool');
   assert.equal(live.assistantDraft?.text, 'replacement');
   assert.equal(live.thinkingDraft?.text, 'replacement thinking');
   assert.equal(live.outputSegment?.active?.providerRequestId, 'request_replacement');
@@ -3521,7 +5382,7 @@ test('streamed replacement converges with a fresh unbounded output segment snaps
     const observation = await originalObserve(...args);
     initialObservationSnapshot = {
       ...observation.snapshot,
-      cursor: testRuntimeCursor(sessionId, 7),
+      seq: 7,
       runs: [
         {
           runId,
@@ -3552,7 +5413,7 @@ test('streamed replacement converges with a fresh unbounded output segment snaps
     };
     return {
       ...observation,
-      snapshot: initialObservationSnapshot,
+      snapshot: initialObservationSnapshot!,
     };
   };
   const adapter = new RuntimeHostAdapter({
@@ -3618,7 +5479,7 @@ test('streamed replacement converges with a fresh unbounded output segment snaps
   assert.ok(initialObservationSnapshot);
   const fresh = projectRuntimeSessionSnapshot({
     ...initialObservationSnapshot,
-    cursor: testRuntimeCursor(sessionId, 10),
+    seq: 10,
     runs: [
       {
         runId,
@@ -3819,42 +5680,256 @@ test('a retired Runtime cannot install credential bindings after observation att
   await adapter.close();
 });
 
-test('transient unhealthy daemon startup retries until the existing safety window clears', async () => {
+test('shared Host conflicts recover the selected product view automatically after the owner becomes idle', async () => {
   const fake = createFakeRuntime();
-  let factoryCalls = 0;
+  const sessionId = 's_shared_host_history';
+  fake.sessions.add(sessionId);
+  fake.runtime.sessions.observeView = async (_id, listener) => {
+    listener({
+      session: { id: sessionId, title: 'Saved history' },
+      items: [
+        { id: 'saved-user', type: 'user', text: 'saved question' },
+        { id: 'saved-assistant', type: 'assistant', text: 'saved answer' },
+      ],
+      queue: [],
+      interactions: [],
+      runs: [],
+      settings: {},
+    });
+    return { close() {} };
+  };
+  let attempts = 0;
+  const controller = createPendingSdkRuntimeProjection();
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => {
-      factoryCalls += 1;
-      if (factoryCalls === 1) {
-        throw new Error('Runtime daemon is unhealthy; refusing to start a competing owner.');
-      }
-      return fake.runtime;
-    },
+    profileRoot: path.resolve('C:/isolated-profile'),
+    projectionController: controller,
     identityStore: testIdentityStore,
     runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async (options) => {
+      attempts++;
+      assert.equal(
+        options.autoStart,
+        true,
+        'recovery must allow the SDK to replace a verified idle Host',
+      );
+      if (attempts === 1)
+        throw Object.assign(new Error('Shared Host has active work'), {
+          code: 'daemon_capability_upgrade_required',
+          capability: 'daemonOrphanExit',
+          retryable: true,
+          preflight: { canStop: false, blockers: ['active_runs'] },
+        });
+      return fake.runtime;
+    },
   });
-  const readyRevisions: number[] = [];
-  adapter.subscribeRuntimeReady((revision) => {
-    readyRevisions.push(revision);
-  });
-  (adapter as unknown as { reconnectAttempt: number }).reconnectAttempt = -10;
-
-  await assert.rejects(adapter.initialize(), /daemon is unhealthy/);
-  assert.equal(adapter.snapshot().state, 'failed');
-
-  const deadline = Date.now() + 2_000;
-  while (!adapter.hasReadyRuntime() && Date.now() < deadline) {
-    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+  try {
+    await assert.rejects(adapter.initialize(), /Shared Host has active work/);
+    assert.equal(controller.profileSnapshot().connection.state, 'reconnecting');
+    await waitForTest(() => adapter.hasReadyRuntime(), 2_500);
+    const view = await adapter.readSessionProductView(sessionId);
+    assert.deepEqual(
+      view.items.map((item) => item.text),
+      ['saved question', 'saved answer'],
+    );
+    assert.equal(attempts, 2);
+  } finally {
+    await adapter.close();
   }
-
-  assert.equal(factoryCalls, 2);
-  assert.equal(adapter.hasReadyRuntime(), true);
-  await waitForTest(() => readyRevisions.length === 1);
-  assert.deepEqual(readyRevisions, [1]);
-  await adapter.close();
 });
+
+test('a missing Host after transport loss recovers through SDK startup without another user action', async () => {
+  const first = createFakeRuntime('rt_before_exit');
+  const second = createFakeRuntime('rt_after_exit');
+  const attempts: boolean[] = [];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async (options) => {
+      attempts.push(options.autoStart === true);
+      if (attempts.length === 1) return first.runtime;
+      if (!options.autoStart) {
+        throw Object.assign(new Error('The Host endpoint no longer exists'), { code: 'ENOENT' });
+      }
+      return second.runtime;
+    },
+  });
+  try {
+    await adapter.initialize();
+    first.disconnect();
+    await waitForTest(() => adapter.snapshot().identity?.runtimeId === 'rt_after_exit', 4_000);
+    assert.deepEqual(attempts, [true, false, true]);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('closing during a pending reconnect cannot republish recovery after the Host is closed', async () => {
+  const first = createFakeRuntime();
+  const controller = createPendingSdkRuntimeProjection();
+  let rejectConnect: ((error: Error) => void) | undefined;
+  let attempts = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    projectionController: controller,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async (options) => {
+      if (++attempts === 1) return first.runtime;
+      await options.onStartupProgress?.({ stage: 'connecting' });
+      return new Promise<KodaXDaemonRuntime>((_resolve, reject) => {
+        rejectConnect = reject;
+      });
+    },
+  });
+  try {
+    await adapter.initialize();
+    first.disconnect();
+    await waitForTest(() => rejectConnect !== undefined, 2_500);
+    const closing = adapter.close();
+    rejectConnect!(
+      Object.assign(new Error('Host endpoint disappeared during close'), { code: 'ENOENT' }),
+    );
+    await closing;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(adapter.snapshot().state, 'closed');
+    assert.equal(controller.profileSnapshot().connection.state, 'disconnected');
+    assert.equal(attempts, 2);
+  } finally {
+    rejectConnect?.(new Error('fixture cleanup'));
+    await adapter.close();
+  }
+});
+
+test('transport recovery stops retrying when the SDK reports a permanent incompatibility', async () => {
+  const first = createFakeRuntime();
+  const controller = createPendingSdkRuntimeProjection();
+  let attempts = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    projectionController: controller,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async () => {
+      if (++attempts === 1) return first.runtime;
+      throw Object.assign(new Error('A newer Host requires a compatible installation'), {
+        code: 'daemon_capability_upgrade_required',
+        retryable: false,
+      });
+    },
+  });
+  try {
+    await adapter.initialize();
+    first.disconnect();
+    await waitForTest(() => attempts === 2, 2_500);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(controller.profileSnapshot().connection.state, 'incompatible');
+    await new Promise<void>((resolve) => setTimeout(resolve, 2_200));
+    assert.equal(attempts, 2, 'permanent errors must not create an endless reconnect loop');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a shared Host reconnects passively and settles exit without a Host profile (ADR-075)', async () => {
+  const first = createFakeRuntime('rt_shared_default_first');
+  const second = createFakeRuntime('rt_shared_default_second');
+  Object.assign(first.runtime.identity, { profile: 'default' });
+  Object.assign(second.runtime.identity, { profile: 'default' });
+  let attempts = 0;
+  let exitInput: import('../kodax/runtime-host-adapter.js').RuntimeExitSettlementInput | undefined;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async (options) => {
+      if (++attempts === 1) return first.runtime;
+      assert.equal('profile' in options, false);
+      assert.equal(options.autoStart, false, 'transport recovery stays passive');
+      assert.equal(
+        options.daemonLifecycle,
+        undefined,
+        'passive attach must not change Host retention',
+      );
+      return second.runtime;
+    },
+    runtimeExitSettler: async (input) => {
+      exitInput = input;
+      return { status: 'clean', repairs: [] };
+    },
+  });
+  try {
+    await adapter.initialize();
+    first.disconnect();
+    await waitForTest(
+      () => adapter.snapshot().identity?.runtimeId === second.runtime.identity.runtimeId,
+      2_500,
+    );
+    await adapter.stopDaemonForCompleteExit();
+    assert.ok(exitInput);
+    assert.equal('profile' in exitInput, false);
+  } finally {
+    await adapter.close();
+  }
+});
+
+for (const startupError of [
+  new Error('Runtime daemon is unhealthy; refusing to start a competing owner.'),
+  new Error(
+    'Runtime daemon is unhealthy; refusing to start a competing owner. [state pid=42 status=ready endpoint=pipe pidAlive=true reachable=false identityMatches=false]',
+  ),
+  Object.assign(new Error('Host startup exceeded its readiness deadline'), {
+    code: 'daemon_startup_failed',
+    reason: 'timeout',
+    retryable: true,
+  }),
+])
+  test(`transient unhealthy daemon startup retries until the existing safety window clears: ${startupError.message}`, async () => {
+    const fake = createFakeRuntime();
+    let factoryCalls = 0;
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:\\isolated-profile'),
+      runtimeFactory: async (options) => {
+        factoryCalls += 1;
+        if (factoryCalls === 1) {
+          throw startupError;
+        }
+        assert.equal(
+          options.autoStart,
+          true,
+          'the SDK must restart an owner that exits during the safety window',
+        );
+        return fake.runtime;
+      },
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+    });
+    const readyRevisions: number[] = [];
+    adapter.subscribeRuntimeReady((revision) => {
+      readyRevisions.push(revision);
+    });
+    (adapter as unknown as { reconnectAttempt: number }).reconnectAttempt = -10;
+
+    await assert.rejects(adapter.initialize(), (error: unknown) => error === startupError);
+    assert.equal(adapter.snapshot().state, 'failed');
+
+    const deadline = Date.now() + 2_000;
+    while (!adapter.hasReadyRuntime() && Date.now() < deadline) {
+      await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    }
+
+    assert.equal(factoryCalls, 2);
+    assert.equal(adapter.hasReadyRuntime(), true);
+    await waitForTest(() => readyRevisions.length === 1);
+    assert.deepEqual(readyRevisions, [1]);
+    await adapter.close();
+  });
 
 test('transient startup retry stops if the daemon then reports a permanent incompatibility', async () => {
   let factoryCalls = 0;
@@ -3883,6 +5958,87 @@ test('transient startup retry stops if the daemon then reports a permanent incom
   assert.equal(factoryCalls, 2);
   assert.match(adapter.snapshot().error ?? '', /capability upgrade required/i);
   await adapter.close();
+});
+
+test('persistent startup failure pauses bounded retries and an explicit retry can recover without restarting Space', async () => {
+  const fake = createFakeRuntime();
+  const controller = createPendingSdkRuntimeProjection();
+  let calls = 0;
+  let repaired = false;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    projectionController: controller,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async () => {
+      calls += 1;
+      if (!repaired)
+        throw Object.assign(new Error('Windows Job verification unavailable'), {
+          code: 'daemon_startup_failed',
+          reason: 'child_exit',
+          retryable: true,
+        });
+      return fake.runtime;
+    },
+  });
+  try {
+    await assert.rejects(adapter.initialize(), /Job verification/);
+    await waitForTest(() => calls >= 3, 8_000);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    assert.equal(controller.profileSnapshot().connection.state, 'disconnected');
+    await assert.rejects(adapter.initialize(), /retry/i);
+    assert.equal(calls, 3, 'background requests must not bypass the retry limit');
+    repaired = true;
+    adapter.requestStartupRetry();
+    await waitForTest(() => adapter.hasReadyRuntime(), 2_000);
+    assert.equal(calls, 4);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('after the fast retries are exhausted Space keeps retrying slowly and recovers on its own', async () => {
+  const fake = createFakeRuntime();
+  const controller = createPendingSdkRuntimeProjection();
+  let calls = 0;
+  let repaired = false;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    projectionController: controller,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async () => {
+      calls += 1;
+      if (!repaired)
+        throw Object.assign(new Error('Windows Job verification unavailable'), {
+          code: 'daemon_startup_failed',
+          reason: 'child_exit',
+          retryable: true,
+        });
+      return fake.runtime;
+    },
+  });
+  const tuning = adapter as unknown as { reconnectAttempt: number; slowRetryBaseMs: number };
+  tuning.reconnectAttempt = -10;
+  tuning.slowRetryBaseMs = 40;
+  try {
+    await assert.rejects(adapter.initialize(), /Job verification/);
+    await waitForTest(() => calls >= 3, 8_000);
+    await waitForTest(
+      () => controller.profileSnapshot().connection.state === 'disconnected',
+      2_000,
+    );
+    await assert.rejects(adapter.initialize(), /retry/i);
+    // Slow background retries continue while the UI keeps the failed state and Retry action.
+    await waitForTest(() => calls >= 5, 4_000);
+    assert.equal(controller.profileSnapshot().connection.state, 'disconnected');
+    repaired = true;
+    await waitForTest(() => adapter.hasReadyRuntime(), 4_000);
+  } finally {
+    await adapter.close();
+  }
 });
 
 test('Space leaves daemon capability replacement to the SDK and fails closed on rejection', async () => {
@@ -3920,210 +6076,6 @@ test('Space leaves daemon capability replacement to the SDK and fails closed on 
   await adapter.close();
 });
 
-test('daemon rollback commits one inspected revision, waits for release, and restores owner explicitly', async () => {
-  const fake = createFakeRuntime();
-  let inlineOwnerCloses = 0;
-  let daemonRestores = 0;
-  let ownerReleased = false;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_after_daemon',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-12T00:00:01.000Z',
-        },
-        close: () => {
-          inlineOwnerCloses += 1;
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-12T00:00:01.000Z',
-        },
-        ownerStatus: ownerReleased ? 'unowned' : 'owned',
-        owner: ownerReleased
-          ? null
-          : {
-              runtimeId: 'rt_test',
-              pid: 123,
-              createdAt: '2026-07-12T00:00:00.000Z',
-              kind: 'daemon',
-            },
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-07-12T00:00:02.000Z',
-        };
-      },
-    },
-  });
-  const originalStop = fake.runtime.daemon.stopForInline.bind(fake.runtime.daemon);
-  fake.runtime.daemon.stopForInline = async (input) => {
-    const result = await originalStop(input);
-    ownerReleased = true;
-    return result;
-  };
-
-  await adapter.initialize();
-  const inspection = await adapter.inspectDaemonStop();
-  const rollback = await adapter.prepareInlineRollback('space-operation-1');
-
-  assert.equal(inspection.revision, 7);
-  assert.equal(rollback.accepted, true);
-  assert.deepEqual(fake.calls.daemonStops, [
-    {
-      expectedRuntimeId: 'rt_test',
-      expectedRevision: 7,
-      expectedOwnerPolicyRevision: 2,
-      operation: { operationId: 'space-operation-1' },
-    },
-  ]);
-  assert.equal(adapter.snapshot().state, 'closed');
-  assert.equal(fake.calls.close, 1);
-  assert.equal(inlineOwnerCloses, 0);
-
-  const restored = await adapter.restoreDaemonOwner();
-  assert.equal(restored.mode, 'daemon');
-  assert.equal(daemonRestores, 1);
-  assert.equal(inlineOwnerCloses, 1);
-});
-
-test('complete exit atomically stops the inspected daemon and leaves an unowned daemon policy', async () => {
-  const fake = createFakeRuntime();
-  const inspectDaemon = fake.runtime.daemon.inspect.bind(fake.runtime.daemon);
-  fake.runtime.daemon.inspect = async () => {
-    const management = await inspectDaemon();
-    return {
-      ...management,
-      owner: {
-        ...management.owner,
-        processContainment: 'windows-job',
-        supervisorPid: 456,
-      },
-    };
-  };
-  let inlineOwnerCloses = 0;
-  let daemonRestores = 0;
-  let ownerReleased = false;
-  const shutdownVerifications: Array<{
-    readonly configHome: string;
-    readonly profile: string;
-    readonly owner: RuntimeDaemonManagementState['owner'];
-    readonly timeoutMs: number;
-  }> = [];
-  const transitionOrder: string[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeHomeDir: path.resolve('C:\\runtime-base'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: null,
-    idleDaemonStop: async () => {
-      throw new Error('ready Runtime complete-exit must not use the racy CLI stop path');
-    },
-    daemonShutdownVerifier: async (input) => {
-      shutdownVerifications.push(input);
-      transitionOrder.push('daemon-shutdown-verified');
-      return { status: 'succeeded' };
-    },
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_complete_exit',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-12T00:00:01.000Z',
-        },
-        close: () => {
-          inlineOwnerCloses += 1;
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: ownerReleased ? 'daemon' : 'inline',
-          revision: ownerReleased ? 4 : 3,
-          updatedAt: '2026-07-12T00:00:02.000Z',
-        },
-        ownerStatus: ownerReleased ? 'unowned' : 'owned',
-        owner: ownerReleased
-          ? null
-          : {
-              runtimeId: 'rt_test',
-              pid: 123,
-              createdAt: '2026-07-12T00:00:00.000Z',
-              kind: 'daemon',
-            },
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        transitionOrder.push('daemon-policy-restored');
-        ownerReleased = true;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-07-12T00:00:02.000Z',
-        };
-      },
-    },
-  });
-  const originalStop = fake.runtime.daemon.stopForInline.bind(fake.runtime.daemon);
-  fake.runtime.daemon.stopForInline = async (input) => {
-    const result = await originalStop(input);
-    ownerReleased = true;
-    return result;
-  };
-
-  await adapter.initialize();
-  await adapter.stopDaemonForCompleteExit('space-complete-exit-1');
-
-  assert.deepEqual(fake.calls.daemonStops, [
-    {
-      expectedRuntimeId: 'rt_test',
-      expectedRevision: 7,
-      expectedOwnerPolicyRevision: 2,
-      operation: { operationId: 'space-complete-exit-1' },
-    },
-  ]);
-  assert.equal(fake.calls.close, 1);
-  assert.equal(daemonRestores, 1);
-  assert.equal(inlineOwnerCloses, 1);
-  assert.deepEqual(shutdownVerifications, [
-    {
-      configHome: path.join(path.resolve('C:\\runtime-base'), '.kodax'),
-      profile: 'coder',
-      owner: {
-        runtimeId: 'rt_test',
-        pid: 123,
-        createdAt: '2026-07-12T00:00:00.000Z',
-        kind: 'daemon',
-        processContainment: 'windows-job',
-        supervisorPid: 456,
-      },
-      timeoutMs: 15_000,
-    },
-  ]);
-  assert.deepEqual(transitionOrder, ['daemon-shutdown-verified', 'daemon-policy-restored']);
-  assert.equal(adapter.snapshot().state, 'closed');
-});
-
 test('production complete exit delegates the exact lifecycle settlement to the SDK', async () => {
   const fake = createFakeRuntime();
   const calls: import('../kodax/runtime-host-adapter.js').RuntimeExitSettlementInput[] = [];
@@ -4136,7 +6088,6 @@ test('production complete exit delegates the exact lifecycle settlement to the S
     runtimeEventParser: testRuntimeEventParser,
     runtimeExitSettler: async (input) => {
       calls.push(input);
-      await input.runtime?.close();
       return {
         status: 'recovered',
         repairs: ['windows_process_tree', 'windows_sandbox_acl'],
@@ -4149,7 +6100,7 @@ test('production complete exit delegates the exact lifecycle settlement to the S
 
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.configHome, path.join(path.resolve('C:\\runtime-base'), '.kodax'));
-  assert.equal(calls[0]?.profile, 'coder');
+  assert.equal(calls[0] !== undefined && 'profile' in calls[0], false);
   assert.equal(calls[0]?.runtime, fake.runtime);
   assert.equal(fake.calls.daemonStops.length, 0);
   assert.equal(fake.calls.close, 1);
@@ -4171,8 +6122,7 @@ test('a settled exit does not re-await the SDK transport close singleflight', as
     runtimeFactory: async () => hungRuntime,
     identityStore: testIdentityStore,
     runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: async (input) => {
-      void input.runtime?.close();
+    runtimeExitSettler: async () => {
       return { status: 'clean', repairs: [] };
     },
   });
@@ -4324,6 +6274,36 @@ test('startup recovery leaves exact prepared-ticket management reconnect to the 
   assert.equal(settlementCalls[0]?.runtime, undefined);
 });
 
+test('startup recovery retries join a pending SDK verification instead of starting concurrent cleanup', async () => {
+  let calls = 0;
+  let complete!: (settlement: RuntimeExitSettlement) => void;
+  const verification = new Promise<RuntimeExitSettlement>((resolve) => {
+    complete = resolve;
+  });
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async () => Promise.reject(new Error('unexpected Space Runtime attach')),
+    runtimeExitSettler: async () => {
+      calls += 1;
+      return verification;
+    },
+  });
+
+  const first = adapter.resumePendingRuntimeExitSettlement();
+  const second = adapter.resumePendingRuntimeExitSettlement();
+  assert.equal(calls, 1);
+  complete({ status: 'recovered', repairs: [] });
+  assert.deepEqual(await Promise.all([first, second]), [
+    { status: 'recovered', repairs: [] },
+    { status: 'recovered', repairs: [] },
+  ]);
+  await adapter.resumePendingRuntimeExitSettlement();
+  assert.equal(calls, 2);
+});
+
 test('startup recovery returns the SDK-owned recovered settlement without a Space close', async () => {
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
@@ -4427,464 +6407,75 @@ test('post-mutation SDK settlement blockage preserves the live projection and re
   assert.equal(adapter.snapshot().state, 'ready');
 });
 
-test('complete exit fails closed and requires recovery when durable daemon cleanup fails', async () => {
+test('preserving a shared Host requests only personal client exit and keeps a blocked cause', async () => {
   const fake = createFakeRuntime();
-  let inlineOwnerCloses = 0;
-  let daemonRestores = 0;
-  let ownerReleased = false;
+  const shutdownIntents: (boolean | undefined)[] = [];
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: null,
-    daemonShutdownVerifier: async (input) => {
-      assert.equal(input.configHome, path.resolve('C:\\isolated-profile'));
-      assert.equal(input.profile, 'coder');
-      assert.equal(input.owner.pid, 123);
-      assert.equal(input.timeoutMs, 15_000);
+    runtimeExitSettler: async (input) => {
+      shutdownIntents.push(input.shutdownHost);
       return {
-        status: 'failed',
-        outcome: { error: 'managed child cleanup failed' },
+        status: 'blocked',
+        reason: 'cleanup_failed',
+        nextAction: 'relaunch-space',
+        message: 'Run run_1 did not stop.',
       };
     },
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_complete_exit_pid_timeout',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-08-03T00:00:01.000Z',
-        },
-        close: () => {
-          inlineOwnerCloses += 1;
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: ownerReleased ? 'daemon' : 'inline',
-          revision: ownerReleased ? 4 : 3,
-          updatedAt: '2026-08-03T00:00:02.000Z',
-        },
-        ownerStatus: ownerReleased ? 'unowned' : 'owned',
-        owner: ownerReleased
-          ? null
-          : {
-              runtimeId: 'rt_test',
-              pid: 123,
-              createdAt: '2026-08-03T00:00:00.000Z',
-              kind: 'daemon',
-            },
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        ownerReleased = true;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-08-03T00:00:02.000Z',
-        };
-      },
-    },
   });
-  const originalStop = fake.runtime.daemon.stopForInline.bind(fake.runtime.daemon);
-  fake.runtime.daemon.stopForInline = async (input) => {
-    const result = await originalStop(input);
-    ownerReleased = true;
-    return result;
-  };
 
   await adapter.initialize();
-  await assert.rejects(
-    adapter.stopDaemonForCompleteExit('space-complete-exit-cleanup-failed'),
-    (error: unknown) => {
-      assert.equal(isCoderOwnerRecoveryRestartRequired(error), true);
-      assert.match(
-        error instanceof Error ? error.message : String(error),
-        /shutdown was not authoritatively verified.*restart required/i,
-      );
-      return true;
-    },
-  );
-
-  assert.equal(fake.calls.close, 1);
-  assert.equal(daemonRestores, 1);
-  assert.equal(inlineOwnerCloses, 1);
-  assert.equal(adapter.snapshot().state, 'closed');
-});
-
-test('complete exit reacquires a fence after transient replacement-fence contention', async () => {
-  const fake = createFakeRuntime();
-  let ownerReleased = false;
-  let daemonPolicyRestored = false;
-  let inlineAcquisitions = 0;
-  let inlineOwnerCloses = 0;
-  let daemonRestores = 0;
-  let ownerStateReads = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: null,
-    idleDaemonStop: async () => {
-      throw new Error('ready Runtime complete-exit must not use the racy CLI stop path');
-    },
-    daemonProcessExitWaiter: async () => true,
-    ownerControl: {
-      acquireInline: async () => {
-        inlineAcquisitions += 1;
-        if (inlineAcquisitions === 1) {
-          throw new Error('Runtime owner transition is already in progress.');
-        }
-        return {
-          profile: 'coder',
-          ownerId: 'inline_complete_exit_retry',
-          ownerPolicy: {
-            mode: 'inline',
-            revision: 5,
-            updatedAt: '2026-08-03T00:00:03.000Z',
-          },
-          close: () => {
-            inlineOwnerCloses += 1;
-          },
-        };
-      },
-      getState: async () => {
-        ownerStateReads += 1;
-        return {
-          profile: 'coder',
-          policy: {
-            mode: daemonPolicyRestored ? 'daemon' : 'inline',
-            revision: daemonPolicyRestored ? 4 : 3,
-            updatedAt: '2026-08-03T00:00:02.000Z',
-          },
-          ownerStatus: ownerReleased ? ('unowned' as const) : ('owned' as const),
-          owner: ownerReleased
-            ? null
-            : {
-                runtimeId: 'rt_test',
-                pid: 123,
-                createdAt: '2026-08-03T00:00:00.000Z',
-                kind: 'daemon' as const,
-              },
-        };
-      },
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        daemonPolicyRestored = true;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-08-03T00:00:02.000Z',
-        };
-      },
-    },
+  assert.deepEqual(await adapter.stopSpaceOwnedRuntimeWorkForForcedExit({ preserveHost: true }), {
+    attempted: 0,
+    failed: 1,
+    message: 'Run run_1 did not stop.',
   });
-  const originalStop = fake.runtime.daemon.stopForInline.bind(fake.runtime.daemon);
-  fake.runtime.daemon.stopForInline = async (input) => {
-    const result = await originalStop(input);
-    ownerReleased = true;
-    return result;
-  };
-
-  await adapter.initialize();
-  await assert.doesNotReject(
-    adapter.stopDaemonForCompleteExit('space-complete-exit-fence-contention'),
-  );
-
-  assert.equal(inlineAcquisitions, 2);
-  assert.equal(daemonRestores, 2);
-  assert.equal(inlineOwnerCloses, 1);
-  assert.equal(
-    ownerStateReads,
-    3,
-    'the compensated path must verify state before reacquiring its fence and after restore',
-  );
-  assert.equal(adapter.snapshot().state, 'closed');
-  assert.deepEqual(fake.calls.daemonStops, [
-    {
-      expectedRuntimeId: 'rt_test',
-      expectedRevision: 7,
-      expectedOwnerPolicyRevision: 2,
-      operation: { operationId: 'space-complete-exit-fence-contention' },
-    },
-  ]);
+  assert.deepEqual(shutdownIntents, [false], 'peers keep the Host; do not ask it to stop');
 });
 
-test('complete exit fails closed when replacement-fence contention persists', async () => {
+test('forced exit uses SDK personal cleanup rather than inferred principal ownership', async () => {
   const fake = createFakeRuntime();
-  let ownerReleased = false;
-  let daemonPolicyRestored = false;
-  let inlineAcquisitions = 0;
-  let daemonRestores = 0;
-  let daemonExitWaited = false;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: null,
-    daemonProcessExitWaiter: async () => {
-      daemonExitWaited = true;
-      return true;
-    },
-    ownerControl: {
-      acquireInline: async () => {
-        inlineAcquisitions += 1;
-        throw new Error('Runtime owner transition is already in progress.');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: daemonPolicyRestored ? 'daemon' : 'inline',
-          revision: daemonPolicyRestored ? 4 : 3,
-          updatedAt: '2026-08-03T00:00:02.000Z',
-        },
-        ownerStatus: ownerReleased ? 'unowned' : 'owned',
-        owner: ownerReleased
-          ? null
-          : {
-              runtimeId: 'rt_test',
-              pid: 123,
-              createdAt: '2026-08-03T00:00:00.000Z',
-              kind: 'daemon',
-            },
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        daemonPolicyRestored = true;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-08-03T00:00:02.000Z',
-        };
-      },
-    },
-  });
-  const originalStop = fake.runtime.daemon.stopForInline.bind(fake.runtime.daemon);
-  fake.runtime.daemon.stopForInline = async (input) => {
-    const result = await originalStop(input);
-    ownerReleased = true;
-    return result;
-  };
-
-  await adapter.initialize();
-  await assert.rejects(
-    adapter.stopDaemonForCompleteExit('space-complete-exit-persistent-fence-contention'),
-    (error: unknown) => {
-      assert.equal(isCoderOwnerRecoveryRestartRequired(error), true);
-      assert.match(
-        error instanceof Error ? error.message : String(error),
-        /recovered owner state could not be verified/i,
-      );
-      return true;
-    },
-  );
-
-  assert.equal(inlineAcquisitions, 2);
-  assert.equal(daemonRestores, 2);
-  assert.equal(daemonExitWaited, false);
-  assert.equal(adapter.snapshot().state, 'closed');
-});
-
-test('complete exit preserves restart-required recovery when compensated fence retry cannot restore authority', async () => {
-  const fake = createFakeRuntime();
-  let ownerReleased = false;
-  let daemonPolicyRestored = false;
-  let inlineAcquisitions = 0;
-  let daemonEnableAttempts = 0;
-  let daemonExitWaited = false;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: null,
-    daemonProcessExitWaiter: async () => {
-      daemonExitWaited = true;
-      return true;
-    },
-    ownerControl: {
-      acquireInline: async () => {
-        inlineAcquisitions += 1;
-        throw new Error('inline owner fence unavailable');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: daemonPolicyRestored ? 'daemon' : 'inline',
-          revision: daemonPolicyRestored ? 4 : 3,
-          updatedAt: '2026-08-03T00:00:02.000Z',
-        },
-        ownerStatus: ownerReleased ? 'unowned' : 'owned',
-        owner: ownerReleased
-          ? null
-          : {
-              runtimeId: 'rt_test',
-              pid: 123,
-              createdAt: '2026-08-03T00:00:00.000Z',
-              kind: 'daemon',
-            },
-      }),
-      enableDaemon: async () => {
-        daemonEnableAttempts += 1;
-        if (daemonEnableAttempts > 1) throw new Error('daemon policy restore failed');
-        daemonPolicyRestored = true;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-08-03T00:00:02.000Z',
-        };
-      },
-    },
-  });
-  const originalStop = fake.runtime.daemon.stopForInline.bind(fake.runtime.daemon);
-  fake.runtime.daemon.stopForInline = async (input) => {
-    const result = await originalStop(input);
-    ownerReleased = true;
-    return result;
-  };
-
-  await adapter.initialize();
-  await assert.rejects(
-    adapter.stopDaemonForCompleteExit('space-complete-exit-retry-recovery'),
-    (error: unknown) => {
-      assert.equal(isCoderOwnerRecoveryRestartRequired(error), true);
-      assert.match(
-        error instanceof Error ? error.message : String(error),
-        /recovered owner state could not be verified/i,
-      );
-      return true;
-    },
-  );
-
-  assert.equal(inlineAcquisitions, 3);
-  assert.equal(daemonEnableAttempts, 2);
-  assert.equal(daemonExitWaited, false);
-  assert.equal(adapter.snapshot().state, 'failed');
-});
-
-test('forced exit preserves other-client Runtime work in the same Session', async () => {
-  const fake = createFakeRuntime();
-  const interrupted: Array<{ sessionId: string; actorPath: string; reason?: string }> = [];
-  fake.runtime.status.preflight = async () =>
-    ({
+  let requests = 0;
+  assert.ok(fake.runtime.lifecycle);
+  fake.runtime.lifecycle.requestExit = async (input) => {
+    requests += 1;
+    assert.equal(input.shutdownHost, true, 'forced exit still stops an idle Host');
+    return {
+      requestId: input.requestId,
+      clientId: 'opaque-sdk-client',
       runtimeId: 'rt_test',
-      clientCount: 2,
-      activeRuns: [
-        {
-          runId: 'run_owned',
-          sessionId: 's_shared',
-          phase: 'running',
-          origin: { principalId: 'space_instance_stable' },
-        },
-        {
-          runId: 'run_other',
-          sessionId: 's_shared',
-          phase: 'running',
-          origin: { principalId: 'cli_instance' },
-        },
-      ],
-      queuedRuns: [
-        {
-          runId: 'run_owned_queued',
-          sessionId: 's_shared',
-          phase: 'queued',
-          origin: { principalId: 'space_instance_stable' },
-        },
-      ],
-      activeWorkflows: [
-        { runId: 'workflow_owned', workflow: 'review', status: 'running' },
-        { runId: 'workflow_other', workflow: 'review', status: 'running' },
-      ],
-      activeAgentTurns: [
-        {
-          sessionId: 's_shared',
-          actorPath: '/root/reviewer',
-          turnId: 'turn_owned',
-          kind: 'native',
-        },
-        {
-          sessionId: 's_shared',
-          actorPath: '/root/cli-reviewer',
-          turnId: 'turn_other',
-          kind: 'native',
-        },
-      ],
-      activeAgentTasks: [],
-      pendingPermissions: [],
-      pendingUserInputs: [],
-      blockers: ['connected_clients', 'active_runs', 'active_workflows', 'active_agent_turns'],
-      canStop: false,
-    }) as never;
-  fake.runtime.workflows.get = async (runId: string) =>
-    ({
-      runId,
-      workflowName: 'review',
-      status: 'running',
-      startedAt: '2026-07-12T00:00:00.000Z',
-      updatedAt: '2026-07-12T00:00:01.000Z',
-      sourceRunId: runId === 'workflow_owned' ? 'run_owned' : 'run_other',
-      hostMetadata: {
-        sessionId: 's_shared',
-        surface: 'code',
+      accepted: true,
+      requestedAt: '2026-10-11T00:00:00Z',
+      updatedAt: '2026-10-11T00:00:00Z',
+      cleanup: {
+        state: 'succeeded',
+        runIds: ['own-root'],
+        actorTurns: [{ sessionId: 's_shared', actorPath: '/root/own', turnId: 'turn' }],
+        operationIds: ['own-compaction'],
+        withdrawnInputs: [{ sessionId: 's_shared', inputId: 'own-queued' }],
+        issues: [],
       },
-      items: [],
-      counts: {
-        pending: 0,
-        running: 0,
-        completed: 0,
-        failed: 0,
-        cancelled: 0,
-        skipped: 0,
-      },
-      progress: {
-        spawnedAgents: 0,
-        finishedAgents: 0,
-        activeAgents: 0,
-        failedAgents: 0,
-        stoppedAgents: 0,
-      },
-    }) as never;
-  Object.assign(fake.runtime.agents as unknown as Record<string, unknown>, {
-    interrupt: async (sessionId: string, actorPath: string, reason?: string) => {
-      interrupted.push({ sessionId, actorPath, ...(reason ? { reason } : {}) });
-    },
-  });
+      host: { requested: true, state: 'protected', owner: { runtimeId: 'rt_test', pid: 123 } },
+    };
+  };
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
+    profileRoot: path.resolve('C:\\isolated-profile'),
   });
-
   await adapter.initialize();
-  (
-    adapter as unknown as {
-      spaceOwnedAgentTurns: Set<string>;
-    }
-  ).spaceOwnedAgentTurns.add('s_shared\u0000/root/reviewer\u0000turn_owned');
-  const result = await adapter.stopSpaceOwnedRuntimeWorkForForcedExit();
-
-  assert.equal(result.attempted, 4);
-  assert.equal(result.failed, 0);
-  assert.deepEqual(fake.calls.aborted, ['run_owned', 'run_owned_queued']);
-  assert.deepEqual(fake.calls.workflowControls, [{ action: 'stop', runId: 'workflow_owned' }]);
-  assert.deepEqual(interrupted, [
-    {
-      sessionId: 's_shared',
-      actorPath: '/root/reviewer',
-      reason: 'KodaX Space force close',
-    },
-  ]);
-  await adapter.close();
+  assert.deepEqual(await adapter.stopSpaceOwnedRuntimeWorkForForcedExit(), {
+    attempted: 4,
+    failed: 0,
+  });
+  assert.equal(requests, 1);
+  assert.deepEqual(fake.calls.aborted, []);
+  assert.deepEqual(fake.calls.workflowControls, []);
+  await adapter.stopDaemonForCompleteExit();
+  assert.equal(requests, 1, 'forced and normal exit share one SDK receipt');
 });
 
 test('Space-started Runtime Agent turns are registered for forced-exit cancellation', async () => {
@@ -4964,342 +6555,9 @@ test('Space-started Runtime Agent turns are registered for forced-exit cancellat
   });
   const result = await adapter.stopSpaceOwnedRuntimeWorkForForcedExit();
 
-  assert.deepEqual(result, { attempted: 1, failed: 0 });
-  assert.deepEqual(interrupted, ['/external/reviewer']);
+  assert.deepEqual(result, { attempted: 0, failed: 0 });
+  assert.deepEqual(interrupted, [], 'client cleanup is selected by SDK lifecycle');
   await adapter.close();
-});
-
-test('complete exit verifies owner release when daemon transport closes before the rollback reply', async () => {
-  const fake = createFakeRuntime();
-  let inlineOwnerCloses = 0;
-  let daemonRestores = 0;
-  let ownerReleased = false;
-  let daemonPolicyRestored = false;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: null,
-    idleDaemonStop: async () => {
-      throw new Error('ready Runtime complete-exit must not use the racy CLI stop path');
-    },
-    daemonProcessExitWaiter: async () => true,
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_after_lost_reply',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-31T00:00:01.000Z',
-        },
-        close: () => {
-          inlineOwnerCloses += 1;
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: daemonPolicyRestored ? 'daemon' : ownerReleased ? 'inline' : 'daemon',
-          revision: daemonPolicyRestored ? 4 : ownerReleased ? 3 : 2,
-          updatedAt: '2026-07-31T00:00:02.000Z',
-        },
-        ownerStatus: ownerReleased ? 'unowned' : 'owned',
-        owner: ownerReleased
-          ? null
-          : {
-              runtimeId: 'rt_test',
-              pid: 123,
-              createdAt: '2026-07-31T00:00:00.000Z',
-              kind: 'daemon',
-            },
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        daemonPolicyRestored = true;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-07-31T00:00:02.000Z',
-        };
-      },
-    },
-  });
-  fake.runtime.daemon.stopForInline = async (input) => {
-    fake.calls.daemonStops.push(input);
-    ownerReleased = true;
-    throw new Error('Runtime daemon transport closed.');
-  };
-
-  await adapter.initialize();
-  await adapter.stopDaemonForCompleteExit('space-complete-exit-lost-reply');
-
-  assert.deepEqual(fake.calls.daemonStops, [
-    {
-      expectedRuntimeId: 'rt_test',
-      expectedRevision: 7,
-      expectedOwnerPolicyRevision: 2,
-      operation: { operationId: 'space-complete-exit-lost-reply' },
-    },
-  ]);
-  assert.equal(fake.calls.close, 1);
-  assert.equal(daemonRestores, 1);
-  assert.equal(inlineOwnerCloses, 1);
-  assert.equal(adapter.snapshot().state, 'closed');
-});
-
-test('complete exit stays fail-closed when a lost rollback reply cannot prove owner release', async () => {
-  const fake = createFakeRuntime();
-  let inlineAcquisitions = 0;
-  let daemonRestores = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: null,
-    ownerControl: {
-      acquireInline: async () => {
-        inlineAcquisitions += 1;
-        throw new Error('a different owner must not be replaced');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-31T00:00:01.000Z',
-        },
-        ownerStatus: 'owned',
-        owner: {
-          runtimeId: 'rt_different_owner',
-          pid: 456,
-          createdAt: '2026-07-31T00:00:01.000Z',
-          kind: 'daemon',
-        },
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-07-31T00:00:02.000Z',
-        };
-      },
-    },
-  });
-  fake.runtime.daemon.stopForInline = async (input) => {
-    fake.calls.daemonStops.push(input);
-    throw new Error('Runtime daemon transport closed.');
-  };
-
-  await adapter.initialize();
-  await assert.rejects(
-    adapter.stopDaemonForCompleteExit('space-complete-exit-unverified-owner'),
-    /owner release could not be verified/i,
-  );
-
-  assert.equal(fake.calls.close, 1);
-  assert.equal(inlineAcquisitions, 0);
-  assert.equal(daemonRestores, 1);
-});
-
-test('complete exit preserves restart-required recovery after a lost rollback reply', async () => {
-  const fake = createFakeRuntime();
-  let inlineAcquisitions = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    runtimeExitSettler: null,
-    ownerControl: {
-      acquireInline: async () => {
-        inlineAcquisitions += 1;
-        throw new Error('inline owner fence unavailable');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-31T00:00:01.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
-        throw new Error('daemon policy restore failed');
-      },
-    },
-  });
-  fake.runtime.daemon.stopForInline = async (input) => {
-    fake.calls.daemonStops.push(input);
-    throw new Error('Runtime daemon transport closed.');
-  };
-
-  await adapter.initialize();
-  await assert.rejects(
-    adapter.stopDaemonForCompleteExit('space-complete-exit-restart-required'),
-    (error: unknown) => {
-      assert.equal(isCoderOwnerRecoveryRestartRequired(error), true);
-      assert.match(
-        error instanceof Error ? error.message : String(error),
-        /owner release could not be verified/i,
-      );
-      return true;
-    },
-  );
-
-  assert.equal(fake.calls.close, 1);
-  assert.equal(inlineAcquisitions, 2);
-  assert.equal(adapter.snapshot().state, 'failed');
-});
-
-test('complete exit treats CLI missing as confirmation only when owner state is unowned', async () => {
-  for (const ownerStatus of ['unowned', 'owned'] as const) {
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:\\isolated-profile'),
-      runtimeExitSettler: null,
-      idleDaemonStop: async () => ({ stopped: false, reason: 'missing' }),
-      ownerControl: {
-        acquireInline: async () => {
-          throw new Error('not used');
-        },
-        getState: async () => ({
-          profile: 'coder',
-          policy: {
-            mode: 'daemon',
-            revision: 4,
-            updatedAt: '2026-07-12T00:00:02.000Z',
-          },
-          ownerStatus,
-          owner:
-            ownerStatus === 'unowned'
-              ? null
-              : {
-                  runtimeId: 'rt_still_owned',
-                  pid: 123,
-                  createdAt: '2026-07-12T00:00:00.000Z',
-                  kind: 'daemon' as const,
-                },
-        }),
-        enableDaemon: async () => ({
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-07-12T00:00:02.000Z',
-        }),
-      },
-    });
-
-    if (ownerStatus === 'unowned') {
-      await assert.doesNotReject(adapter.stopDaemonForCompleteExit());
-    } else {
-      await assert.rejects(adapter.stopDaemonForCompleteExit(), (error: unknown) =>
-        isCoderOwnerRecoveryRestartRequired(error),
-      );
-    }
-  }
-});
-
-test('complete exit verifies the exact idle daemon owner before accepting CLI shutdown', async () => {
-  const observedOwner = {
-    runtimeId: 'rt_idle_contained',
-    pid: 321,
-    createdAt: '2026-08-06T00:00:00.000Z',
-    kind: 'daemon' as const,
-    processContainment: 'windows-job' as const,
-    supervisorPid: 654,
-  };
-  let ownerReads = 0;
-  let verificationOwner: typeof observedOwner | undefined;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeExitSettler: null,
-    idleDaemonStop: async () => ({ stopped: true }),
-    daemonShutdownVerifier: async (input) => {
-      verificationOwner = input.owner as typeof observedOwner;
-      return { status: 'succeeded' };
-    },
-    ownerControl: {
-      acquireInline: async () => {
-        throw new Error('not used');
-      },
-      getState: async () => {
-        ownerReads += 1;
-        return ownerReads === 1
-          ? {
-              profile: 'coder',
-              policy: {
-                mode: 'daemon' as const,
-                revision: 4,
-                updatedAt: '2026-08-06T00:00:00.000Z',
-              },
-              ownerStatus: 'owned' as const,
-              owner: observedOwner,
-            }
-          : {
-              profile: 'coder',
-              policy: {
-                mode: 'daemon' as const,
-                revision: 5,
-                updatedAt: '2026-08-06T00:00:01.000Z',
-              },
-              ownerStatus: 'unowned' as const,
-              owner: null,
-            };
-      },
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 5,
-        updatedAt: '2026-08-06T00:00:01.000Z',
-      }),
-    },
-  });
-
-  await adapter.stopDaemonForCompleteExit();
-
-  assert.deepEqual(verificationOwner, observedOwner);
-  assert.ok(ownerReads >= 3);
-});
-
-test('complete exit rejects an idle CLI success without a captured daemon owner', async () => {
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeExitSettler: null,
-    idleDaemonStop: async () => ({ stopped: true }),
-    ownerControl: {
-      acquireInline: async () => {
-        throw new Error('not used');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-08-06T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 4,
-        updatedAt: '2026-08-06T00:00:00.000Z',
-      }),
-    },
-  });
-
-  await assert.rejects(adapter.stopDaemonForCompleteExit(), (error: unknown) =>
-    isCoderOwnerRecoveryRestartRequired(error),
-  );
 });
 
 test('complete exit rejects an idle legacy daemon without verified containment', async () => {
@@ -5315,10 +6573,11 @@ test('complete exit rejects an idle legacy daemon without verified containment',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeExitSettler: null,
     idleDaemonStop: async () => ({ stopped: true }),
-    daemonShutdownVerifier: async () => ({
-      status: 'unverified',
-      reason: 'containment_unavailable',
-    }),
+    identityStore: testIdentityStore,
+    runtimeFactory: async (options) => {
+      assert.equal(options.autoStart, false, 'exit cannot start a replacement Host');
+      throw new Error('Old owner has no public lifecycle contract.');
+    },
     ownerControl: {
       acquireInline: async () => {
         throw new Error('not used');
@@ -5353,23 +6612,6 @@ test('complete exit rejects an idle legacy daemon without verified containment',
         updatedAt: '2026-08-06T00:00:01.000Z',
       }),
     },
-  });
-
-  await assert.rejects(adapter.stopDaemonForCompleteExit(), (error: unknown) =>
-    isCoderOwnerRecoveryRestartRequired(error),
-  );
-});
-
-test('ambiguous idle daemon stop requires process recovery', async () => {
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeExitSettler: null,
-    idleDaemonStop: async () => ({
-      stopped: false,
-      reason: 'command_failed',
-      message: 'daemon stop outcome is ambiguous',
-    }),
   });
 
   await assert.rejects(adapter.stopDaemonForCompleteExit(), (error: unknown) =>
@@ -5597,6 +6839,43 @@ test('supported session operations use the Runtime facade', async () => {
   assert.deepEqual(fake.calls.rewound, [{ sessionId: 's_1', selector: 'entry_0' }]);
 });
 
+test('a lost fork acknowledgement looks up the reserved child without replaying the write', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('source');
+  let writes = 0;
+  let childId: string | undefined;
+  Object.assign(fake.runtime.sessions, {
+    fork: async (input: { newSessionId: string }) => {
+      writes++;
+      childId = input.newSessionId;
+      fake.sessions.add(input.newSessionId);
+      throw Object.assign(new Error('Lost response'), {
+        code: 'protocol_closed',
+        connectionId: 'test-connection',
+        reconnectable: true,
+      });
+    },
+  });
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  try {
+    const child = await adapter.forkSession({
+      sessionId: 'source',
+      historyBoundary: { entryId: 'target', sourceRevision: 'r' },
+    });
+    assert.ok(childId);
+    assert.equal(child?.id, childId);
+    assert.equal(writes, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test('Coder session listing excludes every Partner ownership marker', async () => {
   const fake = createFakeRuntime();
   const filters: unknown[] = [];
@@ -5625,7 +6904,7 @@ test('Coder session listing excludes every Partner ownership marker', async () =
     ['s_code'],
   );
   assert.deepEqual(filters, [{}]);
-  await assert.rejects(adapter.listSessions({ surface: 'partner' }), /Partner sessions.*Coder/i);
+  assert.equal((await adapter.listSessions({ surface: 'partner' })).length, 4);
 });
 
 test('oversized daemon transcripts are rebuilt from bounded pages and entry chunks', async () => {
@@ -6339,7 +7618,7 @@ test('a Runtime event replaces an older in-flight transcript boundary for later 
       ...observation,
       snapshot: {
         ...observation.snapshot,
-        cursor: testRuntimeCursor('s_crossed_boundary', 10),
+        seq: 10,
         transcriptRevision: 'rev_stale',
         session: { id: 's_crossed_boundary', title: 'Crossed boundary', surface: 'code' },
         transcript: {
@@ -6479,7 +7758,7 @@ test('fresh observation transcript seeds history paging without duplicate Sessio
       ...observation,
       snapshot: {
         ...observation.snapshot,
-        cursor: testRuntimeCursor('s_snapshot', 10),
+        seq: 10,
         transcriptRevision: 'rev_snapshot',
         session: { id: 's_snapshot', title: 'Snapshot title', surface: 'code' },
         transcript: {
@@ -6787,6 +8066,10 @@ test('committed root compaction projects its persisted boundary once and filters
 test('committed compaction without a physical entry ID stays provisional and performs no transcript scan', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
+  fake.runtime.sessions.observeView = viewReader(
+    [{ id: 'sdk-output', type: 'assistant', text: 'still streaming' }],
+    's_1',
+  ).observeView;
   let pageReads = 0;
   Object.assign(fake.runtime.sessions, {
     transcriptPage: async () => {
@@ -6848,11 +8131,7 @@ test('committed compaction without a physical entry ID stays provisional and per
   } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
 
   await waitForTest(() =>
-    pushed.some(
-      ({ payload }) =>
-        (payload as { kind?: unknown; text?: unknown }).kind === 'text_delta' &&
-        (payload as { text?: unknown }).text === 'still streaming',
-    ),
+    pushed.some(({ payload }) => (payload as { kind?: unknown }).kind === 'lineage_notice'),
   );
   const transcriptEvents = pushed
     .map(
@@ -6867,7 +8146,7 @@ test('committed compaction without a physical entry ID stays provisional and per
     .filter(({ kind }) => kind === 'lineage_notice' || kind === 'text_delta');
   assert.deepEqual(
     transcriptEvents.map(({ kind }) => kind),
-    ['lineage_notice', 'text_delta'],
+    ['lineage_notice'],
   );
   assert.equal(transcriptEvents[0]?.entryId, undefined);
   assert.deepEqual(transcriptEvents[0], {
@@ -6883,12 +8162,17 @@ test('committed compaction without a physical entry ID stays provisional and per
     sentAt: Date.parse('2026-07-29T07:06:50.321Z'),
   });
   assert.equal(pageReads, 0);
+  assert.equal((await adapter.readSessionProductView('s_1')).items[0]?.text, 'still streaming');
   await adapter.close();
 });
 
 test('committed compaction stays visible and does not block later output when paging fails', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
+  fake.runtime.sessions.observeView = viewReader(
+    [{ id: 'sdk-output', type: 'assistant', text: 'still streaming' }],
+    's_1',
+  ).observeView;
   let pageReads = 0;
   Object.assign(fake.runtime.sessions, {
     transcriptPage: async () => {
@@ -6951,11 +8235,7 @@ test('committed compaction stays visible and does not block later output when pa
   } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
 
   await waitForTest(() =>
-    pushed.some(
-      ({ payload }) =>
-        (payload as { kind?: unknown; text?: unknown }).kind === 'text_delta' &&
-        (payload as { text?: unknown }).text === 'still streaming',
-    ),
+    pushed.some(({ payload }) => (payload as { kind?: unknown }).kind === 'lineage_notice'),
   );
   await waitForTest(() => pageReads >= 3);
   const transcriptEvents = pushed
@@ -6963,10 +8243,11 @@ test('committed compaction stays visible and does not block later output when pa
     .filter(({ kind }) => kind === 'lineage_notice' || kind === 'text_delta');
   assert.deepEqual(
     transcriptEvents.map(({ kind }) => kind),
-    ['lineage_notice', 'text_delta'],
+    ['lineage_notice'],
   );
   assert.equal(transcriptEvents[0]?.entryId, undefined);
   assert.equal(pageReads, 3);
+  assert.equal((await adapter.readSessionProductView('s_1')).items[0]?.text, 'still streaming');
   await adapter.close();
 });
 
@@ -7028,6 +8309,7 @@ test('new Coder Sessions use daemon allocation without a historical ID lookup', 
         gitRoot: 'C:\\repo',
         surface: 'space-desktop',
         tag: ephemeral ? 'space-ephemeral' : 'code',
+        ...(!ephemeral ? { draft: true } : {}),
       });
     }
     for (const sessionId of fake.sessions) {
@@ -7044,7 +8326,7 @@ test('new Coder Sessions use daemon allocation without a historical ID lookup', 
     }
     await assert.rejects(
       adapter.createSession({ projectRoot: 'C:\\repo', surface: 'partner', ephemeral: false }),
-      /Partner.*inline/i,
+      /Partner.*upgraded shared Host/i,
     );
     assert.equal(fake.calls.created.length, 2);
   } finally {
@@ -7079,7 +8361,7 @@ test('daemon allocated Session identity is checked before Space adopts its ID', 
     });
     await assert.rejects(
       adapter.createSession({ projectRoot: 'C:\\repo', surface: 'code', ephemeral: false }),
-      /Partner.*inline/,
+      /surface.*trusted Space identity/,
     );
   } finally {
     await adapter.close();
@@ -7110,7 +8392,7 @@ test('daemon allocated Sessions still reject a persisted Partner retag before fi
         surface: 'code',
         ephemeral: false,
       }),
-      /inline Partner surface/,
+      /surface.*trusted Space identity/,
     );
     assert.deepEqual(fake.calls.loaded, []);
   } finally {
@@ -7118,7 +8400,7 @@ test('daemon allocated Sessions still reject a persisted Partner retag before fi
   }
 });
 
-test('ensureSession accepts Coder only and rejects Partner before daemon access', async () => {
+test('ensureSession gates Partner on actual Host capabilities before daemon access', async () => {
   installPersistedSessionLookup();
   const fake = createFakeRuntime();
   fake.sessions.add('s_existing');
@@ -7142,7 +8424,7 @@ test('ensureSession accepts Coder only and rejects Partner before daemon access'
       surface: 'partner',
       ephemeral: false,
     }),
-    /Partner.*inline/i,
+    /Partner.*upgraded shared Host/i,
   );
   await adapter.ensureSession({
     sessionId: 's_new',
@@ -7284,7 +8566,7 @@ test('ensureSession rejects a persisted tag-only Partner before daemon reuse', a
     (error: unknown) =>
       error instanceof Error &&
       (error as Error & { code?: string }).code === 'session_identity_conflict' &&
-      /inline Partner surface/i.test(error.message),
+      /surface.*trusted Space identity/i.test(error.message),
   );
   assert.deepEqual(fake.calls.loaded, []);
 });
@@ -7320,7 +8602,7 @@ test('Coder operations reject a persisted tag-only Partner without an expected p
     (error: unknown) =>
       error instanceof Error &&
       (error as Error & { code?: string }).code === 'session_identity_conflict' &&
-      /inline Partner surface/i.test(error.message),
+      /surface.*trusted Space identity/i.test(error.message),
   );
   assert.deepEqual(fake.calls.loaded, []);
   assert.deepEqual(fake.calls.compacted, []);
@@ -7645,9 +8927,9 @@ test('history and live recovery do not wait for daemon management inspection', a
   });
 
   await adapter.initialize();
-  fake.runtime.daemon.inspect = () => {
-    fake.calls.daemonInspections += 1;
-    return new Promise<RuntimeDaemonManagementState>(() => undefined);
+  fake.runtime.daemon.integrations = () => {
+    fake.calls.integrationReads += 1;
+    return new Promise<RuntimeIntegrationHealth>(() => undefined);
   };
   const privateAdapter = adapter as unknown as {
     pollIntegrationHealth(runtime: KodaXDaemonRuntime): Promise<void>;
@@ -7669,9 +8951,9 @@ test('history and live recovery do not wait for daemon management inspection', a
 
   assert.equal(recovered.length, sessionIds.length * 2);
   assert.equal(
-    fake.calls.daemonInspections,
+    fake.calls.integrationReads,
     1,
-    'the blocked management lane remains single-flight',
+    'the blocked integration-health lane remains single-flight',
   );
   await adapter.close();
 });
@@ -7975,7 +9257,7 @@ test('a Runtime profile read refreshes status instead of returning a stale main 
   await adapter.close();
 });
 
-test('out-of-page active profile rows require persisted Coder identity proof', async () => {
+test('out-of-page active profile rows preserve persisted surface identity for both products', async () => {
   const records = new Map<string, Readonly<Record<string, unknown>>>([
     ['s_out_of_page_coder', { title: '', messages: [], gitRoot: 'C:\\repo', tag: 'code' }],
     ['s_out_of_page_partner', { title: '', messages: [], gitRoot: 'C:\\repo', tag: 'partner' }],
@@ -8029,7 +9311,7 @@ test('out-of-page active profile rows require persisted Coder identity proof', a
   await adapter.initialize();
   assert.deepEqual(
     (await adapter.readRuntimeProfileSnapshot()).sessions.map((session) => session.sessionId),
-    ['s_out_of_page_coder'],
+    ['s_out_of_page_coder', 's_out_of_page_partner'],
   );
   assert.equal(
     persistedReads,
@@ -8723,6 +10005,80 @@ test('managed run tracking aborts the active Runtime run and close is idempotent
   assert.deepEqual(fake.calls.hostToolRevokes, []);
 });
 
+test('confirmed Session Stop releases only its bound Run before the result stream settles', async (t) => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_1');
+  fake.runtime.sessions.cancel = async (input) => ({
+    ...input,
+    frontier: 1,
+    receipts: [
+      {
+        runId: input.expectedRunId,
+        sessionId: 's_1',
+        accepted: true,
+        state: 'confirmed',
+        outcome: 'interrupted',
+        phase: 'interrupted',
+        revision: 1,
+      },
+    ],
+  });
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  t.after(() => adapter.close());
+  const first = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'first' });
+  await adapter.cancelSessionRuns('s_1', first.runId);
+  assert.equal(adapter.activeRunId('s_1'), undefined);
+  const next = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'next' });
+  await adapter.cancelSessionRuns('s_1', first.runId);
+  assert.equal(adapter.activeRunId('s_1'), next.runId);
+  await fake.runtime.runs.abort(first.runId);
+  await first.result;
+  assert.equal(adapter.activeRunId('s_1'), next.runId);
+});
+
+test('unconfirmed or nonterminal Session Stop keeps the bound Run admission hint', async (t) => {
+  for (const [state, phase] of [
+    ['unknown', 'running'],
+    ['unknown', 'cancelled'],
+    ['confirmed', 'running'],
+  ] as const) {
+    const fake = createFakeRuntime();
+    fake.sessions.add('s_1');
+    fake.runtime.sessions.cancel = async (input) => ({
+      ...input,
+      frontier: 1,
+      receipts: [
+        {
+          runId: input.expectedRunId,
+          sessionId: 's_1',
+          accepted: true,
+          state,
+          outcome: 'unknown',
+          phase,
+          revision: 1,
+        },
+      ],
+    });
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:\\isolated-profile'),
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+    });
+    t.after(() => adapter.close());
+    const first = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'first' });
+    await adapter.cancelSessionRuns('s_1', first.runId);
+    assert.equal(adapter.activeRunId('s_1'), first.runId, `${state}/${phase}`);
+  }
+});
+
 test('same-session starts are delegated to daemon ordering instead of rejected locally', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
@@ -8813,7 +10169,7 @@ test('initialization accepts any Runtime identity version that negotiates requir
   await adapter.close();
 });
 
-test('initialization requires the dedicated orphan-exit capability instead of a version proxy', async () => {
+test('Space reuses a retained Host without imposing interactive idle exit on it', async () => {
   const fake = createFakeRuntime();
   delete (fake.runtime.capabilities as Record<string, unknown>).daemonOrphanExit;
   const adapter = new RuntimeHostAdapter({
@@ -8823,8 +10179,13 @@ test('initialization requires the dedicated orphan-exit capability instead of a 
     identityStore: testIdentityStore,
   });
 
-  await assert.rejects(adapter.initialize(), /daemonOrphanExit v1/i);
-  assert.equal(adapter.snapshot().state, 'failed');
+  try {
+    await adapter.initialize();
+    assert.equal(adapter.snapshot().state, 'ready');
+    assert.equal(fake.calls.close, 0);
+  } finally {
+    await adapter.close();
+  }
   assert.equal(fake.calls.close, 1);
 });
 
@@ -8935,9 +10296,9 @@ test('initialization requires source-side Runtime event coalescing', async () =>
   assert.equal(fake.calls.close, 1);
 });
 
-test('initialization requires Session-scoped Runtime event journals', async () => {
+test('initialization requires trusted Main execution authorization', async () => {
   const fake = createFakeRuntime();
-  delete (fake.runtime.capabilities as Record<string, unknown>).sessionEventJournal;
+  delete (fake.runtime.capabilities as Record<string, unknown>).productExecutionAuthorization;
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
@@ -8945,7 +10306,7 @@ test('initialization requires Session-scoped Runtime event journals', async () =
     identityStore: testIdentityStore,
   });
 
-  await assert.rejects(adapter.initialize(), /sessionEventJournal v1/i);
+  await assert.rejects(adapter.initialize(), /productExecutionAuthorization v2/i);
   assert.equal(adapter.snapshot().state, 'failed');
   assert.equal(fake.calls.close, 1);
 });
@@ -9462,12 +10823,12 @@ test('manual Runtime compaction binds and revokes an operation-scoped credential
     mode: 'scoped',
     providers: ['anthropic'],
   });
-  assert.match(compactInput.operation?.operationId ?? '', /^space-compact-/);
+  assert.equal(compactInput.operation, undefined, 'Host selects the operation identity');
   assert.equal(credentialReads, 0, 'no-op Runtime setup must not preload a keychain secret');
 
   const broker = fake.calls.scopedCredentialBrokers[0];
   assert.ok(broker);
-  const operationId = compactInput.operation?.operationId ?? '';
+  const operationId = 'host-selected-compaction';
   const validRequest = {
     requestId: 'credential_request_1',
     leaseId: 'scoped_credential_1',
@@ -9532,23 +10893,16 @@ test('Space-started runs receive scoped credential and host-tool leases', async 
     sessionId: 's_1',
     prompt: 'hello',
     options: { provider: 'anthropic' },
-    operation: { journalEpoch: 'journal_start_1', expectedRevision: 4 },
   });
   assert.deepEqual(fake.calls.loaded, []);
-  const started = fake.calls.started[0] as {
-    credential?: { leaseId: string; mode: string; providers: readonly string[] };
-    hostTools?: { leaseId: string };
-    operation?: { operationId?: string; journalEpoch?: string; expectedRevision?: number };
-  };
-  assert.deepEqual(started.credential, {
+  const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
+  assert.deepEqual(started.authorization?.credential, {
     leaseId: 'scoped_credential_1',
     mode: 'scoped',
     providers: ['anthropic', 'openai'],
   });
-  assert.deepEqual(started.hostTools, { leaseId: 'tools_1' });
-  assert.match(started.operation?.operationId ?? '', /^space-run-/);
-  assert.equal(started.operation?.journalEpoch, 'journal_start_1');
-  assert.equal(started.operation?.expectedRevision, 4);
+  assert.deepEqual(started.authorization?.hostTools, { leaseId: 'tools_1' });
+  assert.match(started.inputId ?? '', /^space-input-/);
   const registration = fake.calls.hostToolRegistrations[0] as {
     descriptors: readonly { name: string }[];
   };
@@ -9564,14 +10918,13 @@ test('Space-started runs receive scoped credential and host-tool leases', async 
     target: {
       kind: 'run' as const,
       runId: handle.runId,
-      operationId: started.operation?.operationId,
     },
     purpose: 'primary' as const,
   };
   assert.equal(await broker({ ...validRequest, sessionId: 'wrong' }), undefined);
   assert.equal(
     await broker({ ...validRequest, target: { kind: 'run', runId: 'other_run' } }),
-    undefined,
+    'anthropic-secret-from-keychain',
   );
   assert.equal(
     await broker({ ...validRequest, purpose: 'compaction' }),
@@ -9594,9 +10947,9 @@ test('Space-started runs receive scoped credential and host-tool leases', async 
   assert.equal(
     await broker({
       ...validRequest,
-      target: { ...validRequest.target, operationId: 'space-run-other' },
+      target: { ...validRequest.target, runId: 'other_run' },
     }),
-    undefined,
+    'anthropic-secret-from-keychain',
   );
   assert.equal(await broker(validRequest), 'anthropic-secret-from-keychain');
   assert.equal(
@@ -9621,7 +10974,12 @@ test('Space-started runs receive scoped credential and host-tool leases', async 
     phase: 'completed',
   });
   await handle.result;
-  assert.deepEqual(fake.calls.credentialRevokes, ['scoped_credential_1']);
+  assert.deepEqual(
+    fake.calls.credentialRevokes,
+    [],
+    'shared Session grant remains for accepted queued inputs',
+  );
+  await adapter.close();
 });
 
 function testRuntimeDaemonDisconnectError(reconnectable = true): Error & {
@@ -9711,6 +11069,126 @@ test('an admitted Run resumes by the same runId after reconnect without replayin
   await adapter.close();
 });
 
+test('a finished Run whose result frame was too large settles from its status instead of awaiting again', async () => {
+  // The daemon keeps the oversized result in memory; awaiting it again kills every reconnect.
+  const first = createFakeRuntime('rt_oversize_result_first');
+  const replacement = createFakeRuntime('rt_oversize_result_second');
+  const sessionId = 's_oversize_result';
+  first.sessions.add(sessionId);
+  replacement.sessions.add(sessionId);
+  let factoryCalls = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : replacement.runtime),
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    credentialResolver: async () => 'test-credential',
+  });
+  const handle = await adapter.startManagedRun({ sessionId, prompt: 'build the deck' });
+  const terminal = {
+    revision: 1,
+    kind: 'completed',
+    code: 'completed',
+    effectOutcome: 'known',
+  } as const;
+  replacement.runtime.runs.get = async (runId) => ({
+    runId,
+    sessionId,
+    phase: 'completed',
+    startedAt: '2026-11-28T12:00:00.000Z',
+    endedAt: '2026-11-28T12:33:06.000Z',
+    provider: 'anthropic',
+    terminal,
+  });
+  replacement.runtime.runs.await = async (runId) => {
+    replacement.calls.runAwaits.push(runId);
+    throw oversizeFrameError();
+  };
+  try {
+    first.disconnect(true);
+    first.pending.get(handle.runId)?.reject(oversizeFrameError());
+    assert.deepEqual(await handle.result, {
+      runId: handle.runId,
+      sessionId,
+      phase: 'completed',
+      terminal,
+    });
+    assert.deepEqual(replacement.calls.runAwaits, []);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a Run result rejected as too large settles from its status on the same connection', async () => {
+  // SDK rc.6 fails only the oversized response; the connection stays up, so nothing reconnects.
+  const fake = createFakeRuntime('rt_response_too_large');
+  const sessionId = 's_response_too_large';
+  fake.sessions.add(sessionId);
+  let factoryCalls = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => {
+      factoryCalls += 1;
+      return fake.runtime;
+    },
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    credentialResolver: async () => 'test-credential',
+  });
+  const handle = await adapter.startManagedRun({ sessionId, prompt: 'build the deck' });
+  const terminal = {
+    revision: 1,
+    kind: 'completed',
+    code: 'completed',
+    effectOutcome: 'known',
+  } as const;
+  fake.runtime.runs.get = async (runId) => {
+    fake.calls.runGets.push(runId);
+    return {
+      runId,
+      sessionId,
+      phase: 'completed',
+      startedAt: '2026-11-29T12:00:00.000Z',
+      endedAt: '2026-11-29T12:33:06.000Z',
+      provider: 'anthropic',
+      terminal,
+    };
+  };
+  try {
+    fake.pending.get(handle.runId)?.reject(responseTooLargeError());
+    assert.deepEqual(await handle.result, {
+      runId: handle.runId,
+      sessionId,
+      phase: 'completed',
+      terminal,
+    });
+    assert.deepEqual(fake.calls.runGets, [handle.runId]);
+    assert.deepEqual(fake.calls.runAwaits, [handle.runId], 'the first await is not repeated');
+    assert.equal(factoryCalls, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+function responseTooLargeError(): Error {
+  return Object.assign(new Error('Runtime daemon response exceeds the 8388608-byte limit.'), {
+    name: 'RuntimeDaemonTransportError',
+    code: 'response_too_large' as const,
+    data: { method: 'run.await', bytes: 12_843_108, limit: 8_388_608, fields: [] },
+  });
+}
+
+function oversizeFrameError(): Error {
+  return Object.assign(new Error('Runtime daemon frame exceeds the 8388608-byte limit.'), {
+    name: 'RuntimeDaemonDisconnectError',
+    code: 'invalid_frame' as const,
+    connectionId: 'connection_test',
+    reconnectable: true,
+  });
+}
+
 test('non-mock Runtime runs resolve credentials lazily and fail closed in the broker', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_missing_credential');
@@ -9735,7 +11213,6 @@ test('non-mock Runtime runs resolve credentials lazily and fail closed in the br
   assert.equal(credentialReads, 0);
   assert.equal(fake.calls.scopedCredentialRegistrations.length, 1);
   assert.equal(fake.calls.started.length, 1);
-  const started = fake.calls.started[0] as { operation?: { operationId?: string } };
   const broker = fake.calls.scopedCredentialBrokers[0];
   assert.ok(broker);
   assert.equal(
@@ -9747,7 +11224,6 @@ test('non-mock Runtime runs resolve credentials lazily and fail closed in the br
       target: {
         kind: 'run',
         runId: handle.runId,
-        operationId: started.operation?.operationId,
       },
       purpose: 'primary',
     }),
@@ -9782,11 +11258,8 @@ test('true external env credentials are still bound exactly for a shared Runtime
   });
 
   assert.equal(fake.calls.scopedCredentialRegistrations.length, 1);
-  const started = fake.calls.started[0] as {
-    credential?: { leaseId: string; mode: string; providers: readonly string[] };
-    operation?: { operationId?: string };
-  };
-  assert.deepEqual(started.credential, {
+  const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
+  assert.deepEqual(started.authorization?.credential, {
     leaseId: 'scoped_credential_1',
     mode: 'scoped',
     providers: ['anthropic'],
@@ -9802,7 +11275,6 @@ test('true external env credentials are still bound exactly for a shared Runtime
       target: {
         kind: 'run',
         runId: 'run_1',
-        operationId: started.operation?.operationId,
       },
       purpose: 'primary',
     }),
@@ -9841,7 +11313,11 @@ test('Run recovery ignores unrelated retryable business failures while transport
 
   await assert.rejects(handle.result, /Provider retry remains a Run failure/);
   assert.deepEqual(fake.calls.runGets, []);
-  assert.deepEqual(fake.calls.runAwaits, []);
+  assert.deepEqual(
+    fake.calls.runAwaits,
+    [handle.runId],
+    'only the initial accepted Run is awaited',
+  );
   await adapter.close();
 });
 
@@ -9868,7 +11344,11 @@ test('Run recovery preserves a typed non-reconnectable disconnect failure', asyn
 
   await assert.rejects(handle.result, /Runtime daemon transport closed/);
   assert.deepEqual(fake.calls.runGets, []);
-  assert.deepEqual(fake.calls.runAwaits, []);
+  assert.deepEqual(
+    fake.calls.runAwaits,
+    [handle.runId],
+    'only the initial accepted Run is awaited',
+  );
   await adapter.close();
 });
 
@@ -9899,9 +11379,128 @@ test('Run recovery ignores a business failure that races with a disconnected Run
 
   await assert.rejects(handle.result, /Provider rejected this request/);
   assert.deepEqual(fake.calls.runGets, []);
-  assert.deepEqual(fake.calls.runAwaits, []);
+  assert.deepEqual(
+    fake.calls.runAwaits,
+    [handle.runId],
+    'only the initial accepted Run is awaited',
+  );
   await adapter.close();
 });
+
+test('a replacement Host resumes the exact checkpointed Run with Main authorization', async () => {
+  const first = createFakeRuntime('rt_checkpoint_before');
+  const replacement = createFakeRuntime('rt_checkpoint_after');
+  const sessionId = 's_checkpoint_resume';
+  first.sessions.add(sessionId);
+  replacement.sessions.add(sessionId);
+  const runtimes = [first.runtime, replacement.runtime];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => runtimes.shift() ?? replacement.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+    credentialResolver: async () => 'test-credential',
+  });
+  const handle = await adapter.startManagedRun({
+    sessionId,
+    prompt: 'continue the original work',
+    options: { provider: 'anthropic' },
+  });
+  const recovered: Parameters<KodaXDaemonRuntime['runs']['recover']>[0][] = [];
+  replacement.runtime.runs.get = async (runId) => ({
+    runId,
+    sessionId,
+    phase: 'recovering',
+    startedAt: '2026-10-28T00:00:00Z',
+    provider: 'anthropic',
+    contextRecovery: {
+      waitingSince: '2026-10-28T00:00:01Z',
+      checkpoint: { version: 1, sessionId, activeEntryId: null, messagesDigest: 'a'.repeat(64) },
+    },
+  });
+  replacement.runtime.runs.recover = async (input) => {
+    recovered.push(input);
+    return { runId: handle.runId, sessionId, result: replacement.runtime.runs.await(handle.runId) };
+  };
+  replacement.runtime.runs.await = async (runId) => ({ runId, sessionId, phase: 'completed' });
+  try {
+    first.disconnect(true);
+    first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
+    assert.equal((await handle.result).phase, 'completed');
+    assert.equal(recovered.length, 1);
+    assert.equal(recovered[0]?.runId, handle.runId);
+    assert.ok(recovered[0]?.authorization?.credential);
+    assert.ok(recovered[0]?.authorization?.hostTools);
+    assert.equal(first.calls.started.length, 1);
+    assert.deepEqual(replacement.calls.started, [], 'recovery must not resubmit the prompt');
+  } finally {
+    await adapter.close();
+  }
+});
+
+for (const disconnectAt of ['capacity wait', 'recovery acknowledgement'] as const) {
+  test(`a recovered Run keeps waiting across a same-Host reconnect at ${disconnectAt}`, async () => {
+    const first = createFakeRuntime('rt_checkpoint_original');
+    const replacement = createFakeRuntime('rt_checkpoint_owner');
+    const reconnected = createFakeRuntime('rt_checkpoint_owner');
+    const sessionId = 's_checkpoint_capacity_reconnect';
+    first.sessions.add(sessionId);
+    replacement.sessions.add(sessionId);
+    reconnected.sessions.add(sessionId);
+    const runtimes = [first.runtime, replacement.runtime, reconnected.runtime];
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:\\isolated-profile'),
+      runtimeFactory: async () => runtimes.shift() ?? reconnected.runtime,
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+    });
+    const handle = await adapter.startManagedRun({ sessionId, prompt: 'keep the original Run' });
+    let recoveries = 0;
+    let waits = 0;
+    replacement.runtime.runs.get = async (runId) => ({
+      runId,
+      sessionId,
+      phase: 'recovering',
+      startedAt: '2026-10-28T00:00:00Z',
+      provider: 'anthropic',
+      contextRecovery: {
+        waitingSince: '2026-10-28T00:00:01Z',
+        checkpoint: { version: 1, sessionId, activeEntryId: null, messagesDigest: 'b'.repeat(64) },
+      },
+    });
+    const completed = { runId: handle.runId, sessionId, phase: 'completed' as const };
+    replacement.runtime.runs.recover = async () => {
+      recoveries += 1;
+      if (recoveries > 1) throw new Error('The live Host already owns this Run.');
+      if (disconnectAt === 'recovery acknowledgement') replacement.disconnect(true);
+      return { runId: handle.runId, sessionId, result: Promise.resolve(completed) };
+    };
+    replacement.runtime.runs.await = async () => {
+      waits += 1;
+      if (waits === 1 && disconnectAt === 'capacity wait') {
+        replacement.disconnect(true);
+        throw testRuntimeDaemonDisconnectError();
+      }
+      return completed;
+    };
+    reconnected.runtime.runs.get = replacement.runtime.runs.get;
+    reconnected.runtime.runs.recover = replacement.runtime.runs.recover;
+    reconnected.runtime.runs.await = replacement.runtime.runs.await;
+    try {
+      first.disconnect(true);
+      first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
+      assert.equal((await handle.result).phase, 'completed');
+      assert.equal(recoveries, 1);
+      assert.equal(waits, disconnectAt === 'capacity wait' ? 2 : 1);
+      assert.deepEqual(replacement.calls.started, []);
+      assert.deepEqual(reconnected.calls.started, []);
+    } finally {
+      await adapter.close();
+    }
+  });
+}
 
 test('Run recovery survives another reconnect while querying the admitted runId', async () => {
   const first = createFakeRuntime('rt_run_recovery_first');
@@ -10237,10 +11836,10 @@ test('closing the adapter immediately settles a Run waiting for reconnect', asyn
   assert.equal(factoryCalls, 2);
 });
 
-test('failed after-turn submission revokes its newly registered credential lease', async () => {
+test('failed after-turn submission retains its captured authorization when the acceptance acknowledgement is lost', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
-  fake.runtime.runs.submitInput = async () => {
+  fake.runtime.runs.acceptInput = async () => {
     throw new Error('transport failed');
   };
   const adapter = new RuntimeHostAdapter({
@@ -10261,11 +11860,19 @@ test('failed after-turn submission revokes its newly registered credential lease
     }),
     /transport failed/,
   );
-  assert.deepEqual(fake.calls.credentialRevokes, ['scoped_credential_1']);
+  assert.deepEqual(
+    fake.calls.credentialRevokes,
+    [],
+    'transport loss does not prove the input was rejected',
+  );
+  assert.equal(fake.calls.observationCloses, 0, 'lost acknowledgement is not a rejected input');
+  fake.runtime.runs.getInput = async () => null;
+  await adapter.readSessionProductView('s_1');
+  assert.equal(fake.calls.observationCloses, 0, 'a missing record is not a settlement barrier');
   await adapter.close();
 });
 
-test('after-turn submission uses the provider from the SDK active Run record', async () => {
+test('after-turn submission uses the provider from the SDK effective Session settings', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_observed_provider');
   let runReads = 0;
@@ -10290,6 +11897,7 @@ test('after-turn submission uses the provider from the SDK active Run record', a
 
   await adapter.initialize();
   await adapter.ensureObserved('s_observed_provider');
+  await adapter.updateSessionSettings('s_observed_provider', { provider: 'openai' });
   fake.emit({
     id: 'event_observed_provider',
     seq: 1,
@@ -10313,17 +11921,16 @@ test('after-turn submission uses the provider from the SDK active Run record', a
     afterRunId: 'run_observed_provider',
     delivery: 'after_turn',
     input: [{ type: 'text', text: 'continue after the turn' }],
-    operation: { journalEpoch: 'journal_after_turn_1', expectedRevision: 7 },
   });
 
-  assert.equal(runReads, 1);
+  assert.equal(runReads, 0);
   assert.deepEqual(fake.calls.scopedCredentialRegistrations, [{ providers: ['openai'] }]);
-  const submitted = fake.calls.submitted[0] as {
-    operation?: { operationId?: string; journalEpoch?: string; expectedRevision?: number };
-  };
-  assert.match(submitted.operation?.operationId ?? '', /^space-after-turn-/);
-  assert.equal(submitted.operation?.journalEpoch, 'journal_after_turn_1');
-  assert.equal(submitted.operation?.expectedRevision, 7);
+  const submitted = fake.calls.submitted[0] as Parameters<
+    KodaXDaemonRuntime['runs']['acceptInput']
+  >[0];
+  assert.match(submitted.inputId, /^space-input-/);
+  assert.equal(submitted.delivery, 'after_turn');
+  assert.equal(submitted.targetRunId, undefined);
   await adapter.close();
 });
 
@@ -10346,18 +11953,7 @@ test('interrupt submission reuses the active run bindings and returns the factua
   } as SessionStoreImpl);
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
-  fake.runtime.runs.submitInput = async (input) => {
-    fake.calls.submitted.push(input);
-    return {
-      accepted: true,
-      delivery: 'interrupt',
-      inputId: 'input_1',
-      runId: 'run_previous',
-      sessionId: 's_1',
-      afterRunId: 'run_previous',
-      sessionOrder: 1,
-    };
-  };
+
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
@@ -10369,12 +11965,30 @@ test('interrupt submission reuses the active run bindings and returns the factua
 
   await adapter.initialize();
   await adapter.ensureObserved('s_1');
+  const active = await adapter.startManagedRun({
+    sessionId: 's_1',
+    inputId: 'original',
+    prompt: 'hello',
+  });
+  const originalAuthorization = (
+    fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0]
+  ).authorization;
+  fake.runtime.runs.acceptInput = async (input) => {
+    fake.calls.submitted.push(input);
+    return {
+      state: 'queued',
+      sessionId: input.sessionId,
+      inputId: input.inputId,
+      runId: active.runId,
+    };
+  };
   const readsAfterObservation = persistedReads;
   rejectPersistedRead = true;
 
   const result = await adapter.submitInput({
     sessionId: 's_1',
-    afterRunId: 'run_previous',
+    afterRunId: active.runId,
+    inputId: 'input_1',
     delivery: 'interrupt',
     input: [{ type: 'text', text: 'steer now' }],
   });
@@ -10385,25 +11999,27 @@ test('interrupt submission reuses the active run bindings and returns the factua
     accepted: true,
     delivery: 'interrupt',
     inputId: 'input_1',
-    runId: 'run_previous',
+    runId: active.runId,
     sessionId: 's_1',
-    afterRunId: 'run_previous',
-    sessionOrder: 1,
+    afterRunId: active.runId,
   });
-  assert.deepEqual(fake.calls.submitted, [
-    {
-      sessionId: 's_1',
-      afterRunId: 'run_previous',
-      delivery: 'interrupt',
-      input: [{ type: 'text', text: 'steer now' }],
-    },
-  ]);
-  assert.deepEqual(fake.calls.scopedCredentialRegistrations, []);
+  const submitted = fake.calls.submitted[0] as Parameters<
+    KodaXDaemonRuntime['runs']['acceptInput']
+  >[0];
+  assert.equal(submitted.targetRunId, active.runId);
+  assert.equal(submitted.delivery, 'steer');
+  assert.equal(submitted.text, 'steer now');
+  assert.deepEqual(submitted.authorization, originalAuthorization);
+  assert.equal(
+    fake.calls.scopedCredentialRegistrations.length,
+    1,
+    'steer reuses the original grant',
+  );
   assert.deepEqual(fake.calls.credentialRevokes, []);
   await adapter.close();
 });
 
-test('cold active interrupt uses Runtime ownership without crossing persisted history', async () => {
+test('cold steer without original Main authority rejects without crossing persisted history', async () => {
   let persistedReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
@@ -10454,18 +12070,13 @@ test('cold active interrupt uses Runtime ownership without crossing persisted hi
       },
     };
   };
-  fake.runtime.runs.submitInput = async (input) => {
-    fake.calls.submitted.push(input);
-    return {
-      accepted: true,
-      delivery: 'interrupt' as const,
-      inputId: 'input_cold_active_interrupt',
-      runId,
-      sessionId,
-      afterRunId: runId,
-      sessionOrder: 1,
-    };
-  };
+  fake.runtime.runs.get = async () => ({
+    runId,
+    sessionId,
+    phase: 'running',
+    startedAt: '2026-10-11T00:00:00Z',
+    provider: 'mock',
+  });
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
@@ -10475,32 +12086,25 @@ test('cold active interrupt uses Runtime ownership without crossing persisted hi
   });
 
   await adapter.initialize();
-  const result = await adapter.submitInput({
-    sessionId,
-    afterRunId: runId,
-    delivery: 'interrupt',
-    input: [{ type: 'text', text: 'cold steer' }],
-  });
+  await assert.rejects(
+    adapter.submitInput({
+      sessionId,
+      afterRunId: runId,
+      delivery: 'interrupt',
+      input: [{ type: 'text', text: 'steer now' }],
+    }),
+    /original Main authorization.*unavailable/,
+  );
 
-  assert.equal(result.accepted, true);
   assert.equal(persistedReads, 0);
-  assert.equal(fake.calls.submitted.length, 1);
+  assert.equal(fake.calls.submitted.length, 0);
   await adapter.close();
 });
 
 test('managed-task verification delegates interrupt admission to KodaX Runtime', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
-  fake.runtime.runs.submitInput = async (input) => {
-    fake.calls.submitted.push(input);
-    return {
-      accepted: false,
-      delivery: 'interrupt',
-      sessionId: 's_1',
-      afterRunId: 'run_previous',
-      reason: 'interrupt_window_closed',
-    };
-  };
+
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
@@ -10511,13 +12115,18 @@ test('managed-task verification delegates interrupt admission to KodaX Runtime',
 
   await adapter.initialize();
   await adapter.ensureObserved('s_1');
+  const active = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'begin' });
+  fake.runtime.runs.acceptInput = async (input) => {
+    fake.calls.submitted.push(input);
+    throw Object.assign(new Error('Steer window is closed for this Run.'), { code: 'conflict' });
+  };
   fake.emit({
     id: 'event_verifying',
     seq: 1,
     time: '2026-07-24T08:44:30.324Z',
     type: 'run.progress',
     sessionId: 's_1',
-    runId: 'run_previous',
+    runId: active.runId,
     payload: {
       kind: 'managed_task_status',
       status: {
@@ -10532,28 +12141,17 @@ test('managed-task verification delegates interrupt admission to KodaX Runtime',
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
 
-  const result = await adapter.submitInput({
-    sessionId: 's_1',
-    afterRunId: 'run_previous',
-    delivery: 'interrupt',
-    input: [{ type: 'text', text: 'too late for this root turn' }],
-  });
-
-  assert.deepEqual(result, {
-    accepted: false,
-    delivery: 'interrupt',
-    sessionId: 's_1',
-    afterRunId: 'run_previous',
-    reason: 'interrupt_window_closed',
-  });
-  assert.deepEqual(fake.calls.submitted, [
-    {
+  await assert.rejects(
+    adapter.submitInput({
       sessionId: 's_1',
-      afterRunId: 'run_previous',
+      afterRunId: active.runId,
       delivery: 'interrupt',
       input: [{ type: 'text', text: 'too late for this root turn' }],
-    },
-  ]);
+    }),
+    /Steer window is closed/,
+  );
+
+  assert.equal(fake.calls.submitted.length, 1, 'SDK decides whether the steer window remains open');
   await adapter.close();
 });
 
@@ -10576,7 +12174,7 @@ test('interrupt submission rejects replacement bindings before reaching Runtime'
       input: [{ type: 'text', text: 'steer now' }],
       hostTools: { leaseId: 'replacement_tools' },
     }),
-    /must reuse the active run credential and host-tool bindings/,
+    /selected by trusted Main/,
   );
   assert.deepEqual(fake.calls.submitted, []);
   assert.deepEqual(fake.calls.scopedCredentialRegistrations, []);
@@ -10666,7 +12264,6 @@ test('daemon delivered interrupt batch becomes ordered queue-addressable session
       runtimeEvent: {
         runtimeId: 'rt_test',
         runId: 'run_active',
-        journalEpoch: 'journal_epoch_1',
         seq: 1,
       },
       kind: 'session_start',
@@ -10678,7 +12275,6 @@ test('daemon delivered interrupt batch becomes ordered queue-addressable session
       runtimeEvent: {
         runtimeId: 'rt_test',
         runId: 'run_active',
-        journalEpoch: 'journal_epoch_1',
         seq: 2,
       },
       kind: 'mid_turn_user_prompt',
@@ -10694,7 +12290,6 @@ test('daemon delivered interrupt batch becomes ordered queue-addressable session
       runtimeEvent: {
         runtimeId: 'rt_test',
         runId: 'run_active',
-        journalEpoch: 'journal_epoch_1',
         seq: 2,
       },
       kind: 'mid_turn_user_prompt',
@@ -10749,7 +12344,15 @@ test('a queued Runtime turn defers its user boundary until the delivered input a
         {
           inputId: 'input-queued-first',
           afterRunId: 'run_active',
-          input: [{ type: 'text', text: 'queued turn prompt' }],
+          // The daemon input carries the model-only attachment overlay; the transcript does not.
+          input: [
+            {
+              type: 'text',
+              text: `queued turn prompt\n\n${buildAttachmentPathOverlay([
+                { kind: 'file', path: 'D:\\Work\\deck.pptx' },
+              ])}`,
+            },
+          ],
           queuedAt: '2026-07-29T06:45:00.917Z',
           deliveredAt: '2026-07-29T06:46:27.453Z',
         },
@@ -11088,7 +12691,6 @@ test('a terminal fallback restores an after-turn marker with its exact admitted 
     runtimeEvent: {
       runtimeId: 'rt_test',
       runId: 'run_terminal_continuation',
-      journalEpoch: 'journal_epoch_1',
       seq: 1,
     },
     kind: 'queued_user_prompt_started',
@@ -11882,26 +13484,50 @@ test('daemon bridge preserves reasoning intent, sent effort and rejection cache 
   const sessionEvents: unknown[] = [];
   const adapter = new RuntimeHostAdapter({
     mode: 'runtime',
-    push: (channel, payload) => { if (channel === 'session.event') sessionEvents.push(payload); },
+    push: (channel, payload) => {
+      if (channel === 'session.event') sessionEvents.push(payload);
+    },
   });
   const bridge = bindTestRuntimeEventBridge(adapter);
   const resolution = {
-    provider: 'OpenRouter', model: 'reasoner', requestedEffort: 'none', sentEffort: 'minimal',
+    provider: 'OpenRouter',
+    model: 'reasoner',
+    requestedEffort: 'none',
+    sentEffort: 'minimal',
     verified: false,
     fallbacks: [{ effort: 'none', reason: 'cached-rejection' }],
   } as const;
   for (const contextKind of ['root', 'child'] as const) {
-    bridge({
-      id: `reasoning_${contextKind}`, seq: 40, time: '2026-09-17T00:00:00.000Z',
-      type: 'provider.recovery', sessionId: 's_reasoning', runId: 'run_reasoning', turnId: 'turn_reasoning',
-      payload: { kind: 'reasoning_resolved', event: resolution,
-        meta: { contextKind, ...(contextKind === 'child' ? { liveOnly: true, childAgentId: 'child_1' } : {}) } },
-    } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent, 'runtime_reasoning');
+    bridge(
+      {
+        id: `reasoning_${contextKind}`,
+        seq: 40,
+        time: '2026-09-17T00:00:00.000Z',
+        type: 'provider.recovery',
+        sessionId: 's_reasoning',
+        runId: 'run_reasoning',
+        turnId: 'turn_reasoning',
+        payload: {
+          kind: 'reasoning_resolved',
+          event: resolution,
+          meta: {
+            contextKind,
+            ...(contextKind === 'child' ? { liveOnly: true, childAgentId: 'child_1' } : {}),
+          },
+        },
+      } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent,
+      'runtime_reasoning',
+    );
   }
-  assert.deepEqual(sessionEvents, [{
-    runtimeEvent: { runtimeId: 'runtime_reasoning', runId: 'run_reasoning', journalEpoch: 'journal_epoch_1', seq: 40 },
-    turnId: 'turn_reasoning', kind: 'reasoning_resolved', sessionId: 's_reasoning', resolution,
-  }]);
+  assert.deepEqual(sessionEvents, [
+    {
+      runtimeEvent: { runtimeId: 'runtime_reasoning', runId: 'run_reasoning', seq: 40 },
+      turnId: 'turn_reasoning',
+      kind: 'reasoning_resolved',
+      sessionId: 's_reasoning',
+      resolution,
+    },
+  ]);
   await adapter.close();
 });
 
@@ -11947,7 +13573,6 @@ for (const recoveryAction of ['stable_boundary_retry', 'text_diagnosis'] as cons
         runtimeEvent: {
           runtimeId: 'runtime_recovery',
           runId: 'run_recovery',
-          journalEpoch: 'journal_epoch_1',
           seq: 41,
         },
         turnId: 'turn_recovery',
@@ -12039,37 +13664,41 @@ test('daemon bridge projects root repo-intelligence traces onto the Repointel ch
   });
   const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
 
-  bridgeRuntimeEvent({
-    id: 'event_repo_intel_trace',
-    seq: 44,
-    time: '2026-08-19T00:00:00.000Z',
-    type: 'repo_intelligence.trace',
-    sessionId: 's_repointel',
-    runId: 'run_repointel',
-    turnId: 'turn_repointel',
-    payload: {
-      stage: 'preturn',
-      summary: 'stage=preturn | mode=full/full/ok | cache_hit=yes',
-      capability: {
-        mode: 'full',
-        engine: 'full',
-        level: 'enhanced',
-        status: 'ok',
-        warnings: [],
-      },
-      trace: {
-        mode: 'full',
-        engine: 'full',
-        triggeredAt: '2026-08-19T00:00:00.000Z',
-        source: 'full',
-        cacheHit: true,
+  bridgeRuntimeEvent(
+    {
+      id: 'event_repo_intel_trace',
+      seq: 44,
+      time: '2026-08-19T00:00:00.000Z',
+      type: 'repo_intelligence.trace',
+      sessionId: 's_repointel',
+      runId: 'run_repointel',
+      turnId: 'turn_repointel',
+      payload: {
+        stage: 'preturn',
+        summary: 'stage=preturn | mode=full/full/ok | cache_hit=yes',
+        capability: {
+          mode: 'full',
+          engine: 'full',
+          level: 'enhanced',
+          status: 'ok',
+          warnings: [],
+        },
+        trace: {
+          mode: 'full',
+          engine: 'full',
+          triggeredAt: '2026-08-19T00:00:00.000Z',
+          source: 'full',
+          cacheHit: true,
+        },
       },
     },
-  });
+    'rt-repo',
+  );
 
   assert.deepEqual(sessionEvents, [
     {
       kind: 'repointel_trace',
+      runtimeEvent: { runtimeId: 'rt-repo', runId: 'run_repointel', seq: 44 },
       sessionId: 's_repointel',
       event: {
         kind: 'preturn',
@@ -12328,90 +13957,6 @@ test('terminal Runtime events fail only undelivered interrupt inputs before clos
   }
 });
 
-test('daemon terminal sidecar block is surfaced as a notice and closes without a generic failure', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent(
-    {
-      id: 'event_sidecar_blocked',
-      seq: 1,
-      time: '2026-07-24T02:30:13.157Z',
-      type: 'sidecar.message',
-      sessionId: 's_1',
-      runId: 'run_blocked',
-      payload: {
-        source: 'sidecar-verifier',
-        verdict: 'blocked',
-        recipient: 'user',
-        delivery: 'terminal-block',
-        content: 'Please confirm the next step.',
-        suggestedFix: 'Reply with approval to continue.',
-        trace: 'verifier_ok',
-        sessionId: 's_1',
-        seq: 91083,
-      },
-    },
-    'rt_1',
-  );
-  bridgeRuntimeEvent({
-    id: 'event_run_failed_after_block',
-    seq: 2,
-    time: '2026-07-24T02:30:16.281Z',
-    type: 'run.failed',
-    sessionId: 's_1',
-    runId: 'run_blocked',
-    payload: {
-      runId: 'run_blocked',
-      sessionId: 's_1',
-      phase: 'failed',
-      startedAt: '2026-07-24T02:26:35.310Z',
-      endedAt: '2026-07-24T02:30:16.279Z',
-      provider: 'mock',
-      terminal: {
-        revision: 1,
-        kind: 'failed',
-        code: 'run_failed',
-        effectOutcome: 'known',
-      },
-    },
-  });
-
-  assert.deepEqual(pushed, [
-    {
-      kind: 'sidecar_message',
-      sessionId: 's_1',
-      sentAt: Date.parse('2026-07-24T02:30:13.157Z'),
-      runtimeEvent: {
-        runtimeId: 'rt_1',
-        runId: 'run_blocked',
-        journalEpoch: 'journal_epoch_1',
-        seq: 1,
-      },
-      message: {
-        source: 'sidecar-verifier',
-        verdict: 'blocked',
-        recipient: 'user',
-        delivery: 'terminal-block',
-        content: 'Please confirm the next step.',
-        suggestedFix: 'Reply with approval to continue.',
-        trace: 'verifier_ok',
-      },
-    },
-    {
-      kind: 'session_complete',
-      sessionId: 's_1',
-    },
-  ]);
-  await adapter.close();
-});
-
 test('Runtime input capability projection follows interruptInput advertisement', () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
@@ -12488,9 +14033,9 @@ test('Runtime event coalescing capability is projected from the connected host',
     },
   );
   assert.deepEqual(
-    capabilities.find((item) => item.id === 'runtime.events.sessionJournal'),
+    capabilities.find((item) => item.id === 'runtime.product.historyBoundaries'),
     {
-      id: 'runtime.events.sessionJournal',
+      id: 'runtime.product.historyBoundaries',
       version: 1,
       available: true,
     },
@@ -12562,7 +14107,7 @@ test('observation bootstrap failure closes the daemon subscription', async () =>
   assert.equal(fake.calls.observationCloses, 1);
 });
 
-test('profile management conflicts cannot split terminal events from the live Run projection', async () => {
+test('busy daemon mutation conflicts cannot split terminal events from the live Run projection', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
   const controller = new RuntimeProjectionController(
@@ -12584,9 +14129,9 @@ test('profile management conflicts cannot split terminal events from the live Ru
   await adapter.ensureObserved('s_1');
   await waitForTest(() => controller.profileSnapshot().connection.integrations !== undefined);
   const initialIntegrations = controller.profileSnapshot().connection.integrations;
-  fake.runtime.daemon.inspect = async () => {
-    fake.calls.daemonInspections += 1;
-    throw Object.assign(new Error('Runtime state changed while daemon management was inspected.'), {
+  fake.runtime.daemon.integrations = async () => {
+    fake.calls.integrationReads += 1;
+    throw Object.assign(new Error('Runtime daemon has in-flight mutations: sessions.submit (1).'), {
       code: 'conflict',
     });
   };
@@ -12612,7 +14157,7 @@ test('profile management conflicts cannot split terminal events from the live Ru
   await waitForTest(
     () => controller.sessionLiveSnapshot('s_1').activeRun?.runId === 'run_profile_conflict',
   );
-  await waitForTest(() => fake.calls.daemonInspections >= 2);
+  await waitForTest(() => fake.calls.integrationReads >= 2);
 
   assert.equal(controller.profileSnapshot().connection.state, 'ready');
   assert.equal(controller.profileSnapshot().connection.stale, false);
@@ -13120,6 +14665,252 @@ test('trusted observation recovery does not cross the active Session writer boun
   await adapter.close();
 });
 
+test('a quiescent snapshot read cannot retire an observation during Run admission', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_admitting');
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  const acceptInput = fake.runtime.runs.acceptInput.bind(fake.runtime.runs);
+  fake.runtime.runs.acceptInput = async (input) => {
+    await adapter.readSessionLiveSnapshot(input.sessionId);
+    assert.equal(fake.calls.observationCloses, 0, 'admission still needs its live observer');
+    return acceptInput(input);
+  };
+  await adapter.initialize();
+  try {
+    await adapter.startManagedRun({ sessionId: 's_admitting', prompt: 'following a terminal Run' });
+  } finally {
+    await adapter.close();
+  }
+});
+
+function createInputObservationFixture() {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_admitting_input');
+  let view: ClientSessionView = {
+    session: { id: 's_admitting_input', title: 'Admitting input' },
+    items: [],
+    queue: [],
+    runs: [],
+    interactions: [],
+    settings: { provider: 'anthropic' },
+  };
+  const viewListeners = new Set<(view: ClientSessionView) => void>();
+  fake.runtime.sessions.observeView = async (_id, listener) => {
+    viewListeners.add(listener);
+    listener(view);
+    return { close: () => viewListeners.delete(listener) };
+  };
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:/isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  return {
+    fake,
+    adapter,
+    publish(patch: Partial<ClientSessionView>) {
+      view = { ...view, ...patch };
+      for (const listener of viewListeners) listener(view);
+    },
+  };
+}
+
+test('ordinary idle Session reads retire observers without any input admission query', async () => {
+  const { fake, adapter } = createInputObservationFixture();
+  try {
+    for (let index = 0; index < 20; index += 1) {
+      await adapter.readSessionProductView('s_admitting_input');
+    }
+    assert.equal(fake.calls.inputReads, 0, 'historical reads add no input metadata RPC');
+    assert.equal(fake.calls.observationCloses, 20, 'idle Sessions remain reclaimable');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('after-turn input retains observation until delayed canonical delivery settles', async () => {
+  const { fake, adapter, publish } = createInputObservationFixture();
+  const acceptInput = fake.runtime.runs.acceptInput.bind(fake.runtime.runs);
+  fake.runtime.runs.acceptInput = async (input) => {
+    await adapter.readSessionLiveSnapshot(input.sessionId);
+    assert.equal(fake.calls.observationCloses, 0, 'pending input still needs its observer');
+    return acceptInput(input);
+  };
+  await adapter.initialize();
+  try {
+    const result = await adapter.submitInput({
+      sessionId: 's_admitting_input',
+      afterRunId: 'run_previous',
+      delivery: 'after_turn',
+      input: [{ type: 'text', text: 'one distinct input intent' }],
+    });
+    assert.equal(result.accepted, true);
+    assert.equal(fake.calls.submitted.length, 1);
+    assert.equal(fake.calls.observationCloses, 0, 'acceptance is not a view-delivery barrier');
+    await adapter.readSessionLiveSnapshot('s_admitting_input');
+    assert.equal(fake.calls.observationCloses, 0, 'an older idle view is still insufficient');
+    publish({
+      queue: [{ inputId: result.inputId!, text: 'one distinct input intent', enqueuedAt: 1 }],
+    });
+    const queued = await adapter.readSessionLiveSnapshot('s_admitting_input');
+    assert.equal(queued.queuedInputs[0]?.inputId, result.inputId);
+    assert.equal(fake.calls.observationCloses, 0);
+    publish({
+      queue: [],
+      items: [{ id: 'saved-input', type: 'user', inputId: result.inputId!, text: 'delivered' }],
+    });
+    const terminal = await adapter.readSessionProductView('s_admitting_input');
+    assert.equal(terminal.items[0]?.inputId, result.inputId);
+    assert.equal(fake.calls.observationCloses, 1, 'terminal observation remains reclaimable');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a submitted batched input absent from user item identities releases its observation', async () => {
+  const { fake, adapter, publish } = createInputObservationFixture();
+  try {
+    const result = await adapter.submitInput({
+      sessionId: 's_admitting_input',
+      afterRunId: 'previous',
+      delivery: 'after_turn',
+      input: { type: 'text', text: 'merged into an earlier user item' },
+    });
+    fake.runtime.runs.getInput = async (sessionId, inputId) => ({
+      sessionId,
+      inputId,
+      state: 'submitted',
+      runId: 'batched',
+    });
+    publish({ runs: [{ runId: 'batched', provider: 'anthropic', phase: 'completed' }] });
+    await adapter.readSessionProductView(result.sessionId);
+    assert.equal(fake.calls.submitted.length, 1, 'metadata reconciliation never resubmits');
+    assert.equal(fake.calls.observationCloses, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a batched input retires when its terminal Run is older than the current view Run', async () => {
+  const { fake, adapter, publish } = createInputObservationFixture();
+  try {
+    const result = await adapter.submitInput({
+      sessionId: 's_admitting_input',
+      afterRunId: 'previous',
+      delivery: 'after_turn',
+      input: { type: 'text', text: 'an earlier batch member' },
+    });
+    fake.runtime.runs.getInput = async (sessionId, inputId) => ({
+      sessionId,
+      inputId,
+      state: 'submitted',
+      runId: 'earlier-batch',
+    });
+    fake.runtime.runs.get = async (runId) => ({
+      runId,
+      sessionId: result.sessionId,
+      phase: 'completed',
+      provider: 'anthropic',
+      startedAt: '2026-10-18T00:00:00Z',
+    });
+    publish({ runs: [{ runId: 'later', provider: 'anthropic', phase: 'completed' }] });
+    await adapter.readSessionProductView(result.sessionId);
+    assert.equal(
+      fake.calls.observationCloses,
+      1,
+      'the SDK view retains only its latest terminal Run',
+    );
+    assert.equal(fake.calls.submitted.length, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('accepted input publishes its image projection before a concurrent idle read can retire it', async (t) => {
+  const { fake, adapter, publish } = createInputObservationFixture();
+  const reader = t.mock.method(fake.runtime.sessions, 'readViewItem', async () => {
+    throw new Error('Image bytes must be fetched lazily, after projection.');
+  });
+  try {
+    const result = await adapter.submitInput({
+      sessionId: 's_admitting_input',
+      afterRunId: 'previous',
+      delivery: 'after_turn',
+      input: { type: 'text', text: 'with image' },
+    });
+    assert.equal(result.accepted, true);
+    publish({
+      items: [
+        {
+          id: 'saved-image-input',
+          type: 'user',
+          inputId: result.inputId!,
+          text: 'with image',
+          attachments: [
+            { kind: 'image', path: 'host-owned-immutable.png', mediaType: 'image/png' },
+          ],
+        },
+      ],
+    });
+    const idleRead = adapter.readSessionLiveSnapshot(result.sessionId);
+    const view = await adapter.readSessionProductView(result.sessionId);
+    await idleRead;
+    assert.equal(view.items[0]?.id, 'saved-image-input');
+    assert.equal(view.items[0]?.imageAttachments?.[0]?.status, 'available');
+    assert.equal(reader.mock.callCount(), 0, 'projection cannot wait for image I/O');
+    assert.equal(fake.calls.observationCloses, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('an accepted steer dropped before delivery releases its terminal observation', async () => {
+  const { fake, adapter, publish } = createInputObservationFixture();
+  try {
+    const active = await adapter.startManagedRun({
+      sessionId: 's_admitting_input',
+      prompt: 'begin',
+    });
+    fake.runtime.runs.get = async () => ({
+      runId: active.runId,
+      sessionId: active.sessionId,
+      phase: 'running',
+      provider: 'anthropic',
+      startedAt: '2026-10-18T00:00:00Z',
+    });
+    await adapter.submitInput({
+      sessionId: active.sessionId,
+      afterRunId: active.runId,
+      delivery: 'interrupt',
+      input: { type: 'text', text: 'not delivered' },
+    });
+    fake.runtime.runs.getInput = async (sessionId, inputId) => ({
+      sessionId,
+      inputId,
+      state: 'dropped',
+      runId: active.runId,
+    });
+    fake.pending
+      .get(active.runId)!
+      .resolve({ runId: active.runId, sessionId: active.sessionId, phase: 'completed' });
+    await active.result;
+    publish({ runs: [{ runId: active.runId, provider: 'anthropic', phase: 'completed' }] });
+    await adapter.readSessionProductView(active.sessionId);
+    assert.equal(fake.calls.submitted.length, 1, 'a dropped steer is never replayed');
+    assert.equal(fake.calls.observationCloses, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test('terminal Session observations retire and are not restored after reconnect', async () => {
   const first = createFakeRuntime();
   const second = createFakeRuntime();
@@ -13228,7 +15019,7 @@ test('observation reopen keeps the same terminal sidecar once and rejects retire
       ...observation,
       snapshot: {
         ...observation.snapshot,
-        cursor: testRuntimeCursor('s_reobserve', reopensTerminalOwner ? 4 : 5),
+        seq: reopensTerminalOwner ? 4 : 5,
         runs: [
           reopensTerminalOwner
             ? {
@@ -13300,22 +15091,6 @@ test('observation reopen keeps the same terminal sidecar once and rejects retire
     },
   });
   fake.emit({
-    id: 'evt_first_sidecar',
-    seq: 2,
-    time: '2026-08-05T01:00:00.500Z',
-    sessionId: 's_reobserve',
-    runId: 'run_first',
-    turnId: 'turn_first',
-    type: 'sidecar.message',
-    payload: {
-      source: 'sidecar-verifier',
-      verdict: 'revise',
-      recipient: 'main-agent',
-      delivery: 'synthetic-user-message',
-      content: 'Retain this verifier message.',
-    },
-  });
-  fake.emit({
     id: 'evt_first_completed',
     seq: 3,
     time: '2026-08-05T01:00:01.000Z',
@@ -13339,8 +15114,7 @@ test('observation reopen keeps the same terminal sidecar once and rejects retire
   await adapter.ensureObserved('s_reobserve');
   const reopenedTerminal = await adapter.readSessionLiveSnapshot('s_reobserve');
   assert.equal(reopenedTerminal.lastTerminalRun?.runId, 'run_first');
-  assert.equal(reopenedTerminal.sidecarMessages?.length, 1);
-  assert.equal(reopenedTerminal.sidecarMessages?.[0]?.eventId, 'evt_first_sidecar');
+  assert.deepEqual(reopenedTerminal.sidecarMessages, []);
   await waitForTest(() => fake.calls.observationCloses === 2);
 
   await adapter.ensureObserved('s_reobserve');
@@ -13350,22 +15124,6 @@ test('observation reopen keeps the same terminal sidecar once and rejects retire
   assert.ok(second.projectionRevision > firstTerminalRevision);
   pushed.length = 0;
   liveChanges.length = 0;
-  fake.emit({
-    id: 'evt_late_retired_sidecar',
-    seq: 6,
-    time: '2026-08-05T01:01:00.500Z',
-    sessionId: 's_reobserve',
-    runId: 'run_first',
-    turnId: 'turn_first',
-    type: 'sidecar.message',
-    payload: {
-      source: 'sidecar-verifier',
-      verdict: 'revise',
-      recipient: 'main-agent',
-      delivery: 'synthetic-user-message',
-      content: 'This retired verifier result arrived too late.',
-    },
-  });
   fake.emit({
     id: 'evt_late_retired_delivery',
     seq: 7,
@@ -13406,7 +15164,7 @@ test('observation invalidation preserves a monotonic live revision for a missed 
       ...observation,
       snapshot: {
         ...observation.snapshot,
-        cursor: testRuntimeCursor('s_invalidated_revision', generation === 1 ? 0 : 4),
+        seq: generation === 1 ? 0 : 4,
         runs: [
           {
             runId: generation === 1 ? 'run_before_invalidation' : 'run_after_invalidation',
@@ -13495,6 +15253,110 @@ test('observation invalidation preserves a monotonic live revision for a missed 
       revisionBeforeInvalidation,
   );
   await adapter.close();
+});
+
+test('the foreground live snapshot receives idle settings and releases the previous foreground observer', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_foreground');
+  fake.sessions.add('s_other');
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  try {
+    await adapter.readSessionLiveSnapshot('s_foreground', true);
+    assert.equal(fake.calls.observationCloses, 0);
+    fake.emit({
+      id: 'foreground-settings',
+      seq: 1,
+      time: '2026-11-05T00:00:00Z',
+      type: 'session.settings.updated',
+      sessionId: 's_foreground',
+      runId: 's_foreground',
+      payload: {
+        sessionId: 's_foreground',
+        revision: 1,
+        settings: { workMode: 'coding' },
+        patch: { workMode: 'coding' },
+      },
+    });
+    assert.equal(
+      (await adapter.readSessionLiveSnapshot('s_foreground')).settings?.value.workMode,
+      'coding',
+    );
+    await adapter.readSessionLiveSnapshot('s_other', true);
+    assert.equal(fake.calls.observationCloses, 1);
+    assert.deepEqual(fake.calls.observed, ['s_foreground', 's_other']);
+  } finally {
+    await adapter.close();
+  }
+});
+
+function holdNextSessionObservation(fake: ReturnType<typeof createFakeRuntime>, sessionId: string) {
+  const original = fake.runtime.sessions.observeView;
+  let started!: () => void;
+  const starting = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let held = false;
+  fake.runtime.sessions.observeView = async (...args) => {
+    if (args[0] === sessionId && !held) {
+      held = true;
+      started();
+      await gate;
+    }
+    return original(...args);
+  };
+  return { starting, release };
+}
+
+test('a late foreground read cannot replace the newer foreground subscription', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_late');
+  fake.sessions.add('s_selected');
+  const { starting, release } = holdNextSessionObservation(fake, 's_late');
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    runtimeEventParser: testRuntimeEventParser,
+  });
+  try {
+    const older = adapter.readSessionLiveSnapshot('s_late', true);
+    await starting;
+    await adapter.readSessionLiveSnapshot('s_selected', true);
+    release();
+    await older;
+    fake.emit({
+      id: 'newer-foreground-settings',
+      seq: 1,
+      time: '2026-11-05T00:00:00Z',
+      type: 'session.settings.updated',
+      sessionId: 's_selected',
+      runId: 's_selected',
+      payload: {
+        sessionId: 's_selected',
+        revision: 1,
+        settings: { workMode: 'agent' },
+        patch: { workMode: 'agent' },
+      },
+    });
+    assert.equal(
+      (await adapter.readSessionLiveSnapshot('s_selected')).settings?.value.workMode,
+      'agent',
+    );
+  } finally {
+    release();
+    await adapter.close();
+  }
 });
 
 test('a one-shot terminal Actor snapshot does not leave Session or Actor polling alive', async () => {
@@ -14008,7 +15870,7 @@ test('deleting a Runtime-missing session is idempotent and allows legacy cleanup
   await adapter.close();
 });
 
-test('observation with an omitted model keeps a concrete provider default for Auto LLM', async (t) => {
+test('observation with an omitted model retains inheritance instead of pinning a provider default', async (t) => {
   class NoopRuntimeStore extends SessionRuntimeStore {
     override async set(): Promise<boolean> {
       return true;
@@ -14049,7 +15911,7 @@ test('observation with an omitted model keeps a concrete provider default for Au
   await adapter.ensureObserved('s_auto_default_model');
   await waitForTest(() => kodaxHost.get('s_auto_default_model')?.reasoningMode === 'high');
 
-  assert.equal(kodaxHost.get('s_auto_default_model')?.model, 'glm-5.3');
+  assert.equal(kodaxHost.get('s_auto_default_model')?.model, undefined);
   assert.equal(kodaxHost.get('s_auto_default_model')?.reasoningMode, 'high');
   await adapter.close();
 });
@@ -14192,6 +16054,54 @@ test('Runtime persistent permission responses fail closed without a persistent s
   await adapter.close();
 });
 
+test('workflow-only subscription errors recover a ready snapshot without replaying events', async () => {
+  const fake = createFakeRuntime();
+  let onError: ((error: unknown) => void) | undefined;
+  let subscriptions = 0;
+  let closed = 0;
+  let reads = 0;
+  fake.runtime.workflows.subscribe = (_filter, _listener, error) => {
+    subscriptions++;
+    onError = error;
+    return {
+      ready: Promise.resolve(),
+      close() {
+        closed++;
+      },
+    };
+  };
+  fake.runtime.workflows.list = async () => {
+    reads++;
+    return [];
+  };
+  const updates: { channel: string; payload: unknown }[] = [];
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    push: (channel, payload) => updates.push({ channel, payload }),
+  });
+  try {
+    await adapter.initialize();
+    assert.ok(onError, 'the workflow watcher must handle its own subscription.error');
+    onError(new Error('workflow subscription closed while transport is connected'));
+    await waitForTest(() => subscriptions === 2 && reads > 0);
+    await waitForTest(() =>
+      updates.some(
+        (item) =>
+          item.channel === 'workflow.observation' &&
+          (item.payload as { status: string }).status === 'ready',
+      ),
+    );
+    assert.equal(closed, 1);
+    assert.equal(updates.filter((item) => item.channel === 'workflow.event').length, 0);
+    onError?.(new Error('another local failure'));
+  } finally {
+    await adapter.close();
+  }
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(subscriptions, 2, 'closing cancels a pending local reconnect');
+});
+
 test('Runtime workflow reads and lifecycle controls use the daemon service', async () => {
   const fake = createFakeRuntime();
   const snapshot = {
@@ -14214,7 +16124,11 @@ test('Runtime workflow reads and lifecycle controls use the daemon service', asy
   fake.runtime.workflows.list = async () => [snapshot] as never;
   fake.runtime.workflows.get = async (runId: string) =>
     (runId === snapshot.runId ? snapshot : undefined) as never;
+  const snapshots: unknown[] = [];
   const adapter = new RuntimeHostAdapter({
+    push: (channel, payload) => {
+      if (channel === 'workflow.observation') snapshots.push(payload);
+    },
     mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
@@ -14225,6 +16139,11 @@ test('Runtime workflow reads and lifecycle controls use the daemon service', asy
   assert.equal((await adapter.getWorkflow('workflow_1'))?.projectRoot, 'C:\\repo');
   assert.equal(await adapter.controlWorkflow('pause', 'workflow_1'), true);
   assert.deepEqual(fake.calls.workflowControls, [{ action: 'pause', runId: 'workflow_1' }]);
+  await waitForTest(() =>
+    snapshots.some((value) =>
+      (value as { runs?: { runId: string }[] }).runs?.some((run) => run.runId === 'workflow_1'),
+    ),
+  );
   await adapter.close();
 });
 
@@ -14368,6 +16287,40 @@ test('identity repair forwards explicit delivery proof and never retries a chang
   }
 });
 
+test('startup timing retains the original aggregate for redacted export after every failed attempt', async () => {
+  const cause = Object.assign(new Error('startup timeout'), {
+    code: 'daemon_startup_failed',
+    retryable: true,
+  });
+  const failure = new AggregateError(
+    [cause, new Error('cleanup not verified')],
+    'startup and cleanup failed',
+  );
+  const failures: Readonly<Record<string, unknown>>[] = [];
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => {
+      throw failure;
+    },
+    identityStore: testIdentityStore,
+    startupTimingFactory: () => ({
+      enabled: true,
+      mark: (_stage, phase, data) => {
+        if (phase === 'failed' && data) failures.push(data);
+      },
+    }),
+  });
+  try {
+    await assert.rejects(adapter.initialize(), (error: unknown) => error === failure);
+    await assert.rejects(adapter.initialize(), (error: unknown) => error === failure);
+    assert.equal(failures.length, 2);
+    for (const record of failures) assert.equal(record.failure, failure);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test('daemon capability upgrade failures explain restart and active blockers', async () => {
   const error = Object.assign(new Error('runtimeAutoModeGuardrail requires a newer daemon'), {
     code: 'daemon_capability_upgrade_required',
@@ -14410,4 +16363,68 @@ test('daemon capability upgrade failures explain restart and active blockers', a
   );
   assert.doesNotMatch(attemptedAdapter.snapshot().error ?? '', /reconnect automatically/i);
   await attemptedAdapter.close();
+});
+
+test('a blocked startup abandons only the Space-owned exit recovery record', async () => {
+  let abandoned = 0;
+  const adapter = new RuntimeHostAdapter({
+    mode: 'runtime',
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    identityStore: {
+      ...testIdentityStore,
+      abandonExitRecovery: async () => {
+        abandoned += 1;
+        return true;
+      },
+    },
+    runtimeEventParser: testRuntimeEventParser,
+    runtimeFactory: async () => Promise.reject(new Error('unexpected Space Runtime attach')),
+  });
+
+  assert.equal(await adapter.abandonPendingRuntimeExit(), true);
+  assert.equal(abandoned, 1);
+});
+
+// rc.6: a session.view push over 8 MiB arrives as an `interrupted` status. Space rebuilds the
+// observation once; when the full view is also too large to reopen, nothing retries in a loop.
+test('an oversized product view triggers one observation rebuild, not a reopen loop', async () => {
+  for (const reopenTooLarge of [false, true]) {
+    const fake = createFakeRuntime();
+    fake.sessions.add('s_1');
+    const observeView = fake.runtime.sessions.observeView!.bind(fake.runtime.sessions);
+    let reportStatus: ((status: { readonly state: 'interrupted' }) => void) | undefined;
+    let viewOpens = 0;
+    fake.runtime.sessions.observeView = async (id, listener, options) => {
+      viewOpens += 1;
+      if (reopenTooLarge && viewOpens > 1) {
+        throw Object.assign(new Error('session.view.observe response is over the frame limit'), {
+          code: 'response_too_large',
+        });
+      }
+      reportStatus ??= options?.onStatus;
+      return observeView(id, listener);
+    };
+    const invalidations: unknown[] = [];
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:\\isolated-profile'),
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+      push: (channel, value) => {
+        if (channel === 'session.liveInvalidated') invalidations.push(value);
+      },
+    });
+    try {
+      await adapter.initialize();
+      await adapter.ensureObserved('s_1');
+      reportStatus?.({ state: 'interrupted' });
+      await waitForTest(() => viewOpens === 2);
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      assert.equal(viewOpens, 2, `reopenTooLarge=${reopenTooLarge}`);
+      assert.equal(invalidations.length, 1);
+    } finally {
+      await adapter.close();
+    }
+  }
 });

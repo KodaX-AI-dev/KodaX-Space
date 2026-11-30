@@ -777,6 +777,30 @@ test('an older rejected live snapshot cannot roll back settings or interactions'
   );
 });
 
+test('a Host-confirmed model clear removes the picker override while an initial omitted model preserves a pending selection', () => {
+  const state = useAppStore.getState();
+  state.setSessions([{ ...sidebarSession, model: 'explicit' }]);
+  state.replaceRuntimeProfileProjection(profile);
+  state.replaceSessionLiveProjection({
+    ...live,
+    settings: { revision: 0, value: { provider: 'mock' } },
+  });
+  assert.equal(useAppStore.getState().sessions[0]?.model, 'explicit');
+  state.replaceSessionLiveProjection({
+    ...live,
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt_1', seq: 2 },
+    settings: { revision: 1, value: { provider: 'mock', model: 'explicit' } },
+  });
+  state.replaceSessionLiveProjection({
+    ...live,
+    projectionRevision: 3,
+    cursor: { runtimeId: 'rt_1', seq: 3 },
+    settings: { revision: 2, value: { provider: 'mock' } },
+  });
+  assert.equal(useAppStore.getState().sessions[0]?.model, undefined);
+});
+
 test('a late live snapshot cannot rebuild derived state under stale degraded authority', () => {
   useAppStore.getState().setSessions([sidebarSession]);
   useAppStore.getState().replaceRuntimeProfileProjection(profile);
@@ -811,13 +835,11 @@ test('a late live snapshot cannot rebuild derived state under stale degraded aut
   assert.deepEqual(state.askUserQueue, []);
 });
 
-test('replacing the Runtime clears Coder interactions without dropping Partner prompts', () => {
-  useAppStore
-    .getState()
-    .setSessions([
-      sidebarSession,
-      { ...sidebarSession, sessionId: 'partner_1', surface: 'partner' },
-    ]);
+test('replacing the Runtime clears obsolete shared Host interactions on both surfaces', () => {
+  useAppStore.getState().setSessions([
+    { ...sidebarSession, provider: 'anthropic' },
+    { ...sidebarSession, sessionId: 'partner_1', surface: 'partner', provider: 'anthropic' },
+  ]);
   useAppStore.getState().setCoderRuntimeConnection({
     ...profile.connection,
     runtimeId: 'rt_old',
@@ -865,11 +887,11 @@ test('replacing the Runtime clears Coder interactions without dropping Partner p
 
   assert.deepEqual(
     useAppStore.getState().permissionQueue.map((request) => request.reqId),
-    ['permission_partner'],
+    [],
   );
   assert.deepEqual(
     useAppStore.getState().askUserQueue.map((request) => request.reqId),
-    ['ask_partner'],
+    [],
   );
 });
 

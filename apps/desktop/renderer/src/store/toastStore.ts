@@ -20,11 +20,18 @@ export interface Toast {
   readonly tone: ToastTone;
   /** 自动消失时间（ms）；0 = 手动关 */
   readonly ttl: number;
+  /** 可选的单个操作按钮（如"查看"）；点击后执行并关闭该提示。 */
+  readonly action?: ToastAction;
+}
+
+export interface ToastAction {
+  readonly label: string;
+  readonly run: () => void;
 }
 
 interface ToastState {
   readonly toasts: readonly Toast[];
-  push(message: string, tone?: ToastTone, ttl?: number): void;
+  push(message: string, tone?: ToastTone, ttl?: number, action?: ToastAction): void;
   dismiss(id: string): void;
   clear(): void;
 }
@@ -40,11 +47,11 @@ const DEFAULT_TTL: Record<ToastTone, number> = {
 
 export const useToastStore = create<ToastState>((set) => ({
   toasts: [],
-  push: (message, tone = 'info', ttl) => {
+  push: (message, tone = 'info', ttl, action) => {
     counter += 1;
     const id = `toast_${counter}`;
     const effectiveTtl = ttl ?? DEFAULT_TTL[tone];
-    const toast: Toast = { id, message, tone, ttl: effectiveTtl };
+    const toast: Toast = { id, message, tone, ttl: effectiveTtl, ...(action ? { action } : {}) };
     set((s) => ({ toasts: [...s.toasts, toast] }));
     if (effectiveTtl > 0) {
       setTimeout(() => {
@@ -57,6 +64,11 @@ export const useToastStore = create<ToastState>((set) => ({
 }));
 
 /** 便捷 helper — 业务代码不必持有 zustand handle。 */
-export function pushToast(message: string, tone: ToastTone = 'info', ttl?: number): void {
-  useToastStore.getState().push(message, tone, ttl);
+export function pushToast(
+  message: string,
+  tone: ToastTone = 'info',
+  ttl?: number,
+  action?: ToastAction,
+): void {
+  useToastStore.getState().push(message, tone, ttl, action);
 }

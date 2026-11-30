@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import type {
   RuntimeIntegrationHealth,
   RuntimePermissionRequest,
@@ -10,8 +11,9 @@ import type {
 } from '@kodax-ai/kodax/runtime';
 import type { KodaXOutputSegmentProjection } from '@kodax-ai/kodax/coding';
 import {
+  agentIterationProgressSchema,
   spaceRuntimeProfileProjectionSchema,
-  spaceRuntimeSidecarMessagePayloadSchema,
+  spaceRuntimeRunProjectionSchema,
   spaceRuntimeToolSandboxSchema,
   spaceSessionLiveChangedSchema,
   spaceSessionLiveProjectionSchema,
@@ -159,22 +161,16 @@ export function isPartnerRuntimeSessionIdentity(value: unknown): boolean {
  * out-of-page Run has no surface identity, so include it only after main has independently verified
  * the persisted Session as Coder. Unknown identities fail closed at the Coder/Partner boundary.
  */
-export function coderRuntimeSessionIds(
+export function runtimeSessionIds(
   status: RuntimeStatusSnapshot,
-  verifiedOutOfPageCoderSessionIds: ReadonlySet<string> = new Set(),
+  verifiedOutOfPageSessionIds: ReadonlySet<string> = new Set(),
 ): ReadonlySet<string> {
   const sessionById = new Map(status.sessions.map((session) => [session.id, session]));
-  const sessionIds = new Set(
-    status.sessions
-      .filter((session) => !isPartnerRuntimeSessionIdentity(session))
-      .map((session) => session.id),
-  );
+  const sessionIds = new Set(status.sessions.map((session) => session.id));
   for (const run of status.runs) {
     if (run.phase !== 'queued' && !ACTIVE_PHASES.has(run.phase as never)) continue;
     const knownSession = sessionById.get(run.sessionId);
-    if (knownSession !== undefined && isPartnerRuntimeSessionIdentity(knownSession)) continue;
-    if (knownSession === undefined && !verifiedOutOfPageCoderSessionIds.has(run.sessionId))
-      continue;
+    if (knownSession === undefined && !verifiedOutOfPageSessionIds.has(run.sessionId)) continue;
     sessionIds.add(run.sessionId);
   }
   return sessionIds;
@@ -212,6 +208,24 @@ function genericRuntimeTerminalReason(phase: RuntimeRunStatus['phase']): string 
   }
 }
 
+function contextRecoveryProjection(
+  run: RuntimeRunStatus,
+): SpaceRuntimeRunProjectionT['contextRecovery'] {
+  const recovery = run.contextRecovery;
+  if (!recovery) return undefined;
+  const capacity =
+    recovery.requiredTokens !== undefined
+      ? recovery
+      : (recovery.children?.find((child) => child.requiredTokens !== undefined) ?? recovery);
+  const requiredTokens = nonNegativeInteger(capacity.requiredTokens);
+  const availableTokens = nonNegativeInteger(capacity.availableTokens);
+  return {
+    waitingSince: timestamp(recovery.waitingSince),
+    ...(requiredTokens !== undefined ? { requiredTokens } : {}),
+    ...(availableTokens !== undefined ? { availableTokens } : {}),
+  };
+}
+
 export function projectRuntimeRun(
   run: RuntimeRunStatus,
   queuePosition?: number,
@@ -228,6 +242,7 @@ export function projectRuntimeRun(
     });
   }
   const failureDetail = failureDetailResult.detail;
+  const contextRecovery = contextRecoveryProjection(run);
   const terminalReason = failureDetail?.safeMessage ?? genericRuntimeTerminalReason(run.phase);
   const retryAvailableAt = runtimeRetryAvailableAt(run.endedAt, failureDetail?.retryAfterMs);
   const failurePresentation =
@@ -242,8 +257,16 @@ export function projectRuntimeRun(
     runId: run.runId,
     sessionId: run.sessionId,
     ...(run.turnId !== undefined ? { turnId: run.turnId } : {}),
-    ...(origin?.operationId !== undefined ? { originOperationId: origin.operationId } : {}),
     phase: runtimePhase(run.phase),
+    ...(run.workMode !== undefined ? { workMode: run.workMode } : {}),
+    ...(run.effectiveConfig !== undefined
+      ? {
+          effectiveConfig: spaceRuntimeRunProjectionSchema.shape.effectiveConfig.parse(
+            run.effectiveConfig,
+          ),
+        }
+      : {}),
+    ...(contextRecovery ? { contextRecovery } : {}),
     ...(run.stage !== undefined ? { stage: run.stage } : {}),
     ...(run.stageChangedAt !== undefined ? { stageChangedAt: timestamp(run.stageChangedAt) } : {}),
     ...(activeSubtaskCount !== undefined ? { activeSubtaskCount } : {}),
@@ -261,6 +284,19 @@ export function projectRuntimeRun(
       ? { terminalReason: terminalReason.slice(0, MAX_REASON) }
       : {}),
     ...(run.terminal?.failureKind !== undefined ? { failureKind: run.terminal.failureKind } : {}),
+    ...(run.terminal
+      ? {
+          terminal: {
+            revision: run.terminal.revision,
+            kind: run.terminal.kind,
+            code: run.terminal.code,
+            effectOutcome: run.terminal.effectOutcome,
+            ...(run.terminal.failureKind !== undefined
+              ? { failureKind: run.terminal.failureKind }
+              : {}),
+          },
+        }
+      : {}),
     ...(failureDetail !== undefined
       ? {
           failureKind: failureDetail.failureKind,
@@ -523,6 +559,10 @@ function permissionInteraction(
     ? sanitizeForDisplay(persistentGrantSuggestion.label, 512)
     : '';
   const autoModeDiagnostics = projectAutoModeDiagnostics(request.autoModeDiagnostics);
+  const extensionAsks = (request.extensionAsks ?? []).slice(0, 16).map((ask) => ({
+    extension: sanitizeForDisplay(ask.extension, 128) || '(unnamed extension)',
+    reason: sanitizeForDisplay(ask.reason, 512),
+  }));
   return {
     source: 'coder-runtime',
     kind: 'permission',
@@ -534,6 +574,8 @@ function permissionInteraction(
       sessionId: request.sessionId,
       risk: assessment.dangerous ? 'danger' : (request.risk ?? assessment.risk),
       reason,
+      ...(request.plan !== undefined ? { plan: request.plan } : {}),
+      ...(extensionAsks.length ? { extensionAsks } : {}),
       ...(autoModeDiagnostics ? { autoModeDiagnostics } : {}),
       toolCall: {
         toolId: request.toolCallId ?? request.id,
@@ -542,7 +584,7 @@ function permissionInteraction(
         ...(executionCwd ? { executionCwd } : {}),
         ...(safeInput ? { input: safeInput } : {}),
       },
-      ...(!assessment.dangerous && persistentGrantLabel
+      ...(!assessment.dangerous && request.plan === undefined && persistentGrantLabel
         ? {
             allowAlwaysScope: {
               kind: 'runtime_persistent' as const,
@@ -895,7 +937,6 @@ function queuedInputsProjection(
       runId: run.runId,
       position: index + 1,
       contentPreview: run.continuation!.contentPreview.slice(0, 4_096),
-      ...(run.origin?.operationId ? { originOperationId: run.origin.operationId } : {}),
       ...(run.origin
         ? {
             initiatedBy: {
@@ -945,9 +986,6 @@ function queuedInputsProjection(
                 ...(run.turnId ? { turnId: run.turnId } : {}),
                 // Per-input operation identity is authoritative for interrupts. Falling back to the
                 // root Run origin would alias every interrupt submitted to that Run.
-                ...(input.origin?.operationId
-                  ? { originOperationId: input.origin.operationId }
-                  : {}),
                 ...(origin
                   ? {
                       initiatedBy: {
@@ -997,6 +1035,9 @@ function settingsProjection(
         : {}),
       ...(text(value.executionCwd, 4_096)
         ? { executionCwd: text(value.executionCwd, 4_096)! }
+        : {}),
+      ...(['agent', 'coding', 'script'].includes(String(value.workMode))
+        ? { workMode: value.workMode as 'agent' | 'coding' | 'script' }
         : {}),
       ...(value.agentMode === 'ama' || value.agentMode === 'sa'
         ? { agentMode: value.agentMode }
@@ -1050,6 +1091,8 @@ export function projectRuntimeSessionSnapshot(
   // projecting a leftover draft after terminal would both bypass persistence and risk assigning a
   // different Run's keyed text to lastTerminalRun.
   const runId = runs.activeRun?.runId;
+  const iterations = snapshot.live.iterationsByRun;
+  const iteration = agentIterationProgressSchema.safeParse(runId ? iterations?.[runId] : undefined);
   const rawOutputSegment = runId ? snapshot.live.outputSegmentsByRun[runId] : undefined;
   const outputSegment = rawOutputSegment
     ? boundedOutputSegmentProjection(rawOutputSegment)
@@ -1073,12 +1116,12 @@ export function projectRuntimeSessionSnapshot(
     projectionRevision: 1,
     cursor: {
       runtimeId: snapshot.runtimeId,
-      sessionId: snapshot.cursor.sessionId,
-      journalEpoch: snapshot.cursor.journalEpoch,
-      seq: snapshot.cursor.seq,
+      sessionId: snapshot.session.id,
+      seq: snapshot.seq,
     },
     transcriptRevision: snapshot.transcriptRevision,
     ...runs,
+    ...(iteration.success && runId ? { iteration: { ...iteration.data, runId } } : {}),
     ...(assistantDraft ? { assistantDraft } : {}),
     ...(thinkingDraft ? { thinkingDraft } : {}),
     ...(outputSegment ? { outputSegment } : {}),
@@ -1100,9 +1143,30 @@ export function projectRuntimeSessionSnapshot(
   });
 }
 
+function projectSessionActivity(status: RuntimeStatusSnapshot) {
+  const activity = new Map<string, number>();
+  for (const run of status.runs) {
+    const lastActivityAt = Math.max(
+      timestamp(run.acceptedAt),
+      timestamp(run.startedAt),
+      timestamp(run.runningAt),
+      timestamp(run.endedAt),
+    );
+    if (lastActivityAt > (activity.get(run.sessionId) ?? 0)) {
+      activity.set(run.sessionId, lastActivityAt);
+    }
+  }
+  // Keep the transport bounded even if a future SDK returns a larger Run window.
+  return [...activity]
+    .map(([sessionId, lastActivityAt]) => ({ sessionId, lastActivityAt }))
+    .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
+    .slice(0, 1_000);
+}
+
 export function projectRuntimeProfile(input: {
   readonly status: RuntimeStatusSnapshot;
-  readonly verifiedOutOfPageCoderSessionIds?: ReadonlySet<string>;
+  readonly verifiedOutOfPageSessionIds?: ReadonlySet<string>;
+  readonly sessionSurfaces?: ReadonlyMap<string, 'code' | 'partner'>;
   readonly userInputs: readonly RuntimeUserInputRequest[];
   readonly cursor: number;
   readonly projectionRevision: number;
@@ -1112,18 +1176,13 @@ export function projectRuntimeProfile(input: {
   readonly connectionState?: 'ready' | 'degraded';
   readonly reason?: string;
 }): SpaceRuntimeProfileProjectionT {
-  const codeSessions = input.status.sessions.filter(
-    (session) => !isPartnerRuntimeSessionIdentity(session),
+  const sessions = input.status.sessions;
+  const sessionIds = runtimeSessionIds(input.status, input.verifiedOutOfPageSessionIds);
+  const recentSessionIds = new Set(sessions.map((session) => session.id));
+  const activeSessionIdsOutsideRecentPage = [...sessionIds].filter(
+    (sessionId) => !recentSessionIds.has(sessionId),
   );
-  const codeSessionIds = coderRuntimeSessionIds(
-    input.status,
-    input.verifiedOutOfPageCoderSessionIds,
-  );
-  const recentCodeSessionIds = new Set(codeSessions.map((session) => session.id));
-  const activeSessionIdsOutsideRecentPage = [...codeSessionIds].filter(
-    (sessionId) => !recentCodeSessionIds.has(sessionId),
-  );
-  const retainedRecentSessions = codeSessions.slice(
+  const retainedRecentSessions = sessions.slice(
     0,
     Math.max(0, MAX_PROFILE_SESSIONS - activeSessionIdsOutsideRecentPage.length),
   );
@@ -1146,6 +1205,7 @@ export function projectRuntimeProfile(input: {
     },
     projectionRevision: input.projectionRevision,
     cursor: { runtimeId: input.status.runtimeId, seq: input.cursor },
+    sessionActivity: projectSessionActivity(input.status),
     sessions: projectedSessions.map(({ sessionId, session }) => {
       const runs = runsForSession(input.status.runs, sessionId);
       const ownRuns = input.status.runs.filter((run) => run.sessionId === sessionId);
@@ -1157,21 +1217,25 @@ export function projectRuntimeProfile(input: {
         createdAt,
         ...ownRuns.map((run) => timestamp(run.endedAt ?? run.runningAt ?? run.startedAt)),
       );
+      const lastMessageAt = timestamp(session?.lastMessageAt, NaN);
       return {
         sessionId,
-        surface: 'code' as const,
+        surface:
+          input.sessionSurfaces?.get(sessionId) ??
+          (isPartnerRuntimeSessionIdentity(session) ? ('partner' as const) : ('code' as const)),
         ...(session?.title ? { title: session.title.slice(0, 256) } : {}),
         ...(session?.workspaceRoot || session?.gitRoot
           ? { projectRoot: (session.workspaceRoot ?? session.gitRoot)!.slice(0, 4_096) }
           : {}),
         createdAt,
         lastActivityAt,
+        ...(Number.isFinite(lastMessageAt) ? { lastMessageAt } : {}),
         ...runs,
       };
     }),
     interactions: projectRuntimeInteractions(
-      input.status.pendingPermissions.filter((request) => codeSessionIds.has(request.sessionId)),
-      input.userInputs.filter((request) => codeSessionIds.has(request.sessionId)),
+      input.status.pendingPermissions.filter((request) => sessionIds.has(request.sessionId)),
+      input.userInputs.filter((request) => sessionIds.has(request.sessionId)),
     ),
     notifications: [],
   });
@@ -1193,6 +1257,7 @@ function runStatusFromEvent(event: RuntimeTypedEvent): RuntimeRunStatus | undefi
 }
 
 export class CoderSessionProjectionReducer {
+  #productQueue: SpaceSessionLiveProjectionT['queuedInputs'] | undefined;
   #projection: SpaceSessionLiveProjectionT;
   #draftTurnId: string | undefined;
   #outputSegment: KodaXOutputSegmentProjection | undefined;
@@ -1211,6 +1276,44 @@ export class CoderSessionProjectionReducer {
 
   snapshot(): SpaceSessionLiveProjectionT {
     return structuredClone(this.#projection);
+  }
+
+  replaceProductQueue(
+    queue: readonly {
+      readonly inputId: string;
+      readonly text: string;
+      readonly enqueuedAt: number;
+      readonly recovery?: 'restoring' | 'ready' | 'unavailable' | 'blocked';
+      readonly admissionError?: {
+        readonly code:
+          | 'execution_binding_unavailable'
+          | 'execution_binding_rejected'
+          | 'execution_binding_changed'
+          | 'default_skill_unavailable'
+          | 'execution_mode_mismatch';
+        readonly message: string;
+      };
+    }[],
+  ): SpaceSessionLiveChangedT | undefined {
+    const next = queue.map((item, index) => ({
+      inputId: item.inputId,
+      originOperationId: item.inputId,
+      sessionId: this.#projection.sessionId,
+      delivery: 'after-turn' as const,
+      state: 'queued' as const,
+      createdAt: item.enqueuedAt,
+      contentPreview: item.text.slice(0, 4096),
+      ...(item.recovery ? { recovery: item.recovery } : {}),
+      ...(item.admissionError ? { admissionError: item.admissionError } : {}),
+      position: index + 1,
+    }));
+    if (isDeepStrictEqual(next, this.#productQueue)) return undefined;
+    this.#productQueue = next;
+    if (isDeepStrictEqual(next, this.#projection.queuedInputs)) return undefined;
+    return this.#commit(this.#projection.cursor.seq, {
+      domain: 'queue',
+      queuedInputs: this.#productQueue,
+    });
   }
 
   replaceInteractions(
@@ -1343,6 +1446,26 @@ export class CoderSessionProjectionReducer {
     if (event.type === 'todo.updated') {
       return this.#commit(event.seq, { domain: 'todos', todos: todoProjection(event.payload) });
     }
+    if (
+      event.type === 'run.progress' &&
+      (payload?.kind === 'iteration_start' || payload?.kind === 'iteration_end')
+    ) {
+      const info = payload.kind === 'iteration_end' ? record(payload.info) : payload;
+      const meta = record(payload.meta) ?? info;
+      if (isTransientChildEvent(meta as ChildMeta) || isTransientChildRuntimeEvent(event))
+        return null;
+      const iteration = agentIterationProgressSchema.safeParse({
+        current: info?.iter,
+        max: info?.maxIter,
+      });
+      if (!iteration.success || event.runId !== this.#projection.activeRun?.runId) return null;
+      return this.#commit(event.seq, {
+        domain: 'run',
+        activeRun: this.#projection.activeRun,
+        queuedRuns: this.#projection.queuedRuns,
+        iteration: { ...iteration.data, runId: event.runId },
+      });
+    }
     if (event.type === 'run.progress' && payload?.kind === 'managed_task_status') {
       const status = record(payload.status);
       const phase = text(status?.phase, 64);
@@ -1372,32 +1495,6 @@ export class CoderSessionProjectionReducer {
         domain: 'settings',
         settings: settingsProjection(Number(revision), settings as RuntimeSessionSettings),
       });
-    }
-    if (event.type === 'sidecar.message') {
-      const recoveryRun = this.#projection.activeRun ?? this.#projection.lastTerminalRun;
-      if (
-        recoveryRun === undefined ||
-        recoveryRun.runId !== event.runId ||
-        recoveryRun.turnId === undefined ||
-        event.turnId === undefined ||
-        recoveryRun.turnId !== event.turnId
-      ) {
-        return null;
-      }
-      const message = spaceRuntimeSidecarMessagePayloadSchema.safeParse(event.payload);
-      if (!message.success) return null;
-      const sidecarMessages = [
-        ...(this.#projection.sidecarMessages ?? []).filter((item) => item.eventId !== event.id),
-        {
-          eventId: event.id.slice(0, 128),
-          runId: event.runId.slice(0, 128),
-          ...(text(event.turnId, 256) ? { turnId: text(event.turnId, 256)! } : {}),
-          seq: event.seq,
-          createdAt: timestamp(event.time),
-          message: message.data,
-        },
-      ].slice(-100);
-      return this.#commit(event.seq, { domain: 'sidecar', sidecarMessages });
     }
     if (event.type === 'run.input.delivered') {
       const activeRun = this.#projection.activeRun;
@@ -1495,6 +1592,18 @@ export class CoderSessionProjectionReducer {
   }
 
   #commit(seq: number, change: SpaceSessionLiveChangedT['change']): SpaceSessionLiveChangedT {
+    if (
+      this.#productQueue !== undefined &&
+      (change.domain === 'run' || change.domain === 'queue')
+    ) {
+      change = {
+        ...change,
+        queuedInputs: [
+          ...this.#productQueue,
+          ...(change.queuedInputs ?? []).filter((item) => item.delivery === 'interrupt'),
+        ],
+      };
+    }
     const baseProjectionRevision = this.#projection.projectionRevision;
     const projectionRevision = baseProjectionRevision + 1;
     const cursor = { ...this.#projection.cursor, seq };
@@ -1505,11 +1614,13 @@ export class CoderSessionProjectionReducer {
           projectionRevision,
           cursor,
           activeRun: change.activeRun ?? undefined,
+          ...(change.iteration ? { iteration: change.iteration } : {}),
           queuedRuns: change.queuedRuns,
           ...(change.lastTerminalRun ? { lastTerminalRun: change.lastTerminalRun } : {}),
           ...(change.queuedInputs !== undefined ? { queuedInputs: change.queuedInputs } : {}),
           ...(change.resetRunScopedState
             ? {
+                iteration: undefined,
                 assistantDraft: undefined,
                 thinkingDraft: undefined,
                 outputSegment: undefined,

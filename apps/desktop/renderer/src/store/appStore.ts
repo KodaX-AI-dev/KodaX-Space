@@ -11,6 +11,7 @@
 //   - 异步进行中标志（busy）—— 同上
 
 import { create } from 'zustand';
+import { productTranscriptSnapshot, resetProductSessionViews } from './productSessionView.js';
 import {
   retireTranscriptUnits,
   isRetiredTranscriptEvent,
@@ -24,6 +25,7 @@ import {
   type TranscriptUnit,
 } from './transcriptPlanes.js';
 import type {
+  LocalNoticeMarker,
   Project,
   ProviderInfo,
   SessionMeta,
@@ -43,8 +45,11 @@ import type {
   SpaceSessionLiveChangedT,
   SpaceSessionLiveInvalidatedT,
   SpaceSessionLiveProjectionT,
+  SpaceSessionStatisticsT,
   AgentActorTreeSnapshotT,
   SessionHistoryItem,
+  SessionProductItem,
+  SessionFlagEntry,
 } from '@kodax-space/space-ipc-schema';
 import { bufferIndexForSelectorTurn } from '../features/session/turnIndex.js';
 import {
@@ -57,7 +62,11 @@ import {
   readVisualQuality,
   applyVisualQualityToDocument,
 } from '../lib/visualQuality.js';
-import { replaceSessionsInScope, type SessionScope } from '../lib/sessionScope.js';
+import {
+  replaceSessionsInScope,
+  sessionMatchesScope,
+  type SessionScope,
+} from '../lib/sessionScope.js';
 import {
   clearLastOpenedFileViewerSnapshotForSession,
   collectTransientArtifactsFromEvents,
@@ -95,6 +104,7 @@ import type {
 } from './transcriptTypes.js';
 export type { UserImageAttachment, UserMessage, QueuedUserMessage } from './transcriptTypes.js';
 import { pushToast, useToastStore } from './toastStore.js';
+import { mergeRestoredDraft } from './composerRestore.js';
 import { translateMessage } from '../i18n/I18nProvider.js';
 import { isCancelledSessionError } from '../features/session/sessionError.js';
 
@@ -148,7 +158,8 @@ export interface SessionTokenUsageInfo {
    * KodaX 0.7.77 provider diagnostics cover every physical request. Older Runtime builds and
    * mock sessions fall back to iteration summaries until the first diagnostic is observed.
    */
-  readonly accountingSource?: 'iteration' | 'provider_diagnostic';
+  readonly accountingSource?: 'iteration' | 'provider_diagnostic' | 'host_statistics';
+  readonly statistics?: SpaceSessionStatisticsT;
   /** Bounded completed request ids retained across renderer reloads for replay deduplication. */
   readonly recentRequestIds?: readonly string[];
 }
@@ -177,38 +188,18 @@ export type SessionProviderCacheDiagnostic = Extract<
  */
 export interface Notification {
   readonly id: string;
-  readonly severity: 'info' | 'warning' | 'error';
+  readonly severity: 'success' | 'info' | 'warning' | 'error';
   readonly text: string;
   readonly sessionId?: string;
   readonly createdAt: number;
   readonly dismissOnOutsideInteraction?: boolean;
 }
 
-/**
- * Recents 列表过滤 / 分组 / 排序 状态 — 对齐 Claude Desktop 截图 3。
- * alpha.1 阶段全部存 renderer 本地（不持久化重启清空）；后续需要的话再持久化到 main。
- */
-export interface RecentsFilter {
-  status: 'active' | 'archived' | 'all';
-  /** 'current' 只显示 currentProjectPath 的；'all' 跨项目（v0.1.x main 端要按 project 拆开发） */
-  projectScope: 'current' | 'all';
-  lastActivity: 'today' | '7d' | '30d' | 'all';
-  groupBy: 'none' | 'project' | 'status';
-  sortBy: 'recency' | 'alphabetical' | 'created';
-}
-
-type SessionFlagName = 'pinned' | 'archived' | 'unread';
+/** 只在 renderer 内的标记；置顶 / 归档由主进程持久化（sessionFlagSync.ts）。 */
+type SessionFlagName = 'unread';
 type SessionFlagsById = Readonly<
-  Record<string, { pinned?: boolean; archived?: boolean; unread?: boolean } | undefined>
+  Record<string, { pinnedAt?: number; archivedAt?: number; unread?: boolean } | undefined>
 >;
-
-const DEFAULT_RECENTS_FILTER: RecentsFilter = {
-  status: 'active',
-  projectScope: 'current',
-  lastActivity: 'all',
-  groupBy: 'none',
-  sortBy: 'recency',
-};
 
 /** Renderer-only ownership marker for events reconstructed from a replaceable history window. */
 const restoredHistoryEvents = new WeakSet<object>();
@@ -336,6 +327,7 @@ function runtimeOwnerMetadata(user: UserMessage): Partial<UserMessage> {
       operationId: user.operationId,
       operationReservation: user.operationReservation,
       sendAdmissionSettled: user.sendAdmissionSettled,
+      productInputObserved: user.productInputObserved,
       deliveryQueueId: user.deliveryQueueId,
       deliveryQueueMode: user.deliveryQueueMode,
       sourceQueuedLocalId: user.sourceQueuedLocalId,
@@ -367,7 +359,7 @@ function hydrateSessionEventsFromLiveSnapshot(
   events: readonly SessionEvent[],
   projection: SpaceSessionLiveProjectionT | undefined,
 ): readonly SessionEvent[] {
-  if (!projection) return events;
+  if (!projection || productTranscriptSnapshot(projection.sessionId)) return events;
   const hydrated = hydrateRuntimeSnapshotEvents(events, projection);
   const tail = liveTailBySession.get(projection.sessionId);
   return tail
@@ -464,6 +456,14 @@ export interface LocalNoticeMessage {
   readonly content: string;
   readonly sentAt: number;
   readonly variant?: 'echo' | 'output';
+  /** Draws the notice as a timeline marker; `content` stays its plain-text form. */
+  readonly marker?: LocalNoticeMarker;
+}
+
+export interface LocalNoticeOptions {
+  readonly sentAt?: number;
+  readonly variant?: 'echo' | 'output';
+  readonly marker?: LocalNoticeMarker;
 }
 
 export interface WorkflowNoticeMessage {
@@ -540,6 +540,8 @@ interface AppState {
   /** session.delete 已成功、行收起动画播放中；动画结束后由流程 helper 调 removeSession 收尾。*/
   removingSessionIds: ReadonlySet<string>;
   currentSessionId: string | null;
+  /** Keep the landing page for a composer-created Session until its first send. */
+  welcomeDraftSessionId: string | null;
   /** 每个 sessionId 一桶事件；append-only。Map 用 plain object 避免 zustand referential 问题。*/
   eventsBySession: Readonly<Record<string, readonly SessionEvent[]>>;
   /**
@@ -576,6 +578,8 @@ interface AppState {
   /** 每个 sessionId 一桶用户消息（renderer 本地跟踪）。*/
   userMessagesBySession: Readonly<Record<string, readonly UserMessage[]>>;
   queuedUserMessagesBySession: Readonly<Record<string, readonly QueuedUserMessage[]>>;
+  /** Text taken back from the queue, waiting for that session's composer to pick it up. */
+  composerRestoreBySession: Readonly<Record<string, string>>;
   /** Renderer-local slash/info/status notices. These are not user turns and should not affect history/fork indices. */
   localNoticesBySession: Readonly<Record<string, readonly LocalNoticeMessage[]>>;
   /** Renderer-local workflow notices. These are not user turns and should not affect history/fork indices. */
@@ -617,7 +621,7 @@ interface AppState {
    * Keychain backend 状态。'memory' 表示 key 仅在本进程内有效；
    * UI 应显著告警，否则用户以为配了 key 但重启就丢（review M1-sec）。
    */
-  keychainBackend: 'keychain' | 'memory' | 'unknown';
+  keychainBackend: 'keychain' | 'memory' | 'file' | 'unknown';
 
   /**
    * F008: 每个 session 的当前 Work 预算（used / cap）。
@@ -705,10 +709,25 @@ interface AppState {
    * 视图（F061）按 currentSession 过滤。
    */
   workflowRuns: Readonly<Record<string, WorkflowRunT>>;
+  repoIntelStatusRevision: number;
+  invalidateRepoIntelStatus(sessionId: string, runtimeId: string | undefined): void;
+  workflowObservationStatus: 'ready' | 'recovering';
+  workflowListStale: boolean;
+  workflowObservationRevision: number;
+  workflowLastSuccessfulReadRevision: number;
+  workflowDeletedRunIds: readonly string[];
+  workflowRunRevisions: Readonly<Record<string, number>>;
   /** F060：消费 push workflow.event，按 runId 覆盖式 upsert。*/
   upsertWorkflowRun: (payload: WorkflowEventPayload) => void;
   /** F060：workflow.list 播种已知 run（覆盖式合并进 workflowRuns）。*/
-  seedWorkflowRuns: (runs: readonly WorkflowRunT[]) => void;
+  seedWorkflowRuns: (
+    runs: readonly WorkflowRunT[],
+    options?: {
+      stale?: boolean;
+      expectedRevision?: number;
+      observationStatus?: 'ready' | 'recovering';
+    },
+  ) => void;
   /**
    * F062：workflow.delete 成功后从渲染层移除 run（连带其活动流）。
    * 必须显式移除——seed 是"只增不删"的覆盖合并，且删除无 push 事件，
@@ -739,11 +758,9 @@ interface AppState {
    *  暂在 Space 这层托管)。 */
   pendingModel: string | null;
   /**
-   * Session UX flags — alpha.1 阶段不持久化（重启清空）。
-   *   - pinned：sidebar Recents 顶部置顶
-   *   - archived：sidebar 默认隐藏（用 sort/filter 弹窗 → Archived 才显示）
-   *   - unread：sidebar 标题旁加 ● 圆点（用户标记，非自动）
-   * v0.1.x SDK 出持久化字段后迁移到 SessionMeta。
+   * Session UX flags。
+   *   - pinnedAt / archivedAt：F149 由主进程 session-flags.json 持久化（毫秒时间戳，缺省即否）
+   *   - unread：sidebar 标题旁加 ● 圆点，仅 renderer 内存（重启清空）
    */
   sessionFlags: SessionFlagsById;
   /** UI 主题。dark = 当前默认；light = zinc-100 系；'system' = 跟 OS prefers-color-scheme。
@@ -752,8 +769,6 @@ interface AppState {
   /** F060 视觉质量档（Liquid Glass 总开关）。持久化到 localStorage。
    *  minimal=实色无模糊 / balanced=玻璃+光标高光（默认）/ full=半透明中央区+更厚玻璃。 */
   visualQuality: VisualQuality;
-  /** Recents 列表过滤+分组+排序选项 — alpha.1 不持久化。*/
-  recentsFilter: RecentsFilter;
   /**
    * Transcript view — Claude Desktop 截图 7 同款。
    *   - normal: 默认 (assistant 消息 + tool calls)
@@ -790,15 +805,6 @@ interface AppState {
   /** Backward-compatible boolean view of mascotMode. */
   mascotEnabled: boolean;
   nativeCompletionNotificationsEnabled: boolean;
-  /**
-   * v0.1.9 Step 7 — 用户手动拖动排过的项目顺序 (canonProjectRoot 形态)。
-   *   - 空数组 = 没拖过,LeftSidebar 走原"lastUsedAt + current 排首"逻辑
-   *   - 非空 = 按本数组顺序排在前,不在本数组里的项目按 lastUsedAt 排到尾
-   * 持久化到 localStorage `kodax-space.projectOrder` (JSON 数组)。
-   */
-  projectOrder: readonly string[];
-  /** v0.1.9 Step 7 — sidebar "Archived (N)" 折叠组的展开状态。默认折叠,localStorage 持久化。*/
-  archivedProjectsExpanded: boolean;
   /**
    * 该 session 已经被 director auto-promote 过的 popout kind 集合,**或**用户主动开/关
    * 过的 kind (两条路径都 mark promoted,避免再被自动抢)。
@@ -926,6 +932,8 @@ interface AppState {
     failureDisposition: SendOperationFailureDisposition,
   ): SendOperationRollbackResult;
   settleSendOperationMessage(sessionId: string, operationId: string): void;
+  /** Settle and hand display to the SDK view for every input the product view now carries. */
+  observeProductInputs(sessionId: string, items: readonly SessionProductItem[]): void;
   /** Record the exact Runtime Run admitted by session.send, independent of transcript rows. */
   acknowledgePendingSendRun(sessionId: string, runId: string, expectedGeneration?: number): void;
   /** Bind the exact optimistic row to the fresh Runtime Run acknowledged by session.send. */
@@ -945,8 +953,20 @@ interface AppState {
   appendLocalNotice(
     sessionId: string,
     content: string,
-    options?: number | { readonly sentAt?: number; readonly variant?: 'echo' | 'output' },
+    options?: number | LocalNoticeOptions,
   ): Promise<void>;
+  restoreLocalNotices(sessionId: string, notices: readonly LocalNoticeMessage[]): void;
+  /**
+   * The Host returned a queued input: its text goes back to the composer. Images cannot be
+   * re-attached from display capabilities, so an input with images stays as a withdrawn bubble.
+   */
+  takeBackQueuedInput(
+    sessionId: string,
+    localId: string,
+    original: { readonly text: string; readonly attachments: readonly UserImageAttachment[] },
+  ): void;
+  /** Returns and clears the text waiting for this session's composer. */
+  consumeComposerRestore(sessionId: string): string | undefined;
   appendQueuedUserMessage(
     sessionId: string,
     input: {
@@ -1001,7 +1021,7 @@ interface AppState {
   setProviders(
     providers: readonly ProviderInfo[],
     defaultProviderId: string | null,
-    keychainBackend: 'keychain' | 'memory' | 'unknown',
+    keychainBackend: 'keychain' | 'memory' | 'file' | 'unknown',
   ): void;
   /** Keep the renderer's provider catalog aligned after provider.setDefault succeeds. */
   setDefaultProviderId(id: string | null): void;
@@ -1016,6 +1036,7 @@ interface AppState {
     options?: { readonly allowEqualHydration?: boolean },
   ): boolean;
   applySessionLiveProjectionChange(change: SpaceSessionLiveChangedT): ApplySessionLiveChangeStatus;
+  replaceSessionStatistics(statistics: SpaceSessionStatisticsT): void;
   invalidateSessionLiveProjection(invalidation: SpaceSessionLiveInvalidatedT): void;
   /** 用户在无 session 时点 picker → 暂存到 pending；下次 session.create 优先用。*/
   setPendingProviderId(id: string | null): void;
@@ -1023,10 +1044,11 @@ interface AppState {
   setPendingPermissionMode(mode: SessionMeta['permissionMode'] | null): void;
   setPendingAgentMode(mode: SessionMeta['agentMode'] | null): void;
   setPendingModel(model: string | null): void;
-  /** Session UX flags — 局部状态 (alpha.1 不持久化)。toggle 形 + 合并形 set 函数。*/
+  /** unread 标记 — 仅 renderer 内存。toggle 形 + 合并形 set 函数。*/
   toggleSessionFlag(sessionId: string, flag: SessionFlagName): void;
   setSessionFlag(sessionId: string, flag: SessionFlagName, value: boolean): void;
-  setRecentsFilter(filter: RecentsFilter): void;
+  /** F149: 用主进程的置顶 / 归档标记整体替换本地副本，保留 renderer 内的 unread。*/
+  replacePersistedSessionFlags(flags: Readonly<Record<string, SessionFlagEntry>>): void;
   setTheme(theme: 'dark' | 'light' | 'system'): void;
   /** F060：切视觉质量档。立即应用 <html> class + 写 localStorage。*/
   setVisualQuality(q: VisualQuality): void;
@@ -1079,14 +1101,6 @@ interface AppState {
   setNativeCompletionNotificationsEnabled(enabled: boolean): void;
   /** KX-I-02: 标记某 (session, kind) 已被 promote 过(或用户主动开/关过),不再 auto。 */
   markPopoutPromoted(sessionId: string, kind: string): void;
-  /**
-   * v0.1.9 Step 7 — 用户拖动 src 项目到 target 位置(target 前面)。
-   * 内部按当前 projects 列表算出新顺序,写 store + localStorage。
-   * 路径用 canonProjectRoot 形态比较;src === target / 找不到任一时 no-op。
-   */
-  reorderProjects(srcCanonPath: string, targetCanonPath: string): void;
-  /** v0.1.9 Step 7 — 切"Archived (N)"折叠组展开状态。立即写 localStorage。 */
-  setArchivedProjectsExpanded(expanded: boolean): void;
 }
 
 // 单调 counter 用于生成 stable id——sessionId 内多条 user message 顺序唯一。
@@ -1122,6 +1136,7 @@ const LS_KEY_MASCOT_ENABLED = 'kodax-space.mascotEnabled';
 const LS_KEY_SMART_POPOUT = 'kodax-space.smartPopoutEnabled';
 const LS_KEY_NATIVE_COMPLETION_NOTIFICATIONS = 'kodax-space.nativeCompletionNotificationsEnabled';
 const LS_KEY_SESSION_TOKEN_USAGE = 'kodax-space.sessionTokenUsage.v1';
+const LS_KEY_TRANSCRIPT_FONT_SIZE = 'kodax-space.transcriptFontSize';
 const LS_KEY_ERROR_SEEN_RUN_IDS = 'kodax-space.errorSeenRunIds.v1';
 const MAX_PERSISTED_ERROR_SEEN_SESSIONS = 512;
 const PENDING_MODEL_MAX_LEN = 256;
@@ -1130,6 +1145,11 @@ const MASCOT_MODE_VALUES = ['legacy', 'sprite', 'off'] as const;
 // 持久化 pending* 模式时校验合法 enum 值，避免 LS 被改成非法值后崩 (typescript 编译期没法知道)
 const PERMISSION_MODE_VALUES = ['plan', 'accept-edits', 'auto', 'full-access'] as const;
 const AGENT_MODE_VALUES = ['ama', 'sa'] as const;
+
+function readPersistedTranscriptFontSize(): AppState['transcriptFontSize'] {
+  const value = lsGet(LS_KEY_TRANSCRIPT_FONT_SIZE);
+  return value === 'sm' || value === 'lg' ? value : 'base';
+}
 
 function readPersistedPermissionMode(): SessionMeta['permissionMode'] | null {
   const v = lsGet(LS_KEY_PENDING_PERMISSION);
@@ -1179,10 +1199,11 @@ function nextMascotMode(mode: MascotMode): MascotMode {
 }
 
 /**
- * v0.1.9 Step 7 — 读用户拖排过的项目顺序 (canonProjectRoot 路径数组,顺序意义)。
- * 坏值 (非 JSON / 非数组 / 元素非 string / 超 256 项) 一律返空,等效"按 lastUsedAt 排"。
+ * 旧版本存在 localStorage 的项目拖排顺序 (canonProjectRoot 路径数组)。现在顺序存于
+ * projects.json，这里只作一次性迁移来源（见 projectOrderSync.ts）。
+ * 坏值 (非 JSON / 非数组 / 元素非 string / 超 256 项) 一律返空。
  */
-function readPersistedProjectOrder(): readonly string[] {
+export function readLegacyProjectOrder(): readonly string[] {
   const raw = lsGet('kodax-space.projectOrder');
   if (raw === null) return [];
   try {
@@ -1197,6 +1218,10 @@ function readPersistedProjectOrder(): readonly string[] {
   } catch {
     return [];
   }
+}
+
+export function clearLegacyProjectOrder(): void {
+  lsSet('kodax-space.projectOrder', null);
 }
 
 /** F040: 从 localStorage 读 expanded projects map。坏值（非 object / 非 boolean） 一律返空。
@@ -1255,7 +1280,7 @@ function setSessionFlagValue(
   const cur = flags[sessionId] ?? {};
   if (Boolean(cur[flag]) === value) return flags;
   const next = { ...cur, [flag]: value };
-  if (!next.pinned && !next.archived && !next.unread) {
+  if (next.pinnedAt === undefined && next.archivedAt === undefined && !next.unread) {
     const { [sessionId]: _drop, ...rest } = flags;
     return rest;
   }
@@ -1395,6 +1420,12 @@ function runtimeJournalEventWasApplied(
     if (existing.seq > incoming.seq) return true;
     if (existing.seq < incoming.seq) return false;
     if (candidate.kind !== event.kind) continue;
+    if (
+      'sourceItemId' in event &&
+      event.sourceItemId !== undefined &&
+      (!('sourceItemId' in candidate) || candidate.sourceItemId !== event.sourceItemId)
+    )
+      continue;
     if (event.kind === 'mid_turn_user_prompt') {
       const candidateInputId =
         candidate.kind === event.kind ? (candidate.queueId ?? candidate.entryId) : undefined;
@@ -1436,6 +1467,7 @@ function appendSessionEvent(
       if (
         previous.kind === 'tool_start' &&
         previous.toolId === event.toolId &&
+        previous.sourceItemId === event.sourceItemId &&
         previous.runtimeEvent?.runtimeId === event.runtimeEvent.runtimeId &&
         previous.runtimeEvent.runId === event.runtimeEvent.runId
       ) {
@@ -2451,9 +2483,34 @@ function projectedEventText(
     .join('');
 }
 
-function cumulativeProjectionTextSuffix(durable: string, live: string): string {
+function cumulativeProjectionTextSuffix(
+  durable: string,
+  live: string,
+  durableEvents: readonly SessionEvent[],
+  events: readonly SessionEvent[],
+  kind: 'text_delta' | 'thinking_delta',
+): string | undefined {
   if (live.length === 0 || durable.includes(live)) return '';
-  return live.startsWith(durable) ? live.slice(durable.length) : '';
+  if (live.startsWith(durable)) return live.slice(durable.length);
+  // A bounded snapshot can start at a saved tail segment. Require a whole recovered
+  // chunk as an anchor; a coincidental character overlap is not correspondence.
+  let prefix = '';
+  let overlap = 0;
+  for (const event of events) {
+    if (event.kind !== kind) continue;
+    prefix += event.text;
+    if (prefix.length > durable.length) break;
+    if (prefix.length > 0 && durable.endsWith(prefix)) overlap = prefix.length;
+  }
+  let savedTail = '';
+  for (let index = durableEvents.length - 1; index >= 0; index--) {
+    const event = durableEvents[index]!;
+    if (event.kind !== kind) continue;
+    savedTail = event.text + savedTail;
+    if (savedTail.length > live.length) break;
+    if (savedTail.length > overlap && live.startsWith(savedTail)) overlap = savedTail.length;
+  }
+  return overlap > 0 ? live.slice(overlap) : undefined;
 }
 
 function projectionSuffixChunks(
@@ -2637,15 +2694,27 @@ function mergeIdentityProvenTurnProjections(
   const durableBody = durableEvents.filter(
     (event) => !isTranscriptTerminal(event) && !isPromptSegmentBoundary(event),
   );
-  const textSuffixProjector = exactEntryIdentity
-    ? cumulativeProjectionTextSuffix
-    : projectionTextSuffix;
+  const textSuffixProjector = (
+    saved: string,
+    recovered: string,
+    kind: 'text_delta' | 'thinking_delta',
+  ) =>
+    exactEntryIdentity
+      ? (cumulativeProjectionTextSuffix(
+          saved,
+          recovered,
+          durableEvents,
+          effectiveLiveEvents,
+          kind,
+        ) ?? '')
+      : projectionTextSuffix(saved, recovered);
   const textSuffix =
     authority === 'canonical'
       ? ''
       : textSuffixProjector(
           projectedEventText(durableEvents, 'text_delta'),
           projectedEventText(effectiveLiveEvents, 'text_delta'),
+          'text_delta',
         );
   const thinkingSuffix =
     authority === 'canonical'
@@ -2653,6 +2722,7 @@ function mergeIdentityProvenTurnProjections(
       : textSuffixProjector(
           projectedEventText(durableEvents, 'thinking_delta'),
           projectedEventText(effectiveLiveEvents, 'thinking_delta'),
+          'thinking_delta',
         );
   const liveTextChunks = projectionSuffixChunks(effectiveLiveEvents, 'text_delta', textSuffix);
   const liveThinkingChunks = projectionSuffixChunks(
@@ -3526,12 +3596,58 @@ interface UnitOverlay {
   readonly retired: boolean;
 }
 
+function sameEntryCoversRecoveredContent(
+  durable: TranscriptTurnSnapshot,
+  live: TranscriptTurnSnapshot,
+  durableEvents: readonly SessionEvent[],
+  events: readonly SessionEvent[],
+): boolean {
+  if (userEntryIdentityRelation(durable, live) !== 'match') return false;
+  // Journal recovery may omit durable-only tools, and parallel tools finish in a different order.
+  // Keep canonical ordering only after proving the owner and every recovered content item.
+  const effective = filterEffectiveOutputSegmentEvents(events);
+  if (
+    cumulativeProjectionTextSuffix(
+      durable.text,
+      live.text,
+      durableEvents,
+      effective,
+      'text_delta',
+    ) === undefined ||
+    cumulativeProjectionTextSuffix(
+      durable.thinking,
+      live.thinking,
+      durableEvents,
+      effective,
+      'thinking_delta',
+    ) === undefined
+  )
+    return false;
+  return live.tools.every((tool) => {
+    const candidate = durable.tools.find((saved) => saved.toolId === tool.toolId);
+    // Uncheckpointed tools are live progress. Only contradictory receipts for a shared
+    // invocation prevent folding; requiring every new tool in history duplicates the owner.
+    return (
+      candidate === undefined ||
+      (candidate.toolName === tool.toolName &&
+        candidate.input === tool.input &&
+        (tool.result === undefined ||
+          candidate.result === undefined ||
+          candidate.result === tool.result))
+    );
+  });
+}
+
 function overlayAdmission(
   input: UnitOverlayInput,
   facts: UnitOverlayFacts,
 ): 'merge' | 'canonical' | 'coexist' {
   if (facts.certified) return 'merge';
   const { canonical, transient, causal, match, openPrefix } = facts;
+  if (
+    sameEntryCoversRecoveredContent(canonical, transient, input.durable.events, input.live.events)
+  )
+    return 'merge';
   if (transient.closed) {
     if (causal !== undefined && match === undefined && input.durable.events.length > 0)
       return 'coexist';
@@ -4267,6 +4383,7 @@ function accumulateSessionTokenUsage(
     readonly countWhenUsageMissing?: boolean;
   },
 ): SessionTokenUsageInfo | undefined {
+  if (current?.accountingSource === 'host_statistics') return current;
   if (
     options.source === 'provider_diagnostic' &&
     options.requestId &&
@@ -4320,9 +4437,7 @@ function accumulateSessionTokenUsage(
   };
 }
 
-// v0.1.9 Step 7 — 模块加载时一次性算 IS_WIN, 跟 LeftSidebar `IS_WIN` 同源 (review
-// MEDIUM-2)。reorderProjects 之前在 action 闭包里读 navigator.userAgent,跟 LeftSidebar
-// 的 IS_WIN module-const 双实现,逻辑上一致但脆弱;统一拉模块级常量。
+// 模块加载时一次性算 IS_WIN, 跟 LeftSidebar `IS_WIN` 同源 (review MEDIUM-2)。
 const IS_WIN_RENDERER = typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent);
 
 // 2026-06: sidebar 宽度下限——拖到很窄时还能识别 icon + 一两个字符。
@@ -4358,6 +4473,18 @@ function capWorkflowRuns(runs: Record<string, WorkflowRunT>): Record<string, Wor
   const trimmed: Record<string, WorkflowRunT> = {};
   for (const k of keys.slice(keys.length - MAX_WORKFLOW_RUNS)) trimmed[k] = runs[k]!;
   return trimmed;
+}
+
+function workflowRevisionsForRuns(
+  runs: Readonly<Record<string, WorkflowRunT>>,
+  previous: Readonly<Record<string, number>>,
+  updatedIds: readonly string[],
+  revision: number,
+): Record<string, number> {
+  const updated = new Set(updatedIds);
+  return Object.fromEntries(
+    Object.keys(runs).map((id) => [id, updated.has(id) ? revision : (previous[id] ?? 0)]),
+  );
 }
 
 function nextLocalTranscriptSentAt(): number {
@@ -4497,20 +4624,67 @@ function existingSendOperationOwner(
   const settled = messages.settledUser ?? messages.settledQueued;
   if (settled !== undefined) return { owner: { kind: 'settled', id: settled.id } };
   if (messages.provisionalUser !== undefined) {
+    const { sendFailedAmbiguously: _failed, ...user } = messages.provisionalUser;
     const updatedUser = {
-      ...messages.provisionalUser,
+      ...user,
       operationReservation: refreshedSendOperationReservation(requestGeneration),
     };
     return { owner: { kind: 'user', id: updatedUser.id }, updatedUser };
   }
   if (messages.provisionalQueued !== undefined) {
+    const { sendFailedAmbiguously: _failed, ...queued } = messages.provisionalQueued;
     const updatedQueued = {
-      ...messages.provisionalQueued,
+      ...queued,
       operationReservation: refreshedSendOperationReservation(requestGeneration),
     };
     return { owner: { kind: 'queued', id: updatedQueued.id }, updatedQueued };
   }
   return undefined;
+}
+
+/** Settles send operations; `observed` also records that the SDK product view now shows them. */
+function settleSendOperationsPatch(
+  state: Pick<AppState, 'userMessagesBySession' | 'queuedUserMessagesBySession'>,
+  sessionId: string,
+  operationIds: ReadonlySet<string>,
+  observed: boolean,
+): Pick<AppState, 'userMessagesBySession' | 'queuedUserMessagesBySession'> | null {
+  const owns = (message: { readonly operationId?: string }): boolean =>
+    message.operationId !== undefined && operationIds.has(message.operationId);
+  const userPatch = {
+    sendAdmissionSettled: true as const,
+    ...(observed ? { productInputObserved: true as const } : {}),
+  };
+  let changed = false;
+  const nextUsers = (state.userMessagesBySession[sessionId] ?? []).map((message) => {
+    if (
+      !owns(message) ||
+      (message.sendAdmissionSettled && (!observed || message.productInputObserved))
+    )
+      return message;
+    changed = true;
+    return { ...message, ...userPatch };
+  });
+  const nextQueued = (state.queuedUserMessagesBySession[sessionId] ?? []).flatMap((message) => {
+    if (!owns(message)) return [message];
+    // The product view now shows this input as a turn; a queued row would only come back once
+    // the input scrolls out of the bounded view.
+    if (observed) {
+      changed = true;
+      return [];
+    }
+    if (message.sendAdmissionSettled) return [message];
+    changed = true;
+    return [{ ...message, sendAdmissionSettled: true as const }];
+  });
+  if (!changed) return null;
+  const updatedUsers = nextUsers.filter(owns);
+  for (const message of updatedUsers) updateTranscriptOwner(sessionId, message, userPatch);
+  if (updatedUsers.length > 0) rememberHistoryLiveUsers(sessionId, updatedUsers);
+  return {
+    userMessagesBySession: { ...state.userMessagesBySession, [sessionId]: nextUsers },
+    queuedUserMessagesBySession: { ...state.queuedUserMessagesBySession, [sessionId]: nextQueued },
+  };
 }
 
 function pendingSendCleanupPatch(
@@ -4631,6 +4805,40 @@ function settledSendOperationPatch(
       ),
     },
   };
+}
+
+/**
+ * Keeps the owner, so an exact retry or a late Runtime projection reuses its identity, but hides
+ * it: the draft is back in the composer and the Runtime may never have taken it.
+ */
+function ambiguousSendFailurePatch(
+  state: AppState,
+  sessionId: string,
+  provisional: UserMessage | QueuedUserMessage,
+  isUser: boolean,
+  pendingPatch: Partial<AppState>,
+): Partial<AppState> {
+  const mark = <T extends { readonly id: string }>(messages: readonly T[]): T[] =>
+    messages.map((message) =>
+      message.id === provisional.id
+        ? { ...message, sendFailedAmbiguously: true as const }
+        : message,
+    );
+  return isUser
+    ? {
+        ...pendingPatch,
+        userMessagesBySession: {
+          ...state.userMessagesBySession,
+          [sessionId]: mark(state.userMessagesBySession[sessionId] ?? []),
+        },
+      }
+    : {
+        ...pendingPatch,
+        queuedUserMessagesBySession: {
+          ...state.queuedUserMessagesBySession,
+          [sessionId]: mark(state.queuedUserMessagesBySession[sessionId] ?? []),
+        },
+      };
 }
 
 function removeProvisionalSendOperationPatch(
@@ -5165,9 +5373,7 @@ function resolveLiveUserOrdinal(userMessages: readonly UserMessage[], turnId: st
   return maxOrdinal + 1;
 }
 
-function normalizeLocalNoticeOptions(
-  options?: number | { readonly sentAt?: number; readonly variant?: 'echo' | 'output' },
-): { sentAt?: number; variant?: 'echo' | 'output' } {
+function normalizeLocalNoticeOptions(options?: number | LocalNoticeOptions): LocalNoticeOptions {
   if (typeof options === 'number') return { sentAt: options };
   return options ?? {};
 }
@@ -5184,10 +5390,7 @@ function randomLocalNoticeSuffix(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
-function createLocalNotice(
-  content: string,
-  options?: number | { readonly sentAt?: number; readonly variant?: 'echo' | 'output' },
-): LocalNoticeMessage {
+function createLocalNotice(content: string, options?: number | LocalNoticeOptions): LocalNoticeMessage {
   const normalized = normalizeLocalNoticeOptions(options);
   const sentAt = normalized.sentAt ?? nextLocalTranscriptSentAt();
   lastLocalTranscriptSentAt = Math.max(lastLocalTranscriptSentAt, sentAt);
@@ -5196,6 +5399,7 @@ function createLocalNotice(
     content,
     sentAt,
     variant: normalized.variant ?? defaultLocalNoticeVariant(content),
+    ...(normalized.marker !== undefined ? { marker: normalized.marker } : {}),
   };
 }
 
@@ -5495,6 +5699,10 @@ function reconcileRuntimeQueuedMessages(
           : input.originOperationId !== undefined
             ? { operationId: input.originOperationId }
             : {}),
+        admissionError: input.admissionError,
+        ...('recovery' in existing || input.recovery !== undefined
+          ? { recovery: input.recovery }
+          : {}),
         status: failed ? 'failed' : 'queued',
         ...(failed?.failureReason !== undefined ? { failureReason: failed.failureReason } : {}),
       };
@@ -5512,6 +5720,8 @@ function reconcileRuntimeQueuedMessages(
       ...(input.originOperationId !== undefined ? { operationId: input.originOperationId } : {}),
       content,
       matchContent: content,
+      ...(input.admissionError ? { admissionError: input.admissionError } : {}),
+      ...(input.recovery !== undefined ? { recovery: input.recovery } : {}),
       queueMode,
       status: 'queued',
       sentAt: input.createdAt,
@@ -5685,10 +5895,23 @@ interface RuntimeDeliveredInputReconciliation {
 type RuntimeQueuedInputProjection = SpaceSessionLiveProjectionT['queuedInputs'][number];
 
 function deliveredInputIdentity(
+  projection: SpaceSessionLiveProjectionT,
   input: RuntimeQueuedInputProjection,
 ): StrongUserTurnIdentity | undefined {
-  return input.turnId !== undefined && input.turnUserOrdinal !== undefined
-    ? { turnId: input.turnId, turnUserOrdinal: input.turnUserOrdinal }
+  const canonical =
+    input.entryId === undefined
+      ? undefined
+      : canonicalPageBySession
+          .get(projection.sessionId)
+          ?.userMessages.find((user) => user.entryId === input.entryId);
+  const turnId = input.turnId ?? canonical?.turnId;
+  const ordinal =
+    input.turnUserOrdinal ??
+    (canonical?.turnId === turnId ? canonical?.turnUserOrdinal : undefined);
+  // A turn may contain several inputs. Only the exact canonical entry can supply
+  // its missing ordinal; a partial turn ID must not claim another input's output.
+  return turnId !== undefined && ordinal !== undefined
+    ? { turnId, turnUserOrdinal: ordinal }
     : undefined;
 }
 
@@ -5702,7 +5925,7 @@ function createDeliveredInputUserMessage(
     projection.sessionId,
     content,
     input.deliveredAt ?? input.createdAt,
-    deliveredInputIdentity(input),
+    deliveredInputIdentity(projection, input),
     queued?.attachments,
   );
   return {
@@ -5739,7 +5962,7 @@ function deliveredInputUserMessage(
     ...owner,
     content,
     sentAt: input.deliveredAt ?? input.createdAt,
-    ...(deliveredInputIdentity(input) ?? {}),
+    ...(deliveredInputIdentity(projection, input) ?? {}),
     deliveryQueueId: input.inputId,
     deliveryQueueMode: 'interrupt',
     deliveredInterrupt: true,
@@ -5769,7 +5992,7 @@ function createDeliveredInputBoundary(
     queueId: input.inputId,
     content,
     entryId: input.entryId,
-    ...(deliveredInputIdentity(input) ?? {}),
+    ...(deliveredInputIdentity(projection, input) ?? {}),
     ...(input.deliveredAt !== undefined ? { sentAt: input.deliveredAt } : {}),
     ...(input.runId !== undefined && input.deliverySeq !== undefined
       ? {
@@ -6219,6 +6442,7 @@ export const useAppStore = create<AppState>((setState) => {
     deletingSessionIds: new Set<string>(),
     removingSessionIds: new Set<string>(),
     currentSessionId: null,
+    welcomeDraftSessionId: null,
     eventsBySession: {},
     errorSeenAtBySession: {},
     errorSeenRunIdBySession: {},
@@ -6228,6 +6452,7 @@ export const useAppStore = create<AppState>((setState) => {
     transientArtifactsBySession: {},
     userMessagesBySession: {},
     queuedUserMessagesBySession: {},
+    composerRestoreBySession: {},
     localNoticesBySession: {},
     workflowNoticesBySession: {},
     permissionQueue: [],
@@ -6253,6 +6478,19 @@ export const useAppStore = create<AppState>((setState) => {
     managedTaskStatusBySession: {},
     agentActorSnapshotBySession: {},
     workflowRuns: {},
+    repoIntelStatusRevision: 0,
+    invalidateRepoIntelStatus: (sessionId, runtimeId) =>
+      set((state) =>
+        state.currentSessionId === sessionId && state.runtimeConnection.runtimeId === runtimeId
+          ? { repoIntelStatusRevision: state.repoIntelStatusRevision + 1 }
+          : state,
+      ),
+    workflowObservationStatus: 'ready',
+    workflowListStale: false,
+    workflowObservationRevision: 0,
+    workflowLastSuccessfulReadRevision: 0,
+    workflowDeletedRunIds: [],
+    workflowRunRevisions: {},
     workflowActivityByRun: {},
     lastDiffPath: null,
     pendingToolPaths: {},
@@ -6271,14 +6509,13 @@ export const useAppStore = create<AppState>((setState) => {
     pendingAgentMode: readPersistedAgentMode(),
     pendingModel: readPersistedModel(),
     sessionFlags: {},
-    recentsFilter: DEFAULT_RECENTS_FILTER,
     theme:
       (typeof window !== 'undefined' &&
         (localStorage.getItem('kodax-space.theme') as 'dark' | 'light' | 'system' | null)) ||
       'dark',
     visualQuality: typeof window !== 'undefined' ? readVisualQuality() : 'balanced',
     transcriptView: 'normal',
-    transcriptFontSize: 'base',
+    transcriptFontSize: readPersistedTranscriptFontSize(),
     // 默认关：右侧栏存在意义=KodaX 计划列表，没 plan 时空着没价值；plan 来时由 Shell
     // 的 useEffect (planLength transition) 自动开。'1' 才视作"用户主动开过"。
     // Task Dock starts closed; Shell opens it for explicit focus requests and task-relevant events.
@@ -6303,8 +6540,6 @@ export const useAppStore = create<AppState>((setState) => {
       lsGet(LS_KEY_NATIVE_COMPLETION_NOTIFICATIONS),
     ),
     promotedPopoutsBySession: {},
-    projectOrder: readPersistedProjectOrder(),
-    archivedProjectsExpanded: lsGet('kodax-space.archivedProjectsExpanded') === '1',
 
     setProjects: (projects) => set({ projects }),
 
@@ -6334,8 +6569,16 @@ export const useAppStore = create<AppState>((setState) => {
     setCurrentProject: (path) => {
       lsSet(LS_KEY_PROJECT, path);
       set((state) => {
+        const sessions = state.welcomeDraftSessionId
+          ? state.sessions.filter((session) => session.sessionId !== state.welcomeDraftSessionId)
+          : state.sessions;
         if (path === null) {
-          return { currentProjectPath: null, currentSessionId: null };
+          return {
+            currentProjectPath: null,
+            currentSessionId: null,
+            welcomeDraftSessionId: null,
+            sessions,
+          };
         }
         const nextCanon = canonProjectRootShared(path, IS_WIN_RENDERER);
         const currentCanon = state.currentProjectPath
@@ -6346,6 +6589,8 @@ export const useAppStore = create<AppState>((setState) => {
         return {
           currentProjectPath: path,
           currentSessionId: null,
+          welcomeDraftSessionId: null,
+          sessions,
           lastDiffPath: null,
           pendingToolPaths: {},
         };
@@ -6353,13 +6598,27 @@ export const useAppStore = create<AppState>((setState) => {
     },
     setSessions: (sessions) =>
       set((state) => ({
-        sessions: mergeRuntimeActivityIntoSessions(sessions, state.runtimeProfile),
+        sessions: mergeRuntimeActivityIntoSessions(sessions, state.runtimeProfile, state.sessions),
       })),
     replaceSessionsForScope: (sessions, scope) =>
       set((state) => {
-        const replaced = replaceSessionsInScope(state.sessions, sessions, scope, IS_WIN_RENDERER);
+        // Host-local drafts intentionally do not appear in the persisted Session list.
+        const draft = state.sessions.find(
+          (session) => session.sessionId === state.welcomeDraftSessionId,
+        );
+        const incoming =
+          draft &&
+          sessionMatchesScope(draft, scope, IS_WIN_RENDERER) &&
+          !sessions.some((session) => session.sessionId === draft.sessionId)
+            ? [...sessions, draft]
+            : sessions;
+        const replaced = replaceSessionsInScope(state.sessions, incoming, scope, IS_WIN_RENDERER);
         return {
-          sessions: mergeRuntimeActivityIntoSessions(replaced, state.runtimeProfile),
+          sessions: mergeRuntimeActivityIntoSessions(
+            replaced,
+            state.runtimeProfile,
+            state.sessions,
+          ),
         };
       }),
     setCurrentSession: (sessionId) => {
@@ -6370,7 +6629,18 @@ export const useAppStore = create<AppState>((setState) => {
         // 下"用户从 KodaX 项目点 KodaX-Space 的 session" 时仍指着 KodaX,显示错的 git changes /
         // 错的发送目录。
         // sessionId=null → 回 dashboard,不动 currentProjectPath (用户还能继续看当前项目)。
-        if (sessionId === null) return { currentSessionId: null };
+        const leavingDraft = state.welcomeDraftSessionId !== sessionId;
+        const draftPatch = {
+          welcomeDraftSessionId: leavingDraft ? null : state.welcomeDraftSessionId,
+          ...(leavingDraft && state.welcomeDraftSessionId
+            ? {
+                sessions: state.sessions.filter(
+                  (session) => session.sessionId !== state.welcomeDraftSessionId,
+                ),
+              }
+            : {}),
+        };
+        if (sessionId === null) return { currentSessionId: null, ...draftPatch };
         const readFlags = setSessionFlagValue(state.sessionFlags, sessionId, 'unread', false);
         const found = state.sessions.find((s) => s.sessionId === sessionId);
         // 查看即确认：记下当前事件长度，让已看过的 error 状态点熄灭（新 error 会再亮）。
@@ -6399,6 +6669,7 @@ export const useAppStore = create<AppState>((setState) => {
             : state.errorSeenRunIdsBySession;
         seenBySessionToPersist = errorSeenRunIdsBySession;
         const patch = {
+          ...draftPatch,
           ...(readFlags === state.sessionFlags ? {} : { sessionFlags: readFlags }),
           errorSeenAtBySession: {
             ...state.errorSeenAtBySession,
@@ -6454,8 +6725,12 @@ export const useAppStore = create<AppState>((setState) => {
         rememberHistoryLiveUsers(sessionId, [msg]);
         return {
           sessions: state.sessions.map((session) =>
-            session.sessionId === sessionId && msg.sentAt > session.lastActivityAt
-              ? { ...session, lastActivityAt: msg.sentAt }
+            session.sessionId === sessionId
+              ? {
+                  ...session,
+                  lastActivityAt: Math.max(session.lastActivityAt, msg.sentAt),
+                  lastLocalInputAt: Math.max(session.lastLocalInputAt ?? 0, msg.sentAt),
+                }
               : session,
           ),
           userMessagesBySession: {
@@ -6499,8 +6774,12 @@ export const useAppStore = create<AppState>((setState) => {
         rememberHistoryLiveUsers(sessionId, [message]);
         return {
           sessions: state.sessions.map((session) =>
-            session.sessionId === sessionId && message.sentAt > session.lastActivityAt
-              ? { ...session, lastActivityAt: message.sentAt }
+            session.sessionId === sessionId
+              ? {
+                  ...session,
+                  lastActivityAt: Math.max(session.lastActivityAt, message.sentAt),
+                  lastLocalInputAt: Math.max(session.lastLocalInputAt ?? 0, message.sentAt),
+                }
               : session,
           ),
           userMessagesBySession: {
@@ -6538,12 +6817,17 @@ export const useAppStore = create<AppState>((setState) => {
         }
         if (provisional.operationReservation?.requestGeneration !== expectedGeneration)
           return state;
+        const removesUser = messages.provisionalUser?.id === provisional.id;
         if (failureDisposition === 'ambiguous') {
           result = 'retained';
-          return Object.keys(pendingPatch).length === 0 ? state : pendingPatch;
+          return ambiguousSendFailurePatch(
+            state,
+            sessionId,
+            provisional,
+            removesUser,
+            pendingPatch,
+          );
         }
-
-        const removesUser = messages.provisionalUser?.id === provisional.id;
         result = 'rolled-back';
         return removeProvisionalSendOperationPatch(
           state,
@@ -6557,37 +6841,18 @@ export const useAppStore = create<AppState>((setState) => {
     },
 
     settleSendOperationMessage: (sessionId, operationId) =>
-      set((state) => {
-        let changed = false;
-        const userBucket = state.userMessagesBySession[sessionId] ?? [];
-        const nextUsers = userBucket.map((message) => {
-          if (message.operationId !== operationId || message.sendAdmissionSettled === true) {
-            return message;
-          }
-          changed = true;
-          return { ...message, sendAdmissionSettled: true as const };
-        });
-        const queuedBucket = state.queuedUserMessagesBySession[sessionId] ?? [];
-        const nextQueued = queuedBucket.map((message) => {
-          if (message.operationId !== operationId || message.sendAdmissionSettled === true) {
-            return message;
-          }
-          changed = true;
-          return { ...message, sendAdmissionSettled: true as const };
-        });
-        if (!changed) return state;
-        const updatedUsers = nextUsers.filter((message) => message.operationId === operationId);
-        for (const message of updatedUsers)
-          updateTranscriptOwner(sessionId, message, { sendAdmissionSettled: true });
-        if (updatedUsers.length > 0) rememberHistoryLiveUsers(sessionId, updatedUsers);
-        return {
-          userMessagesBySession: { ...state.userMessagesBySession, [sessionId]: nextUsers },
-          queuedUserMessagesBySession: {
-            ...state.queuedUserMessagesBySession,
-            [sessionId]: nextQueued,
-          },
-        };
-      }),
+      set(
+        (state) =>
+          settleSendOperationsPatch(state, sessionId, new Set([operationId]), false) ?? state,
+      ),
+
+    observeProductInputs: (sessionId, items) => {
+      const inputIds = new Set(
+        items.flatMap((item) => (item.inputId ? [item.inputId, ...(item.inputIds ?? [])] : [])),
+      );
+      if (inputIds.size > 0)
+        set((state) => settleSendOperationsPatch(state, sessionId, inputIds, true) ?? state);
+    },
 
     acknowledgePendingSendRun: (sessionId, runId, expectedGeneration) =>
       set((state) => {
@@ -6748,6 +7013,64 @@ export const useAppStore = create<AppState>((setState) => {
         };
       }),
 
+    takeBackQueuedInput: (sessionId, localId, original) => {
+      const hasImages = original.attachments.length > 0;
+      // '(image)' is the prompt the composer sends for an image-only input; it is not user text.
+      const text = hasImages && original.text === '(image)' ? '' : original.text;
+      set((state) => {
+        const queued = state.queuedUserMessagesBySession[sessionId] ?? [];
+        const nextQueued = hasImages
+          ? queued.map((item) =>
+              item.id === localId
+                ? {
+                    ...item,
+                    content: original.text,
+                    matchContent: original.text,
+                    attachments: original.attachments,
+                    admissionError: undefined,
+                    status: 'failed' as const,
+                    failureReason: undefined,
+                    withdrawn: true as const,
+                  }
+                : item,
+            )
+          : queued.filter((item) => item.id !== localId);
+        const waiting = state.composerRestoreBySession[sessionId];
+        return {
+          queuedUserMessagesBySession: {
+            ...state.queuedUserMessagesBySession,
+            [sessionId]: nextQueued,
+          },
+          ...(text === ''
+            ? {}
+            : {
+                composerRestoreBySession: {
+                  ...state.composerRestoreBySession,
+                  [sessionId]: waiting === undefined ? text : mergeRestoredDraft(waiting, text),
+                },
+              }),
+        };
+      });
+    },
+    consumeComposerRestore: (sessionId) => {
+      let text: string | undefined;
+      set((state) => {
+        text = state.composerRestoreBySession[sessionId];
+        if (text === undefined) return {};
+        const { [sessionId]: _taken, ...rest } = state.composerRestoreBySession;
+        return { composerRestoreBySession: rest };
+      });
+      return text;
+    },
+    restoreLocalNotices: (sessionId, notices) => {
+      if (notices.length === 0) return;
+      set((state) => ({
+        localNoticesBySession: {
+          ...state.localNoticesBySession,
+          [sessionId]: mergeLocalNotices([notices, state.localNoticesBySession[sessionId] ?? []]),
+        },
+      }));
+    },
     appendLocalNotice: (sessionId, content, options) => {
       let persistedNotice: LocalNoticeMessage | null = null;
       set((state) => {
@@ -7323,6 +7646,7 @@ export const useAppStore = create<AppState>((setState) => {
               content: item.content,
               sentAt: item.sentAt,
               ...(item.variant !== undefined ? { variant: item.variant } : {}),
+              ...(item.marker !== undefined ? { marker: item.marker } : {}),
             });
           } else {
             // A bounded page can begin after a history_truncation in the middle of a turn. Keep
@@ -7336,6 +7660,7 @@ export const useAppStore = create<AppState>((setState) => {
               sessionId,
               toolId: item.toolId,
               toolName: item.toolName,
+              ...(item.interrupted ? { interrupted: true } : {}),
               ...(item.input ? { input: item.input } : {}),
             });
             if (item.result !== undefined) {
@@ -7603,6 +7928,7 @@ export const useAppStore = create<AppState>((setState) => {
     upsertWorkflowRun: (payload) =>
       set((state) => {
         const { snapshot, sessionId, surface, projectRoot } = payload;
+        if (state.workflowDeletedRunIds.includes(snapshot.runId)) return state;
         const eventMessage = payload.message?.trim();
         const run: WorkflowRunT = {
           ...snapshot,
@@ -7611,16 +7937,62 @@ export const useAppStore = create<AppState>((setState) => {
           ...(surface !== undefined ? { surface } : {}),
           ...(projectRoot !== undefined ? { projectRoot } : {}),
         };
-        return { workflowRuns: capWorkflowRuns({ ...state.workflowRuns, [run.runId]: run }) };
+        const revision = state.workflowObservationRevision + 1;
+        const workflowRuns = capWorkflowRuns({ ...state.workflowRuns, [run.runId]: run });
+        return {
+          workflowObservationRevision: revision,
+          workflowRuns,
+          workflowRunRevisions: workflowRevisionsForRuns(
+            workflowRuns,
+            state.workflowRunRevisions,
+            [run.runId],
+            revision,
+          ),
+        };
       }),
 
     // F060：workflow.list 播种——覆盖式合并（已存在的 runId 用新值覆盖，保留其它）。
-    seedWorkflowRuns: (runs) =>
+    seedWorkflowRuns: (runs, options) =>
       set((state) => {
-        if (runs.length === 0) return state;
+        const expectedRevision = options?.expectedRevision ?? state.workflowObservationRevision;
+        const healthIsCurrent = expectedRevision >= state.workflowLastSuccessfulReadRevision;
         // immutable：用 Object.fromEntries 构造增量，再一次性 spread（不原地 mutate 中间对象）。
-        const additions = Object.fromEntries(runs.map((r) => [r.runId, r]));
-        return { workflowRuns: capWorkflowRuns({ ...state.workflowRuns, ...additions }) };
+        const deleted = new Set(state.workflowDeletedRunIds);
+        const additions = Object.fromEntries(
+          runs
+            .filter(
+              (run) =>
+                !deleted.has(run.runId) &&
+                (options?.stale ||
+                  (state.workflowRunRevisions[run.runId] ?? 0) <= expectedRevision),
+            )
+            .map((run) => [run.runId, run]),
+        );
+        const workflowRuns = capWorkflowRuns(
+          options?.stale
+            ? { ...additions, ...state.workflowRuns }
+            : { ...state.workflowRuns, ...additions },
+        );
+        const revision = state.workflowObservationRevision + 1;
+        return {
+          workflowObservationRevision: revision,
+          workflowLastSuccessfulReadRevision:
+            healthIsCurrent && !options?.stale && options?.observationStatus !== 'recovering'
+              ? revision
+              : state.workflowLastSuccessfulReadRevision,
+          workflowObservationStatus: options?.observationStatus ?? state.workflowObservationStatus,
+          workflowListStale:
+            !healthIsCurrent || options?.observationStatus === 'recovering'
+              ? state.workflowListStale
+              : options?.stale === true,
+          workflowRuns,
+          workflowRunRevisions: workflowRevisionsForRuns(
+            workflowRuns,
+            state.workflowRunRevisions,
+            options?.stale ? [] : Object.keys(additions),
+            revision,
+          ),
+        };
       }),
 
     // F062：删除成功后从渲染层移除该 run（immutable：重建不含该 key 的对象），并清其活动流。
@@ -7631,7 +8003,18 @@ export const useAppStore = create<AppState>((setState) => {
         }
         const { [runId]: _removedRun, ...workflowRuns } = state.workflowRuns;
         const { [runId]: _removedActivity, ...workflowActivityByRun } = state.workflowActivityByRun;
-        return { workflowRuns, workflowActivityByRun };
+        return {
+          workflowRuns,
+          workflowActivityByRun,
+          workflowObservationRevision: state.workflowObservationRevision + 1,
+          workflowDeletedRunIds: [...state.workflowDeletedRunIds, runId].slice(-MAX_WORKFLOW_RUNS),
+          workflowRunRevisions: workflowRevisionsForRuns(
+            workflowRuns,
+            state.workflowRunRevisions,
+            [],
+            state.workflowObservationRevision + 1,
+          ),
+        };
       }),
 
     // F065：子 agent 活动——按 runId 有界追加（每 run 最近 MAX_ACTIVITY_PER_RUN 条）。
@@ -8299,15 +8682,18 @@ export const useAppStore = create<AppState>((setState) => {
             next.notifications = notificationsWithoutLegacyDrift;
           } else {
             const subject = event.warning.firstPendingTodoSubject
-              ? ` Pending item: "${event.warning.firstPendingTodoSubject.slice(0, 120)}".`
+              ? translateMessage('notification.todoDriftSubject', {
+                  subject: event.warning.firstPendingTodoSubject.slice(0, 120),
+                })
               : '';
             next.notifications = pushNotificationLocal(notificationsWithoutLegacyDrift, {
               id: driftNoticeId,
               severity: 'info',
-              text:
-                `Todo list drift detected while running ${event.warning.toolName}: ` +
-                `${event.warning.pendingCount} pending item(s), none marked in progress.` +
-                `${subject} KodaX nudged the agent to update todos.`,
+              text: translateMessage('notification.todoDrift', {
+                tool: event.warning.toolName,
+                pending: event.warning.pendingCount,
+                subject,
+              }),
               sessionId: event.sessionId,
               createdAt: Date.now(),
               dismissOnOutsideInteraction: true,
@@ -8390,16 +8776,22 @@ export const useAppStore = create<AppState>((setState) => {
 
     upsertSession: (meta) =>
       set((state) => {
+        const [withActivity] = mergeRuntimeActivityIntoSessions(
+          [meta],
+          state.runtimeProfile,
+          state.sessions,
+        );
         const existingIdx = state.sessions.findIndex((s) => s.sessionId === meta.sessionId);
         if (existingIdx < 0) {
-          return { sessions: [meta, ...state.sessions] };
+          return { sessions: [withActivity!, ...state.sessions] };
         }
         const next = state.sessions.slice();
-        next[existingIdx] = meta;
+        next[existingIdx] = withActivity!;
         return { sessions: next };
       }),
 
     removeSession: (sessionId) => {
+      resetProductSessionViews(sessionId);
       clearLiveTranscriptTail(sessionId);
       clearLastOpenedFileViewerSnapshotForSession(sessionId);
       failedLocalNoticeAppends.delete(sessionId);
@@ -8574,7 +8966,7 @@ export const useAppStore = create<AppState>((setState) => {
         const retiredRuntimeSessionIds = new Set<string>();
         if (replacesKnownRuntime) {
           for (const session of state.sessions) {
-            if ((session.surface ?? 'code') === 'code') {
+            if (session.surface === 'code' || session.provider !== 'mock') {
               retiredRuntimeSessionIds.add(session.sessionId);
             }
           }
@@ -8721,6 +9113,50 @@ export const useAppStore = create<AppState>((setState) => {
           ],
           pendingSendBySession,
           pendingSendRuntimeBaselineBySession,
+        };
+      }),
+    replaceSessionStatistics: (statistics) =>
+      set((state) => {
+        if (
+          !runtimeConnectionHasFreshLiveAuthority(state.runtimeConnection) ||
+          state.runtimeConnection.runtimeId !== statistics.runtimeId
+        )
+          return state;
+        const previous = state.sessionTokenUsageBySession[statistics.sessionId]?.statistics;
+        if (previous?.runtimeId === statistics.runtimeId && previous.revision > statistics.revision)
+          return state;
+        const usage = statistics.usage;
+        const updated: SessionTokenUsageInfo = {
+          inputTokens: usage.inputTokens,
+          outputTokens: usage.outputTokens,
+          cacheReadInputTokens: usage.cacheReadTokens,
+          cacheWriteInputTokens: usage.cacheWriteTokens,
+          sampleCount: statistics.requestCount,
+          childSampleCount: 0,
+          accountingSource: 'host_statistics',
+          statistics,
+        };
+        const root = statistics.contexts
+          .filter((context) => context.target.kind === 'run' && context.contextKind !== 'child')
+          .sort((left, right) => right.revision - left.revision)[0];
+        return {
+          sessionTokenUsageBySession: {
+            ...state.sessionTokenUsageBySession,
+            [statistics.sessionId]: updated,
+          },
+          ...(root && state.contextBudgetBySession[statistics.sessionId] === undefined
+            ? {
+                contextBudgetBySession: {
+                  ...state.contextBudgetBySession,
+                  [statistics.sessionId]: {
+                    ...root,
+                    kind: 'context_budget_snapshot' as const,
+                    sessionId: statistics.sessionId,
+                    observedOrder: nextRootContextReadingOrder(),
+                  },
+                },
+              }
+            : {}),
         };
       }),
     replaceSessionLiveProjection: (projection, options) => {
@@ -8870,7 +9306,7 @@ export const useAppStore = create<AppState>((setState) => {
           )
           .map((interaction) => interaction.request);
         return {
-          sessions: mergeRuntimeSettingsIntoSessions(state.sessions, projection),
+          sessions: mergeRuntimeSettingsIntoSessions(state.sessions, projection, currentProjection),
           liveProjectionBySession,
           runtimeSnapshotRequiredBySession: next.snapshotRequiredBySession,
           ...(snapshotRun
@@ -9087,7 +9523,13 @@ export const useAppStore = create<AppState>((setState) => {
             : {};
         const settingsPatch =
           change.change.domain === 'settings' && projection
-            ? { sessions: mergeRuntimeSettingsIntoSessions(state.sessions, projection) }
+            ? {
+                sessions: mergeRuntimeSettingsIntoSessions(
+                  state.sessions,
+                  projection,
+                  currentProjection,
+                ),
+              }
             : {};
         const queuePatch =
           result.status === 'applied' &&
@@ -9179,6 +9621,8 @@ export const useAppStore = create<AppState>((setState) => {
           requestGeneration = ++pendingSendGenerationCounter;
           const baseline = pendingSendRuntimeBaseline(state, sessionId, requestGeneration);
           return {
+            welcomeDraftSessionId:
+              state.welcomeDraftSessionId === sessionId ? null : state.welcomeDraftSessionId,
             pendingSendBySession: { ...state.pendingSendBySession, [sessionId]: true as const },
             pendingSendRuntimeBaselineBySession: {
               ...state.pendingSendRuntimeBaselineBySession,
@@ -9271,39 +9715,6 @@ export const useAppStore = create<AppState>((setState) => {
         };
       }),
 
-    reorderProjects: (srcCanonPath, targetCanonPath) =>
-      set((state) => {
-        if (srcCanonPath === targetCanonPath) return state;
-        // 当前激活的 active projects (canon 形态),archived 不参与排序
-        const allCanon = state.projects
-          .filter((p) => p.archived !== true)
-          .map((p) => canonProjectRootShared(p.path, IS_WIN_RENDERER));
-
-        // 现有 order 把 archived/已不存在的 canon path 过滤掉,跟新 active 列表对齐
-        const validSet = new Set(allCanon);
-        const filteredOrder = state.projectOrder.filter((p) => validSet.has(p));
-        // 不在 filteredOrder 里的 active project (新加 / 之前不在 order) 按 store 顺序追加
-        const inOrder = new Set(filteredOrder);
-        const tail = allCanon.filter((p) => !inOrder.has(p));
-        const combined = [...filteredOrder, ...tail];
-
-        // 把 src 拿出来,插到 target 之前
-        const srcIdx = combined.indexOf(srcCanonPath);
-        const tgtIdx = combined.indexOf(targetCanonPath);
-        if (srcIdx === -1 || tgtIdx === -1) return state;
-        const without = combined.filter((_, i) => i !== srcIdx);
-        // 拿掉 src 后 target 位置变化:若原 target 在 src 之后,index 不变;否则减 1
-        const newTgt = tgtIdx > srcIdx ? tgtIdx - 1 : tgtIdx;
-        const next = [...without.slice(0, newTgt), srcCanonPath, ...without.slice(newTgt)];
-        lsSet('kodax-space.projectOrder', JSON.stringify(next));
-        return { projectOrder: next };
-      }),
-
-    setArchivedProjectsExpanded: (expanded) => {
-      lsSet('kodax-space.archivedProjectsExpanded', expanded ? '1' : '0');
-      set({ archivedProjectsExpanded: expanded });
-    },
-
     appendInputHistory: (sessionId, prompt) =>
       set((state) => {
         const trimmed = prompt.trim();
@@ -9317,7 +9728,6 @@ export const useAppStore = create<AppState>((setState) => {
         };
       }),
 
-    setRecentsFilter: (filter) => set({ recentsFilter: filter }),
     setTheme: (theme) => {
       if (typeof window !== 'undefined') {
         try {
@@ -9340,7 +9750,10 @@ export const useAppStore = create<AppState>((setState) => {
       set({ visualQuality: q });
     },
     setTranscriptView: (v) => set({ transcriptView: v }),
-    setTranscriptFontSize: (s) => set({ transcriptFontSize: s }),
+    setTranscriptFontSize: (s) => {
+      lsSet(LS_KEY_TRANSCRIPT_FONT_SIZE, s);
+      set({ transcriptFontSize: s });
+    },
 
     toggleSessionFlag: (sessionId, flag) =>
       set((state) => {
@@ -9355,6 +9768,18 @@ export const useAppStore = create<AppState>((setState) => {
         if (sessionFlags === state.sessionFlags) return state;
         return { sessionFlags };
       }),
+    replacePersistedSessionFlags: (flags) =>
+      set((state) => {
+        const sessionFlags: Record<
+          string,
+          { pinnedAt?: number; archivedAt?: number; unread?: boolean }
+        > = {};
+        for (const [id, entry] of Object.entries(flags)) sessionFlags[id] = { ...entry };
+        for (const [id, entry] of Object.entries(state.sessionFlags)) {
+          if (entry?.unread) sessionFlags[id] = { ...sessionFlags[id], unread: true };
+        }
+        return { sessionFlags };
+      }),
 
     clearLastDiffPath: () => set({ lastDiffPath: null }),
     setLastDiffPath: (path) => set({ lastDiffPath: path }),
@@ -9363,6 +9788,7 @@ export const useAppStore = create<AppState>((setState) => {
       resetSessionViewLifecycles();
       set({
         currentSessionId: null,
+        welcomeDraftSessionId: null,
         eventsBySession: {},
         compactingBySession: {},
         transientArtifactsBySession: {},

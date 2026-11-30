@@ -11,18 +11,29 @@ import { Code2, Handshake } from 'lucide-react';
 import { PARTNER_ENABLED, useSurfaceStore, type Surface } from '../store/surface.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { setSpaceSurface } from '../space-control/semanticActions.js';
+import type { AttentionSummary } from '../features/session/sessionAttention.js';
+import { ProjectAttentionBadge } from './ProjectAttentionBadge.js';
 
 const TABS: readonly { surface: Surface; label: string; Icon: typeof Code2 }[] = [
   { surface: 'code', label: 'Coder', Icon: Code2 },
   { surface: 'partner', label: 'Partner', Icon: Handshake },
 ];
 
-export function SurfaceTabs(): JSX.Element {
+/** The other surface's Sessions are not listed, so its tab carries what needs the user there. */
+export function SurfaceTabs({
+  otherSurfaceAttention,
+}: {
+  readonly otherSurfaceAttention?: AttentionSummary;
+}): JSX.Element {
   const { t } = useI18n();
   const currentSurface = useSurfaceStore((s) => s.currentSurface);
 
   return (
-    <div className="p-2 flex gap-1 border-b border-border-default flex-shrink-0">
+    <div
+      className="surface-tabs mx-3 my-3 flex flex-shrink-0 rounded-lg border border-border-default p-1"
+      data-surface={currentSurface}
+    >
+      <span className="surface-selection" aria-hidden />
       {TABS.map(({ surface, label, Icon }) => {
         const active = currentSurface === surface;
         const disabled = surface === 'partner' && !PARTNER_ENABLED;
@@ -36,11 +47,11 @@ export function SurfaceTabs(): JSX.Element {
               if (!disabled) setSpaceSurface(surface);
             }}
             aria-pressed={active}
-            className={`flex-1 text-xs py-1.5 rounded ${
+            className={`flex-1 text-sm py-1.5 rounded-md ${
               disabled
                 ? 'text-fg-muted opacity-40 cursor-not-allowed'
                 : active
-                  ? 'bg-surface-3 text-fg-primary'
+                  ? 'text-fg-primary'
                   : 'text-fg-muted hover:text-fg-primary'
             }`}
           >
@@ -48,6 +59,9 @@ export function SurfaceTabs(): JSX.Element {
               <Icon className="w-3.5 h-3.5" strokeWidth={1.75} aria-hidden /> {label}
               {disabled && (
                 <span className="text-[10px] opacity-80">· {t('surface.inDevelopment')}</span>
+              )}
+              {!active && !disabled && otherSurfaceAttention && (
+                <ProjectAttentionBadge summary={otherSurfaceAttention} />
               )}
             </span>
           </button>

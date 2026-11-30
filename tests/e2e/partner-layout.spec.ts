@@ -47,7 +47,7 @@ async function switchToPartner(page: Page): Promise<void> {
 }
 
 async function sendPrompt(page: Page, prompt: string): Promise<void> {
-  const textarea = page.locator('textarea').first();
+  const textarea = page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
@@ -56,7 +56,7 @@ async function sendPrompt(page: Page, prompt: string): Promise<void> {
     timeout: 10_000,
   });
   await expect(stream.getByText(/Ran 1 command/).first()).toBeVisible({ timeout: 20_000 });
-  await expect(stream.locator('.activity-spinner-comet')).toHaveCount(0, { timeout: 20_000 });
+  await expect(page.getByTestId('activity-spinner-row')).toHaveCount(0, { timeout: 20_000 });
 }
 
 async function saveScreenshot(page: Page, name: string): Promise<void> {
@@ -85,7 +85,7 @@ async function snapshotLayout(page: Page): Promise<LayoutSnapshot> {
       conversation: '[data-testid="partner-conversation"]',
       detail: '[data-testid="right-sidebar"]',
       stream: '[data-testid="conversation-stream"]',
-      textarea: 'textarea',
+      textarea: '[data-testid="composer-input"]',
       send: '[aria-label="Send message"]',
       menu: '[role="menu"]',
       dialog: '[role="dialog"]',
@@ -211,12 +211,12 @@ test('Partner layout remains usable without panel overlap across common widths',
     const starterTasks = page.getByTestId('partner-starter-tasks');
     await expect(starterTasks).toBeVisible();
     await expect(starterTasks.getByRole('button')).toHaveCount(6);
-    const composer = page.locator('textarea').first();
+    const composer = page.getByTestId('composer-input');
     await expect(composer).toHaveAttribute(
-      'placeholder',
+      'data-placeholder',
       /Describe a task - sending will create a Partner session/,
     );
-    await expect(composer).toHaveValue('');
+    await expect(composer).toHaveText('');
     const contextRail = page.getByTestId('partner-context-rail');
     await expect(contextRail).toHaveCount(0);
     await page.getByTestId('partner-context-toggle').click();
@@ -374,11 +374,12 @@ test('Partner menu and delete dialog stay above layout and inside the viewport',
 
     const row = page.getByTestId('sidebar-session-row').filter({ hasText: prompt }).first();
     await expect(row).toBeVisible();
+    // F149: archive first — the session context menu offers Delete only for archived rows.
     await row.click({ button: 'right' });
     const menu = page.getByRole('menu');
     await expect(menu).toBeVisible();
-    const deleteMenuItem = page.getByRole('menuitem', { name: /^Delete\b/ });
-    await expect(deleteMenuItem).toBeVisible();
+    const archiveMenuItem = page.getByRole('menuitem', { name: /^Archive\b/ });
+    await expect(archiveMenuItem).toBeVisible();
     await expectSelectorInViewport(page, '[role="menu"]', 'session context menu');
     await saveScreenshot(page, '06-session-menu');
 
@@ -386,17 +387,28 @@ test('Partner menu and delete dialog stay above layout and inside the viewport',
       // A late session-list refresh can legitimately remount the row after the
       // screenshot. Use a short click deadline, then reopen the menu instead of
       // waiting 30 seconds on a locator that has already disappeared.
-      await deleteMenuItem.click({ timeout: 3_000 });
+      await archiveMenuItem.click({ timeout: 3_000 });
     } catch {
       await row.click({ button: 'right' });
-      const reopenedDeleteMenuItem = page.getByRole('menuitem', { name: /^Delete\b/ });
-      await expect(reopenedDeleteMenuItem).toBeVisible();
-      await reopenedDeleteMenuItem.click();
+      const reopenedArchiveMenuItem = page.getByRole('menuitem', { name: /^Archive\b/ });
+      await expect(reopenedArchiveMenuItem).toBeVisible();
+      await reopenedArchiveMenuItem.click();
     }
+    // F152: archived tasks leave the sidebar for Settings › Archived, reached from the footer.
+    await page.getByTestId('archived-entry').click();
+    const archivedPage = page.getByTestId('archived-settings');
+    const archivedRow = archivedPage.locator('li').filter({ hasText: prompt }).first();
+    await expect(archivedRow).toBeVisible();
+    await archivedRow.getByRole('button', { name: /^Delete task/ }).click();
     const dialog = page.getByRole('dialog');
     await expect(dialog).toBeVisible();
     await expectSelectorInViewport(page, '[role="dialog"]', 'delete dialog');
     await saveScreenshot(page, '07-delete-dialog');
+    // Cancel the dialog, then leave Settings: each Escape closes one layer.
+    await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+    await page.keyboard.press('Escape');
+    await expect(archivedPage).toBeHidden();
     await expectUsablePartnerLayout(page);
   } finally {
     await space.close();

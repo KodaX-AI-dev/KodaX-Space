@@ -1,5 +1,10 @@
 import { useSyncExternalStore } from 'react';
-import type { SessionEvent, SessionHistoryItem } from '@kodax-space/space-ipc-schema';
+import type {
+  ChannelInput,
+  SessionEvent,
+  SessionHistoryItem,
+  SessionProductItem,
+} from '@kodax-space/space-ipc-schema';
 import {
   registerSessionViewLifecycleReset,
   invalidateSessionCanonicalTranscriptPage,
@@ -7,6 +12,12 @@ import {
   type SettledRuntimeHistoryRun,
 } from '../store/appStore.js';
 import { invokeWithTimeout } from '../lib/ipcInvokeWithTimeout.js';
+import { startHistoryLoadTrace } from '../lib/historyLoadDiagnostics.js';
+import {
+  installProductHistory,
+  productTranscriptSnapshot,
+  resetProductSessionViews,
+} from '../store/productSessionView.js';
 import {
   runtimeConnectionHasFreshLiveAuthority,
   runtimeProfileSessionHasActivity,
@@ -21,13 +32,17 @@ export interface SessionHistoryPagingState {
   readonly sourceRevision?: string;
   readonly hasMore: boolean;
   readonly nextCursor?: string;
+  readonly newerCursor?: string;
   readonly conversationStatus?: 'resolved' | 'partial' | 'ambiguous';
   readonly surface?: 'code' | 'partner';
   readonly hasNewer?: boolean;
-  /** Cause of the current waiting/error cycle: the Coder Runtime is not ready for this
+  /** Cause of the current waiting/error cycle: the shared Runtime is not ready for this
    * surface. Cleared by ready/data_changed/epoch-reset publishes and re-set by each
    * runtime_unavailable response, so it never outlives the cycle it describes. */
   readonly runtimeUnavailable?: boolean;
+  readonly runtimeFailureReason?: string;
+  /** The reader can still inspect the frozen page after its continuation expires. */
+  readonly savedPageChanged?: boolean;
 }
 const IDLE_HISTORY_STATE: SessionHistoryPagingState = {
   phase: 'idle',
@@ -55,6 +70,12 @@ const activeTokens = new Map<string, symbol>();
 const cacheOrder = new Map<string, true>();
 const invalidationEpochs = new Map<string, number>();
 const loadedEpochs = new Map<string, number>();
+interface HistoryPageReference {
+  readonly cursor?: string;
+  readonly around?: ChannelInput<'session.history'>['around'];
+  readonly revision?: string;
+  readonly sourceRevision?: string;
+}
 const deferredReadyRevalidations = new Set<string>();
 type TerminalHistoryWorkflowStatus = 'pending' | 'in-flight' | 'completed';
 interface TerminalHistoryWorkflowGroup {
@@ -301,6 +322,7 @@ function touchCache(sessionId: string): void {
     terminalHistoryEvidenceBySession.delete(candidate);
     listeners.delete(candidate);
     inFlight.delete(candidate);
+    resetProductSessionViews(candidate);
     useAppStore.getState().evictRestoredSessionHistory(candidate);
   }
 }
@@ -469,8 +491,8 @@ export function olderHistoryWindowSeamScrollTop(
 }
 
 /**
- * `content-visibility: auto` can replace several intrinsic row estimates after the first restored
- * paint. Recheck the canonical anchor sparsely for a bounded half-second window: this covers the
+ * Transcript windowing can replace several estimated row heights with real ones after the first
+ * restored paint. Recheck the canonical anchor sparsely for a bounded half-second window: this covers the
  * delayed materialization without forcing layout on every animation frame.
  */
 export const PREPEND_ANCHOR_CORRECTION_FRAME_OFFSETS = [0, 1, 2, 4, 6, 9, 13, 18, 24, 32] as const;
@@ -599,6 +621,7 @@ function canonicalHistoryItemsOverlap(
 }
 
 interface HistoryResultData {
+  readonly productItems?: readonly SessionProductItem[];
   readonly sessionId: string;
   readonly requestId: string;
   readonly items: readonly SessionHistoryItem[];
@@ -610,6 +633,7 @@ interface HistoryResultData {
         readonly sourceRevision: string;
         readonly hasMore: boolean;
         readonly nextCursor?: string;
+        readonly newerCursor?: string;
         readonly windowMode: 'replace' | 'prepend';
         readonly hasNewer: boolean;
       }
@@ -672,10 +696,22 @@ function scheduleRuntimeRetry(
   surface: 'code' | 'partner' | undefined,
   retainReadyProjection = false,
 ): void {
-  if (retryTimers.has(sessionId) || !activeTokens.has(sessionId)) return;
+  if (!activeTokens.has(sessionId)) return;
+  const current = sessionHistoryPagingSnapshot(sessionId);
+  const connection = useAppStore.getState().runtimeConnection;
+  if (current.runtimeUnavailable && connection.state === 'incompatible') {
+    clearRetry(sessionId);
+    publish(sessionId, {
+      ...current,
+      phase: 'error',
+      ...(connection.reason ? { runtimeFailureReason: connection.reason } : {}),
+    });
+    updateAllTerminalHistoryWorkflows(sessionId, 'in-flight', 'pending');
+    return;
+  }
+  if (retryTimers.has(sessionId)) return;
   const attempt = (retryAttempts.get(sessionId) ?? 0) + 1;
   if (attempt > MAX_RUNTIME_RETRY_ATTEMPTS) {
-    const current = sessionHistoryPagingSnapshot(sessionId);
     publish(sessionId, { ...current, phase: 'error' });
     retryAttempts.delete(sessionId);
     updateAllTerminalHistoryWorkflows(sessionId, 'in-flight', 'pending');
@@ -756,6 +792,7 @@ async function requestHistory(
   continuation: boolean,
   expectedSurface?: 'code' | 'partner',
   retainReadyProjection = false,
+  newerPage?: HistoryPageReference,
 ): Promise<void> {
   const activeToken = activeTokens.get(sessionId);
   if (activeToken === undefined) return;
@@ -764,7 +801,7 @@ async function requestHistory(
   const previous = sessionHistoryPagingSnapshot(sessionId);
   const requestedEpoch = invalidationEpochs.get(sessionId) ?? 0;
   const continueFromCurrentBoundary =
-    continuation && loadedEpochs.get(sessionId) === requestedEpoch;
+    continuation && newerPage === undefined && loadedEpochs.get(sessionId) === requestedEpoch;
   if (continueFromCurrentBoundary && (!previous.hasMore || previous.nextCursor === undefined)) {
     return;
   }
@@ -784,11 +821,12 @@ async function requestHistory(
     if (!(retainReadyProjection && boundary.phase === 'ready')) {
       publish(sessionId, { ...boundary, phase: 'loading', ...(surface ? { surface } : {}) });
     }
-    const invokeHistoryPage = async (pageBoundary?: {
-      readonly cursor: string;
-      readonly revision?: string;
-      readonly sourceRevision?: string;
-    }): Promise<HistoryResultData> => {
+    const trace = startHistoryLoadTrace(
+      newerPage ? 'newer' : continueFromCurrentBoundary ? 'older' : 'newest',
+    );
+    const invokeHistoryPage = async (
+      pageBoundary?: HistoryPageReference,
+    ): Promise<HistoryResultData> => {
       const requestId = nextHistoryRequestId();
       const response = await invokeWithTimeout(bridge, 'session.history', {
         sessionId,
@@ -797,12 +835,14 @@ async function requestHistory(
         ...(pageBoundary !== undefined
           ? {
               cursor: pageBoundary.cursor,
+              ...(pageBoundary.around ? { around: pageBoundary.around } : {}),
               revision: pageBoundary.revision,
               sourceRevision: pageBoundary.sourceRevision,
             }
           : {}),
       });
       if (!response.ok) throw new Error(response.error?.message ?? 'Session history load failed.');
+      trace.received();
       if (response.data.sessionId !== sessionId || response.data.requestId !== requestId) {
         console.error('[session.history] rejected a response with foreign ownership', {
           requestedSessionId: sessionId,
@@ -814,17 +854,22 @@ async function requestHistory(
       }
       return response.data;
     };
-    let result = await invokeHistoryPage(
-      continueFromCurrentBoundary && boundary.nextCursor !== undefined
+    const requestedBoundary =
+      newerPage ??
+      (continueFromCurrentBoundary && boundary.nextCursor !== undefined
         ? {
             cursor: boundary.nextCursor,
             revision: boundary.revision,
             sourceRevision: boundary.sourceRevision,
           }
-        : undefined,
-    );
+        : undefined);
+    let result = await invokeHistoryPage(requestedBoundary);
     if (activeTokens.get(sessionId) !== activeToken) return;
     if ((invalidationEpochs.get(sessionId) ?? 0) !== requestedEpoch) {
+      if (continuation && productTranscriptSnapshot(sessionId)?.browsingOlder) {
+        publish(sessionId, { ...previous, phase: 'error', savedPageChanged: true });
+        return;
+      }
       // A terminal/lineage persistence boundary overtook this read. Do not install a page or a
       // diagnostic from the older source generation; restart from the newest canonical boundary.
       loadedEpochs.delete(sessionId);
@@ -841,11 +886,27 @@ async function requestHistory(
       return;
     }
     let page = result.page;
-    if (page?.outcome === 'data_changed') {
+    if (
+      page?.outcome === 'data_changed' ||
+      (result.productItems !== undefined &&
+        page?.outcome === 'ready' &&
+        requestedBoundary &&
+        ((requestedBoundary.revision !== undefined &&
+          page.revision !== requestedBoundary.revision) ||
+          (requestedBoundary.sourceRevision !== undefined &&
+            page.sourceRevision !== requestedBoundary.sourceRevision)))
+    ) {
+      if (continuation && productTranscriptSnapshot(sessionId)?.browsingOlder) {
+        publish(sessionId, { ...previous, phase: 'error', savedPageChanged: true });
+        return;
+      }
       invalidateSessionCanonicalTranscriptPage(sessionId);
-      loadedEpochs.delete(sessionId);
+      const retainsReady = retainReadyProjection && previous.phase === 'ready';
+      // A retained window keeps its cursor and revision, so it keeps its epoch: the SDK, not this
+      // failed refresh, decides whether an older page of that revision is still readable.
+      if (!retainsReady) loadedEpochs.delete(sessionId);
       publish(sessionId, {
-        ...(retainReadyProjection && previous.phase === 'ready' ? previous : IDLE_HISTORY_STATE),
+        ...(retainsReady ? previous : IDLE_HISTORY_STATE),
         ...(surface ? { surface } : {}),
         ...(boundary.conversationStatus !== undefined
           ? { conversationStatus: boundary.conversationStatus }
@@ -859,6 +920,7 @@ async function requestHistory(
         ...(retainReadyProjection && previous.phase === 'ready'
           ? previous
           : { ...IDLE_HISTORY_STATE, phase: 'waiting' as const, runtimeUnavailable: true }),
+        runtimeUnavailable: true,
         ...(surface ? { surface } : {}),
         ...(boundary.conversationStatus !== undefined
           ? { conversationStatus: boundary.conversationStatus }
@@ -868,6 +930,45 @@ async function requestHistory(
       return;
     }
     const installsPrepend = continueFromCurrentBoundary && page?.windowMode === 'prepend';
+    if (result.productItems !== undefined && page?.outcome === 'ready') {
+      // Product history owns SDK bodies; its early return must still restore Space's receipts.
+      useAppStore.getState().restoreLocalNotices(
+        sessionId,
+        result.items.filter((item) => item.kind === 'local_notice'),
+      );
+      // Only adjacent pages proven to share this revision may extend the saved source.
+      const extendsHistory = continueFromCurrentBoundary || newerPage !== undefined;
+      const retained = extendsHistory
+        ? (productTranscriptSnapshot(sessionId)?.historyItems ?? [])
+        : [];
+      const incomingIds = new Set(result.productItems.map((item) => item.id));
+      const unchanged = retained.filter((item) => !incomingIds.has(item.id));
+      const items = newerPage
+        ? [...unchanged, ...result.productItems]
+        : [...result.productItems, ...unchanged];
+      const nextCursor = newerPage ? previous.nextCursor : page.nextCursor;
+      const newerCursor =
+        retained.length > 0 && !newerPage ? previous.newerCursor : page.newerCursor;
+      const selectedSavedPage = extendsHistory || page.hasNewer || !!newerCursor;
+      installProductHistory(sessionId, items, selectedSavedPage);
+      updateAllTerminalHistoryWorkflows(sessionId, 'in-flight', 'completed');
+      deferredReadyRevalidations.delete(sessionId);
+      loadedEpochs.set(sessionId, requestedEpoch);
+      clearRetry(sessionId);
+      publish(sessionId, {
+        phase: 'ready',
+        ...(surface ? { surface } : {}),
+        revision: page.revision,
+        sourceRevision: page.sourceRevision,
+        hasMore: newerPage ? previous.hasMore : page.hasMore,
+        hasNewer: selectedSavedPage,
+        ...(nextCursor ? { nextCursor } : {}),
+        ...(newerCursor ? { newerCursor } : {}),
+        ...(result.conversation ? { conversationStatus: result.conversation.status } : {}),
+      });
+      trace.installed(result.productItems.length);
+      return;
+    }
     if (!installsPrepend && previous.phase === 'ready' && sessionHasOpenLiveTurn(sessionId)) {
       // A background revalidation can overtake the next run and return a canonical copy of its
       // still-open turn. Replacing an already-painted ready window here would overlap that copy
@@ -1081,6 +1182,7 @@ async function requestHistory(
         ? { conversationStatus: result.conversation.status }
         : {}),
     });
+    trace.installed(result.items.length);
   })()
     .catch((error: unknown) => {
       if (activeTokens.get(sessionId) === activeToken) {
@@ -1157,6 +1259,71 @@ export function restoreNewestSessionHistory(
   return requestHistory(sessionId, false, expectedSurface, retainReadyProjection);
 }
 
+/**
+ * Leave saved pages for the live view. The live view already is the newest authority, so the
+ * switch needs no read; a newest read during a Run can be slow or conflict with the writer. The
+ * saved window is refreshed in the background and never re-selected by that refresh.
+ */
+export function returnToLiveSessionHistory(
+  sessionId: string,
+  expectedSurface: 'code' | 'partner',
+): Promise<void> {
+  const product = productTranscriptSnapshot(sessionId);
+  if (!product?.view || !product.browsingOlder) {
+    return restoreNewestSessionHistory(sessionId, expectedSurface);
+  }
+  clearRetry(sessionId);
+  // A new lifecycle token fences any older-page read still in flight.
+  activateSessionHistoryPaging(sessionId);
+  installProductHistory(sessionId, product.historyItems, false);
+  const {
+    savedPageChanged: _savedPageChanged,
+    newerCursor: _newerCursor,
+    ...state
+  } = sessionHistoryPagingSnapshot(sessionId);
+  publish(sessionId, { ...state, phase: 'ready', hasNewer: false });
+  void requestHistory(sessionId, false, expectedSurface, true).catch((error: unknown) => {
+    console.error('[session.history] background refresh after live return failed', {
+      sessionId,
+      error,
+    });
+  });
+  return Promise.resolve();
+}
+
+export async function loadNewerSessionHistory(sessionId: string): Promise<void> {
+  const token = activeTokens.get(sessionId);
+  if (token === undefined) return;
+  const pending = inFlight.get(sessionId);
+  if (pending?.token === token) return pending.promise;
+  const state = sessionHistoryPagingSnapshot(sessionId);
+  if (!state.hasNewer) return;
+  if (
+    productTranscriptSnapshot(sessionId)?.browsingOlder &&
+    loadedEpochs.get(sessionId) !== (invalidationEpochs.get(sessionId) ?? 0)
+  ) {
+    publish(sessionId, { ...state, phase: 'error', savedPageChanged: true });
+    return;
+  }
+  const target = state.newerCursor
+    ? {
+        cursor: state.newerCursor,
+        revision: state.revision,
+        sourceRevision: state.sourceRevision,
+      }
+    : undefined;
+  if (
+    target !== undefined &&
+    loadedEpochs.get(sessionId) === (invalidationEpochs.get(sessionId) ?? 0)
+  ) {
+    return requestHistory(sessionId, true, state.surface, false, target);
+  }
+  const product = productTranscriptSnapshot(sessionId);
+  // Already-read newer pages remain mounted. Only the explicit newest action selects live.
+  if (product) return;
+  return restoreNewestSessionHistory(sessionId, state.surface ?? 'code');
+}
+
 export async function loadOlderSessionHistory(sessionId: string): Promise<void> {
   const activeToken = activeTokens.get(sessionId);
   if (activeToken === undefined) return;
@@ -1169,7 +1336,110 @@ export async function loadOlderSessionHistory(sessionId: string): Promise<void> 
     await existing.promise.catch(() => undefined);
     if (activeTokens.get(sessionId) !== activeToken) return;
   }
+  const product = productTranscriptSnapshot(sessionId);
+  const state = sessionHistoryPagingSnapshot(sessionId);
+  if (
+    product?.browsingOlder &&
+    loadedEpochs.get(sessionId) !== (invalidationEpochs.get(sessionId) ?? 0)
+  ) {
+    publish(sessionId, { ...state, phase: 'error', savedPageChanged: true });
+    return;
+  }
+  if (
+    state.phase === 'ready' &&
+    product?.view &&
+    !product.browsingOlder &&
+    product.historyItems.length > 0
+  ) {
+    installProductHistory(sessionId, product.historyItems, true);
+    publish(sessionId, { ...state, hasNewer: true });
+    return;
+  }
   return requestHistory(sessionId, true);
+}
+
+/** Read first, then switch the frozen window only when the SDK proved the requested source. */
+export async function openLocatedHistory(
+  sessionId: string,
+  around: NonNullable<ChannelInput<'session.history'>['around']>,
+  signal: AbortSignal,
+): Promise<
+  { itemId: string; itemIds: readonly string[]; restore: () => void } | 'stale' | undefined
+> {
+  const bridge = window.kodaxSpace;
+  const token = activeTokens.get(sessionId);
+  const origin = productTranscriptSnapshot(sessionId);
+  if (!bridge || !token || !origin || signal.aborted) return;
+  const state = sessionHistoryPagingSnapshot(sessionId);
+  if (state.phase === 'loading') return;
+  const epoch = invalidationEpochs.get(sessionId) ?? 0;
+  const requestId = nextHistoryRequestId();
+  const trace = startHistoryLoadTrace('around');
+  const reply = await invokeWithTimeout(bridge, 'session.history', {
+    sessionId,
+    requestId,
+    expectedSurface: 'code',
+    around,
+  });
+  trace.received();
+  if (
+    signal.aborted ||
+    activeTokens.get(sessionId) !== token ||
+    sessionHistoryPagingSnapshot(sessionId) !== state
+  )
+    return;
+  if ((invalidationEpochs.get(sessionId) ?? 0) !== epoch) return 'stale';
+  if (!reply.ok) throw new Error(reply.error.message);
+  const data = reply.data;
+  const page = data.page;
+  if (data.requestId !== requestId || data.sessionId !== sessionId) return;
+  if (page?.outcome === 'data_changed') return 'stale';
+  if (page?.outcome !== 'ready' || !page.locatedBoundaryId || !data.productItems) return;
+  const locatedItems = data.productItems.filter(
+    (candidate) =>
+      candidate.historyBoundary?.entryId === page.locatedBoundaryId &&
+      candidate.historyBoundary?.sourceRevision === page.sourceRevision,
+  );
+  const item =
+    locatedItems.find(
+      (candidate) =>
+        candidate.type === 'user' || (candidate.type === 'assistant' && candidate.text.length > 0),
+    ) ?? locatedItems[0];
+  if (!item) return;
+  activateSessionHistoryPaging(sessionId);
+  const owner = activeTokens.get(sessionId);
+  clearRetry(sessionId);
+  installProductHistory(sessionId, data.productItems, true);
+  loadedEpochs.set(sessionId, epoch);
+  publish(sessionId, {
+    phase: 'ready',
+    surface: 'code',
+    revision: page.revision,
+    sourceRevision: page.sourceRevision,
+    conversationStatus: data.conversation?.status,
+    hasMore: page.hasMore,
+    hasNewer: true,
+    nextCursor: page.nextCursor,
+    newerCursor: page.newerCursor,
+  });
+  trace.installed(data.productItems.length);
+  return {
+    itemId: item.id,
+    itemIds: locatedItems.map((candidate) => candidate.id),
+    restore: () => {
+      if (activeTokens.get(sessionId) !== owner) return;
+      activateSessionHistoryPaging(sessionId);
+      clearRetry(sessionId);
+      installProductHistory(sessionId, origin.historyItems, origin.browsingOlder);
+      if ((invalidationEpochs.get(sessionId) ?? 0) !== epoch) {
+        loadedEpochs.delete(sessionId);
+        publish(sessionId, { ...state, phase: 'error', savedPageChanged: true });
+      } else {
+        loadedEpochs.set(sessionId, epoch);
+        publish(sessionId, state);
+      }
+    },
+  };
 }
 
 /**
@@ -1181,8 +1451,22 @@ export function revalidateNewestSessionHistory(
   sessionId: string,
   expectedSurface: 'code' | 'partner',
 ): Promise<void> {
+  if (productTranscriptSnapshot(sessionId)?.browsingOlder) return Promise.resolve();
   clearRetry(sessionId);
   return requestHistory(sessionId, false, expectedSurface, true);
+}
+
+/**
+ * Periodic convergence for the selected Session. During an open Run the live view is current and
+ * the Run's terminal event reconciles newest history, so a newest read would only compete with
+ * the writer.
+ */
+export function convergeNewestSessionHistory(
+  sessionId: string,
+  expectedSurface: 'code' | 'partner',
+): Promise<void> {
+  if (sessionHasOpenLiveTurn(sessionId)) return Promise.resolve();
+  return revalidateNewestSessionHistory(sessionId, expectedSurface);
 }
 
 /** Resume a ready-page refresh only after its deferred Run has reached a terminal boundary. */
@@ -1254,3 +1538,4 @@ export function resetSessionHistoryPagingLifecycle(): void {
 }
 
 registerSessionViewLifecycleReset(resetSessionHistoryPagingLifecycle);
+registerSessionViewLifecycleReset(resetProductSessionViews);

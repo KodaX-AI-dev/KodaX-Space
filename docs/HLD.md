@@ -1,99 +1,37 @@
 # KodaX Space 高层设计（HLD）
 
-> **2026-09-14 beta.3 Partner integration candidate（过渡版，发布已撤回，随 beta.4 一同发布）**: Partner library 0.1.0 is packaged outside ASAR and provisioned once by Electron main through the existing Extension Store. Existing same-ID packages, disablement and uninstall intent are preserved. Renderer and the extension frame use typed/zod IPC; credentials, connector authorization and remote writes remain in the trusted host. Partner keeps its embedded owner and public SDK adapter; Coder daemon ownership and SDK 0.7.96-rc.4 contracts remain unchanged. See [integration boundaries](partner/releases/space-bundled-integration.md) and [release readiness](releases/v0.1.46-beta.3-release-readiness.md).
+> 2026-11-30 发布准备：版本基线更新为 Space `0.1.47-rc.6`，SDK 不变（npm Registry `@kodax-ai/kodax@0.7.97-rc.6`）。架构变化限于渲染层：设置新增 `archived` 页（`SettingsPageId`，分组“任务”；`features/settings/ArchivedSettings.tsx` 与纯函数模型 `archivedItems.ts`），`LeftSidebar` 移除已归档分组与 `archivedProjectsExpanded` 折叠状态，`SidebarFooter` 新增常驻“已归档”入口（数量与提醒），入口与归档提示里的“查看”都派发窗口事件 `kodax-space.open-archived-settings`，由 `Shell` 打开该页；`Toast` 增加可选的单个操作按钮（`action: { label, run }`）；`usePinnedSessionsOutsideWindow` 泛化为 `useSessionsOutsideWindow`，置顶区与已归档页共用，按 id 用 `session.list { surface, sessionIds }` 补齐窗口外的任务。无新增 IPC 通道、存储字段或 SDK 变更（项目归档状态仍在 `projects.json`，任务归档标记仍在 `session-flags.json`）。对话流：`ActivitySpinner` 的 Run 标记成为时间线轨道的最后一个节点（`rail-node--live`），`activity-rail-end` 遮住其下的线，子 Agent 行去掉自己的竖线。侧栏底部栏（`SidebarFooter`）去掉品牌文字，`ArchivedEntry` 在前、Settings 在后，`SidebarFooter` 在布局效果里量出两项带标签时所需的宽度（同步读取时临时加 `.sidebar-footer--measure`），放不进内容盒时置 `data-labels="hidden"` 只显示图标，并用 `ResizeObserver` 在底栏、计数、提醒或语言变化时重新测量；`LeftSidebar` 的折叠项目汇总只统计未置顶任务（`listedSessions`），`SessionTree` 用 `summarizeAttention` 把首屏之外需要你处理的任务汇总到“展开显示 / 展示全部”旁的 `ProjectAttentionBadge`；标题栏品牌标题改为 13 px 半粗，“Space”用 `text-accent-ink`。发布门与验证状态见 [rc.6 发布记录](releases/v0.1.47-rc.6-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境。
 
-> **2026-08-24 当前发布基线**：v0.1.45 使用 root/Desktop/lockfile 精确锁定的 npm Registry KodaX `0.7.95`，并要求 `conversationHistory:2`、`runtimeExitSettlement:2` 与 `sandboxRuntime:5`。Space 在 SDK 启动门、daemon 协商、IPC status 与打包 smoke 四个边界保持同一版本；同一 boot 的临时 `unconfirmed-owner` 自动重试，等待会在应用退出时取消。
->
-> **2026-09-22 当前源码候选**：Space package 为 `0.1.46-rc.2`，root/Desktop/lockfile 精确锁定 KodaX
-> `0.7.96-rc.9`。rc.8 让 Space 保留用户推理意图，SDK 负责档位协商与拒绝缓存，daemon 与 embedded 双路径转发 `reasoning_resolved` 观测（verified:false），选择器单独显示上次发送档位与回退原因。rc.2 又接入 rc.9 的 Issue 216 修复面：Windows 凭据 vault（safeStorage/DPAPI）、Runtime 身份保留、Auto Shell 启动探针、updater 生产依赖与结构化脱敏诊断（含 SDK 日志桥）。SDK 包启动门要求 `effectiveConfig:1`、`sandboxRuntime:11`、`runtimeAutoModeGuardrail:6` 与 `sharedSessionSettings:2`；`providerCredentialBroker:2` 由 daemon 准入 requirements 和连接后 Runtime capability
-> 两层门禁验证，因为 SDK 的静态 capability 常量不发布该字段。`dist/native` 整体位于 `app.asar.unpacked`；dependency gate
-> 验证 universal native 集合，packaged smoke 按每个 manifest 的 SHA-256 验证物理 sidecar。
-> Space 只投影 Plan、Edits、Auto[LLM]、Full Access 四个 canonical profile。Beta.5 把 Windows setup generation 提升到 11（profile/SSH ACL 排除对齐 Codex 语义），真实 target-start doctor 证明、setup-only profile ACL 收敛、逐命令私有 Temp 与扩大后的网络 broker 边界仍由 v11 隔离；Space
-> 直接消费完整性锁定的 Registry 字节，不补丁依赖。Daemon 与 embedded 根 Run 的
-> SDK lease 只列出无密钥的已知 Provider 身份，并在 wire call 时按需解析凭据；独立 detached Workflow 使用带 workflowRunId
-> 归属的 derived lease，并在 managed handle 终态显式关闭。
->
-> **2026-08-20 v0.1.44 已发布历史基线**：v0.1.44 使用精确 npm Registry KodaX `0.7.93`，要求 `sandboxRuntime:4`、`crashOutcomeModel:2`、`actorSettlementConvergence:2`、`sessionEventJournal:1`、`liveOutputSegments:1` 与本地 `runtimeExitSettlement:1`。sandbox v4 在 v3 containment 基础上增加 stale coordinator-ticket / recorded-release 收敛；v0.1.43 / v0.1.42 作为历史正式产品基线保留。
-> `RuntimeHostAdapter` 要求 `managedRunDurability:1`，使 accepted prompt 与 completed turn
-> 在事件发布前已成为 canonical managed Run；Space 仅用 returned `runId`/`turnId` 关联 UI
-> optimistic state 和 history，不复制持久化职责。未设置 Auto timeout 时，SDK 默认 45 秒首次、90 秒重试。
-> root/Desktop 使用同一份完整性锁定的 npm Registry KodaX `0.7.95`
-> 正式包；manifest、lockfile、物理安装与打包 ASAR 必须匹配正式 Registry URL/SRI。Runtime raw journal 保留全部 provider attempt，live snapshot
-> 只提供 SDK 计算后的有效 segment；Space 不运行 checkpoint/text replay 状态机。
-> owner reconciliation 与 daemon auto-start 前仍先恢复精确 complete-exit 票据。
->
-> Last updated: 2026-08-29
-> Status: 核心架构决策仍有效；当前正式发布基线为 KodaX Space 0.1.45（package 0.1.45）/ npm 正式发布的精确 KodaX 0.7.95。中间方案与否决理由见 [ADR/](ADR/)；当前能力边界见 [KODAX_CAPABILITY_LEDGER.md](KODAX_CAPABILITY_LEDGER.md)。
-> Companion doc: [PRD](PRD.md)
+> 2026-11-29 发布准备：版本基线更新为 Space `0.1.47-rc.5` / npm Registry `@kodax-ai/kodax@0.7.97-rc.6`（自 rc.4 的 SDK rc.4 升级，含 rc.5 与 rc.6 两个 SDK 版本）。架构变化：会话产出文件（F151）由 Electron main 的 `SessionOutputTracker`（`projects/session-output-files.ts`）在每次运行的开始与终态各做一次项目文件快照（path / size / mtime，复用项目文件遍历的忽略规则，上限 20000 个文件），比对结果按会话保存在 `<数据根>/space/session-output-files.json`，随会话删除；`ipc/push.ts` 的 `observeSessionEvents` 让 tracker 观察经校验的 `session.event`。新增只读 Invoke 通道 `session.outputFiles.list` 与推送事件 `session.outputFiles.changed`；渲染层“成果”视图的文件分组经 `OutputFileViewer` 复用 `FileViewer` 预览，工具栏的“用系统默认应用打开 / 在文件管理器中显示”走 `lib/openPath.ts` 现有的 `openFileWithSystem` / `revealPath`。被拒历史的恢复（SDK rc.5）：schema 透传 `failureDetail.historyRejected`，新增 Invoke 通道 `session.recover`（`{ sessionId } → { newSessionId, createdAt, title }`），main 调用 Runtime `sessions.recover` 并以 fork 已有的 `adoptDerivedSession` 登记派生会话，渲染层 `lib/recoverSession.ts` 切换过去；Space 从不自动恢复。SDK rc.6 的超大结果：`runtime-host-adapter.ts` 的 `runs.await` 遇到 `response_too_large` 时在同一连接上按 `runs.get` 的终态收尾，不重连；旧 Host 断连的 `invalid_frame` 分支保留（Issue 262）。自定义 Provider 配置新增可选 `imagePixelCap`（`providers/config.ts`、`user-config.ts`，schema `provider` 通道），SDK 按它和默认值缩小请求图片。打包边界（F150）：发布工作流的 build 与成品验收矩阵新增原生 `ubuntu-24.04-arm`（`build:linux:arm64`，产物目录 `linux-arm64-unpacked`），`better-sqlite3` 与 `node-pty` 在 `quay.io/pypa/manylinux_2_28_aarch64` 容器内重编译，`scripts/check-linux-glibc.mjs` 审计包内全部 ELF；arm64 客户端由 electron-updater 读取 `latest-linux-arm64.yml`，`updater.ts` 不变；`scripts/prepare-release-files.mjs` 把 arm64 的 AppImage、deb 与更新清单列为必需资产，见第 11 节与 15.2 节。SDK rc.5 / rc.6 的事实见 [能力台账](KODAX_CAPABILITY_LEDGER.md)。发布门与验证状态见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境。
 
-> **2026-08-19 v0.1.44 complete-exit background settlement**：完整退出仍先在
-> 可见窗口内完成 active-work、owner 与 Runtime preflight。准入后不再把最长安全清理
-> 窗口表现为不可交互的前台等待：Windows 在可用托盘下隐藏主窗口，由同一 Electron
-> main/SDK transaction 在后台自主完成清理，并通过托盘与可重新打开的 overlay 展示
-> “安全清理中”、已用时间和完成后自动退出。失败恢复可见窗口；无可用托盘的平台保持
-> 原可见 fail-closed 控制面。该交互变化不缩短 KodaX 的 orderly-exit、Job containment
-> 或 ACL recovery 安全预算。
+> 2026-11-28 发布准备：版本基线更新为 Space `0.1.47-rc.4` / npm Registry `@kodax-ai/kodax@0.7.97-rc.4`（自 rc.2 的 SDK rc.2 升级，含 rc.3 与 rc.4 两个 SDK 版本）。架构变化：Windows 命令沙箱 setup 不在 Electron main 内执行，改由 `sandbox-setup-process.ts` 拉起独立子进程（Electron 以 Node 模式运行内联 worker，导入 SDK 的 `./agent` 与 `./sandbox` 入口），主进程只串行化沙箱操作、映射失败原因并转发阶段；新增推送通道 `sandbox.setupProgress`，渲染层由 `sandboxSetupStore` 统一持有状态，设置页与启动卡片共用；卡片只提供入口（“现在设置”直接开始，“以后再说”之后不再提示，中途停止的 setup 以“完成设置”再次提供）。IPC 另新增 `shell.openFile`（文档/媒体扩展名白名单，见 [DD](DD.md)）。SDK rc.3（`mcp_call` 按注解执行、MCP 调用可取消、Windows 辅助程序不经 PowerShell、视频审阅）与 rc.4（整个 setup 只请求一次 UAC、10 分钟独立计时、稳定的 setup code 与阶段）的事实见 [能力台账](KODAX_CAPABILITY_LEDGER.md)。发布门与验证状态见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境。
 
-> **2026-08-17 v0.1.43 complete-exit recovery boundary**：Space 只负责退出策略、
-> admission drain、可见 UI 与启动顺序；KodaX 0.7.91 的
-> `settleKodaXRuntimeExit()` 独占 daemon owner、精确进程身份、Windows Job、ACL marker
-> 与持久恢复票据协议。恢复启动必须在 owner-policy reconciliation 和 daemon
-> initialization 之前执行。`clean/recovered` 完成原退出，`keep-open` 恢复正常 UI，
-> 其余 unresolved 结果阻止 replacement owner 启动。macOS/Linux 的正常退出可用；
-> 卡死 owner 在同一 boot 内继续 fail closed 且绝不按 cached PID/PGID 发信号，OS
-> reboot 后由持久 boot identity 自动证明旧树消失并恢复精确 owner。若常规 Runtime
-> 初始化失败，退出路径仅以 `autoStart:false` 连接现存 daemon 管理面，再交给同一
-> SDK transaction；不会退回 CLI stop，也不会为退出创建新 daemon。
+> 2026-11-21 发布准备：版本基线更新为 Space `0.1.47-beta.3` / npm Registry `@kodax-ai/kodax@0.7.97-beta.13`，四个 workspace 与 lockfile 统一版本。本预发布在 beta.2 之上将 SDK 精确固定到 beta.13 并要求 `actorSettlementConvergence` v3：每次 Stop 都到达最终结果，结算未持久化时 Run 以 `actor_settlement_not_persisted` 结束、失败详情带 Provider 原文 `failureDetail.detail` 行、Session 后台自愈期间拒发消息（composer 显示 `session_recovering`，Stop 提示“会话恢复中”而不再红色失败重试）；集成健康（MCP/Skills/扩展）改为每 2 秒的 Host 轻量查询，不再反复全量预检；Session ID 改用 UUIDv7，未命名会话以末 8 位标注；SA 模式退役（每个根 Run 走托管 Worker）。随发：侧栏未列出的位置也提示“需要你”的会话、新打开项目置顶、Settings 技能 ZIP 安装上限 32,768 文件且超限零写入（Issue 253）、Partner 产物文件链接按唯一最优候选打开且 `@`/文件列表跟随 `.gitignore`（`locate` 可无忽略重扫）、每个子 Agent 行显示自己的 ↑/↓ token、Run 标记稳定显示且跟随不因窗口失焦丢失。当前公共接口以 [beta.9 适配](releases/kodax-beta9-space-adaptation.md)、[beta.8 适配](releases/kodax-beta8-space-adaptation.md)与 [beta.7 适配](releases/kodax-beta7-space-adaptation.md)为准；发布门与验证状态见 [beta.3 发布记录](releases/v0.1.47-beta.3-release-readiness.md)。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；带日期的旧记录保留原语境，本轮不替换公开标签或安装包。beta.4 历史契约 v2 与 AGENTS.md 精确路径编辑不变。
 
-> **0.1.30 增量**：Electron main 继续拥有特权边界，并新增一个持久、协议中立的 External Agent Executor Plane。Renderer 仅通过 zod IPC 获取脱敏 Registration/Descriptor/Task/Event 投影；管理入口仅接受主应用窗口，任务创建从 main-owned live Session 派生项目/父任务归属，读取与干预均复核任务所属 Session。实时 Session 与 Workflow 共用同一 KodaX 0.7.67 plane。Reference Executor 已接通；v0.1.32 起，Runtime 配置的 A2A 由 KodaX 0.7.76 Coder daemon 持有并按能力协商开放，MCP Tasks/受治理 HTTP 仍按 Runtime capability 门控。Partner 自 0.1.30 起已启用 workspace-first Outputs 与 checkpointed writes。
->
-> **2026-07-12 架构重置**：`v0.1.31` 起以 `RuntimeHostAdapter -> @kodax-ai/kodax/runtime` 作为长期 host boundary，先采用 embedded inline facade，再以 capability negotiation 决定 Worker/daemon。旧 `KodaXHost/RealSession/KodaXClient` 路径是迁移基线，不再是长期目标。当前路线见 [FEATURE_LIST.md](FEATURE_LIST.md)。
->
-> **2026-07-13 `v0.1.32` 架构边界（2026-07-19 已实现）**：F121 只把 Coder 迁入 profile-scoped shared daemon，使 Space、CLI 与 IDE 共享同一 session/run/live-state truth；Partner 明确保留 Space-owned embedded inline。Space 通过 surface router/adapter 拆分 owner，不再用 Partner 的进程内 callback/tool 约束阻塞 Coder daemon。完整合同、迁移与回滚规则见 [v0.1.32](features/v0.1.32.md)。
->
-> **2026-07-21 `0.7.74` 集成（2026-07-23 已切正式包）**：根与 Desktop workspace 锁定精确版本，lockfile 现匹配 npm Registry 正式 SRI。Coder daemon 要求 Runtime-owned Auto LLM guardrail v3、公开的有效设置/时序契约、工作区编辑确定性规则、缺失 classifier model 的 prompt-free 本地拒绝、统一 Actor/Turn、Learning Center、共享设置、精确 `grantSuggestions`、interrupt input 和 daemon management 能力；缺少能力时 fail closed，不回退到隐藏 inline owner。AMAW 已并入 AMA，Workflow 只由显式命令或 KodaX 强信号策略触发。
->
-> **2026-07-23 `0.7.74` 正式发布同步**：lockfile 精确绑定官方 Registry URL/SRI，安装目录的 133 个发布文件与 Registry tarball 全部一致。Coder daemon 继续要求 `contextCompaction:3`、`transcriptPaging:1` 和 `transcriptSearch:1`；模型侧 `wait_agent` 是 mailbox yield，UI/SDK 继续消费 Actor progress telemetry。idle-yield 用户提示、未确认 root completion、Goal 常驻工具和 root live-only 投影均由 KodaX Runtime 契约持有，Space 只记录/投影，不创建第二套协调状态机。正式版在不提升 capability 版本的前提下补齐精确 checkpoint/命令式 compaction lineage、PowerShell 方括号路径升级确认、完整交互式 auto-resume、确定性 Auto 设置写入，以及 durable interrupt delivery 失败后的队列保留。
->
-> **2026-07-25 `0.7.76` 发布对齐**：根与 Desktop workspace 更新到官方 Registry 包。Runtime 保留 Sidecar 可选后续工作/预算终态修正和 Windows GUI host 非交互子进程隐藏，并将 Kimi Code 默认模型改为直连 `k3-256k`；Space 仍保持 owner split，并在 managed-task `verifying/completed` 投影上本地拒绝 interrupt，弥补 Runtime 关闭准入晚于最后 root drain boundary 的剩余窗口。
->
-> **2026-07-26 上下文与用量投影维护（v0.1.33）**：Space 启用 KodaX `contextDiagnostics`，把不含正文的根上下文分类计数和 hash-only Provider cache 诊断投影到受校验 IPC。Renderer 用最终自动压缩阈值计算主 Agent 有效窗口，把模型最大上下文与阈值分开，并以独立累计表统计根/子 Agent 的 Provider usage。输出容量预留不属于活动输入，也不再作为压缩前空间展示。
->
-> **2026-07-27 `0.7.77` npm 正式包对齐（v0.1.33）**：根与 Desktop workspace 已锁定同一 Registry tarball 并把最低 daemon 版本提升到 0.7.77。Runtime 现导出 root/child、retry、fallback、repair、workflow digest 与 compaction summary 的完成态物理请求诊断；Space 按 `requestId` 去重累计，保留有界重放 ID，并只在诊断尚未激活时回退 `iteration_end.usage`。完整 request-envelope/ephemeral-suffix/cache-affinity 哈希通过无正文 IPC，interrupt finalization 完全回归 Runtime owner。KodaX 还为逻辑 Session、retry、fallback、resume 与 compaction 提供稳定的 Provider 缓存亲和键，并归一化 CLI bridge 的缓存读取/写入用量；自定义兼容端点须由用户显式启用。
->
-> **2026-07-26 全局按钮交互维护（v0.1.33）**：Renderer 以 Session Token 控件的柔和扫光与边缘亮起为视觉基准，在 `body` 级交互层统一普通、语义、弹层和键盘焦点反馈。语义色继续来自既有 token；全宽列表降低强度；Windows 窗口控件、Monaco、xterm、disabled 与显式 opt-out 保持各自契约。该层仅绘制伪元素，不改变布局、业务 action、权限或 Runtime owner。
->
-> **2026-07-27 F140 与 Shell 生命周期收口（v0.1.33）**：Windows 用户驱动的主窗口关闭由 Electron main 串行决策为每次询问、保留托盘/Runtime，或进入 F136 安全彻底退出；记住选择只写入 Space 设置，显式托盘命令、app quit、OS session end 与无托盘 fallback 不进入该策略。Terminal Shell 设置由 main 解析登录环境，并为 PTY 与 Coder 命令工具提供同一脱敏执行环境。
->
-> **2026-08-23 Session 投影与生命周期维护**：renderer 安装 bounded newest history 时，以 canonical entry identity/index 自证与已加载前缀的交集，页首为 assistant/tool 也在所属 turn 内拼接；不依赖可选 truncation marker，不按时间或正文猜测。Runtime-ready 重验、queue delivery、sidebar activity、terminal 与 compaction 都受当前 Runtime identity 约束。历史未到达时 UI 展示 waiting/retry，压缩时展示不确定进度。main 的 shutdown coordinator 同时拥有启动恢复等待的 abort signal；release gate 的代理 dispatcher 在失败时有界销毁。
->
-> **2026-07-28 KodaX integration 配置与 self-manual 收口（v0.1.33）**：KodaX 0.7.77 的核心 `config.json` 与 `integrations/mcp.json`、`integrations/extensions.json`、`integrations/a2a.json` 已按 owner 分离。Space 的 MCP Manager、项目 MCP 兼容层、Settings 概览/迁移入口和 SDK filesystem Extension discovery 全部消费公开 reader/CRUD/migration 契约，并保留旧 `config.json#mcpServers`/`#extensions` 的只读迁移回退。`kodax_manual` 不再以 `baseTopics: []` 清空 SDK 机制手册，而是在 ESM-only `/coding` 子路径动态加载后，用 SDK 发布的底层能力主题清单做基线；同名 Space 主题动态合成当前安装 `MANUAL_REGISTRY` 的原始正文、aliases 和 sources。
->
-> **2026-07-28 v0.1.33 撤回后修正架构增量（2026-08-11 owner crash recovery 修订）**：F141 在 Settings 提供推荐 Daemon 与 Embedded 兼容 owner 的客户选择，但不提供任意 endpoint、混合 owner 或 live failover。Electron main 以一个全局 admission 边界串行化所有触碰 Coder Runtime 的 Session、Slash、Workflow、External Agent、MCP 和 Runtime-affecting Settings 操作；切换还会阻止 ManagedSession、running/paused Workflow、非终态 External Agent task、permission/AskUser 和待派发 queue。持久化模式是启动真理；启动前 reconciliation 由 Space 声明 daemon 期望，并由 SDK 在 owner-policy 临界区内恢复可证明已死亡的 inline owner。active、unreadable、legacy-kind、daemon-kind 或无法验证的 owner 继续 fail closed，Space 不直接删除 SDK owner 文件。
->
-> **2026-07-28 跨平台 daemon 退出修正**：用户/OS 真正退出统一关闭 Coder admission、排空已准入入口并读取 daemon preflight；blocker 会恢复窗口而不是退出。断开 Space 后只有 daemon stop 返回 stopped/missing 才允许 Electron 消失，失败或超时自动 relaunch 可见 Space。KodaX 的专用 `daemonOrphanExit:1` 能力只为 Space 新拉起的 detached daemon 启用 30 秒 orphan idle-exit：最后客户端异常断开且 work 空闲时自停，活动任务进入终态后重试，其他客户端始终阻止回收。该能力按 Runtime 事实协商，不通过 KodaX 版本号或 Auto-mode guardrail 版本推断。
->
-> **2026-07-29 KodaX 0.7.78 正式包接入**：当前源码精确锁定官方 Registry bytes，并把 daemon 门禁提升为 exclusive Actor owner、`daemonOrphanExit:1`、`skillLearningLoop:1`、`integrationConfigResilience:1` 与 Auto guardrail v4。Runtime management 的 MCP/A2A/Extension health 经有界 schema 投影到 Settings 和诊断导出；invalid config 继续使用 last-known-good，revision 冲突 fail closed。Auto side-query 只投影 provider/model/耗时/大小/重试/阶段元数据，不传 prompt/response。公开 `/sandbox` facade 经过启动与打包 probe，`tool.sandbox` 只更新活动工具的结构化 containment 事实，不复制 transcript，也不把 command sandbox 误称为完整 F138。
->
-> **2026-07-30 v0.1.34 安全发布边界**：所有普通退出在 Electron main 的统一 coordinator 内同步关闭 Coder admission、排空已准入操作、检查 Space-local 与 daemon work，并在仍有可见控制面时执行 revision-fenced stop；失败、blocker、超时、不可读或 late-owner race 恢复/重启 Space。主进程还统一持有 boot/shutdown overlay 和 renderer generation gate，消除第二套 renderer loading shell。Space MCP Manager 以完整 candidate 构建实现事务替换；正式包把 ASRT/helper 依赖移到物理 `resources/node_modules` 并由 package smoke 运行 sandbox doctor。历史 replay 按规范位置保持已完成 interrupt 回复早于下一条用户 query。Issue 133 的 macOS/Linux process acceptance 与异步 cleanup retry/verification 缺口、F138 完整 OS 隔离仍明确未完成。
->
-> **2026-07-23 F135 builtin 分发**：Space 通过公开 Skill plugin 注册接口加载安装包外置的 `frontend-slides` 与 `huashu-design`，来源 revision、许可证、补丁和逐文件哈希全部可审计；`huashu-design` 默认去除推广水印/签名。本机 `pdf`/`pptx`/`xlsx`/`docx` skill 的当前许可不允许再分发，因此不进入安装包。
->
-> **0.7.68 集成**：KodaX top-level managed coding path 自有 FEATURE_260 Memory Agent 生命周期，复用 F228 durable governance。Space 验证正式 `/experimental-memory` 契约、保留 metadata-only 回调诊断并继续拥有 UI 投影；不创建第二个 Memory Agent/存储/推广策略。完整 F117 仍受 activation/rollback 和桌面 query/action contract 门控。
+> 2026-11-08 当前工作树：Registry SDK `0.7.97-beta.3`，见 [完整适配与验收](releases/kodax-beta3-space-adaptation.md)。工作模式仅首轮 Run 接纳前选择；历史定位与整轮操作按实际 Host 能力开放；规则片段保留独立来源。以下带日期的旧版本记录保持历史语境。
 
----
+> 2026-11-05 工作树更新：SDK 已锁定正式 Registry `0.7.97-beta.2`，当前实现与验收以 [beta.2 接入记录](releases/kodax-beta2-space-adaptation.md) 为准；下列 alpha.4/beta.1 基线是已发布版本记录，本轮不替换公开标签或安装包。Workflow 作为用户显式单次功能，不再提供保存、修改等管理。
+
+> 更新日期：2026-11-04。版本基线为 Space `0.1.47-alpha.4` / npm Registry `@kodax-ai/kodax@0.7.97-beta.1`。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；发布门与验证状态见 [alpha.4 发布记录](releases/v0.1.47-alpha.4-release-readiness.md)，SDK 接缝和外部验证限制单独保留。
+> 当前公共接口以 [beta.1 接入](releases/kodax-0.7.97-beta.1-integration.md)、[完整验收](releases/kodax-beta1-full-acceptance.md)和[补审修复](releases/kodax-beta1-claude-followup.md)为准。带日期的旧版本设计保留历史语境。
+
+Coder 与 Partner 通过 RuntimeHostAdapter 使用 SDK 公开 Product 输入、observeView、历史分页/搜索、statistics 与 lifecycle 契约。当前 view 与历史窗口独立，Main/Renderer 不从普通正文 delta 或 journal/replay 重建第二份聊天。普通 Coder 草稿在首个有效输入保存后持久化；侧栏使用真实消息时间，历史空记录只读确认后隐藏。Space 手册入口为 `space_manual`，内建 `kodax_manual` 保留 SDK/CLI 机制。
+
+SDK 与 Host 分别校验 `productClient:1`、`sessionDrafts:1`、`sandboxRuntime:11`、`runtimeAutoModeGuardrail:6`、`sharedSessionSettings:2` 和 `effectiveConfig:1` 等所需契约；Host 还校验 `providerCredentialBroker:2`，不能以版本号代替能力检查。Windows native bundle 整体解包并校验 manifest hash，沙箱设置需用户显式触发（启动卡片只提供入口，setup 在独立子进程中运行，主窗口不阻塞）；保留已有凭据、权限和退出恢复；Partner 经同一共享 Host 使用 Agent 模式、消费时业务绑定和正常 shell/write/子 Agent 能力。可选 Artifact 包尚未发布，不把底层渲染支持当成新增桌面 PPT 能力。
+
+共享 Session 目录以实际 Host 为唯一 writer；`default` / `coder` 是连接 profile，不是两个独立 writer 域。SDK 负责发现、认证和安全替换 owner。新建 Host 使用交互式生命周期；已有同安装兼容 Host 保留其 persistent/service 生命周期。Space 连接失败保持可见并自动恢复所选 SDK view，不能从本地正文文件拼造历史。
 
 ## 0. 中文导读
 
 KodaX Space 不是新 agent，而是**复用 KodaX 内核的 Electron 桌面客户端**。架构 7 条核心判断：
 
-1. **进程模型** = Electron 标准（main / preload / renderer）加 profile-scoped KodaX Runtime daemon；`v0.1.34` 的 Coder owner 默认位于 daemon，Partner owner 保留在 Electron main embedded inline。
-2. **与 KodaX 的边界** = **TypeScript Runtime/SDK public contracts**（不是 ACP）。Main 以 `@kodax-ai/kodax/runtime` 作为长期 host facade；Coder 使用 transport-safe observe/control/services，Partner 使用 embedded inline adapter；Space-owned zod IPC 仍是 renderer 唯一边界。决策基线见 [ADR-003](ADR/ADR-003-kodax-integration-in-process.md)、[v0.1.31](features/v0.1.31.md) 和 [v0.1.32](features/v0.1.32.md)。
+1. **进程模型** = Electron main / preload / renderer + SDK 共享 Runtime Host。真实 Coder 与 Partner 使用同一 Host owner；Main 提供可信凭据、产品工具与授权绑定，不创建第二个 Session writer。
+2. **与 KodaX 的边界** = SDK 公共 Product Client / Runtime 契约，不通过 ACP。Coder 默认 Coding，可在 Host 安全空闲时选择 Agent / 实验性 Script；Partner 使用 Agent 注入，保留正常 shell/write/子 Agent 能力。Renderer 仅通过 Space 的类型化 IPC 访问 Main。
 3. **Shell 选择** = Electron。理由见 [ADR-001](ADR/ADR-001-shell-electron.md)（含 OpenCode 反向迁移实证）。
 4. **Native 集成** = 仅在 profile 证明 JS/Worker 路径存在实质热瓶颈时引入 NAPI-RS；历史 native-helper 提案已移入 watchlist。见 [ADR-002](ADR/ADR-002-rust-integration-napi.md)。
 5. **面板模型** = 双面板（Code / Partner）+ Quick Ask popover。无独立 Chat 面板。见 [ADR-004](ADR/ADR-004-panel-model.md)。
-6. **数据持久层** = 复用 KodaX 已有的 `~/.kodax/`，Space UI 偏好位于 `~/.kodax/space/`；v0.1.32 shared daemon 状态/journal 位于 `<profile-root>/runtime/`（默认 `~/.kodax/runtime/`）。v0.1.31 embedded Runtime 的历史 journal 可能仍位于 `<profile-root>/.kodax/runtime/`，但不是当前 daemon 真理源。Quick Ask 的最终目标是不落盘；当前仍使用临时 plan-mode session，并在关闭时 best-effort 清理。
-7. **CLI ↔ Space session 协同** = Coder 通过 shared daemon 的 atomic live snapshot + ordered events 实时协同；handoff 仍用于显式上下文连续性。两者都不走 ACP，Partner 不进入该共享路径。
+6. **数据持久层** = SDK 拥有 canonical Session、输入、配置与权限受限的 auth.json；Space 保留界面偏好、产品材料与明确的用户恢复副本。Quick Ask 使用临时 SDK Session，确认 promotion 后原 Session 转为正式会话，不复制消息另造一份。
+7. **CLI ↔ Space session 协同** = 经共享 Host 的认证、当前 view、独立历史窗口与版本化设置协同；handoff 仅用于显式上下文连续性。历史/原文读取使用 SDK 项目身份和修订，不读取 Renderer 任意 outputPath。
 
 **ACP 在 KodaX 生态的定位**：KodaX 内核继续维护 ACP server，服务**第三方 host**（Zed / Claude Code Desktop / 未来 IDE）。Space 是 KodaX 的 first-party UI，**不通过 ACP 接 KodaX**。
 
@@ -103,7 +41,7 @@ KodaX Space 不是新 agent，而是**复用 KodaX 内核的 Electron 桌面客�
 
 ### 1.1 全景图
 
-下图是当前 `v0.1.33` F121 拓扑；`v0.1.31` 的双 surface inline owner 仅作为历史兼容基线保留。
+下图保留 `v0.1.33` F121 的历史拓扑；当前 Coder/Partner 的共享 Host 和输出以本页版本基线及 ADR-010 为准；`v0.1.31` 的双 surface inline owner 仅作为历史兼容基线保留。
 
 ```text
 ┌──────────────────────────────────────────────────────────────────┐
@@ -121,7 +59,7 @@ KodaX Space 不是新 agent，而是**复用 KodaX 内核的 Electron 桌面客�
 │            │ Electron IPC    │  • Native modules only by profile│ │
 │            │ (contextBridge) │                                  │ │
 │            ▼                 │                                  │ │
-│  │ Preload (sandbox)    │    │  • Keychain / auto-update        │ │
+│  │ Preload (sandbox)    │    │  • Credentials / manual update        │ │
 │  └──────────────────────┘    └────────────┬─────────────────────┘ │
 └──────────────────────────────────────────┬─┴─────────────────────┘
                                            │ local authenticated Runtime transport
@@ -134,14 +72,14 @@ KodaX Space 不是新 agent，而是**复用 KodaX 内核的 Electron 桌面客�
                                       LLM / Coder MCP
 
 Space main separately owns Partner inline Runtime, Partner tools/MCP,
-Space Artifact/Control handlers, keychain, BrowserWindow and OS integration.
+Space Artifact/Control handlers, credential broker, BrowserWindow and OS integration.
 ```
 
 ### 1.2 三条不可破坏约束
 
 1. **No-LLM-in-renderer**：renderer 进程绝不直接调 LLM SDK 或任何 KodaX runtime；renderer 只 import 类型/常量
 2. **No-tool-execution-in-renderer**：工具只在受信任的 Coder daemon 或 Space main（Partner/Space host tool）执行
-3. **No-duplicate-session-truth**：Coder live truth 只在 daemon；Partner live truth 只在 Space inline owner。session 持久化仍由 KodaX 内核负责，Space 仅追加 UI 偏好与 Space-owned data
+3. **No-duplicate-session-truth**：Coder 与 Partner 的 live truth 只在共享 Host。session 持久化仍由 KodaX 内核负责，Space 仅追加 UI 偏好与 Space-owned data
 
 ---
 
@@ -149,15 +87,15 @@ Space Artifact/Control handlers, keychain, BrowserWindow and OS integration.
 
 ### 2.1 进程列表
 
-| 进程                 | 角色                   | 持久                  | 内含                                                                         |
-| -------------------- | ---------------------- | --------------------- | ---------------------------------------------------------------------------- |
-| `space-main`         | Electron main（Node）  | 应用/Windows 托盘周期 | IPC、Coder daemon client、Partner inline Runtime、Space host tools、后台托盘 |
-| `space-preload`      | Electron preload       | 每窗口                | 安全桥（contextBridge）                                                      |
-| `space-renderer`     | React UI               | 每窗口                | UI only，无 KodaX runtime                                                    |
-| `quick-ask-window`   | 独立 BrowserWindow     | 按需                  | Quick Ask renderer；Coder session 由 daemon 拥有                             |
-| KodaX Runtime daemon | Coder Runtime owner    | profile 周期          | Coder session/run/live truth；供 Space/CLI/IDE 共享                          |
-| MCP server children  | MCP server             | owner 按需 spawn      | Coder 由 daemon 管；Partner/Space residual 由 main 管                        |
-| Repointel daemon     | 系统级（用户提前安装） | 系统周期              | KodaX 内核已通过 loopback HTTP 接，Space 无关                                |
+| 进程                 | 角色                   | 持久                  | 内含                                                          |
+| -------------------- | ---------------------- | --------------------- | ------------------------------------------------------------- |
+| `space-main`         | Electron main（Node）  | 应用/Windows 托盘周期 | IPC、Coder/Partner Product Client、Space host tools、后台托盘 |
+| `space-preload`      | Electron preload       | 每窗口                | 安全桥（contextBridge）                                       |
+| `space-renderer`     | React UI               | 每窗口                | UI only，无 KodaX runtime                                     |
+| `quick-ask-window`   | 独立 BrowserWindow     | 按需                  | Quick Ask renderer；Coder session 由 daemon 拥有              |
+| KodaX Runtime daemon | Coder Runtime owner    | profile 周期          | Coder session/run/live truth；供 Space/CLI/IDE 共享           |
+| MCP server children  | MCP server             | owner 按需 spawn      | Coder 由 daemon 管；Partner/Space residual 由 main 管         |
+| Repointel daemon     | 系统级（用户提前安装） | 系统周期              | KodaX 内核已通过 loopback HTTP 接，Space 无关                 |
 
 ### 2.2 关键差别（与 sidecar+ACP 模型对比）
 
@@ -199,7 +137,7 @@ KodaX-Space/
 │       │   │   ├── permission.ts
 │       │   │   ├── mcp.ts
 │       │   │   └── provider.ts
-│       │   ├── providers/keychain.ts← OS keychain (@napi-rs/keyring)
+│       │   ├── providers/provider-storage.ts← SDK auth.json + legacy migration
 │       │   ├── auto-update.ts
 │       │   └── menus.ts
 │       └── renderer/                ← React renderer
@@ -452,9 +390,8 @@ Skill 继续通过 KodaX public Skill API 与 Space compatibility bridge 管理�
 - UI 提供 Skill 浏览器和安装入口；目录发现/调用保持现有 public Skill bridge
 - 显式 `/<skill>` 或 query 中段 `/skill:<name>` 执行只走一次幂等 `session.send`：Renderer 沿普通发送路径原样提交用户文本与附件，不解析、重建或附带第二份 Skill 意图。Electron main 在同一 admission 内用可信 registry 识别 Skill，保留 token 后的原始参数后缀，执行启动钩子并把结构化 `skillInvocation` 交给 Runtime。Renderer 不接收展开正文、工具策略、路径或 hook 命令；忙碌 Session、未知的明确 Skill 和 fork-context Skill 均事实性拒绝，不降级成普通文本
 - 自然语言触发逻辑在 KodaX；Space 在触发后显示 `skill-active` 标签
-- F135 把 `frontend-slides` 与 `huashu-design` 作为 Space-owned plugin root 注册，并在 UI 中映射为 `builtin`。资源位于安装包 `resources/builtin-skills` 而非 `app.asar`，使 Python/Node/shell/二进制资产获得普通文件系统路径；启动注册 best-effort，单个 builtin 故障不会阻止应用启动；Coder daemon 模式下，Space-owned builtin 目录与 Runtime 目录按名称合并并由 Space builtin 优先去重
+- F135 把 `frontend-slides` 等 Space builtin 作为 Space-owned plugin root 注册，并在 UI 中映射为 `builtin`。资源位于安装包 `resources/builtin-skills` 而非 `app.asar`，使 Python/Node/shell/二进制资产获得普通文件系统路径；启动注册 best-effort，单个 builtin 故障不会阻止应用启动；Coder daemon 模式下，Space-owned builtin 目录与 Runtime 目录按名称合并并由 Space builtin 优先去重
 - builtin 来源由上游 Git revision、许可哈希、Space 补丁和逐文件 SHA-256 lock 固定；同步拒绝许可漂移、symlink、secret/dynamic shell 风险和 release 中的 `installed:` 临时 revision，package smoke 要求文件集与字节完全一致
-- `huashu-design` 依次应用 no-watermark、builtin portability、remaining-signature-removal 三个可审查补丁；分发默认不含推广水印/签名标记、指令或悬空代码，但保留上游 MIT 许可与作者信息。其可选浏览器/视频/TTS/AI-review pipeline 仍由外部依赖和凭据提供，不伪装成安装包已内嵌能力
 - 本地 `pdf`/`pptx`/`xlsx`/`docx` skill 的当前许可不允许再分发，因此不进入 Space builtin；文件预览/现有 Office writer 与是否分发同名 skill 是独立能力
 
 Space 将 plugin-root 内容标成 `builtin` 只是产品来源分类，不降低信任边界：权限、
@@ -511,8 +448,8 @@ type Project = {
 ### 8.1 三层权限
 
 1. **KodaX 内核层**（Auto[LLM] classifier、Auto[Rules]、Accept-edits fallback 与权限 grant）
-2. **Space UI 层**（弹窗与录入；F121 的 Coder `Always allow` 仅回传 Runtime 给出的不透明精确 grant suggestion，绝不由 UI 扩大工具或 shell 范围；Partner 保留 inline policy path）
-3. **OS 层**（写入 keychain、利用 Win Credential Manager / macOS Keychain）
+2. **Space UI 层**（弹窗与录入；F121 的 Coder `Always allow` 仅回传 Runtime 给出的不透明精确 grant suggestion，绝不由 UI 扩大工具或 shell 范围；Partner 同样通过共享 Host 的权限与业务绑定）
+3. **Credentials**: Provider API keys use SDK permission-protected plaintext auth.json with atomic CAS; Main brokers scoped access. Legacy migration and remaining connectors retain OS-protected storage.
 
 唯一真理面在 KodaX。Space 是显示器 + 录入器。
 
@@ -646,7 +583,9 @@ type QuickAskParams = {
 
 ### 9.6 共享按钮交互层
 
-- `styles.css` 在应用 `body` 上为 enabled `<button>` 提供统一的 hover 扫光、内描边、active 与 `focus-visible` 反馈，因此 React root 与 portal-mounted Settings/Quick Ask/确认弹层使用同一语言。
+2026-10-16 F147（本轮 alpha.4 集成）：工作区改为连续中央画布与分栏，设置作为 Shell 内完整工作面；原会话、输入框及详情工作区保持挂载，隐藏区 inert，Portal 工作面可 suspended 暂停显示/焦点/快捷键而不销毁终端。玻璃仅保留于静态 chrome；深浅/系统主题、三档视觉质量共用已有 store/持久化。全部能力映射与性能边界见 [F147 清单](design/space-ui-integration.md)。不改 SDK、IPC 或执行 owner。
+
+- `styles.css` 在应用 `body` 上为 enabled `<button>` 提供统一反馈；F147 的 `workspace.css` 在连续工作面中进一步统一材质与焦点，密集导航不移动命中目标。设置位于 Shell 内，Quick Ask/确认弹层继续使用 Portal。
 - 交互色由现有 `--accent`、`--ok`、`--info`、`--thinking`、`--warn`、`--danger` token 派生；组件原有背景、阴影、尺寸、圆角和文案仍是 owner。
 - `.session-token-indicator` 保留其专用蓝绿 sweep/orbit；`.window-control-button`、`.monaco-editor`、`.xterm`、`.no-ix`、`.no-button-sheen` 与 disabled 控件不接管。
 - 普通按钮保持无 JS 的伪元素绘制；宽列表/菜单降低 opacity，避免重复行产生闪烁噪声。`prefers-reduced-motion` 取消 sweep travel，保留静态可见反馈。
@@ -694,19 +633,19 @@ Space → CLI:
 
 ## 11. 技术栈决策（最终）
 
-| 层          | 选择                                                                                                                                       |
-| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| Shell       | **Electron 30+** ([ADR-001](ADR/ADR-001-shell-electron.md))                                                                                |
-| Renderer    | **React 19 + Vite 6 + TypeScript + Zustand 5 + Tailwind + shadcn-derived UI**                                                              |
-| Editor 组件 | Monaco（只读 + diff）                                                                                                                      |
-| 终端组件    | xterm.js + node-pty                                                                                                                        |
-| KodaX 集成  | **双 owner**：Coder 通过 Runtime facade 连接 profile daemon；Partner 在 Electron main inline；均不走 ACP（[v0.1.32](features/v0.1.32.md)） |
-| Native 加速 | 仅按 profile 引入 NAPI-RS 热路径；无已承诺 native-helper feature ([ADR-002](ADR/ADR-002-rust-integration-napi.md))                         |
-| IPC schema  | zod，验证所有 renderer↔main channel                                                                                                        |
-| Keychain    | `@napi-rs/keyring`（Win Credential Manager / macOS Keychain / Linux Secret Service）                                                       |
-| 自动更新    | Squirrel.Mac + Squirrel.Windows                                                                                                            |
-| 安装包      | NSIS (Win) + DMG/ZIP (macOS x64/arm64) + AppImage/deb (Linux x64); signing/notarization/channel trust tracked by F101                      |
-| 测试        | Vitest（unit）+ Playwright for Electron（E2E）                                                                                             |
+| 层          | 选择                                                                                                                                    |
+| ----------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| Shell       | **Electron 30+** ([ADR-001](ADR/ADR-001-shell-electron.md))                                                                             |
+| Renderer    | **React 19 + Vite 6 + TypeScript + Zustand 5 + Tailwind + shadcn-derived UI**                                                           |
+| Editor 组件 | Monaco（只读 + diff）                                                                                                                   |
+| 终端组件    | xterm.js + node-pty                                                                                                                     |
+| KodaX 集成  | Coder/Partner 经 Runtime facade 使用共享 Host；均不走 ACP（[v0.1.32](features/v0.1.32.md)）                                             |
+| Native 加速 | 仅按 profile 引入 NAPI-RS 热路径；无已承诺 native-helper feature ([ADR-002](ADR/ADR-002-rust-integration-napi.md))                      |
+| IPC schema  | zod，验证所有 renderer↔main channel                                                                                                     |
+| Keychain    | `@napi-rs/keyring`（Win Credential Manager / macOS Keychain / Linux Secret Service）                                                    |
+| 自动更新    | Squirrel.Mac + Squirrel.Windows                                                                                                         |
+| 安装包      | NSIS (Win) + DMG/ZIP (macOS x64/arm64) + AppImage/deb (Linux x64/arm64, glibc 2.28); signing/notarization/channel trust tracked by F101 |
+| 测试        | Vitest（unit）+ Playwright for Electron（E2E）                                                                                          |
 
 ### 11.1 不引入
 
@@ -745,7 +684,7 @@ Space → CLI:
 ### 12.1 写入策略
 
 - `~/.kodax/space/*` 由 Space main 写，atomic rename (tmp → 目标)
-- `~/.kodax/<其他>` 由对应 KodaX owner 写：Coder 域由 daemon，Partner session 域由 main inline；跨 surface mutation 被拒绝
+- `~/.kodax/<其他>` 由对应 KodaX owner 写：Coder/Partner Session 域由共享 Host；跨 surface mutation 被拒绝
 - 不在 renderer 进程写盘
 - 备份/retention is store-specific. New global backup behavior requires an explicit feature with content, secret, quota, restore, and deletion semantics.
 
@@ -764,7 +703,7 @@ Space-owned stores use their declared schemas/migrators. KodaX integration files
 | Spoofing               | 假 MCP/Connector/Agent 冒充可信能力 | 显式 catalog/source/capability/preflight；签名与 distribution trust 由 F101/后续 adapter policy 管理 |
 | Tampering              | 恶意 skill 改用户文件               | Skill sandbox / Permission gating                                                                    |
 | Repudiation            | 用户否认操作                        | Tamper-evident audit log + signed transcript                                                         |
-| Information disclosure | API key 泄露                        | OS keychain + redact in logs                                                                         |
+| Information disclosure | API key 泄露                        | Permission-protected auth.json + explicit source + Main broker + redacted logs                       |
 | DoS                    | MCP fork bomb                       | child_process resource limits + watchdog                                                             |
 | Privilege escalation   | 利用 IPC 突破 sandbox               | contextIsolation + zod schema 校验                                                                   |
 
@@ -779,12 +718,13 @@ Space-owned stores use their declared schemas/migrators. KodaX integration files
 - Main 默认无监听端口
 - LLM / MCP 流量从 KodaX runtime 出（受 KodaX 自身策略）
 - OAuth 回调使用临时进程内 server（完成即关）
-- 自动更新仅访问官方 endpoint（白名单）
+- 手动检查更新仅访问官方 endpoint（白名单）
 
-### 13.4 自动更新
+### 13.4 用户确认的软件更新
 
 - Windows/macOS/Linux updater manifests 与 release assets 已进入当前 release staging。
-- `dev` / `beta` / `stable` channel policy、跨 channel eligibility、签名/notarization 与稳定发布信任门槛由 F101 完成。
+- 启动和退出不检查、下载或安装更新；设置内显式检查，下载与重启安装分别确认。正式版只接收正式候选，预发布版只接收同通道或正式候选；候选、下载和安装边界均校验通道及确认的版本，禁止降级。
+- 安装前复用 Main 的完全退出准入：活动任务或其他客户端阻止安装；Runtime 停止及本地清理完成后才启动安装器。未签名 macOS 构建从 Releases 手动下载 DMG。发布签名/notarization 与发布信任门槛仍按 F101 跟踪。
 - Manifest URL/asset name 必须一致，架构合并不得覆盖，缺失 payload/sidecar/native binary 时 release staging 失败。
 
 ---
@@ -826,14 +766,14 @@ Space-owned stores use their declared schemas/migrators. KodaX integration files
 
 ### 15.2 平台支持
 
-| Platform      | Current release artifact | Trust/coverage note                             |
-| ------------- | ------------------------ | ----------------------------------------------- |
-| macOS arm64   | DMG + updater ZIP        | signing/notarization policy tracked by F101     |
-| macOS x64     | DMG + updater ZIP        | signing/notarization policy tracked by F101     |
-| Windows x64   | NSIS EXE                 | signing policy tracked by F101                  |
-| Windows arm64 | not currently committed  | reopen through distribution evidence            |
-| Linux x64     | AppImage + deb           | existing release/staging path; keep smoke green |
-| Linux arm64   | not currently committed  | reopen through user/platform demand             |
+| Platform      | Current release artifact | Trust/coverage note                                                                               |
+| ------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
+| macOS arm64   | DMG + updater ZIP        | signing/notarization policy tracked by F101                                                       |
+| macOS x64     | DMG + updater ZIP        | signing/notarization policy tracked by F101                                                       |
+| Windows x64   | NSIS EXE                 | signing policy tracked by F101                                                                    |
+| Windows arm64 | not currently committed  | reopen through distribution evidence                                                              |
+| Linux x64     | AppImage + deb           | existing release/staging path; keep smoke green                                                   |
+| Linux arm64   | AppImage + deb           | F150: built and accepted on the GitHub `ubuntu-24.04-arm` runner, glibc 2.28 (Anolis OS 8 target) |
 
 ### 15.3 Native dependency policy
 
@@ -857,17 +797,17 @@ NAPI crate 独立 Rust 单测 + 与 TS wrapper 的集成测。
 
 ## 17. 与 KodaX 内核 HLD 的对照
 
-| KodaX 内核 HLD 概念       | KodaX Space 中的体现                                                                                            |
-| ------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| Surfaces                  | Space 是 KodaX 的 first-party 桌面 surface；不挪用任务逻辑                                                      |
-| Intent Gate / Direct Path | 在对应 KodaX Runtime owner 内；UI 仅看 Space main 的 sanitized projection                                       |
-| Scout / AMA Control Plane | 仅以"模式徽标 + Round"体现；不绘制内部图                                                                        |
-| Coding Runtime            | F121 起 Coder 在 profile daemon；Partner 保留 main inline                                                       |
-| Durable Task State        | 写盘真理面在 KodaX runtime（`~/.kodax/sessions/`）；Space 是读视图                                              |
-| Skill 集成                | 通过 public Skill registry/catalog；F135 以 SDK plugin API 注册审定的 Space builtin root                        |
-| 证据分层                  | UI 在 verdict 卡片浏览，不重新组织                                                                              |
-| Project + SA / AMA        | UI 用 surface（code / partner）+ mode（plan / edits / auto）；Quick Ask 是固定 `mode=plan` 的 transient session |
-| npm 发布 scoped 包        | Space 把 `@kodax-ai/{coding,llm,agent,skills}` 作为 dependency 按需拉                                           |
+| KodaX 内核 HLD 概念       | KodaX Space 中的体现                                                                                          |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| Surfaces                  | Space 是 KodaX 的 first-party 桌面 surface；不挪用任务逻辑                                                    |
+| Intent Gate / Direct Path | 在对应 KodaX Runtime owner 内；UI 仅看 Space main 的 sanitized projection                                     |
+| Scout / AMA Control Plane | 仅以"模式徽标 + Round"体现；不绘制内部图                                                                      |
+| Coding Runtime            | Coder/Partner 共用 SDK Host；Partner 使用 Agent 业务绑定                                                      |
+| Durable Task State        | 写盘真理面在 KodaX runtime（`~/.kodax/sessions/`）；Space 是读视图                                            |
+| Skill 集成                | 通过 public Skill registry/catalog；F135 以 SDK plugin API 注册审定的 Space builtin root                      |
+| 证据分层                  | UI 在 verdict 卡片浏览，不重新组织                                                                            |
+| Project + SA / AMA        | UI 区分 Coder / Partner surface；Space 统一 AMA，不提供 SA 选择；Quick Ask 仍是 plan 权限的 transient session |
+| npm 发布 scoped 包        | Space 把 `@kodax-ai/{coding,llm,agent,skills}` 作为 dependency 按需拉                                         |
 
 ---
 
@@ -994,7 +934,7 @@ Native helpers, `zh-Hant`, knowledge graph, remote runners, local workspace isol
 - [KodaX PRD](../../KodaX/docs/PRD.md)
 - [KodaX HLD](../../KodaX/docs/HLD.md)
 - [KodaX ADR](../../KodaX/docs/ADR.md)
-- [KodaX-private 技术交底书（Repointel）](../../KodaX-private/技术交底书.md)
+- 公开架构与接入边界见 [ADR](ADR/README.md) 和 [KodaX 能力台账](KODAX_CAPABILITY_LEDGER.md)；内部 Repointel 设计资料未随本仓库公开。
 - [KodaX REPL 实现（同进程 import 参考）](../../KodaX/packages/repl/)
 - Electron Best Practices（contextIsolation / sandbox / CSP）
 - [napi-rs](https://napi.rs/)

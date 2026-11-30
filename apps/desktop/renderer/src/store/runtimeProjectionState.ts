@@ -35,7 +35,10 @@ export interface RuntimeTerminalEvidence {
 }
 
 export type ApplySessionLiveChangeStatus =
-  'applied' | 'ignored' | 'snapshot-required' | 'snapshot-pending';
+  | 'applied'
+  | 'ignored'
+  | 'snapshot-required'
+  | 'snapshot-pending';
 
 export function shouldRequestSessionLiveSnapshot(status: ApplySessionLiveChangeStatus): boolean {
   return status === 'snapshot-required' || status === 'snapshot-pending';
@@ -238,7 +241,13 @@ export function runtimeProfileSessionHasActivity(
 export function sessionLiveProjectionHasActivity(
   projection: SpaceSessionLiveProjectionT | undefined,
 ): boolean {
-  return projection?.activeRun !== undefined || (projection?.queuedRuns.length ?? 0) > 0;
+  return (
+    projection?.activeRun !== undefined ||
+    (projection?.queuedRuns.length ?? 0) > 0 ||
+    projection?.queuedInputs.some(
+      (input) => input.state === 'queued' || input.state === 'delivering',
+    ) === true
+  );
 }
 
 export function runtimeProfileActivityOutranksLive(
@@ -371,6 +380,7 @@ export function runtimeSessionNeedsObservation(
   state: Pick<RuntimeProjectionState, 'profile' | 'snapshotRequiredBySession'> &
     Partial<Pick<RuntimeProjectionState, 'liveBySession'>>,
   sessionId: string,
+  surface?: 'code' | 'partner',
 ): boolean {
   if (state.snapshotRequiredBySession[sessionId] === true) return true;
   if (sessionLiveProjectionHasActivity(state.liveBySession?.[sessionId])) return true;
@@ -379,6 +389,9 @@ export function runtimeSessionNeedsObservation(
   // has no positive reason to open an expensive live observation; existing live activity above
   // remains fail-open until exact terminal evidence arrives.
   if (state.profile === null) return false;
+  // Partner product inputs can remain blocked before a Run exists, so the Run-only
+  // profile cannot prove its queue empty. Seed the selected view once, after history.
+  if (surface === 'partner' && state.liveBySession?.[sessionId] === undefined) return true;
   const session = state.profile?.sessions.find((candidate) => candidate.sessionId === sessionId);
   if (session === undefined) return false;
   if (runtimeProfileSessionHasActivity(session)) return true;
@@ -552,6 +565,7 @@ function applyDomainChange(
       return {
         ...base,
         activeRun: update.change.activeRun ?? undefined,
+        ...(update.change.iteration ? { iteration: update.change.iteration } : {}),
         queuedRuns: update.change.queuedRuns,
         ...(update.change.lastTerminalRun !== undefined
           ? { lastTerminalRun: update.change.lastTerminalRun }
@@ -561,9 +575,11 @@ function applyDomainChange(
           : {}),
         ...(update.change.resetRunScopedState
           ? {
+              iteration: undefined,
               assistantDraft: undefined,
               thinkingDraft: undefined,
               outputSegment: undefined,
+              toolEvents: undefined,
               activeTools: [],
               managedTask: undefined,
               interactions: [],
@@ -622,7 +638,7 @@ export function applySessionLiveChange(
 
   if (
     update.baseProjectionRevision !== current.projectionRevision ||
-    update.cursor.seq <= current.cursor.seq
+    update.cursor.seq < current.cursor.seq
   ) {
     return requireSnapshot(state, update.sessionId);
   }
