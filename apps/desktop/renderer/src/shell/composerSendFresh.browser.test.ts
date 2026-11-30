@@ -19,7 +19,7 @@ const commands=[
  {name:'sessions',description:'Sessions',source:'builtin'},
  {name:'extensions',description:'Extensions',source:'builtin'},
 ];
-window.kodaxSpace={platform:'win32',on:()=>()=>{},invoke:async(channel,input)=>{
+window.kodaxSpace={platform:'win32',on:()=>()=>{},getPathForFile:(file)=>window.filePaths?.[file.name]??null,invoke:async(channel,input)=>{
  if(channel==='slash.discover'){
   if(window.discoveryMode==='hold')await new Promise(resolve=>window.releaseCommands=resolve);
   if(window.discoveryMode==='fail')return{ok:false,error:{message:'Discovery failed'}};
@@ -160,6 +160,35 @@ test(
       ),
       { other: 'later' },
     );
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'files copied in the file manager paste into the composer as references',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor, errors } = await openComposer(t);
+    await editor.focus();
+    await page.keyboard.type('review these');
+    await editor.evaluate((el) => {
+      Object.assign(window, {
+        filePaths: { 'notes.txt': '/project/docs/notes.txt', 'spec.md': 'D:/shared/spec.md' },
+      });
+      const data = new DataTransfer();
+      data.items.add(new File(['a'], 'notes.txt', { type: 'text/plain' }));
+      data.items.add(new File(['b'], 'spec.md', { type: 'text/markdown' }));
+      el.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+    });
+    await page.getByText('spec.md').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window as unknown as { sent: string[] }).sent.length > 0);
+    const [prompt] = (await page.evaluate('window.sent')) as string[];
+    assert.match(prompt, /^review these\n\n@docs\/notes\.txt /);
+    assert.match(prompt, /spec\.md/);
+    assert.equal(await editor.evaluate((el) => (el as HTMLElement).innerText.trim()), '');
     assert.deepEqual(errors, []);
   },
 );

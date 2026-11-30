@@ -339,6 +339,20 @@ function getDroppedFilePath(file: File): string | null {
   return typeof legacy === 'string' && legacy.length > 0 ? legacy : null;
 }
 
+/**
+ * A file copied in the OS file manager pastes as a File backed by a real path.
+ * Images alone keep the inline-image paste path, which works without a project.
+ */
+function isCopiedLocalNonImageFile(file: File): boolean {
+  return !isSupportedInlineImage(file) && getDroppedFilePath(file) !== null;
+}
+
+const UNRESOLVED_FILES_MESSAGE = {
+  'drag-drop': 'bottom.unresolvedDroppedFiles',
+  'file-picker': 'bottom.unresolvedSelectedFiles',
+  clipboard: 'bottom.unresolvedPastedFiles',
+} as const;
+
 function shouldTryNativeClipboardImageFallback(data: DataTransfer): boolean {
   const types = Array.from(data.types);
   const hasText = types.includes('text/plain') && data.getData('text/plain').length > 0;
@@ -1125,7 +1139,7 @@ export function BottomBar(): JSX.Element {
 
   async function attachLocalFiles(
     files: readonly File[],
-    source: 'drag-drop' | 'file-picker',
+    source: 'drag-drop' | 'file-picker' | 'clipboard',
   ): Promise<void> {
     if (files.length === 0) return;
     if (!currentProjectPath) {
@@ -1171,14 +1185,7 @@ export function BottomBar(): JSX.Element {
       setPendingFileRefs((prev) => [...prev, ...refs]);
     }
     if (unresolved > 0) {
-      setImageErr(
-        t(
-          source === 'file-picker'
-            ? 'bottom.unresolvedSelectedFiles'
-            : 'bottom.unresolvedDroppedFiles',
-          { count: unresolved },
-        ),
-      );
+      setImageErr(t(UNRESOLVED_FILES_MESSAGE[source], { count: unresolved }));
     }
 
     if (imageFiles.length > 0) {
@@ -2863,6 +2870,12 @@ export function BottomBar(): JSX.Element {
                 }
                 const data = e.clipboardData;
                 if (!data) return;
+                const copiedFiles = Array.from(data.files);
+                if (copiedFiles.some(isCopiedLocalNonImageFile)) {
+                  e.preventDefault();
+                  startAttachmentOperation(() => attachLocalFiles(copiedFiles, 'clipboard'));
+                  return;
+                }
                 const images = clipboardImageFiles(data);
                 if (images.length > 0) {
                   e.preventDefault();
