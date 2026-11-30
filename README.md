@@ -40,6 +40,8 @@ Preview target and release status: [`v0.1.47-rc.6`](https://github.com/KodaX-AI-
 | macOS    | Intel / Apple Silicon `.dmg`                                                              |
 | Linux    | `AppImage` and `.deb`, x64 (`x86_64` / `amd64`) and arm64 (`arm64`), built for glibc 2.28 |
 
+From 0.1.47-rc.7, file names state the system: `KodaX-Space-<version>-windows-x64-Setup.exe`, `-macos-arm64.dmg`, `-linux-x86_64.AppImage`, and so on.
+
 Windows builds remain unsigned; macOS bundles use ad-hoc signing without Developer ID or notarization. On first launch, Windows SmartScreen or macOS Gatekeeper may ask for manual confirmation. Only install builds from a trusted KodaX-AI distribution channel.
 
 ### Run from source

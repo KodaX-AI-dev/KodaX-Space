@@ -14,6 +14,10 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+### Changed
+
+- Release file names now state their system. macOS and Linux used the same `KodaX-Space-<version>-<arch>` names, so the four `arm64` files differed only by extension, and the Windows files named neither system nor CPU. They are now `KodaX-Space-<version>-windows-x64-Setup.exe` / `-windows-x64-Portable.exe` (and their `.zip` fallbacks), `-macos-x64` / `-macos-arm64` `.dmg` and `.zip`, and `-linux-x86_64.AppImage`, `-linux-amd64.deb`, `-linux-arm64.AppImage` / `.deb`. In-app updates read the new names from the `latest*.yml` manifests; the first update from an older build can fall back to downloading the whole package, because electron-updater guesses the old blockmap URL from the new file name.
+
 ## [0.1.47-rc.6] - 2026-11-30
 
 ### Changed

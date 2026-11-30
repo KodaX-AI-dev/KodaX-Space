@@ -229,7 +229,7 @@ async function packagedFeishuCliTarget(asarPath) {
   if (/\/mac\/[^/]+\.app\/contents\/resources\/app\.asar$/u.test(normalized)) {
     const unpackedDir = path.dirname(path.dirname(path.dirname(path.dirname(asarPath))));
     const artifacts = await fs.readdir(path.dirname(unpackedDir));
-    const artifactPrefix = `kodax-space-${SPACE_VERSION}-`;
+    const artifactPrefix = `kodax-space-${SPACE_VERSION}-macos-`;
     const hasArm64Dmg = artifacts.some(
       (name) => name.toLowerCase() === `${artifactPrefix}arm64.dmg`,
     );

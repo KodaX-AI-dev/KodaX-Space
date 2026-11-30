@@ -30,7 +30,7 @@ const outDir = path.resolve(rootDir, process.env.SPACE_PACK_OUT_DIR || 'out');
 const unpackedExe = path.join(outDir, 'win-unpacked', 'KodaX Space.exe');
 const rootPackage = JSON.parse(await readFile(path.join(rootDir, 'package.json'), 'utf8'));
 const spaceVersion = String(rootPackage.version ?? '');
-const setupExe = path.join(outDir, `KodaX-Space-Setup-${spaceVersion}.exe`);
+const setupExe = path.join(outDir, `KodaX-Space-${spaceVersion}-windows-x64-Setup.exe`);
 // feed 声称的"新版本"：patch 段 +1（semver 下必大于任何 0.1.46-* 预发布；字节用的
 // 还是同一个 Setup exe）。不能附加 -e2e99 之类的后缀——预发布标识符按字典序比较，
 // "e2e99" < "rc"，fake 版本反而更小，updater 会判定"无更新"。

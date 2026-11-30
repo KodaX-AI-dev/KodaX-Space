@@ -256,7 +256,8 @@ mac:
     - 'Contents/Resources/'
   hardenedRuntime: false
   icon: resources/icon.png # electron-builder 自动从 PNG 生成 icns
-  artifactName: 'KodaX-Space-${version}-${arch}.${ext}'
+  # Every artifact name carries its OS: mac and linux share arch names (arm64).
+  artifactName: 'KodaX-Space-${version}-macos-${arch}.${ext}'
 
 win:
   target:
@@ -286,7 +287,7 @@ nsis:
   # Electron Local State key as well, or reinstall strands those credentials.
   deleteAppDataOnUninstall: false
   shortcutName: KodaX Space
-  artifactName: 'KodaX-Space-Setup-${version}.${ext}'
+  artifactName: 'KodaX-Space-${version}-windows-${arch}-Setup.${ext}'
 
 # Portable 单文件免安装版（F010 v0.1.9 起）：双击直接运行，无需安装、无写注册表。
 # 数据目录：便携版**与 dev / 安装版一致，都用 ~/.kodax**（不再跟随 exe 目录）。
@@ -294,7 +295,7 @@ nsis:
 # sessions 不跟随 → 便携版里"session 正常、workflow 全空"的半便携不一致。现已取消该重定向
 # （见 apps/desktop/electron/kodax/data-paths.ts）。需要独立数据档用 KODAX_HOME（KODAX_PROFILE_DIR 已弃用）。
 portable:
-  artifactName: 'KodaX-Space-Portable-${version}.${ext}'
+  artifactName: 'KodaX-Space-${version}-windows-${arch}-Portable.${ext}'
 
 linux:
   category: Development
@@ -303,7 +304,7 @@ linux:
     - AppImage
     - deb
   icon: resources/icon.png
-  artifactName: 'KodaX-Space-${version}-${arch}.${ext}'
+  artifactName: 'KodaX-Space-${version}-linux-${arch}.${ext}'
   synopsis: Provider-neutral, local-first AI agent desktop client
   description: KodaX Space — desktop client for the KodaX ecosystem (Coder + Partner dual-panel).
   maintainer: icetomoyo <icetomoyo@gmail.com>

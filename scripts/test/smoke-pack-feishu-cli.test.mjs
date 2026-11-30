@@ -72,7 +72,10 @@ async function fixture(target = 'darwin-arm64', options = {}) {
   }
   if (macDir === 'mac' && options.includeDmg !== false) {
     const artifactArch = options.artifactArch ?? target.slice('darwin-'.length);
-    await writeFile(path.join(root, `KodaX-Space-${APP_VERSION}-${artifactArch}.dmg`), 'fixture');
+    await writeFile(
+      path.join(root, `KodaX-Space-${APP_VERSION}-macos-${artifactArch}.dmg`),
+      'fixture',
+    );
   }
   return {
     root,
@@ -133,7 +136,10 @@ test('packaged Feishu CLI smoke anchors macOS inference and supports arm64 in ma
       const f = await fixture(target, { tempParent: ancestor, macDir: 'mac', artifactArch });
       try {
         if (target === 'darwin-x64') {
-          await writeFile(path.join(f.root, `KodaX-Space-${APP_VERSION}-arm64.dmg`), 'fixture');
+          await writeFile(
+            path.join(f.root, `KodaX-Space-${APP_VERSION}-macos-arm64.dmg`),
+            'fixture',
+          );
         }
         assert.equal(
           (

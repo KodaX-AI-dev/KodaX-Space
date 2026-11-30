@@ -277,11 +277,11 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
     summary:
       'Space 是 Electron 桌面应用，通常从 GitHub Releases 获取安装包，也可源码 npm run dev。',
     body: text(
-      'KodaX Space 是桌面应用，不需要单独安装 KodaX CLI 或 npm 包。从 GitHub Releases（github.com/KodaX-AI-dev/KodaX-Space/releases）下载对应系统的安装包：',
-      '- Windows x64：Setup 安装版（`KodaX-Space-Setup-<版本>.exe`）或 Portable 免安装版（`KodaX-Space-Portable-<版本>.exe`）；浏览器拦截 .exe 下载时可改下同名 .zip。暂无 Windows ARM 版。',
-      '- macOS：Intel（x64）与 Apple Silicon（arm64）各有 dmg 和 zip。',
-      '- Linux x64：AppImage 或 deb。包内原生组件按 glibc 2.28 构建，可用于 Anolis OS 等 RHEL 8 家族系统；这类系统没有 dpkg，请使用 AppImage，并先安装 libX11-xcb 与 fuse-libs。',
-      '- Linux arm64（aarch64）：同样提供 AppImage 或 deb（`KodaX-Space-<版本>-arm64.AppImage`、`KodaX-Space-<版本>-arm64.deb`），glibc 2.28 的要求与 RHEL 8 家族系统的用法同 x64。',
+      'KodaX Space 是桌面应用，不需要单独安装 KodaX CLI 或 npm 包。从 GitHub Releases（github.com/KodaX-AI-dev/KodaX-Space/releases）下载对应系统的安装包，文件名写明系统和 CPU（`KodaX-Space-<版本>-windows-…` / `-macos-…` / `-linux-…`）：',
+      '- Windows x64：Setup 安装版（`KodaX-Space-<版本>-windows-x64-Setup.exe`）或 Portable 免安装版（`KodaX-Space-<版本>-windows-x64-Portable.exe`）；浏览器拦截 .exe 下载时可改下同名 .zip。暂无 Windows ARM 版。',
+      '- macOS：Intel 选 `-macos-x64`，Apple Silicon 选 `-macos-arm64`，dmg 和 zip 任选其一。',
+      '- Linux x64：AppImage（`-linux-x86_64`）或 deb（`-linux-amd64`）。包内原生组件按 glibc 2.28 构建，可用于 Anolis OS 等 RHEL 8 家族系统；这类系统没有 dpkg，请使用 AppImage，并先安装 libX11-xcb 与 fuse-libs。',
+      '- Linux arm64（aarch64）：同样提供 AppImage 或 deb（`KodaX-Space-<版本>-linux-arm64.AppImage`、`KodaX-Space-<版本>-linux-arm64.deb`），glibc 2.28 的要求与 RHEL 8 家族系统的用法同 x64。',
       '',
       '安装版可选择安装目录，并创建桌面和开始菜单快捷方式；卸载不会删除应用数据。Portable 与安装版共用同一份数据。数据默认在 `~/.kodax`（可用 KODAX_HOME 指定），也可在 Settings → 常规 → 数据位置 更改，保存后重启生效。Space 会关联 .mcpb / .dxt 扩展包文件。',
       '',

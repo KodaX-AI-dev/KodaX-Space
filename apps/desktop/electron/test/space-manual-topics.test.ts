@@ -141,8 +141,10 @@ test('the manual locates providers, data roots and the terminal environment corr
 test('the manual describes the Linux arm64 packages and the file viewer toolbar actions', () => {
   const install = own('install');
   assert.match(install, /Linux arm64/);
-  assert.match(install, /-arm64\.AppImage/);
-  assert.match(install, /-arm64\.deb/);
+  assert.match(install, /-linux-arm64\.AppImage/);
+  assert.match(install, /-linux-arm64\.deb/);
+  assert.match(install, /-windows-x64-Setup\.exe/);
+  assert.match(install, /-macos-arm64/);
   assert.match(own('preview-terminal'), /在文件管理器中显示/);
 });
 

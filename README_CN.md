@@ -40,6 +40,8 @@
 | macOS   | Intel / Apple Silicon `.dmg`                                                      |
 | Linux   | `AppImage` 和 `.deb`，x64（`x86_64` / `amd64`）与 arm64（`arm64`），glibc 2.28 起 |
 
+0.1.47-rc.7 起文件名写明系统：`KodaX-Space-<版本>-windows-x64-Setup.exe`、`-macos-arm64.dmg`、`-linux-x86_64.AppImage` 等。
+
 当前公开构建未做系统级公开签名。首次启动时，Windows SmartScreen 或 macOS Gatekeeper 可能需要手动确认。请只从可信的 KodaX-AI 分发渠道获取安装包。
 
 ### 从源码启动

@@ -255,7 +255,7 @@ arm64 审计 `out/linux-arm64-unpacked`），任何一个
 引用高于 `GLIBC_2.28` / `GLIBCXX_3.4.25` / `CXXABI_1.3.11` 符号的文件都会让构建失败。直接在
 较新发行版上执行 `npm run build:linux` 得到的包只保证兼容构建机的 glibc，不能据此宣称支持
 RHEL 8 家族系统；Anolis OS 8 等 glibc 2.28 系统请使用 AppImage，并安装 `libX11-xcb` 与
-`fuse-libs`。arm64 包产出 `KodaX-Space-<版本>-arm64.AppImage`、`KodaX-Space-<版本>-arm64.deb` 与
+`fuse-libs`。arm64 包产出 `KodaX-Space-<版本>-linux-arm64.AppImage`、`KodaX-Space-<版本>-linux-arm64.deb` 与
 `latest-linux-arm64.yml`（electron-updater 在 Linux arm64 上读取它），发布 job 缺少任一项即失败。
 背景与实测见 [Linux glibc 2.28 构建调研](research/kodax-space-linux-glibc-2-28-build.md)
 与 [Anolis OS 8 兼容性调研](research/kodax-space-anolis-8-compatibility.md)。
