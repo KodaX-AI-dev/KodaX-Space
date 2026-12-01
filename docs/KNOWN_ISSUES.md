@@ -3303,10 +3303,15 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
     With `--disable-backgrounding-occluded-windows`, every case paints.
   - The customer started the same rc.6 AppImage with `--disable-backgrounding-occluded-windows`
     and the Shell opened (2026-12-01).
+  - The same probe, without Playwright, on GitHub runners (Electron 42.5.0, 2026-12-01): Ubuntu
+    24.04 x64 under Xvfb gives 0 frames/s and `hidden` when the window is shown before the page
+    loads under the overlay, and 61 frames/s with the switch. macOS 15 x64 and arm64 keep painting
+    (27 and 51 frames/s, `visible`) without the switch, so macOS is not affected. Playwright-driven
+    E2E cannot show the bug: it passed on Windows with the switch removed.
 - **Resolution** (2026-12-01, fixed in 0.1.47-rc.7): Space also adds
   `--disable-backgrounding-occluded-windows` on Linux, where Chromium does not compute occlusion
   between native windows, so the switch affects only the in-window overlay.
-  `CalculateNativeWinOcclusion` stays Windows-only; macOS keeps Chromium defaults (not verified).
+  `CalculateNativeWinOcclusion` stays Windows-only; macOS keeps Chromium defaults, where a covered page keeps painting.
   - Files changed: `apps/desktop/electron/window/rendering-guards.ts` (per-platform switches and
     features), `apps/desktop/electron/main.ts` (`installRenderingGuards` replaces
     `installWindowsRenderingGuards`).

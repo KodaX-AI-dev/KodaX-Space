@@ -16,6 +16,8 @@ export interface ChromiumRenderingGuards {
  * - `CalculateNativeWinOcclusion` (Windows): the native occlusion detector can
  *   misclassify frameless/glass windows as hidden after focus loss and stall
  *   painting until a resize.
+ * - macOS needs neither: a page under the overlay keeps painting there
+ *   (verified on macOS 15 x64 and arm64 runners, Issue 264).
  */
 export function chromiumRenderingGuards(platform: NodeJS.Platform): ChromiumRenderingGuards {
   switch (platform) {
