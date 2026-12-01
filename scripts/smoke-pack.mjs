@@ -541,14 +541,14 @@ function safeReadOutEntries() {
   }
 }
 
-async function findInstaller() {
+export async function findInstaller(directory = outDir, platform = process.platform) {
   let entries;
   try {
-    entries = await fs.readdir(outDir);
+    entries = await fs.readdir(directory);
   } catch (err) {
     fail(`out/ directory not found: ${err.message}`);
   }
-  // 平台对应：Win .exe / mac .dmg / Linux .AppImage (future)
+  // 平台对应：Win .exe / mac .dmg / Linux .AppImage，文件名写明系统与 CPU（electron-builder.yml 的 artifactName）
   const packageMetadata = JSON.parse(await fs.readFile(path.join(rootDir, 'package.json'), 'utf8'));
   const currentVersion = String(packageMetadata.version ?? '').trim();
   if (!/^\d+\.\d+\.\d+(?:[-+].+)?$/.test(currentVersion)) {
@@ -568,11 +568,11 @@ async function findInstaller() {
   }
 
   const requiredPatterns =
-    process.platform === 'win32'
-      ? [/Setup-.*\.exe$/i, /Portable-.*\.exe$/i]
-      : process.platform === 'darwin'
+    platform === 'win32'
+      ? [/-windows-x64-Setup\.exe$/i, /-windows-x64-Portable\.exe$/i]
+      : platform === 'darwin'
         ? [/\.dmg$/i]
-        : process.platform === 'linux'
+        : platform === 'linux'
           ? [/\.AppImage$/i, /\.deb$/i]
           : [];
   for (const pattern of requiredPatterns) {
@@ -583,7 +583,7 @@ async function findInstaller() {
       );
     }
   }
-  return candidates.map((name) => path.join(outDir, name));
+  return candidates.map((name) => path.join(directory, name));
 }
 
 async function checkSize(installerPath) {
