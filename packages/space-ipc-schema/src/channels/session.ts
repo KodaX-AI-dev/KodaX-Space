@@ -535,6 +535,7 @@ export type SessionSendQueueMode = z.infer<typeof sessionSendQueueModeSchema>;
 const sessionSendRejectionReasonSchema = z.enum([
   'stale_run',
   'unsupported_capability',
+  'image_input_unsupported',
   'interrupt_window_closed',
   'session_data_changed',
   'session_recovering',

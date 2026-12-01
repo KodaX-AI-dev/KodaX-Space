@@ -148,6 +148,8 @@ export function rejectedSessionSendText(result: RejectedSessionSend, t: Translat
       return t('bottom.sendRejected.staleRun');
     case 'unsupported_capability':
       return t('bottom.sendRejected.unsupportedInterrupt');
+    case 'image_input_unsupported':
+      return t('bottom.sendRejected.imageInputUnsupported');
     case 'interrupt_window_closed':
       return t('bottom.sendRejected.interruptWindowClosed');
     case 'session_data_changed':

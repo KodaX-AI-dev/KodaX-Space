@@ -18,3 +18,23 @@ export async function readModelImageSupport(
     provider.getCapabilityProfile(model),
   );
 }
+/**
+ * True when the selected route cannot read the attached images. session.send then rejects the
+ * prompt as a business outcome, so the renderer drops its bubble and restores the draft.
+ */
+export async function modelRejectsImageInput(
+  artifacts: readonly { readonly kind: string }[] | undefined,
+  providerId: string,
+  model?: string,
+): Promise<boolean> {
+  if (!artifacts?.some((artifact) => artifact.kind === 'image')) return false;
+  if ((await readModelImageSupport(providerId, model)) === 'none') return true;
+  // Mock routing never reaches the selected provider, so its SDK capability does not apply.
+  if (providerId === 'mock' || process.env.KODAX_FORCE_MOCK === '1') return false;
+  const { getModelInputCapabilities } = await import('@kodax-ai/kodax/media');
+  const { image } = getModelInputCapabilities({
+    provider: providerId,
+    ...(model ? { model } : {}),
+  });
+  return !image.nativeSupported || !image.sdkSupported;
+}

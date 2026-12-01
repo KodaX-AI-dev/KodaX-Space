@@ -3240,6 +3240,8 @@ export const messages = {
       'Message not sent: the active Run boundary changed. Your draft was restored; retry after the status updates.',
     'bottom.sendRejected.unsupportedInterrupt':
       'Message not sent: this Runtime does not support mid-turn interrupt input. Use Ctrl/Cmd+Enter to queue it after the current turn.',
+    'bottom.sendRejected.imageInputUnsupported':
+      'Message not sent: the selected model cannot read images. Your draft was restored; remove the images or switch to an image-capable model.',
     'bottom.sendRejected.interruptWindowClosed':
       'Message not sent: the active run has passed its final safe insertion point. Your draft was restored; retry after the run finishes.',
     'bottom.sendRejected.sessionDataChanged':
@@ -6348,6 +6350,8 @@ export const messages = {
       '消息未发送：当前任务边界已经变化。草稿已恢复；请在状态更新后重试。',
     'bottom.sendRejected.unsupportedInterrupt':
       '消息未发送：当前 Runtime 不支持回合中途插入。可用 Ctrl/Cmd+Enter 改为在本回合结束后排队。',
+    'bottom.sendRejected.imageInputUnsupported':
+      '消息未发送：当前模型无法识别图片。草稿已恢复；请移除图片或切换到支持图片的模型。',
     'bottom.sendRejected.interruptWindowClosed':
       '消息未发送：当前任务已越过最后一个安全插入点。草稿已恢复，请在任务结束后重试。',
     'bottom.sendRejected.sessionDataChanged':

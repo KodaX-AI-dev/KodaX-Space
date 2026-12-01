@@ -259,3 +259,54 @@ test('a cut-off tool input preview keeps its complete leading string fields', ()
     { input: String.raw`{"command":"a\q","x` },
   ]);
 });
+
+test('an undelivered or withdrawn queued input keeps its place above turns sent after it', () => {
+  const failedRow = {
+    id: 'failed',
+    content: 'also add tests',
+    matchContent: 'also add tests',
+    queueMode: 'interrupt' as const,
+    queueId: 'q-1',
+    status: 'failed' as const,
+    failureReason: 'run_completed' as const,
+    sentAt: 3,
+  };
+  const projected = projectProductConversation(
+    [
+      { id: 'user-1', type: 'user', text: 'build it', timestamp: 1 },
+      { id: 'answer-1', type: 'assistant', text: 'built', timestamp: 2 },
+      { id: 'user-2', type: 'user', inputId: 'retry', text: 'also add tests', timestamp: 5 },
+      { id: 'answer-2', type: 'assistant', text: 'tests added', timestamp: 6 },
+    ],
+    [],
+    [failedRow, { ...failedRow, id: 'withdrawn', queueId: 'q-2', withdrawn: true, sentAt: 4 }],
+  );
+  assert.deepEqual(
+    projected.messages.map((message) => message.id),
+    ['user-1', 'answer-1', 'failed', 'withdrawn', 'user-2', 'answer-2'],
+  );
+});
+
+test('a local notice issued before a queued send stays above that queued bubble', () => {
+  const projected = projectProductConversation(
+    [{ id: 'user-1', type: 'user', text: 'first', timestamp: 1 }],
+    [],
+    [
+      {
+        id: 'queued',
+        content: 'next',
+        matchContent: 'next',
+        queueMode: 'after-turn',
+        queueId: 'q-1',
+        status: 'queued',
+        sentAt: 4,
+      },
+    ],
+    [],
+    { local: [{ id: 'command', content: '/status', sentAt: 3, variant: 'echo' }] },
+  );
+  assert.deepEqual(
+    projected.messages.map((message) => message.id),
+    ['user-1', 'command', 'queued'],
+  );
+});

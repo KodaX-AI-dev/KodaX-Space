@@ -1217,17 +1217,18 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
           }
         }
         await ensureProviderKeyInjected(session.provider);
-        await validateInputArtifactsForSession(input.artifacts, session);
         if (
-          input.artifacts?.some((artifact) => artifact.kind === 'image') &&
-          (await (
+          await (
             await import('../providers/model-images.js')
-          ).readModelImageSupport(session.provider, session.model)) === 'none'
+          ).modelRejectsImageInput(input.artifacts, session.provider, session.model)
         ) {
-          throw new Error(
-            'The selected model does not support image input. Choose an image-capable model or remove the unsent images.',
-          );
+          return {
+            accepted: false as const,
+            reason: 'image_input_unsupported' as const,
+            queueMode: input.queueMode,
+          };
         }
+        await validateInputArtifactsForSession(input.artifacts, session);
         const preparedArtifacts =
           input.artifacts && input.artifacts.length > 0
             ? await prepareClipboardArtifactsForSend(input.sessionId, input.artifacts)
