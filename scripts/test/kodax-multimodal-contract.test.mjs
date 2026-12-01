@@ -33,16 +33,17 @@ test('published SDK decoder accepts PNG and rejects a JPEG with headers but no f
     height: 1,
   });
   assert.deepEqual(await validateImageBytes(broken), { status: 'invalid' });
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'space-sdk-image-'));
+  // The SDK reports the path it is given, except that Windows 8.3 short names become long ones
+  // (a CI runner's `RUNNER~1` temp dir), and macOS temp dirs are symlinks (`/var` -> `/private/var`),
+  // so hand it the resolved path, as kodax-runtime-control does.
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'space-sdk-image-')));
   t.after(async () => {
-    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(root), await fs.realpath(os.tmpdir()));
     assert.ok(path.basename(root).startsWith('space-sdk-image-'));
     await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
   const imagePath = path.join(root, 'header.jpg');
   await fs.writeFile(imagePath, broken);
-  // rc.7 expands Windows 8.3 short names (a runner's `RUNNER~1` temp dir) to long ones.
-  const reportedPath = await fs.realpath(imagePath);
   const result = await executeTool('read', { path: imagePath }, { executionCwd: root });
   assert.equal(typeof result, 'string');
   assert.match(result, /Image cannot be decoded.*Re-extract/);
@@ -55,7 +56,7 @@ test('published SDK decoder accepts PNG and rejects a JPEG with headers but no f
     repaired.find((block) => block.type === 'image'),
     {
       type: 'image',
-      path: reportedPath,
+      path: imagePath,
       mediaType: 'image/png',
     },
   );
@@ -133,16 +134,15 @@ function imageOptions(root, expected, fail, onGuard) {
 }
 
 async function fixture(t, route = 'read', fail = false) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'space-sdk-image-'));
+  // Resolved for the same reason as above: the SDK echoes this path.
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'space-sdk-image-')));
   t.after(async () => {
-    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(root), await fs.realpath(os.tmpdir()));
     assert.ok(path.basename(root).startsWith('space-sdk-image-'));
     await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
   const imagePath = path.join(root, 'pixel.png');
   await fs.writeFile(imagePath, pixel);
-  // The SDK reports the resolved path, with Windows short names expanded.
-  const reportedPath = await fs.realpath(imagePath);
   const previous = new Map(['KODAX_HOME', keyName].map((key) => [key, process.env[key]]));
   t.after(() => {
     for (const [key, value] of previous) {
@@ -158,7 +158,7 @@ async function fixture(t, route = 'read', fail = false) {
     expected.find((block) => block.type === 'image'),
     {
       type: 'image',
-      path: reportedPath,
+      path: imagePath,
       mediaType: 'image/png',
     },
   );
