@@ -160,6 +160,13 @@ test('the manual describes the Archived settings page and the live Run mark on t
   assert.match(uiMap, /展开显示 \/ 展示全部/);
 });
 
+test('the manual describes files pasted from the file manager as references', () => {
+  const composer = own('composer');
+  assert.match(composer, /在文件管理器里复制文件.*粘贴/);
+  assert.match(composer, /图片文件成为图片标签/);
+  assert.match(own('image-paste'), /粘贴的非图片文件/);
+});
+
 test('the SDK sandbox topic is served as shipped, without a Space overlay', () => {
   assert.equal(
     SPACE_MANUAL_TOPICS.some((topic) => topic.id === 'sandbox'),
