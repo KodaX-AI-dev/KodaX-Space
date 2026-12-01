@@ -1,5 +1,7 @@
 # KodaX Space 文档中心
 
+> 2026-12-01 发布准备：版本基线更新为 Space `0.1.47-rc.8`，SDK 不变，仍为 npm Registry `@kodax-ai/kodax@0.7.97-rc.7`，四个 workspace 与 lockfile 统一版本。随发：当前所选模型不支持图片输入时，附加上图片后 composer 立即提示（不禁用发送，`provider.modelContextWindow` 凡是 `session.send` 会拒收图片时都上报 `multimodalSupport: 'none'`，并把共享的当前路由解析抽取为 `useActiveModelRoute`）；向纯文本模型（如 `glm-5.3`）发送图片时，`session.send` 以业务结果 `{ accepted: false, reason: 'image_input_unsupported' }` 拒绝而不是抛错，草稿与图片恢复到输入框且不留下未发送气泡；已加载历史页的会话中因其他原因产生的不确定发送失败也会把隐藏标记写进实时尾部，不再在后续轮次沉到对话底部；未送达的中断消息和已撤回的带图排队消息按发送时间留在原位，本地命令提示（如 `/status`）留在之后排队消息的上方。应用内 `space_manual` 的 `composer`、`image-paste` 主题与用户手册同步（SDK 自有 `kodax_manual` 不被覆盖）。发布门见 [rc.8 发布记录](releases/v0.1.47-rc.8-release-readiness.md)；下方 rc.7 发布准备记录保留原语境。
+
 > 2026-12-01 发布准备：版本基线更新为 Space `0.1.47-rc.7` / npm Registry `@kodax-ai/kodax@0.7.97-rc.7`（自 rc.6 的 SDK rc.6 升级），四个 workspace 与 lockfile 统一版本。SDK rc.7：“完全访问”在无法撤销的命令前询问（递归删除根目录、用户主目录、项目或其上层目录、项目之外的任何位置，`mkfs` / `format`、面向设备的 `dd`、fork 炸弹），`rm -rf node_modules dist` 这类常规清理不弹卡；写入 KodaX 自身状态（凭据、`config.json`、Exec Policy、项目的 `.kodax/`、`extensions/`、`integrations/`）在“接受编辑”与 Auto 下询问，“完全访问”下只对 `extensions/`、`integrations/` 询问；这些卡片显示 KodaX 的询问原因，只放行本次调用，已保存的“总是允许”不适用；A2A 服务启动失败（端口占用、任务存储被占用）不再阻塞 Host 启动，“设置 → 故障排查 → 集成健康度”显示原因与修复方法，Host 自行重试；按用户安装（`%LOCALAPPDATA%\Programs`）的 Windows 沙箱就绪检查改在 shell 自己的目录里运行（SDK Issue 456），可用的沙箱不再报“需要设置”。随发：在文件管理器里复制的文件可以粘贴到 composer 作为文件引用，与拖入相同（项目内文件成为 `@path`，项目外文件成为文件链接，图片成为内联图片，最多 32 个引用；只粘贴图片仍不需要打开项目）；发布文件名写明系统与 CPU（`KodaX-Space-<版本>-windows-x64-Setup.exe` / `-windows-x64-Portable.exe`、`-macos-x64` / `-macos-arm64` 的 `.dmg` 与 `.zip`、`-linux-x86_64.AppImage`、`-linux-amd64.deb`、`-linux-arm64.AppImage` / `.deb`；应用内更新从 `latest*.yml` 读取新文件名，旧版本第一次更新可能回退为下载整包）；沙箱 setup 完成但沙箱账号仍无法启动命令时设置页如实说明，诊断把“账号打不开工作目录（`0x8007010B`）”与其他启动失败分开命名（Issue 263）；Linux AppImage 启动慢时不再停在启动画面（Issue 264）。应用内 `space_manual` 的 `composer`、`image-paste` 主题补上粘贴文件引用，`runtime-host`、`permissions`、`troubleshooting` 主题同步 SDK rc.7 的沙箱原因、状态写入询问与 A2A 说明（SDK 自有 `kodax_manual` 不被覆盖）。发布门见 [rc.7 发布记录](releases/v0.1.47-rc.7-release-readiness.md)；下方 rc.6 发布准备记录保留原语境。
 
 > 2026-11-30 发布准备：版本基线更新为 Space `0.1.47-rc.6`，SDK 不变，仍为 npm Registry `@kodax-ai/kodax@0.7.97-rc.6`，四个 workspace 与 lockfile 统一版本。随发 F152：已归档的项目和任务离开左侧栏，集中到设置的“已归档”页（“任务”组），按项目分组，可搜索、按类型与项目筛选，可打开任务、取消归档、删除或移除（需确认）；侧栏底部 Settings 左侧常驻“已归档”入口，显示数量与需要你处理的提醒，归档提示带“查看”；侧栏不再有“已归档”分组及其折叠状态。对话时间线：运行中的 Run 标记成为左侧时间线的最后一个节点，与头像和步骤图标同线，时间线到它为止；子 Agent 行与其文字对齐，不再有自己的竖线。侧栏底部栏去掉“KodaX Space”文字，“已归档”在左、“设置”在右，很窄时只显示图标；标题栏品牌标题加大；折叠项目的标记与运行数不含置顶任务，“展开显示 / 展示全部”旁的标记汇总被收起的需要你处理的任务。应用内 `space_manual` 的 `sessions`、`settings`、`ui-map`、`runtime-host` 主题与用户手册同步（SDK 自有 `kodax_manual` 不被覆盖）。发布门见 [rc.6 发布记录](releases/v0.1.47-rc.6-release-readiness.md)；下方 rc.5 发布准备记录保留原语境。
@@ -26,7 +28,7 @@
 
 Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍由内建 `kodax_manual` 提供；组合主题保留当前 SDK 原始正文与来源。真实 Coder 与 Partner 经共享 Host 的 Space 扩展组合产品手册，SDK 内建手册不被覆盖。
 
-当前发布范围、跨平台门禁和 SDK/真机边界见 [rc.7 发布记录](releases/v0.1.47-rc.7-release-readiness.md)。旧 alpha.2–rc.6 发布资料保留原版本指纹；rc.3 未发布，其准备内容并入 rc.4。
+当前发布范围、跨平台门禁和 SDK/真机边界见 [rc.8 发布记录](releases/v0.1.47-rc.8-release-readiness.md)。旧 alpha.2–rc.7 发布资料保留原版本指纹；rc.3 未发布，其准备内容并入 rc.4。
 
 ## 我想要……
 
@@ -71,8 +73,9 @@ Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍�
 | `KNOWN_ISSUES.md`                                    | 当前问题                         | 已解决项保留结论，新增问题需有复现和状态                                 |
 | `BUILTIN_SKILLS.md`                                  | builtin 分发维护                 | 固定来源、许可、补丁、更新和打包完整性                                   |
 | `features/v0.1.47.md`                                | 当前候选设计                     | 0.1.47 系列设计；当前 SDK 依赖与恢复验收见 beta.7 接入                   |
-| `releases/v0.1.47-rc.7-release-readiness.md`         | 当前预发布记录                   | SDK rc.7 接入（无法撤销命令前的询问、KodaX 状态写入询问、A2A 启动失败不阻塞）、按用户安装的 Windows 沙箱（Issue 263）、粘贴文件引用、写明系统的发布文件名、候选门禁 |
-| `releases/v0.1.47-rc.6-release-readiness.md`         | 上一预发布记录                   | SDK 不变（rc.6）；设置“已归档”页与侧栏入口（F152）、时间线末端的 Run 标记、候选门禁                                          |
+| `releases/v0.1.47-rc.8-release-readiness.md`         | 当前预发布记录                   | SDK 不变（rc.7）；不支持图片输入的模型提前提示、拒收图片不留气泡、已加载历史页不复现未发送气泡、未送达/已撤回排队消息按时间留在原位、候选门禁 |
+| `releases/v0.1.47-rc.7-release-readiness.md`         | 上一预发布记录                   | SDK rc.7 接入（无法撤销命令前的询问、KodaX 状态写入询问、A2A 启动失败不阻塞）、按用户安装的 Windows 沙箱（Issue 263）、粘贴文件引用、写明系统的发布文件名、候选门禁 |
+| `releases/v0.1.47-rc.6-release-readiness.md`         | 已发布预发布记录                 | SDK 不变（rc.6）；设置“已归档”页与侧栏入口（F152）、时间线末端的 Run 标记、候选门禁                                          |
 | `releases/v0.1.47-rc.5-release-readiness.md`         | 已发布预发布记录                 | SDK rc.5 / rc.6 接入（被拒历史后在新会话中继续、按模型轮次计的工作预算、超大结果不再断连）、成果视图的会话产出文件（F151）、时间线图标、图片像素上限、Linux arm64 包（F150）、候选门禁 |
 | `releases/v0.1.47-rc.4-release-readiness.md`         | 已发布预发布记录                 | SDK rc.4 接入（只读 MCP 工具免确认、Windows 沙箱辅助程序与 setup 子进程、视频审阅）、沙箱 setup 卡片、默认应用打开、安装包瘦身、Linux glibc 2.28、候选门禁 |
 | `releases/v0.1.47-rc.2-release-readiness.md`         | 已发布预发布记录                 | SDK rc.2 接入（RepoIntel auto 仅 git、芯片 “Git”）、时间线标记、悬停操作栏、Stop 记录结算、候选门禁 |
