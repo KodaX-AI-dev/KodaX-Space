@@ -12,7 +12,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
-## [Unreleased]
+## [0.1.47-rc.7] - 2026-12-01
 
 ### Added
 
@@ -27,6 +27,17 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 - Windows sandbox stays usable on a per-user install (Issue 263). Space starts in its install folder under `%LOCALAPPDATA%\Programs`, which the sandbox account cannot open; the KodaX readiness check ran its test command there, so a working sandbox reported "Setup required" and every Setup asked for UAC and replaced the sandbox account again, while `kodax sandbox doctor` in a terminal reported ready. KodaX 0.7.97-rc.7 runs that check in the shell's own folder (SDK Issue 456). When setup finishes but the sandbox account still cannot start a command, Settings now says so instead of "Setup stopped before it completed", and the diagnostics name a working folder the account cannot open (`0x8007010B`) separately from other launch failures.
 - Linux: a slow AppImage start no longer leaves Space on the startup screen with "KodaX Space needs attention" (Issue 264). When the startup screen took longer than 1.5 s to appear, the window was shown before the app had drawn; Chromium then treated the app, hidden under the startup screen, as an occluded window and stopped drawing it, so it never reported ready and the startup screen never went away. Linux now keeps drawing occluded content, as Windows already did. The workaround on rc.6 is to start the AppImage with `--disable-backgrounding-occluded-windows`.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, known issues, capability ledger, builtin skill note) with this release candidate: the rc.7 permission cards and the Full access description, an A2A failure under integration health, the per-user Windows sandbox (Issue 263), files pasted from the file manager, release file names that state their system, and the Linux startup screen (Issue 264). The in-app `space_manual` `composer` and `image-paste` topics describe pasted files; `runtime-host`, `permissions` and `troubleshooting` carry the SDK rc.7 facts; the SDK's own `kodax_manual` is never overwritten. The version design gets sections for SDK rc.7, pasted files and the file names.
+- KodaX `0.7.97-rc.7` expands Windows 8.3 short names in tool paths, and the GitHub Windows runner's temp folder is `C:\Users\RUNNER~1\...`. The multimodal contract test compared the unresolved path and failed in the Windows smoke build of the SDK commit ([build 46547124022](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/46547124022)); it now compares the SDK's resolved path, which was reproduced locally with a short-name temp folder.
+- This is a release-candidate prerelease on the rc.7 SDK; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines and Issue 264 on the customer's AppImage machine; the manual cases of the F152 guide have not been run on the release build, and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. Qualification is tracked in the [rc.7 readiness record](docs/releases/v0.1.47-rc.7-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
 
 ## [0.1.47-rc.6] - 2026-11-30
 

@@ -2,15 +2,15 @@
 # 原 FEATURE_027 签名 + notarize 计划已于 2026-06-05 移除，KodaX Space 定位为
 # 自家与可信用户使用，OS 首启的 Gatekeeper / SmartScreen 警告由用户手动 Open 接受。
 #
-# 产物（F010）：
-#   - Windows:  out/KodaX-Space-Setup-${version}.exe       (NSIS 安装版, x64)
-#               out/KodaX-Space-Portable-${version}.exe    (Portable 单文件免安装版, x64)
-#   - macOS:    out/KodaX-Space-${version}-${arch}.dmg     (DMG, x64 + arm64)
-#               out/KodaX-Space-${version}-${arch}.zip     (auto-update, x64 + arm64)
-#   - Linux:    out/KodaX-Space-${version}-x86_64.AppImage (AppImage, x64)
-#               out/KodaX-Space-${version}-amd64.deb       (deb, x64)
-#               out/KodaX-Space-${version}-arm64.AppImage  (AppImage, arm64, F150)
-#               out/KodaX-Space-${version}-arm64.deb       (deb, arm64, F150)
+# 产物（F010；文件名写明系统与 CPU）：
+#   - Windows:  out/KodaX-Space-${version}-windows-x64-Setup.exe     (NSIS 安装版, x64)
+#               out/KodaX-Space-${version}-windows-x64-Portable.exe  (Portable 单文件免安装版, x64)
+#   - macOS:    out/KodaX-Space-${version}-macos-${arch}.dmg         (DMG, x64 + arm64)
+#               out/KodaX-Space-${version}-macos-${arch}.zip         (auto-update, x64 + arm64)
+#   - Linux:    out/KodaX-Space-${version}-linux-x86_64.AppImage     (AppImage, x64)
+#               out/KodaX-Space-${version}-linux-amd64.deb           (deb, x64)
+#               out/KodaX-Space-${version}-linux-arm64.AppImage      (AppImage, arm64, F150)
+#               out/KodaX-Space-${version}-linux-arm64.deb            (deb, arm64, F150)
 #
 # 体积目标：< 200 MB（排除 test/cache/source map 与运行时不用的依赖；Electron 本体约占一半）
 
