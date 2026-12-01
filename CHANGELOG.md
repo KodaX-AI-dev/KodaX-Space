@@ -26,6 +26,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 ### Fixed
 
 - Windows sandbox stays usable on a per-user install (Issue 263). Space starts in its install folder under `%LOCALAPPDATA%\Programs`, which the sandbox account cannot open; the KodaX readiness check ran its test command there, so a working sandbox reported "Setup required" and every Setup asked for UAC and replaced the sandbox account again, while `kodax sandbox doctor` in a terminal reported ready. KodaX 0.7.97-rc.7 runs that check in the shell's own folder (SDK Issue 456). When setup finishes but the sandbox account still cannot start a command, Settings now says so instead of "Setup stopped before it completed", and the diagnostics name a working folder the account cannot open (`0x8007010B`) separately from other launch failures.
+- Linux: a slow AppImage start no longer leaves Space on the startup screen with "KodaX Space needs attention" (Issue 264). When the startup screen took longer than 1.5 s to appear, the window was shown before the app had drawn; Chromium then treated the app, hidden under the startup screen, as an occluded window and stopped drawing it, so it never reported ready and the startup screen never went away. Linux now keeps drawing occluded content, as Windows already did. The workaround on rc.6 is to start the AppImage with `--disable-backgrounding-occluded-windows`.
 
 ## [0.1.47-rc.6] - 2026-11-30
 

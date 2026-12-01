@@ -139,6 +139,7 @@ import {
   type BootSplashRecoveryAction,
 } from './window/boot-splash.js';
 import { BootSplashOverlay } from './window/boot-splash-overlay.js';
+import { chromiumRenderingGuards } from './window/rendering-guards.js';
 import { cleanupOrphanKodaxSpaceDirWithLog } from './kodax/cleanup-orphan-kodax-space.js';
 import { migrateLegacyMcpbStorage } from './mcpb/registry.js';
 import { getPtyHost } from './terminal/ptyHost.js';
@@ -233,15 +234,11 @@ function appendDisabledChromiumFeature(feature: string): void {
   app.commandLine.appendSwitch('disable-features', [...features, feature].join(','));
 }
 
-function installWindowsRenderingGuards(): void {
-  if (process.platform !== 'win32') return;
-
-  // Chromium's native Windows occlusion detector can occasionally misclassify
-  // frameless/glass Electron windows as fully hidden after focus loss. When that
-  // happens, compositor painting/input can stall until resize or remount forces
-  // a repaint. Install before app ready so Chromium sees it.
-  appendDisabledChromiumFeature('CalculateNativeWinOcclusion');
-  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+// Install before app ready so Chromium sees them; see rendering-guards.ts.
+function installRenderingGuards(): void {
+  const guards = chromiumRenderingGuards(process.platform);
+  for (const feature of guards.disabledFeatures) appendDisabledChromiumFeature(feature);
+  for (const name of guards.switches) app.commandLine.appendSwitch(name);
 }
 
 function installHardwareAccelerationOverride(): void {
@@ -316,7 +313,7 @@ if (deprecatedProfileDir !== null) {
   );
 }
 installHardwareAccelerationOverride();
-installWindowsRenderingGuards();
+installRenderingGuards();
 installChildProcessDiagnostics();
 
 // 路径：dist-electron 与 apps/desktop/dist 是兄弟目录。

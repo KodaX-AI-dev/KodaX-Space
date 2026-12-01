@@ -1,6 +1,6 @@
 # Known Issues
 
-Last Updated: 2026-11-30
+Last Updated: 2026-12-01
 
 > 2026-11-30: Space 0.1.47-rc.6 keeps Registry SDK `0.7.97-rc.6`; there is no SDK change. Archived projects and tasks move from the sidebar to a Settings page (F152) and the live Run mark sits on the timeline rail. No issue is opened, fixed or closed by it.
 
@@ -62,6 +62,7 @@ Last Updated: 2026-11-30
 | 261 | Medium   | Resolved in 0.1.47-rc.5                                                                                       | An attached file's model-only `<attached_paths>` context shows in the user query, its chip loses the icon and extension, and the title shows the raw file link                              | Coder daemon adoption (KodaX 0.7.97-alpha.3)                                                               | 2026-11-28 |
 | 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                        | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                   | 2026-11-28 |
 | 263 | High     | Fixed in source (KodaX 0.7.97-rc.7 and Space names the launch failure)                                | Windows sandbox stays "Setup required" and every Setup asks for UAC again, although `kodax sandbox doctor` reports ready | KodaX launch probe in the Host's working folder (SDK Issue 456); reported on 0.1.47-rc.6, per-user install | 2026-11-30 |
+| 264 | High     | Fixed in source (0.1.47-rc.7); customer confirmed the switch on rc.6 | Linux: a slow AppImage start stays on the startup screen ("needs attention") because the boot overlay hides the Shell it waits for | Boot overlay `WebContentsView` (v0.1.34); reported on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64 AppImage | 2026-12-01 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3133,13 +3134,13 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
 
 ## Summary
 
-- Total: 37
+- Total: 38
 - Open: 2
 - Ready: 5
 - In Progress: 12
-- Resolved, awaiting release or verification: 16
+- Resolved, awaiting release or verification: 17
 - Other (partially fixed / under investigation): 2
-- High: 18
+- High: 19
 - Medium: 17
 - Low: 2
 - Next ready to resolve: 222
@@ -3262,3 +3263,51 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
   and doctor diagnostics name a working folder the sandbox account cannot open (`0x8007010B`)
   separately from other launch failures. Regression tests: `sandbox-controller.test.ts`.
 - **Workaround before rc.7**: start Space with the user folder as its working directory.
+
+## Issue 264 — Linux: a slow AppImage start stays on the startup screen
+
+- **Priority**: High (Space never opens; the user only sees "KodaX Space needs attention" with Try again).
+- **Status**: Fixed in source (0.1.47-rc.7), 2026-12-01; awaiting the rc.7 AppImage on the customer machine.
+- **Introduced**: with the boot overlay `WebContentsView` (v0.1.34). Windows has been protected since
+  `ea063f3e` by an unrelated Windows-only guard (see Root cause).
+- **Created**: 2026-12-01, from a customer report on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64,
+  x86_64 AppImage (FUSE 2.9.7, `user.max_user_namespaces` enabled).
+- **Original problem**:
+  - Current: starting the AppImage shows the boot overlay; `space-main.jsonl` logs `main window
+    shown via boot-timeout`, then three `renderer load attempt` / `renderer dom-ready` pairs, each
+    followed by `no renderer-ready signal after 12000ms`, then `renderer did not commit after 3
+    attempt(s)`. The renderer's JS runs (`[runtime.profileSnapshot] bootstrap failed` is printed).
+  - Expected: the Shell opens, as it does on the same machine from the extracted AppImage
+    (`--appimage-extract`, then `squashfs-root/AppRun`) or from the deb converted to an rpm.
+  - Reproduction: start the AppImage from its FUSE mount on a machine where that start is slow.
+    Here the start took 4 s to reach `app_protocol_installed` (0.04 s extracted) and the GPU
+    process started 4.4 s after the window was created.
+- **Root cause**:
+  - The FUSE-mounted, xz-compressed AppImage starts slowly, so the boot overlay does not load
+    within 1.5 s and `bootFallbackTimer` (`main.ts`) shows the window first. In the normal path the
+    Shell renders in the hidden window and reports ready before the window is shown.
+  - Once the window is visible, Chromium's occlusion tracking marks the main webContents, fully
+    covered by the opaque overlay, as occluded: `document.visibilityState` is `hidden` and
+    `requestAnimationFrame` stops. `backgroundThrottling: false` does not prevent this.
+  - `Shell.tsx` sends `boot.rendererReady` only after two animation frames, and main removes the
+    overlay only after that signal: a deadlock. Every retry navigates under the same overlay.
+  - `installWindowsRenderingGuards` adds `--disable-backgrounding-occluded-windows` on Windows
+    only, which is why Windows never showed it.
+- **Evidence**:
+  - Minimal Electron 42.5.0 script (the shipped version) on Windows without the switch: showing
+    the window with an opaque `WebContentsView` over it and then loading a page gives 1 animation
+    frame in 2 s, `visibilityState: hidden`, also after a reload; removing the overlay resumes it.
+    Loading in the hidden window first, or showing without the overlay, gives about 280 frames.
+    With `--disable-backgrounding-occluded-windows`, every case paints.
+  - The customer started the same rc.6 AppImage with `--disable-backgrounding-occluded-windows`
+    and the Shell opened (2026-12-01).
+- **Resolution** (2026-12-01, fixed in 0.1.47-rc.7): Space also adds
+  `--disable-backgrounding-occluded-windows` on Linux, where Chromium does not compute occlusion
+  between native windows, so the switch affects only the in-window overlay.
+  `CalculateNativeWinOcclusion` stays Windows-only; macOS keeps Chromium defaults (not verified).
+  - Files changed: `apps/desktop/electron/window/rendering-guards.ts` (per-platform switches and
+    features), `apps/desktop/electron/main.ts` (`installRenderingGuards` replaces
+    `installWindowsRenderingGuards`).
+  - Tests added: `apps/desktop/electron/test/rendering-guards.test.ts`.
+- **Workaround**: start the AppImage with `--disable-backgrounding-occluded-windows`, or run the
+  extracted AppImage.
