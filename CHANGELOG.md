@@ -14,9 +14,13 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+### Changed
+
+- When the selected model does not accept image input, the composer now says so as soon as an image is attached, before the message is sent. Sending is not blocked; the send-time check still refuses the images and restores the draft.
+
 ### Fixed
 
-- Sending images to a text-only model (for example `glm-5.3`) no longer leaves the unsent message in the conversation. Space rejected the send, but its bubble stayed. After the user removed the images and sent the text again, the old bubble moved below the new answer. The send is now refused as "the selected model cannot read images": the draft and images return to the composer, and no bubble is left behind. A send that failed for other reasons and was restored to the composer could also reappear at the bottom of a session that had loaded saved history; it now stays hidden unless the Runtime turns out to have taken it.
+- Sending images to a text-only model (for example `glm-5.3`) no longer leaves the unsent message in the conversation. Space rejected the send, but its bubble stayed. After the user removed the images and sent the text again, the old bubble moved below the new answer. The send is now refused as "the selected model does not accept image input": the draft and images return to the composer, and no bubble is left behind. A send that failed for other reasons and was restored to the composer could also reappear at the bottom of a session that had loaded saved history; it now stays hidden unless the Runtime turns out to have taken it.
 - An interrupt that was not delivered before the run ended, or a queued input with images that was taken back, now stays where it was sent instead of moving below every later turn. A local command notice such as `/status` shows above a message queued after it.
 
 ## [0.1.47-rc.7] - 2026-12-01

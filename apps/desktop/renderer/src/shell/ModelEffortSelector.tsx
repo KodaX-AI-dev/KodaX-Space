@@ -27,14 +27,14 @@ import { useEffect, useRef, useState } from 'react';
 import { useProductSessionTranscript } from '../store/productSessionView.js';
 import { isSurfaceInteractive } from '../lib/surfaceVisibility.js';
 import { BrainCircuit, ChevronDown } from 'lucide-react';
-import type { ProviderInfo, SessionMeta, SessionEvent } from '@kodax-space/space-ipc-schema';
+import type { SessionMeta, SessionEvent } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { pushToast } from '../store/toastStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { setSpaceReasoningDefault } from '../space-control/semanticActions.js';
 import type { MessageKey } from '../i18n/messages.js';
-import { resolveActiveModel } from './resolveActiveModel.js';
+import { useActiveModelRoute } from './activeModelRoute.js';
 import {
   sdkEffortToReasoningMode,
   visibleEffortLadder,
@@ -81,9 +81,7 @@ export function ModelEffortSelector(): JSX.Element {
   const defaultProviderId = useAppStore((s) => s.defaultProviderId);
   const kodaxDefaults = useAppStore((s) => s.kodaxDefaults);
   const runtimeDefaults = useAppStore((s) => s.runtimeDefaults);
-  const pendingProviderId = useAppStore((s) => s.pendingProviderId);
   const pendingReasoningMode = useAppStore((s) => s.pendingReasoningMode);
-  const pendingModel = useAppStore((s) => s.pendingModel);
   const setPendingProviderId = useAppStore((s) => s.setPendingProviderId);
   const setPendingReasoningMode = useAppStore((s) => s.setPendingReasoningMode);
   const setPendingModel = useAppStore((s) => s.setPendingModel);
@@ -126,24 +124,10 @@ export function ModelEffortSelector(): JSX.Element {
   }, [open, busy]);
 
   // 当前 active provider/model/effort（用 session > pending > defaults）
-  const activeProviderId =
-    session?.provider ?? pendingProviderId ?? defaultProviderId ?? kodaxDefaults?.provider ?? null;
-  const activeProvider: ProviderInfo | undefined = activeProviderId
-    ? providers.find((p) => p.id === activeProviderId)
-    : undefined;
-  // Preference/default model is only a preview source. For an active session,
-  // runtime session.model is authoritative; when it is unset the SDK will use
-  // the provider default, regardless of pendingModel or KodaX config defaults.
-  const preferredModel: string = resolveActiveModel({
-    activeProviderId,
-    activeProviderModels: activeProvider?.models,
-    activeProviderDefaultModel: activeProvider?.defaultModel,
-    pendingModel,
-    kodaxDefaultsProvider: kodaxDefaults?.provider,
-    kodaxDefaultsModel: kodaxDefaults?.model,
-  });
-  const runtimeModel = session ? (session.model ?? activeProvider?.defaultModel ?? '—') : undefined;
-  const activeModel = runtimeModel ?? preferredModel;
+  const route = useActiveModelRoute();
+  const activeProviderId = route.providerId;
+  const activeProvider = route.provider;
+  const activeModel = route.model ?? '—';
   const configuredEffort: ReasoningMode =
     session?.reasoningMode ??
     pendingReasoningMode ??

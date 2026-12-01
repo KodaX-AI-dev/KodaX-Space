@@ -22,6 +22,7 @@ import { mergeRestoredDraft } from '../store/composerRestore.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { ChipBar } from './ChipBar.js';
 import { ModelEffortSelector } from './ModelEffortSelector.js';
+import { useActiveModelRejectsImages } from './activeModelRoute.js';
 import { ModeSelector } from './ModeSelector.js';
 import { ContextWindowIndicator } from './ContextWindowIndicator.js';
 import { QueueIndicator } from './QueueIndicator.js';
@@ -645,6 +646,7 @@ export function BottomBar(): JSX.Element {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   // Paste/drop warnings are local to the composer.
   const [imageErr, setImageErr] = useState<string | null>(null);
+  const modelRejectsImages = useActiveModelRejectsImages(pendingImages.length > 0);
   const textareaRef = useRef<ComposerEditorHandle | null>(null);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const draftRef = useRef<string>('');
@@ -2824,6 +2826,9 @@ export function BottomBar(): JSX.Element {
                 </div>
               )}
               {imageErr && <div className="text-xs text-warn">{imageErr}</div>}
+              {modelRejectsImages && pendingImages.length > 0 && (
+                <div className="text-xs text-warn">{t('bottom.imageInputUnsupported')}</div>
+              )}
             </div>
           )}
 

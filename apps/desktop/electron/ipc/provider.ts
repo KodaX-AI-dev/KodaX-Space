@@ -548,10 +548,15 @@ export function registerProviderChannels(): void {
       ).getReasoningProfile?.(input.model);
       const reasoningProfile = providerReasoningProfile ?? capabilities?.reasoningProfile;
       const reasoning = projectReasoningProfile(reasoningProfile);
-      const multimodalSupport = (await import('../providers/model-images.js')).modelImageSupport(
-        capabilities,
-        provider.getCapabilityProfile(input.model),
-      );
+      const images = await import('../providers/model-images.js');
+      // Report 'none' whenever session.send would refuse images, so the composer warns up front.
+      const multimodalSupport = (await images.modelRejectsImageInput(
+        [{ kind: 'image' }],
+        input.providerId,
+        input.model,
+      ))
+        ? 'none'
+        : images.modelImageSupport(capabilities, provider.getCapabilityProfile(input.model));
       return {
         contextWindow: cw,
         source,

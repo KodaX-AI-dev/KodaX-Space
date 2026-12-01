@@ -28,10 +28,12 @@ window.kodaxSpace={platform:'win32',on:()=>()=>{},getPathForFile:(file)=>window.
  if(channel==='skill.discover')return{ok:true,data:{skills:[{name:'example-skill',path:'/skills/example',description:'Example skill'}]}};
  if(channel==='session.send'){window.sent.push(input.prompt);return{ok:true,data:{accepted:true}};}
  if(channel==='slash.exec'){window.executed.push({name:input.name,args:input.args});return{ok:true,data:{ok:true}};}
+ if(channel==='clipboard.saveImage')return{ok:true,data:{path:'/tmp/pasted.png',mediaType:input.mediaType,bytes:4}};
+ if(channel==='provider.modelContextWindow')return{ok:true,data:{contextWindow:200000,source:'provider',compactionTriggerPercent:75,...(window.imageSupport?{multimodalSupport:window.imageSupport}:{})}};
  return{ok:false,error:{message:'Not used in this scenario'}};
 }};
 useAppStore.setState({currentProjectPath:'/project',currentSessionId:'s',
- sessions:[{sessionId:'s',title:'Test',surface:'code',projectRoot:'/project'}]});
+ sessions:[{sessionId:'s',title:'Test',surface:'code',projectRoot:'/project',provider:'zhipu-coding',model:'glm-5.3'}]});
 window.store=useAppStore;
 createRoot(document.getElementById('root')).render(<I18nProvider><BottomBar/></I18nProvider>);
 `;
@@ -192,3 +194,35 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+for (const [imageSupport, warns] of [
+  ['none', true],
+  ['image-input', false],
+] as const) {
+  test(
+    `a pasted image ${warns ? 'warns' : 'does not warn'} when the model's image support is ${imageSupport}`,
+    { skip: !browserAvailable },
+    async (t) => {
+      const { page, editor, errors } = await openComposer(t);
+      await page.evaluate(
+        (support) => Object.assign(window, { imageSupport: support }),
+        imageSupport,
+      );
+      await editor.evaluate((el) => {
+        const data = new DataTransfer();
+        data.items.add(new File(['png'], 'shot.png', { type: 'image/png' }));
+        el.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+        );
+      });
+      await page.getByText('shot.png').first().waitFor();
+      const warning = page.getByText('The selected model does not accept image input');
+      if (warns) await warning.waitFor();
+      else {
+        await page.waitForTimeout(200);
+        assert.equal(await warning.count(), 0);
+      }
+      assert.deepEqual(errors, []);
+    },
+  );
+}
