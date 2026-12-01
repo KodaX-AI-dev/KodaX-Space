@@ -1,5 +1,7 @@
 # Space builtin skill maintenance
 
+> 2026-12-01 版本基线：Space `0.1.47-rc.7` / Registry SDK `0.7.97-rc.7`。内置 Skill 仍为 17 个；本版的变化（粘贴文件引用、SDK rc.7 的权限询问与 Windows 沙箱修复、写明系统的发布文件名、Linux 启动画面修复）不涉及内置 Skill 的分发与打包完整性门禁，SDK rc.7 的状态写入限制不含 Skill 目录。本轮发布状态、验收与未关闭边界见 [rc.7 发布记录](releases/v0.1.47-rc.7-release-readiness.md)；下方 rc.6 与更早的基线记录保留原语境。
+
 > 2026-11-30 版本基线：Space `0.1.47-rc.6` / Registry SDK `0.7.97-rc.6`。内置 Skill 仍为 17 个，SDK 不变，本版的功能变化（设置“已归档”页、时间线末端的 Run 标记、侧栏底部栏与提醒标记）不涉及内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.6 发布记录](releases/v0.1.47-rc.6-release-readiness.md)；下方 rc.5 与更早的基线记录保留原语境。
 
 > 2026-11-29 版本基线：Space `0.1.47-rc.5` / Registry SDK `0.7.97-rc.6`。内置 Skill 仍为 17 个，本版没有增减；SDK rc.5 / rc.6 不改变内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)；下方 rc.4 与更早的基线记录保留原语境。
