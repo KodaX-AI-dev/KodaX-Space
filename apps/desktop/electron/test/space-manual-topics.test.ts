@@ -167,6 +167,14 @@ test('the manual describes files pasted from the file manager as references', ()
   assert.match(own('image-paste'), /粘贴的非图片文件/);
 });
 
+test('the manual describes the text-only model image warning and undelivered/withdrawn ordering', () => {
+  const composer = own('composer');
+  assert.match(composer, /当前所选模型不支持图片输入.*附加上图片后输入框会立即提示/);
+  assert.match(composer, /不会在对话中留下未发送气泡/);
+  assert.match(composer, /按发送时间留在原位/);
+  assert.match(own('image-paste'), /当前所选模型不支持图片输入.*附加上图片后输入框会立即提示/);
+});
+
 test('the SDK sandbox topic is served as shipped, without a Space overlay', () => {
   assert.equal(
     SPACE_MANUAL_TOPICS.some((topic) => topic.id === 'sandbox'),
