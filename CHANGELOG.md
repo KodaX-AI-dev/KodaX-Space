@@ -12,7 +12,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
-## [Unreleased]
+## [0.1.47-rc.8] - 2026-12-01
 
 ### Changed
 
@@ -22,6 +22,16 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 - Sending images to a text-only model (for example `glm-5.3`) no longer leaves the unsent message in the conversation. Space rejected the send, but its bubble stayed. After the user removed the images and sent the text again, the old bubble moved below the new answer. The send is now refused as "the selected model does not accept image input": the draft and images return to the composer, and no bubble is left behind. A send that failed for other reasons and was restored to the composer could also reappear at the bottom of a session that had loaded saved history; it now stays hidden unless the Runtime turns out to have taken it.
 - An interrupt that was not delivered before the run ended, or a queued input with images that was taken back, now stays where it was sent instead of moving below every later turn. A local command notice such as `/status` shows above a message queued after it.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate: the upfront composer warning when attaching images with a text-only model, clean send-time refusal (`image_input_unsupported`) with draft and image restoration, live-tail persistence for ambiguous send failures once saved history is loaded, and send-time placement of undelivered interrupts, withdrawn queued inputs and local notices. The in-app `space_manual` `composer` and `image-paste` topics carry the same rules; the SDK's own `kodax_manual` is never overwritten.
+- This is a release-candidate prerelease keeping the published `0.7.97-rc.7` SDK unchanged; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines and Issue 264 on the customer's AppImage machine; the manual cases of the F151 and F152 guides and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. Qualification is tracked in the [rc.8 readiness record](docs/releases/v0.1.47-rc.8-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
 
 ## [0.1.47-rc.7] - 2026-12-01
 
