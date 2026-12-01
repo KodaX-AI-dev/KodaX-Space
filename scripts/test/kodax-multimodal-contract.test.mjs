@@ -41,6 +41,8 @@ test('published SDK decoder accepts PNG and rejects a JPEG with headers but no f
   });
   const imagePath = path.join(root, 'header.jpg');
   await fs.writeFile(imagePath, broken);
+  // rc.7 expands Windows 8.3 short names (a runner's `RUNNER~1` temp dir) to long ones.
+  const reportedPath = await fs.realpath(imagePath);
   const result = await executeTool('read', { path: imagePath }, { executionCwd: root });
   assert.equal(typeof result, 'string');
   assert.match(result, /Image cannot be decoded.*Re-extract/);
@@ -53,7 +55,7 @@ test('published SDK decoder accepts PNG and rejects a JPEG with headers but no f
     repaired.find((block) => block.type === 'image'),
     {
       type: 'image',
-      path: imagePath,
+      path: reportedPath,
       mediaType: 'image/png',
     },
   );
@@ -139,6 +141,8 @@ async function fixture(t, route = 'read', fail = false) {
   });
   const imagePath = path.join(root, 'pixel.png');
   await fs.writeFile(imagePath, pixel);
+  // The SDK reports the resolved path, with Windows short names expanded.
+  const reportedPath = await fs.realpath(imagePath);
   const previous = new Map(['KODAX_HOME', keyName].map((key) => [key, process.env[key]]));
   t.after(() => {
     for (const [key, value] of previous) {
@@ -154,7 +158,7 @@ async function fixture(t, route = 'read', fail = false) {
     expected.find((block) => block.type === 'image'),
     {
       type: 'image',
-      path: imagePath,
+      path: reportedPath,
       mediaType: 'image/png',
     },
   );
