@@ -152,6 +152,7 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'skill.discover',
   'skill.install',
   'skill.invoke',
+  'skill.openDirectory',
   'slash.discover',
   'slash.exec',
   'workflow.delete',

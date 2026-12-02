@@ -1195,7 +1195,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
       '',
       'Skill 的 allowed-tools 字段会被忽略：它不限制工具，也不预先授权；每次工具调用仍按当前权限模式、授权和沙箱决定。',
       '',
-      '安装：Settings -> Capabilities -> Skills（技能）显示用户与项目 Skill 目录，可从文件夹或 .zip 安装到用户目录（<KodaX home>/skills）或项目目录（<project>/.kodax/skills）。',
+      '安装：Settings -> Capabilities -> Skills（技能）显示用户目录（<KodaX home>/skills）和项目目录（<project>/.kodax/skills），每个目录下有“打开文件夹”“从文件夹安装…”和“从 ZIP 安装…”。“打开文件夹”会在资源管理器中打开该目录（不存在时先创建），把包含 SKILL.md 的技能文件夹复制进去即可，无需重启，下次输入 / 时就能看到。两个安装按钮的选择框从“下载”目录开始：Space 会检查 SKILL.md 和名称、拒绝符号链接，按 SKILL.md 的 name 复制（ZIP 会先安全解压），完成后提示已安装。',
       '',
       '内置 Skill 有 17 个，包括 frontend-slides、feishu-office-suite，以及一组 partner-* 和通用办公/写作类 Skill（如 status-report、process-doc、copywriting）。部分可选流程仍需自行准备 Node/Python 包、Playwright 浏览器、ffmpeg、POSIX 兼容 shell 或 API 凭据。',
       '',

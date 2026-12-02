@@ -691,6 +691,7 @@ Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动
 
 - 用户 Skill：`~/.kodax/skills/`
 - 项目 Skill：`<project>/.kodax/skills/`
+- 安装：设置 → 技能，在对应目录下点“打开文件夹”（目录不存在时自动创建），把包含 `SKILL.md` 的技能文件夹复制进去即可，无需重启；也可点“从文件夹安装…”或“从 ZIP 安装…”（选择框从“下载”目录开始），由 Space 校验 `SKILL.md` 和名称后安装，拷错层级或名称不合法会直接报错。
 - Space builtin：安装包自带 `frontend-slides`、`feishu-office-suite`、partner-\* 与通用办公/写作类 Skill，应用启动时自动注册，无需复制到用户目录。
 - 在 `/` 补全中调用；重名时使用 `/skill:<name>`。
 - 每个请求只能激活一个显式 Skill；包含多个已注册 Skill 引用时，Space 会在内容展开、Hook 和任务启动前拒绝，并保留原输入供用户修改。
