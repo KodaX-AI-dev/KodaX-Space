@@ -12,6 +12,26 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
+## [0.1.47-rc.9] - 2026-12-02
+
+### Changed
+
+- Settings → Skills now shows "Open folder", "Install from folder…" and "Install from ZIP…" under both the user and the project skills folder. "Open folder" creates the folder when it does not exist and opens it in the file manager; copy a skill folder (the one containing `SKILL.md`) into it and it shows up the next time you type `/`, without a restart. The two install dialogs now start in Downloads instead of whatever folder Space used last.
+
+### Fixed
+
+- Enterprise licenses signed with the rotated production key `kai-prod-2026-q4` are accepted. Licenses already issued under `kai-prod-2026-q3` keep working.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate. The in-app `space_manual` `skills` topic describes the new buttons; the SDK's own `kodax_manual` is never overwritten.
+- This is a release-candidate prerelease keeping the published `0.7.97-rc.7` SDK unchanged; stable remains v0.1.46. Every limitation carried by rc.8 still applies, including Issues 256 and 259 below. Qualification is tracked in the [rc.9 readiness record](docs/releases/v0.1.47-rc.9-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The fix is not part of this release.
+
 ## [0.1.47-rc.8] - 2026-12-01
 
 ### Changed

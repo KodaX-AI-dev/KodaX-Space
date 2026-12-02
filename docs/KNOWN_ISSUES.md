@@ -1,6 +1,8 @@
 # Known Issues
 
-Last Updated: 2026-12-01
+Last Updated: 2026-12-02
+
+> 2026-12-02: Space 0.1.47-rc.9 keeps Registry SDK `0.7.97-rc.7` (no SDK change). It trusts the rotated production license key `kai-prod-2026-q4` next to `kai-prod-2026-q3` and adds "Open folder" and Downloads-first install dialogs to Settings → Skills. No issue is opened, fixed or closed by it.
 
 > 2026-12-01: Space 0.1.47-rc.8 keeps Registry SDK `0.7.97-rc.7` (no SDK change). The composer now warns as soon as an image is attached when the selected model does not accept image input, sending images to a text-only model is refused cleanly as `image_input_unsupported` with the draft and images restored and no unsent bubble left behind, ambiguous send failures stay hidden once saved history is loaded, and undelivered/withdrawn queued inputs and local notices keep their send-time position. No tracked issue in the index is opened or closed by this release.
 
@@ -20,7 +22,7 @@ Last Updated: 2026-12-01
 
 > 2026-11-08：工作树已安装 Registry SDK `0.7.97-beta.4`，见 [beta.4 接入记录](releases/kodax-beta4-space-adaptation.md)；beta.3 实测见 [适配与实测记录](releases/kodax-beta3-space-adaptation.md)。已发布 alpha.4 的 beta.1 构建记录用于追溯当次发布。SDK Issue 371 历史首读性能与客户环境验收继续单独记录。
 
-> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.8 / SDK 0.7.97-rc.7 from the Registry (the rc.7 release used the same SDK, the rc.6 and rc.5 releases used SDK 0.7.97-rc.6, the rc.4 release used SDK 0.7.97-rc.4, the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.8 release status](releases/v0.1.47-rc.8-release-readiness.md); the published rc.7, rc.6, rc.5, rc.4, rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
+> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.9 / SDK 0.7.97-rc.7 from the Registry (the rc.8 and rc.7 releases used the same SDK, the rc.6 and rc.5 releases used SDK 0.7.97-rc.6, the rc.4 release used SDK 0.7.97-rc.4, the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.8 release status](releases/v0.1.47-rc.8-release-readiness.md); the published rc.7, rc.6, rc.5, rc.4, rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
 
 ## Issue Index
 
