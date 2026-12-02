@@ -250,6 +250,18 @@ import {
   licenseImportEntitlementChannel,
   licenseRequireEntitlementChannel,
 } from './license.js';
+import {
+  enterpriseGetStateChannel,
+  enterpriseJoinChannel,
+  enterpriseLeaveChannel,
+  enterpriseLoginMethodsChannel,
+  enterpriseLoginChannel,
+  enterpriseLoginStartChannel,
+  enterpriseLoginPollChannel,
+  enterpriseLoginCancelChannel,
+  enterpriseLogoutChannel,
+  enterpriseOpenConsoleChannel,
+} from './enterprise.js';
 import { notificationShowChannel, notificationClickedChannel } from './notification.js';
 import {
   windowActivityChannel,
@@ -545,6 +557,16 @@ const coreInvokeChannels = {
   [licenseExportRequestChannel.name]: licenseExportRequestChannel,
   [licenseRequireEntitlementChannel.name]: licenseRequireEntitlementChannel,
   [licenseHasFeatureChannel.name]: licenseHasFeatureChannel,
+  [enterpriseGetStateChannel.name]: enterpriseGetStateChannel,
+  [enterpriseJoinChannel.name]: enterpriseJoinChannel,
+  [enterpriseLeaveChannel.name]: enterpriseLeaveChannel,
+  [enterpriseLoginMethodsChannel.name]: enterpriseLoginMethodsChannel,
+  [enterpriseLoginChannel.name]: enterpriseLoginChannel,
+  [enterpriseLoginStartChannel.name]: enterpriseLoginStartChannel,
+  [enterpriseLoginPollChannel.name]: enterpriseLoginPollChannel,
+  [enterpriseLoginCancelChannel.name]: enterpriseLoginCancelChannel,
+  [enterpriseLogoutChannel.name]: enterpriseLogoutChannel,
+  [enterpriseOpenConsoleChannel.name]: enterpriseOpenConsoleChannel,
   [notificationShowChannel.name]: notificationShowChannel,
   [windowStateChannel.name]: windowStateChannel,
   [windowControlChannel.name]: windowControlChannel,

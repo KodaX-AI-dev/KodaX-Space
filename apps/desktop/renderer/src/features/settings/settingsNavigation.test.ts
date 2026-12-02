@@ -22,6 +22,8 @@ test('internal resource pages remain distinct while automation observes legacy c
   assert.equal(legacySettingsTab('sandbox'), 'runtime');
   assert.equal(legacySettingsTab('archived'), 'runtime');
   assert.equal(legacySettingsTab('appearance'), 'preferences');
+  assert.equal(resolveSettingsPage('enterprise'), 'enterprise');
+  assert.equal(legacySettingsTab('enterprise'), 'preferences');
   assert.equal(legacySettingsTab('about'), 'license');
   assert.equal(legacySettingsTab('providers'), 'providers');
   assert.equal(legacySettingsTab('extensions'), 'extensions');

@@ -18,6 +18,7 @@ import {
   Archive,
   AlertTriangle,
   Bot,
+  Building2,
   CheckCircle2,
   Database,
   FileArchive,
@@ -79,6 +80,9 @@ import { setSpaceLanguage } from '../../space-control/semanticActions.js';
 import { SpaceExtensionsProvider } from '../extensions/SpaceExtensionsProvider.js';
 import { ExtensionSettingsPanel } from '../extensions/ExtensionSettingsPanel.js';
 import { AppearanceSettings } from './AppearanceSettings.js';
+import { EnterpriseAccount, EnterpriseConsole } from './EnterpriseConsole.js';
+import { EnterpriseSettings } from './EnterpriseSettings.js';
+import { useEnterprise } from './useEnterprise.js';
 import { ArchivedSettings } from './ArchivedSettings.js';
 import { UpdateSettings } from '../updater/UpdateSettings.js';
 
@@ -119,6 +123,13 @@ const TABS: readonly SettingsTabMeta[] = [
     labelKey: 'settings.appearance',
     descriptionKey: 'settings.appearance.description',
     Icon: Palette,
+  },
+  {
+    id: 'enterprise',
+    group: 'application',
+    labelKey: 'enterprise.join',
+    descriptionKey: 'enterprise.description',
+    Icon: Building2,
   },
   {
     id: 'providers',
@@ -216,6 +227,15 @@ function SettingsModalContent({
   );
   const scrollRef = useRef<HTMLDivElement>(null);
   const activeTab = TABS.find((t) => t.id === tab) ?? TABS[0];
+  const enterprise = useEnterprise();
+
+  // Signed in: the enterprise's own console fills the page, the account is in the header.
+  const consoleUser = tab === 'enterprise' ? (enterprise.state?.user ?? null) : null;
+
+  /** Once joined, "Join enterprise" becomes the enterprise's name. */
+  function tabLabel(item: SettingsTabMeta): string {
+    return (item.id === 'enterprise' && enterprise.state?.enterpriseName) || t(item.labelKey);
+  }
 
   function selectTab(next: SettingsPageId): void {
     setTab(next);
@@ -362,7 +382,7 @@ function SettingsModalContent({
                     <SettingsNavButton
                       key={item.id}
                       tab={item}
-                      label={item.labelKey}
+                      label={tabLabel(item)}
                       description={item.descriptionKey}
                       active={tab === item.id}
                       onClick={() => selectTab(item.id)}
@@ -378,16 +398,21 @@ function SettingsModalContent({
             <activeTab.Icon className="h-5 w-5 text-fg-secondary" strokeWidth={1.8} aria-hidden />
             <div className="min-w-0 flex-1">
               <h1 className="text-2xl font-semibold tracking-tight leading-tight">
-                {t(
-                  tab === 'context'
-                    ? 'settings.nav.context.title'
-                    : tab === 'mcp'
-                      ? 'settings.nav.mcp.title'
-                      : activeTab.labelKey,
-                )}
+                {tab === 'context'
+                  ? t('settings.nav.context.title')
+                  : tab === 'mcp'
+                    ? t('settings.nav.mcp.title')
+                    : tabLabel(activeTab)}
               </h1>
-              <div className="mt-1 text-sm text-fg-muted">{t(activeTab.descriptionKey)}</div>
+              <div className="mt-1 text-sm text-fg-muted">
+                {t(
+                  tab === 'enterprise' && enterprise.state?.enterpriseName
+                    ? 'enterprise.joinedDescription'
+                    : activeTab.descriptionKey,
+                )}
+              </div>
             </div>
+            {consoleUser && <EnterpriseAccount user={consoleUser} enterprise={enterprise} />}
             <button
               type="button"
               onClick={onClose}
@@ -399,7 +424,12 @@ function SettingsModalContent({
             </button>
           </header>
 
-          <div ref={scrollRef} className="settings-scroll min-h-0 flex-1 overflow-y-auto">
+          {consoleUser && <EnterpriseConsole enterprise={enterprise} />}
+          <div
+            ref={scrollRef}
+            hidden={consoleUser !== null}
+            className={`settings-scroll min-h-0 flex-1 overflow-y-auto${consoleUser ? ' hidden' : ''}`}
+          >
             <SettingsPage id="preferences" active={tab} mounted={visited.has('preferences')}>
               <PreferencesPanel />
             </SettingsPage>
@@ -407,6 +437,9 @@ function SettingsModalContent({
               <div>
                 <AppearanceSettings />
               </div>
+            </SettingsPage>
+            <SettingsPage id="enterprise" active={tab} mounted={visited.has('enterprise')}>
+              <EnterpriseSettings enterprise={enterprise} />
             </SettingsPage>
             <SettingsPage id="providers" active={tab} mounted={visited.has('providers')}>
               <ProvidersPanel />
@@ -588,7 +621,7 @@ function SettingsNavButton({
   onClick,
 }: {
   readonly tab: SettingsTabMeta;
-  readonly label: MessageKey;
+  readonly label: string;
   readonly description: MessageKey;
   readonly active: boolean;
   readonly onClick: () => void;
@@ -612,7 +645,7 @@ function SettingsNavButton({
     >
       <tab.Icon className="mt-0.5 h-4 w-4 shrink-0" strokeWidth={1.8} aria-hidden />
       <span className="min-w-0">
-        <span className="block text-[15px] font-medium leading-tight">{t(label)}</span>
+        <span className="block text-[15px] font-medium leading-tight">{label}</span>
         <span className="mt-0.5 block text-[11px] leading-4 text-fg-muted">{t(description)}</span>
       </span>
     </button>
@@ -3128,11 +3161,13 @@ function ProvidersPanel(): JSX.Element {
   const [query, setQuery] = useState('');
 
   const builtIn = useMemo(() => providers.filter((p) => !p.isCustom), [providers]);
-  const custom = useMemo(() => providers.filter((p) => p.isCustom), [providers]);
+  const enterprise = useMemo(() => providers.filter((p) => p.isEnterprise), [providers]);
+  const custom = useMemo(() => providers.filter((p) => p.isCustom && !p.isEnterprise), [providers]);
   const configuredCount = useMemo(() => providers.filter((p) => p.configured).length, [providers]);
   const defaultProvider = useMemo(() => providers.find((p) => p.isDefault), [providers]);
 
   const filteredBuiltIn = useMemo(() => filterProviders(builtIn, query), [builtIn, query]);
+  const filteredEnterprise = useMemo(() => filterProviders(enterprise, query), [enterprise, query]);
   const filteredCustom = useMemo(() => filterProviders(custom, query), [custom, query]);
   const editingProviderId = providerEditor?.providerId ?? null;
   // 编辑态按 id 查找（而非保留对象快照）：部分保存路径会保持表单打开并 refresh，
@@ -3313,10 +3348,23 @@ function ProvidersPanel(): JSX.Element {
         </label>
         <div className="text-xs text-fg-muted">
           {t('settings.providers.search.shown', {
-            count: filteredBuiltIn.length + filteredCustom.length,
+            count: filteredEnterprise.length + filteredBuiltIn.length + filteredCustom.length,
           })}
         </div>
       </div>
+
+      {filteredEnterprise.map((provider) => (
+        <ProviderGroup
+          key={provider.id}
+          title={provider.displayName}
+          description={t('settings.providers.enterpriseGroup.description')}
+          providers={[provider]}
+          empty=""
+          onChanged={refresh}
+          onEditCustom={beginEditCustom}
+          externallyEditingId={editingProviderId}
+        />
+      ))}
 
       <ProviderGroup
         title={t('settings.providers.customGroup.title')}

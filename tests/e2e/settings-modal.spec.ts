@@ -129,6 +129,8 @@ test('SettingsModal mounts pages on first visit and keeps visited drafts', async
     await page.keyboard.press('ArrowDown');
     await expect(page.locator('#settings-panel-appearance')).toBeVisible();
     await page.keyboard.press('ArrowDown');
+    await expect(page.locator('#settings-panel-enterprise')).toBeVisible();
+    await page.keyboard.press('ArrowDown');
     await expect(provPanel).toBeVisible();
     // Preferences 还在 DOM,只是 hidden — 不 unmount
     await expect(prefPanel).toBeAttached();

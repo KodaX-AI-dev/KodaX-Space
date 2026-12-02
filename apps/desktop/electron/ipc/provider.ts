@@ -46,6 +46,7 @@ import { describeProviderList } from '../providers/credential-presentation.js';
 import { testProvider } from '../providers/test-connection.js';
 import { validateBaseUrl } from '../providers/url-guard.js';
 import { validateApiKeyEnv } from '../providers/env-guard.js';
+import { ENTERPRISE_API_KEY_ENV } from '../enterprise/gateway.js';
 import { computeModelContextWindow } from '../providers/context-window.js';
 import type { ProviderInfo } from '@kodax-space/space-ipc-schema';
 import type { CustomProviderProbe } from '../providers/test-connection.js';
@@ -73,7 +74,7 @@ type KnownProvider = BuiltinProvider | CustomProvider | CustomProviderProbe;
 type ConfiguredSource = ProviderInfo['configuredSource'];
 
 let injectAllKeysToEnvQueue: Promise<void> = Promise.resolve();
-async function reloadCoderConfigBestEffort(context: string): Promise<void> {
+export async function reloadCoderConfigBestEffort(context: string): Promise<void> {
   if (!runtimeHostAdapter.isRuntimeSelected()) return;
   await runtimeHostAdapter.reloadRuntimeConfig().catch((error) => {
     console.warn(
@@ -137,9 +138,24 @@ async function resolveKnownProvider(id: string): Promise<KnownProvider | undefin
   return (await loadKodaxCustomProviders()).find((p) => p.id === id);
 }
 
-async function refreshSdkCustomProviderRegistry(): Promise<void> {
+export async function refreshSdkCustomProviderRegistry(): Promise<void> {
   await providerConfigStore.load();
   await registerKodaxCustomProviders(providerConfigStore.listCustom(), { force: true });
+}
+
+/** The enterprise's provider only changes by signing in and out (ipc/enterprise-provider.ts). */
+async function assertNotEnterprise(providerId: string): Promise<void> {
+  await providerConfigStore.load();
+  if (providerConfigStore.getCustom(providerId)?.apiKeyEnv === ENTERPRISE_API_KEY_ENV) {
+    throw new Error('This provider is managed by your enterprise and cannot be changed.');
+  }
+}
+
+/** The name marks the enterprise's provider, so no other provider may use it. */
+function validateCustomApiKeyEnv(name: string): string | null {
+  return name === ENTERPRISE_API_KEY_ENV
+    ? `apiKeyEnv "${name}" is reserved for your enterprise`
+    : validateApiKeyEnv(name);
 }
 
 export function registerProviderChannels(): void {
@@ -190,6 +206,7 @@ export function registerProviderChannels(): void {
         configuredSource: source,
         isDefault: defaultId === c.id,
         isCustom: true,
+        ...(c.apiKeyEnv === ENTERPRISE_API_KEY_ENV ? { isEnterprise: true as const } : {}),
         baseUrl: c.baseUrl,
         skipBaseUrlValidation: c.skipBaseUrlValidation,
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
@@ -234,6 +251,7 @@ export function registerProviderChannels(): void {
 
   // provider.setKey — renderer 把 key 推给 main 后立即写 keychain + 注入 env
   registerChannel('provider.setKey', async (input) => {
+    await assertNotEnterprise(input.providerId);
     if (!(await resolveKnownProvider(input.providerId))) {
       // 未知 provider — 拒绝（防 LLM 诱导写 key 到任意 account 名占用 keychain 空间）
       throw new Error('unknown providerId');
@@ -249,6 +267,7 @@ export function registerProviderChannels(): void {
 
   // provider.removeKey
   registerChannel('provider.removeKey', async (input) => {
+    await assertNotEnterprise(input.providerId);
     const removed = await deleteKey(input.providerId, input.expected);
     // 重新跑一遍全量注入——如果该 provider 跟其他共享 apiKeyEnv，
     // 删它的 key 之后那个 env 应回到另一个共享者的值（或被默认 provider 覆盖）
@@ -257,6 +276,7 @@ export function registerProviderChannels(): void {
   });
 
   registerChannel('provider.shareKey', async (input) => {
+    await assertNotEnterprise(input.providerId);
     if (!(await resolveKnownProvider(input.providerId))) throw new Error('unknown providerId');
     await shareProviderCredential(input.providerId, input.expected, input.mode);
     await injectAllKeysToEnv();
@@ -268,6 +288,7 @@ export function registerProviderChannels(): void {
     return { ok: true };
   });
   registerChannel('provider.useEnvironment', async (input) => {
+    await assertNotEnterprise(input.providerId);
     if (!(await resolveKnownProvider(input.providerId))) throw new Error('unknown providerId');
     await useProviderEnvironment(input.providerId, input.expected);
     return { ok: true };
@@ -318,7 +339,7 @@ export function registerProviderChannels(): void {
       if (!urlCheck.ok || !urlCheck.normalizedUrl) {
         throw new Error(`baseUrl rejected: ${urlCheck.error}`);
       }
-      const envErr = validateApiKeyEnv(input.apiKeyEnv);
+      const envErr = validateCustomApiKeyEnv(input.apiKeyEnv);
       if (envErr) throw new Error(envErr);
 
       const id = await addSpaceCustomProvider({
@@ -344,7 +365,7 @@ export function registerProviderChannels(): void {
   // provider.updateCustom
   registerChannel('provider.updateCustom', (input) =>
     customProviderMutationQueue.run(async () => {
-      await providerConfigStore.load();
+      await assertNotEnterprise(input.providerId);
       const beforeCredential = await assertProviderCredentialState(
         input.providerId,
         input.expectedCredential,
@@ -357,7 +378,7 @@ export function registerProviderChannels(): void {
       if (!urlCheck.ok || !urlCheck.normalizedUrl) {
         throw new Error(`baseUrl rejected: ${urlCheck.error}`);
       }
-      const envErr = validateApiKeyEnv(input.apiKeyEnv);
+      const envErr = validateCustomApiKeyEnv(input.apiKeyEnv);
       if (envErr) throw new Error(envErr);
 
       const update = {
@@ -448,7 +469,7 @@ export function registerProviderChannels(): void {
   // provider.removeCustom
   registerChannel('provider.removeCustom', (input) =>
     customProviderMutationQueue.run(async () => {
-      await providerConfigStore.load();
+      await assertNotEnterprise(input.providerId);
       const removed = await removeProviderWithCredentials(
         input.providerId,
         input.expected,

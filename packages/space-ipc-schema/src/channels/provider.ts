@@ -115,6 +115,8 @@ const providerInfoSchema = z.object({
   credentialError: z.literal('unavailable').optional(),
   isDefault: z.boolean(),
   isCustom: z.boolean(),
+  /** Set up by the signed-in enterprise (F154): shown on its own, and cannot be changed. */
+  isEnterprise: z.literal(true).optional(),
   // 自定义 provider 才有；built-in 走 SDK 内置 baseUrl
   baseUrl: z.string().min(1).max(512).optional(),
   skipBaseUrlValidation: z.boolean().optional(),

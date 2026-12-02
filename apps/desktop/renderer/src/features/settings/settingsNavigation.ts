@@ -10,6 +10,7 @@ export type SettingsTab =
 export type SettingsPageId =
   | 'preferences'
   | 'appearance'
+  | 'enterprise'
   | 'providers'
   | 'context'
   | 'archived'
@@ -33,6 +34,7 @@ export function resolveSettingsPage(input: SettingsPageInput): SettingsPageId {
 export function legacySettingsTab(input: SettingsPageInput): SettingsTab {
   switch (resolveSettingsPage(input)) {
     case 'appearance':
+    case 'enterprise':
     case 'preferences':
       return 'preferences';
     case 'about':

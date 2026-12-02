@@ -91,6 +91,9 @@ import { registerPartnerFileProposalChannels } from './ipc/partner-file-proposal
 import { registerTitlebarChannels } from './ipc/titlebar.js';
 import { registerWindowChannels } from './ipc/window.js';
 import { registerSettingsChannels } from './ipc/settings.js';
+import { resolveEnterpriseServer } from './enterprise/service.js';
+import { registerEnterpriseChannels } from './ipc/enterprise.js';
+import { installEnterpriseConsoleGuards } from './window/enterprise-console.js';
 import { registerLicenseChannels } from './ipc/license.js';
 import { registerNotificationChannels, setNotificationWindowGetter } from './ipc/notification.js';
 import { registerUpdaterChannels, initAutoUpdater } from './ipc/updater.js';
@@ -675,6 +678,8 @@ function createMainWindow(): BrowserWindow {
       sandbox: true,
       webSecurity: true,
       allowRunningInsecureContent: false,
+      // Only the enterprise console can attach: see installEnterpriseConsoleGuards.
+      webviewTag: true,
       // React paints underneath the independent boot overlay. Keep it running
       // even while Chromium considers the covered contents occluded; normal
       // throttling is restored only after the Shell-ready signal removes it.
@@ -739,6 +744,10 @@ function createMainWindow(): BrowserWindow {
   installNavigationGuards(win.webContents, {
     devServerUrl: VITE_DEV_SERVER_URL,
     allowedAppOrigin: APP_PROTOCOL_ORIGIN,
+    openExternal: (url) => void shell.openExternal(url),
+  });
+  installEnterpriseConsoleGuards(win.webContents, {
+    server: () => resolveEnterpriseServer(process.env.KODAX_SPACE_ENTERPRISE_URL),
     openExternal: (url) => void shell.openExternal(url),
   });
 
@@ -2670,6 +2679,7 @@ const startupPromise = app
       beginCoderAdmission: () => coderRuntimeModeSwitchCoordinator.beginCoderAdmission(),
     });
     registerLicenseChannels();
+    registerEnterpriseChannels();
     // F020 native OS notification — renderer 调 notification.show 弹 OS 原生通知
     registerNotificationChannels(() => {
       // First delivery can grant macOS notification/badge permission. Reapply

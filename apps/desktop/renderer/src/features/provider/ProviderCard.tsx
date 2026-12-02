@@ -48,9 +48,12 @@ export function ProviderCard({
   const [err, setErr] = useState<string | null>(null);
   const credentialSource: CredentialSource =
     provider.configuredSource ?? (provider.configured ? 'unknown' : 'none');
+  // Managed by the enterprise: it can be tested and made the default, nothing else.
+  const readOnly = provider.isEnterprise === true;
   const canSetDefault = provider.configured && !provider.isDefault;
   const canRemoveKey =
-    credentialSource === 'keychain' || credentialSource === 'file' || credentialSource === 'both';
+    !readOnly &&
+    (credentialSource === 'keychain' || credentialSource === 'file' || credentialSource === 'both');
 
   async function handleSave(): Promise<void> {
     if (!window.kodaxSpace) return;
@@ -282,7 +285,11 @@ export function ProviderCard({
                 {t('provider.badge.default')}
               </Badge>
             )}
-            {provider.isCustom && <Badge tone="info">{t('provider.badge.custom')}</Badge>}
+            {provider.isCustom && (
+              <Badge tone="info">
+                {t(readOnly ? 'provider.badge.enterprise' : 'provider.badge.custom')}
+              </Badge>
+            )}
           </div>
           <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-fg-muted">
             <span className="font-mono">{provider.id}</span>
@@ -312,100 +319,104 @@ export function ProviderCard({
         {provider.baseUrl && <MetaRow label="URL" value={provider.baseUrl} />}
       </dl>
 
-      {provider.credentialState?.migration !== undefined &&
-        provider.credentialState.migration !== 'none' && (
-          <p className="mt-3 text-xs text-warning">
-            {t(
-              provider.credentialState.migration === 'connection-changed'
-                ? 'provider.credentialConnectionChanged'
-                : provider.credentialState.migration === 'source-required'
-                  ? 'provider.credentialSourceRequired'
-                  : provider.credentialState.migration === 'unavailable'
-                    ? 'provider.credentialUnavailable'
-                    : provider.credentialState.migration === 'pending'
-                      ? 'provider.credentialPending'
-                      : 'provider.credentialMigration',
+      {!readOnly && (
+        <>
+          {provider.credentialState?.migration !== undefined &&
+            provider.credentialState.migration !== 'none' && (
+              <p className="mt-3 text-xs text-warning">
+                {t(
+                  provider.credentialState.migration === 'connection-changed'
+                    ? 'provider.credentialConnectionChanged'
+                    : provider.credentialState.migration === 'source-required'
+                      ? 'provider.credentialSourceRequired'
+                      : provider.credentialState.migration === 'unavailable'
+                        ? 'provider.credentialUnavailable'
+                        : provider.credentialState.migration === 'pending'
+                          ? 'provider.credentialPending'
+                          : 'provider.credentialMigration',
+                )}
+              </p>
             )}
-          </p>
-        )}
 
-      {provider.credentialState?.scope === 'space' &&
-        credentialSource !== 'oauth' &&
-        credentialSource !== 'external' && (
-          <div className="mt-3 text-xs text-fg-muted">
-            <p>{t('provider.spaceCredential')}</p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {provider.credentialState.configured && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleShare('publish')}
-                  className="rounded border border-border-default px-2 py-1 disabled:opacity-50"
-                >
-                  {t(
-                    provider.credentialState.sharedConfigured
-                      ? 'provider.replaceShared'
-                      : 'provider.publishShared',
+          {provider.credentialState?.scope === 'space' &&
+            credentialSource !== 'oauth' &&
+            credentialSource !== 'external' && (
+              <div className="mt-3 text-xs text-fg-muted">
+                <p>{t('provider.spaceCredential')}</p>
+                <div className="mt-2 flex flex-wrap gap-2">
+                  {provider.credentialState.configured && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleShare('publish')}
+                      className="rounded border border-border-default px-2 py-1 disabled:opacity-50"
+                    >
+                      {t(
+                        provider.credentialState.sharedConfigured
+                          ? 'provider.replaceShared'
+                          : 'provider.publishShared',
+                      )}
+                    </button>
                   )}
-                </button>
-              )}
-              {provider.credentialState.sharedConfigured && (
-                <button
-                  type="button"
-                  disabled={busy}
-                  onClick={() => void handleShare('adopt')}
-                  className="rounded border border-border-default px-2 py-1 disabled:opacity-50"
-                >
-                  {t('provider.adoptShared')}
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-      {provider.credentialState?.scope === 'shared' && (
-        <p className="mt-3 text-xs text-fg-muted">{t('provider.sharedCredential')}</p>
-      )}
-      {(provider.credentialState?.migration === 'pending' ||
-        provider.credentialState?.migration === 'unavailable') && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleRetryCredential()}
-          className="mt-3 underline disabled:opacity-50"
-        >
-          {t('provider.retryCredential')}
-        </button>
-      )}
-      {provider.credentialState?.origin === 'env' &&
-        !provider.credentialState.environmentAvailable && (
-          <p className="mt-2 text-xs text-warn">
-            {t('provider.environmentUnavailable', {
-              name: provider.credentialState.environmentName ?? provider.apiKeyEnv,
-            })}
-          </p>
-        )}
-      {provider.credentialState?.origin === 'file' &&
-        !provider.credentialState.configured &&
-        provider.credentialState.revision !== null &&
-        !provider.credentialState.authentication && (
-          <p className="mt-2 text-xs text-warn">{t('provider.fileUnavailable')}</p>
-        )}
-      {provider.credentialState?.environmentAvailable &&
-        provider.credentialState.origin !== 'env' &&
-        !provider.credentialState.authentication && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleEnvironment()}
-            className="mt-3 rounded border border-border-default px-2 py-1 text-xs disabled:opacity-50"
-          >
-            {t('provider.useEnvironment', {
-              name: provider.credentialState.environmentName ?? provider.apiKeyEnv,
-            })}
-          </button>
-        )}
-      {credentialSource === 'both' && (
-        <p className="mt-2 text-xs text-fg-muted">{t('provider.removeUsesEnvironment')}</p>
+                  {provider.credentialState.sharedConfigured && (
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => void handleShare('adopt')}
+                      className="rounded border border-border-default px-2 py-1 disabled:opacity-50"
+                    >
+                      {t('provider.adoptShared')}
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+          {provider.credentialState?.scope === 'shared' && (
+            <p className="mt-3 text-xs text-fg-muted">{t('provider.sharedCredential')}</p>
+          )}
+          {(provider.credentialState?.migration === 'pending' ||
+            provider.credentialState?.migration === 'unavailable') && (
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => void handleRetryCredential()}
+              className="mt-3 underline disabled:opacity-50"
+            >
+              {t('provider.retryCredential')}
+            </button>
+          )}
+          {provider.credentialState?.origin === 'env' &&
+            !provider.credentialState.environmentAvailable && (
+              <p className="mt-2 text-xs text-warn">
+                {t('provider.environmentUnavailable', {
+                  name: provider.credentialState.environmentName ?? provider.apiKeyEnv,
+                })}
+              </p>
+            )}
+          {provider.credentialState?.origin === 'file' &&
+            !provider.credentialState.configured &&
+            provider.credentialState.revision !== null &&
+            !provider.credentialState.authentication && (
+              <p className="mt-2 text-xs text-warn">{t('provider.fileUnavailable')}</p>
+            )}
+          {provider.credentialState?.environmentAvailable &&
+            provider.credentialState.origin !== 'env' &&
+            !provider.credentialState.authentication && (
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => void handleEnvironment()}
+                className="mt-3 rounded border border-border-default px-2 py-1 text-xs disabled:opacity-50"
+              >
+                {t('provider.useEnvironment', {
+                  name: provider.credentialState.environmentName ?? provider.apiKeyEnv,
+                })}
+              </button>
+            )}
+          {credentialSource === 'both' && (
+            <p className="mt-2 text-xs text-fg-muted">{t('provider.removeUsesEnvironment')}</p>
+          )}
+        </>
       )}
 
       {editing ? (
@@ -498,6 +509,7 @@ export function ProviderCard({
       ) : (
         <div className="mt-4 flex flex-wrap gap-2">
           {provider.isCustom &&
+            !readOnly &&
             (provider.protocol === 'openai' || provider.protocol === 'anthropic') && (
               <button
                 type="button"
@@ -516,20 +528,22 @@ export function ProviderCard({
                 {t('provider.edit')}
               </button>
             )}
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            disabled={busy || externallyEditing || credentialSource === 'oauth'}
-            className={[
-              'inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50',
-              provider.configured
-                ? 'border-border-default bg-surface-3 text-fg-primary hover:bg-hover-bg'
-                : 'border-info/50 bg-info/15 text-info hover:bg-info/25',
-            ].join(' ')}
-          >
-            <KeyRound className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-            {provider.configured ? t('provider.updateKey') : t('provider.addKey')}
-          </button>
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={() => setEditing(true)}
+              disabled={busy || externallyEditing || credentialSource === 'oauth'}
+              className={[
+                'inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50',
+                provider.configured
+                  ? 'border-border-default bg-surface-3 text-fg-primary hover:bg-hover-bg'
+                  : 'border-info/50 bg-info/15 text-info hover:bg-info/25',
+              ].join(' ')}
+            >
+              <KeyRound className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+              {provider.configured ? t('provider.updateKey') : t('provider.addKey')}
+            </button>
+          )}
 
           {provider.configured && (
             <button
@@ -568,7 +582,7 @@ export function ProviderCard({
             </button>
           )}
 
-          {provider.isCustom && (
+          {provider.isCustom && !readOnly && (
             <button
               type="button"
               onClick={() => void handleRemoveCustom()}

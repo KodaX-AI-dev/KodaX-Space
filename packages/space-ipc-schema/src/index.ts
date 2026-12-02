@@ -682,6 +682,15 @@ export {
   type LicenseRuntimeStatusT,
   type LicenseStatusT,
 } from './channels/license.js';
+export {
+  enterpriseErrorSchema,
+  enterpriseLoginMethodSchema,
+  enterpriseStateSchema,
+  type EnterpriseErrorT,
+  type EnterpriseLoginMethodT,
+  type EnterpriseResultT,
+  type EnterpriseStateT,
+} from './channels/enterprise.js';
 
 export { notificationShowChannel, notificationClickedChannel } from './channels/notification.js';
 
