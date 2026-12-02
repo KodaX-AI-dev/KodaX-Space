@@ -4,7 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateKeyPairSync, sign } from 'node:crypto';
+import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
 import { LicenseManager, type ManagedPolicy } from '../license/manager.js';
 import {
   licenseSignatureMessage,
@@ -204,15 +204,17 @@ test('managed policy metadata can require a package license', () => {
   });
 });
 
-test('embedded production keys include the real issuer key only', () => {
-  assert.equal(
-    EMBEDDED_LICENSE_KEYS.some((key) => key.kid === 'kai-prod-2026-q3'),
-    true,
+test('embedded production keys include the real issuer keys only', () => {
+  // q3 stays after the q4 rotation so licenses already issued under it keep verifying.
+  assert.deepEqual(
+    EMBEDDED_LICENSE_KEYS.map((key) => key.kid),
+    ['kai-prod-2026-q3', 'kai-prod-2026-q4'],
   );
-  assert.equal(
-    EMBEDDED_LICENSE_KEYS.some((key) => key.kid.includes('synthetic')),
-    false,
-  );
+  for (const key of EMBEDDED_LICENSE_KEYS) {
+    assert.equal(key.production, true, key.kid);
+    assert.equal(key.kid.includes('synthetic'), false, key.kid);
+    assert.equal(createPublicKey(key.publicKeyPem).asymmetricKeyType, 'ed25519', key.kid);
+  }
 });
 
 test('issuer synthetic production fixture verifies only with the synthetic test key', async () => {
