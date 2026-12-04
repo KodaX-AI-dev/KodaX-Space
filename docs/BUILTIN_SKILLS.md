@@ -1,5 +1,7 @@
 # Space builtin skill maintenance
 
+> 2026-12-04 版本基线：Space `0.1.47-rc.10` / Registry SDK `0.7.97-rc.10`。内置 Skill 仍为 17 个；本版把 SDK 升到 rc.10（“完全访问”的询问范围收窄、直接写入 `extensions/` 与 `integrations/`、审查模型默认值由 Host 读取、MiniMax 目录变更、短 API Key 的流式回复修复），不涉及内置 Skill 的分发、`SKILL.md` 内容或打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.10 发布记录](releases/v0.1.47-rc.10-release-readiness.md)；下方 rc.9 与更早的基线记录保留原语境。
+
 > 2026-12-02 版本基线：Space `0.1.47-rc.9` / Registry SDK `0.7.97-rc.7`。内置 Skill 仍为 17 个，SDK 不变；本版的变化（轮换后的 license 公钥、设置里打开用户/项目技能目录与安装选择框从“下载”开始）不涉及内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.9 发布记录](releases/v0.1.47-rc.9-release-readiness.md)。
 
 > 2026-12-01 版本基线：Space `0.1.47-rc.8` / Registry SDK `0.7.97-rc.7`。内置 Skill 仍为 17 个，SDK 不变；本版的变化（纯文本模型附带图片提前提示与拒收恢复、未发送/未送达消息排序修复）不涉及内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.8 发布记录](releases/v0.1.47-rc.8-release-readiness.md)；下方 rc.7 与更早的基线记录保留原语境。

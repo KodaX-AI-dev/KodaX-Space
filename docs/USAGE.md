@@ -1,5 +1,7 @@
 # KodaX Space 运行与开发指南
 
+> 2026-12-04 发布准备：版本基线更新为 Space `0.1.47-rc.10` / npm Registry `@kodax-ai/kodax@0.7.97-rc.10`（自 rc.7、rc.8、rc.9 的 SDK rc.7 升级）：Root、Desktop 与 lockfile 精确固定同一 Registry tarball（`sha512-tTh8RA9sAhD8klAczOOmu0mwB9iDUVOu9lawn4H3QzALEJCRpV1s/I0WYyrDaS2SrenzW1hfhO1CmY4OnC8CxQ==`），`kodax-runtime-compat.test.ts` 的 SDK pin 断言随之更新。权限：SDK rc.10 收窄“完全访问”的询问范围（只在删除重要文件夹前询问），并允许“完全访问”直接写 `extensions/`、`integrations/`；Auto 审查模型默认值由 Host 从 `config.json#autoMode.classifierModel`（或 Host 进程环境里的 `KODAX_AUTO_MODE_CLASSIFIER_MODEL`）读取，Space 删除 `loadKodaxAutoModeDefaults` 与 `updateSessionSettings` 里的默认值合并；`minimax-coding` 目录新增 `MiniMax-M4`、移出 M3 与 M2.7。验证入口不变：`npm run typecheck`、`npm run lint`、`SKIP_PTY_TESTS=1 npm test`、`npm run build:smoke`、`npm run e2e`；命令、构建矩阵与 21 个发布资产校验不变（五平台，含 Linux x64 与 arm64）。发布门见 [rc.10 发布记录](releases/v0.1.47-rc.10-release-readiness.md)；下方 rc.9 发布准备记录保留原语境。
+
 > 2026-12-02 发布准备：版本基线更新为 Space `0.1.47-rc.9`，SDK 不变（npm Registry `@kodax-ai/kodax@0.7.97-rc.7`）：许可证：内置生产验签公钥新增轮换后的 `kai-prod-2026-q4`，原 `kai-prod-2026-q3` 保留，两把 key 签发的 license 都能离线验证（`license/keys.ts` 由 `npm run license:sync-public-key` 生成，只含公钥）。技能设置：用户目录与项目目录下各有“打开文件夹”“从文件夹安装…”“从 ZIP 安装…”，“打开文件夹”经新的 invoke 通道 `skill.openDirectory` 由主进程解析并创建目录后用系统文件管理器打开（渲染层不提供路径），安装选择框从“下载”目录开始；项目目标须为已登记项目（`projectStore.assertAllowed`）。生产公钥轮换时把签发端导出的全部生产公钥 JSON 一次传给 `npm run license:sync-public-key`（脚本整体重写 `keys.ts`），旧 key 在其签发的 license 到期前不得移除。
 
 > 2026-12-01 发布准备：版本基线更新为 Space `0.1.47-rc.8`，SDK 不变（npm Registry `@kodax-ai/kodax@0.7.97-rc.7`）：当前模型不支持图片输入时 composer 提前提示，`session.send` 新增拒绝原因 `image_input_unsupported` 并干净恢复草稿与图片，已加载历史页的会话不复现不确定失败气泡，未送达/已撤回排队消息与本地命令通知按时间留在原位。命令、构建矩阵与 21 个发布资产校验不变（五平台，含 Linux x64 与 arm64）。发布门见 [rc.8 发布记录](releases/v0.1.47-rc.8-release-readiness.md)；下方 rc.7 发布准备记录保留原语境。
@@ -272,7 +274,7 @@ dispatcher teardown 都有界，超时或非法 URL 会明确失败并结束进�
 `scripts/pack.mjs`，先核对 `HTTPS_PROXY`/`NO_PROXY` 和 Registry 连通性，再运行
 `npm run test:release`；不要用扩大超时或跳过完整性校验掩盖网络问题。
 
-[rc.9 发布准备](releases/v0.1.47-rc.9-release-readiness.md)记录当前候选；历史
+[rc.10 发布准备](releases/v0.1.47-rc.10-release-readiness.md)记录当前候选；历史
 [v0.1.44 发布记录](releases/v0.1.44-release-readiness.md)与
 [v0.1.34 发布记录](releases/v0.1.34-release-readiness.md)等继续保留当时事实。v0.1.45 已通过
 精确 Registry 依赖一致性、`conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5` 契约、完整依赖闭包、
