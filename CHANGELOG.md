@@ -12,7 +12,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
-## [Unreleased]
+## [0.1.47-rc.10] - 2026-12-04
 
 ### Changed
 
@@ -24,6 +24,17 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 - A provider with a very short API key (such as `1`) no longer turns one streamed reply into a pile of replies that each repeat a longer prefix of the answer. KodaX's credential redaction rewrote message ids that happened to contain the key, so every streamed piece started a new message.
 - The Auto reviewer model set in `~/.kodax/config.json` (`autoMode.classifierModel`) or in `KODAX_AUTO_MODE_CLASSIFIER_MODEL` is now applied by KodaX itself as each session's default; a session's own choice still wins. Space no longer copies it into session settings.
 - After you approve a change to a file outside the workspace, the agent's `undo` of that change now runs instead of being refused.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate: the Full access ask narrowed to deleting an important folder, direct `extensions/` and `integrations/` writes under Full access, the reviewer model the Host applies from `config.json`, the MiniMax Coding catalog change and the short-key streaming fix. The in-app `space_manual` `permissions` and `providers` topics carry the same rules; the SDK's own `kodax_manual` is never overwritten. The version design gets a section for SDK rc.10.
+- This is a release-candidate prerelease on the rc.10 SDK; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines and Issue 264 on the customer's AppImage machine; the manual cases of the F151 and F152 guides and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. The commands that Full access no longer asks about (`mkfs`, `dd` to a device, fork bombs and deeper deletions outside the project) were not run against a live model on the release build; the rules are the SDK's. A contract test against the pinned SDK checks the other half of the change on the real Runtime: Full access writes `extensions/` and `integrations/` without a permission request, and Accept edits still asks. Space's other tests cover the cards the Runtime sends. Qualification is tracked in the [rc.10 readiness record](docs/releases/v0.1.47-rc.10-release-readiness.md).
+- The disaster-recovery fallback test reads the SDK's published Codex CLI default from a home without a `~/.codex/config.toml`. The SDK prefers the model configured there, so on a machine whose Codex CLI names another model the test failed although Space's fallback (`gpt-6.2-sol`) was right.
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
 
 ## [0.1.47-rc.9] - 2026-12-02
 
