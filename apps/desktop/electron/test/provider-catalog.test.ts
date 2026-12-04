@@ -13,6 +13,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   BUILTIN_PROVIDERS,
   buildFallbackProviders,
@@ -188,8 +191,31 @@ test('disaster fallbacks follow the published SDK default models', async () => {
     .filter((p) => fallbacks.get(p.id) !== p.defaultModel)
     .map((p) => `${p.id}: fallback ${fallbacks.get(p.id)} vs SDK ${p.defaultModel}`);
   assert.deepEqual(drift, []);
-  assert.equal(fallbacks.get('codex-cli'), llm.getCodexCliDefaultModel());
+  assert.equal(
+    fallbacks.get('codex-cli'),
+    publishedCliDefault(() => llm.getCodexCliDefaultModel()),
+  );
 });
+
+/**
+ * The SDK prefers the model configured in `~/.codex/config.toml` over its own default. A
+ * disaster fallback follows the published default, so read it from a home without one.
+ */
+function publishedCliDefault(read: () => string): string {
+  const home = mkdtempSync(join(tmpdir(), 'space-codex-home-'));
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  try {
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    return read();
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}
 
 function isCliBridgeId(id: string): boolean {
   return id === 'codex-cli' || id === 'gemini-cli';
