@@ -81,6 +81,7 @@ import { registerProviderChannels, injectAllKeysToEnv } from './ipc/provider.js'
 import { syncSpaceCustomProvidersToRuntime } from './providers/runtime-catalog.js';
 import { customProviderMutationQueue } from './providers/custom-provider-mutations.js';
 import { autoActivateProvidersFromEnv } from './providers/auto-activate.js';
+import { initializeProviderCredentialStorage } from './providers/provider-storage.js';
 import { loadCliBridgeModels } from './providers/catalog.js';
 import { registerFilesChannels } from './ipc/files.js';
 import { registerPartnerSourceChannels } from './ipc/partner-sources.js';
@@ -2474,6 +2475,14 @@ const startupPromise = app
             workflowPolicyStore.load().catch((err) => {
               console.warn(
                 '[main] workflow policy load failed:',
+                err instanceof Error ? err.message : err,
+              );
+            }),
+            // 决定 legacy 凭据基线时，配置必须还是本次启动看到的样子：慢机器上渲染进程的
+            // 首启项目恢复（projects.json）可能先落盘，被误当成旧版本升级的证据。
+            initializeProviderCredentialStorage().catch((err) => {
+              console.warn(
+                '[main] Provider credential storage initialization failed:',
                 err instanceof Error ? err.message : err,
               );
             }),

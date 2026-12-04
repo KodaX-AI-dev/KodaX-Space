@@ -12,6 +12,12 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
+## [Unreleased]
+
+### Fixed
+
+- A fresh profile no longer mistakes its own first start for an upgrade from an older version. On a slow machine the project list could be written just before Space decided whether to look for credentials stored by an older version, and the app then read the OS keyring for the rest of that launch. The decision is now made before the workspace window opens.
+
 ## [0.1.47-rc.10] - 2026-12-04
 
 ### Changed
