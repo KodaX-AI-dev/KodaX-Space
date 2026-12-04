@@ -1,6 +1,8 @@
 # Known Issues
 
-Last Updated: 2026-12-02
+Last Updated: 2026-12-04
+
+> 2026-12-04: the source tree pins Registry SDK `0.7.97-rc.10` (SDK Issues 458/463/469, ADR-091 amended, ADR-092 narrowed). Full access asks only before deleting an important folder and writes `extensions/` and `integrations/` directly; MiniMax Coding adds M4 and drops M3 / M2.7. A custom provider with a very short API key (reported on a private DeepSeek deployment) no longer shows one streamed reply as many replies that each repeat a longer prefix: KodaX's credential redaction rewrote ids containing the key, and rc.10 redacts content only. The Auto reviewer model from `config.json` now takes effect through the Host, so Space's own copy into session settings is removed. No tracked issue in the index is opened or closed by this change.
 
 > 2026-12-02: Space 0.1.47-rc.9 keeps Registry SDK `0.7.97-rc.7` (no SDK change). It trusts the rotated production license key `kai-prod-2026-q4` next to `kai-prod-2026-q3` and adds "Open folder" and Downloads-first install dialogs to Settings → Skills. No issue is opened, fixed or closed by it.
 

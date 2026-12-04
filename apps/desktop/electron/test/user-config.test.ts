@@ -18,7 +18,6 @@ import {
   loadKodaxCompactionConfig,
   loadKodaxConfigOverview,
   loadKodaxCustomProviders,
-  loadKodaxAutoModeDefaults,
   loadKodaxRunConfig,
   loadKodaxUserDefaults,
   registerKodaxCustomProviders,
@@ -754,7 +753,7 @@ test('KodaX compaction stays enabled and clamps thresholds to 15-90', async () =
   assert.deepEqual(overview.compaction, { enabled: true, triggerPercent: 90 });
 });
 
-test('Auto[LLM] defaults contain only the optional classifier model', async () => {
+test('user defaults report the optional Auto[LLM] classifier model', async () => {
   mockUserConfig({
     autoMode: {
       engine: 'rules',
@@ -764,9 +763,7 @@ test('Auto[LLM] defaults contain only the optional classifier model', async () =
     },
   });
 
-  assert.deepEqual(await loadKodaxAutoModeDefaults(), {
-    classifierModel: 'fast-provider:classifier',
-  });
+  assert.equal((await loadKodaxUserDefaults()).autoModeClassifierModel, 'fast-provider:classifier');
 });
 
 test('Auto[LLM] classifier environment override still wins', async () => {
@@ -774,9 +771,10 @@ test('Auto[LLM] classifier environment override still wins', async () => {
   try {
     process.env.KODAX_AUTO_MODE_CLASSIFIER_MODEL = 'env-provider:classifier';
     mockUserConfig({ autoMode: { classifierModel: 'file-provider:classifier' } });
-    assert.deepEqual(await loadKodaxAutoModeDefaults(), {
-      classifierModel: 'env-provider:classifier',
-    });
+    assert.equal(
+      (await loadKodaxUserDefaults()).autoModeClassifierModel,
+      'env-provider:classifier',
+    );
   } finally {
     if (previous === undefined) delete process.env.KODAX_AUTO_MODE_CLASSIFIER_MODEL;
     else process.env.KODAX_AUTO_MODE_CLASSIFIER_MODEL = previous;

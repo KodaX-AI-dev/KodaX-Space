@@ -12,6 +12,19 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
+## [Unreleased]
+
+### Changed
+
+- Space uses KodaX `0.7.97-rc.10`. Full access now asks only before deleting an important folder: recursive deletion of the filesystem or a drive root, a top-level folder of a drive or of the home folder, the home folder, or the project or a folder above it, and a glob such as `rm *` that empties one of them, with or without `-r`. `mkfs`, `dd` to a device, fork bombs and deeper deletions outside the project run without a card. Under Full access, writes to `extensions/` and `integrations/` no longer ask; Accept edits and Auto still ask one call at a time. The Full access mode descriptions and both manuals say so.
+- MiniMax Coding adds MiniMax-M4 (1M context, image input). The default stays MiniMax-M3.1 Flash. MiniMax-M3, MiniMax-M2.7 and MiniMax-M2.7-highspeed leave the list because MiniMax no longer offers them on the plan; a session or `config.json` that names one must switch to M4 or M3.1 Flash.
+
+### Fixed
+
+- A provider with a very short API key (such as `1`) no longer turns one streamed reply into a pile of replies that each repeat a longer prefix of the answer. KodaX's credential redaction rewrote message ids that happened to contain the key, so every streamed piece started a new message.
+- The Auto reviewer model set in `~/.kodax/config.json` (`autoMode.classifierModel`) or in `KODAX_AUTO_MODE_CLASSIFIER_MODEL` is now applied by KodaX itself as each session's default; a session's own choice still wins. Space no longer copies it into session settings.
+- After you approve a change to a file outside the workspace, the agent's `undo` of that change now runs instead of being refused.
+
 ## [0.1.47-rc.9] - 2026-12-02
 
 ### Changed

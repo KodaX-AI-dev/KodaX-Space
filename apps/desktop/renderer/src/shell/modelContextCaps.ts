@@ -12,7 +12,7 @@
 
 type CapRule = { match: RegExp; cap: number };
 
-// 数值与 SDK 0.7.97-rc.7 对齐；同一 model 在多个 provider 上窗口不同时取最小值。
+// 数值与 SDK 0.7.97-rc.10 对齐；同一 model 在多个 provider 上窗口不同时取最小值。
 // model-context-caps.test.ts 逐条对照 SDK，任何过报都会失败。
 // **过报(over-claim)是危险方向**——会让用户误以为"还有大把空间"却提前压缩；这里逐条按 SDK 真值订正。
 // 顺序敏感：更具体的规则必须在通配前面（first-match wins）。
@@ -50,7 +50,8 @@ const RULES: readonly CapRule[] = [
   { match: /^glm-5(?:$|\.1$|-turbo$)/, cap: 200_000 },
   // GLM-4.7 - 200k.
   { match: /^glm-4\.7$/, cap: 200_000 },
-  // MiniMax — M2.x 系列 (M2.7 / -highspeed) 204800（**旧注 1M 是过报**）；M3 及后续 1M。
+  // MiniMax — M2.x 系列 (M2.7 / -highspeed，rc.10 已移出目录，保留给旧会话) 204800（**旧注 1M 是过报**）；
+  // M3 及后续（M3.1-Flash / M4）1M。
   { match: /^MiniMax-M2/, cap: 204_800 },
   { match: /^MiniMax-M/, cap: 1_000_000 },
   // MiMo (Xiaomi) — v2.5 是 1M（旧注 128k 过时，属欠报）。

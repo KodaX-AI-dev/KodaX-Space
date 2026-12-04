@@ -10668,9 +10668,6 @@ test('session settings admit a missing Coder session before its first send', asy
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    autoModeDefaultsResolver: async () => ({
-      classifierModel: 'fast-provider:classifier',
-    }),
   });
   const patch = {
     provider: 'openai',
@@ -10701,48 +10698,14 @@ test('session settings admit a missing Coder session before its first send', asy
   assert.deepEqual(fake.calls.settingsUpdates, [
     {
       sessionId: 's_new',
-      patch: {
-        ...patch,
-        autoModeClassifierModel: 'fast-provider:classifier',
-      },
+      // The Host supplies the Auto reviewer default from its own config (SDK Issue 469).
+      patch,
       options: { expectedRevision: 0 },
     },
   ]);
 });
 
-test('Auto LLM defaults fill missing settings without overwriting daemon session values', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_1');
-  fake.settings.set('s_1', {
-    revision: 4,
-    value: {
-      provider: 'anthropic',
-      autoModeClassifierModel: 'other-client:classifier',
-    },
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    autoModeDefaultsResolver: async () => ({
-      classifierModel: 'space-default:classifier',
-    }),
-  });
-
-  await adapter.updateSessionSettings('s_1', { permissionMode: 'auto' });
-
-  assert.deepEqual(fake.calls.settingsUpdates, [
-    {
-      sessionId: 's_1',
-      patch: { permissionMode: 'auto' },
-      options: { expectedRevision: 4 },
-    },
-  ]);
-  assert.equal(fake.settings.get('s_1')?.value.autoModeClassifierModel, 'other-client:classifier');
-});
-
-test('Auto LLM default reconciliation retries CAS and preserves a concurrent client update', async () => {
+test('session settings retry a stale revision and preserve a concurrent client update', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
   fake.settings.set('s_1', { revision: 0, value: {} });
@@ -10770,9 +10733,6 @@ test('Auto LLM default reconciliation retries CAS and preserves a concurrent cli
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    autoModeDefaultsResolver: async () => ({
-      classifierModel: 'space-default:classifier',
-    }),
   });
 
   await adapter.updateSessionSettings('s_1', { permissionMode: 'auto' });

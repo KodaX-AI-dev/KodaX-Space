@@ -3534,7 +3534,7 @@ export const messages = {
     'mode.description.acceptEdits': 'Edits are approved; shell and network actions still prompt',
     'mode.description.auto': 'Sandbox-first execution governed by the KodaX LLM guardrail',
     'mode.description.fullAccess':
-      'Direct host execution, still governed by Exec Policy; asks before commands nobody can undo',
+      'Direct host execution, still governed by Exec Policy; asks only before deleting an important folder',
     'mode.footer': 'Auto is sandbox-first. Full access runs directly on the host.',
     'partner.permissionMode.header': 'Execution permission',
     'partner.permissionMode.status': 'Execution: {mode}',
@@ -3549,7 +3549,7 @@ export const messages = {
     'partner.permissionMode.description.auto':
       'Run sandboxed actions under the KodaX Auto[LLM] guardrail',
     'partner.permissionMode.description.fullAccess':
-      'Direct host execution; asks before actions nobody can undo, and connector resource scopes and reviewed-write requirements still apply',
+      'Direct host execution; asks only before deleting an important folder, and connector resource scopes and reviewed-write requirements still apply',
     'partner.permissionMode.footer':
       'Auto is sandbox-first. Full access runs directly on the host; connector scopes and reviewed writes still apply.',
   },
@@ -6632,7 +6632,7 @@ export const messages = {
     'mode.description.acceptEdits': '编辑自动批准，shell 与网络操作仍需确认',
     'mode.description.auto': '沙箱优先执行，并由 KodaX LLM guardrail 守门',
     'mode.description.fullAccess':
-      '直接在宿主机执行，但仍受 Exec Policy 约束；无法撤销的命令会先询问',
+      '直接在宿主机执行，但仍受 Exec Policy 约束；只在删除重要文件夹前询问',
     'mode.footer': 'Auto 沙箱优先；完全访问直接在宿主机执行。',
     'partner.permissionMode.header': '执行权限',
     'partner.permissionMode.status': '执行权限：{mode}',
@@ -6645,7 +6645,7 @@ export const messages = {
     'partner.permissionMode.description.acceptEdits': '自动应用安全编辑，高风险操作仍会先询问',
     'partner.permissionMode.description.auto': '在 KodaX Auto[LLM] 守门下以沙箱方式执行',
     'partner.permissionMode.description.fullAccess':
-      '直接在宿主机执行；无法撤销的操作会先询问，连接器资源范围与写入审核仍然有效',
+      '直接在宿主机执行；只在删除重要文件夹前询问，连接器资源范围与写入审核仍然有效',
     'partner.permissionMode.footer':
       'Auto 沙箱优先；完全访问直接在宿主机执行，但连接器范围与写入审核仍然有效。',
     'settings.runtime': '运行时',

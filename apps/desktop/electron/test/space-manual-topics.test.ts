@@ -96,7 +96,9 @@ test('the Space-authored manual is a current reference, not release history', ()
 });
 
 test('the manual states the declared Space and SDK versions and routes usage questions to space_manual', () => {
-  assert.ok(own('runtime-host').includes(`v${manifest.version} 发行依赖声明 KodaX ${installedSdk.version}`));
+  assert.ok(
+    own('runtime-host').includes(`v${manifest.version} 发行依赖声明 KodaX ${installedSdk.version}`),
+  );
   const selfManual = resolve('self-manual').content;
   assert.match(selfManual, /space_manual.*共享 Host/);
   assert.match(selfManual, /kodax_manual.*SDK\/CLI/);
@@ -122,6 +124,17 @@ test('the manual describes current composer, permission and ask_user behavior', 
   assert.match(own('skills'), /allowed-tools 字段会被忽略/);
 });
 
+test('the manual describes the Full access ask, the Auto reviewer model and MiniMax models', () => {
+  assert.match(own('permissions'), /Full access 下删除重要文件夹/);
+  assert.match(own('permissions'), /Full access 下这两个目录直接写入/);
+  assert.match(own('permissions'), /autoMode\.classifierModel/);
+  assert.match(own('providers'), /MiniMax-M4/);
+  assert.match(
+    own('providers'),
+    /MiniMax-M3、MiniMax-M2\.7 和 MiniMax-M2\.7-highspeed 已不在目录中/,
+  );
+});
+
 test('the manual describes RepoIntel auto as git tools with an opt-in semantic index', () => {
   const repo = own('repo-intelligence');
   assert.match(repo, /Git：默认 auto 模式.*repo_overview、changed_scope、changed_diff/);
@@ -130,7 +143,10 @@ test('the manual describes RepoIntel auto as git tools with an opt-in semantic i
 });
 
 test('the manual locates providers, data roots and the terminal environment correctly', () => {
-  assert.match(SPACE_MANUAL_TOPICS.find((t) => t.id === 'providers')?.summary ?? '', /模型与服务商/);
+  assert.match(
+    SPACE_MANUAL_TOPICS.find((t) => t.id === 'providers')?.summary ?? '',
+    /模型与服务商/,
+  );
   assert.match(own('context-window-and-session-tokens'), /自动压缩阈值/);
   assert.match(own('config'), /\.kodax-copy-incomplete/);
   assert.match(own('config'), /内置终端不传入 KODAX_HOME/);

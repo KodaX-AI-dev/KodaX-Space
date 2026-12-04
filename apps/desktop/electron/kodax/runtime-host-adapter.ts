@@ -108,11 +108,7 @@ import { effortToReasoningMode } from './reasoning-effort.js';
 import { resolveRuntimeToolInvocation } from './runtime-command.js';
 import { getKodaxDir } from './data-paths.js';
 import { stopCoderDaemonWhenSafe, type SafeDaemonStopResult } from './runtime-daemon-control.js';
-import {
-  loadKodaxAutoModeDefaults,
-  type KodaxAutoModeDefaults,
-  type SdkCustomProviderConfig,
-} from './user-config.js';
+import { type SdkCustomProviderConfig } from './user-config.js';
 import {
   invalidatePersistedSessionCache,
   isSessionNotFoundError,
@@ -1494,7 +1490,6 @@ export interface RuntimeHostAdapterOptions {
   readonly credentialProvidersResolver?: () => Promise<readonly string[]>;
   readonly runtimeEventParser?: RuntimeEventParser;
   readonly ownerControl?: RuntimeOwnerControl;
-  readonly autoModeDefaultsResolver?: () => Promise<KodaxAutoModeDefaults>;
   readonly idleDaemonStop?: () => Promise<SafeDaemonStopResult>;
   /** Test seam for the SDK-owned full exit settlement and recovery flow. */
   readonly runtimeExitSettler?: RuntimeExitSettler | null;
@@ -2188,7 +2183,6 @@ export class RuntimeHostAdapter {
   private mode: RuntimeHostMode;
   private readonly profileRoot: string;
   private readonly runtimeHomeDir: string | undefined;
-  private readonly autoModeDefaultsResolver: () => Promise<KodaxAutoModeDefaults>;
   private readonly runtimeFactory: RuntimeFactory;
   private readonly identityStore: RuntimeIdentityStoreLike;
   private readonly projectionController: RuntimeProjectionController;
@@ -2357,7 +2351,6 @@ export class RuntimeHostAdapter {
     this.profileRoot = path.resolve(options.profileRoot ?? getKodaxDir());
     this.runtimeHomeDir =
       options.runtimeHomeDir === undefined ? undefined : path.resolve(options.runtimeHomeDir);
-    this.autoModeDefaultsResolver = options.autoModeDefaultsResolver ?? loadKodaxAutoModeDefaults;
     this.runtimeFactory = options.runtimeFactory ?? createPublishedRuntime;
     this.identityStore =
       options.identityStore ??
@@ -4619,8 +4612,7 @@ export class RuntimeHostAdapter {
       ? structuredClone(observed.settings)
       : await runtime.sessions.getSettingsVersioned(sessionId);
     for (let attempt = 0; attempt < 3; attempt += 1) {
-      const effectivePatch = await this.withMissingAutoModeDefaults(current.value, patch);
-      const changed = Object.entries(effectivePatch).some(([key, value]) => {
+      const changed = Object.entries(patch).some(([key, value]) => {
         const currentValue = current.value[key as keyof typeof current.value];
         // Runtime patch `null` means delete, whereas a settings snapshot represents
         // an absent value as `undefined`. Treating null and undefined as different
@@ -4631,7 +4623,7 @@ export class RuntimeHostAdapter {
       });
       if (!changed) return;
       try {
-        const updated = await runtime.sessions.updateSettingsVersioned(sessionId, effectivePatch, {
+        const updated = await runtime.sessions.updateSettingsVersioned(sessionId, patch, {
           expectedRevision: current.revision,
         });
         this.recordObservedSettings(sessionId, runtime, updated);
@@ -4657,36 +4649,6 @@ export class RuntimeHostAdapter {
       return;
     }
     state.settings = structuredClone(settings);
-  }
-
-  private async withMissingAutoModeDefaults(
-    current: RuntimeSessionSettings,
-    patch: RuntimeSessionSettingsPatch,
-  ): Promise<RuntimeSessionSettingsPatch> {
-    if (
-      current.autoModeClassifierModel !== undefined ||
-      patch.autoModeClassifierModel !== undefined
-    ) {
-      return patch;
-    }
-    let defaults: KodaxAutoModeDefaults;
-    try {
-      defaults = await this.autoModeDefaultsResolver();
-    } catch (error) {
-      console.warn(
-        '[runtime] Auto LLM classifier defaults load failed; using SDK defaults:',
-        sanitizeDiagnosticError(error),
-      );
-      defaults = {};
-    }
-    return {
-      ...patch,
-      ...(current.autoModeClassifierModel === undefined &&
-      patch.autoModeClassifierModel === undefined &&
-      defaults.classifierModel !== undefined
-        ? { autoModeClassifierModel: defaults.classifierModel }
-        : {}),
-    };
   }
 
   async ensureObserved(sessionId: string): Promise<void> {

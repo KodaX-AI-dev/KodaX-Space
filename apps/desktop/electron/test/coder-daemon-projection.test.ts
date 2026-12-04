@@ -1338,9 +1338,9 @@ test('permission projection keeps each asking extension and its own reason, even
   ]);
 });
 
-test('a one-call request shows the Runtime reason, even for a command nobody can undo', () => {
+test('a one-call request shows the Runtime reason, even for deleting an important folder', () => {
   const reason =
-    'Recursive deletion of `~` reaches the project root, the home directory or files outside the project, and cannot be undone. Full Access still asks before running it, and the approval covers this one call.';
+    'Recursive deletion of `~` removes the project, the home directory or a top-level folder, and cannot be undone.';
   const asked = {
     ...observation,
     pendingPermissions: [
