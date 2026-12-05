@@ -2,13 +2,17 @@ import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
+  WIKI_EXTRACTED_REL,
+  WIKI_INTERNAL_DIR,
   WIKI_MANIFEST_REL,
   WIKI_SNAPSHOTS_REL,
   atomicWriteFile,
+  hasBinaryNullByte,
   pathExists,
   readFileWithHash,
   resolveSafeWikiPath,
   walkFiles,
+  walkWikiMarkdownFiles,
 } from './fs-utils.js';
 import { readWikiManifest, registerRawSource } from './manifest.js';
 import type {
@@ -26,8 +30,6 @@ import type {
 export const SNAPSHOT_RETENTION_LIMIT = 20;
 
 const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9._-]+$/;
-const TRACKED_ROOT_FILES = ['index.md', 'schema.md'] as const;
-const BINARY_PROBE_BYTES = 8192;
 const MAX_LCS_CELLS = 250_000;
 
 let snapshotSequence = 0;
@@ -38,14 +40,6 @@ function generateSnapshotId(now: Date): string {
   const seq = String(snapshotSequence).padStart(5, '0');
   const suffix = randomBytes(3).toString('hex');
   return `${stamp}-${seq}-${suffix}`;
-}
-
-function isBinaryBuffer(buf: Buffer): boolean {
-  const limit = Math.min(buf.byteLength, BINARY_PROBE_BYTES);
-  for (let i = 0; i < limit; i += 1) {
-    if (buf[i] === 0) return true;
-  }
-  return false;
 }
 
 function splitLines(buf: Buffer): string[] {
@@ -62,8 +56,8 @@ function computeLineDiffCounts(
   before: Buffer | null,
   after: Buffer | null,
 ): { addedLines: number; removedLines: number } {
-  if (before && isBinaryBuffer(before)) return { addedLines: 0, removedLines: 0 };
-  if (after && isBinaryBuffer(after)) return { addedLines: 0, removedLines: 0 };
+  if (before && hasBinaryNullByte(before)) return { addedLines: 0, removedLines: 0 };
+  if (after && hasBinaryNullByte(after)) return { addedLines: 0, removedLines: 0 };
 
   const oldLines = before ? splitLines(before) : [];
   const newLines = after ? splitLines(after) : [];
@@ -139,21 +133,19 @@ async function captureTrackedFiles(
   rootDir: string,
 ): Promise<Map<string, WikiSnapshotBaselineFile>> {
   const result = new Map<string, WikiSnapshotBaselineFile>();
-  const relPaths: string[] = [];
+  const relPathSet = new Set<string>(await walkWikiMarkdownFiles(rootDir));
 
-  for (const rootFile of TRACKED_ROOT_FILES) {
-    if (await pathExists(path.join(rootDir, rootFile))) {
-      relPaths.push(rootFile);
-    }
-  }
   for (const subDir of ['wiki', 'raw'] as const) {
-    const found = await walkFiles(path.join(rootDir, subDir), { excludeDirs: new Set() });
+    const found = await walkFiles(path.join(rootDir, subDir), {
+      excludeDirs: new Set(),
+      skipHidden: subDir === 'wiki',
+    });
     for (const item of found) {
-      relPaths.push(`${subDir}/${item}`);
+      relPathSet.add(`${subDir}/${item}`);
     }
   }
 
-  relPaths.sort();
+  const relPaths = Array.from(relPathSet).sort();
   for (const relPath of relPaths) {
     const absPath = resolveSafeWikiPath(rootDir, relPath);
     const hashed = await readFileWithHash(absPath);
@@ -211,14 +203,27 @@ async function pruneSnapshots(rootDir: string): Promise<void> {
   }
 }
 
+async function listPrefixedFiles(rootDir: string, subRel: string): Promise<string[]> {
+  const found = await walkFiles(path.join(rootDir, subRel), { excludeDirs: new Set() });
+  return found.map((item) => `${subRel}/${item}`);
+}
+
+async function readManifestRawIfExists(rootDir: string): Promise<string | null> {
+  const manifestPath = path.join(rootDir, WIKI_MANIFEST_REL);
+  return (await pathExists(manifestPath)) ? fs.readFile(manifestPath, 'utf8') : null;
+}
+
 export async function beginWikiSnapshot(rootDir: string): Promise<WikiSnapshotHandle> {
   const resolvedRoot = path.resolve(rootDir);
   const now = new Date();
-  const baseline = await captureTrackedFiles(resolvedRoot);
-  const manifestPath = path.join(resolvedRoot, WIKI_MANIFEST_REL);
-  const baselineManifestRaw = (await pathExists(manifestPath))
-    ? await fs.readFile(manifestPath, 'utf8')
-    : null;
+  const [baseline, baselineManifestRaw, baselineExtractedPaths] = await Promise.all([
+    captureTrackedFiles(resolvedRoot),
+    readManifestRawIfExists(resolvedRoot),
+    listPrefixedFiles(resolvedRoot, WIKI_EXTRACTED_REL),
+  ]);
+  const baselineRawPaths = Array.from(baseline.keys())
+    .filter((relPath) => relPath.startsWith('raw/'))
+    .sort();
 
   return {
     snapshotId: generateSnapshotId(now),
@@ -226,6 +231,8 @@ export async function beginWikiSnapshot(rootDir: string): Promise<WikiSnapshotHa
     startedAt: now.toISOString(),
     baseline,
     baselineManifestRaw,
+    baselineRawPaths,
+    baselineExtractedPaths,
   };
 }
 
@@ -320,16 +327,33 @@ async function commitWikiSnapshot(
   resolvedRoot: string,
   handle: WikiSnapshotHandle,
   changes: readonly WikiFileChange[],
+  currentExtractedPaths: readonly string[],
   options: FinishWikiSnapshotOptions,
 ): Promise<FinishWikiSnapshotResult> {
   const rawModified = changes.some(
     (c) => c.relPath.startsWith('raw/') && (c.status === 'modified' || c.status === 'deleted'),
   );
   const schemaModified = changes.some((c) => c.relPath === 'schema.md');
-  const autoRegisteredRaw = await autoRegisterNewRawFiles(resolvedRoot, changes);
+  const autoRegisteredRaw = options.skipAutoRegisterRaw
+    ? []
+    : await autoRegisterNewRawFiles(resolvedRoot, changes);
 
+  const baselineRawSet = new Set(handle.baselineRawPaths);
+  const addedRawPaths = changes
+    .filter((c) => c.status === 'added' && c.relPath.startsWith('raw/') && !baselineRawSet.has(c.relPath))
+    .map((c) => c.relPath)
+    .sort();
+
+  const baselineExtractedSet = new Set(handle.baselineExtractedPaths);
+  const addedExtractedPaths = currentExtractedPaths
+    .filter((relPath) => !baselineExtractedSet.has(relPath))
+    .sort();
+
+  const currentManifestRaw = await readManifestRawIfExists(resolvedRoot);
+  const manifestChanged = currentManifestRaw !== handle.baselineManifestRaw;
   const createdAt = new Date().toISOString();
-  const hasBaselineManifest = autoRegisteredRaw.length > 0 && handle.baselineManifestRaw !== null;
+  const hasBaselineManifest = manifestChanged && handle.baselineManifestRaw !== null;
+  const manifestExistedInBaseline = manifestChanged ? handle.baselineManifestRaw !== null : undefined;
   const meta: WikiSnapshotMeta = {
     version: 1,
     snapshotId: handle.snapshotId,
@@ -343,6 +367,9 @@ async function commitWikiSnapshot(
     ...(options.usage ? { usage: options.usage } : {}),
     ...(options.sources && options.sources.length > 0 ? { sources: options.sources } : {}),
     hasBaselineManifest,
+    ...(manifestExistedInBaseline !== undefined ? { manifestExistedInBaseline } : {}),
+    ...(addedRawPaths.length > 0 ? { addedRawPaths } : {}),
+    ...(addedExtractedPaths.length > 0 ? { addedExtractedPaths } : {}),
   };
 
   const snapDir = path.join(resolvedRoot, WIKI_SNAPSHOTS_REL, handle.snapshotId);
@@ -376,9 +403,12 @@ export async function finishWikiSnapshot(
   options: FinishWikiSnapshotOptions,
 ): Promise<FinishWikiSnapshotResult> {
   const resolvedRoot = path.resolve(rootDir);
-  const current = await captureTrackedFiles(resolvedRoot);
+  const [current, currentExtractedPaths] = await Promise.all([
+    captureTrackedFiles(resolvedRoot),
+    listPrefixedFiles(resolvedRoot, WIKI_EXTRACTED_REL),
+  ]);
   const changes = computeChanges(handle.baseline, current);
-  return commitWikiSnapshot(resolvedRoot, handle, changes, options);
+  return commitWikiSnapshot(resolvedRoot, handle, changes, currentExtractedPaths, options);
 }
 
 /** Commits a snapshot and appends log.md ONLY when tracked wiki files actually changed. */
@@ -388,10 +418,17 @@ export async function finishWikiSnapshotIfChanged(
   options: FinishWikiSnapshotOptions,
 ): Promise<FinishWikiSnapshotResult | null> {
   const resolvedRoot = path.resolve(rootDir);
-  const current = await captureTrackedFiles(resolvedRoot);
+  const [current, currentExtractedPaths, currentManifestRaw] = await Promise.all([
+    captureTrackedFiles(resolvedRoot),
+    listPrefixedFiles(resolvedRoot, WIKI_EXTRACTED_REL),
+    readManifestRawIfExists(resolvedRoot),
+  ]);
   const changes = computeChanges(handle.baseline, current);
-  if (changes.length === 0) return null;
-  return commitWikiSnapshot(resolvedRoot, handle, changes, options);
+  const baselineExtractedSet = new Set(handle.baselineExtractedPaths);
+  const hasAddedExtracted = currentExtractedPaths.some((relPath) => !baselineExtractedSet.has(relPath));
+  const manifestChanged = currentManifestRaw !== handle.baselineManifestRaw;
+  if (changes.length === 0 && !hasAddedExtracted && !manifestChanged) return null;
+  return commitWikiSnapshot(resolvedRoot, handle, changes, currentExtractedPaths, options);
 }
 
 export async function listWikiSnapshots(rootDir: string): Promise<WikiSnapshotMeta[]> {
@@ -420,7 +457,7 @@ async function pruneEmptyParents(filePath: string, stopDir: string): Promise<voi
   let current = path.dirname(path.resolve(filePath));
   while (current !== normalizedStop && current.startsWith(normalizedStop)) {
     const baseName = path.basename(current);
-    if (baseName === 'wiki' || baseName === 'raw') break;
+    if (baseName === 'wiki' || baseName === 'raw' || baseName === WIKI_INTERNAL_DIR) break;
     const entries = await fs.readdir(current);
     if (entries.length > 0) break;
     await fs.rmdir(current);
@@ -445,16 +482,24 @@ export async function undoWikiSnapshot(
   const meta = JSON.parse(await fs.readFile(metaPath, 'utf8')) as WikiSnapshotMeta;
   const restoredFiles: string[] = [];
   const deletedFiles: string[] = [];
+  const deletedSet = new Set<string>();
+
+  const removeAddedRelPath = async (relPath: string): Promise<void> => {
+    if (deletedSet.has(relPath)) return;
+    const targetPath = resolveSafeWikiPath(resolvedRoot, relPath);
+    if (await pathExists(targetPath)) {
+      await fs.unlink(targetPath);
+      await pruneEmptyParents(targetPath, resolvedRoot);
+      deletedFiles.push(relPath);
+      deletedSet.add(relPath);
+    }
+  };
 
   for (const change of meta.changes) {
-    const targetPath = resolveSafeWikiPath(resolvedRoot, change.relPath);
     if (change.status === 'added') {
-      if (await pathExists(targetPath)) {
-        await fs.unlink(targetPath);
-        await pruneEmptyParents(targetPath, resolvedRoot);
-        deletedFiles.push(change.relPath);
-      }
+      await removeAddedRelPath(change.relPath);
     } else {
+      const targetPath = resolveSafeWikiPath(resolvedRoot, change.relPath);
       const backupPath = path.join(snapDir, 'baseline', change.relPath);
       const exactBytes = await fs.readFile(backupPath);
       await atomicWriteFile(targetPath, exactBytes);
@@ -462,11 +507,23 @@ export async function undoWikiSnapshot(
     }
   }
 
+  for (const rawRel of meta.addedRawPaths ?? []) {
+    await removeAddedRelPath(rawRel);
+  }
+  for (const extractedRel of meta.addedExtractedPaths ?? []) {
+    await removeAddedRelPath(extractedRel);
+  }
+
+  const manifestAbsPath = path.join(resolvedRoot, WIKI_MANIFEST_REL);
   if (meta.hasBaselineManifest) {
     const baselineManifestPath = path.join(snapDir, 'baseline-manifest.json');
     if (await pathExists(baselineManifestPath)) {
       const manifestBytes = await fs.readFile(baselineManifestPath);
-      await atomicWriteFile(path.join(resolvedRoot, WIKI_MANIFEST_REL), manifestBytes);
+      await atomicWriteFile(manifestAbsPath, manifestBytes);
+    }
+  } else if (meta.manifestExistedInBaseline === false) {
+    if (await pathExists(manifestAbsPath)) {
+      await fs.unlink(manifestAbsPath);
     }
   }
 

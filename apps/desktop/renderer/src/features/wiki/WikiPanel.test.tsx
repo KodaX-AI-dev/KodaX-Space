@@ -47,7 +47,7 @@ import {
   isNavigableWikiPagePath,
 } from './WikiLintView.js';
 import { WikiReaderView } from './WikiReaderView.js';
-import { WikiPanel } from './WikiPanel.js';
+import { WikiPanel, undoRecordedWikiChange } from './WikiPanel.js';
 
 beforeEach(() => mock.getter(globalThis, 'navigator', () => ({ languages: ['en-US'] })));
 afterEach(() => mock.restoreAll());
@@ -884,4 +884,64 @@ test('WikiLintView renders Layer 1 grouped issues (separating frontier_redlink),
   assert.match(html, /\+5/);
   assert.match(html, /-2/);
   assert.match(html, /280/);
+});
+
+test('WikiPanel renders wiki.changes.recorded banner with summary, actual token usage, view changes, and undo action', async () => {
+  const recordedEvent: import('@kodax-space/space-ipc-schema').WikiChangesRecordedT = {
+    sessionId: 'sess-q8',
+    runId: 'run-q8',
+    changes: [
+      {
+        wikiId: 'research-notes',
+        wikiName: 'Research Notes',
+        changeId: '20261206T000000000Z-00001-abc123',
+        operation: 'save',
+        summary: 'Save assistant reply to Research Notes',
+        filesChanged: 2,
+        addedLines: 18,
+        removedLines: 3,
+        tokenUsage: { inputTokens: 310, outputTokens: 90, totalTokens: 400 },
+        createdAt: '2026-12-06T00:00:00.000Z',
+      },
+    ],
+  };
+
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiPanel
+        initialWikis={sampleWikis}
+        initialMounts={sampleMounts}
+        initialRecordedChanges={recordedEvent}
+        projectRootOverride="/workspace/repo"
+        providersOverride={sampleProviders}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(html, /data-testid="wiki-changes-recorded-banner"/);
+  assert.match(html, /Save assistant reply to Research Notes/);
+  assert.match(html, /2 file\(s\)/);
+  assert.match(html, /\+18/);
+  assert.match(html, /-3/);
+  assert.match(html, /400 tokens \(310 in \/ 90 out\)/);
+  assert.match(html, /data-testid="wiki-recorded-view-20261206T000000000Z-00001-abc123"/);
+  assert.match(html, /data-testid="wiki-recorded-undo-20261206T000000000Z-00001-abc123"/);
+  assert.match(html, /data-testid="wiki-recorded-dismiss"/);
+
+  // Verify one-click undo helper invokes wiki.snapshot.undo with exact wikiId + snapshotId
+  const undoCalls: Array<{ wikiId: string; snapshotId: string }> = [];
+  const outcome = await undoRecordedWikiChange(recordedEvent.changes[0]!, {
+    confirm: async () => true,
+    invokeUndo: async (wikiId, snapshotId) => {
+      undoCalls.push({ wikiId, snapshotId });
+      return {
+        ok: true,
+        data: { restoredFiles: ['index.md'], deletedFiles: ['wiki/Saved.md'] },
+      };
+    },
+  });
+  assert.deepEqual(outcome, { status: 'undone', restored: 1, deleted: 1 });
+  assert.deepEqual(undoCalls, [
+    { wikiId: 'research-notes', snapshotId: '20261206T000000000Z-00001-abc123' },
+  ]);
 });

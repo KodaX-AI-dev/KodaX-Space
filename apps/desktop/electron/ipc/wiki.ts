@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import type {
   ChannelInput,
   ChannelOutput,
+  WikiChangesRecordedT,
   WikiMaintenanceProgressT,
   WikiSummaryT,
 } from '@kodax-space/space-ipc-schema';
@@ -73,24 +74,23 @@ export interface WikiHandlerDeps {
 
 function getElectronModule(): typeof import('electron') {
   // Lazy require keeps node:test importable without an Electron runtime.
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  const meta = typeof require !== 'undefined' ? null : (import.meta as any);
-  const req = meta ? createRequire(meta.url) : require;
+  const metaUrl =
+    typeof require !== 'undefined'
+      ? undefined
+      : (import.meta as ImportMeta & { readonly url?: string }).url;
+  const req = metaUrl ? createRequire(metaUrl) : require;
   return req('electron') as typeof import('electron');
 }
 
-function validateLocalDirectoryPath(rawPath: string): string {
+function assertSafeLocalPath(rawPath: string, label: string): string {
   if (rawPath.startsWith('\\\\') || rawPath.startsWith('//')) {
-    throw new Error('Wiki directory cannot be a network path');
+    throw new Error(`${label} cannot be a network path`);
   }
   return validateProjectRoot(rawPath);
 }
 
-function validateLocalFilePath(rawPath: string): string {
-  if (rawPath.startsWith('\\\\') || rawPath.startsWith('//')) {
-    throw new Error('Wiki source file cannot be a network path');
-  }
-  return validateProjectRoot(rawPath);
+export function broadcastWikiChangesRecorded(payload: WikiChangesRecordedT): void {
+  pushToRenderer('wiki.changes.recorded', payload);
 }
 
 export interface WikiHandlers {
@@ -207,7 +207,10 @@ async function collectLinkCandidates(
 }
 
 export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
-  const activeIngestJobs = new Map<string, { readonly wikiId: string; readonly controller: AbortController }>();
+  const activeMaintenanceJobs = new Map<
+    string,
+    { readonly wikiId: string; readonly controller: AbortController }
+  >();
 
   async function resolveDefaultProvider(): Promise<string | undefined> {
     if (deps.resolveDefaultProvider) return deps.resolveDefaultProvider();
@@ -226,6 +229,55 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
     }
   }
 
+  async function resolveMaintenanceDeps(provider?: string): Promise<{
+    readonly effectiveProvider?: string;
+    readonly client: WikiMaintenanceHostClient;
+    readonly issueLeases: WikiMaintenanceLeaseIssuer;
+    readonly emitProgress: (event: WikiMaintenanceProgressT) => void;
+  }> {
+    const effectiveProvider = provider ?? (await resolveDefaultProvider());
+    const getClient = deps.getMaintenanceClient ?? (() => runtimeHostAdapter.hostClient());
+    const issueLeases: WikiMaintenanceLeaseIssuer =
+      deps.issueMaintenanceLeases ??
+      ((_client, sessionId, resolvedProvider) =>
+        runtimeHostAdapter.issueRunLeasesForSession(sessionId, resolvedProvider));
+    const pushProgress =
+      deps.pushProgress ??
+      ((payload: WikiMaintenanceProgressT) => pushToRenderer('wiki.maintenance.progress', payload));
+    const client = await getClient();
+    return {
+      ...(effectiveProvider ? { effectiveProvider } : {}),
+      client,
+      issueLeases,
+      emitProgress: (event) => {
+        pushProgress({
+          ...event,
+          snapshotIds: [...event.snapshotIds],
+        });
+      },
+    };
+  }
+
+  async function runExclusiveMaintenanceJob<T>(
+    wiki: WikiSummaryT,
+    busyMessage: string,
+    run: (ctx: { readonly jobId: string; readonly signal: AbortSignal }) => Promise<T>,
+  ): Promise<T> {
+    for (const existing of activeMaintenanceJobs.values()) {
+      if (existing.wikiId === wiki.id) {
+        throw new Error(busyMessage);
+      }
+    }
+    const jobId = randomUUID();
+    const controller = new AbortController();
+    activeMaintenanceJobs.set(jobId, { wikiId: wiki.id, controller });
+    try {
+      return await run({ jobId, signal: controller.signal });
+    } finally {
+      activeMaintenanceJobs.delete(jobId);
+    }
+  }
+
   return {
     async list() {
       return { wikis: await deps.store.listWikis() };
@@ -235,7 +287,9 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
       const projectRoot = input.projectRoot
         ? await deps.assertProjectAllowed(input.projectRoot)
         : undefined;
-      const customDir = input.customDir ? validateLocalDirectoryPath(input.customDir) : undefined;
+      const customDir = input.customDir
+        ? assertSafeLocalPath(input.customDir, 'Wiki directory')
+        : undefined;
       const created = await deps.store.createWiki({
         name: input.name,
         description: input.description,
@@ -252,7 +306,7 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
     },
 
     async registerExternal(input) {
-      const rootDir = validateLocalDirectoryPath(input.rootDir);
+      const rootDir = assertSafeLocalPath(input.rootDir, 'Wiki directory');
       const registered = await deps.store.registerExternalWiki({
         rootDir,
         ...(input.name !== undefined ? { name: input.name } : {}),
@@ -342,12 +396,16 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
       const snapshots = await listWikiSnapshots(rootDir);
       return {
         wikiId: input.wikiId,
-        snapshots: snapshots.map(({ changes, autoRegisteredRaw, sources, ...rest }) => ({
-          ...rest,
-          changes: [...changes],
-          autoRegisteredRaw: [...autoRegisteredRaw],
-          ...(sources ? { sources: [...sources] } : {}),
-        })),
+        snapshots: snapshots.map(
+          ({ changes, autoRegisteredRaw, sources, addedRawPaths, addedExtractedPaths, ...rest }) => ({
+            ...rest,
+            changes: [...changes],
+            autoRegisteredRaw: [...autoRegisteredRaw],
+            ...(sources ? { sources: [...sources] } : {}),
+            ...(addedRawPaths ? { addedRawPaths: [...addedRawPaths] } : {}),
+            ...(addedExtractedPaths ? { addedExtractedPaths: [...addedExtractedPaths] } : {}),
+          }),
+        ),
       };
     },
 
@@ -452,7 +510,7 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
 
     async ingestEstimate(input) {
       const wiki = await requireExistingWiki(deps.store, input.wikiId);
-      const validatedPaths = input.filePaths.map((p) => validateLocalFilePath(p));
+      const validatedPaths = input.filePaths.map((p) => assertSafeLocalPath(p, 'Wiki source file'));
       const estimate = await estimateWikiIngest({
         wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
         filePaths: validatedPaths,
@@ -470,79 +528,57 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
 
     async ingestRun(input) {
       const wiki = await requireExistingWiki(deps.store, input.wikiId);
-      for (const existing of activeIngestJobs.values()) {
-        if (existing.wikiId === wiki.id) {
-          throw new Error(`An ingest job is already running for wiki "${wiki.name}".`);
-        }
-      }
-
-      const validatedPaths = input.filePaths.map((p) => validateLocalFilePath(p));
-      const effectiveProvider = input.provider ?? (await resolveDefaultProvider());
-      const getClient = deps.getMaintenanceClient ?? (() => runtimeHostAdapter.hostClient());
-      const issueLeases: WikiMaintenanceLeaseIssuer =
-        deps.issueMaintenanceLeases ??
-        ((_client, sessionId, provider) =>
-          runtimeHostAdapter.issueRunLeasesForSession(sessionId, provider));
-      const pushProgress =
-        deps.pushProgress ??
-        ((payload: WikiMaintenanceProgressT) => pushToRenderer('wiki.maintenance.progress', payload));
-
-      const jobId = randomUUID();
-      const controller = new AbortController();
-      activeIngestJobs.set(jobId, { wikiId: wiki.id, controller });
-
-      try {
-        const client = await getClient();
-        const result = await runWikiIngest({
-          jobId,
-          wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
-          filePaths: validatedPaths,
-          ...(effectiveProvider ? { provider: effectiveProvider } : {}),
-          ...(input.model ? { model: input.model } : {}),
-          ...(input.runOrganizeAfterBatch !== undefined
-            ? { runOrganizeAfterBatch: input.runOrganizeAfterBatch }
-            : {}),
-          ...(input.reingestAsNewVersion !== undefined
-            ? { reingestAsNewVersion: input.reingestAsNewVersion }
-            : {}),
-          kodaxHome: deps.kodaxHome ?? getKodaxDir(),
-          client,
-          issueLeases,
-          ...(deps.extractBinary ? { extractBinary: deps.extractBinary } : {}),
-          signal: controller.signal,
-          onProgress: (event) => {
-            pushProgress({
-              ...event,
-              snapshotIds: [...event.snapshotIds],
-            });
-          },
-        });
-        const { organize, items, snapshotIds, ...rest } = result;
-        return {
-          ...rest,
-          items: items.map((item) => ({
-            ...item,
-            extractedPaths: [...item.extractedPaths],
-            changes: [...item.changes],
-          })),
-          ...(organize
-            ? {
-                organize: {
-                  ...organize,
-                  changes: [...organize.changes],
-                },
-              }
-            : {}),
-          snapshotIds: [...snapshotIds],
-        };
-      } finally {
-        activeIngestJobs.delete(jobId);
-      }
+      const validatedPaths = input.filePaths.map((p) => assertSafeLocalPath(p, 'Wiki source file'));
+      return runExclusiveMaintenanceJob(
+        wiki,
+        `An ingest job is already running for wiki "${wiki.name}".`,
+        async ({ jobId, signal }) => {
+          const { effectiveProvider, client, issueLeases, emitProgress } =
+            await resolveMaintenanceDeps(input.provider);
+          const result = await runWikiIngest({
+            jobId,
+            wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
+            filePaths: validatedPaths,
+            ...(effectiveProvider ? { provider: effectiveProvider } : {}),
+            ...(input.model ? { model: input.model } : {}),
+            ...(input.runOrganizeAfterBatch !== undefined
+              ? { runOrganizeAfterBatch: input.runOrganizeAfterBatch }
+              : {}),
+            ...(input.reingestAsNewVersion !== undefined
+              ? { reingestAsNewVersion: input.reingestAsNewVersion }
+              : {}),
+            kodaxHome: deps.kodaxHome ?? getKodaxDir(),
+            client,
+            issueLeases,
+            ...(deps.extractBinary ? { extractBinary: deps.extractBinary } : {}),
+            signal,
+            onProgress: (event) => emitProgress({ ...event, snapshotIds: [...event.snapshotIds] }),
+          });
+          const { organize, items, snapshotIds, ...rest } = result;
+          return {
+            ...rest,
+            items: items.map((item) => ({
+              ...item,
+              extractedPaths: [...item.extractedPaths],
+              changes: [...item.changes],
+            })),
+            ...(organize
+              ? {
+                  organize: {
+                    ...organize,
+                    changes: [...organize.changes],
+                  },
+                }
+              : {}),
+            snapshotIds: [...snapshotIds],
+          };
+        },
+      );
     },
 
     async ingestCancel(input) {
       let cancelled = false;
-      for (const [jobId, entry] of activeIngestJobs.entries()) {
+      for (const [jobId, entry] of activeMaintenanceJobs.entries()) {
         const matchesJob = input.jobId !== undefined && jobId === input.jobId;
         const matchesWiki = input.wikiId !== undefined && entry.wikiId === input.wikiId;
         if (matchesJob || matchesWiki) {
@@ -579,14 +615,9 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
 
     async lintSemantic(input) {
       const wiki = await requireExistingWiki(deps.store, input.wikiId);
-      const effectiveProvider = input.provider ?? (await resolveDefaultProvider());
-      const getClient = deps.getMaintenanceClient ?? (() => runtimeHostAdapter.hostClient());
-      const issueLeases: WikiMaintenanceLeaseIssuer =
-        deps.issueMaintenanceLeases ??
-        ((_client, sessionId, provider) =>
-          runtimeHostAdapter.issueRunLeasesForSession(sessionId, provider));
-
-      const hostClient = await getClient();
+      const { effectiveProvider, client: hostClient, issueLeases } = await resolveMaintenanceDeps(
+        input.provider,
+      );
       const result = await runSemanticWikiLint({
         wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
         hostClient,
@@ -605,51 +636,29 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
 
     async lintFix(input) {
       const wiki = await requireExistingWiki(deps.store, input.wikiId);
-      for (const existing of activeIngestJobs.values()) {
-        if (existing.wikiId === wiki.id) {
-          throw new Error(`A maintenance job is already running for wiki "${wiki.name}".`);
-        }
-      }
-
-      const effectiveProvider = input.provider ?? (await resolveDefaultProvider());
-      const getClient = deps.getMaintenanceClient ?? (() => runtimeHostAdapter.hostClient());
-      const issueLeases: WikiMaintenanceLeaseIssuer =
-        deps.issueMaintenanceLeases ??
-        ((_client, sessionId, provider) =>
-          runtimeHostAdapter.issueRunLeasesForSession(sessionId, provider));
-      const pushProgress =
-        deps.pushProgress ??
-        ((payload: WikiMaintenanceProgressT) => pushToRenderer('wiki.maintenance.progress', payload));
-
-      const jobId = randomUUID();
-      const controller = new AbortController();
-      activeIngestJobs.set(jobId, { wikiId: wiki.id, controller });
-
-      try {
-        const hostClient = await getClient();
-        const result = await runWikiLintFix({
-          jobId,
-          wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
-          items: input.items,
-          hostClient,
-          issueLeases,
-          ...(effectiveProvider ? { provider: effectiveProvider } : {}),
-          ...(input.model ? { model: input.model } : {}),
-          signal: controller.signal,
-          onProgress: (event) => {
-            pushProgress({
-              ...event,
-              snapshotIds: [...event.snapshotIds],
-            });
-          },
-        });
-        return {
-          ...result,
-          changes: [...result.changes],
-        };
-      } finally {
-        activeIngestJobs.delete(jobId);
-      }
+      return runExclusiveMaintenanceJob(
+        wiki,
+        `A maintenance job is already running for wiki "${wiki.name}".`,
+        async ({ jobId, signal }) => {
+          const { effectiveProvider, client: hostClient, issueLeases, emitProgress } =
+            await resolveMaintenanceDeps(input.provider);
+          const result = await runWikiLintFix({
+            jobId,
+            wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
+            items: input.items,
+            hostClient,
+            issueLeases,
+            ...(effectiveProvider ? { provider: effectiveProvider } : {}),
+            ...(input.model ? { model: input.model } : {}),
+            signal,
+            onProgress: (event) => emitProgress({ ...event, snapshotIds: [...event.snapshotIds] }),
+          });
+          return {
+            ...result,
+            changes: [...result.changes],
+          };
+        },
+      );
     },
   };
 }

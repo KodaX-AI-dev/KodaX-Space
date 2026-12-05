@@ -18,6 +18,7 @@ import { replaceFileWithoutFollowingAliases } from '../kodax/atomic-file.js';
 import { getKodaxDir, getSpaceDataDir } from '../kodax/data-paths.js';
 import {
   checkReservedAgentHomePaths,
+  isDirectory,
   isSameOrAncestorPath,
   normalizePathForCompare,
   pathExists,
@@ -165,16 +166,6 @@ function normalizeAllowedProviders(
     ...new Set(providers.map((item) => item.trim()).filter((item) => item.length > 0)),
   ];
   return deduped.length > 0 ? deduped : undefined;
-}
-
-async function isDirectory(targetPath: string): Promise<boolean> {
-  try {
-    return (await fs.stat(targetPath)).isDirectory();
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
-    throw error;
-  }
 }
 
 export class WikiRegistryStore {

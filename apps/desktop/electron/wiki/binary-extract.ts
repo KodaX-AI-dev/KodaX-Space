@@ -14,14 +14,16 @@ import { runPartnerSourceStructuredExtractionWorker } from '../kodax/partner-sou
 import {
   WIKI_EXTRACTED_REL,
   atomicWriteFile,
+  hasBinaryNullByte,
   normalizeWikiRelPath,
   resolveSafeWikiPath,
 } from './fs-utils.js';
 
+export { hasBinaryNullByte };
+
 export const LARGE_PLAIN_TEXT_THRESHOLD_BYTES = 120 * 1024;
 export const DEFAULT_EXTRACTED_CHUNK_CHARS = 48_000;
 
-const BINARY_PROBE_BYTES = 8192;
 const MAX_SOURCE_KEY_STEM = 48;
 
 export type BinaryTextExtractor = (
@@ -63,14 +65,6 @@ export function detectBinaryExtractionFormat(
     default:
       return null;
   }
-}
-
-export function hasBinaryNullByte(bytes: Buffer): boolean {
-  const limit = Math.min(bytes.byteLength, BINARY_PROBE_BYTES);
-  for (let i = 0; i < limit; i += 1) {
-    if (bytes[i] === 0) return true;
-  }
-  return false;
 }
 
 function decodeStrictUtf8(bytes: Buffer, ext: string): string {

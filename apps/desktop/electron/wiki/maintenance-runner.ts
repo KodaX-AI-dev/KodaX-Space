@@ -32,6 +32,7 @@ import {
   registerRawSource,
   scanRawChanges,
 } from './manifest.js';
+import { isProviderAllowed } from './mounts.js';
 import {
   beginWikiSnapshot,
   finishWikiSnapshot,
@@ -42,6 +43,7 @@ import type {
   WikiFileChange,
   WikiOperationKind,
   WikiReservedNameWarning,
+  WikiSnapshotHandle,
   WikiTokenUsage,
 } from './types.js';
 
@@ -173,6 +175,8 @@ export interface RunMaintenanceTaskInput {
   readonly model?: string;
   /** Defaults to true (or false when readOnly is true). */
   readonly captureSnapshot?: boolean;
+  /** Optional pre-captured baseline handle (e.g. taken before ingest staging). */
+  readonly existingSnapshotHandle?: WikiSnapshotHandle;
   /** Defaults to true; adds `<wiki>/raw` to `readOnlyRoots` to prevent accidental raw/ edits. */
   readonly protectRawDir?: boolean;
   /**
@@ -255,16 +259,6 @@ export interface WikiSourceUpdateItem {
   readonly currentOriginSha256: string;
   readonly bytes: number;
   readonly mtimeMs: number;
-}
-
-function isProviderAllowed(
-  allowedProviders: readonly string[] | undefined,
-  activeProvider: string | undefined,
-): boolean {
-  if (!allowedProviders || allowedProviders.length === 0) return true;
-  if (!activeProvider || !activeProvider.trim()) return false;
-  const active = activeProvider.trim().toLowerCase();
-  return allowedProviders.some((p) => p.trim().toLowerCase() === active);
 }
 
 export async function assertWikiProviderAllowed(
@@ -768,7 +762,8 @@ export async function runMaintenanceTask(
     const leases = await input.issueLeases(input.client, session.id, effectiveProvider);
     const captureSnapshot =
       input.captureSnapshot !== undefined ? input.captureSnapshot : !isReadOnly;
-    const snapshotHandle = captureSnapshot ? await beginWikiSnapshot(resolvedRoot) : null;
+    const snapshotHandle =
+      input.existingSnapshotHandle ?? (captureSnapshot ? await beginWikiSnapshot(resolvedRoot) : null);
 
     const { input: accepted } = await input.client.call('input.submit', {
       requestId: randomUUID(),
@@ -795,6 +790,7 @@ export async function runMaintenanceTask(
             : `${input.summary} (${waited.status})`,
         ...(waited.usage ? { usage: waited.usage } : {}),
         ...(input.sources && input.sources.length > 0 ? { sources: input.sources } : {}),
+        ...(waited.status !== 'completed' ? { skipAutoRegisterRaw: true } : {}),
       };
       if (waited.status === 'completed') {
         snapshot = await finishWikiSnapshot(resolvedRoot, snapshotHandle, finishOpts);
@@ -900,6 +896,9 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
 
     emit('extracting', i, { currentFileName: fileName });
 
+    // Capture baseline BEFORE staging raw/, .wiki/extracted/, and .wiki/manifest.json so
+    // one-click undo reverts every artifact created by this ingest (including partial failures).
+    const preStageSnapshot = await beginWikiSnapshot(resolvedRoot);
     let rawRelPath: string | undefined;
     let extractedPaths: readonly string[] = [];
     try {
@@ -921,7 +920,16 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
         ...(extractedPaths.length > 0 ? { extractedPaths } : {}),
       });
     } catch (error) {
-      if (input.signal?.aborted) {
+      const isCancelled = Boolean(input.signal?.aborted);
+      const partialSnapshot = await finishWikiSnapshotIfChanged(resolvedRoot, preStageSnapshot, {
+        kind: 'ingest',
+        summary: `Ingest ${fileName} (${isCancelled ? 'cancelled' : 'failed'})`,
+        ...(rawRelPath ? { sources: [rawRelPath] } : {}),
+        skipAutoRegisterRaw: true,
+      }).catch(() => null);
+      recordSnapshotMetrics(partialSnapshot ?? undefined);
+
+      if (isCancelled) {
         cancelled = true;
         items.push({
           filePath,
@@ -929,7 +937,8 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
           ...(rawRelPath ? { rawRelPath } : {}),
           extractedPaths,
           status: 'cancelled',
-          changes: [],
+          ...(partialSnapshot ? { snapshotId: partialSnapshot.snapshotId } : {}),
+          changes: partialSnapshot?.changes ?? [],
         });
         continue;
       }
@@ -942,7 +951,8 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
         ...(rawRelPath ? { rawRelPath } : {}),
         extractedPaths,
         status: 'failed',
-        changes: [],
+        ...(partialSnapshot ? { snapshotId: partialSnapshot.snapshotId } : {}),
+        changes: partialSnapshot?.changes ?? [],
         error: message,
       });
       continue;
@@ -950,13 +960,21 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
 
     if (input.signal?.aborted) {
       cancelled = true;
+      const partialSnapshot = await finishWikiSnapshotIfChanged(resolvedRoot, preStageSnapshot, {
+        kind: 'ingest',
+        summary: `Ingest ${fileName} (cancelled)`,
+        ...(rawRelPath ? { sources: [rawRelPath] } : {}),
+        skipAutoRegisterRaw: true,
+      }).catch(() => null);
+      recordSnapshotMetrics(partialSnapshot ?? undefined);
       items.push({
         filePath,
         fileName,
         rawRelPath,
         extractedPaths,
         status: 'cancelled',
-        changes: [],
+        ...(partialSnapshot ? { snapshotId: partialSnapshot.snapshotId } : {}),
+        changes: partialSnapshot?.changes ?? [],
       });
       continue;
     }
@@ -980,6 +998,7 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
         provider: input.provider,
         model: input.model,
         captureSnapshot: true,
+        existingSnapshotHandle: preStageSnapshot,
         protectRawDir: true,
         client: input.client,
         issueLeases: input.issueLeases,
@@ -1031,6 +1050,13 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
         });
       }
     } catch (error) {
+      const partialSnapshot = await finishWikiSnapshotIfChanged(resolvedRoot, preStageSnapshot, {
+        kind: 'ingest',
+        summary: `Ingest ${path.posix.basename(rawRelPath)} (failed)`,
+        sources: [rawRelPath],
+        skipAutoRegisterRaw: true,
+      }).catch(() => null);
+      recordSnapshotMetrics(partialSnapshot ?? undefined);
       if (error instanceof WikiProviderDisallowedError) throw error;
       const message = error instanceof Error ? error.message : String(error);
       lastError = message;
@@ -1041,7 +1067,8 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
         rawRelPath,
         extractedPaths,
         status: 'failed',
-        changes: [],
+        ...(partialSnapshot ? { snapshotId: partialSnapshot.snapshotId } : {}),
+        changes: partialSnapshot?.changes ?? [],
         error: message,
       });
     }

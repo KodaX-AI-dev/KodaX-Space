@@ -77,7 +77,7 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
     'wiki.unregister',
   ]);
   const pushNames = [...PUSH_CHANNEL_NAMES].filter((name) => name.startsWith('wiki.')).sort();
-  assert.deepEqual(pushNames, ['wiki.maintenance.progress']);
+  assert.deepEqual(pushNames, ['wiki.changes.recorded', 'wiki.maintenance.progress']);
   assert.equal(pushChannels['wiki.maintenance.progress'], wikiMaintenanceProgressChannel);
   assert.equal(invokeChannels['wiki.list'], wikiListChannel);
   assert.equal(invokeChannels['wiki.create'], wikiCreateChannel);

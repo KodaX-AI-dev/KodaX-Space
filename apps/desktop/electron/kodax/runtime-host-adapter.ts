@@ -157,6 +157,7 @@ import {
   type SpaceCoderConnectionProjectionT,
   type SpaceRuntimeProfileProjectionT,
   type SpaceSessionLiveProjectionT,
+  type WikiChangesRecordedT,
 } from '@kodax-space/space-ipc-schema';
 import {
   decodeRuntimeActorTaskId,
@@ -534,6 +535,7 @@ interface RuntimeProjectionPush {
     channel: 'session.statisticsChanged',
     payload: import('@kodax-space/space-ipc-schema').SpaceSessionStatisticsT,
   ): void;
+  (channel: 'wiki.changes.recorded', payload: WikiChangesRecordedT): void;
 }
 
 interface RuntimeIdentityStoreLike extends Partial<
@@ -1319,6 +1321,7 @@ export class RuntimeHostAdapter {
   private readonly sessionSurfaces = new Map<string, RuntimeSessionIdentity['surface']>();
   private readonly sessionProjectRoots = new Map<string, string>();
   private readonly wikiSync: WikiSessionSyncCoordinator;
+  private readonly trackedWikiRunWaits = new Set<string>();
   /** Exact out-of-page Run generations whose persisted Session was verified for its trusted product surface. */
   private readonly verifiedOutOfPageSessionRuns = new Map<string, ReadonlySet<string>>();
   /** Exact out-of-page Run generations rejected by an authoritative Partner identity. */
@@ -2922,6 +2925,7 @@ export class RuntimeHostAdapter {
         throw error;
       });
     if (!withdrawn) return { conflict: true as const };
+    this.wikiSync.cancelQueuedRunIntent(input.sessionId, input.inputId);
     const { issueSessionImageAttachment } =
       await import('../window/session-attachment-protocol.js');
     const attachments = await Promise.all(
@@ -3855,6 +3859,8 @@ export class RuntimeHostAdapter {
     if (!this.isObserving(state)) return;
     await this.readRunFacts(state, view);
     if (!this.isObserving(state)) return;
+    await this.reconcileQueuedWikiSnapshots(state, view);
+    if (!this.isObserving(state)) return;
     state.productQueue = toProductQueue(view.queue, (code) =>
       getDiagnosticsLogger()?.warn('runtime-host', 'queued_input_unknown_admission', undefined, {
         sessionId: state.sessionId,
@@ -4512,13 +4518,138 @@ export class RuntimeHostAdapter {
   ): SpaceRuntimeRunHandle {
     this.spaceOwnedRunIds.add(runId);
     this.activeRuns.set(sessionId, runId);
+    this.trackedWikiRunWaits.add(runId);
     const result = this.waitForRunOutcome(client, sessionId, runId).finally(() => {
+      this.trackedWikiRunWaits.delete(runId);
       this.wikiSync.discardRunSnapshot(runId);
       if (this.activeRuns.get(sessionId) === runId) this.activeRuns.delete(sessionId);
       this.retireObservationIfQuiescent(sessionId);
     });
     void result.catch(() => undefined);
     return { runId, sessionId, result };
+  }
+
+  private startWikiRunOutcomeWait(
+    client: KodaXHostClient<'local'>,
+    sessionId: string,
+    runId: string,
+  ): void {
+    if (this.trackedWikiRunWaits.has(runId)) return;
+    this.trackedWikiRunWaits.add(runId);
+    void this.waitForRunOutcome(client, sessionId, runId)
+      .catch(() => undefined)
+      .finally(() => {
+        this.trackedWikiRunWaits.delete(runId);
+        this.wikiSync.discardRunSnapshot(runId);
+      });
+  }
+
+  private async finalizeWikiRunSnapshots(
+    sessionId: string,
+    runId: string,
+    outcome?: {
+      readonly status?: string;
+      readonly usage?: {
+        readonly inputTokens?: number;
+        readonly outputTokens?: number;
+        readonly totalTokens?: number;
+      };
+    },
+  ): Promise<void> {
+    try {
+      const runUsage = outcome?.usage;
+      const committed = await this.wikiSync.finishRunSnapshots(runId, {
+        ...(runUsage
+          ? {
+              usage: {
+                ...(runUsage.inputTokens !== undefined ? { inputTokens: runUsage.inputTokens } : {}),
+                ...(runUsage.outputTokens !== undefined
+                  ? { outputTokens: runUsage.outputTokens }
+                  : {}),
+                ...(runUsage.totalTokens !== undefined ? { totalTokens: runUsage.totalTokens } : {}),
+              },
+            }
+          : {}),
+        ...(outcome?.status ? { phase: outcome.status } : {}),
+      });
+      if (committed.length > 0) {
+        const payload: WikiChangesRecordedT = {
+          sessionId,
+          runId,
+          changes: committed.map(({ wikiId, wikiName, result }) => ({
+            wikiId,
+            wikiName,
+            changeId: result.snapshotId,
+            operation: result.kind,
+            summary: result.summary,
+            filesChanged: result.changes.length,
+            addedLines: result.changes.reduce((sum, item) => sum + item.addedLines, 0),
+            removedLines: result.changes.reduce((sum, item) => sum + item.removedLines, 0),
+            ...(result.rawModified ? { rawModified: true } : {}),
+            ...(result.schemaModified ? { schemaModified: true } : {}),
+            ...(result.usage ? { tokenUsage: result.usage } : {}),
+            createdAt: result.createdAt,
+          })),
+        };
+        this.push('wiki.changes.recorded', payload);
+      }
+      if (this.wikiSync.hasQueuedRunIntents(sessionId)) {
+        await this.wikiSync.refreshNextQueuedBaseline(sessionId);
+      }
+    } catch (error: unknown) {
+      console.warn(
+        `[wiki] failed to finalize run snapshot for ${runId}:`,
+        sanitizeDiagnosticError(error),
+      );
+    }
+  }
+
+  private async reconcileQueuedWikiSnapshots(
+    state: RuntimeSessionObservationState,
+    view: HostView,
+  ): Promise<void> {
+    if (!this.wikiSync.hasQueuedRunIntents(state.sessionId)) return;
+
+    const candidateRuns = [...state.runFacts.values()];
+    const knownRunIds = new Set(candidateRuns.map((run) => run.id));
+    for (const viewRun of view.runs) {
+      if (knownRunIds.has(viewRun.id) || this.trackedWikiRunWaits.has(viewRun.id)) continue;
+      try {
+        const fetched = (await state.client.call('run.get', { runId: viewRun.id })).run;
+        if (fetched.sessionId === state.sessionId) {
+          candidateRuns.push(fetched);
+          knownRunIds.add(fetched.id);
+        }
+      } catch (error) {
+        if (!isHostError(error, 'not_found')) {
+          console.warn(
+            `[wiki] failed to inspect queued run ${viewRun.id}:`,
+            sanitizeDiagnosticError(error),
+          );
+        }
+      }
+    }
+
+    for (const run of candidateRuns) {
+      if (!this.wikiSync.hasQueuedRunIntents(state.sessionId)) break;
+      if (this.wikiSync.hasActiveRunSnapshot(run.id) || this.trackedWikiRunWaits.has(run.id)) {
+        continue;
+      }
+      const ended = ENDED_RUN_PHASES.has(run.phase) || run.outcome !== undefined;
+      const activated = await this.wikiSync.activateQueuedRunSnapshot({
+        sessionId: state.sessionId,
+        runId: run.id,
+        ...(run.inputId !== undefined ? { inputId: run.inputId } : {}),
+        refreshBaseline: !ended,
+      });
+      if (!activated) continue;
+      this.spaceOwnedRunIds.add(run.id);
+      if (ended) {
+        await this.finalizeWikiRunSnapshots(state.sessionId, run.id, run.outcome);
+      } else {
+        this.startWikiRunOutcomeWait(state.client, state.sessionId, run.id);
+      }
+    }
   }
 
   private async waitForRunOutcome(
@@ -4546,26 +4677,7 @@ export class RuntimeHostAdapter {
         );
         if (run.sessionId !== sessionId)
           throw new Error('The Host answered with a Run of a different Session.');
-        const runUsage = run.outcome?.usage;
-        await this.wikiSync
-          .finishRunSnapshots(runId, {
-            ...(runUsage
-              ? {
-                  usage: {
-                    inputTokens: runUsage.inputTokens,
-                    outputTokens: runUsage.outputTokens,
-                    totalTokens: runUsage.totalTokens,
-                  },
-                }
-              : {}),
-            ...(run.outcome?.status ? { phase: run.outcome.status } : {}),
-          })
-          .catch((error: unknown) => {
-            console.warn(
-              `[wiki] failed to finalize run snapshot for ${runId}:`,
-              sanitizeDiagnosticError(error),
-            );
-          });
+        await this.finalizeWikiRunSnapshots(sessionId, runId, run.outcome);
         return hostRunResult(run);
       } catch (error: unknown) {
         if (closed.aborted) throw closed.reason;
@@ -4808,8 +4920,12 @@ export class RuntimeHostAdapter {
             : false;
         if (this.client !== state.client || this.observations.get(state.sessionId) !== state)
           return;
-        if (fact && (fact.state === 'dropped' || fact.state === 'withdrawn' || ended))
+        if (fact && (fact.state === 'dropped' || fact.state === 'withdrawn' || ended)) {
+          if (fact.state === 'dropped' || fact.state === 'withdrawn') {
+            this.wikiSync.cancelQueuedRunIntent(state.sessionId, inputId);
+          }
           this.releaseInputObservationDemand(state.sessionId, inputId);
+        }
       } catch (error) {
         if (this.client !== state.client || this.observations.get(state.sessionId) !== state)
           return;
@@ -4953,12 +5069,17 @@ export class RuntimeHostAdapter {
     if (observed?.client === client)
       this.markQueueRebindAttempt(observed, this.queueRebindKey(sessionId, inputId));
     let pendingSnapshot: PendingWikiRunSnapshot | null = null;
+    let syncedProjectRoot: string | undefined;
+    let syncedActiveProvider: string | undefined;
     if (!joins) {
       const synced = await this.applySessionPolicyAndWikis(client, sessionId);
+      syncedProjectRoot = synced.projectRoot;
+      syncedActiveProvider = synced.activeProvider;
       if (synced.projectRoot && synced.prepared) {
         pendingSnapshot = await this.wikiSync.beginRunSnapshots({
           sessionId,
           projectRoot: synced.projectRoot,
+          ...(synced.activeProvider !== undefined ? { activeProvider: synced.activeProvider } : {}),
           prepared: synced.prepared,
           inputId,
           promptSummary: input.text,
@@ -4980,13 +5101,25 @@ export class RuntimeHostAdapter {
       this.spaceOwnedRunIds.add(accepted.runId);
       if (pendingSnapshot) {
         this.wikiSync.attachRunSnapshot(accepted.runId, pendingSnapshot);
-        void this.waitForRunOutcome(client, sessionId, accepted.runId)
-          .catch(() => undefined)
-          .finally(() => this.wikiSync.discardRunSnapshot(accepted.runId!));
+        this.startWikiRunOutcomeWait(client, sessionId, accepted.runId);
       }
+    } else if (accepted.state === 'queued' && pendingSnapshot && syncedProjectRoot) {
+      this.wikiSync.enqueueQueuedRunIntent({
+        sessionId,
+        inputId: accepted.id,
+        requestId: inputId,
+        projectRoot: syncedProjectRoot,
+        ...(syncedActiveProvider !== undefined ? { activeProvider: syncedActiveProvider } : {}),
+        pending: pendingSnapshot,
+      });
     }
-    if (accepted.state === 'dropped' || accepted.state === 'withdrawn')
+    if (accepted.state === 'dropped' || accepted.state === 'withdrawn') {
+      this.wikiSync.cancelQueuedRunIntent(sessionId, inputId);
+      if (accepted.id !== inputId) {
+        this.wikiSync.cancelQueuedRunIntent(sessionId, accepted.id);
+      }
       this.releaseInputObservationDemand(sessionId, inputId);
+    }
     return {
       state: accepted.state,
       inputId: accepted.id,
@@ -5810,6 +5943,7 @@ export class RuntimeHostAdapter {
     readonly partner: boolean;
     readonly prepared?: PreparedWikiSessionMounts;
     readonly projectRoot?: string;
+    readonly activeProvider?: string;
   }> {
     const partner = await this.isPartnerSession(client, sessionId);
     const basePolicy = partner
@@ -5843,7 +5977,12 @@ export class RuntimeHostAdapter {
       ...(basePolicy !== undefined ? { basePolicy } : {}),
       kodaxHome: this.profileRoot,
     });
-    return { partner, prepared, projectRoot: context.projectRoot };
+    return {
+      partner,
+      prepared,
+      projectRoot: context.projectRoot,
+      ...(context.activeProvider !== undefined ? { activeProvider: context.activeProvider } : {}),
+    };
   }
 
   private async partnerInputPrompt(

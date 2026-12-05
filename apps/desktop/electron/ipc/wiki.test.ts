@@ -759,3 +759,28 @@ test('wiki.lint.deterministic, wiki.lint.semantic, wiki.lint.fix, and wiki.list 
     );
   });
 });
+
+test('wiki.changes.recorded push schema validates Q8/Q27 recorded changes and broadcast helper is wired', async () => {
+  const { broadcastWikiChangesRecorded } = await import('./wiki.js');
+  assert.equal(typeof broadcastWikiChangesRecorded, 'function');
+
+  const payload = pushChannels['wiki.changes.recorded'].payload.parse({
+    sessionId: 'sess-q8',
+    runId: 'run-q8',
+    changes: [
+      {
+        wikiId: 'team-wiki',
+        wikiName: 'Team Wiki',
+        changeId: '20261206T000000000Z-00001-abcdef',
+        operation: 'save',
+        summary: 'Save assistant reply to Team Wiki',
+        filesChanged: 2,
+        addedLines: 12,
+        removedLines: 1,
+        tokenUsage: { inputTokens: 250, outputTokens: 70, totalTokens: 320 },
+        createdAt: '2026-12-06T00:00:00.000Z',
+      },
+    ],
+  });
+  assert.equal(payload.changes[0]?.tokenUsage?.totalTokens, 320);
+});

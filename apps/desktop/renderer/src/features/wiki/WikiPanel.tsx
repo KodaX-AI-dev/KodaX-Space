@@ -1,10 +1,13 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent, type FormEvent } from 'react';
 import type {
   ProviderInfo,
+  WikiChangesRecordedT,
   WikiIngestEstimateT,
   WikiMaintenanceProgressT,
   WikiMountEvaluationT,
+  WikiOperationKindT,
   WikiProjectMountT,
+  WikiRecordedChangeItemT,
   WikiScopeT,
   WikiSourceUpdateItemT,
   WikiSummaryT,
@@ -22,12 +25,14 @@ import {
   Pencil,
   Plus,
   RefreshCw,
+  RotateCcw,
   Settings2,
   Shield,
   ShieldAlert,
   Stethoscope,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore.js';
 import { requestConfirm } from '../../store/confirmStore.js';
@@ -72,6 +77,51 @@ const SCOPE_LABEL_KEY: Record<WikiScopeT, MessageKey> = {
   external: 'wiki.scope.external',
 };
 
+const OPERATION_LABEL_KEY: Record<WikiOperationKindT, MessageKey> = {
+  ingest: 'wiki.kind.ingest',
+  save: 'wiki.kind.save',
+  lint: 'wiki.kind.lint',
+  organize: 'wiki.kind.organize',
+  undo: 'wiki.kind.undo',
+  migrate: 'wiki.kind.migrate',
+};
+
+export interface UndoRecordedWikiChangeDeps {
+  readonly invokeUndo: (
+    wikiId: string,
+    snapshotId: string,
+  ) => Promise<
+    | {
+        readonly ok: true;
+        readonly data: {
+          readonly restoredFiles: readonly string[];
+          readonly deletedFiles: readonly string[];
+        };
+      }
+    | { readonly ok: false; readonly error: { readonly message: string } }
+  >;
+  readonly confirm: (item: WikiRecordedChangeItemT) => Promise<boolean>;
+}
+
+export async function undoRecordedWikiChange(
+  item: WikiRecordedChangeItemT,
+  deps: UndoRecordedWikiChangeDeps,
+): Promise<
+  | { readonly status: 'cancelled' }
+  | { readonly status: 'undone'; readonly restored: number; readonly deleted: number }
+  | { readonly status: 'error'; readonly message: string }
+> {
+  const confirmed = await deps.confirm(item);
+  if (!confirmed) return { status: 'cancelled' };
+  const res = await deps.invokeUndo(item.wikiId, item.changeId);
+  if (!res.ok) return { status: 'error', message: res.error.message };
+  return {
+    status: 'undone',
+    restored: res.data.restoredFiles.length,
+    deleted: res.data.deletedFiles.length,
+  };
+}
+
 export interface WikiPanelProps {
   /** Optional initial state for SSR/unit tests without an Electron IPC bridge. */
   readonly initialWikis?: readonly WikiSummaryT[];
@@ -81,6 +131,7 @@ export interface WikiPanelProps {
     Record<string, readonly WikiSourceUpdateItemT[]>
   >;
   readonly initialMaintenanceProgress?: WikiMaintenanceProgressT | null;
+  readonly initialRecordedChanges?: WikiChangesRecordedT | null;
   readonly projectRootOverride?: string | null;
   readonly providersOverride?: readonly ProviderInfo[];
   readonly activeProviderOverride?: string | null;
@@ -92,6 +143,7 @@ export function WikiPanel({
   initialEvaluations,
   initialSourceUpdatesByWikiId,
   initialMaintenanceProgress = null,
+  initialRecordedChanges = null,
   projectRootOverride,
   providersOverride,
   activeProviderOverride,
@@ -130,6 +182,9 @@ export function WikiPanel({
   const [ingestSubmitting, setIngestSubmitting] = useState(false);
   const [maintenanceProgress, setMaintenanceProgress] =
     useState<WikiMaintenanceProgressT | null>(initialMaintenanceProgress);
+  const [recordedChanges, setRecordedChanges] =
+    useState<WikiChangesRecordedT | null>(initialRecordedChanges);
+  const [undoingRecordedId, setUndoingRecordedId] = useState<string | null>(null);
   const pendingNavigation = useWikiNavigationStore((s) => s.pendingRequest);
   const consumePendingNavigation = useWikiNavigationStore((s) => s.consumePendingRequest);
 
@@ -222,12 +277,20 @@ export function WikiPanel({
   useEffect(() => {
     const bridge = window.kodaxSpace;
     if (!bridge) return;
-    return bridge.on('wiki.maintenance.progress', (payload) => {
+    const unsubMaintenance = bridge.on('wiki.maintenance.progress', (payload) => {
       setMaintenanceProgress(payload);
       if (payload.phase === 'done' || payload.phase === 'cancelled' || payload.phase === 'failed') {
         void refresh();
       }
     });
+    const unsubRecorded = bridge.on('wiki.changes.recorded', (payload) => {
+      setRecordedChanges(payload);
+      void refresh();
+    });
+    return () => {
+      unsubMaintenance();
+      unsubRecorded();
+    };
   }, [refresh]);
 
   async function saveMounts(nextMounts: readonly WikiProjectMountT[], targetId: string): Promise<void> {
@@ -444,20 +507,87 @@ export function WikiPanel({
     await bridge.invoke('wiki.ingest.cancel', { jobId: maintenanceProgress.jobId });
   }
 
-  const maintenanceBanner = maintenanceProgress ? (
-    <WikiMaintenanceBanner
-      progress={maintenanceProgress}
-      onCancel={() => void handleCancelIngest()}
-      onOpenChanges={(wikiId) =>
-        setReaderTarget({
-          wikiId,
-          tab: 'changes',
-          requestId: Date.now(),
-        })
+  async function handleUndoRecordedChange(item: WikiRecordedChangeItemT): Promise<void> {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    setUndoingRecordedId(item.changeId);
+    setError(null);
+    try {
+      const outcome = await undoRecordedWikiChange(item, {
+        confirm: (target) =>
+          requestConfirm({
+            title: t('wiki.undoConfirmTitle'),
+            message: t('wiki.undoConfirmBody', { summary: target.summary }),
+            confirmLabel: t('wiki.undoConfirmAction'),
+            danger: true,
+          }),
+        invokeUndo: (wikiId, snapshotId) =>
+          bridge.invoke('wiki.snapshot.undo', { wikiId, snapshotId }),
+      });
+      if (outcome.status === 'error') {
+        setError(outcome.message);
+        return;
       }
-      onDismiss={() => setMaintenanceProgress(null)}
-    />
-  ) : null;
+      if (outcome.status === 'undone') {
+        pushToast(
+          t('wiki.undoSuccessToast', {
+            restored: outcome.restored,
+            deleted: outcome.deleted,
+          }),
+          'success',
+        );
+        setRecordedChanges((current) => {
+          if (!current) return null;
+          const remaining = current.changes.filter((entry) => entry.changeId !== item.changeId);
+          return remaining.length > 0 ? { ...current, changes: remaining } : null;
+        });
+        await refresh();
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setUndoingRecordedId(null);
+    }
+  }
+
+  const recordedChangesBanner =
+    recordedChanges && recordedChanges.changes.length > 0 ? (
+      <WikiRecordedChangesBanner
+        t={t}
+        event={recordedChanges}
+        undoingChangeId={undoingRecordedId}
+        onViewChanges={(wikiId) =>
+          setReaderTarget({
+            wikiId,
+            tab: 'changes',
+            requestId: Date.now(),
+          })
+        }
+        onUndo={(item) => void handleUndoRecordedChange(item)}
+        onDismiss={() => setRecordedChanges(null)}
+      />
+    ) : null;
+
+  const maintenanceBanner =
+    maintenanceProgress || recordedChangesBanner ? (
+      <>
+        {maintenanceProgress && (
+          <WikiMaintenanceBanner
+            progress={maintenanceProgress}
+            onCancel={() => void handleCancelIngest()}
+            onOpenChanges={(wikiId) =>
+              setReaderTarget({
+                wikiId,
+                tab: 'changes',
+                requestId: Date.now(),
+              })
+            }
+            onDismiss={() => setMaintenanceProgress(null)}
+          />
+        )}
+        {recordedChangesBanner}
+      </>
+    ) : null;
 
   const isMaintenanceRunning =
     maintenanceProgress !== null &&
@@ -665,6 +795,111 @@ export function WikiPanel({
         )}
       </div>
       {ingestModal}
+    </div>
+  );
+}
+
+function WikiRecordedChangesBanner({
+  t,
+  event,
+  undoingChangeId,
+  onViewChanges,
+  onUndo,
+  onDismiss,
+}: {
+  readonly t: Translate;
+  readonly event: WikiChangesRecordedT;
+  readonly undoingChangeId: string | null;
+  readonly onViewChanges: (wikiId: string) => void;
+  readonly onUndo: (item: WikiRecordedChangeItemT) => void;
+  readonly onDismiss: () => void;
+}): JSX.Element {
+  return (
+    <div
+      data-testid="wiki-changes-recorded-banner"
+      className="flex-shrink-0 border-b border-accent-border/40 bg-accent-soft/40 px-3 py-2 text-[11px] text-fg-primary space-y-1.5"
+    >
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex items-center gap-1.5 font-medium text-accent-ink">
+          <FileDiff className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+          <span>{t('wiki.recordedBannerTitle')}</span>
+        </div>
+        <button
+          type="button"
+          data-testid="wiki-recorded-dismiss"
+          onClick={onDismiss}
+          title={t('wiki.recordedDismiss')}
+          aria-label={t('wiki.recordedDismiss')}
+          className="inline-flex h-5 w-5 items-center justify-center rounded text-fg-muted hover:bg-hover-bg hover:text-fg-primary"
+        >
+          <X className="h-3 w-3" strokeWidth={1.75} aria-hidden />
+        </button>
+      </div>
+
+      {event.changes.map((item) => {
+        const isUndoing = undoingChangeId === item.changeId;
+        const usage = item.tokenUsage;
+        return (
+          <div
+            key={`${item.wikiId}:${item.changeId}`}
+            data-testid={`wiki-recorded-item-${item.changeId}`}
+            className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border-default bg-surface/90 px-2.5 py-1.5"
+          >
+            <div className="min-w-0 flex-1 space-y-0.5">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] font-medium text-fg-secondary">
+                  {t(OPERATION_LABEL_KEY[item.operation])}
+                </span>
+                <span className="font-medium text-fg-primary">{item.wikiName}</span>
+                <span className="truncate text-fg-secondary">{item.summary}</span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 text-[10px] text-fg-muted">
+                <span>{t('wiki.changesFilesCount', { count: item.filesChanged })}</span>
+                {item.addedLines !== undefined && (
+                  <span className="font-mono text-ok">+{item.addedLines}</span>
+                )}
+                {item.removedLines !== undefined && (
+                  <span className="font-mono text-danger">-{item.removedLines}</span>
+                )}
+                {usage?.totalTokens !== undefined && (
+                  <span>
+                    {t('wiki.changesUsage', {
+                      total: usage.totalTokens,
+                      input: usage.inputTokens ?? 0,
+                      output: usage.outputTokens ?? 0,
+                    })}
+                  </span>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                data-testid={`wiki-recorded-view-${item.changeId}`}
+                onClick={() => onViewChanges(item.wikiId)}
+                className="inline-flex h-6 items-center gap-1 rounded border border-border-default bg-surface-2 px-2 text-[10px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary"
+              >
+                {t('wiki.recordedViewChanges')}
+              </button>
+              <button
+                type="button"
+                data-testid={`wiki-recorded-undo-${item.changeId}`}
+                disabled={isUndoing}
+                onClick={() => onUndo(item)}
+                className="inline-flex h-6 items-center gap-1 rounded border border-border-default bg-surface px-2 text-[10px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-50"
+              >
+                {isUndoing ? (
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden />
+                ) : (
+                  <RotateCcw className="h-3 w-3" strokeWidth={1.75} aria-hidden />
+                )}
+                <span>{isUndoing ? t('wiki.undoing') : t('wiki.undoButton')}</span>
+              </button>
+            </div>
+          </div>
+        );
+      })}
     </div>
   );
 }

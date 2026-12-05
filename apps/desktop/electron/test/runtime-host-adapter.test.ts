@@ -11430,3 +11430,179 @@ test('v2 workflow.start attaches HostLeaseBook leases, handles workflow_declined
     await adapter.close();
   }
 });
+
+test('queued after-turn Q8 wiki save run captures baseline on run start, emits wiki.changes.recorded with usage, and supports one-click undo', async () => {
+  const { promises: fs } = await import('node:fs');
+  const os = await import('node:os');
+  const { WikiRegistryStore } = await import('../wiki/registry-store.js');
+  const { WikiSessionSyncCoordinator } = await import('../wiki/session-sync.js');
+  const { undoWikiSnapshot } = await import('../wiki/snapshots.js');
+
+  const scratch = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-rha-wiki-queue-'));
+  const kodaxHome = path.join(scratch, '.kodax');
+  const projectRoot = path.join(scratch, 'workspace');
+  await fs.mkdir(projectRoot, { recursive: true });
+
+  const store = new WikiRegistryStore({
+    filePath: path.join(kodaxHome, 'space', 'wikis.json'),
+    kodaxHome,
+    wikisBaseDir: path.join(kodaxHome, 'wikis'),
+  });
+  const created = await store.createWiki({
+    name: 'Team Wiki',
+    description: 'Architecture decisions',
+    template: 'project',
+    scope: 'user',
+  });
+  await store.setProjectMounts(projectRoot, [{ wikiId: created.wiki.id, readOnly: false }]);
+  const wikiSync = new WikiSessionSyncCoordinator({ store, kodaxHome });
+
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_wiki_queue');
+  fake.publishView('s_wiki_queue', {
+    session: { id: 's_wiki_queue', title: 'Wiki Queue Session', workspaceRoot: projectRoot },
+  });
+
+  const pushedWikiChanges: Array<import('@kodax-space/space-ipc-schema').WikiChangesRecordedT> = [];
+  let resolveRunWait: ((run: Record<string, unknown>) => void) | undefined;
+  let queuedInputId = '';
+
+  answerHost(fake.runtime, {
+    'session.get': async () => ({
+      session: { id: 's_wiki_queue', workspaceRoot: projectRoot },
+    }),
+    'session.settings.get': async () => ({
+      settings: { provider: 'anthropic' },
+      revision: '1',
+      workModeLocked: false,
+    }),
+    'session.settings.update': async () => ({
+      settings: { provider: 'anthropic' },
+      revision: '2',
+      workModeLocked: false,
+    }),
+    'session.policy.update': async () => ({}),
+    'input.submit': async (params) => {
+      queuedInputId = String(params.requestId ?? 'inp-queued-q8');
+      return {
+        input: {
+          id: queuedInputId,
+          sessionId: 's_wiki_queue',
+          state: 'queued',
+        },
+      };
+    },
+    'run.get': async (params) => ({
+      run: {
+        id: String(params.runId),
+        sessionId: 's_wiki_queue',
+        inputId: queuedInputId,
+        phase: 'running',
+        provider: 'anthropic',
+      },
+    }),
+    'run.wait': async (params) =>
+      new Promise<{ run: Record<string, unknown> }>((resolve) => {
+        resolveRunWait = (run) => resolve({ run });
+        assert.equal(params.runId, 'run_queued_q8');
+      }),
+  });
+
+  const { wikiChangesRecordedSchema } = await import('@kodax-space/space-ipc-schema');
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: kodaxHome,
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    wikiSessionSync: wikiSync,
+    push: (channel, payload) => {
+      if (channel === 'wiki.changes.recorded') {
+        pushedWikiChanges.push(wikiChangesRecordedSchema.parse(payload));
+      }
+    },
+  });
+
+  try {
+    await adapter.initialize();
+    await adapter.readSessionLiveSnapshot('s_wiki_queue');
+
+    // Simulate Q8 saveFromMessage intent + after-turn submission while another turn is active
+    wikiSync.markPendingSaveIntent('s_wiki_queue', {
+      inputId: 'op-save-q8',
+      wikiId: created.wiki.id,
+      wikiName: created.wiki.name,
+      summary: 'Save assistant reply to Team Wiki',
+    });
+
+    const submitted = await adapter.submitInput({
+      sessionId: 's_wiki_queue',
+      afterRunId: 'run_prev_1',
+      inputId: 'op-save-q8',
+      input: [{ type: 'text', text: 'Save verified caching strategy to Team Wiki' }],
+      delivery: 'after_turn',
+    });
+    assert.equal(submitted.accepted, true);
+    assert.equal(submitted.inputId, 'op-save-q8');
+    assert.equal(submitted.runId, undefined);
+    assert.equal(wikiSync.hasQueuedRunIntents('s_wiki_queue'), true);
+
+    // Earlier turn writes a file BEFORE the queued run starts -> must NOT be attributed to the queued run
+    const priorPage = path.join(created.wiki.rootDir, 'wiki', 'PriorTurn.md');
+    await fs.writeFile(priorPage, '# Prior Turn\n', 'utf8');
+
+    // Queued input now starts as run_queued_q8
+    fake.publishView('s_wiki_queue', {
+      runs: [{ runId: 'run_queued_q8', provider: 'anthropic', phase: 'running' }],
+    });
+    await adapter.readSessionLiveSnapshot('s_wiki_queue');
+    assert.equal(wikiSync.hasQueuedRunIntents('s_wiki_queue'), false);
+    assert.equal(wikiSync.hasActiveRunSnapshot('run_queued_q8'), true);
+    assert.ok(resolveRunWait, 'queued run activation must begin waiting for run outcome');
+
+    // Queued Q8 run writes a new wiki page and settles with actual token usage
+    const savedPage = path.join(created.wiki.rootDir, 'wiki', 'Caching.md');
+    await fs.writeFile(savedPage, '# Caching\n\nTTL = 300s.\n', 'utf8');
+    resolveRunWait!({
+      id: 'run_queued_q8',
+      sessionId: 's_wiki_queue',
+      inputId: queuedInputId,
+      phase: 'completed',
+      provider: 'anthropic',
+      outcome: {
+        status: 'completed',
+        effects: 'known',
+        code: 'ok',
+        usage: { inputTokens: 310, outputTokens: 90, totalTokens: 400 },
+      },
+    });
+
+    // Wait briefly for async finalizeWikiRunSnapshots + push
+    for (let i = 0; i < 40 && pushedWikiChanges.length === 0; i += 1) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    assert.equal(pushedWikiChanges.length, 1);
+    const event = pushedWikiChanges[0]!;
+    assert.equal(event.sessionId, 's_wiki_queue');
+    assert.equal(event.runId, 'run_queued_q8');
+    assert.equal(event.changes.length, 1);
+    const change = event.changes[0]!;
+    assert.equal(change.wikiId, created.wiki.id);
+    assert.equal(change.wikiName, 'Team Wiki');
+    assert.equal(change.operation, 'save');
+    assert.equal(change.summary, 'Save assistant reply to Team Wiki');
+    assert.equal(change.filesChanged, 1);
+    assert.deepEqual(change.tokenUsage, {
+      inputTokens: 310,
+      outputTokens: 90,
+      totalTokens: 400,
+    });
+
+    // One-click undo reverts ONLY Caching.md while preserving PriorTurn.md
+    await undoWikiSnapshot(created.wiki.rootDir, change.changeId);
+    await assert.rejects(() => fs.stat(savedPage));
+    assert.equal(await fs.readFile(priorPage, 'utf8'), '# Prior Turn\n');
+  } finally {
+    await adapter.close();
+    await fs.rm(scratch, { recursive: true, force: true });
+  }
+});

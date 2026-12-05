@@ -363,6 +363,9 @@ export const wikiSnapshotMetaSchema = z.object({
   usage: wikiTokenUsageSchema.optional(),
   sources: z.array(z.string().min(1).max(2048)).max(500).optional(),
   hasBaselineManifest: z.boolean(),
+  manifestExistedInBaseline: z.boolean().optional(),
+  addedRawPaths: z.array(z.string().min(1).max(2048)).max(5000).optional(),
+  addedExtractedPaths: z.array(z.string().min(1).max(2048)).max(5000).optional(),
   undoneAt: z.string().min(1).max(64).optional(),
 });
 export type WikiSnapshotMetaT = z.infer<typeof wikiSnapshotMetaSchema>;
@@ -753,6 +756,36 @@ export const wikiMaintenanceProgressChannel = {
   payload: wikiMaintenanceProgressSchema,
 } as const;
 
+export const wikiRecordedChangeItemSchema = z.object({
+  wikiId: wikiIdSchema,
+  wikiName: z.string().min(1).max(256),
+  changeId: wikiSnapshotIdSchema,
+  operation: wikiOperationKindSchema,
+  summary: z.string().max(1024),
+  filesChanged: z.number().int().nonnegative(),
+  addedLines: z.number().int().nonnegative().optional(),
+  removedLines: z.number().int().nonnegative().optional(),
+  rawModified: z.boolean().optional(),
+  schemaModified: z.boolean().optional(),
+  tokenUsage: wikiTokenUsageSchema.optional(),
+  createdAt: z.string().min(1).max(64),
+});
+export type WikiRecordedChangeItemT = z.infer<typeof wikiRecordedChangeItemSchema>;
+
+export const wikiChangesRecordedSchema = z.object({
+  sessionId: z.string().min(1).max(128),
+  runId: z.string().min(1).max(128),
+  changes: z.array(wikiRecordedChangeItemSchema).min(1).max(64),
+});
+export type WikiChangesRecordedT = z.infer<typeof wikiChangesRecordedSchema>;
+
+// ---- wiki.changes.recorded (push) ----
+export const wikiChangesRecordedChannel = {
+  name: 'wiki.changes.recorded',
+  direction: 'push',
+  payload: wikiChangesRecordedSchema,
+} as const;
+
 export const wikiInvokeChannels = {
   [wikiListChannel.name]: wikiListChannel,
   [wikiCreateChannel.name]: wikiCreateChannel,
@@ -781,4 +814,5 @@ export const wikiInvokeChannels = {
 
 export const wikiPushChannels = {
   [wikiMaintenanceProgressChannel.name]: wikiMaintenanceProgressChannel,
+  [wikiChangesRecordedChannel.name]: wikiChangesRecordedChannel,
 } as const;

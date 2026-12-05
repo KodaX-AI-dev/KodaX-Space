@@ -157,3 +157,116 @@ test('snapshot retention rolls old snapshots and keeps only the latest 20', asyn
   const diskDirs = await fs.readdir(path.join(wikiDir, '.wiki', 'snapshots'));
   assert.equal(diskDirs.length, 20);
 });
+
+test('snapshot captures and undoes root/subdir markdown pages in external Obsidian vaults without wiki/ dir', async () => {
+  const vaultDir = path.join(scratch, 'obsidian-vault');
+  await fs.mkdir(path.join(vaultDir, 'Notes'), { recursive: true });
+  await fs.mkdir(path.join(vaultDir, '.obsidian'), { recursive: true });
+  await fs.mkdir(path.join(vaultDir, '.hidden'), { recursive: true });
+
+  const rootNotePath = path.join(vaultDir, 'RootNote.md');
+  const alphaPath = path.join(vaultDir, 'Notes', 'alpha.md');
+  const originalRoot = Buffer.from('# Root Note\nOriginal line\n', 'utf8');
+  const originalAlpha = Buffer.from('# Alpha\nKeep me\n', 'utf8');
+  await fs.writeFile(rootNotePath, originalRoot);
+  await fs.writeFile(alphaPath, originalAlpha);
+  await fs.writeFile(path.join(vaultDir, '.obsidian', 'workspace.md'), '# Ignored\n');
+  await fs.writeFile(path.join(vaultDir, '.hidden', 'secret.md'), '# Hidden\n');
+
+  const handle = await beginWikiSnapshot(vaultDir);
+
+  await fs.writeFile(rootNotePath, '# Root Note\nEdited line\n');
+  await fs.unlink(alphaPath);
+  await fs.writeFile(path.join(vaultDir, 'Notes', 'added.md'), '# Added Note\n');
+  await fs.writeFile(path.join(vaultDir, '.obsidian', 'workspace.md'), '# Changed Ignored\n');
+  await fs.writeFile(path.join(vaultDir, '.hidden', 'secret.md'), '# Changed Hidden\n');
+
+  const result = await finishWikiSnapshot(vaultDir, handle, {
+    kind: 'save',
+    summary: 'Edited Obsidian vault notes',
+  });
+
+  const changedPaths = result.changes.map((c) => `${c.status}:${c.relPath}`).sort();
+  assert.deepEqual(changedPaths, [
+    'added:Notes/added.md',
+    'deleted:Notes/alpha.md',
+    'modified:RootNote.md',
+  ]);
+
+  await undoWikiSnapshot(vaultDir, result.snapshotId);
+  assert.deepEqual(await fs.readFile(rootNotePath), originalRoot);
+  assert.deepEqual(await fs.readFile(alphaPath), originalAlpha);
+  await assert.rejects(() => fs.stat(path.join(vaultDir, 'Notes', 'added.md')));
+});
+
+test('snapshot tracks added raw/, .wiki/extracted/, and manifest.json without copying binary raw into snapshot baseline, and undoes all cleanly', async () => {
+  const preExistingRaw = path.join(wikiDir, 'raw', 'preexisting.pdf');
+  const preExistingBytes = Buffer.from('%PDF-1.7 pre-existing large payload');
+  await fs.writeFile(preExistingRaw, preExistingBytes);
+  await registerRawSource(wikiDir, 'raw/preexisting.pdf', { origin: 'manual' });
+
+  const handle = await beginWikiSnapshot(wikiDir);
+
+  // Simulate UI ingest staging + wiki edit
+  const addedRaw = path.join(wikiDir, 'raw', 'added.pdf');
+  const extractedPath = path.join(wikiDir, '.wiki', 'extracted', 'added-1234.md');
+  const wikiPagePath = path.join(wikiDir, 'wiki', 'Added.md');
+  await fs.writeFile(addedRaw, Buffer.from('%PDF-1.7 newly ingested'));
+  await fs.mkdir(path.dirname(extractedPath), { recursive: true });
+  await fs.writeFile(extractedPath, '[SOURCE: added.pdf | part 1 of 1]\n\nextracted text\n');
+  await registerRawSource(wikiDir, 'raw/added.pdf', {
+    origin: '/tmp/added.pdf',
+    extractedPaths: ['.wiki/extracted/added-1234.md'],
+  });
+  await fs.writeFile(wikiPagePath, '# Added\n\nSummary.\n');
+
+  const result = await finishWikiSnapshot(wikiDir, handle, {
+    kind: 'ingest',
+    summary: 'Ingest added.pdf',
+    sources: ['raw/added.pdf'],
+  });
+
+  // Neither unmodified preexisting.pdf nor newly added.pdf should be copied into snapshot baseline/
+  const snapBaselineDir = path.join(wikiDir, '.wiki', 'snapshots', result.snapshotId, 'baseline');
+  await assert.rejects(() => fs.stat(path.join(snapBaselineDir, 'raw', 'preexisting.pdf')));
+  await assert.rejects(() => fs.stat(path.join(snapBaselineDir, 'raw', 'added.pdf')));
+
+  const listed = await listWikiSnapshots(wikiDir);
+  assert.deepEqual(listed[0]?.addedRawPaths, ['raw/added.pdf']);
+  assert.deepEqual(listed[0]?.addedExtractedPaths, ['.wiki/extracted/added-1234.md']);
+  assert.equal(listed[0]?.hasBaselineManifest, true);
+
+  // Undo removes added raw/, .wiki/extracted/, wiki page, and restores manifest while preserving preexisting.pdf
+  const undo = await undoWikiSnapshot(wikiDir, result.snapshotId);
+  assert.ok(undo.deletedFiles.includes('raw/added.pdf'));
+  assert.ok(undo.deletedFiles.includes('.wiki/extracted/added-1234.md'));
+  assert.ok(undo.deletedFiles.includes('wiki/Added.md'));
+  await assert.rejects(() => fs.stat(addedRaw));
+  await assert.rejects(() => fs.stat(extractedPath));
+  await assert.rejects(() => fs.stat(wikiPagePath));
+  assert.deepEqual(await fs.readFile(preExistingRaw), preExistingBytes);
+
+  const manifestAfterUndo = await readWikiManifest(wikiDir);
+  assert.deepEqual(
+    manifestAfterUndo.sources.map((s) => s.relPath),
+    ['raw/preexisting.pdf'],
+  );
+});
+
+test('snapshot deletes .wiki/manifest.json on undo when manifest did not exist in baseline', async () => {
+  const bareVault = path.join(scratch, 'bare-vault');
+  await fs.mkdir(path.join(bareVault, 'raw'), { recursive: true });
+  const manifestPath = path.join(bareVault, '.wiki', 'manifest.json');
+
+  const handle = await beginWikiSnapshot(bareVault);
+  await fs.writeFile(path.join(bareVault, 'raw', 'first.md'), '# First\n');
+  await registerRawSource(bareVault, 'raw/first.md', { origin: 'manual' });
+  const result = await finishWikiSnapshot(bareVault, handle, {
+    kind: 'ingest',
+    summary: 'First ingest into bare vault',
+  });
+
+  await undoWikiSnapshot(bareVault, result.snapshotId);
+  await assert.rejects(() => fs.stat(path.join(bareVault, 'raw', 'first.md')));
+  await assert.rejects(() => fs.stat(manifestPath));
+});

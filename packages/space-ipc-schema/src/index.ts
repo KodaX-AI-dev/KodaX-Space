@@ -802,6 +802,9 @@ export {
   wikiLintSemanticChannel,
   wikiLintFixChannel,
   wikiMaintenanceProgressChannel,
+  wikiRecordedChangeItemSchema,
+  wikiChangesRecordedSchema,
+  wikiChangesRecordedChannel,
   wikiInvokeChannels,
   wikiPushChannels,
   type WikiTemplateIdT,
@@ -839,6 +842,8 @@ export {
   type WikiLintFixResultT,
   type WikiMaintenancePhaseT,
   type WikiMaintenanceProgressT,
+  type WikiRecordedChangeItemT,
+  type WikiChangesRecordedT,
 } from './channels/wiki.js';
 
 export {

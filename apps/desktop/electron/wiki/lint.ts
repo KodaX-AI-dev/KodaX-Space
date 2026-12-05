@@ -1,10 +1,13 @@
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
+  WIKI_ROOT_META_FILES,
   checkReservedAgentHomePaths,
+  parseFrontmatterAliases,
   pathExists,
   resolveSafeWikiPath,
   walkFiles,
+  walkWikiMarkdownFiles,
 } from './fs-utils.js';
 import { readWikiManifest, scanRawChanges } from './manifest.js';
 import type { LintWikiOptions, LintWikiResult, WikiLintIssue } from './types.js';
@@ -26,31 +29,6 @@ interface PageIndex {
 
 function stripCode(markdown: string): string {
   return markdown.replace(FENCED_CODE_RE, '\n').replace(INLINE_CODE_RE, '');
-}
-
-function parseFrontmatterAliases(markdown: string): string[] {
-  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  if (!match) return [];
-  const block = match[1] ?? '';
-  const aliases: string[] = [];
-
-  const inlineMatch = block.match(/^aliases:\s*\[([^\]]*)\]/m);
-  if (inlineMatch) {
-    for (const part of (inlineMatch[1] ?? '').split(',')) {
-      const cleaned = part.trim().replace(/^["']|["']$/g, '').trim();
-      if (cleaned) aliases.push(cleaned);
-    }
-    return aliases;
-  }
-
-  const listMatch = block.match(/^aliases:\s*\r?\n((?:[ \t]+-[ \t]+.+\r?\n?)+)/m);
-  if (listMatch) {
-    for (const line of (listMatch[1] ?? '').split(/\r?\n/)) {
-      const item = line.replace(/^[ \t]+-[ \t]+/, '').trim().replace(/^["']|["']$/g, '').trim();
-      if (item) aliases.push(item);
-    }
-  }
-  return aliases;
 }
 
 function addMulti(map: Map<string, string[]>, key: string, value: string): void {
@@ -131,7 +109,12 @@ function isPathLink(target: string): boolean {
 
 function isFrontierPage(relPath: string): boolean {
   const lower = relPath.toLowerCase();
-  return lower === 'wiki/open_questions.md' || lower.startsWith('wiki/open_questions/');
+  return (
+    lower === 'wiki/open_questions.md' ||
+    lower.startsWith('wiki/open_questions/') ||
+    lower === 'open_questions.md' ||
+    lower.startsWith('open_questions/')
+  );
 }
 
 function resolveWikilinkTarget(target: string, pageIndex: PageIndex): string | 'root' | null {
@@ -276,15 +259,23 @@ function collectIndexedPages(
     const resolved = resolveMarkdownRelLink('index.md', href, pageIndex);
     if (resolved) {
       indexedPages.add(resolved);
-    } else if (href.replace(/^\.\//, '').startsWith('wiki/')) {
-      issues.push({
-        code: 'index_drift',
-        severity: 'error',
-        relPath: 'index.md',
-        target: href,
-        detail: 'indexed_missing',
-        message: `index.md links to "${href}", which does not exist in wiki/.`,
-      });
+    } else {
+      const cleanedHref = href.replace(/^\.\//, '');
+      const lowerHref = cleanedHref.toLowerCase();
+      if (
+        !lowerHref.startsWith('raw/') &&
+        !lowerHref.startsWith('.wiki/') &&
+        !WIKI_ROOT_META_FILES.has(lowerHref)
+      ) {
+        issues.push({
+          code: 'index_drift',
+          severity: 'error',
+          relPath: 'index.md',
+          target: href,
+          detail: 'indexed_missing',
+          message: `index.md links to "${href}", which does not exist in wiki.`,
+        });
+      }
     }
   }
   return indexedPages;
@@ -389,12 +380,7 @@ export async function lintWiki(
   options?: LintWikiOptions,
 ): Promise<LintWikiResult> {
   const resolvedRoot = path.resolve(rootDir);
-  const wikiSubFiles = await walkFiles(path.join(resolvedRoot, 'wiki'), {
-    excludeDirs: new Set(),
-  });
-  const mdPages = wikiSubFiles
-    .filter((file) => file.toLowerCase().endsWith('.md'))
-    .map((file) => `wiki/${file}`);
+  const mdPages = await walkWikiMarkdownFiles(resolvedRoot, { excludeRootMeta: true });
 
   const pageContents = new Map<string, string>();
   for (const relPath of mdPages) {

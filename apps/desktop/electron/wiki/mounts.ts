@@ -1,8 +1,8 @@
-import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import {
   WIKI_EXTRACTED_REL,
   checkReservedAgentHomePaths,
+  isDirectory,
   isSameOrAncestorPath,
   normalizePathForCompare,
 } from './fs-utils.js';
@@ -32,13 +32,22 @@ interface ResolvedCandidate {
   readonly template: WikiTemplateId;
 }
 
+interface MountResolutionState {
+  readonly workspaceRoot: string | undefined;
+  readonly writableRoots: string[];
+  readonly readOnlyRoots: string[];
+  readonly activeByKey: Map<string, PreparedWikiMount>;
+  readonly skipped: SkippedWikiMount[];
+  readonly warnings: WikiMountWarning[];
+}
+
 function toOneLineDescription(text: string): string {
   const collapsed = text.replace(/\s+/g, ' ').trim();
   if (collapsed.length <= MAX_DESCRIPTION_CHARS) return collapsed;
   return `${collapsed.slice(0, MAX_DESCRIPTION_CHARS - 1)}…`;
 }
 
-function isProviderAllowed(
+export function isProviderAllowed(
   allowedProviders: readonly string[] | undefined,
   activeProvider: string | undefined,
 ): boolean {
@@ -46,15 +55,6 @@ function isProviderAllowed(
   if (!activeProvider || !activeProvider.trim()) return false;
   const active = activeProvider.trim().toLowerCase();
   return allowedProviders.some((p) => p.trim().toLowerCase() === active);
-}
-
-async function isDirectory(targetPath: string): Promise<boolean> {
-  try {
-    return (await fs.stat(targetPath)).isDirectory();
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
-    throw error;
-  }
 }
 
 async function resolvePolicyForMount(
@@ -84,8 +84,7 @@ async function resolvePolicyForMount(
 async function resolveCandidates(
   mounts: readonly WikiMountSpec[],
   activeProvider: string | undefined,
-  skipped: SkippedWikiMount[],
-  warnings: WikiMountWarning[],
+  state: MountResolutionState,
 ): Promise<ResolvedCandidate[]> {
   const seenRoots = new Set<string>();
   const candidates: ResolvedCandidate[] = [];
@@ -95,14 +94,14 @@ async function resolveCandidates(
     const compareKey = normalizePathForCompare(resolvedRoot);
     if (seenRoots.has(compareKey)) {
       const msg = `Duplicate mount root "${resolvedRoot}" skipped.`;
-      skipped.push({ wikiId: mount.wikiId, rootDir: resolvedRoot, reason: 'duplicate_root', message: msg });
-      warnings.push({ wikiId: mount.wikiId, rootDir: resolvedRoot, code: 'duplicate_root', message: msg });
+      state.skipped.push({ wikiId: mount.wikiId, rootDir: resolvedRoot, reason: 'duplicate_root', message: msg });
+      state.warnings.push({ wikiId: mount.wikiId, rootDir: resolvedRoot, code: 'duplicate_root', message: msg });
       continue;
     }
     seenRoots.add(compareKey);
 
     if (!(await isDirectory(resolvedRoot))) {
-      skipped.push({
+      state.skipped.push({
         wikiId: mount.wikiId,
         rootDir: resolvedRoot,
         reason: 'missing_root',
@@ -111,10 +110,10 @@ async function resolveCandidates(
       continue;
     }
 
-    const policy = await resolvePolicyForMount(mount, resolvedRoot, warnings);
+    const policy = await resolvePolicyForMount(mount, resolvedRoot, state.warnings);
     if (!isProviderAllowed(policy.allowedProviders, activeProvider)) {
       const allowed = (policy.allowedProviders ?? []).join(', ');
-      skipped.push({
+      state.skipped.push({
         wikiId: mount.wikiId,
         rootDir: resolvedRoot,
         reason: 'provider_not_allowed',
@@ -158,34 +157,33 @@ function makePreparedMount(
 function tryAcceptReadOnly(
   candidate: ResolvedCandidate,
   degradedToReadOnly: boolean,
-  workspaceRoot: string | undefined,
-  readOnlyRoots: string[],
-  activeMounts: PreparedWikiMount[],
-  skipped: SkippedWikiMount[],
-  warnings: WikiMountWarning[],
+  state: MountResolutionState,
 ): void {
-  if (workspaceRoot && isSameOrAncestorPath(candidate.rootDir, workspaceRoot)) {
-    const msg = `Read-only wiki "${candidate.name}" (${candidate.rootDir}) equals or encloses workspaceRoot (${workspaceRoot}); rejected to prevent Windows ACL sandbox conflict.`;
-    skipped.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, reason: 'workspace_conflict', message: msg });
-    warnings.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, code: 'workspace_conflict', message: msg });
+  if (state.workspaceRoot && isSameOrAncestorPath(candidate.rootDir, state.workspaceRoot)) {
+    const msg = `Read-only wiki "${candidate.name}" (${candidate.rootDir}) equals or encloses workspaceRoot (${state.workspaceRoot}); rejected to prevent Windows ACL sandbox conflict.`;
+    state.skipped.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, reason: 'workspace_conflict', message: msg });
+    state.warnings.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, code: 'workspace_conflict', message: msg });
     return;
   }
-  if (readOnlyRoots.length >= MAX_READ_ONLY_ROOTS) {
+  if (state.readOnlyRoots.length >= MAX_READ_ONLY_ROOTS) {
     const msg = `Read-only wiki "${candidate.name}" exceeds the ${MAX_READ_ONLY_ROOTS} readOnlyRoots limit and was skipped.`;
-    skipped.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, reason: 'read_only_limit_exceeded', message: msg });
-    warnings.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, code: 'read_only_limit_exceeded', message: msg });
+    state.skipped.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, reason: 'read_only_limit_exceeded', message: msg });
+    state.warnings.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, code: 'read_only_limit_exceeded', message: msg });
     return;
   }
   if (degradedToReadOnly) {
-    warnings.push({
+    state.warnings.push({
       wikiId: candidate.wikiId,
       rootDir: candidate.rootDir,
       code: 'writable_limit_degraded',
       message: `Writable wiki "${candidate.name}" exceeded the ${MAX_WRITABLE_ROOTS} writableRoots limit and was degraded to read-only.`,
     });
   }
-  readOnlyRoots.push(candidate.rootDir);
-  activeMounts.push(makePreparedMount(candidate, true, degradedToReadOnly));
+  state.readOnlyRoots.push(candidate.rootDir);
+  state.activeByKey.set(
+    normalizePathForCompare(candidate.rootDir),
+    makePreparedMount(candidate, true, degradedToReadOnly),
+  );
 }
 
 function buildPromptSection(activeMounts: readonly PreparedWikiMount[]): string {
@@ -208,15 +206,13 @@ function buildPromptSection(activeMounts: readonly PreparedWikiMount[]): string 
 
 function addMaintenanceRawProtections(
   activeMounts: readonly PreparedWikiMount[],
-  workspaceRoot: string | undefined,
-  readOnlyRoots: string[],
-  warnings: WikiMountWarning[],
+  state: MountResolutionState,
 ): void {
   for (const mount of activeMounts) {
     if (mount.readOnly) continue;
     const rawDir = path.join(mount.rootDir, 'raw');
-    if (workspaceRoot && isSameOrAncestorPath(rawDir, workspaceRoot)) {
-      warnings.push({
+    if (state.workspaceRoot && isSameOrAncestorPath(rawDir, state.workspaceRoot)) {
+      state.warnings.push({
         wikiId: mount.wikiId,
         rootDir: rawDir,
         code: 'workspace_conflict',
@@ -224,8 +220,8 @@ function addMaintenanceRawProtections(
       });
       continue;
     }
-    if (readOnlyRoots.length >= MAX_READ_ONLY_ROOTS) {
-      warnings.push({
+    if (state.readOnlyRoots.length >= MAX_READ_ONLY_ROOTS) {
+      state.warnings.push({
         wikiId: mount.wikiId,
         rootDir: rawDir,
         code: 'read_only_limit_exceeded',
@@ -233,7 +229,7 @@ function addMaintenanceRawProtections(
       });
       continue;
     }
-    readOnlyRoots.push(rawDir);
+    state.readOnlyRoots.push(rawDir);
   }
 }
 
@@ -258,42 +254,36 @@ async function collectReservedMountWarnings(
 
 function assignWritableCandidates(
   candidates: readonly ResolvedCandidate[],
-  workspaceRoot: string | undefined,
-  writableRoots: string[],
-  readOnlyRoots: string[],
-  activeByKey: Map<string, PreparedWikiMount>,
-  skipped: SkippedWikiMount[],
-  warnings: WikiMountWarning[],
+  state: MountResolutionState,
 ): void {
   for (const candidate of candidates) {
     if (candidate.requestedReadOnly) continue;
-    const conflictingRo = readOnlyRoots.find((ro) => isSameOrAncestorPath(ro, candidate.rootDir));
+    const conflictingRo = state.readOnlyRoots.find((ro) => isSameOrAncestorPath(ro, candidate.rootDir));
     if (conflictingRo) {
       const msg = `Writable wiki "${candidate.name}" (${candidate.rootDir}) is nested inside or equal to readOnlyRoot (${conflictingRo}); rejected to prevent sandbox conflict.`;
-      skipped.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, reason: 'mount_overlap_conflict', message: msg });
-      warnings.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, code: 'mount_overlap_conflict', message: msg });
+      state.skipped.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, reason: 'mount_overlap_conflict', message: msg });
+      state.warnings.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, code: 'mount_overlap_conflict', message: msg });
       continue;
     }
 
-    if (writableRoots.length < MAX_WRITABLE_ROOTS) {
-      writableRoots.push(candidate.rootDir);
-      activeByKey.set(normalizePathForCompare(candidate.rootDir), makePreparedMount(candidate, false, false));
+    if (state.writableRoots.length < MAX_WRITABLE_ROOTS) {
+      state.writableRoots.push(candidate.rootDir);
+      state.activeByKey.set(
+        normalizePathForCompare(candidate.rootDir),
+        makePreparedMount(candidate, false, false),
+      );
       continue;
     }
 
-    const enclosesWritable = writableRoots.find((w) => isSameOrAncestorPath(candidate.rootDir, w));
+    const enclosesWritable = state.writableRoots.find((w) => isSameOrAncestorPath(candidate.rootDir, w));
     if (enclosesWritable) {
       const msg = `Degraded read-only wiki "${candidate.name}" (${candidate.rootDir}) encloses writableRoot (${enclosesWritable}); rejected to prevent sandbox conflict.`;
-      skipped.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, reason: 'mount_overlap_conflict', message: msg });
-      warnings.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, code: 'mount_overlap_conflict', message: msg });
+      state.skipped.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, reason: 'mount_overlap_conflict', message: msg });
+      state.warnings.push({ wikiId: candidate.wikiId, rootDir: candidate.rootDir, code: 'mount_overlap_conflict', message: msg });
       continue;
     }
 
-    const degradedList: PreparedWikiMount[] = [];
-    tryAcceptReadOnly(candidate, true, workspaceRoot, readOnlyRoots, degradedList, skipped, warnings);
-    for (const item of degradedList) {
-      activeByKey.set(normalizePathForCompare(item.rootDir), item);
-    }
+    tryAcceptReadOnly(candidate, true, state);
   }
 }
 
@@ -301,49 +291,39 @@ export async function prepareWikiSessionMounts(
   mounts: readonly WikiMountSpec[],
   options: PrepareWikiSessionMountsOptions,
 ): Promise<PreparedWikiSessionMounts> {
-  const skipped: SkippedWikiMount[] = [];
-  const warnings: WikiMountWarning[] = [];
-  const writableRoots: string[] = [];
-  const readOnlyRoots: string[] = [];
-  const activeByKey = new Map<string, PreparedWikiMount>();
-  const workspaceRoot = options.workspaceRoot ? path.resolve(options.workspaceRoot) : undefined;
+  const state: MountResolutionState = {
+    workspaceRoot: options.workspaceRoot ? path.resolve(options.workspaceRoot) : undefined,
+    writableRoots: [],
+    readOnlyRoots: [],
+    activeByKey: new Map<string, PreparedWikiMount>(),
+    skipped: [],
+    warnings: [],
+  };
 
-  const candidates = await resolveCandidates(mounts, options.activeProvider, skipped, warnings);
+  const candidates = await resolveCandidates(mounts, options.activeProvider, state);
 
-  const roAccepted: PreparedWikiMount[] = [];
   for (const candidate of candidates) {
     if (!candidate.requestedReadOnly) continue;
-    tryAcceptReadOnly(candidate, false, workspaceRoot, readOnlyRoots, roAccepted, skipped, warnings);
-  }
-  for (const accepted of roAccepted) {
-    activeByKey.set(normalizePathForCompare(accepted.rootDir), accepted);
+    tryAcceptReadOnly(candidate, false, state);
   }
 
-  assignWritableCandidates(
-    candidates,
-    workspaceRoot,
-    writableRoots,
-    readOnlyRoots,
-    activeByKey,
-    skipped,
-    warnings,
-  );
+  assignWritableCandidates(candidates, state);
 
   const activeMounts = candidates
-    .map((candidate) => activeByKey.get(normalizePathForCompare(candidate.rootDir)))
+    .map((candidate) => state.activeByKey.get(normalizePathForCompare(candidate.rootDir)))
     .filter((item): item is PreparedWikiMount => item !== undefined);
 
   if (options.protectRawInMaintenance) {
-    addMaintenanceRawProtections(activeMounts, workspaceRoot, readOnlyRoots, warnings);
+    addMaintenanceRawProtections(activeMounts, state);
   }
-  await collectReservedMountWarnings(activeMounts, options.kodaxHome, warnings);
+  await collectReservedMountWarnings(activeMounts, options.kodaxHome, state.warnings);
 
   return {
-    writableRoots,
-    readOnlyRoots,
+    writableRoots: state.writableRoots,
+    readOnlyRoots: state.readOnlyRoots,
     promptSection: buildPromptSection(activeMounts),
     activeMounts,
-    skipped,
-    warnings,
+    skipped: state.skipped,
+    warnings: state.warnings,
   };
 }

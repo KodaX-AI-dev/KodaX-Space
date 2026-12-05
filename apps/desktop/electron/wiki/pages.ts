@@ -3,9 +3,10 @@ import path from 'node:path';
 import {
   WIKI_INTERNAL_DIR,
   isSameOrAncestorPath,
+  parseFrontmatterAliases,
   resolveSafeWikiPath,
   toPosixPath,
-  walkFiles,
+  walkWikiMarkdownFiles,
 } from './fs-utils.js';
 import type {
   ReadWikiLogOptions,
@@ -20,14 +21,6 @@ import type {
 export const MAX_WIKI_PAGE_BYTES = 1024 * 1024;
 export const MAX_WIKI_LOG_BYTES = 512 * 1024;
 
-const PAGE_WALK_EXCLUDED_DIRS = new Set([
-  WIKI_INTERNAL_DIR,
-  'raw',
-  '.git',
-  '.obsidian',
-  '.trash',
-  'node_modules',
-]);
 const TITLE_PROBE_BYTES = 4096;
 const PRIORITY_ROOT_DOCS = new Map<string, number>([
   ['index.md', 0],
@@ -35,10 +28,6 @@ const PRIORITY_ROOT_DOCS = new Map<string, number>([
   ['open_questions.md', 2],
   ['wiki/open_questions.md', 3],
 ]);
-
-function isMarkdownFile(relPath: string): boolean {
-  return relPath.toLowerCase().endsWith('.md');
-}
 
 function isInternalRelPath(relPath: string): boolean {
   const lower = toPosixPath(relPath).toLowerCase();
@@ -107,31 +96,6 @@ function parseFrontmatterField(markdown: string, field: string): string | null {
   return cleaned.length > 0 ? cleaned : null;
 }
 
-function parseFrontmatterAliases(markdown: string): string[] {
-  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
-  if (!match) return [];
-  const block = match[1] ?? '';
-  const aliases: string[] = [];
-
-  const inlineMatch = block.match(/^aliases:\s*\[([^\]]*)\]/m);
-  if (inlineMatch) {
-    for (const part of (inlineMatch[1] ?? '').split(',')) {
-      const cleaned = part.trim().replace(/^["']|["']$/g, '').trim();
-      if (cleaned) aliases.push(cleaned);
-    }
-    return aliases;
-  }
-
-  const listMatch = block.match(/^aliases:\s*\r?\n((?:[ \t]+-[ \t]+.+\r?\n?)+)/m);
-  if (listMatch) {
-    for (const line of (listMatch[1] ?? '').split(/\r?\n/)) {
-      const item = line.replace(/^[ \t]+-[ \t]+/, '').trim().replace(/^["']|["']$/g, '').trim();
-      if (item) aliases.push(item);
-    }
-  }
-  return aliases;
-}
-
 function extractMarkdownTitle(relPath: string, content?: string): string {
   if (content) {
     const fmTitle = parseFrontmatterField(content, 'title');
@@ -170,10 +134,7 @@ function wikiPageSortRank(relPath: string): number {
 
 export async function listWikiPages(rootDir: string): Promise<WikiPageEntry[]> {
   const resolvedRoot = path.resolve(rootDir);
-  const allFiles = await walkFiles(resolvedRoot, { excludeDirs: PAGE_WALK_EXCLUDED_DIRS });
-  const mdFiles = allFiles.filter(
-    (relPath) => isMarkdownFile(relPath) && relPath.toLowerCase() !== 'log.md',
-  );
+  const mdFiles = await walkWikiMarkdownFiles(resolvedRoot, { excludeLog: true });
 
   const entries: WikiPageEntry[] = [];
   for (const relPath of mdFiles) {
@@ -343,9 +304,7 @@ function isUnsafeLinkTarget(page: string): boolean {
 
 async function resolveInSingleWiki(rootDir: string, pageTarget: string): Promise<string | null> {
   const resolvedRoot = path.resolve(rootDir);
-  const files = (await walkFiles(resolvedRoot, { excludeDirs: PAGE_WALK_EXCLUDED_DIRS })).filter(
-    isMarkdownFile,
-  );
+  const files = await walkWikiMarkdownFiles(resolvedRoot);
   if (files.length === 0) return null;
 
   const normalizedTarget = toPosixPath(pageTarget).replace(/^\.\//, '');

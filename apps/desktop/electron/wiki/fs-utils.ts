@@ -9,7 +9,23 @@ export const WIKI_MANIFEST_REL = '.wiki/manifest.json';
 export const WIKI_SNAPSHOTS_REL = '.wiki/snapshots';
 export const WIKI_EXTRACTED_REL = '.wiki/extracted';
 
+export const WIKI_CONTENT_EXCLUDED_DIRS: ReadonlySet<string> = new Set([
+  WIKI_INTERNAL_DIR,
+  'raw',
+  '.git',
+  '.obsidian',
+  '.trash',
+  'node_modules',
+]);
+
+export const WIKI_ROOT_META_FILES: ReadonlySet<string> = new Set([
+  'index.md',
+  'log.md',
+  'schema.md',
+]);
+
 const IGNORED_WALK_DIRS = new Set(['.wiki', '.git', '.obsidian']);
+const BINARY_PROBE_BYTES = 8192;
 
 type IsAutoWritableFn = (target: string, agentHome: string) => boolean;
 
@@ -91,6 +107,53 @@ export async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
+export async function isDirectory(targetPath: string): Promise<boolean> {
+  try {
+    return (await fs.stat(targetPath)).isDirectory();
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return false;
+    throw error;
+  }
+}
+
+export function isMarkdownFile(relPath: string): boolean {
+  return relPath.toLowerCase().endsWith('.md');
+}
+
+export function hasBinaryNullByte(bytes: Buffer): boolean {
+  const limit = Math.min(bytes.byteLength, BINARY_PROBE_BYTES);
+  for (let i = 0; i < limit; i += 1) {
+    if (bytes[i] === 0) return true;
+  }
+  return false;
+}
+
+export function parseFrontmatterAliases(markdown: string): string[] {
+  const match = markdown.match(/^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/);
+  if (!match) return [];
+  const block = match[1] ?? '';
+  const aliases: string[] = [];
+
+  const inlineMatch = block.match(/^aliases:\s*\[([^\]]*)\]/m);
+  if (inlineMatch) {
+    for (const part of (inlineMatch[1] ?? '').split(',')) {
+      const cleaned = part.trim().replace(/^["']|["']$/g, '').trim();
+      if (cleaned) aliases.push(cleaned);
+    }
+    return aliases;
+  }
+
+  const listMatch = block.match(/^aliases:\s*\r?\n((?:[ \t]+-[ \t]+.+\r?\n?)+)/m);
+  if (listMatch) {
+    for (const line of (listMatch[1] ?? '').split(/\r?\n/)) {
+      const item = line.replace(/^[ \t]+-[ \t]+/, '').trim().replace(/^["']|["']$/g, '').trim();
+      if (item) aliases.push(item);
+    }
+  }
+  return aliases;
+}
+
 export async function atomicWriteFile(filePath: string, data: string | Buffer): Promise<void> {
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true });
@@ -128,12 +191,13 @@ async function replaceOnWindows(tempPath: string, filePath: string): Promise<voi
 
 export async function walkFiles(
   baseDir: string,
-  options?: { readonly excludeDirs?: ReadonlySet<string> },
+  options?: { readonly excludeDirs?: ReadonlySet<string>; readonly skipHidden?: boolean },
 ): Promise<string[]> {
   if (!(await pathExists(baseDir))) return [];
   const excluded = options?.excludeDirs ?? IGNORED_WALK_DIRS;
+  const skipHidden = options?.skipHidden === true;
   const results: string[] = [];
-  await walkRecursive(baseDir, '', excluded, results);
+  await walkRecursive(baseDir, '', excluded, skipHidden, results);
   results.sort();
   return results;
 }
@@ -142,19 +206,44 @@ async function walkRecursive(
   currentDir: string,
   relPrefix: string,
   excluded: ReadonlySet<string>,
+  skipHidden: boolean,
   results: string[],
 ): Promise<void> {
   const entries = await fs.readdir(currentDir, { withFileTypes: true });
   for (const entry of entries) {
     if (entry.isSymbolicLink()) continue;
+    if (skipHidden && entry.name.startsWith('.')) continue;
     if (entry.isDirectory()) {
       if (excluded.has(entry.name)) continue;
       const nextPrefix = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
-      await walkRecursive(path.join(currentDir, entry.name), nextPrefix, excluded, results);
+      await walkRecursive(
+        path.join(currentDir, entry.name),
+        nextPrefix,
+        excluded,
+        skipHidden,
+        results,
+      );
     } else if (entry.isFile()) {
       results.push(relPrefix ? `${relPrefix}/${entry.name}` : entry.name);
     }
   }
+}
+
+export async function walkWikiMarkdownFiles(
+  rootDir: string,
+  options?: { readonly excludeRootMeta?: boolean; readonly excludeLog?: boolean },
+): Promise<string[]> {
+  const files = await walkFiles(path.resolve(rootDir), {
+    excludeDirs: WIKI_CONTENT_EXCLUDED_DIRS,
+    skipHidden: true,
+  });
+  return files.filter((relPath) => {
+    if (!isMarkdownFile(relPath)) return false;
+    const lower = relPath.toLowerCase();
+    if (options?.excludeRootMeta && WIKI_ROOT_META_FILES.has(lower)) return false;
+    if (options?.excludeLog && lower === 'log.md') return false;
+    return true;
+  });
 }
 
 export async function checkReservedAgentHomePaths(

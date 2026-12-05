@@ -482,3 +482,114 @@ test('Seam 2: subscribeMountsChanged automatically re-syncs session on mount tog
     }
   });
 });
+
+test('Spec #1: queued after-turn Q8 save and Q27 chat runs retain intent, capture fresh baseline on run start, record snapshot, and undo cleanly', async () => {
+  await withSyncHarness(async ({ projectRoot, store, coordinator }) => {
+    const wiki = await store.createWiki({
+      name: 'Queued Wiki',
+      description: 'Tests after-turn queued runs',
+      template: 'general',
+      scope: 'user',
+    });
+    await store.setProjectMounts(projectRoot, [{ wikiId: wiki.wiki.id, readOnly: false }]);
+
+    const pageA = path.join(wiki.wiki.rootDir, 'wiki', 'Turn1.md');
+    const pageB = path.join(wiki.wiki.rootDir, 'wiki', 'SavedNote.md');
+
+    // Run 1 starts immediately
+    const run1Pending = await coordinator.beginRunSnapshots({
+      sessionId: 'sess-queue',
+      projectRoot,
+      activeProvider: 'anthropic',
+      inputId: 'inp-1',
+      promptSummary: 'Write Turn1 note',
+    });
+    assert.ok(run1Pending);
+    coordinator.attachRunSnapshot('run-1', run1Pending);
+
+    // While Run 1 is active, Q8 saveFromMessage arrives with after-turn (no runId yet)
+    coordinator.markPendingSaveIntent('sess-queue', {
+      inputId: 'inp-save-queued',
+      wikiId: wiki.wiki.id,
+      wikiName: wiki.wiki.name,
+      summary: 'Save assistant reply to Queued Wiki',
+    });
+    const queuedPending = await coordinator.beginRunSnapshots({
+      sessionId: 'sess-queue',
+      projectRoot,
+      activeProvider: 'anthropic',
+      inputId: 'inp-save-queued',
+      promptSummary: 'Save assistant reply',
+    });
+    assert.ok(queuedPending);
+    coordinator.enqueueQueuedRunIntent({
+      sessionId: 'sess-queue',
+      inputId: 'inp-save-queued',
+      projectRoot,
+      activeProvider: 'anthropic',
+      pending: queuedPending,
+    });
+    assert.equal(coordinator.hasQueuedRunIntents('sess-queue'), true);
+
+    // Run 1 mutates wiki/Turn1.md and settles
+    await fs.writeFile(pageA, '# Turn 1\n\nInitial turn.\n', 'utf8');
+    const run1Committed = await coordinator.finishRunSnapshots('run-1', {
+      usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+      phase: 'completed',
+    });
+    assert.equal(run1Committed.length, 1);
+    assert.deepEqual(
+      run1Committed[0]?.result.changes.map((c) => c.relPath),
+      ['wiki/Turn1.md'],
+    );
+    await coordinator.refreshNextQueuedBaseline('sess-queue');
+
+    // Queued Q8 input now starts as run-2 -> activates with fresh baseline (so Turn1.md is NOT attributed to run-2)
+    const activated = await coordinator.activateQueuedRunSnapshot({
+      sessionId: 'sess-queue',
+      runId: 'run-2',
+      inputId: 'inp-save-queued',
+    });
+    assert.ok(activated);
+    assert.equal(activated.kind, 'save');
+    assert.equal(activated.summary, 'Save assistant reply to Queued Wiki');
+    assert.equal(coordinator.hasQueuedRunIntents('sess-queue'), false);
+
+    // Run 2 writes SavedNote.md and settles
+    await fs.writeFile(pageB, '# Saved Note\n\nVerified takeaway.\n', 'utf8');
+    const run2Committed = await coordinator.finishRunSnapshots('run-2', {
+      usage: { inputTokens: 210, outputTokens: 60, totalTokens: 270 },
+      phase: 'completed',
+    });
+    assert.equal(run2Committed.length, 1);
+    assert.equal(run2Committed[0]?.result.kind, 'save');
+    assert.deepEqual(
+      run2Committed[0]?.result.changes.map((c) => c.relPath),
+      ['wiki/SavedNote.md'],
+    );
+
+    // Undo run-2 removes SavedNote.md while keeping Turn1.md intact
+    await undoWikiSnapshot(wiki.wiki.rootDir, run2Committed[0]!.result.snapshotId);
+    await assert.rejects(() => fs.stat(pageB));
+    assert.equal(await fs.readFile(pageA, 'utf8'), '# Turn 1\n\nInitial turn.\n');
+
+    // Queued input withdrawal cleans up pending entry cleanly
+    const withdrawnPending = await coordinator.beginRunSnapshots({
+      sessionId: 'sess-queue',
+      projectRoot,
+      activeProvider: 'anthropic',
+      inputId: 'inp-withdraw',
+      promptSummary: 'Will be cancelled',
+    });
+    assert.ok(withdrawnPending);
+    coordinator.enqueueQueuedRunIntent({
+      sessionId: 'sess-queue',
+      inputId: 'inp-withdraw',
+      projectRoot,
+      activeProvider: 'anthropic',
+      pending: withdrawnPending,
+    });
+    assert.equal(coordinator.cancelQueuedRunIntent('sess-queue', 'inp-withdraw'), true);
+    assert.equal(coordinator.hasQueuedRunIntents('sess-queue'), false);
+  });
+});

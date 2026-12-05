@@ -89,6 +89,17 @@ export interface PendingWikiRunSnapshot {
   readonly baselines: readonly CapturedWikiBaseline[];
 }
 
+export interface QueuedWikiRunIntent {
+  readonly sessionId: string;
+  readonly inputId: string;
+  readonly requestId?: string;
+  readonly projectRoot: string;
+  readonly activeProvider?: string;
+  readonly kind: WikiOperationKind;
+  readonly summary: string;
+  readonly fallbackSnapshot: PendingWikiRunSnapshot;
+}
+
 export interface CommittedWikiRunSnapshot {
   readonly wikiId: string;
   readonly wikiName: string;
@@ -303,6 +314,7 @@ export class WikiSessionSyncCoordinator {
   private readonly syncLocks = new Map<string, Promise<void>>();
   private readonly lastPromptBySession = new Map<string, string>();
   private readonly pendingSaveIntents = new Map<string, PendingSaveIntent[]>();
+  private readonly queuedRunIntents = new Map<string, QueuedWikiRunIntent[]>();
   private readonly activeRunSnapshots = new Map<string, PendingWikiRunSnapshot>();
 
   constructor(options: WikiSessionSyncOptions = {}) {
@@ -388,6 +400,7 @@ export class WikiSessionSyncCoordinator {
   forgetSession(sessionId: string): void {
     this.lastPromptBySession.delete(sessionId);
     this.pendingSaveIntents.delete(sessionId);
+    this.queuedRunIntents.delete(sessionId);
   }
 
   markPendingSaveIntent(sessionId: string, intent: PendingSaveIntent): () => void {
@@ -422,14 +435,11 @@ export class WikiSessionSyncCoordinator {
     return matched;
   }
 
-  async beginRunSnapshots(input: {
-    readonly sessionId: string;
+  private async captureWritableBaselines(input: {
     readonly projectRoot: string;
     readonly activeProvider?: string;
     readonly prepared?: PreparedWikiSessionMounts;
-    readonly inputId?: string;
-    readonly promptSummary?: string;
-  }): Promise<PendingWikiRunSnapshot | null> {
+  }): Promise<CapturedWikiBaseline[]> {
     const prepared =
       input.prepared ??
       (
@@ -442,9 +452,6 @@ export class WikiSessionSyncCoordinator {
     const writableMounts: readonly PreparedWikiMount[] = prepared.activeMounts.filter(
       (mount) => !mount.readOnly,
     );
-    const saveIntent = this.consumePendingSaveIntent(input.sessionId, input.inputId);
-    if (writableMounts.length === 0) return null;
-
     const baselines: CapturedWikiBaseline[] = [];
     for (const mount of writableMounts) {
       const handle = await beginWikiSnapshot(mount.rootDir);
@@ -455,6 +462,24 @@ export class WikiSessionSyncCoordinator {
         handle,
       });
     }
+    return baselines;
+  }
+
+  async beginRunSnapshots(input: {
+    readonly sessionId: string;
+    readonly projectRoot: string;
+    readonly activeProvider?: string;
+    readonly prepared?: PreparedWikiSessionMounts;
+    readonly inputId?: string;
+    readonly promptSummary?: string;
+  }): Promise<PendingWikiRunSnapshot | null> {
+    const saveIntent = this.consumePendingSaveIntent(input.sessionId, input.inputId);
+    const baselines = await this.captureWritableBaselines({
+      projectRoot: input.projectRoot,
+      ...(input.activeProvider !== undefined ? { activeProvider: input.activeProvider } : {}),
+      ...(input.prepared !== undefined ? { prepared: input.prepared } : {}),
+    });
+    if (baselines.length === 0) return null;
 
     const kind: WikiOperationKind = saveIntent ? 'save' : 'ingest';
     const summary = saveIntent
@@ -467,6 +492,138 @@ export class WikiSessionSyncCoordinator {
       summary,
       baselines,
     };
+  }
+
+  enqueueQueuedRunIntent(input: {
+    readonly sessionId: string;
+    readonly inputId: string;
+    readonly requestId?: string;
+    readonly projectRoot: string;
+    readonly activeProvider?: string;
+    readonly pending: PendingWikiRunSnapshot;
+  }): void {
+    const queue = this.queuedRunIntents.get(input.sessionId) ?? [];
+    const existingIndex = queue.findIndex(
+      (item) =>
+        item.inputId === input.inputId ||
+        (input.requestId !== undefined &&
+          (item.inputId === input.requestId || item.requestId === input.requestId)),
+    );
+    if (existingIndex >= 0) {
+      const existing = queue[existingIndex]!;
+      queue[existingIndex] = {
+        ...existing,
+        inputId: input.inputId,
+        ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+        projectRoot: input.projectRoot,
+        ...(input.activeProvider !== undefined ? { activeProvider: input.activeProvider } : {}),
+        fallbackSnapshot: {
+          ...input.pending,
+          kind: existing.kind,
+          summary: existing.summary,
+        },
+      };
+    } else {
+      queue.push({
+        sessionId: input.sessionId,
+        inputId: input.inputId,
+        ...(input.requestId !== undefined ? { requestId: input.requestId } : {}),
+        projectRoot: input.projectRoot,
+        ...(input.activeProvider !== undefined ? { activeProvider: input.activeProvider } : {}),
+        kind: input.pending.kind,
+        summary: input.pending.summary,
+        fallbackSnapshot: input.pending,
+      });
+    }
+    this.queuedRunIntents.set(input.sessionId, queue);
+  }
+
+  cancelQueuedRunIntent(sessionId: string, inputId: string): boolean {
+    const queue = this.queuedRunIntents.get(sessionId);
+    if (!queue || queue.length === 0) return false;
+    const idx = queue.findIndex(
+      (item) => item.inputId === inputId || item.requestId === inputId,
+    );
+    if (idx < 0) return false;
+    queue.splice(idx, 1);
+    if (queue.length === 0) this.queuedRunIntents.delete(sessionId);
+    return true;
+  }
+
+  hasQueuedRunIntents(sessionId: string): boolean {
+    return (this.queuedRunIntents.get(sessionId)?.length ?? 0) > 0;
+  }
+
+  hasActiveRunSnapshot(runId: string): boolean {
+    return this.activeRunSnapshots.has(runId);
+  }
+
+  async refreshNextQueuedBaseline(sessionId: string): Promise<void> {
+    const queue = this.queuedRunIntents.get(sessionId);
+    if (!queue || queue.length === 0) return;
+    const next = queue[0]!;
+    const baselines = await this.captureWritableBaselines({
+      projectRoot: next.projectRoot,
+      ...(next.activeProvider !== undefined ? { activeProvider: next.activeProvider } : {}),
+    });
+    if (baselines.length === 0) return;
+    const currentQueue = this.queuedRunIntents.get(sessionId);
+    const currentIdx = currentQueue ? currentQueue.indexOf(next) : -1;
+    if (currentIdx < 0 || !currentQueue) return;
+    currentQueue[currentIdx] = {
+      ...next,
+      fallbackSnapshot: {
+        sessionId: next.sessionId,
+        kind: next.kind,
+        summary: next.summary,
+        baselines,
+      },
+    };
+  }
+
+  async activateQueuedRunSnapshot(input: {
+    readonly sessionId: string;
+    readonly runId: string;
+    readonly inputId?: string;
+    readonly refreshBaseline?: boolean;
+  }): Promise<PendingWikiRunSnapshot | null> {
+    if (this.activeRunSnapshots.has(input.runId)) return null;
+    const queue = this.queuedRunIntents.get(input.sessionId);
+    if (!queue || queue.length === 0) return null;
+
+    let index = -1;
+    if (input.inputId !== undefined) {
+      index = queue.findIndex(
+        (item) => item.inputId === input.inputId || item.requestId === input.inputId,
+      );
+    } else {
+      index = 0;
+    }
+    if (index < 0) return null;
+
+    const [intent] = queue.splice(index, 1);
+    if (queue.length === 0) this.queuedRunIntents.delete(input.sessionId);
+    if (!intent) return null;
+
+    let snapshot: PendingWikiRunSnapshot;
+    if (input.refreshBaseline !== false) {
+      const baselines = await this.captureWritableBaselines({
+        projectRoot: intent.projectRoot,
+        ...(intent.activeProvider !== undefined ? { activeProvider: intent.activeProvider } : {}),
+      });
+      if (baselines.length === 0) return null;
+      snapshot = {
+        sessionId: intent.sessionId,
+        kind: intent.kind,
+        summary: intent.summary,
+        baselines,
+      };
+    } else {
+      snapshot = intent.fallbackSnapshot;
+    }
+
+    this.attachRunSnapshot(input.runId, snapshot);
+    return snapshot;
   }
 
   attachRunSnapshot(runId: string, pending: PendingWikiRunSnapshot): void {

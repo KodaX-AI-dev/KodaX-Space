@@ -195,3 +195,54 @@ test('lintWiki checks raw_integrity (modified, missing, untracked, missing extra
     ['raw/auth.json'],
   );
 });
+
+test('lintWiki scans external Obsidian vault markdown pages outside wiki/ and skips hidden entries', async () => {
+  const vaultDir = path.join(scratch, 'obsidian-vault');
+  await fs.mkdir(path.join(vaultDir, 'Notes'), { recursive: true });
+  await fs.mkdir(path.join(vaultDir, '.obsidian'), { recursive: true });
+  await fs.mkdir(path.join(vaultDir, '.hidden-folder'), { recursive: true });
+  await fs.mkdir(path.join(vaultDir, 'node_modules', 'pkg'), { recursive: true });
+
+  await fs.writeFile(path.join(vaultDir, '.obsidian', 'ignored.md'), '# Ignored [[Broken]]\n');
+  await fs.writeFile(path.join(vaultDir, '.hidden-folder', 'secret.md'), '# Hidden [[Broken]]\n');
+  await fs.writeFile(path.join(vaultDir, '.draft.md'), '# Hidden File [[Broken]]\n');
+  await fs.writeFile(path.join(vaultDir, 'node_modules', 'pkg', 'README.md'), '# Pkg [[Broken]]\n');
+
+  await fs.writeFile(
+    path.join(vaultDir, 'RootNote.md'),
+    '# Root Note\n\nLinks to [[alpha]] and [[MissingTarget]] and [[Notes/alpha.md]].\n',
+  );
+  await fs.writeFile(
+    path.join(vaultDir, 'Notes', 'alpha.md'),
+    '---\naliases: [Alpha Note]\n---\n\n# Alpha\n\nBack to [[RootNote]].\n',
+  );
+  await fs.writeFile(
+    path.join(vaultDir, 'Notes', 'orphan.md'),
+    '# Orphan\n\nNobody links here.\n',
+  );
+  await fs.writeFile(
+    path.join(vaultDir, 'index.md'),
+    '# Vault Index\n\n- [[RootNote]]\n- [[alpha]]\n',
+  );
+
+  const report = await lintWiki(vaultDir);
+  assert.equal(report.pageCount, 3);
+
+  const broken = report.issues.filter((i) => i.code === 'broken_link');
+  assert.equal(broken.length, 1);
+  assert.equal(broken[0]?.relPath, 'RootNote.md');
+  assert.equal(broken[0]?.target, 'MissingTarget');
+
+  const pathLinks = report.issues.filter((i) => i.code === 'path_link');
+  assert.equal(pathLinks.length, 1);
+  assert.equal(pathLinks[0]?.relPath, 'RootNote.md');
+  assert.equal(pathLinks[0]?.target, 'Notes/alpha.md');
+
+  const orphans = report.issues.filter((i) => i.code === 'orphan_page').map((i) => i.relPath);
+  assert.deepEqual(orphans, ['Notes/orphan.md']);
+
+  const notIndexed = report.issues
+    .filter((i) => i.code === 'index_drift' && i.detail === 'not_indexed')
+    .map((i) => i.relPath);
+  assert.deepEqual(notIndexed, ['Notes/orphan.md']);
+});

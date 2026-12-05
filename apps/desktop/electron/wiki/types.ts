@@ -140,6 +140,8 @@ export interface WikiSnapshotHandle {
   readonly startedAt: string;
   readonly baseline: ReadonlyMap<string, WikiSnapshotBaselineFile>;
   readonly baselineManifestRaw: string | null;
+  readonly baselineRawPaths: readonly string[];
+  readonly baselineExtractedPaths: readonly string[];
 }
 
 export interface FinishWikiSnapshotOptions {
@@ -147,6 +149,7 @@ export interface FinishWikiSnapshotOptions {
   readonly summary: string;
   readonly usage?: WikiTokenUsage;
   readonly sources?: readonly string[];
+  readonly skipAutoRegisterRaw?: boolean;
 }
 
 export interface FinishWikiSnapshotResult {
@@ -174,6 +177,9 @@ export interface WikiSnapshotMeta {
   readonly usage?: WikiTokenUsage;
   readonly sources?: readonly string[];
   readonly hasBaselineManifest: boolean;
+  readonly manifestExistedInBaseline?: boolean;
+  readonly addedRawPaths?: readonly string[];
+  readonly addedExtractedPaths?: readonly string[];
   readonly undoneAt?: string;
 }
 

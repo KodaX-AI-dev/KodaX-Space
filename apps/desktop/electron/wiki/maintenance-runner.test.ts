@@ -537,3 +537,98 @@ test('runMaintenanceTask is directly reusable for non-ingest maintenance tasks (
     assert.deepEqual(taskResult.usage, { inputTokens: 120, outputTokens: 30, totalTokens: 150 });
   });
 });
+
+test('runWikiIngest captures baseline BEFORE staging so undo reverts raw/, .wiki/extracted/, manifest.json, and wiki/ while keeping pre-existing raw/', async () => {
+  await withHarness(async ({ kodaxHome, wikiRoot, docsDir }) => {
+    const keepRawPath = path.join(wikiRoot, 'raw', 'keep.txt');
+    await fs.writeFile(keepRawPath, 'keep me forever\n', 'utf8');
+    const { registerRawSource } = await import('./manifest.js');
+    await registerRawSource(wikiRoot, 'raw/keep.txt', { origin: 'manual' });
+
+    const pdfPath = path.join(docsDir, 'quarterly.pdf');
+    await fs.writeFile(pdfPath, Buffer.from('%PDF-1.7 quarterly report bytes'));
+
+    const client = new FakeMaintenanceHostClient(async () => {
+      await fs.writeFile(
+        path.join(wikiRoot, 'wiki', 'Quarterly.md'),
+        '# Quarterly\n\nRevenue grew 20%.\n',
+        'utf8',
+      );
+      return {
+        status: 'completed',
+        usage: { inputTokens: 150, outputTokens: 50, totalTokens: 200 },
+      };
+    });
+
+    const result = await runWikiIngest({
+      wiki: { id: 'research', name: 'Research Wiki', rootDir: wikiRoot },
+      filePaths: [pdfPath],
+      provider: 'anthropic',
+      kodaxHome,
+      client,
+      issueLeases: async () => ({ credential: 'c', hostTools: 't' }),
+      extractBinary: async () => ({ text: 'Quarterly report: revenue grew 20%.' }),
+    });
+
+    assert.equal(result.status, 'done');
+    const item = result.items[0]!;
+    assert.ok(item.snapshotId);
+    assert.equal(item.rawRelPath, 'raw/quarterly.pdf');
+    assert.equal(item.extractedPaths.length, 1);
+    const extractedRel = item.extractedPaths[0]!;
+
+    // Verify all artifacts exist before undo
+    assert.ok(await fs.stat(path.join(wikiRoot, 'raw', 'quarterly.pdf')));
+    assert.ok(await fs.stat(path.join(wikiRoot, extractedRel)));
+    assert.ok(await fs.stat(path.join(wikiRoot, 'wiki', 'Quarterly.md')));
+    const manifestBefore = await readWikiManifest(wikiRoot);
+    assert.deepEqual(
+      manifestBefore.sources.map((s) => s.relPath).sort(),
+      ['raw/keep.txt', 'raw/quarterly.pdf'],
+    );
+
+    // Undo the ingest snapshot
+    await undoWikiSnapshot(wikiRoot, item.snapshotId);
+
+    // All newly staged & generated files + manifest entry must be gone
+    await assert.rejects(() => fs.stat(path.join(wikiRoot, 'raw', 'quarterly.pdf')));
+    await assert.rejects(() => fs.stat(path.join(wikiRoot, extractedRel)));
+    await assert.rejects(() => fs.stat(path.join(wikiRoot, 'wiki', 'Quarterly.md')));
+    const manifestAfter = await readWikiManifest(wikiRoot);
+    assert.deepEqual(
+      manifestAfter.sources.map((s) => s.relPath),
+      ['raw/keep.txt'],
+    );
+    // Pre-existing raw file is untouched
+    assert.equal(await fs.readFile(keepRawPath, 'utf8'), 'keep me forever\n');
+  });
+});
+
+test('runWikiIngest records undoable snapshot when binary extraction fails after staging raw/', async () => {
+  await withHarness(async ({ kodaxHome, wikiRoot, docsDir }) => {
+    const brokenPdf = path.join(docsDir, 'corrupt.pdf');
+    await fs.writeFile(brokenPdf, Buffer.from('%PDF-1.7 corrupt bytes'));
+
+    const client = new FakeMaintenanceHostClient();
+    const result = await runWikiIngest({
+      wiki: { id: 'research', name: 'Research Wiki', rootDir: wikiRoot },
+      filePaths: [brokenPdf],
+      provider: 'anthropic',
+      kodaxHome,
+      client,
+      issueLeases: async () => ({ credential: 'c', hostTools: 't' }),
+      extractBinary: async () => {
+        throw new Error('Corrupt PDF stream');
+      },
+    });
+
+    assert.equal(result.status, 'failed');
+    const item = result.items[0]!;
+    assert.equal(item.status, 'failed');
+    assert.ok(item.snapshotId, 'failed staging should produce an undoable snapshot');
+    assert.ok(await fs.stat(path.join(wikiRoot, 'raw', 'corrupt.pdf')));
+
+    await undoWikiSnapshot(wikiRoot, item.snapshotId);
+    await assert.rejects(() => fs.stat(path.join(wikiRoot, 'raw', 'corrupt.pdf')));
+  });
+});

@@ -350,6 +350,18 @@ export function WikiReaderView({
     void loadSnapshots(currentWikiId);
   }, [activeTab, currentWikiId, loadSnapshots]);
 
+  // Auto-refresh pages, snapshots, and log when a Q8/Q27 chat run records changes for this wiki.
+  useEffect(() => {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    return bridge.on('wiki.changes.recorded', (payload) => {
+      if (!payload.changes.some((item) => item.wikiId === currentWikiId)) return;
+      void loadPages(currentWikiId);
+      if (activeTab === 'changes') void loadSnapshots(currentWikiId);
+      if (activeTab === 'log') void loadLog(currentWikiId);
+    });
+  }, [activeTab, currentWikiId, loadLog, loadPages, loadSnapshots]);
+
   // Scroll to target heading when page content matches an active #heading anchor.
   useEffect(() => {
     if (!activeHeading || !pageContent || !contentScrollRef.current) return;

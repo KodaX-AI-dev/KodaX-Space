@@ -306,3 +306,19 @@ test('resolveWikiLink resolves aliases, headings, Chinese/spaced names, relative
     });
   });
 });
+
+test('listWikiPages scans external Obsidian vault without wiki/ dir and skips dot-prefixed hidden dirs/files', async () => {
+  await withTempDir(async (root) => {
+    const vaultDir = path.join(root, 'obsidian-vault');
+    await fs.mkdir(path.join(vaultDir, 'Notes'), { recursive: true });
+    await fs.mkdir(path.join(vaultDir, '.hidden-dir'), { recursive: true });
+    await fs.writeFile(path.join(vaultDir, 'RootNote.md'), '# Root Note\n');
+    await fs.writeFile(path.join(vaultDir, 'Notes', 'alpha.md'), '# Alpha Note\n');
+    await fs.writeFile(path.join(vaultDir, '.hidden-dir', 'secret.md'), '# Secret\n');
+    await fs.writeFile(path.join(vaultDir, '.draft.md'), '# Draft\n');
+
+    const pages = await listWikiPages(vaultDir);
+    const relPaths = pages.map((page) => page.relPath);
+    assert.deepEqual(relPaths, ['RootNote.md', 'Notes/alpha.md']);
+  });
+});
