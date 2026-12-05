@@ -47,10 +47,46 @@ import {
   openPartnerEvidence,
   parsePartnerCitationHref,
 } from '../../partner/partnerEvidenceEvents.js';
+import { parseWikiLinkHref, remarkWikilinks } from '../../wiki/wikilinkMarkdown.js';
+import { openWikiLinkFromChat } from '../../wiki/wikiNavigation.js';
 import { FileActionMenu } from '../../../shell/FileActionMenu.js';
 
 interface MarkdownProps {
   readonly content: string;
+  readonly onWikiLinkClick?: (target: string) => void;
+}
+
+const WikiLinkHandlerContext = createContext<((target: string) => void) | null>(null);
+
+function MarkdownWikiLink({
+  target,
+  href,
+  children,
+}: {
+  readonly target: string;
+  readonly href: string;
+  readonly children?: ReactNode;
+}): JSX.Element {
+  const { t } = useI18n();
+  const customHandler = useContext(WikiLinkHandlerContext);
+  return (
+    <a
+      href={href}
+      data-wikilink-target={target}
+      title={t('wiki.openWikiLinkTitle', { target })}
+      onClick={(event) => {
+        event.preventDefault();
+        if (customHandler) {
+          customHandler(target);
+        } else {
+          void openWikiLinkFromChat(target);
+        }
+      }}
+      className="rounded px-1 py-0.5 text-accent-ink bg-accent-soft/60 hover:bg-accent-soft underline decoration-accent-border underline-offset-2 cursor-pointer"
+    >
+      {children}
+    </a>
+  );
 }
 
 // OC-19 流式 markdown LRU memoization
@@ -311,7 +347,8 @@ export function markdownFilePath(children: ReactNode, href: string | undefined):
 export function markdownUrlTransform(url: string): string {
   return parsePartnerDeliveryUri(url) ||
     parsePartnerCitationHref(url) ||
-    projectPartnerConnectorResource(url)
+    projectPartnerConnectorResource(url) ||
+    parseWikiLinkHref(url)
     ? url
     : localFileTarget(url)
       ? url
@@ -392,7 +429,7 @@ function MarkdownCode({ className, children, node, ...props }: MarkdownCodeProps
   );
 }
 
-function MarkdownInner({ content }: MarkdownProps): JSX.Element {
+function MarkdownInner({ content }: { readonly content: string }): JSX.Element {
   const { effectiveLocale } = useI18n();
   const preview = useProductBodyPreview();
   // A truncated fence or link has no complete target or code block to copy yet.
@@ -413,7 +450,7 @@ function MarkdownInner({ content }: MarkdownProps): JSX.Element {
   const rendered = (
     <div className="markdown-body text-fg-primary leading-relaxed">
       <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
+        remarkPlugins={[remarkGfm, remarkWikilinks]}
         urlTransform={markdownUrlTransform}
         // **2026-06 v0.1.9**: detect:false —— LLM 包 git status / 文件路径列表 / shell 输出
         // 等"非代码"内容时,detect:true 会硬猜成 javascript / perl / diff,把 `M filename.js`
@@ -432,6 +469,14 @@ function MarkdownInner({ content }: MarkdownProps): JSX.Element {
           // http(s) 链接经 shell.openExternal 走系统浏览器（http 也放行，不止 https）；
           // Partner 资源引用只打开已保存的会话资料；锚点 / 相对链接保留默认行为。
           a: ({ children, href, ...props }) => {
+            const wikiLinkTarget = parseWikiLinkHref(href);
+            if (wikiLinkTarget && typeof href === 'string') {
+              return (
+                <MarkdownWikiLink target={wikiLinkTarget} href={href}>
+                  {children}
+                </MarkdownWikiLink>
+              );
+            }
             const isHttp = typeof href === 'string' && /^https?:\/\//i.test(href);
             const isGeneratedResource =
               typeof href === 'string' && parsePartnerDeliveryUri(href) !== null;
@@ -526,24 +571,50 @@ function MarkdownInner({ content }: MarkdownProps): JSX.Element {
           // ---- 标题阶梯 ----
           // H1 ~ H4 用明显的字号阶梯,LLM 输出"## Steps" "### Phase 1" 时一眼能看出层级
           h1: ({ children }) => (
-            <h1 className="mt-4 mb-2 text-[1.429em] font-semibold text-fg-primary border-b border-border-default pb-1">
+            <h1
+              data-heading-text={extractTextFromNode(children)}
+              className="mt-4 mb-2 text-[1.429em] font-semibold text-fg-primary border-b border-border-default pb-1"
+            >
               {children}
             </h1>
           ),
           h2: ({ children }) => (
-            <h2 className="mt-4 mb-2 text-[1.286em] font-semibold text-fg-primary">{children}</h2>
+            <h2
+              data-heading-text={extractTextFromNode(children)}
+              className="mt-4 mb-2 text-[1.286em] font-semibold text-fg-primary"
+            >
+              {children}
+            </h2>
           ),
           h3: ({ children }) => (
-            <h3 className="mt-3 mb-1.5 text-[1.143em] font-semibold text-fg-primary">{children}</h3>
+            <h3
+              data-heading-text={extractTextFromNode(children)}
+              className="mt-3 mb-1.5 text-[1.143em] font-semibold text-fg-primary"
+            >
+              {children}
+            </h3>
           ),
           h4: ({ children }) => (
-            <h4 className="mt-3 mb-1 text-[1em] font-semibold text-fg-primary">{children}</h4>
+            <h4
+              data-heading-text={extractTextFromNode(children)}
+              className="mt-3 mb-1 text-[1em] font-semibold text-fg-primary"
+            >
+              {children}
+            </h4>
           ),
           h5: ({ children }) => (
-            <h5 className="mt-2 mb-1 text-[1em] font-medium text-fg-primary">{children}</h5>
+            <h5
+              data-heading-text={extractTextFromNode(children)}
+              className="mt-2 mb-1 text-[1em] font-medium text-fg-primary"
+            >
+              {children}
+            </h5>
           ),
           h6: ({ children }) => (
-            <h6 className="mt-2 mb-1 text-[0.857em] font-medium text-fg-secondary uppercase tracking-wider">
+            <h6
+              data-heading-text={extractTextFromNode(children)}
+              className="mt-2 mb-1 text-[0.857em] font-medium text-fg-secondary uppercase tracking-wider"
+            >
               {children}
             </h6>
           ),
@@ -597,10 +668,21 @@ function MarkdownInner({ content }: MarkdownProps): JSX.Element {
   return rememberInLru(cacheKey, rendered);
 }
 
+function MarkdownRoot({ content, onWikiLinkClick }: MarkdownProps): JSX.Element {
+  if (!onWikiLinkClick) {
+    return <MarkdownInner content={content} />;
+  }
+  return (
+    <WikiLinkHandlerContext.Provider value={onWikiLinkClick}>
+      <MarkdownInner content={content} />
+    </WikiLinkHandlerContext.Provider>
+  );
+}
+
 // React.memo: parent 重 render 但 content prop 未变时整个组件 short-circuit。
 // 配合 LRU cache 形成两层短路：
 //   • content 引用未变 (parent reuse 同字符串) → React.memo 直接跳过
 //   • content 引用变了但字符串相同 → LRU 命中返已渲染节点
 // 流式 text_delta 期间两层都不命中（每条 delta 是新字符串），但流结束后的稳定
 // 状态下重 render 几乎零成本。
-export const Markdown = memo(MarkdownInner);
+export const Markdown = memo(MarkdownRoot);

@@ -6,12 +6,16 @@ import {
   invokeChannels,
   wikiCreateChannel,
   wikiListChannel,
+  wikiLogReadChannel,
   wikiMountsListChannel,
   wikiMountsSetChannel,
   wikiOpenFolderChannel,
+  wikiPageReadChannel,
+  wikiPagesListChannel,
   wikiPolicyUpdateChannel,
   wikiProjectMountSchema,
   wikiRegisterExternalChannel,
+  wikiResolveLinkChannel,
   wikiSummarySchema,
   wikiUnregisterChannel,
 } from '../src/index.js';
@@ -36,11 +40,15 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
   assert.deepEqual(names, [
     'wiki.create',
     'wiki.list',
+    'wiki.log.read',
     'wiki.mounts.list',
     'wiki.mounts.set',
     'wiki.openFolder',
+    'wiki.page.read',
+    'wiki.pages.list',
     'wiki.policy.update',
     'wiki.registerExternal',
+    'wiki.resolveLink',
     'wiki.unregister',
   ]);
   assert.equal(invokeChannels['wiki.list'], wikiListChannel);
@@ -51,6 +59,10 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
   assert.equal(invokeChannels['wiki.openFolder'], wikiOpenFolderChannel);
   assert.equal(invokeChannels['wiki.mounts.list'], wikiMountsListChannel);
   assert.equal(invokeChannels['wiki.mounts.set'], wikiMountsSetChannel);
+  assert.equal(invokeChannels['wiki.pages.list'], wikiPagesListChannel);
+  assert.equal(invokeChannels['wiki.page.read'], wikiPageReadChannel);
+  assert.equal(invokeChannels['wiki.resolveLink'], wikiResolveLinkChannel);
+  assert.equal(invokeChannels['wiki.log.read'], wikiLogReadChannel);
 });
 
 test('wiki.list accepts undefined input and parses wiki summaries', () => {
@@ -175,6 +187,72 @@ test('wiki.mounts.list and wiki.mounts.set validate projectRoot and readOnly mou
   );
   assert.equal(
     wikiProjectMountSchema.safeParse({ wikiId: 'product-notes', readOnly: 'yes' }).success,
+    false,
+  );
+});
+
+test('wiki.pages.list, wiki.page.read, wiki.resolveLink, and wiki.log.read validate inputs and outputs', () => {
+  assert.equal(wikiPagesListChannel.input.safeParse({ wikiId: 'product-notes' }).success, true);
+  assert.equal(wikiPagesListChannel.input.safeParse({ wikiId: '../bad' }).success, false);
+
+  assert.equal(
+    wikiPageReadChannel.input.safeParse({
+      wikiId: 'product-notes',
+      relPath: 'wiki/架构设计.md',
+    }).success,
+    true,
+  );
+  for (const badRelPath of [
+    '',
+    '../secret.md',
+    'wiki/../../secret.md',
+    '/etc/passwd',
+    'C:\\Windows\\win.ini',
+    '.wiki/policy.json',
+    'wiki/bad\x00.md',
+  ]) {
+    assert.equal(
+      wikiPageReadChannel.input.safeParse({
+        wikiId: 'product-notes',
+        relPath: badRelPath,
+      }).success,
+      false,
+      `expected rejection for relPath "${badRelPath}"`,
+    );
+  }
+
+  assert.equal(
+    wikiResolveLinkChannel.input.safeParse({
+      target: 'Architecture#Caching|Cache',
+      wikiId: 'product-notes',
+      projectRoot: '/workspace/repo',
+    }).success,
+    true,
+  );
+  assert.equal(wikiResolveLinkChannel.input.safeParse({ target: '   ' }).success, false);
+  assert.equal(
+    wikiResolveLinkChannel.output.safeParse({
+      resolved: true,
+      wikiId: 'product-notes',
+      relPath: 'wiki/Architecture.md',
+      heading: 'Caching',
+    }).success,
+    true,
+  );
+  assert.equal(
+    wikiResolveLinkChannel.output.safeParse({
+      resolved: false,
+      target: 'Missing Page',
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    wikiLogReadChannel.input.safeParse({ wikiId: 'product-notes', limit: 25 }).success,
+    true,
+  );
+  assert.equal(
+    wikiLogReadChannel.input.safeParse({ wikiId: 'product-notes', limit: 0 }).success,
     false,
   );
 });

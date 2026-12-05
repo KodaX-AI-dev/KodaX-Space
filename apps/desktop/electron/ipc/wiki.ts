@@ -1,9 +1,16 @@
-// Wiki Knowledge Base IPC handlers (F154 T3).
+// Wiki Knowledge Base IPC handlers (F154 T3/T4).
 
 import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
 import { projectStore } from '../projects/store.js';
+import {
+  listWikiPages,
+  readWikiLog,
+  readWikiPage,
+  resolveWikiLink,
+  type WikiLinkCandidate,
+} from '../wiki/index.js';
 import { wikiRegistryStore, type WikiRegistryStore } from '../wiki/registry-store.js';
 import { registerChannel } from './register.js';
 import { validateProjectRoot } from './validate.js';
@@ -50,6 +57,61 @@ export interface WikiHandlers {
   readonly mountsSet: (
     input: ChannelInput<'wiki.mounts.set'>,
   ) => Promise<ChannelOutput<'wiki.mounts.set'>>;
+  readonly pagesList: (
+    input: ChannelInput<'wiki.pages.list'>,
+  ) => Promise<ChannelOutput<'wiki.pages.list'>>;
+  readonly pageRead: (
+    input: ChannelInput<'wiki.page.read'>,
+  ) => Promise<ChannelOutput<'wiki.page.read'>>;
+  readonly resolveLink: (
+    input: ChannelInput<'wiki.resolveLink'>,
+  ) => Promise<ChannelOutput<'wiki.resolveLink'>>;
+  readonly logRead: (
+    input: ChannelInput<'wiki.log.read'>,
+  ) => Promise<ChannelOutput<'wiki.log.read'>>;
+}
+
+async function requireExistingWikiDir(store: WikiRegistryStore, wikiId: string): Promise<string> {
+  const wiki = await store.getWiki(wikiId);
+  if (!wiki) throw new Error(`Unknown wiki: ${wikiId}`);
+  if (!wiki.exists) throw new Error(`Wiki directory does not exist: ${wiki.rootDir}`);
+  return wiki.rootDir;
+}
+
+async function collectLinkCandidates(
+  deps: WikiHandlerDeps,
+  input: ChannelInput<'wiki.resolveLink'>,
+): Promise<WikiLinkCandidate[]> {
+  const candidates: WikiLinkCandidate[] = [];
+  const seen = new Set<string>();
+  const addWiki = async (wikiId: string): Promise<void> => {
+    if (seen.has(wikiId)) return;
+    seen.add(wikiId);
+    const wiki = await deps.store.getWiki(wikiId);
+    if (wiki && wiki.exists) {
+      candidates.push({ wikiId: wiki.id, rootDir: wiki.rootDir });
+    }
+  };
+
+  if (input.wikiId) {
+    await addWiki(input.wikiId);
+  }
+  if (input.projectRoot) {
+    const projectRoot = await deps.assertProjectAllowed(input.projectRoot);
+    const mounts = await deps.store.listProjectMounts(projectRoot);
+    for (const mount of mounts) {
+      await addWiki(mount.wikiId);
+    }
+  } else if (!input.wikiId) {
+    const wikis = await deps.store.listWikis();
+    for (const wiki of wikis) {
+      if (wiki.exists && !seen.has(wiki.id)) {
+        seen.add(wiki.id);
+        candidates.push({ wikiId: wiki.id, rootDir: wiki.rootDir });
+      }
+    }
+  }
+  return candidates;
 }
 
 export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
@@ -132,6 +194,31 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
       const projectRoot = await deps.assertProjectAllowed(input.projectRoot);
       return { mounts: await deps.store.setProjectMounts(projectRoot, input.mounts) };
     },
+
+    async pagesList(input) {
+      const rootDir = await requireExistingWikiDir(deps.store, input.wikiId);
+      const pages = await listWikiPages(rootDir);
+      return { wikiId: input.wikiId, pages };
+    },
+
+    async pageRead(input) {
+      const rootDir = await requireExistingWikiDir(deps.store, input.wikiId);
+      const page = await readWikiPage(rootDir, input.relPath);
+      return { wikiId: input.wikiId, ...page };
+    },
+
+    async resolveLink(input) {
+      const candidates = await collectLinkCandidates(deps, input);
+      return resolveWikiLink(candidates, input.target);
+    },
+
+    async logRead(input) {
+      const rootDir = await requireExistingWikiDir(deps.store, input.wikiId);
+      const log = await readWikiLog(rootDir, {
+        ...(input.limit !== undefined ? { limit: input.limit } : {}),
+      });
+      return { wikiId: input.wikiId, ...log };
+    },
   };
 }
 
@@ -154,4 +241,8 @@ export function registerWikiChannels(): void {
   registerChannel('wiki.openFolder', (input) => handlers.openFolder(input));
   registerChannel('wiki.mounts.list', (input) => handlers.mountsList(input));
   registerChannel('wiki.mounts.set', (input) => handlers.mountsSet(input));
+  registerChannel('wiki.pages.list', (input) => handlers.pagesList(input));
+  registerChannel('wiki.page.read', (input) => handlers.pageRead(input));
+  registerChannel('wiki.resolveLink', (input) => handlers.resolveLink(input));
+  registerChannel('wiki.log.read', (input) => handlers.logRead(input));
 }

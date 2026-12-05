@@ -284,3 +284,54 @@ export interface PreparedWikiSessionMounts {
   readonly skipped: readonly SkippedWikiMount[];
   readonly warnings: readonly WikiMountWarning[];
 }
+
+export interface WikiPageEntry {
+  readonly relPath: string;
+  readonly title: string;
+  readonly sizeBytes: number;
+  readonly updatedAt: string;
+  readonly group: string;
+}
+
+export interface ReadWikiPageOptions {
+  readonly maxBytes?: number;
+}
+
+export interface WikiPageContent {
+  readonly relPath: string;
+  readonly title: string;
+  readonly content: string;
+  readonly sizeBytes: number;
+  readonly updatedAt: string;
+}
+
+export interface ReadWikiLogOptions {
+  readonly limit?: number;
+  readonly maxBytes?: number;
+}
+
+export interface WikiLogContent {
+  readonly exists: boolean;
+  readonly content: string;
+  readonly totalBytes: number;
+  readonly truncated: boolean;
+  readonly entryCount: number;
+  readonly updatedAt?: string;
+}
+
+export interface WikiLinkCandidate {
+  readonly wikiId: string;
+  readonly rootDir: string;
+}
+
+export type WikiLinkResolution =
+  | {
+      readonly resolved: true;
+      readonly wikiId: string;
+      readonly relPath: string;
+      readonly heading?: string;
+    }
+  | {
+      readonly resolved: false;
+      readonly target: string;
+    };

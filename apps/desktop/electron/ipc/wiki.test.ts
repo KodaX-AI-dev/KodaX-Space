@@ -160,3 +160,122 @@ test('wiki mounts and project creation enforce project allowlist and openFolder 
     assert.deepEqual(missing, { opened: false, reason: 'not-found' });
   });
 });
+
+test('wiki page browsing, out-of-project reading, log reading, and wikilink resolution enforce safety and mount order', async () => {
+  await withWikiIpcHarness(async ({ root, projectRoot, handlers }) => {
+    const externalVault = path.join(root, 'external-obsidian');
+    await fs.mkdir(path.join(externalVault, 'Notes'), { recursive: true });
+    await fs.writeFile(
+      path.join(externalVault, 'Notes', '架构设计.md'),
+      '# 架构设计\n\n参考 [[Shared Topic]]。\n',
+    );
+    await fs.writeFile(path.join(externalVault, 'Notes', 'Shared Topic.md'), '# External Shared\n');
+
+    const registeredExternal = await handlers.registerExternal({
+      rootDir: externalVault,
+      name: 'External Vault',
+    });
+
+    const userWiki = await handlers.create({
+      name: 'User Knowledge',
+      description: 'Cross-project notes',
+      template: 'general',
+      scope: 'user',
+    });
+    await fs.writeFile(
+      path.join(userWiki.wiki.rootDir, 'wiki', 'Shared Topic.md'),
+      '# User Shared\n',
+    );
+
+    const unmountedWiki = await handlers.create({
+      name: 'Unmounted Private',
+      description: '',
+      template: 'general',
+      scope: 'user',
+    });
+    await fs.writeFile(
+      path.join(unmountedWiki.wiki.rootDir, 'wiki', 'Secret Note.md'),
+      '# Secret Note\n',
+    );
+
+    // Mount userWiki first, then externalVault on projectRoot
+    await handlers.mountsSet({
+      projectRoot,
+      mounts: [
+        { wikiId: userWiki.wiki.id, readOnly: false },
+        { wikiId: registeredExternal.wiki.id, readOnly: true },
+      ],
+    });
+
+    // List pages of out-of-project external wiki
+    const pages = invokeChannels['wiki.pages.list'].output.parse(
+      await handlers.pagesList({ wikiId: registeredExternal.wiki.id }),
+    );
+    assert.ok(pages.pages.some((p) => p.relPath === 'Notes/架构设计.md'));
+
+    // Read out-of-project page
+    const page = invokeChannels['wiki.page.read'].output.parse(
+      await handlers.pageRead({
+        wikiId: registeredExternal.wiki.id,
+        relPath: 'Notes/架构设计.md',
+      }),
+    );
+    assert.equal(page.title, '架构设计');
+    assert.match(page.content, /\[\[Shared Topic\]\]/);
+
+    // Reject path traversal & .wiki internal reads
+    await assert.rejects(
+      () => handlers.pageRead({ wikiId: registeredExternal.wiki.id, relPath: '../outside.md' }),
+      /traversal|invalid|escape/i,
+    );
+    await assert.rejects(
+      () =>
+        handlers.pageRead({
+          wikiId: registeredExternal.wiki.id,
+          relPath: '.wiki/policy.json',
+        }),
+      /internal|\.wiki|forbidden/i,
+    );
+
+    // Resolve link with projectRoot follows mount order (userWiki before externalVault)
+    const fromProject = invokeChannels['wiki.resolveLink'].output.parse(
+      await handlers.resolveLink({ target: 'Shared Topic#Intro|Shared', projectRoot }),
+    );
+    assert.deepEqual(fromProject, {
+      resolved: true,
+      wikiId: userWiki.wiki.id,
+      relPath: 'wiki/Shared Topic.md',
+      heading: 'Intro',
+    });
+
+    // Resolve link with explicit wikiId checks that wiki first
+    const fromExplicitWiki = invokeChannels['wiki.resolveLink'].output.parse(
+      await handlers.resolveLink({
+        target: 'Shared Topic',
+        wikiId: registeredExternal.wiki.id,
+        projectRoot,
+      }),
+    );
+    assert.deepEqual(fromExplicitWiki, {
+      resolved: true,
+      wikiId: registeredExternal.wiki.id,
+      relPath: 'Notes/Shared Topic.md',
+    });
+
+    // Resolve link with projectRoot does NOT leak unmounted wiki pages
+    const unmountedResolution = invokeChannels['wiki.resolveLink'].output.parse(
+      await handlers.resolveLink({ target: 'Secret Note', projectRoot }),
+    );
+    assert.deepEqual(unmountedResolution, {
+      resolved: false,
+      target: 'Secret Note',
+    });
+
+    // Read log.md with limit
+    const log = invokeChannels['wiki.log.read'].output.parse(
+      await handlers.logRead({ wikiId: userWiki.wiki.id, limit: 10 }),
+    );
+    assert.equal(log.exists, true);
+    assert.match(log.content, /User Knowledge/);
+  });
+});

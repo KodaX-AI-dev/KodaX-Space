@@ -1,4 +1,4 @@
-// Wiki Knowledge Base management & project mount IPC channels (F154 T3).
+// Wiki Knowledge Base management, project mount, browsing & wikilink IPC channels (F154 T3/T4).
 
 import { z } from 'zod';
 
@@ -7,6 +7,30 @@ const safePathSchema = z
   .min(1)
   .max(4096)
   .refine((value) => !/[\x00\r\n]/.test(value), { message: 'path contains control chars' });
+
+const safeWikiRelPathSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine((value) => !/[\x00\r\n]/.test(value), { message: 'path contains control chars' })
+  .refine((value) => !value.startsWith('/') && !value.startsWith('\\') && !/^[a-zA-Z]:/.test(value), {
+    message: 'path must be relative',
+  })
+  .refine(
+    (value) =>
+      !value
+        .replace(/\\/g, '/')
+        .split('/')
+        .some((segment) => segment === '..'),
+    { message: 'path traversal is not allowed' },
+  )
+  .refine(
+    (value) => {
+      const normalized = value.replace(/\\/g, '/').toLowerCase();
+      return normalized !== '.wiki' && !normalized.startsWith('.wiki/');
+    },
+    { message: 'access to .wiki internal directory is not allowed' },
+  );
 
 export const wikiIdSchema = z
   .string()
@@ -168,6 +192,102 @@ export const wikiMountsSetChannel = {
   }),
 } as const;
 
+export const wikiPageEntrySchema = z.object({
+  relPath: z.string().min(1).max(2048),
+  title: z.string().min(1).max(512),
+  sizeBytes: z.number().int().nonnegative(),
+  updatedAt: z.string().min(1).max(64),
+  group: z.string().min(1).max(512),
+});
+export type WikiPageEntryT = z.infer<typeof wikiPageEntrySchema>;
+
+export const wikiPageContentSchema = z.object({
+  wikiId: wikiIdSchema,
+  relPath: z.string().min(1).max(2048),
+  title: z.string().min(1).max(512),
+  content: z.string(),
+  sizeBytes: z.number().int().nonnegative(),
+  updatedAt: z.string().min(1).max(64),
+});
+export type WikiPageContentT = z.infer<typeof wikiPageContentSchema>;
+
+export const wikiLinkResolutionSchema = z.discriminatedUnion('resolved', [
+  z.object({
+    resolved: z.literal(true),
+    wikiId: wikiIdSchema,
+    relPath: z.string().min(1).max(2048),
+    heading: z.string().min(1).max(512).optional(),
+  }),
+  z.object({
+    resolved: z.literal(false),
+    target: z.string().min(1).max(512),
+  }),
+]);
+export type WikiLinkResolutionT = z.infer<typeof wikiLinkResolutionSchema>;
+
+export const wikiLogContentSchema = z.object({
+  wikiId: wikiIdSchema,
+  exists: z.boolean(),
+  content: z.string(),
+  totalBytes: z.number().int().nonnegative(),
+  truncated: z.boolean(),
+  entryCount: z.number().int().nonnegative(),
+  updatedAt: z.string().min(1).max(64).optional(),
+});
+export type WikiLogContentT = z.infer<typeof wikiLogContentSchema>;
+
+// ---- wiki.pages.list ----
+export const wikiPagesListChannel = {
+  name: 'wiki.pages.list',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+  }),
+  output: z.object({
+    wikiId: wikiIdSchema,
+    pages: z.array(wikiPageEntrySchema).max(5000),
+  }),
+} as const;
+
+// ---- wiki.page.read ----
+export const wikiPageReadChannel = {
+  name: 'wiki.page.read',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+    relPath: safeWikiRelPathSchema,
+  }),
+  output: wikiPageContentSchema,
+} as const;
+
+// ---- wiki.resolveLink ----
+export const wikiResolveLinkChannel = {
+  name: 'wiki.resolveLink',
+  direction: 'invoke',
+  input: z.object({
+    target: z
+      .string()
+      .trim()
+      .min(1)
+      .max(512)
+      .refine((value) => !/[\x00\r\n]/.test(value), { message: 'target contains control chars' }),
+    wikiId: wikiIdSchema.optional(),
+    projectRoot: safePathSchema.optional(),
+  }),
+  output: wikiLinkResolutionSchema,
+} as const;
+
+// ---- wiki.log.read ----
+export const wikiLogReadChannel = {
+  name: 'wiki.log.read',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+    limit: z.number().int().min(1).max(500).optional(),
+  }),
+  output: wikiLogContentSchema,
+} as const;
+
 export const wikiInvokeChannels = {
   [wikiListChannel.name]: wikiListChannel,
   [wikiCreateChannel.name]: wikiCreateChannel,
@@ -177,4 +297,8 @@ export const wikiInvokeChannels = {
   [wikiOpenFolderChannel.name]: wikiOpenFolderChannel,
   [wikiMountsListChannel.name]: wikiMountsListChannel,
   [wikiMountsSetChannel.name]: wikiMountsSetChannel,
+  [wikiPagesListChannel.name]: wikiPagesListChannel,
+  [wikiPageReadChannel.name]: wikiPageReadChannel,
+  [wikiResolveLinkChannel.name]: wikiResolveLinkChannel,
+  [wikiLogReadChannel.name]: wikiLogReadChannel,
 } as const;

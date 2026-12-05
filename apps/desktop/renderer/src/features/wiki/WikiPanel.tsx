@@ -9,6 +9,7 @@ import type {
 import {
   AlertTriangle,
   BookOpen,
+  FileText,
   FolderOpen,
   FolderPlus,
   Loader2,
@@ -33,6 +34,11 @@ import {
   setProjectMountReadOnly,
   toggleProjectMount,
 } from './wikiPanelModel.js';
+import { useWikiNavigationStore } from './wikiNavigation.js';
+import {
+  WikiReaderView,
+  type WikiExternalNavigationTarget,
+} from './WikiReaderView.js';
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -77,6 +83,20 @@ export function WikiPanel({
   const [error, setError] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
   const [editingWikiId, setEditingWikiId] = useState<string | null>(null);
+  const [readerTarget, setReaderTarget] = useState<WikiExternalNavigationTarget | null>(null);
+  const pendingNavigation = useWikiNavigationStore((s) => s.pendingRequest);
+  const consumePendingNavigation = useWikiNavigationStore((s) => s.consumePendingRequest);
+
+  useEffect(() => {
+    if (!pendingNavigation) return;
+    setReaderTarget({
+      wikiId: pendingNavigation.wikiId,
+      relPath: pendingNavigation.relPath,
+      ...(pendingNavigation.heading ? { heading: pendingNavigation.heading } : {}),
+      requestId: pendingNavigation.requestId,
+    });
+    consumePendingNavigation(pendingNavigation.requestId);
+  }, [pendingNavigation, consumePendingNavigation]);
 
   const mountById = useMemo(
     () => new Map(mounts.map((mount) => [mount.wikiId, mount])),
@@ -213,11 +233,24 @@ export function WikiPanel({
         return;
       }
       if (editingWikiId === wiki.id) setEditingWikiId(null);
+      if (readerTarget?.wikiId === wiki.id) setReaderTarget(null);
       pushToast(t('wiki.unregisteredToast', { name: wiki.name }), 'success');
       await refresh();
     } finally {
       setBusyId(null);
     }
+  }
+
+  if (readerTarget) {
+    return (
+      <WikiReaderView
+        wikis={wikis}
+        activeWikiId={readerTarget.wikiId}
+        projectRoot={currentProjectPath}
+        externalTarget={readerTarget}
+        onBackToLibrary={() => setReaderTarget(null)}
+      />
+    );
   }
 
   return (
@@ -338,6 +371,12 @@ export function WikiPanel({
               }
               onToggleEdit={() =>
                 setEditingWikiId((current) => (current === wiki.id ? null : wiki.id))
+              }
+              onBrowse={() =>
+                setReaderTarget({
+                  wikiId: wiki.id,
+                  requestId: Date.now(),
+                })
               }
               onOpenFolder={() => void handleOpenFolder(wiki.id)}
               onUnregister={() => void handleUnregister(wiki)}
@@ -562,6 +601,7 @@ function WikiCard({
   onToggleMount,
   onSetReadOnly,
   onToggleEdit,
+  onBrowse,
   onOpenFolder,
   onUnregister,
   onPolicySaved,
@@ -577,6 +617,7 @@ function WikiCard({
   readonly onToggleMount: () => void;
   readonly onSetReadOnly: (readOnly: boolean) => void;
   readonly onToggleEdit: () => void;
+  readonly onBrowse: () => void;
   readonly onOpenFolder: () => void;
   readonly onUnregister: () => void;
   readonly onPolicySaved: () => Promise<void>;
@@ -623,6 +664,18 @@ function WikiCard({
         </div>
 
         <div className="flex flex-shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid={`wiki-browse-${wiki.id}`}
+            disabled={!wiki.exists}
+            onClick={onBrowse}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-accent-border bg-accent-soft/70 px-2 text-[11px] font-medium text-accent-ink hover:bg-accent-soft disabled:opacity-40"
+            title={t('wiki.browsePages')}
+            aria-label={t('wiki.browsePages')}
+          >
+            <FileText className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+            <span>{t('wiki.browsePages')}</span>
+          </button>
           <button
             type="button"
             data-testid={`wiki-edit-${wiki.id}`}

@@ -68,6 +68,7 @@ import { useSurfaceStore } from '../store/surface.js';
 import { PartnerWorkspace } from '../features/partner/PartnerWorkspace.js';
 import { PartnerRightSidebar } from '../features/partner/PartnerRightSidebar.js';
 import { usePartnerLinkDetails } from '../features/partner/partnerLinkDetails.js';
+import { OPEN_WIKI_PANEL_EVENT } from '../features/wiki/wikiNavigation.js';
 import {
   SpaceExtensionsProvider,
   useSpaceExtensions,
@@ -1313,6 +1314,20 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     window.addEventListener(SHELL_POPOUT_EVENT, onShellPopout);
     return () => window.removeEventListener(SHELL_POPOUT_EVENT, onShellPopout);
   }, [currentSurface, setActivePopout]);
+
+  useEffect(() => {
+    const onOpenWikiPanel = (): void => {
+      closeSettings();
+      if (currentSurface === 'partner') {
+        closeExtensionView();
+        openPartnerDetail({ kind: 'wiki' });
+      } else {
+        setActivePopout('wiki');
+      }
+    };
+    window.addEventListener(OPEN_WIKI_PANEL_EVENT, onOpenWikiPanel);
+    return () => window.removeEventListener(OPEN_WIKI_PANEL_EVENT, onOpenWikiPanel);
+  }, [closeSettings, closeExtensionView, currentSurface, openPartnerDetail, setActivePopout]);
 
   // KX-I-02: director — 监听 events,首次出现 plan/diff/tasks 信号时 auto setActivePopout
   // (前提:activePopout === null 且该 kind 在本 session 未 promoted 过)。
