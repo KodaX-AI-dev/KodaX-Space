@@ -1,0 +1,66 @@
+export {
+  WIKI_TEMPLATE_IDS,
+  type FinishWikiSnapshotOptions,
+  type FinishWikiSnapshotResult,
+  type InitWikiOptions,
+  type InitWikiResult,
+  type LintWikiOptions,
+  type LintWikiResult,
+  type PrepareWikiSessionMountsOptions,
+  type PreparedWikiMount,
+  type PreparedWikiSessionMounts,
+  type RawAddedChange,
+  type RawDeletedChange,
+  type RawModifiedChange,
+  type RawOriginChanged,
+  type RegisterRawSourceOptions,
+  type ScanRawChangesOptions,
+  type ScanRawChangesResult,
+  type SkippedWikiMount,
+  type UndoWikiSnapshotResult,
+  type WikiFileChange,
+  type WikiFileChangeStatus,
+  type WikiLintDetail,
+  type WikiLintIssue,
+  type WikiLintIssueCode,
+  type WikiLintSeverity,
+  type WikiManifest,
+  type WikiMountSkipReason,
+  type WikiMountSpec,
+  type WikiMountWarning,
+  type WikiMountWarningCode,
+  type WikiOperationKind,
+  type WikiPolicy,
+  type WikiRawSourceEntry,
+  type WikiReservedNameWarning,
+  type WikiSnapshotBaselineFile,
+  type WikiSnapshotHandle,
+  type WikiSnapshotMeta,
+  type WikiTemplateDefinition,
+  type WikiTemplateId,
+  type WikiTokenUsage,
+} from './types.js';
+
+export { WIKI_TEMPLATE_SCHEMAS, getWikiTemplateSchema } from './templates.js';
+export { initWiki } from './init.js';
+export {
+  readWikiManifest,
+  readWikiPolicy,
+  registerRawSource,
+  scanRawChanges,
+  writeWikiManifest,
+  writeWikiPolicy,
+} from './manifest.js';
+export {
+  SNAPSHOT_RETENTION_LIMIT,
+  beginWikiSnapshot,
+  finishWikiSnapshot,
+  listWikiSnapshots,
+  undoWikiSnapshot,
+} from './snapshots.js';
+export { INDEX_OVERSIZED_TOKEN_THRESHOLD, lintWiki } from './lint.js';
+export {
+  MAX_READ_ONLY_ROOTS,
+  MAX_WRITABLE_ROOTS,
+  prepareWikiSessionMounts,
+} from './mounts.js';
