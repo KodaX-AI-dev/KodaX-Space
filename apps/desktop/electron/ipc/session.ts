@@ -560,6 +560,14 @@ export async function createSessionForIpc(
       await kodaxHost.delete(sessionId);
       throw new Error('session runtime metadata could not be persisted');
     }
+    await runtimeHostAdapter
+      .syncWikiMountsForSession(sessionId, { projectRoot, activeProvider: input.provider })
+      .catch((error: unknown) => {
+        console.warn(
+          `[session.create] wiki mount sync failed for ${sessionId}:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      });
     return {
       sessionId,
       createdAt,

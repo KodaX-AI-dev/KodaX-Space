@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import type {
   ProviderInfo,
+  WikiMountEvaluationT,
   WikiProjectMountT,
   WikiScopeT,
   WikiSummaryT,
@@ -9,6 +10,7 @@ import type {
 import {
   AlertTriangle,
   BookOpen,
+  FileDiff,
   FileText,
   FolderOpen,
   FolderPlus,
@@ -19,6 +21,7 @@ import {
   RefreshCw,
   Settings2,
   Shield,
+  ShieldAlert,
   Trash2,
 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore.js';
@@ -35,6 +38,10 @@ import {
   toggleProjectMount,
 } from './wikiPanelModel.js';
 import { useWikiNavigationStore } from './wikiNavigation.js';
+import {
+  notifyWikiMountsChanged,
+  useActiveSessionProvider,
+} from './wikiMountsStore.js';
 import {
   WikiReaderView,
   type WikiExternalNavigationTarget,
@@ -59,25 +66,37 @@ export interface WikiPanelProps {
   /** Optional initial state for SSR/unit tests without an Electron IPC bridge. */
   readonly initialWikis?: readonly WikiSummaryT[];
   readonly initialMounts?: readonly WikiProjectMountT[];
+  readonly initialEvaluations?: readonly WikiMountEvaluationT[];
   readonly projectRootOverride?: string | null;
   readonly providersOverride?: readonly ProviderInfo[];
+  readonly activeProviderOverride?: string | null;
 }
 
 export function WikiPanel({
   initialWikis,
   initialMounts,
+  initialEvaluations,
   projectRootOverride,
   providersOverride,
+  activeProviderOverride,
 }: WikiPanelProps = {}): JSX.Element {
   const { t } = useI18n();
   const storeProjectPath = useAppStore((s) => s.currentProjectPath);
   const storeProviders = useAppStore((s) => s.providers);
+  const storeActiveProvider = useActiveSessionProvider();
   const currentProjectPath =
     projectRootOverride !== undefined ? projectRootOverride : storeProjectPath;
   const providers = providersOverride ?? storeProviders;
+  const activeProvider =
+    activeProviderOverride !== undefined
+      ? (activeProviderOverride ?? undefined)
+      : storeActiveProvider;
 
   const [wikis, setWikis] = useState<readonly WikiSummaryT[]>(initialWikis ?? []);
   const [mounts, setMounts] = useState<readonly WikiProjectMountT[]>(initialMounts ?? []);
+  const [evaluations, setEvaluations] = useState<readonly WikiMountEvaluationT[]>(
+    initialEvaluations ?? [],
+  );
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +121,10 @@ export function WikiPanel({
     () => new Map(mounts.map((mount) => [mount.wikiId, mount])),
     [mounts],
   );
+  const evaluationById = useMemo(
+    () => new Map(evaluations.map((item) => [item.wikiId, item])),
+    [evaluations],
+  );
 
   const refresh = useCallback(async (): Promise<void> => {
     const bridge = window.kodaxSpace;
@@ -112,7 +135,10 @@ export function WikiPanel({
       const [listRes, mountsRes] = await Promise.all([
         bridge.invoke('wiki.list', undefined),
         currentProjectPath
-          ? bridge.invoke('wiki.mounts.list', { projectRoot: currentProjectPath })
+          ? bridge.invoke('wiki.mounts.list', {
+              projectRoot: currentProjectPath,
+              ...(activeProvider ? { activeProvider } : {}),
+            })
           : Promise.resolve(null),
       ]);
       if (!listRes.ok) {
@@ -122,17 +148,19 @@ export function WikiPanel({
       }
       if (mountsRes === null) {
         setMounts([]);
+        setEvaluations([]);
       } else if (!mountsRes.ok) {
         setError(mountsRes.error.message);
       } else {
         setMounts(mountsRes.data.mounts);
+        setEvaluations(mountsRes.data.evaluations ?? []);
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
-  }, [currentProjectPath]);
+  }, [currentProjectPath, activeProvider]);
 
   useEffect(() => {
     void refresh();
@@ -155,6 +183,8 @@ export function WikiPanel({
         setError(res.error.message);
       } else {
         setMounts(res.data.mounts);
+        notifyWikiMountsChanged();
+        await refresh();
       }
     } catch (err) {
       setMounts(previous);
@@ -188,6 +218,7 @@ export function WikiPanel({
         }),
         'success',
       );
+      notifyWikiMountsChanged();
       await refresh();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -235,6 +266,7 @@ export function WikiPanel({
       if (editingWikiId === wiki.id) setEditingWikiId(null);
       if (readerTarget?.wikiId === wiki.id) setReaderTarget(null);
       pushToast(t('wiki.unregisteredToast', { name: wiki.name }), 'success');
+      notifyWikiMountsChanged();
       await refresh();
     } finally {
       setBusyId(null);
@@ -338,6 +370,7 @@ export function WikiPanel({
             onCreated={async (createdName) => {
               setCreateOpen(false);
               pushToast(t('wiki.createdToast', { name: createdName }), 'success');
+              notifyWikiMountsChanged();
               await refresh();
             }}
             onError={setError}
@@ -359,6 +392,8 @@ export function WikiPanel({
               t={t}
               wiki={wiki}
               mount={mountById.get(wiki.id) ?? null}
+              evaluation={evaluationById.get(wiki.id) ?? null}
+              activeProvider={activeProvider}
               canMount={Boolean(currentProjectPath)}
               providers={providers}
               editing={editingWikiId === wiki.id}
@@ -375,6 +410,14 @@ export function WikiPanel({
               onBrowse={() =>
                 setReaderTarget({
                   wikiId: wiki.id,
+                  tab: 'pages',
+                  requestId: Date.now(),
+                })
+              }
+              onOpenChanges={() =>
+                setReaderTarget({
+                  wikiId: wiki.id,
+                  tab: 'changes',
                   requestId: Date.now(),
                 })
               }
@@ -383,6 +426,7 @@ export function WikiPanel({
               onPolicySaved={async () => {
                 setEditingWikiId(null);
                 pushToast(t('wiki.settingsSaved'), 'success');
+                notifyWikiMountsChanged();
                 await refresh();
               }}
               onError={setError}
@@ -594,6 +638,8 @@ function WikiCard({
   t,
   wiki,
   mount,
+  evaluation,
+  activeProvider,
   canMount,
   providers,
   editing,
@@ -602,6 +648,7 @@ function WikiCard({
   onSetReadOnly,
   onToggleEdit,
   onBrowse,
+  onOpenChanges,
   onOpenFolder,
   onUnregister,
   onPolicySaved,
@@ -610,6 +657,8 @@ function WikiCard({
   readonly t: Translate;
   readonly wiki: WikiSummaryT;
   readonly mount: WikiProjectMountT | null;
+  readonly evaluation: WikiMountEvaluationT | null;
+  readonly activeProvider?: string;
   readonly canMount: boolean;
   readonly providers: readonly ProviderInfo[];
   readonly editing: boolean;
@@ -618,6 +667,7 @@ function WikiCard({
   readonly onSetReadOnly: (readOnly: boolean) => void;
   readonly onToggleEdit: () => void;
   readonly onBrowse: () => void;
+  readonly onOpenChanges: () => void;
   readonly onOpenFolder: () => void;
   readonly onUnregister: () => void;
   readonly onPolicySaved: () => Promise<void>;
@@ -678,6 +728,18 @@ function WikiCard({
           </button>
           <button
             type="button"
+            data-testid={`wiki-changes-${wiki.id}`}
+            disabled={!wiki.exists}
+            onClick={onOpenChanges}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border-default bg-surface px-2 text-[11px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-40"
+            title={t('wiki.viewChanges')}
+            aria-label={t('wiki.viewChanges')}
+          >
+            <FileDiff className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+            <span>{t('wiki.viewChanges')}</span>
+          </button>
+          <button
+            type="button"
             data-testid={`wiki-edit-${wiki.id}`}
             disabled={!wiki.exists}
             onClick={onToggleEdit}
@@ -735,6 +797,51 @@ function WikiCard({
           <span>{t('wiki.reservedNameWarning', { count: wiki.reservedNameWarnings.length })}</span>
         </div>
       )}
+
+      {mounted && evaluation?.status === 'provider_disallowed' && (
+        <div
+          data-testid={`wiki-provider-blocked-${wiki.id}`}
+          title={evaluation.reason}
+          className="flex items-center gap-1.5 rounded-md border border-danger/30 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+        >
+          <ShieldAlert className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+          <span>
+            {t('wiki.mountStatusProviderBlocked', {
+              provider: activeProvider ?? 'current',
+            })}
+          </span>
+        </div>
+      )}
+
+      {mounted && evaluation?.status === 'degraded_read_only' && (
+        <div
+          data-testid={`wiki-degraded-readonly-${wiki.id}`}
+          title={evaluation.reason}
+          className="flex items-center gap-1.5 rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-[11px] text-warn"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+          <span>{t('wiki.mountStatusDegradedReadOnly')}</span>
+        </div>
+      )}
+
+      {mounted &&
+        evaluation &&
+        (evaluation.status === 'workspace_conflict' ||
+          evaluation.status === 'mount_overlap_conflict' ||
+          evaluation.status === 'read_only_limit_exceeded') && (
+          <div
+            data-testid={`wiki-mount-conflict-${wiki.id}`}
+            title={evaluation.reason}
+            className="flex items-center gap-1.5 rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-[11px] text-warn"
+          >
+            <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            <span>
+              {t('wiki.mountStatusConflict', {
+                reason: evaluation.reason ?? evaluation.status,
+              })}
+            </span>
+          </div>
+        )}
 
       {canMount && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-default/70 pt-2">

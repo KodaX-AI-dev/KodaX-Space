@@ -3,6 +3,7 @@ import type {
   WikiLogContentT,
   WikiPageContentT,
   WikiPageEntryT,
+  WikiSnapshotMetaT,
   WikiSummaryT,
 } from '@kodax-space/space-ipc-schema';
 import {
@@ -11,6 +12,7 @@ import {
   ArrowRight,
   BookOpen,
   ChevronLeft,
+  FileDiff,
   FileText,
   History,
   Loader2,
@@ -20,7 +22,10 @@ import {
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { requestConfirm } from '../../store/confirmStore.js';
+import { pushToast } from '../../store/toastStore.js';
 import { Markdown } from '../session/messages/Markdown.js';
+import { WikiChangesView } from './WikiChangesView.js';
 import {
   canGoBack,
   canGoForward,
@@ -36,12 +41,13 @@ import {
   type WikiHistoryState,
 } from './wikiReaderModel.js';
 
-export type WikiReaderTab = 'pages' | 'log';
+export type WikiReaderTab = 'pages' | 'changes' | 'log';
 
 export interface WikiExternalNavigationTarget {
   readonly wikiId: string;
   readonly relPath?: string;
   readonly heading?: string;
+  readonly tab?: WikiReaderTab;
   readonly requestId: number;
 }
 
@@ -57,6 +63,7 @@ export interface WikiReaderViewProps {
   readonly initialPage?: WikiPageContentT | null;
   readonly initialHeading?: string;
   readonly initialLog?: WikiLogContentT | null;
+  readonly initialSnapshots?: readonly WikiSnapshotMetaT[];
   readonly initialRedlink?: string | null;
 }
 
@@ -75,6 +82,7 @@ export function WikiReaderView({
   initialPage = null,
   initialHeading,
   initialLog = null,
+  initialSnapshots,
   initialRedlink = null,
 }: WikiReaderViewProps): JSX.Element {
   const { t } = useI18n();
@@ -84,7 +92,7 @@ export function WikiReaderView({
   const [currentWikiId, setCurrentWikiId] = useState(
     externalTarget?.wikiId ?? initialPage?.wikiId ?? activeWikiId,
   );
-  const [activeTab, setActiveTab] = useState<WikiReaderTab>(initialTab);
+  const [activeTab, setActiveTab] = useState<WikiReaderTab>(externalTarget?.tab ?? initialTab);
   const [pageListOpen, setPageListOpen] = useState(true);
   const [query, setQuery] = useState('');
   const [pages, setPages] = useState<readonly WikiPageEntryT[]>(initialPages ?? []);
@@ -93,6 +101,9 @@ export function WikiReaderView({
   const [pageLoading, setPageLoading] = useState(false);
   const [logContent, setLogContent] = useState<WikiLogContentT | null>(initialLog);
   const [logLoading, setLogLoading] = useState(false);
+  const [snapshots, setSnapshots] = useState<readonly WikiSnapshotMetaT[]>(initialSnapshots ?? []);
+  const [snapshotsLoading, setSnapshotsLoading] = useState(false);
+  const [undoingSnapshotId, setUndoingSnapshotId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [redlinkNotice, setRedlinkNotice] = useState<string | null>(initialRedlink);
   const [history, setHistory] = useState<WikiHistoryState>(() => {
@@ -189,6 +200,65 @@ export function WikiReaderView({
     }
   }, []);
 
+  const loadSnapshots = useCallback(async (wikiId: string): Promise<void> => {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    setSnapshotsLoading(true);
+    setError(null);
+    try {
+      const res = await bridge.invoke('wiki.snapshots.list', { wikiId });
+      if (!res.ok) {
+        setError(res.error.message);
+        return;
+      }
+      setSnapshots(res.data.snapshots);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSnapshotsLoading(false);
+    }
+  }, []);
+
+  const handleUndoSnapshot = useCallback(
+    async (snapshot: WikiSnapshotMetaT): Promise<void> => {
+      const bridge = window.kodaxSpace;
+      if (!bridge) return;
+      const confirmed = await requestConfirm({
+        title: t('wiki.undoConfirmTitle'),
+        message: t('wiki.undoConfirmBody', { summary: snapshot.summary }),
+        confirmLabel: t('wiki.undoConfirmAction'),
+        danger: true,
+      });
+      if (!confirmed) return;
+
+      setUndoingSnapshotId(snapshot.snapshotId);
+      setError(null);
+      try {
+        const res = await bridge.invoke('wiki.snapshot.undo', {
+          wikiId: currentWikiId,
+          snapshotId: snapshot.snapshotId,
+        });
+        if (!res.ok) {
+          setError(res.error.message);
+          return;
+        }
+        pushToast(
+          t('wiki.undoSuccessToast', {
+            restored: res.data.restoredFiles.length,
+            deleted: res.data.deletedFiles.length,
+          }),
+          'success',
+        );
+        await Promise.all([loadSnapshots(currentWikiId), loadPages(currentWikiId)]);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setUndoingSnapshotId(null);
+      }
+    },
+    [currentWikiId, loadPages, loadSnapshots, t],
+  );
+
   const openEntry = useCallback((entry: WikiHistoryEntry, recordHistory: boolean): void => {
     setActiveTab('pages');
     setRedlinkNotice(null);
@@ -242,7 +312,7 @@ export function WikiReaderView({
         true,
       );
     } else {
-      setActiveTab('pages');
+      setActiveTab(externalTarget.tab ?? 'pages');
       setRedlinkNotice(null);
       setCurrentWikiId(externalTarget.wikiId);
     }
@@ -253,6 +323,12 @@ export function WikiReaderView({
     if (activeTab !== 'log') return;
     void loadLog(currentWikiId);
   }, [activeTab, currentWikiId, loadLog]);
+
+  // Load snapshots when switching to Changes tab or changing wiki while on Changes tab.
+  useEffect(() => {
+    if (activeTab !== 'changes') return;
+    void loadSnapshots(currentWikiId);
+  }, [activeTab, currentWikiId, loadSnapshots]);
 
   // Scroll to target heading when page content matches an active #heading anchor.
   useEffect(() => {
@@ -322,6 +398,10 @@ export function WikiReaderView({
   function handleRefresh(): void {
     if (activeTab === 'log') {
       void loadLog(currentWikiId);
+      return;
+    }
+    if (activeTab === 'changes') {
+      void loadSnapshots(currentWikiId);
       return;
     }
     void loadPages(currentWikiId);
@@ -402,6 +482,21 @@ export function WikiReaderView({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'changes'}
+            data-testid="wiki-tab-changes"
+            onClick={() => setActiveTab('changes')}
+            className={`inline-flex h-7 items-center gap-1 border-l border-border-default px-2.5 ${
+              activeTab === 'changes'
+                ? 'bg-accent-soft font-medium text-accent-ink'
+                : 'text-fg-secondary hover:bg-hover-bg hover:text-fg-primary'
+            }`}
+          >
+            <FileDiff className="h-3 w-3" strokeWidth={1.75} aria-hidden />
+            {t('wiki.tabChanges')}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'log'}
             data-testid="wiki-tab-log"
             onClick={() => setActiveTab('log')}
@@ -440,7 +535,7 @@ export function WikiReaderView({
           aria-label={t('wiki.refresh')}
           className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border-default text-fg-secondary hover:bg-hover-bg hover:text-fg-primary"
         >
-          {pagesLoading || pageLoading || logLoading ? (
+          {pagesLoading || pageLoading || logLoading || snapshotsLoading ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden />
           ) : (
             <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
@@ -479,7 +574,14 @@ export function WikiReaderView({
         </div>
       )}
 
-      {activeTab === 'log' ? (
+      {activeTab === 'changes' ? (
+        <WikiChangesView
+          snapshots={snapshots}
+          loading={snapshotsLoading}
+          undoingId={undoingSnapshotId}
+          onUndo={(snapshot) => void handleUndoSnapshot(snapshot)}
+        />
+      ) : activeTab === 'log' ? (
         <div data-testid="wiki-log-view" className="min-h-0 flex-1 overflow-y-auto p-4">
           {logContent?.truncated && (
             <div

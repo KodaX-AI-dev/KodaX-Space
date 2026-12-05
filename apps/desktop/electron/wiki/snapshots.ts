@@ -316,15 +316,12 @@ function buildFinishLogLines(
   return lines;
 }
 
-export async function finishWikiSnapshot(
-  rootDir: string,
+async function commitWikiSnapshot(
+  resolvedRoot: string,
   handle: WikiSnapshotHandle,
+  changes: readonly WikiFileChange[],
   options: FinishWikiSnapshotOptions,
 ): Promise<FinishWikiSnapshotResult> {
-  const resolvedRoot = path.resolve(rootDir);
-  const current = await captureTrackedFiles(resolvedRoot);
-  const changes = computeChanges(handle.baseline, current);
-
   const rawModified = changes.some(
     (c) => c.relPath.startsWith('raw/') && (c.status === 'modified' || c.status === 'deleted'),
   );
@@ -371,6 +368,30 @@ export async function finishWikiSnapshot(
     autoRegisteredRaw,
     ...(options.usage ? { usage: options.usage } : {}),
   };
+}
+
+export async function finishWikiSnapshot(
+  rootDir: string,
+  handle: WikiSnapshotHandle,
+  options: FinishWikiSnapshotOptions,
+): Promise<FinishWikiSnapshotResult> {
+  const resolvedRoot = path.resolve(rootDir);
+  const current = await captureTrackedFiles(resolvedRoot);
+  const changes = computeChanges(handle.baseline, current);
+  return commitWikiSnapshot(resolvedRoot, handle, changes, options);
+}
+
+/** Commits a snapshot and appends log.md ONLY when tracked wiki files actually changed. */
+export async function finishWikiSnapshotIfChanged(
+  rootDir: string,
+  handle: WikiSnapshotHandle,
+  options: FinishWikiSnapshotOptions,
+): Promise<FinishWikiSnapshotResult | null> {
+  const resolvedRoot = path.resolve(rootDir);
+  const current = await captureTrackedFiles(resolvedRoot);
+  const changes = computeChanges(handle.baseline, current);
+  if (changes.length === 0) return null;
+  return commitWikiSnapshot(resolvedRoot, handle, changes, options);
 }
 
 export async function listWikiSnapshots(rootDir: string): Promise<WikiSnapshotMeta[]> {

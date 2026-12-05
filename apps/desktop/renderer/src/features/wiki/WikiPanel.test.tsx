@@ -4,13 +4,16 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   ProviderInfo,
   WikiLogContentT,
+  WikiMountEvaluationT,
   WikiPageContentT,
   WikiPageEntryT,
   WikiProjectMountT,
+  WikiSnapshotMetaT,
   WikiSummaryT,
 } from '@kodax-space/space-ipc-schema';
 import { I18nProvider } from '../../i18n/I18nProvider.js';
 import { messages } from '../../i18n/messages.js';
+import { AssistantBubble } from '../session/messages/bubbles.js';
 import {
   buildProviderOptions,
   resolveAllowedProvidersPatch,
@@ -27,6 +30,8 @@ import {
   stepWikiHistoryBack,
   stepWikiHistoryForward,
 } from './wikiReaderModel.js';
+import { selectWritableWikis } from './wikiMountsStore.js';
+import { SaveToWikiButton } from './SaveToWikiButton.js';
 import { WikiReaderView } from './WikiReaderView.js';
 import { WikiPanel } from './WikiPanel.js';
 
@@ -106,6 +111,11 @@ test('en-US and zh-CN i18n message catalogs have exact key parity including wiki
   assert.ok(enKeys.includes('wiki.tabLog'));
   assert.ok(enKeys.includes('wiki.redlinkNotice'));
   assert.ok(enKeys.includes('wiki.unresolvedLinkToast'));
+  assert.ok(enKeys.includes('wiki.tabChanges'));
+  assert.ok(enKeys.includes('wiki.undoButton'));
+  assert.ok(enKeys.includes('wiki.saveToKb'));
+  assert.ok(enKeys.includes('wiki.mountStatusProviderBlocked'));
+  assert.ok(enKeys.includes('wiki.mountStatusDegradedReadOnly'));
 });
 
 test('wikiPanelModel toggles mounts, switches readOnly, and normalizes provider allowlists', () => {
@@ -325,4 +335,188 @@ test('WikiReaderView renders out-of-project page Markdown, wikilinks, redlink no
   assert.match(logHtml, /data-testid="wiki-log-view"/);
   assert.match(logHtml, /Added paper/);
   assert.match(logHtml, /data-testid="wiki-log-truncated"/);
+});
+
+test('WikiPanel renders provider-blocked and degraded-to-read-only badges and Changes button', () => {
+  const mountedBoth: readonly WikiProjectMountT[] = [
+    { wikiId: 'research-notes', readOnly: false },
+    { wikiId: 'deal-dossier', readOnly: false },
+  ];
+  const evaluations: readonly WikiMountEvaluationT[] = [
+    {
+      wikiId: 'research-notes',
+      requestedReadOnly: false,
+      effectiveReadOnly: true,
+      active: true,
+      status: 'degraded_read_only',
+      reason: 'Writable limit 16 reached',
+    },
+    {
+      wikiId: 'deal-dossier',
+      requestedReadOnly: false,
+      effectiveReadOnly: true,
+      active: false,
+      status: 'provider_disallowed',
+      reason: 'Provider openai is not permitted',
+    },
+  ];
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiPanel
+        initialWikis={sampleWikis}
+        initialMounts={mountedBoth}
+        initialEvaluations={evaluations}
+        projectRootOverride="/workspace/repo"
+        providersOverride={sampleProviders}
+        activeProviderOverride="openai"
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(html, /data-testid="wiki-changes-research-notes"/);
+  assert.match(html, /data-testid="wiki-degraded-readonly-research-notes"/);
+  assert.match(html, /data-testid="wiki-provider-blocked-deal-dossier"/);
+  assert.match(html, /openai/);
+});
+
+test('WikiReaderView Changes tab renders snapshot diffs, raw/schema warning badges, and Undo buttons', () => {
+  const snapshots: readonly WikiSnapshotMetaT[] = [
+    {
+      version: 1,
+      snapshotId: 'snap-active-1',
+      kind: 'save',
+      summary: 'Save benchmark insights',
+      createdAt: '2026-12-06T01:00:00.000Z',
+      changes: [
+        { relPath: 'wiki/Latency.md', status: 'modified', addedLines: 14, removedLines: 3 },
+        { relPath: 'raw/bench.csv', status: 'added', addedLines: 20, removedLines: 0 },
+      ],
+      rawModified: true,
+      schemaModified: true,
+      autoRegisteredRaw: ['raw/bench.csv'],
+      usage: { inputTokens: 400, outputTokens: 120, totalTokens: 520 },
+      hasBaselineManifest: true,
+    },
+    {
+      version: 1,
+      snapshotId: 'snap-reverted-2',
+      kind: 'ingest',
+      summary: 'Old ingest',
+      createdAt: '2026-12-05T20:00:00.000Z',
+      changes: [{ relPath: 'wiki/Old.md', status: 'added', addedLines: 5, removedLines: 0 }],
+      rawModified: false,
+      schemaModified: false,
+      autoRegisteredRaw: [],
+      hasBaselineManifest: false,
+      undoneAt: '2026-12-05T21:00:00.000Z',
+    },
+  ];
+
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiReaderView
+        wikis={sampleWikis}
+        activeWikiId="research-notes"
+        projectRoot="/workspace/repo"
+        onBackToLibrary={() => undefined}
+        initialTab="changes"
+        initialSnapshots={snapshots}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(html, /data-testid="wiki-tab-changes"/);
+  assert.match(html, /data-testid="wiki-changes-view"/);
+  assert.match(html, /data-testid="wiki-snapshot-snap-active-1"/);
+  assert.match(html, /data-testid="wiki-snapshot-raw-warning-snap-active-1"/);
+  assert.match(html, /data-testid="wiki-snapshot-schema-warning-snap-active-1"/);
+  assert.match(html, /data-testid="wiki-undo-snap-active-1"/);
+  assert.match(html, /\+14/);
+  assert.match(html, /-3/);
+  assert.match(html, /wiki\/Latency\.md/);
+  assert.match(html, /520 tokens/);
+  assert.match(html, /data-testid="wiki-snapshot-undone-snap-reverted-2"/);
+});
+
+test('selectWritableWikis and SaveToWikiButton handle 0, 1, and multiple writable wikis and AssistantBubble footer renders Save to KB', () => {
+  const wikis: readonly WikiSummaryT[] = [
+    sampleWikis[0]!,
+    { ...sampleWikis[1]!, exists: true },
+  ];
+  const mounts: readonly WikiProjectMountT[] = [
+    { wikiId: 'research-notes', readOnly: false },
+    { wikiId: 'deal-dossier', readOnly: false },
+  ];
+  const evaluations: readonly WikiMountEvaluationT[] = [
+    {
+      wikiId: 'research-notes',
+      requestedReadOnly: false,
+      effectiveReadOnly: false,
+      active: true,
+      status: 'writable',
+    },
+    {
+      wikiId: 'deal-dossier',
+      requestedReadOnly: false,
+      effectiveReadOnly: true,
+      active: false,
+      status: 'provider_disallowed',
+    },
+  ];
+
+  const filtered = selectWritableWikis(wikis, mounts, evaluations);
+  assert.deepEqual(
+    filtered.map((item) => item.id),
+    ['research-notes'],
+  );
+
+  const disabledHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <SaveToWikiButton
+        text="Answer body"
+        className="btn"
+        sessionIdOverride="sess-1"
+        writableWikisOverride={[]}
+      />
+    </I18nProvider>,
+  );
+  assert.match(disabledHtml, /data-testid="message-save-to-wiki"[^>]*disabled=""/);
+
+  const singleHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <SaveToWikiButton
+        text="Answer body"
+        className="btn"
+        sessionIdOverride="sess-1"
+        writableWikisOverride={[{ id: 'research-notes', name: 'Research Notes', description: 'Notes' }]}
+      />
+    </I18nProvider>,
+  );
+  assert.match(singleHtml, /data-testid="message-save-to-wiki"/);
+  assert.doesNotMatch(singleHtml, /disabled=""/);
+
+  const multiHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <SaveToWikiButton
+        text="Answer body"
+        className="btn"
+        sessionIdOverride="sess-1"
+        writableWikisOverride={[
+          { id: 'research-notes', name: 'Research Notes', description: 'Notes' },
+          { id: 'deal-dossier', name: 'Deal Dossier', description: 'Deals' },
+        ]}
+        initialMenuOpen
+      />
+    </I18nProvider>,
+  );
+  assert.match(multiHtml, /data-testid="message-save-to-wiki-menu"/);
+  assert.match(multiHtml, /data-testid="message-save-to-wiki-option-research-notes"/);
+  assert.match(multiHtml, /data-testid="message-save-to-wiki-option-deal-dossier"/);
+
+  const bubbleHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <AssistantBubble text="Verified latency result." completed messageId="msg-1" />
+    </I18nProvider>,
+  );
+  assert.match(bubbleHtml, /data-testid="message-save-to-wiki"/);
 });

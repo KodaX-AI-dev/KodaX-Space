@@ -3287,6 +3287,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
           turnIndex={message.turnIndex}
           completed={message.completed}
           savedActions={savedActions}
+          messageId={message.id}
           latest={latestReply}
           canRewind={
             !onProductTurn && message.turnIndex !== undefined

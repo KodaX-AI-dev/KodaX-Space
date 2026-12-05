@@ -52,6 +52,7 @@ import { loadCommandsOnce, peekSlashCommands } from '../../../shell/SlashCommand
 import './toolRenderers.js';
 import { DisclosurePart, RowDisclosureOwner, useRowDisclosure } from './rowDisclosure.js';
 import { getToolInputRenderer, getToolResultRenderer } from './toolRegistry.js';
+import { SaveToWikiButton } from '../../wiki/SaveToWikiButton.js';
 
 // ---- P4c: tool result 收窄渲染 ----
 
@@ -136,12 +137,17 @@ function MessageFooter({
   text,
   sentAt,
   turnActions,
+  showSaveToWiki = false,
+  messageId,
   inline = false,
   pinned = false,
 }: {
   text: string;
   sentAt?: number;
   turnActions?: TurnFooterActions;
+  /** F154 Q8: show explicit user-triggered "Save to KB" action on assistant replies. */
+  showSaveToWiki?: boolean;
+  messageId?: string;
   /** Sits at the end of a one-line notice row and only shows on hover / keyboard focus. */
   inline?: boolean;
   /** Stays visible without hover; otherwise it shows while the enclosing `group/message` is hovered. */
@@ -208,6 +214,13 @@ function MessageFooter({
             )}
           </button>
         </ViewportTooltip>
+        {showSaveToWiki && (
+          <SaveToWikiButton
+            text={text}
+            messageId={messageId}
+            className={actionButtonClass}
+          />
+        )}
         {turnActions && (
           <>
             <ViewportTooltip content={forkLabel} className="inline-flex">
@@ -758,6 +771,7 @@ export function AssistantBubble({
   savedActions,
   onForkTurn,
   onRewindTurn,
+  messageId,
   latest = false,
 }: {
   text: string;
@@ -769,6 +783,7 @@ export function AssistantBubble({
   savedActions?: TurnFooterActions;
   onForkTurn?: (turnIndex: number) => void;
   onRewindTurn?: (turnIndex: number) => void;
+  messageId?: string;
   /** The newest reply in the conversation keeps its actions visible without hover. */
   latest?: boolean;
 }): JSX.Element {
@@ -837,6 +852,8 @@ export function AssistantBubble({
           text={text}
           sentAt={sentAt}
           turnActions={savedActions ?? turnActions}
+          showSaveToWiki={completed !== false}
+          messageId={messageId}
           pinned={latest}
         />
       )}

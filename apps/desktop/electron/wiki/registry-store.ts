@@ -514,7 +514,11 @@ export class WikiRegistryStore {
         await this.persist({ ...data, wikis: nextWikis });
       }
 
-      if (patch.allowedProviders !== undefined) {
+      if (
+        patch.name !== undefined ||
+        patch.description !== undefined ||
+        patch.allowedProviders !== undefined
+      ) {
         for (const [projectRoot, mounts] of Object.entries(data.mountsByProject)) {
           if (mounts.some((mount) => mount.wikiId === wikiId)) {
             affectedEvents.push({ projectRoot, mounts });

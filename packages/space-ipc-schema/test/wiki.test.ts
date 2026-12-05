@@ -16,6 +16,9 @@ import {
   wikiProjectMountSchema,
   wikiRegisterExternalChannel,
   wikiResolveLinkChannel,
+  wikiSaveFromMessageChannel,
+  wikiSnapshotUndoChannel,
+  wikiSnapshotsListChannel,
   wikiSummarySchema,
   wikiUnregisterChannel,
 } from '../src/index.js';
@@ -49,6 +52,9 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
     'wiki.policy.update',
     'wiki.registerExternal',
     'wiki.resolveLink',
+    'wiki.saveFromMessage',
+    'wiki.snapshot.undo',
+    'wiki.snapshots.list',
     'wiki.unregister',
   ]);
   assert.equal(invokeChannels['wiki.list'], wikiListChannel);
@@ -63,6 +69,9 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
   assert.equal(invokeChannels['wiki.page.read'], wikiPageReadChannel);
   assert.equal(invokeChannels['wiki.resolveLink'], wikiResolveLinkChannel);
   assert.equal(invokeChannels['wiki.log.read'], wikiLogReadChannel);
+  assert.equal(invokeChannels['wiki.snapshots.list'], wikiSnapshotsListChannel);
+  assert.equal(invokeChannels['wiki.snapshot.undo'], wikiSnapshotUndoChannel);
+  assert.equal(invokeChannels['wiki.saveFromMessage'], wikiSaveFromMessageChannel);
 });
 
 test('wiki.list accepts undefined input and parses wiki summaries', () => {
@@ -253,6 +262,76 @@ test('wiki.pages.list, wiki.page.read, wiki.resolveLink, and wiki.log.read valid
   );
   assert.equal(
     wikiLogReadChannel.input.safeParse({ wikiId: 'product-notes', limit: 0 }).success,
+    false,
+  );
+});
+
+test('wiki.mounts.list activeProvider evaluation, snapshots, undo, and saveFromMessage validate schemas', () => {
+  assert.equal(
+    wikiMountsListChannel.input.safeParse({
+      projectRoot: '/workspace/repo',
+      activeProvider: 'anthropic',
+    }).success,
+    true,
+  );
+  assert.equal(
+    wikiMountsListChannel.output.safeParse({
+      mounts: [{ wikiId: 'product-notes', readOnly: false }],
+      evaluations: [
+        {
+          wikiId: 'product-notes',
+          requestedReadOnly: false,
+          effectiveReadOnly: true,
+          active: false,
+          status: 'provider_disallowed',
+          reason: 'Provider openai is not permitted',
+        },
+      ],
+    }).success,
+    true,
+  );
+
+  assert.equal(wikiSnapshotsListChannel.input.safeParse({ wikiId: 'product-notes' }).success, true);
+  assert.equal(wikiSnapshotsListChannel.input.safeParse({ wikiId: '../bad' }).success, false);
+
+  assert.equal(
+    wikiSnapshotUndoChannel.input.safeParse({
+      wikiId: 'product-notes',
+      snapshotId: '20261206T000000000Z-00001-a1b2c3',
+    }).success,
+    true,
+  );
+  assert.equal(
+    wikiSnapshotUndoChannel.input.safeParse({
+      wikiId: 'product-notes',
+      snapshotId: '../escape',
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    wikiSaveFromMessageChannel.input.safeParse({
+      sessionId: 'sess_123-abc',
+      wikiId: 'product-notes',
+      messageContent: 'Key findings from the benchmark.',
+      messageId: 'msg-1',
+    }).success,
+    true,
+  );
+  assert.equal(
+    wikiSaveFromMessageChannel.input.safeParse({
+      sessionId: 'sess_123',
+      wikiId: 'product-notes',
+      messageContent: '   ',
+    }).success,
+    false,
+  );
+  assert.equal(
+    wikiSaveFromMessageChannel.input.safeParse({
+      sessionId: '../bad',
+      wikiId: 'product-notes',
+      messageContent: 'Valid text',
+    }).success,
     false,
   );
 });

@@ -185,6 +185,12 @@ import {
 } from '../providers/credentials.js';
 import { createScopedRuntimeCredentialBroker } from '../providers/runtime-credential-broker.js';
 import type { RuntimeScopedCredentialRequest } from '../providers/runtime-credential-context.js';
+import {
+  wikiSessionSync,
+  type PendingWikiRunSnapshot,
+  type WikiSessionSyncCoordinator,
+} from '../wiki/session-sync.js';
+import type { PreparedWikiSessionMounts } from '../wiki/types.js';
 
 export type RuntimeHostState = 'uninitialized' | 'initializing' | 'ready' | 'failed' | 'closed';
 export type RuntimeCapabilityOwner = 'runtime' | 'space-bridge' | 'unavailable';
@@ -746,6 +752,8 @@ export interface RuntimeHostAdapterOptions {
   readonly startupTimingFactory?: RuntimeStartupTimingFactory;
   /** Test seam for opening the v2 Host client without spawning a real Host. */
   readonly hostClientFactory?: HostClientFactory;
+  /** Test seam for injecting a custom wiki session sync coordinator. */
+  readonly wikiSessionSync?: WikiSessionSyncCoordinator;
 }
 
 type RuntimeProviderCredentialResolver = (
@@ -1309,6 +1317,8 @@ export class RuntimeHostAdapter {
   private readonly observationPromises = new Map<string, Promise<void>>();
   private readonly persistedIdentityTokens = new Map<string, string>();
   private readonly sessionSurfaces = new Map<string, RuntimeSessionIdentity['surface']>();
+  private readonly sessionProjectRoots = new Map<string, string>();
+  private readonly wikiSync: WikiSessionSyncCoordinator;
   /** Exact out-of-page Run generations whose persisted Session was verified for its trusted product surface. */
   private readonly verifiedOutOfPageSessionRuns = new Map<string, ReadonlySet<string>>();
   /** Exact out-of-page Run generations rejected by an authoritative Partner identity. */
@@ -1394,6 +1404,7 @@ export class RuntimeHostAdapter {
       options.runtimeHomeDir === undefined ? undefined : path.resolve(options.runtimeHomeDir);
     this.autoModeDefaultsResolver = options.autoModeDefaultsResolver ?? loadKodaxAutoModeDefaults;
     this.hostClientFactory = options.hostClientFactory ?? createPublishedHostClient;
+    this.wikiSync = options.wikiSessionSync ?? wikiSessionSync;
     this.identityStore =
       options.identityStore ??
       new RuntimeClientIdentityStore(
@@ -2632,6 +2643,7 @@ export class RuntimeHostAdapter {
       throw new Error('Coder daemon connection changed while creating a Session.');
     }
     this.sessionSurfaces.set(session.id, input.surface);
+    this.sessionProjectRoots.set(session.id, input.projectRoot);
     if (workMode !== undefined) {
       const { revision } = await client.call('session.settings.get', { sessionId: session.id });
       await client.call('session.settings.update', {
@@ -3045,21 +3057,33 @@ export class RuntimeHostAdapter {
       if (identity.sessionId !== sessionId) {
         throw new Error('Runtime session identity does not match the settings target.');
       }
+      this.sessionProjectRoots.set(sessionId, identity.projectRoot);
       await this.ensureSession(identity);
     } else if (!hasCurrentObservation) {
       await this.assertPersistedSessionIdentity(sessionId);
     }
     this.assertPartnerWorkMode(sessionId, patch.workMode);
     const known = hasCurrentObservation ? observed.viewSettings : undefined;
-    if (known && !changedSettings(known, await this.withMissingAutoModeDefaults(known, patch)))
+    const providerSpecified = patch.provider !== undefined;
+    const effectiveProvider = patch.provider === null ? undefined : patch.provider;
+    if (known && !changedSettings(known, await this.withMissingAutoModeDefaults(known, patch))) {
+      if (providerSpecified) {
+        await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
+      }
       return;
+    }
     for (let attempt = 0; ; attempt += 1) {
       const current = await client.call('session.settings.get', { sessionId });
       const changed = changedSettings(
         current.settings,
         await this.withMissingAutoModeDefaults(current.settings, patch),
       );
-      if (!changed) return;
+      if (!changed) {
+        if (providerSpecified) {
+          await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
+        }
+        return;
+      }
       try {
         await client.call('session.settings.update', {
           requestId: randomUUID(),
@@ -3067,6 +3091,9 @@ export class RuntimeHostAdapter {
           patch: changed,
           ifRevision: current.revision,
         });
+        if (providerSpecified) {
+          await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
+        }
         return;
       } catch (error) {
         if (attempt === 2 || !isHostError(error, 'conflict', 'revision_mismatch')) throw error;
@@ -4428,7 +4455,22 @@ export class RuntimeHostAdapter {
     await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
     const { sessionId, inputId } = request.input;
     const leases = runLeases(await this.hostInputLeases(client, sessionId, inputId));
-    const partner = await this.applyPartnerPolicy(client, sessionId);
+    const { partner, prepared, projectRoot } = await this.applySessionPolicyAndWikis(
+      client,
+      sessionId,
+    );
+    const promptSummary =
+      request.kind === 'tool' ? request.input.rawInput : request.input.text;
+    let pendingSnapshot: PendingWikiRunSnapshot | null = null;
+    if (projectRoot && prepared) {
+      pendingSnapshot = await this.wikiSync.beginRunSnapshots({
+        sessionId,
+        projectRoot,
+        prepared,
+        inputId,
+        promptSummary,
+      });
+    }
     let runId: string | undefined;
     if (request.kind === 'tool') {
       const { run } = await client.call('run.startTool', {
@@ -4457,6 +4499,9 @@ export class RuntimeHostAdapter {
       runId = accepted.runId;
     }
     if (!runId) throw new Error('Immediate product input did not return an admitted Run.');
+    if (pendingSnapshot) {
+      this.wikiSync.attachRunSnapshot(runId, pendingSnapshot);
+    }
     return runId;
   }
 
@@ -4468,6 +4513,7 @@ export class RuntimeHostAdapter {
     this.spaceOwnedRunIds.add(runId);
     this.activeRuns.set(sessionId, runId);
     const result = this.waitForRunOutcome(client, sessionId, runId).finally(() => {
+      this.wikiSync.discardRunSnapshot(runId);
       if (this.activeRuns.get(sessionId) === runId) this.activeRuns.delete(sessionId);
       this.retireObservationIfQuiescent(sessionId);
     });
@@ -4500,6 +4546,26 @@ export class RuntimeHostAdapter {
         );
         if (run.sessionId !== sessionId)
           throw new Error('The Host answered with a Run of a different Session.');
+        const runUsage = run.outcome?.usage;
+        await this.wikiSync
+          .finishRunSnapshots(runId, {
+            ...(runUsage
+              ? {
+                  usage: {
+                    inputTokens: runUsage.inputTokens,
+                    outputTokens: runUsage.outputTokens,
+                    totalTokens: runUsage.totalTokens,
+                  },
+                }
+              : {}),
+            ...(run.outcome?.status ? { phase: run.outcome.status } : {}),
+          })
+          .catch((error: unknown) => {
+            console.warn(
+              `[wiki] failed to finalize run snapshot for ${runId}:`,
+              sanitizeDiagnosticError(error),
+            );
+          });
         return hostRunResult(run);
       } catch (error: unknown) {
         if (closed.aborted) throw closed.reason;
@@ -4886,7 +4952,19 @@ export class RuntimeHostAdapter {
     const observed = this.observations.get(sessionId);
     if (observed?.client === client)
       this.markQueueRebindAttempt(observed, this.queueRebindKey(sessionId, inputId));
-    if (!joins) await this.applyPartnerPolicy(client, sessionId);
+    let pendingSnapshot: PendingWikiRunSnapshot | null = null;
+    if (!joins) {
+      const synced = await this.applySessionPolicyAndWikis(client, sessionId);
+      if (synced.projectRoot && synced.prepared) {
+        pendingSnapshot = await this.wikiSync.beginRunSnapshots({
+          sessionId,
+          projectRoot: synced.projectRoot,
+          prepared: synced.prepared,
+          inputId,
+          promptSummary: input.text,
+        });
+      }
+    }
     const attachments = localAttachments(input.inputArtifacts);
     const { input: accepted } = await client.call('input.submit', {
       requestId: inputId,
@@ -4898,7 +4976,15 @@ export class RuntimeHostAdapter {
       ...(input.prompt ? { prompt: input.prompt } : {}),
       leases,
     });
-    if (accepted.runId) this.spaceOwnedRunIds.add(accepted.runId);
+    if (accepted.runId) {
+      this.spaceOwnedRunIds.add(accepted.runId);
+      if (pendingSnapshot) {
+        this.wikiSync.attachRunSnapshot(accepted.runId, pendingSnapshot);
+        void this.waitForRunOutcome(client, sessionId, accepted.runId)
+          .catch(() => undefined)
+          .finally(() => this.wikiSync.discardRunSnapshot(accepted.runId!));
+      }
+    }
     if (accepted.state === 'dropped' || accepted.state === 'withdrawn')
       this.releaseInputObservationDemand(sessionId, inputId);
     return {
@@ -5054,7 +5140,7 @@ export class RuntimeHostAdapter {
     }: { sessionId: string; name: string; args: readonly string[]; inputId: string },
   ): Promise<ClientCommandResult> {
     const leases = runLeases(await this.hostInputLeases(client, sessionId, inputId));
-    await this.applyPartnerPolicy(client, sessionId);
+    await this.applySessionPolicyAndWikis(client, sessionId);
     const common = { requestId: inputId, sessionId, args: [...args], leases };
     const answer =
       name === 'review'
@@ -5102,7 +5188,7 @@ export class RuntimeHostAdapter {
     await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
     await this.ensureObserved(input.sessionId);
     const leases = runLeases(await this.hostRunLeases(client, input.sessionId, input.provider));
-    await this.applyPartnerPolicy(client, input.sessionId);
+    await this.applySessionPolicyAndWikis(client, input.sessionId, input.provider, input.projectRoot);
     try {
       const started = await client.call(
         'workflow.start',
@@ -5585,19 +5671,170 @@ export class RuntimeHostAdapter {
     return isPartnerRuntimeSessionIdentity(session);
   }
 
-  /**
-   * A Partner Session's preset becomes its policy before a Run of it starts (ADR-012); the Host
-   * reads the policy when the Run starts. Answers whether the Session is a Partner one.
-   */
-  private async applyPartnerPolicy(
+  async syncWikiMountsForSession(
+    sessionId: string,
+    options?: { readonly projectRoot?: string; readonly activeProvider?: string },
+  ): Promise<void> {
+    if (!this.hasReadyRuntime() || !this.client) return;
+    if (options?.projectRoot) {
+      this.sessionProjectRoots.set(sessionId, options.projectRoot);
+    }
+    try {
+      await this.applySessionPolicyAndWikis(
+        this.client,
+        sessionId,
+        options?.activeProvider,
+        options?.projectRoot,
+      );
+    } catch (error) {
+      if (isSessionMissing(error)) return;
+      throw error;
+    }
+  }
+
+  async syncWikiMountsForProject(projectRoot: string): Promise<void> {
+    if (!this.hasReadyRuntime() || !this.client) return;
+    const client = this.client;
+    const isWin = process.platform === 'win32';
+    const targetKey = canonProjectRoot(path.resolve(projectRoot), isWin);
+    const sessionIds = new Set<string>();
+
+    for (const [sid, root] of this.sessionProjectRoots) {
+      if (canonProjectRoot(path.resolve(root), isWin) === targetKey) sessionIds.add(sid);
+    }
+    for (const [sid, obs] of this.observations) {
+      const root = obs.productView?.view.session.workspaceRoot ?? obs.productView?.view.session.gitRoot;
+      if (root && canonProjectRoot(path.resolve(root), isWin) === targetKey) sessionIds.add(sid);
+    }
+    try {
+      const { kodaxHost } = await import('./host.js');
+      for (const session of kodaxHost.listInFlight()) {
+        if (canonProjectRoot(path.resolve(session.projectRoot), isWin) === targetKey) {
+          sessionIds.add(session.sessionId);
+        }
+      }
+    } catch {
+      // Ignore host import failures in isolated unit tests.
+    }
+
+    for (const sessionId of sessionIds) {
+      if (this.client !== client || this.state !== 'ready') return;
+      try {
+        await this.applySessionPolicyAndWikis(client, sessionId, undefined, projectRoot);
+      } catch (error) {
+        if (!isSessionMissing(error)) {
+          console.warn(
+            `[wiki] failed to sync mounted wikis for session ${sessionId}:`,
+            sanitizeDiagnosticError(error),
+          );
+        }
+      }
+    }
+  }
+
+  private async resolveSessionWikiContext(
+    sessionId: string,
+    providerOverride?: string,
+    projectRootOverride?: string,
+  ): Promise<{ readonly projectRoot?: string; readonly activeProvider?: string }> {
+    let projectRoot = projectRootOverride ?? this.sessionProjectRoots.get(sessionId);
+    let activeProvider = providerOverride;
+
+    const observed = this.observations.get(sessionId);
+    if (!projectRoot) {
+      projectRoot =
+        observed?.productView?.view.session.workspaceRoot ??
+        observed?.productView?.view.session.gitRoot;
+    }
+    if (activeProvider === undefined) {
+      activeProvider = observed?.viewSettings?.provider;
+    }
+
+    if (!projectRoot || activeProvider === undefined) {
+      try {
+        const { kodaxHost } = await import('./host.js');
+        const local = kodaxHost.get(sessionId);
+        if (local) {
+          projectRoot ??= local.projectRoot;
+          activeProvider ??= local.provider;
+        }
+      } catch {
+        // Ignore in isolated adapter tests.
+      }
+    }
+
+    if (projectRoot) {
+      this.sessionProjectRoots.set(sessionId, projectRoot);
+    }
+    return {
+      ...(projectRoot !== undefined ? { projectRoot } : {}),
+      ...(activeProvider !== undefined ? { activeProvider } : {}),
+    };
+  }
+
+  private async syncWikiMountsAfterProviderUpdate(
     client: KodaXHostClient<'local'>,
     sessionId: string,
-  ): Promise<boolean> {
-    if (!(await this.isPartnerSession(client, sessionId))) return false;
-    const { partnerSessionPolicy } = await import('./runtime/partner-host-tools.js');
-    const policy = await partnerSessionPolicy(async () => client, sessionId);
-    await client.call('session.policy.update', { requestId: randomUUID(), sessionId, policy });
-    return true;
+    activeProvider: string | undefined,
+  ): Promise<void> {
+    const context = await this.resolveSessionWikiContext(sessionId, activeProvider);
+    if (!context.projectRoot) return;
+    await this.applySessionPolicyAndWikis(
+      client,
+      sessionId,
+      context.activeProvider,
+      context.projectRoot,
+    );
+  }
+
+  /**
+   * Synchronizes mounted wikis (writableRoots, readOnlyRoots, PromptSpec.context) and,
+   * for Partner sessions, the Partner preset policy (ADR-012) before a Run starts or when
+   * mounts/provider change.
+   */
+  private async applySessionPolicyAndWikis(
+    client: KodaXHostClient<'local'>,
+    sessionId: string,
+    providerOverride?: string,
+    projectRootOverride?: string,
+  ): Promise<{
+    readonly partner: boolean;
+    readonly prepared?: PreparedWikiSessionMounts;
+    readonly projectRoot?: string;
+  }> {
+    const partner = await this.isPartnerSession(client, sessionId);
+    const basePolicy = partner
+      ? await (await import('./runtime/partner-host-tools.js')).partnerSessionPolicy(
+          async () => client,
+          sessionId,
+        )
+      : undefined;
+
+    const context = await this.resolveSessionWikiContext(
+      sessionId,
+      providerOverride,
+      projectRootOverride,
+    );
+    if (!context.projectRoot) {
+      if (basePolicy !== undefined) {
+        await client.call('session.policy.update', {
+          requestId: randomUUID(),
+          sessionId,
+          policy: basePolicy,
+        });
+      }
+      return { partner };
+    }
+
+    const prepared = await this.wikiSync.syncSession({
+      client,
+      sessionId,
+      projectRoot: context.projectRoot,
+      ...(context.activeProvider !== undefined ? { activeProvider: context.activeProvider } : {}),
+      ...(basePolicy !== undefined ? { basePolicy } : {}),
+      kodaxHome: this.profileRoot,
+    });
+    return { partner, prepared, projectRoot: context.projectRoot };
   }
 
   private async partnerInputPrompt(

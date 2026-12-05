@@ -62,6 +62,7 @@ export {
   SNAPSHOT_RETENTION_LIMIT,
   beginWikiSnapshot,
   finishWikiSnapshot,
+  finishWikiSnapshotIfChanged,
   listWikiSnapshots,
   undoWikiSnapshot,
 } from './snapshots.js';

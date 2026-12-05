@@ -14,7 +14,6 @@ import {
   partnerEvidenceSnapshotStore,
   type PartnerEvidenceSnapshotStore,
 } from './partner-evidence-snapshot-store.js';
-import { partnerKbStore, type PartnerKbStore } from './partner-kb-store.js';
 import {
   partnerKnowledgeIndex,
   type PartnerKnowledgeIndex,
@@ -24,7 +23,6 @@ import { partnerSourceStore, type PartnerSourceStore } from './partner-source-st
 
 const MAX_EVIDENCE_PACK_CHARS = 14_000;
 const MAX_SOURCE_MATCHES = 8;
-const MAX_KNOWLEDGE_MATCHES = 4;
 const MAX_EVIDENCE_EXCERPT_CHARS = 1_200;
 const MIN_EVIDENCE_PACK_CHARS = 800;
 
@@ -32,7 +30,6 @@ export interface PartnerContextBrokerDeps {
   readonly sourceStore?: PartnerSourceStore;
   readonly index?: PartnerKnowledgeIndex;
   readonly citations?: PartnerCitationService;
-  readonly kbStore?: PartnerKbStore;
   readonly snapshots?: PartnerEvidenceSnapshotStore;
   readonly metadata?: PartnerEvidenceMetadataStore;
 }
@@ -171,7 +168,6 @@ export class PartnerContextBroker {
   private readonly sourceStore: PartnerSourceStore;
   private readonly index: PartnerKnowledgeIndex;
   private readonly citations: PartnerCitationService;
-  private readonly kbStore: PartnerKbStore;
   private readonly snapshots: PartnerEvidenceSnapshotStore;
   private readonly metadata: PartnerEvidenceMetadataStore;
 
@@ -179,7 +175,6 @@ export class PartnerContextBroker {
     this.sourceStore = deps.sourceStore ?? partnerSourceStore;
     this.index = deps.index ?? partnerKnowledgeIndex;
     this.citations = deps.citations ?? partnerCitationService;
-    this.kbStore = deps.kbStore ?? partnerKbStore;
     this.snapshots = deps.snapshots ?? partnerEvidenceSnapshotStore;
     this.metadata = deps.metadata ?? partnerEvidenceMetadataStore;
   }
@@ -328,19 +323,8 @@ export class PartnerContextBroker {
       }
     }
 
-    let knowledgeMatches: Awaited<ReturnType<PartnerKbStore['search']>> = [];
-    if (scope === 'project-grounded') {
-      try {
-        knowledgeMatches = (
-          await this.kbStore.search(input.projectRoot, input.query, MAX_KNOWLEDGE_MATCHES * 2)
-        )
-          .filter((match) => match.page.status === 'active' && match.page.pageType !== 'source')
-          .slice(0, MAX_KNOWLEDGE_MATCHES);
-      } catch {
-        retrievalUnavailable = true;
-      }
-    }
-
+    // F154 (Q7/Q18): Per-turn automatic KB page injection is removed; knowledge wikis are
+    // read on demand via mounted wiki paths while Partner Sources FTS5 retrieval stays intact (Q17).
     const traceId = `trace_${randomUUID()}`;
     const createdAt = Date.now();
     const lines = [
@@ -416,30 +400,10 @@ export class PartnerContextBroker {
     }
 
     const usedKnowledgePageVersionRefs: PartnerKnowledgeTraceT['usedKnowledgePageVersionRefs'] = [];
-    for (const [index, match] of knowledgeMatches.entries()) {
-      const contentHash = digest(match.page.content);
-      const snippet = boundedEvidenceText(match.snippet);
-      const rendered = [
-        `[K${index + 1}] Accepted project knowledge: ${safeLabel(match.page.title)}`,
-        snippet,
-        `Knowledge version: ${match.page.id}@${contentHash.slice(0, 12)}`,
-      ].join('\n');
-      if (!canAppend(rendered)) {
-        truncated = true;
-        break;
-      }
-      lines.push(rendered);
-      usedFactTexts.push(snippet);
-      usedKnowledgePageVersionRefs.push({
-        pageId: match.page.id,
-        contentHash,
-        updatedAt: match.page.updatedAt,
-      });
-    }
     lines.push('</partner-evidence-data>');
 
     const notices: PartnerKnowledgeTraceT['notices'] = [];
-    if (traceItems.length === 0 && usedKnowledgePageVersionRefs.length === 0) {
+    if (traceItems.length === 0) {
       notices.push('no_evidence');
     }
     if (unavailableEvidence > 0) notices.push('unavailable_evidence');

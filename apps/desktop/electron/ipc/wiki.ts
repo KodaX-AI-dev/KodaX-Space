@@ -1,24 +1,48 @@
-// Wiki Knowledge Base IPC handlers (F154 T3/T4).
+// Wiki Knowledge Base IPC handlers (F154 T3/T4/T5).
 
+import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
+import { kodaxHost } from '../kodax/host.js';
+import type { SendResult } from '../kodax/session-adapter.js';
 import { projectStore } from '../projects/store.js';
 import {
   listWikiPages,
+  listWikiSnapshots,
   readWikiLog,
   readWikiPage,
   resolveWikiLink,
+  undoWikiSnapshot,
   type WikiLinkCandidate,
 } from '../wiki/index.js';
 import { wikiRegistryStore, type WikiRegistryStore } from '../wiki/registry-store.js';
+import {
+  buildSaveToWikiPrompt,
+  evaluateProjectMounts,
+  wikiSessionSync,
+  type WikiSessionSyncCoordinator,
+} from '../wiki/session-sync.js';
 import { registerChannel } from './register.js';
 import { validateProjectRoot } from './validate.js';
+
+export interface WikiSaveSessionTarget {
+  readonly sessionId: string;
+  readonly projectRoot: string;
+  readonly provider: string;
+  send(
+    prompt: string,
+    artifacts?: undefined,
+    options?: { readonly queueMode?: 'interrupt' | 'after-turn'; readonly operationId?: string },
+  ): Promise<SendResult>;
+}
 
 export interface WikiHandlerDeps {
   readonly store: WikiRegistryStore;
   readonly assertProjectAllowed: (projectRoot: string) => Promise<string>;
   readonly openPath: (target: string) => Promise<string>;
+  readonly sessionSync?: WikiSessionSyncCoordinator;
+  readonly resolveSession?: (sessionId: string) => Promise<WikiSaveSessionTarget | null>;
 }
 
 function getShell(): typeof import('electron').shell {
@@ -69,6 +93,15 @@ export interface WikiHandlers {
   readonly logRead: (
     input: ChannelInput<'wiki.log.read'>,
   ) => Promise<ChannelOutput<'wiki.log.read'>>;
+  readonly snapshotsList: (
+    input: ChannelInput<'wiki.snapshots.list'>,
+  ) => Promise<ChannelOutput<'wiki.snapshots.list'>>;
+  readonly snapshotUndo: (
+    input: ChannelInput<'wiki.snapshot.undo'>,
+  ) => Promise<ChannelOutput<'wiki.snapshot.undo'>>;
+  readonly saveFromMessage: (
+    input: ChannelInput<'wiki.saveFromMessage'>,
+  ) => Promise<ChannelOutput<'wiki.saveFromMessage'>>;
 }
 
 async function requireExistingWikiDir(store: WikiRegistryStore, wikiId: string): Promise<string> {
@@ -187,7 +220,13 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
 
     async mountsList(input) {
       const projectRoot = await deps.assertProjectAllowed(input.projectRoot);
-      return { mounts: await deps.store.listProjectMounts(projectRoot) };
+      const evaluated = await evaluateProjectMounts(deps.store, projectRoot, {
+        ...(input.activeProvider !== undefined ? { activeProvider: input.activeProvider } : {}),
+      });
+      return {
+        mounts: [...evaluated.mounts],
+        evaluations: [...evaluated.evaluations],
+      };
     },
 
     async mountsSet(input) {
@@ -219,6 +258,113 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
       });
       return { wikiId: input.wikiId, ...log };
     },
+
+    async snapshotsList(input) {
+      const rootDir = await requireExistingWikiDir(deps.store, input.wikiId);
+      const snapshots = await listWikiSnapshots(rootDir);
+      return {
+        wikiId: input.wikiId,
+        snapshots: snapshots.map(({ changes, autoRegisteredRaw, sources, ...rest }) => ({
+          ...rest,
+          changes: [...changes],
+          autoRegisteredRaw: [...autoRegisteredRaw],
+          ...(sources ? { sources: [...sources] } : {}),
+        })),
+      };
+    },
+
+    async snapshotUndo(input) {
+      const rootDir = await requireExistingWikiDir(deps.store, input.wikiId);
+      const undone = await undoWikiSnapshot(rootDir, input.snapshotId);
+      return {
+        wikiId: input.wikiId,
+        snapshotId: undone.snapshotId,
+        restoredFiles: [...undone.restoredFiles],
+        deletedFiles: [...undone.deletedFiles],
+        undoneAt: undone.undoneAt,
+      };
+    },
+
+    async saveFromMessage(input) {
+      const resolveSession =
+        deps.resolveSession ??
+        (async (sessionId: string): Promise<WikiSaveSessionTarget | null> => {
+          const existing = kodaxHost.get(sessionId);
+          if (existing) return existing;
+          const resumed = await kodaxHost.tryResume(sessionId);
+          return resumed ? (kodaxHost.get(sessionId) ?? null) : null;
+        });
+
+      const session = await resolveSession(input.sessionId);
+      if (!session) {
+        throw new Error(`Session not found: ${input.sessionId}`);
+      }
+
+      const evaluated = await evaluateProjectMounts(deps.store, session.projectRoot, {
+        activeProvider: session.provider,
+      });
+      const mount = evaluated.mounts.find((item) => item.wikiId === input.wikiId);
+      if (!mount) {
+        throw new Error(`Wiki "${input.wikiId}" is not mounted in this project.`);
+      }
+      const evaluation = evaluated.evaluations.find((item) => item.wikiId === input.wikiId);
+      const activeMount = evaluated.prepared.activeMounts.find(
+        (item) => item.wikiId === input.wikiId,
+      );
+      if (!activeMount) {
+        throw new Error(
+          evaluation?.reason ??
+            `Wiki "${input.wikiId}" is unavailable for provider "${session.provider}".`,
+        );
+      }
+      if (activeMount.readOnly) {
+        throw new Error(
+          evaluation?.reason ?? `Wiki "${activeMount.name}" is mounted read-only and cannot be modified.`,
+        );
+      }
+
+      const prompt = buildSaveToWikiPrompt({
+        wikiName: activeMount.name,
+        rootDir: activeMount.rootDir,
+        indexPath: activeMount.indexPath,
+        schemaPath: activeMount.schemaPath,
+        messageContent: input.messageContent,
+      });
+      const operationId = `wiki-save-${randomUUID()}`;
+      const sync = deps.sessionSync ?? wikiSessionSync;
+      const clearIntent = sync.markPendingSaveIntent(session.sessionId, {
+        inputId: operationId,
+        wikiId: activeMount.wikiId,
+        wikiName: activeMount.name,
+        summary: `Save assistant reply to ${activeMount.name}`,
+      });
+
+      try {
+        const result = await session.send(prompt, undefined, {
+          queueMode: 'after-turn',
+          operationId,
+        });
+        if (!result.accepted) {
+          clearIntent();
+          return {
+            accepted: false,
+            wikiId: activeMount.wikiId,
+            wikiName: activeMount.name,
+            reason: result.reason,
+          };
+        }
+        return {
+          accepted: true,
+          wikiId: activeMount.wikiId,
+          wikiName: activeMount.name,
+          ...(result.runId ? { runId: result.runId } : {}),
+          ...(result.queued ? { queued: true } : {}),
+        };
+      } catch (error) {
+        clearIntent();
+        throw error;
+      }
+    },
   };
 }
 
@@ -245,4 +391,7 @@ export function registerWikiChannels(): void {
   registerChannel('wiki.page.read', (input) => handlers.pageRead(input));
   registerChannel('wiki.resolveLink', (input) => handlers.resolveLink(input));
   registerChannel('wiki.log.read', (input) => handlers.logRead(input));
+  registerChannel('wiki.snapshots.list', (input) => handlers.snapshotsList(input));
+  registerChannel('wiki.snapshot.undo', (input) => handlers.snapshotUndo(input));
+  registerChannel('wiki.saveFromMessage', (input) => handlers.saveFromMessage(input));
 }

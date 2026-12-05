@@ -4,16 +4,21 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { invokeChannels } from '@kodax-space/space-ipc-schema';
+import { beginWikiSnapshot, finishWikiSnapshot } from '../wiki/index.js';
 import { WikiRegistryStore } from '../wiki/registry-store.js';
-import { createWikiHandlers } from './wiki.js';
+import { WikiSessionSyncCoordinator } from '../wiki/session-sync.js';
+import { createWikiHandlers, type WikiSaveSessionTarget } from './wiki.js';
 
 async function withWikiIpcHarness(
   run: (ctx: {
     readonly root: string;
     readonly projectRoot: string;
+    readonly store: WikiRegistryStore;
+    readonly sessionSync: WikiSessionSyncCoordinator;
     readonly handlers: ReturnType<typeof createWikiHandlers>;
     readonly openedPaths: string[];
     readonly allowedProjects: Set<string>;
+    readonly sessions: Map<string, WikiSaveSessionTarget>;
   }) => Promise<void>,
 ): Promise<void> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-wiki-ipc-'));
@@ -22,15 +27,18 @@ async function withWikiIpcHarness(
   await fs.mkdir(projectRoot, { recursive: true });
   const allowedProjects = new Set([path.resolve(projectRoot)]);
   const openedPaths: string[] = [];
+  const sessions = new Map<string, WikiSaveSessionTarget>();
 
   const store = new WikiRegistryStore({
     filePath: path.join(kodaxHome, 'space', 'wikis.json'),
     kodaxHome,
     wikisBaseDir: path.join(kodaxHome, 'wikis'),
   });
+  const sessionSync = new WikiSessionSyncCoordinator({ store, kodaxHome });
 
   const handlers = createWikiHandlers({
     store,
+    sessionSync,
     assertProjectAllowed: async (candidate) => {
       const resolved = path.resolve(candidate);
       if (!allowedProjects.has(resolved)) {
@@ -42,10 +50,20 @@ async function withWikiIpcHarness(
       openedPaths.push(target);
       return '';
     },
+    resolveSession: async (sessionId) => sessions.get(sessionId) ?? null,
   });
 
   try {
-    await run({ root, projectRoot, handlers, openedPaths, allowedProjects });
+    await run({
+      root,
+      projectRoot,
+      store,
+      sessionSync,
+      handlers,
+      openedPaths,
+      allowedProjects,
+      sessions,
+    });
   } finally {
     await fs.rm(root, { recursive: true, force: true });
   }
@@ -277,5 +295,153 @@ test('wiki page browsing, out-of-project reading, log reading, and wikilink reso
     );
     assert.equal(log.exists, true);
     assert.match(log.content, /User Knowledge/);
+  });
+});
+
+test('wiki.mounts.list evaluates provider restrictions, snapshots.list/undo work, and saveFromMessage enforces writable & provider rules', async () => {
+  await withWikiIpcHarness(async ({ projectRoot, handlers, sessions }) => {
+    const writableWiki = await handlers.create({
+      name: 'Active Notes',
+      description: 'Anthropic-only writable notes',
+      template: 'general',
+      scope: 'user',
+    });
+    await handlers.policyUpdate({
+      wikiId: writableWiki.wiki.id,
+      allowedProviders: ['anthropic'],
+    });
+    const readOnlyWiki = await handlers.create({
+      name: 'Reference Spec',
+      description: 'Read-only spec wiki',
+      template: 'dossier',
+      scope: 'user',
+    });
+    const unmountedWiki = await handlers.create({
+      name: 'Unmounted',
+      description: '',
+      template: 'general',
+      scope: 'user',
+    });
+
+    await handlers.mountsSet({
+      projectRoot,
+      mounts: [
+        { wikiId: writableWiki.wiki.id, readOnly: false },
+        { wikiId: readOnlyWiki.wiki.id, readOnly: true },
+      ],
+    });
+
+    // Evaluate mounts under allowed vs disallowed providers
+    const underAnthropic = invokeChannels['wiki.mounts.list'].output.parse(
+      await handlers.mountsList({ projectRoot, activeProvider: 'anthropic' }),
+    );
+    assert.equal(underAnthropic.evaluations?.length, 2);
+    assert.equal(underAnthropic.evaluations?.[0]?.status, 'writable');
+    assert.equal(underAnthropic.evaluations?.[1]?.status, 'read_only');
+
+    const underOpenAi = invokeChannels['wiki.mounts.list'].output.parse(
+      await handlers.mountsList({ projectRoot, activeProvider: 'openai' }),
+    );
+    assert.equal(underOpenAi.evaluations?.[0]?.status, 'provider_disallowed');
+    assert.equal(underOpenAi.evaluations?.[0]?.active, false);
+
+    // Snapshots list & undo via IPC
+    const handle = await beginWikiSnapshot(writableWiki.wiki.rootDir);
+    const pagePath = path.join(writableWiki.wiki.rootDir, 'wiki', 'Decision.md');
+    await fs.writeFile(pagePath, '# Decision\n\nUse local Markdown.\n', 'utf8');
+    const finished = await finishWikiSnapshot(writableWiki.wiki.rootDir, handle, {
+      kind: 'save',
+      summary: 'Saved decision',
+      usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    });
+
+    const listedSnaps = invokeChannels['wiki.snapshots.list'].output.parse(
+      await handlers.snapshotsList({ wikiId: writableWiki.wiki.id }),
+    );
+    assert.equal(listedSnaps.snapshots.length, 1);
+    assert.equal(listedSnaps.snapshots[0]?.snapshotId, finished.snapshotId);
+    assert.equal(listedSnaps.snapshots[0]?.kind, 'save');
+
+    const undone = invokeChannels['wiki.snapshot.undo'].output.parse(
+      await handlers.snapshotUndo({
+        wikiId: writableWiki.wiki.id,
+        snapshotId: finished.snapshotId,
+      }),
+    );
+    assert.deepEqual(undone.deletedFiles, ['wiki/Decision.md']);
+
+    // saveFromMessage validation & submission
+    const sentPrompts: string[] = [];
+    sessions.set('sess-anthropic', {
+      sessionId: 'sess-anthropic',
+      projectRoot,
+      provider: 'anthropic',
+      async send(prompt) {
+        sentPrompts.push(prompt);
+        return { accepted: true, queued: false, runId: 'run-save-1' };
+      },
+    });
+    sessions.set('sess-openai', {
+      sessionId: 'sess-openai',
+      projectRoot,
+      provider: 'openai',
+      async send(prompt) {
+        sentPrompts.push(prompt);
+        return { accepted: true, queued: false, runId: 'run-blocked' };
+      },
+    });
+
+    // Rejects missing session, unmounted wiki, read-only wiki, and disallowed provider
+    await assert.rejects(
+      () =>
+        handlers.saveFromMessage({
+          sessionId: 'sess-missing',
+          wikiId: writableWiki.wiki.id,
+          messageContent: 'Insight',
+        }),
+      /Session not found/i,
+    );
+    await assert.rejects(
+      () =>
+        handlers.saveFromMessage({
+          sessionId: 'sess-anthropic',
+          wikiId: unmountedWiki.wiki.id,
+          messageContent: 'Insight',
+        }),
+      /not mounted/i,
+    );
+    await assert.rejects(
+      () =>
+        handlers.saveFromMessage({
+          sessionId: 'sess-anthropic',
+          wikiId: readOnlyWiki.wiki.id,
+          messageContent: 'Insight',
+        }),
+      /read-only/i,
+    );
+    await assert.rejects(
+      () =>
+        handlers.saveFromMessage({
+          sessionId: 'sess-openai',
+          wikiId: writableWiki.wiki.id,
+          messageContent: 'Insight',
+        }),
+      /openai|not permitted/i,
+    );
+
+    // Succeeds for mounted writable + allowed provider
+    const saved = invokeChannels['wiki.saveFromMessage'].output.parse(
+      await handlers.saveFromMessage({
+        sessionId: 'sess-anthropic',
+        wikiId: writableWiki.wiki.id,
+        messageContent: 'Benchmark: P99 latency dropped to 18ms.',
+        messageId: 'msg-42',
+      }),
+    );
+    assert.equal(saved.accepted, true);
+    assert.equal(saved.runId, 'run-save-1');
+    assert.equal(sentPrompts.length, 1);
+    assert.match(sentPrompts[0]!, /Active Notes/);
+    assert.match(sentPrompts[0]!, /P99 latency dropped to 18ms/);
   });
 });

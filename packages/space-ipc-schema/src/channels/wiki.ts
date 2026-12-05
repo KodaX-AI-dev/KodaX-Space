@@ -1,4 +1,4 @@
-// Wiki Knowledge Base management, project mount, browsing & wikilink IPC channels (F154 T3/T4).
+// Wiki Knowledge Base management, project mount, browsing, wikilink, snapshots & save IPC channels (F154 T3/T4/T5).
 
 import { z } from 'zod';
 
@@ -74,6 +74,29 @@ export const wikiProjectMountSchema = z.object({
   readOnly: z.boolean(),
 });
 export type WikiProjectMountT = z.infer<typeof wikiProjectMountSchema>;
+
+export const wikiMountEffectiveStatusSchema = z.enum([
+  'writable',
+  'read_only',
+  'degraded_read_only',
+  'provider_disallowed',
+  'workspace_conflict',
+  'mount_overlap_conflict',
+  'read_only_limit_exceeded',
+  'missing_root',
+  'duplicate_root',
+]);
+export type WikiMountEffectiveStatusT = z.infer<typeof wikiMountEffectiveStatusSchema>;
+
+export const wikiMountEvaluationSchema = z.object({
+  wikiId: wikiIdSchema,
+  requestedReadOnly: z.boolean(),
+  effectiveReadOnly: z.boolean(),
+  active: z.boolean(),
+  status: wikiMountEffectiveStatusSchema,
+  reason: z.string().max(1024).optional(),
+});
+export type WikiMountEvaluationT = z.infer<typeof wikiMountEvaluationSchema>;
 
 // ---- wiki.list ----
 export const wikiListChannel = {
@@ -173,9 +196,11 @@ export const wikiMountsListChannel = {
   direction: 'invoke',
   input: z.object({
     projectRoot: safePathSchema,
+    activeProvider: z.string().trim().min(1).max(128).optional(),
   }),
   output: z.object({
     mounts: z.array(wikiProjectMountSchema).max(64),
+    evaluations: z.array(wikiMountEvaluationSchema).max(64).optional(),
   }),
 } as const;
 
@@ -288,6 +313,114 @@ export const wikiLogReadChannel = {
   output: wikiLogContentSchema,
 } as const;
 
+export const wikiSnapshotIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9._-]+$/, { message: 'invalid snapshotId' });
+
+export const wikiOperationKindSchema = z.enum([
+  'ingest',
+  'save',
+  'lint',
+  'organize',
+  'undo',
+  'migrate',
+]);
+export type WikiOperationKindT = z.infer<typeof wikiOperationKindSchema>;
+
+export const wikiFileChangeStatusSchema = z.enum(['added', 'modified', 'deleted']);
+export type WikiFileChangeStatusT = z.infer<typeof wikiFileChangeStatusSchema>;
+
+export const wikiFileChangeSchema = z.object({
+  relPath: z.string().min(1).max(2048),
+  status: wikiFileChangeStatusSchema,
+  addedLines: z.number().int().nonnegative(),
+  removedLines: z.number().int().nonnegative(),
+});
+export type WikiFileChangeT = z.infer<typeof wikiFileChangeSchema>;
+
+export const wikiTokenUsageSchema = z.object({
+  inputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
+  totalTokens: z.number().int().nonnegative().optional(),
+  costUsd: z.number().nonnegative().optional(),
+});
+export type WikiTokenUsageT = z.infer<typeof wikiTokenUsageSchema>;
+
+export const wikiSnapshotMetaSchema = z.object({
+  version: z.literal(1),
+  snapshotId: wikiSnapshotIdSchema,
+  kind: wikiOperationKindSchema,
+  summary: z.string().max(1024),
+  createdAt: z.string().min(1).max(64),
+  changes: z.array(wikiFileChangeSchema).max(5000),
+  rawModified: z.boolean(),
+  schemaModified: z.boolean(),
+  autoRegisteredRaw: z.array(z.string().min(1).max(2048)).max(5000),
+  usage: wikiTokenUsageSchema.optional(),
+  sources: z.array(z.string().min(1).max(2048)).max(500).optional(),
+  hasBaselineManifest: z.boolean(),
+  undoneAt: z.string().min(1).max(64).optional(),
+});
+export type WikiSnapshotMetaT = z.infer<typeof wikiSnapshotMetaSchema>;
+
+// ---- wiki.snapshots.list ----
+export const wikiSnapshotsListChannel = {
+  name: 'wiki.snapshots.list',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+  }),
+  output: z.object({
+    wikiId: wikiIdSchema,
+    snapshots: z.array(wikiSnapshotMetaSchema).max(100),
+  }),
+} as const;
+
+// ---- wiki.snapshot.undo ----
+export const wikiSnapshotUndoChannel = {
+  name: 'wiki.snapshot.undo',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+    snapshotId: wikiSnapshotIdSchema,
+  }),
+  output: z.object({
+    wikiId: wikiIdSchema,
+    snapshotId: wikiSnapshotIdSchema,
+    restoredFiles: z.array(z.string().min(1).max(2048)).max(5000),
+    deletedFiles: z.array(z.string().min(1).max(2048)).max(5000),
+    undoneAt: z.string().min(1).max(64),
+  }),
+} as const;
+
+const safeSessionIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9_-]+$/, { message: 'invalid sessionId' });
+
+// ---- wiki.saveFromMessage ----
+export const wikiSaveFromMessageChannel = {
+  name: 'wiki.saveFromMessage',
+  direction: 'invoke',
+  input: z.object({
+    sessionId: safeSessionIdSchema,
+    wikiId: wikiIdSchema,
+    messageContent: z.string().trim().min(1).max(120_000),
+    messageId: z.string().min(1).max(256).optional(),
+  }),
+  output: z.object({
+    accepted: z.boolean(),
+    wikiId: wikiIdSchema,
+    wikiName: z.string().min(1).max(256),
+    runId: z.string().min(1).max(128).optional(),
+    queued: z.boolean().optional(),
+    reason: z.string().max(256).optional(),
+  }),
+} as const;
+
 export const wikiInvokeChannels = {
   [wikiListChannel.name]: wikiListChannel,
   [wikiCreateChannel.name]: wikiCreateChannel,
@@ -301,4 +434,7 @@ export const wikiInvokeChannels = {
   [wikiPageReadChannel.name]: wikiPageReadChannel,
   [wikiResolveLinkChannel.name]: wikiResolveLinkChannel,
   [wikiLogReadChannel.name]: wikiLogReadChannel,
+  [wikiSnapshotsListChannel.name]: wikiSnapshotsListChannel,
+  [wikiSnapshotUndoChannel.name]: wikiSnapshotUndoChannel,
+  [wikiSaveFromMessageChannel.name]: wikiSaveFromMessageChannel,
 } as const;

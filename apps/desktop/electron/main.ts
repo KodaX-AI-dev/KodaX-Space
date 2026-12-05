@@ -105,6 +105,7 @@ import { registerArtifactChannels } from './ipc/artifact.js';
 import { registerWorkflowChannels } from './ipc/workflow.js';
 import { registerMemoryChannels } from './ipc/memory.js';
 import { registerWikiChannels } from './ipc/wiki.js';
+import { wikiRegistryStore } from './wiki/registry-store.js';
 import { workflowController } from './kodax/workflow-controller.js';
 import { registerArtifactWindowChannel } from './artifact/artifact-window.js';
 import { installNavigationGuards } from './window/navigation-guards.js';
@@ -2644,6 +2645,14 @@ const startupPromise = app
     registerArtifactChannels();
     registerMemoryChannels();
     registerWikiChannels();
+    wikiRegistryStore.subscribeMountsChanged(({ projectRoot }) => {
+      void runtimeHostAdapter.syncWikiMountsForProject(projectRoot).catch((error: unknown) => {
+        console.warn(
+          `[wiki] mount change sync failed for ${projectRoot}:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      });
+    });
     // F060 Workflow Harness 支持：list/get IPC + 订阅 SDK 进程事件流转发到 renderer（workflow.event）。
     // init 是 best-effort（lazy-load SDK run manager + 加载持久化归属）；失败只降级为"无实时工作流面"。
     registerWorkflowChannels({
