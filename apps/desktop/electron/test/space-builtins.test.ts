@@ -524,6 +524,7 @@ test('repository builtin snapshot contains the formal Feishu expert skill and de
     'partner-project-management',
     'process-doc',
     'status-report',
+    'wiki',
   ]);
 
   const sdk = await import('@kodax-ai/kodax/skills');
