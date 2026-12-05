@@ -1,20 +1,35 @@
-// Wiki Knowledge Base IPC handlers (F154 T3/T4/T5).
+// Wiki Knowledge Base IPC handlers (F154 T3/T4/T5/T6).
 
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { createRequire } from 'node:module';
-import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
+import type {
+  ChannelInput,
+  ChannelOutput,
+  WikiMaintenanceProgressT,
+  WikiSummaryT,
+} from '@kodax-space/space-ipc-schema';
+import { getKodaxDir } from '../kodax/data-paths.js';
 import { kodaxHost } from '../kodax/host.js';
+import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import type { SendResult } from '../kodax/session-adapter.js';
+import { loadKodaxUserDefaults } from '../kodax/user-config.js';
 import { projectStore } from '../projects/store.js';
+import { providerConfigStore } from '../providers/config.js';
 import {
+  checkWikiSourceUpdates,
+  estimateWikiIngest,
   listWikiPages,
   listWikiSnapshots,
   readWikiLog,
   readWikiPage,
   resolveWikiLink,
+  runWikiIngest,
   undoWikiSnapshot,
+  type BinaryTextExtractor,
   type WikiLinkCandidate,
+  type WikiMaintenanceHostClient,
+  type WikiMaintenanceLeaseIssuer,
 } from '../wiki/index.js';
 import { wikiRegistryStore, type WikiRegistryStore } from '../wiki/registry-store.js';
 import {
@@ -23,6 +38,7 @@ import {
   wikiSessionSync,
   type WikiSessionSyncCoordinator,
 } from '../wiki/session-sync.js';
+import { pushToRenderer } from './push.js';
 import { registerChannel } from './register.js';
 import { validateProjectRoot } from './validate.js';
 
@@ -41,21 +57,35 @@ export interface WikiHandlerDeps {
   readonly store: WikiRegistryStore;
   readonly assertProjectAllowed: (projectRoot: string) => Promise<string>;
   readonly openPath: (target: string) => Promise<string>;
+  readonly kodaxHome?: string;
   readonly sessionSync?: WikiSessionSyncCoordinator;
   readonly resolveSession?: (sessionId: string) => Promise<WikiSaveSessionTarget | null>;
+  readonly pickFiles?: () => Promise<readonly string[]>;
+  readonly getMaintenanceClient?: () => Promise<WikiMaintenanceHostClient>;
+  readonly issueMaintenanceLeases?: WikiMaintenanceLeaseIssuer;
+  readonly extractBinary?: BinaryTextExtractor;
+  readonly resolveDefaultProvider?: () => Promise<string | undefined>;
+  readonly pushProgress?: (payload: WikiMaintenanceProgressT) => void;
 }
 
-function getShell(): typeof import('electron').shell {
+function getElectronModule(): typeof import('electron') {
   // Lazy require keeps node:test importable without an Electron runtime.
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const meta = typeof require !== 'undefined' ? null : (import.meta as any);
   const req = meta ? createRequire(meta.url) : require;
-  return (req('electron') as typeof import('electron')).shell;
+  return req('electron') as typeof import('electron');
 }
 
 function validateLocalDirectoryPath(rawPath: string): string {
   if (rawPath.startsWith('\\\\') || rawPath.startsWith('//')) {
     throw new Error('Wiki directory cannot be a network path');
+  }
+  return validateProjectRoot(rawPath);
+}
+
+function validateLocalFilePath(rawPath: string): string {
+  if (rawPath.startsWith('\\\\') || rawPath.startsWith('//')) {
+    throw new Error('Wiki source file cannot be a network path');
   }
   return validateProjectRoot(rawPath);
 }
@@ -102,13 +132,30 @@ export interface WikiHandlers {
   readonly saveFromMessage: (
     input: ChannelInput<'wiki.saveFromMessage'>,
   ) => Promise<ChannelOutput<'wiki.saveFromMessage'>>;
+  readonly pickFiles: () => Promise<ChannelOutput<'wiki.pickFiles'>>;
+  readonly ingestEstimate: (
+    input: ChannelInput<'wiki.ingest.estimate'>,
+  ) => Promise<ChannelOutput<'wiki.ingest.estimate'>>;
+  readonly ingestRun: (
+    input: ChannelInput<'wiki.ingest.run'>,
+  ) => Promise<ChannelOutput<'wiki.ingest.run'>>;
+  readonly ingestCancel: (
+    input: ChannelInput<'wiki.ingest.cancel'>,
+  ) => Promise<ChannelOutput<'wiki.ingest.cancel'>>;
+  readonly sourceCheckUpdates: (
+    input: ChannelInput<'wiki.source.checkUpdates'>,
+  ) => Promise<ChannelOutput<'wiki.source.checkUpdates'>>;
 }
 
-async function requireExistingWikiDir(store: WikiRegistryStore, wikiId: string): Promise<string> {
+async function requireExistingWiki(store: WikiRegistryStore, wikiId: string): Promise<WikiSummaryT> {
   const wiki = await store.getWiki(wikiId);
   if (!wiki) throw new Error(`Unknown wiki: ${wikiId}`);
   if (!wiki.exists) throw new Error(`Wiki directory does not exist: ${wiki.rootDir}`);
-  return wiki.rootDir;
+  return wiki;
+}
+
+async function requireExistingWikiDir(store: WikiRegistryStore, wikiId: string): Promise<string> {
+  return (await requireExistingWiki(store, wikiId)).rootDir;
 }
 
 async function collectLinkCandidates(
@@ -148,6 +195,25 @@ async function collectLinkCandidates(
 }
 
 export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
+  const activeIngestJobs = new Map<string, { readonly wikiId: string; readonly controller: AbortController }>();
+
+  async function resolveDefaultProvider(): Promise<string | undefined> {
+    if (deps.resolveDefaultProvider) return deps.resolveDefaultProvider();
+    try {
+      await providerConfigStore.load();
+      const configured = providerConfigStore.getDefaultProviderId();
+      if (configured) return configured;
+    } catch {
+      // Fall through to KodaX user defaults.
+    }
+    try {
+      const defaults = await loadKodaxUserDefaults();
+      return defaults.provider;
+    } catch {
+      return undefined;
+    }
+  }
+
   return {
     async list() {
       return { wikis: await deps.store.listWikis() };
@@ -365,14 +431,150 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
         throw error;
       }
     },
+
+    async pickFiles() {
+      const picker = deps.pickFiles ?? defaultPickWikiFiles;
+      const filePaths = await picker();
+      return { filePaths: [...filePaths] };
+    },
+
+    async ingestEstimate(input) {
+      const wiki = await requireExistingWiki(deps.store, input.wikiId);
+      const validatedPaths = input.filePaths.map((p) => validateLocalFilePath(p));
+      const estimate = await estimateWikiIngest({
+        wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
+        filePaths: validatedPaths,
+        ...(input.runOrganizeAfterBatch !== undefined
+          ? { runOrganizeAfterBatch: input.runOrganizeAfterBatch }
+          : {}),
+        kodaxHome: deps.kodaxHome ?? getKodaxDir(),
+      });
+      return {
+        ...estimate,
+        files: [...estimate.files],
+        reservedNameWarnings: [...estimate.reservedNameWarnings],
+      };
+    },
+
+    async ingestRun(input) {
+      const wiki = await requireExistingWiki(deps.store, input.wikiId);
+      for (const existing of activeIngestJobs.values()) {
+        if (existing.wikiId === wiki.id) {
+          throw new Error(`An ingest job is already running for wiki "${wiki.name}".`);
+        }
+      }
+
+      const validatedPaths = input.filePaths.map((p) => validateLocalFilePath(p));
+      const effectiveProvider = input.provider ?? (await resolveDefaultProvider());
+      const getClient = deps.getMaintenanceClient ?? (() => runtimeHostAdapter.hostClient());
+      const issueLeases: WikiMaintenanceLeaseIssuer =
+        deps.issueMaintenanceLeases ??
+        ((_client, sessionId, provider) =>
+          runtimeHostAdapter.issueRunLeasesForSession(sessionId, provider));
+      const pushProgress =
+        deps.pushProgress ??
+        ((payload: WikiMaintenanceProgressT) => pushToRenderer('wiki.maintenance.progress', payload));
+
+      const jobId = randomUUID();
+      const controller = new AbortController();
+      activeIngestJobs.set(jobId, { wikiId: wiki.id, controller });
+
+      try {
+        const client = await getClient();
+        const result = await runWikiIngest({
+          jobId,
+          wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
+          filePaths: validatedPaths,
+          ...(effectiveProvider ? { provider: effectiveProvider } : {}),
+          ...(input.model ? { model: input.model } : {}),
+          ...(input.runOrganizeAfterBatch !== undefined
+            ? { runOrganizeAfterBatch: input.runOrganizeAfterBatch }
+            : {}),
+          ...(input.reingestAsNewVersion !== undefined
+            ? { reingestAsNewVersion: input.reingestAsNewVersion }
+            : {}),
+          kodaxHome: deps.kodaxHome ?? getKodaxDir(),
+          client,
+          issueLeases,
+          ...(deps.extractBinary ? { extractBinary: deps.extractBinary } : {}),
+          signal: controller.signal,
+          onProgress: (event) => {
+            pushProgress({
+              ...event,
+              snapshotIds: [...event.snapshotIds],
+            });
+          },
+        });
+        const { organize, items, snapshotIds, ...rest } = result;
+        return {
+          ...rest,
+          items: items.map((item) => ({
+            ...item,
+            extractedPaths: [...item.extractedPaths],
+            changes: [...item.changes],
+          })),
+          ...(organize
+            ? {
+                organize: {
+                  ...organize,
+                  changes: [...organize.changes],
+                },
+              }
+            : {}),
+          snapshotIds: [...snapshotIds],
+        };
+      } finally {
+        activeIngestJobs.delete(jobId);
+      }
+    },
+
+    async ingestCancel(input) {
+      let cancelled = false;
+      for (const [jobId, entry] of activeIngestJobs.entries()) {
+        const matchesJob = input.jobId !== undefined && jobId === input.jobId;
+        const matchesWiki = input.wikiId !== undefined && entry.wikiId === input.wikiId;
+        if (matchesJob || matchesWiki) {
+          entry.controller.abort();
+          cancelled = true;
+        }
+      }
+      return { cancelled };
+    },
+
+    async sourceCheckUpdates(input) {
+      const rootDir = await requireExistingWikiDir(deps.store, input.wikiId);
+      const updates = await checkWikiSourceUpdates(rootDir, {
+        kodaxHome: deps.kodaxHome ?? getKodaxDir(),
+      });
+      return { wikiId: input.wikiId, updates };
+    },
   };
+}
+
+async function defaultPickWikiFiles(): Promise<readonly string[]> {
+  const { BrowserWindow, dialog } = getElectronModule();
+  const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0] ?? null;
+  const options: Electron.OpenDialogOptions = {
+    properties: ['openFile', 'multiSelections'],
+    filters: [
+      {
+        name: 'Documents & Notes',
+        extensions: ['md', 'txt', 'pdf', 'docx', 'xlsx', 'pptx', 'csv', 'json', 'yaml', 'yml', 'html'],
+      },
+      { name: 'All Files', extensions: ['*'] },
+    ],
+  };
+  const result = parent
+    ? await dialog.showOpenDialog(parent, options)
+    : await dialog.showOpenDialog(options);
+  return result.canceled ? [] : result.filePaths;
 }
 
 function defaultWikiDeps(): WikiHandlerDeps {
   return {
     store: wikiRegistryStore,
     assertProjectAllowed: (projectRoot) => projectStore.assertAllowed(projectRoot),
-    openPath: (target) => getShell().openPath(target),
+    openPath: (target) => getElectronModule().shell.openPath(target),
   };
 }
 
@@ -394,4 +596,9 @@ export function registerWikiChannels(): void {
   registerChannel('wiki.snapshots.list', (input) => handlers.snapshotsList(input));
   registerChannel('wiki.snapshot.undo', (input) => handlers.snapshotUndo(input));
   registerChannel('wiki.saveFromMessage', (input) => handlers.saveFromMessage(input));
+  registerChannel('wiki.pickFiles', () => handlers.pickFiles());
+  registerChannel('wiki.ingest.estimate', (input) => handlers.ingestEstimate(input));
+  registerChannel('wiki.ingest.run', (input) => handlers.ingestRun(input));
+  registerChannel('wiki.ingest.cancel', (input) => handlers.ingestCancel(input));
+  registerChannel('wiki.source.checkUpdates', (input) => handlers.sourceCheckUpdates(input));
 }

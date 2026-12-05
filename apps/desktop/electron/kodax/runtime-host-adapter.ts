@@ -5609,6 +5609,15 @@ export class RuntimeHostAdapter {
     return this.requireClient();
   }
 
+  /** Issues v2 scoped credential and host-tool leases for a temporary maintenance session. */
+  async issueRunLeasesForSession(
+    sessionId: string,
+    provider?: string,
+  ): Promise<{ readonly credential: string; readonly hostTools: string }> {
+    const client = await this.hostClient();
+    return runLeases(await this.hostRunLeases(client, sessionId, provider));
+  }
+
   private hostLeases(client: KodaXHostClient<'local'>): HostLeaseBook {
     let book = this.hostLeaseBooks.get(client);
     if (book === undefined) {

@@ -3,12 +3,15 @@ import test, { afterEach, beforeEach, mock } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   ProviderInfo,
+  WikiIngestEstimateT,
   WikiLogContentT,
+  WikiMaintenanceProgressT,
   WikiMountEvaluationT,
   WikiPageContentT,
   WikiPageEntryT,
   WikiProjectMountT,
   WikiSnapshotMetaT,
+  WikiSourceUpdateItemT,
   WikiSummaryT,
 } from '@kodax-space/space-ipc-schema';
 import { I18nProvider } from '../../i18n/I18nProvider.js';
@@ -32,6 +35,7 @@ import {
 } from './wikiReaderModel.js';
 import { selectWritableWikis } from './wikiMountsStore.js';
 import { SaveToWikiButton } from './SaveToWikiButton.js';
+import { WikiIngestModal } from './WikiIngestModal.js';
 import { WikiReaderView } from './WikiReaderView.js';
 import { WikiPanel } from './WikiPanel.js';
 
@@ -116,6 +120,11 @@ test('en-US and zh-CN i18n message catalogs have exact key parity including wiki
   assert.ok(enKeys.includes('wiki.saveToKb'));
   assert.ok(enKeys.includes('wiki.mountStatusProviderBlocked'));
   assert.ok(enKeys.includes('wiki.mountStatusDegradedReadOnly'));
+  assert.ok(enKeys.includes('wiki.ingest.addSources'));
+  assert.ok(enKeys.includes('wiki.ingest.modalTitle'));
+  assert.ok(enKeys.includes('wiki.ingest.organizeCheckbox'));
+  assert.ok(enKeys.includes('wiki.sourceUpdates.banner'));
+  assert.ok(enKeys.includes('wiki.sourceUpdates.reingestAction'));
 });
 
 test('wikiPanelModel toggles mounts, switches readOnly, and normalizes provider allowlists', () => {
@@ -519,4 +528,177 @@ test('selectWritableWikis and SaveToWikiButton handle 0, 1, and multiple writabl
     </I18nProvider>,
   );
   assert.match(bubbleHtml, /data-testid="message-save-to-wiki"/);
+});
+
+test('WikiIngestModal renders file list, binary extraction badges, token estimate, and checked-by-default Organize checkbox for >=3 files', () => {
+  const estimate: WikiIngestEstimateT = {
+    wikiId: 'research-notes',
+    wikiName: 'Research Notes',
+    files: [
+      {
+        filePath: '/docs/paper.pdf',
+        fileName: 'paper.pdf',
+        bytes: 48_000,
+        needsBinaryExtraction: true,
+        binaryFormat: 'PDF',
+        needsChunking: true,
+        estimatedInputTokens: 12_000,
+        estimatedOutputTokens: 2_500,
+        estimatedTotalTokens: 14_500,
+      },
+      {
+        filePath: '/docs/notes.md',
+        fileName: 'notes.md',
+        bytes: 4_200,
+        needsBinaryExtraction: false,
+        needsChunking: false,
+        estimatedInputTokens: 3_000,
+        estimatedOutputTokens: 900,
+        estimatedTotalTokens: 3_900,
+      },
+      {
+        filePath: '/docs/.env',
+        fileName: '.env',
+        bytes: 120,
+        needsBinaryExtraction: false,
+        needsChunking: false,
+        estimatedInputTokens: 1_500,
+        estimatedOutputTokens: 500,
+        estimatedTotalTokens: 2_000,
+        reservedNameWarning: 'Protected ADR-091 filename',
+      },
+    ],
+    totalBytes: 52_320,
+    ingestEstimatedInputTokens: 16_500,
+    ingestEstimatedOutputTokens: 3_900,
+    ingestEstimatedTotalTokens: 20_400,
+    organizeRecommended: true,
+    organizeEstimatedInputTokens: 6_600,
+    organizeEstimatedOutputTokens: 1_800,
+    organizeEstimatedTotalTokens: 8_400,
+    totalEstimatedTokens: 28_800,
+    reservedNameWarnings: [
+      {
+        relPath: 'raw/.env',
+        absolutePath: '/Users/demo/.kodax/wikis/research-notes/raw/.env',
+        message: 'Protected ADR-091 filename',
+      },
+    ],
+  };
+
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiIngestModal
+        estimate={estimate}
+        runOrganize={true}
+        reingestAsNewVersion={true}
+        submitting={false}
+        onToggleOrganize={() => undefined}
+        onConfirm={() => undefined}
+        onCancel={() => undefined}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(html, /data-testid="wiki-ingest-modal"/);
+  assert.match(html, /paper\.pdf/);
+  assert.match(html, /PDF/);
+  assert.match(html, /data-testid="wiki-ingest-organize-checkbox"[^>]*checked=""/);
+  assert.match(html, /28,800|28800/);
+  assert.match(html, /data-testid="wiki-ingest-reingest-note"/);
+  assert.match(html, /data-testid="wiki-ingest-confirm"/);
+});
+
+test('WikiPanel renders Add Sources button, source update banner, live ingest progress, and completion summary with Changes link', () => {
+  const sourceUpdates: Record<string, readonly WikiSourceUpdateItemT[]> = {
+    'research-notes': [
+      {
+        relPath: 'raw/spec.pdf',
+        fileName: 'spec.pdf',
+        origin: '/docs/spec.pdf',
+        currentOriginSha256: 'hash-v2',
+        bytes: 12_000,
+        mtimeMs: 1_700_000_000_000,
+      },
+    ],
+  };
+  const runningProgress: WikiMaintenanceProgressT = {
+    jobId: 'job-run-1',
+    wikiId: 'research-notes',
+    wikiName: 'Research Notes',
+    kind: 'ingest',
+    phase: 'ingesting',
+    currentIndex: 1,
+    totalFiles: 3,
+    currentFileName: 'paper.pdf',
+    currentRawRelPath: 'raw/paper.pdf',
+    completedFiles: 1,
+    failedFiles: 0,
+    pagesChanged: 2,
+    totalAddedLines: 25,
+    totalRemovedLines: 3,
+    snapshotIds: ['snap-1'],
+  };
+
+  const runningHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiPanel
+        initialWikis={sampleWikis}
+        initialMounts={sampleMounts}
+        projectRootOverride="/workspace/repo"
+        providersOverride={sampleProviders}
+        initialSourceUpdatesByWikiId={sourceUpdates}
+        initialMaintenanceProgress={runningProgress}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(runningHtml, /data-testid="wiki-add-sources-research-notes"/);
+  assert.match(runningHtml, /data-testid="wiki-source-updates-research-notes"/);
+  assert.match(runningHtml, /data-testid="wiki-reingest-updates-research-notes"/);
+  assert.match(runningHtml, /data-testid="wiki-ingest-progress"/);
+  assert.match(runningHtml, /data-testid="wiki-ingest-cancel"/);
+  assert.match(runningHtml, /paper\.pdf/);
+
+  const doneProgress: WikiMaintenanceProgressT = {
+    ...runningProgress,
+    phase: 'done',
+    currentIndex: 3,
+    completedFiles: 3,
+    pagesChanged: 4,
+    totalAddedLines: 88,
+    totalRemovedLines: 12,
+    snapshotIds: ['snap-1', 'snap-2', 'snap-3'],
+    usage: { inputTokens: 1200, outputTokens: 400, totalTokens: 1600 },
+  };
+  const doneHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiPanel
+        initialWikis={sampleWikis}
+        initialMounts={sampleMounts}
+        projectRootOverride="/workspace/repo"
+        providersOverride={sampleProviders}
+        initialMaintenanceProgress={doneProgress}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(doneHtml, /data-testid="wiki-ingest-summary"/);
+  assert.match(doneHtml, /data-testid="wiki-ingest-open-changes"/);
+  assert.match(doneHtml, /\+88/);
+  assert.match(doneHtml, /-12/);
+  assert.match(doneHtml, /1,600|1600/);
+
+  const readerHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiReaderView
+        wikis={sampleWikis}
+        activeWikiId="research-notes"
+        projectRoot="/workspace/repo"
+        onBackToLibrary={() => undefined}
+        onAddSources={() => undefined}
+      />
+    </I18nProvider>,
+  );
+  assert.match(readerHtml, /data-testid="wiki-reader-add-sources"/);
 });

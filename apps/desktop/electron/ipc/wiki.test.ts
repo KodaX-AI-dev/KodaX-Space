@@ -3,8 +3,17 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { invokeChannels } from '@kodax-space/space-ipc-schema';
-import { beginWikiSnapshot, finishWikiSnapshot } from '../wiki/index.js';
+import {
+  invokeChannels,
+  pushChannels,
+  type WikiMaintenanceProgressT,
+} from '@kodax-space/space-ipc-schema';
+import type { HostCallParams, HostCallResult } from '@kodax-ai/kodax/client';
+import {
+  beginWikiSnapshot,
+  finishWikiSnapshot,
+  type WikiMaintenanceHostClient,
+} from '../wiki/index.js';
 import { WikiRegistryStore } from '../wiki/registry-store.js';
 import { WikiSessionSyncCoordinator } from '../wiki/session-sync.js';
 import { createWikiHandlers, type WikiSaveSessionTarget } from './wiki.js';
@@ -19,6 +28,11 @@ async function withWikiIpcHarness(
     readonly openedPaths: string[];
     readonly allowedProjects: Set<string>;
     readonly sessions: Map<string, WikiSaveSessionTarget>;
+    readonly progressEvents: WikiMaintenanceProgressT[];
+    readonly pickedFiles: string[];
+    readonly setRunHook: (
+      hook: ((text: string, signal?: AbortSignal) => Promise<'completed' | 'cancelled'>) | null,
+    ) => void;
   }) => Promise<void>,
 ): Promise<void> {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-wiki-ipc-'));
@@ -28,6 +42,68 @@ async function withWikiIpcHarness(
   const allowedProjects = new Set([path.resolve(projectRoot)]);
   const openedPaths: string[] = [];
   const sessions = new Map<string, WikiSaveSessionTarget>();
+  const progressEvents: WikiMaintenanceProgressT[] = [];
+  const pickedFiles: string[] = [];
+  let runHook: ((text: string, signal?: AbortSignal) => Promise<'completed' | 'cancelled'>) | null =
+    null;
+
+  let fakeSeq = 0;
+  const fakeInputByRun = new Map<string, { sessionId: string; text: string }>();
+  const fakeHostClient: WikiMaintenanceHostClient = {
+    async call<
+      M extends
+        | 'session.create'
+        | 'session.settings.get'
+        | 'session.settings.update'
+        | 'input.submit'
+        | 'run.wait'
+        | 'run.stop'
+        | 'session.delete',
+    >(
+      method: M,
+      params: HostCallParams<M>,
+      options?: { readonly signal?: AbortSignal },
+    ): Promise<HostCallResult<M, 'local'>> {
+      if (method === 'session.create') {
+        fakeSeq += 1;
+        return { session: { id: `ipc-maint-${fakeSeq}`, title: '', archived: false } } as unknown as HostCallResult<M, 'local'>;
+      }
+      if (method === 'session.settings.get') {
+        return { settings: { provider: 'anthropic' }, revision: '1', workModeLocked: false } as unknown as HostCallResult<M, 'local'>;
+      }
+      if (method === 'session.settings.update') {
+        return { settings: { provider: 'anthropic' }, revision: '2', workModeLocked: false } as unknown as HostCallResult<M, 'local'>;
+      }
+      if (method === 'input.submit') {
+        const p = params as HostCallParams<'input.submit'>;
+        const runId = `run-${p.sessionId}`;
+        fakeInputByRun.set(runId, { sessionId: p.sessionId, text: p.text });
+        return {
+          input: { id: p.requestId, sessionId: p.sessionId, runId, phase: 'submitted' },
+        } as unknown as HostCallResult<M, 'local'>;
+      }
+      if (method === 'run.wait') {
+        const p = params as HostCallParams<'run.wait'>;
+        const meta = fakeInputByRun.get(p.runId)!;
+        const status = runHook ? await runHook(meta.text, options?.signal) : 'completed';
+        return {
+          run: {
+            id: p.runId,
+            sessionId: meta.sessionId,
+            phase: status,
+            provider: 'anthropic',
+            outcome: {
+              status,
+              effects: 'known',
+              code: status === 'completed' ? 'ok' : status,
+              usage: { inputTokens: 120, outputTokens: 40, totalTokens: 160 },
+            },
+          },
+        } as unknown as HostCallResult<M, 'local'>;
+      }
+      return {} as unknown as HostCallResult<M, 'local'>;
+    },
+  };
 
   const store = new WikiRegistryStore({
     filePath: path.join(kodaxHome, 'space', 'wikis.json'),
@@ -39,6 +115,7 @@ async function withWikiIpcHarness(
   const handlers = createWikiHandlers({
     store,
     sessionSync,
+    kodaxHome,
     assertProjectAllowed: async (candidate) => {
       const resolved = path.resolve(candidate);
       if (!allowedProjects.has(resolved)) {
@@ -51,6 +128,13 @@ async function withWikiIpcHarness(
       return '';
     },
     resolveSession: async (sessionId) => sessions.get(sessionId) ?? null,
+    pickFiles: async () => [...pickedFiles],
+    getMaintenanceClient: async () => fakeHostClient,
+    issueMaintenanceLeases: async () => ({ credential: 'cred-1', hostTools: 'tools-1' }),
+    resolveDefaultProvider: async () => 'anthropic',
+    pushProgress: (payload) => {
+      progressEvents.push(pushChannels['wiki.maintenance.progress'].payload.parse(payload));
+    },
   });
 
   try {
@@ -63,6 +147,11 @@ async function withWikiIpcHarness(
       openedPaths,
       allowedProjects,
       sessions,
+      progressEvents,
+      pickedFiles,
+      setRunHook: (hook) => {
+        runHook = hook;
+      },
     });
   } finally {
     await fs.rm(root, { recursive: true, force: true });
@@ -443,5 +532,92 @@ test('wiki.mounts.list evaluates provider restrictions, snapshots.list/undo work
     assert.equal(sentPrompts.length, 1);
     assert.match(sentPrompts[0]!, /Active Notes/);
     assert.match(sentPrompts[0]!, /P99 latency dropped to 18ms/);
+  });
+});
+
+test('wiki pickFiles, ingest.estimate, ingest.run, ingest.cancel, progress push, and source.checkUpdates satisfy contracts', async () => {
+  await withWikiIpcHarness(async ({ root, handlers, progressEvents, pickedFiles, setRunHook }) => {
+    const created = await handlers.create({
+      name: 'Ingest IPC Wiki',
+      description: 'Testing ingest IPC',
+      template: 'general',
+      scope: 'user',
+    });
+
+    const docsDir = path.join(root, 'docs');
+    await fs.mkdir(docsDir, { recursive: true });
+    const src1 = path.join(docsDir, 'brief.md');
+    await fs.writeFile(src1, '# Brief\nKey metric: 99.9% SLA.\n', 'utf8');
+
+    pickedFiles.push(src1);
+    const picked = invokeChannels['wiki.pickFiles'].output.parse(await handlers.pickFiles());
+    assert.deepEqual(picked.filePaths, [src1]);
+
+    // Estimate validates paths and rejects network/relative paths
+    await assert.rejects(
+      () => handlers.ingestEstimate({ wikiId: created.wiki.id, filePaths: ['relative/a.md'] }),
+      /absolute path/i,
+    );
+    await assert.rejects(
+      () =>
+        handlers.ingestEstimate({
+          wikiId: created.wiki.id,
+          filePaths: ['\\\\server\\share\\a.md'],
+        }),
+      /network path/i,
+    );
+
+    const estimate = invokeChannels['wiki.ingest.estimate'].output.parse(
+      await handlers.ingestEstimate({
+        wikiId: created.wiki.id,
+        filePaths: [src1],
+      }),
+    );
+    assert.equal(estimate.files.length, 1);
+    assert.equal(estimate.organizeRecommended, false);
+    assert.ok(estimate.totalEstimatedTokens > 0);
+
+    // Run ingest
+    setRunHook(async () => {
+      await fs.writeFile(
+        path.join(created.wiki.rootDir, 'wiki', 'Brief.md'),
+        '# Brief\n\nSLA is 99.9%.\n',
+        'utf8',
+      );
+      return 'completed';
+    });
+
+    const runResult = invokeChannels['wiki.ingest.run'].output.parse(
+      await handlers.ingestRun({
+        wikiId: created.wiki.id,
+        filePaths: [src1],
+        provider: 'anthropic',
+      }),
+    );
+    assert.equal(runResult.status, 'done');
+    assert.equal(runResult.items.length, 1);
+    assert.equal(runResult.snapshotIds.length, 1);
+    assert.ok(progressEvents.length >= 3);
+    assert.equal(progressEvents[progressEvents.length - 1]?.phase, 'done');
+
+    // No source updates initially
+    const initialUpdates = invokeChannels['wiki.source.checkUpdates'].output.parse(
+      await handlers.sourceCheckUpdates({ wikiId: created.wiki.id }),
+    );
+    assert.deepEqual(initialUpdates.updates, []);
+
+    // Modify origin file and checkUpdates detects it
+    await fs.writeFile(src1, '# Brief v2\nKey metric: 99.95% SLA.\n', 'utf8');
+    const afterChange = invokeChannels['wiki.source.checkUpdates'].output.parse(
+      await handlers.sourceCheckUpdates({ wikiId: created.wiki.id }),
+    );
+    assert.equal(afterChange.updates.length, 1);
+    assert.equal(afterChange.updates[0]?.fileName, 'brief.md');
+
+    // Cancel returns false when no active job exists
+    const noCancel = invokeChannels['wiki.ingest.cancel'].output.parse(
+      await handlers.ingestCancel({ wikiId: created.wiki.id }),
+    );
+    assert.equal(noCancel.cancelled, false);
   });
 });

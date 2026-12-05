@@ -3,15 +3,22 @@ import assert from 'node:assert/strict';
 
 import {
   INVOKE_CHANNEL_NAMES,
+  PUSH_CHANNEL_NAMES,
   invokeChannels,
+  pushChannels,
   wikiCreateChannel,
+  wikiIngestCancelChannel,
+  wikiIngestEstimateChannel,
+  wikiIngestRunChannel,
   wikiListChannel,
   wikiLogReadChannel,
+  wikiMaintenanceProgressChannel,
   wikiMountsListChannel,
   wikiMountsSetChannel,
   wikiOpenFolderChannel,
   wikiPageReadChannel,
   wikiPagesListChannel,
+  wikiPickFilesChannel,
   wikiPolicyUpdateChannel,
   wikiProjectMountSchema,
   wikiRegisterExternalChannel,
@@ -19,6 +26,7 @@ import {
   wikiSaveFromMessageChannel,
   wikiSnapshotUndoChannel,
   wikiSnapshotsListChannel,
+  wikiSourceCheckUpdatesChannel,
   wikiSummarySchema,
   wikiUnregisterChannel,
 } from '../src/index.js';
@@ -42,6 +50,9 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
   const names = [...INVOKE_CHANNEL_NAMES].filter((name) => name.startsWith('wiki.')).sort();
   assert.deepEqual(names, [
     'wiki.create',
+    'wiki.ingest.cancel',
+    'wiki.ingest.estimate',
+    'wiki.ingest.run',
     'wiki.list',
     'wiki.log.read',
     'wiki.mounts.list',
@@ -49,14 +60,19 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
     'wiki.openFolder',
     'wiki.page.read',
     'wiki.pages.list',
+    'wiki.pickFiles',
     'wiki.policy.update',
     'wiki.registerExternal',
     'wiki.resolveLink',
     'wiki.saveFromMessage',
     'wiki.snapshot.undo',
     'wiki.snapshots.list',
+    'wiki.source.checkUpdates',
     'wiki.unregister',
   ]);
+  const pushNames = [...PUSH_CHANNEL_NAMES].filter((name) => name.startsWith('wiki.')).sort();
+  assert.deepEqual(pushNames, ['wiki.maintenance.progress']);
+  assert.equal(pushChannels['wiki.maintenance.progress'], wikiMaintenanceProgressChannel);
   assert.equal(invokeChannels['wiki.list'], wikiListChannel);
   assert.equal(invokeChannels['wiki.create'], wikiCreateChannel);
   assert.equal(invokeChannels['wiki.registerExternal'], wikiRegisterExternalChannel);
@@ -72,6 +88,11 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
   assert.equal(invokeChannels['wiki.snapshots.list'], wikiSnapshotsListChannel);
   assert.equal(invokeChannels['wiki.snapshot.undo'], wikiSnapshotUndoChannel);
   assert.equal(invokeChannels['wiki.saveFromMessage'], wikiSaveFromMessageChannel);
+  assert.equal(invokeChannels['wiki.pickFiles'], wikiPickFilesChannel);
+  assert.equal(invokeChannels['wiki.ingest.estimate'], wikiIngestEstimateChannel);
+  assert.equal(invokeChannels['wiki.ingest.run'], wikiIngestRunChannel);
+  assert.equal(invokeChannels['wiki.ingest.cancel'], wikiIngestCancelChannel);
+  assert.equal(invokeChannels['wiki.source.checkUpdates'], wikiSourceCheckUpdatesChannel);
 });
 
 test('wiki.list accepts undefined input and parses wiki summaries', () => {
@@ -333,5 +354,85 @@ test('wiki.mounts.list activeProvider evaluation, snapshots, undo, and saveFromM
       messageContent: 'Valid text',
     }).success,
     false,
+  );
+});
+
+test('wiki ingest, cancel, source updates, pickFiles, and maintenance progress push schemas validate properly', () => {
+  assert.equal(wikiPickFilesChannel.input.safeParse(undefined).success, true);
+  assert.equal(wikiPickFilesChannel.output.safeParse({ filePaths: ['/tmp/a.pdf'] }).success, true);
+
+  assert.equal(
+    wikiIngestEstimateChannel.input.safeParse({
+      wikiId: 'product-notes',
+      filePaths: ['/tmp/a.pdf', '/tmp/b.md'],
+      runOrganizeAfterBatch: true,
+    }).success,
+    true,
+  );
+  assert.equal(
+    wikiIngestEstimateChannel.input.safeParse({
+      wikiId: 'product-notes',
+      filePaths: [],
+    }).success,
+    false,
+  );
+
+  assert.equal(
+    wikiIngestRunChannel.input.safeParse({
+      wikiId: 'product-notes',
+      filePaths: ['/tmp/a.pdf'],
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-5',
+      runOrganizeAfterBatch: false,
+      reingestAsNewVersion: true,
+    }).success,
+    true,
+  );
+
+  assert.equal(wikiIngestCancelChannel.input.safeParse({ jobId: 'job-1' }).success, true);
+  assert.equal(wikiIngestCancelChannel.input.safeParse({ wikiId: 'product-notes' }).success, true);
+  assert.equal(wikiIngestCancelChannel.input.safeParse({}).success, false);
+
+  assert.equal(
+    wikiSourceCheckUpdatesChannel.input.safeParse({ wikiId: 'product-notes' }).success,
+    true,
+  );
+  assert.equal(
+    wikiSourceCheckUpdatesChannel.output.safeParse({
+      wikiId: 'product-notes',
+      updates: [
+        {
+          relPath: 'raw/spec.pdf',
+          fileName: 'spec.pdf',
+          origin: '/tmp/spec.pdf',
+          currentOriginSha256: 'abc123',
+          bytes: 4096,
+          mtimeMs: 1700000000000,
+        },
+      ],
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    wikiMaintenanceProgressChannel.payload.safeParse({
+      jobId: 'job-1',
+      wikiId: 'product-notes',
+      wikiName: 'Product Notes',
+      kind: 'ingest',
+      phase: 'ingesting',
+      currentIndex: 1,
+      totalFiles: 3,
+      currentFileName: 'report.pdf',
+      currentRawRelPath: 'raw/report.pdf',
+      completedFiles: 1,
+      failedFiles: 0,
+      pagesChanged: 2,
+      totalAddedLines: 30,
+      totalRemovedLines: 4,
+      snapshotIds: ['snap-1'],
+      usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    }).success,
+    true,
   );
 });

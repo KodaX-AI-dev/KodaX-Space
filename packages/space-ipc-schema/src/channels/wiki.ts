@@ -421,6 +421,196 @@ export const wikiSaveFromMessageChannel = {
   }),
 } as const;
 
+export const wikiBinaryFormatSchema = z.enum(['PDF', 'DOCX', 'XLSX', 'PPTX']);
+export type WikiBinaryFormatT = z.infer<typeof wikiBinaryFormatSchema>;
+
+export const wikiIngestFileEstimateSchema = z.object({
+  filePath: safePathSchema,
+  fileName: z.string().min(1).max(512),
+  bytes: z.number().int().nonnegative(),
+  needsBinaryExtraction: z.boolean(),
+  binaryFormat: wikiBinaryFormatSchema.optional(),
+  needsChunking: z.boolean(),
+  estimatedInputTokens: z.number().int().nonnegative(),
+  estimatedOutputTokens: z.number().int().nonnegative(),
+  estimatedTotalTokens: z.number().int().nonnegative(),
+  reservedNameWarning: z.string().max(1024).optional(),
+  unsupportedBinary: z.boolean().optional(),
+  error: z.string().max(1024).optional(),
+});
+export type WikiIngestFileEstimateT = z.infer<typeof wikiIngestFileEstimateSchema>;
+
+export const wikiIngestEstimateSchema = z.object({
+  wikiId: wikiIdSchema,
+  wikiName: z.string().min(1).max(256),
+  files: z.array(wikiIngestFileEstimateSchema).max(200),
+  totalBytes: z.number().int().nonnegative(),
+  ingestEstimatedInputTokens: z.number().int().nonnegative(),
+  ingestEstimatedOutputTokens: z.number().int().nonnegative(),
+  ingestEstimatedTotalTokens: z.number().int().nonnegative(),
+  organizeRecommended: z.boolean(),
+  organizeEstimatedInputTokens: z.number().int().nonnegative(),
+  organizeEstimatedOutputTokens: z.number().int().nonnegative(),
+  organizeEstimatedTotalTokens: z.number().int().nonnegative(),
+  totalEstimatedTokens: z.number().int().nonnegative(),
+  reservedNameWarnings: z.array(wikiReservedNameWarningSchema).max(256),
+});
+export type WikiIngestEstimateT = z.infer<typeof wikiIngestEstimateSchema>;
+
+export const wikiIngestItemResultSchema = z.object({
+  filePath: safePathSchema,
+  fileName: z.string().min(1).max(512),
+  rawRelPath: z.string().min(1).max(2048).optional(),
+  extractedPaths: z.array(z.string().min(1).max(2048)).max(256),
+  status: z.enum(['completed', 'failed', 'cancelled']),
+  snapshotId: wikiSnapshotIdSchema.optional(),
+  changes: z.array(wikiFileChangeSchema).max(5000),
+  usage: wikiTokenUsageSchema.optional(),
+  error: z.string().max(2048).optional(),
+});
+export type WikiIngestItemResultT = z.infer<typeof wikiIngestItemResultSchema>;
+
+export const wikiOrganizeResultSchema = z.object({
+  status: z.enum(['completed', 'failed', 'cancelled']),
+  snapshotId: wikiSnapshotIdSchema.optional(),
+  changes: z.array(wikiFileChangeSchema).max(5000),
+  usage: wikiTokenUsageSchema.optional(),
+  error: z.string().max(2048).optional(),
+});
+export type WikiOrganizeResultT = z.infer<typeof wikiOrganizeResultSchema>;
+
+export const wikiIngestRunResultSchema = z.object({
+  jobId: z.string().min(1).max(128),
+  wikiId: wikiIdSchema,
+  wikiName: z.string().min(1).max(256),
+  status: z.enum(['done', 'cancelled', 'failed']),
+  items: z.array(wikiIngestItemResultSchema).max(200),
+  organize: wikiOrganizeResultSchema.optional(),
+  totalAddedLines: z.number().int().nonnegative(),
+  totalRemovedLines: z.number().int().nonnegative(),
+  pagesChanged: z.number().int().nonnegative(),
+  snapshotIds: z.array(wikiSnapshotIdSchema).max(256),
+  usage: wikiTokenUsageSchema.optional(),
+  error: z.string().max(2048).optional(),
+});
+export type WikiIngestRunResultT = z.infer<typeof wikiIngestRunResultSchema>;
+
+export const wikiSourceUpdateItemSchema = z.object({
+  relPath: z.string().min(1).max(2048),
+  fileName: z.string().min(1).max(512),
+  origin: safePathSchema,
+  previousOriginSha256: z.string().min(1).max(128).optional(),
+  currentOriginSha256: z.string().min(1).max(128),
+  bytes: z.number().int().nonnegative(),
+  mtimeMs: z.number().nonnegative(),
+});
+export type WikiSourceUpdateItemT = z.infer<typeof wikiSourceUpdateItemSchema>;
+
+export const wikiMaintenancePhaseSchema = z.enum([
+  'extracting',
+  'ingesting',
+  'organizing',
+  'done',
+  'cancelled',
+  'failed',
+]);
+export type WikiMaintenancePhaseT = z.infer<typeof wikiMaintenancePhaseSchema>;
+
+export const wikiMaintenanceProgressSchema = z.object({
+  jobId: z.string().min(1).max(128),
+  wikiId: wikiIdSchema,
+  wikiName: z.string().min(1).max(256),
+  kind: z.enum(['ingest', 'organize', 'lint']),
+  phase: wikiMaintenancePhaseSchema,
+  currentIndex: z.number().int().nonnegative(),
+  totalFiles: z.number().int().nonnegative(),
+  currentFileName: z.string().min(1).max(512).optional(),
+  currentRawRelPath: z.string().min(1).max(2048).optional(),
+  completedFiles: z.number().int().nonnegative(),
+  failedFiles: z.number().int().nonnegative(),
+  pagesChanged: z.number().int().nonnegative(),
+  totalAddedLines: z.number().int().nonnegative(),
+  totalRemovedLines: z.number().int().nonnegative(),
+  snapshotIds: z.array(wikiSnapshotIdSchema).max(256),
+  usage: wikiTokenUsageSchema.optional(),
+  error: z.string().max(2048).optional(),
+});
+export type WikiMaintenanceProgressT = z.infer<typeof wikiMaintenanceProgressSchema>;
+
+// ---- wiki.pickFiles ----
+export const wikiPickFilesChannel = {
+  name: 'wiki.pickFiles',
+  direction: 'invoke',
+  input: z.undefined(),
+  output: z.object({
+    filePaths: z.array(safePathSchema).max(200),
+  }),
+} as const;
+
+// ---- wiki.ingest.estimate ----
+export const wikiIngestEstimateChannel = {
+  name: 'wiki.ingest.estimate',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+    filePaths: z.array(safePathSchema).min(1).max(100),
+    runOrganizeAfterBatch: z.boolean().optional(),
+  }),
+  output: wikiIngestEstimateSchema,
+} as const;
+
+// ---- wiki.ingest.run ----
+export const wikiIngestRunChannel = {
+  name: 'wiki.ingest.run',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+    filePaths: z.array(safePathSchema).min(1).max(100),
+    provider: z.string().trim().min(1).max(128).optional(),
+    model: z.string().trim().min(1).max(256).optional(),
+    runOrganizeAfterBatch: z.boolean().optional(),
+    reingestAsNewVersion: z.boolean().optional(),
+  }),
+  output: wikiIngestRunResultSchema,
+} as const;
+
+// ---- wiki.ingest.cancel ----
+export const wikiIngestCancelChannel = {
+  name: 'wiki.ingest.cancel',
+  direction: 'invoke',
+  input: z
+    .object({
+      jobId: z.string().min(1).max(128).optional(),
+      wikiId: wikiIdSchema.optional(),
+    })
+    .refine((value) => Boolean(value.jobId || value.wikiId), {
+      message: 'jobId or wikiId is required',
+    }),
+  output: z.object({
+    cancelled: z.boolean(),
+  }),
+} as const;
+
+// ---- wiki.source.checkUpdates ----
+export const wikiSourceCheckUpdatesChannel = {
+  name: 'wiki.source.checkUpdates',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+  }),
+  output: z.object({
+    wikiId: wikiIdSchema,
+    updates: z.array(wikiSourceUpdateItemSchema).max(500),
+  }),
+} as const;
+
+// ---- wiki.maintenance.progress (push) ----
+export const wikiMaintenanceProgressChannel = {
+  name: 'wiki.maintenance.progress',
+  direction: 'push',
+  payload: wikiMaintenanceProgressSchema,
+} as const;
+
 export const wikiInvokeChannels = {
   [wikiListChannel.name]: wikiListChannel,
   [wikiCreateChannel.name]: wikiCreateChannel,
@@ -437,4 +627,13 @@ export const wikiInvokeChannels = {
   [wikiSnapshotsListChannel.name]: wikiSnapshotsListChannel,
   [wikiSnapshotUndoChannel.name]: wikiSnapshotUndoChannel,
   [wikiSaveFromMessageChannel.name]: wikiSaveFromMessageChannel,
+  [wikiPickFilesChannel.name]: wikiPickFilesChannel,
+  [wikiIngestEstimateChannel.name]: wikiIngestEstimateChannel,
+  [wikiIngestRunChannel.name]: wikiIngestRunChannel,
+  [wikiIngestCancelChannel.name]: wikiIngestCancelChannel,
+  [wikiSourceCheckUpdatesChannel.name]: wikiSourceCheckUpdatesChannel,
+} as const;
+
+export const wikiPushChannels = {
+  [wikiMaintenanceProgressChannel.name]: wikiMaintenanceProgressChannel,
 } as const;

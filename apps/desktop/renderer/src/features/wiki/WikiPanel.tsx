@@ -1,9 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type DragEvent, type FormEvent } from 'react';
 import type {
   ProviderInfo,
+  WikiIngestEstimateT,
+  WikiMaintenanceProgressT,
   WikiMountEvaluationT,
   WikiProjectMountT,
   WikiScopeT,
+  WikiSourceUpdateItemT,
   WikiSummaryT,
   WikiTemplateIdT,
 } from '@kodax-space/space-ipc-schema';
@@ -23,6 +26,7 @@ import {
   Shield,
   ShieldAlert,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore.js';
 import { requestConfirm } from '../../store/confirmStore.js';
@@ -42,6 +46,11 @@ import {
   notifyWikiMountsChanged,
   useActiveSessionProvider,
 } from './wikiMountsStore.js';
+import {
+  WikiIngestModal,
+  WikiMaintenanceBanner,
+  extractDroppedFilePaths,
+} from './WikiIngestModal.js';
 import {
   WikiReaderView,
   type WikiExternalNavigationTarget,
@@ -67,6 +76,10 @@ export interface WikiPanelProps {
   readonly initialWikis?: readonly WikiSummaryT[];
   readonly initialMounts?: readonly WikiProjectMountT[];
   readonly initialEvaluations?: readonly WikiMountEvaluationT[];
+  readonly initialSourceUpdatesByWikiId?: Readonly<
+    Record<string, readonly WikiSourceUpdateItemT[]>
+  >;
+  readonly initialMaintenanceProgress?: WikiMaintenanceProgressT | null;
   readonly projectRootOverride?: string | null;
   readonly providersOverride?: readonly ProviderInfo[];
   readonly activeProviderOverride?: string | null;
@@ -76,6 +89,8 @@ export function WikiPanel({
   initialWikis,
   initialMounts,
   initialEvaluations,
+  initialSourceUpdatesByWikiId,
+  initialMaintenanceProgress = null,
   projectRootOverride,
   providersOverride,
   activeProviderOverride,
@@ -103,6 +118,17 @@ export function WikiPanel({
   const [createOpen, setCreateOpen] = useState(false);
   const [editingWikiId, setEditingWikiId] = useState<string | null>(null);
   const [readerTarget, setReaderTarget] = useState<WikiExternalNavigationTarget | null>(null);
+  const [sourceUpdatesByWikiId, setSourceUpdatesByWikiId] = useState<
+    Readonly<Record<string, readonly WikiSourceUpdateItemT[]>>
+  >(initialSourceUpdatesByWikiId ?? {});
+  const [ingestDraft, setIngestDraft] = useState<{
+    readonly estimate: WikiIngestEstimateT;
+    readonly runOrganize: boolean;
+    readonly reingestAsNewVersion: boolean;
+  } | null>(null);
+  const [ingestSubmitting, setIngestSubmitting] = useState(false);
+  const [maintenanceProgress, setMaintenanceProgress] =
+    useState<WikiMaintenanceProgressT | null>(initialMaintenanceProgress);
   const pendingNavigation = useWikiNavigationStore((s) => s.pendingRequest);
   const consumePendingNavigation = useWikiNavigationStore((s) => s.consumePendingRequest);
 
@@ -126,6 +152,31 @@ export function WikiPanel({
     [evaluations],
   );
 
+  const checkUpdatesForWikis = useCallback(async (wikiList: readonly WikiSummaryT[]): Promise<void> => {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    const existing = wikiList.filter((wiki) => wiki.exists);
+    if (existing.length === 0) {
+      setSourceUpdatesByWikiId({});
+      return;
+    }
+    const entries = await Promise.all(
+      existing.map(async (wiki) => {
+        try {
+          const res = await bridge.invoke('wiki.source.checkUpdates', { wikiId: wiki.id });
+          return res.ok ? ([wiki.id, res.data.updates] as const) : ([wiki.id, []] as const);
+        } catch {
+          return [wiki.id, []] as const;
+        }
+      }),
+    );
+    const next: Record<string, readonly WikiSourceUpdateItemT[]> = {};
+    for (const [id, updates] of entries) {
+      if (updates.length > 0) next[id] = updates;
+    }
+    setSourceUpdatesByWikiId(next);
+  }, []);
+
   const refresh = useCallback(async (): Promise<void> => {
     const bridge = window.kodaxSpace;
     if (!bridge) return;
@@ -145,6 +196,7 @@ export function WikiPanel({
         setError(listRes.error.message);
       } else {
         setWikis(listRes.data.wikis);
+        void checkUpdatesForWikis(listRes.data.wikis);
       }
       if (mountsRes === null) {
         setMounts([]);
@@ -160,10 +212,21 @@ export function WikiPanel({
     } finally {
       setLoading(false);
     }
-  }, [currentProjectPath, activeProvider]);
+  }, [currentProjectPath, activeProvider, checkUpdatesForWikis]);
 
   useEffect(() => {
     void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    return bridge.on('wiki.maintenance.progress', (payload) => {
+      setMaintenanceProgress(payload);
+      if (payload.phase === 'done' || payload.phase === 'cancelled' || payload.phase === 'failed') {
+        void refresh();
+      }
+    });
   }, [refresh]);
 
   async function saveMounts(nextMounts: readonly WikiProjectMountT[], targetId: string): Promise<void> {
@@ -273,15 +336,165 @@ export function WikiPanel({
     }
   }
 
+  const startIngestEstimate = useCallback(
+    async (
+      wikiId: string,
+      filePaths: readonly string[],
+      reingestAsNewVersion: boolean,
+    ): Promise<void> => {
+      const bridge = window.kodaxSpace;
+      if (!bridge || filePaths.length === 0) return;
+      setBusyId(`ingest:${wikiId}`);
+      setError(null);
+      try {
+        const res = await bridge.invoke('wiki.ingest.estimate', {
+          wikiId,
+          filePaths: [...filePaths],
+        });
+        if (!res.ok) {
+          setError(res.error.message);
+          return;
+        }
+        setIngestDraft({
+          estimate: res.data,
+          runOrganize: res.data.organizeRecommended,
+          reingestAsNewVersion,
+        });
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [],
+  );
+
+  const handleAddSources = useCallback(
+    async (wikiId: string): Promise<void> => {
+      const bridge = window.kodaxSpace;
+      if (!bridge) return;
+      setBusyId(`pick:${wikiId}`);
+      setError(null);
+      try {
+        const picked = await bridge.invoke('wiki.pickFiles', undefined);
+        if (!picked.ok) {
+          setError(picked.error.message);
+          return;
+        }
+        if (picked.data.filePaths.length === 0) return;
+        await startIngestEstimate(wikiId, picked.data.filePaths, false);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      } finally {
+        setBusyId(null);
+      }
+    },
+    [startIngestEstimate],
+  );
+
+  const handleReingestUpdates = useCallback(
+    (wikiId: string): void => {
+      const updates = sourceUpdatesByWikiId[wikiId] ?? [];
+      if (updates.length === 0) return;
+      void startIngestEstimate(
+        wikiId,
+        updates.map((item) => item.origin),
+        true,
+      );
+    },
+    [sourceUpdatesByWikiId, startIngestEstimate],
+  );
+
+  async function handleConfirmIngest(): Promise<void> {
+    const bridge = window.kodaxSpace;
+    if (!bridge || !ingestDraft) return;
+    const validPaths = ingestDraft.estimate.files
+      .filter((file) => !file.error && !file.unsupportedBinary)
+      .map((file) => file.filePath);
+    if (validPaths.length === 0) return;
+
+    const draft = ingestDraft;
+    setIngestSubmitting(true);
+    setIngestDraft(null);
+    setError(null);
+    try {
+      const res = await bridge.invoke('wiki.ingest.run', {
+        wikiId: draft.estimate.wikiId,
+        filePaths: validPaths,
+        ...(activeProvider ? { provider: activeProvider } : {}),
+        runOrganizeAfterBatch: draft.runOrganize,
+        reingestAsNewVersion: draft.reingestAsNewVersion,
+      });
+      if (!res.ok) {
+        setError(res.error.message);
+        return;
+      }
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setIngestSubmitting(false);
+    }
+  }
+
+  async function handleCancelIngest(): Promise<void> {
+    const bridge = window.kodaxSpace;
+    if (!bridge || !maintenanceProgress) return;
+    await bridge.invoke('wiki.ingest.cancel', { jobId: maintenanceProgress.jobId });
+  }
+
+  const maintenanceBanner = maintenanceProgress ? (
+    <WikiMaintenanceBanner
+      progress={maintenanceProgress}
+      onCancel={() => void handleCancelIngest()}
+      onOpenChanges={(wikiId) =>
+        setReaderTarget({
+          wikiId,
+          tab: 'changes',
+          requestId: Date.now(),
+        })
+      }
+      onDismiss={() => setMaintenanceProgress(null)}
+    />
+  ) : null;
+
+  const isMaintenanceRunning =
+    maintenanceProgress !== null &&
+    (maintenanceProgress.phase === 'extracting' ||
+      maintenanceProgress.phase === 'ingesting' ||
+      maintenanceProgress.phase === 'organizing');
+
+  const ingestModal = ingestDraft ? (
+    <WikiIngestModal
+      estimate={ingestDraft.estimate}
+      runOrganize={ingestDraft.runOrganize}
+      reingestAsNewVersion={ingestDraft.reingestAsNewVersion}
+      submitting={ingestSubmitting}
+      onToggleOrganize={(checked) =>
+        setIngestDraft((current) => (current ? { ...current, runOrganize: checked } : null))
+      }
+      onConfirm={() => void handleConfirmIngest()}
+      onCancel={() => setIngestDraft(null)}
+    />
+  ) : null;
+
   if (readerTarget) {
     return (
-      <WikiReaderView
-        wikis={wikis}
-        activeWikiId={readerTarget.wikiId}
-        projectRoot={currentProjectPath}
-        externalTarget={readerTarget}
-        onBackToLibrary={() => setReaderTarget(null)}
-      />
+      <>
+        <WikiReaderView
+          wikis={wikis}
+          activeWikiId={readerTarget.wikiId}
+          projectRoot={currentProjectPath}
+          externalTarget={readerTarget}
+          onBackToLibrary={() => setReaderTarget(null)}
+          onAddSources={(wikiId) => void handleAddSources(wikiId)}
+          onDropFiles={(wikiId, paths) => void startIngestEstimate(wikiId, paths, false)}
+          sourceUpdates={sourceUpdatesByWikiId[readerTarget.wikiId] ?? []}
+          onReingestUpdates={handleReingestUpdates}
+          maintenanceBanner={maintenanceBanner}
+        />
+        {ingestModal}
+      </>
     );
   }
 
@@ -361,6 +574,8 @@ export function WikiPanel({
         </div>
       )}
 
+      {maintenanceBanner}
+
       <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
         {createOpen && (
           <WikiCreateForm
@@ -398,6 +613,8 @@ export function WikiPanel({
               providers={providers}
               editing={editingWikiId === wiki.id}
               busyId={busyId}
+              ingesting={isMaintenanceRunning && maintenanceProgress?.wikiId === wiki.id}
+              sourceUpdates={sourceUpdatesByWikiId[wiki.id] ?? []}
               onToggleMount={() =>
                 void saveMounts(toggleProjectMount(mounts, wiki.id), wiki.id)
               }
@@ -407,6 +624,9 @@ export function WikiPanel({
               onToggleEdit={() =>
                 setEditingWikiId((current) => (current === wiki.id ? null : wiki.id))
               }
+              onAddSources={() => void handleAddSources(wiki.id)}
+              onDropFiles={(paths) => void startIngestEstimate(wiki.id, paths, false)}
+              onReingestUpdates={() => handleReingestUpdates(wiki.id)}
               onBrowse={() =>
                 setReaderTarget({
                   wikiId: wiki.id,
@@ -434,6 +654,7 @@ export function WikiPanel({
           ))
         )}
       </div>
+      {ingestModal}
     </div>
   );
 }
@@ -644,9 +865,14 @@ function WikiCard({
   providers,
   editing,
   busyId,
+  ingesting,
+  sourceUpdates,
   onToggleMount,
   onSetReadOnly,
   onToggleEdit,
+  onAddSources,
+  onDropFiles,
+  onReingestUpdates,
   onBrowse,
   onOpenChanges,
   onOpenFolder,
@@ -663,9 +889,14 @@ function WikiCard({
   readonly providers: readonly ProviderInfo[];
   readonly editing: boolean;
   readonly busyId: string | null;
+  readonly ingesting: boolean;
+  readonly sourceUpdates: readonly WikiSourceUpdateItemT[];
   readonly onToggleMount: () => void;
   readonly onSetReadOnly: (readOnly: boolean) => void;
   readonly onToggleEdit: () => void;
+  readonly onAddSources: () => void;
+  readonly onDropFiles: (filePaths: readonly string[]) => void;
+  readonly onReingestUpdates: () => void;
   readonly onBrowse: () => void;
   readonly onOpenChanges: () => void;
   readonly onOpenFolder: () => void;
@@ -673,6 +904,7 @@ function WikiCard({
   readonly onPolicySaved: () => Promise<void>;
   readonly onError: (message: string | null) => void;
 }): JSX.Element {
+  const [dragOver, setDragOver] = useState(false);
   const mounted = mount !== null;
   const providerSummary = formatAllowedProvidersLabel(
     wiki.allowedProviders,
@@ -680,10 +912,41 @@ function WikiCard({
     t('wiki.providersAll'),
   );
 
+  function handleDragOver(event: DragEvent<HTMLElement>): void {
+    if (!wiki.exists || ingesting) return;
+    if (event.dataTransfer.types.includes('Files')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      if (!dragOver) setDragOver(true);
+    }
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLElement>): void {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLElement>): void {
+    if (!wiki.exists || ingesting) return;
+    event.preventDefault();
+    setDragOver(false);
+    const paths = extractDroppedFilePaths(event.dataTransfer);
+    if (paths.length > 0) {
+      onDropFiles(paths);
+    }
+  }
+
   return (
     <article
       data-testid={`wiki-card-${wiki.id}`}
-      className="rounded-xl border border-border-default bg-surface-2 p-3 space-y-2"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`rounded-xl border p-3 space-y-2 transition-colors ${
+        dragOver
+          ? 'border-accent-border bg-accent-soft/25 ring-1 ring-accent-border'
+          : 'border-border-default bg-surface-2'
+      }`}
     >
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
@@ -713,13 +976,29 @@ function WikiCard({
           </div>
         </div>
 
-        <div className="flex flex-shrink-0 items-center gap-1">
+        <div className="flex flex-shrink-0 flex-wrap items-center gap-1">
+          <button
+            type="button"
+            data-testid={`wiki-add-sources-${wiki.id}`}
+            disabled={!wiki.exists || ingesting || busyId === `pick:${wiki.id}` || busyId === `ingest:${wiki.id}`}
+            onClick={onAddSources}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-accent-border bg-accent-soft/70 px-2 text-[11px] font-medium text-accent-ink hover:bg-accent-soft disabled:opacity-40"
+            title={t('wiki.ingest.addSources')}
+            aria-label={t('wiki.ingest.addSources')}
+          >
+            {ingesting || busyId === `ingest:${wiki.id}` ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden />
+            ) : (
+              <Upload className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+            )}
+            <span>{t('wiki.ingest.addSources')}</span>
+          </button>
           <button
             type="button"
             data-testid={`wiki-browse-${wiki.id}`}
             disabled={!wiki.exists}
             onClick={onBrowse}
-            className="inline-flex h-7 items-center gap-1 rounded-md border border-accent-border bg-accent-soft/70 px-2 text-[11px] font-medium text-accent-ink hover:bg-accent-soft disabled:opacity-40"
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border-default bg-surface px-2 text-[11px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-40"
             title={t('wiki.browsePages')}
             aria-label={t('wiki.browsePages')}
           >
@@ -773,6 +1052,35 @@ function WikiCard({
           </button>
         </div>
       </div>
+
+      {dragOver && (
+        <div className="rounded-md border border-dashed border-accent-border bg-accent-soft/30 px-2 py-1 text-center text-[11px] text-accent-ink">
+          {t('wiki.ingest.dropHint')}
+        </div>
+      )}
+
+      {wiki.exists && sourceUpdates.length > 0 && (
+        <div
+          data-testid={`wiki-source-updates-${wiki.id}`}
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-warn/30 bg-warn/10 px-2 py-1.5 text-[11px] text-warn"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            <span className="truncate">
+              {t('wiki.sourceUpdates.banner', { count: sourceUpdates.length })}
+            </span>
+          </div>
+          <button
+            type="button"
+            data-testid={`wiki-reingest-updates-${wiki.id}`}
+            disabled={ingesting}
+            onClick={onReingestUpdates}
+            className="flex-shrink-0 rounded border border-warn/40 bg-surface px-2 py-0.5 text-[10px] font-medium text-fg-primary hover:bg-hover-bg disabled:opacity-40"
+          >
+            {t('wiki.sourceUpdates.reingestAction')}
+          </button>
+        </div>
+      )}
 
       {!wiki.exists && (
         <div

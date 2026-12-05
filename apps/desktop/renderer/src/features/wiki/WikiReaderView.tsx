@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import type {
   WikiLogContentT,
   WikiPageContentT,
   WikiPageEntryT,
   WikiSnapshotMetaT,
+  WikiSourceUpdateItemT,
   WikiSummaryT,
 } from '@kodax-space/space-ipc-schema';
 import {
@@ -19,6 +20,7 @@ import {
   PanelLeft,
   RefreshCw,
   Search,
+  Upload,
   X,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
@@ -26,6 +28,7 @@ import { requestConfirm } from '../../store/confirmStore.js';
 import { pushToast } from '../../store/toastStore.js';
 import { Markdown } from '../session/messages/Markdown.js';
 import { WikiChangesView } from './WikiChangesView.js';
+import { extractDroppedFilePaths } from './WikiIngestModal.js';
 import {
   canGoBack,
   canGoForward,
@@ -57,6 +60,11 @@ export interface WikiReaderViewProps {
   readonly projectRoot: string | null;
   readonly externalTarget?: WikiExternalNavigationTarget | null;
   readonly onBackToLibrary: () => void;
+  readonly onAddSources?: (wikiId: string) => void;
+  readonly onDropFiles?: (wikiId: string, filePaths: readonly string[]) => void;
+  readonly sourceUpdates?: readonly WikiSourceUpdateItemT[];
+  readonly onReingestUpdates?: (wikiId: string) => void;
+  readonly maintenanceBanner?: JSX.Element | null;
   /** Optional initial state for SSR/unit tests without Electron IPC. */
   readonly initialTab?: WikiReaderTab;
   readonly initialPages?: readonly WikiPageEntryT[];
@@ -77,6 +85,11 @@ export function WikiReaderView({
   projectRoot,
   externalTarget = null,
   onBackToLibrary,
+  onAddSources,
+  onDropFiles,
+  sourceUpdates = [],
+  onReingestUpdates,
+  maintenanceBanner = null,
   initialTab = 'pages',
   initialPages,
   initialPage = null,
@@ -88,6 +101,7 @@ export function WikiReaderView({
   const { t } = useI18n();
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const lastHandledRequestIdRef = useRef<number | null>(externalTarget?.requestId ?? null);
+  const [dragOver, setDragOver] = useState(false);
 
   const [currentWikiId, setCurrentWikiId] = useState(
     externalTarget?.wikiId ?? initialPage?.wikiId ?? activeWikiId,
@@ -410,10 +424,39 @@ export function WikiReaderView({
     }
   }
 
+  function handleDragOver(event: DragEvent<HTMLDivElement>): void {
+    if (!onDropFiles || !currentWiki?.exists) return;
+    if (event.dataTransfer.types.includes('Files')) {
+      event.preventDefault();
+      event.dataTransfer.dropEffect = 'copy';
+      if (!dragOver) setDragOver(true);
+    }
+  }
+
+  function handleDragLeave(event: DragEvent<HTMLDivElement>): void {
+    if (event.currentTarget.contains(event.relatedTarget as Node | null)) return;
+    setDragOver(false);
+  }
+
+  function handleDrop(event: DragEvent<HTMLDivElement>): void {
+    if (!onDropFiles || !currentWiki?.exists) return;
+    event.preventDefault();
+    setDragOver(false);
+    const paths = extractDroppedFilePaths(event.dataTransfer);
+    if (paths.length > 0) {
+      onDropFiles(currentWikiId, paths);
+    }
+  }
+
   return (
     <div
       data-testid="wiki-reader"
-      className="flex h-full min-h-0 flex-col bg-surface text-xs text-fg-primary"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+      className={`flex h-full min-h-0 flex-col bg-surface text-xs text-fg-primary ${
+        dragOver ? 'ring-2 ring-inset ring-accent-border' : ''
+      }`}
     >
       <header className="flex flex-shrink-0 flex-wrap items-center gap-1.5 border-b border-border-default px-3 py-2">
         <button
@@ -528,6 +571,21 @@ export function WikiReaderView({
           </button>
         )}
 
+        {onAddSources && (
+          <button
+            type="button"
+            data-testid="wiki-reader-add-sources"
+            disabled={!currentWiki?.exists}
+            onClick={() => onAddSources(currentWikiId)}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-accent-border bg-accent-soft/70 px-2 text-[11px] font-medium text-accent-ink hover:bg-accent-soft disabled:opacity-40"
+            title={t('wiki.ingest.addSources')}
+            aria-label={t('wiki.ingest.addSources')}
+          >
+            <Upload className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+            <span>{t('wiki.ingest.addSources')}</span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={handleRefresh}
@@ -542,6 +600,29 @@ export function WikiReaderView({
           )}
         </button>
       </header>
+
+      {maintenanceBanner}
+
+      {sourceUpdates.length > 0 && onReingestUpdates && (
+        <div
+          data-testid="wiki-reader-source-updates"
+          className="flex flex-shrink-0 items-center justify-between gap-2 border-b border-warn/30 bg-warn/10 px-3 py-1.5 text-[11px] text-warn"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            <span className="truncate">
+              {t('wiki.sourceUpdates.banner', { count: sourceUpdates.length })}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => onReingestUpdates(currentWikiId)}
+            className="flex-shrink-0 rounded border border-warn/40 bg-surface px-2 py-0.5 text-[10px] font-medium text-fg-primary hover:bg-hover-bg"
+          >
+            {t('wiki.sourceUpdates.reingestAction')}
+          </button>
+        </div>
+      )}
 
       {error && (
         <div
