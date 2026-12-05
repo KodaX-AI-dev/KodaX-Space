@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
@@ -105,6 +106,7 @@ test('sent image renders in the user bubble and opens in Task Dock', async () =>
   await fs.writeFile(pngPath, TINY_PNG);
 
   const space = await launchSpace(testId);
+  const provider = await useContractProvider(space);
   try {
     const { page } = space;
     await space.seedProject(projectDir);
@@ -126,12 +128,14 @@ test('sent image renders in the user bubble and opens in Task Dock', async () =>
 
     const fileViewer = page.getByTestId('file-viewer');
     await expect(fileViewer).toBeVisible({ timeout: 10_000 });
-    await expect(fileViewer.getByText('task-dock-photo.png', { exact: true })).toBeVisible();
+    // The Host Product view keeps the image, not the picked file name; the viewer reuses the bubble label.
+    await expect(fileViewer).toContainText('Image 1');
     await expect(fileViewer.locator('img')).toHaveAttribute(
       'src',
       /^app:\/\/space\/session-attachment\/[A-Za-z0-9_-]+\?variant=original$/,
     );
   } finally {
+    await provider.close();
     await space.close();
     await Promise.all([
       fs.rm(projectDir, { recursive: true, force: true }),
@@ -150,6 +154,7 @@ test('a picked GIF is sent as a static image and previews in the user bubble', a
   await fs.writeFile(gifPath, ANIMATED_GIF);
 
   const space = await launchSpace(testId);
+  const provider = await useContractProvider(space);
   try {
     const { page } = space;
     await space.seedProject(projectDir);
@@ -173,6 +178,7 @@ test('a picked GIF is sent as a static image and previews in the user bubble', a
       .poll(() => image.evaluate((element) => (element as HTMLImageElement).naturalWidth))
       .toBe(2);
   } finally {
+    await provider.close();
     await space.close();
     await Promise.all([
       fs.rm(projectDir, { recursive: true, force: true }),

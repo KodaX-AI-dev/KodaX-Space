@@ -1,6 +1,10 @@
 // Pure effort-ladder helpers shared by the picker and Runtime projections.
 
-import { reasoningModeSchema, type ReasoningMode, type SessionEvent } from '@kodax-space/space-ipc-schema';
+import {
+  reasoningModeSchema,
+  type ReasoningMode,
+  type SessionProductView,
+} from '@kodax-space/space-ipc-schema';
 
 const UNKNOWN_CAPABILITY_ORDER: readonly ReasoningMode[] = ['auto', 'low', 'medium', 'high', 'xhigh', 'max'];
 
@@ -51,17 +55,14 @@ export function visibleEffortLadder(
   return visible;
 }
 
-/** Show the last request's observation only for the current provider, model and intent. */
-export function latestReasoningResolution(
-  events: readonly SessionEvent[], provider: string | null, model: string, intent: ReasoningMode,
-): Extract<SessionEvent, { kind: 'reasoning_resolved' }>['resolution'] | undefined {
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index];
-    if (event?.kind !== 'reasoning_resolved') continue;
-    const resolution = event.resolution;
-    return resolution.provider.toLowerCase() === provider?.toLowerCase() &&
-      resolution.model === model && sdkEffortToReasoningMode(resolution.requestedEffort) === intent
-      ? resolution : undefined;
-  }
-  return undefined;
+type ReasoningResolution = NonNullable<NonNullable<SessionProductView['activity']>['reasoning']>;
+
+/** Show the Host's last request observation only for the current provider, model and intent. */
+export function matchingReasoningResolution(
+  reported: ReasoningResolution | undefined, provider: string | null, model: string, intent: ReasoningMode,
+): ReasoningResolution | undefined {
+  return reported &&
+    reported.provider.toLowerCase() === provider?.toLowerCase() &&
+    reported.model === model && sdkEffortToReasoningMode(reported.requestedEffort) === intent
+    ? reported : undefined;
 }

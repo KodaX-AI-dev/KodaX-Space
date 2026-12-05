@@ -21,7 +21,7 @@ test('credential Provider allowlists are deduplicated and exclude unusable ident
     await resolveCredentialProviderIds('anthropic', async () => [
       'anthropic',
       'openai',
-      'mock',
+      'anthropic',
       ' ',
     ]),
     ['anthropic', 'openai'],

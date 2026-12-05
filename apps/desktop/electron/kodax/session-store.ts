@@ -1,7 +1,7 @@
 // Session store — FEATURE_038 (v0.1.6).
 //
 // 包装 KodaX SDK 的 @kodax-ai/kodax/session subpath，把 Space 的 main 端
-// fork/rewind/list 接到磁盘持久化。F033 in-memory 实现保留为 in-flight session 的
+// list/load/delete 接到磁盘持久化。F033 in-memory 实现保留为 in-flight session 的
 // runtime layer——这层只管已写盘的 historical sessions + 改盘操作。
 //
 // 设计：
@@ -11,8 +11,6 @@
 //
 // 与 F033 in-memory 的关系（host.ts 合并）：
 //   list  → SDK listSessions + in-memory in-flight（in-flight 同名优先；运行时设置 full-detail）
-//   fork  → SDK forkSession 出新 sessionId；新 sessionId 由 host 加进 in-memory map
-//   rewind→ SDK rewindSession（持久化截断）+ host cancel in-flight (await)
 
 // FEATURE_038 测试 DI：
 //
@@ -25,7 +23,6 @@
 //
 // 重置：setSessionStoreImpl(null) 恢复默认。
 import { canonProjectRoot, type Surface } from '@kodax-space/space-ipc-schema';
-import { dedupeTranscriptEntries } from '../ipc/transcript-dedup.js';
 import path from 'node:path';
 import { getKodaxDir } from './data-paths.js';
 import { getSessionTitleStore } from './session-title-store.js';
@@ -33,10 +30,6 @@ import { watchPersistedSessionContents } from './session-content-watcher.js';
 
 type SdkSessionModule = typeof import('@kodax-ai/kodax/session');
 type SessionManager = ReturnType<SdkSessionModule['createSessionManager']>;
-type CompactSessionOptions = Parameters<SessionManager['compactSession']>[1];
-export type PersistedSessionCompactionResult = Awaited<
-  ReturnType<SessionManager['compactSession']>
->;
 
 export const SPACE_EPHEMERAL_SESSION_TAG = 'space-ephemeral';
 
@@ -75,14 +68,8 @@ export function sdkTagToSurface(tag: string | undefined): Surface {
 
 export interface SessionStoreImpl {
   readonly listSessions: SdkSessionModule['listSessions'];
-  readonly forkSession: SdkSessionModule['forkSession'];
-  readonly rewindSession: SdkSessionModule['rewindSession'];
   readonly deleteSession: SdkSessionModule['deleteSession'];
   readonly loadSession: SdkSessionModule['loadSession'];
-  readonly saveSession?: (
-    id: string,
-    data: NonNullable<Awaited<ReturnType<SdkSessionModule['loadSession']>>>,
-  ) => Promise<boolean>;
   /**
    * FEATURE_246/0.7.51 — append-order full transcript across compaction islands
    * (for UI scrollback). Optional so older SDKs / test mocks that omit it fall
@@ -100,7 +87,6 @@ export interface SessionStoreImpl {
   };
   /** optional — mock impls can omit; default impl wires via createSessionManager when present. */
   readonly createSessionManager?: SdkSessionModule['createSessionManager'];
-  readonly compactSession?: SessionManager['compactSession'];
 }
 
 // 生产路径：lazy 加载 SDK 模块。第一次某个 default 包装被调时才拉 SDK；
@@ -151,18 +137,6 @@ export async function getSessionStorageHandle(): Promise<unknown> {
   }
 }
 
-type StorageWithSave = {
-  save: (id: string, data: unknown) => Promise<void>;
-};
-
-function hasStorageSave(value: unknown): value is StorageWithSave {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    typeof (value as { save?: unknown }).save === 'function'
-  );
-}
-
 /** The SDK signals a Session id that has no persisted record by throwing an
  * Error whose message carries this marker; intermediate layers may wrap the
  * message but the marker survives. Non-Error throws are never tolerated. */
@@ -203,16 +177,8 @@ async function readConversationHistoryToleratingMissing(
 
 const DEFAULT_IMPL: SessionStoreImpl = {
   listSessions: async (opts) => (await loadSdkModule()).listSessions(opts),
-  forkSession: async (id, opts) => (await loadSdkModule()).forkSession(id, opts),
-  rewindSession: async (id, opts) => (await loadSdkModule()).rewindSession(id, opts),
   deleteSession: async (id) => (await loadSdkModule()).deleteSession(id),
   loadSession: async (id) => (await loadSdkModule()).loadSession(id),
-  saveSession: async (id, data) => {
-    const storage = await getSessionStorageHandle();
-    if (!hasStorageSave(storage)) return false;
-    await storage.save(id, data);
-    return true;
-  },
   loadFullTranscript: async (id) => {
     const sdk = await loadSdkModule();
     // Guard against a spuriously-old SDK build without the method (never-throw contract).
@@ -230,7 +196,6 @@ const DEFAULT_IMPL: SessionStoreImpl = {
       ? manager.appendClientNotice(id, opts)
       : null;
   },
-  compactSession: async (id, opts) => (await getManager()).compactSession(id, opts),
   createSessionManager: (opts?: { sessionsDir?: string }) => {
     // 默认 impl 路径返回 lazily — 但 caller (real-session) 通过 getSessionStorageHandle()
     // 拿 cached manager，不直接走这里。这条 entry 主要给测试 inject mock 用。
@@ -636,64 +601,6 @@ async function listPersistedSessionsUncached(opts: {
 }
 
 /**
- * 持久化 fork：写盘出一个新 sessionId 继承 source 的 lineage。
- *
- * 返回 null 当 source 不存在；否则 newSessionId + title。
- *
- * 注：SDK 内部根据 selector 切 lineage（v0.7.42 fork 用 active entry；selector 缺省
- * 为 active）。Space 的 forkPointTurnIdx 当前还没接 selector——v0.1.6 仅做"在
- * active entry 处 fork"，下一版本接 turn-precise selector。
- */
-export async function forkPersistedSession(opts: {
-  readonly sourceSessionId: string;
-  readonly selector?: string;
-  readonly historyBoundary?: SessionConversationMutationBoundary;
-  readonly title?: string;
-}): Promise<{ readonly newSessionId: string; readonly title: string } | null> {
-  const result = await activeImpl.forkSession(opts.sourceSessionId, {
-    ...(opts.selector !== undefined ? { selector: opts.selector } : {}),
-    ...(opts.historyBoundary !== undefined ? { historyBoundary: opts.historyBoundary } : {}),
-    title: opts.title,
-  });
-  if (!result) return null;
-  // Fork 把 source session 的尾部消息可能复制走/留下；缓存里的 source data 可能过期。
-  // 清掉 source 的缓存，下次 session.history 重读。
-  invalidatePersistedSessionCache(opts.sourceSessionId);
-  return {
-    newSessionId: result.sessionId,
-    title: result.data.title,
-  };
-}
-
-/**
- * 持久化 rewind：把 session 倒回某个 selector。selector 缺省回退到前一个 user entry。
- *
- * 返回 true 当 SDK 成功 rewind（含 session 存在 + lineage 有 user entry 可退）；
- * 返回 false 当 sessionId 不存在或没有 entry 可退。
- *
- * 注意：SDK rewindSession NEVER throws；这层不包 try/catch。
- */
-export async function rewindPersistedSession(opts: {
-  readonly sessionId: string;
-  readonly selector?: string;
-  readonly historyBoundary?: SessionConversationMutationBoundary;
-}): Promise<boolean> {
-  const data = await activeImpl.rewindSession(
-    opts.sessionId,
-    opts.selector !== undefined || opts.historyBoundary !== undefined
-      ? {
-          ...(opts.selector !== undefined ? { selector: opts.selector } : {}),
-          ...(opts.historyBoundary !== undefined ? { historyBoundary: opts.historyBoundary } : {}),
-        }
-      : undefined,
-  );
-  if (data !== null) {
-    invalidatePersistedSessionCache(opts.sessionId); // 截断后旧 data 过期
-  }
-  return data !== null;
-}
-
-/**
  * 持久化删除。仅 SDK 确认其他进程正在运行时返回 'busy'；其他删除失败向调用方抛出。
  *
  * 与 host.delete 区别：host.delete 是 dispose in-memory in-flight；这里是擦盘。
@@ -714,42 +621,11 @@ export async function deletePersistedSession(opts: {
 }
 
 /**
- * 立即压缩已持久化 session。SDK 0.7.58 的 compactSession 负责读取、摘要、重写 lineage；
- * Space 这里只做 DI 兼容与本地历史缓存失效。
- */
-export async function compactPersistedSession(
-  sessionId: string,
-  options: CompactSessionOptions = {},
-): Promise<PersistedSessionCompactionResult> {
-  try {
-    const result = activeImpl.compactSession
-      ? await activeImpl.compactSession(sessionId, options)
-      : {
-          compacted: false,
-          tokensBefore: 0,
-          tokensAfter: 0,
-          messages: [],
-          reason: 'compact unavailable in injected session store',
-        };
-    if (result.compacted) invalidatePersistedSessionCache(sessionId);
-    return result;
-  } catch (err) {
-    return {
-      compacted: false,
-      tokensBefore: 0,
-      tokensAfter: 0,
-      messages: [],
-      reason: err instanceof Error ? err.message : String(err),
-    };
-  }
-}
-
-/**
  * 读单 session 完整数据（messages + title + lineage 等）。
  *
  * **LRU 缓存** (alpha.2)：session.history IPC 在用户点回旧 session 时调，无缓存时每次
  * 重读完整 jsonl (几 MB)。LRU 5 个 session 上限——刚好覆盖"最近用过的几个 session 切来
- * 切去"场景。缓存条目在 deletePersistedSession / fork / rewind 时清掉，避免读到过期数据。
+ * 切去"场景。缓存条目在 deletePersistedSession 时清掉，避免读到过期数据。
  *
  * 失效语义：进程内 mutation 与 SDK watchSessions 上报的跨进程文件变化都会按 Session ID
  * 清理 load/transcript/conversation 三类缓存，并通过 per-Session generation 拒绝正在返回的旧异步读取。
@@ -827,20 +703,6 @@ export async function loadPersistedSessionFresh(
 /** Start the cross-process content watcher before a caller relies on a freshness token. */
 export async function preparePersistedSessionFreshnessTracking(): Promise<void> {
   await ensureSessionContentBaseline();
-}
-
-export async function retagPersistedSession(opts: {
-  readonly sessionId: string;
-  readonly tag: Surface;
-}): Promise<boolean> {
-  // Nothing persisted means nothing to retag.
-  const data = await loadSessionToleratingMissing(opts.sessionId);
-  if (data === null) return false;
-  const saved = activeImpl.saveSession
-    ? await activeImpl.saveSession(opts.sessionId, { ...data, tag: opts.tag })
-    : false;
-  if (saved) invalidatePersistedSessionCache(opts.sessionId);
-  return saved;
 }
 
 export async function appendPersistedClientNotice(
@@ -966,163 +828,7 @@ export async function loadPersistedTranscript(sessionId: string): Promise<Transc
   throw new Error(`Persisted transcript read exhausted its bounded attempts for ${sessionId}.`);
 }
 
-type TranscriptSelectorEntry = {
-  readonly entryId?: unknown;
-  readonly parentId?: unknown;
-  readonly logicalId?: unknown;
-  readonly sourceEntryId?: unknown;
-  readonly active?: unknown;
-  readonly type?: unknown;
-  readonly summary?: unknown;
-  readonly payload?: unknown;
-  readonly message?: {
-    readonly role?: unknown;
-    readonly content?: unknown;
-    readonly source?: unknown;
-    readonly _source?: unknown;
-    readonly synthetic?: unknown;
-    readonly _synthetic?: unknown;
-  } | null;
-};
-
-type SessionConversationMutationBoundary = NonNullable<
-  NonNullable<Parameters<SdkSessionModule['forkSession']>[1]>['historyBoundary']
->;
-
-export type PersistedTurnEndBoundary =
-  | {
-      readonly kind: 'conversation';
-      readonly historyBoundary: SessionConversationMutationBoundary;
-    }
-  | { readonly kind: 'selector'; readonly selector: string };
-
-function isVisibleConversationUserMessage(message: unknown): boolean {
-  if (message === null || typeof message !== 'object' || Array.isArray(message)) return false;
-  const record = message as Record<string, unknown>;
-  if (record.role !== 'user') return false;
-  const source = record.source ?? record._source;
-  if (source === 'sidecar-verifier') return false;
-  if (record.synthetic === true || record._synthetic === true) return false;
-  if (extractPromptText(record.content).trim().length > 0) return true;
-  if (!Array.isArray(record.content)) return false;
-  return record.content.some((block) => {
-    if (block === null || typeof block !== 'object' || Array.isArray(block)) return false;
-    const type = (block as { readonly type?: unknown }).type;
-    return type === 'image' || type === 'image_url';
-  });
-}
-
-function persistedConversationTurnEndBoundaryId(
-  entries: PersistedConversationHistoryData['entries'],
-  turnIndex: number,
-): string | null {
-  let currentTurn = -1;
-  let candidate: string | null = null;
-  for (const entry of entries) {
-    if (isVisibleConversationUserMessage(entry.message)) {
-      if (currentTurn === turnIndex) return candidate;
-      currentTurn += 1;
-      candidate = entry.boundaryId ?? null;
-      continue;
-    }
-    if (currentTurn === turnIndex) {
-      // Fail closed when the selected turn's visible tail has no exact physical boundary.
-      candidate = entry.boundaryId ?? null;
-    }
-  }
-  return currentTurn === turnIndex ? candidate : null;
-}
-
-/** Resolve the same visible turn boundary used by ordinary history; never guess a raw selector. */
-export async function findPersistedTurnEndBoundary(
-  sessionId: string,
-  turnIndex: number,
-): Promise<PersistedTurnEndBoundary | null> {
-  if (!Number.isInteger(turnIndex) || turnIndex < 0) return null;
-  const conversation = await loadPersistedConversationHistory(sessionId);
-  if (conversation.supported) {
-    if (conversation.data === null) return null;
-    const boundaryId = persistedConversationTurnEndBoundaryId(conversation.data.entries, turnIndex);
-    return boundaryId === null
-      ? null
-      : {
-          kind: 'conversation',
-          historyBoundary: {
-            boundaryId,
-            sourceRevision: conversation.data.sourceRevision,
-          },
-        };
-  }
-  const selector = await findPersistedTurnEndSelector(sessionId, turnIndex);
-  return selector === null ? null : { kind: 'selector', selector };
-}
-
-export async function findPersistedTurnEndSelector(
-  sessionId: string,
-  turnIndex: number,
-): Promise<string | null> {
-  if (!Number.isInteger(turnIndex) || turnIndex < 0) return null;
-  const data = await loadPersistedTranscript(sessionId);
-  if (data === null) return null;
-  const rawEntries = (data as { readonly transcriptEntries?: unknown }).transcriptEntries;
-  if (!Array.isArray(rawEntries)) return null;
-  // Renderer turn indexes come from this same visible full-history projection. Active-only
-  // filtering would make a visible pre-compaction turn select a later clone or another turn.
-  const entries = dedupeTranscriptEntries(rawEntries as readonly TranscriptSelectorEntry[]);
-
-  let currentTurn = -1;
-  let candidate: string | null = null;
-  for (const entry of entries) {
-    if (isRealUserPromptEntry(entry)) {
-      if (currentTurn === turnIndex) return candidate;
-      currentTurn += 1;
-      candidate = entryIdOf(entry);
-      continue;
-    }
-    if (currentTurn === turnIndex && isSelectableMessageEntry(entry)) {
-      candidate = entryIdOf(entry);
-    }
-  }
-  return currentTurn === turnIndex ? candidate : null;
-}
-
-function entryIdOf(entry: TranscriptSelectorEntry): string | null {
-  return typeof entry.entryId === 'string' && entry.entryId.length > 0 ? entry.entryId : null;
-}
-
-function isSelectableMessageEntry(entry: TranscriptSelectorEntry): boolean {
-  return (
-    entry.type === 'message' &&
-    entryIdOf(entry) !== null &&
-    entry.message !== null &&
-    entry.message !== undefined
-  );
-}
-
-function isRealUserPromptEntry(entry: TranscriptSelectorEntry): boolean {
-  if (entry.type !== 'message') return false;
-  const msg = entry.message;
-  if (msg === null || msg === undefined || msg.role !== 'user') return false;
-  const source = msg.source ?? msg._source;
-  if (source === 'sidecar-verifier') return false;
-  if (msg.synthetic === true || msg._synthetic === true) return false;
-  return entryIdOf(entry) !== null && extractPromptText(msg.content).trim().length > 0;
-}
-
-function extractPromptText(content: unknown): string {
-  if (typeof content === 'string') return content;
-  if (!Array.isArray(content)) return '';
-  let text = '';
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    if ((block as { readonly type?: unknown }).type !== 'text') continue;
-    const chunk = (block as { readonly text?: unknown }).text;
-    if (typeof chunk === 'string') text += chunk;
-  }
-  return text;
-}
-
-/** Mutator 调用——deletePersistedSession / fork / rewind 后清对应缓存项。*/
+/** Mutator 调用——deletePersistedSession 后清对应缓存项。*/
 export function invalidatePersistedSessionCache(sessionId: string): void {
   persistedSessionGenerationById.set(
     sessionId,

@@ -18,12 +18,12 @@ window.kodaxSpace={platform:'win32',on:()=>()=>{},invoke:async(channel,input)=>{
 if(channel!=='session.productItem')return{ok:false,error:{message:'Unused channel'}};
 window.reads.push(input.itemId);window.requests.push(input);
 if(window.hold)await new Promise(resolve=>window.release=resolve);
-return{ok:true,data:window.good?{id:input.itemId,offset:0,totalLength:8,text:'headtail',textRevision:0}:null};}};
-const items=Array.from({length:30},(_,index)=>({id:'body-'+index,type:'thinking',text:'tail',textOffset:4,totalTextLength:8,textRevision:0,timestamp:1700000000000}));
-window.show=(rows)=>replaceProductSessionView({sessionId:'s',runtimeId:'r',revision:++window.revision,items:rows});
-const answer={id:'answer',type:'assistant',text:'tail',textOffset:4,totalTextLength:8,textRevision:0};
+return{ok:true,data:window.good?{text:'headtail',total:8}:null};}};
+const items=Array.from({length:30},(_,index)=>({id:'body-'+index,type:'thinking',text:'tail',textOffset:4,totalTextLength:8,timestamp:1700000000000}));
+window.show=(rows)=>replaceProductSessionView({sessionId:'s',runtimeId:'r',epoch:'e1',revision:++window.revision,items:rows});
+const answer={id:'answer',type:'assistant',text:'tail',textOffset:4,totalTextLength:8};
 window.publish=()=>window.show([...items,answer]);
-window.group=()=>window.show([items[0],{...answer,id:'tool',type:'tool',tool:{name:'read',callId:'call',status:'success',resultRecorded:true,inputText:'tail',totalInputLength:8}}]);
+window.group=()=>window.show([items[0],{...answer,id:'tool',type:'tool',tool:{name:'read',callId:'call',status:'success',inputText:'tail',totalInputLength:8}}]);
 window.toasts=()=>useToastStore.getState().toasts;
 window.select=id=>useAppStore.setState({currentSessionId:id});
 useAppStore.setState({currentSessionId:'s',currentProjectPath:'/project',sessions:[{sessionId:'s',title:'Legacy history',surface:'code',projectRoot:'/project',createdAt:1700000000000,lastActivityAt:1700000000000}]});
@@ -224,7 +224,7 @@ test(
         '[data-testid="conversation-scroll-container"]{height:220px;overflow:auto}[data-testid="conversation-render-row"]{min-height:180px}',
     });
     await page.evaluate(
-      `window.show(Array.from({length:40},(_,i)=>({id:'row-'+i,type:'assistant',text:'tail',textOffset:4,totalTextLength:8,textRevision:0})));window.settle()`,
+      `window.show(Array.from({length:40},(_,i)=>({id:'row-'+i,type:'assistant',text:'tail',textOffset:4,totalTextLength:8})));window.settle()`,
     );
     assert.equal(await page.evaluate("window.reads.includes('row-20')"), false);
     const row = page.locator('[data-msg-id="row-20"]');
@@ -239,9 +239,16 @@ test(
     await row.scrollIntoViewIfNeeded();
     await page.waitForFunction("window.reads.includes('row-20')");
     await page.evaluate(
-      `window.show([{id:'draft',type:'assistant',text:'tail',textOffset:4,totalTextLength:8,textRevision:1,outputState:'draft'}]);window.settle()`,
+      `window.show([{id:'draft',type:'assistant',text:'tail',textOffset:4,totalTextLength:8,outputState:'draft'}]);window.settle()`,
     );
+    // The settled rows stay in the transcript; the draft joins below them.
     const draft = page.locator('[data-msg-id="draft"]');
+    for (let step = 0; step < 60 && (await draft.count()) === 0; step += 1) {
+      await scroller.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await page.evaluate('window.settle()');
+    }
     await draft.getByText(/Streaming preview/).waitFor();
     assert.equal(
       await draft.locator('.conversation-message-footer button').first().isDisabled(),

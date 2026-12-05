@@ -4,29 +4,27 @@ import assert from 'node:assert/strict';
 import { projectExtensionHealth } from './runtime-extension-health.js';
 
 test('missing Artifact tools remain degraded while builtin Skills and failure history stay distinct', () => {
-  const result = projectExtensionHealth({
-    active: true,
-    extensions: [{ path: '/trusted/space-builtins.mjs', label: 'Skills', loadSource: 'config' }],
-    diagnostics: {
-      tools: [],
+  const result = projectExtensionHealth(
+    {
+      active: true,
+      extensions: [{ path: '/trusted/space-builtins.mjs', label: 'Skills', loadSource: 'config' }],
       failures: [
         {
           stage: 'load',
           target: '/secret/token/space-artifacts.mjs',
           message: 'secret',
           occurredAt: '2026-11-03T00:00:00Z',
-          source: {},
         },
         {
           stage: 'load',
           target: 'https://host/extension.mjs?api_key=secret',
           message: 'private failure',
           occurredAt: '2026-11-03',
-          source: {},
         },
       ],
     },
-  } as never);
+    [],
+  );
   assert.equal(result.state, 'degraded');
   assert.equal(result.builtins.skills, true);
   assert.equal(result.builtins.artifacts, false);
@@ -35,8 +33,13 @@ test('missing Artifact tools remain degraded while builtin Skills and failure hi
 });
 
 test('current loaded capabilities remain available alongside bounded historical diagnostics', () => {
-  const diagnostics = {
-    tools: [{ name: 'artifact_create', source: { kind: 'extension' } }],
+  const catalog = {
+    active: true,
+    extensions: ['space-builtins.mjs', 'space-artifacts.mjs'].map((path) => ({
+      path,
+      label: path,
+      loadSource: 'config' as const,
+    })),
     failures: [
       {
         stage: 'load',
@@ -58,35 +61,39 @@ test('current loaded capabilities remain available alongside bounded historical 
       },
     ],
   };
-  const catalog = {
-    active: true,
-    extensions: ['space-builtins.mjs', 'space-artifacts.mjs'].map((path) => ({ path })),
-    diagnostics,
-  };
-  const result = projectExtensionHealth(catalog as never);
+  const result = projectExtensionHealth(catalog, ['artifact_create']);
   assert.equal(result.state, 'ready');
   assert.equal(result.builtins.artifacts, true);
   assert.match(result.failures[0]!.message, /Node.js/);
   assert.match(result.failures[1]!.message, /missing/);
   assert.match(result.failures[2]!.message, /permissions/);
   assert.doesNotMatch(JSON.stringify(result), /private|secret/);
-  assert.equal(projectExtensionHealth({ active: false, extensions: [] }).state, 'unavailable');
+  assert.equal(
+    projectExtensionHealth({ active: false, extensions: [], failures: [] }).state,
+    'unavailable',
+  );
 });
 
 test('long extension names still satisfy the actual bounded IPC health contract', () => {
   const result = projectExtensionHealth({
     active: false,
-    extensions: [{ path: '/extension/' + 'x'.repeat(220) + '.mjs' }],
-  } as never);
+    extensions: [
+      {
+        path: '/extension/' + 'x'.repeat(220) + '.mjs',
+        label: 'long',
+        loadSource: 'config',
+      },
+    ],
+    failures: [],
+  });
   assert.doesNotThrow(() => runtimeExtensionHealthChannel.output.parse(result));
 });
 
 test('a Host started by another KodaX installation explains the missing Artifact tools', () => {
-  const result = projectExtensionHealth({
-    active: true,
-    extensions: [{ path: '/trusted/space-builtins.mjs', label: 'Skills', loadSource: 'config' }],
-    diagnostics: {
-      tools: [],
+  const result = projectExtensionHealth(
+    {
+      active: true,
+      extensions: [{ path: '/trusted/space-builtins.mjs', label: 'Skills', loadSource: 'config' }],
       failures: [
         {
           stage: 'load',
@@ -97,6 +104,7 @@ test('a Host started by another KodaX installation explains the missing Artifact
         },
       ],
     },
-  } as never);
+    [],
+  );
   assert.match(result.failures[0]!.message, /Host started by KodaX Space/);
 });

@@ -54,7 +54,7 @@ export function assertSessionSendScope(
 }
 import { agentsMdEditTargets, loadAgentsMd, type AgentsFile } from '../kodax/agents-md-loader.js';
 import path from 'node:path';
-import { getKodaxDir, getSpaceDataDir } from '../kodax/data-paths.js';
+import { getKodaxDir } from '../kodax/data-paths.js';
 import {
   loadKodaxCustomProviders,
   loadKodaxUserDefaults,
@@ -63,21 +63,10 @@ import {
 } from '../kodax/user-config.js';
 import { isBuiltinId } from '../providers/catalog.js';
 import { providerConfigStore } from '../providers/config.js';
-import {
-  loadPersistedConversationHistory,
-  loadPersistedSession,
-  loadPersistedTranscript,
-  sdkTagToSurface,
-  type PersistedConversationHistoryData,
-} from '../kodax/session-store.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
-import type { RuntimeConversationHistory } from '@kodax-ai/kodax/runtime';
-import { generateKodaxSessionId } from '../kodax/session-id.js';
 import { runtimeProjectionController } from '../kodax/runtime/runtime-projection-controller.js';
-import { runWithCoderAdmission } from '../kodax/coder-runtime-mode-switch.js';
+import { runWithCoderAdmission } from '../kodax/coder-admission.js';
 import { partnerSourceStore } from '../kodax/partner-source-store.js';
-import { parseTaskCompletedBlocks, selectWorkflowBlocks } from './workflow-result-notice.js';
-import { dedupeTranscriptEntries } from './transcript-dedup.js';
 import { limitSessionHistoryWithLocalNotices } from './history-window.js';
 import { resolveRuntimeDefaults } from '../kodax/runtime-defaults.js';
 import { getSessionRuntimeStore } from '../kodax/session-runtime-store.js';
@@ -86,19 +75,15 @@ import { getSpaceExpertCatalog } from '../space-extensions/runtime.js';
 import type { SpaceExpertCatalog } from '../space-extensions/experts.js';
 import type { ManagedSession } from '../kodax/session-adapter.js';
 import { assertSpaceExtensionSender } from './space-extensions.js';
-import { observeSessionEvents, pushToRenderer } from './push.js';
+import { observeLiveChanges, pushToRenderer } from './push.js';
 import { getSessionLocalNoticeStore } from '../kodax/session-local-notice-store.js';
 import {
   assertArtifactPathInClipboardSandbox,
   finalizePendingClipboardArtifacts,
   prepareClipboardArtifactsForSend,
 } from './clipboard.js';
-import { clearSlashGoalForSession } from '../slash/builtin.js';
 import { ensureProviderKeyInjected } from './provider.js';
-import {
-  buildAttachmentPathOverlay,
-  stripAttachmentPathOverlay,
-} from '../kodax/attachment-path-overlay.js';
+import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
 import { issueSessionImageAttachment } from '../window/session-attachment-protocol.js';
 import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 import { sessionHistoryChannel } from '@kodax-space/space-ipc-schema';
@@ -112,12 +97,9 @@ import type {
   PartnerConnectorSelectionT,
   PartnerConnectorSnapshotT,
   PartnerConnectorStateT,
-  SessionHistoryItem,
   SessionMeta,
 } from '@kodax-space/space-ipc-schema';
 import { notAdmitted, SendNotAdmittedError } from '../kodax/send-admission.js';
-
-type ConversationHistoryData = RuntimeConversationHistory | PersistedConversationHistoryData;
 
 interface SessionSendOperationRecord {
   readonly fingerprint: string;
@@ -174,16 +156,6 @@ export function runIdempotentSessionSend<T>(
   return result;
 }
 
-interface IndexedConversationEntry {
-  readonly index: number;
-  readonly entry: ConversationHistoryData['entries'][number];
-}
-
-type ConversationTurnBoundary = {
-  readonly boundaryId: string;
-  readonly sourceRevision: string;
-};
-
 const sessionHistoryOperationTails = new Map<string, Promise<void>>();
 
 /**
@@ -213,25 +185,9 @@ export async function runSerializedSessionHistoryOperation<T>(
   }
 }
 
-export type SessionHistoryBackend = 'runtime' | 'persisted' | 'runtime-unavailable';
-
-export function resolveSessionHistoryBackend(
-  surface: SessionMeta['surface'],
-  selectedHost: 'runtime' | 'legacy',
-  runtimeReady: boolean,
-): SessionHistoryBackend {
-  if (selectedHost === 'legacy') return 'persisted';
-  void surface;
-  return runtimeReady ? 'runtime' : 'runtime-unavailable';
-}
-
 function assertSafePagedHistoryMutation(sessionId: string, hasExactTarget: boolean): void {
   const session = kodaxHost.get(sessionId);
-  if (
-    session !== undefined &&
-    (session.surface === 'code' || session.provider !== 'mock') &&
-    !hasExactTarget
-  ) {
+  if (session !== undefined && !hasExactTarget) {
     throw new Error(
       'An exact persisted history boundary is required for a Runtime-backed Session mutation.',
     );
@@ -251,264 +207,13 @@ export async function truncateLocalNoticesAfterSuccessfulRewind(
   }
 }
 
-function isVisibleConversationUserMessage(message: unknown): boolean {
-  if (!isRecord(message) || message.role !== 'user') return false;
-  const source = message.source ?? message._source;
-  if (source === 'sidecar-verifier') return false;
-  if (message.synthetic === true || message._synthetic === true) return false;
-  return (
-    extractUserText(message.content).length > 0 || extractUserImages(message.content).length > 0
-  );
-}
-
-export function visibleTurnUserOrdinalsByCanonicalIndex(
-  entries: readonly {
-    readonly canonicalIndex?: unknown;
-    readonly turnId?: unknown;
-    readonly message: unknown;
-  }[],
-  leadingTurnPrefixOmitted: boolean,
-): ReadonlyMap<number, number> {
-  const ordinals = new Map<number, number>();
-  const visibleUserCountByTurnId = new Map<string, number>();
-  let leadingOmittedTurnId: string | undefined;
-  let crossedLeadingOmittedTurn = !leadingTurnPrefixOmitted;
-  for (const entry of entries) {
-    const messageTurnId = isRecord(entry.message) ? stringField(entry.message.turnId) : undefined;
-    const turnId = stringField(entry.turnId) ?? messageTurnId;
-    if (!crossedLeadingOmittedTurn && turnId !== undefined) {
-      if (leadingOmittedTurnId === undefined) leadingOmittedTurnId = turnId;
-      else if (turnId !== leadingOmittedTurnId) crossedLeadingOmittedTurn = true;
-    }
-    if (
-      !crossedLeadingOmittedTurn ||
-      turnId === undefined ||
-      typeof entry.canonicalIndex !== 'number' ||
-      !isVisibleConversationUserMessage(entry.message)
-    ) {
-      continue;
-    }
-    const ordinal = visibleUserCountByTurnId.get(turnId) ?? 0;
-    ordinals.set(entry.canonicalIndex, ordinal);
-    visibleUserCountByTurnId.set(turnId, ordinal + 1);
-  }
-  return ordinals;
-}
-
-function conversationTurnBoundaries(
-  entries: readonly IndexedConversationEntry[],
-  sourceRevision: string,
-  includeFinalBoundary = true,
-): ReadonlyMap<number, { readonly boundaryId: string; readonly sourceRevision: string }> {
-  const boundaries = new Map<
-    number,
-    { readonly boundaryId: string; readonly sourceRevision: string }
-  >();
-  let currentUserIndex: number | undefined;
-  let currentBoundaryId: string | undefined;
-  const commit = (): void => {
-    if (currentUserIndex !== undefined && currentBoundaryId !== undefined) {
-      boundaries.set(currentUserIndex, { boundaryId: currentBoundaryId, sourceRevision });
-    }
-  };
-  for (const indexed of entries) {
-    if (isVisibleConversationUserMessage(indexed.entry.message)) {
-      commit();
-      currentUserIndex = indexed.index;
-      currentBoundaryId = indexed.entry.boundaryId;
-      continue;
-    }
-    if (currentUserIndex !== undefined) currentBoundaryId = indexed.entry.boundaryId;
-  }
-  if (includeFinalBoundary) commit();
-  return boundaries;
-}
-
-export function conversationHistoryAsTranscript(
-  history: ConversationHistoryData,
-  indexedEntries: readonly IndexedConversationEntry[] = history.entries.map((entry, index) => ({
-    index,
-    entry,
-  })),
-  boundaryEntries: readonly IndexedConversationEntry[] = indexedEntries,
-  includeFinalBoundary = true,
-  additionalTurnBoundaries: ReadonlyMap<
-    number,
-    { readonly boundaryId: string; readonly sourceRevision: string }
-  > = new Map(),
-) {
-  const turnBoundaries = new Map(
-    conversationTurnBoundaries(boundaryEntries, history.sourceRevision, includeFinalBoundary),
-  );
-  for (const [canonicalIndex, boundary] of additionalTurnBoundaries) {
-    turnBoundaries.set(canonicalIndex, boundary);
-  }
-  const transcriptEntries = indexedEntries.map(({ entry, index: canonicalIndex }) => {
-    const messageRecord = isRecord(entry.message) ? entry.message : undefined;
-    const entryId = entry.boundaryId ?? entry.auditEntryIds[0];
-    const auditEntryIds = boundedAuditEntryIds(entry.auditEntryIds);
-    return {
-      ...(entryId !== undefined ? { entryId } : {}),
-      ...(auditEntryIds !== undefined ? { auditEntryIds } : {}),
-      ...(entry.boundaryId !== undefined ? { logicalId: entry.boundaryId } : {}),
-      canonicalIndex,
-      type: 'message' as const,
-      message: entry.message,
-      ...(messageRecord?.timestamp !== undefined ? { timestamp: messageRecord.timestamp } : {}),
-      ...(messageRecord?.turnId !== undefined ? { turnId: messageRecord.turnId } : {}),
-      ...(turnBoundaries.has(canonicalIndex)
-        ? { historyBoundary: turnBoundaries.get(canonicalIndex)! }
-        : {}),
-      active: true,
-    };
-  });
-  return {
-    messages: transcriptEntries.map((entry) => entry.message),
-    activeMessages: transcriptEntries.map((entry) => entry.message),
-    transcriptEntries,
-  };
-}
-
-function conversationHistoryDiagnostic(history: ConversationHistoryData) {
-  return {
-    status: history.status,
-    sourceRevision: history.sourceRevision,
-    issues: history.issues.map((issue) => ({
-      code: issue.code,
-      occurrenceCount: issue.occurrenceCount,
-      entryCount: issue.entryCount,
-    })),
-  };
-}
-
-interface RuntimePresentationContinuationState {
-  projectionContinuation?: {
-    readonly cursor: string;
-    readonly endExclusive: number;
-    readonly itemCount: number;
-  };
-}
-
-/** Consume an older presentation slice without changing which SDK pages the window represents. */
-export function consumeRuntimePresentationContinuation(
-  state: RuntimePresentationContinuationState,
-  cursor: string,
-): { readonly endExclusive: number; readonly itemCount: number } | null {
-  if (state.projectionContinuation?.cursor !== cursor) return null;
-  const continuation = state.projectionContinuation;
-  state.projectionContinuation = undefined;
-  return {
-    endExclusive: continuation.endExclusive,
-    itemCount: continuation.itemCount,
-  };
-}
-
-export function collectCrossPageToolResults(
-  olderMessages: readonly unknown[],
-  newerMessages: readonly unknown[],
-): Map<string, { readonly content: string; readonly isError: boolean }> {
-  const toolUseIds = new Set<string>();
-  for (const message of olderMessages) {
-    if (!isRecord(message) || !Array.isArray(message.content)) continue;
-    for (const block of message.content) {
-      if (!isRecord(block) || block.type !== 'tool_use') continue;
-      const id = stringField(block.id);
-      if (id !== undefined) toolUseIds.add(id);
-    }
-  }
-  const results = new Map<string, { readonly content: string; readonly isError: boolean }>();
-  if (toolUseIds.size === 0) return results;
-  for (const message of newerMessages) {
-    if (!isRecord(message) || !Array.isArray(message.content)) continue;
-    for (const block of message.content) {
-      if (!isRecord(block) || block.type !== 'tool_result') continue;
-      const id = stringField(block.tool_use_id);
-      if (id === undefined || !toolUseIds.has(id)) continue;
-      results.set(id, {
-        content: flattenToolResultContent(block.content),
-        isError: block.is_error === true,
-      });
-    }
-  }
-  return results;
-}
-
-/**
- * Preserve the exact end of the last visible turn in an older SDK page when that turn's
- * assistant/tool tail continues into one or more newer pages. Every page has already passed the
- * immutable revision/sourceRevision check before this helper is used. The first visible user in
- * the newer history starts another turn and is therefore never consumed as part of this boundary.
- */
-export function collectCrossPageTurnBoundaries(
-  olderEntries: readonly IndexedConversationEntry[],
-  newerEntries: readonly IndexedConversationEntry[],
-  sourceRevision: string,
-  continuedNewerPrefixBoundary?: ConversationTurnBoundary,
-): Map<number, ConversationTurnBoundary> {
-  let finalUserIndex: number | undefined;
-  let finalBoundaryId: string | undefined;
-  for (const indexed of olderEntries) {
-    if (isVisibleConversationUserMessage(indexed.entry.message)) {
-      finalUserIndex = indexed.index;
-      finalBoundaryId = indexed.entry.boundaryId;
-    } else if (finalUserIndex !== undefined) {
-      finalBoundaryId = indexed.entry.boundaryId;
-    }
-  }
-  if (finalUserIndex === undefined) return new Map();
-
-  let reachedNewerVisibleUser = false;
-  for (const indexed of newerEntries) {
-    if (isVisibleConversationUserMessage(indexed.entry.message)) {
-      reachedNewerVisibleUser = true;
-      break;
-    }
-    finalBoundaryId = indexed.entry.boundaryId;
-  }
-  if (!reachedNewerVisibleUser && continuedNewerPrefixBoundary !== undefined) {
-    if (continuedNewerPrefixBoundary.sourceRevision !== sourceRevision) {
-      throw new Error('Conversation history turn boundary crossed its immutable source revision.');
-    }
-    finalBoundaryId = continuedNewerPrefixBoundary.boundaryId;
-  }
-  return finalBoundaryId === undefined
-    ? new Map()
-    : new Map([[finalUserIndex, { boundaryId: finalBoundaryId, sourceRevision }]]);
-}
-
-/**
- * Carry the exact tail of a turn through any number of one-page resident history windows.
- * Entries are ordered oldest-to-newest. Once a visible user is reached, the preceding boundary
- * is final; when no user is present, a farther-newer page owns the final boundary if supplied.
- */
-export function collectLeadingTurnTailBoundary(
-  entries: readonly IndexedConversationEntry[],
-  sourceRevision: string,
-  continuedNewerPrefixBoundary?: ConversationTurnBoundary,
-): ConversationTurnBoundary | undefined {
-  let boundaryId: string | undefined;
-  for (const indexed of entries) {
-    if (isVisibleConversationUserMessage(indexed.entry.message)) {
-      return boundaryId === undefined ? undefined : { boundaryId, sourceRevision };
-    }
-    boundaryId = indexed.entry.boundaryId;
-  }
-  if (continuedNewerPrefixBoundary !== undefined) {
-    if (continuedNewerPrefixBoundary.sourceRevision !== sourceRevision) {
-      throw new Error('Conversation history turn boundary crossed its immutable source revision.');
-    }
-    return continuedNewerPrefixBoundary;
-  }
-  return boundaryId === undefined ? undefined : { boundaryId, sourceRevision };
-}
-
 export function resolveHistoricalRuntimeIdentity(input: {
   readonly persisted?: { readonly provider?: string; readonly model?: string };
-  readonly fallbackProvider: string;
+  readonly fallbackProvider?: string;
   readonly fallbackModel?: string;
   readonly kodaxCustomProviders?: readonly KodaxConfigCustomProvider[];
 }): {
-  readonly provider: string;
+  readonly provider?: string;
   readonly model?: string;
   readonly runtimeMetadataSource: 'persisted' | 'current-default-fallback';
 } {
@@ -516,7 +221,10 @@ export function resolveHistoricalRuntimeIdentity(input: {
   const persistedProvider = input.persisted?.provider;
   const providerIsValid =
     persistedProvider !== undefined && providerIsConfigured(persistedProvider, customProviders);
-  const provider = providerIsValid ? persistedProvider : input.fallbackProvider;
+  const provider = providerIsValid
+    ? persistedProvider
+    : (input.fallbackProvider ?? persistedProvider);
+  if (provider === undefined) return { runtimeMetadataSource: 'current-default-fallback' };
   const requestedModel = providerIsValid
     ? (input.persisted?.model ?? providerDescriptor(provider, customProviders)?.defaultModel)
     : input.fallbackModel;
@@ -525,9 +233,7 @@ export function resolveHistoricalRuntimeIdentity(input: {
       ? requestedModel
       : undefined;
   const exact =
-    providerIsValid &&
-    (provider === 'mock' ||
-      (input.persisted?.model !== undefined && model === input.persisted.model));
+    providerIsValid && input.persisted?.model !== undefined && model === input.persisted.model;
   return {
     provider,
     ...(model !== undefined ? { model } : {}),
@@ -537,7 +243,6 @@ export function resolveHistoricalRuntimeIdentity(input: {
 
 export interface SessionDeleteOperations {
   readonly deleteSession: (sessionId: string) => Promise<boolean>;
-  readonly clearGoal: (sessionId: string) => void;
   readonly deleteRuntime: (sessionId: string) => Promise<void>;
   readonly deleteLocalNotices: (sessionId: string) => Promise<void>;
   readonly deleteFlags: (sessionId: string) => Promise<void>;
@@ -548,7 +253,6 @@ export async function deleteSessionForIpc(
   sessionId: string,
   operations: SessionDeleteOperations = {
     deleteSession: (id) => kodaxHost.delete(id),
-    clearGoal: clearSlashGoalForSession,
     deleteRuntime: (id) => getSessionRuntimeStore().delete(id),
     deleteLocalNotices: (id) => getSessionLocalNoticeStore().delete(id),
     deleteFlags: (id) => sessionFlagStore.remove(id),
@@ -557,7 +261,6 @@ export async function deleteSessionForIpc(
 ): Promise<{ deleted: boolean; reason?: 'session_running' }> {
   const deleted = await operations.deleteSession(sessionId);
   if (!deleted) return { deleted: false, reason: 'session_running' };
-  operations.clearGoal(sessionId);
   await operations.deleteRuntime(sessionId);
   await operations.deleteLocalNotices(sessionId);
   await operations.deleteFlags(sessionId);
@@ -607,11 +310,6 @@ async function validateInputArtifactsForSession(
   session: { readonly provider: string; readonly model?: string },
 ): Promise<void> {
   if (!artifacts || artifacts.length === 0) return;
-  // KODAX_FORCE_MOCK never dispatches to the selected provider/model. Let the
-  // offline adapter consume attachments so E2E and local mock workflows can
-  // exercise promotion, durable preview capabilities, and history restoration.
-  // Real sessions still require the SDK capability preflight below.
-  if (process.env.KODAX_FORCE_MOCK === '1') return;
   const sdk = await loadSdkMediaCached();
   try {
     sdk.validateInputArtifactsForModel(artifacts, {
@@ -659,11 +357,10 @@ async function connectorSessionService(): Promise<PartnerConnectorSessionAccess>
 }
 
 /**
- * 校验 providerId 实际存在于 catalog / custom-providers / 是 'mock'。
+ * 校验 providerId 实际存在于 catalog / custom-providers。
  * review F008 C1-sec：schema 只验格式，不验存在性——必须 main 端再过一层。
  */
 async function assertProviderExists(providerId: string): Promise<void> {
-  if (providerId === 'mock') return;
   if (isBuiltinId(providerId)) return;
   await providerConfigStore.load();
   if (providerConfigStore.getCustom(providerId)) return;
@@ -672,7 +369,7 @@ async function assertProviderExists(providerId: string): Promise<void> {
 }
 
 async function ensureCustomProviderRegistered(providerId: string): Promise<void> {
-  if (providerId === 'mock' || isBuiltinId(providerId)) return;
+  if (isBuiltinId(providerId)) return;
   await providerConfigStore.load();
   await registerKodaxCustomProviders(providerConfigStore.listCustom());
 }
@@ -804,10 +501,9 @@ export async function createSessionForIpc(
     await assertProviderExists(input.provider);
     await ensureCustomProviderRegistered(input.provider);
     await ensureProviderKeyInjected(input.provider);
-    const kodaxCustomProviders =
-      input.provider !== 'mock' && !isBuiltinId(input.provider)
-        ? await loadKodaxCustomProviders()
-        : [];
+    const kodaxCustomProviders = !isBuiltinId(input.provider)
+      ? await loadKodaxCustomProviders()
+      : [];
     const effectiveModel =
       input.model ?? providerDescriptor(input.provider, kodaxCustomProviders)?.defaultModel;
     const runtimeDefaults = await resolveRuntimeDefaults({
@@ -821,19 +517,14 @@ export async function createSessionForIpc(
       input.surface !== 'partner' && !input.ephemeral
         ? (await settingsStore.load()).runtimeDefaults?.workMode
         : undefined;
-    const allocatedSessionId =
-      input.provider !== 'mock' &&
-      process.env.KODAX_FORCE_MOCK !== '1' &&
-      runtimeHostAdapter.isRuntimeSelected()
-        ? await runtimeHostAdapter.createSession(
-            {
-              projectRoot,
-              surface: input.surface ?? 'code',
-              ephemeral: input.ephemeral ?? false,
-            },
-            defaultWorkMode,
-          )
-        : await generateKodaxSessionId();
+    const allocatedSessionId = await runtimeHostAdapter.createSession(
+      {
+        projectRoot,
+        surface: input.surface ?? 'code',
+        ephemeral: input.ephemeral ?? false,
+      },
+      defaultWorkMode,
+    );
     const { sessionId, createdAt } = kodaxHost.createSession({
       sessionId: allocatedSessionId,
       projectRoot,
@@ -1331,11 +1022,11 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     });
 
     // Persisted session 没有真运行时设置——磁盘上只 SDK lineage + gitRoot。先准备一份
-    // user-defaults 兜底，给 sidebar UI 占位用（避免显示 "mock" 让用户以为整个 SDK 是 mock）。
+    // user-defaults 兜底，给 sidebar UI 占位用。
     // loadKodaxUserDefaults 模块级缓存命中后零成本; providerConfigStore.load 自己缓存。
     // 并行 await 两个 promise——它们彼此无依赖，并行版省一个 turn 调度 ms。
     // tryResume 路径走相同 resolution，两边对齐，避免 UI 一闪即变。
-    let persistedProviderFallback = 'mock';
+    let persistedProviderFallback: string | undefined;
     let persistedModelFallback: string | undefined;
     const [[udResult, providerLoadResult], baseRuntimeDefaults, kodaxCustomProviders] =
       await Promise.all([
@@ -1349,7 +1040,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
       if (ud.model) persistedModelFallback = ud.model;
     }
     // Space defaultProviderId 优先级高于 KodaX user defaults——用户在 Space 设过默认 provider
-    // 应该胜出；providerConfigStore.load 失败时保留 user-defaults / 'mock'。
+    // 应该胜出；providerConfigStore.load 失败时保留 user-defaults。
     if (providerLoadResult.status === 'fulfilled') {
       const defaultId = providerConfigStore.getDefaultProviderId();
       if (defaultId) persistedProviderFallback = defaultId;
@@ -1439,10 +1130,8 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
           };
         }
         // persisted: 运行时设置用 user-default 占位（Space defaultProviderId →
-        // ~/.kodax/config.json → 'mock' 兜底）。tryResume 用同样链路 resolve，
-        // 保证 sidebar 显示和真激活后的运行时设置一致——不会出现"点开 historical
-        // session 看着是 mock，点了发消息后 BottomBar 突然跳到 deepseek-v4-pro"
-        // 的视觉跳变。
+        // ~/.kodax/config.json）。tryResume 用同样链路 resolve，保证 sidebar 显示和
+        // 真激活后的运行时设置一致。
         //
         // msgCount 直接透传 SDK summary 给的值——这是 dashboard 重启后 Messages 数
         // 正确的关键（无需扫 jsonl 内容，SDK 已经 fast-path 缓存了 summary）。
@@ -1454,7 +1143,9 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
         const persistedRuntime = await getSessionRuntimeStore().read(item.sessionId);
         const identity = resolveHistoricalRuntimeIdentity({
           ...(persistedRuntime !== null ? { persisted: persistedRuntime } : {}),
-          fallbackProvider: persistedProviderFallback,
+          ...(persistedProviderFallback !== undefined
+            ? { fallbackProvider: persistedProviderFallback }
+            : {}),
           ...(persistedModelFallback !== undefined
             ? { fallbackModel: persistedModelFallback }
             : {}),
@@ -1467,7 +1158,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
           // Falling back directly to '/' makes the renderer group valid sessions
           // outside their project and display that project as empty.
           projectRoot: item.projectRoot ?? projectFilter ?? '/',
-          provider: identity.provider,
+          ...(identity.provider !== undefined ? { provider: identity.provider } : {}),
           reasoningMode: persistedRuntime?.reasoningMode ?? baseRuntimeDefaults.reasoningMode,
           permissionMode: persistedRuntime?.permissionMode ?? baseRuntimeDefaults.permissionMode,
           agentMode: persistedRuntime?.agentMode ?? baseRuntimeDefaults.agentMode,
@@ -1519,7 +1210,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     store: sessionOutputFileStore,
     notify: (sessionId) => pushToRenderer('session.outputFiles.changed', { sessionId }),
   });
-  observeSessionEvents((event) => void outputTracker.observe(event));
+  observeLiveChanges((update) => void outputTracker.observe(update));
 
   // session.setTitle
   registerChannel('session.setTitle', (input) =>
@@ -1546,10 +1237,9 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
       await assertProviderExists(input.providerId);
       await ensureCustomProviderRegistered(input.providerId);
       await ensureProviderKeyInjected(input.providerId);
-      const kodaxCustomProviders =
-        input.providerId !== 'mock' && !isBuiltinId(input.providerId)
-          ? await loadKodaxCustomProviders()
-          : [];
+      const kodaxCustomProviders = !isBuiltinId(input.providerId)
+        ? await loadKodaxCustomProviders()
+        : [];
       const defaultModel = providerDescriptor(input.providerId, kodaxCustomProviders)?.defaultModel;
       const ok = await commitRuntimeMutationForIpc(input.sessionId, () => {
         const providerOk = kodaxHost.setProvider(input.sessionId, input.providerId);
@@ -1660,17 +1350,6 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     return { peers };
   });
 
-  // session.history — 历史 session 切换时恢复对话内容（events / userMessages buffer in-memory，
-  // 重启后空；renderer 调本 channel 拉 KodaX SDK 持久化的 messages 数组，flatten 成
-  // user / assistant_text / tool_call 序列,回填 store）。
-  //
-  // **v0.1.x 全量回放**: tool_use / tool_result block 不再丢弃 —— 按原 message 顺序拍平
-  // 成 'tool_call' item (toolId / toolName / input / result)。assistant 一轮内文本和工具
-  // 调用交替时,items 数组顺序就是回放顺序,renderer composeMessages 自动重建气泡 + tool card。
-  //
-  // 工具结果匹配: tool_result block 在后续 user message 里,通过 toolId 与之前的 tool_use 配对。
-  // 失配 (tool_use 没等到 tool_result, 或 tool_result 没找到对应 tool_use) 仍 emit
-  // tool_call item,result 字段缺失 → renderer 会渲染为 "running" 状态卡片。
   registerChannel('session.localNotice.append', (input) =>
     runWithCoderAdmission(options, async () => {
       // The durable Space receipt is the single owner. Host appendNotice also publishes a
@@ -1685,765 +1364,67 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     return { ok: true };
   });
 
+  // session.history reads the shared Host's Product history pages plus Space's local notices.
   // History keeps its own per-Session writer queue and Runtime revision/cursor fences. It is a
   // read-only projection and therefore must not participate in executable Coder admission.
   registerChannel('session.history', (input) =>
     runSerializedSessionHistoryOperation(input.sessionId, async () => {
-      const withLocalNotices = async (
-        baseItems: readonly SessionHistoryItem[],
-        conversation?: ReturnType<typeof conversationHistoryDiagnostic>,
-        page?:
-          | {
-              readonly outcome: 'ready';
-              readonly revision: string;
-              readonly sourceRevision: string;
-              readonly hasMore: boolean;
-              readonly nextCursor?: string;
-              readonly windowMode: 'replace' | 'prepend';
-              readonly hasNewer: boolean;
-            }
-          | { readonly outcome: 'data_changed' }
-          | { readonly outcome: 'runtime_unavailable' },
-      ) => {
-        const localNotices = await getSessionLocalNoticeStore().list(input.sessionId);
-        return {
-          sessionId: input.sessionId,
-          requestId: input.requestId,
-          items: limitSessionHistoryWithLocalNotices(baseItems, localNotices),
-          ...(conversation !== undefined ? { conversation } : {}),
-          ...(page !== undefined ? { page } : {}),
-        };
-      };
-      // Ordinary chat uses the SDK-owned conversation projection. Raw append-order transcript is
-      // retained only as a compatibility fallback for injected/legacy readers and for audit APIs.
-      const liveSession = kodaxHost.get(input.sessionId);
-      const runtimeProfileOwnsSession = runtimeProjectionController
-        .profileSnapshot()
-        .sessions.some((session) => session.sessionId === input.sessionId);
-      const surface =
-        liveSession?.surface ??
-        input.expectedSurface ??
-        (runtimeHostAdapter.hasReadyRuntime() && runtimeProfileOwnsSession ? 'code' : undefined) ??
-        sdkTagToSurface((await loadPersistedSession(input.sessionId))?.tag) ??
-        'code';
-      let data;
-      let usesConversationProjection = false;
-      let conversationDiagnosticValue: ReturnType<typeof conversationHistoryDiagnostic> | undefined;
-      const omittedConversationEntries = 0;
-      const historyBackend = resolveSessionHistoryBackend(
-        surface,
-        runtimeHostAdapter.selectedHost(),
-        runtimeHostAdapter.hasReadyRuntime(),
-      );
-      if (historyBackend === 'runtime-unavailable') {
-        // A Coder Session must never fall back to the persisted full-body reader merely because
-        // the selected daemon is still starting. Embedded mode is different: it has no daemon
-        // by design and must restore through the persisted conversation projection below.
-        return withLocalNotices([], undefined, { outcome: 'runtime_unavailable' });
-      }
-      if (historyBackend === 'runtime') {
-        const startedAt = performance.now();
-        const result = await runtimeHostAdapter.readProductHistory(
-          input.sessionId,
-          input.cursor,
-          input.around,
+      const localItems = async () =>
+        limitSessionHistoryWithLocalNotices(
+          [],
+          await getSessionLocalNoticeStore().list(input.sessionId),
         );
-        if (result.outcome === 'data_changed') return withLocalNotices([], undefined, result);
-        const page = result.page;
-        if (page === null) return withLocalNotices([]);
-        if (
-          (input.revision && input.revision !== page.revision) ||
-          (input.sourceRevision && input.sourceRevision !== page.sourceRevision)
-        ) {
-          return withLocalNotices([], undefined, { outcome: 'data_changed' });
-        }
-        const output = sessionHistoryChannel.output.parse({
+      const unavailable = async (
+        page: { readonly outcome: 'data_changed' } | { readonly outcome: 'runtime_unavailable' },
+      ) => ({
+        sessionId: input.sessionId,
+        requestId: input.requestId,
+        items: await localItems(),
+        page,
+      });
+      // History never falls back to a persisted reader while the shared Host is starting.
+      if (!runtimeHostAdapter.hasReadyRuntime()) {
+        return unavailable({ outcome: 'runtime_unavailable' });
+      }
+      const startedAt = performance.now();
+      const result = await runtimeHostAdapter.readProductHistory(
+        input.sessionId,
+        input.cursor,
+        input.around,
+      );
+      if (result.outcome === 'data_changed') return unavailable(result);
+      const page = result.page;
+      if (page === null) {
+        return sessionHistoryChannel.output.parse({
           sessionId: input.sessionId,
           requestId: input.requestId,
-          items: limitSessionHistoryWithLocalNotices(
-            [],
-            await getSessionLocalNoticeStore().list(input.sessionId),
-          ),
-          productItems: page.items,
-          productOversized: [...page.oversized],
-          conversation: {
-            status: page.status,
-            sourceRevision: page.sourceRevision,
-            issues: page.issues.map(({ code, occurrenceCount, entryCount }) => ({
-              code,
-              occurrenceCount,
-              entryCount,
-            })),
-          },
-          page: {
-            outcome: 'ready' as const,
-            revision: page.revision,
-            sourceRevision: page.sourceRevision,
-            hasMore: page.nextCursor !== undefined,
-            ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
-            ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
-            ...(page.locatedBoundaryId ? { locatedBoundaryId: page.locatedBoundaryId } : {}),
-            windowMode: 'replace' as const,
-            // productHistoryLocation v2 supplies newerCursor exactly when a newer page exists.
-            hasNewer: page.newerCursor !== undefined,
-          },
-        });
-        // F144 baseline: main-side share of the renderer's history IPC round trip.
-        getDiagnosticsLogger()?.debug('session-history', 'handler', undefined, {
-          items: page.items.length,
-          handlerMs: Math.round(performance.now() - startedAt),
-        });
-        return output;
-      }
-      /* Legacy persisted/Partner projection below; shared Coder display uses SDK items above. */
-      {
-        if (input.around !== undefined) return withLocalNotices([]);
-        if (input.cursor !== undefined) {
-          return withLocalNotices([], undefined, { outcome: 'data_changed' });
-        }
-        const conversation = await loadPersistedConversationHistory(input.sessionId);
-        if (conversation.supported) {
-          if (conversation.data === null) return withLocalNotices([]);
-          data = conversationHistoryAsTranscript(conversation.data);
-          conversationDiagnosticValue = conversationHistoryDiagnostic(conversation.data);
-          usesConversationProjection = true;
-        } else {
-          data = await loadPersistedTranscript(input.sessionId);
-        }
-      }
-      if (!data || !Array.isArray(data.messages)) {
-        return withLocalNotices([]);
-      }
-      const items: SessionHistoryItem[] = [];
-
-      // 第一步: 走一遍消息收集 toolId → result 映射 (tool_result 永远在 tool_use 之后,
-      // 但同一 message 里也可能有多个 tool_use,先扫一遍简化处理)
-      const toolResults = new Map<string, { content: string; isError: boolean }>();
-      for (const msg of data.messages) {
-        if (!Array.isArray(msg.content)) continue;
-        for (const block of msg.content) {
-          if (!block || typeof block !== 'object') continue;
-          if ((block as { type?: unknown }).type !== 'tool_result') continue;
-          const id = (block as { tool_use_id?: unknown }).tool_use_id;
-          if (typeof id !== 'string') continue;
-          const content = flattenToolResultContent((block as { content?: unknown }).content);
-          const isError = Boolean((block as { is_error?: unknown }).is_error);
-          toolResults.set(id, { content, isError });
-        }
-      }
-
-      // 第二步: 按顺序拍平 messages 成 items
-      //
-      // v0.1.x 修复 "fork/rewind branch_summary 回放成假用户气泡": fork 回到某个分支点时,
-      // SDK 会在 lineage 里合成一条 role==='user' 的 context message,把"你之前探索过的另一条
-      // 分支"的摘要塞给 LLM 当上下文——但这段文字从来不是用户真的打的字。旧逻辑直接按
-      // msg.role 拍平,于是这段摘要在滚动区里显示成一条用户消息(压缩产生的 compaction 摘要
-      // 同理,role==='system')。
-      //
-      // loadFullTranscript (SDK 0.7.51+) 额外提供 transcriptEntries——每条 message 对应一个
-      // entry,entry.type 精确标出 'message' / 'compaction' / 'branch_summary',不需要靠猜 role。
-      // 有了它就按 entry.type 路由:branch_summary/compaction → 非 user 的 lineage_notice 历史
-      // 提示条(entry.summary 是没被模板包裹的干净文本,优先用它);其余(type==='message')走
-      // 原有逻辑不变。旧 SDK / 测试 mock 没有 transcriptEntries 时,整段回退成"每条 message
-      // 都当作 type:'message'"——即完全不变的旧行为。
-      const rawTranscriptEntries = (data as { transcriptEntries?: unknown }).transcriptEntries;
-      type TranscriptEntryLike = {
-        readonly entryId?: unknown;
-        readonly auditEntryIds?: unknown;
-        readonly parentId?: unknown;
-        readonly logicalId?: unknown;
-        readonly sourceEntryId?: unknown;
-        readonly authoritativeEntryId?: unknown;
-        readonly canonicalIndex?: unknown;
-        readonly historyBoundary?: unknown;
-        readonly type?: unknown;
-        readonly source?: unknown;
-        readonly message: (typeof data.messages)[number];
-        readonly summary?: unknown;
-        readonly payload?: unknown;
-        readonly taskResults?: unknown;
-        readonly turnId?: unknown;
-        readonly content?: unknown;
-        // SDK 0.7.51+ SessionTranscriptEntry.timestamp (ISO string) — the real per-message
-        // wall-clock. We forward it as the history item's sentAt so restored turns keep their
-        // true time instead of all collapsing onto session.createdAt (the renderer fallback).
-        // Without it, workflow notices — which DO carry real run times — sort above the whole
-        // restored conversation after a compaction re-root (createdAt is reset later than the run).
-        readonly timestamp?: unknown;
-        // SDK marks each transcript entry active (on the live branch) or not. Activity can select
-        // the authoritative payload inside an identity-proven clone group, but never proves a
-        // clone and never changes the group's first canonical display position.
-        readonly active?: unknown;
-      };
-      const allEntries: readonly TranscriptEntryLike[] = Array.isArray(rawTranscriptEntries)
-        ? (rawTranscriptEntries as TranscriptEntryLike[])
-        : data.messages.map((message) => ({ type: 'message', message }));
-      const turnUserOrdinalByCanonicalIndex = visibleTurnUserOrdinalsByCanonicalIndex(
-        allEntries,
-        usesConversationProjection && omittedConversationEntries > 0,
-      );
-      const entries = allEntries;
-
-      // Workflow 结果原位还原用:一条 `<task-completed>` 块只有当它的 task_id 命名了一个 Space 落盘的
-      // workflow run(<space>/workflow-runs/<runId>/)才算 workflow —— 借此把用同样 wrapper 的普通
-      // dispatch_child_task 排除掉(review HIGH)。
-      const workflowRunBaseDir = path.join(getSpaceDataDir(), 'workflow-runs');
-      // 同一个 workflow run 的结果只渲染一次:被压缩/re-root 过的 session,loadFullTranscript 的全谱系里
-      // 同一条 `<task-completed>` 会重复出现(旧的侧存储按 finished:runId:status 去重、只显一份;approach A
-      // 改按 transcript 位置渲染后丢了去重 → 同一份报告显示多次)。按 runId 去重、保留**首次**出现的位置。
-      const seenWorkflowRunIds = new Set<string>();
-      const visibleUserCountByTurnId = new Map<string, number>();
-      let historyTurnIndex = 0;
-      // 完整历史投影:loadFullTranscript 返回全谱系。先修复旧 sidecar 的 child-before-parent
-      // 次序，再跳过精确 `[compacted]` 占位和已证明的 rewind-abandoned path；克隆只按 SDK
-      // 提供的 entryId/logicalId/sourceEntryId 关系折叠，并始终保留首次 canonical 位置。
-      // 旧 SDK 写下但没有 provenance 的相同内容必须 fail open，不能再次把真实 query 删除或搬家。
-      // 见 transcript-dedup.ts 的机制说明。
-      const dedupedEntries = usesConversationProjection
-        ? entries
-        : dedupeTranscriptEntries(entries);
-
-      for (const entry of dedupedEntries) {
-        const entrySentAt = parseEntrySentAt(entry.timestamp);
-        const historyIdentity = historyIdentityFromEntry(entry);
-        if (entry.type === 'client_notice') {
-          const notice = clientNoticeHistoryItemFromEntry(entry, entrySentAt);
-          if (notice !== null) {
-            items.push(notice);
-          }
-          continue;
-        }
-        if (entry.type === 'branch_summary' || entry.type === 'compaction') {
-          const rawSummary =
-            typeof entry.summary === 'string' && entry.summary.trim().length > 0
-              ? entry.summary
-              : extractUserText((entry.message as { content?: unknown }).content);
-          const text = rawSummary.trim();
-          if (text.length > 0) {
-            const compactionPayload = isRecord(entry.payload) ? entry.payload : undefined;
-            const tokensBefore = compactionPayload?.tokensBefore;
-            const tokensAfter = compactionPayload?.tokensAfter;
-            const hasCompactStats =
-              entry.type === 'compaction' &&
-              typeof tokensBefore === 'number' &&
-              Number.isInteger(tokensBefore) &&
-              tokensBefore >= 0 &&
-              tokensBefore <= 10_000_000 &&
-              typeof tokensAfter === 'number' &&
-              Number.isInteger(tokensAfter) &&
-              tokensAfter >= 0 &&
-              tokensAfter <= 10_000_000;
-            items.push({
-              ...historyIdentity,
-              kind: 'lineage_notice',
-              noticeKind: entry.type,
-              text,
-              ...(entrySentAt !== undefined ? { sentAt: entrySentAt } : {}),
-              ...(hasCompactStats ? { tokensBefore, tokensAfter } : {}),
-            });
-          }
-          continue;
-        }
-        const taskResults = extractTaskResults(entry);
-        if (entry.type === 'task_result' || taskResults.length > 0) {
-          appendWorkflowTaskResultNotices(taskResults, seenWorkflowRunIds, items, historyIdentity);
-          // Consume the entry only if a real workflow run was recognized. Legacy transcripts
-          // (recorded before structured task-result metadata) have the SDK reconstruct
-          // `_taskResults` stamped source:'child_task' even for real run_workflow results, so
-          // the block above renders nothing. Fall through to the `<task-completed>` text parse
-          // below — which cross-checks isWorkflowRunDir() against disk instead of trusting
-          // `source` — so those notices still restore (App.tsx's old run-dir side-store restore
-          // that used to cover this was removed this release). Guard on a parseable message so a
-          // messageless task_result entry still short-circuits instead of hitting `msg.role`.
-          if (taskResults.some((r) => r.source === 'workflow') || !isRecord(entry.message))
-            continue;
-        }
-        const msg = entry.message;
-        const meta = msg as {
-          _source?: unknown;
-          source?: unknown;
-          _synthetic?: unknown;
-          synthetic?: unknown;
-        };
-        const source = meta.source ?? meta._source;
-        const synthetic = meta.synthetic === true || meta._synthetic === true;
-        if (msg.role === 'user' && source === 'sidecar-verifier') {
-          const sidecarText = extractUserText(msg.content);
-          if (sidecarText.length > 0) {
-            items.push({
-              ...historyIdentity,
-              kind: 'sidecar_message',
-              message: {
-                source: 'sidecar-verifier',
-                verdict: 'revise',
-                recipient: 'main-agent',
-                delivery: 'synthetic-user-message',
-                content: sidecarText,
-                // #12 fix: SDK 不持久化真实 verdict/delivery/suggestedFix——上面几个字段都是
-                // 占位值,不是这条消息当时真实的判定结果。标 historical=true 让 renderer 用中性
-                // 的"历史记录"标签展示,不再断言 verdict==='revise'。
-                historical: true,
-              },
-              ...(entrySentAt !== undefined ? { sentAt: entrySentAt } : {}),
-            });
-          }
-          continue;
-        }
-        // Workflow 结果/失败:SDK 把 run 的最终结果作为一条 _synthetic 的 `<task-completed …>`
-        // user 消息存进 transcript(位置正确)。识别它、原位渲染成 workflow 历史提示条——否则会被
-        // 下面的 `if (synthetic) continue` 丢掉,只能靠侧存储按 wall-clock 重排(SDK 压缩把时间戳
-        // 压平后 → resume 乱序/置顶)。见 historyWorkflowNoticeSchema。
-        if (synthetic && msg.role === 'user') {
-          // 一条合成消息可能批了多个 `<task-completed>` 块;逐块解析、只对**真 workflow run** 出 notice
-          // (dispatch_child_task 用同样的 wrapper、但没落盘目录 → isWorkflowRunDir 排除,避免误标)。
-          const blocks = parseTaskCompletedBlocks(extractUserText(msg.content));
-          if (blocks.length > 0) {
-            const { render, handled } = selectWorkflowBlocks(
-              blocks,
-              seenWorkflowRunIds,
-              workflowRunBaseDir,
-            );
-            for (const b of render) {
-              items.push({ ...historyIdentity, kind: 'workflow_notice', text: b.text });
-            }
-            if (handled) continue; // 已处理(渲染或去重跳过)workflow 结果
-            // 否则(全是普通子任务 / 未落盘的 run)→ 落到下面的 synthetic-skip,和以前一样隐藏。
-          }
-        }
-        if (synthetic) continue; // 其余 SDK 合成消息隐藏
-        if (msg.role === 'system') continue; // system prompts 内部
-
-        if (msg.role === 'user') {
-          // user message 通常 = pure text;若是工具结果回灌 (content 是 tool_result block 数组),
-          // 则 text === '',不 emit user item (但 tool_results map 已经在第一步抽走了)
-          const userText = extractUserText(msg.content);
-          const imageBlocks = extractUserImages(msg.content);
-          const attachments =
-            imageBlocks.length > 0
-              ? await Promise.all(
-                  imageBlocks.map((image, ordinal) =>
-                    issueSessionImageAttachment({
-                      sessionId: input.sessionId,
-                      artifactPath: image.path,
-                      ...(image.declaredMediaType !== undefined
-                        ? { declaredMediaType: image.declaredMediaType }
-                        : {}),
-                      ordinal,
-                    }),
-                  ),
-                )
-              : [];
-          if (userText.length > 0 || attachments.length > 0) {
-            const messageTurnId = isRecord(msg) ? stringField(msg.turnId) : undefined;
-            const turnId = stringField(entry.turnId) ?? messageTurnId;
-            const globalTurnUserOrdinal =
-              typeof entry.canonicalIndex === 'number'
-                ? turnUserOrdinalByCanonicalIndex.get(entry.canonicalIndex)
-                : undefined;
-            // Only the leading Runtime turn is ambiguous when its older prefix is omitted. Once
-            // the canonical turn id changes inside the loaded window, that later turn starts at
-            // ordinal zero and can safely reconcile with its live projection.
-            const turnUserOrdinal =
-              turnId === undefined
-                ? undefined
-                : usesConversationProjection
-                  ? globalTurnUserOrdinal
-                  : (visibleUserCountByTurnId.get(turnId) ?? 0);
-            const selectorTurnIndex =
-              typeof entry.canonicalIndex === 'number' &&
-              Number.isSafeInteger(entry.canonicalIndex) &&
-              entry.canonicalIndex >= 0
-                ? entry.canonicalIndex
-                : historyTurnIndex;
-            items.push({
-              ...historyIdentity,
-              kind: 'user',
-              content: userText,
-              ...(attachments.length > 0 ? { attachments } : {}),
-              // Real per-message time (see TranscriptEntryLike.timestamp). Only the user item
-              // needs it: it becomes a UserMessage whose sentAt drives composeMessages' merge
-              // with workflow notices; assistant/tool items become events that inherit the turn.
-              ...(entrySentAt !== undefined ? { sentAt: entrySentAt } : {}),
-              ...(turnId !== undefined ? { turnId } : {}),
-              ...(turnUserOrdinal !== undefined ? { turnUserOrdinal } : {}),
-              historyTurnIndex: selectorTurnIndex,
-              ...(isRecord(entry.historyBoundary) &&
-              typeof entry.historyBoundary.boundaryId === 'string' &&
-              typeof entry.historyBoundary.sourceRevision === 'string'
-                ? {
-                    historyBoundary: {
-                      boundaryId: entry.historyBoundary.boundaryId,
-                      sourceRevision: entry.historyBoundary.sourceRevision,
-                    },
-                  }
-                : {}),
-            });
-            historyTurnIndex += 1;
-            if (turnId !== undefined && turnUserOrdinal !== undefined) {
-              visibleUserCountByTurnId.set(turnId, turnUserOrdinal + 1);
-            }
-          }
-        } else if (msg.role === 'assistant') {
-          // assistant: 按 content blocks 顺序逐个发 — text/thinking 累积到下次 tool_use 边界
-          // flush 出 'assistant' item;tool_use 直接 emit 'tool_call' item
-          let textBuf = '';
-          let thinkingBuf = '';
-          const flushText = (): void => {
-            if (textBuf.length > 0 || thinkingBuf.length > 0) {
-              const contentItem: SessionHistoryItem =
-                thinkingBuf.length > 0
-                  ? {
-                      ...historyIdentity,
-                      kind: 'assistant',
-                      text: textBuf,
-                      thinking: thinkingBuf,
-                    }
-                  : { ...historyIdentity, kind: 'assistant', text: textBuf };
-              items.push(
-                entrySentAt !== undefined ? { ...contentItem, sentAt: entrySentAt } : contentItem,
-              );
-              textBuf = '';
-              thinkingBuf = '';
-            }
-          };
-          const blocks = Array.isArray(msg.content)
-            ? msg.content
-            : typeof msg.content === 'string'
-              ? [{ type: 'text', text: msg.content }]
-              : [];
-          for (const block of blocks) {
-            if (!block || typeof block !== 'object') continue;
-            const t = (block as { type?: unknown }).type;
-            if (t === 'text') {
-              const s = (block as { text?: unknown }).text;
-              if (typeof s === 'string') textBuf += s;
-            } else if (t === 'thinking') {
-              const s = (block as { thinking?: unknown }).thinking;
-              if (typeof s === 'string') thinkingBuf += s;
-            } else if (t === 'tool_use') {
-              // 工具调用 → 先 flush 累积的 text/thinking,然后 emit tool_call item
-              flushText();
-              const id = (block as { id?: unknown }).id;
-              const name = (block as { name?: unknown }).name;
-              const rawInput = (block as { input?: unknown }).input;
-              if (typeof id === 'string' && typeof name === 'string') {
-                const matched = toolResults.get(id);
-                const tcItem: SessionHistoryItem = {
-                  ...historyIdentity,
-                  kind: 'tool_call',
-                  toolId: id,
-                  toolName: name,
-                  ...(rawInput && typeof rawInput === 'object' && !Array.isArray(rawInput)
-                    ? { input: rawInput as Record<string, unknown> }
-                    : {}),
-                  ...(matched !== undefined
-                    ? { result: matched.content, ...(matched.isError ? { isError: true } : {}) }
-                    : {}),
-                };
-                items.push(tcItem);
-              }
-            }
-          }
-          flushText();
-        }
-      }
-      if (omittedConversationEntries > 0) {
-        items.unshift({
-          kind: 'history_truncation',
-          scope: 'history',
-          omittedItems: Math.max(1, omittedConversationEntries),
+          items: await localItems(),
+          productItems: [],
+          page: { outcome: 'ready' as const },
         });
       }
-      return withLocalNotices(items, conversationDiagnosticValue);
+      const output = sessionHistoryChannel.output.parse({
+        sessionId: input.sessionId,
+        requestId: input.requestId,
+        items: await localItems(),
+        productItems: page.items,
+        conversation: {
+          status: page.status,
+          issues: page.issues.map(({ code, entryCount }) => ({ code, entryCount })),
+        },
+        page: {
+          outcome: 'ready' as const,
+          ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+          ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
+          ...(page.locatedItemId ? { locatedItemId: page.locatedItemId } : {}),
+        },
+      });
+      // F144 baseline: main-side share of the renderer's history IPC round trip.
+      getDiagnosticsLogger()?.debug('session-history', 'handler', undefined, {
+        items: page.items.length,
+        handlerMs: Math.round(performance.now() - startedAt),
+      });
+      return output;
     }),
   );
-}
-
-/** SessionTranscriptEntry.timestamp → epoch ms. SDK gives an ISO string; tolerate a raw
- *  number too. Returns undefined for missing/invalid so the renderer keeps its createdAt
- *  fallback rather than stamping NaN. */
-const MAX_HISTORY_TEXT = 262_144;
-const MAX_HISTORY_TOOL_RESULT = 524_288;
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-export function clampTextWithMarker(
-  text: string,
-  maxLength: number,
-  marker = '\n[truncated]',
-): string {
-  if (maxLength <= 0) return '';
-  if (text.length <= maxLength) return text;
-  const boundedMarker = marker.slice(0, maxLength);
-  return `${text.slice(0, maxLength - boundedMarker.length).trimEnd()}${boundedMarker}`;
-}
-
-function clampHistoryText(text: string): string {
-  return clampTextWithMarker(text, MAX_HISTORY_TEXT);
-}
-
-function clientNoticeHistoryItemFromEntry(
-  entry: {
-    readonly entryId?: unknown;
-    readonly logicalId?: unknown;
-    readonly sourceEntryId?: unknown;
-    readonly timestamp?: unknown;
-    readonly content?: unknown;
-    readonly payload?: unknown;
-    readonly message?: { readonly content?: unknown; readonly timestamp?: unknown } | null;
-  },
-  entrySentAt: number | undefined,
-): SessionHistoryItem | null {
-  const directPayload = isRecord(entry.payload) ? entry.payload : undefined;
-  const nestedPayload =
-    directPayload && isRecord(directPayload.payload) ? directPayload.payload : undefined;
-  const content =
-    stringField(entry.content) ??
-    stringField(directPayload?.content) ??
-    stringField(nestedPayload?.content) ??
-    extractUserText(entry.message?.content);
-  if (content.length === 0) return null;
-  const sentAt = entrySentAt ?? parseEntrySentAt(entry.message?.timestamp) ?? 0;
-  const variantValue = stringField(nestedPayload?.variant) ?? stringField(directPayload?.variant);
-  const variant =
-    variantValue === 'echo' || variantValue === 'output'
-      ? variantValue
-      : content.trimStart().startsWith('/')
-        ? 'echo'
-        : 'output';
-  const id =
-    stringField(nestedPayload?.id) ??
-    stringField(directPayload?.id) ??
-    stringField(entry.entryId) ??
-    stringField(entry.logicalId) ??
-    stringField(entry.sourceEntryId) ??
-    `client_notice_${sentAt}`;
-  return {
-    kind: 'local_notice',
-    id: id.slice(0, 128),
-    content: clampHistoryText(content),
-    sentAt,
-    variant,
-  };
-}
-
-function stringField(value: unknown): string | undefined {
-  return typeof value === 'string' && value.length > 0 ? value : undefined;
-}
-
-function boundedAuditEntryIds(value: unknown): string[] | undefined {
-  if (!Array.isArray(value)) return undefined;
-  const ids: string[] = [];
-  const seen = new Set<string>();
-  for (const candidate of value) {
-    const id = stringField(candidate);
-    if (id === undefined || id.length > 256 || seen.has(id)) continue;
-    seen.add(id);
-    ids.push(id);
-    if (ids.length === 256) break;
-  }
-  return ids.length > 0 ? ids : undefined;
-}
-
-type HistoryTranscriptIdentity = {
-  readonly entryId?: string;
-  readonly auditEntryIds?: string[];
-  readonly parentId?: string | null;
-  readonly logicalId?: string;
-  readonly sourceEntryId?: string;
-  readonly authoritativeEntryId?: string;
-  readonly canonicalIndex?: number;
-  readonly turnId?: string;
-};
-
-function historyIdentityFromEntry(entry: {
-  readonly entryId?: unknown;
-  readonly auditEntryIds?: unknown;
-  readonly parentId?: unknown;
-  readonly logicalId?: unknown;
-  readonly sourceEntryId?: unknown;
-  readonly authoritativeEntryId?: unknown;
-  readonly canonicalIndex?: unknown;
-  readonly turnId?: unknown;
-}): HistoryTranscriptIdentity {
-  const entryId = stringField(entry.entryId);
-  const auditEntryIds = boundedAuditEntryIds(entry.auditEntryIds);
-  const parentId = entry.parentId === null ? null : stringField(entry.parentId);
-  const logicalId = stringField(entry.logicalId);
-  const sourceEntryId = stringField(entry.sourceEntryId);
-  const authoritativeEntryId = stringField(entry.authoritativeEntryId);
-  const canonicalIndex =
-    typeof entry.canonicalIndex === 'number' &&
-    Number.isInteger(entry.canonicalIndex) &&
-    entry.canonicalIndex >= 0
-      ? entry.canonicalIndex
-      : undefined;
-  const turnId = stringField(entry.turnId);
-  return {
-    ...(entryId !== undefined ? { entryId } : {}),
-    ...(auditEntryIds !== undefined ? { auditEntryIds } : {}),
-    ...(parentId !== undefined || entry.parentId === null ? { parentId } : {}),
-    ...(logicalId !== undefined ? { logicalId } : {}),
-    ...(sourceEntryId !== undefined ? { sourceEntryId } : {}),
-    ...(authoritativeEntryId !== undefined ? { authoritativeEntryId } : {}),
-    ...(canonicalIndex !== undefined ? { canonicalIndex } : {}),
-    ...(turnId !== undefined ? { turnId } : {}),
-  };
-}
-
-interface TaskResultMetadataLike {
-  readonly type: 'task_result';
-  readonly source: 'workflow' | 'child_task';
-  readonly taskId?: string;
-  readonly runId?: string;
-  readonly status: 'completed' | 'failed' | 'cancelled' | 'unknown';
-  readonly title?: string;
-  readonly summary?: string;
-}
-
-function isTaskResultMetadataLike(value: unknown): value is TaskResultMetadataLike {
-  if (!isRecord(value)) return false;
-  return (
-    value.type === 'task_result' &&
-    (value.source === 'workflow' || value.source === 'child_task') &&
-    (value.taskId === undefined || typeof value.taskId === 'string') &&
-    (value.status === 'completed' ||
-      value.status === 'failed' ||
-      value.status === 'cancelled' ||
-      value.status === 'unknown') &&
-    (value.runId === undefined || typeof value.runId === 'string') &&
-    (value.title === undefined || typeof value.title === 'string') &&
-    (value.summary === undefined || typeof value.summary === 'string')
-  );
-}
-
-function extractTaskResults(entry: {
-  readonly taskResults?: unknown;
-  readonly payload?: unknown;
-  readonly message?: unknown;
-}): TaskResultMetadataLike[] {
-  const out: TaskResultMetadataLike[] = [];
-  collectTaskResults(entry.taskResults, out);
-  collectTaskResults(entry.payload, out);
-  if (isRecord(entry.message)) {
-    collectTaskResults(entry.message._taskResult, out);
-    collectTaskResults(entry.message._taskResults, out);
-  }
-  return out;
-}
-
-function collectTaskResults(value: unknown, out: TaskResultMetadataLike[]): void {
-  if (Array.isArray(value)) {
-    for (const item of value) collectTaskResults(item, out);
-    return;
-  }
-  if (isRecord(value) && Array.isArray(value.results)) {
-    collectTaskResults(value.results, out);
-    return;
-  }
-  if (isTaskResultMetadataLike(value)) {
-    out.push(value);
-  }
-}
-
-function appendWorkflowTaskResultNotices(
-  taskResults: readonly TaskResultMetadataLike[],
-  seenWorkflowRunIds: Set<string>,
-  items: SessionHistoryItem[],
-  historyIdentity: HistoryTranscriptIdentity = {},
-): void {
-  for (const result of taskResults) {
-    if (result.source !== 'workflow') continue;
-    const key = result.runId ?? result.taskId;
-    if (key && seenWorkflowRunIds.has(key)) continue;
-    if (key) seenWorkflowRunIds.add(key);
-    items.push({
-      ...historyIdentity,
-      kind: 'workflow_notice',
-      text: formatWorkflowTaskResultNotice(result),
-    });
-  }
-}
-
-function formatWorkflowTaskResultNotice(result: TaskResultMetadataLike): string {
-  const id = result.runId ?? result.taskId;
-  const title = result.title?.trim();
-  const header = `[workflow] ${result.status}${title ? ` · ${title}` : ''}${id ? ` · ${id}` : ''}`;
-  const summary = result.summary?.trim();
-  return clampHistoryText(summary ? `${header}\n${summary}` : header);
-}
-
-function parseEntrySentAt(value: unknown): number | undefined {
-  if (typeof value === 'number' && Number.isFinite(value)) return value;
-  if (typeof value === 'string') {
-    const ms = Date.parse(value);
-    return Number.isFinite(ms) ? ms : undefined;
-  }
-  return undefined;
-}
-
-/** user message content 提取纯文本部分;若 content 是 string 直接返回;若是 blocks 数组取 type=='text'.
- *  tool_result blocks 不在这里出 — 它们在 history handler 第一步单独收集映射到 toolId。
- *  The model-only attachment path overlay stored with a daemon input is not part of the text. */
-export function extractUserText(content: unknown): string {
-  if (typeof content === 'string') return clampHistoryText(stripAttachmentPathOverlay(content));
-  if (!Array.isArray(content)) return '';
-  let text = '';
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    const t = (block as { type?: unknown }).type;
-    if (t === 'text') {
-      const s = (block as { text?: unknown }).text;
-      if (typeof s === 'string') text += s;
-    }
-    // tool_result / image / 其他 — 跳过
-  }
-  return clampHistoryText(stripAttachmentPathOverlay(text));
-}
-
-function extractUserImages(content: unknown): Array<{
-  readonly path: string;
-  readonly declaredMediaType?: 'image/png' | 'image/jpeg' | 'image/webp';
-}> {
-  if (!Array.isArray(content)) return [];
-  const images: Array<{
-    readonly path: string;
-    readonly declaredMediaType?: 'image/png' | 'image/jpeg' | 'image/webp';
-  }> = [];
-  for (const block of content) {
-    if (!isRecord(block) || block.type !== 'image') continue;
-    const artifactPath = stringField(block.path);
-    const mediaType = stringField(block.mediaType);
-    if (artifactPath === undefined) continue;
-    const declaredMediaType =
-      mediaType === 'image/png' || mediaType === 'image/jpeg' || mediaType === 'image/webp'
-        ? mediaType
-        : undefined;
-    images.push({
-      path: artifactPath,
-      ...(declaredMediaType !== undefined ? { declaredMediaType } : {}),
-    });
-  }
-  return images;
-}
-
-/** tool_result.content 拍平: 可能是 string,可能是 content blocks 数组 (含 text/image)。
- *  只保留 text;过长截断兜底防 schema 上限报错。 */
-function flattenToolResultContent(content: unknown): string {
-  if (typeof content === 'string') {
-    return clampTextWithMarker(content, MAX_HISTORY_TOOL_RESULT);
-  }
-  if (!Array.isArray(content)) return '';
-  let text = '';
-  for (const block of content) {
-    if (!block || typeof block !== 'object') continue;
-    if ((block as { type?: unknown }).type === 'text') {
-      const s = (block as { text?: unknown }).text;
-      if (typeof s === 'string') text += s;
-    }
-    // image blocks 等丢弃
-  }
-  return clampTextWithMarker(text, MAX_HISTORY_TOOL_RESULT);
 }

@@ -220,11 +220,11 @@ macOS 请在“系统设置 → 通知 → KodaX Space”允许通知并开启�
 
 普通 Coder 新会话先保留为草稿，首个有效输入进入历史后才持久化。只新建或调整设置而没有发送就退出，不会留下新的空会话。旧空记录只有在完整 SDK 历史确认没有可恢复内容后才隐藏，原文件不删除；有分支、通知、错误、Artifact 或恢复状态的记录保留。空标题使用当前语言的默认名称。
 
-侧栏按真实用户/助手消息时间排序。重命名、改设置、后台元数据保存不会把旧会话推到最前；Fork 保留来源消息时间，新发送的消息继续更新活动时间。当前聊天窗口与更早历史浏览分开，搜索通过 SDK 覆盖全历史；刷新不会把两份正文拼接，相同文字的两次有意发送也不会被合并。
+侧栏按真实用户/助手消息时间排序。重命名、改设置、后台元数据保存不会把旧会话推到最前；Fork 保留来源消息时间，新发送的消息继续更新活动时间。每个会话是一份连续的对话：实时输出和已保存的历史按 SDK 给每条消息的固定 ID 接在一起，搜索通过 SDK 覆盖全历史；不按文字或时间猜测拼接，相同文字的两次有意发送也不会被合并。
 
-向上翻阅已保存记录时，已经读过的页面会留在同一阅读区，向下可直接读回；搜索定位后也可继续读前后内容。读旧记录期间，新输出保留在实时会话，点击底部“返回最新消息”才返回最新并恢复跟随。记录来源发生变化时会保留已读内容并提示重新定位。无法可靠连接当前画面与保存记录时，顶部“浏览历史消息”会说明落点，点击后仍可“返回原处”；即使保存历史只有一页，也能进入。较早页可用时显示“加载更早消息”，失败可重试；只有确认来源完整且已到起点时才显示“已到本会话开头”。
+向上翻阅时，较早的消息接在同一份对话的上方，读过的内容留在原处，向下可直接读回；搜索定位后也在这份对话里继续读前后内容。尚未读取的部分在原位显示“正在加载中间的消息…”，滚动接近时自动补齐。离开底部后新输出照常追加，点击底部“返回最新消息”回到最新并恢复跟随；从搜索结果跳到较早位置后，这个按钮会先读回最新的消息再到底部。两侧消息确实接不上时，该处显示“这里有部分消息暂时无法接入当前对话。”。会话被回退或切换分支后，对话按新内容重新载入。较早页可用时显示“加载更早消息”，失败可重试；只有确认来源完整且已到起点时才显示“已到本会话开头”。“浏览历史消息”切换已删除。
 
-实时视图只保留最近的一部分消息。一次很长的 Run 把本轮提问挤出实时视图后，“浏览历史消息”旁会说明“本轮的提问和较早的步骤在历史消息中”，提问之前的工具组显示“至少运行了 N 个命令”，因为窗口里只有本轮的一部分；在视图内开始的轮次仍显示准确次数。
+实时视图只保留最近的一部分消息，滑出视图的消息仍留在对话里。一轮的开头还没加载时（例如一次很长的 Run 把本轮提问挤出了实时视图），提问之前的工具组显示“至少运行了 N 个命令”；向上补齐这一轮后显示准确次数。
 
 你的提问是浅蓝背景的气泡，与回复正文同列，左侧时间线上是你的头像（悬停显示“你的消息”），方便在长回答间找到任务起点。长提问仍可展开、收起和复制全文；标签不会进入复制内容。
 
@@ -232,7 +232,7 @@ macOS 请在“系统设置 → 通知 → KodaX Space”允许通知并开启�
 
 侧栏项目和会话重命名时，Enter 或移开焦点保存一次，Escape 取消；输入法选词确认不会提前保存。保存被拒绝时保留原名称并显示错误提示，右键菜单按 Escape 返回触发位置。
 
-Ctrl/Cmd+F 默认查找“已加载内容”，包含当前已显示的实时文字，不切换历史来源；零匹配时可显式“搜索已保存会话”。保存检索不包含尚未保存的实时输出，也不将相关结果条数当作全文出现次数。点击保存结果会优先定位到对话上下文，无法定位时提供原文；也可单独“查看原文”。“返回结果”恢复原阅读页、查询和结果焦点；定位和恢复位置不会被当成用户翻页操作。
+Ctrl/Cmd+F 默认查找“已加载内容”，包含当前已显示的实时文字；零匹配时可显式“搜索已保存会话”。保存检索不包含尚未保存的实时输出，也不将相关结果条数当作全文出现次数。点击保存结果会读回它周围的消息并在同一份对话里定位，无法定位时提供原文；也可单独“查看原文”。“返回搜索结果”恢复原阅读位置、查询和结果焦点，原来在底部时回到最新消息；定位和恢复位置不会被当成用户翻页操作。
 
 Run 工作时，对话流尾部的实时工具组显示正在做什么：按工具族（读、改、运行、其他、失败）在标签上显示图标、调用次数与累计耗时，最近三个操作带目标和时长滚动，模型思考时显示最新一行 thinking；等待审批的工具显示手势图标和“等待审批”，以错误结果结束的工具卡带红色 failed 徽标。Run 结束后工具组保留各族计数、总时间和输出 token。Run 的 spinner 跟在对话流末尾，带 KodaX Run 标记（点阵方块翻滚后压平成像素 K）：实时工具组展示工作期间，spinner 保留 Run 标记，收起文字，只显示已用时间、步骤、活动 todo 与 ↑输入（含缓存）/↓输出 token；发送中、排队、等待回答、等待子 Agent、压缩和停止等阶段恢复文字说明。向上翻看历史时，“返回最新消息”按钮带上 Run 标记、已用时间和运行中的子 Agent 数。主 Agent 等待子 Agent 时，spinner 附加“Agents working: N”和每个运行中子 Agent 的一行实时进度（名称、最新 thinking 或当前工具与目标、该子 Agent 已完成步骤的 ↑输入/↓输出 token 与已运行时长），行随子 Agent 结束消失。动画跟随视觉质量设置和系统减少动态效果偏好。
 
@@ -338,11 +338,11 @@ Space 通过 KodaX 的 `daemonOrphanExit:1` 能力为 **Space 新拉起** 的 da
 旧版 0.1.32/0.1.33 已留下不可见 daemon 时，优先运行：
 
 ```bash
-kodax daemon stop --timeout-ms 10000 --json
+kodax host stop --timeout-ms 10000 --json
 ```
 
-每个 KODAX_HOME 只有一个 Host，新版 CLI 会找到这个旧 daemon。KodaX CLI 0.7.97-beta.5 及更早版本需加
-`--profile coder`。
+每个 KODAX_HOME 只有一个 Host，新版 CLI 会找到这个旧 daemon。更早的 KodaX CLI 用 `kodax daemon stop`；
+0.7.97-beta.5 及更早版本再加 `--profile coder`。
 
 如果 CLI 不可用，状态文件是
 `${KODAX_HOME:-~/.kodax}/runtime/daemon/coder/daemon.json`。读取其中 `pid` 后，
@@ -525,7 +525,7 @@ v0.1.46-alpha.9 起使用 KodaX 0.7.96-beta.4：手动与自动压缩共用同�
 
 v0.1.46-alpha.10 起使用 KodaX 0.7.96-beta.6：内置 deepseek 别名改走 DeepSeek 官方 Anthropic 兼容端点（api.deepseek.com/anthropic），默认模型为 `deepseek-flash`（DeepSeek-V4.1-Flash，1M 上下文、384000 最大输出、原生图片输入）；纯文本的 `deepseek-v4-pro` 仍可在 /model 中选择，视觉实验模型 `deepseek-v4-flash-vision-exp` 从目录移除（其图片能力并入 deepseek-flash）。恢复的会话历史重放到严格端点不再报 400：被打断的孤儿工具调用会以显式中断标记补答，而不是悄悄丢弃。Windows 沙箱 setup generation 升到 11，profile 与 SSH 依赖的 ACL 排除对齐 Codex 语义；公开能力版本不变。
 
-v0.1.46-alpha.11 起使用 KodaX 0.7.96-rc.1 并把权限 authority 门禁升到 v6：Runtime 与直接 SDK 的文本写权限对齐，Auto 档经审查允许的工作区外写入会真实生效，Full Access 直写，被拒路径保持隔离，会话内切换权限模式立即生效。停止正在运行的会话时，一次停止只会取消该 owner 既有队列边界内的任务，之后发出的新任务不会被误停；结果未知时会保留原样重试入口（沿用原 Session/Run 标识），该行为自 rc.3 起保留至当前构建：SDK 会原子拒绝绑定已结束 Run 的首次停止请求，已接受的旧请求仍可原样重试，无需新增重放接口。rc.2 daemon 缺能力时曾只停止指定 Run；rc.3 已通过发布包会话队列取消验证，Space 现在要求对应能力并移除该降级。daemon 结构化错误位于 error.data 时，Space 也会正确识别过期首次请求。打包版真实执行、停止、重试与历史显示验收已通过，图片颜色识别仍有不一致样本。转录可靠性修复（FEATURE_275）：同一 Run 内 settle 一条输入不再误删同 Run 的其他输入，已绘制内容不会因为分页/淘汰竞争而消失；`/repair-identity` 只提交用户核实过的身份映射并经 SDK 审计。SDK 报 `identity_repair_invalid` 时保留可读历史；`local_execution` 失败显示结构化错误，不再误导用户去配置 Provider 或自动重试。
+v0.1.46-alpha.11 起使用 KodaX 0.7.96-rc.1 并把权限 authority 门禁升到 v6：Runtime 与直接 SDK 的文本写权限对齐，Auto 档经审查允许的工作区外写入会真实生效，Full Access 直写，被拒路径保持隔离，会话内切换权限模式立即生效。停止正在运行的会话时，一次停止只会取消该 owner 既有队列边界内的任务，之后发出的新任务不会被误停；结果未知时会保留原样重试入口（沿用原 Session/Run 标识），该行为自 rc.3 起保留至当前构建：SDK 会原子拒绝绑定已结束 Run 的首次停止请求，已接受的旧请求仍可原样重试，无需新增重放接口。rc.2 daemon 缺能力时曾只停止指定 Run；rc.3 已通过发布包会话队列取消验证，Space 现在要求对应能力并移除该降级。daemon 结构化错误位于 error.data 时，Space 也会正确识别过期首次请求。打包版真实执行、停止、重试与历史显示验收已通过，图片颜色识别仍有不一致样本。转录可靠性修复（FEATURE_275）：同一 Run 内 settle 一条输入不再误删同 Run 的其他输入，已绘制内容不会因为分页/淘汰竞争而消失。SDK 报 `identity_repair_invalid` 时保留可读历史；`local_execution` 失败显示结构化错误，不再误导用户去配置 Provider 或自动重试。
 
 底部“上下文窗口”显示压缩影响的当前主 Agent 活动输入；“会话 Token 用量”是已经发生的根/子 Agent Provider 调用累计值，不会因 Compact 回退。两者的完整区别见[上下文窗口与会话 Token 用量](#52-上下文窗口与会话-token-用量)。
 
@@ -535,17 +535,17 @@ Quick Ask 的临时 session 会尽力在关闭时清理。点击 Continue in Cod
 
 ## 11. Task Dock 与常用 Popout
 
-| 面板           | 主要用途                                        |
-| -------------- | ----------------------------------------------- |
-| Plan           | 当前计划与进度                                  |
-| Diff / Changes | AI 修改和 Git working tree 差异                 |
-| Tasks / Agents | 子 Agent、markdown agents 和外部任务            |
-| Workflow       | 多步骤 run、历史与保存的流程                    |
-| Preview        | PDF、DOCX、XLS/XLSX、代码和文本预览             |
-| Terminal       | 当前项目下的真实 PTY 多标签终端                 |
-| MCP            | Server 状态、启停、工具、诊断、`.mcpb`          |
-| Memory         | Coder memory proposals、refs、governance、hints |
-| Artifact       | 版本、复制、导出、迭代、独立窗口                |
+| 面板           | 主要用途                                   |
+| -------------- | ------------------------------------------ |
+| Plan           | 当前计划与进度                             |
+| Diff / Changes | AI 修改和 Git working tree 差异            |
+| Tasks / Agents | 子 Agent、markdown agents 和外部任务       |
+| Workflow       | 多步骤 run、历史与保存的流程               |
+| Preview        | PDF、DOCX、XLS/XLSX、代码和文本预览        |
+| Terminal       | 当前项目下的真实 PTY 多标签终端            |
+| MCP            | Server 状态、启停、工具、诊断、`.mcpb`     |
+| Memory         | Coder 记忆笔记：确认 candidate、查看、忘掉 |
+| Artifact       | 版本、复制、导出、迭代、独立窗口           |
 
 Smart Popout Director 在首次出现 plan、diff 或 task 信号时自动打开一次对应面板。可在 Settings → Preferences 关闭。
 
@@ -631,20 +631,20 @@ Artifact 工具可以审阅 GIF、动态 WebP 和 MP4 / MOV / WebM 视频（按�
 
 Workflow 是用户显式启动的单次多步骤功能。个人 workflow 与 SDK 一致，从 Agent home 读取（设置了 `KODAX_HOME` 时位于其中），不再列出 `~/.kodax/workflows`。使用 `/workflow create <需求>` 或选择已有定义启动；Task Dock 和 Workflow 执行面显示当前会话的进度，支持 pause/resume/stop。最终回复由执行 Host 保存进会话，结果中的交付物引用保留；断开窗口不等于停止。界面不再提供保存、修改、改名、删除、清理或重跑历史的管理操作，旧定义和历史结果保留。Host 负责终态持久化及安全收尾，Space 不直接清理其运行目录。
 
-### Memory Governance
+### Memory 笔记
 
-Memory 是 Coder-only 治理界面：
+KodaX 的记忆是一条条笔记，每条是一个 markdown 文件，分 user（所有项目）与 project（本项目）两个范围，类型有 user、feedback、project、reference、procedure。Run 只读入 active 笔记：系统提示里有简短索引，agent 用 `memory` 工具读写正文。
 
-- Inbox：批准或拒绝 memory proposal。
-- Refs：查看已批准引用。
-- Governance：检查过期、冲突和合并建议。
-- Hints：为当前任务构建 memory pack。
+笔记来自两处：你在对话里让 agent“记住 / 更正 / 忘掉”某事；每次 Run 结束后的后台反思。反思会保存你陈述或纠正过的事，把推断出的笔记作为 candidate 留待确认，并归档过时的推断笔记。学到的做法也保存为 procedure 笔记，不再自动生成 Skill。
+
+Memory 面板是 Coder-only 界面，需要当前有 Coder session：
+
+- 待确认：candidate 与 disputed 笔记。确认后变为 active，之后的 Run 才会读入；忘掉则删除该笔记。
+- 笔记：全部笔记。选中一条可查看描述、原因（why）、核验方式（check）、正文和被读取次数，也可在文件夹中显示笔记文件。
+
+确认和忘掉都针对你看到的那一版；笔记在此期间被改动时操作会被拒绝，刷新后再试。`/memory [list|candidates|show|approve|forget|open|help]` 提供同样的操作；两个范围有同名笔记时写成 `project:<id>` 或 `user:<id>`。新建或修改笔记请直接在对话里告诉 agent。
 
 Partner Knowledge Base 与 Coder Memory 是两套不同职责，不能互相替代。
-
-Memory Agent 不会创建第二套记忆库，而是在普通 managed run 内复用既有记忆治理：已准备好的相关记忆可作为零等待、低权威、默认静默的提示；模型确有需要时可调用只读 `memory_recall({ need })`，但不能自行指定 tenant/user/project 等 scope。任务结束后可形成有界 Outcome Digest，并继续通过 proposal、preview、fingerprint 和 apply 进入现有治理流程。
-
-Space 在启动时验证已加载 SDK 的 `/experimental-memory` 导出和 policy，在版本/诊断中如实报告，并记录不含记忆正文的生命周期元数据。普通 recall 不生成“记忆思考”消息；完整 Episodes、Activity、纠正、forget/purge 界面尚未提供。Inbox、Refs 使用既有治理契约；Governance 手动报告和 Hints 预览仅在 Host 提供对应能力时可用，界面会显示不可用原因。policy 是策略标识，不是 SDK 包版本。
 
 ### MCP 与 `.mcpb`
 
@@ -796,45 +796,45 @@ flowchart TD
 
 启动或重连期间，任务摘要显示服务当前状态；只有服务可用时才显示“就绪”。临时启动失败先自动重试三次；仍失败时显示失败原因和“重试启动”，同时转入慢速后台重试（30 秒、1、2、4 分钟，之后每 5 分钟），环境恢复后无需重开 Space；点击“重试启动”会清零计数并立即重来，无需删除运行目录。Windows 上 Job 验证与启动由 SDK 内置的原生程序完成，不再通过 PowerShell 编译，杀毒扫描或系统繁忙不应再让启动卡住；失败信息会带上子进程 `bootstrap.log` 的最后一条错误。若失败原因指出本地安全组件无法准备（`kodax-windows-sandbox.exe` 可能被安全软件拦截或隔离），横幅会提示先在安全软件中信任 KodaX Space 安装目录和 `%LOCALAPPDATA%\KodaXNativeArtifactsV3`（或从隔离区恢复该文件），再点击“重试启动”。重试会先处理上次启动遗留的清理，不能确认旧进程退出时不会创建竞争进程。持续失败请通过设置 → 诊断导出 ZIP：包含 Space 日志、Runtime 的 bootstrap/daemon 日志、实际安装 SDK 版本，以及各日志缺失、不可读、截断的原因；即使服务未启动也能导出。不要清空 `.kodax/runtime` 来跳过所有权或恢复检查；如需重启系统，请先导出诊断并记录进程列表。
 
-| 问题                        | 建议检查                                                                                                                                                                 |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Provider 显示 No key        | Settings → Providers，检查已选来源、auth.json 权限、环境变量名及迁移状态；明确重试原凭证或选择新来源，不静默切换账号                                                     |
-| Test connection 失败        | Base URL、协议、模型名、网络代理、服务端鉴权                                                                                                                             |
-| AI 看不到文件               | 是否已打开正确项目、路径是否在 workspace、是否正确使用 `@path`                                                                                                           |
-| 为什么一直弹权限            | 当前 Mode、工具风险、Allow always 的 scope、项目是否可信                                                                                                                 |
-| 停止后仍看到旧输出          | 等待取消终态；若持续出现，记录 session、时间和日志报告问题                                                                                                               |
-| 排队气泡一直不消失          | 核对 transcript 是否已有对应用户消息或“未送达”状态；记录 session/run/inputId                                                                                             |
-| 子 Agent 进度反复唤醒父模型 | 普通 progress 不应结束 `wait_agent`；记录 actorPath/turnId 和 Runtime 日志                                                                                               |
-| 子 Agent 正文混入父回复     | 检查 Agents/Workflow 活动面；主 transcript 只应显示 root 内容                                                                                                            |
-| 上下文百分比与 1M 对不上    | 百分比按当前自动压缩阈值计算；弹窗中的模型最大上下文与阈值是两个独立事实                                                                                                 |
-| 上下文构成为空              | 先完成一次模型请求；只有收到当前 Provider/Model 的根上下文诊断后才显示分类                                                                                               |
-| 会话 Token 与上下文不同     | 正常：会话用量累计根/子 Agent 的全部物理调用，上下文窗口只看当前主 Agent 活动输入                                                                                        |
-| 历史看起来不完整            | 重开 session；检查是否 compact/rewind；确认 CLI 是否同时改写                                                                                                             |
-| 文件存在但无法定位          | 若提示“不在 KodaX 已授权目录”，请打开正确项目或先把文件纳入受支持的项目/Delivery 边界；不要把它当成文件丢失                                                              |
-| PowerShell 方括号路径被确认 | `-Path` 的 `[]` 是通配符；精确文件名改用 `-LiteralPath`/`-PSPath`                                                                                                        |
-| CLI 自动恢复到了空会话      | 新版会跳过空 ACP 占位；核对实际包 SHA256、版本和是否仍有旧进程                                                                                                           |
-| 普通 query 会闪出多个 cmd   | 0.7.77 保留非交互子进程隐藏；若仍出现，请记录 Space/KodaX 版本、进程名和触发操作，按回归问题报告                                                                         |
-| MCP 工具不可见              | MCP 面板 Refresh/Reload、server 状态、PATH、`integrations/mcp.json` 来源和 diagnostics                                                                                   |
-| 旧 MCP/Extension 配置未生效 | Settings → Runtime 查看 SDK 迁移计划并点击“迁移集成配置”；也可用 CLI dry-run/`--apply` 迁移                                                                              |
-| 集成配置校验失败            | 只修复错误点名的 `integrations/*.json`；不要删除整个目录，修复后 reload 或安全重启 Runtime owner                                                                         |
-| Daemon 模式无法使用         | 查看 Runtime 诊断并修复后重试；保留原任务身份，尊重其他客户端与所有权保护                                                                                                |
-| 关闭按钮行为不符合预期      | Settings → Preferences → Close button behavior；退出仅清理本客户端工作；共享 daemon 可为其他客户端保留，失败时 Space 会恢复界面                                          |
-| 完整退出长时间进行中        | Windows 可从托盘重开查看同一条已用时；普通成功退出不弹通知，失败会恢复窗口并显示诊断                                                                                     |
-| 启动被 Windows ACL 阻断     | 先按阻断页重启；仍失败时打开诊断目录并提交脱敏日志，不要删锁、手工改 ACL、触发 Setup 或 UAC                                                                              |
-| 原生数字角标没有清除        | 打开对应 Session；未读结果会清除，权限/AskUser 必须实际解决或取消；部分 Linux 桌面不支持数字角标                                                                         |
-| macOS/Linux 留下 daemon     | 先用 `kodax daemon stop --timeout-ms 10000 --json`（CLI 0.7.97-beta.5 及更早加 `--profile coder`）；无法确认时保留恢复票据，按完整退出指引处理；不要按缓存 PID/PGID 强杀 |
-| Terminal 找不到命令         | Settings → Preferences → Terminal Shell；确认所选 shell 的登录环境包含该命令                                                                                             |
-| Partner 没有浏览器/邮件发送 | 通用浏览器未提供；服务操作需在连接组件中核对支持能力与账号授权                                                                                                           |
-| External Agent 不可选       | Reference 注册需 enabled 且 preflight 通过；A2A 还需显式配置及 daemon 能力协商                                                                                           |
-| External Agent 任务区报错   | 无历史任务应显示空态；真正读取失败可点“重试”，主 Run 结果不因此变成失败                                                                                                  |
-| Quick Ask 不能打开          | 先打开项目；使用 `Mod+K`，不要与命令面板混淆                                                                                                                             |
-| 语言切换后仍有英文          | 模型输出、工具日志、文件内容和第三方数据不会被强制翻译                                                                                                                   |
-| UI 白屏或状态异常           | 记录版本、打开 DevTools、查看 `~/.kodax/space/logs`，不要直接删除整个 `~/.kodax`                                                                                         |
+| 问题                        | 建议检查                                                                                                                                                                                                |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Provider 显示 No key        | Settings → Providers，检查已选来源、auth.json 权限、环境变量名及迁移状态；明确重试原凭证或选择新来源，不静默切换账号                                                                                    |
+| Test connection 失败        | Base URL、协议、模型名、网络代理、服务端鉴权                                                                                                                                                            |
+| AI 看不到文件               | 是否已打开正确项目、路径是否在 workspace、是否正确使用 `@path`                                                                                                                                          |
+| 为什么一直弹权限            | 当前 Mode、工具风险、Allow always 的 scope、项目是否可信                                                                                                                                                |
+| 停止后仍看到旧输出          | 等待取消终态；若持续出现，记录 session、时间和日志报告问题                                                                                                                                              |
+| 排队气泡一直不消失          | 核对 transcript 是否已有对应用户消息或“未送达”状态；记录 session/run/inputId                                                                                                                            |
+| 子 Agent 进度反复唤醒父模型 | 普通 progress 不应结束 `wait_agent`；记录 actorPath/turnId 和 Runtime 日志                                                                                                                              |
+| 子 Agent 正文混入父回复     | 检查 Agents/Workflow 活动面；主 transcript 只应显示 root 内容                                                                                                                                           |
+| 上下文百分比与 1M 对不上    | 百分比按当前自动压缩阈值计算；弹窗中的模型最大上下文与阈值是两个独立事实                                                                                                                                |
+| 上下文构成为空              | 先完成一次模型请求；只有收到当前 Provider/Model 的根上下文诊断后才显示分类                                                                                                                              |
+| 会话 Token 与上下文不同     | 正常：会话用量累计根/子 Agent 的全部物理调用，上下文窗口只看当前主 Agent 活动输入                                                                                                                       |
+| 历史看起来不完整            | 重开 session；检查是否 compact/rewind；确认 CLI 是否同时改写                                                                                                                                            |
+| 文件存在但无法定位          | 若提示“不在 KodaX 已授权目录”，请打开正确项目或先把文件纳入受支持的项目/Delivery 边界；不要把它当成文件丢失                                                                                             |
+| PowerShell 方括号路径被确认 | `-Path` 的 `[]` 是通配符；精确文件名改用 `-LiteralPath`/`-PSPath`                                                                                                                                       |
+| CLI 自动恢复到了空会话      | 新版会跳过空 ACP 占位；核对实际包 SHA256、版本和是否仍有旧进程                                                                                                                                          |
+| 普通 query 会闪出多个 cmd   | 0.7.77 保留非交互子进程隐藏；若仍出现，请记录 Space/KodaX 版本、进程名和触发操作，按回归问题报告                                                                                                        |
+| MCP 工具不可见              | MCP 面板 Refresh/Reload、server 状态、PATH、`integrations/mcp.json` 来源和 diagnostics                                                                                                                  |
+| 旧 MCP/Extension 配置未生效 | Settings → Runtime 查看 SDK 迁移计划并点击“迁移集成配置”；也可用 CLI dry-run/`--apply` 迁移                                                                                                             |
+| 集成配置校验失败            | 只修复错误点名的 `integrations/*.json`；不要删除整个目录，修复后 reload 或安全重启 Runtime owner                                                                                                        |
+| Daemon 模式无法使用         | 查看 Runtime 诊断并修复后重试；保留原任务身份，尊重其他客户端与所有权保护                                                                                                                               |
+| 关闭按钮行为不符合预期      | Settings → Preferences → Close button behavior；退出仅清理本客户端工作；共享 daemon 可为其他客户端保留，失败时 Space 会恢复界面                                                                         |
+| 完整退出长时间进行中        | Windows 可从托盘重开查看同一条已用时；普通成功退出不弹通知，失败会恢复窗口并显示诊断                                                                                                                    |
+| 启动被 Windows ACL 阻断     | 先按阻断页重启；仍失败时打开诊断目录并提交脱敏日志，不要删锁、手工改 ACL、触发 Setup 或 UAC                                                                                                             |
+| 原生数字角标没有清除        | 打开对应 Session；未读结果会清除，权限/AskUser 必须实际解决或取消；部分 Linux 桌面不支持数字角标                                                                                                        |
+| macOS/Linux 留下 daemon     | 先用 `kodax host stop --timeout-ms 10000 --json`（更早的 CLI 用 `kodax daemon stop`，0.7.97-beta.5 及更早再加 `--profile coder`）；无法确认时保留恢复票据，按完整退出指引处理；不要按缓存 PID/PGID 强杀 |
+| Terminal 找不到命令         | Settings → Preferences → Terminal Shell；确认所选 shell 的登录环境包含该命令                                                                                                                            |
+| Partner 没有浏览器/邮件发送 | 通用浏览器未提供；服务操作需在连接组件中核对支持能力与账号授权                                                                                                                                          |
+| External Agent 不可选       | Reference 注册需 enabled 且 preflight 通过；A2A 还需显式配置及 daemon 能力协商                                                                                                                          |
+| External Agent 任务区报错   | 无历史任务应显示空态；真正读取失败可点“重试”，主 Run 结果不因此变成失败                                                                                                                                 |
+| Quick Ask 不能打开          | 先打开项目；使用 `Mod+K`，不要与命令面板混淆                                                                                                                                                            |
+| 语言切换后仍有英文          | 模型输出、工具日志、文件内容和第三方数据不会被强制翻译                                                                                                                                                  |
+| UI 白屏或状态异常           | 记录版本、打开 DevTools、查看 `~/.kodax/space/logs`，不要直接删除整个 `~/.kodax`                                                                                                                        |
 
 ## 20. 当前限制与诚实边界
 
 - 当前构建默认让 Coder 连接同一数据目录内的共享本地 Host；Partner 同样连接共享 Host，Space 以 lease 提供知识、连接器和交付工具；专家默认方法及排队绑定仍有候选接缝待验收。
-- 右侧 Task Dock 已提供 Learned Skills 管理：查看不可变修订、来源、canary 和诊断；根据记录状态提供 review、trust、reject、disable、rollback 与通知确认。该区域需 Runtime 能力协商通过；旧记录或策略禁写时只读，`SPACE_DISABLE_LEARNING_MUTATIONS=1` 禁用管理写操作。这不等于完整 Memory Episodes/Activity/纠正/清除界面已交付。
+- KodaX 不再自动学习 Skill，Task Dock 不再有 Learned Skills 分区，`/learn` 已移除；之前已批准的学到的 Skill 由 Host 一次性转为用户 Skill。桌面端仍未提供完整 Memory Episodes/Activity/纠正/清除界面。
 - `daemonOrphanExit:1` 只证明当前 daemon host 启用了 orphan idle-exit，不证明异步 host cleanup 失败后一定重试成功；正式包 macOS/Linux process-level 验收和上游 cleanup retry/verification 缺口继续由 Issue 133 跟踪。
 - 当前 sandboxRuntime v11、已打包 helper 与显式 setup/readiness UI 提供受支持命令的隔离；Runtime Shell 在 sandbox 不可用时使用普通权限策略，且不会重放可能已启动的命令。普通权限执行仍取得同一 filesystem-effect fence。其边界未覆盖全部文档 staging、凭据与 native-resource 访问，不能视为整个应用的跨平台 OS 隔离。
 - Partner 已提供插件专家库和需单独授权的连接组件。每项服务的读写能力以组件详情和实际授权为准，目录中的服务尚未全部通过真实账号验收；通用浏览器、远程任务、桌面电脑控制和自动化尚未提供。

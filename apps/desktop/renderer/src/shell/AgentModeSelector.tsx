@@ -15,19 +15,9 @@ interface WorkModeControlProps {
 }
 
 export function AgentModeSelector(props: WorkModeControlProps): JSX.Element {
-  const { t } = useI18n();
   const sessionId = useAppStore((s) => s.currentSessionId);
   const runtimeId = useAppStore((s) => s.runtimeConnection.runtimeId);
   const project = useAppStore((s) => s.currentProjectPath);
-  const provider = useAppStore(
-    (s) => s.sessions.find((session) => session.sessionId === sessionId)?.provider,
-  );
-  if (provider === 'mock')
-    return (
-      <span className="text-xs text-fg-muted" title={t('workMode.mock')}>
-        Mock
-      </span>
-    );
   return (
     <WorkModeSelector
       key={project + ':' + sessionId + ':' + runtimeId}
@@ -83,28 +73,31 @@ function useWorkModeState(sessionId: string | null) {
     sessionId ? s.liveProjectionBySession[sessionId]?.settings?.revision : undefined,
   );
   const connection = useAppStore((s) => s.runtimeConnection.state);
-  const [state, setState] = useState<ChannelOutput<'session.workMode'>>();
+  const [state, setSavedState] = useState<ChannelOutput<'session.workMode'>>();
   const [refresh, setRefresh] = useState(0);
+  // Revisions have no order, so a read started before a saved change must not land after it.
+  const saves = useRef(0);
+  const setState = (saved: ChannelOutput<'session.workMode'>) => {
+    saves.current += 1;
+    setSavedState(saved);
+  };
   useEffect(() => {
     if (!sessionId || !window.kodaxSpace || connection !== 'ready') return;
     let disposed = false;
+    const savesAtRead = saves.current;
     void window.kodaxSpace
       .invoke('session.workMode', { sessionId })
       .then((result) => {
-        if (disposed) return;
-        // A reconcile read can resolve after a newer saved mode; never move backwards.
-        if (result.ok)
-          setState((current) =>
-            current && current.revision > result.data.revision ? current : result.data,
-          );
+        if (disposed || saves.current !== savesAtRead) return;
+        if (result.ok) setSavedState(result.data);
         else {
-          setState(undefined);
+          setSavedState(undefined);
           pushToast(result.error.message, 'warning');
         }
       })
       .catch((error: unknown) => {
         if (!disposed) {
-          setState(undefined);
+          setSavedState(undefined);
           pushToast(String(error), 'warning');
         }
       });
@@ -146,7 +139,6 @@ function useWorkModeControl(sessionId: string | null, props: WorkModeControlProp
           return reply.data;
         }));
       if (!stillSelected() || !current) return;
-      if (!current.supported) throw new Error('Upgrade the Host to choose a work mode.');
       if (current.locked)
         throw new Error('Work mode is fixed. Start a new session to choose another mode.');
       const result = await window.kodaxSpace!.invoke('session.setWorkMode', {
@@ -186,8 +178,8 @@ function WorkModeSelector({
   const project = useAppStore((s) => s.currentProjectPath);
   const defaultWorkMode = useAppStore((s) => s.runtimeDefaults.workMode ?? 'coding');
   const { state, connection, busy, change } = useWorkModeControl(sessionId, props);
-  const unavailable = !project || (!!sessionId && !state?.supported) || connection !== 'ready';
-  if (state?.supported && state.locked) {
+  const unavailable = !project || (!!sessionId && !state) || connection !== 'ready';
+  if (state?.locked) {
     const mode = WORK_MODES.find((mode) => mode.value === state.workMode)!;
     const Icon = mode.icon;
     return (
@@ -211,13 +203,7 @@ function WorkModeSelector({
         value={state?.workMode ?? (sessionId === null ? defaultWorkMode : undefined)}
         disabled={unavailable || active || busy || props.disabled}
         title={
-          !state?.supported && state
-            ? t('workMode.upgrade')
-            : busy
-              ? t('workMode.saving')
-              : active
-                ? t('workMode.wait')
-                : t('workMode.beforeFirstRun')
+          busy ? t('workMode.saving') : active ? t('workMode.wait') : t('workMode.beforeFirstRun')
         }
         onChange={(value) => void change(value)}
       />

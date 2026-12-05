@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { RuntimeStatusSnapshot } from '@kodax-ai/kodax/runtime';
 import type { SessionMeta } from '@kodax-space/space-ipc-schema';
-import { projectRuntimeProfile } from './coder-daemon-projection.js';
+import { projectRuntimeProfile, type HostDocumentSession } from './coder-daemon-projection.js';
 import { useAppStore } from '../../../renderer/src/store/appStore.js';
 import { runtimeSessionNeedsObservation } from '../../../renderer/src/store/runtimeProjectionState.js';
 
@@ -20,27 +19,33 @@ const historical: SessionMeta = {
   lastActivityAt: createdAt,
 };
 
+const docSession = (
+  fields: Partial<HostDocumentSession> & Pick<HostDocumentSession, 'id'>,
+): HostDocumentSession => ({
+  title: 'Session',
+  archived: false,
+  messageCount: 0,
+  createdAt: 0,
+  ...fields,
+});
+
 test('Runtime profile retains SDK message time independently of Session creation', () => {
   const projection = projectRuntimeProfile({
-    status: {
-      runtimeId: 'rt_message_time',
-      mode: 'daemon',
-      profile: 'coder',
-      startedAt: new Date(0).toISOString(),
+    runtimeId: 'rt_message_time',
+    profile: 'coder',
+    document: {
       sessions: [
-        {
+        docSession({
           id: 'derived',
           title: 'Derived',
-          msgCount: 2,
-          createdAt: new Date(2000).toISOString(),
-          lastMessageAt: new Date(100).toISOString(),
-        },
+          messageCount: 2,
+          createdAt: 2000,
+          lastMessageAt: 100,
+        }),
       ],
       runs: [],
-      pendingPermissions: [],
-      workflows: [],
+      interactions: [],
     },
-    userInputs: [],
     cursor: 1,
     projectionRevision: 1,
     changedAt: 1,
@@ -51,33 +56,22 @@ test('Runtime profile retains SDK message time independently of Session creation
 });
 
 test('completed out-of-page activity repairs sidebar recency without activating or loading the Session', () => {
-  const status: RuntimeStatusSnapshot = {
-    runtimeId: 'rt_activity',
-    mode: 'daemon',
-    profile: 'coder',
-    startedAt: '2026-09-28T00:00:00.000Z',
-    sessions: Array.from({ length: 50 }, (_, i) => ({
-      id: `s_recent_${i}`,
-      title: 'Recent',
-      msgCount: 0,
-      createdAt: '2026-09-27T00:00:00.000Z',
-    })),
-    runs: [
-      {
-        runId: 'run_old',
-        sessionId: historical.sessionId,
-        phase: 'completed',
-        provider: 'mock',
-        startedAt: '2026-09-28T08:47:22.716Z',
-        endedAt: '2026-09-28T10:31:08.200Z',
-      },
-    ],
-    pendingPermissions: [],
-    workflows: [],
-  };
+  const recentCreated = Date.parse('2026-09-27T00:00:00.000Z');
   const profile = projectRuntimeProfile({
-    status,
-    userInputs: [],
+    runtimeId: 'rt_activity',
+    profile: 'coder',
+    document: {
+      sessions: Array.from({ length: 50 }, (_, i) =>
+        docSession({
+          id: `s_recent_${i}`,
+          title: 'Recent',
+          createdAt: recentCreated,
+        }),
+      ),
+      runs: [],
+      interactions: [],
+    },
+    extraActivity: new Map([[historical.sessionId, endedAt]]),
     cursor: 1,
     projectionRevision: 1,
     changedAt: 1,
@@ -104,60 +98,26 @@ test('completed out-of-page activity repairs sidebar recency without activating 
   );
 });
 
-test('activity uses the latest valid Run boundary including failure and cancellation, including known Partner', () => {
-  const runs: RuntimeStatusSnapshot['runs'] = [
-    {
-      runId: 'run_1',
-      sessionId: 's_old',
-      phase: 'completed',
-      provider: 'mock',
-      startedAt: new Date(100).toISOString(),
-      endedAt: new Date(300).toISOString(),
-    },
-    {
-      runId: 'run_2',
-      sessionId: 's_old',
-      phase: 'failed',
-      provider: 'mock',
-      startedAt: new Date(400).toISOString(),
-      endedAt: new Date(500).toISOString(),
-    },
-    {
-      runId: 'run_3',
-      sessionId: 's_old',
-      phase: 'cancelled',
-      provider: 'mock',
-      startedAt: new Date(600).toISOString(),
-      endedAt: new Date(700).toISOString(),
-    },
-    {
-      runId: 'run_invalid',
-      sessionId: 's_old',
-      phase: 'completed',
-      provider: 'mock',
-      startedAt: 'invalid',
-      endedAt: 'invalid',
-    },
-    {
-      runId: 'run_partner',
-      sessionId: 's_partner',
-      phase: 'completed',
-      provider: 'mock',
-      startedAt: new Date(900).toISOString(),
-    },
-  ];
+test('activity uses the latest valid Run or message boundary including Partner Sessions', () => {
   const projection = projectRuntimeProfile({
-    status: {
-      runtimeId: 'rt_activity',
-      mode: 'daemon',
-      profile: 'coder',
-      startedAt: new Date(0).toISOString(),
-      sessions: [{ id: 's_partner', title: 'Partner', tag: 'partner', msgCount: 0 }],
-      runs,
-      pendingPermissions: [],
-      workflows: [],
+    runtimeId: 'rt_activity',
+    profile: 'coder',
+    document: {
+      sessions: [
+        docSession({
+          id: 's_partner',
+          title: 'Partner',
+          tag: 'partner',
+          lastRun: { id: 'run_partner', status: 'completed', endedAt: 900 },
+        }),
+      ],
+      runs: [],
+      interactions: [],
     },
-    userInputs: [],
+    extraActivity: new Map([
+      ['s_old', 700],
+      ['s_invalid', -1],
+    ]),
     cursor: 1,
     projectionRevision: 1,
     changedAt: 1,
@@ -174,24 +134,19 @@ test('activity uses the latest valid Run boundary including failure and cancella
 });
 
 test('activity transport stays bounded and keeps the most recent timestamps', () => {
+  const extraActivity = new Map<string, number>();
+  for (let i = 0; i < 1_001; i += 1) {
+    extraActivity.set(`s_${i}`, i + 1);
+  }
   const projection = projectRuntimeProfile({
-    status: {
-      runtimeId: 'rt_activity',
-      mode: 'daemon',
-      profile: 'coder',
-      startedAt: new Date(0).toISOString(),
+    runtimeId: 'rt_activity',
+    profile: 'coder',
+    document: {
       sessions: [],
-      pendingPermissions: [],
-      workflows: [],
-      runs: Array.from({ length: 1_001 }, (_, i) => ({
-        runId: `run_${i}`,
-        sessionId: `s_${i}`,
-        phase: 'completed' as const,
-        provider: 'mock',
-        startedAt: new Date(i + 1).toISOString(),
-      })),
+      runs: [],
+      interactions: [],
     },
-    userInputs: [],
+    extraActivity,
     cursor: 1,
     projectionRevision: 1,
     changedAt: 1,

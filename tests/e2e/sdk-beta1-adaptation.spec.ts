@@ -40,10 +40,10 @@ test('Partner uses its selected expert default in Agent mode and retains shell t
     }, id);
     expect(state.mode).toMatchObject({ ok: true, data: { workMode: 'agent' } });
     expect(state.live.ok).toBe(true);
-    if (state.live.ok) {
-      expect(state.live.data.lastTerminalRun?.effectiveConfig?.agentProfile?.name).toBe('营销文案');
-      expect(state.live.data.lastTerminalRun?.effectiveConfig?.toolScope).toContain('bash');
-    }
+    // The Run used the selected expert: its instructions reached the model.
+    const expertRequest = provider.requests.indexOf('BETA1_DEFAULT_EXPERT');
+    expect(provider.requestInstructions[expertRequest]).toContain('kodax.partner-library@');
+    expect(provider.requestInstructions[expertRequest]).toContain('/writing-mentor revision');
     const history = await readSdkHistory(space, id);
     expect(history.items.filter((item) => item.type === 'user').map((item) => item.text)).toContain(
       'BETA1_DEFAULT_EXPERT',
@@ -334,6 +334,19 @@ test('blocked queued input is visible and taking it back preserves text beyond t
     await composer.fill(original);
     await composer.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
     await expect(space.page.getByTestId('queued-user-message-bubble')).toBeVisible();
+    // Disable the expert only once the Host holds the input in its queue.
+    await expect
+      .poll(() =>
+        space.page.evaluate(() =>
+          (
+            window as unknown as { __queueChanges: PushPayload<'session.liveChanged'>[] }
+          ).__queueChanges.some(
+            (event) =>
+              'queuedInputs' in event.change && (event.change.queuedInputs?.length ?? 0) > 0,
+          ),
+        ),
+      )
+      .toBe(true);
     const disabled = await space.page.evaluate(() =>
       window.kodaxSpace!.invoke('space.extensions.setEnabled', {
         extensionId: 'kodax.partner-library',
@@ -440,8 +453,10 @@ test('Quick Ask continues in Coder with its original Session and answer after Ho
     await space.page.evaluate(() => {
       const probe = window as unknown as { __beta1QuickSessions: string[] };
       probe.__beta1QuickSessions = [];
-      window.kodaxSpace!.on('session.event', (event) => {
-        if (event.kind === 'session_start') probe.__beta1QuickSessions.push(event.sessionId);
+      // The Quick Ask Session is hidden from the list; its Host product view names it.
+      window.kodaxSpace!.on('session.productChanged', (view) => {
+        if (!probe.__beta1QuickSessions.includes(view.sessionId))
+          probe.__beta1QuickSessions.push(view.sessionId);
       });
     });
     await quick.locator('textarea').fill('BETA1_QUICK_PROMOTION');

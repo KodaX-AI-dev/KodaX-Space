@@ -67,11 +67,11 @@ test('KodaX 0.7.77 Kimi catalog exposes public K3 and preserves Kimi Code tiers'
   assert.ok(kimiCode.models?.includes('kimi-for-coding-highspeed'));
 });
 
-test('KodaX alpha.11 MiniMax Coding defaults to M3.1 Flash and retains M3', () => {
+test('KodaX rc.7 MiniMax Coding defaults to M3.1 Flash and includes M4', () => {
   const minimax = getBuiltin('minimax-coding');
   assert.ok(minimax);
   assert.equal(minimax.defaultModel, 'MiniMax-M3.1-Flash');
-  assert.ok(minimax.models?.includes('MiniMax-M3'));
+  assert.ok(minimax.models?.includes('MiniMax-M4'));
 });
 
 test('catalog has fallback data for all 16 anchor providers (disaster recovery)', () => {

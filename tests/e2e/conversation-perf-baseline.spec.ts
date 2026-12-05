@@ -428,20 +428,14 @@ function ipcProbe(page: Page, sessionId: string, surface: 'code' | 'partner') {
   return page.evaluate(
     async ({ sessionId, surface, limit }) => {
       const pages: { ms: number; bytes: number; items: number }[] = [];
-      let previous: { nextCursor?: string; revision?: string; sourceRevision?: string } | undefined;
+      let previous: { nextCursor?: string } | undefined;
       for (let index = 0; index < limit; index++) {
         const started = performance.now();
         const result = await window.kodaxSpace!.invoke('session.history', {
           sessionId,
           requestId: crypto.randomUUID(),
           expectedSurface: surface,
-          ...(previous?.nextCursor
-            ? {
-                cursor: previous.nextCursor,
-                revision: previous.revision,
-                sourceRevision: previous.sourceRevision,
-              }
-            : {}),
+          ...(previous?.nextCursor ? { cursor: previous.nextCursor } : {}),
         });
         const ms = performance.now() - started;
         if (!result.ok || result.data.page?.outcome !== 'ready') break;
@@ -624,12 +618,9 @@ async function jumpToBottom(page: Page, cdp: CDPSession, corpus: PerfCorpusSpec)
   return { jumpMs, rowsBefore, rowsAfter: await mountedRows(page), heapMb: await heapMb(cdp) };
 }
 
+/** The newest saved page is already the transcript; earlier pages load above it. */
 async function browseFromNewest(page: Page, corpus: PerfCorpusSpec) {
   const seq = await lastSeq(page);
-  await page
-    .getByTestId('conversation-stream')
-    .getByRole('button', { name: 'Browse history messages', exact: true })
-    .click();
   await expect
     .poll(() => edgeRowsInclude(page, `PERF_A_${corpus.turns - 1}`, 'last'), {
       timeout: PAGE_WAIT_MS,

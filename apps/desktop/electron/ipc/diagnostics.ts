@@ -153,10 +153,12 @@ export function registerDiagnosticsChannels(deps: DiagnosticsChannelDeps): void 
               },
             ]
           : []),
-        ...(sessionDiagnostics?.run.errors.map((error) => ({
-          code: `runtime-session-${error.code}`,
-          detail: error.message,
-        })) ?? []),
+        ...(Array.isArray(sessionDiagnostics?.run.errors)
+          ? sessionDiagnostics.run.errors.map((error) => ({
+              code: `runtime-session-${error.code}`,
+              detail: error.message,
+            }))
+          : []),
         ...(integrationHealth?.domains.flatMap((domain) =>
           domain.diagnostic
             ? [

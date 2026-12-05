@@ -8,6 +8,7 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 interface Rect {
   x: number;
@@ -55,7 +56,7 @@ async function sendPrompt(page: Page, prompt: string): Promise<void> {
   await expect(stream.getByTestId('user-message-bubble').filter({ hasText: prompt })).toBeVisible({
     timeout: 10_000,
   });
-  await expect(stream.getByText(/Ran 1 command/).first()).toBeVisible({ timeout: 20_000 });
+  await expect(stream.getByText(/CONTRACT_DONE:/).first()).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('activity-spinner-row')).toHaveCount(0, { timeout: 20_000 });
 }
 
@@ -198,7 +199,8 @@ async function expectSelectorInViewport(
 test('Partner layout remains usable without panel overlap across common widths', async () => {
   const testId = `partner-layout-${Date.now()}`;
   const projectDir = await createProject(testId);
-  const space = await launchSpace(testId, { env: { KODAX_SPACE_RUNTIME_HOST: 'legacy' } });
+  const space = await launchSpace(testId);
+  const provider = await useContractProvider(space);
 
   try {
     const { page } = space;
@@ -280,6 +282,7 @@ test('Partner layout remains usable without panel overlap across common widths',
     await expect(page.getByTestId('partner-sources-panel')).toBeVisible();
     await expectUsablePartnerLayout(page);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -289,7 +292,7 @@ test('Partner detail history and width survive a Coder round trip without changi
   test.setTimeout(60_000);
   const testId = `partner-detail-round-trip-${Date.now()}`;
   const projectDir = await createProject(testId);
-  const space = await launchSpace(testId, { env: { KODAX_SPACE_RUNTIME_HOST: 'legacy' } });
+  const space = await launchSpace(testId);
 
   try {
     const { page } = space;
@@ -361,7 +364,8 @@ test('Partner detail history and width survive a Coder round trip without changi
 test('Partner menu and delete dialog stay above layout and inside the viewport', async () => {
   const testId = `partner-overlays-${Date.now()}`;
   const projectDir = await createProject(testId);
-  const space = await launchSpace(testId, { env: { KODAX_SPACE_RUNTIME_HOST: 'legacy' } });
+  const space = await launchSpace(testId);
+  const provider = await useContractProvider(space);
 
   try {
     const { page } = space;
@@ -412,6 +416,7 @@ test('Partner menu and delete dialog stay above layout and inside the viewport',
     await saveScreenshot(page, '07-delete-dialog');
     await expectUsablePartnerLayout(page);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

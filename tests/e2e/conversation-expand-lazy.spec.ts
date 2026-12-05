@@ -2,8 +2,8 @@ import { test, expect } from '@playwright/test';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 interface SessionListEnvelope {
   ok: boolean;
@@ -48,95 +48,65 @@ async function createSession(space: SpaceInstance, prompt: string): Promise<stri
   return sessionId;
 }
 
-async function emitSessionEvents(
-  space: SpaceInstance,
-  events: readonly SessionEvent[],
-): Promise<void> {
-  await space.app.evaluate(({ BrowserWindow }, payloads) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (!win) throw new Error('No BrowserWindow available');
-    for (const payload of payloads) win.webContents.send('session.event', payload);
-  }, events);
+const OLD_SOURCE = Array.from({ length: 140 }, (_, index) => {
+  return `export const oldValue${index} = ${index};`;
+}).join('\n');
+const NEW_SOURCE = Array.from({ length: 140 }, (_, index) => {
+  return `export const newValue${index} = ${index + 1};`;
+}).join('\n');
+const PROMPT = 'seed lazy expansion audit';
+
+/** Six bash/read calls and one heavy edit, so the reply settles into one seven-tool cluster. */
+function lazyExpandPlan() {
+  const tools = Array.from({ length: 6 }, (_, index) =>
+    index % 2 === 0
+      ? { name: 'bash', input: { command: `echo inspect ${index}` } }
+      : {
+          name: 'read',
+          input: { path: index === 5 ? 'src/heavy.ts' : `src/lazy-${index}.ts` },
+        },
+  );
+  return {
+    [PROMPT]: [
+      ...tools,
+      {
+        name: 'edit',
+        input: { path: 'src/heavy.ts', old_string: OLD_SOURCE, new_string: NEW_SOURCE },
+      },
+      { thinking: 'Plan before tools. '.repeat(180), text: 'Expand lazy audit done.' },
+    ],
+  };
 }
 
-function seededExpandEvents(sessionId: string): SessionEvent[] {
-  const before = Array.from({ length: 18 }, (_, index) => {
-    return `Expand lazy filler ${index + 1}. This creates enough scroll room for deterministic layout.`;
-  }).join('\n\n');
-  const oldSource = Array.from({ length: 140 }, (_, index) => {
-    return `export const oldValue${index} = ${index};`;
-  }).join('\n');
-  const newSource = Array.from({ length: 140 }, (_, index) => {
-    return `export const newValue${index} = ${index + 1};`;
-  }).join('\n');
-  const events: SessionEvent[] = [
-    { kind: 'text_delta', sessionId, text: before },
-    { kind: 'thinking_delta', sessionId, text: 'Plan before tools. '.repeat(180) },
-  ];
-
-  for (let index = 0; index < 6; index++) {
-    const toolName = index % 2 === 0 ? 'bash' : 'read';
-    const toolId = `lazy-tool-${index}`;
-    events.push({
-      kind: 'tool_start',
-      sessionId,
-      toolId,
-      toolName,
-      input: { path: `src/lazy-${index}.ts`, command: `inspect ${index}` },
-    });
-    events.push({
-      kind: 'tool_result',
-      sessionId,
-      toolId,
-      toolName,
-      content: Array.from({ length: 36 }, (_, line) => {
-        return `${toolName} output ${index}.${line}: ${'x'.repeat(80)}`;
-      }).join('\n'),
-    });
-  }
-
-  events.push(
-    {
-      kind: 'tool_start',
-      sessionId,
-      toolId: 'lazy-edit-tool',
-      toolName: 'edit',
-      input: { file_path: 'src/heavy.ts', old_string: oldSource, new_string: newSource },
-    },
-    {
-      kind: 'tool_result',
-      sessionId,
-      toolId: 'lazy-edit-tool',
-      toolName: 'edit',
-      content: 'edited src/heavy.ts',
-    },
-    { kind: 'session_complete', sessionId },
-  );
-  return events;
+async function writeLazySources(projectDir: string): Promise<void> {
+  await fs.mkdir(path.join(projectDir, 'src'), { recursive: true });
+  await fs.writeFile(path.join(projectDir, 'src', 'heavy.ts'), `${OLD_SOURCE}\n`);
+  for (const index of [1, 3])
+    await fs.writeFile(
+      path.join(projectDir, 'src', `lazy-${index}.ts`),
+      Array.from(
+        { length: 36 },
+        (_, line) => `// read output ${index}.${line}: ${'x'.repeat(80)}`,
+      ).join('\n'),
+    );
 }
 
 test('conversation expansion lazy-mounts hidden tool details and defers Monaco diff mount', async () => {
-  test.skip(
-    !!process.env.CI && process.platform === 'win32',
-    'mock assistant turn can stall on Windows CI; keep local and Linux coverage',
-  );
-
+  test.setTimeout(90_000);
   const testId = `conversation-expand-lazy-${Date.now()}`;
   const projectDir = await createProject(testId);
+  await writeLazySources(projectDir);
   const space = await launchSpace(testId);
+  const provider = await useContractProvider(space, lazyExpandPlan());
 
   try {
     const { page } = space;
     await page.setViewportSize({ width: 1600, height: 900 });
     await space.seedProject(projectDir);
 
-    const sessionId = await createSession(space, 'seed lazy expansion audit');
-    await emitSessionEvents(space, seededExpandEvents(sessionId));
-    // The heavy injected batch digests over several seconds, and the real prompt's
-    // own reply cluster can render before (or after) ours. Target our cluster by its
-    // tool-name summary (tool names are not localized) instead of DOM position, then
-    // wait until no chip is live so the click lands on the settled grouping — a
-    // mid-digest toggle expands an id that the settle regrouping reassigns.
+    await createSession(space, PROMPT);
+    // Target the cluster by its tool-name summary (tool names are not localized), then wait
+    // until no chip is live so the click lands on the settled grouping.
     const lazyCluster = page
       .getByTestId('process-receipt-tool_cluster')
       .filter({ hasText: 'bash' })
@@ -153,7 +123,15 @@ test('conversation expansion lazy-mounts hidden tool details and defers Monaco d
     await page.getByTestId('tool-call-card').first().getByRole('button').first().click();
     await expect(page.getByTestId('tool-call-card-details')).toHaveCount(2);
 
+    // The settled edit carries an 8 KiB input preview; scrolling it into view reads the full
+    // input through the Host, and only then can the edit renderer build its diff.
+    await page
+      .getByTestId('tool-call-card')
+      .last()
+      .getByTestId('tool-call-card-details')
+      .scrollIntoViewIfNeeded();
     const diffView = page.getByTestId('tool-diff-view').first();
+    await expect(diffView).toBeVisible({ timeout: 10_000 });
     const diffToggle = diffView.getByRole('button').first();
     const immediate = await diffToggle.evaluate(async (button) => {
       if (!(button instanceof HTMLButtonElement)) {
@@ -218,6 +196,7 @@ test('conversation expansion lazy-mounts hidden tool details and defers Monaco d
       { timeout: 3_000 },
     );
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

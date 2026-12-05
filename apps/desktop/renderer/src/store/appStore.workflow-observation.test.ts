@@ -93,7 +93,7 @@ test('an unrelated Host event cannot hide a subsequent failed list refresh', () 
 test('an observation snapshot clears stale state without producing transcript notices', () => {
   const store = useAppStore.getState();
   store.seedWorkflowRuns([run('running')], { stale: true });
-  const notices = useAppStore.getState().eventsBySession;
+  const notices = useAppStore.getState().workflowNoticesBySession;
   store.seedWorkflowRuns([], { observationStatus: 'recovering' });
   assert.equal(useAppStore.getState().workflowListStale, true);
   const beforeSnapshot = useAppStore.getState().workflowObservationRevision;
@@ -102,7 +102,7 @@ test('an observation snapshot clears stale state without producing transcript no
   assert.equal(useAppStore.getState().workflowObservationStatus, 'ready');
   assert.equal(useAppStore.getState().workflowListStale, false);
   assert.equal(useAppStore.getState().workflowRuns['acceptance-workflow']?.status, 'completed');
-  assert.equal(useAppStore.getState().eventsBySession, notices);
+  assert.equal(useAppStore.getState().workflowNoticesBySession, notices);
 });
 
 test('a delayed list cannot resurrect an explicitly deleted workflow', () => {

@@ -19,12 +19,13 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore, type UserImageAttachment } from '../store/appStore.js';
 import { mergeRestoredDraft } from '../store/composerRestore.js';
+import { productTranscriptSnapshot } from '../store/productSessionView.js';
+import { readProductItemText } from '../lib/productItemContent.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { ChipBar } from './ChipBar.js';
 import { ModelEffortSelector } from './ModelEffortSelector.js';
 import { ModeSelector } from './ModeSelector.js';
 import { ContextWindowIndicator } from './ContextWindowIndicator.js';
-import { QueueIndicator } from './QueueIndicator.js';
 import { AttachMenu } from './AttachMenu.js';
 import { PartnerAttachMenu } from './PartnerAttachMenu.js';
 import { AgentPicker } from './AgentPicker.js';
@@ -56,7 +57,6 @@ import { useActivityState } from './ActivitySpinner.js';
 import { ExecutionFactsIndicator } from './ExecutionFactsIndicator.js';
 import { AgentModeSelector, PartnerWorkModeIndicator } from './AgentModeSelector.js';
 // Retired StashNotice; file changes now live in RightSidebar.ChangesSection.
-import { RetryBanner } from './RetryBanner.js';
 import { AskUserDockBar } from '../features/ask-user/AskUserInline.js';
 import { NotificationsSurface } from './NotificationsSurface.js';
 import { ComposerNotice } from './ComposerNotice.js';
@@ -154,6 +154,8 @@ export function rejectedSessionSendText(result: RejectedSessionSend, t: Translat
       return t('bottom.sendRejected.sessionDataChanged');
     case 'session_recovering':
       return t('message.sessionRecovering');
+    case 'session_recovery_stalled':
+      return t('message.sessionRecoveryStalled');
     case 'session_history_unavailable':
       return t('bottom.sendRejected.sessionHistoryUnavailable');
     case 'cancelled_before_admission':
@@ -573,7 +575,6 @@ export function BottomBar(): JSX.Element {
   const promoteQueuedUserMessage = useAppStore((s) => s.promoteQueuedUserMessage);
   const convertUserMessageToQueued = useAppStore((s) => s.convertUserMessageToQueued);
   const appendWorkflowNotice = useAppStore((s) => s.appendWorkflowNotice);
-  const resetSessionMessages = useAppStore((s) => s.resetSessionMessages);
   const upsertSession = useAppStore((s) => s.upsertSession);
   const setCurrentSession = useAppStore((s) => s.setCurrentSession);
   const setPendingSend = useAppStore((s) => s.setPendingSend);
@@ -835,6 +836,10 @@ export function BottomBar(): JSX.Element {
       pendingAgentMode,
       pendingModel,
     });
+    if (provider === null) {
+      setErr(t('modelPicker.noConfiguredProviders'));
+      return null;
+    }
     let expertDraft: PartnerExpertDraftCapture | undefined;
     let connectorDraft: PartnerConnectorDraftCapture | undefined;
     if (currentSurface === 'partner' && partnerExpert) {
@@ -1303,7 +1308,7 @@ export function BottomBar(): JSX.Element {
         );
         return false;
       }
-      const { ok, message, echo, clearStream, unknownCommand, marker } = result.data;
+      const { ok, message, echo, unknownCommand, marker } = result.data;
       if (ok && name.toLowerCase() === 'repointel' && args[0]?.toLowerCase() === 'warm')
         useAppStore
           .getState()
@@ -1323,13 +1328,8 @@ export function BottomBar(): JSX.Element {
       if (echo && message) {
         // F031: show the command and the handler feedback in the conversation stream.
         if (!immediateEcho) appendUserMessage(sessionId, commandEcho);
-        if (!clearStream) {
-          if (optimisticWorkflow) appendWorkflowNotice(sessionId, message);
-          else appendUserMessage(sessionId, message);
-        }
-      }
-      if (clearStream) {
-        resetSessionMessages(sessionId);
+        if (optimisticWorkflow) appendWorkflowNotice(sessionId, message);
+        else appendUserMessage(sessionId, message);
       }
       if (!ok && message) {
         if (optimisticWorkflow) appendWorkflowNotice(sessionId, `[workflow] ${message}`);
@@ -1359,7 +1359,6 @@ export function BottomBar(): JSX.Element {
     appendUserMessage(sessionId, `/${name} ${args.join(' ')}`.trim());
 
     const state = useAppStore.getState();
-    const events = state.eventsBySession[sessionId] ?? [];
 
     if (action === 'new-session') {
       startNewConversation();
@@ -1367,24 +1366,27 @@ export function BottomBar(): JSX.Element {
     }
 
     if (action === 'copy-last') {
-      let lastText = '';
-      for (let i = events.length - 1; i >= 0; i--) {
-        const ev = events[i];
-        if (ev.kind === 'text_delta') lastText = (ev as { text?: string }).text + lastText;
-        else if (ev.kind === 'session_complete' || ev.kind === 'session_error') {
-          continue;
-        } else if (
-          lastText.length > 0 &&
-          (ev.kind === 'tool_result' || ev.kind === 'session_start')
-        ) {
-          break;
-        }
-      }
-      if (lastText.length === 0) {
+      const answer = productTranscriptSnapshot(sessionId)
+        ?.items.filter((item) => item.type === 'assistant' && item.text.length > 0)
+        .at(-1);
+      if (!answer) {
         pushToast(t('bottom.noAssistantMessageToCopy'), 'warning');
         return;
       }
       try {
+        // A long answer is held as a preview; the whole body is read from the Host.
+        const lastText = await readProductItemText(answer, async (cursor) => {
+          const bridge = window.kodaxSpace;
+          if (!bridge) throw new Error(t('conversation.historyRuntimeUnavailable'));
+          const result = await bridge.invoke('session.productItem', {
+            sessionId,
+            itemId: answer.id,
+            part: 'text',
+            ...(cursor !== undefined ? { cursor } : {}),
+          });
+          if (!result.ok) throw new Error(result.error.message);
+          return result.data;
+        });
         await navigator.clipboard.writeText(lastText);
         pushToast(t('bottom.copiedChars', { count: lastText.length }), 'success');
       } catch (err) {
@@ -1399,18 +1401,8 @@ export function BottomBar(): JSX.Element {
     }
 
     if (action === 'show-cost') {
-      let lastIter = 0;
-      let maxIter = 0;
-      for (const ev of events) {
-        if (ev.kind === 'iteration_end' && ev.contextKind !== 'child') {
-          const e = ev as {
-            iter?: number;
-            maxIter?: number;
-          };
-          if (typeof e.iter === 'number') lastIter = e.iter;
-          if (typeof e.maxIter === 'number') maxIter = e.maxIter;
-        }
-      }
+      // Only a Run in progress has a step count.
+      const iteration = state.liveProjectionBySession[sessionId]?.iteration;
       const usage = state.sessionTokenUsageBySession[sessionId];
       const inputTokens = usage?.inputTokens ?? 0;
       const outputTokens = usage?.outputTokens ?? 0;
@@ -1424,7 +1416,7 @@ export function BottomBar(): JSX.Element {
       const totalTokens = inputTokens + outputTokens;
       const lines = [
         `[cost] session: ${sessionId.slice(0, 12)}...`,
-        `  iterations: ${lastIter}/${maxIter || '?'}`,
+        `  iterations: ${iteration ? `${iteration.current}/${iteration.max || '?'}` : 'none in progress'}`,
         `  input tokens${hasCacheBreakdown ? ' (regular)' : ''}: ${regularInputTokens.toLocaleString()}`,
         `  cached input: ${cacheReadTokens?.toLocaleString() ?? 'not reported'}`,
         `  cache writes: ${cacheWriteTokens?.toLocaleString() ?? 'not reported'}`,
@@ -1491,7 +1483,6 @@ export function BottomBar(): JSX.Element {
         appendUserMessage(sessionId, '[repointel] IPC unavailable');
         return;
       }
-      const traces = events.filter((ev) => ev.kind === 'repointel_trace');
       const result = await invokeComposerIpc('repointel.status', {
         sessionId,
         projectRoot: state.currentProjectPath ?? undefined,
@@ -1510,50 +1501,10 @@ export function BottomBar(): JSX.Element {
         `  project exists: ${status.projectExists ? 'yes' : 'no'}`,
         `  git root: ${status.gitRoot ?? '(not detected)'}`,
         `  trace source: ${status.traceSource}`,
-        `  recent session traces: ${traces.length}`,
         `  warm: ${status.warmSupported ? 'supported' : 'unsupported'}`,
         `  warm reason: ${status.warmReason}`,
         '  diagnostics:',
         ...status.diagnostics.map((d) => `    - [${d.status}] ${d.id}: ${d.detail}`),
-      ];
-      appendUserMessage(sessionId, lines.join('\n'));
-      return;
-    }
-
-    if (action === 'show-repointel-trace' || action === 'show-repointel') {
-      const traces: Array<{
-        kind: string;
-        mode?: string;
-        engine?: string;
-        status?: string;
-        latencyMs?: number;
-        cacheHit?: boolean;
-      }> = [];
-      for (let i = events.length - 1; i >= 0 && traces.length < 8; i--) {
-        const ev = events[i];
-        if (ev.kind === 'repointel_trace') {
-          const e = (ev as { event?: (typeof traces)[number] }).event;
-          if (e) traces.unshift(e);
-        }
-      }
-      if (traces.length === 0) {
-        appendUserMessage(
-          sessionId,
-          '[repointel] no traces yet - KodaX repo-intelligence has not emitted any events this session',
-        );
-        return;
-      }
-      const lines = [
-        `[repointel] last ${traces.length} trace(s):`,
-        ...traces.map((t, i) => {
-          const parts = [`${i + 1}. ${t.kind}`];
-          if (t.mode) parts.push(`mode=${t.mode}`);
-          if (t.engine) parts.push(`engine=${t.engine}`);
-          if (t.status) parts.push(`status=${t.status}`);
-          if (typeof t.latencyMs === 'number') parts.push(`${t.latencyMs}ms`);
-          if (t.cacheHit) parts.push('cache=hit');
-          return `  ${parts.join(' | ')}`;
-        }),
       ];
       appendUserMessage(sessionId, lines.join('\n'));
       return;
@@ -1948,7 +1899,7 @@ export function BottomBar(): JSX.Element {
       const forkPointTurnIdx = requestedIdx ?? latestTurnIndex;
       const forkPointMessage = messageForSelectorTurn(userMsgs, forkPointTurnIdx);
       const historyBoundary = forkPointMessage?.historyBoundary;
-      if (session.provider !== 'mock' && historyBoundary === undefined) {
+      if (historyBoundary === undefined) {
         appendUserMessage(
           sessionId,
           '[fork] exact persisted history boundary is not available yet',
@@ -2043,7 +1994,7 @@ export function BottomBar(): JSX.Element {
         userMsgs,
         rewindPastTurnIdx,
       );
-      if (session.provider !== 'mock' && historyBoundary === undefined) {
+      if (historyBoundary === undefined) {
         appendUserMessage(
           sessionId,
           '[rewind] exact persisted history boundary is not available yet',
@@ -2704,8 +2655,6 @@ export function BottomBar(): JSX.Element {
 
       <NotificationsSurface />
 
-      <RetryBanner />
-
       <AskUserDockBar />
 
       {currentSurface === 'partner' && <PartnerCapabilityBar onInsertDraft={insertAtCaret} />}
@@ -2876,9 +2825,6 @@ export function BottomBar(): JSX.Element {
               readOnly={composerReadOnly}
               placeholder={placeholderText}
             />
-            <div className="absolute right-1 bottom-1 pointer-events-auto flex items-center gap-2">
-              <QueueIndicator />
-            </div>
             {slashMode && activeSlash && (
               <SlashCommandPopover
                 query={activeSlash.query}

@@ -46,9 +46,7 @@ export function registerRuntimeStatisticsChannels(): void {
   });
   registerChannel('runtime.extensionHealth', () => runtimeHostAdapter.extensionHealth());
   registerChannel('session.productSnapshot', ({ sessionId }) =>
-    runtimeHostAdapter.selectedHost() === 'runtime'
-      ? runtimeHostAdapter.readSessionProductView(sessionId)
-      : null,
+    runtimeHostAdapter.readSessionProductView(sessionId),
   );
   registerChannel('session.withdrawInput', (input) =>
     runtimeHostAdapter.withdrawProductInput(input),

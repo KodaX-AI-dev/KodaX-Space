@@ -10,24 +10,13 @@ import { useAppStore } from '../store/appStore.js';
 import type { HistoryTurnTarget, SessionMeta } from '@kodax-space/space-ipc-schema';
 import { useToastStore } from '../store/toastStore.js';
 
-function turn(sessionId: string, entryId = 'tail', expectedHead: string | null = entryId) {
-  const target: HistoryTurnTarget = {
-    sessionId,
-    historyBoundary: { entryId, sourceRevision: 'snapshot', kind: 'turn_end' },
-    startBoundary: { entryId: `${entryId}-start`, sourceRevision: 'snapshot' },
-    expectedHead,
-  };
-  return target;
+function turn(sessionId: string, ref = 'tail'): HistoryTurnTarget {
+  return { sessionId, ref: `turnref:${ref}` };
 }
 
-test('an old-window rewind confirms its SDK excerpt and submits the frozen head and global turn', async () => {
+test('an old-window rewind confirms its SDK excerpt and submits the Host TurnRef and global turn', async () => {
   const calls: Array<{ channel: string; input: unknown }> = [];
-  const selector = {
-    kind: 'item' as const,
-    source: 'history' as const,
-    itemId: 'opaque-row',
-    revision: 'page',
-  };
+  const selector = { kind: 'item' as const, itemId: 'opaque-row' };
   const session = { sessionId: 's', surface: 'code', provider: 'live' } as SessionMeta;
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', {
@@ -44,7 +33,7 @@ test('an old-window rewind confirms its SDK excerpt and submits the frozen head 
                   excerpt: 'Question forty-one',
                   turnIndex: 40,
                   hasLaterTurn: true,
-                  turn: turn('s', 'tail', 'seen-head'),
+                  turn: turn('s', 'seen-head'),
                   activeRunId: null,
                 },
               }
@@ -69,7 +58,7 @@ test('an old-window rewind confirms its SDK excerpt and submits the frozen head 
       input: {
         sessionId: 's',
         rewindPastTurnIdx: 40,
-        confirmedTurn: { selector, turn: turn('s', 'tail', 'seen-head'), activeRunId: null },
+        confirmedTurn: { selector, turn: turn('s', 'seen-head'), activeRunId: null },
       },
     });
   } finally {
@@ -137,7 +126,6 @@ test('Coder and Partner Runtime sessions use SDK turns; Mock keeps its scripted 
     ({ sessionId: 's', surface, provider }) as SessionMeta;
   assert.equal(usesProductHistoryActions(session('code', 'live')), true);
   assert.equal(usesProductHistoryActions(session('partner', 'live')), true);
-  assert.equal(usesProductHistoryActions(session('partner', 'mock')), false);
   assert.equal(usesProductHistoryActions(undefined), false);
 });
 
@@ -218,7 +206,7 @@ test('expired SDK turns and incomplete tool turns explain the next action', asyn
         invoke: async (channel: string, input: unknown) => {
           if (channel === 'session.resolveHistoryTurn') return { ok: true, data: resolution };
           forkInputs.push(input);
-          return { ok: true, data: { changed: 'revision_mismatch' } };
+          return { ok: true, data: { changed: 'source_changed' } };
         },
       },
     },

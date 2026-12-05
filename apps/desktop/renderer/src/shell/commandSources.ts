@@ -78,21 +78,6 @@ function actionCommands(ctx: CommandContext): readonly CommandItem[] {
     },
   });
 
-  if (ctx.sessionId) {
-    const sid = ctx.sessionId;
-    items.push({
-      id: 'action:clear-conversation',
-      kind: 'action',
-      label: ctx.t('command.action.clearConversation'),
-      hint: ctx.t('command.action.clearConversationHint'),
-      searchText: 'clear conversation reset view',
-      onPick: () => {
-        ctx.close();
-        store.resetSessionMessages(sid);
-      },
-    });
-  }
-
   return items;
 }
 

@@ -9,26 +9,6 @@ import { SettingsStore } from '../settings/store.js';
 let tmpDir = '';
 let settingsFile = '';
 
-test('retired embedded preference upgrades to the shared Host while preserving unrelated settings', async () => {
-  await fs.writeFile(
-    settingsFile,
-    JSON.stringify({
-      version: 3,
-      defaultWorkspace: tmpDir,
-      languageMode: 'zh-CN',
-      terminalShell: 'auto',
-      coderRuntimeMode: 'embedded',
-      customFutureField: { retained: true },
-    }),
-  );
-  const store = new SettingsStore(settingsFile, tmpDir, 'legacy');
-  assert.equal((await store.load()).coderRuntimeMode, 'daemon');
-  const saved = JSON.parse(await fs.readFile(settingsFile, 'utf8')) as Record<string, unknown>;
-  assert.equal(saved.coderRuntimeMode, 'daemon');
-  assert.deepEqual(saved.customFutureField, { retained: true });
-  await assert.rejects(store.setCoderRuntimeMode('embedded'), /retired|shared Host/i);
-});
-
 beforeEach(async () => {
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-space-settings-'));
   settingsFile = path.join(tmpDir, 'settings.json');
@@ -38,6 +18,21 @@ afterEach(async () => {
   await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 });
 
+test('settings files with the retired coderRuntimeMode key still load unchanged', async () => {
+  const original = JSON.stringify({
+    version: 3,
+    defaultWorkspace: tmpDir,
+    languageMode: 'zh-CN',
+    terminalShell: 'auto',
+    coderRuntimeMode: 'embedded',
+  });
+  await fs.writeFile(settingsFile, original);
+  const loaded = await new SettingsStore(settingsFile, tmpDir).load();
+  assert.equal(loaded.languageMode, 'zh-CN');
+  assert.equal('coderRuntimeMode' in loaded, false);
+  assert.equal(await fs.readFile(settingsFile, 'utf8'), original);
+});
+
 test('a temporary read failure cannot replace persisted settings with defaults', async (t) => {
   const original = JSON.stringify({
     version: 3,
@@ -45,7 +40,6 @@ test('a temporary read failure cannot replace persisted settings with defaults',
     languageMode: 'zh-CN',
     terminalShell: 'auto',
     windowCloseBehavior: 'ask',
-    coderRuntimeMode: 'daemon',
     runtimeDefaults: { reasoningMode: 'high' },
   });
   await fs.writeFile(settingsFile, original);
@@ -83,74 +77,25 @@ test('load backfills languageMode for older settings files', async () => {
   assert.equal(loaded.languageMode, 'system');
   assert.equal(loaded.terminalShell, 'auto');
   assert.equal(loaded.windowCloseBehavior, 'ask');
-  assert.equal(loaded.coderRuntimeMode, 'daemon');
   assert.deepEqual(loaded.runtimeDefaults, {});
 
-  const persisted = JSON.parse(await fs.readFile(settingsFile, 'utf-8')) as {
-    version: number;
-    coderRuntimeMode: string;
-  };
+  const persisted = JSON.parse(await fs.readFile(settingsFile, 'utf-8')) as { version: number };
   assert.equal(persisted.version, 3);
-  assert.equal(persisted.coderRuntimeMode, 'daemon');
-});
-
-test('load migrates an unset legacy environment selection to the shared Host', async () => {
-  await fs.writeFile(
-    settingsFile,
-    JSON.stringify({
-      version: 2,
-      defaultWorkspace: path.join(tmpDir, 'workspace'),
-      languageMode: 'system',
-    }),
-    'utf-8',
-  );
-
-  const loaded = await new SettingsStore(settingsFile, tmpDir, 'legacy').load();
-  assert.equal(loaded.version, 3);
-  assert.equal(loaded.coderRuntimeMode, 'daemon');
-
-  const persisted = JSON.parse(await fs.readFile(settingsFile, 'utf-8')) as {
-    version: number;
-    coderRuntimeMode: string;
-  };
-  assert.equal(persisted.version, 3);
-  assert.equal(persisted.coderRuntimeMode, 'daemon');
-
-  const reloadedWithoutLegacyEnvironment = await new SettingsStore(settingsFile, tmpDir, '').load();
-  assert.equal(reloadedWithoutLegacyEnvironment.coderRuntimeMode, 'daemon');
-});
-
-test('missing settings persist the legacy environment selection exactly once', async () => {
-  const first = await new SettingsStore(settingsFile, tmpDir, 'legacy').load();
-  assert.equal(first.coderRuntimeMode, 'daemon');
-
-  const persisted = JSON.parse(await fs.readFile(settingsFile, 'utf-8')) as {
-    version: number;
-    coderRuntimeMode: string;
-  };
-  assert.equal(persisted.version, 3);
-  assert.equal(persisted.coderRuntimeMode, 'daemon');
-
-  const reloadedWithoutLegacyEnvironment = await new SettingsStore(settingsFile, tmpDir, '').load();
-  assert.equal(reloadedWithoutLegacyEnvironment.coderRuntimeMode, 'daemon');
 });
 
 test('concurrent missing-settings creators converge on the persisted migration winner', async () => {
-  const legacyStore = new SettingsStore(settingsFile, tmpDir, 'legacy');
-  const runtimeStore = new SettingsStore(settingsFile, tmpDir, 'runtime');
-
-  const [legacyResult, runtimeResult] = await Promise.all([
-    legacyStore.load(),
-    runtimeStore.load(),
+  const [first, second] = await Promise.all([
+    new SettingsStore(settingsFile, tmpDir).load(),
+    new SettingsStore(settingsFile, tmpDir).load(),
   ]);
   const persisted = JSON.parse(await fs.readFile(settingsFile, 'utf-8')) as {
     version: number;
-    coderRuntimeMode: string;
+    defaultWorkspace: string;
   };
 
   assert.equal(persisted.version, 3);
-  assert.equal(legacyResult.coderRuntimeMode, persisted.coderRuntimeMode);
-  assert.equal(runtimeResult.coderRuntimeMode, persisted.coderRuntimeMode);
+  assert.equal(first.defaultWorkspace, persisted.defaultWorkspace);
+  assert.equal(second.defaultWorkspace, persisted.defaultWorkspace);
 });
 
 test('concurrent loads on one store share the same initial read and create', async (t) => {
@@ -180,7 +125,7 @@ test('concurrent loads on one store share the same initial read and create', asy
     },
   });
 
-  const store = new SettingsStore(settingsFile, tmpDir, 'legacy');
+  const store = new SettingsStore(settingsFile, tmpDir);
   const firstLoad = store.load();
   await readStarted;
   const secondLoad = store.load();
@@ -190,18 +135,6 @@ test('concurrent loads on one store share the same initial read and create', asy
   releaseRead();
   const [first, second] = await Promise.all([firstLoad, secondLoad]);
   assert.deepEqual(first, second);
-  assert.equal(first.coderRuntimeMode, 'daemon');
-});
-
-test('setCoderRuntimeMode persists the supported shared-Host preference', async () => {
-  const store = new SettingsStore(settingsFile, tmpDir);
-
-  const next = await store.setCoderRuntimeMode('daemon');
-  assert.equal(next.coderRuntimeMode, 'daemon');
-
-  const reloaded = await new SettingsStore(settingsFile, tmpDir, 'runtime').load();
-  assert.equal(reloaded.coderRuntimeMode, 'daemon');
-  assert.equal(reloaded.version, 3);
 });
 
 test('setLanguageMode persists without changing defaultWorkspace', async () => {
@@ -245,11 +178,9 @@ test('setWindowCloseBehavior persists without changing other preferences', async
   assert.equal(next.languageMode, 'zh-CN');
   assert.equal(next.terminalShell, 'pwsh');
   assert.equal(next.windowCloseBehavior, 'quit-completely');
-  assert.equal(next.coderRuntimeMode, 'daemon');
 
   const reloaded = await new SettingsStore(settingsFile, tmpDir).load();
   assert.equal(reloaded.windowCloseBehavior, 'quit-completely');
-  assert.equal(reloaded.coderRuntimeMode, 'daemon');
 });
 
 test('concurrent preference setters merge against the latest committed settings', async () => {
@@ -526,7 +457,6 @@ test('Windows replacement fallback retains a symbolic link at the settings path'
       languageMode: 'system',
       terminalShell: 'auto',
       windowCloseBehavior: 'ask',
-      coderRuntimeMode: 'daemon',
       runtimeDefaults: {},
     }),
     'utf-8',

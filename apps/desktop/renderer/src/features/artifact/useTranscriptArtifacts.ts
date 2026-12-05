@@ -1,20 +1,16 @@
-import { useAppStore } from '../../store/appStore';
-import { type TransientArtifactSnapshot } from './transientArtifact';
+import { useMemo } from 'react';
+import { useProductToolCalls } from '../session/productTools.js';
+import { collectTransientArtifacts, type TransientArtifactSnapshot } from './transientArtifact';
 
-const EMPTY_TRANSCRIPT_ARTIFACTS: readonly TransientArtifactSnapshot[] = [];
+const ARTIFACT_TOOLS: ReadonlySet<string> = new Set(['create_artifact']);
 
 /**
- * Transient (transcript-only) artifacts for a session. Reads the store's derived
- * `transientArtifactsBySession` table, which the appendEvent reducer maintains
- * incrementally on `create_artifact` tool results. Subscribing here (instead of
- * to raw `eventsBySession`) means always-mounted consumers like RightSidebar do
- * NOT re-scan the whole event log on every streamed text_delta — the selected
- * reference only changes when an artifact is actually minted or buffers reset.
+ * Transient (transcript-only) artifacts for a session, minted by its `create_artifact` tool calls.
+ * The list only changes when such a call starts or ends, so streamed text does not rescan it.
  */
 export function useTranscriptArtifacts(
   sessionId: string | null,
 ): readonly TransientArtifactSnapshot[] {
-  return useAppStore((s) =>
-    sessionId ? s.transientArtifactsBySession[sessionId] ?? EMPTY_TRANSCRIPT_ARTIFACTS : EMPTY_TRANSCRIPT_ARTIFACTS,
-  );
+  const calls = useProductToolCalls(sessionId, 'session', ARTIFACT_TOOLS);
+  return useMemo(() => collectTransientArtifacts(calls), [calls]);
 }

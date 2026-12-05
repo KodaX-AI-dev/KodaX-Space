@@ -60,7 +60,7 @@ export function SessionContextMenu({
       return;
     }
     const historyBoundary = messageForSelectorTurn(userMessages ?? [], turnIndex)?.historyBoundary;
-    if (session.provider !== 'mock' && historyBoundary === undefined) {
+    if (historyBoundary === undefined) {
       pushToast(t('session.historyBoundaryUnavailable'), 'warning');
       return;
     }

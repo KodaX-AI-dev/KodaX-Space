@@ -18,7 +18,7 @@ import {
   Wrench,
   type LucideIcon,
 } from 'lucide-react';
-import type { ConversationMessage } from '../composeMessages.js';
+import type { ConversationMessage } from '../conversationMessage.js';
 import { isCancelledNotice } from '../sessionError.js';
 import { isSdkMarkerNotice } from './TimelineMarker.js';
 

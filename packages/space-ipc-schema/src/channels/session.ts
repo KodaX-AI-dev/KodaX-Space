@@ -1,10 +1,8 @@
 // Session lifecycle channels — FEATURE_003.
 //
 // Renderer → main 是 request/response（invoke）：create / send / cancel / list / delete
-// Main → renderer 是 push 流：session.event（discriminated union by kind）
 //
 // Session.send 不直接返回 LLM 输出——它只是 ACK"我已接受并把这条 prompt 排进 session"。
-// 实际 token / tool call / 结果通过 session.event push 实时推。
 
 import { z } from 'zod';
 import { partnerExpertSnapshotSchema, spaceExpertRefSchema } from './partner-expert.js';
@@ -13,12 +11,7 @@ import {
   partnerConnectorSnapshotsSchema,
 } from './partner-connector.js';
 import { partnerKnowledgeScopeSchema } from './partner-knowledge.js';
-import {
-  spaceRuntimeFailureDetailSchema,
-  spaceRuntimeRunFailureKindSchema,
-  spaceRuntimeRunStopReceiptSchema,
-  spaceRuntimeSidecarMessagePayloadSchema,
-} from './runtime.js';
+import { spaceRuntimeRunStopReceiptSchema } from './runtime.js';
 
 // ---- Reasoning effort ----
 // The SDK intentionally exposes provider-specific string efforts. Keep the IPC
@@ -82,16 +75,12 @@ export type Surface = z.infer<typeof surfaceSchema>;
 //
 // 限制 providerId 字符集到合法 token——避免任意字符串混进 ManagedSession.provider 字段
 // （`../../etc/passwd`、`%00injected`、`<script>` 等）。允许：
-//   - 'mock' for the FEATURE_003 mock adapter
 //   - built-ins such as 'anthropic' and 'zhipu-coding'
 //   - Space-generated custom ids such as 'custom_0123456789abcdef'
 //   - SDK config custom names using letters, numbers, dot, underscore, colon, and dash
-const providerIdSchema = z.union([
-  z.literal('mock'),
-  z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/, {
-    message: 'providerId must be a provider token',
-  }),
-]);
+const providerIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/, {
+  message: 'providerId must be a provider token',
+});
 
 // ---- 尺寸上限：防 IPC 通道被超大 payload 拖垮（DoS / 内存炸） ----
 //
@@ -122,7 +111,8 @@ const sessionMetaSchema = z.object({
   partnerConnectors: partnerConnectorSnapshotsSchema.optional(),
   sessionId: z.string().min(1),
   projectRoot: z.string().min(1),
-  provider: providerIdSchema,
+  /** Absent for a saved Session whose provider is unknown and no default is configured. */
+  provider: providerIdSchema.optional(),
   reasoningMode: reasoningModeSchema,
   /** F033 fork child 才有；root session 不带。*/
   parentSessionId: z.string().min(1).optional(),
@@ -305,9 +295,8 @@ export const sessionProductItemSchema = z
     inputId: z.string().max(4096).optional(),
     /** Every input merged into this user message, head (inputId) first; only when merged. */
     inputIds: z.array(z.string().max(4096)).max(500).optional(),
-    outputId: z.string().max(4096).optional(),
+    /** SDK v2 `state`: `draft` is still being written (live), `committed` is settled. */
     outputState: z.enum(['draft', 'committed']).optional(),
-    textRevision: z.number().int().nonnegative().optional(),
     textOffset: z.number().int().nonnegative().optional(),
     totalTextLength: z
       .number()
@@ -317,26 +306,7 @@ export const sessionProductItemSchema = z
       .optional(),
     timestamp: z.number().finite().optional(),
     sourceRunId: z.string().max(4096).optional(),
-    sourceTurnId: z.string().max(4096).optional(),
-    afterInputId: z.string().max(4096).optional(),
     icon: z.string().max(128).optional(),
-    compactText: z.string().max(65536).optional(),
-    taskResult: z
-      .object({
-        type: z.literal('task_result'),
-        source: z.enum(['child_task', 'workflow']),
-        taskId: z.string().optional(),
-        runId: z.string().optional(),
-        title: z.string().optional(),
-        status: z.enum(['completed', 'failed', 'cancelled', 'unknown']),
-        reportFormat: z.literal('markdown'),
-        artifactRefs: z.array(z.string()).optional(),
-      })
-      .strict()
-      .optional(),
-    historyBoundary: z
-      .object({ entryId: z.string().min(1).max(4096), sourceRevision: z.string().min(1).max(4096) })
-      .optional(),
     attachments: z
       .array(
         z.object({
@@ -348,19 +318,8 @@ export const sessionProductItemSchema = z
       .max(32)
       .optional(),
     imageAttachments: z.array(sessionImageAttachmentSchema).max(32).optional(),
-    sidecar: z
-      .object({
-        verdict: z.enum(['revise', 'blocked']).optional(),
-        delivery: z
-          .enum(['synthetic-user-message', 'budget-exhausted', 'terminal-block'])
-          .optional(),
-      })
-      .optional(),
     tool: z
       .object({
-        assistantOutputId: z.string().max(4096).optional(),
-        executionBegan: z.literal(true).optional(),
-        resultRecorded: z.literal(true).optional(),
         callId: z.string().max(4096),
         name: z.string().max(512),
         status: z.enum(['running', 'success', 'error', 'cancelled', 'awaiting_approval']),
@@ -374,7 +333,8 @@ export const sessionProductItemSchema = z
           .nonnegative()
           .max(16 * 1024 * 1024)
           .optional(),
-        outputPath: z.string().max(32768).optional(),
+        /** The full tool output is saved and readable with `part: 'output'`. */
+        outputSaved: z.literal(true).optional(),
         progress: z.string().max(65536).optional(),
         startedAt: z.number().finite().optional(),
         endedAt: z.number().finite().optional(),
@@ -387,6 +347,8 @@ export const sessionProductViewSchema = z
   .object({
     sessionId: z.string().min(1),
     runtimeId: z.string().min(1),
+    /** SDK v2 view epoch. A different epoch replaces the whole transcript (rewind, branch, Host restart). */
+    epoch: z.string().min(1).max(256),
     revision: z.number().int().nonnegative(),
     activity: z
       .object({
@@ -431,6 +393,13 @@ export const sessionProductViewSchema = z
             }),
           ])
           .optional(),
+        /** The root Agent's latest context size; a worker's reading is never carried. */
+        context: z
+          .object({
+            tokenCount: z.number().nonnegative(),
+            tokenSource: z.enum(['api', 'estimate']),
+          })
+          .optional(),
       })
       .optional(),
     items: z.array(sessionProductItemSchema).max(150),
@@ -449,9 +418,9 @@ export type SessionProductItem = z.infer<typeof sessionProductItemSchema>;
 export type SessionProductView = z.infer<typeof sessionProductViewSchema>;
 
 const sessionWorkModeStateSchema = z.object({
-  supported: z.boolean(),
   locked: z.boolean(),
-  revision: z.number().int().nonnegative(),
+  /** The Host's opaque settings revision; it has no order. */
+  revision: z.string().min(1),
   workMode: z.enum(['agent', 'coding', 'script']),
 });
 export const sessionWorkModeChannel = {
@@ -466,7 +435,7 @@ export const sessionSetWorkModeChannel = {
   input: z.object({
     sessionId: z.string().min(1),
     workMode: z.enum(['agent', 'coding', 'script']),
-    expectedRevision: z.number().int().nonnegative(),
+    expectedRevision: z.string().min(1),
   }),
   output: sessionWorkModeStateSchema,
 } as const;
@@ -488,20 +457,20 @@ export const sessionProductItemChannel = {
   input: z.object({
     sessionId: z.string().min(1),
     itemId: z.string().min(1).max(4096),
-    source: z.enum(['view', 'history']),
-    part: z.enum(['text', 'input', 'original']).default('text'),
-    offset: z.number().int().nonnegative().default(0),
+    part: z.enum(['text', 'input', 'output']).default('text'),
+    /** Opaque continuation from the previous chunk of the same item. */
+    cursor: z.string().min(1).max(4096).optional(),
   }),
+  /** null: the item is gone. `changed`: it was rewritten since `cursor`; read it again from the start. */
   output: z
-    .object({
-      id: z.string(),
-      text: z.string().max(16 * 1024 * 1024),
-      offset: z.number().int().nonnegative(),
-      totalLength: z.number().int().nonnegative(),
-      nextOffset: z.number().int().nonnegative().optional(),
-      outputState: z.enum(['draft', 'committed']).optional(),
-      textRevision: z.number().int().nonnegative().optional(),
-    })
+    .union([
+      z.object({
+        text: z.string().max(16 * 1024 * 1024),
+        total: z.number().int().nonnegative(),
+        nextCursor: z.string().min(1).max(4096).optional(),
+      }),
+      z.object({ changed: z.literal(true) }),
+    ])
     .nullable(),
 } as const;
 export const sessionProductSearchChannel = {
@@ -509,13 +478,12 @@ export const sessionProductSearchChannel = {
   direction: 'invoke',
   input: z.object({ sessionId: z.string().min(1), query: z.string().min(1).max(4096) }),
   output: z.object({
-    revision: z.string(),
+    /** `itemId` is a search position for `session.history` `around`, not a transcript item id. */
     hits: z.array(
       z.object({
         itemId: z.string(),
-        entryIndex: z.number().int().nonnegative(),
         role: z.enum(['user', 'assistant']),
-        timestamp: z.string().optional(),
+        at: z.number().optional(),
         snippet: z.string(),
       }),
     ),
@@ -538,6 +506,7 @@ const sessionSendRejectionReasonSchema = z.enum([
   'interrupt_window_closed',
   'session_data_changed',
   'session_recovering',
+  'session_recovery_stalled',
   'session_history_unavailable',
   'cancelled_before_admission',
   'skill_requires_idle',
@@ -604,7 +573,7 @@ export const sessionSendChannel = {
   }),
   output: z.discriminatedUnion('accepted', [
     z.object({
-      // 只是 ACK"已排进 session 队列"——真正结果走 session.event push
+      // 只是 ACK"已排进 session 队列"——真正结果走 Runtime live projection
       accepted: z.literal(true),
       /**
        * When a turn is already running, RealKodaXSession accepts the prompt into
@@ -811,7 +780,6 @@ export const sessionSetReasoningModeChannel = {
 // 切 provider 同样不重启 session——下一条 prompt 走新 provider。Real adapter 接入后
 // 会重新 import provider class 并 swap LLM client。
 // providerId 必须是 token-shaped built-in/custom/SDK-config provider name
-// （或 'mock'，用于 FEATURE_003 兼容）
 //
 // 注意：schema 只验格式；main 端 handler 必须再做"是否实际存在于 catalog/custom" 检查
 // （review F008 C1-sec）。否则 attacker 可让 session 指向永不存在的 custom_ID，
@@ -1075,27 +1043,15 @@ const sessionHistoryItemSchema = z.discriminatedUnion('kind', [
   historyTruncationSchema,
 ]);
 
-const conversationHistoryIssueCodeSchema = z.enum([
-  'active_entry_missing',
-  'compaction_boundary_invalid',
-  'compaction_history_truncated',
-  'compaction_predecessor_ambiguous',
-  'compaction_predecessor_missing',
-  'legacy_overlap_ambiguous',
-  'lineage_path_incomplete',
-  'lineage_unavailable',
-  'logical_identity_conflict',
-  'identity_repair_invalid',
-]);
-
 const conversationHistoryDiagnosticSchema = z.object({
   status: z.enum(['resolved', 'partial', 'ambiguous']),
-  sourceRevision: z.string().min(1).max(256),
+  /** Legacy readers only; SDK v2 history pages have no source revision. */
+  sourceRevision: z.string().min(1).max(256).optional(),
   issues: z
     .array(
       z.object({
-        code: conversationHistoryIssueCodeSchema,
-        occurrenceCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+        code: z.string().min(1).max(128),
+        occurrenceCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
         entryCount: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
       }),
     )
@@ -1114,22 +1070,10 @@ export const sessionHistoryChannel = {
      * Runtime reader without probing the persisted Session body first. Optional for older clients.
      */
     expectedSurface: z.enum(['code', 'partner']).optional(),
-    /** Opaque continuation cursor returned by the preceding ready page. */
-    around: z
-      .union([
-        z.object({ searchItemId: z.string().min(1).max(4096) }),
-        z.object({
-          historyBoundary: z.object({
-            entryId: z.string().min(1).max(4096),
-            sourceRevision: z.string().min(1).max(256),
-          }),
-        }),
-      ])
-      .optional(),
+    /** A page around this item (a transcript item id or a search hit position). Not sent with `cursor`. */
+    around: z.object({ itemId: z.string().min(1).max(4096) }).optional(),
+    /** Opaque `nextCursor` (older) or `newerCursor` (newer) of an earlier ready page. */
     cursor: z.string().min(1).max(4096).optional(),
-    /** Immutable page boundary expected by the renderer when requesting an older page. */
-    revision: z.string().min(1).max(256).optional(),
-    sourceRevision: z.string().min(1).max(256).optional(),
   }),
   output: z.object({
     /** End-to-end ownership fence for the returned history page. */
@@ -1139,9 +1083,6 @@ export const sessionHistoryChannel = {
     items: z.array(sessionHistoryItemSchema).max(2000),
     /** Official SDK presentation; present for shared Coder Host history only. */
     productItems: z.array(sessionProductItemSchema).max(2000).optional(),
-    productOversized: z
-      .array(z.object({ itemId: z.string(), byteLength: z.number().int().nonnegative() }))
-      .optional(),
     /** SDK-owned ordinary-conversation confidence. Missing only on legacy fallback readers. */
     conversation: conversationHistoryDiagnosticSchema.optional(),
     /** Present for Runtime-backed bounded history; legacy readers still return one complete result. */
@@ -1150,18 +1091,15 @@ export const sessionHistoryChannel = {
         z
           .object({
             outcome: z.literal('ready'),
-            revision: z.string().min(1).max(256),
-            sourceRevision: z.string().min(1).max(256),
-            hasMore: z.boolean(),
+            /** Reads the page before this one; absent at the start of the conversation. */
             nextCursor: z.string().min(1).max(4096).optional(),
+            /** Reads the page after this one; absent when this page reaches the newest entry. */
             newerCursor: z.string().min(1).max(4096).optional(),
-            locatedBoundaryId: z.string().min(1).max(4096).optional(),
-            /** The newest page replaces the view; every older cursor page prepends to it. */
-            windowMode: z.enum(['replace', 'prepend']),
-            /** True only when a replacement window omits the newest tail. */
-            hasNewer: z.boolean(),
+            /** The transcript id of the `around` item, when the page contains it. */
+            locatedItemId: z.string().min(1).max(4096).optional(),
           })
           .strict(),
+        /** The cursor expired (`resync_required`): keep what is loaded and read the newest page. */
         z.object({ outcome: z.literal('data_changed') }).strict(),
         z.object({ outcome: z.literal('runtime_unavailable') }).strict(),
       ])
@@ -1220,56 +1158,20 @@ const turnSelectorSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('latest') }),
   z.object({ kind: z.literal('previous') }),
   z.object({ kind: z.literal('index'), index: absoluteTurnIndexSchema }),
-  z.object({
-    kind: z.literal('item'),
-    source: z.enum(['view', 'history']),
-    itemId: z.string().min(1).max(4096),
-    revision: z.string().min(1).max(4096).optional(),
-    inputId: z.string().min(1).max(4096).optional(),
-    outputId: z.string().min(1).max(4096).optional(),
-  }),
+  /** The turn a transcript item belongs to; the item may have slid out of the live window. */
+  z.object({ kind: z.literal('item'), itemId: z.string().min(1).max(4096) }),
 ]);
-/** SDK productHistoryTurnResolution v2 target; Space passes it back unchanged. */
+/** SDK v2 `history.resolveTurn` target; `ref` is the opaque TurnRef Space passes back unchanged. */
 export interface HistoryTurnTarget {
   readonly sessionId: string;
-  readonly historyBoundary: {
-    readonly entryId: string;
-    readonly sourceRevision: string;
-    readonly kind: 'turn_end';
-  };
-  readonly startBoundary: { readonly entryId: string; readonly sourceRevision: string };
-  readonly expectedHead: string | null;
+  readonly ref: string;
 }
-const sdkHistoryBoundaryShape = {
-  entryId: z.string().min(1).max(4096),
-  sourceRevision: z.string().min(1).max(256),
-};
 const historyTurnTargetSchema: z.ZodType<HistoryTurnTarget> = z
-  .object({
-    sessionId: z.string().min(1),
-    historyBoundary: z.object({ ...sdkHistoryBoundaryShape, kind: z.literal('turn_end') }).strict(),
-    startBoundary: z.object(sdkHistoryBoundaryShape).strict(),
-    expectedHead: z.string().min(1).max(4096).nullable(),
-  })
+  .object({ sessionId: z.string().min(1), ref: z.string().min(1).max(4096) })
   .strict();
-const HISTORY_TURN_UNAVAILABLE_REASONS = [
-  'unresolved_history',
-  'no_turns',
-  'no_previous_turn',
-  'turn_not_found',
-  'unproven_source',
-  'item_not_found',
-  'not_canonical',
-  'incomplete_turn',
-] as const;
-/** SDK resync reasons plus Space's own Runtime replacement fence. */
-const HISTORY_TURN_CHANGED_REASONS = [
-  'revision_mismatch',
-  'source_changed',
-  'selection_expired',
-  'head_changed',
-  'runtime_changed',
-] as const;
+/** `source_changed`: the conversation changed since the turn was named (SDK `resync_required`).
+ * `runtime_changed`: Space's own Host replacement fence. */
+const HISTORY_TURN_CHANGED_REASONS = ['source_changed', 'runtime_changed'] as const;
 export const sessionResolveHistoryTurnChannel = {
   name: 'session.resolveHistoryTurn',
   direction: 'invoke',
@@ -1286,7 +1188,8 @@ export const sessionResolveHistoryTurnChannel = {
     z.object({ status: z.literal('stale'), reason: z.enum(HISTORY_TURN_CHANGED_REASONS) }),
     z.object({
       status: z.literal('unavailable'),
-      reason: z.enum(HISTORY_TURN_UNAVAILABLE_REASONS),
+      /** SDK reason, such as `no_turns`, `no_previous_turn` or `item_not_found`. */
+      reason: z.string().min(1).max(128),
     }),
     z.object({ status: z.literal('unsupported') }),
   ]),
@@ -1401,631 +1304,4 @@ export const sessionListRunningChannel = {
 
 export type RunningSessionInfoT = z.infer<typeof runningSessionInfoSchema>;
 
-// ---- Push: session.event ----
-//
-// Discriminated union by `kind`。每条都带 sessionId（同时跑多 session 时 renderer 路由用）。
-// 字段命名贴近 @kodax-ai/coding 的 KodaXEvents，便于 Real adapter 一对一映射（详见 docs/features/v0.1.0.md FEATURE_003）。
-const toolInputSchema = z.record(z.unknown());
-const tokenUsageSchema = z
-  .object({
-    inputTokens: z.number().int().nonnegative().optional(),
-    outputTokens: z.number().int().nonnegative().optional(),
-    cacheReadInputTokens: z.number().int().nonnegative().optional(),
-    cacheWriteInputTokens: z.number().int().nonnegative().optional(),
-  })
-  .optional();
-
-const contextBudgetTokenBreakdownSchema = z.object({
-  systemPrompt: z.number().int().nonnegative().max(10_000_000),
-  toolSchemas: z.number().int().nonnegative().max(10_000_000),
-  skillCatalog: z.number().int().nonnegative().max(10_000_000),
-  mcpCatalog: z.number().int().nonnegative().max(10_000_000),
-  transcript: z.number().int().nonnegative().max(10_000_000),
-  pendingInput: z.number().int().nonnegative().max(10_000_000),
-  recentToolResults: z.number().int().nonnegative().max(10_000_000),
-  reservedResponse: z.number().int().nonnegative().max(10_000_000),
-  total: z.number().int().nonnegative().max(10_000_000),
-});
-
-const sha256HexSchema = z.string().regex(/^[a-f0-9]{64}$/);
-
-// alpha.1 KodaX 0.7.40 全 surface 接通 — todo / managed_task_status / compact_* / retry_after /
-// repointel_trace / session_start / iteration_start / stream_end / thinking_end / tool_input_delta /
-// provider_recovery — payload shape 对照 KodaX packages/coding/src/types.ts KodaXEvents 抽取（subset；
-// 只挑 desktop UI 驱动得到的字段），具体见 apps/desktop/electron/kodax/kodax-sdk-types.d.ts。
-const todoItemSchema = z.object({
-  id: z.string().min(1).max(128),
-  content: z.string().max(2048),
-  // 与 SDK TodoStatus 全量对齐（v0.7.42+ 含 failed/skipped/cancelled 终态）。
-  // 之前只列前 3 档，导致 SDK 发的 failed/cancelled 在 IPC 边界被 Zod 拒绝或被上游误映射成
-  // completed（失败任务显示成 ✓ 完成，误导用户）。
-  status: z.enum(['pending', 'in_progress', 'completed', 'failed', 'skipped', 'cancelled']),
-  activeForm: z.string().max(2048).optional(),
-});
-
-const repointelTraceSchema = z.object({
-  kind: z.string().min(1).max(64),
-  mode: z
-    .enum(['auto', 'off', 'light', 'full', 'oss', 'premium-shared', 'premium-native'])
-    .optional(),
-  engine: z.string().max(64).optional(),
-  bridge: z.string().max(64).optional(),
-  status: z.string().max(64).optional(),
-  latencyMs: z.number().nonnegative().max(600_000).optional(),
-  cacheHit: z.boolean().optional(),
-});
-
-const retryAfterSchema = z.object({
-  provider: z.string().min(1).max(64),
-  waitMs: z.number().int().nonnegative().max(3_600_000),
-  reason: z.enum(['rate-limit', 'overloaded']),
-  source: z.enum([
-    'retry-after-seconds',
-    'retry-after-date',
-    'retry-after-ms',
-    'exponential-backoff',
-  ]),
-  attempt: z.number().int().nonnegative().max(100),
-  maxAttempts: z.number().int().positive().max(100),
-});
-
-const managedLiveEventSchema = z.object({
-  key: z.string().min(1).max(128),
-  kind: z.enum(['progress', 'completed', 'notification', 'warning']),
-  presentation: z.enum(['status', 'assistant', 'thinking']).optional(),
-  phase: z.string().max(64).optional(),
-  workerId: z.string().max(128).optional(),
-  workerTitle: z.string().max(256).optional(),
-  summary: z.string().max(1024),
-  detail: z.string().max(MAX_TEXT_CHUNK).optional(),
-  persistToHistory: z.boolean().optional(),
-});
-
-const agentProfileSummarySchema = z.object({
-  surface: z.string().min(1).max(64).optional(),
-  id: z.string().min(1).max(128).optional(),
-  version: z.string().min(1).max(64).optional(),
-  name: z.string().min(1).max(128).optional(),
-});
-
-const verificationSummarySchema = z.object({
-  summary: z.string().max(1024).optional(),
-  rubricFamily: z.string().max(64).optional(),
-  requiredChecks: z.array(z.string().min(1).max(128)).max(32).optional(),
-});
-
-const managedTaskStatusSchema = z.object({
-  agentMode: agentModeSchema,
-  harnessProfile: z.string().max(64),
-  agentProfile: agentProfileSummarySchema.optional(),
-  activeWorkerId: z.string().max(128).optional(),
-  activeWorkerTitle: z.string().max(256).optional(),
-  childFanoutClass: z.string().max(64).optional(),
-  childFanoutCount: z.number().int().nonnegative().max(100).optional(),
-  currentRound: z.number().int().nonnegative().max(100).optional(),
-  maxRounds: z.number().int().nonnegative().max(100).optional(),
-  phase: z.string().max(64).optional(),
-  note: z.string().max(1024).optional(),
-  detailNote: z.string().max(MAX_TEXT_CHUNK).optional(),
-  events: z.array(managedLiveEventSchema).max(50).optional(),
-  upgradeCeiling: z.string().max(64).optional(),
-  globalWorkBudget: z.number().int().nonnegative().max(1_000_000).optional(),
-  budgetUsage: z.number().int().nonnegative().max(1_000_000).optional(),
-  budgetApprovalRequired: z.boolean().optional(),
-  idleWaiting: z.boolean().optional(),
-  idleWaitingPendingCount: z.number().int().nonnegative().max(100).optional(),
-});
-const todoDriftWarningSchema = z.object({
-  kind: z.literal('work_started_without_claimed_todo'),
-  toolName: z.string().min(1).max(128),
-  toolCallId: z.string().min(1).max(128).optional(),
-  count: z.number().int().nonnegative().max(10_000),
-  pendingCount: z.number().int().nonnegative().max(10_000),
-  openCount: z.number().int().nonnegative().max(10_000),
-  firstPendingTodoId: z.string().min(1).max(128).optional(),
-  firstPendingTodoSubject: z.string().max(2048).optional(),
-});
-
-const runtimeSessionEventOriginSchema = z.object({
-  runtimeId: z.string().min(1).max(128),
-  runId: z.string().min(1).max(128),
-  journalEpoch: z.string().min(1).max(128).optional(),
-  seq: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
-});
-
-const runtimeSessionEventOriginShape = {
-  /**
-   * Runtime provenance is optional for legacy/mock/history events. Daemon-backed live events use
-   * it as the causal barrier against an authoritative cumulative session.liveSnapshot cursor.
-   * Sequence ordering and replay are valid only inside one Session journal epoch.
-   */
-  runtimeEvent: runtimeSessionEventOriginSchema.optional(),
-} as const;
-
-export const sessionEventChannel = {
-  name: 'session.event',
-  direction: 'push',
-  payload: z
-    .discriminatedUnion('kind', [
-      // ---- 流式输出（v0.1.0-alpha.0 已有）----
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('output_segment_started'),
-        sessionId: z.string().min(1),
-        responseId: z.string().min(1).max(256),
-        providerRequestId: z.string().min(1).max(256),
-        mode: z.enum(['replace', 'append']),
-        sentAt: z.number().int().nonnegative().optional(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('text_delta'),
-        sessionId: z.string().min(1),
-        text: z.string().max(MAX_TEXT_CHUNK),
-        providerRequestId: z.string().min(1).max(256).optional(),
-        textStartOffset: z.number().int().nonnegative().optional(),
-        /** Optional producer/store timestamp for the first chunk in one assistant text block. */
-        sentAt: z.number().int().nonnegative().optional(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('thinking_delta'),
-        sessionId: z.string().min(1),
-        text: z.string().max(MAX_TEXT_CHUNK),
-        providerRequestId: z.string().min(1).max(256).optional(),
-        textStartOffset: z.number().int().nonnegative().optional(),
-        /** Optional producer/store timestamp for the first chunk in one assistant thinking block. */
-        sentAt: z.number().int().nonnegative().optional(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('thinking_end'),
-        sessionId: z.string().min(1),
-        // 全量 thinking trace 在大 reasoning session 可能不小，但比 tool_result 小一档。
-        // 256KB = MAX_TEXT_CHUNK，与单条 text/thinking_delta 同级——KodaX 内部 thinking 是
-        // 流式累积的，到 onThinkingEnd 时长度 ≈ 所有 thinking_delta 拼接。512KB 太大易 DoS。
-        thinking: z.string().max(MAX_TEXT_CHUNK),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('tool_start'),
-        sourceItemId: z.string().min(1).max(256).optional(),
-        interrupted: z.boolean().optional(),
-        sessionId: z.string().min(1),
-        toolId: z.string().min(1),
-        toolName: z.string().min(1),
-        input: toolInputSchema.optional(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('tool_input_delta'),
-        sessionId: z.string().min(1),
-        toolId: z.string().min(1).optional(),
-        toolName: z.string().min(1),
-        partialJson: z.string().max(MAX_TEXT_CHUNK),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('tool_progress'),
-        sessionId: z.string().min(1),
-        toolId: z.string().min(1),
-        message: z.string().max(MAX_TEXT_CHUNK),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('tool_result'),
-        sourceItemId: z.string().min(1).max(256).optional(),
-        sessionId: z.string().min(1),
-        toolId: z.string().min(1),
-        toolName: z.string().min(1),
-        content: z.string().max(MAX_TOOL_RESULT),
-      }),
-      z.object({
-        kind: z.literal('stream_end'),
-        sessionId: z.string().min(1),
-      }),
-      // ---- session/iteration lifecycle ----
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('session_start'),
-        sessionId: z.string().min(1),
-        provider: z.string().min(1).max(64),
-        turnId: z.string().min(1).max(128).optional(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('mid_turn_user_prompt'),
-        sessionId: z.string().min(1),
-        queueId: z.string().min(1).max(128).optional(),
-        content: z.string().min(1).max(MAX_PROMPT_BYTES),
-        /** Exact durable user entry reported by KodaX 0.7.81+; absent for legacy deliveries. */
-        entryId: z.string().min(1).max(256).optional(),
-        turnId: z.string().min(1).max(128).optional(),
-        turnUserOrdinal: z.number().int().nonnegative().max(1_000_000).optional(),
-        sentAt: z.number().int().nonnegative().optional(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('queued_user_prompt_started'),
-        sessionId: z.string().min(1),
-        queueId: z.string().min(1).max(128).optional(),
-        queueMode: sessionSendQueueModeSchema,
-        content: z.string().min(1).max(MAX_PROMPT_BYTES),
-        turnId: z.string().min(1).max(128).optional(),
-        turnUserOrdinal: z.number().int().nonnegative().max(1_000_000).optional(),
-      }),
-      z.object({
-        kind: z.literal('queued_user_prompt_failed'),
-        sessionId: z.string().min(1),
-        queueId: z.string().min(1).max(128),
-        queueMode: sessionSendQueueModeSchema,
-        content: z.string().min(1).max(MAX_PROMPT_BYTES),
-        reason: z.enum([
-          'run_completed',
-          'run_failed',
-          'run_cancelled',
-          'run_interrupted',
-          'authorization_unavailable',
-        ]),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('iteration_start'),
-        contextKind: z.enum(['root', 'child']).optional(),
-        sessionId: z.string().min(1),
-        iter: z.number().int().nonnegative(),
-        maxIter: z.number().int().nonnegative(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('iteration_end'),
-        sessionId: z.string().min(1),
-        iter: z.number().int().nonnegative(),
-        maxIter: z.number().int().nonnegative(),
-        tokenCount: z.number().int().nonnegative(),
-        tokenSource: z.enum(['api', 'estimate']).optional(),
-        scope: z.enum(['parent', 'worker']).optional(),
-        usage: tokenUsageSchema,
-        contextId: z.string().min(1).max(512).optional(),
-        contextKind: z.enum(['root', 'child']).optional(),
-        parentContextId: z.string().min(1).max(512).optional(),
-        agentId: z.string().min(1).max(256).optional(),
-        contextRevision: z.number().int().nonnegative().optional(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('session_complete'),
-        sessionId: z.string().min(1),
-        turnId: z.string().min(1).max(128).optional(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('session_error'),
-        sessionId: z.string().min(1),
-        turnId: z.string().min(1).max(128).optional(),
-        /** 用户可读文案 (已经过 wrapSdkError 友好化)。renderer 显示这条。*/
-        error: z.string(),
-        /** Credential-safe KodaX Runtime provider failure classification. */
-        failureKind: spaceRuntimeRunFailureKindSchema.optional(),
-        /** KodaX 0.7.96 bounded, credential-safe Runtime failure diagnostics. */
-        failureDetail: spaceRuntimeFailureDetailSchema.optional(),
-        /** OC-11 wrapSdkError 分类 —— renderer 据此决定 retry / open-settings 按钮。
-         *  optional 保持向后兼容：旧 'cancelled' / guardrail 失败等仍可不带 category。*/
-        category: z
-          .enum([
-            'rate_limit',
-            'auth',
-            'quota',
-            'network',
-            'model_unavailable',
-            'bad_request',
-            'server_error',
-            'cancelled',
-            'unknown',
-          ])
-          .optional(),
-        /** 用户该做的下一步动作；renderer 据此渲染按钮。 */
-        action: z
-          .enum(['retry', 'open_provider_settings', 'check_network', 'change_model'])
-          .optional(),
-        retriable: z.boolean().optional(),
-        /** OC-23 限流重试**到点 epoch 毫秒**（绝对时间戳，**非** delta）。
-         *  Main 端仅在 Runtime 提供合法 terminal endedAt 与 retryAfterMs 时，计算
-         *  endedAt + retryAfterMs；renderer 用 setInterval 算剩余秒数显示 "Retry in 30s"。
-         *  绝对时间戳比 delta 更稳：composeMessages 是 selector，每次 events 变都重跑，
-         *  delta 形式会导致每跑一次就把 retryAvailableAt 推后一格 (review HIGH-2)。
-         *  SDK/Space failureDetail 将 retryAfterMs 限制为 24 小时；若缺少稳定 endedAt，
-         *  Main 端省略该字段，避免倒计时漂移或盲重试。*/
-        retryAvailableAt: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
-      }),
-      // ---- Context budget diagnostics（KodaX RuntimeContextBudgetSnapshot）----
-      // 仅包含 token 数量与类别，不携带 prompt / tool input / tool output 原文。
-      z.object({
-        kind: z.literal('context_budget_snapshot'),
-        sessionId: z.string().min(1),
-        contextId: z.string().min(1).max(512).optional(),
-        contextKind: z.enum(['root', 'child']).optional(),
-        parentContextId: z.string().min(1).max(512).optional(),
-        agentId: z.string().min(1).max(256).optional(),
-        /** Root context revision this budget was calculated from. */
-        contextRevision: z.number().int().nonnegative().optional(),
-        provider: z.string().min(1).max(64).optional(),
-        model: z.string().min(1).max(256).optional(),
-        profile: z.enum(['off', 'report_only', 'balanced', 'small_window', 'aggressive']),
-        contextWindow: z.number().int().positive().max(10_000_000),
-        smallWindow: z.boolean(),
-        pressure: z.enum(['low', 'medium', 'high', 'critical']),
-        tokenBreakdown: contextBudgetTokenBreakdownSchema,
-        usedTokens: z.number().int().nonnegative().max(10_000_000),
-        availableTokens: z.number().int().nonnegative().max(10_000_000),
-        usedRatio: z.number().finite().nonnegative().max(100),
-        toolSchemaRatio: z.number().finite().nonnegative().max(100),
-        createdAt: z.string().datetime(),
-      }),
-      // ---- Provider prompt-cache diagnostics（KodaX 0.7.77）----
-      // Hash-only request identity + Provider-reported usage. No prompt/message text crosses IPC.
-      z.object({
-        kind: z.literal('provider_cache_diagnostic'),
-        sessionId: z.string().min(1),
-        contextId: z.string().min(1).max(512).optional(),
-        contextKind: z.enum(['root', 'child']).optional(),
-        parentContextId: z.string().min(1).max(512).optional(),
-        agentId: z.string().min(1).max(256).optional(),
-        requestId: z.string().min(1).max(128),
-        requestedAt: z.string().datetime(),
-        completedAt: z.string().datetime(),
-        transport: z.enum(['stream', 'complete']).optional(),
-        provider: z.string().min(1).max(128),
-        model: z.string().min(1).max(256),
-        wireModel: z.string().min(1).max(256).optional(),
-        reasoningHash: sha256HexSchema.optional(),
-        maxOutputTokens: z.number().int().nonnegative().max(10_000_000).optional(),
-        kodaxPromptCacheEnabled: z.boolean().optional(),
-        endpoint: z.string().max(2_048).optional(),
-        endpointPathHash: sha256HexSchema.optional(),
-        attempt: z.number().int().positive().max(10_000),
-        systemPromptHash: sha256HexSchema,
-        toolSchemaHash: sha256HexSchema,
-        messagePrefixHash: sha256HexSchema,
-        messagePrefixCount: z.number().int().nonnegative().max(10_000_000),
-        requestMessagesHash: sha256HexSchema,
-        requestEnvelopeHash: sha256HexSchema,
-        ephemeralSuffixHash: sha256HexSchema.optional(),
-        promptCacheAffinityHash: sha256HexSchema.optional(),
-        messageCount: z.number().int().nonnegative().max(10_000_000),
-        toolCount: z.number().int().nonnegative().max(100_000),
-        inputTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-        outputTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
-        cacheReadInputTokens: z
-          .number()
-          .int()
-          .nonnegative()
-          .max(Number.MAX_SAFE_INTEGER)
-          .optional(),
-        cacheWriteInputTokens: z
-          .number()
-          .int()
-          .nonnegative()
-          .max(Number.MAX_SAFE_INTEGER)
-          .optional(),
-      }),
-      // ---- Context compaction（KodaX onCompact* 系列）----
-      z.object({
-        kind: z.literal('compact_start'),
-        sessionId: z.string().min(1),
-        contextId: z.string().min(1).max(512).optional(),
-        contextKind: z.enum(['root', 'child']).optional(),
-        parentContextId: z.string().min(1).max(512).optional(),
-        agentId: z.string().min(1).max(256).optional(),
-        contextRevision: z.number().int().nonnegative().optional(),
-      }),
-      z.object({
-        kind: z.literal('compact_stats'),
-        sessionId: z.string().min(1),
-        tokensBefore: z.number().int().nonnegative().max(10_000_000),
-        tokensAfter: z.number().int().nonnegative().max(10_000_000),
-        contextId: z.string().min(1).max(512).optional(),
-        contextKind: z.enum(['root', 'child']).optional(),
-        parentContextId: z.string().min(1).max(512).optional(),
-        agentId: z.string().min(1).max(256).optional(),
-        contextRevision: z.number().int().nonnegative().optional(),
-        source: z.enum(['manual', 'automatic_threshold', 'physical_capacity']).optional(),
-        committed: z.boolean().optional(),
-        // SDK performance.now() measurements retain fractional milliseconds.
-        elapsedMs: z.number().finite().nonnegative().max(86_400_000).optional(),
-        strategy: z.enum(['full_prefix', 'map_reduce']).optional(),
-        effectiveTriggerTokens: z.number().int().nonnegative().max(10_000_000).optional(),
-        protectedBudgetTokens: z.number().int().nonnegative().max(10_000_000).optional(),
-        fixedInputTokens: z.number().int().nonnegative().max(10_000_000).optional(),
-        eligibleTokens: z.number().int().nonnegative().max(10_000_000).optional(),
-        rawTailTokens: z.number().int().nonnegative().max(10_000_000).optional(),
-        summaryTokens: z.number().int().nonnegative().max(10_000_000).optional(),
-        queryLedgerTokens: z.number().int().nonnegative().max(10_000_000).optional(),
-        /** KodaX 0.7.96-beta.4: physical summary calls (count only; no per-request detail). */
-        summaryRequestCount: z.number().int().positive().max(1_000).optional(),
-        /** Durable history commit duration; excludes summary generation. */
-        commitMs: z.number().finite().nonnegative().max(86_400_000).optional(),
-        beforeRevision: z.number().int().nonnegative().optional(),
-        afterRevision: z.number().int().nonnegative().optional(),
-        reason: z.string().max(2_000).optional(),
-      }),
-      z.object({
-        kind: z.literal('compact_end'),
-        sessionId: z.string().min(1),
-        contextId: z.string().min(1).max(512).optional(),
-        contextKind: z.enum(['root', 'child']).optional(),
-        parentContextId: z.string().min(1).max(512).optional(),
-        agentId: z.string().min(1).max(256).optional(),
-        contextRevision: z.number().int().nonnegative().optional(),
-      }),
-      // ---- Provider retry / recovery ----
-      z.object({
-        kind: z.literal('retry_after'),
-        sessionId: z.string().min(1),
-        payload: retryAfterSchema,
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('provider_recovery'),
-        sessionId: z.string().min(1),
-        turnId: z.string().min(1).max(256).optional(),
-        stage: z.string().max(64),
-        errorClass: z.string().max(64),
-        attempt: z.number().int().nonnegative().max(100),
-        maxAttempts: z.number().int().positive().max(100),
-        delayMs: z.number().int().nonnegative().max(3_600_000),
-        recoveryAction: z.string().max(64),
-        ladderStep: z.number().int().nonnegative().max(10),
-        fallbackUsed: z.boolean(),
-      }),
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        kind: z.literal('reasoning_resolved'),
-        sessionId: z.string().min(1),
-        turnId: z.string().min(1).max(256).optional(),
-        resolution: z.object({
-          provider: z.string().min(1).max(256),
-          model: z.string().max(512),
-          requestedEffort: z.string().min(1).max(64),
-          sentEffort: z.string().min(1).max(64).optional(),
-          verified: z.literal(false),
-          fallbacks: z
-            .array(
-              z.object({
-                effort: z.string().max(64).optional(),
-                reason: z.enum([
-                  'profile',
-                  'unsupported-effort',
-                  'unsupported-parameter',
-                  'cached-rejection',
-                ]),
-              }),
-            )
-            .max(100),
-        }),
-      }),
-      // ---- Repointel (repo intelligence) trace ----
-      z.object({
-        kind: z.literal('repointel_trace'),
-        ...runtimeSessionEventOriginShape,
-        sessionId: z.string().min(1),
-        event: repointelTraceSchema,
-      }),
-      // ---- Plan / Todo (Scout-seeded todo list) ----
-      z.object({
-        kind: z.literal('todo_update'),
-        sessionId: z.string().min(1),
-        items: z.array(todoItemSchema).max(200),
-      }),
-      // ---- SDK sidecar / todo hygiene observability ----
-      z.object({
-        ...runtimeSessionEventOriginShape,
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('sidecar_message'),
-        sessionId: z.string().min(1),
-        sentAt: z.number().int().nonnegative().optional(),
-        message: spaceRuntimeSidecarMessagePayloadSchema,
-      }),
-      // ---- Raw/audit compatibility: fork/rewind branch_summary / compaction lineage ----
-      // Ordinary main chat uses KodaX conversation projection and does not render these rows. This
-      // event remains for audit/details consumers and legacy history fallbacks only.
-      z.object({
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('lineage_notice'),
-        sessionId: z.string().min(1),
-        noticeKind: z.enum(['branch_summary', 'compaction']),
-        text: z.string().max(MAX_TEXT_CHUNK),
-        /** Stable live placeholder identity. A later persisted projection upgrades this row in place. */
-        provisionalId: z.string().min(1).max(512).optional(),
-        /** Renderer identity chosen by the projection that first made this row visible. */
-        displayId: z.string().min(1).max(512).optional(),
-        sentAt: z.number().int().nonnegative().optional(),
-        contextId: z.string().min(1).max(512).optional(),
-        contextRevision: z.number().int().nonnegative().optional(),
-        afterRevision: z.number().int().nonnegative().optional(),
-        source: z.enum(['manual', 'automatic_threshold', 'physical_capacity']).optional(),
-        tokensBefore: z.number().int().nonnegative().max(10_000_000).optional(),
-        tokensAfter: z.number().int().nonnegative().max(10_000_000).optional(),
-      }),
-      z.object({
-        kind: z.literal('history_truncation'),
-        sessionId: z.string().min(1),
-        scope: z.enum(['history', 'turn']),
-        omittedItems: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
-      }),
-      // v0.1.x: workflow 结果/摘要提示条。历史回放由 session.history 的 workflow_notice item
-      // 转成这个 SessionEvent；live workflow.event 也会注入同一事件流，避免 renderer 侧 wall-clock
-      // notice 被排到整段 assistant 回复之后。key/sentAt 仅 live 去重/展示使用。
-      z.object({
-        ...transcriptHistoryIdentityShape,
-        kind: z.literal('workflow_notice'),
-        sessionId: z.string().min(1),
-        text: z.string().max(MAX_TEXT_CHUNK),
-        key: z.string().min(1).max(512).optional(),
-        sentAt: z.number().int().nonnegative().optional(),
-      }),
-      z.object({
-        kind: z.literal('todo_drift_warning'),
-        sessionId: z.string().min(1),
-        warning: todoDriftWarningSchema,
-      }),
-      z.object({
-        kind: z.literal('effective_config'),
-        sessionId: z.string().min(1),
-        config: z.object({
-          agentMode: agentModeSchema,
-          agentProfile: agentProfileSummarySchema.optional(),
-          toolScope: z.array(z.string().min(1).max(128)).max(512),
-          verification: verificationSummarySchema.optional(),
-          verifier: z
-            .object({
-              provider: z.string().min(1).max(64).optional(),
-              model: z.string().min(1).max(128).optional(),
-            })
-            .optional(),
-        }),
-      }),
-      // ---- Managed Task / Subagent status (Tasks popout) ----
-      z.object({
-        kind: z.literal('managed_task_status'),
-        sessionId: z.string().min(1),
-        status: managedTaskStatusSchema,
-      }),
-      // ---- FEATURE_008 legacy work_budget / harness_profile ----
-      //
-      // alpha.0 已经 wire 到 TopBar 上的两个事件。alpha.1 重构后 main 端可以
-      // 从 managed_task_status (budgetUsage/globalWorkBudget/harnessProfile) 派生，
-      // 但 schema 保留两个独立事件 — renderer 现有代码继续工作，不破坏向后兼容。
-      z.object({
-        kind: z.literal('work_budget'),
-        sessionId: z.string().min(1),
-        used: z.number().int().nonnegative().max(1_000_000),
-        cap: z.number().int().positive().max(1_000_000),
-      }),
-      z.object({
-        kind: z.literal('harness_profile'),
-        sessionId: z.string().min(1),
-        profile: z.enum(['H0_DIRECT', 'H1_EXECUTE_EVAL', 'H2_PLAN_EXECUTE_EVAL']),
-        round: z.number().int().positive().max(100).optional(),
-      }),
-    ])
-    .refine(
-      (event) =>
-        event.kind !== 'queued_user_prompt_failed' ||
-        event.queueMode !== 'after-turn' ||
-        event.reason === 'authorization_unavailable',
-      { path: ['queueMode'], message: 'After-turn failure requires unavailable authorization' },
-    ),
-} as const;
-
 export type SessionMeta = z.infer<typeof sessionMetaSchema>;
-export type SessionEvent = z.infer<typeof sessionEventChannel.payload>;
-export type SessionEventKind = SessionEvent['kind'];

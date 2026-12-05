@@ -28,16 +28,9 @@ import {
   type InternalMcpbEntry,
 } from '../mcpb/registry.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
-import { reloadMcpManager } from '../mcp/manager.js';
-import { invalidateSpaceSdkExtensionRuntimes } from '../kodax/sdk-extensions.js';
 
 async function refreshMcpOwner(): Promise<void> {
-  if (runtimeHostAdapter.isRuntimeSelected()) {
-    await runtimeHostAdapter.reloadRuntimeMcp();
-    return;
-  }
-  await reloadMcpManager();
-  await invalidateSpaceSdkExtensionRuntimes();
+  await runtimeHostAdapter.reloadRuntimeMcp();
 }
 
 async function pushChanged(): Promise<void> {

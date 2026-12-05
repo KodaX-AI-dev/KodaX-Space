@@ -4,21 +4,21 @@
 >
 > 2026-11-04 版本基线：Space `0.1.47-alpha.4` / Registry SDK `0.7.97-beta.1`。本轮发布状态、验收与未关闭边界见 [alpha.4 发布记录](../releases/v0.1.47-alpha.4-release-readiness.md)；下方带日期的旧记录保留历史语境。
 
-Partner 是 KodaX Space 中面向知识工作的产品 Surface。它与 Coder 共享 Space/KodaX 底座，但拥有自己的工作区、专家、连接器、成果和安全授权语义。
+Partner 是 KodaX Space 面向非技术用户和办公场景的界面。它与 Coder 使用同一引擎，是一组会话策略预设（专家、提示词、默认 Skill、工具与租约绑定、更保守的默认权限）加一个简化界面，见 [ADR-012](../ADR/ADR-012-partner-is-a-session-policy-preset.md)。它在编码方面比 Coder 轻（界面不暴露编码复杂度，不移除工具），在办公和拓展方面能力更多。
 
-本目录是 Partner 产品线的文档中心，由 Partner 负责人主要维护。Partner 不是独立 Runtime，也不是脱离 Space 的第二个应用；独立的是产品线文档、功能管理和实现责任边界。
+连接器、专家、文档 Skill、记忆笔记、知识库、输出文件、资料与证据、浏览器是 Coder 与 Partner 共用的通用能力，用 Space `F###` 跟踪。本目录记录 Partner 特有的界面、预设与专家内容，`PF###` 只跟踪这部分，由 Partner 负责人主要维护。
 
 ## 文档权威边界
 
-| 问题                              | 权威来源                                                                   |
-| --------------------------------- | -------------------------------------------------------------------------- |
-| Space 整体产品定位与正式发布范围  | [Space PRD](../PRD.md)、[Space Feature List](../FEATURE_LIST.md)           |
-| Space/Coder/Partner 共享架构      | [Space HLD](../HLD.md)、[ADR-007](../ADR/ADR-007-partner-surface-model.md) |
-| Partner 详细产品定义              | [Partner PRD](PRD.md)                                                      |
-| Partner 内部架构                  | [Partner HLD](HLD.md)                                                      |
-| Partner 与 Space/Coder 的融合关系 | [Integration](INTEGRATION.md)                                              |
-| Partner 内部 Feature 与开发状态   | [Partner Feature List](FEATURE_LIST.md)                                    |
-| Partner 开发、Git、测试和上游同步 | [Development](DEVELOPMENT.md)                                              |
+| 问题                              | 权威来源                                                                                |
+| --------------------------------- | --------------------------------------------------------------------------------------- |
+| Space 整体产品定位与正式发布范围  | [Space PRD](../PRD.md)、[Space Feature List](../FEATURE_LIST.md)                        |
+| Space/Coder/Partner 共享架构      | [Space HLD](../HLD.md)、[ADR-012](../ADR/ADR-012-partner-is-a-session-policy-preset.md) |
+| Partner 详细产品定义              | [Partner PRD](PRD.md)                                                                   |
+| Partner 内部架构                  | [Partner HLD](HLD.md)                                                                   |
+| Partner 与 Space/Coder 的融合关系 | [Integration](INTEGRATION.md)                                                           |
+| Partner 内部 Feature 与开发状态   | [Partner Feature List](FEATURE_LIST.md)                                                 |
+| Partner 开发、Git、测试和上游同步 | [Development](DEVELOPMENT.md)                                                           |
 
 边界规则：
 
@@ -34,7 +34,7 @@ Partner 当前包含三条相互配合的主线：
 
 1. **Partner 工作面**：知识工作对话、任务上下文、资料、协作、成果与平台原生交付。
 2. **插件库**：专家与连接器的发现、选择、配置和会话绑定。
-3. **Space 融合**：复用 Space Runtime、Electron 可信宿主、权限、IPC、Skill、Artifact 和共享 Shell，同时保持 Coder 行为稳定。
+3. **Space 融合**：复用 Space Runtime、Electron 可信宿主、权限、IPC、Skill、Artifact 和共享 Shell；通用能力同样对 Coder 开放（F153）。
 
 ## 当前版本与 Feature
 
@@ -108,10 +108,10 @@ Partner 代码不会移动到文档目录；源码继续按 Electron、Renderer�
 
 - [Space PRD：Partner 全场景](../PRD.md#23-partner-全场景--全功能)
 - [Space HLD：Surface 抽象](../HLD.md#94-surface-抽象)
-- [ADR-007：Partner Surface Model](../ADR/ADR-007-partner-surface-model.md)
+- [ADR-012：Partner 是会话策略预设](../ADR/ADR-012-partner-is-a-session-policy-preset.md)（部分替代 [ADR-007](../ADR/ADR-007-partner-surface-model.md)）
 - [v0.1.30 Partner Re-enable Foundation](../features/v0.1.30.md)
 - [F122–F124 Partner Knowledge 实施计划](../features/v0.1.32-partner-knowledge-implementation-plan.md)
-- [F130 Partner Workspace](../features/v0.1.64.md)
+- F130 Partner Workspace：2026-11-29 关闭，由 PF001、PF003、PF012 交付
 
 ## 维护约定
 

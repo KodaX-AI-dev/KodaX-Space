@@ -5,14 +5,10 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import { promisify } from 'node:util';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
-import type { AgentActorTreeSnapshotT, SessionEvent } from '@kodax-space/space-ipc-schema';
+import { useContractProvider } from './sdk-contract-fixture.js';
+import { createLocalSdkProvider, registerFixtureProvider } from './sdk-provider-fixture.js';
 
 const execFileAsync = promisify(execFile);
-
-interface SessionListEnvelope {
-  ok: boolean;
-  data?: { sessions?: Array<{ sessionId: string; projectRoot?: string }> };
-}
 
 async function createGitProject(testId: string): Promise<string> {
   const projectDir = path.join(os.tmpdir(), `kodax-test-${testId}-project`);
@@ -31,9 +27,8 @@ async function createPlainProject(testId: string): Promise<string> {
   return projectDir;
 }
 
-async function launchSeeded(testId: string): Promise<{ space: SpaceInstance; projectDir: string }> {
-  const projectDir = await createGitProject(testId);
-  const space = await launchSpace(testId);
+/** Seed after any fixture provider is registered: the seeded draft Session keeps its provider. */
+async function seedDockProject(space: SpaceInstance, projectDir: string): Promise<void> {
   await space.page.setViewportSize({ width: 1280, height: 760 });
   await space.seedProject(projectDir);
   await space.page.evaluate(() => {
@@ -42,6 +37,12 @@ async function launchSeeded(testId: string): Promise<{ space: SpaceInstance; pro
   });
   await space.page.reload();
   await space.page.waitForLoadState('domcontentloaded');
+}
+
+async function launchSeeded(testId: string): Promise<{ space: SpaceInstance; projectDir: string }> {
+  const projectDir = await createGitProject(testId);
+  const space = await launchSpace(testId);
+  await seedDockProject(space, projectDir);
   return { space, projectDir };
 }
 
@@ -66,85 +67,14 @@ async function openHub(page: Page): Promise<void> {
   await expect(page.getByTestId('environment-hub-popover')).toBeVisible({ timeout: 5_000 });
 }
 
-async function createSession(space: SpaceInstance, prompt: string): Promise<string> {
+async function sendPrompt(space: SpaceInstance, prompt: string): Promise<void> {
   const textarea = space.page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
   await expect(space.page.getByTestId('conversation-stream').getByText(prompt).first()).toBeVisible(
-    {
-      timeout: 10_000,
-    },
+    { timeout: 10_000 },
   );
-
-  const readSessionId = () =>
-    space.page.evaluate(async () => {
-      const bridge = (
-        window as unknown as {
-          kodaxSpace: {
-            invoke: (name: string, input: unknown) => Promise<SessionListEnvelope>;
-          };
-        }
-      ).kodaxSpace;
-      const result = await bridge.invoke('session.list', { surface: 'code' });
-      if (!result.ok) return null;
-      return result.data?.sessions?.[0]?.sessionId ?? null;
-    });
-
-  await expect.poll(readSessionId, { timeout: 20_000 }).not.toBeNull();
-  const sessionId = await readSessionId();
-  if (!sessionId) throw new Error('Session was not created');
-  return sessionId;
-}
-
-async function emitSessionEvent(space: SpaceInstance, event: SessionEvent): Promise<void> {
-  await space.app.evaluate(({ BrowserWindow }, payload) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (!win) throw new Error('No BrowserWindow available');
-    win.webContents.send('session.event', payload);
-  }, event);
-}
-
-async function emitActorSnapshot(
-  space: SpaceInstance,
-  snapshot: AgentActorTreeSnapshotT,
-): Promise<void> {
-  await space.app.evaluate(({ BrowserWindow }, payload) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (!win) throw new Error('No BrowserWindow available');
-    win.webContents.send('agent.actor.changed', payload);
-  }, snapshot);
-}
-
-async function readRuntimeId(page: Page): Promise<string> {
-  const readProfileRuntimeId = () =>
-    page.evaluate(async () => {
-      const bridge = (
-        window as unknown as {
-          kodaxSpace: {
-            invoke: (
-              name: string,
-              input: unknown,
-            ) => Promise<{
-              ok: boolean;
-              data?: { connection?: { runtimeId?: string; state?: string } };
-            }>;
-          };
-        }
-      ).kodaxSpace;
-      const result = await bridge.invoke('runtime.profileSnapshot', undefined);
-      if (!result.ok) return null;
-      return result.data?.connection?.runtimeId ?? null;
-    });
-
-  // The daemon initializes independently from the session-create UI path. In CI,
-  // the first profile projection can still be pending after the session is visible.
-  // Actor telemetry is scoped by runtime ID, so wait for its canonical source rather
-  // than emitting a snapshot that the renderer would correctly discard.
-  await expect.poll(readProfileRuntimeId, { timeout: 20_000 }).not.toBeNull();
-  const runtimeId = await readProfileRuntimeId();
-  if (!runtimeId) throw new Error('Coder Runtime was not ready for Actor telemetry');
-  return runtimeId;
 }
 
 test('Task Dock stays closed on startup even with a stale open preference', async () => {
@@ -258,31 +188,35 @@ test('Environment Hub explains Changes when the project is not a git repository'
   }
 });
 
+const PLAN_PROMPT = 'seed task dock smart focus';
+const PLAN_ITEM = 'Plan should focus the Task Dock';
+
+/** The model writes one in-progress plan item, then its reply is held so the Run stays active. */
+const planPlan = {
+  [PLAN_PROMPT]: [
+    { name: 'todo_create', input: { subject: PLAN_ITEM, activeForm: 'Focusing the Task Dock' } },
+    { name: 'todo_update', input: { id: 'todo_1', status: 'in_progress' } },
+    { text: 'Plan focus done.', delayMs: 60_000 },
+  ],
+};
+
 test('Smart Popout signals focus Task Dock instead of opening a plan popout', async () => {
+  test.setTimeout(60_000);
   const testId = `task-dock-smart-focus-${Date.now()}`;
-  const { space, projectDir } = await launchSeeded(testId);
+  const projectDir = await createGitProject(testId);
+  const space = await launchSpace(testId);
+  const provider = await useContractProvider(space, planPlan);
 
   try {
     const { page } = space;
-    const sessionId = await createSession(space, 'seed task dock smart focus');
-
-    await emitSessionEvent(space, {
-      kind: 'todo_update',
-      sessionId,
-      items: [
-        {
-          id: 'todo-smart-focus',
-          content: 'Plan should focus the Task Dock',
-          status: 'in_progress',
-        },
-      ],
-    });
+    await seedDockProject(space, projectDir);
+    await sendPrompt(space, PLAN_PROMPT);
 
     const summary = page.getByTestId('pinned-task-summary');
     await expect(summary).toBeVisible({ timeout: 5_000 });
-    await expect(summary).toContainText('Plan in progress');
+    // The active root Agent headlines a real Run, so only the plan chip reports the plan.
     const planChip = page.getByTestId('pinned-summary-plan');
-    await expect(planChip).toHaveText(/Plan\s*0\/1/);
+    await expect(planChip).toHaveText(/Plan\s*0\/1/, { timeout: 20_000 });
 
     await expect(page.getByTestId('right-sidebar')).toBeVisible({ timeout: 5_000 });
     await expect(page.locator('[data-task-dock-section="plan"]')).toContainText(
@@ -302,110 +236,37 @@ test('Smart Popout signals focus Task Dock instead of opening a plan popout', as
     );
     await expect(page.getByTestId('popout-plan')).toHaveCount(0);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
 });
 
+// The local SDK fixture's LIVE_CHILD_AGENT scenario: the root spawns `child-probe` and waits,
+// and the child holds at CHILD_TOOL and CHILD_ANSWER, so the actor tree is observed running.
 test('Task Dock presents semantic agent status and opens the full Agents panel', async () => {
+  test.setTimeout(120_000);
   const testId = `task-dock-agents-${Date.now()}`;
-  const { space, projectDir } = await launchSeeded(testId);
+  const projectDir = await createGitProject(testId);
+  const space = await launchSpace(testId);
+  const provider = await createLocalSdkProvider();
 
   try {
     const { page } = space;
-    const sessionId = await createSession(space, 'seed task dock agent status');
-    const runtimeId = await readRuntimeId(page);
-
-    await emitSessionEvent(space, {
-      kind: 'session_start',
-      sessionId,
-      provider: 'mock',
-      turnId: 'turn-root',
-    });
-    await emitSessionEvent(space, {
-      kind: 'tool_result',
-      sessionId,
-      toolId: 'spawn-research',
-      toolName: 'spawn_agent',
-      content: JSON.stringify({ actorPath: '/root/research', turnId: 'turn-research' }),
-    });
-
-    await emitSessionEvent(space, {
-      kind: 'managed_task_status',
-      sessionId,
-      status: {
-        agentMode: 'ama',
-        harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
-        currentRound: 1,
-        maxRounds: 2,
-        globalWorkBudget: 6,
-        budgetUsage: 2,
-        activeWorkerId: 'worker',
-        activeWorkerTitle: 'Worker',
-        events: [
-          {
-            key: 'root-progress',
-            kind: 'progress',
-            workerId: 'worker',
-            workerTitle: 'Worker',
-            phase: 'coordination',
-            summary: 'Coordinating delegated work',
-          },
-        ],
-      },
-    });
-    const runningSnapshot: AgentActorTreeSnapshotT = {
-      runtimeId,
-      sessionId,
-      rootPath: '/root',
-      revision: 10_000,
-      eventCursor: 10_000,
-      activeNonRootTurns: 1,
-      maxConcurrentThreads: 4,
-      actors: [
-        {
-          path: '/root',
-          taskName: 'root',
-          kind: 'native',
-          state: 'running',
-          createdAt: '2026-07-27T00:00:00.000Z',
-          updatedAt: '2026-07-27T00:00:02.000Z',
-          revision: 2,
-        },
-        {
-          path: '/root/research',
-          taskName: 'Research agent',
-          parentPath: '/root',
-          kind: 'native',
-          state: 'running',
-          currentTurnId: 'turn-research',
-          createdAt: '2026-07-27T00:00:01.000Z',
-          updatedAt: '2026-07-27T00:00:02.000Z',
-          revision: 2,
-          latestTurn: {
-            turnId: 'turn-research',
-            state: 'running',
-            summary: 'Reviewing sources',
-            summaryTruncated: false,
-            recentActivity: [
-              {
-                sequence: 10_000,
-                kind: 'tool',
-                summary: 'Confirmed changes should route to Review workspace',
-                createdAt: '2026-07-27T00:00:02.000Z',
-              },
-            ],
-          },
-        },
-      ],
-    };
-    await emitActorSnapshot(space, runningSnapshot);
+    await registerFixtureProvider(page, provider.url, true);
+    await seedDockProject(space, projectDir);
+    await sendPrompt(space, 'LIVE_CHILD_AGENT');
+    await expect
+      .poll(() => provider.requests.some((prompt) => prompt.includes('CHILD_PROBE_WORK')), {
+        timeout: 30_000,
+      })
+      .toBe(true);
 
     const summary = page.getByTestId('pinned-task-summary');
-    await expect(summary).toBeVisible({ timeout: 5_000 });
-    await expect(summary).toContainText('Research agent is working');
+    await expect(summary).toContainText('child-probe is working', { timeout: 20_000 });
     const agentsChip = page.getByTestId('pinned-summary-agents');
-    await expect(agentsChip).toHaveText(/Agents\s*2\s*\/\s*2 running/);
+    // The waiting root is not counted as running; only the child is.
+    await expect(agentsChip).toHaveText(/Agents\s*2\s*\/\s*1 running/, { timeout: 20_000 });
     await agentsChip.click();
 
     await expect(page.getByTestId('right-sidebar')).toBeVisible({ timeout: 5_000 });
@@ -415,58 +276,35 @@ test('Task Dock presents semantic agent status and opens the full Agents panel',
     await expect(agentsSection.getByTestId('task-dock-agent-card')).toHaveCount(2);
     const card = agentsSection
       .getByTestId('task-dock-agent-card')
-      .filter({ hasText: 'Research agent' });
-    await expect(card).toContainText('Research agent', { timeout: 5_000 });
-    await expect(card).toContainText('Running');
-    await expect(card).toContainText('research');
-    await expect(card).toContainText('Confirmed changes should route to Review workspace');
-    await expect(card).toContainText('1 trace events');
+      .filter({ hasText: 'child-probe' });
+    await expect(card).toContainText('Running', { timeout: 5_000 });
+    await expect(card).toContainText('worker');
+    await expect(card).toContainText(/\d+ trace events/);
 
     await agentsSection.getByLabel('Open in full panel').click();
     const fullPanel = page.getByTestId('popout-tasks');
     await expect(fullPanel).toBeVisible({ timeout: 5_000 });
     await expect(fullPanel).toHaveAttribute('data-surface-kind', 'dock_sheet');
-    const fullResearchCard = fullPanel
+    const fullChildCard = fullPanel
       .getByTestId('task-panel-agent-card')
-      .filter({ hasText: 'Research agent' });
-    await expect(fullResearchCard).toContainText('Research agent');
-    await expect(fullResearchCard).toContainText(
-      'Confirmed changes should route to Review workspace',
-    );
+      .filter({ hasText: 'child-probe' });
+    await expect(fullChildCard).toContainText('Running');
 
-    await emitActorSnapshot(space, {
-      ...runningSnapshot,
-      revision: 10_001,
-      eventCursor: 10_001,
-      activeNonRootTurns: 0,
-      actors: [
-        runningSnapshot.actors[0]!,
-        {
-          ...runningSnapshot.actors[1]!,
-          state: 'idle',
-          currentTurnId: undefined,
-          revision: 3,
-          latestTurn: {
-            turnId: 'turn-research',
-            state: 'completed',
-            summary: 'Research complete',
-            summaryTruncated: false,
-            recentActivity: [
-              {
-                sequence: 10_001,
-                kind: 'assistant',
-                summary: 'Research complete',
-                createdAt: '2026-07-27T00:00:03.000Z',
-              },
-            ],
-          },
+    provider.release('CHILD_TOOL');
+    // CHILD_ANSWER is held only once the child's next request arrives; release until it settles.
+    await expect
+      .poll(
+        () => {
+          provider.release('CHILD_ANSWER');
+          return agentsChip.innerText();
         },
-      ],
-    });
-    await expect(agentsChip).toHaveText(/Agents\s*2\s*\/\s*1 running\s*\/\s*1 done/);
+        { timeout: 60_000 },
+      )
+      .toMatch(/done/);
     await expect(card).toContainText('Done');
-    await expect(fullResearchCard).toContainText('Research complete');
+    await expect(fullChildCard).toContainText('Done');
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

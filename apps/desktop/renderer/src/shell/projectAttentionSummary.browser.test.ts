@@ -20,7 +20,10 @@ if(channel==='session.listRunning')return{ok:true,data:{peers:[]}};
 return{ok:false,error:{message:'Unused fixture channel: '+channel}};
 }};
 useAppStore.setState({projects,expandedProjects:{},sessions,currentSessionId:'current',currentProjectPath:'/cur',
-sessionFlags:{done:{unread:true}},eventsBySession:{failed:[{kind:'session_error',sessionId:'failed',error:'boom'}]}});
+sessionFlags:{done:{unread:true}},
+runtimeConnection:{state:'ready',runtimeId:'rt',changedAt:0,stale:false,capabilities:[]},
+liveProjectionBySession:{failed:{sessionId:'failed',projectionRevision:1,cursor:{runtimeId:'rt',seq:1},transcriptRevision:'t',
+lastTerminalRun:{runId:'run',sessionId:'failed',phase:'failed',startedAt:1},queuedRuns:[],activeTools:[],todos:[],queuedInputs:[],interactions:[]}}});
 window.store=useAppStore;
 createRoot(document.getElementById('root')).render(<I18nProvider><div style={{width:280,height:600,display:'flex',flexDirection:'column'}}><LeftSidebar onOpenSettings={()=>{}}/></div></I18nProvider>);
 `;

@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  ensurePartnerKbToolsRegistered,
   makePartnerKbListHandler,
   makePartnerKbMaintenanceHandler,
   makePartnerKbReadHandler,
@@ -15,15 +14,9 @@ import {
   PARTNER_KB_READ_TOOL,
   PARTNER_KB_SEARCH_TOOL,
   PARTNER_KB_WRITE_TOOL,
-  _resetPartnerKbToolRegistrationForTesting,
 } from '../kodax/partner-kb-tools.js';
 import { PartnerKbStore } from '../kodax/partner-kb-store.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-} from '../kodax/partner-tools.js';
 
 function harness() {
   const dir = mkdtempSync(join(tmpdir(), 'partner-kb-tools-'));
@@ -139,38 +132,6 @@ test('Partner KB tools refuse non-Partner contexts', async () => {
     store.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('ensurePartnerKbToolsRegistered registers all tools and policies once', () => {
-  _resetPartnerKbToolRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  const names: string[] = [];
-  const sdk = {
-    registerTool: (def: { name?: string }) => {
-      names.push(String(def.name));
-      return () => {};
-    },
-  };
-  ensurePartnerKbToolsRegistered(sdk);
-  ensurePartnerKbToolsRegistered(sdk);
-  assert.deepEqual(names, [
-    'partner_kb_list_pages',
-    'partner_kb_read_page',
-    'partner_kb_search_pages',
-    'partner_kb_run_maintenance',
-    'partner_kb_write_page',
-  ]);
-  assert.equal(getPartnerSpaceToolPolicy('partner_kb_list_pages')?.sideEffect, 'readonly');
-  assert.equal(
-    getPartnerSpaceToolPolicy('partner_kb_run_maintenance')?.sideEffect,
-    'mutates-state',
-  );
-  assert.equal(getPartnerSpaceToolPolicy('partner_kb_write_page')?.sideEffect, 'mutates-state');
-  assert.equal(
-    isPartnerToolAllowed('partner_kb_write_page', 'subagent', { sideEffect: 'mutates-state' }),
-    true,
-  );
-  _clearPartnerSpaceToolPoliciesForTesting();
 });
 
 test('Partner KB tool definitions declare expected side effects', () => {

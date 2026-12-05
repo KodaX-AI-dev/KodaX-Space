@@ -16,12 +16,14 @@ import {
   readSdkProductView,
 } from './sdk-provider-fixture.js';
 import { readProductItemText } from '../../apps/desktop/renderer/src/lib/productItemContent.js';
+import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
 
 test.setTimeout(150_000);
 
-test('multiple long task reports preserve order full bodies and unknown status through Space and Host restart', async () => {
+test('multiple long task reports preserve order and full bodies through Space and Host restart', async () => {
   const sessionId = 'long-task-reports';
-  const bodies = ['failed', 'cancelled', 'completed', 'unknown'].map(
+  const statuses = ['failed', 'cancelled', 'completed', 'unknown'];
+  const bodies = statuses.map(
     (status) => `# ${status} report\n\n\`&quot;\`\n\n${'图文🙂'.repeat(30_000)}\n\nEND_${status}`,
   );
   const metadata = (['failed', 'cancelled', 'completed'] as const).map((status, index) => ({
@@ -64,6 +66,23 @@ test('multiple long task reports preserve order full bodies and unknown status t
       });
     },
   );
+  const readReports = async (items: readonly SessionProductItem[]) => {
+    const reports: string[] = [];
+    for (const item of items) {
+      if (item.type === 'user') continue;
+      const full = await readProductItemText(item, async (cursor) => {
+        const result = await space.page.evaluate(
+          (input) => window.kodaxSpace!.invoke('session.productItem', input),
+          { sessionId, itemId: item.id, part: 'text' as const, ...(cursor ? { cursor } : {}) },
+        );
+        if (!result.ok) throw new Error(result.error.message);
+        return result.data;
+      });
+      if (/^# \w+ report/.test(full)) reports.push(full);
+    }
+    return reports;
+  };
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
   try {
     for (let restart = 0; restart < 2; restart++) {
       if (restart) await restartIsolatedHost(space);
@@ -74,60 +93,20 @@ test('multiple long task reports preserve order full bodies and unknown status t
       const reports = space.page
         .getByTestId('conversation-stream')
         .getByTestId('system-notice')
-        .filter({ hasText: 'Task report' });
+        .filter({ hasText: /# \w+ report/ });
       // The SDK items below carry all four reports; the transcript mounts the ones near the reader.
       await expect(reports.last()).toBeVisible({ timeout: 30_000 });
       const view = await readSdkProductView(space, sessionId);
       const history = await readSdkHistoryPage(space, sessionId);
-      for (const [source, items] of [
-        ['view', view.items],
-        ['history', history.productItems ?? []],
-      ] as const) {
-        const tasks = items.filter((item) => item.taskResult);
-        expect(tasks.map((item) => item.taskResult?.status)).toEqual([
-          'failed',
-          'cancelled',
-          'completed',
-          'unknown',
-        ]);
-        expect(tasks[3].taskResult?.taskId).toBeUndefined();
-        expect(new Set(tasks.map((item) => item.id)).size).toBe(4);
-        expect(tasks.slice(0, 3).map((item) => item.taskResult?.taskId)).toEqual(
-          metadata.map((item) => item.taskId),
-        );
-        for (const [index, task] of tasks.entries()) {
-          const full = await readProductItemText(
-            task,
-            async (offset) => {
-              const result = await space.page.evaluate(
-                (input) => window.kodaxSpace!.invoke('session.productItem', input),
-                { sessionId, itemId: task.id, source, offset },
-              );
-              if (!result.ok) throw new Error(result.error.message);
-              return result.data;
-            },
-            'text',
-            source,
-          );
-          expect(createHash('sha256').update(full).digest('hex')).toBe(
-            createHash('sha256').update(bodies[index]).digest('hex'),
-          );
-        }
+      // Each report is its own Host item, in saved order, with its whole body readable.
+      for (const items of [view.items, history.productItems ?? []]) {
+        expect((await readReports(items)).map(digest)).toEqual(bodies.map(digest));
       }
-      // A preview body is read once it is in view, and a report keeps its disclosure across the
-      // Host restart, so each report is scrolled to rather than revealed by its summary click.
       // Rows far from the reader are not mounted: the first report mounts from the top, each
       // later one once the reader reaches the end of the one before it.
       let previous: Locator | undefined;
-      for (const [status, label] of [
-        ['failed', 'Failed'],
-        ['cancelled', 'Cancelled'],
-        ['completed', 'Completed'],
-        ['unknown', 'Status unknown'],
-      ]) {
-        const report = reports.filter({
-          has: space.page.locator('summary', { hasText: `Task report · ${label}` }),
-        });
+      for (const status of statuses) {
+        const report = reports.filter({ hasText: `# ${status} report` });
         if ((await report.count()) === 0) {
           await (previous ?? space.page.getByTestId('conversation-scroll-container')).evaluate(
             (element, top) => {
@@ -139,10 +118,13 @@ test('multiple long task reports preserve order full bodies and unknown status t
         }
         await report.scrollIntoViewIfNeeded();
         previous = report;
-        if ((await report.locator('details').getAttribute('open')) === null)
-          await report.locator('summary').click();
-        await expect(report).toContainText(`END_${status}`, { timeout: 30_000 });
-        await expect(report.locator('code')).toHaveText('&quot;');
+        // The Host restart replaces the transcript, so the row may remount under the click.
+        await expect(async () => {
+          if ((await report.locator('details').getAttribute('open')) === null)
+            await report.locator('summary').click({ timeout: 2_000 });
+          await expect(report).toContainText(`END_${status}`, { timeout: 2_000 });
+        }).toPass({ timeout: 30_000 });
+        await expect(report).toContainText('`&quot;`');
         await expect(report).toHaveAttribute('data-notice-variant', 'info');
       }
       await expect(space.page.getByText(/Minified React error/)).toHaveCount(0);
@@ -455,26 +437,19 @@ test('MCP generates a retained original that Space reads after a real Host resta
     const readOriginal = async () => {
       const history = await readSdkHistoryPage(space, sessionId);
       const tool = history.productItems?.find((item) => item.tool?.name === 'mcp_call');
-      expect(tool?.tool?.outputPath).toBeTruthy();
+      expect(tool?.tool?.outputSaved).toBe(true);
       if (!tool) throw new Error('Missing MCP result');
       return readProductItemText(
         tool,
-        async (offset) => {
+        async (cursor) => {
           const reply = await space.page.evaluate(
             (input) => window.kodaxSpace!.invoke('session.productItem', input),
-            {
-              sessionId,
-              itemId: tool.id,
-              source: 'history' as const,
-              part: 'original' as const,
-              offset,
-            },
+            { sessionId, itemId: tool.id, part: 'output' as const, ...(cursor ? { cursor } : {}) },
           );
           if (!reply.ok) throw new Error(reply.error.message);
           return reply.data;
         },
-        'original',
-        'history',
+        'output',
       );
     };
     const before = await readOriginal();

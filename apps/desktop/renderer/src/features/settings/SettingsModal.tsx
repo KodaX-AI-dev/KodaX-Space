@@ -33,7 +33,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Server,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
@@ -1143,21 +1142,6 @@ function WindowCloseBehaviorSection(): JSX.Element {
 
 type SkillInstallBusy = 'user-directory' | 'user-archive' | 'project-directory' | 'project-archive';
 
-function RuntimeHostSection(): JSX.Element {
-  const { t } = useI18n();
-  return (
-    <SettingsSection
-      title={t('settings.coderRuntimeMode.title')}
-      description={t('settings.coderRuntimeMode.description')}
-      icon={Server}
-    >
-      <p className="text-xs text-fg-secondary">
-        {t('settings.coderRuntimeMode.daemonDescription')}
-      </p>
-    </SettingsSection>
-  );
-}
-
 function SettingsError({
   message,
 }: {
@@ -1776,7 +1760,6 @@ function RuntimePanels({
             <summary id="settings-config-details-summary">
               {t('settings.nav.technicalDetails')}
             </summary>
-            <RuntimeHostSection />
             <SettingsSection
               title={t('settings.configApplication.title')}
               description={t('settings.configApplication.description')}
@@ -2123,8 +2106,11 @@ function ExternalAgentsSection({
     setError(null);
     const [statusResult, registrationResult, dispatchableResult] = await Promise.all([
       window.kodaxSpace.invoke('agent.external.status', {}),
-      window.kodaxSpace.invoke('agent.external.registration.list', {}),
+      window.kodaxSpace.invoke('agent.external.registration.list', {
+        ...(currentSessionId ? { sessionId: currentSessionId } : {}),
+      }),
       window.kodaxSpace.invoke('agent.external.dispatchable.list', {
+        ...(currentSessionId ? { sessionId: currentSessionId } : {}),
         ...(projectRoot ? { projectRoot } : {}),
         readOnly: true,
       }),
@@ -2142,7 +2128,7 @@ function ExternalAgentsSection({
     setRegistrations(registrationResult.data.registrations);
     setDispatchable(dispatchableResult.ok ? dispatchableResult.data.agents : []);
     setPreflightByAgent({});
-  }, [projectRoot]);
+  }, [currentSessionId, projectRoot]);
 
   useEffect(() => {
     void refreshExternalAgents();
@@ -2252,6 +2238,7 @@ function ExternalAgentsSection({
     setBusyAction(`preflight:${registration.agentId}`);
     const result = await window.kodaxSpace.invoke('agent.external.preflight', {
       agentId: registration.agentId,
+      ...(currentSessionId ? { sessionId: currentSessionId } : {}),
       ...(projectRoot ? { projectRoot } : {}),
       readOnly: true,
       expectedConfigurationRevision: registration.configurationRevision,
@@ -2385,6 +2372,14 @@ function ExternalAgentsSection({
                         </span>
                       )}
                     </div>
+                    {live && live.dispatchability.reasons.length > 0 && (
+                      <div
+                        className="mt-1 text-[11px] leading-4 text-warning"
+                        data-testid="external-agent-dispatch-reasons"
+                      >
+                        {live.dispatchability.reasons.join('; ')}
+                      </div>
+                    )}
                     {registration.description && (
                       <p className="mt-1 text-[11px] leading-4 text-fg-secondary">
                         {registration.description}

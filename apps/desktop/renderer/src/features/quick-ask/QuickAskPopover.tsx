@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { ArrowRight, Send, X, Zap } from 'lucide-react';
-import type { SessionEvent, SessionMeta } from '@kodax-space/space-ipc-schema';
+import type { SessionMeta, SessionProductView } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../../store/appStore.js';
 import { resolveSessionCreateInputs } from '../../shell/createSession.js';
 import { Markdown } from '../session/messages/Markdown.js';
@@ -16,7 +16,7 @@ type AskState =
       prompt: string;
       reply: string;
       session: SessionMeta;
-      events: readonly SessionEvent[];
+      view?: SessionProductView;
     }
   | {
       kind: 'done';
@@ -24,7 +24,6 @@ type AskState =
       prompt: string;
       reply: string;
       session: SessionMeta;
-      events: readonly SessionEvent[];
     }
   | { kind: 'error'; message: string; sessionId?: string };
 
@@ -177,6 +176,10 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
       pendingAgentMode,
       pendingModel,
     });
+    if (resolved.provider === null) {
+      setActiveState({ kind: 'error', message: t('modelPicker.noConfiguredProviders') });
+      return;
+    }
 
     const createResult = await window.kodaxSpace.invoke('session.create', {
       projectRoot: currentProjectPath,
@@ -214,13 +217,13 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
       lastActivityAt: createResult.data.createdAt,
     };
 
-    const capturedEvents: SessionEvent[] = [];
-    const unsubscribe = window.kodaxSpace.on('session.event', (event) => {
-      if (event.sessionId === sessionId) capturedEvents.push(event);
+    let view: SessionProductView | undefined;
+    const unsubscribe = window.kodaxSpace.on('session.productChanged', (next) => {
+      if (next.sessionId === sessionId) view = next;
     });
+    const endedBefore = endedRunOf(sessionId)?.runId;
 
-    let reply = '';
-    setActiveState({ kind: 'streaming', sessionId, prompt: trimmed, reply, session, events: [] });
+    setActiveState({ kind: 'streaming', sessionId, prompt: trimmed, reply: '', session });
 
     const sendResult = await window.kodaxSpace.invoke('session.send', {
       sessionId,
@@ -250,30 +253,31 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
     try {
       while (isActiveRun()) {
         await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
-        reply = '';
-        let terminal: 'complete' | 'error' | null = null;
-        let errorMessage = '';
-
-        for (const event of capturedEvents) {
-          if (event.kind === 'text_delta') reply += event.text;
-          else if (event.kind === 'session_complete') terminal = 'complete';
-          else if (event.kind === 'session_error') {
-            terminal = 'error';
-            errorMessage = event.error;
+        const reply = view ? replyOf(view) : '';
+        const ended = endedRunOf(sessionId);
+        if (ended && ended.runId !== endedBefore) {
+          if (ended.phase !== 'completed') {
+            setActiveState({
+              kind: 'error',
+              sessionId,
+              message: ended.terminalReason ?? t('quickAsk.sendFailed'),
+            });
+            return;
+          }
+          // The Host commits the answer in the frame that ends the Run; wait for that frame.
+          if (view && !view.items.some((item) => item.outputState === 'draft')) {
+            setActiveState({ kind: 'done', sessionId, prompt: trimmed, reply, session });
+            return;
           }
         }
-
-        const events = capturedEvents.slice();
-        setActiveState({ kind: 'streaming', sessionId, prompt: trimmed, reply, session, events });
-
-        if (terminal === 'complete') {
-          setActiveState({ kind: 'done', sessionId, prompt: trimmed, reply, session, events });
-          return;
-        }
-        if (terminal === 'error') {
-          setActiveState({ kind: 'error', sessionId, message: errorMessage });
-          return;
-        }
+        setActiveState({
+          kind: 'streaming',
+          sessionId,
+          prompt: trimmed,
+          reply,
+          session,
+          ...(view ? { view } : {}),
+        });
       }
     } finally {
       unsubscribe();
@@ -406,11 +410,6 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
                     <span className={`h-2 w-2 flex-shrink-0 rounded-full ${status.dotClass}`} />
                   )}
                   <span>{status.label}</span>
-                  {state.kind === 'streaming' && state.events.length > 0 && (
-                    <span className="text-fg-muted">
-                      {t('quickAsk.eventsCount', { count: state.events.length })}
-                    </span>
-                  )}
                 </div>
               )}
               {exchange.reply.length > 0 ? (
@@ -499,8 +498,8 @@ function quickAskStatus(state: AskState, t: Translate): QuickAskStatus | null {
   }
 
   if (state.kind === 'streaming') {
-    const eventStatus = latestStreamingStatus(state.events, t);
-    if (eventStatus) return eventStatus;
+    const viewStatus = state.view ? workStatus(state.view, t) : null;
+    if (viewStatus) return viewStatus;
     return {
       label: state.reply.length > 0 ? t('quickAsk.status.streaming') : t('quickAsk.status.waiting'),
       spinning: true,
@@ -519,51 +518,35 @@ function quickAskStatus(state: AskState, t: Translate): QuickAskStatus | null {
   return null;
 }
 
-function latestStreamingStatus(
-  events: readonly SessionEvent[],
-  t: Translate,
-): QuickAskStatus | null {
-  for (let i = events.length - 1; i >= 0; i--) {
-    const event = events[i];
-    if (
-      event.kind === 'tool_start' ||
-      event.kind === 'tool_input_delta' ||
-      event.kind === 'tool_progress'
-    ) {
-      return {
-        label: t('quickAsk.status.runningTool', {
-          tool: toolNameFromEvent(event) ?? t('quickAsk.status.toolFallback'),
-        }),
-        spinning: true,
-        dotClass: 'bg-run',
-      };
-    }
-    if (event.kind === 'thinking_delta' || event.kind === 'thinking_end') {
-      return {
-        label: t('quickAsk.status.thinking'),
-        spinning: true,
-        dotClass: 'bg-thinking',
-      };
-    }
-    if (event.kind === 'text_delta') {
-      return {
-        label: t('quickAsk.status.streaming'),
-        spinning: true,
-        dotClass: 'bg-warn',
-      };
-    }
-    if (event.kind === 'session_start' || event.kind === 'queued_user_prompt_started') {
-      return {
-        label: t('quickAsk.status.waiting'),
-        spinning: true,
-        dotClass: 'bg-warn',
-      };
-    }
-  }
-  return null;
+/** The Run that last ended in the Quick Ask Session, as its live projection reports it. */
+function endedRunOf(sessionId: string) {
+  return useAppStore.getState().liveProjectionBySession[sessionId]?.lastTerminalRun;
 }
 
-function toolNameFromEvent(event: SessionEvent): string | undefined {
-  const toolName = (event as { readonly toolName?: unknown }).toolName;
-  return typeof toolName === 'string' && toolName.length > 0 ? toolName : undefined;
+/** The answer is every assistant item of the Quick Ask Session's view, in order. */
+function replyOf(view: SessionProductView): string {
+  return view.items
+    .filter((item) => item.type === 'assistant')
+    .map((item) => item.text)
+    .join('\n\n');
+}
+
+/** What the Run is doing now, when it is more than writing the answer. */
+function workStatus(view: SessionProductView, t: Translate): QuickAskStatus | null {
+  const streaming = view.activity?.streaming;
+  const tool =
+    streaming?.kind === 'tool-input'
+      ? streaming.toolName
+      : view.items.filter((item) => item.tool?.status === 'running').at(-1)?.tool?.name;
+  if (tool !== undefined) {
+    return {
+      label: t('quickAsk.status.runningTool', { tool: tool || t('quickAsk.status.toolFallback') }),
+      spinning: true,
+      dotClass: 'bg-run',
+    };
+  }
+  if (streaming?.kind === 'thinking') {
+    return { label: t('quickAsk.status.thinking'), spinning: true, dotClass: 'bg-thinking' };
+  }
+  return null;
 }

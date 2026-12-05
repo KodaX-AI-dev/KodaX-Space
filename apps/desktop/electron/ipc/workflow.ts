@@ -2,13 +2,9 @@ import path from 'node:path';
 import { registerChannel } from './register.js';
 import { getKodaxDir } from '../kodax/data-paths.js';
 import { workflowController } from '../kodax/workflow-controller.js';
-import { workflowPolicyStore } from '../kodax/workflow-policy.js';
 import { kodaxHost } from '../kodax/host.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
-import {
-  runWithCoderAdmission,
-  type CoderAdmissionOptions,
-} from '../kodax/coder-runtime-mode-switch.js';
+import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
 
 function isSafeWorkflowPath(filePath: string, projectRoot: string): boolean {
   const resolved = path.resolve(filePath);
@@ -26,7 +22,6 @@ export function registerWorkflowChannels(options: CoderAdmissionOptions = {}): v
   registerChannel('workflow.list', (input) =>
     runWithCoderAdmission(options, async () => {
       const localRuns = workflowController.list(input?.sessionId);
-      if (!runtimeHostAdapter.isRuntimeSelected()) return { runs: localRuns };
       try {
         const hostRuns = await runtimeHostAdapter.listWorkflows(input);
         const seen = new Set(hostRuns.map((run) => run.runId));
@@ -44,20 +39,22 @@ export function registerWorkflowChannels(options: CoderAdmissionOptions = {}): v
   );
   registerChannel('workflow.get', (input) =>
     runWithCoderAdmission(options, async () => {
-      const run = runtimeHostAdapter.isRuntimeSelected()
-        ? await runtimeHostAdapter.getWorkflow(input.runId)
-        : undefined;
+      const run = await runtimeHostAdapter.getWorkflow(input.runId, input.sessionId);
       return { run: run ?? workflowController.get(input.runId) };
     }),
   );
   for (const action of ['stop', 'pause', 'resume'] as const) {
     registerChannel(`workflow.${action}`, (input) =>
       runWithCoderAdmission(options, async () => {
-        if (
-          runtimeHostAdapter.isRuntimeSelected() &&
-          (await runtimeHostAdapter.getWorkflow(input.runId))
-        )
-          return { ok: await runtimeHostAdapter.controlWorkflow(action, input.runId) };
+        const hostRun = await runtimeHostAdapter.getWorkflow(input.runId, input.sessionId);
+        if (hostRun)
+          return {
+            ok: await runtimeHostAdapter.controlWorkflow(
+              action,
+              input.runId,
+              hostRun.sessionId ?? input.sessionId,
+            ),
+          };
         return { ok: await workflowController[action](input.runId) };
       }),
     );
@@ -118,13 +115,22 @@ export function registerWorkflowChannels(options: CoderAdmissionOptions = {}): v
       });
     }),
   );
-  registerChannel('workflow.policy.get', () => workflowPolicyStore.get());
-  registerChannel('workflow.policy.set', (input) => workflowPolicyStore.set(input));
-  registerChannel('workflow.result', async (input) => {
-    const result =
-      runtimeHostAdapter.isRuntimeSelected() && (await runtimeHostAdapter.getWorkflow(input.runId))
-        ? await runtimeHostAdapter.readWorkflowResult(input.runId)
+  registerChannel('workflow.policy.get', () =>
+    runWithCoderAdmission(options, () => runtimeHostAdapter.readWorkflowPolicy()),
+  );
+  registerChannel('workflow.policy.set', (input) =>
+    runWithCoderAdmission(options, () => runtimeHostAdapter.updateWorkflowPolicy(input)),
+  );
+  registerChannel('workflow.result', (input) =>
+    runWithCoderAdmission(options, async () => {
+      const hostRun = await runtimeHostAdapter.getWorkflow(input.runId, input.sessionId);
+      const result = hostRun
+        ? await runtimeHostAdapter.readWorkflowResult(
+            input.runId,
+            hostRun.sessionId ?? input.sessionId,
+          )
         : await workflowController.readResult(input.runId);
-    return result !== undefined ? { result } : {};
-  });
+      return result !== undefined ? { result } : {};
+    }),
+  );
 }

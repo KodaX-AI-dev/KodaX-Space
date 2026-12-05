@@ -20,35 +20,31 @@ for (const itemType of ['tool', 'user'] as const) {
         {
           id: 'opaque-tool',
           type: itemType,
+          state: 'settled',
           text: 'image',
           attachments: [
-            { kind: 'image', path: 'C:\\outside-clipboard\\evidence.png', mediaType: 'image/png' },
+            {
+              kind: 'image',
+              blobId: 'blob-evidence',
+              path: 'C:\\outside-clipboard\\evidence.png',
+              mediaType: 'image/png',
+            },
           ],
           ...(itemType === 'tool'
-            ? { tool: { callId: 'call', name: 'read', status: 'success' as const } }
+            ? { tool: { callId: 'call', name: 'read', status: 'success' } }
             : {}),
         },
       ],
       [],
-      async (itemId, options) => {
+      async (blobId, cursor) => {
         reads++;
-        assert.equal(itemId, 'opaque-tool');
-        assert.equal(options.part, 'attachment');
-        assert.equal(options.attachmentIndex, 0);
+        assert.equal(blobId, 'blob-evidence', 'the Host names the blob; Space never reads a path');
+        assert.equal(cursor, undefined);
         return {
-          id: itemId,
-          text: '',
-          offset: 0,
-          totalLength: 0,
-          image: {
-            mediaType: 'image/png',
-            dataBase64: bytes.toString('base64'),
-            sha256: createHash('sha256').update(bytes).digest('hex'),
-            width: 1,
-            height: 1,
-            offset: 0,
-            totalLength: bytes.length,
-          },
+          mediaType: 'image/png',
+          data: bytes.toString('base64'),
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+          byteLength: bytes.length,
         };
       },
     );
@@ -69,24 +65,36 @@ for (const itemType of ['tool', 'user'] as const) {
   });
 }
 
-test('Main preserves the official input and output blocks without requiring turn IDs', async () => {
-  const items = [
+test('Main keeps Host item ids, order, inputs and live state without requiring turn IDs', async () => {
+  const items = await projectProductItems('session', [
     {
       id: 'input-item',
-      type: 'user' as const,
-      inputId: 'input',
+      type: 'user',
+      state: 'settled',
+      inputIds: ['input'],
       text: 'prompt with attachment instructions',
     },
-    { id: 'thinking-item', type: 'thinking' as const, outputId: 'output', text: 'reasoning' },
+    { id: 'thinking-item', type: 'thinking', state: 'live', text: 'reasoning' },
+    { id: 'text-item', type: 'assistant', state: 'settled', text: 'answer', textTotal: 10 },
+  ]);
+  assert.deepEqual(items, [
+    {
+      id: 'input-item',
+      type: 'user',
+      inputId: 'input',
+      outputState: 'committed',
+      text: 'prompt with attachment instructions',
+    },
+    { id: 'thinking-item', type: 'thinking', outputState: 'draft', text: 'reasoning' },
     {
       id: 'text-item',
-      type: 'assistant' as const,
-      outputId: 'output',
-      outputState: 'committed' as const,
+      type: 'assistant',
+      outputState: 'committed',
       text: 'answer',
+      textOffset: 4,
+      totalTextLength: 10,
     },
-  ];
-  assert.deepEqual(await projectProductItems('session', items), items);
+  ]);
 });
 
 test('SDK image references get safe preview status and reuse capabilities without changing item identity', async () => {
@@ -94,10 +102,12 @@ test('SDK image references get safe preview status and reuse capabilities withou
     {
       id: 'image-item',
       type: 'user' as const,
+      state: 'settled' as const,
       text: 'inspect',
       attachments: [
         {
           kind: 'image' as const,
+          blobId: 'blob-image',
           path: 'C:\\missing-sdk-fixture\\image.png',
           mediaType: 'image/png',
         },
@@ -106,7 +116,9 @@ test('SDK image references get safe preview status and reuse capabilities withou
   ];
   const first = await projectProductItems('image-session', items);
   assert.equal(first[0]?.id, 'image-item');
-  assert.deepEqual(first[0]?.attachments, items[0]?.attachments);
+  assert.deepEqual(first[0]?.attachments, [
+    { kind: 'image', path: 'C:\\missing-sdk-fixture\\image.png', mediaType: 'image/png' },
+  ]);
   assert.equal(first[0]?.imageAttachments?.length, 1);
   assert.notEqual(first[0]?.imageAttachments?.[0]?.status, 'available');
   assert.equal('previewUrl' in first[0]!.imageAttachments![0]!, false);
@@ -114,22 +126,20 @@ test('SDK image references get safe preview status and reuse capabilities withou
   assert.deepEqual(second, first);
 });
 
-test('beta.7 image observation fields do not re-issue previews on every view update', async () => {
+test('an unchanged image does not re-issue its preview on every view update', async () => {
   const items = [
     {
       id: 'observed-image',
       type: 'tool' as const,
+      state: 'settled' as const,
       text: 'image',
-      tool: { callId: 'call', name: 'read', status: 'success' as const },
+      tool: { callId: 'call', name: 'read', status: 'success' },
       attachments: [
         {
           kind: 'image' as const,
+          blobId: 'blob-observed',
           path: 'C:\\host-media\\observed.png',
           mediaType: 'image/png',
-          observationId: 'observation-1',
-          width: 1,
-          height: 1,
-          sha256: 'a'.repeat(64),
         },
       ],
     },
@@ -160,28 +170,27 @@ for (const [itemType, mediaType, base64] of [
         {
           id: 'format-item',
           type: itemType,
+          state: 'settled',
           text: 'image',
-          attachments: [{ kind: 'image', path: '/host-only/.media/owner/pinned', mediaType }],
+          attachments: [
+            {
+              kind: 'image',
+              blobId: 'blob-format',
+              path: '/host-only/.media/owner/pinned',
+              mediaType,
+            },
+          ],
           ...(itemType === 'tool'
-            ? { tool: { callId: 'call', name: 'read', status: 'success' as const } }
+            ? { tool: { callId: 'call', name: 'read', status: 'success' } }
             : {}),
         },
       ],
       [],
-      async (itemId) => ({
-        id: itemId,
-        text: '',
-        offset: 0,
-        totalLength: 0,
-        image: {
-          mediaType,
-          dataBase64: base64,
-          sha256: createHash('sha256').update(bytes).digest('hex'),
-          width: 1,
-          height: 1,
-          offset: 0,
-          totalLength: bytes.length,
-        },
+      async () => ({
+        mediaType,
+        data: base64,
+        sha256: createHash('sha256').update(bytes).digest('hex'),
+        byteLength: bytes.length,
       }),
     );
     try {

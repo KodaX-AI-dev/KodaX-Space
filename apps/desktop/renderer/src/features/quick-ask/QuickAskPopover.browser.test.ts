@@ -17,17 +17,21 @@ import {QuickAskPopover} from './QuickAskPopover.tsx';
 import {useAppStore} from '../../store/appStore.ts';
 import {I18nProvider} from '../../i18n/I18nProvider.tsx';
 window.handoffs=[];window.closeCalls=0;window.promotion='rejected';const listeners=[];
-window.kodaxSpace={on:(channel,listener)=>{listeners.push(listener);return()=>{}},invoke:async(channel)=>{
+const view=(outputState)=>({sessionId:'quick',runtimeId:'rt',epoch:'e',revision:1,items:[{id:'a',type:'assistant',outputState,text:'Answer stays visible'}]});
+window.kodaxSpace={on:(channel,listener)=>{if(channel==='session.productChanged')listeners.push(listener);return()=>{}},invoke:async(channel)=>{
  if(channel==='settings.get')return{ok:true,data:{languageMode:'en-US',effectiveLocale:'en-US'}};
  if(channel==='session.create')return{ok:true,data:{sessionId:'quick',createdAt:1,permissionMode:'plan',reasoningMode:'auto',agentMode:'ama'}};
- if(channel==='session.send'){for(const l of listeners)l({sessionId:'quick',kind:'text_delta',text:'Answer stays visible'});window.finishAnswer=()=>{for(const l of listeners)l({sessionId:'quick',kind:'session_complete'})};return{ok:true,data:{accepted:true}};}
+ if(channel==='session.send'){for(const l of listeners)l(view('draft'));window.finishAnswer=()=>{
+  useAppStore.setState({liveProjectionBySession:{quick:{lastTerminalRun:{runId:'r',sessionId:'quick',phase:'completed'}}}});
+  for(const l of listeners)l(view('committed'));
+ };return{ok:true,data:{accepted:true}};}
  if(channel==='session.promoteEphemeral'){
   if(window.promotion==='throw')throw Error('Connection lost');
   if(window.promotion==='rejected')return{ok:false,error:{message:'Host cannot promote Quick Ask'}};
   return{ok:true,data:{promoted:window.promotion==='confirmed'}};
  }return{ok:true,data:{}};
 }};
-useAppStore.setState({currentProjectPath:'/project',providers:[],defaultProviderId:'anthropic',upsertSession:s=>window.handoffs.push(['upsert',s.sessionId]),setCurrentSession:id=>window.handoffs.push(['select',id])});
+useAppStore.setState({currentProjectPath:'/project',providers:[{id:'anthropic',displayName:'Anthropic',configured:true,defaultModel:'m',models:['m']}],defaultProviderId:'anthropic',upsertSession:s=>window.handoffs.push(['upsert',s.sessionId]),setCurrentSession:id=>window.handoffs.push(['select',id])});
 createRoot(document.getElementById('root')).render(<I18nProvider><QuickAskPopover open={true} onClose={()=>window.closeCalls++}/></I18nProvider>);`,
         resolveDir: fileURLToPath(new URL('.', import.meta.url)),
         loader: 'tsx',

@@ -1,6 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
+import { execFile } from 'node:child_process';
+import { promisify } from 'node:util';
 import { connectKodaXClient } from '@kodax-ai/kodax/client';
 import { createArtifactSdk } from '@kodax-ai/kodax/artifacts';
 import { createKodaXArtifactPort } from '@kodax-ai/kodax/artifacts/client';
@@ -11,11 +13,32 @@ import {
   currentSdkSession,
   FINALIZED_E2E_PLAN,
   launchRealSdkSpace,
+  readSdkHistoryPage,
   sendSdkPrompt,
   waitSdkIdle,
 } from './sdk-provider-fixture.js';
 
 test.setTimeout(150_000);
+
+const execFileAsync = promisify(execFile);
+const CREATE_NOTE_SCRIPT = `
+import { createRequestId, ensureKodaXHostClient } from '@kodax-ai/kodax/client';
+const host = await ensureKodaXHostClient({ client: { name: 'Space migration E2E', version: '0.0.0' } });
+try {
+  await host.call('memory.create', {
+    requestId: createRequestId(),
+    projectRoot: process.env.NOTE_PROJECT_ROOT,
+    scope: 'project',
+    id: 'migration-owner',
+    type: 'project',
+    description: 'Only the shared Host owns this Memory.',
+    body: 'Space reads notes through the shared Host.',
+  });
+} finally {
+  host.close();
+  await host.closed.catch(() => undefined);
+}
+`;
 
 test('Workflow execution and Memory management share the actual Host with another client', async () => {
   const provider = await createLocalSdkProvider();
@@ -77,55 +100,32 @@ test('Workflow execution and Memory management share the actual Host with anothe
       ok: true,
       data: { error: expect.stringContaining('single-use') },
     });
-    const workflowReadConflicts: { code: 'data_changed'; message: string }[] = [];
+    // The Workflow's report lands once in the shared Session history.
     await expect
-      .poll(async () => {
-        try {
-          return (await peer!.sessions.readHistory(sessionId)).items.filter(
-            (item) => item.taskResult?.source === 'workflow' && item.taskResult.taskId === runId,
-          ).length;
-        } catch (error: unknown) {
-          // The report writer can change topology after Workflow completion.
-          // Retry only this observed, cursor-free read boundary, never the Run.
-          if (
-            !(error instanceof Error) ||
-            !('code' in error) ||
-            error.code !== 'data_changed' ||
-            error.message !== `Session location topology could not be verified for ${sessionId}`
-          )
-            throw error;
-          workflowReadConflicts.push({ code: 'data_changed', message: error.message });
-          await writeFile(
-            test.info().outputPath('workflow-history-read-conflicts.json'),
-            JSON.stringify(workflowReadConflicts, null, 2),
-          );
-          return 0;
-        }
-      })
+      .poll(
+        async () =>
+          ((await readSdkHistoryPage(space, sessionId)).productItems ?? []).filter((item) =>
+            item.text.includes('HOST_WORKFLOW_COMPLETE'),
+          ).length,
+        { timeout: 30_000 },
+      )
       .toBe(1);
-    const memory = await peer.memory.forProject(projectRoot);
-    expect(
-      (
-        await memory.controller.remember({
-          statement: 'Only the shared Host owns this Memory.',
-          claimKind: 'policy',
-          claimKey: 'migration.owner',
-          evidenceRef: 'user-command:migration',
-        })
-      ).status,
-    ).not.toBe('error');
+    // Another client writes a Memory note through the same Host. The SDK fixes
+    // its home at import, so it runs in a process whose KODAX_HOME is Space's.
+    await execFileAsync(process.execPath, ['--input-type=module', '-e', CREATE_NOTE_SCRIPT], {
+      env: { ...process.env, KODAX_HOME: space.testDataDir, NOTE_PROJECT_ROOT: projectRoot },
+      timeout: 60_000,
+    });
     const listed = await space.page.evaluate(
       (id) => window.kodaxSpace!.invoke('memory.list', { sessionId: id }),
       sessionId,
     );
-    expect(listed.ok && listed.data.refs.some((ref) => ref.kind === 'memdir')).toBe(true);
-    if (!listed.ok) throw new Error(listed.error.message);
-    const ref = listed.data.refs.find((item) => item.kind === 'memdir')!;
-    const body = await space.page.evaluate(
-      (input) => window.kodaxSpace!.invoke('memory.readRef', input),
-      { sessionId, ref: { ...ref, storageUri: path.join(projectRoot, 'README.md') } },
+    expect(listed.ok && listed.data.notes.map((note) => note.id)).toContain('migration-owner');
+    const shown = await space.page.evaluate(
+      (input) => window.kodaxSpace!.invoke('memory.get', input),
+      { sessionId, scope: 'project' as const, id: 'migration-owner' },
     );
-    expect(body.ok && body.data.snapshot.body).toContain('shared Host owns this Memory');
+    expect(shown.ok && shown.data.note.body).toContain('shared Host');
     const mcp = await space.page.evaluate(() =>
       window.kodaxSpace!.invoke('mcp.servers', undefined),
     );

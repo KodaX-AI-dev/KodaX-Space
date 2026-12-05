@@ -2,32 +2,31 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { sessionProductViewSchema } from './session.js';
 
-test('task reports cross IPC without inventing missing identities or changing unknown status', () => {
+test('a view carries its observation epoch; the v2 Host has no task-report payload', () => {
   const view = {
     sessionId: 's',
     runtimeId: 'r',
+    epoch: 'e1',
     revision: 1,
-    items: [
-      {
-        id: 'report',
-        type: 'event',
-        text: '**literal** &quot;',
-        taskResult: {
-          type: 'task_result',
-          source: 'child_task',
-          status: 'unknown',
-          reportFormat: 'markdown',
-        },
-      },
-    ],
+    items: [{ id: 'report', type: 'event', text: '**literal** &quot;' }],
   };
   assert.deepEqual(sessionProductViewSchema.parse(view), view);
+  const { epoch: _epoch, ...withoutEpoch } = view;
+  assert.equal(sessionProductViewSchema.safeParse(withoutEpoch).success, false);
+  assert.equal(
+    sessionProductViewSchema.safeParse({
+      ...view,
+      items: [{ ...view.items[0], taskResult: { type: 'task_result', status: 'unknown' } }],
+    }).success,
+    false,
+  );
 });
 
 test('the product display boundary preserves SDK item identity and Host order', () => {
   const view = {
     sessionId: 'session',
     runtimeId: 'runtime',
+    epoch: 'e1',
     revision: 1,
     items: [
       { id: 'accepted-input', type: 'user', text: 'same text', inputId: 'input-1' },
@@ -35,17 +34,13 @@ test('the product display boundary preserves SDK item identity and Host order', 
         id: 'output-thinking',
         type: 'thinking',
         text: 'reasoning',
-        outputId: 'output-1',
         outputState: 'committed',
-        textRevision: 0,
       },
       {
         id: 'output-text',
         type: 'assistant',
         text: 'answer',
-        outputId: 'output-1',
         outputState: 'committed',
-        textRevision: 0,
       },
       { id: 'another-input', type: 'user', text: 'same text', inputId: 'input-2' },
     ],
@@ -59,6 +54,7 @@ test('one current view cannot contain the same SDK display item twice', () => {
     sessionProductViewSchema.safeParse({
       sessionId: 'session',
       runtimeId: 'runtime',
+      epoch: 'e1',
       revision: 1,
       items: [item, item],
     }).success,
@@ -81,6 +77,7 @@ test('current view preserves actual reasoning even when there is no streaming pr
     sessionProductViewSchema.parse({
       sessionId: 'session',
       runtimeId: 'host',
+      epoch: 'e1',
       revision: 1,
       activity,
       items: [],

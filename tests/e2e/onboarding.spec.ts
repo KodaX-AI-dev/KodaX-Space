@@ -8,7 +8,7 @@
 //
 // 不在范围（后续 spec）：
 //   - 真实选 folder 触发 file dialog (Playwright Electron 不能直接 mock native dialog)
-//   - 真实发 prompt 走 KodaX (KODAX_FORCE_MOCK=1 后是 mock adapter)
+//   - 真实发 prompt 走 KodaX (见 send-reply.spec.ts 的 contract provider)
 
 import { test, expect } from '@playwright/test';
 import path from 'node:path';

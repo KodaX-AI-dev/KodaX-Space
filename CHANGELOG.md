@@ -14,6 +14,25 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+### Added
+
+- An approval for a file tool shows the change it would make: the added and removed lines, with a note when the Runtime cut a large change short. It replaces the raw edit input in the approval dialog.
+- A send that a Session refuses because its recovery stalled for more than 10 minutes says so and tells you to restart the Host, instead of the message for a recovery still in progress.
+
+### Changed
+
+- Space now builds against KodaX-next-dev (`0.7.97-rc.6` plus unreleased changes). A run stopped at the Host's time limit reports `time_limit`, and Runtime integration health can list the served Host's own `host.json`.
+- Memory shows the notes KodaX keeps (KodaX FEATURE_308) and reads them over the v2 Host protocol. The Memory panel has two tabs: notes waiting for your confirmation, and all notes with their description, why, check, body and read count. Approve and forget act on the revision you saw. `/memory` takes `list`, `candidates`, `show`, `approve`, `forget`, `open` and `help`; an id present in both scopes is written `project:<id>` or `user:<id>`. To add or change a note, tell the agent in the conversation.
+- Space stops the Host with `kodax host stop` and treats the renamed `stopped` result as "no Host running". The manual names `kodax host stop`.
+- `/clear` starts a new conversation and leaves the cleared one in Recents, as the KodaX CLI does. The conversation comes from the Host's history, which cannot be wiped. The command palette's Clear conversation action is gone.
+- Saved conversations are listed even when no provider is configured. Starting a conversation without one says so and points to Settings.
+
+### Removed
+
+- The Learned Skills section of the Task Dock, `/learn`, `/skill pending`, `/skills pending|ledger`, `/workflow pending` and `SPACE_DISABLE_LEARNING_MUTATIONS`. KodaX no longer learns Skills on its own (KodaX ADR-085); a session's lessons are saved as memory notes. A learned Skill you approved becomes an ordinary user Skill once, when the Host starts.
+- The Mock provider. Every conversation runs on the KodaX Host with a configured provider.
+- The Memory Inbox, Refs, Governance and Hints tabs, `/memory inbox|pending|reject|curate`, and the `memory.readRef`, `memory.curate`, `memory.pack` and proposal IPC. KodaX replaced that memory control plane with notes.
+
 ## [0.1.47-rc.5] - 2026-11-29
 
 ### Added

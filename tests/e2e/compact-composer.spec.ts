@@ -8,22 +8,23 @@
 //      .context-liquid-gauge { display: block } 按源序覆盖了它 → 图标缩在左上角。
 //
 // 测试机制：SPACE_TEST_COMPACT_DELAY_MS 让 main 的 requestCompact 挂起指定毫秒，
-// 提供确定性的"压缩进行中"窗口。spinner 用例额外用 KODAX_SPACE_RUNTIME_HOST=legacy
-// 走 embedded 压缩路径（会 push compact_start/compact_end 事件对）。
+// 提供确定性的"压缩进行中"窗口。spinner 用例走真实 Host 压缩：先有一轮对话，Host 调模型
+// 生成摘要，期间 Host view 的 activity.compacting 驱动量规 spinner。
 
 import { test, expect } from '@playwright/test';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
+import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
 
 const COMPACT_HOLD_MS = '6000';
+const SEED_PROMPT = 'seed a conversation worth compacting';
+const SEED_REPLY = 'Seed reply for compaction.';
+const FOLLOW_UP_PROMPT = 'small follow-up after the large read';
 
 test('S-compact-residue: /compact clears the composer immediately, not after compaction', async () => {
-  test.skip(
-    !!process.env.CI && process.platform === 'win32',
-    'mock slash dispatch can stall on Windows CI; keep local and Linux coverage',
-  );
   test.setTimeout(90_000);
   const testId = `compact-residue-${Date.now()}`;
   const projectDir = path.join(os.tmpdir(), `kodax-test-${testId}-project`);
@@ -32,6 +33,7 @@ test('S-compact-residue: /compact clears the composer immediately, not after com
   const space = await launchSpace(testId, {
     env: { SPACE_TEST_COMPACT_DELAY_MS: COMPACT_HOLD_MS },
   });
+  const provider = await useContractProvider(space);
   try {
     await space.seedProject(projectDir);
 
@@ -51,33 +53,65 @@ test('S-compact-residue: /compact clears the composer immediately, not after com
       timeout: 20_000,
     });
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
 });
 
 test('S-compact-spinner: compacting spinner stays centered in the context gauge', async () => {
-  test.skip(
-    !!process.env.CI && process.platform === 'win32',
-    'embedded compact path can stall on Windows CI; keep local and Linux coverage',
-  );
   test.setTimeout(90_000);
   const testId = `compact-spinner-${Date.now()}`;
   const projectDir = path.join(os.tmpdir(), `kodax-test-${testId}-project`);
   await fs.mkdir(projectDir, { recursive: true });
+  // The SDK only summarizes turns older than its protected recent tail (20% of the trigger),
+  // so the first turn reads more than that tail and a small second turn follows it.
+  await fs.writeFile(
+    path.join(projectDir, 'history.txt'),
+    'compaction filler line\n'.repeat(8_000),
+  );
 
-  // legacy → embedded 压缩路径 push compact_start/compact_end；hold 让 spinner 稳定可见。
-  const space = await launchSpace(testId, {
-    env: {
-      KODAX_SPACE_RUNTIME_HOST: 'legacy',
-      SPACE_TEST_COMPACT_DELAY_MS: COMPACT_HOLD_MS,
+  const space = await launchSpace(testId);
+  const provider = await useContractProvider(
+    space,
+    {
+      [SEED_PROMPT]: [
+        // Each read returns at most ~1.7k lines, so page through the whole file.
+        ...[1, 1_705, 3_409, 5_113].map((offset) => ({
+          name: 'read',
+          input: { path: 'history.txt', offset, limit: 2_000 },
+        })),
+        { text: SEED_REPLY },
+      ],
     },
-  });
+    // The held summary request keeps the Host compaction (and the gauge spinner) in flight.
+    {
+      summary: {
+        // The SDK rejects summaries shorter than 80 characters as empty.
+        text: [
+          '## Summary',
+          'The user asked the assistant to page through history.txt in four reads.',
+          'The file only repeats a filler line; the user then sent a small follow-up.',
+        ].join('\n'),
+        delayMs: Number(COMPACT_HOLD_MS),
+      },
+    },
+  );
   try {
     await space.seedProject(projectDir);
 
     const textarea = space.page.getByTestId('composer-input');
     await expect(textarea).toBeEnabled({ timeout: 10_000 });
+    const stream = space.page.getByTestId('conversation-stream');
+    for (const [prompt, reply] of [
+      [SEED_PROMPT, SEED_REPLY],
+      [FOLLOW_UP_PROMPT, `CONTRACT_DONE:${FOLLOW_UP_PROMPT}`],
+    ]) {
+      await textarea.fill(prompt);
+      await textarea.press('Enter');
+      await expect(stream.getByText(reply, { exact: true })).toBeVisible({ timeout: 30_000 });
+      await waitSdkIdle(space, await currentSdkSession(space));
+    }
 
     await textarea.fill('/compact');
     await space.page.getByLabel('Send message').click();
@@ -103,9 +137,15 @@ test('S-compact-spinner: compacting spinner stays centered in the context gauge'
     expect(centers!.dx).toBeLessThan(2);
     expect(centers!.dy).toBeLessThan(2);
 
-    // 等 hold 释放、compact_end 落地，spinner 收起，不留悬挂状态再关进程。
+    // 等 hold 释放、压缩落地，spinner 收起，不留悬挂状态再关进程。
     await expect(spinner).toHaveCount(0, { timeout: 20_000 });
+    await expect(
+      space.page.getByTestId('conversation-stream').getByRole('separator', {
+        name: 'Context compacted',
+      }),
+    ).toBeVisible();
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

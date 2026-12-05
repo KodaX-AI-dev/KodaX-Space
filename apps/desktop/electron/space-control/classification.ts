@@ -274,12 +274,6 @@ const commandPalette: readonly ControlInventoryEntry[] = [
     actionId: 'ui.theme.set',
   },
   {
-    controlId: 'commandPalette.clearConversation',
-    area: 'command-palette',
-    classification: 'user-only',
-    reasonCode: 'destructive',
-  },
-  {
     controlId: 'commandPalette.sessionNavigation',
     area: 'command-palette',
     classification: 'deferred',
@@ -304,8 +298,6 @@ const slashReadOnly = [
   'show-tree',
   'show-history',
   'show-repointel-status',
-  'show-repointel-trace',
-  'show-repointel',
   'show-status',
   'show-doctor',
   'show-extensions',

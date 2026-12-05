@@ -27,7 +27,6 @@ const SLASH_COMMAND_DESCRIPTION_KEYS: Readonly<Record<string, MessageKey>> = {
   fallback: 'slash.command.fallback.desc',
   'stall-log': 'slash.command.stallLog.desc',
   goal: 'slash.command.goal.desc',
-  learn: 'slash.command.learn.desc',
   exit: 'slash.command.exit.desc',
   paste: 'slash.command.paste.desc',
   reload: 'slash.command.reload.desc',

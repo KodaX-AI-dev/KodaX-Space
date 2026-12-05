@@ -27,16 +27,37 @@ function badgeState(patch: Partial<AppBadgeStoreState>): AppBadgeStoreState {
     sessionFlags: {},
     permissionQueue: [],
     askUserQueue: [],
-    eventsBySession: {},
     liveProjectionBySession: {},
     pendingSendBySession: {},
-    errorSeenAtBySession: {},
     errorSeenRunIdBySession: {},
     errorSeenRunIdsBySession: {},
     runtimeProfile: null,
     ...patch,
   };
 }
+
+/** A Session whose last Run failed, as the live projection reports it. */
+const failedLive = {
+  failed: {
+    sessionId: 'failed',
+    projectionRevision: 1,
+    cursor: { runtimeId: 'rt', seq: 1 },
+    transcriptRevision: 't',
+    lastTerminalRun: { runId: 'run', sessionId: 'failed', phase: 'failed', startedAt: 1 },
+    queuedRuns: [],
+    activeTools: [],
+    todos: [],
+    queuedInputs: [],
+    interactions: [],
+  },
+} as AppBadgeStoreState['liveProjectionBySession'];
+const readyRuntime = {
+  state: 'ready',
+  runtimeId: 'rt',
+  changedAt: 0,
+  stale: false,
+  capabilities: [],
+} as AppBadgeStoreState['runtimeConnection'];
 
 function fakeStore(initial: AppBadgeStoreState): {
   store: Parameters<typeof subscribeAppBadgeCount>[0];
@@ -85,32 +106,31 @@ test('badge subscription sends the initial count and only observable count chang
 });
 
 test('badge counts failed Sessions until the user opens them', () => {
-  const failedEvents = {
-    failed: [{ kind: 'session_error', sessionId: 'failed', error: 'boom' }],
-  } as AppBadgeStoreState['eventsBySession'];
   const { store, publish } = fakeStore(
-    badgeState({ sessions: [sessionMeta('failed')], eventsBySession: failedEvents }),
+    badgeState({
+      sessions: [sessionMeta('failed')],
+      liveProjectionBySession: failedLive,
+      runtimeConnection: readyRuntime,
+    }),
   );
   const counts: number[] = [];
   subscribeAppBadgeCount(store, (count) => counts.push(count));
   assert.deepEqual(counts, [1]);
 
   // Opening the Session records the error as seen.
-  publish({ currentSessionId: 'failed', errorSeenAtBySession: { failed: 1 } });
+  publish({ currentSessionId: 'failed', errorSeenRunIdBySession: { failed: 'run' } });
   assert.deepEqual(counts, [1, 0]);
 });
 
 test('an error in the Session being viewed does not stick on the badge', () => {
-  const failedEvents = {
-    failed: [{ kind: 'session_error', sessionId: 'failed', error: 'boom' }],
-  } as AppBadgeStoreState['eventsBySession'];
   const counts: number[] = [];
   subscribeAppBadgeCount(
     fakeStore(
       badgeState({
         sessions: [sessionMeta('failed')],
         currentSessionId: 'failed',
-        eventsBySession: failedEvents,
+        liveProjectionBySession: failedLive,
+        runtimeConnection: readyRuntime,
       }),
     ).store,
     (count) => counts.push(count),

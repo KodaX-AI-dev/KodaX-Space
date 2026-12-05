@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { getKodaxDir } from '../kodax/data-paths.js';
 
-// Loads KodaX MCP config for McpManager and the SDK extension runtime.
+// Loads KodaX MCP config for the SDK extension runtime.
 //
 // This differs from mcp/config-reader.ts: that path returns projected McpServerMeta[]
 // for mcp.discover and strips env values. This path returns raw SDK McpServersConfig,
@@ -81,23 +81,6 @@ export async function loadKodaxMcpServersForProject(
     }),
   ]);
 
-  if (!globalServers) return projectServers;
-  if (!projectServers) return globalServers;
-  return { ...globalServers, ...projectServers } as McpServersConfig;
-}
-
-/**
- * Strict variant for an explicit reload transaction. Any invalid global or
- * project document rejects the candidate so callers can retain their previous
- * last-known-good manager instead of silently replacing it with a partial set.
- */
-export async function loadKodaxMcpServersForProjectStrict(
-  projectRoot: string,
-): Promise<McpServersConfig | undefined> {
-  const [globalServers, projectServers] = await Promise.all([
-    loadKodaxUserConfig(),
-    loadKodaxProjectMcpServers(projectRoot),
-  ]);
   if (!globalServers) return projectServers;
   if (!projectServers) return globalServers;
   return { ...globalServers, ...projectServers } as McpServersConfig;

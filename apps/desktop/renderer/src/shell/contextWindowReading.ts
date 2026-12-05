@@ -37,7 +37,7 @@ export interface ResolvedContextInputReading {
 
 export function isEstimatedContextInput(
   readingSource: ResolvedContextInputReading['source'],
-  snapshotSource: 'iteration_end' | 'compact_stats' | 'estimate' | undefined,
+  snapshotSource: 'run' | 'compact_stats' | 'estimate' | undefined,
   tokenSource: 'api' | 'estimate' | undefined,
 ): boolean {
   return (
@@ -50,12 +50,12 @@ export function isEstimatedContextInput(
 
 export function resolveProviderReportedTokens(
   reading: ResolvedContextInputReading,
-  snapshotSource: 'iteration_end' | 'compact_stats' | 'estimate' | undefined,
+  snapshotSource: 'run' | 'compact_stats' | 'estimate' | undefined,
   tokenSource: 'api' | 'estimate' | undefined,
 ): number | undefined {
   if (
     reading.source !== 'budget' ||
-    snapshotSource !== 'iteration_end' ||
+    snapshotSource !== 'run' ||
     tokenSource !== 'api' ||
     reading.providerTokens === undefined ||
     reading.providerTokens === reading.tokens

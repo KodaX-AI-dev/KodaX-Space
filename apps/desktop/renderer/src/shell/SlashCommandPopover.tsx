@@ -467,21 +467,16 @@ function buildSlashArgSuggestions(
         '--tokens',
       ]);
       break;
-    case 'learn':
-      suggestions = staticOptions(['pending', 'ledger', 'diff', 'approve', 'reject', 'help']);
-      break;
     case 'paste':
       suggestions = staticOptions(['list', 'show', 'help']);
       break;
     case 'memory':
       suggestions = staticOptions([
-        'inbox',
-        'pending',
         'list',
+        'candidates',
         'show',
         'approve',
-        'reject',
-        'curate',
+        'forget',
         'open',
         'help',
       ]);
@@ -530,10 +525,6 @@ function buildSlashArgSuggestions(
       break;
     case 'recover':
       suggestions = staticOptions(['seed', 'prompt', 'candidate', 'help']);
-      break;
-    case 'skills':
-    case 'skill':
-      suggestions = staticOptions(['pending', 'ledger']);
       break;
     case 'sessions':
     case 'save':

@@ -10,6 +10,7 @@
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { kodaxHost } from '../kodax/host.js';
+import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { setRendererTarget } from '../ipc/push.js';
 import {
   listPersistedSessions,
@@ -51,7 +52,7 @@ test('schema: sessionMeta defaults surface to "code" when omitted', async () => 
       {
         sessionId: 's_1',
         projectRoot: '/r',
-        provider: 'mock',
+        provider: 'anthropic',
         reasoningMode: 'auto',
         createdAt: 1,
         lastActivityAt: 1,
@@ -66,28 +67,34 @@ test('schema: create/list input.surface is optional and validates the enum', asy
     await import('@kodax-space/space-ipc-schema');
   // 缺省合法
   assert.equal(
-    sessionCreateChannel.input.safeParse({ projectRoot: '/r', provider: 'mock' }).success,
+    sessionCreateChannel.input.safeParse({ projectRoot: '/r', provider: 'anthropic' }).success,
     true,
   );
   // 显式 partner 合法
   assert.equal(
     sessionCreateChannel.input.safeParse({
       projectRoot: '/r',
-      provider: 'mock',
+      provider: 'anthropic',
       surface: 'partner',
     }).success,
     true,
   );
   // Quick Ask uses a host-only temporary marker.
   assert.equal(
-    sessionCreateChannel.input.safeParse({ projectRoot: '/r', provider: 'mock', ephemeral: true })
-      .success,
+    sessionCreateChannel.input.safeParse({
+      projectRoot: '/r',
+      provider: 'anthropic',
+      ephemeral: true,
+    }).success,
     true,
   );
   // 非法值被拒
   assert.equal(
-    sessionCreateChannel.input.safeParse({ projectRoot: '/r', provider: 'mock', surface: 'docs' })
-      .success,
+    sessionCreateChannel.input.safeParse({
+      projectRoot: '/r',
+      provider: 'anthropic',
+      surface: 'docs',
+    }).success,
     false,
   );
   // list input.surface 同样 optional
@@ -240,7 +247,10 @@ test('listPersistedSessions: sidebar scopes share one global snapshot and cache 
 
   assert.deepEqual(firstA, []);
   assert.deepEqual(secondA, []);
-  assert.deepEqual(firstB.map((session) => session.sessionId), ['code-b']);
+  assert.deepEqual(
+    firstB.map((session) => session.sessionId),
+    ['code-b'],
+  );
   assert.equal(mockState.listCallCount(), 1);
 });
 
@@ -267,15 +277,19 @@ test('listPersistedSessions: session watcher invalidates shared and scoped cache
 // ---- 4. host.createSession + listMerged 过滤 ----
 
 test('createSession: defaults surface to "code" and persists explicit surface', () => {
-  const a = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
+  const a = kodaxHost.createSession({ projectRoot: '/r', provider: 'anthropic' });
   assert.equal(kodaxHost.get(a.sessionId)?.surface, 'code');
-  const b = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock', surface: 'partner' });
+  const b = kodaxHost.createSession({
+    projectRoot: '/r',
+    provider: 'anthropic',
+    surface: 'partner',
+  });
   assert.equal(kodaxHost.get(b.sessionId)?.surface, 'partner');
 });
 
 test('listMerged({surface}): filters in-flight sessions by surface', async () => {
-  kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' }); // code
-  kodaxHost.createSession({ projectRoot: '/r', provider: 'mock', surface: 'partner' });
+  kodaxHost.createSession({ projectRoot: '/r', provider: 'anthropic' }); // code
+  kodaxHost.createSession({ projectRoot: '/r', provider: 'anthropic', surface: 'partner' });
 
   const all = await kodaxHost.listMerged();
   assert.equal(all.length, 2);
@@ -290,8 +304,8 @@ test('listMerged({surface}): filters in-flight sessions by surface', async () =>
 });
 
 test('listMerged: hides in-flight ephemeral sessions', async () => {
-  kodaxHost.createSession({ projectRoot: '/r', provider: 'mock', ephemeral: true });
-  const visible = kodaxHost.createSession({ projectRoot: '/r', provider: 'mock' });
+  kodaxHost.createSession({ projectRoot: '/r', provider: 'anthropic', ephemeral: true });
+  const visible = kodaxHost.createSession({ projectRoot: '/r', provider: 'anthropic' });
 
   const all = await kodaxHost.listMerged();
   assert.deepEqual(
@@ -300,11 +314,12 @@ test('listMerged: hides in-flight ephemeral sessions', async () => {
   );
 });
 
-test('promoteEphemeral: retags hidden persisted session back to Coder', async () => {
+test('promoteEphemeral: asks the shared Host to promote a hidden Session back to Coder', async (t) => {
+  const promote = t.mock.method(runtimeHostAdapter, 'promoteSession', async () => undefined);
   mockState.seedTagged('s_tmp', '/r', SPACE_EPHEMERAL_SESSION_TAG, 'quick ask');
   kodaxHost.createSession({
     projectRoot: '/r',
-    provider: 'mock',
+    provider: 'anthropic',
     ephemeral: true,
     existingSessionId: 's_tmp',
   });
@@ -312,12 +327,7 @@ test('promoteEphemeral: retags hidden persisted session back to Coder', async ()
   const promoted = await kodaxHost.promoteEphemeral('s_tmp');
   assert.equal(promoted, true);
   assert.equal(kodaxHost.get('s_tmp')?.ephemeral, false);
-
-  const list = await listPersistedSessions({ projectRoot: '/r' });
-  assert.deepEqual(
-    list.map((s) => [s.sessionId, s.surface]),
-    [['s_tmp', 'code']],
-  );
+  assert.deepEqual(promote.mock.calls[0]?.arguments, ['s_tmp', 'code']);
 });
 
 test('listMerged({surface}): filters persisted (tag-derived) sessions and treats untagged as code', async () => {

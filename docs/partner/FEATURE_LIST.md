@@ -2,7 +2,7 @@
 
 ## Authority
 
-本文件是 Partner 产品线内部 Feature、开发状态和 Space 集成状态的权威来源。
+本文件是 Partner 特有 Feature（界面、预设与专家内容）、开发状态和 Space 集成状态的权威来源。通用能力（连接器、专家机制、文档 Skill、记忆笔记、知识库、输出文件、证据、浏览器）用 Space `F###` 跟踪，见 [ADR-012](../ADR/ADR-012-partner-is-a-session-policy-preset.md)。
 
 - Space 正式 Feature、目标版本和发布状态以 [`docs/FEATURE_LIST.md`](../FEATURE_LIST.md) 为准。
 - Partner 的 `Completed` 只表示本地产品线实现与验收完成，不等于已经进入 Space。
@@ -114,7 +114,7 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 - Updated: 2026-09-14
 - Evidence: [PF005 验收记录](features/PF005-tencent-mail-validation.md)，首批本地开发验收完成：全量回归 3,991 PASS / 4 平台跳过，最终域名修正定向 UI 40/40、归档 3/3 和打包 Electron 复验通过；真实账号未验收。
 
-`F146 <- PF001, PF002, PF003`。三个 PF 分别维护 Partner 内部验收边界，但共同承接一个 Space 可交付 Feature；F096、F122–F124、F130 等仍是 Space 既有基线或依赖，不在 Partner 台账重复登记。
+`F146 <- PF001, PF002, PF003`。三个 PF 分别维护 Partner 内部验收边界，但共同承接一个 Space 可交付 Feature；F122–F124 等是 Space 既有基线；F153（共享能力）、F154（LLM Wiki 知识库）、F117（记忆笔记）是 Space 通用能力，不在 Partner 台账重复登记。F096 已移出，F130 已关闭（由 PF001/PF003/PF012 交付）。
 
 ### PF006 — Slack, Zoom & GitHub Read Connectors
 

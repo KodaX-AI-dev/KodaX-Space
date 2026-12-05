@@ -96,7 +96,9 @@ test('the Space-authored manual is a current reference, not release history', ()
 });
 
 test('the manual states the declared Space and SDK versions and routes usage questions to space_manual', () => {
-  assert.ok(own('runtime-host').includes(`v${manifest.version} 发行依赖声明 KodaX ${installedSdk.version}`));
+  assert.ok(
+    own('runtime-host').includes(`v${manifest.version} 发行依赖声明 KodaX ${installedSdk.version}`),
+  );
   const selfManual = resolve('self-manual').content;
   assert.match(selfManual, /space_manual.*共享 Host/);
   assert.match(selfManual, /kodax_manual.*SDK\/CLI/);
@@ -106,7 +108,7 @@ test('the manual describes the shared Host, its startup retry and safe exit', ()
   assert.match(own('runtime-host'), /共享 Host/);
   assert.match(own('runtime-host'), /30 秒、1、2、4 分钟/);
   assert.doesNotMatch(own('runtime-host'), /MCP 面板中的 server 进程/);
-  assert.match(own('background-runtime'), /kodax daemon stop --timeout-ms 10000 --json/);
+  assert.match(own('background-runtime'), /kodax host stop --timeout-ms 10000 --json/);
   assert.match(own('background-runtime'), /只取消当前 Space 自己发起的 Run/);
   assert.match(own('troubleshooting'), /重试启动/);
   assert.match(own('troubleshooting'), /不要删除锁文件/);
@@ -130,7 +132,10 @@ test('the manual describes RepoIntel auto as git tools with an opt-in semantic i
 });
 
 test('the manual locates providers, data roots and the terminal environment correctly', () => {
-  assert.match(SPACE_MANUAL_TOPICS.find((t) => t.id === 'providers')?.summary ?? '', /模型与服务商/);
+  assert.match(
+    SPACE_MANUAL_TOPICS.find((t) => t.id === 'providers')?.summary ?? '',
+    /模型与服务商/,
+  );
   assert.match(own('context-window-and-session-tokens'), /自动压缩阈值/);
   assert.match(own('config'), /\.kodax-copy-incomplete/);
   assert.match(own('config'), /内置终端不传入 KODAX_HOME/);

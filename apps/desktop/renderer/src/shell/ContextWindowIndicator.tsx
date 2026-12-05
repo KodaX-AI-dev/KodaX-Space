@@ -4,10 +4,9 @@
 // 点击 › 展开 breakdown 弹窗，含进度条 + 分项 token 占用。
 //
 // 数据来源：
-//   - tokenCount: iteration_end 事件的 tokenCount（最近一条）
-//   - session usage: 累加 root + child Agent 的每条 iteration_end provider usage；
-//     cached read / cache write 都是 input 子集
-//   - context breakdown: SDK RuntimeContextBudgetSnapshot（只含分类 token 数，不含上下文原文）
+//   - tokenCount: Product view activity 里 root Agent 的最新 context 读数（worker 的不算）
+//   - session usage: Host statistics（stats.get）的 Session 总量；cached read / cache write 都是 input 子集
+//   - context breakdown: Host statistics 里最新的 root context reading（只含分类 token 数，不含上下文原文）
 //   - cap: 走 SDK driven IPC `provider.modelContextWindow`，按 (providerId, model) 缓存
 //     —— SDK 内部 resolveContextWindow 四步级联（user override → provider per-model →
 //     provider default → 200k hard fallback），UI 用同一函数 = single source of truth
@@ -116,9 +115,6 @@ export function ContextWindowIndicator({
   );
   const sessionUsage = useAppStore((s) =>
     currentSessionId ? s.sessionTokenUsageBySession[currentSessionId] : undefined,
-  );
-  const latestProviderCacheDiagnostic = useAppStore((s) =>
-    currentSessionId ? s.providerCacheDiagnosticBySession[currentSessionId] : undefined,
   );
   const rawContextBudget = useAppStore((s) =>
     currentSessionId ? s.contextBudgetBySession[currentSessionId] : undefined,
@@ -256,14 +252,6 @@ export function ContextWindowIndicator({
   const aggregateCacheHitPercent =
     sessionUsage && cachedInputTokens !== undefined && sessionUsage.inputTokens > 0
       ? (cachedInputTokens / sessionUsage.inputTokens) * 100
-      : undefined;
-  const latestCacheHitPercent =
-    latestProviderCacheDiagnostic?.cacheReadInputTokens !== undefined &&
-    latestProviderCacheDiagnostic.inputTokens !== undefined &&
-    latestProviderCacheDiagnostic.inputTokens > 0
-      ? (latestProviderCacheDiagnostic.cacheReadInputTokens /
-          latestProviderCacheDiagnostic.inputTokens) *
-        100
       : undefined;
   const childProviderCallCount = sessionUsage?.childSampleCount ?? 0;
   const rootProviderCallCount = sessionUsage
@@ -720,7 +708,7 @@ export function ContextWindowIndicator({
                   })}
                 </div>
               )}
-              {(aggregateCacheHitPercent !== undefined || latestCacheHitPercent !== undefined) && (
+              {aggregateCacheHitPercent !== undefined && (
                 <div
                   data-testid="session-token-cache-rates"
                   className="mt-1.5 rounded-md border border-ok/40 bg-ok/10 px-2.5 py-2"
@@ -735,47 +723,14 @@ export function ContextWindowIndicator({
                       label={t('sessionTokens.cacheHitAggregate')}
                       value={aggregateCacheHitPercent}
                     />
-                    <CacheRateStat
-                      testId="session-token-cache-rate-latest"
-                      label={t('sessionTokens.cacheHitLatest')}
-                      value={latestCacheHitPercent}
-                    />
                   </div>
                 </div>
               )}
               <div className="mt-1.5 text-[10px] leading-relaxed text-fg-muted">
                 {t('sessionTokens.providerComparabilityNote')}
               </div>
-              {latestProviderCacheDiagnostic && (
-                <div className="mt-1 text-[10px] text-fg-muted">
-                  {t('sessionTokens.latestProviderCall', {
-                    provider: latestProviderCacheDiagnostic.provider,
-                    model:
-                      latestProviderCacheDiagnostic.wireModel ??
-                      latestProviderCacheDiagnostic.model,
-                    count: latestProviderCacheDiagnostic.messagePrefixCount,
-                  })}
-                </div>
-              )}
-              {latestProviderCacheDiagnostic?.promptCacheAffinityHash && (
-                <div
-                  data-testid="session-token-cache-affinity"
-                  className="mt-1 text-[10px] text-fg-muted"
-                >
-                  {t('sessionTokens.cacheAffinityActive')}
-                </div>
-              )}
               <div className="mt-1.5 text-[10px] text-fg-muted">
-                {t(
-                  sessionUsage.accountingSource === 'host_statistics'
-                    ? 'sessionTokens.hostStatisticsNote'
-                    : sessionUsage.accountingSource === 'provider_diagnostic'
-                      ? 'sessionTokens.providerDiagnosticNote'
-                      : 'sessionTokens.iterationFallbackNote',
-                  {
-                    count: sessionUsage.sampleCount,
-                  },
-                )}
+                {t('sessionTokens.hostStatisticsNote', { count: sessionUsage.sampleCount })}
               </div>
               {sessionUsage.statistics?.coverage === 'partial' && (
                 <div

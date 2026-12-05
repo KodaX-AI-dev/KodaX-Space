@@ -12,7 +12,7 @@ test('permission.list carries both Space rules and revisioned Runtime grants', (
         createdAt: 2,
         origin: 'runtime',
         grantId: 'grant_1',
-        revision: 7,
+        revision: '7',
         toolName: 'bash',
         sessionId: 's_1',
       },
@@ -24,12 +24,16 @@ test('permission.list carries both Space rules and revisioned Runtime grants', (
 test('permission.revoke accepts exactly one authority-specific identity', () => {
   assert.equal(permissionRevokeChannel.input.safeParse({ pattern: 'read' }).success, true);
   assert.equal(
-    permissionRevokeChannel.input.safeParse({ grantId: 'grant_1', revision: 2 }).success,
+    permissionRevokeChannel.input.safeParse({ grantId: 'grant_1', revision: '2' }).success,
     true,
   );
   assert.equal(permissionRevokeChannel.input.safeParse({ grantId: 'grant_1' }).success, false);
   assert.equal(
-    permissionRevokeChannel.input.safeParse({ pattern: 'read', grantId: 'grant_1', revision: 2 })
+    permissionRevokeChannel.input.safeParse({ grantId: 'grant_1', revision: 2 }).success,
+    false,
+  );
+  assert.equal(
+    permissionRevokeChannel.input.safeParse({ pattern: 'read', grantId: 'grant_1', revision: '2' })
       .success,
     false,
   );

@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 const TEST_ID = `composer-after-session-delete-${Date.now()}`;
 
@@ -12,6 +13,7 @@ test('composer remains focusable after deleting the current session', async () =
   await fs.mkdir(projectDir, { recursive: true });
 
   const space = await launchSpace(TEST_ID);
+  const provider = await useContractProvider(space);
   try {
     const { page } = space;
     await space.seedProject(projectDir);
@@ -78,6 +80,7 @@ test('composer remains focusable after deleting the current session', async () =
     await page.keyboard.type('typing after delete still works');
     await expect(composer).toHaveText('typing after delete still works');
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

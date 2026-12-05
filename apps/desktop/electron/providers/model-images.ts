@@ -10,7 +10,6 @@ export async function readModelImageSupport(
   providerId: string,
   model?: string,
 ): Promise<MultimodalSupport | undefined> {
-  if (providerId === 'mock') return undefined;
   const { resolveModelCapabilities, resolveProvider } = await import('@kodax-ai/kodax/llm');
   const provider = resolveProvider(providerId);
   return modelImageSupport(

@@ -6,8 +6,6 @@ export interface TurnIndexedUserMessage {
     readonly boundaryId: string;
     readonly sourceRevision: string;
   };
-  readonly hiddenHistoryAnchor?: boolean;
-  readonly hiddenProjectionDuplicate?: boolean;
 }
 
 /**
@@ -31,9 +29,6 @@ export function selectorTurnIndexesByMessageId(
   const indexes = new Map<string, number>();
   let nextTurnIndex = 0;
   for (const message of messages) {
-    if (message.hiddenHistoryAnchor === true || message.hiddenProjectionDuplicate === true) {
-      continue;
-    }
     const turnIndex = message.historyTurnIndex ?? nextTurnIndex;
     indexes.set(message.id, turnIndex);
     nextTurnIndex = turnIndex + 1;

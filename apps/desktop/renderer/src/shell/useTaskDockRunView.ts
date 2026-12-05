@@ -1,16 +1,15 @@
 import { useMemo } from 'react';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
 import { useSessionWorkflowRuns } from '../features/workflow/WorkflowPanel.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { useAppStore } from '../store/appStore.js';
+import { useProductToolCalls } from '../features/session/productTools.js';
+import { AGENT_TURN_TOOLS } from './agentStatusProjection.js';
 import {
   buildTaskDockRunView,
   type BuildTaskDockRunInput,
   type TaskDockRunViewModel,
 } from './taskDockProjection.js';
 import { useActivityState } from './ActivitySpinner.js';
-
-const EMPTY_EVENTS: readonly SessionEvent[] = [];
 
 interface CachedRunView {
   readonly input: BuildTaskDockRunInput;
@@ -35,17 +34,15 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
   );
   const { isStreaming, iteration: rootIteration, runtimePhase } = useActivityState();
   const todos = useAppStore((s) =>
-    currentSessionId ? s.todoListBySession[currentSessionId] : undefined,
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.todos : undefined,
   );
   const managedStatus = useAppStore((s) =>
-    currentSessionId ? s.managedTaskStatusBySession[currentSessionId] : undefined,
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.managedTask : undefined,
   );
   const actorSnapshot = useAppStore((s) =>
     currentSessionId ? s.agentActorSnapshotBySession[currentSessionId] : undefined,
   );
-  const events = useAppStore((s) =>
-    currentSessionId ? (s.eventsBySession[currentSessionId] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
-  );
+  const turnToolCalls = useProductToolCalls(currentSessionId, 'turn', AGENT_TURN_TOOLS);
   const hasPermissionRequest = useAppStore((s) =>
     currentSessionId
       ? s.permissionQueue.some((request) => request.sessionId === currentSessionId)
@@ -74,7 +71,7 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
         managedStatus,
         actorSnapshot,
         workflowRuns,
-        events,
+        turnToolCalls,
         hasPermissionRequest,
         hasAskUserRequest,
         t,
@@ -91,7 +88,7 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
       managedStatus,
       actorSnapshot,
       workflowRuns,
-      events,
+      turnToolCalls,
       hasPermissionRequest,
       hasAskUserRequest,
       t,
@@ -124,7 +121,7 @@ function sameRunViewInput(a: BuildTaskDockRunInput, b: BuildTaskDockRunInput): b
     a.managedStatus === b.managedStatus &&
     a.actorSnapshot === b.actorSnapshot &&
     sameArrayItems(a.workflowRuns, b.workflowRuns) &&
-    a.events === b.events &&
+    a.turnToolCalls === b.turnToolCalls &&
     a.hasPermissionRequest === b.hasPermissionRequest &&
     a.hasAskUserRequest === b.hasAskUserRequest &&
     a.t === b.t

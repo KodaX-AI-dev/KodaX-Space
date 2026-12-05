@@ -58,11 +58,10 @@ test('resolveSessionCreateInputs prefers configured pending provider over defaul
   });
 });
 
-test('resolveSessionCreateInputs skips unconfigured candidates and avoids mock fallback when possible', () => {
+test('resolveSessionCreateInputs skips unconfigured candidates for the first configured provider', () => {
   const out = resolveSessionCreateInputs({
     projectRoot: '/repo',
     providers: [
-      provider('mock', true, 'mock-model'),
       provider('pending-provider', false, 'pending-default'),
       provider('space-default', false, 'space-default-model'),
       provider('kodax-default', false, 'kodax-default-model'),
@@ -87,6 +86,20 @@ test('resolveSessionCreateInputs skips unconfigured candidates and avoids mock f
   assert.equal(out.permissionMode, 'accept-edits');
   assert.equal(out.agentMode, 'ama');
   assert.deepEqual(out.runtimeOverrides, {});
+});
+
+test('resolveSessionCreateInputs resolves no provider when none is configured', () => {
+  const out = resolveSessionCreateInputs({
+    projectRoot: '/repo',
+    providers: [provider('unconfigured', false, 'some-model')],
+    defaultProviderId: 'unconfigured',
+    kodaxDefaults: null,
+    pendingProviderId: null,
+    pendingReasoningMode: null,
+  });
+
+  assert.equal(out.provider, null);
+  assert.equal(out.model, undefined);
 });
 
 test('resolveSessionCreateInputs does not turn hydrated Space defaults into explicit create overrides', () => {

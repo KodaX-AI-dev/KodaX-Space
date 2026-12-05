@@ -10,8 +10,7 @@ import {
   resolveSessionRunContext,
   type SdkToolExecutionContextLike,
 } from './session-run-context.js';
-import { registerPartnerSpaceToolPolicy } from './partner-tools.js';
-import { partnerSourceStore, type PartnerSourceStore } from './partner-source-store.js';
+import type { PartnerSourceStore } from './partner-source-store.js';
 
 const MAX_TOOL_RESULT_CHARS = 180_000;
 
@@ -248,32 +247,4 @@ export function makePartnerSourceReadHandler(deps: PartnerSourceReadDeps): ToolH
       ].join('\n'),
     );
   };
-}
-
-let registered = false;
-
-export function _resetPartnerSourceToolRegistrationForTesting(): void {
-  registered = false;
-}
-
-export function ensurePartnerSourceToolRegistered(sdk: unknown): void {
-  if (registered) return;
-  const reg = (sdk as { registerTool?: (def: unknown) => () => void }).registerTool;
-  if (typeof reg !== 'function') {
-    console.warn(
-      '[partner-source] sdk.registerTool unavailable; partner_source_read not registered',
-    );
-    return;
-  }
-  reg({
-    ...PARTNER_SOURCE_READ_TOOL,
-    handler: makePartnerSourceReadHandler({ store: partnerSourceStore }),
-  });
-  registerPartnerSpaceToolPolicy({
-    name: PARTNER_SOURCE_READ_TOOL.name,
-    scope: 'source',
-    sideEffect: PARTNER_SOURCE_READ_TOOL.sideEffect,
-    description: 'Reads user-selected Partner sources for evidence gathering.',
-  });
-  registered = true;
 }

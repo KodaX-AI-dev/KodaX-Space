@@ -1,5 +1,7 @@
 import type { ChannelOutput, SessionProductItem } from '@kodax-space/space-ipc-schema';
 
+const MAX_BODY_LENGTH = 16 * 1024 * 1024;
+
 async function readBeforeDeadline(
   read: () => Promise<ChannelOutput<'session.productItem'>>,
   deadline: number,
@@ -38,46 +40,36 @@ export function isProductItemPreview(item: SessionProductItem, part: 'text' | 'i
     : item.text.length !== length || (item.textOffset ?? 0) !== 0;
 }
 
-/** Frozen SDK body read: identity, state, revision and UTF-16 offsets must all agree. */
+/**
+ * Reads a whole item part through Host cursors (`item.read`). The Host fences each cursor
+ * to the item's text version: a rewritten item answers `changed` and the read fails.
+ */
 export async function readProductItemText(
   item: SessionProductItem,
-  read: (offset: number) => Promise<ChannelOutput<'session.productItem'>>,
-  part: 'text' | 'input' | 'original' = 'text',
-  source: 'view' | 'history' = 'view',
+  read: (cursor?: string) => Promise<ChannelOutput<'session.productItem'>>,
+  part: 'text' | 'input' | 'output' = 'text',
 ): Promise<string> {
-  let length = part === 'original' ? undefined : productItemBodyLength(item, part);
-  const preview = part === 'input' ? (item.tool?.inputText ?? '') : item.text;
-  if (part !== 'original' && !isProductItemPreview(item, part)) return preview;
-  if (length !== undefined && length > 16 * 1024 * 1024)
-    throw new Error('SDK item exceeds the body read limit.');
+  if (part !== 'output' && !isProductItemPreview(item, part))
+    return part === 'input' ? (item.tool?.inputText ?? '') : item.text;
   let text = '';
-  let offset = 0;
+  let total: number | undefined;
+  let cursor: string | undefined;
   const deadline = Date.now() + 15_000;
   for (;;) {
     if (Date.now() > deadline) throw new Error('SDK item body read timed out.');
-    const chunk = await readBeforeDeadline(() => read(offset), deadline);
-    if (part === 'original' && length === undefined && chunk) length = chunk.totalLength;
-    if (length === undefined || length > 16 * 1024 * 1024)
-      throw new Error('SDK item exceeds the body read limit.');
-    if (
-      !chunk ||
-      chunk.id !== item.id ||
-      chunk.offset !== offset ||
-      chunk.totalLength !== length ||
-      (source === 'view' &&
-        part !== 'original' &&
-        (chunk.outputState !== item.outputState || chunk.textRevision !== item.textRevision)) ||
-      offset + chunk.text.length > length
-    )
+    const chunk = await readBeforeDeadline(() => read(cursor), deadline);
+    if (!chunk || 'changed' in chunk) throw new Error('SDK item changed during body read.');
+    total ??= chunk.total;
+    if (total > MAX_BODY_LENGTH) throw new Error('SDK item exceeds the body read limit.');
+    if (chunk.total !== total || text.length + chunk.text.length > total)
       throw new Error('SDK item changed during body read.');
     text += chunk.text;
-    if (chunk.nextOffset === undefined) {
-      if (text.length !== length)
-        throw new Error('SDK item body ended before its declared length.');
+    if (chunk.nextCursor === undefined) {
+      if (text.length !== total) throw new Error('SDK item body ended before its declared length.');
       return text;
     }
-    if (chunk.nextOffset <= offset || chunk.nextOffset !== text.length)
+    if (chunk.nextCursor === cursor || chunk.text.length === 0)
       throw new Error('SDK item changed during body read.');
-    offset = chunk.nextOffset;
+    cursor = chunk.nextCursor;
   }
 }

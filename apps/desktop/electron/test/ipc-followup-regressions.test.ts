@@ -75,7 +75,7 @@ test('repo status and explicit warm use the execution Host cache, preserving uni
     '../kodax/sdk-extensions.js':
       'export const loadSpaceSdkCoding=async()=>{throw Error("must not probe Main")};',
     '../kodax/runtime-host-adapter.js':
-      'export const runtimeHostAdapter={isRuntimeSelected:()=>true,inspectRepoIntelligence:async(id,warm)=>{if(state.failure)throw Error("Host unavailable");if(id!=="session")throw Error("Session required");if(warm)state.localStarts++;return{runtimeId:"actual-host",sessionId:id,workspaceRoot:state.directory,configuredMode:"full",requestedMode:"full",effectiveEngine:"light",status:"limited",initialized:!!warm,warnings:["Worker fallback"]}}};',
+      'export const runtimeHostAdapter={inspectRepoIntelligence:async(id,warm)=>{if(state.failure)throw Error("Host unavailable");if(id!=="session")throw Error("Session required");if(warm)state.localStarts++;return{runtimeId:"actual-host",sessionId:id,workspaceRoot:state.directory,configuredMode:"full",requestedMode:"full",effectiveEngine:"light",status:"limited",initialized:!!warm,warnings:["Worker fallback"]}}};',
   });
   fixture.state.failure = false;
   const status = (await fixture.channels['repointel.status']!({
@@ -120,7 +120,7 @@ test('repo status under the default auto mode reports git tools on and the seman
     '../kodax/sdk-extensions.js':
       'export const loadSpaceSdkCoding=async()=>{throw Error("must not probe Main")};',
     '../kodax/runtime-host-adapter.js':
-      'export const runtimeHostAdapter={isRuntimeSelected:()=>true,inspectRepoIntelligence:async(id)=>({runtimeId:"actual-host",sessionId:id,workspaceRoot:state.directory,configuredMode:"auto",requestedMode:"off",effectiveEngine:"off",status:"ok",initialized:true,warnings:[]})};',
+      'export const runtimeHostAdapter={inspectRepoIntelligence:async(id)=>({runtimeId:"actual-host",sessionId:id,workspaceRoot:state.directory,configuredMode:"auto",requestedMode:"off",effectiveEngine:"off",status:"ok",initialized:true,warnings:[]})};',
   });
   const status = (await fixture.channels['repointel.status']!({
     probe: false,
@@ -140,7 +140,7 @@ test('permission.list preserves Host grant failures instead of presenting local 
     '../permission/registry.js':
       'export const permissionRegistry={load:async()=>{},list:()=>[{pattern:"local",createdAt:1}]};',
     '../kodax/runtime-host-adapter.js':
-      'export const runtimeHostAdapter={isRuntimeSelected:()=>true,listPermissionGrants:async()=>{throw Error("Host grant store failed")}};',
+      'export const runtimeHostAdapter={listPermissionGrants:async()=>{throw Error("Host grant store failed")}};',
   });
   await assert.rejects(fixture.channels['permission.list']!({}), /Host grant store failed/);
 });
@@ -153,8 +153,8 @@ test('external task start refuses a failed Host query but retains healthy local 
     '../kodax/external-agent-gateway.js':
       'export const externalAgentGateway={startTask:async()=>{state.localStarts++;return{taskId:"local"}}};',
     '../kodax/runtime-host-adapter.js':
-      'export const runtimeHostAdapter={isRuntimeSelected:()=>true,listRuntimeDispatchableAgents:async()=>{if(state.failure)throw Error("Host catalog failed");return[]}};',
-    '../kodax/coder-runtime-mode-switch.js':
+      'export const runtimeHostAdapter={listRuntimeDispatchableAgents:async()=>{if(state.failure)throw Error("Host catalog failed");return[]}};',
+    '../kodax/coder-admission.js':
       'export const runWithCoderAdmission=(_options,operation)=>operation();',
   });
   const start = () =>
@@ -181,9 +181,7 @@ test('bundle uninstall retains registration and files on removal conflict, I/O f
       export const isInsideExtractBase=p=>p===state.directory;export const toExternal=x=>x;
       export const addOrReplace=()=>{};export const buildExtensionFromManifest=()=>{};export const syncEntryToKodaxMcp=()=>{};export const getExtractBase=()=>state.directory;export const getTmpBase=getExtractBase;`,
     '../kodax/runtime-host-adapter.js':
-      'export const runtimeHostAdapter={isRuntimeSelected:()=>true,reloadRuntimeMcp:async()=>{if(state.refreshFailure)throw Error("Host reload failed")}};',
-    '../mcp/manager.js': 'export const reloadMcpManager=async()=>{};',
-    '../kodax/sdk-extensions.js': 'export const invalidateSpaceSdkExtensionRuntimes=async()=>{};',
+      'export const runtimeHostAdapter={reloadRuntimeMcp:async()=>{if(state.refreshFailure)throw Error("Host reload failed")}};',
   });
   await mkdir(fixture.state.directory);
   const uninstall = () => fixture.channels['mcpb.uninstall']!({ extensionId: 'bundle' });

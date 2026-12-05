@@ -5,16 +5,11 @@ import {
   type SpaceActionIdT,
 } from '@kodax-space/space-ipc-schema';
 import {
-  registerPartnerSpaceToolPolicy,
-  type PartnerToolSideEffect,
-} from '../kodax/partner-tools.js';
-import {
   resolveSessionRunContext,
   type SessionRunContext,
   type SdkToolExecutionContextLike,
 } from '../kodax/session-run-context.js';
 import { spaceControlService } from './runtime.js';
-import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 
 type ToolHandler = (
   input: Record<string, unknown>,
@@ -192,70 +187,4 @@ export function makeSpaceControlApplyHandler(): ToolHandler {
     );
     return JSON.stringify(result);
   };
-}
-
-let registered = false;
-
-export function _resetSpaceControlToolRegistrationForTesting(): void {
-  registered = false;
-}
-
-function registerPartnerPolicy(
-  name: string,
-  sideEffect: PartnerToolSideEffect,
-  description: string,
-): void {
-  registerPartnerSpaceToolPolicy({
-    name,
-    scope: 'space-control',
-    sideEffect,
-    description,
-  });
-}
-
-export function ensureSpaceControlToolsRegistered(sdk: unknown): void {
-  if (registered) return;
-  if (!isSpaceControlToolExposureEnabled()) {
-    getDiagnosticsLogger()?.info('space-control', 'tool_registration_disabled');
-    return;
-  }
-  const register = (sdk as { registerTool?: (definition: unknown) => unknown }).registerTool;
-  if (typeof register !== 'function') {
-    getDiagnosticsLogger()?.warn(
-      'space-control',
-      'tool_registration_unavailable',
-      'SDK registerTool is unavailable',
-    );
-    return;
-  }
-  const disposers: Array<() => void> = [];
-  try {
-    for (const definition of [
-      { ...SPACE_CONTROL_INSPECT_TOOL, handler: makeSpaceControlInspectHandler() },
-      { ...SPACE_CONTROL_APPLY_TOOL, handler: makeSpaceControlApplyHandler() },
-    ]) {
-      const dispose = register.call(sdk, definition);
-      if (typeof dispose === 'function') disposers.push(dispose as () => void);
-    }
-    registerPartnerPolicy(
-      SPACE_CONTROL_INSPECT_TOOL.name,
-      SPACE_CONTROL_INSPECT_TOOL.sideEffect,
-      'Inspects the bounded semantic Space action catalog and safe UI state.',
-    );
-    registerPartnerPolicy(
-      SPACE_CONTROL_APPLY_TOOL.name,
-      SPACE_CONTROL_APPLY_TOOL.sideEffect,
-      'Applies only preconditioned semantic Space UI and preference actions.',
-    );
-    registered = true;
-  } catch (error) {
-    for (const dispose of disposers.reverse()) {
-      try {
-        dispose();
-      } catch {
-        // Registration failure remains the primary error.
-      }
-    }
-    throw error;
-  }
 }

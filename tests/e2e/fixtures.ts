@@ -304,6 +304,10 @@ export async function launchSpace(
   // 启动期立刻报 "bad option" 失败。这里显式剥掉。
   const baseEnv = { ...process.env } as Record<string, string | undefined>;
   delete baseEnv.ELECTRON_RUN_AS_NODE;
+  // The developer's shell credentials would make built-in providers live; specs pass keys via opts.env.
+  for (const key of Object.keys(baseEnv)) {
+    if (/API_KEY|_KEY(_\d+)?$|_TOKEN$/i.test(key)) delete baseEnv[key];
+  }
 
   let app: ElectronApplication;
   const executablePath = opts?.executablePath ?? process.env.SPACE_E2E_EXECUTABLE;
@@ -326,8 +330,6 @@ export async function launchSpace(
         // Windows-only background tray out of these fixtures; dedicated main-
         // process coverage verifies the tray model and package wiring.
         SPACE_DISABLE_TRAY: '1',
-        // 关掉 Sentry / 真实 LLM 网络调，让首启不依赖外部
-        KODAX_FORCE_MOCK: '1',
         NODE_ENV: 'production',
         ...opts?.env,
       } as Record<string, string>,

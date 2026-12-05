@@ -4,7 +4,7 @@
 // 有 jsonl。Sidebar 的 Recents 把 persisted session 也列出来。点击它 → setCurrentSession
 // → 用户打字 → session.send IPC handler 走 tryResume() 把它接管回 in-flight。
 
-import { test, beforeEach, afterEach } from 'node:test';
+import { test, beforeEach, afterEach, type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -38,7 +38,7 @@ const mutableProviderConfigStore = providerConfigStore as unknown as {
 
 beforeEach(async () => {
   mockState = installSessionStoreMock();
-  mockUserConfig({});
+  mockUserConfig({ provider: 'anthropic' });
   tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-host-resume-test-'));
   mutableProviderConfigStore.spaceCache = null;
   mutableProviderConfigStore.customCache = null;
@@ -66,6 +66,13 @@ afterEach(async () => {
   }
 });
 
+function useRuntimeDeletion(t: TestContext): void {
+  t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => true);
+  t.mock.method(runtimeHostAdapter, 'deleteSession', async (sessionId: string) =>
+    (await deletePersistedSession({ sessionId })) === 'ok' ? 'deleted' : 'not_found',
+  );
+}
+
 function mockUserConfig(
   config: Record<string, unknown>,
   opts: { registerCalls?: Array<{ customProviders?: unknown[] }> } = {},
@@ -91,10 +98,9 @@ test('tryResume rejects an unsafe Session ID before persisted lookup', async () 
 });
 
 test('tryResume returns true immediately when session is already in-flight (no-op)', async () => {
-  // Use mock provider 走 Mock factory，不依赖真 SDK 加载
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:/proj/example',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const sessionBefore = kodaxHost.get(sessionId);
   assert.ok(sessionBefore, 'session should be in-flight after createSession');
@@ -162,8 +168,7 @@ test('concurrent tryResume calls share one Session construction', async () => {
 });
 
 test('delete serializes with an in-flight tryResume and prevents Session resurrection', async (t) => {
-  // Independent file-store lifecycle fixture, without a shared Host writer.
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
+  useRuntimeDeletion(t);
   const id = 's_delete-resume-race';
   mockState.seed(id, 'C:/proj/example', 'delete resume race');
   let notifyLoadEntered: () => void = () => {};
@@ -223,8 +228,7 @@ test('persisted load invalidation cannot repopulate a deleted Session from a sta
 });
 
 test('delete drains an in-flight ownership probe and rejects its stale result', async (t) => {
-  // Independent file-store lifecycle fixture, without a shared Host writer.
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
+  useRuntimeDeletion(t);
   const id = 's_owner-delete-race';
   mockState.seed(id, 'C:/proj/example', 'owner delete race');
   let notifyLoadEntered: () => void = () => {};
@@ -445,7 +449,7 @@ test('tryResume defaults surface to "code" for legacy untagged persisted session
 });
 
 test('tryResume restores runtime modes from the session sidecar before KodaX defaults', async () => {
-  mockUserConfig({ permissionMode: 'plan', reasoningMode: 'deep' });
+  mockUserConfig({ provider: 'anthropic', permissionMode: 'plan', reasoningMode: 'deep' });
   const id = 's_runtime-sidecar';
   mockState.seed(id, 'C:/proj/example', 'runtime sidecar');
   await runtimeStore.set(id, {

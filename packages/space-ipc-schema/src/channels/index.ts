@@ -91,7 +91,6 @@ import {
   sessionLocalNoticeAppendChannel,
   sessionLocalNoticeReplaceChannel,
   sessionListRunningChannel,
-  sessionEventChannel,
 } from './session.js';
 import {
   projectListChannel,
@@ -154,7 +153,6 @@ import {
   adminAuditListChannel,
   adminAuditExportChannel,
 } from './admin.js';
-import { kodaxQueueGetChannel, kodaxQueueChangedChannel } from './queue.js';
 import {
   providerListChannel,
   providerSetKeyChannel,
@@ -236,7 +234,6 @@ import {
   settingsKodaxConfigGetChannel,
   settingsKodaxConfigPlanIntegrationMigrationChannel,
   settingsKodaxConfigSetCompactionChannel,
-  settingsSetCoderRuntimeModeChannel,
   settingsSetDefaultWorkspaceChannel,
   settingsSetLanguageModeChannel,
   settingsSetTerminalShellChannel,
@@ -327,20 +324,10 @@ import {
 } from './workflow.js';
 import {
   memoryListChannel,
-  memoryProposalChannel,
+  memoryGetChannel,
   memoryApproveChannel,
-  memoryRejectChannel,
-  memoryReadRefChannel,
-  memoryCurateChannel,
-  memoryPackChannel,
+  memoryForgetChannel,
 } from './memory.js';
-import {
-  learningAcknowledgeChannel,
-  learningActionChannel,
-  learningChangedChannel,
-  learningGetChannel,
-  learningListChannel,
-} from './learning.js';
 import { diagnosticsExportChannel, diagnosticsReportChannel } from './diagnostics.js';
 import { dataRootApplyChannel, dataRootChooseChannel, dataRootGetChannel } from './data-root.js';
 import { spaceControlRequestedChannel, spaceControlResolveChannel } from './space-control.js';
@@ -467,7 +454,6 @@ const sessionInvokeChannels = {
   [adminPolicyExportChannel.name]: adminPolicyExportChannel,
   [adminAuditListChannel.name]: adminAuditListChannel,
   [adminAuditExportChannel.name]: adminAuditExportChannel,
-  [kodaxQueueGetChannel.name]: kodaxQueueGetChannel,
   [providerListChannel.name]: providerListChannel,
   [providerSetKeyChannel.name]: providerSetKeyChannel,
   [providerRemoveKeyChannel.name]: providerRemoveKeyChannel,
@@ -525,7 +511,6 @@ const sessionInvokeChannels = {
   [partnerCheckpointsRollbackChannel.name]: partnerCheckpointsRollbackChannel,
   [titlebarSetOverlayChannel.name]: titlebarSetOverlayChannel,
   [settingsGetChannel.name]: settingsGetChannel,
-  [settingsSetCoderRuntimeModeChannel.name]: settingsSetCoderRuntimeModeChannel,
   [settingsSetDefaultWorkspaceChannel.name]: settingsSetDefaultWorkspaceChannel,
   [settingsSetLanguageModeChannel.name]: settingsSetLanguageModeChannel,
   [settingsSetTerminalShellChannel.name]: settingsSetTerminalShellChannel,
@@ -595,16 +580,9 @@ const coreInvokeChannels = {
   [workflowPolicySetChannel.name]: workflowPolicySetChannel,
   [workflowResultChannel.name]: workflowResultChannel,
   [memoryListChannel.name]: memoryListChannel,
-  [memoryProposalChannel.name]: memoryProposalChannel,
+  [memoryGetChannel.name]: memoryGetChannel,
   [memoryApproveChannel.name]: memoryApproveChannel,
-  [memoryRejectChannel.name]: memoryRejectChannel,
-  [memoryReadRefChannel.name]: memoryReadRefChannel,
-  [memoryCurateChannel.name]: memoryCurateChannel,
-  [memoryPackChannel.name]: memoryPackChannel,
-  [learningListChannel.name]: learningListChannel,
-  [learningGetChannel.name]: learningGetChannel,
-  [learningActionChannel.name]: learningActionChannel,
-  [learningAcknowledgeChannel.name]: learningAcknowledgeChannel,
+  [memoryForgetChannel.name]: memoryForgetChannel,
 } as const;
 
 // Keep the declaration type in named parts: flattening the growing registry exceeds
@@ -641,7 +619,6 @@ export const pushChannels = {
   [agentActorChangedChannel.name]: agentActorChangedChannel,
   [agentChildLiveChangedChannel.name]: agentChildLiveChangedChannel,
   [spaceControlRequestedChannel.name]: spaceControlRequestedChannel,
-  [sessionEventChannel.name]: sessionEventChannel,
   [artifactChangedChannel.name]: artifactChangedChannel,
   [sessionOutputFilesChangedChannel.name]: sessionOutputFilesChangedChannel,
   [partnerFileProposalsChangedChannel.name]: partnerFileProposalsChangedChannel,
@@ -651,7 +628,6 @@ export const pushChannels = {
   [permissionCancelledChannel.name]: permissionCancelledChannel,
   [askUserRequestChannel.name]: askUserRequestChannel,
   [askUserCancelledChannel.name]: askUserCancelledChannel,
-  [kodaxQueueChangedChannel.name]: kodaxQueueChangedChannel,
   [notificationClickedChannel.name]: notificationClickedChannel,
   [windowActivityChannel.name]: windowActivityChannel,
   [windowCompleteExitProgressChannel.name]: windowCompleteExitProgressChannel,
@@ -664,7 +640,6 @@ export const pushChannels = {
   [workflowActivityChannel.name]: workflowActivityChannel,
   [handoffChangedChannel.name]: handoffChangedChannel,
   [sandboxSetupProgressChannel.name]: sandboxSetupProgressChannel,
-  [learningChangedChannel.name]: learningChangedChannel,
 } as const;
 
 export type InvokeChannels = typeof invokeChannels;

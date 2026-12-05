@@ -20,12 +20,10 @@ test('retired agent-mode command is hidden from suggestions but remains compatib
 
 test('work-mode query produces a visible command reply without mutating Host settings', async (t) => {
   t.mock.method(kodaxHost, 'get', () => ({ surface: 'code' }));
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
   t.mock.method(runtimeHostAdapter, 'readWorkMode', async () => ({
-    supported: true,
     locked: false,
     workMode: 'coding',
-    revision: 3,
+    revision: 'r3',
   }));
   const update = t.mock.method(runtimeHostAdapter, 'updateWorkMode');
   const command = BUILTIN_SLASH_COMMANDS.find((command) => command.name === 'work-mode');
@@ -40,12 +38,10 @@ test('work-mode query produces a visible command reply without mutating Host set
 
 test('work-mode change in a started session gives a readable refusal', async (t) => {
   t.mock.method(kodaxHost, 'get', () => ({ surface: 'code' }));
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
   t.mock.method(runtimeHostAdapter, 'readWorkMode', async () => ({
-    supported: true,
     locked: true,
     workMode: 'coding',
-    revision: 3,
+    revision: 'r3',
   }));
   const update = t.mock.method(runtimeHostAdapter, 'updateWorkMode');
   const command = BUILTIN_SLASH_COMMANDS.find((command) => command.name === 'work-mode');

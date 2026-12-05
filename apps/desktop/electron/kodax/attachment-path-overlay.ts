@@ -22,14 +22,3 @@ export function buildAttachmentPathOverlay(
 
   return [OVERLAY_HEADER, JSON.stringify(paths, null, 2), OVERLAY_FOOTER].join('\n');
 }
-
-/**
- * The Coder daemon takes the overlay as part of the input text (`prompt\n\noverlay`), so it is
- * stored in the session history. Display surfaces show the prompt without it; the file link in
- * the prompt already identifies the attachment.
- */
-export function stripAttachmentPathOverlay(text: string): string {
-  const start = text.lastIndexOf(`\n\n${OVERLAY_HEADER}\n`);
-  if (start < 0 || !text.trimEnd().endsWith(OVERLAY_FOOTER)) return text;
-  return text.slice(0, start);
-}

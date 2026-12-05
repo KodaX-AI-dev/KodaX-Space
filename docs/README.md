@@ -44,7 +44,7 @@ Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍�
 | 查看 v0.1.33 的设计与发布证据       | [版本设计与实施状态](features/v0.1.33.md) / [发布记录](releases/v0.1.33-release-readiness.md) / [Feature List](FEATURE_LIST.md)                                           |
 | 查看修正后 v0.1.33 的设计与人工验收 | [版本设计](features/v0.1.33.md) / [F141 人工测试指导](test-guides/FEATURE_141_v0.1.33_TEST_GUIDE.md) / [F142 人工测试指导](test-guides/FEATURE_142_v0.1.33_TEST_GUIDE.md) |
 | 查看 v0.1.34 的设计与发布证据       | [Runtime 安全设计](features/v0.1.34.md) / [发布记录](releases/v0.1.34-release-readiness.md) / [Feature List](FEATURE_LIST.md)                                             |
-| 查看 v0.1.61 文档 Skill 规划        | [F137/F139 设计](features/v0.1.61.md)                                                                                                                                     |
+| 查看 v0.2.15 文档 Skill 规划        | [F137 设计](features/v0.2.15.md) / [F139 设计](features/v0.2.16.md)                                                                                                       |
 | 查看 post-v0.5.x OS 沙箱补强规划    | [F138 原生文档/工具 OS 沙箱设计](features/v0.5.x-plus.md)                                                                                                                 |
 | 维护或更新 Space builtin skills     | [Builtin skill 维护说明](BUILTIN_SKILLS.md)                                                                                                                               |
 | 报告或核对已知问题                  | [Known Issues](KNOWN_ISSUES.md) / [已归档问题](ISSUES_ARCHIVED.md)                                                                                                        |
@@ -52,66 +52,66 @@ Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍�
 
 ## 当前有效文档
 
-| 文档                                                 | 性质                             | 更新规则                                                                 |
-| ---------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------ |
-| `README.md` / `README_CN.md`                         | 项目入口                         | 只概括公开版本和下一开发基线                                             |
-| `USER_MANUAL.zh-CN.md`                               | 面向用户                         | 必须与当前 UI、快捷键和实际能力一致                                      |
-| `USAGE.md`                                           | 面向开发/运维                    | 必须与 package scripts、数据路径和验证流程一致                           |
-| `PRD.md`                                             | 产品目标与路线                   | 保留长期方向，明确已交付/开发中/观察项                                   |
-| `DD.md`                                              | 当前详细设计                     | Product 输入、当前/历史窗口、草稿、排序、手册和退出的实际边界            |
-| `HLD.md`                                             | 当前高层架构                     | 反映真实 owner、边界和降级策略                                           |
-| `KODAX_CAPABILITY_LEDGER.md`                         | 能力接入事实                     | 每次 SDK/Runtime 接入后更新状态与证据                                    |
-| `FEATURE_LIST.md`                                    | 版本路线图                       | 只有可交付、可验证的版本项进入 active list                               |
-| `partner/README.md`                                  | Partner 产品线文档中心           | Partner 内部产品、架构、Feature、测试与融合证据从这里进入                |
-| `KNOWN_ISSUES.md`                                    | 当前问题                         | 已解决项保留结论，新增问题需有复现和状态                                 |
-| `BUILTIN_SKILLS.md`                                  | builtin 分发维护                 | 固定来源、许可、补丁、更新和打包完整性                                   |
-| `features/v0.1.47.md`                                | 当前候选设计                     | 0.1.47 系列设计；当前 SDK 依赖与恢复验收见 beta.7 接入                   |
+| 文档                                                 | 性质                             | 更新规则                                                                                                                                                                               |
+| ---------------------------------------------------- | -------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `README.md` / `README_CN.md`                         | 项目入口                         | 只概括公开版本和下一开发基线                                                                                                                                                           |
+| `USER_MANUAL.zh-CN.md`                               | 面向用户                         | 必须与当前 UI、快捷键和实际能力一致                                                                                                                                                    |
+| `USAGE.md`                                           | 面向开发/运维                    | 必须与 package scripts、数据路径和验证流程一致                                                                                                                                         |
+| `PRD.md`                                             | 产品目标与路线                   | 保留长期方向，明确已交付/开发中/观察项                                                                                                                                                 |
+| `DD.md`                                              | 当前详细设计                     | Product 输入、当前/历史窗口、草稿、排序、手册和退出的实际边界                                                                                                                          |
+| `HLD.md`                                             | 当前高层架构                     | 反映真实 owner、边界和降级策略                                                                                                                                                         |
+| `KODAX_CAPABILITY_LEDGER.md`                         | 能力接入事实                     | 每次 SDK/Runtime 接入后更新状态与证据                                                                                                                                                  |
+| `FEATURE_LIST.md`                                    | 版本路线图                       | 只有可交付、可验证的版本项进入 active list                                                                                                                                             |
+| `partner/README.md`                                  | Partner 产品线文档中心           | Partner 内部产品、架构、Feature、测试与融合证据从这里进入                                                                                                                              |
+| `KNOWN_ISSUES.md`                                    | 当前问题                         | 已解决项保留结论，新增问题需有复现和状态                                                                                                                                               |
+| `BUILTIN_SKILLS.md`                                  | builtin 分发维护                 | 固定来源、许可、补丁、更新和打包完整性                                                                                                                                                 |
+| `features/v0.1.47.md`                                | 当前候选设计                     | 0.1.47 系列设计；当前 SDK 依赖与恢复验收见 beta.7 接入                                                                                                                                 |
 | `releases/v0.1.47-rc.5-release-readiness.md`         | 当前预发布记录                   | SDK rc.5 / rc.6 接入（被拒历史后在新会话中继续、按模型轮次计的工作预算、超大结果不再断连）、成果视图的会话产出文件（F151）、时间线图标、图片像素上限、Linux arm64 包（F150）、候选门禁 |
-| `releases/v0.1.47-rc.4-release-readiness.md`         | 上一预发布记录                   | SDK rc.4 接入（只读 MCP 工具免确认、Windows 沙箱辅助程序与 setup 子进程、视频审阅）、沙箱 setup 卡片、默认应用打开、安装包瘦身、Linux glibc 2.28、候选门禁 |
-| `releases/v0.1.47-rc.2-release-readiness.md`         | 已发布预发布记录                 | SDK rc.2 接入（RepoIntel auto 仅 git、芯片 “Git”）、时间线标记、悬停操作栏、Stop 记录结算、候选门禁 |
-| `releases/v0.1.47-rc.1-release-readiness.md`         | 已发布预发布记录                 | SDK rc.1 接入与工具卡结算、F149 归档分区、用户气泡与停止提示、候选门禁 |
-| `releases/v0.1.47-beta.4-release-readiness.md`       | 已发布预发布记录                 | F149 置顶区与归档生命周期、composer `@` 文件夹补全、候选门禁 |
-| `releases/v0.1.47-beta.3-release-readiness.md`       | 已发布预发布记录                 | beta.13 适配（Stop 收敛 v3）、Issue 253 收口、侧栏注意力与 Partner 文件链接、候选门禁 |
-| `releases/v0.1.47-beta.2-release-readiness.md`       | 已发布预发布记录                 | beta.11 适配、Issue 252 收口、Run 期间历史与内置 Skill 打包修复、候选门禁 |
-| `releases/v0.1.47-beta.1-release-readiness.md`       | 已发布预发布记录                 | beta.5–beta.10 适配、Issues 245–252 修复、对话实时工作显示、候选门禁       |
-| `releases/v0.1.47-alpha.4-release-readiness.md`      | 已发布预发布记录                 | beta.1、macOS 通知、候选门禁与实际发布验证                               |
-| `features/v0.1.45.md`                                | historical release design        | Inline ask-user conversation cards and exact KodaX 0.7.95 boundary       |
-| `releases/v0.1.45-release-readiness.md`              | historical release record        | Gates, GitHub CI, artifact evidence, and regression items                |
-| `test-guides/ISSUE_193_v0.1.45_REGRESSION_GUIDE.md`  | historical regression acceptance | Causal conversation order and Ctrl+R sidecar/interrupt recovery          |
-| `test-guides/ISSUE_196_v0.1.45_REGRESSION_GUIDE.md`  | historical regression acceptance | Live history, queue ordering, loading, status, and compaction feedback   |
-| `test-guides/ISSUE_197_v0.1.45_REGRESSION_GUIDE.md`  | historical regression acceptance | Proxy-aware build gate and shutdown-cancelled startup recovery           |
-| `features/v0.1.44.md`                                | 历史 release 设计                | Native attention, background settlement, and exact KodaX 0.7.93 boundary |
-| `releases/v0.1.44-release-readiness.md`              | 历史发布记录                     | Gates, GitHub CI, artifact evidence, and regression items                |
-| `test-guides/FEATURE_145_v0.1.44_TEST_GUIDE.md`      | 历史回归验收                     | Cross-platform native attention badge                                    |
-| `test-guides/ISSUE_189_v0.1.44_REGRESSION_GUIDE.md`  | 历史回归验收                     | Background complete-exit settlement                                      |
-| `test-guides/ISSUE_190_v0.1.44_REGRESSION_GUIDE.md`  | 历史回归验收                     | Previous-boot Windows ACL recovery                                       |
-| `test-guides/ISSUE_191_v0.1.44_REGRESSION_GUIDE.md`  | 历史回归验收                     | External-task empty and recoverable-error states                         |
-| `test-guides/ISSUE_192_v0.1.44_REGRESSION_GUIDE.md`  | 历史回归验收                     | Quiet ordinary safe exit                                                 |
-| `features/v0.1.43.md`                                | 历史 release 设计                | Runtime exit, KodaX 0.7.92, sandbox v4, and release boundary             |
-| `releases/v0.1.43-release-readiness.md`              | 历史发布记录                     | Gates, GitHub CI, artifact evidence, and regression items                |
-| `test-guides/ISSUE_188_v0.1.43_REGRESSION_GUIDE.md`  | 历史回归验收                     | Complete-exit settlement and recovery                                    |
-| `test-guides/ISSUE_256_v0.1.43_REGRESSION_GUIDE.md`  | 历史回归验收                     | sandbox v4 / crash-outcome v2 filesystem-effect convergence              |
-| `features/v0.1.42.md`                                | 历史 release 设计                | Causal transcript, latest KodaX 0.7.89, and release boundary             |
-| `releases/v0.1.42-release-readiness.md`              | 历史发布记录                     | Gates, GitHub CI, artifact evidence, and regression items                |
-| `test-guides/ISSUE_182_v0.1.42_REGRESSION_GUIDE.md`  | 历史回归验收                     | Canonical/live ordering and exact owner reconciliation                   |
-| `test-guides/ISSUE_183_v0.1.42_REGRESSION_GUIDE.md`  | 历史回归验收                     | Terminal owner reconciliation and exact-once folding                     |
-| `test-guides/ISSUE_184_v0.1.42_REGRESSION_GUIDE.md`  | 历史回归验收                     | Continued-Run turn projection and compaction boundary                    |
-| `test-guides/ISSUE_185_v0.1.42_REGRESSION_GUIDE.md`  | 历史回归验收                     | Completion notification and Actor settlement v2                          |
-| `features/v0.1.40.md`                                | 历史 release 设计                | KodaX 0.7.86、sandbox v3、owner reconciliation 与发布边界                |
-| `releases/v0.1.40-release-readiness.md`              | 历史发布记录                     | 门禁、GitHub CI、产物证据和人工项                                        |
-| `features/v0.1.39.md`                                | 历史 release 设计                | KodaX 0.7.85、Actor convergence、journal epoch 与发布边界                |
-| `releases/v0.1.39-release-readiness.md`              | 历史发布记录                     | 门禁、GitHub CI、产物证据和人工项                                        |
-| `features/v0.1.38.md`                                | 历史 release 设计                | KodaX 0.7.84、Session reactivation 与发布边界                            |
-| `releases/v0.1.38-release-readiness.md`              | 历史发布记录                     | 门禁、GitHub CI、产物证据和发布资产                                      |
-| `releases/v0.1.37-release-readiness.md`              | 历史发布记录                     | 保留 v0.1.37 门禁、GitHub CI、产物证据和人工项                           |
-| `releases/v0.1.35-release-readiness.md`              | 历史发布记录                     | 保留已发布版本的门禁、产物哈希和人工项                                   |
-| `test-guides/ISSUE_128_v0.1.40_REGRESSION_GUIDE.md`  | 历史回归验收                     | 覆盖 sandbox v3、打包 Windows Shell 和重启链路                           |
-| `test-guides/ISSUE_178_v0.1.39_REGRESSION_GUIDE.md`  | 历史回归验收                     | 覆盖 unknown Run、精确 Stop、journal epoch 和输入去重                    |
-| `test-guides/ISSUE_176_v0.1.38_REGRESSION_GUIDE.md`  | 历史回归验收                     | 覆盖 Session 重新激活、canonical 去重和跨 Session 隔离                   |
-| `test-guides/ISSUE_175_v0.1.37_REGRESSION_GUIDE.md`  | 历史回归验收                     | 覆盖安全退出、daemon 恢复和多 Session 隔离                               |
-| `test-guides/FEATURE_141_v0.1.33_TEST_GUIDE.md`      | 当前人工验收                     | 覆盖两种 owner、双向切换、打包闭包和真实启动                             |
-| `test-guides/FEATURE_142_v0.1.33_TEST_GUIDE.md`      | 当前人工验收                     | 覆盖会话文件路径的共享文件动作                                           |
-| `apps/desktop/electron/kodax/space-manual-topics.ts` | 应用内 AI 自说明                 | 与用户手册同步更新，防止 AI 给出旧操作说明                               |
+| `releases/v0.1.47-rc.4-release-readiness.md`         | 上一预发布记录                   | SDK rc.4 接入（只读 MCP 工具免确认、Windows 沙箱辅助程序与 setup 子进程、视频审阅）、沙箱 setup 卡片、默认应用打开、安装包瘦身、Linux glibc 2.28、候选门禁                             |
+| `releases/v0.1.47-rc.2-release-readiness.md`         | 已发布预发布记录                 | SDK rc.2 接入（RepoIntel auto 仅 git、芯片 “Git”）、时间线标记、悬停操作栏、Stop 记录结算、候选门禁                                                                                    |
+| `releases/v0.1.47-rc.1-release-readiness.md`         | 已发布预发布记录                 | SDK rc.1 接入与工具卡结算、F149 归档分区、用户气泡与停止提示、候选门禁                                                                                                                 |
+| `releases/v0.1.47-beta.4-release-readiness.md`       | 已发布预发布记录                 | F149 置顶区与归档生命周期、composer `@` 文件夹补全、候选门禁                                                                                                                           |
+| `releases/v0.1.47-beta.3-release-readiness.md`       | 已发布预发布记录                 | beta.13 适配（Stop 收敛 v3）、Issue 253 收口、侧栏注意力与 Partner 文件链接、候选门禁                                                                                                  |
+| `releases/v0.1.47-beta.2-release-readiness.md`       | 已发布预发布记录                 | beta.11 适配、Issue 252 收口、Run 期间历史与内置 Skill 打包修复、候选门禁                                                                                                              |
+| `releases/v0.1.47-beta.1-release-readiness.md`       | 已发布预发布记录                 | beta.5–beta.10 适配、Issues 245–252 修复、对话实时工作显示、候选门禁                                                                                                                   |
+| `releases/v0.1.47-alpha.4-release-readiness.md`      | 已发布预发布记录                 | beta.1、macOS 通知、候选门禁与实际发布验证                                                                                                                                             |
+| `features/v0.1.45.md`                                | historical release design        | Inline ask-user conversation cards and exact KodaX 0.7.95 boundary                                                                                                                     |
+| `releases/v0.1.45-release-readiness.md`              | historical release record        | Gates, GitHub CI, artifact evidence, and regression items                                                                                                                              |
+| `test-guides/ISSUE_193_v0.1.45_REGRESSION_GUIDE.md`  | historical regression acceptance | Causal conversation order and Ctrl+R sidecar/interrupt recovery                                                                                                                        |
+| `test-guides/ISSUE_196_v0.1.45_REGRESSION_GUIDE.md`  | historical regression acceptance | Live history, queue ordering, loading, status, and compaction feedback                                                                                                                 |
+| `test-guides/ISSUE_197_v0.1.45_REGRESSION_GUIDE.md`  | historical regression acceptance | Proxy-aware build gate and shutdown-cancelled startup recovery                                                                                                                         |
+| `features/v0.1.44.md`                                | 历史 release 设计                | Native attention, background settlement, and exact KodaX 0.7.93 boundary                                                                                                               |
+| `releases/v0.1.44-release-readiness.md`              | 历史发布记录                     | Gates, GitHub CI, artifact evidence, and regression items                                                                                                                              |
+| `test-guides/FEATURE_145_v0.1.44_TEST_GUIDE.md`      | 历史回归验收                     | Cross-platform native attention badge                                                                                                                                                  |
+| `test-guides/ISSUE_189_v0.1.44_REGRESSION_GUIDE.md`  | 历史回归验收                     | Background complete-exit settlement                                                                                                                                                    |
+| `test-guides/ISSUE_190_v0.1.44_REGRESSION_GUIDE.md`  | 历史回归验收                     | Previous-boot Windows ACL recovery                                                                                                                                                     |
+| `test-guides/ISSUE_191_v0.1.44_REGRESSION_GUIDE.md`  | 历史回归验收                     | External-task empty and recoverable-error states                                                                                                                                       |
+| `test-guides/ISSUE_192_v0.1.44_REGRESSION_GUIDE.md`  | 历史回归验收                     | Quiet ordinary safe exit                                                                                                                                                               |
+| `features/v0.1.43.md`                                | 历史 release 设计                | Runtime exit, KodaX 0.7.92, sandbox v4, and release boundary                                                                                                                           |
+| `releases/v0.1.43-release-readiness.md`              | 历史发布记录                     | Gates, GitHub CI, artifact evidence, and regression items                                                                                                                              |
+| `test-guides/ISSUE_188_v0.1.43_REGRESSION_GUIDE.md`  | 历史回归验收                     | Complete-exit settlement and recovery                                                                                                                                                  |
+| `test-guides/ISSUE_256_v0.1.43_REGRESSION_GUIDE.md`  | 历史回归验收                     | sandbox v4 / crash-outcome v2 filesystem-effect convergence                                                                                                                            |
+| `features/v0.1.42.md`                                | 历史 release 设计                | Causal transcript, latest KodaX 0.7.89, and release boundary                                                                                                                           |
+| `releases/v0.1.42-release-readiness.md`              | 历史发布记录                     | Gates, GitHub CI, artifact evidence, and regression items                                                                                                                              |
+| `test-guides/ISSUE_182_v0.1.42_REGRESSION_GUIDE.md`  | 历史回归验收                     | Canonical/live ordering and exact owner reconciliation                                                                                                                                 |
+| `test-guides/ISSUE_183_v0.1.42_REGRESSION_GUIDE.md`  | 历史回归验收                     | Terminal owner reconciliation and exact-once folding                                                                                                                                   |
+| `test-guides/ISSUE_184_v0.1.42_REGRESSION_GUIDE.md`  | 历史回归验收                     | Continued-Run turn projection and compaction boundary                                                                                                                                  |
+| `test-guides/ISSUE_185_v0.1.42_REGRESSION_GUIDE.md`  | 历史回归验收                     | Completion notification and Actor settlement v2                                                                                                                                        |
+| `features/v0.1.40.md`                                | 历史 release 设计                | KodaX 0.7.86、sandbox v3、owner reconciliation 与发布边界                                                                                                                              |
+| `releases/v0.1.40-release-readiness.md`              | 历史发布记录                     | 门禁、GitHub CI、产物证据和人工项                                                                                                                                                      |
+| `features/v0.1.39.md`                                | 历史 release 设计                | KodaX 0.7.85、Actor convergence、journal epoch 与发布边界                                                                                                                              |
+| `releases/v0.1.39-release-readiness.md`              | 历史发布记录                     | 门禁、GitHub CI、产物证据和人工项                                                                                                                                                      |
+| `features/v0.1.38.md`                                | 历史 release 设计                | KodaX 0.7.84、Session reactivation 与发布边界                                                                                                                                          |
+| `releases/v0.1.38-release-readiness.md`              | 历史发布记录                     | 门禁、GitHub CI、产物证据和发布资产                                                                                                                                                    |
+| `releases/v0.1.37-release-readiness.md`              | 历史发布记录                     | 保留 v0.1.37 门禁、GitHub CI、产物证据和人工项                                                                                                                                         |
+| `releases/v0.1.35-release-readiness.md`              | 历史发布记录                     | 保留已发布版本的门禁、产物哈希和人工项                                                                                                                                                 |
+| `test-guides/ISSUE_128_v0.1.40_REGRESSION_GUIDE.md`  | 历史回归验收                     | 覆盖 sandbox v3、打包 Windows Shell 和重启链路                                                                                                                                         |
+| `test-guides/ISSUE_178_v0.1.39_REGRESSION_GUIDE.md`  | 历史回归验收                     | 覆盖 unknown Run、精确 Stop、journal epoch 和输入去重                                                                                                                                  |
+| `test-guides/ISSUE_176_v0.1.38_REGRESSION_GUIDE.md`  | 历史回归验收                     | 覆盖 Session 重新激活、canonical 去重和跨 Session 隔离                                                                                                                                 |
+| `test-guides/ISSUE_175_v0.1.37_REGRESSION_GUIDE.md`  | 历史回归验收                     | 覆盖安全退出、daemon 恢复和多 Session 隔离                                                                                                                                             |
+| `test-guides/FEATURE_141_v0.1.33_TEST_GUIDE.md`      | 当前人工验收                     | 覆盖两种 owner、双向切换、打包闭包和真实启动                                                                                                                                           |
+| `test-guides/FEATURE_142_v0.1.33_TEST_GUIDE.md`      | 当前人工验收                     | 覆盖会话文件路径的共享文件动作                                                                                                                                                         |
+| `apps/desktop/electron/kodax/space-manual-topics.ts` | 应用内 AI 自说明                 | 与用户手册同步更新，防止 AI 给出旧操作说明                                                                                                                                             |
 
 ## 历史文档
 

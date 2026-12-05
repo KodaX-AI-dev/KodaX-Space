@@ -30,6 +30,7 @@ import type { MessageKey } from '../../i18n/messages.js';
 import { permissionGrantPresentation } from './permissionGrantPresentation.js';
 import { interactionsForSession } from '../session/sessionInteractionRouting.js';
 import { AutoModeDiagnosticsPanel } from './AutoModeDiagnosticsPanel.js';
+import { ProposedChange } from './ProposedChange.js';
 
 // Risk badge 颜色. Dark 模式: 深色实底 + 淡色文字 (经典 badge 风);
 // Light 模式: 淡色实底 + 深色文字 — 视觉等价倒置, 在白底卡片上仍清晰.
@@ -323,7 +324,10 @@ export function PermissionModal(): JSX.Element | null {
             </div>
           )}
 
-          {display.inputPreview && (
+          {head.diff && <ProposedChange diff={head.diff} />}
+
+          {/* The proposed change already shows what the edit input says. */}
+          {display.inputPreview && !head.diff && (
             <div className="space-y-1">
               <div className="text-[11px] font-mono uppercase text-fg-muted">
                 {t('permission.input')}

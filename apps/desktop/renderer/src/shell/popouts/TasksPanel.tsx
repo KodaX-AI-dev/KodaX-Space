@@ -3,47 +3,37 @@ import { Caret } from '../../components/Caret.js';
 import { useActivityState } from '../ActivitySpinner.js';
 import { useAppStore } from '../../store/appStore.js';
 import {
+  AGENT_TURN_TOOLS,
   buildAgentStatuses,
   scopeAgentActorSnapshotToCurrentTurn,
   type AgentStatusViewModel,
 } from '../agentStatusProjection.js';
-import { buildWorkerTree, type WorkerNode } from './worker-tree.js';
+import { useProductToolCalls } from '../../features/session/productTools.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 
-type ManagedLiveKind = WorkerNode['latestKind'];
 type AgentTraceKind = NonNullable<AgentStatusViewModel['trace']>[number]['kind'];
 
 export function TasksPanel(): JSX.Element {
   const { t } = useI18n();
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const status = useAppStore((s) =>
-    currentSessionId ? s.managedTaskStatusBySession[currentSessionId] : undefined,
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.managedTask : undefined,
   );
   const actorSnapshot = useAppStore((s) =>
     currentSessionId ? s.agentActorSnapshotBySession[currentSessionId] : undefined,
   );
-  const events = useAppStore((s) =>
-    currentSessionId ? s.eventsBySession[currentSessionId] : undefined,
-  );
-  const harness = useAppStore((s) =>
-    currentSessionId ? s.harnessProfileBySession[currentSessionId] : undefined,
-  );
+  const turnToolCalls = useProductToolCalls(currentSessionId, 'turn', AGENT_TURN_TOOLS);
 
   const { iteration: rootIteration, runtimePhase } = useActivityState();
   const currentTurnActorSnapshot = useMemo(
-    () => scopeAgentActorSnapshotToCurrentTurn(actorSnapshot, events),
-    [actorSnapshot, events],
+    () => scopeAgentActorSnapshotToCurrentTurn(actorSnapshot, turnToolCalls),
+    [actorSnapshot, turnToolCalls],
   );
   const agents = useMemo(
     () => buildAgentStatuses(status, t, currentTurnActorSnapshot, rootIteration, runtimePhase),
     [currentTurnActorSnapshot, status, t, rootIteration, runtimePhase],
   );
-  const workerById = useMemo(() => {
-    const map = new Map<string, WorkerNode>();
-    for (const worker of buildWorkerTree(status)) map.set(worker.workerId, worker);
-    return map;
-  }, [status]);
 
   if (!currentSessionId) {
     return (
@@ -93,7 +83,7 @@ export function TasksPanel(): JSX.Element {
             )}
           </div>
         </div>
-        <HarnessCard harness={harness} status={status} />
+        <HarnessCard status={status} />
       </section>
 
       <section>
@@ -104,7 +94,7 @@ export function TasksPanel(): JSX.Element {
         ) : (
           <ul className="space-y-2">
             {agents.map((agent) => (
-              <AgentPanelRow key={agent.id} agent={agent} worker={workerById.get(agent.id)} />
+              <AgentPanelRow key={agent.id} agent={agent} />
             ))}
           </ul>
         )}
@@ -114,26 +104,13 @@ export function TasksPanel(): JSX.Element {
 }
 
 function HarnessCard({
-  harness,
   status,
 }: {
-  readonly harness:
-    | {
-        readonly profile: string;
-        readonly round?: number;
-      }
-    | undefined;
-  readonly status:
-    | {
-        readonly harnessProfile?: string;
-        readonly currentRound?: number;
-        readonly upgradeCeiling?: string;
-      }
-    | undefined;
+  readonly status: { readonly harnessProfile?: string; readonly currentRound?: number } | undefined;
 }): JSX.Element {
   const { t } = useI18n();
-  const profile = harness?.profile ?? status?.harnessProfile ?? t('tasks.unknown');
-  const round = harness?.round ?? status?.currentRound;
+  const profile = status?.harnessProfile ?? t('tasks.unknown');
+  const round = status?.currentRound;
 
   return (
     <div className="rounded-md border border-border-default bg-surface p-2">
@@ -144,22 +121,11 @@ function HarnessCard({
           <span className="text-fg-muted"> / {t('tasks.round', { round })}</span>
         )}
       </div>
-      {status?.upgradeCeiling && status.upgradeCeiling !== profile && (
-        <div className="mt-1 text-[11px] text-fg-muted">
-          {t('tasks.ceiling', { ceiling: status.upgradeCeiling })}
-        </div>
-      )}
     </div>
   );
 }
 
-function AgentPanelRow({
-  agent,
-  worker,
-}: {
-  readonly agent: AgentStatusViewModel;
-  readonly worker: WorkerNode | undefined;
-}): JSX.Element {
+function AgentPanelRow({ agent }: { readonly agent: AgentStatusViewModel }): JSX.Element {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(agent.state === 'active');
 
@@ -211,9 +177,6 @@ function AgentPanelRow({
       {expanded && (
         <div className="border-t border-border-default/60 px-3 py-2">
           <div className="mb-2 flex flex-wrap gap-1 text-[10px] text-fg-faint">
-            {agent.evidenceCount !== undefined && (
-              <span>{t('right.notesCount', { count: agent.evidenceCount })}</span>
-            )}
             {agent.traceCount !== undefined && (
               <span>{t('right.traceEventsCount', { count: agent.traceCount })}</span>
             )}
@@ -233,27 +196,6 @@ function AgentPanelRow({
                     <span className="block text-[11px] text-fg-faint">
                       {new Date(event.createdAt).toLocaleTimeString()}
                     </span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : worker && worker.events.length > 0 ? (
-            <ul className="space-y-1 border-l border-border-default/60 pl-2">
-              {worker.events.map((event) => (
-                <li key={event.key} className="flex items-start gap-2">
-                  <span
-                    className={`mt-1.5 h-1 w-1 flex-shrink-0 rounded-full ${traceDotClass(
-                      event.kind,
-                    )}`}
-                    aria-hidden
-                  />
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-fg-secondary" title={event.summary}>
-                      {event.summary || event.kind}
-                    </span>
-                    {event.phase && (
-                      <span className="block text-[11px] text-fg-faint">{event.phase}</span>
-                    )}
                   </span>
                 </li>
               ))}
@@ -323,21 +265,6 @@ function actorTraceDotClass(kind: AgentTraceKind): string {
     case 'assistant':
       return 'bg-ok';
     case 'status':
-      return 'bg-fg-muted';
-  }
-}
-
-function traceDotClass(kind: ManagedLiveKind): string {
-  switch (kind) {
-    case 'completed':
-      return 'bg-ok';
-    case 'warning':
-      return 'bg-warn';
-    case 'notification':
-      return 'bg-run';
-    case 'progress':
-      return 'bg-fg-faint';
-    default:
       return 'bg-fg-muted';
   }
 }

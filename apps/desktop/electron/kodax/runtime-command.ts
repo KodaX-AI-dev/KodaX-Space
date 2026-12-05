@@ -1,11 +1,14 @@
-import type { RuntimeCommandInfo, RuntimeDaemonKodaXOptions } from '@kodax-ai/kodax/runtime';
-
-export type RuntimeToolInvocation = NonNullable<RuntimeDaemonKodaXOptions['toolInvocation']>;
+export interface RuntimeToolInvocation {
+  readonly name: string;
+  readonly input?: Readonly<Record<string, unknown>>;
+}
 
 /** Resolve explicit operations from the owner catalog; never ask the model to dispatch them. */
 export async function resolveRuntimeToolInvocation(
   prompt: string,
-  resolveCommand: (name: string) => Promise<RuntimeCommandInfo | null>,
+  resolveCommand: (
+    name: string,
+  ) => Promise<{ readonly name: string; readonly source: string } | null>,
 ): Promise<RuntimeToolInvocation | undefined> {
   if (prompt.startsWith('!') && prompt.slice(1).trim()) {
     return { name: 'bash', input: { command: prompt.slice(1).trim() } };

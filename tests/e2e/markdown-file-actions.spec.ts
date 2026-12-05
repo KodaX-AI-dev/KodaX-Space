@@ -3,6 +3,8 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
+import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
 
 /**
  * The transcript mounts only rows near the reader: wheel up a screen at a time, then down, until
@@ -47,6 +49,19 @@ test('conversation file paths reuse the complete file action menu', async () => 
   await fs.writeFile(absolutePath, '# Right-click file actions\n', 'utf-8');
 
   const space = await launchSpace(testId);
+  // The model repeats each markdown prompt, so the paths render in an assistant reply.
+  const echoes = [
+    `\`${relativePath}\``,
+    `[old.md](${relativePath})`,
+    '[web](https://example.test/report.md)',
+    '[delivery](<kodax-space://partner-delivery/pd_e2e>)',
+    '[evidence](#kodax-cite-cite_12345678)',
+    `\`${outsidePath}\``,
+  ];
+  const provider = await useContractProvider(
+    space,
+    Object.fromEntries(echoes.map((markdown) => [markdown, [{ text: markdown }]])),
+  );
   try {
     await space.seedProject(projectDir);
 
@@ -61,24 +76,21 @@ test('conversation file paths reuse the complete file action menu', async () => 
     const evidenceLink = stream.getByRole('link', { name: 'evidence' }).last();
     const outsideFile = stream.getByRole('button', { name: outsidePath, exact: true }).last();
 
-    async function send(markdown: string): Promise<void> {
+    /** Sends one echo prompt and waits for its Run to settle, so the next send is a new Run, not a steer. */
+    async function send(markdown: string, rendered: Locator): Promise<void> {
       await expect(textarea).toBeEnabled({ timeout: 10_000 });
       await textarea.fill(markdown);
       await textarea.press('Enter');
+      await expect(rendered).toBeVisible({ timeout: 10_000 });
+      await waitSdkIdle(space, await currentSdkSession(space));
     }
 
-    await send(`\`${relativePath}\``);
-    await expect(filePath).toBeVisible({ timeout: 10_000 });
-    await send(`[old.md](${relativePath})`);
-    await expect(linkedFile).toBeVisible({ timeout: 10_000 });
-    await send('[web](https://example.test/report.md)');
-    await expect(webLink).toBeVisible({ timeout: 10_000 });
-    await send('[delivery](<kodax-space://partner-delivery/pd_e2e>)');
-    await expect(deliveryLink).toBeVisible({ timeout: 10_000 });
-    await send('[evidence](#kodax-cite-cite_12345678)');
-    await expect(evidenceLink).toBeVisible({ timeout: 10_000 });
-    await send(`\`${outsidePath}\``);
-    await expect(outsideFile).toBeVisible({ timeout: 10_000 });
+    await send(`\`${relativePath}\``, filePath);
+    await send(`[old.md](${relativePath})`, linkedFile);
+    await send('[web](https://example.test/report.md)', webLink);
+    await send('[delivery](<kodax-space://partner-delivery/pd_e2e>)', deliveryLink);
+    await send('[evidence](#kodax-cite-cite_12345678)', evidenceLink);
+    await send(`\`${outsidePath}\``, outsideFile);
 
     await scrollToMount(space.page, linkedFile);
     await linkedFile.click();
@@ -150,6 +162,7 @@ test('conversation file paths reuse the complete file action menu', async () => 
     await space.page.keyboard.press('Escape');
     await expect(searchResult).toBeFocused();
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

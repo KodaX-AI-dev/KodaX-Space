@@ -30,7 +30,7 @@ import {
   isSessionAttachmentPreviewUrl,
   type SlashCommandMeta,
 } from '@kodax-space/space-ipc-schema';
-import type { ConversationMessage } from '../composeMessages.js';
+import type { ConversationMessage } from '../conversationMessage.js';
 import { isCancelledNotice } from '../sessionError.js';
 import { useAppStore, type UserImageAttachment } from '../../../store/appStore.js';
 import { Markdown } from './Markdown.js';
@@ -1008,7 +1008,7 @@ function ToolCallCardBody({
               <div className="text-xs text-info">{progress}</div>
             </section>
           )}
-          {productItem?.tool?.outputPath && <ProductToolOriginal item={productItem} />}
+          {productItem?.tool?.outputSaved && <ProductToolOriginal item={productItem} />}
           {result !== undefined && (
             <ProductItemBody item={expanded ? productItem : undefined}>
               <ToolResultView
@@ -1207,11 +1207,9 @@ function RuntimeFailureTable({
 function InformationNotice({
   text,
   sentAt,
-  taskResult,
-}: Pick<SystemNoticeMessage, 'text' | 'sentAt' | 'taskResult'>): JSX.Element {
+}: Pick<SystemNoticeMessage, 'text' | 'sentAt'>): JSX.Element {
   const { t } = useI18n();
-  const report = taskResult !== undefined;
-  const collapsed = report || text.length > 1000 || text.split('\n').length > 8;
+  const collapsed = text.length > 1000 || text.split('\n').length > 8;
   const [detailsOpen, setDetailsOpen] = useRowDisclosure(DisclosurePart.noticeDetails, false);
   const body = text;
   return (
@@ -1228,23 +1226,8 @@ function InformationNotice({
             open={detailsOpen}
             onToggle={(event) => setDetailsOpen(event.currentTarget.open)}
           >
-            <summary className="cursor-pointer">
-              {t(report ? 'message.taskReport' : 'message.information')}
-              {taskResult && (
-                <>
-                  {' '}
-                  · {t(`message.taskReport.${taskResult.status}`)}
-                  {taskResult.title ? ` · ${taskResult.title}` : ''}
-                </>
-              )}
-            </summary>
-            <div className="mt-3">
-              {report ? (
-                <Markdown content={body} />
-              ) : (
-                <div className="whitespace-pre-wrap break-words">{body}</div>
-              )}
-            </div>
+            <summary className="cursor-pointer">{t('message.information')}</summary>
+            <div className="mt-3 whitespace-pre-wrap break-words">{body}</div>
           </details>
         ) : (
           <div className="whitespace-pre-wrap break-words">{body}</div>
@@ -1262,8 +1245,7 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
 
   if (variant === 'info' && message.icon !== undefined && isSdkMarkerNotice(message.icon, text))
     return <SdkNoticeMarker icon={message.icon} text={text} />;
-  if (variant === 'info')
-    return <InformationNotice text={text} sentAt={sentAt} taskResult={message.taskResult} />;
+  if (variant === 'info') return <InformationNotice text={text} sentAt={sentAt} />;
   if (variant === 'lineage' && lineageKind !== undefined) {
     const label =
       lineageKind === 'compaction'
@@ -1286,7 +1268,7 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
   }
   if (variant === 'error') return <ErrorNotice {...message} />;
 
-  // #12 fix: composeMessages 是纯函数、拿不到 i18n context，只透传 content + historical 标记
+  // #12 fix: 消息投影是纯函数、拿不到 i18n context，只透传 content + historical 标记
   // 而不烤入英文标签；这里（有 useI18n）按 locale 拼出中性的"历史记录"前缀。
   const displayText =
     variant === 'sidecar' && message.historical === true

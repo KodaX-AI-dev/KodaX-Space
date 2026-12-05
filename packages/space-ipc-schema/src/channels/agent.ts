@@ -359,7 +359,9 @@ export const externalAgentStatusChannel = {
 export const externalAgentRegistrationListChannel = {
   name: 'agent.external.registration.list',
   direction: 'invoke',
-  input: z.object({}),
+  input: z.object({
+    sessionId: z.string().min(1).max(256).optional(),
+  }),
   output: z.object({ registrations: z.array(externalAgentRegistrationSummarySchema).max(256) }),
 } as const;
 
@@ -388,6 +390,7 @@ export const externalAgentDispatchableListChannel = {
   name: 'agent.external.dispatchable.list',
   direction: 'invoke',
   input: z.object({
+    sessionId: z.string().min(1).max(256).optional(),
     projectRoot: z.string().min(1).max(4096).optional(),
     readOnly: z.boolean().default(true),
   }),
@@ -399,6 +402,7 @@ export const externalAgentPreflightChannel = {
   direction: 'invoke',
   input: z.object({
     agentId: z.string().min(1).max(256),
+    sessionId: z.string().min(1).max(256).optional(),
     projectRoot: z.string().min(1).max(4096).optional(),
     readOnly: z.boolean().default(true),
     expectedConfigurationRevision: z.string().min(1).max(256).optional(),

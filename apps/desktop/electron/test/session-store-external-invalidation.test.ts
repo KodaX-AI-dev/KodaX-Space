@@ -46,8 +46,6 @@ test('watchSessions invalidates every cached projection for the changed Session'
           },
         ],
       }) as never,
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     watchSessions: (callback) => {
       watcher = callback;
@@ -95,8 +93,6 @@ test('Space content watcher invalidates projections when SDK emits no existing-f
         issues: [],
         entries: [],
       }) as never,
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     // Mirrors the installed 0.7.79 Windows behavior: no callback for content-only changes.
     watchSessions: () => ({ close: () => undefined }),
@@ -145,8 +141,6 @@ test('list cache fill waits for the content baseline and is invalidated by the n
       },
     ],
     loadSession: async () => null,
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     watchSessions: () => ({ close: () => undefined }),
     watchSessionContents: (callback) => {
@@ -207,8 +201,6 @@ test('an unrelated active Session cannot restart another Session read boundary',
         entries: [],
       } as never;
     },
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     watchSessions: (callback) => {
       watcher = callback;
@@ -261,8 +253,6 @@ test('same-Session writes cannot restart persisted recovery without a bound', as
         entries: [],
       } as never;
     },
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     watchSessions: (callback) => {
       watcher = callback;

@@ -1,23 +1,24 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
+import type { KodaXHostClient } from '@kodax-ai/kodax/client';
 import {
   RuntimeHostAdapter,
   assertSpaceRuntimeSdkRequiredCapabilities,
 } from './runtime-host-adapter.js';
-import { readRuntimeSessionView } from './runtime/runtime-view-read.js';
-import { workflowPolicyStore } from './workflow-policy.js';
+import type { HostView } from './runtime/host-transcript.js';
+import { readHostImage } from './runtime/host-image.js';
 import { RuntimeClientIdentityStore } from './runtime/runtime-client-identity.js';
 import { settleRuntimeClientExit } from './runtime/runtime-client-exit.js';
 import { RuntimeInputAuthorizationStore } from './runtime/runtime-input-authorization-store.js';
 import { getKodaxDir } from './data-paths.js';
 
 test('Space accepts the installed unified SDK capability contract', async () => {
-  const sdk = await import('@kodax-ai/kodax/runtime');
+  const sdk = await import('@kodax-ai/kodax/client');
   assert.doesNotThrow(() => assertSpaceRuntimeSdkRequiredCapabilities(sdk));
 });
 
@@ -62,8 +63,7 @@ for (const revokeQueuedLease of [false, true])
       await new Promise<void>((resolve) => wire.listen(0, '127.0.0.1', resolve));
       const address = wire.address();
       assert.ok(address && typeof address !== 'string');
-      const sdk = await import('@kodax-ai/kodax/runtime');
-      let attached: Awaited<ReturnType<typeof sdk.ensureKodaXRuntime>> | undefined;
+      const clientSdk = await import('@kodax-ai/kodax/client');
       const startupStages: string[] = [];
       const secrets = new Map<string, string>();
       const identityStore = new RuntimeClientIdentityStore(
@@ -78,10 +78,12 @@ for (const revokeQueuedLease of [false, true])
         },
       );
       let extraProvider = false;
+      let hostClient: KodaXHostClient<'local'> | undefined;
+      let dropNextExitAck = false;
+      const inputCredentialLeases = new Map<string, string>();
       const pushed: { channel: string; payload: unknown }[] = [];
       const createAdapter = () =>
         new RuntimeHostAdapter({
-          mode: 'runtime',
           push: (channel, payload) => {
             pushed.push({ channel, payload });
           },
@@ -93,28 +95,41 @@ for (const revokeQueuedLease of [false, true])
           ),
           credentialResolver: async () => 'offline-fixture',
           credentialProvidersResolver: async () => (extraProvider ? ['openai'] : []),
-          runtimeFactory: async ({ autoStart: _autoStart, ...options }) => {
-            const launcherOptions = {
+          hostClientFactory: async ({ autoStart: _autoStart, signal: _signal, ...options }) => {
+            const client = await clientSdk.ensureKodaXHostClient({
               ...options,
-              onStartupProgress: (
-                progress: import('@kodax-ai/kodax/client').ClientStartupProgress,
-              ) => {
+              homeDir,
+              onStartupProgress: (progress) => {
                 startupStages.push(progress.stage);
                 options.onStartupProgress?.(progress);
               },
-            };
-            attached = _autoStart
-              ? await sdk.ensureKodaXRuntime(launcherOptions)
-              : await sdk.connectKodaXRuntime(launcherOptions);
-            await attached.catalog.upsertCustomProvider({
-              name: 'space-offline',
-              protocol: 'openai',
-              model: 'fixture',
-              apiKeyEnv: 'SPACE_NO_AMBIENT_TEST_KEY',
-              imageInput: true,
-              baseUrl: `http://127.0.0.1:${address.port}/v1`,
             });
-            return attached;
+            await client.call('provider.custom.upsert', {
+              requestId: randomUUID(),
+              provider: {
+                name: 'space-offline',
+                protocol: 'openai',
+                model: 'fixture',
+                apiKeyEnv: 'SPACE_NO_AMBIENT_TEST_KEY',
+                imageInput: true,
+                baseUrl: `http://127.0.0.1:${address.port}/v1`,
+              },
+            });
+            const call = client.call.bind(client);
+            client.call = (async (method: string, params?: Record<string, unknown>) => {
+              const leases = params?.leases as { credential?: string } | undefined;
+              if (method === 'input.submit' && leases?.credential) {
+                inputCredentialLeases.set(params!.requestId as string, leases.credential);
+              }
+              if (method === 'client.exit.request' && dropNextExitAck) {
+                dropNextExitAck = false;
+                await call(method as never, params as never);
+                throw new Error('Exit acknowledgement lost after Host acceptance.');
+              }
+              return call(method as never, params as never);
+            }) as typeof client.call;
+            hostClient = client;
+            return client;
           },
         });
       let adapter = createAdapter();
@@ -123,9 +138,9 @@ for (const revokeQueuedLease of [false, true])
         assert.ok(startupStages.includes('checking'));
         assert.ok(startupStages.includes('connecting'));
         assert.equal(startupStages.at(-1), 'ready');
-        const skills = await attached!.catalog.skills({ projectRoot });
+        const { items: skills } = await hostClient!.call('skill.list', { projectRoot });
         assert.ok(skills.some((skill) => skill.name === 'visual-review'));
-        assert.equal('verifierLog' in (await attached!.config.readEffective()).entries, false);
+        assert.equal('verifierLog' in (await hostClient!.call('config.get')).effective.entries, false);
         const sessionId = await adapter.createSession(
           {
             projectRoot,
@@ -148,16 +163,15 @@ for (const revokeQueuedLease of [false, true])
         await adapter.updateSessionSettings(sessionId, {
           provider: 'space-offline',
           model: 'fixture',
-          agentMode: 'sa',
           permissionMode: 'full-access',
         });
         assert.equal(
-          (await attached!.sessions.list({ projectRoot })).length,
+          (await hostClient!.call('session.list', { projectRoot })).items.length,
           0,
           'unsubmitted Coder drafts and their settings must not appear in persisted history',
         );
         assert.equal(
-          (await attached!.sessions.load(sessionId)).id,
+          (await hostClient!.call('session.get', { sessionId })).session.id,
           sessionId,
           'the unsubmitted draft remains observable through the Host',
         );
@@ -173,10 +187,13 @@ for (const revokeQueuedLease of [false, true])
         };
         const handle = await adapter.startManagedRun(input);
         assert.equal((await handle.result).phase, 'completed');
-        const hostConfig = (await attached!.config.read()) as {
-          workflow?: { maxConcurrency?: number };
-        };
-        assert.equal(hostConfig.workflow?.maxConcurrency, workflowPolicyStore.get().maxConcurrency);
+        const updatedPolicy = await adapter.updateWorkflowPolicy({
+          maxConcurrency: 5,
+          maxAgents: 12,
+          tokenBudget: 0,
+        });
+        assert.deepEqual(updatedPolicy, { maxConcurrency: 5, maxAgents: 12, tokenBudget: 0 });
+        assert.deepEqual(await adapter.readWorkflowPolicy(), updatedPolicy);
         const history = await adapter.readProductHistory(sessionId);
         assert.equal(history.outcome, 'ready');
         assert.ok(history.outcome === 'ready' && history.page);
@@ -203,18 +220,17 @@ for (const revokeQueuedLease of [false, true])
           options: { toolInvocation: { name: 'space_manual', input: { topic: 'overview' } } },
         });
         assert.equal((await manual.result).phase, 'completed');
-        const manualView = await readRuntimeSessionView(attached!.sessions, sessionId);
+        const manualView = await readCurrentView(hostClient!, sessionId);
         assert.ok(
           manualView.items.some(
             (item) =>
-              item.sourceRunId === manual.runId &&
+              item.runId === manual.runId &&
               item.type === 'tool' &&
               item.text.includes('KodaX Space'),
           ),
         );
-        await verifyRuntimePngAttachment(attached!, adapter, sessionId, projectRoot);
+        await verifyRuntimePngAttachment(hostClient!, adapter, sessionId, projectRoot);
         await verifyRuntimeUserImage(adapter, sessionId);
-        await adapter.updateSessionSettings(sessionId, { agentMode: 'ama' });
         const active = await adapter.startManagedRun({
           ...input,
           inputId: 'active-space-input',
@@ -242,23 +258,32 @@ for (const revokeQueuedLease of [false, true])
         assert.equal(queued.accepted, true);
         assert.equal(queued.inputId, 'queued-space-input');
         assert.equal(queued.runId, undefined, 'queue acceptance must not invent a future Run');
-        const live = await adapter.readSessionLiveSnapshot(sessionId);
+        // The Host's view shows the accepted input on its next push, not inside the accept reply.
+        const showsQueued = (
+          snapshot: Awaited<ReturnType<typeof adapter.readSessionLiveSnapshot>>,
+        ) => snapshot.queuedInputs.some((item) => item.inputId === 'queued-space-input');
+        let live = await adapter.readSessionLiveSnapshot(sessionId);
+        for (let wait = 0; wait < 100 && !showsQueued(live); wait += 1) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 50));
+          live = await adapter.readSessionLiveSnapshot(sessionId);
+        }
         assert.ok(
-          live.queuedInputs.some((item) => item.inputId === 'queued-space-input'),
+          showsQueued(live),
           JSON.stringify({
-            queue: (await readRuntimeSessionView(attached!.sessions, sessionId)).queue,
+            queue: (await readCurrentView(hostClient!, sessionId)).queue,
             live: live.queuedInputs,
             active: live.activeRun,
             acceptance: queued,
           }),
         );
         if (revokeQueuedLease) {
-          const client = await identityStore.openInstance({ name: 'Space', version: 'fixture' });
-          const captured = await new RuntimeInputAuthorizationStore(
-            path.join(homeDir, '.kodax', 'space', 'input-authorizations'),
-          ).read(attached!.identity.runtimeId, client.instanceId, sessionId, 'queued-space-input');
-          assert.ok(captured?.credential);
-          assert.equal(await attached!.credentials.revoke(captured.credential.leaseId), true);
+          const leaseId = inputCredentialLeases.get('queued-space-input');
+          assert.ok(leaseId, 'the queued input names its credential lease');
+          await hostClient!.call('lease.revoke', {
+            requestId: 'revoke-queued-lease',
+            kind: 'credential',
+            leaseId,
+          });
         }
         await adapter.close();
         extraProvider = true;
@@ -288,16 +313,23 @@ for (const revokeQueuedLease of [false, true])
         } else await adapter.readSessionProductView(sessionId);
         release();
         assert.equal(
-          (await attached!.runs.await(active.runId)).phase,
+          (await hostClient!.call('run.wait', { runId: active.runId, timeoutMs: 30_000 })).run
+            .phase,
           'completed',
           'an expired queued lease must not prevent the unrelated active Run from recovering',
         );
         const queuedDeadline = Date.now() + 5_000;
         let queuedRun;
-        let queuedFact = await attached!.runs.getInput(sessionId, 'queued-space-input');
+        let queuedFact = (
+          await hostClient!.call('input.get', { sessionId, inputId: 'queued-space-input' })
+        ).input;
         do {
-          queuedFact = await attached!.runs.getInput(sessionId, 'queued-space-input');
-          queuedRun = queuedFact?.runId ? await attached!.runs.get(queuedFact.runId) : undefined;
+          queuedFact = (
+            await hostClient!.call('input.get', { sessionId, inputId: 'queued-space-input' })
+          ).input;
+          queuedRun = queuedFact?.runId
+            ? (await hostClient!.call('run.get', { runId: queuedFact.runId })).run
+            : undefined;
           if (
             revokeQueuedLease
               ? queuedFact?.state === 'queued' && !queuedRun
@@ -312,8 +344,8 @@ for (const revokeQueuedLease of [false, true])
           `queued authority must not be regenerated or resubmitted: ${JSON.stringify({ queuedFact, queuedRun })}`,
         );
         assert.equal(
-          (await attached!.sessions.readHistory(sessionId)).items.filter(
-            (item) => item.type === 'user' && item.inputId === 'queued-space-input',
+          (await hostClient!.call('history.read', { sessionId })).items.filter(
+            (item) => item.type === 'user' && item.inputIds?.includes('queued-space-input'),
           ).length,
           revokeQueuedLease ? 0 : 1,
         );
@@ -329,32 +361,28 @@ for (const revokeQueuedLease of [false, true])
           });
           assert.equal(original.text, 'Queued query');
           assert.equal(
-            (await attached!.runs.getInput(sessionId, 'queued-space-input'))?.state,
+            (await hostClient!.call('input.get', { sessionId, inputId: 'queued-space-input' }))
+              .input?.state,
             'withdrawn',
             'only the explicit user take-back removes a blocked intent',
           );
         }
-        const clientSdk = await import('@kodax-ai/kodax/client');
         const peerInfo = {
           name: 'space-peer-fixture',
+          version: '0.0.0-test',
           instanceId: 'peer-stable-fixture',
           instanceSecret: 'peer-stable-secret-fixture-0123456789',
         };
-        const peer = await clientSdk.connectKodaXClient({
+        const peer = await clientSdk.ensureKodaXHostClient({
           homeDir,
-          clientInfo: peerInfo,
+          client: peerInfo,
         });
         try {
           const oldIdentity = await identityStore.openInstance({
             name: 'Space',
             version: 'fixture',
           });
-          assert.ok(attached!.lifecycle);
-          const requestExit = attached!.lifecycle.requestExit.bind(attached!.lifecycle);
-          attached!.lifecycle.requestExit = async (input) => {
-            await requestExit(input);
-            throw new Error('Exit acknowledgement lost after Host acceptance.');
-          };
+          dropNextExitAck = true;
           await assert.rejects(adapter.stopDaemonForCompleteExit(), /recovery relaunch required/);
           await adapter.close(); // Simulate the Main process dying before its lost ACK can be handled.
           assert.equal(
@@ -362,8 +390,10 @@ for (const revokeQueuedLease of [false, true])
             oldIdentity.instanceId,
             'response loss delays Main identity rotation until offline evidence',
           );
-          const peerObservation = await peer.sessions.observe(sessionId, (view) => {
-            assert.equal(view.session.id, sessionId, 'Space exit protects an online peer');
+          const peerObservation = await peer.observeSession(sessionId, {
+            onView: (view) => {
+              assert.equal(view.session.id, sessionId, 'Space exit protects an online peer');
+            },
           });
           peerObservation.close();
           let recovered = await adapter.resumePendingRuntimeExitSettlement();
@@ -390,7 +420,7 @@ for (const revokeQueuedLease of [false, true])
           const lastExit = await settleRuntimeClientExit({
             configHome: path.join(homeDir, '.kodax'),
             homeDir,
-            runtime: { lifecycle: peer.lifecycle },
+            client: peer,
             clientInfo: peerInfo,
           });
           assert.equal(lastExit.status, 'clean', JSON.stringify(lastExit));
@@ -399,11 +429,12 @@ for (const revokeQueuedLease of [false, true])
             'succeeded',
             'last peer proves exact Host exit',
           );
-          await peer.disconnect();
+          peer.close();
+          await peer.closed;
         }
       } catch (error) {
         throw new Error(
-          `${error instanceof Error ? error.message : String(error)}; host ${JSON.stringify(adapter.snapshot())}; attachment ${JSON.stringify(attached?.connection?.current())}`,
+          `${error instanceof Error ? error.message : String(error)}; host ${JSON.stringify(adapter.snapshot())}`,
           { cause: error },
         );
       } finally {
@@ -416,8 +447,23 @@ for (const revokeQueuedLease of [false, true])
     },
   );
 
+async function readCurrentView(
+  client: KodaXHostClient<'local'>,
+  sessionId: string,
+): Promise<HostView> {
+  let view: HostView | undefined;
+  const observation = await client.observeSession(sessionId, {
+    onView: (current) => {
+      view = current;
+    },
+  });
+  observation.close();
+  assert.ok(view, 'Host delivers the current Session view');
+  return view;
+}
+
 async function verifyRuntimePngAttachment(
-  runtime: Awaited<ReturnType<typeof import('@kodax-ai/kodax/runtime').ensureKodaXRuntime>>,
+  client: KodaXHostClient<'local'>,
   adapter: RuntimeHostAdapter,
   sessionId: string,
   projectRoot: string,
@@ -435,41 +481,35 @@ async function verifyRuntimePngAttachment(
     options: { toolInvocation: { name: 'read', input: { path: imagePath } } },
   });
   assert.equal((await handle.result).phase, 'completed');
-  const view = await readRuntimeSessionView(runtime.sessions, sessionId);
+  const view = await readCurrentView(client, sessionId);
   const expectedImageSha256 = createHash('sha256').update(bytes).digest('hex');
-  // KodaX 0.7.97-beta.5+ pins accepted images: the attachment is the Host's
-  // `<sessions>/.media/<owner>/<sha256>` copy, so later edits to the file cannot change it.
   const item = view.items.find(
     (candidate) =>
-      candidate.sourceRunId === handle.runId &&
-      candidate.attachments?.some(
-        (attachment) =>
-          attachment.path !== imagePath &&
-          path.basename(attachment.path) === expectedImageSha256 &&
-          attachment.path.includes(`${path.sep}.media${path.sep}`),
-      ),
+      candidate.runId === handle.runId &&
+      candidate.attachments?.some((attachment) => attachment.blobId !== undefined),
   );
   assert.ok(item, 'the actual tool result must retain its pinned PNG attachment');
-  const content = await runtime.sessions.readViewItem(sessionId, item.id, {
-    part: 'attachment',
-    attachmentIndex: 0,
-    expectedImageSha256,
-  });
-  assert.ok(content?.image);
-  assert.deepEqual(Buffer.from(content.image.dataBase64, 'base64'), bytes);
-  assert.deepEqual([content.image.width, content.image.height], [1, 1]);
-  await assert.rejects(
-    runtime.sessions.readViewItem(sessionId, item.id, {
-      part: 'attachment',
-      attachmentIndex: 0,
-      expectedImageSha256: '0'.repeat(64),
-    }),
-    /hash changed/,
+  const blobId = item.attachments?.find((attachment) => attachment.blobId !== undefined)?.blobId;
+  assert.ok(blobId);
+  const image = await readHostImage(
+    (id, cursor) =>
+      client.call('blob.read', {
+        sessionId,
+        blobId: id,
+        ...(cursor !== undefined ? { cursor } : {}),
+      }),
+    blobId,
   );
+  assert.equal(image.mediaType, 'image/png');
+  assert.equal(createHash('sha256').update(image.bytes).digest('hex'), expectedImageSha256);
+  assert.deepEqual(Buffer.from(image.bytes), bytes);
 }
 
 /** KodaX 0.7.97-beta.5+ pins input images into `<sessions>/.media`; Space must still show them. */
-async function verifyRuntimeUserImage(adapter: RuntimeHostAdapter, sessionId: string): Promise<void> {
+async function verifyRuntimeUserImage(
+  adapter: RuntimeHostAdapter,
+  sessionId: string,
+): Promise<void> {
   const bytes = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
     'base64',

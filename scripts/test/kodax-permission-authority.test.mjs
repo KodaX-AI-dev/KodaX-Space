@@ -11,7 +11,7 @@ import {
   bindOwnedTestProvider,
   startOwnedTestRun,
 } from './owned-runtime-fixture.mjs';
-import { runKodaX, runManagedTask } from '@kodax-ai/kodax/coding';
+import { allowAll, runKodaX, runManagedTask } from '@kodax-ai/kodax/coding';
 import { KodaXBaseProvider, registerModelProvider } from '@kodax-ai/kodax/llm';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
@@ -172,6 +172,8 @@ test('direct SDK Full Access writes external targets and reports its actual mode
         model: 'fixture',
         agentMode: 'sa',
         lsp: false,
+        // KodaX next-dev runs in-process entries readonly unless a tool gate approves.
+        events: { beforeToolExecute: allowAll },
         context: {
           gitRoot: paths.workspace,
           executionCwd: paths.workspace,

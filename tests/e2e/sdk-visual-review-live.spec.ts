@@ -471,9 +471,7 @@ async function runVisualCase(options: VisualCase) {
   const evidence: Record<string, unknown> = await initialEvidence(options, target);
   let space: SpaceInstance | undefined;
   try {
-    space = await launchSpace(`sdk-visual-live-${options.mode}-${Date.now()}`, {
-      env: { KODAX_FORCE_MOCK: '0' },
-    });
+    space = await launchSpace(`sdk-visual-live-${options.mode}-${Date.now()}`);
     await executeVisualCase(space, options, target, reportRoot, evidence);
   } finally {
     await saveEvidenceAndClose(reportRoot, evidence, space);

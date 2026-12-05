@@ -1,0 +1,210 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  imageBlobs,
+  toProductActivity,
+  toProductItem,
+  toProductQueue,
+  type HostView,
+  type HostViewItem,
+} from './host-transcript.js';
+
+const settled = (fields: Partial<HostViewItem> & Pick<HostViewItem, 'id' | 'type'>) =>
+  ({ state: 'settled', text: '', ...fields }) as HostViewItem;
+
+test('an item keeps its Host id, inputs, run, time and settled state', () => {
+  assert.deepEqual(
+    toProductItem(
+      settled({
+        id: 'u1',
+        type: 'user',
+        text: 'hello',
+        inputIds: ['in-1', 'in-2'],
+        at: 7,
+        runId: 'run-1',
+      }),
+    ),
+    {
+      id: 'u1',
+      type: 'user',
+      text: 'hello',
+      inputId: 'in-1',
+      inputIds: ['in-1', 'in-2'],
+      outputState: 'committed',
+      timestamp: 7,
+      sourceRunId: 'run-1',
+    },
+  );
+  assert.deepEqual(toProductItem(settled({ id: 'u2', type: 'user', inputIds: ['only'] })), {
+    id: 'u2',
+    type: 'user',
+    text: '',
+    inputId: 'only',
+    outputState: 'committed',
+  });
+});
+
+test('a live item is a draft and a long text keeps its tail offset', () => {
+  assert.deepEqual(
+    toProductItem({ id: 'a', type: 'assistant', state: 'live', text: 'tail', textTotal: 10 }),
+    {
+      id: 'a',
+      type: 'assistant',
+      text: 'tail',
+      outputState: 'draft',
+      textOffset: 6,
+      totalTextLength: 10,
+    },
+  );
+});
+
+test('an unknown item type reads as information; a v2 item has no task result to carry', () => {
+  const item = toProductItem(settled({ id: 'r', type: 'task_report', text: 'report' }));
+  assert.equal(item.type, 'info');
+  assert.equal('taskResult' in item, false);
+});
+
+test('notices draw the v1 glyph by kind, including compaction', () => {
+  assert.equal(
+    toProductItem(settled({ id: 'c', type: 'info', notice: { kind: 'compaction' } })).icon,
+    '✨',
+  );
+  assert.equal(
+    toProductItem(settled({ id: 'r', type: 'info', notice: { kind: 'retry' } })).icon,
+    '⏳',
+  );
+  assert.equal(
+    'icon' in toProductItem(settled({ id: 'x', type: 'info', notice: { kind: 'other' } })),
+    false,
+  );
+});
+
+test('image attachments keep path and media type; blobs need no width or height', () => {
+  const item = settled({
+    id: 'img',
+    type: 'user',
+    attachments: [
+      { kind: 'image', blobId: 'b1', path: '/p/one.png', mediaType: 'image/png' },
+      { kind: 'file', blobId: 'b2', path: '/p/doc.txt' },
+      { kind: 'image', blobId: 'b3', path: '/p/two.png' },
+    ],
+  });
+  assert.deepEqual(toProductItem(item).attachments, [
+    { kind: 'image', path: '/p/one.png', mediaType: 'image/png' },
+    { kind: 'image', path: '/p/two.png' },
+  ]);
+  assert.deepEqual(
+    imageBlobs(item).map(({ blobId }) => blobId),
+    ['b1', 'b3'],
+  );
+  assert.equal('attachments' in toProductItem(settled({ id: 'none', type: 'user' })), false);
+  assert.deepEqual(imageBlobs(settled({ id: 'none', type: 'user' })), []);
+});
+
+test('tool status falls back by item state and keeps input, saved output and timing', () => {
+  const tool = { callId: 'c', name: 'read', status: 'queued', inputText: '{}', inputTotal: 9 };
+  assert.equal(
+    toProductItem({ ...settled({ id: 't', type: 'tool', tool }), state: 'live' }).tool?.status,
+    'running',
+  );
+  assert.deepEqual(
+    toProductItem(
+      settled({
+        id: 't',
+        type: 'tool',
+        tool: { ...tool, outputSaved: true, progress: 'p', startedAt: 1, endedAt: 2 },
+      }),
+    ).tool,
+    {
+      callId: 'c',
+      name: 'read',
+      status: 'success',
+      inputText: '{}',
+      totalInputLength: 9,
+      outputSaved: true,
+      progress: 'p',
+      startedAt: 1,
+      endedAt: 2,
+    },
+  );
+  assert.equal(
+    toProductItem(settled({ id: 't', type: 'tool', tool: { ...tool, status: 'error' } })).tool
+      ?.status,
+    'error',
+  );
+  assert.equal(
+    'outputSaved' in
+      (toProductItem(settled({ id: 't', type: 'tool', tool: { ...tool, outputSaved: false } }))
+        .tool ?? {}),
+    false,
+  );
+});
+
+test('the queue is keyed by input id, waits after the turn only when sent so, and an unknown admission code is reported, not guessed', () => {
+  const unknown: string[] = [];
+  const queue: HostView['queue'] = [
+    { id: 'i1', text: 'one', enqueuedAt: 1, delivery: 'after_turn' },
+    {
+      id: 'i2',
+      text: 'two',
+      enqueuedAt: 2,
+      delivery: 'after_turn',
+      admissionError: { code: 'default_skill_unavailable', message: 'gone' },
+    },
+    {
+      id: 'i3',
+      text: 'three',
+      enqueuedAt: 3,
+      delivery: 'steer',
+      admissionError: { code: 'new_code', message: 'm' },
+    },
+  ];
+  assert.deepEqual(
+    toProductQueue(queue, (code) => unknown.push(code)),
+    [
+      { inputId: 'i1', text: 'one', enqueuedAt: 1, delivery: 'after-turn' },
+      {
+        inputId: 'i2',
+        text: 'two',
+        enqueuedAt: 2,
+        delivery: 'after-turn',
+        admissionError: { code: 'default_skill_unavailable', message: 'gone' },
+      },
+      { inputId: 'i3', text: 'three', enqueuedAt: 3, delivery: 'interrupt' },
+    ],
+  );
+  assert.deepEqual(unknown, ['new_code']);
+});
+
+test('activity keeps only the streaming and reasoning parts Space can draw', () => {
+  assert.equal(toProductActivity(undefined), undefined);
+  assert.equal(toProductActivity({ runId: 'r' } as HostView['activity']), undefined);
+  const reasoning = {
+    provider: 'p',
+    model: 'm',
+    requestedEffort: 'high',
+    verified: false,
+    fallbacks: [],
+  };
+  assert.deepEqual(
+    toProductActivity({
+      runId: 'r',
+      reasoning,
+      streaming: { part: 42 },
+    } as unknown as HostView['activity']),
+    { runId: 'r', reasoning },
+  );
+});
+
+test("activity carries the root Agent's context reading, never a worker's", () => {
+  const root = { tokenCount: 1200, tokenSource: 'api', scope: 'parent' } as const;
+  assert.deepEqual(toProductActivity({ runId: 'r', context: root } as HostView['activity']), {
+    runId: 'r',
+    context: { tokenCount: 1200, tokenSource: 'api' },
+  });
+  const worker = { ...root, scope: 'worker' } as const;
+  assert.equal(
+    toProductActivity({ runId: 'r', context: worker } as HostView['activity']),
+    undefined,
+  );
+});

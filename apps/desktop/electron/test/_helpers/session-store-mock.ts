@@ -10,7 +10,6 @@
 //   // (optionally) mockState.seed(id, gitRoot, title)
 //   afterEach(() => mockState.reset());
 
-import { randomUUID } from 'node:crypto';
 import { setSessionStoreImpl, type SessionStoreImpl } from '../../kodax/session-store.js';
 import {
   setSessionTitleStoreForTesting,
@@ -18,19 +17,13 @@ import {
 } from '../../kodax/session-title-store.js';
 
 export interface MockSessionState {
-  /** Inject a 'persisted' session so SDK forkSession finds it. */
+  /** Inject a 'persisted' session. */
   seed(id: string, gitRoot: string, title?: string): void;
   /** F045: Inject a persisted session carrying a SDK session tag (surface 反推). */
   seedTagged(id: string, gitRoot: string, tag: string | undefined, title?: string): void;
   /** Inject a summary owned by another SDK surface, such as ACP. */
   seedSurface(id: string, gitRoot: string, surface: string, title?: string): void;
   seedTranscript(id: string, entries: readonly unknown[]): void;
-  lastForkSelector(): string | undefined;
-  lastRewindSelector(): string | undefined;
-  lastForkHistoryBoundary(): unknown;
-  lastRewindHistoryBoundary(): unknown;
-  forkCallCount(): number;
-  rewindCallCount(): number;
   /** Make SDK delete report that another KodaX process still owns the session. */
   setDeleteBusy(busy: boolean): void;
   /** Emulate the cursor-bearing listSessions contract introduced after SDK 0.7.66. */
@@ -57,12 +50,6 @@ export function installSessionStoreMock(): MockSessionState {
       transcriptEntries?: readonly unknown[];
     }
   >();
-  let lastForkSelectorValue: string | undefined;
-  let lastRewindSelectorValue: string | undefined;
-  let lastForkHistoryBoundaryValue: unknown;
-  let lastRewindHistoryBoundaryValue: unknown;
-  let forkCalls = 0;
-  let rewindCalls = 0;
   let deleteBusy = false;
   let cursorPaginationEnabled = false;
   let loadSessionHook: (() => Promise<void>) | null = null;
@@ -106,36 +93,6 @@ export function installSessionStoreMock(): MockSessionState {
         },
       }));
     },
-    forkSession: async (srcId, opts) => {
-      forkCalls += 1;
-      lastForkSelectorValue = opts?.selector;
-      lastForkHistoryBoundaryValue = opts?.historyBoundary;
-      const src = storage.get(srcId);
-      if (!src) return null;
-      const newId = `s_${randomUUID()}`;
-      const newData = {
-        id: newId,
-        title: opts?.title ?? src.title,
-        gitRoot: src.gitRoot,
-        ...(src.transcriptEntries !== undefined
-          ? { transcriptEntries: src.transcriptEntries }
-          : {}),
-      };
-      storage.set(newId, newData);
-      emit('add', newId);
-      return {
-        sessionId: newId,
-        data: { title: newData.title, messages: [], gitRoot: newData.gitRoot } as never,
-      };
-    },
-    rewindSession: async (id, opts) => {
-      rewindCalls += 1;
-      lastRewindSelectorValue = opts?.selector;
-      lastRewindHistoryBoundaryValue = opts?.historyBoundary;
-      const s = storage.get(id);
-      if (!s) return null;
-      return { title: s.title, messages: [], gitRoot: s.gitRoot } as never;
-    },
     deleteSession: async (id) => {
       if (deleteBusy) {
         return {
@@ -161,19 +118,6 @@ export function installSessionStoreMock(): MockSessionState {
         gitRoot: s.gitRoot,
         ...(s.tag !== undefined ? { tag: s.tag } : {}),
       } as never;
-    },
-    saveSession: async (id, data) => {
-      storage.set(id, {
-        id,
-        title: data.title,
-        gitRoot: data.runtimeInfo?.workspaceRoot ?? data.gitRoot,
-        ...(data.tag !== undefined ? { tag: data.tag } : {}),
-        ...(data.runtimeInfo?.surface !== undefined
-          ? { runtimeSurface: data.runtimeInfo.surface }
-          : {}),
-      });
-      emit('change', id);
-      return true;
     },
     loadFullTranscript: async (id) => {
       const s = storage.get(id);
@@ -229,24 +173,6 @@ export function installSessionStoreMock(): MockSessionState {
       });
       emit(existing === undefined ? 'add' : 'change', id);
     },
-    lastForkSelector(): string | undefined {
-      return lastForkSelectorValue;
-    },
-    lastRewindSelector(): string | undefined {
-      return lastRewindSelectorValue;
-    },
-    lastForkHistoryBoundary(): unknown {
-      return lastForkHistoryBoundaryValue;
-    },
-    lastRewindHistoryBoundary(): unknown {
-      return lastRewindHistoryBoundaryValue;
-    },
-    forkCallCount(): number {
-      return forkCalls;
-    },
-    rewindCallCount(): number {
-      return rewindCalls;
-    },
     setDeleteBusy(busy): void {
       deleteBusy = busy;
     },
@@ -268,12 +194,6 @@ export function installSessionStoreMock(): MockSessionState {
     reset(): void {
       storage.clear();
       titleOverrides.clear();
-      lastForkSelectorValue = undefined;
-      lastRewindSelectorValue = undefined;
-      lastForkHistoryBoundaryValue = undefined;
-      lastRewindHistoryBoundaryValue = undefined;
-      forkCalls = 0;
-      rewindCalls = 0;
       deleteBusy = false;
       cursorPaginationEnabled = false;
       loadSessionHook = null;

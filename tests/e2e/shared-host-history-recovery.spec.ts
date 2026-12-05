@@ -48,7 +48,6 @@ for (const holdClient of [false, true]) {
     let space: SpaceInstance | undefined;
     try {
       space = await launchSpace(`shared-host-${holdClient}-${Date.now()}`, {
-        env: { KODAX_FORCE_MOCK: '0' },
         prepareProfile: async (root) => {
           owner = await startConflictingHistoryHost(root, {
             providerUrl: holdClient ? provider.url : undefined,
@@ -122,6 +121,8 @@ for (const holdClient of [false, true]) {
       }
     } finally {
       provider.release('HOLD_QUEUE');
+      // Detach the conflicting owner's held client first so the Host is not busy when Space closes.
+      await owner?.release();
       try {
         // The SDK refuses `daemon stop` while another client is attached (KodaX
         // Issue 410, SDK beta.9); close this Space client before asking the CLI.
@@ -142,7 +143,7 @@ test('an explicitly retained published Host remains available for every saved hi
   let space: SpaceInstance | undefined;
   try {
     space = await launchSpace(`retained-host-${Date.now()}`, {
-      env: { KODAX_FORCE_MOCK: '0', SPACE_TEST_COMPLETE_EXIT_TRIGGER: '1' },
+      env: { SPACE_TEST_COMPLETE_EXIT_TRIGGER: '1' },
       prepareProfile: async (root) => {
         owner = await startConflictingHistoryHost(root, { persistent: true });
       },

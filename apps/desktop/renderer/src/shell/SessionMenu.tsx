@@ -165,7 +165,7 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
     }
     const forkPointTurnIdx = latestTurnIndex;
     const historyBoundary = messageForSelectorTurn(userMessages, forkPointTurnIdx)?.historyBoundary;
-    if (session.provider !== 'mock' && historyBoundary === undefined) {
+    if (historyBoundary === undefined) {
       pushToast(t('session.historyBoundaryUnavailable'), 'warning');
       onClose();
       return;
@@ -259,7 +259,7 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
       userMessages,
       rewindPastTurnIdx,
     );
-    if (session.provider !== 'mock' && historyBoundary === undefined) {
+    if (historyBoundary === undefined) {
       pushToast(t('session.historyBoundaryUnavailable'), 'warning');
       onClose();
       return;

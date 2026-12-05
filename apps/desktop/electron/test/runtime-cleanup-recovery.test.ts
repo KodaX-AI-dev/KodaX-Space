@@ -3,11 +3,14 @@ import test from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { createKodaXRuntime, getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
 import {
-  initializeCoderDaemonProjectionSdk,
-  projectRuntimeSessionSnapshot,
-} from '../kodax/runtime/coder-daemon-projection.js';
+  createKodaXRuntime,
+  getKodaXRuntimeOwnerState,
+  waitForRuntimeDaemonShutdown,
+} from '@kodax-ai/kodax/runtime';
+import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
+import { projectLiveView } from '../kodax/runtime/host-live.js';
+import type { HostView } from '../kodax/runtime/host-transcript.js';
 import {
   selectActivitySnapshot,
   selectEffectiveRuntimeActiveRun,
@@ -16,13 +19,62 @@ import {
 import { buildTaskDockRunView } from '../../renderer/src/shell/taskDockProjection.js';
 import { composerRunControls } from '../../renderer/src/shell/composerInvoke.js';
 
-async function shutdownOwner(runtime: Awaited<ReturnType<typeof createKodaXRuntime>>, root: string): Promise<void> {
+/** What Space shows for a Session, read the way the adapter reads it: the v2 view and its last Run. */
+async function readLiveProjection(root: string, runtimeId: string, sessionId: string) {
+  const client = await ensureKodaXHostClient({
+    client: {
+      name: 'kodax-space',
+      version: '0.0.0-test',
+      instanceId: 'space-cleanup-recovery-test',
+      instanceSecret: 'space-cleanup-recovery-test-secret-0123456789',
+    },
+    homeDir: root,
+  });
+  try {
+    assert.equal(client.handshake.host.id, runtimeId);
+    let view: HostView | undefined;
+    const observation = await client.observeSession(sessionId, {
+      onView: (next) => {
+        view = next;
+      },
+      onClosed: () => undefined,
+    });
+    await observation.close();
+    assert.ok(view, 'the first view arrives before the observation opens');
+    const lastRunId = view.session.lastRun?.id;
+    const runs = new Map(
+      lastRunId === undefined
+        ? []
+        : [[lastRunId, (await client.call('run.get', { runId: lastRunId })).run]],
+    );
+    const live = projectLiveView({ sessionId, view, runs, queue: [], settingsRevision: 1 });
+    return {
+      sessionId,
+      projectionRevision: 1,
+      cursor: { runtimeId, seq: 1, sessionId },
+      transcriptRevision: 'test',
+      ...live,
+    };
+  } finally {
+    client.close();
+    await client.closed;
+  }
+}
+
+async function shutdownOwner(
+  runtime: Awaited<ReturnType<typeof createKodaXRuntime>>,
+  root: string,
+): Promise<void> {
   const state = await getKodaXRuntimeOwnerState({ homeDir: root });
   assert.ok(state.owner);
   assert.equal(state.owner.runtimeId, runtime.identity.runtimeId, 'never stop a replacement Host');
   await runtime.daemon.shutdown();
   await runtime.close();
-  const verified = await waitForRuntimeDaemonShutdown({ configHome: path.join(root, '.kodax'), owner: state.owner, timeoutMs: 15000 });
+  const verified = await waitForRuntimeDaemonShutdown({
+    configHome: path.join(root, '.kodax'),
+    owner: state.owner,
+    timeoutMs: 15000,
+  });
   assert.equal(verified.status, 'succeeded');
 }
 
@@ -41,7 +93,6 @@ test(
     };
     let runtime: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
     try {
-      await initializeCoderDaemonProjectionSdk();
       runtime = await createKodaXRuntime(options);
       const session = await runtime.sessions.create({ projectPath: root });
       await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
@@ -88,14 +139,12 @@ test(
       await writeFile(statusFile, JSON.stringify(persisted));
       for (let restart = 0; restart < 2; restart++) {
         runtime = await createKodaXRuntime(options);
-        const observation = await runtime.sessions.observe(session.id, () => undefined);
-        const projection = projectRuntimeSessionSnapshot(observation.snapshot);
-        observation.close();
+        const projection = await readLiveProjection(root, runtime.identity.runtimeId, session.id);
         assert.equal(projection.activeRun, undefined);
         assert.equal(projection.lastTerminalRun?.phase, 'interrupted');
-        const activity = selectActivitySnapshot(projection, [], false, undefined);
+        const activity = selectActivitySnapshot(projection, false);
         const phase = selectRuntimeDisplayPhase(
-          selectEffectiveRuntimeActiveRun(projection, [], undefined, true),
+          selectEffectiveRuntimeActiveRun(projection, undefined, true),
           activity.streaming,
           projection,
           undefined,

@@ -1,14 +1,12 @@
 import { beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
-import { sessionEventChannel } from '@kodax-space/space-ipc-schema';
-import type {
-  SessionHistoryItem,
-  SessionMeta,
-  WorkflowEventPayload,
-} from '@kodax-space/space-ipc-schema';
+import type { SessionMeta, WorkflowEventPayload } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../../renderer/src/store/appStore.js';
 import { useToastStore } from '../../renderer/src/store/toastStore.js';
-import { snapshotFromEvents } from '../../renderer/src/shell/ActivitySpinner.js';
+import {
+  replaceProductSessionView,
+  resetProductSessionViews,
+} from '../../renderer/src/store/productSessionView.js';
 
 const SID = 's_cancel_dedupe';
 
@@ -54,7 +52,6 @@ beforeEach(() => {
   useAppStore.setState({
     sessions: [session],
     currentSessionId: SID,
-    eventsBySession: {},
     pendingSendBySession: { [SID]: true },
     pendingSendRuntimeBaselineBySession: {},
     userMessagesBySession: {},
@@ -63,14 +60,13 @@ beforeEach(() => {
     tokensBySession: {},
     sessionTokenUsageBySession: {},
     contextBudgetBySession: {},
-    providerCacheDiagnosticBySession: {},
     notifications: [],
     workflowRuns: {},
     workflowNoticesBySession: {},
   });
 });
 
-test('user image attachments update after send acknowledgement and restore from history', () => {
+test('user image attachments update after send acknowledgement', () => {
   const optimisticId = useAppStore.getState().appendUserMessage(SID, 'inspect', 1000, [
     {
       id: 'optimistic-image',
@@ -97,205 +93,6 @@ test('user image attachments update after send acknowledgement and restore from 
   const liveAttachment = useAppStore.getState().userMessagesBySession[SID]?.[0]?.attachments?.[0];
   assert.equal(liveAttachment?.id, 'durable-image');
   assert.equal(liveAttachment?.label, 'pasted.png', 'optimistic label survives capability swap');
-
-  useAppStore.setState({ userMessagesBySession: {} });
-  useAppStore.getState().prependSessionHistory(
-    SID,
-    [
-      {
-        kind: 'user',
-        content: 'restored',
-        attachments: [
-          {
-            id: 'restored-image',
-            kind: 'image',
-            mediaType: 'image/jpeg',
-            status: 'missing',
-          },
-        ],
-      },
-    ],
-    2000,
-  );
-  assert.equal(
-    useAppStore.getState().userMessagesBySession[SID]?.[0]?.attachments?.[0]?.status,
-    'missing',
-  );
-});
-
-test('appendEvent dedupes cancelled terminals without clearing an unscoped pending admission', () => {
-  const store = useAppStore.getState();
-  store.appendEvent({
-    kind: 'session_error',
-    sessionId: SID,
-    error: 'cancelled',
-    category: 'cancelled',
-    retriable: true,
-  });
-  store.appendEvent({
-    kind: 'session_error',
-    sessionId: SID,
-    error: 'cancelled',
-    category: 'cancelled',
-    retriable: true,
-  });
-
-  const state = useAppStore.getState();
-  const events = state.eventsBySession[SID] ?? [];
-  assert.equal(events.length, 1);
-  assert.equal(events[0]?.kind, 'session_error');
-  assert.equal(state.pendingSendBySession[SID], true);
-});
-
-test('appendEvent keeps pendingSend across a pre-session_start non-lifecycle event (spinner stays up)', () => {
-  // Regression: repo-intelligence (repointel_trace) / managed_task_status can arrive BEFORE
-  // session_start on a session's first query. pendingSend must NOT be cleared by such events, or the
-  // activity spinner vanishes (bubble shown, no "doing something" indicator) until session_start.
-  const store = useAppStore.getState();
-  store.appendEvent({ kind: 'repointel_trace', sessionId: SID, event: { kind: 'started' } });
-
-  let state = useAppStore.getState();
-  assert.equal(
-    state.pendingSendBySession[SID],
-    true,
-    'a pre-session_start non-lifecycle event must not clear pendingSend',
-  );
-  // Spinner recognizer still reports streaming ("Sending…") via the pending fallback.
-  const snap = snapshotFromEvents(
-    state.eventsBySession[SID] ?? [],
-    Boolean(state.pendingSendBySession[SID]),
-    undefined,
-  );
-  assert.equal(
-    snap.streaming,
-    true,
-    'spinner must stay visible while pending, even with events present',
-  );
-
-  // session_start finally arrives → hands off to event-driven streaming AND clears pendingSend.
-  store.appendEvent({ kind: 'session_start', sessionId: SID, provider: 'mock' });
-  state = useAppStore.getState();
-  assert.equal(state.pendingSendBySession[SID], undefined, 'session_start clears pendingSend');
-  const snap2 = snapshotFromEvents(state.eventsBySession[SID] ?? [], false, undefined);
-  assert.equal(snap2.streaming, true, 'still streaming after session_start (no gap)');
-});
-
-test('a delivered mid-turn prompt clears pendingSend and hands activity to Runtime state', () => {
-  const store = useAppStore.getState();
-
-  store.appendEvent({
-    kind: 'mid_turn_user_prompt',
-    sessionId: SID,
-    queueId: 'input_delivered',
-    content: 'correct the queued instruction',
-  });
-
-  const state = useAppStore.getState();
-  assert.equal(
-    state.pendingSendBySession[SID],
-    undefined,
-    'canonical interrupt delivery must clear the optimistic pending marker',
-  );
-  assert.equal(
-    snapshotFromEvents(state.eventsBySession[SID] ?? [], false, undefined).streaming,
-    true,
-    'the delivered prompt lifecycle keeps activity visible while Runtime remains active',
-  );
-});
-
-test('an unscoped terminal after telemetry cannot clear a pending admission before its ACK', () => {
-  // An accepted no-Run IPC result clears this compatibility pending state in BottomBar. Until that
-  // ACK arrives, an identity-less terminal can belong to the previous Run and must fail closed.
-  const store = useAppStore.getState();
-  store.appendEvent({ kind: 'repointel_trace', sessionId: SID, event: { kind: 'started' } });
-  assert.equal(useAppStore.getState().pendingSendBySession[SID], true);
-  store.appendEvent({ kind: 'session_error', sessionId: SID, error: 'boom' });
-  assert.equal(
-    useAppStore.getState().pendingSendBySession[SID],
-    true,
-    'an unscoped terminal cannot clear pendingSend before admission is acknowledged',
-  );
-});
-
-test('appendEvent accepts a later cancelled event after a new session_start', () => {
-  const store = useAppStore.getState();
-  store.appendEvent({ kind: 'session_error', sessionId: SID, error: 'cancelled' });
-  store.appendEvent({ kind: 'session_start', sessionId: SID, provider: 'mock' });
-  store.appendEvent({ kind: 'session_error', sessionId: SID, error: 'cancelled' });
-
-  const events = useAppStore.getState().eventsBySession[SID] ?? [];
-  assert.deepEqual(
-    events.map((event) => event.kind),
-    ['session_error', 'session_start', 'session_error'],
-  );
-});
-
-test('appendEvent coalesces adjacent stream deltas without crossing event boundaries', () => {
-  const store = useAppStore.getState();
-  const beforeFirstDelta = Date.now();
-  store.appendEvent({ kind: 'text_delta', sessionId: SID, text: 'Hel' });
-  const firstTextEvent = useAppStore.getState().eventsBySession[SID]?.[0];
-  const firstTextSentAt = firstTextEvent?.kind === 'text_delta' ? firstTextEvent.sentAt : undefined;
-  assert.ok(
-    firstTextSentAt !== undefined && firstTextSentAt >= beforeFirstDelta,
-    'the first live delta is stamped once when it enters the renderer store',
-  );
-  store.appendEvent({
-    kind: 'text_delta',
-    sessionId: SID,
-    text: 'lo',
-    sentAt: firstTextSentAt + 60_000,
-  });
-  store.appendEvent({ kind: 'thinking_delta', sessionId: SID, text: 'Plan ' });
-  store.appendEvent({ kind: 'thinking_delta', sessionId: SID, text: 'A' });
-  store.appendEvent({
-    kind: 'tool_start',
-    sessionId: SID,
-    toolId: 'tool_1',
-    toolName: 'read',
-    input: { path: 'README.md' },
-  });
-  store.appendEvent({ kind: 'text_delta', sessionId: SID, text: 'Done' });
-
-  const events = useAppStore.getState().eventsBySession[SID] ?? [];
-  assert.deepEqual(
-    events.map((event) => event.kind),
-    ['text_delta', 'thinking_delta', 'tool_start', 'text_delta'],
-  );
-  assert.equal(events[0]?.kind === 'text_delta' ? events[0].text : undefined, 'Hello');
-  assert.equal(
-    events[0]?.kind === 'text_delta' ? events[0].sentAt : undefined,
-    firstTextSentAt,
-    'coalescing preserves the first delta timestamp instead of moving it per chunk',
-  );
-  assert.equal(events[1]?.kind === 'thinking_delta' ? events[1].text : undefined, 'Plan A');
-  assert.equal(
-    events[1]?.kind === 'thinking_delta' && Number.isFinite(events[1].sentAt),
-    true,
-    'thinking blocks receive the same renderer arrival-time contract',
-  );
-  assert.equal(events[3]?.kind === 'text_delta' ? events[3].text : undefined, 'Done');
-});
-
-test('mid_turn_user_prompt promotes a pending interrupt queued message', () => {
-  const store = useAppStore.getState();
-  const localId = store.appendQueuedUserMessage(SID, {
-    content: 'q2',
-    queueMode: 'interrupt',
-  });
-  assert.ok(localId);
-
-  store.appendEvent({
-    kind: 'mid_turn_user_prompt',
-    sessionId: SID,
-    content: 'q2',
-    entryId: 'entry-q2',
-  });
-
-  const state = useAppStore.getState();
-  assert.equal(state.queuedUserMessagesBySession[SID]?.length ?? 0, 0);
-  assert.equal(state.userMessagesBySession[SID]?.at(-1)?.content, 'q2');
-  assert.equal(state.userMessagesBySession[SID]?.at(-1)?.entryId, 'entry-q2');
 });
 
 test('direct queue promotion preserves the exact send operation identity', () => {
@@ -317,252 +114,23 @@ test('direct queue promotion preserves the exact send operation identity', () =>
   assert.equal(promoted?.sentAt, 456);
 });
 
-test('mid_turn_user_prompt consumes the matching queue id without rendering its host overlay', () => {
-  const store = useAppStore.getState();
-  const firstId = store.appendQueuedUserMessage(SID, {
-    content: 'review the document',
-    queueMode: 'interrupt',
-  });
-  const secondId = store.appendQueuedUserMessage(SID, {
-    content: 'review the document',
-    queueMode: 'interrupt',
-  });
-  assert.ok(firstId);
-  assert.ok(secondId);
-  store.markQueuedUserMessageAccepted(SID, firstId, 'input-1', 'interrupt');
-  store.markQueuedUserMessageAccepted(SID, secondId, 'input-2', 'interrupt');
-
-  store.appendEvent({
-    kind: 'mid_turn_user_prompt',
-    sessionId: SID,
-    queueId: 'input-2',
-    content: 'review the document\n\n<attachment-paths>internal</attachment-paths>',
-  });
-
-  const state = useAppStore.getState();
-  assert.deepEqual(
-    (state.queuedUserMessagesBySession[SID] ?? []).map((entry) => entry.queueId),
-    ['input-1'],
-  );
-  assert.equal(state.userMessagesBySession[SID]?.at(-1)?.content, 'review the document');
-});
-
-test('distinct delivered inputs sharing one Runtime sequence remain distinct boundaries', () => {
-  const store = useAppStore.getState();
-  store.appendEvent({
-    kind: 'mid_turn_user_prompt',
-    sessionId: SID,
-    queueId: 'input-1',
-    content: 'first correction',
-    turnId: 'turn-1',
-    turnUserOrdinal: 1,
-    runtimeEvent: { runtimeId: 'rt-1', runId: 'run-1', seq: 9 },
-  });
-  store.appendEvent({
-    kind: 'mid_turn_user_prompt',
-    sessionId: SID,
-    queueId: 'input-2',
-    content: 'second correction',
-    turnId: 'turn-1',
-    turnUserOrdinal: 2,
-    runtimeEvent: { runtimeId: 'rt-1', runId: 'run-1', seq: 9 },
-  });
-
-  const delivered = (useAppStore.getState().eventsBySession[SID] ?? []).filter(
-    (event) => event.kind === 'mid_turn_user_prompt',
-  );
-  assert.deepEqual(
-    delivered.map((event) => ({ queueId: event.queueId, ordinal: event.turnUserOrdinal })),
-    [
-      { queueId: 'input-1', ordinal: 1 },
-      { queueId: 'input-2', ordinal: 2 },
-    ],
-  );
-});
-
-test('mid_turn_user_prompt matches a host-overlay suffix when delivery wins the ack race', () => {
+test('manual queued promotion returns the admitted message id for exact ACK binding', () => {
   const store = useAppStore.getState();
   const localId = store.appendQueuedUserMessage(SID, {
-    content: 'review the document',
+    content: 'queued display query',
+    matchContent: 'queued provider query',
     queueMode: 'interrupt',
   });
   assert.ok(localId);
 
-  store.appendEvent({
-    kind: 'mid_turn_user_prompt',
-    sessionId: SID,
-    queueId: 'input-before-ack',
-    content: 'review the document\n\n<attachment-paths>internal</attachment-paths>',
-  });
+  const promotedId = store.promoteQueuedUserMessage(SID, localId);
 
-  let state = useAppStore.getState();
-  assert.equal(state.queuedUserMessagesBySession[SID]?.length ?? 0, 0);
-  assert.equal(state.userMessagesBySession[SID]?.at(-1)?.content, 'review the document');
-
-  store.appendEvent({ kind: 'session_complete', sessionId: SID });
-  state = useAppStore.getState();
+  assert.ok(promotedId);
   assert.equal(
-    state.queuedUserMessagesBySession[SID]?.length ?? 0,
-    0,
-    'the consumed overlay stays gone after the run completes',
-  );
-});
-
-test('queued interrupt terminal event fails only its public queue id and survives session completion', () => {
-  const store = useAppStore.getState();
-  const firstId = store.appendQueuedUserMessage(SID, {
-    content: 'same prompt',
-    queueMode: 'interrupt',
-  });
-  const secondId = store.appendQueuedUserMessage(SID, {
-    content: 'same prompt',
-    queueMode: 'interrupt',
-  });
-  assert.ok(firstId);
-  assert.ok(secondId);
-  store.markQueuedUserMessageAccepted(SID, firstId, 'input-1', 'interrupt');
-  store.markQueuedUserMessageAccepted(SID, secondId, 'input-2', 'interrupt');
-
-  store.appendEvent({
-    kind: 'queued_user_prompt_failed',
-    sessionId: SID,
-    queueId: 'input-2',
-    queueMode: 'interrupt',
-    content: 'same prompt',
-    reason: 'run_completed',
-  });
-  store.appendEvent({ kind: 'session_complete', sessionId: SID });
-
-  const queued = useAppStore.getState().queuedUserMessagesBySession[SID] ?? [];
-  assert.deepEqual(
-    queued.map((entry) => ({ queueId: entry.queueId, status: entry.status })),
-    [
-      { queueId: 'input-1', status: 'queued' },
-      { queueId: 'input-2', status: 'failed' },
-    ],
-  );
-  assert.equal(queued[1]?.failureReason, 'run_completed');
-});
-
-test('lost queued authorization preserves the exact after-turn input as failed after completion', () => {
-  const store = useAppStore.getState();
-  const localId = store.appendQueuedUserMessage(SID, {
-    content: 'Keep this original query',
-    queueMode: 'after-turn',
-  });
-  assert.ok(localId);
-  store.markQueuedUserMessageAccepted(SID, localId, 'revoked-input', 'after-turn');
-  store.appendEvent(
-    sessionEventChannel.payload.parse({
-      kind: 'queued_user_prompt_failed',
-      sessionId: SID,
-      queueId: 'revoked-input',
-      queueMode: 'after-turn',
-      content: 'Keep this original query',
-      reason: 'authorization_unavailable',
-    }),
-  );
-  store.appendEvent({ kind: 'session_complete', sessionId: SID });
-  assert.deepEqual(
-    useAppStore
-      .getState()
-      .queuedUserMessagesBySession[
-        SID
-      ]?.map(({ queueId, content, status, failureReason }) => ({ queueId, content, status, failureReason })),
-    [
-      {
-        queueId: 'revoked-input',
-        content: 'Keep this original query',
-        status: 'failed',
-        failureReason: 'authorization_unavailable',
-      },
-    ],
-  );
-});
-
-test('queued interrupt terminal event wins an event-before-ack race by preview content', () => {
-  const store = useAppStore.getState();
-  const longPrompt = `${'review this carefully '.repeat(80)}private tail`;
-  const localId = store.appendQueuedUserMessage(SID, {
-    content: longPrompt,
-    matchContent: `${longPrompt}\n\n<attachment-paths>internal</attachment-paths>`,
-    queueMode: 'interrupt',
-  });
-  assert.ok(localId);
-
-  store.appendEvent({
-    kind: 'queued_user_prompt_failed',
-    sessionId: SID,
-    queueId: 'input-before-ack',
-    queueMode: 'interrupt',
-    content: `${longPrompt.slice(0, 1023)}…`,
-    reason: 'run_cancelled',
-  });
-  store.markQueuedUserMessageAccepted(SID, localId, 'input-before-ack', 'interrupt');
-
-  const queued = useAppStore.getState().queuedUserMessagesBySession[SID] ?? [];
-  assert.equal(queued.length, 1);
-  assert.equal(queued[0]?.queueId, 'input-before-ack');
-  assert.equal(queued[0]?.status, 'failed', 'a late acknowledgement must not revive the bubble');
-  assert.equal(queued[0]?.failureReason, 'run_cancelled');
-  assert.equal(queued[0]?.content, longPrompt, 'the full local prompt remains available to copy');
-
-  store.appendEvent({
-    kind: 'session_error',
-    sessionId: SID,
-    error: 'cancelled',
-    category: 'cancelled',
-    retriable: true,
-  });
-  assert.equal(
-    useAppStore.getState().queuedUserMessagesBySession[SID]?.[0]?.status,
-    'failed',
-    'the following cancellation boundary must retain the actionable failure bubble',
-  );
-});
-
-test('queued_user_prompt_started preserves an image when delivery beats the send ACK', () => {
-  const store = useAppStore.getState();
-  const localId = store.appendQueuedUserMessage(SID, {
-    content: 'q2',
-    queueMode: 'after-turn',
-    attachments: [
-      {
-        id: 'optimistic-queued-image',
-        kind: 'image',
-        mediaType: 'image/png',
-        status: 'available',
-        thumbnailUrl: 'data:image/png;base64,AA==',
-        previewUrl: 'data:image/png;base64,AA==',
-      },
-    ],
-  });
-  assert.ok(localId);
-
-  store.appendEvent({
-    kind: 'queued_user_prompt_started',
-    sessionId: SID,
-    queueMode: 'after-turn',
-    content: 'q2',
-  });
-  const token = 'b'.repeat(32);
-  store.updateQueuedUserMessageAttachments(SID, localId, [
-    {
-      id: 'durable-queued-image',
-      kind: 'image',
-      mediaType: 'image/png',
-      status: 'available',
-      thumbnailUrl: `app://space/session-attachment/${token}?variant=thumbnail`,
-      previewUrl: `app://space/session-attachment/${token}?variant=original`,
-    },
-  ]);
-
-  const state = useAppStore.getState();
-  assert.equal(state.queuedUserMessagesBySession[SID]?.length ?? 0, 0);
-  assert.equal(state.userMessagesBySession[SID]?.at(-1)?.content, 'q2');
-  assert.equal(
-    state.userMessagesBySession[SID]?.at(-1)?.attachments?.[0]?.id,
-    'durable-queued-image',
+    (useAppStore.getState().userMessagesBySession[SID] ?? []).find(
+      (message) => message.id === promotedId,
+    )?.sourceQueuedLocalId,
+    localId,
   );
 });
 
@@ -869,7 +437,7 @@ test('a late delivered queue change settles the exact lost-ACK owner in place', 
   const users = useAppStore.getState().userMessagesBySession[SID] ?? [];
   assert.equal(users.length, 1);
   assert.equal(users[0]?.id, owner?.id);
-  assert.equal(users[0]?.entryId, 'entry-late-delivered');
+  assert.equal(users[0]?.deliveryQueueId, 'input-late-delivered');
   assert.equal(users[0]?.operationId, 'operation-late-delivered-projection');
   assert.equal(useAppStore.getState().queuedUserMessagesBySession[SID]?.length ?? 0, 0);
 });
@@ -973,7 +541,7 @@ test('an ordinary owner keeps its identity through queued then delivered project
   assert.equal(users[0]?.id, owner?.id);
   assert.equal(users[0]?.operationId, operationId);
   assert.equal(users[0]?.operationReservation?.requestGeneration, generation);
-  assert.equal(users[0]?.entryId, 'entry-two-stage');
+  assert.equal(users[0]?.deliveryQueueId, 'input-two-stage');
   assert.equal(users[0]?.attachments?.[0]?.id, 'durable-two-stage-image');
   assert.equal(useAppStore.getState().queuedUserMessagesBySession[SID]?.length ?? 0, 0);
 });
@@ -1416,84 +984,6 @@ test('an exact retry recognizes a canonicalized operation owner as already settl
   assert.equal(useAppStore.getState().queuedUserMessagesBySession[SID]?.length ?? 0, 0);
 });
 
-test('canonical history folding preserves the exact send operation owner for a later retry', () => {
-  const store = useAppStore.getState();
-  const generation = beginPendingSend();
-  const optimistic = store.reserveSendOperationMessage(SID, {
-    content: 'persist this operation once',
-    queueMode: 'interrupt',
-    operationId: 'operation-folded-canonical-owner',
-    requestGeneration: generation,
-    queued: false,
-  });
-  assert.equal(optimistic?.kind, 'user');
-  if (optimistic?.kind !== 'user') throw new Error('expected optimistic user owner');
-  store.bindUserMessageRuntimeRun(SID, optimistic.id, 'run-folded-canonical-owner');
-  store.appendEvent({
-    kind: 'session_start',
-    sessionId: SID,
-    provider: 'mock',
-    turnId: 'turn-folded-canonical-owner',
-    runtimeEvent: {
-      runtimeId: 'runtime-folded-canonical-owner',
-      runId: 'run-folded-canonical-owner',
-      journalEpoch: 'epoch-folded-canonical-owner',
-      seq: 1,
-    },
-  });
-  store.appendEvent({
-    kind: 'text_delta',
-    sessionId: SID,
-    text: 'persisted answer',
-    turnId: 'turn-folded-canonical-owner',
-  });
-  store.appendEvent({
-    kind: 'session_complete',
-    sessionId: SID,
-    turnId: 'turn-folded-canonical-owner',
-  });
-  store.prependSessionHistory(
-    SID,
-    [
-      {
-        kind: 'user',
-        content: 'persist this operation once',
-        entryId: 'entry-folded-canonical-owner',
-        canonicalIndex: 0,
-        turnId: 'turn-folded-canonical-owner',
-        turnUserOrdinal: 0,
-        sentAt: 100,
-      },
-      {
-        kind: 'assistant',
-        text: 'persisted answer',
-        entryId: 'entry-folded-canonical-answer',
-        canonicalIndex: 1,
-        turnId: 'turn-folded-canonical-owner',
-        sentAt: 101,
-      },
-    ],
-    100,
-    { replaceLoadedWindow: true, authoritativeNewest: true, sourceRevision: 'source-folded' },
-  );
-
-  const canonicalOwner = useAppStore.getState().userMessagesBySession[SID]?.[0];
-  assert.equal(canonicalOwner?.operationId, 'operation-folded-canonical-owner');
-  assert.equal(canonicalOwner?.operationReservation?.requestGeneration, generation);
-  const retryGeneration = beginPendingSend();
-  assert.deepEqual(
-    useAppStore.getState().reserveSendOperationMessage(SID, {
-      content: 'persist this operation once',
-      queueMode: 'interrupt',
-      operationId: 'operation-folded-canonical-owner',
-      requestGeneration: retryGeneration,
-      queued: false,
-    }),
-    { kind: 'settled', id: canonicalOwner?.id },
-  );
-  assert.equal(useAppStore.getState().userMessagesBySession[SID]?.length, 1);
-});
-
 test('an exact retry cannot requeue a delivered operation owner', () => {
   const store = useAppStore.getState();
   const queued = store.reserveSendOperationMessage(SID, {
@@ -1602,65 +1092,6 @@ test('a settled owner wins over a provisional cross-bucket duplicate for the sam
   );
   assert.equal(useAppStore.getState().userMessagesBySession[SID]?.length ?? 0, 0);
   assert.equal(useAppStore.getState().queuedUserMessagesBySession[SID]?.[0]?.id, queued.id);
-});
-
-test('a delivered Runtime placeholder cannot be resurrected by a late queue acknowledgement', () => {
-  const store = useAppStore.getState();
-  installQueueRuntimeAuthority();
-  const localId = store.appendQueuedUserMessage(SID, {
-    content: 'review the screenshot',
-    queueMode: 'interrupt',
-    operationId: 'operation-delivered',
-    attachments: [
-      {
-        id: 'optimistic-image',
-        kind: 'image',
-        mediaType: 'image/png',
-        status: 'available',
-        thumbnailUrl: 'data:image/png;base64,AA==',
-        previewUrl: 'data:image/png;base64,AA==',
-      },
-    ],
-  });
-  assert.ok(localId);
-
-  store.replaceSessionLiveProjection({
-    sessionId: SID,
-    projectionRevision: 1,
-    cursor: { runtimeId: 'rt-queue', sessionId: SID, journalEpoch: 'journal-1', seq: 1 },
-    transcriptRevision: 'tx-1',
-    queuedRuns: [],
-    activeTools: [],
-    todos: [],
-    queuedInputs: [
-      {
-        inputId: 'input-delivered',
-        sessionId: SID,
-        delivery: 'interrupt',
-        state: 'queued',
-        createdAt: 100,
-        contentPreview: 'review the screenshot',
-        originOperationId: 'operation-delivered',
-      },
-    ],
-    interactions: [],
-  });
-  store.appendEvent({
-    kind: 'mid_turn_user_prompt',
-    sessionId: SID,
-    queueId: 'input-delivered',
-    content: 'review the screenshot',
-    entryId: 'entry-delivered',
-  });
-  store.markQueuedUserMessageAccepted(SID, localId, 'input-delivered', 'interrupt');
-
-  const state = useAppStore.getState();
-  assert.equal(state.queuedUserMessagesBySession[SID]?.length ?? 0, 0);
-  const formal = state.userMessagesBySession[SID] ?? [];
-  assert.equal(formal.length, 1);
-  assert.equal(formal[0]?.content, 'review the screenshot');
-  assert.equal(formal[0]?.attachments?.[0]?.id, 'optimistic-image');
-  assert.equal(formal[0]?.sourceQueuedLocalId, localId);
 });
 
 test('appendLocalNotice stores slash/info output outside real user turns', () => {
@@ -1912,369 +1343,6 @@ test('appendLocalNotice protects the current row at the 32-row limit after clock
   );
 });
 
-test('prependSessionHistory restores local notices outside real user turns', () => {
-  useAppStore.setState({
-    userMessagesBySession: {},
-    localNoticesBySession: {},
-    eventsBySession: {},
-  });
-  const items: SessionHistoryItem[] = [
-    {
-      kind: 'local_notice',
-      id: 'ln_hist_echo',
-      content: '/repointel status',
-      sentAt: 1001,
-      variant: 'echo',
-    },
-    {
-      kind: 'local_notice',
-      id: 'ln_hist_out',
-      content: '[repointel] status: ok',
-      sentAt: 1002,
-      variant: 'output',
-    },
-  ];
-
-  useAppStore.getState().prependSessionHistory(SID, items, 999);
-
-  const state = useAppStore.getState();
-  assert.equal(state.userMessagesBySession[SID]?.length ?? 0, 0);
-  assert.equal(state.eventsBySession[SID]?.length ?? 0, 0);
-  assert.deepEqual(
-    (state.localNoticesBySession[SID] ?? []).map((notice) => ({
-      content: notice.content,
-      variant: notice.variant,
-    })),
-    [
-      { content: '/repointel status', variant: 'echo' },
-      { content: '[repointel] status: ok', variant: 'output' },
-    ],
-  );
-});
-
-test('prependSessionHistory restores the persisted post-compaction context instead of summing old scrollback', () => {
-  const items: SessionHistoryItem[] = [
-    { kind: 'user', content: 'large old context' },
-    { kind: 'assistant', text: 'large old answer' },
-    {
-      kind: 'lineage_notice',
-      noticeKind: 'compaction',
-      text: 'summary',
-      tokensBefore: 322_973,
-      tokensAfter: 222_460,
-    },
-  ];
-
-  useAppStore.getState().prependSessionHistory(SID, items, 999);
-
-  const state = useAppStore.getState();
-  assert.deepEqual(state.tokensBySession[SID], {
-    tokens: 222_460,
-    source: 'compact_stats',
-    compactedFrom: 322_973,
-    lastCompaction: {
-      committed: true,
-      tokensBefore: 322_973,
-      tokensAfter: 222_460,
-    },
-  });
-  assert.equal(
-    state.eventsBySession[SID]?.some((event) => event.kind === 'compact_stats'),
-    true,
-  );
-});
-
-test('appendEvent accumulates root and child Agent Provider usage without changing root context', () => {
-  const store = useAppStore.getState();
-  store.appendEvent({
-    kind: 'iteration_end',
-    sessionId: SID,
-    iter: 1,
-    maxIter: 30,
-    tokenCount: 1_280,
-    usage: {
-      inputTokens: 980,
-      outputTokens: 300,
-      cacheReadInputTokens: 640,
-      cacheWriteInputTokens: 96,
-    },
-  });
-  store.appendEvent({
-    kind: 'iteration_end',
-    sessionId: SID,
-    iter: 2,
-    maxIter: 30,
-    tokenCount: 1_600,
-    usage: {
-      inputTokens: 1_200,
-      outputTokens: 400,
-      cacheReadInputTokens: 800,
-    },
-  });
-  store.appendEvent({
-    kind: 'iteration_end',
-    sessionId: SID,
-    iter: 1,
-    maxIter: 10,
-    tokenCount: 500,
-    contextKind: 'child',
-    usage: {
-      inputTokens: 450,
-      outputTokens: 50,
-      cacheReadInputTokens: 400,
-    },
-  });
-
-  assert.deepEqual(useAppStore.getState().sessionTokenUsageBySession[SID], {
-    inputTokens: 2_630,
-    outputTokens: 750,
-    cacheReadInputTokens: 1_840,
-    cacheWriteInputTokens: 96,
-    sampleCount: 3,
-    childSampleCount: 1,
-    accountingSource: 'iteration',
-  });
-  assert.deepEqual(useAppStore.getState().tokensBySession[SID], {
-    tokens: 1_600,
-    source: 'iteration_end',
-  });
-});
-
-test('appendEvent totals deduped root and child physical Provider diagnostics', () => {
-  const store = useAppStore.getState();
-  const hash = 'c'.repeat(64);
-  const diagnostic = {
-    kind: 'provider_cache_diagnostic' as const,
-    sessionId: SID,
-    requestId: 'request-root',
-    requestedAt: '2026-07-26T03:12:00.000Z',
-    completedAt: '2026-07-26T03:12:01.000Z',
-    transport: 'stream' as const,
-    provider: 'zai-coding',
-    model: 'glm-5.2',
-    attempt: 1,
-    systemPromptHash: hash,
-    toolSchemaHash: hash,
-    messagePrefixHash: hash,
-    messagePrefixCount: 42,
-    requestMessagesHash: hash,
-    requestEnvelopeHash: hash,
-    messageCount: 44,
-    toolCount: 12,
-    inputTokens: 145_226,
-    outputTokens: 779,
-    cacheReadInputTokens: 144_512,
-  };
-  store.appendEvent(diagnostic);
-  store.appendEvent(diagnostic);
-  store.appendEvent({
-    ...diagnostic,
-    requestId: 'request-child',
-    contextKind: 'child',
-    inputTokens: 450,
-    outputTokens: 50,
-    cacheReadInputTokens: 400,
-  });
-  store.appendEvent({
-    kind: 'iteration_end',
-    sessionId: SID,
-    iter: 2,
-    maxIter: 30,
-    tokenCount: 145_226,
-    usage: {
-      inputTokens: 145_226,
-      outputTokens: 779,
-      cacheReadInputTokens: 144_512,
-    },
-  });
-
-  assert.deepEqual(useAppStore.getState().providerCacheDiagnosticBySession[SID], diagnostic);
-  assert.deepEqual(useAppStore.getState().sessionTokenUsageBySession[SID], {
-    inputTokens: 145_676,
-    outputTokens: 829,
-    cacheReadInputTokens: 144_912,
-    sampleCount: 2,
-    childSampleCount: 1,
-    accountingSource: 'provider_diagnostic',
-    recentRequestIds: ['request-root', 'request-child'],
-  });
-});
-
-test('appendEvent keeps only the latest root context composition snapshot', () => {
-  const snapshot = {
-    kind: 'context_budget_snapshot' as const,
-    sessionId: SID,
-    provider: 'mock',
-    model: 'mock-model',
-    profile: 'report_only' as const,
-    contextWindow: 200_000,
-    smallWindow: false,
-    pressure: 'low' as const,
-    tokenBreakdown: {
-      systemPrompt: 100,
-      toolSchemas: 200,
-      skillCatalog: 30,
-      mcpCatalog: 20,
-      transcript: 500,
-      pendingInput: 50,
-      recentToolResults: 100,
-      reservedResponse: 280,
-      total: 1_280,
-    },
-    usedTokens: 1_280,
-    availableTokens: 198_720,
-    usedRatio: 0.0064,
-    toolSchemaRatio: 0.001,
-    createdAt: '2026-07-25T14:09:23.713Z',
-  };
-  const store = useAppStore.getState();
-  store.appendEvent(snapshot);
-  store.appendEvent({
-    ...snapshot,
-    contextKind: 'child',
-    contextId: `${SID}/agent/reviewer`,
-    usedTokens: 999,
-  });
-
-  assert.deepEqual(useAppStore.getState().contextBudgetBySession[SID], snapshot);
-});
-
-test('committed compaction invalidates a revision-less pre-compaction budget', () => {
-  const snapshot = {
-    kind: 'context_budget_snapshot' as const,
-    sessionId: SID,
-    provider: 'mock',
-    model: 'mock-model',
-    profile: 'report_only' as const,
-    contextWindow: 1_000_000,
-    smallWindow: false,
-    pressure: 'high' as const,
-    tokenBreakdown: {
-      systemPrompt: 5_827,
-      toolSchemas: 15_458,
-      skillCatalog: 653,
-      mcpCatalog: 245,
-      transcript: 184_158,
-      pendingInput: 773,
-      recentToolResults: 122_178,
-      reservedResponse: 131_072,
-      total: 460_364,
-    },
-    usedTokens: 460_364,
-    availableTokens: 539_636,
-    usedRatio: 0.460364,
-    toolSchemaRatio: 0.015458,
-    createdAt: '2026-07-28T04:02:10.830Z',
-  };
-  const store = useAppStore.getState();
-  store.appendEvent(snapshot);
-  store.appendEvent({
-    kind: 'compact_stats',
-    sessionId: SID,
-    tokensBefore: 330_015,
-    tokensAfter: 91_005,
-    committed: true,
-    source: 'automatic_threshold',
-  });
-
-  assert.equal(useAppStore.getState().contextBudgetBySession[SID], undefined);
-  assert.equal(useAppStore.getState().tokensBySession[SID]?.tokens, 91_005);
-
-  const postCompactionSnapshot = {
-    ...snapshot,
-    pressure: 'low' as const,
-    tokenBreakdown: {
-      ...snapshot.tokenBreakdown,
-      transcript: 63_219,
-      pendingInput: 833,
-      recentToolResults: 6_485,
-      total: 223_792,
-    },
-    usedTokens: 223_792,
-    availableTokens: 776_208,
-    usedRatio: 0.223792,
-    createdAt: '2026-07-28T04:04:25.125Z',
-  };
-  store.appendEvent(postCompactionSnapshot);
-  assert.deepEqual(useAppStore.getState().contextBudgetBySession[SID], postCompactionSnapshot);
-
-  store.appendEvent({
-    kind: 'compact_stats',
-    sessionId: SID,
-    tokensBefore: 92_720,
-    tokensAfter: 92_720,
-    committed: false,
-    source: 'manual',
-  });
-  assert.deepEqual(useAppStore.getState().contextBudgetBySession[SID], postCompactionSnapshot);
-
-  store.appendEvent({
-    kind: 'iteration_end',
-    sessionId: SID,
-    iter: 2,
-    maxIter: 30,
-    tokenCount: 95_000,
-    tokenSource: 'api',
-    contextId: SID,
-    contextKind: 'root',
-    contextRevision: 3,
-  });
-  const revisionedSnapshot = {
-    ...postCompactionSnapshot,
-    contextId: SID,
-    contextKind: 'root' as const,
-    contextRevision: 3,
-  };
-  store.appendEvent(revisionedSnapshot);
-  const revisionedTokenInfo = useAppStore.getState().tokensBySession[SID];
-  const storedRevisionedBudget = useAppStore.getState().contextBudgetBySession[SID];
-  assert.ok(revisionedTokenInfo?.observedOrder !== undefined);
-  assert.ok(storedRevisionedBudget?.observedOrder !== undefined);
-  assert.ok(storedRevisionedBudget.observedOrder > revisionedTokenInfo.observedOrder);
-
-  store.appendEvent({
-    kind: 'compact_stats',
-    sessionId: SID,
-    tokensBefore: 95_000,
-    tokensAfter: 45_000,
-    contextId: SID,
-    contextKind: 'root',
-    committed: true,
-    source: 'automatic_threshold',
-  });
-  assert.deepEqual(useAppStore.getState().tokensBySession[SID], {
-    tokens: 45_000,
-    source: 'compact_stats',
-    compactedFrom: 95_000,
-    contextId: SID,
-    contextRevision: 3,
-    lastCompaction: {
-      committed: true,
-      tokensBefore: 95_000,
-      tokensAfter: 45_000,
-      source: 'automatic_threshold',
-    },
-  });
-  assert.equal(useAppStore.getState().contextBudgetBySession[SID], undefined);
-});
-
-test('iteration tokenSource survives in the derived root context reading', () => {
-  useAppStore.getState().appendEvent({
-    kind: 'iteration_end',
-    sessionId: SID,
-    iter: 1,
-    maxIter: 30,
-    tokenCount: 42_000,
-    tokenSource: 'estimate',
-  });
-
-  assert.deepEqual(useAppStore.getState().tokensBySession[SID], {
-    tokens: 42_000,
-    source: 'iteration_end',
-    tokenSource: 'estimate',
-  });
-});
-
 test('appendLocalNotice keeps generated ids within the IPC schema bound', () => {
   const longSid = `s_${'x'.repeat(126)}`;
   useAppStore.setState({
@@ -2282,7 +1350,6 @@ test('appendLocalNotice keeps generated ids within the IPC schema bound', () => 
     currentSessionId: longSid,
     userMessagesBySession: {},
     localNoticesBySession: {},
-    eventsBySession: {},
   });
 
   useAppStore.getState().appendLocalNotice(longSid, '/status', 1234);
@@ -2292,13 +1359,28 @@ test('appendLocalNotice keeps generated ids within the IPC schema bound', () => 
   assert.ok(notice.id.length <= 128);
 });
 
-test('rewindSessionBuffers truncates local notices by true user turn timestamp', () => {
+function showProductTurns(sessionId: string, turns: readonly [string, number][]): void {
+  replaceProductSessionView({
+    sessionId,
+    runtimeId: 'rt-product',
+    epoch: 'e1',
+    revision: 1,
+    items: turns.flatMap(([text, timestamp], index) => [
+      { id: `u${index}`, type: 'user' as const, text, timestamp },
+      { id: `a${index}`, type: 'assistant' as const, text: `answer ${index}`, timestamp },
+    ]),
+  });
+}
+
+test('rewindSessionBuffers truncates local notices by the next Product view user turn', (t) => {
+  t.after(() => resetProductSessionViews());
+  showProductTurns(SID, [
+    ['first turn', 1000],
+    ['second turn', 2000],
+  ]);
   useAppStore.setState({
     userMessagesBySession: {
-      [SID]: [
-        { id: 'u1', content: 'first turn', sentAt: 1000 },
-        { id: 'u2', content: 'second turn', sentAt: 2000 },
-      ],
+      [SID]: [{ id: 'provisional', content: 'third turn', sentAt: 3000, operationId: 'op-3' }],
     },
     localNoticesBySession: {
       [SID]: [
@@ -2306,48 +1388,46 @@ test('rewindSessionBuffers truncates local notices by true user turn timestamp',
         { id: 'ln2', content: '[info] late', sentAt: 2500 },
       ],
     },
-    eventsBySession: {
-      [SID]: [
-        { kind: 'text_delta', sessionId: SID, text: 'first answer' },
-        { kind: 'session_complete', sessionId: SID },
-        { kind: 'text_delta', sessionId: SID, text: 'second answer' },
-        { kind: 'session_complete', sessionId: SID },
-      ],
-    },
   });
 
   useAppStore.getState().rewindSessionBuffers(SID, 0);
 
   const state = useAppStore.getState();
-  assert.deepEqual(
-    (state.userMessagesBySession[SID] ?? []).map((msg) => msg.content),
-    ['first turn'],
-  );
+  assert.deepEqual(state.userMessagesBySession[SID], []);
   assert.deepEqual(
     (state.localNoticesBySession[SID] ?? []).map((notice) => notice.content),
     ['/info'],
   );
-  assert.deepEqual(
-    (state.eventsBySession[SID] ?? []).map((event) => event.kind),
-    ['text_delta', 'session_complete'],
-  );
 });
 
-test('forkSessionBuffers copies local notices without adding user turns', () => {
+test('rewind and fork leave local rows alone when the turn is not in the loaded view', (t) => {
+  t.after(() => resetProductSessionViews());
+  showProductTurns(SID, [['only turn', 1000]]);
+  const notices = [{ id: 'ln1', content: '/info', sentAt: 1500 }];
+  useAppStore.setState({ localNoticesBySession: { [SID]: notices } });
+
+  useAppStore.getState().rewindSessionBuffers(SID, 5);
+  useAppStore.getState().forkSessionBuffers(SID, 'child-session', 5);
+
+  assert.equal(useAppStore.getState().localNoticesBySession[SID], notices);
+  assert.equal(useAppStore.getState().localNoticesBySession['child-session'], undefined);
+});
+
+test('forkSessionBuffers copies local notices before the cut without adding user turns', (t) => {
+  t.after(() => resetProductSessionViews());
+  showProductTurns(SID, [
+    ['real turn', 1000],
+    ['later turn', 2000],
+  ]);
   useAppStore.setState({
     userMessagesBySession: {
-      [SID]: [{ id: 'u1', content: 'real turn', sentAt: 1000 }],
+      [SID]: [{ id: 'provisional', content: 'pending', sentAt: 3000, operationId: 'op-3' }],
     },
     localNoticesBySession: {
       [SID]: [
         { id: 'ln1', content: '/history', sentAt: 1001 },
         { id: 'ln2', content: '[history] 1 user message(s)', sentAt: 1002 },
-      ],
-    },
-    eventsBySession: {
-      [SID]: [
-        { kind: 'text_delta', sessionId: SID, text: 'answer' },
-        { kind: 'session_complete', sessionId: SID },
+        { id: 'ln3', content: '/later', sentAt: 2001 },
       ],
     },
   });
@@ -2355,107 +1435,11 @@ test('forkSessionBuffers copies local notices without adding user turns', () => 
   useAppStore.getState().forkSessionBuffers(SID, 'child-session', 0);
 
   const state = useAppStore.getState();
-  assert.equal(state.userMessagesBySession['child-session']?.length ?? 0, 1);
+  assert.deepEqual(state.userMessagesBySession['child-session'], []);
   assert.deepEqual(
     (state.localNoticesBySession['child-session'] ?? []).map((notice) => notice.content),
     ['/history', '[history] 1 user message(s)'],
   );
-  assert.deepEqual(
-    (state.eventsBySession['child-session'] ?? []).map((event) => event.sessionId),
-    ['child-session', 'child-session'],
-  );
-});
-
-/** Notice copy follows the system languages; pin them so assertions never depend on the host OS. */
-function withSystemLanguages<T>(languages: readonly string[], run: () => T): T {
-  const original = Object.getOwnPropertyDescriptor(navigator, 'languages');
-  Object.defineProperty(navigator, 'languages', { value: languages, configurable: true });
-  try {
-    return run();
-  } finally {
-    if (original) Object.defineProperty(navigator, 'languages', original);
-    else delete (navigator as { languages?: readonly string[] }).languages;
-  }
-}
-
-test('appendEvent turns todo drift warnings into session notifications', () => {
-  const store = useAppStore.getState();
-  withSystemLanguages(['en-US'], () =>
-    store.appendEvent({
-      kind: 'todo_drift_warning',
-      sessionId: SID,
-      warning: {
-        kind: 'work_started_without_claimed_todo',
-        toolName: 'write',
-        toolCallId: 'tool_1',
-        count: 1,
-        pendingCount: 2,
-        openCount: 2,
-        firstPendingTodoId: 'todo_1',
-        firstPendingTodoSubject: 'Update tests',
-      },
-    }),
-  );
-
-  const state = useAppStore.getState();
-  const events = state.eventsBySession[SID] ?? [];
-  assert.equal(events.length, 1);
-  assert.equal(events[0]?.kind, 'todo_drift_warning');
-  assert.equal(state.notifications.length, 1);
-  assert.equal(state.notifications[0]?.severity, 'info');
-  assert.equal(state.notifications[0]?.sessionId, SID);
-  assert.equal(state.notifications[0]?.dismissOnOutsideInteraction, true);
-  assert.match(state.notifications[0]?.text ?? '', /Todo list drift detected/);
-  assert.match(state.notifications[0]?.text ?? '', /Update tests/);
-});
-
-test('appendEvent coalesces repeated todo drift warnings for a session', () => {
-  useAppStore.setState({
-    notifications: [
-      {
-        id: `todo-drift:${SID}:1:tool_old`,
-        severity: 'info',
-        text: 'legacy drift notice',
-        sessionId: SID,
-        createdAt: 1,
-      },
-    ],
-  });
-  const store = useAppStore.getState();
-  store.appendEvent({
-    kind: 'todo_drift_warning',
-    sessionId: SID,
-    warning: {
-      kind: 'work_started_without_claimed_todo',
-      toolName: 'read',
-      toolCallId: 'tool_1',
-      count: 1,
-      pendingCount: 6,
-      openCount: 6,
-      firstPendingTodoId: 'todo_1',
-      firstPendingTodoSubject: 'Review runtime changes',
-    },
-  });
-  store.appendEvent({
-    kind: 'todo_drift_warning',
-    sessionId: SID,
-    warning: {
-      kind: 'work_started_without_claimed_todo',
-      toolName: 'grep',
-      toolCallId: 'tool_2',
-      count: 2,
-      pendingCount: 6,
-      openCount: 6,
-      firstPendingTodoId: 'todo_1',
-      firstPendingTodoSubject: 'Review runtime changes',
-    },
-  });
-
-  const state = useAppStore.getState();
-  assert.equal((state.eventsBySession[SID] ?? []).length, 2);
-  assert.equal(state.notifications.length, 1);
-  assert.equal(state.notifications[0]?.id, `todo-drift:${SID}`);
-  assert.match(state.notifications[0]?.text ?? '', /grep/);
 });
 
 test('upsertWorkflowRun exposes workflow event message as latest live message', () => {
@@ -2634,41 +1618,4 @@ test('appendWorkflowNotice keeps one notice per key and replaces its content in 
   // Position/timestamp preserved from first insert (replace is in place, not re-appended).
   assert.equal(keyed[0]?.sentAt, 1000);
   assert.equal(notices[0]?.key, KEY);
-});
-
-test('appendEvent keeps keyed workflow_notice in event stream and replaces it in place', () => {
-  useAppStore.setState({ sessions: [], currentSessionId: SID, eventsBySession: {} });
-  const store = useAppStore.getState();
-  const key = 'finished:run-mr72zyw7:completed';
-
-  store.appendEvent({
-    kind: 'workflow_notice',
-    sessionId: SID,
-    text: '[workflow] completed: draft',
-    key,
-    sentAt: 1000,
-  });
-  store.appendEvent({
-    kind: 'workflow_notice',
-    sessionId: SID,
-    text: '[workflow] completed: final',
-    key,
-    sentAt: 2000,
-  });
-  store.appendEvent({
-    kind: 'workflow_notice',
-    sessionId: SID,
-    text: '[workflow] completed: other run',
-    key: 'finished:other:completed',
-    sentAt: 3000,
-  });
-
-  const events = useAppStore.getState().eventsBySession[SID] ?? [];
-  assert.equal(events.length, 2);
-  assert.equal(events[0]?.kind, 'workflow_notice');
-  if (events[0]?.kind === 'workflow_notice') {
-    assert.equal(events[0].text, '[workflow] completed: final');
-    assert.equal(events[0].sentAt, 1000);
-  }
-  assert.equal(events[1]?.kind, 'workflow_notice');
 });

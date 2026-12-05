@@ -1,15 +1,56 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
-import { createAgentActorController, type AgentExecutionResult } from '@kodax-ai/kodax/agent';
 import {
-  sessionEventChannel,
+  createAgentActorController,
+  type AgentExecutionResult,
+  type AgentTreeSnapshot,
+} from '@kodax-ai/kodax/agent';
+import {
   agentIterationProgressSchema,
   agentActorTreeSnapshotSchema,
 } from '@kodax-space/space-ipc-schema';
-import { projectRuntimeContextSessionEvent } from '../kodax/runtime-host-adapter.js';
-import { projectRuntimeActorTreeSnapshot } from '../kodax/runtime/runtime-agent-projection.js';
+import {
+  projectRuntimeActorTreeSnapshot,
+  type HostActorTree,
+} from '../kodax/runtime/runtime-agent-projection.js';
 import { buildAgentStatuses } from '../../renderer/src/shell/agentStatusProjection.js';
+
+function toHostActorTree(tree: AgentTreeSnapshot): HostActorTree {
+  const toMs = (value: string): number => {
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  return {
+    revision: tree.revision,
+    activeNonRootTurns: tree.activeNonRootTurns,
+    maxConcurrentThreads: tree.maxConcurrentThreads,
+    items: tree.actors.map(
+      ({ latestTurn, createdAt, updatedAt, capabilities, turnIds, ...actor }) => ({
+        ...actor,
+        capabilities: {
+          ...capabilities,
+          tools: [...capabilities.tools],
+          providers: [...capabilities.providers],
+        },
+        turnIds: [...turnIds],
+        createdAt: toMs(createdAt),
+        updatedAt: toMs(updatedAt),
+        ...(latestTurn
+          ? {
+              latestTurn: {
+                ...latestTurn,
+                recentActivity: latestTurn.recentActivity.map((item) => ({
+                  ...item,
+                  createdAt: toMs(item.createdAt),
+                })),
+              },
+            }
+          : {}),
+      }),
+    ),
+  };
+}
 
 test('installed SDK carries live iteration, exhaustion and follow-up through Space IPC to UI', async (t) => {
   let finish: ((result: AgentExecutionResult) => void) | undefined;
@@ -34,7 +75,7 @@ test('installed SDK carries live iteration, exhaustion and follow-up through Spa
   });
   const project = () =>
     agentActorTreeSnapshotSchema.parse(
-      projectRuntimeActorTreeSnapshot('rt', 's1', controller.list('/root'), 1),
+      projectRuntimeActorTreeSnapshot('rt', 's1', toHostActorTree(controller.list('/root')), 1),
     );
   const waitFor = async (predicate: () => boolean) => {
     const deadline = Date.now() + 5_000;
@@ -82,30 +123,6 @@ test('iteration IPC accepts unbounded runtime values without inventing a denomin
     max: 0,
   });
   assert.equal(agentIterationProgressSchema.safeParse({ current: 1, max: -1 }).success, false);
-  const event = {
-    id: 'i1',
-    seq: 1,
-    cursor: { sessionId: 's1', journalEpoch: 'j1', seq: 1 },
-    sessionId: 's1',
-    runId: 'r1',
-    time: '2026-09-28T00:00:00Z',
-    type: 'run.progress' as const,
-    payload: {
-      kind: 'iteration_start' as const,
-      iter: 17,
-      maxIter: 0,
-      meta: { childAgentId: '/root/worker' },
-    },
-  };
-  const projected = projectRuntimeContextSessionEvent(event);
-  assert.deepEqual(projected, {
-    kind: 'iteration_start',
-    sessionId: 's1',
-    iter: 17,
-    maxIter: 0,
-    contextKind: 'child',
-  });
-  assert.equal(sessionEventChannel.payload.safeParse(projected).success, true);
 });
 
 test('Actor IPC retains structured iteration and exhausted status together', () => {

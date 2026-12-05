@@ -17,7 +17,7 @@
 > 更新日期：2026-11-04。版本基线为 Space `0.1.47-alpha.4` / npm Registry `@kodax-ai/kodax@0.7.97-beta.1`。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；发布门与验证状态见 [alpha.4 发布记录](releases/v0.1.47-alpha.4-release-readiness.md)，SDK 接缝和外部验证限制单独保留。
 > 当前公共接口以 [beta.1 接入](releases/kodax-0.7.97-beta.1-integration.md)、[完整验收](releases/kodax-beta1-full-acceptance.md)和[补审修复](releases/kodax-beta1-claude-followup.md)为准。带日期的旧版本设计保留历史语境。
 
-Coder 与 Partner 通过 RuntimeHostAdapter 使用 SDK 公开 Product 输入、observeView、历史分页/搜索、statistics 与 lifecycle 契约。当前 view 与历史窗口独立，Main/Renderer 不从普通正文 delta 或 journal/replay 重建第二份聊天。普通 Coder 草稿在首个有效输入保存后持久化；侧栏使用真实消息时间，历史空记录只读确认后隐藏。Space 手册入口为 `space_manual`，内建 `kodax_manual` 保留 SDK/CLI 机制。
+Coder 与 Partner 通过 RuntimeHostAdapter 使用 SDK 公开 Product 输入、observeView、历史分页/搜索、statistics 与 lifecycle 契约。同一 `epoch` 内实时 view 与历史页按 SDK 稳定 item ID 合并为每个 Session 一份 transcript（[ADR-010 补充](ADR/ADR-010-sdk-product-output.md)），未读部分以空洞行在原位补齐；Main/Renderer 不从普通正文 delta 或 journal/replay 重建第二份聊天，也不按正文或时间拼接。普通 Coder 草稿在首个有效输入保存后持久化；侧栏使用真实消息时间，历史空记录只读确认后隐藏。Space 手册入口为 `space_manual`，内建 `kodax_manual` 保留 SDK/CLI 机制。
 
 SDK 与 Host 分别校验 `productClient:1`、`sessionDrafts:1`、`sandboxRuntime:11`、`runtimeAutoModeGuardrail:6`、`sharedSessionSettings:2` 和 `effectiveConfig:1` 等所需契约；Host 还校验 `providerCredentialBroker:2`，不能以版本号代替能力检查。Windows native bundle 整体解包并校验 manifest hash，沙箱设置需用户显式触发；保留已有凭据、权限和退出恢复；Partner 经同一共享 Host 使用 Agent 模式、消费时业务绑定和正常 shell/write/子 Agent 能力。可选 Artifact 包尚未发布，不把底层渲染支持当成新增桌面 PPT 能力。
 
@@ -47,7 +47,7 @@ sha512 完整性，通过 `npm run build:test-kodax` 显式构建。开发联调
 Space 管理的 daemon 必须返回 `daemonOrphanExit:1`，并继续要求
 `permission:grant-admin`、`interruptInput:1`、`actorControlPlane:1`、
 `contextCompaction:3`、`transcriptPaging:1`、`transcriptSearch:1`、
-`skillLearningLoop:1`、`integrationConfigResilience:1` 和
+`integrationConfigResilience:1` 和
 `runtimeAutoModeGuardrail:6`、`actorSettlementConvergence:2`。`@kodax-ai/kodax/sandbox` 通过独立 facade probe
 验证，不能用版本号冒充 backend readiness。不得伪造 lockfile URL/SRI；本地测试包必须
 使用 `kodax-ai-kodax-<version>.tgz` 命名、随 checkout 提供，并由 lockfile SRI 锁定内容。
@@ -97,7 +97,7 @@ flowchart TD
 | `~/.kodax/skills/`                       | 用户 Skills                                 | 项目也可有项目级 Skills                                                                                            |
 | `~/.kodax/handoffs/`                     | 桌面 handoff inbox                          | 用于上下文连续性                                                                                                   |
 | `~/.kodax/space/`                        | Space UI 和桌面专属状态                     | 包含 logs、state 等                                                                                                |
-| `~/.kodax/space/settings.json`           | Space versioned preferences                 | version 3 保存 `coderRuntimeMode`；不属于 KodaX 核心配置或 integrations                                            |
+| `~/.kodax/space/settings.json`           | Space versioned preferences                 | version 3；Coder 只通过 KodaX v2 Host 运行，不再保存 `coderRuntimeMode`；不属于 KodaX 核心配置或 integrations                                            |
 | `<profile-root>/runtime/`                | Shared Runtime state/journal                | Coder daemon runs；默认实际为 `~/.kodax/runtime/`                                                                  |
 | `KODAX_HOME=<abs>`                       | Space 与 KodaX 共享的数据根（含 Space 数据）| 该绝对路径本身就是数据根，不再追加 `.kodax`；必须在应用启动前设置；相对路径会被忽略                                 |
 | `KODAX_TEST_ONBOARDING=1\|<safe-id>`     | 测试隔离 profile                            | 强制写入系统临时目录，禁止指向真实用户数据                                                                         |
@@ -158,8 +158,8 @@ Workflow source Run，不把 Session ID 当作客户端所有权。安全准备�
 
 `daemonOrphanExit:1` 仅对 Space 新拉起的 daemon 启用 30 秒 orphan idle-exit。
 最后一个客户端异常断开后，daemon 在没有其他客户端且任务空闲时自停；仍有任务则等到终态后重试。
-旧版残留优先执行 `kodax daemon stop --timeout-ms 10000 --json`（KodaX CLI 0.7.97-beta.5 及更早
-加 `--profile coder`）。CLI
+旧版残留优先执行 `kodax host stop --timeout-ms 10000 --json`（更早的 KodaX CLI 用
+`kodax daemon stop`，0.7.97-beta.5 及更早再加 `--profile coder`）。CLI
 不可用时从 `${KODAX_HOME:-~/.kodax}/runtime/daemon/coder/daemon.json` 读取 PID，
 用 `ps` 核验 `daemon serve --profile coder` 后发送 `kill -TERM <PID>`；不要按共享
 进程名执行 `killall`。

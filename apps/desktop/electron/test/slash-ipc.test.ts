@@ -4,6 +4,7 @@ import { kodaxHost } from '../kodax/host.js';
 import { setRendererTarget } from '../ipc/push.js';
 import { executeSlashCommand } from '../ipc/slash.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
+import { setUserConfigImpl } from '../kodax/user-config.js';
 import { BUILTIN_SLASH_COMMANDS } from '../slash/builtin.js';
 import { _resetSlashRegistryForTesting, registerSlash } from '../slash/registry.js';
 import { installSessionStoreMock, type MockSessionState } from './_helpers/session-store-mock.js';
@@ -12,6 +13,10 @@ let mockState: MockSessionState;
 
 beforeEach(async () => {
   mockState = installSessionStoreMock();
+  setUserConfigImpl({
+    loadConfig: (() => ({ provider: 'anthropic' })) as never,
+    registerCustomProviders: (() => undefined) as never,
+  });
   setRendererTarget(() => null);
   await kodaxHost.disposeAll();
   _resetSlashRegistryForTesting();
@@ -22,6 +27,7 @@ afterEach(async () => {
   await kodaxHost.disposeAll();
   setRendererTarget(() => null);
   mockState.reset();
+  setUserConfigImpl(null);
   _resetSlashRegistryForTesting();
 });
 
@@ -48,17 +54,18 @@ test('slash.exec still reports unknown commands without trying to require a sess
   assert.match(result.message ?? '', /unknown command/);
 });
 
-test('Host prompt commands and review preserve arguments and one execution identity', async (t) => {
+test('every Host-listed command and review run through the Host with one execution identity', async (t) => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:/proj/a',
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'code',
   });
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
+  // v2 `command.list` lists only what `command.execute` runs; a project prompt command is
+  // reported with source 'extension'.
   t.mock.method(runtimeHostAdapter, 'resolveRuntimeCommandInfo', async () => ({
     name: 'summarize',
     source: 'extension',
-    promptCommand: true,
+    location: 'project',
     description: 'Summarize',
   }));
   const executed: unknown[] = [];
@@ -88,7 +95,10 @@ test('Host prompt commands and review preserve arguments and one execution ident
   );
 });
 test('slash.exec rejects known commands when expected project root does not match session', async () => {
-  const { sessionId } = kodaxHost.createSession({ projectRoot: 'C:/proj/a', provider: 'mock' });
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:/proj/a',
+    provider: 'anthropic',
+  });
 
   await assert.rejects(
     () =>
@@ -106,7 +116,7 @@ test('slash.exec rejects known commands when expected project root does not matc
 test('slash.exec rejects known commands when expected surface does not match session', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:/proj/a',
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'code',
   });
 

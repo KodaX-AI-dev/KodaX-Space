@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { beforeEach, test } from 'node:test';
 
+import type {
+  SpaceRuntimeProfileProjectionT,
+  SpaceRuntimeRunProjectionT,
+} from '@kodax-space/space-ipc-schema';
 import { useAppStore } from './appStore.js';
 
 const session = (sessionId: string) => ({
@@ -27,109 +31,65 @@ beforeEach(() => {
       'provider-aborted',
     ].map(session),
     sessionFlags: {},
-    eventsBySession: {},
-    managedTaskStatusBySession: {},
+    runtimeProfile: null,
   });
 });
 
-test('background completion and failure mark a Session unread, but cancellation does not', () => {
-  const store = useAppStore.getState();
-  store.appendEvent({ kind: 'session_complete', sessionId: 'completed' });
-  store.appendEvent({ kind: 'session_error', sessionId: 'failed', error: 'provider failed' });
-  store.appendEvent({ kind: 'session_error', sessionId: 'cancelled', error: 'cancelled' });
-  store.appendEvent({
-    kind: 'session_error',
-    sessionId: 'structured-cancelled',
-    error: 'Runtime run was cancelled by the user.',
-    category: 'cancelled',
+type EndedRun = Pick<SpaceRuntimeRunProjectionT, 'phase' | 'failureKind'>;
+let revision = 0;
+
+/** Publishes a profile where each named Session's last Run has ended as given. */
+function endRuns(ended: Record<string, EndedRun>): void {
+  revision += 1;
+  const profile: SpaceRuntimeProfileProjectionT = {
+    connection: { state: 'ready', changedAt: 1, stale: false, runtimeId: 'rt', capabilities: [] },
+    projectionRevision: revision,
+    cursor: { runtimeId: 'rt', seq: revision },
+    sessions: Object.entries(ended).map(([sessionId, run]) => ({
+      sessionId,
+      surface: 'code',
+      createdAt: 1,
+      lastActivityAt: revision,
+      queuedRuns: [],
+      lastTerminalRun: { runId: `run_${revision}`, sessionId, completedAt: revision, ...run },
+    })),
+    interactions: [],
+    notifications: [],
+  };
+  useAppStore.getState().replaceRuntimeProfileProjection(profile);
+}
+
+/** The first profile only hydrates Runs that ended before Space was watching. */
+function hydrateProfile(): void {
+  useAppStore.setState({ runtimeProfile: null });
+  endRuns({});
+}
+
+test('a newly ended background Run marks its Session unread, but a user cancel does not', () => {
+  hydrateProfile();
+  endRuns({
+    completed: { phase: 'completed' },
+    failed: { phase: 'failed' },
+    cancelled: { phase: 'cancelled' },
+    'provider-aborted': { phase: 'cancelled', failureKind: 'provider_aborted' },
   });
 
   const flags = useAppStore.getState().sessionFlags;
   assert.equal(flags.completed?.unread, true);
   assert.equal(flags.failed?.unread, true);
   assert.equal(flags.cancelled?.unread, undefined);
-  assert.equal(flags['structured-cancelled']?.unread, undefined);
-});
-
-test('structured cancellation deduplicates and clears non-failed queued prompts', () => {
-  useAppStore.setState({
-    queuedUserMessagesBySession: {
-      'structured-cancelled': [
-        {
-          id: 'queued_pending',
-          content: 'pending',
-          matchContent: 'pending',
-          queueMode: 'after-turn',
-          status: 'queued',
-          sentAt: 1,
-        },
-        {
-          id: 'queued_failed',
-          content: 'failed',
-          matchContent: 'failed',
-          queueMode: 'after-turn',
-          status: 'failed',
-          sentAt: 2,
-        },
-      ],
-    },
-  });
-  const cancellation = {
-    kind: 'session_error',
-    sessionId: 'structured-cancelled',
-    error: 'Runtime run was cancelled by the user.',
-    category: 'cancelled',
-  } as const;
-
-  useAppStore.getState().appendEvent(cancellation);
-  useAppStore.getState().appendEvent(cancellation);
-
-  assert.equal(useAppStore.getState().eventsBySession['structured-cancelled']?.length, 1);
-  assert.deepEqual(
-    useAppStore.getState().queuedUserMessagesBySession['structured-cancelled']?.map(({ id }) => id),
-    ['queued_failed'],
-  );
-});
-
-test('provider-side abort remains a visible failure and preserves queued prompts', () => {
-  useAppStore.setState({
-    queuedUserMessagesBySession: {
-      'provider-aborted': [
-        {
-          id: 'queued_after_abort',
-          content: 'continue after provider abort',
-          matchContent: 'continue after provider abort',
-          queueMode: 'after-turn',
-          status: 'queued',
-          sentAt: 1,
-        },
-      ],
-    },
-  });
-
-  useAppStore.getState().appendEvent({
-    kind: 'session_error',
-    sessionId: 'provider-aborted',
-    error: 'Provider request was aborted.',
-    failureKind: 'provider_aborted',
-    category: 'cancelled',
-  });
-
-  assert.equal(useAppStore.getState().sessionFlags['provider-aborted']?.unread, true);
-  assert.deepEqual(
-    useAppStore.getState().queuedUserMessagesBySession['provider-aborted']?.map(({ id }) => id),
-    ['queued_after_abort'],
-  );
+  assert.equal(flags['provider-aborted']?.unread, true);
 });
 
 test('a terminal result in the focused Session remains read', () => {
-  const store = useAppStore.getState();
-  store.appendEvent({ kind: 'session_error', sessionId: 'visible', error: 'provider failed' });
+  hydrateProfile();
+  endRuns({ visible: { phase: 'failed' } });
   assert.equal(useAppStore.getState().sessionFlags.visible?.unread, undefined);
 });
 
 test('opening a background Session clears its terminal-result attention state', () => {
-  useAppStore.getState().appendEvent({ kind: 'session_complete', sessionId: 'completed' });
+  hydrateProfile();
+  endRuns({ completed: { phase: 'completed' } });
   assert.equal(useAppStore.getState().sessionFlags.completed?.unread, true);
 
   useAppStore.getState().setCurrentSession('completed');

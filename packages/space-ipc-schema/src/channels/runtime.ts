@@ -9,6 +9,7 @@ import {
   autoModeDecisionDiagnosticsSchema,
   permissionExtensionAsksSchema,
   permissionPlanSchema,
+  permissionProposedChangeSchema,
 } from './permission.js';
 
 const MAX_ID = 128;
@@ -71,7 +72,7 @@ const spaceRuntimeIntegrationDiagnosticSchema = z
 
 const spaceRuntimeIntegrationDomainSchema = z
   .object({
-    domain: z.enum(['mcp', 'a2a', 'extensions']),
+    domain: z.enum(['mcp', 'a2a', 'extensions', 'host']),
     path: z.string().min(1).max(4096),
     revision: z.string().min(1).max(256).optional(),
     source: z.enum(['user', 'legacy-user', 'default']).optional(),
@@ -84,7 +85,7 @@ const spaceRuntimeIntegrationDomainSchema = z
 export const spaceRuntimeIntegrationHealthSchema = z
   .object({
     state: z.enum(['healthy', 'degraded']),
-    domains: z.array(spaceRuntimeIntegrationDomainSchema).max(3),
+    domains: z.array(spaceRuntimeIntegrationDomainSchema).max(4),
   })
   .strict();
 
@@ -214,23 +215,6 @@ export const spaceRuntimeRunStopReceiptSchema = runtimeRunStopReceiptBaseSchema.
     .optional(),
 });
 
-export const spaceRuntimeRunStageSchema = z.enum([
-  'queued',
-  'executing',
-  'waiting_agent',
-  'recovering',
-  'finalizing',
-  'terminal',
-  'unknown',
-  'starting',
-  'routing',
-  'preflight',
-  'round',
-  'worker',
-  'upgrade',
-  'verifying',
-]);
-
 export const spaceRuntimeRunFailureKindSchema = z.enum([
   'auth',
   'rate_limit',
@@ -335,6 +319,7 @@ const runtimeTerminalFactSchema = z.object({
     'blocked',
     'cancelled',
     'interrupted',
+    'time_limit',
     'runtime_restarted',
     'daemon_crashed',
     'credential_unavailable',
@@ -383,8 +368,6 @@ export const spaceRuntimeRunProjectionSchema = z
       })
       .strict()
       .optional(),
-    stage: spaceRuntimeRunStageSchema.optional(),
-    stageChangedAt: timestampSchema.optional(),
     activeSubtaskCount: z.number().int().nonnegative().optional(),
     queuedAt: timestampSchema.optional(),
     startedAt: timestampSchema.optional(),
@@ -546,6 +529,7 @@ const runtimePermissionRequestSchema = z.object({
   plan: permissionPlanSchema.optional(),
   extensionAsks: permissionExtensionAsksSchema.optional(),
   toolCall: runtimeInteractionToolCallSchema,
+  diff: permissionProposedChangeSchema.optional(),
   autoModeDiagnostics: autoModeDecisionDiagnosticsSchema.optional(),
   suggestedPattern: z.string().min(1).max(512).optional(),
   allowAlwaysScope: runtimePermissionAllowAlwaysScopeSchema.optional(),
@@ -845,13 +829,23 @@ export const spaceRuntimeTodoSchema = z
   })
   .strict();
 
+/** The managed (AMA) task of the working Run, as the SDK v2 Session view reports it. */
 export const spaceRuntimeManagedTaskSchema = z
   .object({
-    phase: z.string().min(1).max(64),
-    activeWorkerId: idSchema.optional(),
+    harnessProfile: z.string().max(64).optional(),
+    phase: z.string().max(64).optional(),
+    activeWorkerId: z.string().max(128).optional(),
     activeWorkerTitle: z.string().max(256).optional(),
-    summary: z.string().max(1024).optional(),
-    updatedAt: timestampSchema,
+    childFanoutClass: z.string().max(64).optional(),
+    childFanoutCount: z.number().int().nonnegative().max(100).optional(),
+    currentRound: z.number().int().nonnegative().max(100).optional(),
+    maxRounds: z.number().int().nonnegative().max(100).optional(),
+    note: z.string().max(1024).optional(),
+    globalWorkBudget: z.number().int().nonnegative().max(1_000_000).optional(),
+    budgetUsage: z.number().int().nonnegative().max(1_000_000).optional(),
+    budgetApprovalRequired: z.boolean().optional(),
+    idleWaiting: z.boolean(),
+    idleWaitingPendingCount: z.number().int().nonnegative().max(100).optional(),
   })
   .strict();
 
@@ -963,6 +957,8 @@ export const spaceSessionLiveProjectionSchema = z
     toolEvents: z.array(spaceRuntimeToolEventSchema).max(10_000).optional(),
     todos: z.array(spaceRuntimeTodoSchema).max(MAX_TODOS),
     managedTask: spaceRuntimeManagedTaskSchema.optional(),
+    /** The Session's context is being compacted, inside or outside a Run. */
+    compacting: z.literal(true).optional(),
     settings: spaceRuntimeSessionSettingsSchema.optional(),
     queuedInputs: z.array(spaceRuntimeQueuedInputSchema).max(MAX_QUEUE_ITEMS),
     sidecarMessages: z.array(spaceRuntimeSidecarMessageSchema).max(MAX_SIDECAR_MESSAGES).optional(),
@@ -1062,6 +1058,12 @@ const sidecarChangeSchema = z
     sidecarMessages: z.array(spaceRuntimeSidecarMessageSchema).max(MAX_SIDECAR_MESSAGES),
   })
   .strict();
+const compactionChangeSchema = z
+  .object({
+    domain: z.literal('compaction'),
+    compacting: z.boolean(),
+  })
+  .strict();
 
 export const spaceSessionLiveDomainChangeSchema = z.discriminatedUnion('domain', [
   runChangeSchema,
@@ -1074,6 +1076,7 @@ export const spaceSessionLiveDomainChangeSchema = z.discriminatedUnion('domain',
   terminalChangeSchema,
   interactionChangeSchema,
   sidecarChangeSchema,
+  compactionChangeSchema,
 ]);
 
 export const spaceSessionLiveChangedSchema = z
@@ -1227,6 +1230,7 @@ export const sessionLiveInvalidatedChannel = {
 export type SpaceRuntimeCursorT = z.infer<typeof spaceRuntimeCursorSchema>;
 export type SpaceRuntimeInitiatorT = z.infer<typeof spaceRuntimeInitiatorSchema>;
 export type SpaceRuntimeCapabilityT = z.infer<typeof spaceRuntimeCapabilitySchema>;
+export type SpaceRuntimeManagedTaskT = z.infer<typeof spaceRuntimeManagedTaskSchema>;
 export type SpaceCoderConnectionStateT = z.infer<typeof spaceCoderConnectionStateSchema>;
 export type SpaceCoderConnectionProjectionT = z.infer<typeof spaceCoderConnectionProjectionSchema>;
 export type SpaceRuntimeRunPhaseT = z.infer<typeof spaceRuntimeRunPhaseSchema>;
@@ -1235,7 +1239,6 @@ export type SpaceRuntimeFailureStageT = z.infer<typeof spaceRuntimeFailureStageS
 export type SpaceRuntimeProviderErrorCodeT = z.infer<typeof spaceRuntimeProviderErrorCodeSchema>;
 export type SpaceRuntimeFailureDetailT = z.infer<typeof spaceRuntimeFailureDetailSchema>;
 export type SpaceRuntimeRunStopReceiptT = z.infer<typeof spaceRuntimeRunStopReceiptSchema>;
-export type SpaceRuntimeRunStageT = z.infer<typeof spaceRuntimeRunStageSchema>;
 export type SpaceRuntimeRunProjectionT = z.infer<typeof spaceRuntimeRunProjectionSchema>;
 export type SpaceRuntimeInteractionT = z.infer<typeof spaceRuntimeInteractionSchema>;
 export type SpaceRuntimeIntegrationHealthT = z.infer<typeof spaceRuntimeIntegrationHealthSchema>;

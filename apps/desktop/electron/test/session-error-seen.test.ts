@@ -50,8 +50,6 @@ beforeEach(() => {
   useAppStore.setState({
     sessions: [session],
     currentSessionId: null,
-    eventsBySession: {},
-    errorSeenAtBySession: {},
     errorSeenRunIdBySession: {},
     errorSeenRunIdsBySession: {},
     liveProjectionBySession: {},
@@ -86,16 +84,7 @@ test('setCurrentSession persists acknowledged terminal runIds for renderer reloa
   });
   try {
     useAppStore.setState({
-      eventsBySession: {
-        [SID]: [
-          {
-            kind: 'session_error',
-            sessionId: SID,
-            error: 'failed',
-            runtimeEvent: { runtimeId: 'rt_1', runId: 'run_fail_persisted', seq: 9 },
-          },
-        ],
-      },
+      liveProjectionBySession: { [SID]: liveWithTerminalRun('run_fail_persisted', 'failed') },
     });
 
     useAppStore.getState().setCurrentSession(SID);
@@ -111,86 +100,12 @@ test('setCurrentSession persists acknowledged terminal runIds for renderer reloa
   }
 });
 
-test('a persisted terminal runId suppresses its restored session_error but not a newer failure', () => {
-  const restoredError = {
-    kind: 'session_error' as const,
-    sessionId: SID,
-    error: 'failed',
-    runtimeEvent: { runtimeId: 'rt_1', runId: 'run_fail_seen', seq: 9 },
-  };
-  const base = {
-    pending: false,
-    awaitingPermission: false,
-    awaitingAskUser: false,
-    errorSeenAt: 0,
-    errorSeenRunId: undefined,
-    runtimeLive: undefined,
-    runtimeProfileActive: false,
-  };
-
-  assert.equal(
-    deriveSessionStatus({
-      ...base,
-      events: [restoredError],
-      errorSeenRunIds: ['run_fail_seen'],
-    }),
-    'idle',
-  );
-  assert.equal(
-    deriveSessionStatus({
-      ...base,
-      events: [
-        restoredError,
-        {
-          ...restoredError,
-          runtimeEvent: { runtimeId: 'rt_1', runId: 'run_fail_new', seq: 19 },
-        },
-      ],
-      errorSeenRunIds: ['run_fail_seen'],
-    }),
-    'error',
-  );
-});
-
-test('a scoped start from the previous Runtime cannot revive the sidebar spinner', () => {
+test('losing the current Runtime id fences every scoped live activity signal', () => {
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [
-        {
-          kind: 'session_start',
-          sessionId: SID,
-          provider: 'mock',
-          runtimeEvent: { runtimeId: 'rt_old', runId: 'run_old', seq: 1 },
-        },
-      ],
       awaitingPermission: false,
       awaitingAskUser: false,
-      errorSeenAt: 0,
-      errorSeenRunId: undefined,
-      runtimeLive: undefined,
-      runtimeProfileActive: false,
-      currentRuntimeId: 'rt_new',
-    }),
-    'idle',
-  );
-});
-
-test('losing the current Runtime id fences every scoped live and event activity signal', () => {
-  assert.equal(
-    deriveSessionStatus({
-      pending: false,
-      events: [
-        {
-          kind: 'session_start',
-          sessionId: SID,
-          provider: 'mock',
-          runtimeEvent: { runtimeId: 'rt_old', runId: 'run_old', seq: 2 },
-        },
-      ],
-      awaitingPermission: false,
-      awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: liveWithActiveRun('run_old'),
       runtimeProfileActive: false,
@@ -240,10 +155,8 @@ test('visiting a Session acknowledges distinct profile and live terminal Runs wi
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: false,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: useAppStore.getState().liveProjectionBySession[SID],
       runtimeProfileActive: false,
@@ -264,10 +177,8 @@ test('visiting a Session acknowledges distinct profile and live terminal Runs wi
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: false,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       errorSeenRunIds: useAppStore.getState().errorSeenRunIdsBySession[SID],
       runtimeLive: useAppStore.getState().liveProjectionBySession[SID],
@@ -300,10 +211,8 @@ test('fresh profile activity can only add running evidence and never clears live
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: false,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: undefined,
       runtimeProfileActive: true,
@@ -314,10 +223,8 @@ test('fresh profile activity can only add running evidence and never clears live
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: false,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: liveWithActiveRun('run_still_live'),
       runtimeProfileActive: false,
@@ -326,88 +233,12 @@ test('fresh profile activity can only add running evidence and never clears live
   );
 });
 
-test('an exact terminal event closes lagging profile activity without comparing cursor domains or closing a successor Run', () => {
-  const terminalEvent = {
-    kind: 'session_complete' as const,
-    sessionId: SID,
-    runtimeEvent: { runtimeId: 'rt_1', runId: 'run_done', seq: 8 },
-  };
-  const base = {
-    pending: false,
-    events: [terminalEvent],
-    awaitingPermission: false,
-    awaitingAskUser: false,
-    errorSeenAt: 0,
-    errorSeenRunId: undefined,
-    runtimeLive: undefined,
-    runtimeProfileActive: true,
-    currentRuntimeId: 'rt_1',
-  };
-
-  assert.equal(
-    deriveSessionStatus({
-      ...base,
-      runtimeProfileActivity: {
-        runtimeId: 'rt_1',
-        runIds: ['run_done'],
-      },
-    }),
-    'idle',
-  );
-  assert.equal(
-    deriveSessionStatus({
-      ...base,
-      runtimeProfileActivity: {
-        runtimeId: 'rt_1',
-        runIds: ['run_successor'],
-      },
-    }),
-    'running',
-  );
-  assert.equal(
-    deriveSessionStatus({
-      ...base,
-      events: [
-        {
-          ...terminalEvent,
-          runtimeEvent: { runtimeId: 'rt_1', runId: 'run_done', seq: 3 },
-        },
-      ],
-      runtimeProfileActivity: {
-        runtimeId: 'rt_1',
-        runIds: ['run_done'],
-      },
-    }),
-    'idle',
-  );
-  assert.equal(
-    deriveSessionStatus({
-      ...base,
-      events: [
-        {
-          kind: 'session_error',
-          sessionId: SID,
-          error: 'failed',
-          runtimeEvent: { runtimeId: 'rt_1', runId: 'run_failed', seq: 10 },
-        },
-      ],
-      runtimeProfileActivity: {
-        runtimeId: 'rt_1',
-        runIds: ['run_failed'],
-      },
-    }),
-    'error',
-  );
-});
-
 test('an exact profile terminal closes stale live activity only for the same Run', () => {
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: false,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: liveWithActiveRun('run_done'),
       runtimeProfileActive: false,
@@ -419,10 +250,8 @@ test('an exact profile terminal closes stale live activity only for the same Run
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: false,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: liveWithActiveRun('run_current'),
       runtimeProfileActive: false,
@@ -432,51 +261,13 @@ test('an exact profile terminal closes stale live activity only for the same Run
   );
 });
 
-test('a later terminal for another Run cannot hide the current Runtime terminal fence', () => {
-  assert.equal(
-    deriveSessionStatus({
-      pending: false,
-      events: [
-        {
-          kind: 'session_complete',
-          sessionId: SID,
-          runtimeEvent: { runtimeId: 'rt_1', runId: 'run_stale_active', seq: 4 },
-        },
-        {
-          kind: 'session_complete',
-          sessionId: SID,
-          runtimeEvent: { runtimeId: 'rt_1', runId: 'run_latest_done', seq: 5 },
-        },
-      ],
-      awaitingPermission: false,
-      awaitingAskUser: false,
-      errorSeenAt: 0,
-      errorSeenRunId: undefined,
-      runtimeLive: {
-        ...liveWithActiveRun('run_stale_active'),
-        lastTerminalRun: {
-          runId: 'run_latest_done',
-          sessionId: SID,
-          phase: 'completed',
-          completedAt: 5,
-        },
-      },
-      runtimeProfileActive: false,
-      currentRuntimeId: 'rt_1',
-    }),
-    'idle',
-  );
-});
-
 test('an exact queued-Run terminal also clears stale pending and unbound interaction state', () => {
   const queued = liveWithTerminalRun('run_previous', 'completed');
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: true,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: {
         ...queued,
@@ -515,10 +306,8 @@ test('a queued-Run terminal cannot clear another active Run waiting interaction'
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: true,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: {
         ...queued,
@@ -563,10 +352,8 @@ test('a queued-Run terminal cannot clear another queued Run interaction', () => 
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: true,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: {
         ...queued,
@@ -611,10 +398,8 @@ test('a profile-only active Run keeps session-level waiting evidence after an ol
   assert.equal(
     deriveSessionStatus({
       pending: false,
-      events: [],
       awaitingPermission: true,
       awaitingAskUser: false,
-      errorSeenAt: 0,
       errorSeenRunId: undefined,
       runtimeLive: {
         ...queued,
@@ -631,60 +416,6 @@ test('a profile-only active Run keeps session-level waiting evidence after an ol
       runtimeProfileTerminalRun: { runId: 'run_old_queued', phase: 'completed' },
     }),
     'awaiting',
-  );
-});
-
-test('a profile terminal from another Runtime cannot close a local lifecycle event', () => {
-  assert.equal(
-    deriveSessionStatus({
-      pending: false,
-      events: [
-        {
-          kind: 'session_start',
-          sessionId: SID,
-          provider: 'mock',
-          runtimeEvent: { runtimeId: 'rt_old', runId: 'run_reused', seq: 1 },
-        },
-      ],
-      awaitingPermission: false,
-      awaitingAskUser: false,
-      errorSeenAt: 0,
-      errorSeenRunId: undefined,
-      runtimeLive: undefined,
-      runtimeProfileActive: false,
-      runtimeProfileTerminalRun: {
-        runId: 'run_reused',
-        phase: 'completed',
-        runtimeId: 'rt_new',
-      },
-    }),
-    'running',
-  );
-});
-
-test('a terminal snapshot clears a stale same-Run start when the terminal push was missed', () => {
-  assert.equal(
-    deriveSessionStatus({
-      pending: false,
-      events: [
-        {
-          kind: 'session_start',
-          sessionId: SID,
-          provider: 'mock',
-          runtimeEvent: { runtimeId: 'rt_1', runId: 'run_done', seq: 1 },
-        },
-      ],
-      awaitingPermission: false,
-      awaitingAskUser: false,
-      errorSeenAt: 0,
-      errorSeenRunId: undefined,
-      runtimeLive: {
-        ...liveWithTerminalRun('run_done', 'completed'),
-        cursor: { runtimeId: 'rt_1', seq: 2 },
-      },
-      runtimeProfileActive: false,
-    }),
-    'idle',
   );
 });
 

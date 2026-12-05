@@ -27,7 +27,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useProductSessionTranscript } from '../store/productSessionView.js';
 import { isSurfaceInteractive } from '../lib/surfaceVisibility.js';
 import { BrainCircuit, ChevronDown } from 'lucide-react';
-import type { ProviderInfo, SessionMeta, SessionEvent } from '@kodax-space/space-ipc-schema';
+import type { ProviderInfo, SessionMeta } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { pushToast } from '../store/toastStore.js';
@@ -38,13 +38,11 @@ import { resolveActiveModel } from './resolveActiveModel.js';
 import {
   sdkEffortToReasoningMode,
   visibleEffortLadder,
-  latestReasoningResolution,
+  matchingReasoningResolution,
 } from './effortLadder.js';
 
 // Re-export the pure ladder helpers (kept as this module's public API; logic lives in effortLadder.ts).
 export { sdkEffortToReasoningMode, visibleEffortLadder };
-
-const EMPTY_EVENTS: readonly SessionEvent[] = [];
 
 type ReasoningMode = SessionMeta['reasoningMode'];
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -74,9 +72,6 @@ export function ModelEffortSelector(): JSX.Element {
   const sessions = useAppStore((s) => s.sessions);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const productView = useProductSessionTranscript(currentSessionId)?.view;
-  const events = useAppStore((s) =>
-    currentSessionId ? (s.eventsBySession[currentSessionId] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
-  );
   const providers = useAppStore((s) => s.providers);
   const defaultProviderId = useAppStore((s) => s.defaultProviderId);
   const kodaxDefaults = useAppStore((s) => s.kodaxDefaults);
@@ -151,20 +146,12 @@ export function ModelEffortSelector(): JSX.Element {
     kodaxDefaults?.reasoningMode ??
     'auto';
   const activeEffort = sdkEffortToReasoningMode(configuredEffort) ?? 'auto';
-  let resolution =
-    session?.provider === 'mock'
-      ? latestReasoningResolution(events, activeProviderId, activeModel, activeEffort)
-      : undefined;
-  if (productView) {
-    const reported = productView.activity?.reasoning;
-    resolution =
-      reported &&
-      reported.provider.toLowerCase() === activeProviderId?.toLowerCase() &&
-      reported.model === activeModel &&
-      sdkEffortToReasoningMode(reported.requestedEffort) === activeEffort
-        ? reported
-        : undefined;
-  }
+  const resolution = matchingReasoningResolution(
+    productView?.activity?.reasoning,
+    activeProviderId,
+    activeModel,
+    activeEffort,
+  );
   const sentMode = resolution?.sentEffort ? sdkEffortToReasoningMode(resolution.sentEffort) : null;
   const resolutionLabel = resolution
     ? t('modelPicker.reasoning.sent', {

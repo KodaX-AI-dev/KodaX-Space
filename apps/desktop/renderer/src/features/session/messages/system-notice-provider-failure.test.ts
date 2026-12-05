@@ -86,41 +86,6 @@ function withEnglishLocale(render: () => void): void {
   }
 }
 
-test('SDK structured child reports are neutral, collapsed and readable without exposing the transport envelope', () => {
-  withEnglishLocale(() => {
-    const markup = renderToStaticMarkup(
-      createElement(
-        TestI18nProvider,
-        null,
-        createElement(SystemNotice, {
-          kind: 'system_notice',
-          id: 'report',
-          variant: 'info',
-          text: '**Review**: "checkpoint"\n\n`&quot;`',
-          taskResult: {
-            type: 'task_result',
-            source: 'child_task',
-            status: 'unknown',
-            reportFormat: 'markdown',
-          },
-        }),
-      ),
-    );
-    assert.match(markup, /data-notice-variant="info"/);
-    assert.doesNotMatch(markup, /text-warn|border-warn|agent-completed|msg_2_117/);
-    assert.match(markup, /<details/);
-    assert.doesNotMatch(markup, /<details[^>]* open/);
-    assert.match(markup, /Task report/);
-    assert.match(markup, /<strong[^>]*>Review<\/strong>/);
-    assert.match(markup, /checkpoint/);
-    assert.match(
-      markup,
-      /<code[^>]*>&amp;quot;<\/code>/,
-      'decode only the transport layer, preserving literal code',
-    );
-  });
-});
-
 test('provider failure notice renders the SDK safe message and structured diagnostics', () => {
   withEnglishLocale(() => {
     const markup = renderToStaticMarkup(

@@ -1,93 +1,140 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { KodaXDaemonRuntime } from '@kodax-ai/kodax/runtime';
 import { getSessionRuntimeStore } from '../session-runtime-store.js';
-import { hasExplicitHostSkill, registerPartnerHostExecution } from './partner-host-tools.js';
-import { registerSpaceHostTools } from './space-host-tools.js';
+import { partnerContextBroker } from '../partner-context-broker.js';
+import { partnerSourceStore } from '../partner-source-store.js';
+import { partnerKnowledgeFeatures } from '../partner-knowledge-features.js';
+import { partnerInputPrompt, partnerSessionPolicy } from './partner-host-tools.js';
+import { spaceHostToolLease, type HostSessionReader } from './space-host-tools.js';
 import { getSpaceExpertCatalog } from '../../space-extensions/runtime.js';
-import { capturePartnerBusinessBinding } from './partner-business-binding.js';
 
-test('a contradictory persisted Coder identity cannot receive Partner authority', async () => {
+/** A v2 Host double that answers only the Session, settings and Run reads host tools make. */
+function hostReader(
+  session: Record<string, unknown>,
+  settings: Record<string, unknown> = {},
+): HostSessionReader {
+  const client = {
+    call: async (method: string) => {
+      if (method === 'session.get') return { session, phase: 'idle' };
+      if (method === 'session.settings.get')
+        return { settings, revision: '0', workModeLocked: false };
+      if (method === 'run.get') return { run: { sessionId: session.id } };
+      throw new Error(`unexpected v2 call ${method}`);
+    },
+  } as unknown as Awaited<ReturnType<HostSessionReader>>;
+  return async () => client;
+}
+
+const writer = (skillRef = 'draft-response', useSkill?: boolean) => ({
+  partnerExpert: {
+    extensionId: 'partner.library',
+    extensionVersion: '1.0.0',
+    ...(useSkill === undefined ? {} : { useSkill }),
+    expert: {
+      id: 'writer',
+      revision: 1,
+      name: 'Writer',
+      description: 'Draft replies',
+      prompt: 'Preserve the evidence.',
+      starterTasks: [],
+      skillRef,
+    },
+  },
+});
+
+test('a contradictory persisted Coder identity cannot receive the Partner preset', async () => {
   for (const identity of [
     { surface: 'code', profileId: 'kodax-space.partner', tag: 'partner' },
     { surface: 'partner', profileId: 'kodax-space.coder', tag: 'partner' },
     { surface: 'partner', tag: 'code' },
   ]) {
-    const runtime = {
-      sessions: {
-        load: async () => ({ id: 'conflict', workspaceRoot: '/workspace', ...identity }),
-      },
-    } as unknown as KodaXDaemonRuntime;
-    await assert.rejects(registerPartnerHostExecution(runtime, 'conflict'), /identity changed/);
+    const host = hostReader({ id: 'conflict', workspaceRoot: '/workspace', ...identity });
+    await assert.rejects(partnerSessionPolicy(host, 'conflict'), /identity changed/);
+    await assert.rejects(partnerInputPrompt(host, 'conflict', 'q'), /identity changed/);
   }
 });
 
-test('a committed expert declares its default method without rewriting the question or restricting Agent tools', async (t) => {
-  const store = getSessionRuntimeStore();
-  const catalog = getSpaceExpertCatalog();
-  t.mock.method(store, 'read', async () => ({
+test('the committed expert becomes the Session preset with its default method', async (t) => {
+  t.mock.method(getSessionRuntimeStore(), 'read', async () => writer());
+  t.mock.method(getSpaceExpertCatalog(), 'requireAvailable', async () => undefined);
+  t.mock.method(partnerSourceStore, 'list', async () => []);
+  const policy = await partnerSessionPolicy(
+    hostReader({ id: 'default-method', surface: 'partner', workspaceRoot: '/workspace' }),
+    'default-method',
+  );
+  assert.equal(policy.agentProfile?.surface, 'partner');
+  assert.match(policy.agentProfile?.instructions ?? '', /Preserve the evidence/);
+  assert.deepEqual(policy.defaultSkill, { name: 'draft-response' });
+  assert.equal(policy.interactions, 'wait');
+  assert.equal(policy.tools, undefined);
+});
+
+test('the Partner rubric with the expert checks is the Session verification standard', async (t) => {
+  const check = `Cite every figure. ${'x'.repeat(480)}`;
+  const expert = writer();
+  t.mock.method(getSessionRuntimeStore(), 'read', async () => ({
     partnerExpert: {
-      extensionId: 'partner.library',
-      extensionVersion: '1.0.0',
+      ...expert.partnerExpert,
       expert: {
-        id: 'writer',
-        revision: 1,
-        name: 'Writer',
-        description: 'Draft replies',
-        prompt: 'Preserve the evidence.',
-        starterTasks: [],
-        skillRef: 'draft-response',
+        ...expert.partnerExpert.expert,
+        workflow: { inputs: ['brief'], deliverables: ['reply'], qualityChecks: [check] },
       },
     },
   }));
-  t.mock.method(catalog, 'requireAvailable', async () => undefined);
-  const runtime = {
-    sessions: {
-      load: async () => ({ id: 'default-method', surface: 'partner', workspaceRoot: '/workspace' }),
-      getSettings: async () => ({ permissionMode: 'accept-edits' }),
-    },
-    hostTools: { register: async (tools: unknown) => ({ id: 'lease', tools }) },
-    catalog: { skills: async () => [{ name: 'draft-response' }] },
-  } as unknown as KodaXDaemonRuntime;
-  const binding = await registerPartnerHostExecution(runtime, 'default-method', undefined, {
-    query: 'Answer this customer',
+  t.mock.method(getSpaceExpertCatalog(), 'requireAvailable', async () => undefined);
+  t.mock.method(partnerSourceStore, 'list', async () => []);
+  const policy = await partnerSessionPolicy(
+    hostReader({ id: 'rubric', surface: 'partner', workspaceRoot: '/workspace' }),
+    'rubric',
+  );
+  assert.equal(policy.verification?.rubricFamily, 'partner-research');
+  assert.ok(policy.verification?.requiredChecks?.includes('source-faithfulness'));
+  const expertCriterion = policy.verification?.criteria?.find((c) => c.id === 'expert-check-1');
+  assert.equal(expertCriterion?.description, check);
+  assert.ok((expertCriterion?.label.length ?? 0) <= 256, 'the Host caps a criterion label');
+});
+
+test('an expert used without its Skill leaves the default method unset', async (t) => {
+  t.mock.method(getSessionRuntimeStore(), 'read', async () => writer('draft-response', false));
+  t.mock.method(getSpaceExpertCatalog(), 'requireAvailable', async () => undefined);
+  t.mock.method(partnerSourceStore, 'list', async () => []);
+  const policy = await partnerSessionPolicy(
+    hostReader({ id: 'no-skill', surface: 'partner', workspaceRoot: '/workspace' }),
+    'no-skill',
+  );
+  assert.equal(policy.defaultSkill, undefined);
+});
+
+test('evidence goes with the input as one reference entry within the Host prompt limit', async (t) => {
+  t.mock.method(getSessionRuntimeStore(), 'read', async () => undefined);
+  const asked: { maxChars?: number }[] = [];
+  t.mock.method(partnerContextBroker, 'retrieve', async (input: { maxChars?: number }) => {
+    asked.push(input);
+    return { overlay: `${'line of evidence\n'.repeat(600)}`, trace: {}, citationIds: [] };
   });
-  assert.deepEqual(binding.context.defaultSkill, { name: 'draft-response' });
-  assert.match(binding.context.agentProfile!.instructions!, /Preserve the evidence/);
-  assert.equal(binding.context.excludeTools, undefined);
+  const host = hostReader({ id: 'evidence', surface: 'partner', workspaceRoot: '/workspace' });
+  const prompt = await partnerInputPrompt(host, 'evidence', 'what changed?');
+  if (!partnerKnowledgeFeatures.automaticRecall) return assert.equal(prompt, undefined);
+  assert.equal(asked[0]!.maxChars, 8_000);
+  assert.equal(prompt?.context?.length, 1);
+  assert.equal(prompt?.context?.[0]?.key, 'partner-evidence');
+  assert.equal(prompt?.context?.[0]?.kind, 'reference');
+  assert.ok((prompt?.context?.[0]?.text.length ?? 0) <= 8_000);
 });
 
-test('explicit methods resolve through the Host catalog in all supported Skill syntaxes', async () => {
-  const runtime = {
-    catalog: { skills: async () => [{ name: 'draft-response' }] },
-  } as unknown as KodaXDaemonRuntime;
-  for (const query of [
-    '/draft-response answer',
-    'Please use /skill:draft-response for this reply',
-    'Please use /draft-response for this reply',
-  ])
-    assert.equal(await hasExplicitHostSkill(runtime, '/workspace', query), true, query);
-  assert.equal(await hasExplicitHostSkill(runtime, '/workspace', '/not-a-skill answer'), false);
+test('no recalled evidence sends no prompt', async (t) => {
+  t.mock.method(getSessionRuntimeStore(), 'read', async () => undefined);
+  t.mock.method(partnerContextBroker, 'retrieve', async () => null);
+  const host = hostReader({ id: 'none', surface: 'partner', workspaceRoot: '/workspace' });
+  assert.equal(await partnerInputPrompt(host, 'none', 'hello'), undefined);
 });
 
-test('read-only connector leases retain Plan eligibility and use the Partner run context', async () => {
-  const descriptors: { name: string; sideEffect: string }[] = [];
-  let handlers: Record<string, (input: unknown) => Promise<{ content: string }>> = {};
-  const runtime = {
-    sessions: {
-      load: async () => ({ id: 's', surface: 'partner', workspaceRoot: '/workspace' }),
-      getSettings: async () => ({ permissionMode: 'plan' }),
-    },
-    runs: { get: async () => ({ sessionId: 's' }) },
-    hostTools: {
-      register: async (tools: typeof descriptors, implementations: typeof handlers) => {
-        descriptors.push(...tools);
-        handlers = implementations;
-        return { id: 'lease', tools };
-      },
-    },
-  } as unknown as KodaXDaemonRuntime;
-  await registerSpaceHostTools(runtime, undefined, [
+test('read-only connector tools keep Plan eligibility and use the Partner run context', async () => {
+  const host = hostReader(
+    { id: 's', surface: 'partner', workspaceRoot: '/workspace' },
+    { permissionMode: 'plan' },
+  );
+  const lease = spaceHostToolLease(host, [
     {
       name: 'connector_read',
       description: 'Read selected mail',
@@ -100,64 +147,13 @@ test('read-only connector leases retain Plan eligibility and use the Partner run
           : 'wrong-context',
     },
   ]);
-  assert.equal(descriptors.find((tool) => tool.name === 'connector_read')?.sideEffect, 'none');
-  assert.equal(
-    (
-      await handlers.connector_read({
-        invocationId: 'call',
-        leaseId: 'lease',
-        sessionId: 's',
-        runId: 'r',
-        input: {},
-      })
-    ).content,
-    'read-ok',
-  );
-});
-
-test('checkpoint rebinding keeps admitted persona and does not prepare the newly selected default method', async (t) => {
-  const store = getSessionRuntimeStore(),
-    original = store.read;
-  store.read = async () =>
-    ({
-      partnerExpert: { useSkill: true, expert: { skillRef: 'unavailable-default' } },
-    }) as unknown as Awaited<ReturnType<typeof store.read>>;
-  t.after(() => {
-    store.read = original;
-  });
-  const runtime = {
-    sessions: {
-      load: async () => ({ id: 'recovery', surface: 'partner', workspaceRoot: '/workspace' }),
-      getSettings: async () => ({ permissionMode: 'accept-edits' }),
-    },
-    hostTools: { register: async (tools: unknown) => ({ id: 'lease', tools }) },
-  } as unknown as KodaXDaemonRuntime;
-  const admitted = {
-    surface: 'partner',
-    name: 'Original expert',
-    instructions: 'The admitted method remains fixed.',
-  };
-  const binding = await registerPartnerHostExecution(runtime, 'recovery', undefined, {
-    recovery: {
-      agentProfile: admitted,
-      binding: {
-        businessBinding: await capturePartnerBusinessBinding({
-          sessionId: 'recovery',
-          projectRoot: '/workspace',
-          bindings: [],
-        }),
-      },
-    },
-  });
-  assert.deepEqual(binding.context.agentProfile, admitted);
-  assert.equal(binding.context.requiredWorkMode, 'agent');
-});
-
-test('an older Partner checkpoint without a proven business snapshot never adopts the current expert or connector scope', async () => {
-  await assert.rejects(
-    registerPartnerHostExecution({} as KodaXDaemonRuntime, 'legacy', undefined, {
-      recovery: { agentProfile: { surface: 'partner', name: 'Original role' } },
-    }),
-    { code: 'execution_binding_unavailable' },
-  );
+  assert.equal(lease.tools.find((tool) => tool.name === 'connector_read')?.sideEffect, 'none');
+  const answer = await lease.answer({
+    callId: 'call',
+    tool: 'connector_read',
+    sessionId: 's',
+    runId: 'r',
+    input: {},
+  } as Parameters<typeof lease.answer>[0]);
+  assert.equal((answer as { content: string }).content, 'read-ok');
 });

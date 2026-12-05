@@ -34,7 +34,7 @@ async function fixture(t) {
       process.execPath,
       [
         path.join(packageRoot, 'dist/kodax_cli.js'),
-        'daemon',
+        'host',
         'stop',
         '--home',
         path.join(root, 'home'),

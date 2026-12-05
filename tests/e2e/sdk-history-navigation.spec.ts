@@ -250,7 +250,7 @@ async function dragNativeHistoryWindow(page: Page, direction: 'older' | 'newer')
   if (cleanupFailure) throw new Error(`Native scrollbar cleanup ${cleanupFailure}`);
 }
 
-test('native scrollbar stays held across SDK history windows in both directions', async () => {
+test('native scrollbar stays held while SDK history pages load above the newest page', async () => {
   const provider = await createLocalSdkProvider();
   try {
     const { space } = await launchRealSdkSpace(
@@ -275,13 +275,12 @@ test('native scrollbar stays held across SDK history windows in both directions'
       await expect.poll(async () => (await ids()).at(-1)).toContain(':task-result:');
       await settleNativeHistoryLayout(space.page);
       const newestIds = await ids();
-      await stream.getByRole('button', { name: 'Browse history messages', exact: true }).click();
-      await expect.poll(ids).not.toEqual(newestIds);
+      // The newest saved page and the live rows are one transcript; earlier rows page in above it.
       await expect(stream).toContainText('HISTORY_QUESTION_259');
       await dragNativeHistoryWindow(space.page, 'older');
       // Loaded rows far from the reader stay loaded but unmounted; the history browser tests check
       // retention against the transcript model.
-      // Locate an unread oldest window through the real search entry before appending newer pages.
+      // Locate the oldest question through the real search entry.
       await space.page.keyboard.press('Control+f');
       const search = space.page.getByTestId('transcript-search-bar');
       await search.getByRole('searchbox').fill('HISTORY_QUESTION_0');
@@ -291,7 +290,12 @@ test('native scrollbar stays held across SDK history windows in both directions'
         .filter({ hasText: 'HISTORY_QUESTION_0' })
         .click();
       await expect(stream).toContainText('HISTORY_QUESTION_0');
-      await dragNativeHistoryWindow(space.page, 'newer');
+      // The held drag read the conversation to its start: the hit lands in the same transcript.
+      await expect(stream.getByTestId('transcript-gap')).toHaveCount(0);
+      // Leave the located hit, which stays mounted while it is shown, then the search.
+      await space.page.keyboard.press('Escape');
+      await space.page.keyboard.press('Escape');
+      await expect(search).toHaveCount(0);
       const bottom = space.page.getByRole('button', { name: 'Jump to bottom', exact: true });
       if (await bottom.count()) await bottom.click();
       await expect.poll(ids).toEqual(newestIds);
@@ -388,12 +392,11 @@ test('packaged SDK history reports are readable and one bottom arrow reaches the
       .click();
     const stream = space.page.getByTestId('conversation-stream');
     const scroller = space.page.getByTestId('conversation-scroll-container');
-    const report = stream.getByTestId('system-notice').filter({ hasText: 'Task report' });
+    // v2 items carry no task result, so a child report is a plain information notice. The view and
+    // the saved page name it by different ids; within the view only the view's copy shows.
+    const report = stream.getByTestId('system-notice').filter({ hasText: 'Review report' });
     await expect(report).toHaveCount(1, { timeout: 30_000 });
     await expect(report).toHaveAttribute('data-notice-variant', 'info');
-    await expect(report.locator('details')).not.toHaveAttribute('open');
-    await report.locator('summary').click();
-    await expect(report.locator('strong')).toHaveText('Review report');
     await expect(report).toContainText('The checkpoint says "preserve".');
     await expect(report).not.toContainText('<agent-completed');
     const markerClass = await report.evaluate(
@@ -409,14 +412,14 @@ test('packaged SDK history reports are readable and one bottom arrow reaches the
         (element.closest('.reveal')?.getAnimations() ?? []).map((animation) => animation.finished),
       );
     });
-    await space.page.screenshot({ path: test.info().outputPath('report-expanded.png') });
+    await space.page.screenshot({ path: test.info().outputPath('report.png') });
     const ids = () =>
       stream
         .locator('[data-msg-id]')
         .evaluateAll((rows) => rows.map((row) => row.getAttribute('data-msg-id')));
+    // Until the live view arrives, the report shows under its saved-page id.
+    await expect.poll(async () => (await ids()).at(-1)).toContain(':task-result:');
     const newest = await ids();
-    await stream.getByRole('button', { name: 'Browse history messages', exact: true }).click();
-    await expect.poll(ids).not.toEqual(newest);
     await expect(stream).toContainText('HISTORY_QUESTION_259');
     // The mounted ids follow the reader instead of listing every loaded row.
     const moveToOlder = async () => {
@@ -476,10 +479,11 @@ test('packaged SDK history reports are readable and one bottom arrow reaches the
     await moveToOlder();
     const oldest = await ids();
     expect(oldest).not.toEqual(middle);
+    // Read rows stay in the one transcript, so wheeling down passes through them toward the latest;
+    // half way the arrow is offered.
     await scroller.hover();
-    await space.page.mouse.wheel(0, await scroller.evaluate((element) => element.scrollHeight));
+    await space.page.mouse.wheel(0, await scroller.evaluate((element) => element.scrollHeight / 2));
     await settleNativeHistoryLayout(space.page);
-    await expect(stream).toContainText('HISTORY_QUESTION_259');
     await expect(
       space.page.getByRole('button', { name: 'Return to newest messages', exact: true }),
     ).toHaveCount(0);

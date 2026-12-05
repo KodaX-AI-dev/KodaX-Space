@@ -168,30 +168,19 @@ test('Partner Delivery URI is stable and the logical output namespace is explici
 });
 
 test('toolInputPaths: Session tool inputs list their file paths once, in order', () => {
-  const events = [
-    {
-      kind: 'tool_start',
-      sessionId: 's',
-      toolId: '1',
-      toolName: 'write',
-      input: { path: 'a/报告.xlsx' },
-    },
-    {
-      kind: 'tool_start',
-      sessionId: 's',
-      toolId: '2',
-      toolName: 'edit',
-      input: { file_path: 'b.md' },
-    },
-    {
-      kind: 'tool_start',
-      sessionId: 's',
-      toolId: '3',
-      toolName: 'write',
-      input: { path: 'a/报告.xlsx' },
-    },
-    { kind: 'tool_start', sessionId: 's', toolId: '4', toolName: 'bash', input: { command: 'ls' } },
-    { kind: 'text_delta', sessionId: 's', text: 'path: c.md' },
-  ] as unknown as Parameters<typeof toolInputPaths>[0];
-  assert.deepEqual(toolInputPaths(events), ['a/报告.xlsx', 'b.md']);
+  const call = (id: string, name: string, input: string) => ({
+    id,
+    name,
+    inputText: input,
+    ended: false,
+  });
+  const calls = [
+    call('1', 'write', '{"path":"a/报告.xlsx"}'),
+    call('2', 'edit', '{"file_path":"b.md"}'),
+    call('3', 'write', '{"path":"a/报告.xlsx"}'),
+    call('4', 'bash', '{"command":"ls"}'),
+    // A bounded preview still names the file it writes.
+    call('5', 'write', '{"path":"c.md","content":"cut o'),
+  ];
+  assert.deepEqual(toolInputPaths(calls), ['a/报告.xlsx', 'b.md', 'c.md']);
 });

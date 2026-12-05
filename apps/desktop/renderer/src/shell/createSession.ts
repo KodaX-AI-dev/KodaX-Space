@@ -8,8 +8,8 @@
 //   1. pendingProviderId — 用户在无 session 时通过 ModelEffortSelector 选的 provider
 //   2. defaultProviderId — Space 用户自己设的默认 (Settings 里的 Default)
 //   3. kodaxDefaults.provider — ~/.kodax/config.json 写的 provider
-//   4. 第一个 configured 的非 mock provider — 兜底友好选择
-//   5. 'mock' — 最终保底，保证总能创建 session
+//   4. 第一个 configured provider — 兜底友好选择
+//   5. null — 没有可用 provider；调用方提示用户去设置里配置
 //
 // 但若候选 provider !configured，会跳过它继续往下找——避免 "选了 ark-coding 但 ARK_API_KEY
 // 不在 env" 时 session.create 拿到不可用 provider 直接 fail。
@@ -23,8 +23,6 @@ import type {
   SpaceRuntimeDefaultsT,
 } from '@kodax-space/space-ipc-schema';
 import { resolveActiveModel } from './resolveActiveModel.js';
-
-const MOCK_PROVIDER = 'mock';
 
 export interface CreateSessionInput {
   readonly projectRoot: string;
@@ -41,7 +39,8 @@ export interface CreateSessionInput {
 }
 
 export interface CreateSessionResolved {
-  readonly provider: string;
+  /** null when no provider is configured; the caller asks the user to configure one. */
+  readonly provider: string | null;
   readonly reasoningMode: SessionMeta['reasoningMode'];
   readonly permissionMode: NonNullable<SessionMeta['permissionMode']>;
   readonly agentMode: NonNullable<SessionMeta['agentMode']>;
@@ -89,19 +88,10 @@ export function resolveSessionCreateInputs(input: CreateSessionInput): CreateSes
     kodaxDefaults?.provider ?? null,
   ];
 
-  let provider: string = MOCK_PROVIDER;
-  for (const c of candidates) {
-    if (!c) continue;
-    const p = providers.find((x) => x.id === c);
-    if (p?.configured) {
-      provider = c;
-      break;
-    }
-  }
-  if (provider === MOCK_PROVIDER) {
-    const firstConfigured = providers.find((p) => p.configured && p.id !== MOCK_PROVIDER);
-    if (firstConfigured) provider = firstConfigured.id;
-  }
+  const configuredCandidate = candidates.find(
+    (c) => c !== null && providers.some((p) => p.id === c && p.configured),
+  );
+  const provider = configuredCandidate ?? providers.find((p) => p.configured)?.id ?? null;
 
   const reasoningMode =
     pendingReasoningMode ??

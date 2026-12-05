@@ -13,11 +13,11 @@ window.calls=[];window.locates=[];window.locateMode='located';window.holdLocate=
 window.kodaxSpace={platform:'win32',on:()=>()=>{},invoke:async(channel,input)=>{
 window.calls.push({channel,input});
 if(channel==='settings.get')return{ok:true,data:{languageMode:'en-US',effectiveLocale:'en-US'}};
-if(channel==='session.productSearch')return{ok:true,data:{revision:'r',hits:[{itemId:input.sessionId+'-'+input.query,entryIndex:1,role:'user',snippet:input.query+' result'}]}};
+if(channel==='session.productSearch')return{ok:true,data:{hits:[{itemId:input.sessionId+'-'+input.query,role:'user',snippet:input.query+' result'}]}};
 if(channel==='session.productItem'){
 if(window.holdBody)await new Promise(resolve=>window.releaseBody=resolve);
 const text='Original '+input.itemId;
-return{ok:true,data:{id:input.itemId,text,offset:0,totalLength:text.length}};
+return{ok:true,data:{text,total:text.length}};
 }
 return{ok:false,error:{message:'Unexpected '+channel}};
 }};

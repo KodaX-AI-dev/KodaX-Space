@@ -1,8 +1,7 @@
 import { Buffer } from 'node:buffer';
 import { MAX_PARTNER_DELIVERY_INLINE_BYTES } from '@kodax-space/space-ipc-schema';
 import { pushToRenderer } from '../ipc/push.js';
-import { registerPartnerSpaceToolPolicy } from './partner-tools.js';
-import { partnerDeliveryStore, type PartnerDeliveryStore } from './partner-delivery-store.js';
+import type { PartnerDeliveryStore } from './partner-delivery-store.js';
 import {
   resolveSessionRunContext,
   type SdkToolExecutionContextLike,
@@ -151,30 +150,4 @@ export function makeWritePartnerDeliverableHandler(
       return `Error writing Partner deliverable: ${message.slice(0, 240)}`;
     }
   };
-}
-
-let registered = false;
-
-export function _resetPartnerDeliveryToolRegistrationForTesting(): void {
-  registered = false;
-}
-
-export function ensurePartnerDeliveryToolsRegistered(sdk: unknown): void {
-  if (registered) return;
-  const reg = (sdk as { registerTool?: (def: unknown) => () => void }).registerTool;
-  if (typeof reg !== 'function') {
-    console.warn('[partner-delivery] sdk.registerTool unavailable; delivery tools not registered');
-    return;
-  }
-  reg({
-    ...WRITE_PARTNER_DELIVERABLE_TOOL,
-    handler: makeWritePartnerDeliverableHandler(partnerDeliveryStore),
-  });
-  registerPartnerSpaceToolPolicy({
-    name: WRITE_PARTNER_DELIVERABLE_TOOL.name,
-    scope: 'workspace-delivery',
-    sideEffect: WRITE_PARTNER_DELIVERABLE_TOOL.sideEffect,
-    description: 'Writes arbitrary Partner deliverable files inside the session output workspace.',
-  });
-  registered = true;
 }

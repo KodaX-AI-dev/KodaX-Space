@@ -6,11 +6,11 @@
 //
 // Data sources:
 //   - Run:      taskDockProjection from session/task/workflow/agent state
-//   - Plan:     todoListBySession, same source as PlanPanel
-//   - Agents:   Runtime Actor tree, with managed task status as the legacy fallback
+//   - Plan:     live projection todos, same source as PlanPanel
+//   - Agents:   Runtime Actor tree, with the live managed task as the fallback
 //   - Changes:  project.gitChanges IPC, 200-file cap
 //   - Working folder: currentProjectPath
-//   - Context:  eventsBySession[sid].tool_start projection
+//   - Context:  the Session's product tool calls
 //
 // Section header buttons notify Shell to open or close the corresponding full detail surface.
 //
@@ -33,11 +33,7 @@ import {
   Square,
   X,
 } from 'lucide-react';
-import type {
-  ExternalAgentTaskEventT,
-  ExternalAgentTaskT,
-  SessionEvent,
-} from '@kodax-space/space-ipc-schema';
+import type { ExternalAgentTaskEventT, ExternalAgentTaskT } from '@kodax-space/space-ipc-schema';
 import { useActivityState } from './ActivitySpinner.js';
 import { useAppStore } from '../store/appStore.js';
 import {
@@ -80,20 +76,25 @@ import {
   type TaskDockSectionId,
 } from './taskDockControl.js';
 import {
+  AGENT_TURN_TOOLS,
   buildAgentStatuses,
   scopeAgentActorSnapshotToCurrentTurn,
   type AgentStatusViewModel,
 } from './agentStatusProjection.js';
+import {
+  lastEndedCallId,
+  useProductToolCalls,
+  WORKTREE_TOOLS,
+  type ProductToolCall,
+} from '../features/session/productTools.js';
 import type { TaskDockRunViewModel } from './taskDockProjection.js';
 import { useTaskDockRunView } from './useTaskDockRunView.js';
 import { RightSidebarFrame, type RightSidebarWidthMode } from './RightSidebarFrame.js';
-import { LearningSafetySection } from '../features/learning/LearningSafetySection.js';
 import {
   buildExternalAgentTasksView,
   type ExternalAgentTasksLoadState,
 } from './externalAgentTasksView.js';
 
-const EMPTY_EVENTS: readonly SessionEvent[] = [];
 const SECTION_OPEN_STORAGE_KEY = 'kodax-space.rightSidebar.sectionOpen';
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -191,9 +192,6 @@ export function RightSidebar({
     setTab((current) => (current === 'file' ? 'overview' : current));
     setFileViewerSnapshot(null);
   }, [currentProjectPath]);
-  useEffect(() => {
-    if (!hasArtifacts && hasTranscriptArtifacts) setTab('artifact');
-  }, [hasArtifacts, hasTranscriptArtifacts, currentSessionId]);
   // New agent-created artifact: switch to Artifact mode. Updates, deletes, and session switches
   // should not trigger this path.
   useArtifactCreated(currentSessionId, () => setTab('artifact'));
@@ -293,7 +291,6 @@ export function RightSidebar({
         // Overview: stacked task sections with local scrolling.
         <div className="flex-1 min-h-0 overflow-y-auto">
           <RunSection focusRequest={effectiveFocusRequest} />
-          <LearningSafetySection />
           <PlanSection focusRequest={effectiveFocusRequest} />
           <AgentSection focusRequest={effectiveFocusRequest} />
           <ExternalAgentTasksSection />
@@ -606,10 +603,7 @@ function PlanSection({
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const [expandedPlanSessionId, setExpandedPlanSessionId] = useState<string | null>(null);
   const todos = useAppStore((s) =>
-    currentSessionId
-      ? (s.liveProjectionBySession[currentSessionId]?.todos ??
-        s.todoListBySession[currentSessionId])
-      : undefined,
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.todos : undefined,
   );
   const showAll = currentSessionId !== null && expandedPlanSessionId === currentSessionId;
   const showAllPlanItems = useCallback(() => {
@@ -779,18 +773,16 @@ function AgentSection({
   const { t } = useI18n();
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const status = useAppStore((s) =>
-    currentSessionId ? s.managedTaskStatusBySession[currentSessionId] : undefined,
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.managedTask : undefined,
   );
   const actorSnapshot = useAppStore((s) =>
     currentSessionId ? s.agentActorSnapshotBySession[currentSessionId] : undefined,
   );
-  const events = useAppStore((s) =>
-    currentSessionId ? s.eventsBySession[currentSessionId] : undefined,
-  );
+  const turnToolCalls = useProductToolCalls(currentSessionId, 'turn', AGENT_TURN_TOOLS);
   const { iteration: rootIteration, runtimePhase } = useActivityState();
   const currentTurnActorSnapshot = useMemo(
-    () => scopeAgentActorSnapshotToCurrentTurn(actorSnapshot, events),
-    [actorSnapshot, events],
+    () => scopeAgentActorSnapshotToCurrentTurn(actorSnapshot, turnToolCalls),
+    [actorSnapshot, turnToolCalls],
   );
   const agents = useMemo(
     () => buildAgentStatuses(status, t, currentTurnActorSnapshot, rootIteration, runtimePhase),
@@ -1509,9 +1501,6 @@ function AgentStatusCard({
             </div>
           )}
           <div className="mt-1 flex flex-wrap gap-1 text-[12px] text-fg-faint">
-            {agent.evidenceCount !== undefined && (
-              <span>{t('right.notesCount', { count: agent.evidenceCount })}</span>
-            )}
             {agent.traceCount !== undefined && (
               <span>{t('right.traceEventsCount', { count: agent.traceCount })}</span>
             )}
@@ -1597,21 +1586,9 @@ function ChangesSection({
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
 
-  // Watch write/edit/bash tool_result events and debounce a git changes refresh.
-  const lastToolResultMarker = useAppStore((s) => {
-    if (!currentSessionId) return 0;
-    const evs = s.eventsBySession[currentSessionId] ?? [];
-    for (let i = evs.length - 1; i >= 0; i--) {
-      const ev = evs[i];
-      if (ev.kind === 'session_start') return 0;
-      if (ev.kind !== 'tool_result') continue;
-      const name = (ev as { toolName?: string }).toolName;
-      if (name === 'write' || name === 'edit' || name === 'bash' || name === 'multiedit') {
-        return i;
-      }
-    }
-    return 0;
-  });
+  // When a write/edit/bash call of this turn ends, debounce a git changes refresh.
+  const worktreeCalls = useProductToolCalls(currentSessionId, 'turn', WORKTREE_TOOLS);
+  const lastWorktreeChange = lastEndedCallId(worktreeCalls);
 
   const [snapshot, setSnapshot] = useState<GitChangesSnapshot | null>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -1673,7 +1650,7 @@ function ChangesSection({
 
   // Debounced tool-result refresh, plus focus/visibility and 30s fallback polling.
   useEffect(() => {
-    if (!currentProjectPath || lastToolResultMarker === 0) return;
+    if (!currentProjectPath || lastWorktreeChange === null) return;
     if (debounceRef.current !== null) clearTimeout(debounceRef.current);
     debounceRef.current = setTimeout(
       () => fetchChanges(currentProjectPath),
@@ -1682,7 +1659,7 @@ function ChangesSection({
     return () => {
       if (debounceRef.current !== null) clearTimeout(debounceRef.current);
     };
-  }, [lastToolResultMarker, currentProjectPath, fetchChanges]);
+  }, [lastWorktreeChange, currentProjectPath, fetchChanges]);
 
   useEffect(() => {
     if (!currentProjectPath) return;
@@ -2088,11 +2065,9 @@ function ContextSection({
   const { t } = useI18n();
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
-  const events = useAppStore((s) =>
-    currentSessionId ? (s.eventsBySession[currentSessionId] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
-  );
+  const toolCalls = useProductToolCalls(currentSessionId);
 
-  const refs = useMemo(() => collectContextRefs(events), [events]);
+  const refs = useMemo(() => collectContextRefs(toolCalls), [toolCalls]);
   const contextFilesJson = JSON.stringify(refs.files);
   const [visibleFiles, setVisibleFiles] = useState<readonly string[]>([]);
   const [fileMenu, setFileMenu] = useState<FileMenuState | null>(null);
@@ -2245,18 +2220,14 @@ interface ContextRefs {
   readonly files: readonly string[];
 }
 
-function collectContextRefs(events: readonly SessionEvent[]): ContextRefs {
+function collectContextRefs(calls: readonly ProductToolCall[]): ContextRefs {
   const toolCounts = new Map<string, number>();
-  for (const ev of events) {
-    if (ev.kind === 'tool_start') {
-      toolCounts.set(ev.toolName, (toolCounts.get(ev.toolName) ?? 0) + 1);
-    }
-  }
+  for (const call of calls) toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
   return {
     tools: [...toolCounts.entries()]
       .map(([name, count]) => ({ name, count }))
       .sort((a, b) => b.count - a.count),
-    files: [...toolInputPaths(events)],
+    files: [...toolInputPaths(calls)],
   };
 }
 

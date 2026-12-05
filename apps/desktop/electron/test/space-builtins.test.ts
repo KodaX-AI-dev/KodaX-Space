@@ -13,7 +13,6 @@ import {
   resolveSpaceBuiltinSkillsPath,
 } from '../skill/space-builtins.js';
 import { toSkillMeta } from '../skill/registry.js';
-import { enforceSkillSafetyPolicy, type SafetyScannableRegistry } from '../kodax/skills-prompt.js';
 
 let temporaryRoot: string;
 let builtinRoot: string;
@@ -84,11 +83,19 @@ test('Host registration preserves existing extensions and is idempotent per atta
   });
   let reads = 0;
   const host = {
-    catalog: {
-      extensions: async () => {
-        reads++;
-        return { extensions: [{ path: path.join(temporaryRoot, 'space-builtins.mjs') }] };
-      },
+    call: async () => {
+      reads++;
+      return {
+        active: true,
+        extensions: [
+          {
+            path: path.join(temporaryRoot, 'space-builtins.mjs'),
+            label: 'Skills',
+            loadSource: 'config' as const,
+          },
+        ],
+        failures: [],
+      };
     },
   };
   await ensureSpaceBuiltinSkillsOnHost(host, temporaryRoot);
@@ -135,7 +142,13 @@ test('Host builtin registration retries transient atomic replacement without los
     syncBuiltinESMExports();
   });
   await ensureSpaceBuiltinSkillsOnHost(
-    { catalog: { extensions: async () => ({ extensions: [{ path: entry }] }) } },
+    {
+      call: async () => ({
+        active: true,
+        extensions: [{ path: entry, label: 'Skills', loadSource: 'config' as const }],
+        failures: [],
+      }),
+    },
     temporaryRoot,
   );
   assert.equal(occupied, 0);
@@ -179,7 +192,13 @@ test('Host builtin registration rides out a Windows scanner holding extensions.j
     syncBuiltinESMExports();
   });
   await ensureSpaceBuiltinSkillsOnHost(
-    { catalog: { extensions: async () => ({ extensions: [{ path: entry }] }) } },
+    {
+      call: async () => ({
+        active: true,
+        extensions: [{ path: entry, label: 'Skills', loadSource: 'config' as const }],
+        failures: [],
+      }),
+    },
     temporaryRoot,
   );
   assert.deepEqual(sdk.readExtensionsIntegration(temporaryRoot).document.paths, [
@@ -223,7 +242,13 @@ test('exhausted file occupation preserves configuration and a later admission ca
     mocked.mock.restore();
     syncBuiltinESMExports();
   });
-  const host = { catalog: { extensions: async () => ({ extensions: [{ path: entry }] }) } };
+  const host = {
+    call: async () => ({
+      active: true,
+      extensions: [{ path: entry, label: 'Skills', loadSource: 'config' as const }],
+      failures: [],
+    }),
+  };
   await ensureSpaceBuiltinSkillsOnHost(host, temporaryRoot);
   assert.equal(attempts, 7);
   assert.deepEqual(sdk.readExtensionsIntegration(temporaryRoot).document.paths, [
@@ -247,7 +272,11 @@ test('optional Artifact registration preserves user paths without gating builtin
   const sdk = await import('@kodax-ai/kodax/repl');
   await ensureSpaceBuiltinSkillsOnHost(
     {
-      catalog: { extensions: async () => ({ extensions: [{ path: builtinEntry }] }) },
+      call: async () => ({
+        active: true,
+        extensions: [{ path: builtinEntry, label: 'Skills', loadSource: 'config' as const }],
+        failures: [],
+      }),
     },
     temporaryRoot,
   );
@@ -262,11 +291,13 @@ test('missing optional builtin extension does not reject admission and retries a
   const entry = path.join(temporaryRoot, 'space-builtins.mjs');
   let reads = 0;
   const host = {
-    catalog: {
-      extensions: async () => {
-        reads++;
-        return { extensions: [{ path: entry }] };
-      },
+    call: async () => {
+      reads++;
+      return {
+        active: true,
+        extensions: [{ path: entry, label: 'Skills', loadSource: 'config' as const }],
+        failures: [],
+      };
     },
   };
   await Promise.all([
@@ -289,54 +320,62 @@ test('an Artifact extension failure leaves actual Host Skills and Session histor
     path.join(temporaryRoot, 'space-artifacts.mjs'),
     'export default () => { throw new Error("Artifact Node unavailable"); };',
   );
-  const { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } =
-    await import('@kodax-ai/kodax/runtime');
-  const runtime = await ensureKodaXRuntime({ homeDir: temporaryRoot, defaultProvider: 'openai' });
-  const owner = (await runtime.daemon.inspect()).owner;
-  const { connectKodaXClient } = await import('@kodax-ai/kodax/client');
-  let client: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
+  const { ensureKodaXHostClient } = await import('@kodax-ai/kodax/client');
+  const { settleRuntimeClientExit } = await import('../kodax/runtime/runtime-client-exit.js');
+  const clientInfo = {
+    name: 'space-builtins-test',
+    version: '0.0.0-test',
+    instanceId: 'space-builtins-test-instance',
+    instanceSecret: 'space-builtins-test-secret-0123456789',
+  };
+  const host = await ensureKodaXHostClient({
+    homeDir: temporaryRoot,
+    client: clientInfo,
+  });
   try {
-    await ensureSpaceBuiltinSkillsOnHost(runtime, path.join(temporaryRoot, '.kodax'));
-    client = await connectKodaXClient({ homeDir: temporaryRoot });
-    const catalog = await client.catalog.extensions();
+    await ensureSpaceBuiltinSkillsOnHost(host, path.join(temporaryRoot, '.kodax'));
+    const catalog = await host.call('extension.list');
     assert.ok(
-      catalog.diagnostics?.failures.some((failure) =>
-        failure.message.includes('Artifact Node unavailable'),
-      ),
+      catalog.failures.some((failure) => failure.message.includes('Artifact Node unavailable')),
     );
-    assert.ok((await client.catalog.skills()).some((skill) => skill.name === 'space-test-skill'));
-    const session = await client.sessions.create({ projectPath: temporaryRoot });
-    await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-    fs.writeFileSync(path.join(temporaryRoot, 'readable.txt'), 'History remains available.');
-    const run = await client.runs.startTool({
+    const { items: skills } = await host.call('skill.list', { projectRoot: temporaryRoot });
+    assert.ok(skills.some((skill) => skill.name === 'space-test-skill'));
+    const { session } = await host.call('session.create', {
+      requestId: 'create-builtins-session',
+      projectRoot: temporaryRoot,
+    });
+    await host.call('session.settings.update', {
+      requestId: 'update-builtins-settings',
       sessionId: session.id,
-      inputId: 'read-after-optional-extension-failure',
-      rawInput: 'Read readable.txt',
-      name: 'read',
+      patch: { provider: 'openai', permissionMode: 'full-access' },
+    });
+    fs.writeFileSync(path.join(temporaryRoot, 'readable.txt'), 'History remains available.');
+    const { run } = await host.call('run.startTool', {
+      requestId: 'read-after-optional-extension-failure',
+      sessionId: session.id,
+      text: 'Read readable.txt',
+      tool: 'read',
       input: { path: 'readable.txt' },
     });
-    assert.equal((await client.runs.await(run.runId)).phase, 'completed');
-    assert.ok(
-      (await client.sessions.readHistory(session.id)).items.some((item) =>
-        item.text.includes('History remains available.'),
-      ),
-    );
+    const waited = await host.call('run.wait', { runId: run.id, timeoutMs: 30_000 });
+    assert.equal(waited.run.phase, 'completed');
+    const history = await host.call('history.read', { sessionId: session.id });
+    assert.ok(history.items.some((item) => item.text.includes('History remains available.')));
   } finally {
-    await client?.disconnect();
     try {
-      await runtime.daemon.shutdown();
+      const settled = await settleRuntimeClientExit({
+        configHome: path.join(temporaryRoot, '.kodax'),
+        homeDir: temporaryRoot,
+        client: host,
+        clientInfo,
+        shutdownHost: true,
+      });
+      assert.equal(settled.status, 'clean', JSON.stringify(settled));
+      assert.equal(settled.receipt?.host.state, 'succeeded');
     } finally {
-      await runtime.close();
+      host.close();
+      await host.closed;
     }
-    assert.equal(
-      (
-        await waitForRuntimeDaemonShutdown({
-          configHome: path.join(temporaryRoot, '.kodax'),
-          owner,
-        })
-      ).status,
-      'succeeded',
-    );
   }
 });
 
@@ -379,7 +418,17 @@ for (const registeredInHost of [false, true]) {
           path.join(temporaryRoot, 'space-builtins.mjs'),
           'export default api => api.registerSkillPath("./builtin-skills");',
         );
-        await ensureSpaceBuiltinSkillsOnHost(runtime, path.join(temporaryRoot, '.kodax'));
+        const { ensureKodaXHostClient } = await import('@kodax-ai/kodax/client');
+        const host = await ensureKodaXHostClient({
+          homeDir: temporaryRoot,
+          client: { name: 'space-builtins-register', version: '0.0.0-test' },
+        });
+        try {
+          await ensureSpaceBuiltinSkillsOnHost(host, path.join(temporaryRoot, '.kodax'));
+        } finally {
+          host.close();
+          await host.closed;
+        }
       }
       await runtime.catalog.upsertCustomProvider({
         name: 'space-skill-fixture',
@@ -511,27 +560,4 @@ test('Space maps its registered SDK plugin path to builtin metadata', async () =
 
   const mapped = toSkillMeta(discovered);
   assert.equal(mapped.source, 'builtin');
-});
-
-test('Space builtin plugin sources remain conservatively untrusted at the safety boundary', async () => {
-  await registerSpaceBuiltinSkills(builtinRoot);
-  const skillPath = path.join(builtinRoot, 'space-test-skill');
-  const metadata = {
-    name: 'space-test-skill',
-    source: 'plugin',
-    path: skillPath,
-    disableModelInvocation: false,
-  };
-  const registry: SafetyScannableRegistry = {
-    skills: new Map([[metadata.name, metadata]]),
-    loadFull: async () => ({
-      content: 'unsafe syntax is still disabled: !`git status`',
-      rawContent: '',
-      disableModelInvocation: false,
-    }),
-  };
-
-  const result = await enforceSkillSafetyPolicy(registry);
-  assert.deepEqual(result.untrustedUnsafeSkills, ['space-test-skill']);
-  assert.equal(metadata.disableModelInvocation, true, 'dynamic context remains disabled');
 });

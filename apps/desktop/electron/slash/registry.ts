@@ -20,8 +20,6 @@ export interface SlashHandlerResult {
   message?: string;
   /** true → renderer 把 "/cmd args" 当作一条 system/user 消息显示进 conversation。 */
   echo?: boolean;
-  /** true → renderer 清空当前 session 的消息流（/clear 专用，独立于 name 匹配）。*/
-  clearStream?: boolean;
   /** A conversation boundary the renderer draws as a timeline marker instead of echoing output. */
   marker?: LocalNoticeMarker;
 }

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { after, afterEach, beforeEach, test } from 'node:test';
+import { after, afterEach, beforeEach, mock, test } from 'node:test';
 import type { PartnerConnectorSnapshotT } from '@kodax-space/space-ipc-schema';
 import type { IpcMainInvokeEvent } from 'electron';
 
@@ -12,6 +12,7 @@ applySdkHomeEnv();
 const profile = getKodaxDir();
 const ipc = await import('./session.js');
 const { kodaxHost } = await import('../kodax/host.js');
+const { runtimeHostAdapter } = await import('../kodax/runtime-host-adapter.js');
 const { SessionRuntimeStore, setSessionRuntimeStoreForTesting } =
   await import('../kodax/session-runtime-store.js');
 const { installSessionStoreMock } = await import('../test/_helpers/session-store-mock.js');
@@ -45,13 +46,16 @@ beforeEach(async () => {
   setSessionRuntimeStoreForTesting(store);
   persisted = installSessionStoreMock();
   setUserConfigImpl({
-    loadConfig: (() => ({ provider: 'mock' })) as never,
+    loadConfig: (() => ({ provider: 'anthropic' })) as never,
     registerCustomProviders: (() => undefined) as never,
   });
+  // The shared Host allocates every Session ID; these tests own the Space-side bindings only.
+  mock.method(runtimeHostAdapter, 'createSession', async () => `s_${randomUUID()}`);
   await kodaxHost.disposeAll();
   setRendererTarget(() => null);
 });
 afterEach(async () => {
+  mock.restoreAll();
   await kodaxHost.disposeAll();
   setSessionRuntimeStoreForTesting(null);
   persisted.reset();
@@ -66,7 +70,7 @@ test('session creation resolves connector identities in host and persists snapsh
   const result = await ipc.createSessionForIpc(
     {
       projectRoot: directory,
-      provider: 'mock',
+      provider: 'anthropic',
       surface: 'partner',
       partnerConnectors: [selection],
     },
@@ -86,7 +90,7 @@ test('session creation resolves connector identities in host and persists snapsh
 test('a delayed selection cannot resurrect a connector after a later remove request', async () => {
   const session = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
   });
   let entered!: () => void;
@@ -126,7 +130,7 @@ test('removing an unavailable connection retains the other unavailable snapshot 
   const other = { ...structuredClone(binding), connectionId: randomUUID() };
   const session = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     partnerConnectors: [binding, other],
   });
@@ -196,7 +200,7 @@ test('removing a connector while revoking document creation persists the new aut
   };
   const session = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     partnerConnectors: [current, { ...binding, connectionId: randomUUID() }],
   });
@@ -233,7 +237,12 @@ test('invalid Coder/temporary binding rejects without contacting a connector', a
     await assert.rejects(
       () =>
         ipc.createSessionForIpc(
-          { projectRoot: directory, provider: 'mock', ...extra, partnerConnectors: [selection] },
+          {
+            projectRoot: directory,
+            provider: 'anthropic',
+            ...extra,
+            partnerConnectors: [selection],
+          },
           {},
           undefined,
           forbidden,

@@ -69,11 +69,25 @@ async function observeRoot(app: ElectronApplication, page: Page) {
         state.framesAtAttachment === null ? null : state.frames - state.framesAtAttachment,
     };
   });
-  const windowState = await app.evaluate(({ BrowserWindow }) => {
-    const win = BrowserWindow.getAllWindows()[0]!;
-    return { visible: win.isVisible(), throttling: win.webContents.getBackgroundThrottling() };
-  });
+  const windowState = await readWindowState(app);
   return { ...documentState, ...windowState };
+}
+
+/**
+ * The main-process inspector can garbage-collect an awaited evaluation while the Host
+ * connection allocates at startup ("Promise was collected", surfaced by Playwright as a
+ * destroyed context). The read has no side effects, so retry it.
+ */
+async function readWindowState(app: ElectronApplication, attempts = 3) {
+  try {
+    return await app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      return { visible: win.isVisible(), throttling: win.webContents.getBackgroundThrottling() };
+    });
+  } catch (error) {
+    if (attempts <= 1 || !/Execution context was destroyed/.test(String(error))) throw error;
+    return readWindowState(app, attempts - 1);
+  }
 }
 
 test('startup accepts an attached root while the native window has no animation frames', async () => {

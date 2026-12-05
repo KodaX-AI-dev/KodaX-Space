@@ -11,7 +11,7 @@ import {createRoot} from 'react-dom/client';
 import {AgentModeSelector} from './AgentModeSelector.tsx';
 import {useAppStore} from '../store/appStore.ts';
 import {I18nProvider} from '../i18n/I18nProvider.tsx';
-window.calls=[];window.fail=false;window.defer=false;window.locked=false;window.savedDefaults={};
+window.calls=[];window.fail=false;window.defer=false;window.locked=false;window.savedDefaults={};window.modes={};
 window.kodaxSpace={invoke:async(channel,args)=>{
   window.calls.push({channel,args});
   if(channel==='settings.get')return {ok:true,data:{languageMode:'en-US',effectiveLocale:'en-US'}};
@@ -21,12 +21,15 @@ window.kodaxSpace={invoke:async(channel,args)=>{
     return {ok:true,data:{runtimeDefaults:window.savedDefaults}};
   }
   if(channel==='session.workMode'){
+    const workMode=window.modes[args.sessionId]??'coding';
     if(window.holdRead)await new Promise(resolve=>window.releaseRead=resolve);
-    return {ok:true,data:{supported:true,locked:window.locked,workMode:'coding',revision:4}};
+    return {ok:true,data:{locked:window.locked,workMode,revision:'r4'}};
   }
   if(channel==='session.setWorkMode'){
     if(window.defer)await new Promise(resolve=>window.finish=resolve);
-    return window.fail?{ok:false,error:{message:'Version conflict'}}:{ok:true,data:{supported:true,locked:false,workMode:args.workMode,revision:5}};
+    if(window.fail)return {ok:false,error:{message:'Version conflict'}};
+    window.modes[args.sessionId]=args.workMode;
+    return {ok:true,data:{locked:false,workMode:args.workMode,revision:'r5'}};
   }
   throw Error(channel);
 }};
@@ -117,7 +120,7 @@ test(
       await page.evaluate(
         "window.calls.filter(c=>c.channel==='session.setWorkMode').map(c=>c.args)",
       ),
-      [{ sessionId: 'different', workMode: 'script', expectedRevision: 4 }],
+      [{ sessionId: 'different', workMode: 'script', expectedRevision: 'r4' }],
     );
     await page.evaluate('window.fail=false;window.defer=false;');
     await picker.getByRole('radio', { name: 'Coding', exact: true }).press('Home');

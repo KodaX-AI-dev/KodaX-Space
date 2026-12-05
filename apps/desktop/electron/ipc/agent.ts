@@ -16,10 +16,7 @@ import { isRendererTarget } from './push.js';
 import { externalAgentGateway } from '../kodax/external-agent-gateway.js';
 import { kodaxHost } from '../kodax/host.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
-import {
-  runWithCoderAdmission,
-  type CoderAdmissionOptions,
-} from '../kodax/coder-runtime-mode-switch.js';
+import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
 import type { IpcMainInvokeEvent } from 'electron';
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
 
@@ -64,14 +61,6 @@ export async function listExternalAgentTasksForIpc(
     parentTaskId: input.sessionId,
     ...(input.agentId ? { agentId: input.agentId } : {}),
   });
-  if (
-    !runtimeHostAdapter.isRuntimeSelected() ||
-    liveSession?.provider === 'mock' ||
-    process.env.KODAX_FORCE_MOCK === '1'
-  ) {
-    return { tasks: localTasks };
-  }
-
   const runtimeTasks = await runtimeHostAdapter.listRuntimeActorTasks(
     input.sessionId,
     input.agentId,
@@ -145,7 +134,6 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       const local = await externalAgentGateway.status();
-      if (!runtimeHostAdapter.isRuntimeSelected()) return local;
       try {
         const runtimeRegistrations = await runtimeHostAdapter.listRuntimeAgentRegistrations();
         return {
@@ -171,12 +159,13 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     }),
   );
 
-  registerChannelWithEvent('agent.external.registration.list', (_input, event) =>
+  registerChannelWithEvent('agent.external.registration.list', (input, event) =>
     runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       const local = await externalAgentGateway.listRegistrations();
-      if (!runtimeHostAdapter.isRuntimeSelected()) return { registrations: local };
-      const runtime = await runtimeHostAdapter.listRuntimeAgentRegistrations();
+      const runtime = await runtimeHostAdapter.listRuntimeAgentRegistrations(
+        input.sessionId ? { sessionId: input.sessionId } : undefined,
+      );
       const runtimeIds = new Set(runtime.map((item) => item.agentId));
       return {
         registrations: [...runtime, ...local.filter((item) => !runtimeIds.has(item.agentId))].slice(
@@ -201,7 +190,6 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       const local = await externalAgentGateway.listDispatchable(input);
-      if (!runtimeHostAdapter.isRuntimeSelected()) return { agents: local };
       const runtime = await runtimeHostAdapter.listRuntimeDispatchableAgents(input);
       const runtimeIds = new Set(runtime.map((item) => item.descriptor.agentId));
       return {
@@ -216,11 +204,9 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
   registerChannelWithEvent('agent.external.preflight', (input, event) =>
     runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
-      if (runtimeHostAdapter.isRuntimeSelected()) {
-        const runtimeAgents = await runtimeHostAdapter.listRuntimeDispatchableAgents(input);
-        if (runtimeAgents.some((item) => item.descriptor.agentId === input.agentId)) {
-          return runtimeHostAdapter.preflightRuntimeAgent(input);
-        }
+      const runtimeAgents = await runtimeHostAdapter.listRuntimeDispatchableAgents(input);
+      if (runtimeAgents.some((item) => item.descriptor.agentId === input.agentId)) {
+        return runtimeHostAdapter.preflightRuntimeAgent(input);
       }
       return externalAgentGateway.preflight(input);
     }),
@@ -237,23 +223,22 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     return runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       const session = requireSession(input.sessionId);
-      if (runtimeHostAdapter.isRuntimeSelected()) {
-        const runtimeAgents = await runtimeHostAdapter.listRuntimeDispatchableAgents({
+      const runtimeAgents = await runtimeHostAdapter.listRuntimeDispatchableAgents({
+        sessionId: input.sessionId,
+        projectRoot: session.projectRoot,
+        readOnly: input.readOnly,
+      });
+      if (runtimeAgents.some((item) => item.descriptor.agentId === input.agentId)) {
+        return runtimeHostAdapter.startRuntimeActorTask({
+          sessionId: input.sessionId,
+          agentId: input.agentId,
+          objective: input.objective,
           projectRoot: session.projectRoot,
           readOnly: input.readOnly,
+          ...(input.expectedConfigurationRevision
+            ? { expectedConfigurationRevision: input.expectedConfigurationRevision }
+            : {}),
         });
-        if (runtimeAgents.some((item) => item.descriptor.agentId === input.agentId)) {
-          return runtimeHostAdapter.startRuntimeActorTask({
-            sessionId: input.sessionId,
-            agentId: input.agentId,
-            objective: input.objective,
-            projectRoot: session.projectRoot,
-            readOnly: input.readOnly,
-            ...(input.expectedConfigurationRevision
-              ? { expectedConfigurationRevision: input.expectedConfigurationRevision }
-              : {}),
-          });
-        }
       }
       return externalAgentGateway.startTask({
         agentId: input.agentId,
@@ -272,10 +257,7 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       requireSession(input.sessionId);
-      if (
-        runtimeHostAdapter.isRuntimeSelected() &&
-        runtimeHostAdapter.ownsRuntimeActorTask(input.taskId)
-      ) {
+      if (runtimeHostAdapter.ownsRuntimeActorTask(input.taskId)) {
         return runtimeHostAdapter.runtimeActorTaskEvents(
           input.sessionId,
           input.taskId,
@@ -291,10 +273,7 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     return runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       requireSession(input.sessionId);
-      if (
-        runtimeHostAdapter.isRuntimeSelected() &&
-        runtimeHostAdapter.ownsRuntimeActorTask(input.taskId)
-      ) {
+      if (runtimeHostAdapter.ownsRuntimeActorTask(input.taskId)) {
         return runtimeHostAdapter.sendRuntimeActorTaskInput(
           input.sessionId,
           input.taskId,
@@ -310,10 +289,7 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       requireSession(input.sessionId);
-      if (
-        runtimeHostAdapter.isRuntimeSelected() &&
-        runtimeHostAdapter.ownsRuntimeActorTask(input.taskId)
-      ) {
+      if (runtimeHostAdapter.ownsRuntimeActorTask(input.taskId)) {
         return runtimeHostAdapter.cancelRuntimeActorTask(
           input.sessionId,
           input.taskId,
@@ -329,10 +305,7 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       requireSession(input.sessionId);
-      if (
-        runtimeHostAdapter.isRuntimeSelected() &&
-        runtimeHostAdapter.ownsRuntimeActorTask(input.taskId)
-      ) {
+      if (runtimeHostAdapter.ownsRuntimeActorTask(input.taskId)) {
         return runtimeHostAdapter.reconcileRuntimeActorTask(input.sessionId, input.taskId);
       }
       await externalAgentGateway.assertTaskParent(input.taskId, input.sessionId);

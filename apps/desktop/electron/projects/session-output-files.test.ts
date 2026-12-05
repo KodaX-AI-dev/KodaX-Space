@@ -8,6 +8,7 @@ import {
   createSessionOutputFileStore,
   diffSnapshots,
   snapshotProject,
+  type LiveRunChange,
   type ProjectSnapshot,
 } from './session-output-files.js';
 
@@ -132,14 +133,27 @@ function trackerHarness(roots: Record<string, string | null>) {
   return { tracker, recorded, notified };
 }
 
-test('tracker diffs the project between a run start and its terminal event, then notifies', async () => {
+function started(sessionId: string, runId: string): LiveRunChange {
+  return {
+    sessionId,
+    change: { domain: 'run', activeRun: { runId }, resetRunScopedState: true },
+  };
+}
+
+function ended(sessionId: string, runId: string): LiveRunChange {
+  return { sessionId, change: { domain: 'terminal', lastTerminalRun: { runId } } };
+}
+
+test('tracker diffs the project between a run start and its terminal change, then notifies', async () => {
   const { tracker, recorded, notified } = trackerHarness({ s1: '/proj' });
-  tracker.observe({ kind: 'session_start', sessionId: 's1', runtimeEvent: { runId: 'r1' } });
-  // A second start inside the same run (turn.started) keeps the first snapshot.
-  tracker.observe({ kind: 'session_start', sessionId: 's1' });
-  await tracker.observe({ kind: 'session_complete', sessionId: 's1' });
-  // A duplicate terminal is ignored.
-  await tracker.observe({ kind: 'session_error', sessionId: 's1' });
+  await tracker.observe(started('s1', 'r1'));
+  // Progress inside the same Run neither restarts nor ends it.
+  await tracker.observe({ sessionId: 's1', change: { domain: 'run', activeRun: { runId: 'r1' } } });
+  // A terminal change of another Run does not end this one.
+  await tracker.observe(ended('s1', 'r0'));
+  await tracker.observe(ended('s1', 'r1'));
+  // A repeated terminal change is ignored.
+  await tracker.observe(ended('s1', 'r1'));
 
   assert.deepEqual(recorded, [
     {
@@ -154,11 +168,11 @@ test('tracker diffs the project between a run start and its terminal event, then
   assert.deepEqual(notified, ['s1']);
 });
 
-test('tracker ignores sessions without a project root (e.g. Partner) and other events', async () => {
+test('tracker ignores sessions without a project root (e.g. Partner) and other changes', async () => {
   const { tracker, recorded, notified } = trackerHarness({ p1: null });
-  tracker.observe({ kind: 'session_start', sessionId: 'p1' });
-  await tracker.observe({ kind: 'session_complete', sessionId: 'p1' });
-  await tracker.observe({ kind: 'text_delta', sessionId: 'p1', text: 'x' });
+  await tracker.observe(started('p1', 'r1'));
+  await tracker.observe(ended('p1', 'r1'));
+  await tracker.observe({ sessionId: 'p1', change: { domain: 'todos' } });
   assert.deepEqual(recorded, []);
   assert.deepEqual(notified, []);
 });

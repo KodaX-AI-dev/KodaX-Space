@@ -34,7 +34,9 @@ test('a running child agent shows its live work at the bottom while the root wai
     await shot('1-child-thinking');
 
     provider.release('CHILD_TOOL');
-    await expect(rows.first()).toContainText('writing the child report', { timeout: 20_000 });
+    // KodaX keeps a child's last concrete tool action on its row; later thinking does not
+    // replace it (tool-action priority, as in the KodaX CLI).
+    await expect(rows.first()).toContainText('read completed', { timeout: 20_000 });
     await shot('2-child-after-tool');
 
     provider.release('CHILD_ANSWER');

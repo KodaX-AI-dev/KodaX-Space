@@ -28,73 +28,58 @@ async function nativeHistoryScrollbarGeometry(page: Page) {
   });
 }
 
-for (const direction of ['older', 'newer'] as const)
-  for (const restorationFrames of [48, 8])
-    historyTest(
-      `a held native scrollbar ${direction} retains pages after ${restorationFrames} frames`,
-      async (t) => {
-        const { page, errors } = await openHistoryFixture(t, true);
-        await page.addStyleTag({
-          content:
-            '[data-testid="conversation-scroll-container"]::-webkit-scrollbar{width:12px}[data-testid="conversation-scroll-container"]::-webkit-scrollbar-button{display:none}',
+// Newer rows below a located page fill as the reader nears their gap; only the top edge pages.
+for (const restorationFrames of [48, 8])
+  historyTest(
+    `a held native scrollbar older retains pages after ${restorationFrames} frames`,
+    async (t) => {
+      const { page, errors } = await openHistoryFixture(t, true);
+      await page.addStyleTag({
+        content:
+          '[data-testid="conversation-scroll-container"]::-webkit-scrollbar{width:12px}[data-testid="conversation-scroll-container"]::-webkit-scrollbar-button{display:none}',
+      });
+      await startUnread(page, 'older');
+      const scroller = page.getByTestId('conversation-scroll-container');
+      await scroller.evaluate((element) => {
+        element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
+      });
+      await page.evaluate('window.settle()');
+      const geometry = await nativeHistoryScrollbarGeometry(page);
+      const edge = geometry.top;
+      const count = await page.evaluate<number>('window.requests.length');
+      await page.mouse.move(geometry.x, geometry.y);
+      await page.mouse.down();
+      try {
+        await page.mouse.move(geometry.x, edge - 15, { steps: 6 });
+        await page.waitForFunction(
+          (offset) =>
+            (window as unknown as { requests: string[] }).requests.slice(offset).includes('middle'),
+          count,
+        );
+        await page.evaluate(`window.settle(${restorationFrames})`);
+        const remaining = await scroller.evaluate((element) => element.scrollTop);
+        await page.mouse.move(geometry.x, edge - (30 + remaining * geometry.scale * 1.25), {
+          steps: 6,
         });
-        await startUnread(page, direction);
-        const scroller = page.getByTestId('conversation-scroll-container');
-        await scroller.evaluate((element) => {
-          element.scrollTop = (element.scrollHeight - element.clientHeight) / 2;
-        });
-        await page.evaluate('window.settle()');
-        const geometry = await nativeHistoryScrollbarGeometry(page);
-        const edge = direction === 'older' ? geometry.top : geometry.bottom;
-        const sign = direction === 'older' ? -1 : 1;
-        const count = await page.evaluate<number>('window.requests.length');
-        await page.mouse.move(geometry.x, geometry.y);
-        await page.mouse.down();
-        try {
-          await page.mouse.move(geometry.x, edge + sign * 15, { steps: 6 });
-          await page.waitForFunction(
-            (offset) =>
-              (window as unknown as { requests: string[] }).requests
-                .slice(offset)
-                .includes('middle'),
-            count,
-          );
-          await page.evaluate(`window.settle(${restorationFrames})`);
-          const remaining = await scroller.evaluate(
-            (element, direction) =>
-              direction === 'older'
-                ? element.scrollTop
-                : element.scrollHeight - element.clientHeight - element.scrollTop,
-            direction,
-          );
-          await page.mouse.move(
-            geometry.x,
-            edge + sign * (30 + remaining * geometry.scale * 1.25),
-            { steps: 6 },
-          );
-          await waitLoaded(page, direction === 'older' ? 'OLDEST11' : 'NEWEST11');
-          await page.evaluate('window.settle(48)');
-          assert.deepEqual((await page.evaluate<string[]>('window.requests')).slice(count), [
-            'middle',
-            direction === 'older' ? 'oldest' : 'newest',
-          ]);
-          for (const label of ['OLDEST', 'MIDDLE', 'NEWEST'])
-            assert.ok(await isLoaded(page, label + '11'), `${label} is retained`);
-          // A held reversal now traverses retained rows; neither edge should reread them.
-          const requests = await page.evaluate('window.requests');
-          await page.mouse.move(
-            geometry.x,
-            direction === 'older' ? geometry.bottom + 15 : geometry.top - 15,
-            { steps: 12 },
-          );
-          await page.evaluate('window.settle(48)');
-          assert.deepEqual(await page.evaluate('window.requests'), requests);
-        } finally {
-          await page.mouse.up();
-        }
-        assert.deepEqual(errors, []);
-      },
-    );
+        await waitLoaded(page, 'OLDEST11');
+        await page.evaluate('window.settle(48)');
+        assert.deepEqual((await page.evaluate<string[]>('window.requests')).slice(count), [
+          'middle',
+          'oldest',
+        ]);
+        for (const label of ['OLDEST', 'MIDDLE', 'NEWEST'])
+          assert.ok(await isLoaded(page, label + '11'), `${label} is retained`);
+        // A held reversal now traverses retained rows; neither edge should reread them.
+        const requests = await page.evaluate('window.requests');
+        await page.mouse.move(geometry.x, geometry.bottom + 15, { steps: 12 });
+        await page.evaluate('window.settle(48)');
+        assert.deepEqual(await page.evaluate('window.requests'), requests);
+      } finally {
+        await page.mouse.up();
+      }
+      assert.deepEqual(errors, []);
+    },
+  );
 
 historyTest(
   'a held scrollbar the browser pulls back to the top right after a restore keeps reading older',
@@ -103,7 +88,7 @@ historyTest(
     page.setDefaultTimeout(5000);
     // A tall newest page: the jump to its top lands far from the rows the reader had mounted.
     await page.evaluate(
-      `window.extraItems=Array.from({length:200},(_,i)=>({id:'bulk'+i,type:'assistant',historyBoundary:{entryId:'found',sourceRevision:'s'},text:'Bulk '+i+'\\n\\n'+('Varying paragraph.\\n\\n').repeat(4)}))`,
+      `window.extraItems=Array.from({length:200},(_,i)=>({id:'bulk'+i,type:'assistant',text:'Bulk '+i+'\\n\\n'+('Varying paragraph.\\n\\n').repeat(4)}))`,
     );
     await page.evaluate('window.locate("newest")');
     await waitLoaded(page, 'NEWEST11');
@@ -138,33 +123,34 @@ for (const phase of ['stable', 'restoring'] as const)
     `holding a scrollbar during ${phase} does not turn programmatic search scrolling into paging`,
     async (t) => {
       const { page, errors } = await openHistoryFixture(t, true);
-      await startUnread(page, 'newer');
+      await startUnread(page, 'older');
       await page.keyboard.press('Control+f');
       const search = page.getByTestId('transcript-search-bar');
       await search.getByRole('searchbox').fill('no current-page match');
       await search.getByText('0/0').waitFor();
       const scroller = page.getByTestId('conversation-scroll-container');
       await scroller.evaluate((element) => {
-        element.scrollTop = 100;
+        element.scrollTop = element.scrollHeight;
       });
       await page.evaluate('window.settle(48)');
       await sendHistoryPointer(page, 'pointerdown');
       if (phase === 'restoring') {
         await scroller.evaluate((element) => {
-          element.scrollTop = element.scrollHeight;
+          element.scrollTop = 0;
         });
-        await page.getByText('MIDDLE 0', { exact: true }).waitFor();
+        await waitLoaded(page, 'MIDDLE11');
         await page.evaluate('window.settle(8)');
       }
       const requests = await page.evaluate('window.requests');
-      await search.getByRole('searchbox').fill(phase === 'restoring' ? 'MIDDLE 11' : 'OLDEST 11');
+      // Each hit is the top loaded row, at the edge a held thumb would page.
+      await search.getByRole('searchbox').fill(phase === 'restoring' ? 'MIDDLE 0' : 'NEWEST 0');
       await search.getByText('1/1').waitFor();
       await page.evaluate('window.settle(48)');
       assert.deepEqual(await page.evaluate('window.requests'), requests);
       await sendHistoryPointer(page, 'pointercancel');
       await sendHistoryPointer(page, 'pointermove');
       await scroller.evaluate((element) => {
-        element.scrollTop = element.scrollHeight;
+        element.scrollTop = 0;
       });
       await page.evaluate('window.settle()');
       assert.deepEqual(
@@ -259,7 +245,8 @@ historyTest(
       content: '[data-testid="conversation-scroll-container"]::-webkit-scrollbar{width:12px}',
     });
     await page.evaluate('window.middle()');
-    await page.getByText('MIDDLE 11', { exact: true }).waitFor();
+    // The rows below the located page fill their gap first.
+    await waitLoaded(page, 'NEWEST11');
     await page.evaluate('window.settle(48)');
     const scroller = page.getByTestId('conversation-scroll-container');
     await scroller.evaluate((element) => {
@@ -282,7 +269,12 @@ historyTest(
         element.scrollTop = 0;
       });
       await page.getByText('OLDEST 11', { exact: true }).waitFor();
-      assert.deepEqual(await page.evaluate('window.requests'), ['newest', 'middle', 'oldest']);
+      assert.deepEqual(await page.evaluate('window.requests'), [
+        'newest',
+        'middle',
+        'newest',
+        'oldest',
+      ]);
     } finally {
       await sendHistoryPointer(page, 'pointerup');
     }
@@ -291,25 +283,22 @@ historyTest(
 );
 
 historyTest(
-  'appending a newer page from a located window keeps the visible row at the bottom edge',
+  'filling the gap below a located page keeps the visible row at the bottom edge',
   async (t) => {
     const { page, errors } = await openHistoryFixture(t);
-    await page.evaluate('window.middle()');
+    // Hold the gap read so the reader reaches the bottom edge before the rows land.
+    await page.evaluate('window.hold=true;window.middle()');
     const scroller = page.getByTestId('conversation-scroll-container');
     await page.getByText('MIDDLE 11', { exact: true }).waitFor();
     await page.evaluate('window.settle(48)');
-    assert.equal(await page.getByTestId('conversation-history-boundary').count(), 1);
+    assert.equal(await page.getByTestId('transcript-gap').count(), 1);
     await scroller.evaluate((element) => {
       element.scrollTop = element.scrollHeight;
     });
+    await page.waitForFunction('window.requests.at(-1)==="newest"');
     await page.evaluate('window.settle()');
     const row = page.locator('[data-source-item="MIDDLE11"]');
     const before = await row.evaluate((element) => element.getBoundingClientRect().top);
-    await page.evaluate('window.hold=true');
-    await scroller.hover();
-    await page.mouse.wheel(0, 120);
-    await page.waitForFunction('window.requests.at(-1)==="newest"');
-    await page.evaluate('window.settle(4)');
     await page.evaluate('window.release()');
     await waitLoaded(page, 'NEWEST11');
     await page.evaluate('window.settle(48)');
@@ -322,7 +311,7 @@ historyTest(
 historyTest('find counts collapsed thinking and opens it on jump', async (t) => {
   const { page, errors } = await openHistoryFixture(t);
   await page.evaluate(
-    `window.extraItems=[{id:'pondered',type:'thinking',text:'Pondered the hidden route',historyBoundary:{entryId:'found',sourceRevision:'s'}}];window.start()`,
+    `window.extraItems=[{id:'pondered',type:'thinking',text:'Pondered the hidden route'}];window.start()`,
   );
   const stream = page.getByTestId('conversation-stream');
   await waitLoaded(page, 'OLDEST11');

@@ -1,7 +1,10 @@
-import type { SessionEvent, SkillMeta } from '@kodax-space/space-ipc-schema';
+import type { SkillMeta } from '@kodax-space/space-ipc-schema';
+import { toolCallInput, type ProductToolCall } from '../session/productTools.js';
 
 const SKILL_REFERENCE = /\/(?:skill:)?([a-z0-9][a-z0-9._:-]{0,63})(?=$|\s|["'，。；、])/giu;
 const EMPTY_SKILLS: readonly SkillMeta[] = [];
+/** The tools that run a Skill by name. */
+export const PARTNER_SKILL_TOOLS: ReadonlySet<string> = new Set(['skill', 'skill.invoke']);
 
 export interface PartnerTaskSkillCatalog {
   readonly scopeKey: string;
@@ -30,7 +33,7 @@ function addInstalledSkill(result: string[], installed: ReadonlySet<string>, val
 export function collectPartnerTaskSkillNames(input: {
   readonly skills: readonly SkillMeta[];
   readonly messageTexts: readonly string[];
-  readonly events: readonly SessionEvent[];
+  readonly toolCalls: readonly ProductToolCall[];
   readonly expertSkillName?: string;
 }): readonly string[] {
   const installed = new Set(input.skills.map((skill) => skill.name));
@@ -43,10 +46,10 @@ export function collectPartnerTaskSkillNames(input: {
     }
   }
 
-  for (const event of input.events) {
-    if (event.kind !== 'tool_start' || !['skill', 'skill.invoke'].includes(event.toolName))
-      continue;
-    addInstalledSkill(result, installed, event.input?.name ?? event.input?.skillName);
+  for (const call of input.toolCalls) {
+    if (!PARTNER_SKILL_TOOLS.has(call.name)) continue;
+    const toolInput = toolCallInput(call);
+    addInstalledSkill(result, installed, toolInput.name ?? toolInput.skillName);
   }
   return result;
 }

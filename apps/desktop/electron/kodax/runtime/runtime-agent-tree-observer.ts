@@ -1,20 +1,24 @@
-import type { AgentEvent, AgentTreeSnapshot } from '@kodax-ai/kodax/agent';
 import type { AgentActorTreeSnapshotT } from '@kodax-space/space-ipc-schema';
 
-import { projectRuntimeActorTreeSnapshot } from './runtime-agent-projection.js';
+import {
+  projectRuntimeActorTreeSnapshot,
+  type HostActorEvent,
+  type HostActorTree,
+} from './runtime-agent-projection.js';
 
 const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
 const DEFAULT_RETRY_BASE_MS = 250;
 const DEFAULT_RETRY_MAX_MS = 5_000;
+const MAX_DRAIN_EVENTS_PER_REFRESH = 64;
 
 export interface RuntimeAgentTelemetrySource {
-  tree(sessionId: string): Promise<AgentTreeSnapshot>;
-  events(sessionId: string, afterSequence?: number): Promise<readonly AgentEvent[]>;
+  tree(sessionId: string): Promise<HostActorTree>;
   wait(
     sessionId: string,
     afterSequence?: number,
     timeoutMs?: number,
-  ): Promise<AgentEvent | undefined>;
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<HostActorEvent | undefined>;
 }
 
 export interface RuntimeAgentTreeObserverOptions {
@@ -31,12 +35,13 @@ export interface RuntimeAgentTreeObserverOptions {
 }
 
 /**
- * Observes the Runtime-owned Actor tree without coupling it to session.event.
+ * Observes the Host-owned Actor tree over v2 `actor.tree` + `actor.wait`.
  *
- * Agent events have their own sequence cursor, separate from Runtime session
- * observation cursors. Each wake drains the bounded replay and then reads one
- * authoritative tree snapshot, so bursts coalesce without losing lifecycle
- * transitions. A failed refresh never advances the cursor.
+ * Agent events have their own sequence cursor, separate from Session view
+ * epochs. Each wake drains already-queued events via non-blocking `actor.wait`
+ * (`timeoutMs: 0`) and then reads one authoritative `actor.tree` snapshot, so
+ * bursts coalesce without losing lifecycle transitions. A failed refresh never
+ * advances the cursor.
  */
 export class RuntimeAgentTreeObserver {
   private readonly runtimeId: string;
@@ -51,6 +56,7 @@ export class RuntimeAgentTreeObserver {
   private readonly retryBaseMs: number;
   private readonly retryMaxMs: number;
   private readonly sleep: (delayMs: number) => Promise<void>;
+  private readonly abortController = new AbortController();
   private started = false;
   private stopped = false;
   private eventCursor = 0;
@@ -101,13 +107,26 @@ export class RuntimeAgentTreeObserver {
 
   stop(): void {
     this.stopped = true;
+    this.abortController.abort();
+  }
+
+  private async drainQueuedEvents(initialCursor: number): Promise<number> {
+    let nextCursor = initialCursor;
+    for (let step = 0; step < MAX_DRAIN_EVENTS_PER_REFRESH; step += 1) {
+      if (this.stopped) return nextCursor;
+      const event = await this.source.wait(this.sessionId, nextCursor, 0, {
+        signal: this.abortController.signal,
+      });
+      if (!event || event.sequence <= nextCursor) break;
+      nextCursor = event.sequence;
+    }
+    return nextCursor;
   }
 
   private async refresh(minimumCursor: number): Promise<AgentActorTreeSnapshotT | undefined> {
     if (this.stopped) return this.snapshotValue;
-    const events = await this.source.events(this.sessionId, this.eventCursor);
-    let nextCursor = Math.max(this.eventCursor, minimumCursor);
-    for (const event of events) nextCursor = Math.max(nextCursor, event.sequence);
+    const nextCursor = await this.drainQueuedEvents(Math.max(this.eventCursor, minimumCursor));
+    if (this.stopped) return this.snapshotValue;
     const tree = await this.source.tree(this.sessionId);
     if (this.stopped) return this.snapshotValue;
     const snapshot = projectRuntimeActorTreeSnapshot(
@@ -133,7 +152,9 @@ export class RuntimeAgentTreeObserver {
           consecutiveFailures = 0;
           continue;
         }
-        const event = await this.source.wait(this.sessionId, this.eventCursor, this.waitTimeoutMs);
+        const event = await this.source.wait(this.sessionId, this.eventCursor, this.waitTimeoutMs, {
+          signal: this.abortController.signal,
+        });
         if (this.stopped) return;
         // Direct-child terminal events can become hidden from root replay after
         // the parent acknowledges them. Reconcile the authoritative tree on a

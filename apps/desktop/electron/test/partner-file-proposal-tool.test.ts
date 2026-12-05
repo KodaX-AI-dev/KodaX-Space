@@ -4,20 +4,9 @@ import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { PushPayload } from '@kodax-space/space-ipc-schema';
-import {
-  CREATE_FILE_PROPOSAL_TOOL,
-  UPDATE_FILE_PROPOSAL_TOOL,
-  _resetPartnerFileProposalToolRegistrationForTesting,
-  ensurePartnerFileProposalToolsRegistered,
-  makeFileProposalHandler,
-} from '../kodax/partner-file-proposal-tool.js';
+import { makeFileProposalHandler } from '../kodax/partner-file-proposal-tool.js';
 import { PartnerFileProposalStore } from '../kodax/partner-file-proposal-store.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-} from '../kodax/partner-tools.js';
 
 function harness() {
   const dir = mkdtempSync(join(tmpdir(), 'partner-file-proposal-tool-'));
@@ -77,27 +66,4 @@ test('file proposal tools refuse non-Partner contexts', async () => {
     store.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('ensurePartnerFileProposalToolsRegistered registers tools and Partner policy once', () => {
-  _resetPartnerFileProposalToolRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  const names: string[] = [];
-  const sdk = {
-    registerTool: (def: { name?: string }) => {
-      names.push(String(def.name));
-      return () => {};
-    },
-  };
-  ensurePartnerFileProposalToolsRegistered(sdk);
-  ensurePartnerFileProposalToolsRegistered(sdk);
-  assert.deepEqual(names, ['create_file_proposal', 'update_file_proposal']);
-  assert.equal(getPartnerSpaceToolPolicy('create_file_proposal')?.scope, 'workspace-file-proposal');
-  assert.equal(
-    isPartnerToolAllowed('create_file_proposal', 'subagent', { sideEffect: 'mutates-state' }),
-    true,
-  );
-  assert.equal(CREATE_FILE_PROPOSAL_TOOL.sideEffect, 'mutates-state');
-  assert.equal(UPDATE_FILE_PROPOSAL_TOOL.sideEffect, 'mutates-state');
-  _clearPartnerSpaceToolPoliciesForTesting();
 });

@@ -2,14 +2,9 @@ import { test, expect, type Locator, type Page } from '@playwright/test';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
-
-interface SessionListEnvelope {
-  ok: boolean;
-  data?: { sessions?: Array<{ sessionId: string }> };
-  error?: { message?: string };
-}
+import { useContractProvider } from './sdk-contract-fixture.js';
+import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
 
 interface RectSnapshot {
   x: number;
@@ -33,15 +28,15 @@ interface ExpandedReceiptLayout {
   rowScrollWidth: number;
   tool: RectSnapshot;
   toolHeader: RectSnapshot;
-  thinking: RectSnapshot;
   toolCardCount: number;
 }
 
-function receiptPairRow(page: Page) {
+const TOOL_ROW = '[data-testid="process-receipt-tool_cluster"]';
+
+function receiptRow(page: Page) {
   return page
     .locator('[data-testid="process-receipt-row"]')
-    .filter({ has: page.locator('[data-testid="process-receipt-tool_cluster"]') })
-    .filter({ has: page.locator('[data-testid="process-receipt-thinking"]') })
+    .filter({ has: page.locator(TOOL_ROW) })
     .last();
 }
 
@@ -52,48 +47,15 @@ async function createProject(testId: string): Promise<string> {
   return projectDir;
 }
 
-async function createSession(space: SpaceInstance, prompt: string): Promise<string> {
+/** Send one prompt through the real Host and wait until its Run settles on `reply`. */
+async function runTurn(space: SpaceInstance, prompt: string, reply: string): Promise<void> {
   const textarea = space.page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
-
   const stream = space.page.getByTestId('conversation-stream');
-  await expect(stream.getByTestId('user-message-bubble').filter({ hasText: prompt })).toBeVisible({
-    timeout: 10_000,
-  });
-  await expect(stream.getByText(/Ran 1 command/).first()).toBeVisible({ timeout: 20_000 });
-  await space.page.waitForTimeout(300);
-
-  const readSessionId = () =>
-    space.page.evaluate(async () => {
-      const bridge = (
-        window as unknown as {
-          kodaxSpace: {
-            invoke: (name: string, input: unknown) => Promise<SessionListEnvelope>;
-          };
-        }
-      ).kodaxSpace;
-      const result = await bridge.invoke('session.list', { surface: 'code' });
-      if (!result.ok) return null;
-      return result.data?.sessions?.[0]?.sessionId ?? null;
-    });
-
-  await expect.poll(readSessionId, { timeout: 20_000 }).not.toBeNull();
-  const sessionId = await readSessionId();
-  if (!sessionId) throw new Error('Session was not created');
-  return sessionId;
-}
-
-async function emitSessionEvents(
-  space: SpaceInstance,
-  events: readonly SessionEvent[],
-): Promise<void> {
-  await space.app.evaluate(({ BrowserWindow }, payloads) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (!win) throw new Error('No BrowserWindow available');
-    for (const payload of payloads) win.webContents.send('session.event', payload);
-  }, events);
+  await expect(stream.getByText(reply).first()).toBeVisible({ timeout: 30_000 });
+  await waitSdkIdle(space, await currentSdkSession(space));
 }
 
 function fillerParagraphs(label: string, count: number): string {
@@ -103,127 +65,69 @@ function fillerParagraphs(label: string, count: number): string {
   }).join('\n\n');
 }
 
-function seededTranscriptEvents(sessionId: string): SessionEvent[] {
-  const before = fillerParagraphs('Receipt layout filler before', 28);
-  const after = fillerParagraphs('Receipt layout filler after', 24);
+const RECEIPT_PROMPT = 'seed conversation receipt layout audit';
+const RECEIPT_REPLY = 'Receipt layout filler after 1.';
+
+/** Three commands, then a thinking reply; the Normal view folds that thinking into the group. */
+function receiptPlan() {
   const thinking =
     'Preserve the compact receipt row while keeping thinking token count readable. '.repeat(8);
-
-  const toolEvents: SessionEvent[] = [];
-  for (let index = 1; index <= 3; index++) {
-    const toolId = `receipt-tool-${index}`;
-    toolEvents.push(
-      {
-        kind: 'tool_start',
-        sessionId,
-        toolId,
-        toolName: 'bash',
-        input: { command: `inspect receipt layout ${index}` },
-      },
-      {
-        kind: 'tool_result',
-        sessionId,
-        toolId,
-        toolName: 'bash',
-        content: `completed receipt layout inspection ${index}`,
-      },
-    );
-  }
-
-  return [
-    { kind: 'text_delta', sessionId, text: before },
-    ...toolEvents,
-    { kind: 'thinking_delta', sessionId, text: thinking },
-    { kind: 'text_delta', sessionId, text: `\n\n${after}` },
-    { kind: 'session_complete', sessionId },
-  ];
+  return {
+    [RECEIPT_PROMPT]: [
+      ...[1, 2, 3].map((index) => ({
+        name: 'bash',
+        input: { command: `echo inspect receipt layout ${index}` },
+      })),
+      { thinking, text: fillerParagraphs('Receipt layout filler after', 40) },
+    ],
+  };
 }
 
-async function getReceiptLayout(page: Page): Promise<{
-  row: RectSnapshot;
-  tool: RectSnapshot;
-  thinking: RectSnapshot;
-}> {
-  return receiptPairRow(page).evaluate((row) => {
-    const rectFor = (element: Element): RectSnapshot => {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-        right: rect.right,
-        bottom: rect.bottom,
-      };
-    };
-    const tool = row.querySelector('[data-testid="process-receipt-tool_cluster"]');
-    const thinking = row.querySelector('[data-testid="process-receipt-thinking"]');
-    if (!tool || !thinking) throw new Error('Expected tool and thinking receipts in one row');
-    return {
-      row: rectFor(row),
-      tool: rectFor(tool),
-      thinking: rectFor(thinking),
-    };
+async function getReceiptLayout(page: Page): Promise<{ row: RectSnapshot; tool: RectSnapshot }> {
+  const row = await receiptRow(page).evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
   });
+  const tool = await receiptRow(page)
+    .locator(TOOL_ROW)
+    .evaluate((element) => {
+      const rect = element.getBoundingClientRect();
+      return { x: rect.x, y: rect.y, width: rect.width, height: rect.height };
+    });
+  return {
+    row: { ...row, right: row.x + row.width, bottom: row.y + row.height },
+    tool: { ...tool, right: tool.x + tool.width, bottom: tool.y + tool.height },
+  };
 }
 
 async function getExpandedReceiptLayout(page: Page): Promise<ExpandedReceiptLayout> {
-  return receiptPairRow(page).evaluate((row) => {
-    const rectFor = (element: Element): RectSnapshot => {
-      const rect = element.getBoundingClientRect();
-      return {
-        x: rect.x,
-        y: rect.y,
-        width: rect.width,
-        height: rect.height,
-        right: rect.right,
-        bottom: rect.bottom,
-      };
-    };
-    const tool = row.querySelector('[data-testid="process-receipt-tool_cluster"]');
-    const toolHeader = tool?.querySelector('button[aria-expanded="true"]');
-    const thinking = row.querySelector('[data-testid="process-receipt-thinking"]');
-    if (
-      !(row instanceof HTMLElement) ||
-      !(tool instanceof HTMLElement) ||
-      !(toolHeader instanceof HTMLElement) ||
-      !(thinking instanceof HTMLElement)
-    ) {
-      throw new Error('Expected an expanded tool receipt followed by a thinking receipt');
-    }
-    return {
-      rowClientWidth: row.clientWidth,
-      rowScrollWidth: row.scrollWidth,
-      tool: rectFor(tool),
-      toolHeader: rectFor(toolHeader),
-      thinking: rectFor(thinking),
-      toolCardCount: tool.querySelectorAll('[data-testid="tool-call-card"]').length,
-    };
-  });
+  const row = receiptRow(page);
+  const tool = row.locator(TOOL_ROW);
+  const header = tool.locator('button[aria-expanded="true"]').first();
+  const [widths, toolRect, headerRect, toolCardCount] = await Promise.all([
+    row.evaluate((element) => ({
+      rowClientWidth: element.clientWidth,
+      rowScrollWidth: element.scrollWidth,
+    })),
+    tool.evaluate((element) => element.getBoundingClientRect().toJSON() as DOMRect),
+    header.evaluate((element) => element.getBoundingClientRect().toJSON() as DOMRect),
+    tool.getByTestId('tool-call-card').count(),
+  ]);
+  return { ...widths, tool: toolRect, toolHeader: headerRect, toolCardCount };
 }
 
-async function getHoveredThinkingClipEvidence(page: Page): Promise<{
+async function getHoveredReceiptClipEvidence(page: Page): Promise<{
   rowOverflowY: string;
   hoverTranslateY: number;
   topEdgeHitTestsToButton: boolean;
 }> {
-  await receiptPairRow(page).locator('[data-testid="process-receipt-thinking"] button').hover();
+  const chip = receiptRow(page).locator(`${TOOL_ROW} button`).first();
+  await chip.hover();
   await page.waitForTimeout(180);
 
-  return page.evaluate(() => {
-    const rows = Array.from(document.querySelectorAll('[data-testid="process-receipt-row"]'));
-    const row = rows
-      .reverse()
-      .find(
-        (candidate) =>
-          candidate.querySelector('[data-testid="process-receipt-tool_cluster"]') &&
-          candidate.querySelector('[data-testid="process-receipt-thinking"]'),
-      );
-    const button = row?.querySelector('[data-testid="process-receipt-thinking"] button');
-    if (!(row instanceof HTMLElement) || !(button instanceof HTMLElement)) {
-      throw new Error('Missing hovered receipt row or thinking button');
-    }
-
+  return chip.evaluate((button) => {
+    const row = button.closest('[data-testid="process-receipt-row"]');
+    if (!(row instanceof HTMLElement)) throw new Error('Missing hovered receipt row');
     const buttonRect = button.getBoundingClientRect();
     const transform = getComputedStyle(button).transform;
     const matrix = transform === 'none' ? null : new DOMMatrixReadOnly(transform);
@@ -231,7 +135,6 @@ async function getHoveredThinkingClipEvidence(page: Page): Promise<{
       buttonRect.left + Math.min(12, buttonRect.width / 2),
       buttonRect.top + 1,
     );
-
     return {
       rowOverflowY: getComputedStyle(row).overflowY,
       hoverTranslateY: matrix?.m42 ?? 0,
@@ -241,19 +144,9 @@ async function getHoveredThinkingClipEvidence(page: Page): Promise<{
 }
 
 async function getScrollSnapshot(page: Page): Promise<ScrollSnapshot> {
-  return page.evaluate(() => {
+  return receiptRow(page).evaluate((row) => {
     const scroller = document.querySelector('[data-testid="conversation-scroll-container"]');
-    const receipts = Array.from(document.querySelectorAll('[data-testid="process-receipt-row"]'));
-    const row = receipts
-      .reverse()
-      .find(
-        (candidate) =>
-          candidate.querySelector('[data-testid="process-receipt-tool_cluster"]') &&
-          candidate.querySelector('[data-testid="process-receipt-thinking"]'),
-      );
-    if (!(scroller instanceof HTMLElement) || !(row instanceof HTMLElement)) {
-      throw new Error('Missing conversation scroller or receipt row');
-    }
+    if (!(scroller instanceof HTMLElement)) throw new Error('Missing conversation scroller');
     const scrollerRect = scroller.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
     return {
@@ -281,25 +174,13 @@ async function scrollUpUntilMounted(page: Page, row: Locator): Promise<void> {
 }
 
 async function centerLastReceipt(page: Page): Promise<void> {
-  await page.evaluate(() => {
+  await receiptRow(page).evaluate((row) => {
     const scroller = document.querySelector('[data-testid="conversation-scroll-container"]');
-    const rows = Array.from(document.querySelectorAll('[data-testid="process-receipt-row"]'));
-    const row = rows
-      .reverse()
-      .find(
-        (candidate) =>
-          candidate.querySelector('[data-testid="process-receipt-tool_cluster"]') &&
-          candidate.querySelector('[data-testid="process-receipt-thinking"]'),
-      );
-    if (!(scroller instanceof HTMLElement) || !(row instanceof HTMLElement)) {
-      throw new Error('Missing conversation scroller or receipt pair row');
-    }
-
+    if (!(scroller instanceof HTMLElement)) throw new Error('Missing conversation scroller');
     const scrollerRect = scroller.getBoundingClientRect();
     const rowRect = row.getBoundingClientRect();
     const rowTop = rowRect.top - scrollerRect.top + scroller.scrollTop;
-    const targetTop = Math.max(0, rowTop - scroller.clientHeight * 0.42);
-    scroller.scrollTop = targetTop;
+    scroller.scrollTop = Math.max(0, rowTop - scroller.clientHeight * 0.42);
     scroller.dispatchEvent(
       new WheelEvent('wheel', { deltaY: -24, bubbles: true, cancelable: true }),
     );
@@ -308,62 +189,37 @@ async function centerLastReceipt(page: Page): Promise<void> {
   await page.waitForTimeout(240);
 }
 
+// v2 Product view keeps a reply's thinking as its own item after the tools, and the Normal view
+// folds it into the settled tool group ("Thinking" tag), so no thinking chip sits beside it.
 test('conversation receipt strip stays top-anchored on expand and preserves scroll through sidebar resizing', async () => {
-  test.skip(
-    !!process.env.CI && process.platform === 'win32',
-    'mock assistant turn can stall on Windows CI; keep local and Linux coverage',
-  );
-
+  test.setTimeout(60_000);
   const testId = `conversation-receipts-scroll-${Date.now()}`;
   const projectDir = await createProject(testId);
   const space = await launchSpace(testId);
+  const provider = await useContractProvider(space, receiptPlan());
 
   try {
     const { page } = space;
     await page.setViewportSize({ width: 1600, height: 900 });
     await space.seedProject(projectDir);
 
-    const sessionId = await createSession(space, 'seed conversation receipt layout audit');
-    await emitSessionEvents(space, [
-      {
-        kind: 'todo_update',
-        sessionId,
-        items: [
-          {
-            id: 'receipt-plan-1',
-            content: 'Keep right sidebar open for resize checks',
-            status: 'pending',
-          },
-        ],
-      },
-      ...seededTranscriptEvents(sessionId),
-    ]);
+    await runTurn(space, RECEIPT_PROMPT, RECEIPT_REPLY);
 
     if ((await page.getByTestId('right-sidebar').count()) === 0) {
       await page.getByLabel('Show right sidebar').click();
     }
     await expect(page.getByTestId('right-sidebar')).toBeVisible({ timeout: 8_000 });
-    await scrollUpUntilMounted(page, receiptPairRow(page));
-    await expect(receiptPairRow(page)).toBeVisible({ timeout: 8_000 });
+    await scrollUpUntilMounted(page, receiptRow(page));
+    await expect(receiptRow(page)).toBeVisible({ timeout: 8_000 });
 
     await centerLastReceipt(page);
+    const toolReceipt = receiptRow(page).getByTestId('process-receipt-tool_cluster');
+    await expect(toolReceipt).toContainText('Thinking');
     const layout = await getReceiptLayout(page);
-    const chipGap = layout.thinking.x - layout.tool.right;
-    expect(
-      Math.abs(layout.thinking.y - layout.tool.y),
-      'receipt chips should share a line',
-    ).toBeLessThan(6);
-    expect(
-      Math.abs(layout.thinking.height - layout.tool.height),
-      'collapsed command and thinking receipt chips should share one height',
-    ).toBeLessThanOrEqual(1);
-    expect(chipGap, 'receipt chips should be visually adjacent').toBeGreaterThanOrEqual(0);
-    expect(chipGap, 'receipt chips should not be pushed across the row').toBeLessThanOrEqual(12);
     expect(layout.tool.width, 'tool chip should size to content, not fill the row').toBeLessThan(
       layout.row.width * 0.65,
     );
 
-    const toolReceipt = receiptPairRow(page).getByTestId('process-receipt-tool_cluster');
     await toolReceipt.getByRole('button').first().click();
     await expect(toolReceipt.getByTestId('tool-call-card')).toHaveCount(3);
 
@@ -371,33 +227,17 @@ test('conversation receipt strip stays top-anchored on expand and preserves scro
     expect(expandedLayout.toolCardCount).toBe(3);
     expect(
       expandedLayout.tool.height,
-      'expanded tool group should be tall enough to exercise sibling alignment',
+      'expanded tool group should be tall enough to hold its tool cards',
     ).toBeGreaterThan(expandedLayout.toolHeader.height * 3);
     expect(
-      Math.abs(expandedLayout.thinking.y - expandedLayout.toolHeader.y),
-      'thinking receipt should stay anchored to the tool summary line',
+      Math.abs(expandedLayout.tool.y - expandedLayout.toolHeader.y),
+      'the expanded group should stay top-anchored at its summary line',
     ).toBeLessThan(6);
 
     await page.setViewportSize({ width: 900, height: 900 });
     await page.waitForTimeout(320);
     await centerLastReceipt(page);
     const narrowLayout = await getExpandedReceiptLayout(page);
-    const isTopAligned = Math.abs(narrowLayout.thinking.y - narrowLayout.toolHeader.y) < 6;
-    const followsExpandedTools = narrowLayout.thinking.y >= narrowLayout.tool.bottom - 2;
-    const horizontalOverlap =
-      Math.min(narrowLayout.tool.right, narrowLayout.thinking.right) -
-      Math.max(narrowLayout.tool.x, narrowLayout.thinking.x);
-    const verticalOverlap =
-      Math.min(narrowLayout.tool.bottom, narrowLayout.thinking.bottom) -
-      Math.max(narrowLayout.tool.y, narrowLayout.thinking.y);
-    expect(
-      isTopAligned || followsExpandedTools,
-      'narrow layout should keep thinking at the summary line or wrap it after the expanded tools',
-    ).toBe(true);
-    expect(
-      horizontalOverlap > 1 && verticalOverlap > 1,
-      'responsive receipt items should not overlap',
-    ).toBe(false);
     expect(
       narrowLayout.rowScrollWidth,
       'responsive receipt row should not create horizontal overflow',
@@ -409,7 +249,7 @@ test('conversation receipt strip stays top-anchored on expand and preserves scro
     await page.waitForTimeout(320);
     await centerLastReceipt(page);
 
-    const hoverEvidence = await getHoveredThinkingClipEvidence(page);
+    const hoverEvidence = await getHoveredReceiptClipEvidence(page);
     expect(hoverEvidence.rowOverflowY, 'hovered receipt edge should not be clipped by row').toBe(
       'visible',
     );
@@ -455,57 +295,44 @@ test('conversation receipt strip stays top-anchored on expand and preserves scro
       )
       .toBeLessThan(8);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
 });
 
-async function streamScrollbackFixture(space: SpaceInstance, sessionId: string): Promise<void> {
-  const events: SessionEvent[] = [{ kind: 'session_start', sessionId, provider: 'mock' }];
-  for (let index = 0; index < 30; index++) {
-    if (index % 5 === 0) {
-      events.push({
-        kind: 'mid_turn_user_prompt',
-        sessionId,
-        content: `Question ${index}`,
-        entryId: `scrollback-user-${index}`,
-      });
-    }
-    events.push(
-      {
-        kind: 'text_delta',
-        sessionId,
-        text:
-          `Scrollback block ${index}\n\n` +
-          '这是一段用于验证窗口宽度改变后历史内容滚动位置的确定性文本。'.repeat(3 + (index % 4)),
-      },
-      {
-        kind: 'tool_start',
-        sessionId,
-        toolId: `scrollback-${index}`,
-        toolName: 'bash',
-        input: { command: 'fixture' },
-      },
-      {
-        kind: 'tool_result',
-        sessionId,
-        toolId: `scrollback-${index}`,
-        toolName: 'bash',
-        content: 'fixture complete',
-      },
+const SCROLLBACK_TURNS = 6;
+const HELD_PROMPT = 'keep this Run active while scrolling back';
+
+function scrollbackReply(turn: number): string {
+  const blocks = Array.from({ length: 5 }, (_, offset) => {
+    const index = turn * 5 + offset;
+    return (
+      `Scrollback block ${index}\n\n` +
+      '这是一段用于验证窗口宽度改变后历史内容滚动位置的确定性文本。'.repeat(3 + (index % 4))
     );
-  }
-  events.push({ kind: 'text_delta', sessionId, text: fillerParagraphs('Scrollback live tail', 8) });
-  // Incremental creation exercises remembered row sizes; bulk restoration conceals this bug.
-  for (const event of events) {
-    await emitSessionEvents(space, [event]);
-    await space.page.evaluate(
-      () =>
-        new Promise<void>((resolve) => {
-          requestAnimationFrame(() => requestAnimationFrame(() => resolve()));
-        }),
-    );
-  }
+  });
+  const tail = turn === SCROLLBACK_TURNS - 1 ? [fillerParagraphs('Scrollback live tail', 8)] : [];
+  return [...blocks, ...tail].join('\n\n');
+}
+
+/** Each turn runs two commands, then replies with five text blocks of varied height. */
+function scrollbackPlan() {
+  return Object.fromEntries(
+    Array.from({ length: SCROLLBACK_TURNS }, (_, turn) => [
+      `Question ${turn * 5}`,
+      [
+        ...[1, 2].map(() => ({ name: 'bash', input: { command: 'echo fixture complete' } })),
+        { text: scrollbackReply(turn) },
+      ],
+    ]).concat([[HELD_PROMPT, [{ text: 'Held reply.', delayMs: 120_000 }]]]),
+  );
+}
+
+/** Turns arrive one at a time, which exercises remembered row sizes; bulk restore conceals this. */
+async function streamScrollbackTurns(space: SpaceInstance): Promise<void> {
+  for (let turn = 0; turn < SCROLLBACK_TURNS; turn++)
+    await runTurn(space, `Question ${turn * 5}`, `Scrollback block ${turn * 5}`);
 }
 
 async function expectStableReadingWhileScrollingBack(page: Page): Promise<void> {
@@ -554,10 +381,11 @@ for (const scenario of [
   { label: 'active', completed: false, quality: 'balanced' },
 ] as const) {
   test(`scrollback stays stable after resizing a ${scenario.label} streamed conversation`, async () => {
-    test.setTimeout(90_000);
+    test.setTimeout(120_000);
     const testId = `conversation-scrollback-${scenario.label}-${Date.now()}`;
     const projectDir = await createProject(testId);
     const space = await launchSpace(testId);
+    const provider = await useContractProvider(space, scrollbackPlan());
     try {
       const { page } = space;
       await page.setViewportSize({ width: 1080, height: 900 });
@@ -566,10 +394,16 @@ for (const scenario of [
         scenario.quality,
       );
       await space.seedProject(projectDir);
-      const sessionId = await createSession(space, 'seed long scrollback audit');
-      await streamScrollbackFixture(space, sessionId);
-      if (scenario.completed)
-        await emitSessionEvents(space, [{ kind: 'session_complete', sessionId }]);
+      await streamScrollbackTurns(space);
+      // The active scenario keeps a Run in flight: its model reply is held by the fixture.
+      if (!scenario.completed) {
+        const composer = page.getByTestId('composer-input');
+        await composer.fill(HELD_PROMPT);
+        await composer.press('Enter');
+        await expect
+          .poll(() => provider.requests.some((request) => request.prompt === HELD_PROMPT))
+          .toBe(true);
+      }
       await page.waitForTimeout(600);
       await page.setViewportSize({ width: 1600, height: 900 });
       await page.waitForTimeout(600);
@@ -578,47 +412,57 @@ for (const scenario of [
       await page.waitForTimeout(800);
       await expectStableReadingWhileScrollingBack(page);
     } finally {
+      await provider.close();
       await space.close();
       await fs.rm(projectDir, { recursive: true, force: true });
     }
   });
 }
 
-function wideClusterEvents(sessionId: string): SessionEvent[] {
+const WIDTH_PROMPT = 'seed receipt width audit';
+
+/** Seven calls (an eighth would add a plan reminder to the prompt) across five tool families. */
+function wideClusterPlan() {
   const tools: Array<[string, Record<string, unknown>]> = [
-    ['read', { file_path: 'src/receipt-width/first.ts' }],
-    ['grep', { pattern: 'receiptWidth' }],
-    ['write', { file_path: 'src/receipt-width/second.ts', content: 'export {};' }],
-    ['edit', { file_path: 'src/receipt-width/third.ts' }],
-    ['bash', { command: 'npm run receipt-width-check' }],
-    ['skill', { name: 'receipt-width-skill' }],
-    ['web_search', { query: 'receipt width regression' }],
-    ['web_fetch', { url: 'https://example.com/receipt-width' }],
+    ['read', { path: 'src/receipt-width/first.ts' }],
+    ['write', { path: 'src/receipt-width/second.ts', content: 'export {};\n' }],
+    [
+      'edit',
+      {
+        path: 'src/receipt-width/first.ts',
+        old_string: 'receiptWidth = 1',
+        new_string: 'receiptWidth = 2',
+      },
+    ],
+    ['bash', { command: 'echo receipt-width-check' }],
+    ['skill', { skill: 'receipt-width-skill' }],
+    ['todo_list', {}],
+    ['kodax_manual', {}],
   ];
-  return [
-    { kind: 'text_delta', sessionId, text: 'Wide settled tool group follows.' },
-    ...tools.flatMap(([toolName, input], index): SessionEvent[] => [
-      ...(index === 4
-        ? [{ kind: 'thinking_delta', sessionId, text: 'Check the remaining files.' } as const]
-        : []),
-      { kind: 'tool_start', sessionId, toolId: `wide-${index}`, toolName, input },
-      { kind: 'tool_result', sessionId, toolId: `wide-${index}`, toolName, content: 'ok' },
-    ]),
-    { kind: 'text_delta', sessionId, text: '\n\nWide tool group settled.' },
-    { kind: 'session_complete', sessionId },
-  ];
+  return {
+    [WIDTH_PROMPT]: [
+      ...tools.map(([name, input]) => ({ name, input })),
+      { thinking: 'Check the remaining files.', text: 'Wide tool group settled.' },
+    ],
+  };
 }
 
 test('a settled tool group shows every tally instead of clipping them', async () => {
+  test.setTimeout(60_000);
   const testId = `conversation-receipt-width-${Date.now()}`;
   const projectDir = await createProject(testId);
+  await fs.mkdir(path.join(projectDir, 'src', 'receipt-width'), { recursive: true });
+  await fs.writeFile(
+    path.join(projectDir, 'src', 'receipt-width', 'first.ts'),
+    'export const receiptWidth = 1;\n',
+  );
   const space = await launchSpace(testId);
+  const provider = await useContractProvider(space, wideClusterPlan());
   try {
     const { page } = space;
     await page.setViewportSize({ width: 1600, height: 900 });
     await space.seedProject(projectDir);
-    const sessionId = await createSession(space, 'seed receipt width audit');
-    await emitSessionEvents(space, wideClusterEvents(sessionId));
+    await runTurn(space, WIDTH_PROMPT, 'Wide tool group settled.');
     const receipt = page.getByTestId('process-receipt-tool_cluster').last();
     await expect(receipt.getByTestId('tool-cluster-tallies')).toBeVisible({ timeout: 10_000 });
     await expect(receipt.locator('[data-family]')).toHaveCount(5);
@@ -646,6 +490,7 @@ test('a settled tool group shows every tally instead of clipping them', async ()
     expect(fit.talliesOverflow, 'tallies must stay inside the chip').toBeLessThanOrEqual(1);
     expect(fit.statsOverflow, 'stats must stay inside the receipt').toBeLessThanOrEqual(1);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true });
   }

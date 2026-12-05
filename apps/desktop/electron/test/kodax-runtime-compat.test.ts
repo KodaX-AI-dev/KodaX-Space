@@ -252,7 +252,7 @@ async function stopOwnedSharedDaemon(
       ? { code: null, stdout: '', stderr: 'graceful stop skipped by cleanup regression' }
       : await runCaptured(process.execPath, [
           KODAX_CLI_PATH,
-          'daemon',
+          'host',
           'stop',
           '--home',
           owner.homeDir,
@@ -301,7 +301,7 @@ async function stopOwnedSharedDaemon(
 async function stopSharedDaemonContext(context: SharedDaemonProbeContext): Promise<void> {
   const result = await runCaptured(process.execPath, [
     KODAX_CLI_PATH,
-    'daemon',
+    'host',
     'stop',
     '--home',
     context.homeDir,
@@ -322,8 +322,6 @@ const SHARED_DAEMON_REQUIREMENTS = {
   externalAgents: true,
   externalAgentAdmin: 1,
   actorControlPlane: 1,
-  learningCenter: 1,
-  skillLearningLoop: 1,
   a2aConfigReconciler: 1,
   sessionObservation: 1,
   afterTurnInput: 1,
@@ -422,7 +420,6 @@ try {
     { expectedRevision: current.revision },
   );
   const preflight = await runtime.status.preflight();
-  const learningSnapshot = await runtime.learning.getSnapshot();
   let partnerError;
   let partnerSession;
   try {
@@ -455,10 +452,6 @@ try {
     },
     settingsRevision: updated.revision,
     subscriptionReady,
-    learningSnapshot: {
-      revision: Number.isSafeInteger(learningSnapshot.revision),
-      ready: Number.isSafeInteger(learningSnapshot.ready),
-    },
     clientCount: preflight.clientCount,
     activeWorkflows: Array.isArray(preflight.activeWorkflows),
     activeAgentTurns: Array.isArray(preflight.activeAgentTurns),
@@ -607,8 +600,6 @@ try {
   const managementCapability = runtime.capabilities.daemonManagement;
   const externalAgentAdminCapability = runtime.capabilities.externalAgentAdmin;
   const actorControlPlaneCapability = runtime.capabilities.actorControlPlane;
-  const learningCenterCapability = runtime.capabilities.learningCenter;
-  const skillLearningLoopCapability = runtime.capabilities.skillLearningLoop;
   const a2aConfigCapability = runtime.capabilities.a2aConfigReconciler;
   const integrationConfigCapability = runtime.capabilities.integrationConfigResilience;
   const daemonOrphanExitCapability = runtime.capabilities.daemonOrphanExit;
@@ -655,8 +646,6 @@ try {
       externalAgents: runtime.agents.enabled,
       externalAgentAdmin: externalAgentAdminCapability?.version === 1,
       actorControlPlane: actorControlPlaneCapability?.version === 1,
-      learningCenter: learningCenterCapability?.version === 1,
-      skillLearningLoop: skillLearningLoopCapability?.version === 1,
       a2aConfigReconciler: a2aConfigCapability?.version === 1,
       daemonOrphanExit: daemonOrphanExitCapability?.version === 1,
       managedRunDurability: managedRunDurabilityCapability?.version === 1,
@@ -717,7 +706,6 @@ try {
   runtime = await createKodaXRuntime({
     mode: 'daemon',
     requirements: {
-      learningCenter: 1,
       actorControlPlane: 1,
       conversationHistory: 2,
     },
@@ -741,7 +729,6 @@ try {
     sessionId: created.id,
     limit: 1,
   });
-  const learningSnapshot = await runtime.learning.getSnapshot();
   let privateOwnerRejected = false;
   try {
     await createKodaXRuntime({ mode: 'daemon', homeDir: path.join(homeDir, 'retired-private'),
@@ -850,11 +837,6 @@ try {
         conversation.revision === conversationPage.revision &&
         conversation.sourceRevision === conversationPage.sourceRevision &&
         conversation.status === conversationPage.status,
-    },
-    learningCenter: {
-      capability: runtime.capabilities.learningCenter?.version === 1,
-      revision: Number.isSafeInteger(learningSnapshot.revision),
-      ready: Number.isSafeInteger(learningSnapshot.ready),
     },
     eventCoalescing: {
       sdk: KODAX_RUNTIME_SDK_CAPABILITIES.runtimeEventCoalescing === 1,
@@ -973,7 +955,6 @@ interface SharedDaemonHostResult {
     };
     readonly settingsRevision: number;
     readonly subscriptionReady: boolean;
-    readonly learningSnapshot: { readonly revision: boolean; readonly ready: boolean };
     readonly clientCount: number;
     readonly activeWorkflows: boolean;
     readonly activeAgentTurns: boolean;
@@ -1019,8 +1000,6 @@ interface SharedDaemonHostResult {
     readonly externalAgents: boolean;
     readonly externalAgentAdmin: boolean;
     readonly actorControlPlane: boolean;
-    readonly learningCenter: boolean;
-    readonly skillLearningLoop: boolean;
     readonly a2aConfigReconciler: boolean;
     readonly daemonOrphanExit: boolean;
     readonly managedRunDurability: boolean;
@@ -1201,7 +1180,7 @@ test('Space pins the same SDK in both manifests and verifies local candidate int
   const lock = require('../../../../package-lock.json') as {
     packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
   };
-  const expected = '0.7.97-rc.6';
+  const expected = '0.7.97-rc.7';
   const rootPin = root.dependencies['@kodax-ai/kodax']!;
   const desktopPin = desktop.dependencies['@kodax-ai/kodax']!;
   assert.equal(INSTALLED_KODAX_VERSION, expected);
@@ -1404,11 +1383,6 @@ test(
       pageEntryCount: 0,
       pageIssueCount: 0,
       boundaryMatches: true,
-    });
-    assert.deepEqual(result.learningCenter, {
-      capability: true,
-      revision: true,
-      ready: true,
     });
     assert.deepEqual(result.eventCoalescing, { sdk: true, runtime: true });
     assert.deepEqual(result.liveOutputSegments, { sdk: true, runtime: true });
@@ -1619,7 +1593,6 @@ test(
       probeTimeoutMs: 10_000,
     });
     assert.equal(result.peer.subscriptionReady, true);
-    assert.deepEqual(result.peer.learningSnapshot, { revision: true, ready: true });
     assert.equal(result.clientBaseline, 1);
     assert.equal(result.peer.clientCount, 2);
     assert.equal(result.afterDetach, 1);
@@ -1647,8 +1620,6 @@ test(
     assert.equal(result.management.externalAgents, true);
     assert.equal(result.management.externalAgentAdmin, true);
     assert.equal(result.management.actorControlPlane, true);
-    assert.equal(result.management.learningCenter, true);
-    assert.equal(result.management.skillLearningLoop, true);
     assert.equal(result.management.a2aConfigReconciler, true);
     assert.equal(result.management.daemonOrphanExit, true);
     assert.equal(result.management.managedRunDurability, true);

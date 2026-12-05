@@ -260,11 +260,21 @@ test('historical runtime identity labels only configured provider/model pairs as
   );
 });
 
+test('historical runtime identity keeps the recorded provider when nothing is configured', () => {
+  assert.deepEqual(
+    resolveHistoricalRuntimeIdentity({ persisted: { provider: 'removed-provider', model: 'm' } }),
+    { provider: 'removed-provider', runtimeMetadataSource: 'current-default-fallback' },
+  );
+  // Listing history never requires a provider; the row simply has none until one is chosen.
+  assert.deepEqual(resolveHistoricalRuntimeIdentity({}), {
+    runtimeMetadataSource: 'current-default-fallback',
+  });
+});
+
 test('busy session deletion preserves all local sidecars', async () => {
   const cleanupCalls: string[] = [];
   const result = await deleteSessionForIpc('s_busy', {
     deleteSession: async () => false,
-    clearGoal: () => cleanupCalls.push('goal'),
     deleteRuntime: async () => {
       cleanupCalls.push('runtime');
     },
@@ -287,7 +297,6 @@ test('successful session deletion clears every local sidecar', async () => {
   const cleanupCalls: string[] = [];
   const result = await deleteSessionForIpc('s_deleted', {
     deleteSession: async () => true,
-    clearGoal: () => cleanupCalls.push('goal'),
     deleteRuntime: async () => {
       cleanupCalls.push('runtime');
     },
@@ -303,5 +312,5 @@ test('successful session deletion clears every local sidecar', async () => {
   });
 
   assert.deepEqual(result, { deleted: true });
-  assert.deepEqual(cleanupCalls, ['goal', 'runtime', 'notices', 'flags', 'outputFiles']);
+  assert.deepEqual(cleanupCalls, ['runtime', 'notices', 'flags', 'outputFiles']);
 });

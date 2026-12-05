@@ -30,7 +30,7 @@ export function GlassAurora(): JSX.Element | null {
       Boolean(s.pendingSendBySession[sessionId]) ||
       projection?.activeRun !== undefined ||
       (projection?.queuedRuns.length ?? 0) > 0 ||
-      s.compactingBySession[sessionId] === true
+      projection?.compacting === true
     );
   });
   const layerRef = useRef<HTMLDivElement | null>(null);

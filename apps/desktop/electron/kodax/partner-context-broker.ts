@@ -62,6 +62,7 @@ export async function retrievePartnerEvidenceForTurn(
     readonly sessionId: string;
     readonly projectRoot: string;
     readonly query: string;
+    readonly maxChars?: number;
   },
   broker: Pick<PartnerContextBroker, 'retrieve'> = partnerContextBroker,
 ): Promise<PartnerEvidencePack | null> {
@@ -70,6 +71,7 @@ export async function retrievePartnerEvidenceForTurn(
     sessionId: input.sessionId,
     projectRoot: input.projectRoot,
     query: input.query,
+    ...(input.maxChars ? { maxChars: input.maxChars } : {}),
   });
 }
 

@@ -1,12 +1,16 @@
-import type { KodaXDaemonRuntime } from '@kodax-ai/kodax/runtime';
 import { createHash } from 'node:crypto';
 import { constants, promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import type { ClientSubmitInput } from '@kodax-ai/kodax/client';
+import type { ClientSubmitInput, HostCallParams } from '@kodax-ai/kodax/client';
 import { getSpaceDataDir } from '../data-paths.js';
-import { writeNewFileExclusive, replaceFileIfUnchanged } from '../atomic-file.js';
+import { writeNewFileExclusive } from '../atomic-file.js';
+
+/** An input as Space sends it, with the prompt entries it carries (a Partner's evidence). */
+export type ProductInputIntent = ClientSubmitInput & {
+  readonly prompt?: HostCallParams<'input.submit'>['prompt'];
+};
 
 const artifact = z
   .object({
@@ -27,6 +31,19 @@ const inputSchema = z
     delivery: z.enum(['immediate', 'after_turn', 'steer', 'redirect']).optional(),
     targetRunId: z.string().optional(),
     inputArtifacts: z.array(artifact).optional(),
+    prompt: z
+      .object({
+        kodaxGuidance: z.enum(['keep', 'omit']).optional(),
+        context: z
+          .array(
+            z
+              .object({ key: z.string(), kind: z.enum(['rule', 'reference']), text: z.string() })
+              .strict(),
+          )
+          .optional(),
+      })
+      .strict()
+      .optional(),
   })
   .strict()
   .transform(({ inputArtifacts, ...input }) =>
@@ -47,7 +64,7 @@ function intentPath(principal: string, sessionId: string, inputId: string) {
 /** Space recovery material only; the Host remains the single input/Session authority. */
 export async function captureProductInput(
   principal: string,
-  input: ClientSubmitInput,
+  input: ProductInputIntent,
 ): Promise<void> {
   const value = recordSchema.parse({
     principal,
@@ -95,11 +112,8 @@ async function readProductRecord(principal: string, sessionId: string, inputId: 
     )
       throw new Error('Input recovery identity changed.');
     // Artifact variants have already crossed the SDK Product input boundary when captured.
-    return {
-      input: record.input as ClientSubmitInput,
-      withdrawn: record.withdrawn,
-      hash: `sha256:${createHash('sha256').update(bytes.subarray(0, bytesRead)).digest('hex')}`,
-    };
+    // `withdrawn` marks a record an earlier Space took back through the v1 Host.
+    return { input: record.input as ProductInputIntent, withdrawn: record.withdrawn };
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
     throw error;
@@ -119,36 +133,4 @@ export async function readPendingProductInput(
 ) {
   const record = await readProductRecord(principal, sessionId, inputId);
   return record?.withdrawn ? undefined : record?.input;
-}
-
-export async function takeBackProductInput(
-  runs: Pick<KodaXDaemonRuntime['runs'], 'withdrawInput'>,
-  principal: string,
-  input: { sessionId: string; inputId: string },
-): Promise<ClientSubmitInput> {
-  let saved = await readProductRecord(principal, input.sessionId, input.inputId);
-  if (saved?.withdrawn) return saved.input;
-  // beta.2 owns the durable, principal-bound receipt. A shared `withdrawn` status alone
-  // cannot prove the original text or attachments, especially for pre-upgrade queues.
-  const original = await runs.withdrawInput(input.sessionId, input.inputId);
-  if (original.sessionId !== input.sessionId || original.inputId !== input.inputId)
-    throw new Error('Host withdrawal receipt identity changed.');
-  await captureProductInput(principal, original);
-  saved ??= await readProductRecord(principal, input.sessionId, input.inputId);
-  if (!saved || !isDeepStrictEqual(saved.input, original))
-    throw new Error('Host withdrawal receipt differs from the original input.');
-  const bytes = Buffer.from(JSON.stringify({ principal, input: original, withdrawn: true }));
-  try {
-    await replaceFileIfUnchanged(
-      intentPath(principal, input.sessionId, input.inputId),
-      bytes,
-      saved.hash,
-      'Input take-back confirmation changed concurrently.',
-      MAX_BYTES,
-    );
-  } catch (error) {
-    const confirmed = await readProductRecord(principal, input.sessionId, input.inputId);
-    if (!confirmed?.withdrawn || !isDeepStrictEqual(confirmed.input, original)) throw error;
-  }
-  return original;
 }

@@ -6,7 +6,7 @@ import type {
   SpaceSessionLiveProjectionT,
 } from '@kodax-space/space-ipc-schema';
 
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 import {
   appendRuntimeFailureNotices,
   decorateProductFailureNotices,

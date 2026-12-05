@@ -56,7 +56,7 @@ test('collapsed message bodies match and name the disclosure that reveals them',
   const items = [
     user('u1', 'long question with a needle'),
     assistant('a1', 'answer', 'reasoned about the needle'),
-    notice('n1', { variant: 'info', text: 'report needle', taskResult: { status: 'done' } }),
+    notice('n1', { variant: 'info', text: 'report needle' }),
     notice('n2', { variant: 'lineage', lineageKind: 'branch_summary', text: 'branch needle' }),
     notice('n3', { variant: 'error', text: 'Request failed', runtimeRunId: 'run-needle' }),
   ];
@@ -76,20 +76,6 @@ test('a visible hit in the same row wins over a collapsed one', () => {
   assert.deepEqual(
     findTranscriptMatches([assistant('a1', 'needle answer', 'needle thinking')], 'needle', false),
     [{ id: 'a1' }],
-  );
-  assert.deepEqual(
-    findTranscriptMatches(
-      [
-        notice('n1', {
-          variant: 'info',
-          text: 'body',
-          taskResult: { status: 'done', title: 'Needle report' },
-        }),
-      ],
-      'needle',
-      false,
-    ),
-    [{ id: 'n1' }],
   );
 });
 

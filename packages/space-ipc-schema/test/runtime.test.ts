@@ -216,6 +216,35 @@ test('run projection carries the SDK rc.5 history rejection only as true', () =>
   assert.equal(run(false).success, false);
 });
 
+test('run projection accepts the SDK time_limit terminal code', () => {
+  const run = (code: string) =>
+    spaceRuntimeRunProjectionSchema.safeParse({
+      runId: 'run_time_limit',
+      sessionId: 'session_time_limit',
+      phase: 'interrupted',
+      terminal: { revision: 1, kind: 'interrupted', code, effectOutcome: 'unknown' },
+    });
+  assert.equal(run('time_limit').success, true);
+  assert.equal(run('made_up_code').success, false);
+});
+
+test('connection projection accepts the served Host integration domain', () => {
+  const hostDomain = { domain: 'host', path: 'C:\\srv\\host.json', watching: true } as const;
+  const withDomains = (domains: readonly unknown[]) =>
+    runtimeConnectionChangedChannel.payload.safeParse({
+      ...connection,
+      integrations: { state: 'healthy', domains },
+    }).success;
+  const all = [
+    hostDomain,
+    { ...hostDomain, domain: 'mcp' },
+    { ...hostDomain, domain: 'a2a' },
+    { ...hostDomain, domain: 'extensions' },
+  ];
+  assert.equal(withDomains(all), true);
+  assert.equal(withDomains([...all, hostDomain]), false);
+});
+
 test('Runtime failure identifiers reject values outside the SDK safe character set', () => {
   for (const [field, value] of [
     ['upstreamErrorCode', 'gateway/model rejected=v2'],
@@ -298,7 +327,7 @@ test('selected-session live projection carries semantic spinner, Todo and queue 
   assert.equal(sessionLiveSnapshotChannel.input.safeParse({ sessionId: 's_1' }).success, true);
 });
 
-test('new Runtime lifecycle phases remain active and preserve stage, subtasks, and Stop truth', () => {
+test('new Runtime lifecycle phases remain active and preserve subtasks and Stop truth', () => {
   for (const phase of ['waiting_agent', 'recovering', 'unknown'] as const) {
     const parsed = spaceSessionLiveProjectionSchema.safeParse({
       sessionId: 's_1',
@@ -309,8 +338,6 @@ test('new Runtime lifecycle phases remain active and preserve stage, subtasks, a
         runId: `run_${phase}`,
         sessionId: 's_1',
         phase,
-        stage: phase === 'waiting_agent' ? 'waiting_agent' : phase,
-        stageChangedAt: 3,
         activeSubtaskCount: phase === 'waiting_agent' ? 2 : 0,
         startedAt: 2,
         ...(phase === 'unknown'

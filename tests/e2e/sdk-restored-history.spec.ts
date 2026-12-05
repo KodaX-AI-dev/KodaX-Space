@@ -113,7 +113,7 @@ async function assertCheckpointHistory(space: SpaceInstance): Promise<void> {
     history = await readPage(space, 'checkpoint-history', history.page);
     items.unshift(...(history.productItems ?? []));
   }
-  expect(history.page.hasMore).toBe(false);
+  expect(history.page.nextCursor).toBeUndefined();
   const queries = items.filter((item) => item.type === 'user' && item.text === 'HOLD_QUEUE');
   expect(queries).toHaveLength(2);
   expect(new Set(queries.map((item) => item.inputId)).size).toBe(2);
@@ -188,7 +188,7 @@ test('published SDK unfinished tool tail pages to the original query with saved 
     );
     for (let attempt = 0; attempt < 2; attempt++) {
       const history = await readPage(space, 'pending-tool-history');
-      expect(history.page?.hasMore).toBe(false);
+      expect(history.page?.nextCursor).toBeUndefined();
       expect(history.productItems?.map((item) => item.type)).toEqual(['user', 'thinking', 'tool']);
       const tool = history.productItems?.find((item) => item.type === 'tool');
       expect(tool?.timestamp).toBe(Date.parse(SAVED_AT));

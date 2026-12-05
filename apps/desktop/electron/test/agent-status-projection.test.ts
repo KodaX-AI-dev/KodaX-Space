@@ -5,26 +5,25 @@ import {
   scopeAgentActorSnapshotToCurrentTurn,
 } from '../../renderer/src/shell/agentStatusProjection.js';
 import { messages, type MessageKey } from '../../renderer/src/i18n/messages.js';
-import type { AgentActorTreeSnapshotT, SessionEvent } from '@kodax-space/space-ipc-schema';
+import type { AgentActorTreeSnapshotT, SessionProductItem } from '@kodax-space/space-ipc-schema';
+import { productToolCalls } from '../../renderer/src/features/session/productTools.js';
 
 type Status = Parameters<typeof buildAgentStatuses>[0];
 
-test('Runtime root state never overrides a legacy child sorted before the main worker', () => {
-  for (const includeMain of [false, true]) {
-    const agents = buildAgentStatuses(
-      makeStatus({
-        activeWorkerId: 'child',
-        activeWorkerTitle: 'Child',
-        events: includeMain ? [{ key: 'main', kind: 'completed', summary: 'Waiting' }] : [],
-      }),
-      undefined,
-      undefined,
-      undefined,
-      'unknown',
-    );
-    assert.equal(agents.find((agent) => agent.id === 'child')?.state, 'active');
-    assert.equal(agents.find((agent) => agent.id === '__kodax-space:main__')?.state, 'waiting');
-  }
+test('Runtime root state never overrides the active managed worker', () => {
+  const agents = buildAgentStatuses(
+    makeStatus({ activeWorkerId: 'child', activeWorkerTitle: 'Child' }),
+    undefined,
+    undefined,
+    undefined,
+    'unknown',
+  );
+  assert.equal(agents.find((agent) => agent.id === 'child')?.state, 'active');
+  assert.equal(agents.find((agent) => agent.id === '__kodax-space:main__')?.state, 'waiting');
+});
+
+test('a managed task without an active worker yields no worker row', () => {
+  assert.deepEqual(buildAgentStatuses(makeStatus({ idleWaiting: true })), []);
 });
 
 test('root status follows the foreground Run even when the control Actor has no Turn', () => {
@@ -71,8 +70,8 @@ test('root status follows the foreground Run even when the control Actor has no 
 
 function makeStatus(overrides: Partial<NonNullable<Status>> = {}): NonNullable<Status> {
   return {
-    agentMode: 'ama',
     harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
+    idleWaiting: false,
     ...overrides,
   };
 }
@@ -82,16 +81,8 @@ test('agent status projection shows semantic active worker status', () => {
     makeStatus({
       activeWorkerId: 'research-1',
       activeWorkerTitle: 'Research worker',
-      events: [
-        {
-          key: 'e1',
-          kind: 'progress',
-          workerId: 'research-1',
-          workerTitle: 'Research worker',
-          phase: 'source_review',
-          summary: 'Confirmed changes should route to review workspace',
-        },
-      ],
+      phase: 'source_review',
+      note: 'Confirmed changes should route to review workspace',
     }),
   );
 
@@ -101,7 +92,6 @@ test('agent status projection shows semantic active worker status', () => {
   assert.equal(statuses[0].role, 'research');
   assert.equal(statuses[0].responsibility, 'Source review');
   assert.equal(statuses[0].latest, 'Confirmed changes should route to review workspace');
-  assert.equal(statuses[0].traceCount, 1);
 });
 
 test('agent status projection avoids surfacing uuid-like titles', () => {
@@ -109,7 +99,6 @@ test('agent status projection avoids surfacing uuid-like titles', () => {
     makeStatus({
       activeWorkerId: 'worker-1234567890',
       activeWorkerTitle: 'abc123def456',
-      events: [],
     }),
   );
 
@@ -123,7 +112,6 @@ test('agent status projection localizes generated fallback labels', () => {
     makeStatus({
       activeWorkerId: 'worker-1234567890',
       activeWorkerTitle: 'abc123def456',
-      events: [],
     }),
     t,
   );
@@ -137,15 +125,7 @@ test('agent status projection reuses cached view for the same status snapshot', 
   const status = makeStatus({
     activeWorkerId: 'worker-1',
     activeWorkerTitle: 'Research worker',
-    events: [
-      {
-        key: 'e1',
-        kind: 'progress',
-        workerId: 'worker-1',
-        workerTitle: 'Research worker',
-        summary: 'Checking cache reuse',
-      },
-    ],
+    note: 'Checking cache reuse',
   });
 
   assert.strictEqual(buildAgentStatuses(status), buildAgentStatuses(status));
@@ -199,16 +179,8 @@ test('Actor tree projection is canonical and includes recursive Agent lifecycle'
   const legacy = makeStatus({
     activeWorkerId: 'worker',
     activeWorkerTitle: 'Worker',
-    events: [
-      {
-        key: 'root-progress',
-        kind: 'progress',
-        workerId: 'worker',
-        workerTitle: 'Worker',
-        phase: 'implementation',
-        summary: 'Delegating review',
-      },
-    ],
+    phase: 'implementation',
+    note: 'Delegating review',
   });
 
   const statuses = buildAgentStatuses(legacy, undefined, snapshot);
@@ -222,7 +194,6 @@ test('Actor tree projection is canonical and includes recursive Agent lifecycle'
   );
   assert.equal(statuses[0]?.responsibility, 'Implementation');
   assert.equal(statuses[0]?.latest, 'Delegating review');
-  assert.equal(statuses[0]?.traceCount, 1);
   assert.equal(statuses[1]?.latest, 'Review interrupted');
   assert.equal(statuses[1]?.trace?.[0]?.kind, 'status');
   assert.strictEqual(
@@ -249,42 +220,21 @@ test('current-turn Actor scope excludes completed Agents from earlier turns', ()
       makeActor('/root/beijing-json', 'beijing-json', 'turn_beijing', 'running'),
     ],
   };
-  const events = [
-    { kind: 'session_start', sessionId: 's_1', provider: 'mock', turnId: 'turn_old' },
-    {
-      kind: 'tool_result',
-      sessionId: 's_1',
-      toolId: 'spawn_old',
-      toolName: 'spawn_agent',
-      content: JSON.stringify({
-        actorPath: '/root/html-to-pdf',
-        turnId: 'turn_pdf',
-      }),
-    },
-    { kind: 'session_start', sessionId: 's_1', provider: 'mock', turnId: 'turn_current' },
-    {
-      kind: 'tool_result',
-      sessionId: 's_1',
-      toolId: 'spawn_shanghai',
-      toolName: 'spawn_agent',
-      content: JSON.stringify({
-        actorPath: '/root/shanghai-json',
-        turnId: 'turn_shanghai',
-      }),
-    },
-    {
-      kind: 'tool_result',
-      sessionId: 's_1',
-      toolId: 'spawn_beijing',
-      toolName: 'spawn_agent',
-      content: JSON.stringify({
-        actorPath: '/root/beijing-json',
-        turnId: 'turn_beijing',
-      }),
-    },
-  ] satisfies readonly SessionEvent[];
+  const spawn = (callId: string, actorPath: string, turnId: string): SessionProductItem => ({
+    id: callId,
+    type: 'tool',
+    text: JSON.stringify({ actorPath, turnId }),
+    tool: { callId, name: 'spawn_agent', status: 'success' },
+  });
+  const items: SessionProductItem[] = [
+    { id: 'old', type: 'user', text: 'convert' },
+    spawn('spawn_old', '/root/html-to-pdf', 'turn_pdf'),
+    { id: 'current', type: 'user', text: 'cities' },
+    spawn('spawn_shanghai', '/root/shanghai-json', 'turn_shanghai'),
+    spawn('spawn_beijing', '/root/beijing-json', 'turn_beijing'),
+  ];
 
-  const scoped = scopeAgentActorSnapshotToCurrentTurn(snapshot, events);
+  const scoped = scopeAgentActorSnapshotToCurrentTurn(snapshot, productToolCalls(items, 'turn'));
 
   assert.deepEqual(
     scoped?.actors.map((actor) => actor.path),

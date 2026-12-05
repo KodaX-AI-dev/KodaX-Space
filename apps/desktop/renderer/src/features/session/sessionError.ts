@@ -1,17 +1,4 @@
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
-import type { ConversationMessage } from './composeMessages.js';
-
-export function isCancelledSessionError(event: SessionEvent): boolean {
-  const failureKind =
-    event.kind === 'session_error'
-      ? (event.failureDetail?.failureKind ?? event.failureKind)
-      : undefined;
-  if (failureKind === 'provider_aborted') return false;
-  return (
-    event.kind === 'session_error' &&
-    (event.category === 'cancelled' || event.error === 'cancelled')
-  );
-}
+import type { ConversationMessage } from './conversationMessage.js';
 
 type SystemNoticeMessage = Extract<ConversationMessage, { kind: 'system_notice' }>;
 

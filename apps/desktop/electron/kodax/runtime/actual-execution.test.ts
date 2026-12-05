@@ -1,20 +1,37 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { RuntimeRunStatus } from '@kodax-ai/kodax/runtime';
-import { projectRuntimeRun } from './coder-daemon-projection.js';
+import { projectLiveView } from './host-live.js';
+import type { HostView } from './host-transcript.js';
 
-test('actual assembly survives projection; an old Run stays unknown', () => {
-  const base = { runId: 'r', sessionId: 's', phase: 'running' } as RuntimeRunStatus;
-  assert.equal(projectRuntimeRun(base).workMode, undefined);
-  assert.equal(projectRuntimeRun(base).effectiveConfig, undefined);
-  const effectiveConfig = {
-    agentMode: 'ama' as const,
-    workMode: 'agent' as const,
-    toolScope: ['bash', 'write'],
-    modelToolScope: ['bash'],
-    agentProfile: { surface: 'partner', name: 'Analyst' },
-  };
-  const run = { ...base, workMode: 'agent' as const, effectiveConfig };
-  assert.equal(projectRuntimeRun(run).workMode, 'agent');
-  assert.deepEqual(projectRuntimeRun(run).effectiveConfig, effectiveConfig);
+test('session workMode survives live view projection; an unset Session stays unknown', () => {
+  const baseView = {
+    session: { id: 's', title: 'T' },
+    items: [],
+    runs: [{ id: 'r', phase: 'running', provider: 'p' }],
+    queue: [],
+    interactions: [],
+    settings: {},
+    workflows: [],
+  } as unknown as HostView;
+  const base = projectLiveView({
+    sessionId: 's',
+    view: baseView,
+    runs: new Map(),
+    queue: [],
+    settingsRevision: 0,
+  });
+  assert.equal(base.settings?.value.workMode, undefined);
+  assert.equal(base.activeRun?.phase, 'running');
+
+  const withWorkMode = projectLiveView({
+    sessionId: 's',
+    view: {
+      ...baseView,
+      settings: { workMode: 'agent' },
+    } as unknown as HostView,
+    runs: new Map(),
+    queue: [],
+    settingsRevision: 1,
+  });
+  assert.equal(withWorkMode.settings?.value.workMode, 'agent');
 });

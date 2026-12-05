@@ -1,5 +1,5 @@
 import type { LocalNoticeMarker } from '@kodax-space/space-ipc-schema';
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 
 type ModelChange = Extract<LocalNoticeMarker, { kind: 'model_change' }>;
 type ModelChangeNotice = Extract<ConversationMessage, { kind: 'local_notice' }> & {

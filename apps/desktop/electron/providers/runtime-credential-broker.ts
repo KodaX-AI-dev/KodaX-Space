@@ -4,7 +4,8 @@ import type {
 } from '@kodax-ai/kodax/runtime';
 
 interface ScopedRuntimeCredentialBrokerInput {
-  readonly leaseBinding: { readonly leaseId?: string };
+  /** Omitted when the caller already routes each request by the lease it names. */
+  readonly leaseBinding?: { readonly leaseId?: string };
   readonly providers: readonly string[];
   readonly sessionId: string;
   readonly requireConnectionProof?: boolean;
@@ -26,7 +27,7 @@ export function createScopedRuntimeCredentialBroker(
   );
   return async (request) => {
     if (
-      request.leaseId !== input.leaseBinding.leaseId ||
+      (input.leaseBinding !== undefined && request.leaseId !== input.leaseBinding.leaseId) ||
       request.sessionId !== input.sessionId ||
       !input.providers.includes(request.provider) ||
       (input.requireConnectionProof === true &&

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
-import { after, afterEach, beforeEach, test } from 'node:test';
+import { after, afterEach, beforeEach, mock, test } from 'node:test';
 import type { IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron';
 import type {
   ChannelInput,
@@ -19,9 +19,11 @@ applySdkHomeEnv();
 const profileDirectory = getKodaxDir();
 const sessionIpc = await import('./session.js');
 const { kodaxHost } = await import('../kodax/host.js');
+const { runtimeHostAdapter } = await import('../kodax/runtime-host-adapter.js');
 const { SessionRuntimeStore, setSessionRuntimeStoreForTesting } =
   await import('../kodax/session-runtime-store.js');
 const { installSessionStoreMock } = await import('../test/_helpers/session-store-mock.js');
+const { deletePersistedSession } = await import('../kodax/session-store.js');
 const { setUserConfigImpl } = await import('../kodax/user-config.js');
 const { setRendererTarget } = await import('./push.js');
 
@@ -61,9 +63,11 @@ beforeEach(async () => {
   setSessionRuntimeStoreForTesting(store);
   persisted = installSessionStoreMock();
   setUserConfigImpl({
-    loadConfig: (() => ({ provider: 'mock' })) as never,
+    loadConfig: (() => ({ provider: 'anthropic' })) as never,
     registerCustomProviders: (() => undefined) as never,
   });
+  // The shared Host allocates every Session ID; these tests own the Space-side bindings only.
+  mock.method(runtimeHostAdapter, 'createSession', async () => `s_${randomUUID()}`);
   await kodaxHost.disposeAll();
   pushes.length = 0;
   setRendererTarget(
@@ -76,6 +80,7 @@ beforeEach(async () => {
 });
 
 afterEach(async () => {
+  mock.restoreAll();
   await kodaxHost.disposeAll();
   setSessionRuntimeStoreForTesting(null);
   setUserConfigImpl(null);
@@ -83,6 +88,14 @@ afterEach(async () => {
   setRendererTarget(() => null);
 });
 after(() => fs.rm(profileDirectory, { recursive: true, force: true }));
+
+/** Shared Host deletion backed by the persisted-store fixture (busy stays not-deleted). */
+function useRuntimeDeletion(): void {
+  mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => true);
+  mock.method(runtimeHostAdapter, 'deleteSession', async (sessionId: string) =>
+    (await deletePersistedSession({ sessionId })) === 'ok' ? 'deleted' : 'not_found',
+  );
+}
 
 test('session.create resolves the expert on main and only acknowledges after its snapshot is on disk', async () => {
   let entered!: () => void;
@@ -106,7 +119,7 @@ test('session.create resolves the expert on main and only acknowledges after its
   let acknowledged = false;
   const creation = sessionIpc
     .createSessionForIpc(
-      { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+      { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
       {},
       catalog,
     )
@@ -124,6 +137,7 @@ test('session.create resolves the expert on main and only acknowledges after its
 });
 
 test('session.create rolls back on persistence failure and rejects Coder or ephemeral expert bindings', async () => {
+  useRuntimeDeletion();
   class FailingStore extends SessionRuntimeStore {
     override async set(): Promise<boolean> {
       return false;
@@ -133,7 +147,7 @@ test('session.create rolls back on persistence failure and rejects Coder or ephe
   await assert.rejects(
     () =>
       sessionIpc.createSessionForIpc(
-        { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+        { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
         {},
         catalog,
       ),
@@ -143,7 +157,7 @@ test('session.create rolls back on persistence failure and rejects Coder or ephe
   await assert.rejects(
     () =>
       sessionIpc.createSessionForIpc(
-        { projectRoot: directory, provider: 'mock', surface: 'code', partnerExpert: ref },
+        { projectRoot: directory, provider: 'anthropic', surface: 'code', partnerExpert: ref },
         {},
         catalog,
       ),
@@ -154,7 +168,7 @@ test('session.create rolls back on persistence failure and rejects Coder or ephe
       sessionIpc.createSessionForIpc(
         {
           projectRoot: directory,
-          provider: 'mock',
+          provider: 'anthropic',
           surface: 'partner',
           ephemeral: true,
           partnerExpert: ref,
@@ -165,7 +179,7 @@ test('session.create rolls back on persistence failure and rejects Coder or ephe
     /persistent session/,
   );
   const temporary = await sessionIpc.createSessionForIpc(
-    { projectRoot: directory, provider: 'mock', surface: 'partner', ephemeral: true },
+    { projectRoot: directory, provider: 'anthropic', surface: 'partner', ephemeral: true },
     {},
     catalog,
   );
@@ -176,7 +190,7 @@ test('session.create rolls back on persistence failure and rejects Coder or ephe
 test('get resumes a persisted-only Partner snapshot and reports unavailable without clearing its saved role', async () => {
   const sessionId = 'expert-persisted-ipc';
   persisted.seedTagged(sessionId, directory, 'partner');
-  await store.set(sessionId, { provider: 'mock', partnerExpert: expert });
+  await store.set(sessionId, { provider: 'anthropic', partnerExpert: expert });
   const unavailableCatalog = {
     ...catalog,
     requireAvailable: async () => {
@@ -192,7 +206,7 @@ test('get resumes a persisted-only Partner snapshot and reports unavailable with
 
 test('set keeps the old role and emits no changed event until a durable write succeeds', async () => {
   const { sessionId } = await sessionIpc.createSessionForIpc(
-    { projectRoot: directory, provider: 'mock', surface: 'partner' },
+    { projectRoot: directory, provider: 'anthropic', surface: 'partner' },
     {},
     catalog,
   );
@@ -242,7 +256,7 @@ test('set keeps the old role and emits no changed event until a durable write su
 test('get and set reject Coder and set rejects existing ephemeral Partner sessions', async () => {
   const coder = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'code',
   });
   await assert.rejects(
@@ -255,7 +269,7 @@ test('get and set reject Coder and set rejects existing ephemeral Partner sessio
   );
   const temporary = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     ephemeral: true,
   });
@@ -270,7 +284,7 @@ test('get and set reject Coder and set rejects existing ephemeral Partner sessio
 
 test('a slow availability check cannot publish an obsolete expert after a newer selection commits', async () => {
   const { sessionId } = await sessionIpc.createSessionForIpc(
-    { projectRoot: directory, provider: 'mock', surface: 'partner' },
+    { projectRoot: directory, provider: 'anthropic', surface: 'partner' },
     {},
     catalog,
   );
@@ -310,12 +324,12 @@ test('a slow availability check cannot publish an obsolete expert after a newer 
 
 test('set orders validation and persistence per Session so a later removal stays final', async () => {
   const { sessionId } = await sessionIpc.createSessionForIpc(
-    { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+    { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
     {},
     catalog,
   );
   const other = await sessionIpc.createSessionForIpc(
-    { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+    { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
     {},
     catalog,
   );
@@ -373,7 +387,7 @@ test('set orders validation and persistence per Session so a later removal stays
 
 test('a failed pending expert validation does not prevent a later removal', async () => {
   const { sessionId } = await sessionIpc.createSessionForIpc(
-    { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+    { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
     {},
     catalog,
   );
@@ -414,8 +428,9 @@ test('a failed pending expert validation does not prevent a later removal', asyn
 });
 
 test('busy deletion retains the snapshot and successful deletion removes it with the Session', async () => {
+  useRuntimeDeletion();
   const { sessionId } = await sessionIpc.createSessionForIpc(
-    { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+    { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
     {},
     catalog,
   );
@@ -464,7 +479,7 @@ test('both expert IPC handlers reject child frames and other windows before acce
   setRendererTarget(() => sender);
   const { sessionId } = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
   });
   await kodaxHost.persistRuntime(sessionId);
@@ -495,7 +510,7 @@ test('changing useSkill on the current expert preserves the bound prompt even af
   };
   const { sessionId } = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     partnerExpert: oldExpert,
   });
@@ -539,7 +554,7 @@ test('binding a missing default Skill is rejected, prompt-only is explicit, and 
   await assert.rejects(
     () =>
       sessionIpc.createSessionForIpc(
-        { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+        { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
         {},
         missingSkillCatalog,
       ),
@@ -549,7 +564,7 @@ test('binding a missing default Skill is rejected, prompt-only is explicit, and 
   const created = await sessionIpc.createSessionForIpc(
     {
       projectRoot: directory,
-      provider: 'mock',
+      provider: 'anthropic',
       surface: 'partner',
       partnerExpert: { ...ref, useSkill: false },
     },
@@ -594,7 +609,7 @@ test('selection reads only Skill metadata and re-enable refreshes a Skill remove
     requireAvailable: async () => undefined,
   };
   const { sessionId } = await sessionIpc.createSessionForIpc(
-    { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+    { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
     {},
     configuredCatalog,
   );
@@ -636,7 +651,7 @@ test('binding a fork-only Skill fails before saving the expert or executing its 
   await assert.rejects(
     () =>
       sessionIpc.createSessionForIpc(
-        { projectRoot: directory, provider: 'mock', surface: 'partner', partnerExpert: ref },
+        { projectRoot: directory, provider: 'anthropic', surface: 'partner', partnerExpert: ref },
         {},
         configuredCatalog,
       ),

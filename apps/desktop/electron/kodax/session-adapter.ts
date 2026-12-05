@@ -1,18 +1,7 @@
-// ManagedSession — KodaX runtime 在 main 端的统一接口面。
+// ManagedSession — the Main-side handle of one shared-Host Session.
 //
-// 设计原则：F003 用 Mock 实现先把架构跑通。等 KodaX 发到 npm（或者本仓库 CI
-// 加 sibling checkout 步骤）再加一个 RealKodaXSession 实现，包名出口是
-// @kodax-ai/coding 的 KodaXClient + KodaXEvents。
-//
-// 一对一映射关系（详见 docs/features/v0.1.0.md FEATURE_003）：
-//   KodaXEvents.onTextDelta      → emit({ kind:'text_delta',     ... })
-//   KodaXEvents.onThinkingDelta  → emit({ kind:'thinking_delta', ... })
-//   KodaXEvents.onToolUseStart   → emit({ kind:'tool_start',     ... })
-//   KodaXEvents.onToolProgress   → emit({ kind:'tool_progress',  ... })
-//   KodaXEvents.onToolResult     → emit({ kind:'tool_result',    ... })
-//   KodaXEvents.onIterationEnd   → emit({ kind:'iteration_end',  ... })
-//   KodaXEvents.onStreamEnd      → emit({ kind:'session_complete', ... })
-//   (catch in agent.run)         → emit({ kind:'session_error',  ... })
+// Live Run state reaches the renderer through the Product view; a ManagedSession reports only
+// send admission (accepted / rejected / thrown failure).
 
 import type {
   AgentMode,
@@ -22,7 +11,6 @@ import type {
   PermissionDecision,
   PermissionMode,
   ReasoningMode,
-  SessionEvent,
   SessionSendRejectionReason,
   SessionSendQueueMode,
   SpaceRuntimeRunStopReceiptT,
@@ -53,7 +41,6 @@ export type SessionCreateOptions = {
   readonly model?: string;
   readonly parentSessionId?: string;
   readonly forkPointTurnIdx?: number;
-  readonly emit: (event: SessionEvent) => void;
   readonly requestPermission: PermissionRequestFn;
 };
 
@@ -191,14 +178,9 @@ export interface ManagedSession {
    *     不代表"LLM 已开始流"或"已完成"。IPC 协议层 ACK 时间应当与 send() resolve
    *     时间一致（毫秒级，绝不秒级）。
    *
-   * 并发约束：同一 session 在 send 进行中（即上一次 send 启动的事件流还没 emit
-   * session_complete / session_error）不允许再 send——策略由实现选：
-   *   - queue: Real adapter stores follow-up prompts in the SDK queue with
-   *            Space session ownership and returns an accepted queue result.
-   *            KodaX may drain it mid-turn; Space falls back to the next run
-   *            after settle if no safe drain point appears.
+   * 并发约束：a send while a Run is active becomes a Host continuation of that Run;
    *   - expected Runtime rejection: return a factual rejected admission result.
-   *   - local concurrency rejection: throw (Mock uses this).
+   *   - a failure before admission: throw.
    *
    * @throws 同步抛 / Promise reject：session 已 disposed、或拒绝并发
    */
@@ -215,10 +197,8 @@ export interface ManagedSession {
   ): Promise<SendResult>;
 
   /**
-   * Interrupt the current send. Legacy implementations terminate through
-   * `session.event`; Runtime-backed implementations return the SDK's
-   * authoritative Stop receipt and must not synthesize a terminal event for an
-   * unknown outcome.
+   * Interrupt the current send. Returns the SDK's authoritative Stop receipt
+   * and must not synthesize a terminal event for an unknown outcome.
    */
   cancel(
     runId?: string,

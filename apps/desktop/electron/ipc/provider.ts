@@ -74,7 +74,6 @@ type ConfiguredSource = ProviderInfo['configuredSource'];
 
 let injectAllKeysToEnvQueue: Promise<void> = Promise.resolve();
 async function reloadCoderConfigBestEffort(context: string): Promise<void> {
-  if (!runtimeHostAdapter.isRuntimeSelected()) return;
   await runtimeHostAdapter.reloadRuntimeConfig().catch((error) => {
     console.warn(
       `[${context}] Coder daemon config reload failed:`,
@@ -472,7 +471,7 @@ export function registerProviderChannels(): void {
         // 删 custom 时同步删 keychain 中的 key
 
         await injectAllKeysToEnv();
-        if (input.providerId !== 'mock' && !isBuiltinId(input.providerId)) {
+        if (!isBuiltinId(input.providerId)) {
           await refreshSdkCustomProviderRegistry();
         }
         await reloadCoderConfigBestEffort('provider.removeCustom');
@@ -503,7 +502,7 @@ export function registerProviderChannels(): void {
         : {}),
     };
     try {
-      if (input.providerId !== 'mock' && !isBuiltinId(input.providerId)) {
+      if (!isBuiltinId(input.providerId)) {
         await refreshSdkCustomProviderRegistry();
       }
       const [

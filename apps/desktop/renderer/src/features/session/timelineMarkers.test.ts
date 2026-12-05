@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { LocalNoticeMarker } from '@kodax-space/space-ipc-schema';
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 import { coalesceModelChangeMarkers } from './timelineMarkers.js';
 
 function switched(id: string, from: string, to: string): ConversationMessage {

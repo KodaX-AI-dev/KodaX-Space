@@ -24,18 +24,10 @@ const { getSessionLocalNoticeStore } = await import('../kodax/session-local-noti
 registerSessionChannels();
 
 test('disconnected shared Host notices stay in the Space side-store without a canonical writer fallback', async (t) => {
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
   t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => false);
-  let hostWrites = 0;
-  t.mock.method(runtimeHostAdapter, 'appendNotice', async () => {
-    hostWrites++;
-    throw new Error('Host disconnected');
-  });
   let directWrites = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async () => null,
     watchSessions: () => ({ close: () => undefined }),
@@ -59,7 +51,6 @@ test('disconnected shared Host notices stay in the Space side-store without a ca
   >;
   assert.equal(result.ok, true);
   assert.equal(directWrites, 0);
-  assert.equal(hostWrites, 0, 'Space receipts must not also become SDK display items');
   assert.ok(
     (await getSessionLocalNoticeStore().list(sessionId)).some((row) => row.id === notice.id),
   );
@@ -72,7 +63,6 @@ test('session.create uses daemon allocation for both real surfaces without trust
   });
   t.after(() => setUserConfigImpl(null));
   t.mock.method(settingsStore, 'load', async () => ({}));
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
   const created: unknown[] = [];
   const workModes: (string | undefined)[] = [];
   t.mock.method(
@@ -115,23 +105,7 @@ test('session.create uses daemon allocation for both real surfaces without trust
   )) as IpcResult<ChannelOutput<'session.create'>>;
   assert.equal(partner.ok, true);
   if (partner.ok) assert.equal(partner.data.sessionId, 's_daemon_allocated');
-  for (const localInput of [{ ...input, provider: 'mock' }]) {
-    const localResult = (await invoke({}, localInput)) as IpcResult<
-      ChannelOutput<'session.create'>
-    >;
-    assert.equal(localResult.ok, true);
-    if (localResult.ok) assert.notEqual(localResult.data.sessionId, 's_daemon_allocated');
-  }
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => false);
-  const embeddedResult = (await invoke({}, input)) as IpcResult<ChannelOutput<'session.create'>>;
-  assert.equal(embeddedResult.ok, true);
-  if (embeddedResult.ok) assert.notEqual(embeddedResult.data.sessionId, 's_daemon_allocated');
-  assert.equal(
-    created.length,
-    2,
-    'Both product surfaces allocate through Host; mock and injected legacy fixtures stay local',
-  );
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
+  assert.equal(created.length, 2, 'Both product surfaces allocate through the shared Host');
   for (const workMode of ['agent', 'script', 'coding'] as const) {
     t.mock.method(settingsStore, 'load', async () => ({ runtimeDefaults: { workMode } }));
     const next = (await invoke({}, { ...input, ephemeral: false })) as IpcResult<

@@ -10,25 +10,24 @@ async function readSearchHit(
   hit: SearchHit,
   isCurrent: () => boolean,
 ): Promise<string> {
-  const read = async (offset: number) => {
+  const read = async (cursor?: string) => {
     if (!isCurrent()) throw new Error('Search selection changed.');
     const result = await window.kodaxSpace!.invoke('session.productItem', {
       sessionId,
       itemId: hit.itemId,
-      source: 'history',
       part: 'text',
-      offset,
+      ...(cursor !== undefined ? { cursor } : {}),
     });
     if (!result.ok) throw new Error(result.error.message);
     return result.data;
   };
-  const first = await read(0);
-  if (!first) throw new Error('SDK history search reference expired; search again.');
+  const first = await read();
+  // A hit names a saved position; a rewritten conversation no longer has it.
+  if (!first || 'changed' in first)
+    throw new Error('SDK history search reference expired; search again.');
   return readProductItemText(
-    { id: hit.itemId, type: hit.role, text: first.text, totalTextLength: first.totalLength },
-    (offset) => (offset === 0 ? Promise.resolve(first) : read(offset)),
-    'text',
-    'history',
+    { id: hit.itemId, type: hit.role, text: first.text, totalTextLength: first.total },
+    (cursor) => (cursor === undefined ? Promise.resolve(first) : read(cursor)),
   );
 }
 

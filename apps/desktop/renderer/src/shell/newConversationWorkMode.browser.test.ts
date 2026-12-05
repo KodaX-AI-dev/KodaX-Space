@@ -21,7 +21,7 @@ if(channel==='session.create')return{ok:true,data:{sessionId:'draft',createdAt:D
 if(channel==='session.workMode')return{ok:true,data:{supported:true,locked:false,workMode:window.mode,revision:window.revision}};
 if(channel==='session.setWorkMode'){window.mode=input.workMode;window.revision++;setTimeout(()=>useAppStore.setState({liveProjectionBySession:{draft:{sessionId:'draft',cursor:{runtimeId:'host',seq:window.revision},todos:[],interactions:[],queuedRuns:[],settings:{revision:window.revision,value:{workMode:window.mode}}}}}),0);return{ok:true,data:{supported:true,locked:false,workMode:window.mode,revision:window.revision}};}
 if(channel==='session.list')return{ok:true,data:{sessions:[saved]}};
-if(channel==='session.history')return{ok:true,data:{sessionId:input.sessionId,requestId:input.requestId,items:[]}};
+if(channel==='session.history')return{ok:true,data:{sessionId:input.sessionId,requestId:input.requestId,items:[],productItems:[],page:{outcome:'ready',revision:'r',sourceRevision:'r',hasMore:false,hasNewer:false,windowMode:'replace'}}};
 if(channel==='session.setTitle')return{ok:true,data:{}};
 if(channel==='session.send'){await new Promise(resolve=>window.finishSend=resolve);return{ok:true,data:{accepted:true}};}
 if(channel==='session.listRunning')return{ok:true,data:{peers:[]}};

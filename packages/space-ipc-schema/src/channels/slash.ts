@@ -62,11 +62,7 @@ export const slashDiscoverChannel = {
 // 输出：
 //   ok          — 是否成功执行
 //   message     — 给 renderer 显示的反馈文本（成功 ack 或错误说明）
-//   echo        — 是否在 conversation stream 中显示这条命令（如 /clear 显示，
-//                 /mode 不显示，由 handler 决定）
-//   clearStream — true → renderer 在 echo 之后清空当前 session 的消息流。
-//                 用独立字段而非 name === 'clear' 字符串匹配，避免 F035 user
-//                 命令同名 'clear' 时被误清屏。
+//   echo        — 是否在 conversation stream 中显示这条命令（由 handler 决定）
 export const slashExecChannel = {
   name: 'slash.exec',
   direction: 'invoke',
@@ -83,7 +79,6 @@ export const slashExecChannel = {
     ok: z.boolean(),
     message: z.string().max(2048).optional(),
     echo: z.boolean().optional(),
-    clearStream: z.boolean().optional(),
     /** The command changed a conversation boundary (compaction, model); shown as a timeline marker. */
     marker: localNoticeMarkerSchema.optional(),
     /**

@@ -38,7 +38,6 @@ export interface SpaceSdkExtensionRuntimeDeps {
 }
 
 let sdkCodingModule: Promise<SdkCodingModule> | null = null;
-let extensionConfigGeneration = 0;
 let activeRuntimeSetBySpace: SpaceSdkExtensionRuntime | undefined = undefined;
 const runtimeDisposePromises = new WeakMap<object, Promise<void>>();
 
@@ -87,10 +86,6 @@ async function loadConfiguredMcpServers(
   >;
 }
 
-export function getSpaceSdkExtensionConfigGeneration(): number {
-  return extensionConfigGeneration;
-}
-
 async function replaceActiveSpaceRuntime(
   sdk: SdkCodingModule,
   runtime: SpaceSdkExtensionRuntime,
@@ -117,14 +112,6 @@ export async function disposeActiveSpaceSdkExtensionRuntime(
     sdk.setActiveExtensionRuntime(null);
   }
   await disposeRuntimeOnce(runtime, 'active');
-}
-
-export async function invalidateSpaceSdkExtensionRuntimes(
-  deps?: SpaceSdkExtensionRuntimeDeps,
-): Promise<number> {
-  extensionConfigGeneration += 1;
-  await disposeActiveSpaceSdkExtensionRuntime(deps);
-  return extensionConfigGeneration;
 }
 
 export function hasEnabledMcpServers(servers: SpaceSdkMcpServersConfig | undefined): boolean {

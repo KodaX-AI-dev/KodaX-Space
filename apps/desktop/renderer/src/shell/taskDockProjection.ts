@@ -1,11 +1,12 @@
 import type {
   AgentActorTreeSnapshotT,
-  SessionEvent,
   SpaceRuntimeRunPhaseT,
   SpaceCoderConnectionStateT,
+  SpaceRuntimeManagedTaskT,
   WorkflowRunT,
 } from '@kodax-space/space-ipc-schema';
 import { summarizeTodoProgress } from '../lib/liveTaskProgress.js';
+import type { ProductToolCall } from '../features/session/productTools.js';
 import {
   buildAgentStatuses,
   scopeAgentActorSnapshotToCurrentTurn,
@@ -19,8 +20,6 @@ type TodoItem = {
   readonly status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped' | 'cancelled';
   readonly activeForm?: string;
 };
-
-type ManagedTaskStatus = Extract<SessionEvent, { kind: 'managed_task_status' }>['status'];
 
 export interface TaskDockMetric {
   readonly key: 'plan' | 'agents' | 'workflow';
@@ -54,11 +53,12 @@ export interface BuildTaskDockRunInput {
   readonly isStreaming: boolean;
   readonly runtimePhase?: SpaceRuntimeRunPhaseT;
   readonly todos?: readonly TodoItem[];
-  readonly managedStatus?: ManagedTaskStatus;
+  readonly managedStatus?: SpaceRuntimeManagedTaskT;
   readonly actorSnapshot?: AgentActorTreeSnapshotT;
   readonly rootIteration?: AgentStatusViewModel['iteration'];
   readonly workflowRuns?: readonly WorkflowRunT[];
-  readonly events?: readonly SessionEvent[];
+  /** The current turn's Agent tool calls, which name the Actors this turn started. */
+  readonly turnToolCalls?: readonly ProductToolCall[];
   readonly hasPermissionRequest?: boolean;
   readonly hasAskUserRequest?: boolean;
   readonly t?: (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -81,7 +81,7 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
       agentStatuses = buildAgentStatuses(
         input.managedStatus,
         t,
-        scopeAgentActorSnapshotToCurrentTurn(input.actorSnapshot, input.events),
+        scopeAgentActorSnapshotToCurrentTurn(input.actorSnapshot, input.turnToolCalls ?? []),
         input.rootIteration,
         input.runtimePhase,
       );
@@ -139,19 +139,6 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
       t('taskDock.budgetApprovalDetail'),
       'budget',
     );
-  }
-
-  const latestTerminalKind = latestRootSessionTerminalKind(input.events);
-  if (latestTerminalKind === 'session_error' && !input.isStreaming) {
-    return {
-      mode: 'error',
-      severity: 'danger',
-      headline: t('taskDock.runError'),
-      detail: t('taskDock.runErrorDetail'),
-      metrics: buildMetrics(input, getAgents(), t),
-      primaryTarget: 'run',
-      attentionKind: 'error',
-    };
   }
 
   const activeWorkflow = input.workflowRuns?.find(
@@ -215,17 +202,6 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
       detail: t('taskDock.runInProgressDetail'),
       metrics: buildMetrics(input, agents, t),
       primaryTarget: 'run',
-    };
-  }
-
-  if (latestTerminalKind === 'session_complete') {
-    return {
-      mode: 'completed',
-      severity: 'success',
-      headline: t('taskDock.runComplete'),
-      detail: t('taskDock.runCompleteDetail'),
-      metrics: buildMetrics(input, agents, t),
-      primaryTarget: 'changes',
     };
   }
 
@@ -312,23 +288,4 @@ function formatAgentMetricValue(
   if (active > 0) return t('taskDock.metric.agentsActive', { total, active });
   if (completed > 0) return t('taskDock.metric.agentsDone', { total, completed });
   return String(total);
-}
-
-function latestRootSessionTerminalKind(
-  events: readonly SessionEvent[] | undefined,
-): 'session_complete' | 'session_error' | undefined {
-  if (!events || events.length === 0) return undefined;
-  for (let i = events.length - 1; i >= Math.max(0, events.length - 8); i--) {
-    const event = events[i];
-    if (!event || ('contextKind' in event && event.contextKind === 'child')) continue;
-    if (event.kind === 'session_complete' || event.kind === 'session_error') return event.kind;
-    if (
-      event.kind === 'session_start' ||
-      event.kind === 'queued_user_prompt_started' ||
-      event.kind === 'mid_turn_user_prompt'
-    ) {
-      return undefined;
-    }
-  }
-  return undefined;
 }

@@ -11,17 +11,7 @@ import {
   createOfficeArtifactBytes,
   normalizeSafeWorksheetFormula,
 } from '../artifact/office-writers.js';
-import {
-  CREATE_OFFICE_ARTIFACT_TOOL,
-  _resetOfficeArtifactRegistrationForTesting,
-  ensureOfficeArtifactToolRegistered,
-  makeCreateOfficeArtifactHandler,
-} from '../artifact/office-artifact-tool.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-} from '../kodax/partner-tools.js';
+import { makeCreateOfficeArtifactHandler } from '../artifact/office-artifact-tool.js';
 import { guardArtifactBinaryPreview } from '../ipc/artifact.js';
 
 function freshStore(): { store: ArtifactStore; dir: string } {
@@ -338,26 +328,4 @@ test('create_office_artifact handler validates payloads and context', async () =
     store.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('create_office_artifact registration and Partner allow policy', () => {
-  _resetOfficeArtifactRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  let calls = 0;
-  ensureOfficeArtifactToolRegistered({
-    registerTool: () => {
-      calls++;
-      return () => {};
-    },
-  });
-  ensureOfficeArtifactToolRegistered({
-    registerTool: () => {
-      calls++;
-      return () => {};
-    },
-  });
-  assert.equal(calls, 1);
-  assert.equal(CREATE_OFFICE_ARTIFACT_TOOL.name, 'create_office_artifact');
-  assert.equal(getPartnerSpaceToolPolicy('create_office_artifact')?.scope, 'artifact');
-  assert.equal(isPartnerToolAllowed('create_office_artifact', 'subagent'), true);
 });

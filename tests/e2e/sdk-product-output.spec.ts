@@ -81,22 +81,28 @@ test('older SDK history cursors survive the next Run and a mismatched revision r
       'SDK_REPLY:CURSOR_SECOND',
     );
     await waitSdkIdle(space, sessionId);
-    const readOlder = (revision: string) =>
+    const readOlder = (cursor: string) =>
       space.page.evaluate((args) => window.kodaxSpace!.invoke('session.history', args), {
         sessionId,
         requestId: randomUUID(),
         expectedSurface: 'code' as const,
-        cursor: history.nextCursor,
-        revision,
-        sourceRevision: history.sourceRevision,
+        cursor,
       });
     // The next Run only grows the history, so the older cursor still reads its own page.
-    const older = await readOlder(history.revision);
+    const older = await readOlder(history.nextCursor!);
     expect(older.ok && older.data.page?.outcome).toBe('ready');
     const olderItems = JSON.stringify(older.ok && older.data.productItems);
     expect(olderItems).toContain('CURSOR_FIRST');
     expect(olderItems).not.toContain('CURSOR_SECOND');
-    const result = await readOlder(`sha256:${'0'.repeat(64)}`);
+    // The same page position at a revision the Host no longer has requests a resync.
+    const cursor = JSON.parse(Buffer.from(history.nextCursor!, 'base64url').toString('utf8')) as {
+      revision: string;
+    };
+    expect(cursor.revision).toMatch(/^sha256:/);
+    const mismatched = Buffer.from(
+      JSON.stringify({ ...cursor, revision: `sha256:${'0'.repeat(64)}` }),
+    ).toString('base64url');
+    const result = await readOlder(mismatched);
     expect(result.ok && result.data.page?.outcome).toBe('data_changed');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
       'SDK_REPLY:CURSOR_SECOND',

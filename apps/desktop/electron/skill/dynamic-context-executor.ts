@@ -16,7 +16,6 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { permissionBroker, type PermissionRequestInput } from '../permission/broker.js';
 import type { PermissionMode, Surface } from '@kodax-space/space-ipc-schema';
-import type { AutoModeToolGuardrail } from '@kodax-ai/kodax/coding';
 import type { SkillDynamicContextExecutor } from '@kodax-ai/kodax/skills';
 
 const EXEC_TIMEOUT_MS = 30_000;
@@ -108,35 +107,6 @@ async function awaitWithAdmissionAbort<T>(pending: Promise<T>, signal?: AbortSig
       },
     );
   });
-}
-
-type AutoGuardrailBeforeTool = NonNullable<AutoModeToolGuardrail['beforeTool']>;
-type AutoGuardrailContext = Parameters<AutoGuardrailBeforeTool>[1];
-
-/**
- * Adapt Skill's hidden dynamic-context execution to the same run-owned Auto
- * guardrail used by ordinary tools. The caller supplies the live transcript
- * and trusted permission intent so user constraints cannot disappear here.
- */
-export function createAutoSkillDynamicContextAuthorizer(opts: {
-  readonly guardrail: AutoModeToolGuardrail;
-  readonly context: AutoGuardrailContext;
-}): (command: string, cwd: string, toolId: string) => Promise<boolean> {
-  return async (command, cwd, toolId) => {
-    const verdict = await opts.guardrail.beforeTool?.(
-      {
-        id: toolId,
-        name: 'bash',
-        input: {
-          command,
-          cwd,
-          description: 'Resolve Skill dynamic context',
-        },
-      },
-      opts.context,
-    );
-    return verdict?.action === 'allow';
-  };
 }
 
 /**

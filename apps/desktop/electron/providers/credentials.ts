@@ -95,7 +95,7 @@ export async function resolveCredentialProviderIds(
 ): Promise<readonly string[]> {
   const configuredProviders = await resolver();
   return [...new Set([primaryProvider, ...configuredProviders])].filter(
-    (provider) => provider !== 'mock' && provider.trim().length > 0,
+    (provider) => provider.trim().length > 0,
   );
 }
 
@@ -205,7 +205,6 @@ export async function readProviderCredential(
   connectionFingerprint?: string,
   context?: RuntimeCredentialContext,
 ): Promise<string | undefined> {
-  if (providerId === 'mock') return undefined;
   const connection = await configuredConnection(providerId);
   if (connection?.oauth)
     return readOAuthCredential(providerId, connection, connectionFingerprint, context);
@@ -236,7 +235,6 @@ export async function readProviderCredential(
 }
 
 export async function ensureProviderKeyInjected(providerId: string): Promise<boolean> {
-  if (providerId === 'mock') return false;
   const info = await resolveProviderCredentialInfo(providerId);
   if (!info) return false;
   if ((await describeProviderCredential(providerId)).authenticationConfigured === true) return true;

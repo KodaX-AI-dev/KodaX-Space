@@ -3,6 +3,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 test('file links with a wrong folder open by name, and search follows .gitignore', async () => {
   test.setTimeout(90_000);
@@ -21,7 +22,18 @@ test('file links with a wrong folder open by name, and search follows .gitignore
     await fs.writeFile(file, content, 'utf-8');
   }
 
+  const links = [
+    ['wrong-folder', 'review/locate-probe-report.md', 'locate-probe-report.md'],
+    ['gitignored', 'locate-probe-ignored.md', 'locate-probe-ignored.md'],
+  ] as const;
   const space = await launchSpace(testId);
+  // The model answers each prompt with the same markdown link.
+  const provider = await useContractProvider(
+    space,
+    Object.fromEntries(
+      links.map(([label, target]) => [`[${label}](${target})`, [{ text: `[${label}](${target})` }]]),
+    ),
+  );
   try {
     await space.seedProject(projectDir);
     const textarea = space.page.getByTestId('composer-input');
@@ -29,10 +41,7 @@ test('file links with a wrong folder open by name, and search follows .gitignore
     const viewer = space.page.getByTestId('file-viewer');
 
     // A link missing the `reports/` folder, then one into a .gitignore'd folder.
-    for (const [label, target, opened] of [
-      ['wrong-folder', 'review/locate-probe-report.md', 'locate-probe-report.md'],
-      ['gitignored', 'locate-probe-ignored.md', 'locate-probe-ignored.md'],
-    ]) {
+    for (const [label, target, opened] of links) {
       await expect(textarea).toBeEnabled({ timeout: 10_000 });
       await textarea.fill(`[${label}](${target})`);
       await textarea.press('Enter');
@@ -61,6 +70,7 @@ test('file links with a wrong folder open by name, and search follows .gitignore
       'reports/review/locate-probe-report.md',
     ]);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

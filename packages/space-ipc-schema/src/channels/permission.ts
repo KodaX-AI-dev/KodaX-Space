@@ -45,6 +45,17 @@ const decisionSchema = z.enum(['deny', 'allow_once', 'allow_always']);
 // An approval must never substitute a shortened tool-input preview.
 export const permissionPlanSchema = z.string().max(8 * 1024 * 1024);
 
+/** What a file tool would change, worked out by the Runtime before asking. */
+export const permissionProposedChangeSchema = z
+  .object({
+    added: z.number().int().nonnegative(),
+    removed: z.number().int().nonnegative(),
+    unified: z.string().max(64 * 1024),
+    /** The hunks were cut to stay within the cap; the counts are for the whole change. */
+    truncated: z.literal(true).optional(),
+  })
+  .strict();
+
 /** Extension `tool:before` handlers that asked for this approval, with their own reasons. */
 export const permissionExtensionAsksSchema = z
   .array(z.object({ extension: z.string().min(1).max(128), reason: z.string().max(512) }))
@@ -158,9 +169,9 @@ const permissionRuleSchema = z.object({
   createdAt: z.number().int().nonnegative(),
   /** Omitted by pre-0.1.32 clients; identifies the authority that owns revocation. */
   origin: z.enum(['space', 'runtime']).optional(),
-  /** Runtime grant identity/CAS fields. Never synthesize these for Space-owned rules. */
+  /** Runtime grant identity/CAS fields. Never synthesize these for Space-owned rules. The revision is opaque. */
   grantId: z.string().min(1).max(256).optional(),
-  revision: z.number().int().nonnegative().optional(),
+  revision: z.string().min(1).max(64).optional(),
   toolName: z.string().min(1).max(256).optional(),
   sessionId: z.string().min(1).max(256).optional(),
 });
@@ -180,6 +191,7 @@ export const permissionRequestChannel = {
     extensionAsks: permissionExtensionAsksSchema.optional(),
     autoModeDiagnostics: autoModeDecisionDiagnosticsSchema.optional(),
     toolCall: permissionToolCallSchema,
+    diff: permissionProposedChangeSchema.optional(),
     /** 已生成的 pattern 候选，给 "Always allow" 选项预填，renderer 决定要不要带 pattern。*/
     suggestedPattern: z.string().min(1).max(512).optional(),
     /**
@@ -244,7 +256,7 @@ export const permissionRevokeChannel = {
     .object({
       pattern: z.string().min(1).max(512).optional(),
       grantId: z.string().min(1).max(256).optional(),
-      revision: z.number().int().nonnegative().optional(),
+      revision: z.string().min(1).max(64).optional(),
     })
     .superRefine((value, ctx) => {
       const local = value.pattern !== undefined;

@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../store/appStore.js';
+import { lastEndedCallId, useProductToolCalls } from '../session/productTools.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { FileNameText } from '../../components/FileNameText.js';
 import { previewFileInViewer } from '../../lib/openPath.js';
@@ -68,10 +69,13 @@ export function SourcesPanel({
   const sourceActionsRef = useRef<HTMLDivElement | null>(null);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
-  const lastSessionEventKind = useAppStore((state) => {
-    if (!state.currentSessionId) return undefined;
-    return state.eventsBySession[state.currentSessionId]?.at(-1)?.kind;
-  });
+  // A tool that ends or a Run that ends may have added project sources.
+  const lastEndedCall = lastEndedCallId(useProductToolCalls(currentSessionId, 'turn'));
+  const lastEndedRun = useAppStore((s) =>
+    currentSessionId
+      ? s.liveProjectionBySession[currentSessionId]?.lastTerminalRun?.runId
+      : undefined,
+  );
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [selectedTargetKind, setSelectedTargetKind] = useState<'file' | 'dir'>('file');
   const [sourcePickerOpen, setSourcePickerOpen] = useState(false);
@@ -197,14 +201,8 @@ export function SourcesPanel({
   useEffect(() => loadSources(), [loadSources]);
 
   useEffect(() => {
-    if (
-      lastSessionEventKind === 'iteration_end' ||
-      lastSessionEventKind === 'session_complete' ||
-      lastSessionEventKind === 'session_error'
-    ) {
-      return loadSources();
-    }
-  }, [lastSessionEventKind, loadSources]);
+    if (lastEndedCall !== null || lastEndedRun !== undefined) return loadSources();
+  }, [lastEndedCall, lastEndedRun, loadSources]);
 
   useEffect(() => loadPendingSources(), [loadPendingSources]);
 

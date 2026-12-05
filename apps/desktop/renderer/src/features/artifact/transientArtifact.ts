@@ -1,13 +1,10 @@
-import type {
-  ArtifactHtmlPermissionsT,
-  ArtifactKindT,
-  SessionEvent,
-} from '@kodax-space/space-ipc-schema';
+import type { ArtifactHtmlPermissionsT, ArtifactKindT } from '@kodax-space/space-ipc-schema';
 import {
   artifactHtmlPermissionsSchema,
   artifactKindSchema,
   looksLikeInteractiveHtml,
 } from '@kodax-space/space-ipc-schema';
+import { toolCallInput, type ProductToolCall } from '../session/productTools.js';
 
 export const FOCUS_ARTIFACT_EVENT = 'kodax-space.focus-artifact';
 export const OPEN_FILE_VIEWER_EVENT = 'kodax-space.open-file-viewer';
@@ -218,56 +215,24 @@ export function mergeTransientArtifactSnapshots(
   };
 }
 
-/**
- * Incrementally fold a single new snapshot into an existing artifact list,
- * merging by artifact id and keeping the same version-desc ordering that
- * `collectTransientArtifactsFromEvents` produces for a full rescan. Used by the
- * store to maintain the per-session transient-artifact table without re-scanning
- * the whole event log on every streamed token.
- */
-export function upsertTransientArtifact(
-  list: readonly TransientArtifactSnapshot[],
-  snapshot: TransientArtifactSnapshot,
+/** Every artifact the Session's `create_artifact` calls minted, versions grouped, newest first. */
+export function collectTransientArtifacts(
+  calls: readonly ProductToolCall[],
 ): readonly TransientArtifactSnapshot[] {
-  const idx = list.findIndex((a) => a.id === snapshot.id);
-  const merged =
-    idx < 0
-      ? [...list, snapshot]
-      : list.map((a, i) => (i === idx ? mergeTransientArtifactSnapshots(a, snapshot) : a));
-  return [...merged].sort((a, b) => (b.version ?? 1) - (a.version ?? 1));
-}
-
-export function collectTransientArtifactsFromEvents(
-  events: readonly SessionEvent[],
-): readonly TransientArtifactSnapshot[] {
-  const started = new Map<string, Record<string, unknown> | undefined>();
-  const snapshots: TransientArtifactSnapshot[] = [];
-
-  for (const event of events) {
-    if (event.kind === 'tool_start' && event.toolName === 'create_artifact') {
-      started.set(event.toolId, event.input);
-      continue;
-    }
-    if (event.kind !== 'tool_result') continue;
-    const input = started.get(event.toolId);
-    if (input === undefined && !started.has(event.toolId)) continue;
+  const byId = new Map<string, TransientArtifactSnapshot>();
+  for (const call of calls) {
+    if (call.name !== 'create_artifact' || !call.ended) continue;
     const snapshot = snapshotFromCreateArtifactTool({
       status: 'done',
-      input,
-      result: event.content,
+      input: toolCallInput(call),
+      result: call.result,
     });
-    if (snapshot) snapshots.push(snapshot);
-  }
-
-  const byId = new Map<string, TransientArtifactSnapshot>();
-  for (const snapshot of snapshots) {
+    if (!snapshot) continue;
     const existing = byId.get(snapshot.id);
-    if (!existing) {
-      byId.set(snapshot.id, snapshot);
-      continue;
-    }
-    byId.set(snapshot.id, mergeTransientArtifactSnapshots(existing, snapshot));
+    byId.set(
+      snapshot.id,
+      existing ? mergeTransientArtifactSnapshots(existing, snapshot) : snapshot,
+    );
   }
-
   return [...byId.values()].sort((a, b) => (b.version ?? 1) - (a.version ?? 1));
 }

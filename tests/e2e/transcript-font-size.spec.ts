@@ -3,6 +3,7 @@ import type { Page } from '@playwright/test';
 import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 import {
   createLocalSdkProvider,
   currentSdkSession,
@@ -14,15 +15,20 @@ import {
 // Public seam: the actual view menu must change rendered conversation text.
 test('transcript font buttons visibly resize existing conversation text', async () => {
   const space = await launchSpace(`transcript-font-${Date.now()}`);
+  const provider = await useContractProvider(space);
   try {
     const { page } = space;
+    // A fresh project opens a Session on the fixture provider, not the launch draft's default.
+    const projectDir = path.join(space.testDataDir, 'project');
+    await mkdir(projectDir, { recursive: true });
+    await space.seedProject(projectDir);
     await page.setViewportSize({ width: 1920, height: 1032 });
     const composer = page.getByTestId('composer-input');
     await expect(composer).toBeEnabled();
     await composer.fill('检查对话文字大小是否随菜单选择真正变化');
     await composer.press('Enter');
     const paragraph = page.locator('.conversation-assistant .markdown-body p').first();
-    await expect(paragraph).toBeVisible();
+    await expect(paragraph).toBeVisible({ timeout: 30_000 });
     await page.getByRole('button', { name: 'Transcript view', exact: true }).click();
     const sizes: number[] = [];
     for (const size of ['Small font', 'Medium font', 'Large font']) {
@@ -37,6 +43,7 @@ test('transcript font buttons visibly resize existing conversation text', async 
     expect(sizes[2]).toBeGreaterThan(sizes[1]);
     await captureFontChoices(page);
   } finally {
+    await provider.close();
     await space.close();
   }
 });

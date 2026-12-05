@@ -1,7 +1,4 @@
-import type {
-  RuntimeExitSettlement,
-  RuntimeInlineOwnerHandle,
-} from '../kodax/runtime-host-adapter.js';
+import type { RuntimeExitSettlement } from '../kodax/runtime-host-adapter.js';
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import test, { afterEach, beforeEach } from 'node:test';
@@ -17,27 +14,25 @@ import type {
   RuntimeRunStatus,
   RuntimeScopedCredentialBroker,
   RuntimeSession,
-  RuntimeSessionObservationSnapshot,
-  RuntimeSessionSettings,
   RuntimeSessionStatus,
-  RuntimeEventType,
-  RuntimeTypedEvent,
 } from '@kodax-ai/kodax/runtime';
 import type { AgentEvent, AgentTreeSnapshot } from '@kodax-ai/kodax/agent';
-import type { ClientSessionView, ClientViewItem } from '@kodax-ai/kodax/client';
+import type {
+  ClientExitReceipt,
+  ClientSessionView,
+  ClientViewItem,
+  HostCredentialRequest,
+  HostLeaseHandler,
+  HostSessionObserver,
+  HostSessionView,
+  KodaXHostClient,
+} from '@kodax-ai/kodax/client';
 import { viewReader } from '../kodax/runtime/runtime-view-test-fixture.js';
 import { isCoderOwnerRecoveryRestartRequired } from '../kodax/coder-owner-recovery-error.js';
-import { buildAttachmentPathOverlay } from '../kodax/attachment-path-overlay.js';
 import {
-  initializeCoderDaemonProjectionSdk,
-  projectRuntimeRun,
-  projectRuntimeSessionSnapshot,
-} from '../kodax/runtime/coder-daemon-projection.js';
-import {
-  RuntimeHostAdapter,
+  RuntimeHostAdapter as ProductionRuntimeHostAdapter,
+  type RuntimeHostAdapterOptions,
   assertSpaceRuntimeSdkRequiredCapabilities,
-  conversationTurnEndBoundaryId,
-  resolveRuntimeHostMode,
   withDarwinRuntimeDaemonTmpdir,
 } from '../kodax/runtime-host-adapter.js';
 import { kodaxHost } from '../kodax/host.js';
@@ -59,21 +54,1291 @@ import {
 } from '../kodax/runtime/runtime-projection-controller.js';
 import { encodeRuntimeActorTaskId } from '../kodax/runtime/runtime-agent-projection.js';
 
-await initializeCoderDaemonProjectionSdk();
+type V1BridgeParams = Readonly<Record<string, unknown>>;
+type V1Sessions = KodaXDaemonRuntime['sessions'];
+type HostView = HostSessionView<'local'>;
 
-test('work-mode changes invalidate idle UI only after a successful Host CAS', async (t) => {
-  const fake = createFakeRuntime('rt_test', false);
-  const observe = fake.runtime.sessions.observe;
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await observe(...args);
+function definedFields<T extends Record<string, unknown>>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, field]) => field !== undefined)) as T;
+}
+
+/** The v2 item the Host derives from a v1 view item; an image blob is named by item and ordinal. */
+function toHostItem(item: ClientViewItem): HostView['items'][number] {
+  const { tool } = item;
+  return definedFields({
+    id: item.id,
+    type: item.type,
+    state: item.outputState === 'draft' ? ('live' as const) : ('settled' as const),
+    text: item.text,
+    textTotal: item.totalTextLength,
+    at: item.timestamp,
+    runId: item.sourceRunId,
+    inputIds: item.inputIds ?? (item.inputId !== undefined ? [item.inputId] : undefined),
+    notice:
+      item.icon === '⏳'
+        ? { kind: 'retry' }
+        : item.icon === '✨'
+          ? { kind: 'compaction' }
+          : undefined,
+    attachments: item.attachments?.map((attachment, ordinal) =>
+      definedFields({
+        kind: attachment.kind,
+        blobId: `${item.id}#${ordinal}`,
+        path: attachment.path,
+        mediaType: attachment.mediaType,
+      }),
+    ),
+    tool:
+      tool &&
+      definedFields({
+        callId: tool.callId,
+        name: tool.name,
+        status: tool.status,
+        inputText: tool.inputText,
+        inputTotal: tool.totalInputLength,
+        outputSaved: tool.outputPath ? true : undefined,
+        progress: tool.progress,
+        startedAt: tool.startedAt,
+        endedAt: tool.endedAt,
+      }),
+  }) as HostView['items'][number];
+}
+
+/** The v2 view the Host derives from a v1 view; a fixture may name its epoch. */
+function toHostView(view: ClientSessionView): HostView {
+  return {
+    ...view,
+    session: {
+      ...view.session,
+      archived: view.session.archived ?? false,
+      messageCount: view.session.msgCount,
+      lastRun: view.session.lastRun && {
+        id: view.session.lastRun.runId,
+        status: view.session.lastRun.status,
+        endedAt:
+          view.session.lastRun.endedAt === undefined
+            ? undefined
+            : Date.parse(view.session.lastRun.endedAt),
+      },
+    },
+    items: view.items.map(toHostItem),
+    runs: view.runs.map(({ runId, ...run }) => ({ id: runId, ...run })),
+    queue: view.queue.map(({ inputId, ...input }) => ({ id: inputId, ...input })),
+    workflows: (view as { readonly workflows?: unknown[] }).workflows ?? [],
+  } as unknown as HostView;
+}
+
+/** v2 `observeSession` over the fake v1 `observeView`: epoch, reset and a final close. */
+async function observeV1View(
+  sessions: V1Sessions,
+  sessionId: string,
+  observer: HostSessionObserver<'local'>,
+) {
+  let epoch: string | undefined;
+  return sessions.observeView(
+    sessionId,
+    (view) => {
+      const next = (view as { readonly epoch?: string }).epoch ?? 'epoch-1';
+      const reset = epoch !== undefined && epoch !== next;
+      epoch = next;
+      observer.onView(toHostView(view), { epoch: next, reset });
+    },
+    {
+      onStatus: (status) => {
+        if (status.state === 'live' || (status.state === 'closed' && status.reason === 'client'))
+          return;
+        observer.onClosed?.(status.message ?? status.state);
+      },
+    },
+  );
+}
+
+type HostAnswer = (params: V1BridgeParams) => unknown;
+
+/** v2 answers one test gives its fake Runtime; the v1 bridge answers every other method. */
+const hostAnswers = new WeakMap<KodaXDaemonRuntime, Readonly<Record<string, HostAnswer>>>();
+
+function answerHost(runtime: KodaXDaemonRuntime, answers: Readonly<Record<string, HostAnswer>>) {
+  hostAnswers.set(runtime, { ...hostAnswers.get(runtime), ...answers });
+}
+
+/** A Host error as the v2 client raises it. */
+function hostError(code: string, reason?: string): Error {
+  return Object.assign(new Error(code), { kodaxCode: code, ...(reason ? { reason } : {}) });
+}
+
+function emptyClientView(sessionId: string): ClientSessionView {
+  return {
+    session: { id: sessionId, title: '' },
+    items: [],
+    queue: [],
+    interactions: [],
+    runs: [],
+    settings: {},
+  };
+}
+
+/**
+ * Answers the v2 Session methods from the fake v1 Runtime the way the Host's
+ * host-rpc does, so a test that only fakes v1 still drives the v2 Session calls.
+ */
+function v1SessionBridge(
+  current: () => KodaXDaemonRuntime,
+): Readonly<Record<string, (params: V1BridgeParams) => Promise<unknown>>> {
+  const sessions = () => current().sessions;
+  const sessionId = (params: V1BridgeParams) => params.sessionId as string;
+  const fact = (session: RuntimeSession) => ({ ...session, revision: session.metadataRevision });
+  // v2 settings are effective: a Session without its own provider has the Host's.
+  const settings = (state: Awaited<ReturnType<V1Sessions['getSettingsVersioned']>>) => ({
+    settings: { provider: 'anthropic', ...state.value },
+    revision: String(state.revision),
+    workModeLocked: state.workModeLocked === true,
+  });
+  const goal = (state: Awaited<ReturnType<V1Sessions['readGoal']>>) => {
+    if (state === null) return {};
+    const { tokenBudget, lastBlockerKind, ...rest } = state;
     return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        settings: await fake.runtime.sessions.getSettingsVersioned(args[0]),
+      goal: {
+        ...rest,
+        ...(tokenBudget == null ? {} : { tokenBudget }),
+        ...(lastBlockerKind == null ? {} : { blocker: lastBlockerKind }),
       },
     };
   };
+  return {
+    'session.get': async (params) => {
+      const [session, status] = await Promise.all([
+        sessions().load(sessionId(params)),
+        sessions().status(sessionId(params)),
+      ]);
+      return { session: fact(session), phase: status.phase, runId: status.runId };
+    },
+    'session.create': async ({ projectRoot, ...facts }) => ({
+      session: fact(
+        await sessions().create({
+          ...facts,
+          projectPath: projectRoot,
+        } as Parameters<V1Sessions['create']>[0]),
+      ),
+    }),
+    'session.recover': async (params) => ({
+      session: fact(await sessions().recover({ sessionId: sessionId(params) })),
+    }),
+    'session.delete': async (params) => {
+      try {
+        await sessions().delete(sessionId(params));
+      } catch (error: unknown) {
+        if (!/Session not found/.test(String(error))) throw error;
+      }
+      return {};
+    },
+    'session.settings.get': async (params) =>
+      settings(await sessions().getSettingsVersioned(sessionId(params))),
+    'session.settings.update': async (params) => {
+      try {
+        return settings(
+          await sessions().updateSettingsVersioned(
+            sessionId(params),
+            params.patch as Parameters<V1Sessions['updateSettingsVersioned']>[1],
+            { expectedRevision: Number(params.ifRevision) },
+          ),
+        );
+      } catch (error: unknown) {
+        if (/revision/i.test(String(error))) throw hostError('conflict', 'revision_mismatch');
+        throw error;
+      }
+    },
+    'config.get': async () => ({
+      config: await current().config.read(),
+      revision: '1',
+      effective: { persisted: 'loaded', entries: {}, credentials: {} },
+    }),
+    'config.update': async ({ patch }) => ({
+      config: await current().config.patch(patch as Record<string, unknown>),
+      revision: '2',
+    }),
+    'tool.list': async (params) => {
+      const fromCatalog = await current().catalog.executionTools?.(sessionId(params));
+      if (fromCatalog !== undefined) return { items: fromCatalog };
+      const extensions = await current().catalog.extensions?.();
+      return { items: extensions?.diagnostics?.tools ?? [] };
+    },
+    'session.goal.get': async (params) => goal(await sessions().readGoal(sessionId(params))),
+    'session.goal.create': async ({ sessionId: id, objective, tokenBudget }) =>
+      goal(
+        await sessions().createGoal({
+          sessionId: id as string,
+          objective: objective as string,
+          ...(tokenBudget === undefined ? {} : { tokenBudget: tokenBudget as number }),
+        }),
+      ),
+    'session.goal.pause': async (params) => goal(await sessions().pauseGoal(sessionId(params))),
+    'session.goal.resume': async (params) => goal(await sessions().resumeGoal(sessionId(params))),
+    'session.goal.clear': async (params) => {
+      await sessions().clearGoal(sessionId(params));
+      return {};
+    },
+    'session.fork': async ({ sessionId: id, turn }) => ({
+      session: fact(
+        (await sessions().fork({ sessionId: id, turn } as unknown as Parameters<
+          V1Sessions['fork']
+        >[0])) as RuntimeSession,
+      ),
+    }),
+    'session.rewind': async ({ sessionId: id, turn }) => ({
+      session: fact(
+        (await sessions().rewind({ sessionId: id, turn } as unknown as Parameters<
+          V1Sessions['rewind']
+        >[0])) as RuntimeSession,
+      ),
+    }),
+    'history.read': async () => ({ items: [], status: 'resolved', issues: [] }),
+    'run.get': async ({ runId }) => ({ run: v2Run(await current().runs.get(runId as string)) }),
+    'run.wait': async ({ runId }) => {
+      const result = await current().runs.await(runId as string);
+      const message = result.error?.message ?? result.terminal?.message;
+      return {
+        run: {
+          id: result.runId,
+          sessionId: result.sessionId,
+          phase: result.phase,
+          provider: 'anthropic',
+          outcome: {
+            status: result.phase,
+            effects: 'none',
+            code: result.phase,
+            ...(message === undefined ? {} : { message }),
+          },
+        },
+      };
+    },
+    'lease.register': async ({ requestId, ...lease }) => {
+      v2Leases.push({ id: requestId as string, ...lease });
+      return { lease: { id: requestId, ...lease } };
+    },
+    'lease.resume': async ({ kind, leaseId }) => ({ lease: { id: leaseId, kind } }),
+    'lease.revoke': async ({ leaseId }) => {
+      v2Revoked.push(leaseId as string);
+      return {};
+    },
+    'input.submit': async ({ requestId, localAttachments, leases, ...input }) => {
+      const accepted = await current().runs.acceptInput({
+        ...(input as { sessionId: string; text: string }),
+        inputId: requestId as string,
+        ...(localAttachments ? { inputArtifacts: localAttachments } : {}),
+        authorization: v2Authorization(leases),
+      } as Parameters<KodaXDaemonRuntime['runs']['acceptInput']>[0]);
+      return {
+        input: {
+          id: accepted.inputId,
+          state: accepted.state,
+          ...(accepted.runId ? { runId: accepted.runId } : {}),
+        },
+      };
+    },
+    'input.get': async ({ sessionId: id, inputId }) => {
+      const fact = await current().runs.getInput(id as string, inputId as string);
+      if (!fact) throw hostError('not_found', 'input_not_found');
+      return {
+        input: {
+          id: fact.inputId,
+          state: fact.state,
+          ...(fact.runId ? { runId: fact.runId } : {}),
+        },
+      };
+    },
+    'input.withdraw': async ({ sessionId: id, inputId }) => {
+      const original = await current().runs.withdrawInput(id as string, inputId as string);
+      return {
+        input: {
+          id: original.inputId,
+          text: original.text,
+          ...(original.inputArtifacts ? { localAttachments: original.inputArtifacts } : {}),
+        },
+      };
+    },
+    'run.startTool': async ({ requestId, sessionId: id, tool, input, text, leases }) => {
+      const handle = await current().runs.start({
+        sessionId: id as string,
+        inputId: requestId as string,
+        prompt: text as string,
+        options: { toolInvocation: { name: tool as string, input } },
+        authorization: v2Authorization(leases),
+      } as Parameters<KodaXDaemonRuntime['runs']['start']>[0]);
+      return {
+        run: {
+          id: handle.runId,
+          sessionId: handle.sessionId,
+          phase: 'running',
+          provider: 'anthropic',
+        },
+      };
+    },
+    'command.execute': async (params) => {
+      v2Commands.push({ method: 'command.execute', params });
+      return { success: true, message: 'Done.' };
+    },
+    'review.start': async (params) => {
+      v2Commands.push({ method: 'review.start', params });
+      return {
+        run: {
+          id: 'run_review',
+          sessionId: params.sessionId,
+          phase: 'running',
+          provider: 'anthropic',
+        },
+      };
+    },
+    'session.compact': async ({ sessionId: id, instructions, leases }) => {
+      const result = await sessions().compact({
+        sessionId: id as string,
+        ...(instructions ? { customInstructions: instructions as string } : {}),
+        ...(leases ? { credential: v2Authorization(leases).credential } : {}),
+      });
+      return {
+        compacted: result.compacted,
+        tokensBefore: result.tokensBefore,
+        tokensAfter: result.tokensAfter,
+      };
+    },
+    'run.list': async (params) => ({
+      items: (await current().runs.list({ sessionId: sessionId(params) }))
+        .slice()
+        .sort((a, b) => (b.sessionOrder ?? 0) - (a.sessionOrder ?? 0))
+        .map(v2Run),
+    }),
+    'run.stop': async ({ runId }) => {
+      await current().runs.abort(runId as string);
+      return {};
+    },
+    'session.policy.update': async ({ sessionId: id, policy }) => {
+      v2Policies.push({ sessionId: id as string, policy: policy as Record<string, unknown> });
+      return { policy };
+    },
+    'session.cancel': async ({ requestId, sessionId: id, ifRunId }) => {
+      try {
+        await sessions().cancel({
+          sessionId: id as string,
+          expectedRunId: ifRunId as string,
+          requestId: requestId as string,
+        });
+      } catch (error: unknown) {
+        // v2 names a Stop of an ended Run `stale_run`; other refusals keep the v1 code as reason.
+        const v1 = error as {
+          code?: unknown;
+          denialSource?: unknown;
+          data?: { denialSource?: unknown };
+        };
+        if (v1.code !== 'conflict') throw error;
+        const stale = (v1.denialSource ?? v1.data?.denialSource) === 'stale_run';
+        throw hostError('conflict', stale ? 'stale_run' : 'conflict');
+      }
+      return {};
+    },
+    'actor.tree': async ({ sessionId: id }) => {
+      const toMs = (value: string | number | undefined): number => {
+        if (typeof value === 'number') return value;
+        if (typeof value !== 'string') return 0;
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      const tree = await current().agents.tree(id as string);
+      return {
+        revision: tree.revision,
+        activeNonRootTurns: tree.activeNonRootTurns,
+        maxConcurrentThreads: tree.maxConcurrentThreads,
+        items: tree.actors.map(({ latestTurn, createdAt, updatedAt, ...actor }) => ({
+          ...actor,
+          createdAt: toMs(createdAt),
+          updatedAt: toMs(updatedAt),
+          ...(latestTurn
+            ? {
+                latestTurn: {
+                  ...latestTurn,
+                  recentActivity: latestTurn.recentActivity.map((item) => ({
+                    ...item,
+                    createdAt: toMs(item.createdAt),
+                  })),
+                },
+              }
+            : {}),
+        })),
+      };
+    },
+    'actor.wait': async ({ sessionId: id, afterSequence, timeoutMs }) => {
+      const toMs = (value: string | number | undefined): number => {
+        if (typeof value === 'number') return value;
+        if (typeof value !== 'string') return 0;
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      const event = await current().agents.wait(
+        id as string,
+        afterSequence as number | undefined,
+        timeoutMs as number | undefined,
+      );
+      if (!event) return {};
+      return {
+        event: {
+          ...event,
+          createdAt: toMs(event.createdAt),
+          ...(event.progress
+            ? {
+                progress: {
+                  ...event.progress,
+                  createdAt: toMs(event.progress.createdAt),
+                },
+              }
+            : {}),
+        },
+      };
+    },
+    'actor.get': async ({ sessionId: id, actorPath }) => {
+      const toMs = (value: string | number | undefined): number => {
+        if (typeof value === 'number') return value;
+        if (typeof value !== 'string') return 0;
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      const detail = await current().agents.detail(id as string, actorPath as string);
+      return {
+        actor: {
+          ...detail.actor,
+          createdAt: toMs(detail.actor.createdAt),
+          updatedAt: toMs(detail.actor.updatedAt),
+        },
+        turns: detail.turns.map((turn) => ({
+          ...turn,
+          createdAt: toMs(turn.createdAt),
+          ...(turn.startedAt !== undefined ? { startedAt: toMs(turn.startedAt) } : {}),
+          ...(turn.completedAt !== undefined ? { completedAt: toMs(turn.completedAt) } : {}),
+          ...(turn.progress
+            ? {
+                progress: turn.progress.map((item) => ({
+                  ...item,
+                  createdAt: toMs(item.createdAt),
+                })),
+              }
+            : {}),
+        })),
+        mailbox: (detail.mailbox ?? []).map((item) => ({
+          ...item,
+          text: item.content,
+          createdAt: toMs(item.createdAt),
+        })),
+      };
+    },
+    'actor.output': async ({ sessionId: id, actorPath, turnId }) => {
+      const toMs = (value: string | number | undefined): number => {
+        if (typeof value === 'number') return value;
+        if (typeof value !== 'string') return 0;
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      const output = await current().agents.output(
+        id as string,
+        actorPath as string,
+        turnId as string | undefined,
+      );
+      return {
+        ...output,
+        progress: (output.progress ?? []).map((item) => ({
+          ...item,
+          createdAt: toMs(item.createdAt),
+        })),
+      };
+    },
+    'actor.spawn': async ({ sessionId: id, taskName, objective, agent }) => {
+      const agentSpec = agent as
+        | { readonly id: string; readonly readOnly?: boolean; readonly ifRevision?: string }
+        | undefined;
+      return current().agents.spawn(id as string, {
+        taskName: taskName as string,
+        objective: objective as string,
+        ...(agentSpec
+          ? {
+              kind: 'external' as const,
+              metadata: {
+                agentId: agentSpec.id,
+                readOnly: agentSpec.readOnly ?? true,
+                ...(agentSpec.ifRevision
+                  ? { expectedConfigurationRevision: agentSpec.ifRevision }
+                  : {}),
+              },
+            }
+          : {}),
+      });
+    },
+    'actor.send': async ({ sessionId: id, actorPath, text, classification }) => {
+      await current().agents.send(
+        id as string,
+        actorPath as string,
+        text as string,
+        classification as 'internal' | 'public' | 'sensitive' | undefined,
+      );
+      return {};
+    },
+    'actor.interrupt': async ({ sessionId: id, actorPath, reason }) => {
+      await current().agents.interrupt(
+        id as string,
+        actorPath as string,
+        reason as string | undefined,
+      );
+      return {};
+    },
+    'actor.agents': async ({ readOnly }) => {
+      const items = await current().agents.listDispatchable({
+        actorId: 'space:renderer',
+        readOnly: (readOnly as boolean | undefined) ?? true,
+      });
+      return {
+        items: items.map(({ descriptor, dispatchability }) => ({
+          id: descriptor.agentId,
+          name: descriptor.displayName,
+          ...(descriptor.description ? { description: descriptor.description } : {}),
+          protocol:
+            descriptor.protocol === 'a2a' ||
+            descriptor.protocol === 'mcp' ||
+            descriptor.protocol === 'http'
+              ? descriptor.protocol
+              : 'a2a',
+          configurationRevision: descriptor.configurationRevision,
+          control: {
+            followup: descriptor.capabilities.inputRequired !== 'unsupported',
+            interrupt: descriptor.capabilities.cancellation !== 'unsupported',
+            streaming: descriptor.capabilities.streaming !== 'unsupported',
+            artifacts: descriptor.capabilities.artifacts !== 'unsupported',
+          },
+          effects: descriptor.effects,
+          dispatch: {
+            status: dispatchability.status,
+            reasons: [...dispatchability.reasons],
+            ...(dispatchability.retryAfterMs !== undefined
+              ? { retryAfterMs: dispatchability.retryAfterMs }
+              : {}),
+          },
+        })),
+      };
+    },
+    'agent.registration.list': async () => ({
+      items: (await current().admin.agentRegistrations.list?.()) ?? [],
+    }),
+    'session.list': async () => ({
+      items: ((await sessions().list?.()) ?? []).map(fact),
+    }),
+    'workflow.list': async ({ sessionId: id }) => {
+      const items = (await current().workflows.list({ limit: 500 })) as unknown as readonly Record<
+        string,
+        unknown
+      >[];
+      return {
+        items: items
+          .filter((item) => {
+            const meta = item.hostMetadata as Record<string, unknown> | undefined;
+            return meta?.sessionId === undefined || meta.sessionId === id;
+          })
+          .map((item) => ({
+            id: item.runId as string,
+            name: (item.workflowName as string | undefined) ?? 'workflow',
+            ...(item.displayName !== undefined ? { displayName: item.displayName } : {}),
+            status: (item.status as string | undefined) ?? 'running',
+            spawnedAgents:
+              (item.totalSpawned as number | undefined) ??
+              ((item.progress as { spawnedAgents?: number } | undefined)?.spawnedAgents ?? 0),
+            startedAt:
+              typeof item.startedAt === 'number'
+                ? item.startedAt
+                : Date.parse(String(item.startedAt ?? new Date().toISOString())),
+            ...(item.updatedAt !== undefined
+              ? {
+                  updatedAt:
+                    typeof item.updatedAt === 'number'
+                      ? item.updatedAt
+                      : Date.parse(String(item.updatedAt)),
+                }
+              : {}),
+            ...(item.endedAt !== undefined
+              ? {
+                  endedAt:
+                    typeof item.endedAt === 'number'
+                      ? item.endedAt
+                      : Date.parse(String(item.endedAt)),
+                }
+              : {}),
+          })),
+      };
+    },
+    'workflow.get': async ({ workflowId }) => {
+      const snapshot = (await current().workflows.get(workflowId as string)) as
+        | Record<string, unknown>
+        | undefined;
+      if (!snapshot) throw hostError('not_found', 'workflow_not_found');
+      const toMs = (value: unknown, fallback?: number) =>
+        typeof value === 'number'
+          ? value
+          : typeof value === 'string'
+            ? Date.parse(value)
+            : fallback;
+      const startedAt = toMs(snapshot.startedAt, Date.now())!;
+      const updatedAt = toMs(snapshot.updatedAt, startedAt);
+      const rawItems = (snapshot.items as Array<Record<string, unknown>> | undefined) ?? [];
+      return {
+        workflow: {
+          id: snapshot.runId as string,
+          name: (snapshot.workflowName as string | undefined) ?? 'workflow',
+          ...(snapshot.displayName !== undefined ? { displayName: snapshot.displayName } : {}),
+          status: (snapshot.status as string | undefined) ?? 'running',
+          spawnedAgents:
+            ((snapshot.progress as { spawnedAgents?: number } | undefined)?.spawnedAgents ?? 0),
+          startedAt,
+          updatedAt,
+          ...(snapshot.endedAt !== undefined ? { endedAt: toMs(snapshot.endedAt) } : {}),
+          ...(snapshot.goal !== undefined ? { goal: snapshot.goal } : {}),
+          ...(snapshot.source !== undefined ? { source: snapshot.source } : {}),
+          ...(snapshot.savedWorkflowName !== undefined
+            ? { savedWorkflowName: snapshot.savedWorkflowName }
+            : {}),
+          ...(snapshot.latestMessage !== undefined
+            ? { latestMessage: snapshot.latestMessage }
+            : {}),
+          ...(snapshot.resultSummary !== undefined ? { result: snapshot.resultSummary } : {}),
+          ...(snapshot.error !== undefined ? { error: snapshot.error } : {}),
+          ...(snapshot.runDir !== undefined ? { runDir: snapshot.runDir } : {}),
+          items: rawItems.map((item) => ({
+            ...item,
+            ...(item.startedAt !== undefined ? { startedAt: toMs(item.startedAt) } : {}),
+            ...(item.endedAt !== undefined ? { endedAt: toMs(item.endedAt) } : {}),
+          })),
+          counts: snapshot.counts ?? {
+            pending: 0,
+            running: 0,
+            completed: 0,
+            failed: 0,
+            cancelled: 0,
+            skipped: 0,
+          },
+          progress: snapshot.progress ?? {
+            spawnedAgents: 0,
+            finishedAgents: 0,
+            activeAgents: 0,
+            failedAgents: 0,
+            stoppedAgents: 0,
+          },
+          ...(snapshot.artifacts !== undefined ? { artifacts: snapshot.artifacts } : {}),
+        },
+      };
+    },
+    'workflow.start': async ({ sessionId: id, name, request, script, args, provider, model, leases }) => {
+      const source =
+        name !== undefined
+          ? { kind: 'name' as const, name: name as string }
+          : request !== undefined
+            ? { kind: 'request' as const, request: request as string }
+            : {
+                kind: 'inline' as const,
+                ...(script as { manifest: Record<string, unknown>; source: string }),
+              };
+      const result = await current().workflows.start({
+        sessionId: id as string,
+        projectRoot: 'C:\\repo',
+        source,
+        ...(args !== undefined ? { args } : {}),
+        ...(provider !== undefined ? { provider: provider as string } : {}),
+        ...(model !== undefined ? { model: model as string } : {}),
+        authorization: v2Authorization(leases),
+      } as Parameters<KodaXDaemonRuntime['workflows']['start']>[0]);
+      if (result.kind === 'declined') {
+        throw Object.assign(new Error(result.reason), {
+          kodaxCode: 'invalid_params',
+          reason: 'workflow_declined',
+        });
+      }
+      return { workflowId: result.runId, runId: result.runId };
+    },
+    'workflow.pause': async ({ workflowId }) => {
+      const ok = await current().workflows.pause(workflowId as string);
+      if (!ok) throw hostError('invalid_state', 'workflow_ended');
+      return {};
+    },
+    'workflow.resume': async ({ workflowId }) => {
+      const ok = await current().workflows.resume(workflowId as string);
+      if (!ok) throw hostError('invalid_state', 'workflow_ended');
+      return {};
+    },
+    'workflow.stop': async ({ workflowId }) => {
+      const ok = await current().workflows.stop(workflowId as string);
+      if (!ok) throw hostError('invalid_state', 'workflow_ended');
+      return {};
+    },
+    'host.get': async () => {
+      const rt = current();
+      const toMs = (value: string | number | undefined): number => {
+        if (typeof value === 'number' && Number.isFinite(value)) return value;
+        if (typeof value !== 'string') return 0;
+        const parsed = Date.parse(value);
+        return Number.isFinite(parsed) ? parsed : 0;
+      };
+      let hostId = rt.identity.runtimeId;
+      let integrations: RuntimeIntegrationHealth | undefined;
+      if (typeof rt.daemon?.integrations === 'function') {
+        integrations = await rt.daemon.integrations();
+      } else if (typeof rt.daemon?.inspect === 'function') {
+        const inspected = await rt.daemon.inspect();
+        hostId = inspected.runtimeId;
+        integrations = inspected.integrations;
+      }
+      return {
+        host: {
+          id: hostId,
+          version: rt.identity.version,
+          startedAt: toMs(rt.identity.startedAt),
+        },
+        ...(integrations
+          ? {
+              integrations: {
+                state: integrations.state,
+                domains: integrations.domains.map(({ lastReloadAt, diagnostic, ...domain }) => ({
+                  ...domain,
+                  ...(lastReloadAt !== undefined ? { lastReloadAt: toMs(lastReloadAt) } : {}),
+                  ...(diagnostic
+                    ? {
+                        diagnostic: {
+                          code: diagnostic.code,
+                          message: diagnostic.message,
+                          at: toMs(diagnostic.time),
+                        },
+                      }
+                    : {}),
+                })),
+              },
+            }
+          : {}),
+      };
+    },
+    'host.preflight': async () => {
+      const state = await current().daemon.inspect();
+      const { preflight, owner } = state;
+      const clientCount =
+        'clients' in preflight && Array.isArray(preflight.clients)
+          ? preflight.clients.length
+          : 1;
+      return {
+        canStop: preflight.canStop,
+        owner: { pid: owner.pid },
+        activeRunIds: (preflight.activeRuns ?? []).map((run) => run.runId),
+        queuedRunIds: (preflight.queuedRuns ?? []).map((run) => run.runId),
+        activeWorkflowIds: (preflight.activeWorkflows ?? []).map((workflow) => workflow.runId),
+        activeAgentTurns: preflight.activeAgentTurns ?? 0,
+        pendingInteractions:
+          (preflight.pendingPermissions?.length ?? 0) + (preflight.pendingUserInputs?.length ?? 0),
+        pendingBackgroundWork: preflight.pendingBackgroundWork ?? 0,
+        clients: Array.from({ length: Math.max(0, clientCount) }, (_, idx) => ({
+          id: `client-${idx}`,
+          name: 'kodax-space',
+          self: idx === 0,
+        })),
+      };
+    },
+    'extension.list': async () => {
+      const catalog = await current().catalog.extensions();
+      return {
+        active: catalog.active !== false,
+        extensions: (catalog.extensions ?? []).map((ext) => ({
+          path: ext.path,
+          label: ext.label ?? path.basename(ext.path),
+          loadSource: ext.loadSource ?? 'config',
+        })),
+        failures: (catalog.diagnostics?.failures ?? []).map((failure) => ({
+          stage: failure.stage,
+          target: failure.target,
+          message: failure.message,
+          occurredAt: String(failure.occurredAt),
+        })),
+      };
+    },
+    'client.exit.request': async (params) => {
+      const receipt = await current().lifecycle!.requestExit({
+        requestId: params.requestId as string,
+        shutdownHost: params.shutdownHost as boolean | undefined,
+      });
+      return { exit: v1ExitToHostExit(receipt) };
+    },
+    'client.exit.get': async (params) => {
+      const receipt = await current().lifecycle!.readExit(params.exitId as string);
+      if (!receipt) throw hostError('not_found', 'exit_not_found');
+      return { exit: v1ExitToHostExit(receipt) };
+    },
+    'client.exit.list': async () => {
+      const items = (await current().lifecycle?.listPendingExits?.()) ?? [];
+      return { items: items.map(v1ExitToHostExit) };
+    },
+  };
+}
+
+function v1ExitToHostExit(receipt: ClientExitReceipt) {
+  const toMs = (value: string | number | undefined): number => {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value !== 'string') return 0;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : 0;
+  };
+  return {
+    id: receipt.requestId,
+    runtimeId: receipt.runtimeId,
+    requestedAt: toMs(receipt.requestedAt),
+    updatedAt: toMs(receipt.updatedAt),
+    cleanup: receipt.cleanup,
+    host: {
+      requested: receipt.host.requested,
+      state: receipt.host.state,
+      ...(receipt.host.cleanup !== undefined ? { cleanup: receipt.host.cleanup } : {}),
+      ...(receipt.host.message !== undefined ? { message: receipt.host.message } : {}),
+      ...(receipt.host.replacementRunning !== undefined
+        ? { replacementRunning: receipt.host.replacementRunning }
+        : {}),
+    },
+    ...(receipt.recovery
+      ? {
+          recovery: {
+            state: receipt.recovery.state,
+            checkedAt: toMs(receipt.recovery.checkedAt),
+            reason: receipt.recovery.reason,
+            nextAction: receipt.recovery.nextAction,
+          },
+        }
+      : {}),
+  };
+}
+
+async function v1ToHostDocument(runtime: KodaXDaemonRuntime) {
+  const toMs = (value: string | number | undefined): number | undefined => {
+    if (typeof value === 'number' && Number.isFinite(value)) return value;
+    if (typeof value !== 'string') return undefined;
+    const parsed = Date.parse(value);
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+  const [status, userInputs, extraPermissions] = await Promise.all([
+    runtime.status.snapshot(),
+    runtime.userInputs?.listPending ? runtime.userInputs.listPending() : Promise.resolve([]),
+    runtime.permissions?.listPending ? runtime.permissions.listPending() : Promise.resolve([]),
+  ]);
+  const lastTerminalBySession = new Map<
+    string,
+    { id: string; status: 'completed' | 'failed' | 'cancelled' | 'interrupted'; endedAt?: number }
+  >();
+  for (const run of status.runs) {
+    if (TERMINAL_RUN_PHASES.has(run.phase)) {
+      const endedAt = toMs(run.endedAt) ?? toMs(run.startedAt);
+      const existing = lastTerminalBySession.get(run.sessionId);
+      if (!existing || (endedAt ?? 0) >= (existing.endedAt ?? 0)) {
+        lastTerminalBySession.set(run.sessionId, {
+          id: run.runId,
+          status: run.phase as 'completed' | 'failed' | 'cancelled' | 'interrupted',
+          ...(endedAt !== undefined ? { endedAt } : {}),
+        });
+      }
+    }
+  }
+  const sessions = status.sessions.map((session) => {
+    const createdAt = toMs(session.createdAt) ?? 0;
+    const lastMessageAt = toMs(session.lastMessageAt);
+    const lastRun = lastTerminalBySession.get(session.id);
+    return {
+      ...session,
+      archived: false,
+      messageCount: session.msgCount ?? 0,
+      createdAt,
+      updatedAt: Math.max(createdAt, lastMessageAt ?? 0, lastRun?.endedAt ?? 0),
+      ...(lastMessageAt !== undefined ? { lastMessageAt } : {}),
+      ...(lastRun !== undefined ? { lastRun } : {}),
+    };
+  });
+  const runs = status.runs
+    .filter((run) => !TERMINAL_RUN_PHASES.has(run.phase))
+    .map((run) => ({
+      id: run.runId,
+      sessionId: run.sessionId,
+      phase: run.phase,
+      provider: run.provider,
+    }));
+  const seenPermissions = new Set<string>();
+  const interactions: Array<Record<string, unknown>> = [];
+  for (const permission of [...(status.pendingPermissions ?? []), ...extraPermissions]) {
+    if (seenPermissions.has(permission.id)) continue;
+    seenPermissions.add(permission.id);
+    const { id, sessionId, runId, createdAt, ...requestFields } = permission;
+    interactions.push({
+      kind: 'permission',
+      id,
+      sessionId,
+      runId,
+      createdAt: toMs(createdAt) ?? 0,
+      request: requestFields,
+    });
+  }
+  for (const input of userInputs) {
+    const opts = (input.options ?? {}) as {
+      readonly question?: string;
+      readonly options?: readonly unknown[];
+      readonly allowCustom?: boolean;
+      readonly multiSelect?: boolean;
+    };
+    interactions.push({
+      kind: 'question',
+      id: input.id,
+      sessionId: input.sessionId,
+      runId: input.runId,
+      createdAt: toMs(input.createdAt) ?? 0,
+      ...(input.expiresAt !== undefined ? { expiresAt: toMs(input.expiresAt) } : {}),
+      request: {
+        question: opts.question ?? '',
+        ...(opts.options !== undefined ? { options: opts.options } : {}),
+        ...(opts.allowCustom !== undefined ? { allowCustom: opts.allowCustom } : {}),
+        ...(opts.multiSelect !== undefined ? { multiSelect: opts.multiSelect } : {}),
+      },
+    });
+  }
+  return {
+    items: [],
+    sessions,
+    runs,
+    interactions,
+    workflows: status.workflows ?? [],
+  };
+}
+
+const V1_BRIDGE_METHODS = [
+  'host.get',
+  'host.preflight',
+  'session.list',
+  'session.get',
+  'session.create',
+  'session.delete',
+  'session.recover',
+  'session.fork',
+  'session.rewind',
+  'session.settings.get',
+  'session.settings.update',
+  'session.policy.update',
+  'session.cancel',
+  'session.goal.get',
+  'session.goal.create',
+  'session.goal.pause',
+  'session.goal.resume',
+  'session.goal.clear',
+  'input.submit',
+  'input.get',
+  'input.withdraw',
+  'run.get',
+  'run.list',
+  'run.wait',
+  'run.stop',
+  'run.startTool',
+  'run.recover',
+  'interaction.respond',
+  'history.read',
+  'history.list',
+  'history.search',
+  'history.resolveTurn',
+  'config.get',
+  'config.update',
+  'config.reload',
+  'extension.list',
+  'skill.list',
+  'command.list',
+  'command.execute',
+  'tool.list',
+  'client.exit.request',
+  'client.exit.get',
+  'client.exit.list',
+  'actor.tree',
+  'actor.get',
+  'actor.wait',
+  'actor.output',
+  'actor.spawn',
+  'actor.send',
+  'actor.interrupt',
+  'actor.agents',
+  'agent.registration.list',
+  'workflow.list',
+  'workflow.get',
+  'workflow.start',
+  'workflow.pause',
+  'workflow.resume',
+  'workflow.stop',
+  'lease.register',
+  'lease.resume',
+  'lease.revoke',
+  'mcp.server.list',
+  'mcp.server.reload',
+  'mcp.tool.list',
+  'mcp.tool.refresh',
+  'provider.custom.list',
+  'provider.custom.upsert',
+  'provider.custom.remove',
+  'stats.get',
+  'stats.requests',
+  'stats.tools',
+  'repo.intelligence.inspect',
+  'review.start',
+] as const;
+
+const fakeHostClientHandlers = new WeakMap<object, Readonly<Record<string, FakeHostHandler>>>();
+
+/** Leases the v2 client double registered, and the ones it gave back. */
+const v2Leases: Array<Readonly<Record<string, unknown>>> = [];
+const v2Revoked: string[] = [];
+const v2Commands: Array<{ method: string; params: Readonly<Record<string, unknown>> }> = [];
+/** Session policies the v2 client double was sent, in order. */
+const v2Policies: Array<{ sessionId: string; policy: Readonly<Record<string, unknown>> }> = [];
+const v2ConnectionListeners = new Set<
+  Parameters<KodaXHostClient<'local'>['onConnectionChange']>[0]
+>();
+let v2CredentialAnswer: HostLeaseHandler | undefined;
+
+/** Asks the v2 client double for a key the way v1 brokers were asked. */
+function v2Broker(request: { readonly requestId: string } & Readonly<Record<string, unknown>>) {
+  const { requestId, ...fields } = request;
+  return v2CredentialAnswer!({
+    kind: 'credential',
+    callId: requestId,
+    ...fields,
+  } as HostCredentialRequest);
+}
+
+function lastV2Lease(kind: 'credential' | 'host_tool') {
+  const lease = v2Leases.filter((candidate) => candidate.kind === kind).at(-1);
+  assert.ok(lease, `a ${kind} lease was registered`);
+  return lease as { id: string; providers?: string[]; tools?: Array<{ name: string }> };
+}
+
+/** v2 leases as the v1 authorization the Host builds from them. */
+function v2Authorization(leases: unknown) {
+  const { credential, hostTools } = (leases ?? {}) as { credential?: string; hostTools?: string };
+  const lease = v2Leases.find((candidate) => candidate.id === credential);
+  return {
+    ...(credential
+      ? {
+          credential: {
+            leaseId: credential,
+            mode: 'scoped' as const,
+            providers: (lease?.providers ?? []) as string[],
+          },
+        }
+      : {}),
+    ...(hostTools ? { hostTools: { leaseId: hostTools } } : {}),
+  };
+}
+
+const TERMINAL_RUN_PHASES = new Set(['completed', 'failed', 'cancelled', 'interrupted']);
+
+/** A v1 Run status as v2 `run.get` answers it: in progress until it has an outcome. */
+function v2Run(status: RuntimeRunStatus) {
+  return {
+    id: status.runId,
+    sessionId: status.sessionId,
+    phase: status.phase,
+    provider: status.provider,
+    ...(TERMINAL_RUN_PHASES.has(status.phase)
+      ? { outcome: { status: status.phase, effects: 'none', code: status.phase } }
+      : {}),
+  };
+}
+
+/** A v2 client double over {@link v1SessionBridge}, attached to whichever fake Runtime is current. */
+function v1BridgeHostClient(current: () => KodaXDaemonRuntime): KodaXHostClient<'local'> {
+  const bridge = v1SessionBridge(current);
+  let activeHostObserver:
+    | {
+        onView: (doc: unknown, change: { epoch: string; reset: boolean }) => void;
+        onClosed?: (reason: unknown) => void;
+      }
+    | undefined;
+  let closedPromise: Promise<void> | undefined;
+  let lastCloseFailed = false;
+  let pendingClosedResolve: (() => void) | undefined;
+  let pendingClosedReject: ((error: unknown) => void) | undefined;
+  const initialClosed = new Promise<void>((resolve, reject) => {
+    pendingClosedResolve = resolve;
+    pendingClosedReject = reject;
+  });
+  initialClosed.catch(() => undefined);
+  const client = {
+    handshake: {
+      host: {
+        get id() {
+          return current().identity.runtimeId;
+        },
+        get version() {
+          return current().identity.version;
+        },
+      },
+      methods: [...V1_BRIDGE_METHODS],
+    },
+    get closed() {
+      return closedPromise ?? initialClosed;
+    },
+    close: () => {
+      if (closedPromise && !lastCloseFailed) return;
+      lastCloseFailed = false;
+      const attempt = Promise.resolve(current().close());
+      closedPromise = attempt;
+      attempt.then(
+        () => {
+          pendingClosedResolve?.();
+          pendingClosedResolve = undefined;
+          pendingClosedReject = undefined;
+        },
+        (error: unknown) => {
+          lastCloseFailed = true;
+          pendingClosedReject?.(error);
+          pendingClosedResolve = undefined;
+          pendingClosedReject = undefined;
+        },
+      );
+    },
+    call: async (method: string, params: V1BridgeParams = {}, options?: { signal?: AbortSignal }) => {
+      if (method === 'session.list' && !(hostAnswers.get(current())?.[method])) {
+        const doc = await v1ToHostDocument(current());
+        activeHostObserver?.onView(doc, { epoch: 'epoch-1', reset: false });
+        return { items: doc.sessions };
+      }
+      const handler = hostAnswers.get(current())?.[method] ?? bridge[method];
+      if (!handler) throw new Error(`unexpected v2 call ${method}`);
+      const answer = Promise.resolve(handler(params));
+      const signal = options?.signal;
+      if (!signal) return answer;
+      // The v2 client gives up a call its caller aborts.
+      return Promise.race([
+        answer,
+        new Promise<never>((_resolve, reject) => {
+          if (signal.aborted) reject(hostError('cancelled'));
+          signal.addEventListener('abort', () => reject(hostError('cancelled')), { once: true });
+        }),
+      ]);
+    },
+    observeHost: async (observer: {
+      onView: (doc: unknown, change: { epoch: string; reset: boolean }) => void;
+      onClosed?: (reason: unknown) => void;
+    }) => {
+      activeHostObserver = observer;
+      observer.onView(
+        { items: [], sessions: [], runs: [], interactions: [], workflows: [] },
+        { epoch: 'epoch-1', reset: false },
+      );
+      return {
+        close: () => {
+          if (activeHostObserver === observer) activeHostObserver = undefined;
+        },
+      };
+    },
+    observeSession: (sessionId: string, observer: HostSessionObserver<'local'>) =>
+      observeV1View(current().sessions, sessionId, observer),
+    answerLeaseRequests: (handler: HostLeaseHandler | undefined) => {
+      v2CredentialAnswer = handler;
+    },
+    answerToolCalls: () => undefined,
+    onConnectionChange: (
+      listener: Parameters<KodaXHostClient<'local'>['onConnectionChange']>[0],
+    ) => {
+      v2ConnectionListeners.add(listener);
+      const rt = current();
+      const sub = rt.connection?.subscribe?.((state) => {
+        if (state.state === 'connected') {
+          listener({
+            state: 'connected',
+            handshake: client.handshake as unknown as Extract<
+              Parameters<Parameters<KodaXHostClient<'local'>['onConnectionChange']>[0]>[0],
+              { state: 'connected' }
+            >['handshake'],
+          });
+        } else {
+          const error = Object.assign(new Error(state.reason ?? 'disconnected'), {
+            kodaxCode: 'unavailable',
+            retryable: state.reconnectable === true,
+          }) as unknown as Extract<
+            Parameters<Parameters<KodaXHostClient<'local'>['onConnectionChange']>[0]>[0],
+            { state: 'closed' }
+          >['error'];
+          listener({ state: 'closed', error });
+        }
+      });
+      return () => {
+        v2ConnectionListeners.delete(listener);
+        sub?.close?.();
+      };
+    },
+  };
+  return client as unknown as KodaXHostClient<'local'>;
+}
+
+type TestRuntimeHostAdapterOptions = RuntimeHostAdapterOptions & {
+  readonly runtimeFactory?: (
+    options: ConnectKodaXRuntimeOptions & {
+      readonly autoStart?: boolean;
+      readonly daemonLifecycle?: 'managed' | 'interactive';
+    },
+  ) => Promise<KodaXDaemonRuntime>;
+};
+
+/** The production adapter; a fake Runtime without its own v2 double gets the v1 bridge. */
+class RuntimeHostAdapter extends ProductionRuntimeHostAdapter {
+  constructor(options: TestRuntimeHostAdapterOptions = {}) {
+    const { runtimeFactory, hostClientFactory, ...rest } = options;
+    if (runtimeFactory === undefined) {
+      super(options);
+      return;
+    }
+    super({
+      ...rest,
+      hostClientFactory: async (connectOptions) => {
+        const instance = await runtimeFactory({
+          clientInfo: connectOptions.client,
+          autoStart: connectOptions.autoStart,
+          ...(connectOptions.exitWhenIdle ? { daemonLifecycle: 'interactive' as const } : {}),
+          ...(connectOptions.homeDir !== undefined ? { homeDir: connectOptions.homeDir } : {}),
+          ...(connectOptions.signal !== undefined
+            ? { daemonStartupSignal: connectOptions.signal }
+            : {}),
+          ...(connectOptions.onStartupProgress !== undefined
+            ? { onStartupProgress: connectOptions.onStartupProgress }
+            : {}),
+        });
+        const bridged = v1BridgeHostClient(() => instance);
+        if (hostClientFactory === undefined) return bridged;
+        const custom = await hostClientFactory(connectOptions);
+        const customHandlers = fakeHostClientHandlers.get(custom as object);
+        return {
+          ...bridged,
+          handshake: {
+            host: custom.handshake?.host ?? bridged.handshake.host,
+            methods:
+              (custom.handshake as { methods?: readonly string[] } | undefined)?.methods ??
+              bridged.handshake.methods,
+          },
+          closed: Promise.allSettled([custom.closed, bridged.closed]).then(() => undefined),
+          close: () => {
+            custom.close();
+            bridged.close();
+          },
+          call: (async (method: string, params?: unknown, callOptions?: { signal?: AbortSignal }) => {
+            if (customHandlers === undefined || method in customHandlers) {
+              return custom.call(method as never, params as never, callOptions as never);
+            }
+            return bridged.call(method as never, params as never, callOptions as never);
+          }) as KodaXHostClient<'local'>['call'],
+          observeSession: (sessionId: string, observer: HostSessionObserver<'local'>) =>
+            customHandlers !== undefined && 'observeSession' in custom
+              ? custom.observeSession(sessionId, observer)
+              : bridged.observeSession(sessionId, observer),
+        } as unknown as KodaXHostClient<'local'>;
+      },
+    });
+  }
+}
+
+test('work-mode changes invalidate idle UI only after a successful Host CAS', async (t) => {
+  const fake = createFakeRuntime('rt_test', false);
   Object.assign(fake.runtime.capabilities!, {
     sharedSessionSettings: { version: 2, keys: ['workMode'] },
   });
@@ -81,7 +1346,6 @@ test('work-mode changes invalidate idle UI only after a successful Host CAS', as
   const adapter = new RuntimeHostAdapter({
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     push: (channel, value) => {
       if (channel === 'session.liveInvalidated') invalidations.push(value);
     },
@@ -115,7 +1379,7 @@ test('work-mode changes invalidate idle UI only after a successful Host CAS', as
       workMode: 'script',
       expectedRevision: before.revision,
     }),
-    /revision conflict/,
+    { kodaxCode: 'conflict' },
   );
   assert.equal(invalidations.length, 1);
   assert.equal((await adapter.readWorkMode(id)).workMode, 'agent');
@@ -129,9 +1393,16 @@ test('an unsent trusted Session reaches the Host goal API without bypassing its 
   const adapter = new RuntimeHostAdapter({
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
-  const { sessionId } = kodaxHost.createSession({ projectRoot: 'C:\\repo', provider: 'anthropic' });
+  const { sessionId } = kodaxHost.createSession({
+    sessionId: await adapter.createSession({
+      projectRoot: 'C:\\repo',
+      surface: 'code',
+      ephemeral: false,
+    }),
+    projectRoot: 'C:\\repo',
+    provider: 'anthropic',
+  });
   t.after(async () => {
     await kodaxHost.disposeAll();
     await adapter.close();
@@ -158,12 +1429,12 @@ test('shared Host admissions apply the current repo-intelligence entitlement and
   const adapter = new RuntimeHostAdapter({
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   t.after(async () => {
     _setRepoIntelEntitlementForTesting(null);
     await adapter.close();
   });
+  fake.sessions.add('s_1');
   await adapter.ensureSession({
     sessionId: 's_1',
     projectRoot: 'C:\\repo',
@@ -175,29 +1446,22 @@ test('shared Host admissions apply the current repo-intelligence entitlement and
     const handle = await adapter.startManagedRun({
       sessionId: 's_1',
       prompt: 'Read repository',
-      options: { provider: 'mock' },
+      options: { provider: 'anthropic' },
     });
     const settings = (await fake.runtime.sessions.getSettingsVersioned('s_1')).value;
     assert.equal(settings.repoIntelligenceMode, entitled ? undefined : 'off');
-    assert.equal(settings.repoIntelligenceTrace, entitled);
     await adapter.abortSessionRun('s_1');
     await handle.result;
   }
 });
 
-test('a promoted Quick Ask displays the unchanged SDK items only after authoritative Host metadata confirms its formal tag', async () => {
+test('an unpromoted Quick Ask streams its unchanged SDK items through the Product view', async () => {
   const fake = createFakeRuntime();
-  const sessionId = 's_promoted_view';
+  const sessionId = 's_quick_view';
   fake.sessions.add(sessionId);
-  const load = fake.runtime.sessions.load;
-  let formal = false;
-  fake.runtime.sessions.load = async (...args) => ({
-    ...(await load(...args)),
-    tag: formal ? 'code' : 'space-ephemeral',
-  });
   const sdkView: ClientSessionView = {
     session: { id: sessionId, tag: 'space-ephemeral', title: 'Quick answer' },
-    items: [{ id: 'original-answer', type: 'assistant', text: 'Original saved answer' }],
+    items: [{ id: 'quick-answer', type: 'assistant', text: 'Quick answer text' }],
     queue: [],
     interactions: [],
     runs: [],
@@ -210,15 +1474,13 @@ test('a promoted Quick Ask displays the unchanged SDK items only after authorita
   const adapter = new RuntimeHostAdapter({
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   try {
-    await assert.rejects(adapter.readSessionProductView(sessionId), /did not supply/);
-    formal = true;
+    // Quick Ask reads its answer only from session.productChanged.
     const visible = await adapter.readSessionProductView(sessionId);
     assert.deepEqual(
       visible.items.map((item) => [item.id, item.text]),
-      [['original-answer', 'Original saved answer']],
+      [['quick-answer', 'Quick answer text']],
     );
     assert.equal(sdkView.session.tag, 'space-ephemeral', 'Space does not rewrite the SDK frame');
   } finally {
@@ -235,7 +1497,6 @@ test('a rejected cold identity request cannot poison the following Partner admis
   const adapter = new RuntimeHostAdapter({
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   try {
     await adapter.initialize();
@@ -269,7 +1530,6 @@ test('a rejected cold identity request cannot poison the following Partner admis
       }),
       false,
     );
-    assert.equal((await adapter.getSessionSettingsVersioned(sessionId)).revision, 0);
     assert.equal(fake.calls.created.length, 0, 'a rejected identity never creates a replacement');
   } finally {
     await adapter.close();
@@ -287,7 +1547,9 @@ test('a workflow resolves an older Partner outside the initial profile before it
     sharedSessionSettings: { version: 2, keys: ['workMode'] },
   });
   fake.runtime.workflows.start = async (input) => {
-    assert.equal(input.authorization?.profile?.requiredWorkMode, 'agent');
+    const sent = v2Policies.at(-1);
+    assert.equal(sent?.sessionId, input.sessionId);
+    assert.equal((sent?.policy.agentProfile as { surface?: string }).surface, 'partner');
     assert.equal(
       (await fake.runtime.sessions.getSettingsVersioned(input.sessionId!)).value.workMode,
       'agent',
@@ -297,7 +1559,6 @@ test('a workflow resolves an older Partner outside the initial profile before it
   const adapter = new RuntimeHostAdapter({
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   try {
     await adapter.initialize();
@@ -341,16 +1602,8 @@ for (const invalidate of [false, true])
   test(`cold queued Partner inputs rebind once using only the original owned complete intent (invalidate=${invalidate})`, async () => {
     const fake = createFakeRuntime('rt_cold_queue', true);
     Object.assign(fake.runtime.capabilities!, {
-      productExecutionProfile: { version: 2 },
-      productExecutionBinding: { version: 1 },
       sessionAdmission: { version: 1, surfaces: ['partner'], partnerDenied: false },
       sharedSessionSettings: { version: 2, keys: ['workMode'] },
-    });
-    Object.assign(fake.runtime, {
-      executionBindings: {
-        register: async () => ({ id: 'fresh-binding' }),
-        revoke: async () => true,
-      },
     });
     const sessionId = 's_cold_owned_queue';
     fake.sessions.add(sessionId);
@@ -365,11 +1618,6 @@ for (const invalidate of [false, true])
     };
     installPersistedSessionLookup(new Map([[sessionId, record]]));
     fake.runtime.sessions.load = async () => record;
-    const observe = fake.runtime.sessions.observe;
-    fake.runtime.sessions.observe = async (...args) => {
-      const value = await observe(...args);
-      return { ...value, snapshot: { ...value.snapshot, session: record } };
-    };
     const original = {
       sessionId,
       inputId: 'owned-queue',
@@ -387,35 +1635,29 @@ for (const invalidate of [false, true])
       inputId: 'foreign-queue',
       text: 'Other account text',
     });
-    fake.runtime.sessions.observeView = async (_id, listener) => {
-      listener({
-        session: record,
-        items: [],
-        interactions: [],
-        runs: [],
-        settings: { workMode: 'agent' },
-        queue: [
-          'owned-queue',
-          'foreign-queue',
-          'settled-queue',
-          'blocked-owned',
-          'blocked-missing',
-        ].map((inputId) => ({
-          inputId,
-          text: 'bounded preview',
-          enqueuedAt: 1,
-          ...(inputId.startsWith('blocked')
-            ? {
-                admissionError: {
-                  code: 'default_skill_unavailable' as const,
-                  message: 'Unavailable method',
-                },
-              }
-            : {}),
-        })),
-      });
-      return { close() {} };
-    };
+    fake.publishView(sessionId, {
+      session: record,
+      queue: [
+        'owned-queue',
+        'foreign-queue',
+        'settled-queue',
+        'blocked-owned',
+        'blocked-missing',
+      ].map((inputId) => ({
+        inputId,
+        text: 'bounded preview',
+        enqueuedAt: 1,
+        delivery: 'after_turn' as const,
+        ...(inputId.startsWith('blocked')
+          ? {
+              admissionError: {
+                code: 'default_skill_unavailable' as const,
+                message: 'Unavailable method',
+              },
+            }
+          : {}),
+      })),
+    });
     let releaseRead = () => {};
     let waiting = false;
     const readGate = new Promise<void>((resolve) => {
@@ -442,7 +1684,6 @@ for (const invalidate of [false, true])
     const adapter = new RuntimeHostAdapter({
       runtimeFactory: async () => fake.runtime,
       identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
     });
     try {
       await adapter.readSessionProductView(sessionId);
@@ -453,10 +1694,10 @@ for (const invalidate of [false, true])
       }
       await waitForTest(() => accepted.length === 1);
       releaseRead();
-      assert.deepEqual(accepted[0], {
-        ...original,
-        authorization: { binding: { leaseId: 'fresh-binding' } },
-      });
+      const { authorization, ...resent } = accepted[0]!;
+      assert.deepEqual(resent, original);
+      assert.match(authorization?.hostTools?.leaseId ?? '', /^partner-host-tools-/);
+      assert.ok(v2Policies.some((sent) => sent.sessionId === sessionId));
       assert.equal(
         (await fake.runtime.sessions.getSettingsVersioned(sessionId)).value.workMode,
         'agent',
@@ -494,10 +1735,8 @@ test('Partner drafts belong to the shared Host and select Agent without creating
     sharedSessionSettings: { version: 2, keys: ['workMode'] },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     profileRoot: path.resolve('C:\\isolated-profile'),
   });
   try {
@@ -515,7 +1754,7 @@ test('Partner drafts belong to the shared Host and select Agent without creating
       adapter.updateWorkMode({
         sessionId: id,
         workMode: 'coding',
-        expectedRevision: settings.revision,
+        expectedRevision: String(settings.revision),
       }),
       /Partner.*Agent/i,
     );
@@ -543,49 +1782,11 @@ test('Partner drafts belong to the shared Host and select Agent without creating
 });
 
 for (const failAudit of [false, true])
-  test(`Partner shared Host retains accepted execution and generic tools (audit failure=${failAudit})`, async (t) => {
+  test(`a Partner Run starts under the Partner policy with Partner tools beside the Space tools (audit failure=${failAudit})`, async (t) => {
     const fake = createFakeRuntime();
     Object.assign(fake.runtime.capabilities!, {
-      productExecutionProfile: { version: 2 },
-      productExecutionBinding: { version: 1 },
       sessionAdmission: { version: 1, surfaces: ['space-desktop', 'partner'] },
     });
-    fake.runtime.catalog.executionTools = async () => [
-      { name: 'bash', sideEffect: 'mutates-shell', planModeAllowed: false },
-      { name: 'spawn_agent', sideEffect: 'mutates-state', planModeAllowed: false },
-    ];
-    let resolver: import('@kodax-ai/kodax/client').RuntimeExecutionBindingResolver | undefined;
-    Object.assign(fake.runtime, {
-      executionBindings: {
-        register: async (
-          callback: import('@kodax-ai/kodax/client').RuntimeExecutionBindingResolver,
-        ) => {
-          resolver = callback;
-          return { id: 'binding_1' };
-        },
-        revoke: async () => true,
-      },
-    });
-    const accept = fake.runtime.runs.acceptInput;
-    fake.runtime.runs.acceptInput = async (input) => {
-      const { createExecutionProfile } = await import('@kodax-ai/kodax/client');
-      const authorization = await resolver!(
-        { phase: 'admission', sessionId: input.sessionId, input },
-        {
-          identity: fake.runtime.identity,
-          credentials: fake.runtime.credentials,
-          hostTools: fake.runtime.hostTools,
-          executionBindings: fake.runtime.executionBindings,
-          createExecutionProfile: async (context) =>
-            createExecutionProfile(
-              context,
-              await fake.runtime.catalog.executionTools!(input.sessionId),
-            ),
-        },
-        new AbortController().signal,
-      );
-      return accept({ ...input, authorization });
-    };
     const { RuntimeInputAuthorizationStore } =
       await import('../kodax/runtime/runtime-input-authorization-store.js');
     const inputAuthorizationStore = new RuntimeInputAuthorizationStore();
@@ -597,7 +1798,6 @@ for (const failAudit of [false, true])
       inputAuthorizationStore,
       runtimeFactory: async () => fake.runtime,
       identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
       credentialResolver: async () => 'test-key',
       credentialProvidersResolver: async () => ['anthropic'],
     });
@@ -607,70 +1807,34 @@ for (const failAudit of [false, true])
         surface: 'partner',
         ephemeral: false,
       });
+      if (failAudit) {
+        // Leases not recorded could not be taken back after a restart, so nothing is sent.
+        await assert.rejects(
+          adapter.startManagedRun({ sessionId, prompt: 'research' }),
+          /Local audit disk unavailable/,
+        );
+        assert.equal(fake.calls.started.length, 0);
+        return;
+      }
       const run = await adapter.startManagedRun({ sessionId, prompt: 'research' });
+      const policy = v2Policies.at(-1);
+      assert.equal(policy?.sessionId, sessionId);
+      const profile = policy?.policy.agentProfile as { surface?: string; instructions?: string };
+      assert.equal(profile.surface, 'partner');
+      assert.ok(!profile.instructions?.includes('Do not request unrestricted shell'));
+      assert.equal(policy?.policy.interactions, 'wait');
+      const tools = lastV2Lease('host_tool');
+      assert.match(tools.id, /^partner-host-tools-/);
+      assert.ok(tools.tools?.some((tool) => tool.name === 'write_partner_deliverable'));
+      assert.ok(tools.tools?.some((tool) => tool.name === 'create_artifact'));
       const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
-      assert.equal(started.authorization?.profile?.agentProfile?.surface, 'partner');
-      assert.equal(
-        started.authorization?.profile?.agentProfile?.verification?.rubricFamily,
-        'partner-research',
-      );
-      assert.equal(started.authorization?.profile?.tools, undefined);
-      assert.ok(
-        !started.authorization?.profile?.agentProfile?.instructions?.includes(
-          'Do not request unrestricted shell',
-        ),
-      );
-      const tools = fake.calls.hostToolRegistrations.at(-1) as {
-        descriptors: readonly { name: string }[];
-      };
-      assert.ok(tools.descriptors.some((tool) => tool.name === 'write_partner_deliverable'));
+      assert.deepEqual(started.authorization?.hostTools, { leaseId: tools.id });
       fake.pending.get(run.runId)?.resolve({ runId: run.runId, sessionId, phase: 'completed' });
       await run.result;
     } finally {
       await adapter.close();
     }
   });
-
-test('Provider probes use operation authority without a Session and revoke it after the read', async () => {
-  const fake = createFakeRuntime();
-  Object.assign(fake.runtime.capabilities!, { providerProbeAuthorization: { version: 1 } });
-  fake.runtime.catalog.probeReasoningEfforts = async () => {
-    const broker = fake.calls.scopedCredentialBrokers.at(-1)!;
-    const request = {
-      requestId: 'request',
-      leaseId: 'scoped_credential_1',
-      provider: 'anthropic',
-      sessionId: 'probe',
-      target: {
-        kind: 'operation' as const,
-        operation: 'provider.reasoning.probe' as const,
-        operationId: 'probe',
-      },
-      purpose: 'utility' as const,
-    };
-    assert.equal(await broker(request), 'probe-fixture-key');
-    assert.equal(await broker({ ...request, purpose: 'primary' }), undefined);
-    assert.equal(await broker({ ...request, sessionId: 'a-session' }), undefined);
-    assert.equal(await broker({ ...request, provider: 'other' }), undefined);
-    return [];
-  };
-  const adapter = new RuntimeHostAdapter({
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'probe-fixture-key',
-  });
-  try {
-    assert.deepEqual(
-      await adapter.probeReasoningEfforts({ provider: 'anthropic', efforts: ['high'] }),
-      [],
-    );
-    assert.deepEqual(fake.calls.loaded, []);
-    assert.deepEqual(fake.calls.credentialRevokes, ['scoped_credential_1']);
-  } finally {
-    await adapter.close();
-  }
-});
 
 test('Space creates Coder drafts when the SDK advertises draft admission', async () => {
   const fake = createFakeRuntime();
@@ -683,12 +1847,8 @@ test('Space creates Coder drafts when the SDK advertises draft admission', async
     return create(input);
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async (options) => {
-      assert.equal(options.requirements?.sessionDrafts, 1);
-      return fake.runtime;
-    },
+    runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
   try {
@@ -719,54 +1879,24 @@ test('SDK product snapshots replace live items, recover invalidation, and commit
   const sessionId = 's_product_output';
   const fake = createFakeRuntime();
   fake.sessions.add(sessionId);
-  let items: readonly ClientViewItem[] = [
-    { id: 'input', type: 'user', inputId: 'accepted', text: 'prompt' },
-  ];
-  const listeners = new Set<(view: ClientSessionView) => void>();
-  const view = (): ClientSessionView => ({
-    session: { id: sessionId, title: 'Product' },
-    items,
-    queue: [],
-    interactions: [],
-    runs: [],
-    settings: {},
+  const input: ClientViewItem = { id: 'input', type: 'user', inputId: 'accepted', text: 'prompt' };
+  const output = (outputState: 'draft' | 'committed', text: string): ClientViewItem => ({
+    id: 'output',
+    type: 'assistant',
+    outputId: 'answer',
+    outputState,
+    text,
   });
-  fake.runtime.sessions.observeView = async (_id, listener) => {
-    listeners.add(listener);
-    listener(view());
-    return {
-      close: () => {
-        listeners.delete(listener);
-      },
-    };
-  };
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_product',
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-10-14T00:00:00.000Z',
-          },
-        ],
-      },
-    };
-  };
+  fake.publishView(sessionId, {
+    session: { id: sessionId, title: 'Product' },
+    items: [input],
+    runs: [{ runId: 'run_product', phase: 'running', provider: 'anthropic' }],
+  });
   const pushed: { channel: string; value: unknown }[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     push: (channel, value) => {
       pushed.push({ channel, value });
     },
@@ -776,17 +1906,7 @@ test('SDK product snapshots replace live items, recover invalidation, and commit
       (await adapter.readSessionProductView(sessionId)).items.map((item) => item.id),
       ['input'],
     );
-    items = [
-      ...items,
-      {
-        id: 'output',
-        type: 'assistant',
-        outputId: 'answer',
-        outputState: 'draft',
-        text: 'partial',
-      },
-    ];
-    for (const listener of listeners) listener(view());
+    fake.publishView(sessionId, { items: [input, output('draft', 'partial')] });
     assert.deepEqual(
       (await adapter.readSessionProductView(sessionId)).items.map((item) => item.id),
       ['input', 'output'],
@@ -797,31 +1917,15 @@ test('SDK product snapshots replace live items, recover invalidation, and commit
       (await adapter.readSessionProductView(sessionId)).items.map((item) => item.id),
       ['input', 'output'],
     );
-    // Terminal notification can precede the observer's final frame. The snapshot reader is authoritative.
-    items = [
-      items[0]!,
-      {
-        id: 'output',
-        type: 'assistant',
-        outputId: 'answer',
-        outputState: 'committed',
-        text: 'complete',
+    // The final view commits the output in the same frame that ends the Run.
+    fake.publishView(sessionId, {
+      session: {
+        id: sessionId,
+        title: 'Product',
+        lastRun: { runId: 'run_product', status: 'completed' },
       },
-    ];
-    fake.emit({
-      id: 'product-terminal',
-      seq: 10,
-      time: '2026-10-14T00:01:00.000Z',
-      sessionId,
-      runId: 'run_product',
-      type: 'run.completed',
-      payload: {
-        runId: 'run_product',
-        sessionId,
-        phase: 'completed',
-        provider: 'mock',
-        startedAt: '2026-10-14T00:00:00.000Z',
-      },
+      items: [input, output('committed', 'complete')],
+      runs: [],
     });
     await waitForTest(() =>
       pushed.some(
@@ -838,28 +1942,77 @@ test('SDK product snapshots replace live items, recover invalidation, and commit
   }
 });
 
-test('SDK product history maps expired cursor boundaries to data_changed without hiding unrelated failures', async () => {
+test('Host history and item reads pass cursors and map resync to data_changed or changed', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_history');
+  const historyReads: V1BridgeParams[] = [];
+  const itemReads: V1BridgeParams[] = [];
+  let historyFailure: Error | undefined;
+  let itemFailure: Error | undefined;
+  answerHost(fake.runtime, {
+    'history.read': (params) => {
+      historyReads.push(params);
+      if (historyFailure) throw historyFailure;
+      return {
+        items: [{ id: 'saved', type: 'user', state: 'settled', text: 'Saved question' }],
+        status: 'resolved',
+        issues: [],
+        nextCursor: 'older-page',
+      };
+    },
+    'item.read': (params) => {
+      itemReads.push(params);
+      if (itemFailure) throw itemFailure;
+      return params.cursor === undefined
+        ? { text: 'head', total: 8, nextCursor: '4' }
+        : { text: 'tail', total: 8 };
+    },
+  });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
   try {
-    for (const code of ['data_changed', 'resync_required']) {
-      fake.runtime.sessions.readHistory = async () => {
-        throw Object.assign(new Error('SDK boundary expired'), { code });
-      };
-      assert.deepEqual(await adapter.readProductHistory('s_history', 'expired-cursor'), {
-        outcome: 'data_changed',
-      });
-    }
-    fake.runtime.sessions.readHistory = async () => {
-      throw new Error('Transport unavailable');
-    };
+    const newest = await adapter.readProductHistory('s_history');
+    assert.ok(newest.outcome === 'ready' && newest.page);
+    assert.equal(newest.page.items[0]?.text, 'Saved question');
+    assert.equal(newest.page.nextCursor, 'older-page');
+    await adapter.readProductHistory('s_history', 'older-page');
+    await adapter.readProductHistory('s_history', undefined, { itemId: 'saved' });
+    assert.deepEqual(historyReads, [
+      { sessionId: 's_history', limit: 150 },
+      { sessionId: 's_history', limit: 150, cursor: 'older-page' },
+      { sessionId: 's_history', around: { itemId: 'saved' }, limit: 30 },
+    ]);
+
+    historyFailure = hostError('resync_required', 'source_changed');
+    assert.deepEqual(await adapter.readProductHistory('s_history', 'older-page'), {
+      outcome: 'data_changed',
+    });
+    historyFailure = hostError('not_found');
+    assert.deepEqual(await adapter.readProductHistory('s_history'), {
+      outcome: 'ready',
+      page: null,
+    });
+    historyFailure = new Error('Transport unavailable');
     await assert.rejects(adapter.readProductHistory('s_history'), /Transport unavailable/);
+
+    const item = { sessionId: 's_history', itemId: 'saved', part: 'text' as const };
+    assert.deepEqual(await adapter.readProductItem(item), {
+      text: 'head',
+      total: 8,
+      nextCursor: '4',
+    });
+    assert.deepEqual(await adapter.readProductItem({ ...item, cursor: '4' }), {
+      text: 'tail',
+      total: 8,
+    });
+    assert.deepEqual(itemReads, [item, { ...item, cursor: '4' }]);
+    itemFailure = hostError('resync_required');
+    assert.deepEqual(await adapter.readProductItem({ ...item, cursor: '4' }), { changed: true });
+    itemFailure = hostError('not_found');
+    assert.equal(await adapter.readProductItem(item), null);
   } finally {
     await adapter.close();
   }
@@ -887,12 +2040,12 @@ test('an admitted unsent draft has no persisted history to retry, but saved empt
     expectedRevision: mode.revision,
   });
   let reads = 0;
-  fake.runtime.sessions.readHistory = async () => {
-    reads++;
-    throw Object.assign(new Error('Session moved before page preparation'), {
-      code: 'resync_required',
-    });
-  };
+  answerHost(fake.runtime, {
+    'history.read': () => {
+      reads++;
+      throw hostError('resync_required', 'source_changed');
+    },
+  });
   for (let attempt = 0; attempt < 3; attempt++) {
     assert.deepEqual(await adapter.readProductHistory(id), { outcome: 'ready', page: null });
   }
@@ -905,677 +2058,120 @@ test('an admitted unsent draft has no persisted history to retry, but saved empt
       [{ id: 'first-input', type: 'user', text: 'First saved input', outputState: 'committed' }],
       sessionId,
     ).observeView(sessionId, listener);
-  fake.runtime.sessions.readHistory = async () => {
-    reads++;
-    return {
-      revision: 'saved',
-      sourceRevision: 'saved',
-      status: 'resolved',
-      issues: [],
-      items: [],
-      oversized: [],
-    };
-  };
+  answerHost(fake.runtime, {
+    'history.read': () => {
+      reads++;
+      return { items: [], status: 'resolved', issues: [] };
+    },
+  });
   await adapter.readSessionProductView(id);
   await adapter.readProductHistory(id);
   assert.equal(reads, 2, 'the first canonical user input must release draft history suppression');
 });
 
-test('newest history returns a usable cursor after initial SDK observation updates its source', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_first_history');
-  let revision = 'before-observation';
-  fake.runtime.sessions.observeView = async (id, listener) => {
-    revision = 'after-observation';
-    return viewReader([], id).observeView(id, listener);
-  };
-  fake.runtime.sessions.readHistory = async () => ({
-    revision,
-    sourceRevision: revision,
-    status: 'resolved',
-    issues: [],
-    items: [],
-    oversized: [],
-    nextCursor: `cursor-${revision}`,
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    const result = await adapter.readProductHistory('s_first_history');
-    assert.equal(result.outcome === 'ready' && result.page?.revision, 'after-observation');
-    assert.equal(result.outcome === 'ready' && result.page?.nextCursor, 'cursor-after-observation');
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('newest history waits for the observation Actor claim before capturing its cursor', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_claim_history');
-  let revision = 'before-claim';
-  const agents = fake.runtime.agents as unknown as {
-    tree(sessionId: string): Promise<unknown>;
-  };
-  const originalTree = agents.tree.bind(agents);
-  agents.tree = async (sessionId) => {
-    // SDK contract: a cold Runtime's Actor claim rewrites Session metadata and so the revision.
-    // Large Sessions make that rewrite land well after the view observation settles.
-    await new Promise((resolve) => setTimeout(resolve, 30));
-    revision = 'after-claim';
-    return originalTree(sessionId);
-  };
-  fake.runtime.sessions.readHistory = async () => ({
-    revision,
-    sourceRevision: revision,
-    status: 'resolved',
-    issues: [],
-    items: [],
-    oversized: [],
-    nextCursor: `cursor-${revision}`,
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    const result = await adapter.readProductHistory('s_claim_history');
-    assert.equal(result.outcome === 'ready' && result.page?.nextCursor, 'cursor-after-claim');
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('a cold newest-history topology conflict reloads through the Host once without replaying input', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_cold_history');
-  let conflict = false;
-  let reloads = 0;
-  let reads = 0;
-  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
-  fake.runtime.sessions.load = async (id) => {
-    if (conflict) reloads++;
-    return load(id);
-  };
-  fake.runtime.sessions.readHistory = async () => {
-    reads++;
-    if (reloads === 0) {
-      conflict = true;
-      throw Object.assign(
-        new Error('Session file changed during the read boundary: s_cold_history.jsonl'),
-        { code: 'resync_required', data: { reason: 'writer_active' } },
-      );
-    }
-    return {
-      revision: 'cold-source',
-      sourceRevision: 'cold-source',
-      status: 'resolved',
-      issues: [],
-      items: [],
-      oversized: [],
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:/isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    const result = await adapter.readProductHistory('s_cold_history');
-    assert.equal(result.outcome === 'ready' && result.page?.sourceRevision, 'cold-source');
-    assert.equal(reads, 2);
-    assert.equal(reloads, 1);
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('a recovered newest history boundary is read without reopening an invalidating view observation', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_view_history');
-  let fresh = false;
-  let conflict = false;
-  const observe = fake.runtime.sessions.observeView!.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observeView = async (id, listener) => {
-    fresh = false;
-    return observe(id, listener);
-  };
-  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
-  fake.runtime.sessions.load = async (id) => {
-    const result = await load(id);
-    if (conflict) fresh = true;
-    return result;
-  };
-  fake.runtime.sessions.readHistory = async () => {
-    if (!fresh) {
-      conflict = true;
-      throw Object.assign(new Error('Session main file moved during the read boundary'), {
-        code: 'resync_required',
-        data: { reason: 'writer_active' },
-      });
-    }
-    return {
-      revision: 'usable',
-      sourceRevision: 'usable',
-      status: 'resolved',
-      issues: [],
-      items: [],
-      oversized: [],
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:/isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    const result = await adapter.readProductHistory('s_view_history');
-    assert.equal(result.outcome === 'ready' && result.page?.sourceRevision, 'usable');
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('cold history recovers a lock conflict followed by a topology conflict through bounded Host loads', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_history_cascade');
-  let reads = 0;
-  let reloads = 0;
-  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
-  fake.runtime.sessions.load = async (id) => {
-    if (reads > 0) reloads++;
-    return load(id);
-  };
-  fake.runtime.sessions.readHistory = async () => {
-    reads++;
-    if (reads < 3)
-      throw Object.assign(
-        new Error(
-          reads === 1
-            ? `Session data changed during the read boundary: ${'a'.repeat(64)}.lock`
-            : 'Session location topology changed during the read boundary for s_history_cascade',
-        ),
-        { code: 'resync_required', data: { reason: 'writer_active' } },
-      );
-    return {
-      revision: 'restored',
-      sourceRevision: 'restored',
-      status: 'resolved',
-      issues: [],
-      items: [],
-      oversized: [],
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:/isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    const result = await adapter.readProductHistory('s_history_cascade');
-    assert.equal(result.outcome === 'ready' && result.page?.sourceRevision, 'restored');
-    assert.equal(reads, 3);
-    assert.equal(reloads, 2);
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('newest history reports data_changed when its refresh load also crosses a writer', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_refresh_conflict');
-  let reads = 0;
-  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
-  fake.runtime.sessions.load = async (id) => {
-    if (reads > 0)
-      throw Object.assign(new Error('Session data changed during the load boundary'), {
-        code: 'data_changed',
-      });
-    return load(id);
-  };
-  fake.runtime.sessions.readHistory = async () => {
-    reads++;
-    throw Object.assign(new Error('Session data changed during the read boundary'), {
-      code: 'resync_required',
-      data: { reason: 'writer_active' },
-    });
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:/isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    assert.deepEqual(await adapter.readProductHistory('s_refresh_conflict'), {
-      outcome: 'data_changed',
-    });
-    assert.equal(reads, 1);
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('newest history retries a writer_active resync once through a Host load', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_sdk_history');
-  let reads = 0;
-  let reloads = 0;
-  const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
-  fake.runtime.sessions.load = async (id) => {
-    if (reads > 0) reloads++;
-    return load(id);
-  };
-  fake.runtime.sessions.readHistory = async () => {
-    reads++;
-    if (reads === 1) {
-      throw Object.assign(new Error('Session data changed during the read boundary'), {
-        code: 'resync_required',
-        data: { reason: 'writer_active' },
-      });
-    }
-    return {
-      revision: 'retried',
-      sourceRevision: 'retried',
-      status: 'resolved',
-      issues: [],
-      items: [],
-      oversized: [],
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:/isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    const result = await adapter.readProductHistory('s_sdk_history');
-    assert.equal(result.outcome === 'ready' && result.page?.sourceRevision, 'retried');
-    assert.equal(reloads, 1);
-  } finally {
-    await adapter.close();
-  }
-});
-
-for (const [label, fields] of [
-  ['no reason', { code: 'resync_required' }],
-  ['source_changed', { code: 'resync_required', data: { reason: 'source_changed' } }],
-  ['revision_mismatch', { code: 'resync_required', data: { reason: 'revision_mismatch' } }],
-  ['raw data_changed', { code: 'data_changed', data: { reason: 'writer_active' } }],
-] as const) {
-  test(`history resyncs other than writer_active do not trigger a Host load: ${label}`, async () => {
-    const fake = createFakeRuntime();
-    fake.sessions.add('s_unknown_history');
-    let conflict = false;
-    let reloads = 0;
-    const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
-    fake.runtime.sessions.load = async (id) => {
-      if (conflict) reloads++;
-      return load(id);
-    };
-    fake.runtime.sessions.readHistory = async () => {
-      conflict = true;
-      // The message names a write lock; detection must rely on the typed reason only.
-      throw Object.assign(
-        new Error(`Session data changed during the read boundary: ${'d'.repeat(64)}.lock`),
-        fields,
-      );
-    };
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:/isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
-      identityStore: testIdentityStore,
-    });
-    try {
-      assert.deepEqual(await adapter.readProductHistory('s_unknown_history'), {
-        outcome: 'data_changed',
-      });
-      assert.equal(reloads, 0);
-    } finally {
-      await adapter.close();
-    }
-  });
-}
-
-for (const boundary of [
-  { cursor: undefined, reads: 3, reloads: 2 },
-  { cursor: 'continuation', reads: 1, reloads: 0 },
-]) {
-  test(`topology recovery is bounded and preserves cursor identity (${boundary.cursor ?? 'newest'})`, async () => {
-    const fake = createFakeRuntime();
-    fake.sessions.add('s_topology_bound');
-    let conflict = false;
-    let reads = 0;
-    let reloads = 0;
-    const load = fake.runtime.sessions.load.bind(fake.runtime.sessions);
-    fake.runtime.sessions.load = async (id) => {
-      if (conflict) reloads++;
-      return load(id);
-    };
-    fake.runtime.sessions.readHistory = async () => {
-      conflict = true;
-      reads++;
-      throw Object.assign(
-        new Error(
-          'Session location topology changed during the read boundary for s_topology_bound',
-        ),
-        { code: 'resync_required', data: { reason: 'writer_active' } },
-      );
-    };
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:/isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
-      identityStore: testIdentityStore,
-    });
-    try {
-      assert.deepEqual(await adapter.readProductHistory('s_topology_bound', boundary.cursor), {
-        outcome: 'data_changed',
-      });
-      assert.equal(reads, boundary.reads);
-      assert.equal(reloads, boundary.reloads);
-    } finally {
-      await adapter.close();
-    }
-  });
-}
-
-test('history contract v2 returns the complete SDK turn and typed resync reasons', async () => {
+test('history.resolveTurn names the turn by its Host ref and reports why none resolved', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('v2-host');
-  Object.assign(fake.runtime.capabilities!, {
-    productHistoryTurnResolution: { version: 2 },
-    productHistoryLocation: { version: 2 },
+  const requests: V1BridgeParams[] = [];
+  let answer: () => unknown = () => ({
+    turn: { ref: 'turn-ref-3', index: 3, excerpt: 'Question 4', hasLaterTurn: false },
   });
-  const turn = {
-    sessionId: 'v2-host',
-    historyBoundary: { entryId: 'end', sourceRevision: 'source', kind: 'turn_end' as const },
-    startBoundary: { entryId: 'start', sourceRevision: 'source' },
-    expectedHead: 'end',
-  };
-  const resolveOptions: unknown[] = [];
-  let resolved: () => Promise<unknown> = async () => ({
-    status: 'ready',
-    ...turn,
-    turnIndex: 3,
-    excerpt: 'Question 4',
-    hasLaterTurn: false,
-  });
-  Object.assign(fake.runtime.sessions, {
-    resolveHistoryTurn: async (_id: string, _selector: unknown, options: unknown) => {
-      resolveOptions.push(options);
-      return resolved();
+  answerHost(fake.runtime, {
+    'history.resolveTurn': (params) => {
+      requests.push(params);
+      return answer();
     },
   });
-  const reads: unknown[] = [];
-  fake.runtime.sessions.readHistory = async (_id, options) => {
-    reads.push(options);
-    return {
-      revision: 'page',
-      sourceRevision: 'source',
-      status: 'resolved',
-      issues: [],
-      oversized: [],
-      items: [],
-    };
-  };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
   try {
-    assert.deepEqual(await adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), {
+    assert.deepEqual(await adapter.resolveHistoryTurn('v2-host', { kind: 'index', index: 3 }), {
       status: 'ready',
-      turn,
+      turn: { sessionId: 'v2-host', ref: 'turn-ref-3' },
       activeRunId: null,
       turnIndex: 3,
       excerpt: 'Question 4',
       hasLaterTurn: false,
     });
-    assert.deepEqual(resolveOptions, [{ timeoutMs: 15_000 }]);
-    resolved = async () => {
-      throw Object.assign(new Error('expired'), {
-        code: 'resync_required',
-        data: { reason: 'selection_expired' },
-      });
-    };
+    assert.deepEqual(requests, [{ sessionId: 'v2-host', turn: { kind: 'index', index: 3 } }]);
+    answer = () => ({ unavailable: 'no_previous_turn' });
+    assert.deepEqual(await adapter.resolveHistoryTurn('v2-host', { kind: 'previous' }), {
+      status: 'unavailable',
+      reason: 'no_previous_turn',
+    });
+    answer = () => ({});
     assert.deepEqual(await adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), {
-      status: 'stale',
-      reason: 'selection_expired',
+      status: 'unavailable',
+      reason: 'turn_not_found',
     });
-    resolved = async () => {
-      throw Object.assign(new Error('writer'), {
-        code: 'resync_required',
-        data: { reason: 'writer_active' },
-      });
+    answer = () => {
+      throw hostError('conflict');
     };
-    assert.deepEqual(await adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), {
-      status: 'stale',
-      reason: 'source_changed',
-    });
-    resolved = async () => {
-      throw Object.assign(new Error('busy'), { code: 'conflict' });
-    };
-    await assert.rejects(() => adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), /busy/);
-    await adapter.readProductHistory('v2-host', undefined, {
-      historyBoundary: { entryId: 'end', sourceRevision: 'source' },
-    });
-    await adapter.readProductHistory('v2-host', 'older');
-    assert.deepEqual(reads.slice(-2), [
-      {
-        around: { historyBoundary: { entryId: 'end', sourceRevision: 'source' } },
-        limit: 30,
-        timeoutMs: 15_000,
-      },
-      { cursor: 'older', limit: 150, timeoutMs: 15_000 },
-    ]);
+    await assert.rejects(adapter.resolveHistoryTurn('v2-host', { kind: 'latest' }), /conflict/);
   } finally {
     await adapter.close();
   }
 });
 
-test('an older Host keeps history readable and reports unsupported turn actions', async () => {
+test('a new view epoch republishes the view and a closed observation invalidates live state', async () => {
+  const sessionId = 's_epoch';
   const fake = createFakeRuntime();
-  fake.sessions.add('old-host');
-  fake.runtime.sessions.readHistory = async () => ({
-    revision: 'page',
-    sourceRevision: 'source',
-    status: 'resolved',
-    issues: [],
-    oversized: [],
-    items: [{ id: 'opaque', type: 'user', text: 'Still readable' }],
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:/isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    assert.deepEqual(await adapter.resolveHistoryTurn('old-host', { kind: 'latest' }), {
-      status: 'unsupported',
-    });
-    const page = await adapter.readProductHistory('old-host');
-    assert.ok(page.outcome === 'ready');
-    assert.equal(page.page?.items[0]?.text, 'Still readable');
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('newest history refreshes the SDK view after a quiescent observer has retired', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_mutated');
-  let items: readonly ClientViewItem[] = [
-    { id: 'removed-input', type: 'user', text: 'before rewind' },
-  ];
-  fake.runtime.sessions.observeView = async (id, listener) =>
-    viewReader(items, id).observeView(id, listener);
-  fake.runtime.sessions.readHistory = async () => ({
-    revision: 'source',
-    sourceRevision: 'source',
-    status: 'resolved',
-    issues: [],
-    items,
-    oversized: [],
-  });
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    push: (channel, value) => {
-      if (channel === 'session.productChanged') pushed.push(value);
-    },
-  });
-  try {
-    await adapter.readSessionProductView('s_mutated');
-    items = [{ id: 'retained-input', type: 'user', text: 'after rewind' }];
-    await adapter.readProductHistory('s_mutated');
-    assert.equal((pushed.at(-1) as { items: ClientViewItem[] }).items[0]?.text, 'after rewind');
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('a product snapshot reads the current SDK view even while an earlier observer is attached', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_active_view');
-  let items: readonly ClientViewItem[] = [{ id: 'old-input', type: 'user', text: 'old' }];
-  fake.runtime.sessions.observeView = async (id, listener) =>
-    viewReader(items, id).observeView(id, listener);
-  const observe = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const value = await observe(...args);
-    return {
-      ...value,
-      snapshot: {
-        ...value.snapshot,
-        runs: [
-          {
-            runId: 'running',
-            sessionId: 's_active_view',
-            phase: 'running' as const,
-            provider: 'mock',
-            startedAt: '2026-10-14T00:00:00Z',
-          },
-        ],
-      },
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  try {
-    await adapter.readSessionProductView('s_active_view');
-    items = [{ id: 'new-input', type: 'user', text: 'current' }];
-    assert.equal((await adapter.readSessionProductView('s_active_view')).items[0]?.text, 'current');
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('a fresh product snapshot cannot overwrite an observer frame delivered after its capture', async () => {
-  const fake = createFakeRuntime();
-  const sessionId = 's_snapshot_order';
   fake.sessions.add(sessionId);
-  let primaryListener: ((view: ClientSessionView) => void) | undefined;
-  let publishNewerOnClose = false;
-  const view = (text: string, revision: number): ClientSessionView => ({
-    session: { id: sessionId, title: 'Snapshot order' },
-    items: [{ id: 'same-output', type: 'assistant', text, textRevision: revision }],
-    queue: [],
-    interactions: [],
-    runs: [],
-    settings: {},
-  });
-  fake.runtime.sessions.observeView = async (_id, listener) => {
-    primaryListener ??= listener;
-    listener(view('captured A', 1));
-    return {
-      close() {
-        if (!publishNewerOnClose) return;
-        publishNewerOnClose = false;
-        primaryListener?.(view('newer B', 2));
-      },
-    };
+  let emit: ((view: ClientSessionView) => void) | undefined;
+  let status:
+    | ((status: { state: 'closed'; reason: 'unavailable'; message: string }) => void)
+    | undefined;
+  const view = (epoch: string) =>
+    ({
+      ...emptyClientView(sessionId),
+      items: [{ id: 'kept', type: 'user', text: 'same text', outputState: 'committed' }],
+      epoch,
+    }) as ClientSessionView;
+  fake.runtime.sessions.observeView = async (_id, listener, options) => {
+    emit = listener;
+    status = options?.onStatus;
+    listener(view('epoch-1'));
+    return { close() {} };
   };
-  const observe = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const value = await observe(...args);
-    return {
-      ...value,
-      snapshot: {
-        ...value.snapshot,
-        runs: [
-          {
-            runId: 'running',
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            startedAt: '2026-10-14T00:00:00Z',
-          },
-        ],
-      },
-    };
-  };
-  const pushed: unknown[] = [];
+  const pushed: { channel: string; value: unknown }[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
     push: (channel, value) => {
-      if (channel === 'session.productChanged') pushed.push(value);
+      pushed.push({ channel, value });
     },
   });
+  const epochs = () =>
+    pushed
+      .filter(({ channel }) => channel === 'session.productChanged')
+      .map(({ value }) => (value as { epoch: string }).epoch);
   try {
-    await adapter.readSessionProductView(sessionId);
-    publishNewerOnClose = true;
-    assert.equal((await adapter.readSessionProductView(sessionId)).items[0]?.text, 'newer B');
-    assert.equal((pushed.at(-1) as { items: readonly ClientViewItem[] }).items[0]?.text, 'newer B');
-  } finally {
-    await adapter.close();
-  }
-});
+    // A desired observation stays attached while idle, so later frames still reach it.
+    await adapter.initialize();
+    await adapter.ensureObserved(sessionId);
+    await waitForTest(() => epochs().length === 1);
+    emit?.(view('epoch-1'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.deepEqual(epochs(), ['epoch-1'], 'an unchanged frame publishes nothing');
+    // Rewind and branch switches arrive as a new epoch, even with identical items.
+    emit?.(view('epoch-2'));
+    await waitForTest(() => epochs().length === 2);
+    assert.deepEqual(epochs(), ['epoch-1', 'epoch-2']);
 
-test('committed Rewind remains successful when its display refresh needs recovery', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_committed');
-  const invalidations: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    push: (channel, value) => {
-      if (channel === 'session.liveInvalidated') invalidations.push(value);
-    },
-  });
-  try {
-    await adapter.readSessionProductView('s_committed');
-    fake.runtime.sessions.observeView = async () => {
-      throw new Error('Display transport unavailable');
-    };
-    const result = await adapter.rewindSession({ sessionId: 's_committed', selector: 'entry_0' });
-    assert.equal(result?.id, 's_committed');
-    assert.equal(invalidations.length, 1);
+    status?.({ state: 'closed', reason: 'unavailable', message: 'Host view stream ended' });
+    await waitForTest(() => pushed.some(({ channel }) => channel === 'session.liveInvalidated'));
+    assert.equal(
+      (
+        pushed.find(({ channel }) => channel === 'session.liveInvalidated')?.value as {
+          reason: string;
+        }
+      ).reason,
+      'delivery_failed',
+    );
   } finally {
     await adapter.close();
   }
@@ -1588,7 +2184,7 @@ test('terminal Stop retries delegate acceptance to the owner and never retarget 
     runId,
     sessionId: 's_1',
     phase: 'completed',
-    provider: 'mock',
+    provider: 'anthropic',
     startedAt: '2026-09-12T00:00:00.000Z',
   });
   let calls = 0;
@@ -1611,11 +2207,9 @@ test('terminal Stop retries delegate acceptance to the owner and never retarget 
     };
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
   try {
@@ -1625,7 +2219,8 @@ test('terminal Stop retries delegate acceptance to the owner and never retarget 
       'lost-response',
       'unconfirmed',
     );
-    assert.equal(replayed?.sessionCancellation?.frontier, 1);
+    assert.equal(replayed?.state, 'confirmed');
+    assert.equal(replayed?.outcome, 'completed');
     assert.equal(calls, 1);
     const repaired = await adapter.cancelSessionRuns(
       's_1',
@@ -1633,7 +2228,7 @@ test('terminal Stop retries delegate acceptance to the owner and never retarget 
       'accepted-request',
       'accepted',
     );
-    assert.equal(repaired?.sessionCancellation?.frontier, 1);
+    assert.equal(repaired?.sessionCancellation?.requestId, 'accepted-request');
     assert.equal(calls, 2);
     fake.runtime.sessions.cancel = async (input) => {
       assert.equal(input.expectedRunId, 'old-run');
@@ -1652,6 +2247,14 @@ test('terminal Stop retries delegate acceptance to the owner and never retarget 
     };
     assert.equal(await adapter.cancelSessionRuns('s_1', 'old-run', 'daemon-request'), undefined);
     fake.runtime.sessions.cancel = async () => {
+      throw Object.assign(new Error('Stop ledger busy'), { code: 'conflict' });
+    };
+    // Only a Stop of an ended Run is answered by refreshing; other conflicts reach the caller.
+    await assert.rejects(adapter.cancelSessionRuns('s_1', 'old-run', 'busy-request'), {
+      kodaxCode: 'conflict',
+      reason: 'conflict',
+    });
+    fake.runtime.sessions.cancel = async () => {
       throw new Error('transport unavailable');
     };
     await assert.rejects(
@@ -1663,35 +2266,33 @@ test('terminal Stop retries delegate acceptance to the owner and never retarget 
   }
 });
 
-for (const [capability, value] of [
-  ['productInputRecovery', undefined],
-  ['productExecutionModeConstraint', undefined],
-  ['sessionCancellation', undefined],
-  ['sessionCancellation', { version: 1, durableFrontier: false }],
-  ['toolInvocation', undefined],
+for (const missingMethod of [
+  'host.get',
+  'host.preflight',
+  'session.cancel',
+  'input.submit',
+  'client.exit.request',
 ] as const) {
-  test(`initialization requires usable ${capability}: ${JSON.stringify(value)}`, async () => {
+  test(`initialization requires v2 Host method ${missingMethod}`, async () => {
     const fake = createFakeRuntime();
-    assert.ok(fake.runtime.capabilities);
-    Object.assign(fake.runtime.capabilities, {
-      [capability]: value,
-      runLifecycleControl: {
-        version: 1,
-        structuredStopReceipt: true,
-        protocolCancellation: true,
-        responseAcknowledgement: true,
-      },
-    });
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
+    const host = createFakeHostClient({});
+    const adapter = new ProductionRuntimeHostAdapter({
       profileRoot: path.resolve('C:/isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
+      hostClientFactory: async () => {
+        const client = await host.factory();
+        return {
+          ...client,
+          handshake: {
+            ...client.handshake,
+            methods: V1_BRIDGE_METHODS.filter((method) => method !== missingMethod),
+          },
+        } as unknown as KodaXHostClient<'local'>;
+      },
       identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
     });
-    await assert.rejects(adapter.initialize(), new RegExp(capability));
+    await assert.rejects(adapter.initialize(), new RegExp(missingMethod.replace('.', '\\.')));
     assert.equal(adapter.snapshot().state, 'failed');
-    assert.equal(fake.calls.close, 1);
+    assert.equal(host.closes(), 1);
     assert.deepEqual(fake.calls.started, []);
     assert.deepEqual(fake.calls.aborted, []);
   });
@@ -1730,11 +2331,9 @@ test('Session Stop uses one durable queue frontier and retries the same request 
     };
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
   try {
@@ -1747,9 +2346,10 @@ test('Session Stop uses one durable queue frontier and retries the same request 
       { sessionId: 's_1', expectedRunId: 'visible-run', requestId: 'stop-request' },
       { sessionId: 's_1', expectedRunId: 'visible-run', requestId: 'stop-request' },
     ]);
+    // v2 answers the Stop with `{}`; the bound Run, still running, says it is not confirmed yet.
     assert.equal(receipt?.state, 'unknown');
-    assert.equal(receipt?.sessionCancellation?.frontier, 3);
-    assert.equal(receipt?.sessionCancellation?.receipts[0]?.runId, 'queued-before');
+    assert.equal(receipt?.runId, 'visible-run');
+    assert.equal(receipt?.sessionCancellation?.requestId, 'stop-request');
     assert.deepEqual(fake.calls.aborted, []);
   } finally {
     await adapter.close();
@@ -1772,45 +2372,11 @@ const testIdentityStore = {
   }),
 };
 
-const testRuntimeEventParser = (event: unknown) => ({
-  ok: true as const,
-  event: event as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent,
-});
-
-type TestRuntimeEvent = {
-  [Type in RuntimeEventType]: Omit<RuntimeTypedEvent<Type>, 'cursor'> & {
-    readonly cursor?: {
-      readonly sessionId: string;
-      readonly journalEpoch: string;
-      readonly seq: number;
-    };
-  };
-}[RuntimeEventType];
-
-function withTestRuntimeCursor(event: TestRuntimeEvent): RuntimeTypedEvent {
-  return {
-    ...event,
-  } as RuntimeTypedEvent;
-}
-
-function bindTestRuntimeEventBridge(
-  adapter: RuntimeHostAdapter,
-): (event: TestRuntimeEvent, runtimeId?: string) => void {
-  const bridge = (
-    adapter as unknown as {
-      bridgeRuntimeEvent(event: RuntimeTypedEvent, runtimeId?: string): void;
-    }
-  ).bridgeRuntimeEvent.bind(adapter);
-  return (event, runtimeId) => bridge(withTestRuntimeCursor(event), runtimeId);
-}
-
 function installPersistedSessionLookup(
   records: ReadonlyMap<string, Readonly<Record<string, unknown>>> = new Map(),
 ): void {
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async (sessionId) => (records.get(sessionId) as never) ?? null,
     watchSessions: () => ({ close() {} }),
@@ -1819,6 +2385,7 @@ function installPersistedSessionLookup(
 
 beforeEach(() => {
   installPersistedSessionLookup();
+  v2Policies.length = 0;
 });
 
 test('required SDK capabilities are checked before daemon auto-start', () => {
@@ -1940,50 +2507,6 @@ test('required SDK capabilities are checked before daemon auto-start', () => {
   );
 });
 
-test('conversation turn boundaries preserve repeated prompts and include the complete tool chain', () => {
-  type Entry = Parameters<typeof conversationTurnEndBoundaryId>[0][number];
-  const entries = [
-    { boundaryId: 'u0', auditEntryIds: ['u0'], message: { role: 'user', content: 'same' } },
-    {
-      boundaryId: 'a0',
-      auditEntryIds: ['a0'],
-      message: { role: 'assistant', content: [{ type: 'tool_use', id: 'tool0', name: 'read' }] },
-    },
-    {
-      boundaryId: 'r0',
-      auditEntryIds: ['r0'],
-      message: {
-        role: 'user',
-        content: [{ type: 'tool_result', tool_use_id: 'tool0', content: 'ok' }],
-      },
-    },
-    {
-      boundaryId: 'synthetic',
-      auditEntryIds: ['synthetic'],
-      message: { role: 'user', content: 'internal', _synthetic: true },
-    },
-    { boundaryId: 'u1', auditEntryIds: ['u1'], message: { role: 'user', content: 'same' } },
-    { boundaryId: 'a1', auditEntryIds: ['a1'], message: { role: 'assistant', content: 'done' } },
-  ] as unknown as readonly Entry[];
-
-  assert.equal(conversationTurnEndBoundaryId(entries, 0), 'synthetic');
-  assert.equal(conversationTurnEndBoundaryId(entries, 1), 'a1');
-  assert.equal(conversationTurnEndBoundaryId(entries, 2), null);
-});
-
-test('conversation turn boundaries fail closed when the visible turn tail has no boundary', () => {
-  type Entry = Parameters<typeof conversationTurnEndBoundaryId>[0][number];
-  const entries = [
-    { boundaryId: 'u0', auditEntryIds: ['u0'], message: { role: 'user', content: 'query' } },
-    {
-      auditEntryIds: ['a0'],
-      message: { role: 'assistant', content: 'answer without an exact mutation boundary' },
-    },
-  ] as unknown as readonly Entry[];
-
-  assert.equal(conversationTurnEndBoundaryId(entries, 0), null);
-});
-
 async function waitForTest(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
@@ -1992,12 +2515,68 @@ async function waitForTest(predicate: () => boolean, timeoutMs = 1_000): Promise
   }
 }
 
+type FakeHostHandler = (params: unknown) => unknown;
+
+/** A v2 Host client double: every call is recorded; an unhandled method fails the test. */
+function createFakeHostClient(
+  handlers: Readonly<Record<string, FakeHostHandler>>,
+  runtimeId = 'rt_test',
+) {
+  const calls: Array<{ method: string; params: unknown }> = [];
+  let closes = 0;
+  let observationCloses = 0;
+  const observers = new Map<string, HostSessionObserver<'local'>>();
+  let closeClient!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    closeClient = resolve;
+  });
+  const client = {
+    handshake: { host: { id: runtimeId } },
+    closed,
+    close: () => {
+      closes += 1;
+      closeClient();
+    },
+    call: async (method: string, params?: unknown) => {
+      calls.push({ method, params });
+      const handler = handlers[method];
+      if (!handler) throw new Error(`unexpected v2 call ${method}`);
+      return handler(params);
+    },
+    observeSession: async (sessionId: string, observer: HostSessionObserver<'local'>) => {
+      observers.set(sessionId, observer);
+      observer.onView(toHostView(emptyClientView(sessionId)), { epoch: 'epoch-1', reset: false });
+      return {
+        close() {
+          observationCloses += 1;
+        },
+      };
+    },
+    answerLeaseRequests: () => undefined,
+    answerToolCalls: () => undefined,
+    onConnectionChange: () => () => undefined,
+  };
+  fakeHostClientHandlers.set(client, handlers);
+  return {
+    calls,
+    closes: () => closes,
+    observationCloses: () => observationCloses,
+    /** Shows the observed Session a new view on top of an empty one. */
+    publishView(sessionId: string, view: Partial<ClientSessionView>) {
+      observers.get(sessionId)?.onView(toHostView({ ...emptyClientView(sessionId), ...view }), {
+        epoch: 'epoch-1',
+        reset: false,
+      });
+    },
+    factory: async () => client as unknown as KodaXHostClient<'local'>,
+  };
+}
+
 function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
   const calls = {
     created: [] as unknown[],
     loaded: [] as string[],
     sessionStatuses: [] as string[],
-    sessionDiagnostics: [] as Array<{ sessionId: string; runId?: string }>,
     started: [] as unknown[],
     runGets: [] as string[],
     runAwaits: [] as string[],
@@ -2040,26 +2619,30 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
       options: unknown;
     }>,
     workflowControls: [] as Array<{ action: string; runId: string }>,
-    learningControls: [] as Array<{ action: string; nameOrSlug: string }>,
-    learningAcknowledgements: [] as string[],
     agentTrees: [] as string[],
     agentEvents: [] as Array<{ sessionId: string; afterSequence: number }>,
     agentWaits: [] as Array<{ sessionId: string; afterSequence: number }>,
-    customProviderUpserts: [] as Array<Record<string, unknown>>,
-    customProviderDeletes: [] as string[],
   };
   const sessions = new Set<string>();
   const sessionRecords = new Map<string, RuntimeSession>();
   const sessionStatuses = new Map<string, RuntimeSessionStatus>();
   const settings = new Map<string, { revision: number; value: Record<string, unknown> }>();
   const permissionRequests: import('@kodax-ai/kodax/runtime').RuntimePermissionRequest[] = [];
-  const observationListeners = new Map<
+  /** The view each Session shows now; a test changes it with `publishView`. */
+  const views = new Map<string, Partial<ClientSessionView>>();
+  const currentView = (sessionId: string): ClientSessionView => ({
+    ...emptyClientView(sessionId),
+    settings: { provider: 'anthropic', ...settings.get(sessionId)?.value },
+    ...views.get(sessionId),
+  });
+  const viewWatchers = new Map<
     string,
-    (event: import('@kodax-ai/kodax/runtime').RuntimeTypedEvent) => void
-  >();
-  const observationInvalidators = new Map<
-    string,
-    (invalidation: import('@kodax-ai/kodax/runtime').RuntimeObservationInvalidation) => void
+    {
+      readonly listener: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[1];
+      readonly onStatus?: NonNullable<
+        Parameters<KodaXDaemonRuntime['sessions']['observeView']>[2]
+      >['onStatus'];
+    }
   >();
   const pending = new Map<
     string,
@@ -2068,10 +2651,11 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
       readonly reject: (error: Error) => void;
     }
   >();
+  /** Each Run's one result, however often it is awaited. */
+  const results = new Map<string, Promise<RuntimeRunResult>>();
   const connectionListeners = new Set<(state: RuntimeConnectionState) => void>();
   const actorEvents = new Map<string, AgentEvent[]>();
   const actorTrees = new Map<string, AgentTreeSnapshot>();
-  const customProviders = new Map<string, Record<string, unknown>>();
   let integrationHealth: RuntimeDaemonManagementState['integrations'] = {
     state: 'healthy',
     domains: [
@@ -2169,8 +2753,6 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
       productExecutionFacts: { version: 1 },
       externalAgentAdmin: { version: 1 },
       actorControlPlane: { version: 1, methodNamespace: 'agents' },
-      learningCenter: { version: 1 },
-      skillLearningLoop: { version: 1 },
       a2aConfigReconciler: { version: 1 },
       integrationConfigResilience: { version: 1, healthQuery: true },
       operationDeduplication: { version: 1, retentionMs: 900_000 },
@@ -2234,8 +2816,6 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
       'interaction:respond',
       'permission:respond',
       'permission:grant-admin',
-      'learning:read',
-      'learning:control',
       'credential:register',
       'integration:admin',
       'host-tool:register',
@@ -2246,16 +2826,19 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
       async observeView(
         sessionId: string,
         listener: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[1],
+        options?: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[2],
       ) {
-        listener({
-          session: { id: sessionId, title: '' },
-          queue: [],
-          items: [],
-          interactions: [],
-          runs: [],
-          settings: { provider: 'anthropic', ...settings.get(sessionId)?.value },
-        });
-        return { close() {} };
+        calls.observed.push(sessionId);
+        if (!sessions.has(sessionId)) throw new Error(`Session not found: ${sessionId}`);
+        const watcher = { listener, onStatus: options?.onStatus };
+        viewWatchers.set(sessionId, watcher);
+        listener(currentView(sessionId));
+        return {
+          close() {
+            if (viewWatchers.get(sessionId) === watcher) viewWatchers.delete(sessionId);
+            calls.observationCloses += 1;
+          },
+        };
       },
       readViewItem: viewReader([]).readViewItem,
       async load(sessionId: string) {
@@ -2282,65 +2865,6 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
             observedAt: '2026-07-12T00:00:00.000Z',
           }
         );
-      },
-      async diagnostics(input: { sessionId: string; runId?: string }) {
-        calls.sessionDiagnostics.push(input);
-        if (!sessions.has(input.sessionId)) {
-          throw new Error(`Session not found: ${input.sessionId}`);
-        }
-        const status =
-          sessionStatuses.get(input.sessionId) ??
-          ({
-            sessionId: input.sessionId,
-            runtimeId,
-            phase: 'idle',
-            observedAt: '2026-07-12T00:00:00.000Z',
-          } satisfies RuntimeSessionStatus);
-        const runId = input.runId ?? status.runId;
-        const hasRun = runId !== undefined;
-        const terminal =
-          status.phase === 'completed' ||
-          status.phase === 'failed' ||
-          status.phase === 'cancelled' ||
-          status.phase === 'interrupted';
-        return {
-          schemaVersion: 1 as const,
-          captureStartedAt: '2026-07-12T00:00:00.000Z',
-          capturedAt: '2026-07-12T00:00:00.001Z',
-          sdkVersion: '0.7.80',
-          runtimeVersion: '0.7.80',
-          daemonVersion: '0.7.80',
-          runtimeId,
-          runtimeMode: 'daemon' as const,
-          sessionId: input.sessionId,
-          observation: { cursor: 0, transcriptRevision: `transcript_${input.sessionId}_0` },
-          run: hasRun
-            ? {
-                controlRecord: 'present' as const,
-                runId,
-                state: terminal ? ('terminal' as const) : ('active' as const),
-                ...(status.phase !== 'idle' ? { phase: status.phase } : {}),
-                stage: terminal ? ('terminal' as const) : ('executing' as const),
-                terminalTimeKnown: terminal,
-                activeSubtaskCount: 0,
-                activeSubtaskCountSource: 'run_status' as const,
-                errors: [],
-              }
-            : {
-                controlRecord: 'unknown' as const,
-                state: 'unknown' as const,
-                stage: 'unknown' as const,
-                terminalTimeKnown: false,
-                activeSubtaskCount: null,
-                activeSubtaskCountSource: 'unknown' as const,
-                errors: [
-                  {
-                    code: 'run_control_unknown' as const,
-                    message: 'No Run control record is available at this Session boundary.',
-                  },
-                ],
-              },
-        };
       },
       async create(input: {
         sessionId?: string;
@@ -2400,57 +2924,6 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
       },
       async conversationEntryChunk() {
         return null;
-      },
-      async observe(
-        sessionId: string,
-        listener?: (event: import('@kodax-ai/kodax/runtime').RuntimeTypedEvent) => void,
-      ) {
-        calls.observed.push(sessionId);
-        if (!sessions.has(sessionId)) throw new Error(`Session not found: ${sessionId}`);
-        if (listener) observationListeners.set(sessionId, listener);
-        let resolveInvalidated!: (
-          invalidation: import('@kodax-ai/kodax/runtime').RuntimeObservationInvalidation,
-        ) => void;
-        const invalidated = new Promise<
-          import('@kodax-ai/kodax/runtime').RuntimeObservationInvalidation
-        >((resolve) => {
-          resolveInvalidated = resolve;
-        });
-        observationInvalidators.set(sessionId, resolveInvalidated);
-        return {
-          snapshot: {
-            runtimeId,
-            seq: 0,
-            transcriptRevision: `transcript_${sessionId}_0`,
-            session: { id: sessionId, title: '', surface: 'code' },
-            transcript: {
-              revision: `transcript_${sessionId}_0`,
-              entries: [],
-              hasMore: false,
-            },
-            settings: settings.get(sessionId) ?? { revision: 0, value: {} },
-            runs: [],
-            pendingPermissions: [],
-            live: {
-              assistantTextByRun: {},
-              thinkingTextByRun: {},
-              outputSegmentsByRun: {},
-              activeTools: [],
-              pendingUserInputs: [],
-              managedTasks: [],
-            },
-          },
-          invalidated,
-          close() {
-            if (listener && observationListeners.get(sessionId) === listener) {
-              observationListeners.delete(sessionId);
-            }
-            if (observationInvalidators.get(sessionId) === resolveInvalidated) {
-              observationInvalidators.delete(sessionId);
-            }
-            calls.observationCloses += 1;
-          },
-        };
       },
       async getSettings() {
         return {};
@@ -2526,6 +2999,7 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
         const result = new Promise<RuntimeRunResult>((resolve, reject) => {
           pending.set(runId, { resolve, reject });
         });
+        results.set(runId, result);
         return { runId, sessionId: input.sessionId, result };
       },
       async abort(runId: string) {
@@ -2547,19 +3021,29 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
       },
       async get(runId: string) {
         calls.runGets.push(runId);
+        // A Run a test shows in a Session view belongs to that Session and ends as it shows.
+        const [sessionId, view] = [...views].find(
+          ([, view]) =>
+            view.runs?.some((run) => run.runId === runId) || view.session?.lastRun?.runId === runId,
+        ) ?? ['s_1', undefined];
+        const ended = view?.session?.lastRun?.runId === runId ? view.session.lastRun : undefined;
         return {
           runId,
-          sessionId: 's_1',
-          phase: 'running',
+          sessionId,
+          phase: ended && ended.status !== 'unknown' ? ended.status : 'running',
           startedAt: '2026-07-12T00:00:00.000Z',
           provider: 'anthropic',
-        };
+        } as RuntimeRunStatus;
       },
       async await(runId: string) {
         calls.runAwaits.push(runId);
-        return new Promise<RuntimeRunResult>((resolve, reject) => {
+        const started = results.get(runId);
+        if (started) return started;
+        const result = new Promise<RuntimeRunResult>((resolve, reject) => {
           pending.set(runId, { resolve, reject });
         });
+        results.set(runId, result);
+        return result;
       },
       async submitInput(input: unknown) {
         calls.submitted.push(input);
@@ -2660,73 +3144,11 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
         return true;
       },
     },
-    learning: {
-      list: async () => ({ items: [], revision: 1 }),
-      get: async (nameOrSlug: string) => ({ slug: nameOrSlug }),
-      getSnapshot: async () => ({ ready: 0, newlyActive: 0, attention: 0, active: 0, revision: 1 }),
-      events: async () => [],
-      subscribe: () => ({
-        [Symbol.asyncIterator]() {
-          return {
-            next: async () => ({ done: true as const, value: undefined }),
-          };
-        },
-      }),
-      acknowledge: async (nameOrSlug: string) => {
-        calls.learningAcknowledgements.push(nameOrSlug);
-      },
-      review: async (nameOrSlug: string) => {
-        calls.learningControls.push({ action: 'review', nameOrSlug });
-      },
-      trust: async (nameOrSlug: string) => {
-        calls.learningControls.push({ action: 'trust', nameOrSlug });
-      },
-      reject: async (nameOrSlug: string) => {
-        calls.learningControls.push({ action: 'reject', nameOrSlug });
-      },
-      disable: async (nameOrSlug: string) => {
-        calls.learningControls.push({ action: 'disable', nameOrSlug });
-      },
-      rollback: async (nameOrSlug: string) => {
-        calls.learningControls.push({ action: 'rollback', nameOrSlug });
-      },
-    },
     config: {
       read: async () => ({}),
-      readEffective: async () => ({
-        schemaVersion: 1 as const,
-        capturedAt: '2026-08-29T00:00:00.000Z',
-        persistedConfig: { state: 'loaded' as const },
-        entries: {
-          fallbackProviders: {
-            present: true,
-            applied: true,
-            source: 'environment' as const,
-            priority: 2,
-            value: ['openai'],
-          },
-        },
-        credentials: {
-          OPENAI_API_KEY: { present: true, source: 'environment' as const },
-        },
-      }),
       patch: async () => ({}),
-      reload: async () => ({ ok: true as const, config: {} }),
     },
-    catalog: {
-      customProviders: async () =>
-        [...customProviders.values()].map((config) => structuredClone(config)),
-      upsertCustomProvider: async (config: Record<string, unknown>) => {
-        const cloned = structuredClone(config);
-        calls.customProviderUpserts.push(cloned);
-        customProviders.set(String(config.name), cloned);
-        return structuredClone(cloned);
-      },
-      deleteCustomProvider: async (name: string) => {
-        calls.customProviderDeletes.push(name);
-        return customProviders.delete(name);
-      },
-    },
+    catalog: {},
     mcp: {},
     artifacts: {},
     status: {
@@ -2896,13 +3318,14 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
         ensureActorState(sessionId);
         return (actorEvents.get(sessionId) ?? []).filter((event) => event.sequence > afterSequence);
       },
-      async wait(sessionId: string, afterSequence = 0) {
+      async wait(sessionId: string, afterSequence = 0, timeoutMs = 30_000) {
         calls.agentWaits.push({ sessionId, afterSequence });
         ensureActorState(sessionId);
         const available = actorEvents
           .get(sessionId)
           ?.find((event) => event.sequence > afterSequence);
         if (available) return available;
+        if (timeoutMs === 0) return undefined;
         return new Promise<AgentEvent | undefined>((resolve) => {
           actorWaiters.add({ sessionId, afterSequence, resolve });
         });
@@ -2925,20 +3348,15 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
     setIntegrationHealth(value: RuntimeDaemonManagementState['integrations']) {
       integrationHealth = value;
     },
-    emit(event: TestRuntimeEvent) {
-      const typed = withTestRuntimeCursor(event);
-      observationListeners.get(typed.sessionId)?.(typed);
+    /** Changes what the Session's view shows and delivers it to its observer. */
+    publishView(sessionId: string, view: Partial<ClientSessionView>) {
+      views.set(sessionId, { ...views.get(sessionId), ...view });
+      viewWatchers.get(sessionId)?.listener(currentView(sessionId));
     },
-    invalidateObservation(
-      sessionId: string,
-      reason: import('@kodax-ai/kodax/runtime').RuntimeObservationInvalidation['reason'] = 'event_overflow',
-    ) {
-      observationInvalidators.get(sessionId)?.({
-        code: 'observation_invalidated',
-        reason,
-        runtimeId: 'rt_test',
-        message: `test ${reason}`,
-      });
+    invalidateObservation(sessionId: string, reason = 'event_overflow') {
+      viewWatchers
+        .get(sessionId)
+        ?.onStatus?.({ state: 'closed', reason: 'unavailable', message: `test ${reason}` });
     },
     emitActor(sessionId: string, event: AgentEvent, tree: AgentTreeSnapshot) {
       ensureActorState(sessionId);
@@ -2961,21 +3379,14 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
 
 test('Runtime config patch reports the committed result even when profile refresh fails', async () => {
   const fake = createFakeRuntime();
-  const patches: Record<string, unknown>[] = [];
-  (
-    fake.runtime.config as unknown as {
-      patch(patch: Record<string, unknown>): Promise<unknown>;
-    }
-  ).patch = async (patch) => {
-    patches.push(patch);
-    return { fallbackProviders: ['ark-coding'] };
-  };
+  const host = createFakeHostClient({
+    'config.update': () => ({ config: { fallbackProviders: ['ark-coding'] } }),
+  });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
   const privateAdapter = adapter as unknown as {
@@ -2988,18 +3399,42 @@ test('Runtime config patch reports the committed result even when profile refres
   const result = await adapter.patchRuntimeConfig({ fallbackProviders: ['ark-coding'] });
 
   assert.deepEqual(result, { fallbackProviders: ['ark-coding'] });
-  assert.deepEqual(patches, [{ fallbackProviders: ['ark-coding'] }]);
+  assert.deepEqual(
+    host.calls.map(({ method, params }) => ({
+      method,
+      patch: (params as { patch: unknown }).patch,
+      hasRequestId: typeof (params as { requestId?: unknown }).requestId === 'string',
+    })),
+    [{ method: 'config.update', patch: { fallbackProviders: ['ark-coding'] }, hasRequestId: true }],
+  );
   await adapter.close();
 });
 
 test('Runtime effective config preserves daemon source provenance without credential values', async () => {
   const fake = createFakeRuntime();
+  const host = createFakeHostClient({
+    'config.get': () => ({
+      config: {},
+      effective: {
+        persisted: 'valid',
+        entries: {
+          fallbackProviders: {
+            present: true,
+            applied: true,
+            source: 'environment',
+            priority: 1,
+            value: ['openai'],
+          },
+        },
+        credentials: { OPENAI_API_KEY: { present: true, source: 'environment' } },
+      },
+    }),
+  });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   const effective = await adapter.readEffectiveRuntimeConfig();
@@ -3012,13 +3447,6 @@ test('Runtime effective config preserves daemon source provenance without creden
   });
   assert.equal('value' in (effective.credentials.OPENAI_API_KEY ?? {}), false);
   await adapter.close();
-});
-
-test('resolveRuntimeHostMode upgrades a retired legacy setting to the shared Runtime Host', () => {
-  assert.equal(resolveRuntimeHostMode(undefined), 'runtime');
-  assert.equal(resolveRuntimeHostMode('runtime'), 'runtime');
-  assert.equal(resolveRuntimeHostMode('legacy'), 'runtime');
-  assert.equal(resolveRuntimeHostMode('unexpected'), 'runtime');
 });
 
 test('Darwin daemon startup uses a short TMPDIR and restores the host environment', async () => {
@@ -3058,49 +3486,6 @@ test('Darwin daemon startup uses a short TMPDIR and restores the host environmen
   assert.equal(linuxEnv.TMPDIR, '/var/tmp');
 });
 
-test('startup mode can be configured from persisted settings only before initialization', async () => {
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_from_settings',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        close: () => undefined,
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 2,
-        updatedAt: '2026-07-28T00:00:01.000Z',
-      }),
-    },
-  });
-
-  adapter.configureStartupMode('legacy');
-  assert.equal(adapter.selectedHost(), 'legacy');
-  await adapter.initialize();
-  await assert.rejects(
-    async () => adapter.configureStartupMode('runtime'),
-    /before initialization/,
-  );
-  await adapter.close();
-});
-
 test('daemon startup reconciles an unowned inline policy before Runtime initialization', async () => {
   const calls: string[] = [];
   const timingEvents: Array<{
@@ -3112,7 +3497,6 @@ test('daemon startup reconciles an unowned inline policy before Runtime initiali
   const fake = createFakeRuntime();
   const ownerTargets: object[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: 'C:\\isolated-profile',
     runtimeFactory: async () => {
       calls.push('runtime');
@@ -3120,9 +3504,6 @@ test('daemon startup reconciles an unowned inline policy before Runtime initiali
     },
     identityStore: testIdentityStore,
     ownerControl: {
-      acquireInline: async () => {
-        throw new Error('not used');
-      },
       getState: async (target) => {
         ownerTargets.push(target);
         return {
@@ -3168,15 +3549,10 @@ test('daemon startup reconciles an unowned inline policy before Runtime initiali
       'runtime-owner-policy:reconcile:complete',
       'runtime-host-initialize:initialize:start',
       'runtime-host-initialize:identity_open:complete',
-      'runtime-host-initialize:runtime_factory_connect:complete',
-      'runtime-host-initialize:output_segment_projection_import:complete',
+      'runtime-host-initialize:host_client_connect:complete',
       'runtime-host-initialize:capability_validation:complete',
-      'runtime-host-initialize:host_tools_module_import:complete',
-      'runtime-host-initialize:host_tools_register:complete',
-      'runtime-host-initialize:connection_validate:complete',
       'runtime-host-initialize:connection_subscription_ready:complete',
-      'runtime-host-initialize:workflow_subscription_ready:complete',
-      'runtime-host-initialize:credential_leases_resume:complete',
+      'runtime-host-initialize:host_observation:complete',
       'runtime-host-initialize:profile_refresh:complete',
       'runtime-host-initialize:desired_observations_restore:complete',
       'runtime-host-initialize:initialize:complete',
@@ -3185,7 +3561,7 @@ test('daemon startup reconciles an unowned inline policy before Runtime initiali
   assert.equal(timingEvents[1]?.data?.ownerStatus, 'unowned');
   const runtimeConnectTiming = timingEvents.find(
     ({ scope, stage }) =>
-      scope === 'runtime-host-initialize' && stage === 'runtime_factory_connect',
+      scope === 'runtime-host-initialize' && stage === 'host_client_connect',
   );
   assert.equal(runtimeConnectTiming?.data?.runtimeId, 'rt_test');
   assert.equal(typeof runtimeConnectTiming?.data?.runtimeAgeMs, 'number');
@@ -3196,7 +3572,6 @@ test('daemon startup delegates stale owned inline recovery to the SDK before ini
   const calls: string[] = [];
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: 'C:\\isolated-profile',
     runtimeFactory: async () => {
       calls.push('runtime');
@@ -3204,9 +3579,6 @@ test('daemon startup delegates stale owned inline recovery to the SDK before ini
     },
     identityStore: testIdentityStore,
     ownerControl: {
-      acquireInline: async () => {
-        throw new Error('not used');
-      },
       getState: async () => ({
         profile: 'coder',
         policy: {
@@ -3245,7 +3617,6 @@ test('daemon startup stays fail-closed when the SDK rejects an active inline own
   let runtimeFactories = 0;
   const controller = createPendingSdkRuntimeProjection(100);
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: 'C:\\isolated-profile',
     projectionController: controller,
     runtimeFactory: async () => {
@@ -3253,9 +3624,6 @@ test('daemon startup stays fail-closed when the SDK rejects an active inline own
       return createFakeRuntime().runtime;
     },
     ownerControl: {
-      acquireInline: async () => {
-        throw new Error('not used');
-      },
       getState: async () => ({
         profile: 'coder',
         policy: {
@@ -3287,7 +3655,6 @@ test('Runtime reconnect keeps the first real Space client version', async () => 
   let factoryCalls = 0;
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: 'C:\\isolated-profile',
     identityStore: {
       openInstance: async ({ version }: { version: string }) => {
@@ -3308,153 +3675,6 @@ test('Runtime reconnect keeps the first real Space client version', async () => 
   await adapter.close();
 });
 
-test('legacy selection never constructs a KodaX Runtime', async () => {
-  let factoryCalls = 0;
-  let inlineOwnerCloses = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    runtimeFactory: async () => {
-      factoryCalls += 1;
-      return createFakeRuntime().runtime;
-    },
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_test',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-12T00:00:00.000Z',
-        },
-        close: () => {
-          inlineOwnerCloses += 1;
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-12T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 2,
-        updatedAt: '2026-07-12T00:00:01.000Z',
-      }),
-    },
-  });
-
-  await adapter.initialize();
-  assert.equal(factoryCalls, 0);
-  assert.equal(adapter.hasLegacyOwner(), true);
-  await adapter.ensureLegacyOwner();
-  assert.equal(adapter.snapshot().selectedHost, 'legacy');
-  assert.equal(adapter.snapshot().state, 'legacy');
-  assert.equal(
-    adapter.snapshot().capabilities.find((item) => item.id === 'runtime.runs')?.owner,
-    'legacy',
-  );
-  await adapter.close();
-  assert.equal(inlineOwnerCloses, 1);
-  assert.equal(adapter.hasLegacyOwner(), false);
-  await assert.rejects(adapter.ensureLegacyOwner(), /closed/);
-});
-
-test('adapter close retries a transient inline owner release failure', async () => {
-  let closeAttempts = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_retryable_close',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-08-11T00:00:00.000Z',
-        },
-        close: () => {
-          closeAttempts += 1;
-          if (closeAttempts === 1) throw new Error('inline close failed');
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-08-11T00:00:00.000Z',
-        },
-        ownerStatus: 'owned',
-        owner: null,
-      }),
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 2,
-        updatedAt: '2026-08-11T00:00:01.000Z',
-      }),
-    },
-  });
-
-  await adapter.initialize();
-  await adapter.close();
-  assert.equal(closeAttempts, 2);
-  assert.equal(adapter.hasLegacyOwner(), false);
-  assert.equal(adapter.snapshot().state, 'closed');
-});
-
-test('adapter close finishes local cleanup and retains the owner after release retries are exhausted', async () => {
-  let closeAttempts = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_failed_close',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-08-11T00:00:00.000Z',
-        },
-        close: () => {
-          closeAttempts += 1;
-          if (closeAttempts <= 5) throw new Error('inline close failed');
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-08-11T00:00:00.000Z',
-        },
-        ownerStatus: 'owned',
-        owner: null,
-      }),
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 2,
-        updatedAt: '2026-08-11T00:00:01.000Z',
-      }),
-    },
-  });
-
-  await adapter.initialize();
-  await assert.rejects(adapter.close(), /inline close failed/);
-  assert.equal(closeAttempts, 5);
-  assert.equal(adapter.hasLegacyOwner(), false);
-  assert.equal(adapter.snapshot().state, 'closed');
-  await adapter.close();
-  assert.equal(closeAttempts, 6);
-});
-
 test('adapter close retries a Runtime whose first close attempt fails', async () => {
   const fake = createFakeRuntime();
   let closeAttempts = 0;
@@ -3463,7 +3683,6 @@ test('adapter close retries a Runtime whose first close attempt fails', async ()
     if (closeAttempts === 1) throw new Error('runtime close failed');
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: 'C:\\isolated-profile',
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -3473,399 +3692,6 @@ test('adapter close retries a Runtime whose first close attempt fails', async ()
   await assert.rejects(adapter.close(), /runtime close failed/);
   await adapter.close();
   assert.equal(closeAttempts, 2);
-});
-
-test('adapter close retries both Runtime and inline owner after simultaneous failures', async () => {
-  const fake = createFakeRuntime();
-  let runtimeCloseAttempts = 0;
-  let ownerCloseAttempts = 0;
-  fake.runtime.close = async () => {
-    runtimeCloseAttempts += 1;
-    if (runtimeCloseAttempts === 1) throw new Error('runtime close failed');
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: 'C:\\isolated-profile',
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await adapter.initialize();
-  const inlineOwner: RuntimeInlineOwnerHandle = {
-    profile: 'coder',
-    ownerId: 'inline_combined_close',
-    ownerPolicy: {
-      mode: 'inline',
-      revision: 1,
-      updatedAt: '2026-08-11T00:00:00.000Z',
-    },
-    close: () => {
-      ownerCloseAttempts += 1;
-      if (ownerCloseAttempts <= 5) throw new Error('inline close failed');
-    },
-  };
-  (adapter as unknown as { inlineOwner: RuntimeInlineOwnerHandle }).inlineOwner = inlineOwner;
-
-  await assert.rejects(
-    adapter.close(),
-    (error: unknown) => error instanceof AggregateError && error.errors.length === 2,
-  );
-  await adapter.close();
-  assert.equal(runtimeCloseAttempts, 2);
-  assert.equal(ownerCloseAttempts, 6);
-});
-
-test('embedded complete-exit close failure requires process recovery', async () => {
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_close_failure',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-08-06T00:00:00.000Z',
-        },
-        close: () => {
-          throw new Error('inline close failed');
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-08-06T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 2,
-        updatedAt: '2026-08-06T00:00:01.000Z',
-      }),
-    },
-  });
-
-  await adapter.initialize();
-  await assert.rejects(adapter.stopDaemonForCompleteExit(), (error: unknown) =>
-    isCoderOwnerRecoveryRestartRequired(error),
-  );
-});
-
-test('legacy owner acquisition failure reports inline Coder as unavailable', async () => {
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => {
-        throw new Error('daemon still owns Coder');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'daemon',
-          revision: 1,
-          updatedAt: '2026-07-12T00:00:00.000Z',
-        },
-        ownerStatus: 'owned',
-        owner: null,
-      }),
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 1,
-        updatedAt: '2026-07-12T00:00:00.000Z',
-      }),
-    },
-  });
-
-  await assert.rejects(adapter.initialize(), /daemon still owns Coder/);
-  const snapshot = adapter.snapshot();
-  assert.equal(snapshot.state, 'failed');
-  assert.equal(
-    snapshot.capabilities.find((item) => item.id === 'runtime.host')?.support,
-    'unavailable',
-  );
-  assert.equal(
-    snapshot.capabilities.find((item) => item.id === 'runtime.runs')?.support,
-    'unavailable',
-  );
-  await adapter.close();
-});
-
-test('failed daemon initialization can prepare an embedded restart through the safe owner gate', async () => {
-  let acquiredInput: { enableRollback?: boolean } | undefined;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: 'C:\\isolated-profile',
-    runtimeFactory: async () => {
-      throw new Error('daemon connection unavailable');
-    },
-    identityStore: testIdentityStore,
-    idleDaemonStop: async () => ({ stopped: false, reason: 'missing' }),
-    ownerControl: {
-      acquireInline: async (input) => {
-        acquiredInput = input;
-        return {
-          profile: 'coder',
-          ownerId: 'inline_after_failed_daemon',
-          ownerPolicy: {
-            mode: 'inline',
-            revision: 2,
-            updatedAt: '2026-07-28T00:00:00.000Z',
-          },
-          close: () => undefined,
-        };
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'daemon',
-          revision: 1,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => ({
-        mode: 'daemon',
-        revision: 3,
-        updatedAt: '2026-07-28T00:00:01.000Z',
-      }),
-    },
-  });
-
-  await assert.rejects(adapter.initialize(), /daemon connection unavailable/);
-  await adapter.prepareEmbeddedRestart();
-
-  assert.equal(acquiredInput?.enableRollback, true);
-  assert.equal(adapter.snapshot().state, 'closed');
-  await adapter.restoreDaemonOwner();
-});
-
-test('failed daemon path restores daemon policy when inline acquisition fails', async () => {
-  let daemonRestores = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: 'C:\\isolated-profile',
-    runtimeFactory: async () => {
-      throw new Error('daemon connection unavailable');
-    },
-    identityStore: testIdentityStore,
-    idleDaemonStop: async () => ({ stopped: false, reason: 'missing' }),
-    ownerControl: {
-      acquireInline: async () => {
-        throw new Error('inline acquisition failed after policy write');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 2,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        return {
-          mode: 'daemon',
-          revision: 3,
-          updatedAt: '2026-07-28T00:00:01.000Z',
-        };
-      },
-    },
-  });
-
-  await assert.rejects(adapter.initialize(), /daemon connection unavailable/);
-  await assert.rejects(
-    adapter.prepareEmbeddedRestart(),
-    /inline acquisition failed after policy write/,
-  );
-  assert.equal(daemonRestores, 1);
-  assert.equal(adapter.snapshot().state, 'failed');
-  await adapter.close();
-});
-
-test('legacy owner can release its fence and enable daemon policy before restart', async () => {
-  let inlineOwnerCloses = 0;
-  let daemonEnables = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => ({
-        profile: 'coder',
-        ownerId: 'inline_before_daemon',
-        ownerPolicy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        close: () => {
-          inlineOwnerCloses += 1;
-        },
-      }),
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
-        daemonEnables += 1;
-        return {
-          mode: 'daemon',
-          revision: 2,
-          updatedAt: '2026-07-28T00:00:01.000Z',
-        };
-      },
-    },
-  });
-
-  await adapter.initialize();
-  const policy = await adapter.prepareDaemonRestart();
-
-  assert.equal(policy.mode, 'daemon');
-  assert.equal(inlineOwnerCloses, 1);
-  assert.equal(daemonEnables, 1);
-  assert.equal(adapter.snapshot().state, 'closed');
-});
-
-test('daemon enable and inline owner reacquire failure requires a recovery restart', async () => {
-  let inlineOwnerAcquisitions = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => {
-        inlineOwnerAcquisitions += 1;
-        if (inlineOwnerAcquisitions > 1) throw new Error('inline reacquire failed');
-        return {
-          profile: 'coder',
-          ownerId: 'inline_before_failed_daemon',
-          ownerPolicy: {
-            mode: 'inline',
-            revision: 1,
-            updatedAt: '2026-07-28T00:00:00.000Z',
-          },
-          close: () => undefined,
-        };
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
-        throw new Error('daemon enable failed');
-      },
-    },
-  });
-
-  await adapter.initialize();
-  await assert.rejects(
-    adapter.prepareDaemonRestart(),
-    (error: unknown) =>
-      isCoderOwnerRecoveryRestartRequired(error) &&
-      error.message.includes('restore the embedded Coder owner'),
-  );
-  assert.equal(inlineOwnerAcquisitions, 2);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.match(adapter.snapshot().error ?? '', /daemon enable failed.*inline reacquire failed/);
-});
-
-test('failed embedded initialization can recover to verified daemon policy before restart', async () => {
-  let daemonEnables = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => {
-        throw new Error('inline owner unavailable');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
-        daemonEnables += 1;
-        return {
-          mode: 'daemon',
-          revision: 2,
-          updatedAt: '2026-07-28T00:00:01.000Z',
-        };
-      },
-    },
-  });
-
-  await assert.rejects(adapter.initialize(), /inline owner unavailable/);
-  const policy = await adapter.prepareDaemonRestart();
-
-  assert.equal(policy.mode, 'daemon');
-  assert.equal(daemonEnables, 1);
-  assert.equal(adapter.snapshot().state, 'closed');
-  assert.equal(adapter.snapshot().error, undefined);
-});
-
-test('failed embedded initialization refuses daemon recovery while another owner is active', async () => {
-  let daemonEnables = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'legacy',
-    profileRoot: 'C:\\isolated-profile',
-    ownerControl: {
-      acquireInline: async () => {
-        throw new Error('inline owner unavailable');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 1,
-          updatedAt: '2026-07-28T00:00:00.000Z',
-        },
-        ownerStatus: 'owned',
-        owner: {
-          runtimeId: 'other_owner',
-          pid: 99,
-          createdAt: '2026-07-28T00:00:00.000Z',
-          kind: 'daemon',
-        },
-      }),
-      enableDaemon: async () => {
-        daemonEnables += 1;
-        return {
-          mode: 'daemon',
-          revision: 2,
-          updatedAt: '2026-07-28T00:00:01.000Z',
-        };
-      },
-    },
-  });
-
-  await assert.rejects(adapter.initialize(), /inline owner unavailable/);
-  await assert.rejects(adapter.prepareDaemonRestart(), /Another Coder owner is still active/);
-  assert.equal(daemonEnables, 0);
-  assert.equal(adapter.snapshot().state, 'failed');
 });
 
 test('runtime selection attaches one Coder daemon with stable identity and required contracts', async () => {
@@ -3882,7 +3708,6 @@ test('runtime selection attaches one Coder daemon with stable identity and requi
   > = [];
   const profileRoot = path.resolve('C:\\isolated-profile');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot,
     runtimeFactory: async (input) => {
       options.push(input);
@@ -3913,41 +3738,10 @@ test('runtime selection attaches one Coder daemon with stable identity and requi
     undefined,
     'default daemon selection must follow KODAX_HOME instead of treating the .kodax root as CLI homeDir',
   );
-  assert.equal(options[0]?.sessionsDir, path.join(profileRoot, 'sessions'));
-  assert.equal(options[0]?.daemonOrphanExitMs, undefined);
   assert.equal(options[0]?.daemonLifecycle, 'interactive');
   assert.equal(options[0]?.clientInfo?.version, '0.1.30');
   assert.equal(options[0]?.clientInfo?.instanceId, 'space_instance_stable');
   assert.equal(options[0]?.clientInfo?.instanceSecret, 'space_secret_stable_0123456789abcdef');
-  assert.equal(options[0]?.requirements?.sessionObservation, 1);
-  assert.equal(options[0]?.requirements?.interruptInput, 1);
-  assert.equal(options[0]?.requirements?.externalAgents, true);
-  assert.equal(options[0]?.requirements?.externalAgentAdmin, 1);
-  assert.equal(options[0]?.requirements?.actorControlPlane, 1);
-  assert.equal(options[0]?.requirements?.learningCenter, 1);
-  assert.equal(options[0]?.requirements?.skillLearningLoop, 1);
-  assert.equal(options[0]?.requirements?.a2aConfigReconciler, 1);
-  assert.equal(options[0]?.requirements?.coderFeatureMatrix, 1);
-  assert.equal(options[0]?.requirements?.sessionAdmission, 1);
-  assert.equal(options[0]?.requirements?.completeObservationSnapshot, 1);
-  assert.equal(options[0]?.requirements?.contextCompaction, 3);
-  assert.equal(options[0]?.requirements?.transcriptPaging, 1);
-  assert.equal(options[0]?.requirements?.transcriptSearch, 1);
-  assert.equal(options[0]?.requirements?.connectionLifecycle, 1);
-  assert.equal(options[0]?.requirements?.typedRuntimeEvents, 1);
-  assert.equal(options[0]?.requirements?.daemonSafeRunInput, 1);
-  assert.equal(options[0]?.requirements?.sharedSessionSettings, 2);
-  assert.equal(options[0]?.requirements?.durableRecoveryQueries, 1);
-  assert.equal(options[0]?.requirements?.daemonManagement, 1);
-  assert.equal(options[0]?.requirements?.daemonOrphanExit, undefined);
-  assert.equal(options[0]?.requirements?.actorSettlementConvergence, 3);
-  assert.equal(options[0]?.requirements?.daemonShutdownVerification, undefined);
-  assert.equal(options[0]?.requirements?.runtimeEventCoalescing, 1);
-  assert.equal(options[0]?.requirements?.crashOutcomeModel, 2);
-  assert.equal(options[0]?.requirements?.sandboxRuntime, 11);
-
-  assert.equal(options[0]?.requirements?.integrationConfigResilience, 1);
-  assert.equal(options[0]?.requirements?.runtimeAutoModeGuardrail, 6);
   assert.equal(adapter.snapshot().state, 'ready');
   assert.equal(adapter.snapshot().identity?.runtimeId, 'rt_test');
   assert.equal(
@@ -3982,7 +3776,6 @@ test('local startup progress reaches IPC without granting Session readiness', as
   const updates: unknown[] = [];
   let report: ConnectKodaXRuntimeOptions['onStartupProgress'];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
     projectionController: controller,
@@ -4029,7 +3822,6 @@ test('local startup progress reaches IPC without granting Session readiness', as
 test('closing Space cancels SDK startup instead of waiting for its readiness deadline', async () => {
   let rejectConnect: ((error: Error) => void) | undefined;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     identityStore: testIdentityStore,
     runtimeFactory: async (options) =>
@@ -4065,7 +3857,6 @@ test('complete exit cancels pending startup, and cancelling exit permits a fresh
   let startupEntered = false;
   let attempts = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     identityStore: testIdentityStore,
     runtimeFactory: async (options) => {
@@ -4106,7 +3897,6 @@ test('closing while client identity opens never starts a late Host', async () =>
     | undefined;
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     identityStore: {
       openInstance: async () =>
@@ -4142,7 +3932,6 @@ test('closing during startup clears the pending display and ignores late launche
   });
   let report: ConnectKodaXRuntimeOptions['onStartupProgress'];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
     projectionController: controller,
@@ -4174,7 +3963,6 @@ test('failed startup clears progress and fences callbacks from an earlier attemp
   let retired: ConnectKodaXRuntimeOptions['onStartupProgress'];
   let attempt = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
     projectionController: controller,
@@ -4213,11 +4001,9 @@ test('integration health polling projects daemon watcher changes without reconne
   );
   const connectionStates: string[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
     integrationHealthPollMs: 5,
     push: (channel, payload) => {
@@ -4332,12 +4118,10 @@ test('a stuck integration inspection from a retired Runtime does not block the r
   );
   let runtimeFactoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () =>
       runtimeFactoryCalls++ === 0 ? retired.runtime : replacement.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
     integrationHealthPollMs: 5,
   });
@@ -4360,68 +4144,57 @@ test('a stuck integration inspection from a retired Runtime does not block the r
   await adapter.close();
 });
 
-test('integration health polling uses the cheap health query, never the management preflight', async () => {
+test('integration health polling uses v2 host.get, never the management preflight', async () => {
   const fake = createFakeRuntime();
+  const host = createFakeHostClient({
+    'host.get': () => ({
+      host: { id: 'rt_test', version: '0.7.97-rc.7', startedAt: Date.now() },
+      integrations: { state: 'degraded', domains: [] },
+    }),
+  });
   const controller = new RuntimeProjectionController(
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
     integrationHealthPollMs: 5,
   });
 
   await adapter.initialize();
-  await waitForTest(() => fake.calls.integrationReads >= 3);
+  await waitForTest(() => host.calls.filter(({ method }) => method === 'host.get').length >= 3);
 
-  assert.equal(controller.profileSnapshot().connection.integrations?.state, 'healthy');
+  assert.equal(controller.profileSnapshot().connection.integrations?.state, 'degraded');
   assert.equal(fake.calls.daemonInspections, 0);
-  assert.equal((await adapter.readIntegrationHealth())?.state, 'healthy');
+  assert.equal((await adapter.readIntegrationHealth())?.state, 'degraded');
+  assert.ok(host.calls.every(({ method }) => method === 'host.get'));
   assert.equal(fake.calls.daemonInspections, 0);
   await adapter.close();
 });
 
-test('an older Host without the health query is inspected once instead of polled', async () => {
+test('runtime custom provider catalog methods proxy through the v2 Host', async () => {
   const fake = createFakeRuntime();
-  Object.assign(fake.runtime.capabilities!, { integrationConfigResilience: { version: 1 } });
-  const controller = new RuntimeProjectionController(
-    createPendingSdkRuntimeProjection(100).profileSnapshot(),
-  );
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    projectionController: controller,
-    integrationHealthPollMs: 5,
+  const providers = new Map<string, Record<string, unknown>>();
+  const host = createFakeHostClient({
+    'provider.custom.list': () => ({ items: [...providers.values()] }),
+    'provider.custom.upsert': (params) => {
+      const { provider } = params as { provider: Record<string, unknown> };
+      providers.set(String(provider.name), provider);
+      return { provider };
+    },
+    'provider.custom.remove': (params) => {
+      providers.delete((params as { name: string }).name);
+      return {};
+    },
   });
-
-  await adapter.initialize();
-  await waitForTest(
-    () => controller.profileSnapshot().connection.integrations?.state === 'healthy',
-  );
-  await new Promise<void>((resolve) => setTimeout(resolve, 50));
-
-  assert.equal(fake.calls.daemonInspections, 1);
-  assert.equal(fake.calls.integrationReads, 0);
-  assert.equal((await adapter.readIntegrationHealth())?.state, 'healthy');
-  assert.equal(fake.calls.daemonInspections, 2);
-  await adapter.close();
-});
-
-test('runtime custom provider catalog methods proxy through the connected daemon', async () => {
-  const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
 
@@ -4434,23 +4207,264 @@ test('runtime custom provider catalog methods proxy through the connected daemon
     contextWindow: 131_072,
   });
 
-  assert.equal(fake.calls.customProviderUpserts.length, 1);
-  assert.equal(fake.calls.customProviderUpserts[0]?.contextWindow, 131_072);
+  assert.equal(providers.get('custom_0123456789abcdef')?.contextWindow, 131_072);
   assert.equal((await adapter.listRuntimeCustomProviders())[0]?.name, 'custom_0123456789abcdef');
   assert.equal(await adapter.deleteRuntimeCustomProvider('custom_0123456789abcdef'), true);
-  assert.deepEqual(fake.calls.customProviderDeletes, ['custom_0123456789abcdef']);
+  assert.equal(await adapter.deleteRuntimeCustomProvider('custom_0123456789abcdef'), false);
   assert.deepEqual(await adapter.listRuntimeCustomProviders(), []);
+  assert.equal(host.calls.filter(({ method }) => method === 'provider.custom.remove').length, 2);
   await adapter.close();
+});
+
+function createV2Adapter(
+  fake: ReturnType<typeof createFakeRuntime>,
+  factory?: () => Promise<KodaXHostClient<'local'>>,
+) {
+  return new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    ...(factory === undefined ? {} : { hostClientFactory: factory }),
+    identityStore: testIdentityStore,
+  });
+}
+
+test('runtime commands are the v2 list, including file prompt commands, and resolve aliases', async () => {
+  const fake = createFakeRuntime();
+  const host = createFakeHostClient({
+    'command.list': () => ({
+      items: [
+        { name: 'review', aliases: ['rv'], source: 'prompt' },
+        { name: 'deploy', source: 'extension' },
+        { name: 'migration-probe', source: 'extension', location: 'project' },
+      ],
+    }),
+  });
+  const adapter = createV2Adapter(fake, host.factory);
+  await adapter.initialize();
+
+  const commands = await adapter.listRuntimeCommands('C:\\repo');
+  assert.deepEqual(
+    commands.map((command) => command.name),
+    ['review', 'deploy', 'migration-probe'],
+  );
+  assert.deepEqual(host.calls[0], { method: 'command.list', params: { projectRoot: 'C:\\repo' } });
+  const review = await adapter.resolveRuntimeCommandInfo('RV', 'C:\\repo');
+  assert.equal(review?.name, 'review');
+  assert.equal(await adapter.resolveRuntimeCommandInfo('missing', 'C:\\repo'), null);
+  await adapter.close();
+});
+
+test('session statistics and execution facts come from the v2 Host in the Space shape', async () => {
+  const fake = createFakeRuntime();
+  const host = createFakeHostClient({
+    'stats.get': () => ({
+      stats: {
+        revision: 3,
+        coverage: 'complete',
+        issues: [],
+        usage: { inputTokens: 1, outputTokens: 2, totalTokens: 3 },
+        requestCount: 1,
+        requestsWithoutUsage: 0,
+        physicalRequestCount: 1,
+        operationCount: 0,
+        contexts: [],
+      },
+    }),
+    'stats.requests': () => ({
+      revision: 4,
+      nextCursor: 'older',
+      items: [
+        {
+          id: 'req_1',
+          logicalId: 'req_1',
+          provider: 'openai',
+          purpose: 'primary',
+          attempt: 1,
+          fallback: false,
+          boundary: 'physical_attempt',
+          dispatch: 'dispatched',
+          state: 'succeeded',
+          startedAt: Date.UTC(2026, 0, 2),
+          target: { kind: 'run', runId: 'run_1' },
+          revision: 1,
+        },
+      ],
+    }),
+  });
+  const adapter = createV2Adapter(fake, host.factory);
+  await adapter.initialize();
+
+  const statistics = await adapter.readSessionStatistics('s_1');
+  assert.equal(statistics.runtimeId, 'rt_test');
+  assert.equal(statistics.sessionId, 's_1');
+  assert.equal(statistics.usage.cacheReadTokens, 0);
+  const page = await adapter.readSessionExecutionFacts({
+    sessionId: 's_1',
+    kind: 'requests',
+    limit: 10,
+  });
+  assert.equal(page.nextCursor, 'older');
+  assert.equal(page.runtimeId, 'rt_test');
+  const [request] = page.items;
+  assert.ok(request && 'requestId' in request);
+  assert.equal(request.requestId, 'req_1');
+  assert.deepEqual(host.calls[1], {
+    method: 'stats.requests',
+    params: { sessionId: 's_1', limit: 10 },
+  });
+  await adapter.close();
+});
+
+test('a new token reading in the view republishes the Session statistics once', async () => {
+  const sessionId = 's_tokens';
+  const fake = createFakeRuntime();
+  fake.sessions.add(sessionId);
+  let reads = 0;
+  const host = createFakeHostClient({
+    'stats.get': () => {
+      reads += 1;
+      return {
+        stats: {
+          revision: reads,
+          coverage: 'complete',
+          issues: [],
+          usage: { inputTokens: reads, outputTokens: 0, totalTokens: reads },
+          requestCount: reads,
+          requestsWithoutUsage: 0,
+          physicalRequestCount: reads,
+          operationCount: 0,
+          contexts: [],
+        },
+      };
+    },
+  });
+  const pushed: unknown[] = [];
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
+    identityStore: testIdentityStore,
+    push: (channel, value) => {
+      if (channel === 'session.statisticsChanged') pushed.push(value);
+    },
+  });
+  try {
+    await adapter.readSessionLiveSnapshot(sessionId, true);
+    const counted = (context: { tokenCount: number }) =>
+      host.publishView(sessionId, {
+        activity: { runId: 'run_1', context: { ...context, tokenSource: 'api', scope: 'parent' } },
+      });
+    counted({ tokenCount: 1200 });
+    await waitForTest(() => pushed.length === 2);
+    counted({ tokenCount: 1200 });
+    host.publishView(sessionId, {
+      activity: {
+        runId: 'run_1',
+        context: { tokenCount: 1200, tokenSource: 'api', scope: 'parent' },
+        iteration: { current: 2, maximum: 9 },
+      },
+    });
+    counted({ tokenCount: 1500 });
+    await waitForTest(() => pushed.length === 3);
+    assert.equal(reads, 3);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('an unreachable MCP server fails its own tool read instead of reading as empty', async () => {
+  const fake = createFakeRuntime();
+  const host = createFakeHostClient({
+    'mcp.tool.list': () => ({ items: [{ server: 'files', error: 'spawn failed' }] }),
+    'mcp.tool.refresh': () => ({ items: [{ server: 'files', tools: [] }] }),
+  });
+  const adapter = createV2Adapter(fake, host.factory);
+  await adapter.initialize();
+
+  await assert.rejects(adapter.listRuntimeMcpTools('files'), /spawn failed/);
+  assert.deepEqual(await adapter.listRuntimeMcpTools('files', true), {
+    serverId: 'files',
+    tools: [],
+  });
+  assert.equal(host.calls[1]?.method, 'mcp.tool.refresh');
+  await adapter.close();
+});
+
+test('Session commands reach the v2 Host with fresh request ids and the read settings revision', async () => {
+  const fake = createFakeRuntime();
+  const session = (id: string) => ({
+    session: { id, workspaceRoot: 'C:\\repo', surface: 'space-desktop', tag: 'code' },
+  });
+  const settings = (revision: string) => ({ settings: {}, revision, workModeLocked: false });
+  const goal = { objective: 'Ship it', status: 'active', tokensUsed: 0 };
+  const host = createFakeHostClient({
+    'session.get': (params) => ({ ...session((params as { sessionId: string }).sessionId) }),
+    'session.create': () => session('s_v2'),
+    'session.settings.get': () => settings('7'),
+    'session.settings.update': () => settings('8'),
+    'session.goal.create': () => ({ goal }),
+    'session.goal.get': () => ({}),
+    'session.goal.clear': () => ({}),
+    'session.recover': () => session('s_v2_recovered'),
+    'session.delete': () => ({}),
+  });
+  const adapter = createV2Adapter(fake, host.factory);
+  await adapter.initialize();
+  try {
+    const sessionId = await adapter.createSession(
+      { projectRoot: 'C:\\repo', surface: 'code', ephemeral: false },
+      'agent',
+    );
+    assert.equal(sessionId, 's_v2');
+    assert.deepEqual(
+      await adapter.sessionGoal(sessionId, { action: 'create', objective: 'Ship it' }),
+      goal,
+    );
+    assert.equal(await adapter.sessionGoal(sessionId, { action: 'read' }), null);
+    assert.equal(await adapter.sessionGoal(sessionId, { action: 'clear' }), null);
+    assert.equal((await adapter.recoverSession(sessionId)).id, 's_v2_recovered');
+    assert.equal(await adapter.deleteSession(sessionId), 'deleted');
+
+    const call = (method: string) => host.calls.find((item) => item.method === method)?.params;
+    assert.deepEqual(call('session.settings.update'), {
+      requestId: (call('session.settings.update') as { requestId: string }).requestId,
+      sessionId: 's_v2',
+      patch: { workMode: 'agent' },
+      ifRevision: '7',
+    });
+    const commands = host.calls.filter(({ method }) =>
+      /^session\.(create|settings\.update|goal\.(create|clear)|recover|delete)$/.test(method),
+    );
+    const requestIds = commands.map(({ params }) => (params as { requestId: string }).requestId);
+    assert.equal(commands.length, 6);
+    assert.ok(requestIds.every((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id)));
+    assert.equal(new Set(requestIds).size, requestIds.length);
+    assert.equal(fake.calls.created.length, 0, 'no v1 Session command remains on these paths');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a v2 Session read that names another Session is an identity conflict', async () => {
+  const fake = createFakeRuntime();
+  const answer = { id: 'another', workspaceRoot: 'C:\\repo', surface: 'space-desktop' };
+  const host = createFakeHostClient({ 'session.get': () => ({ session: answer, phase: 'idle' }) });
+  const adapter = createV2Adapter(fake, host.factory);
+  await adapter.initialize();
+  try {
+    await assert.rejects(adapter.recoverSession('s_asked'), /Runtime returned Session another/);
+    assert.equal(host.calls.filter(({ method }) => method === 'session.recover').length, 0);
+  } finally {
+    await adapter.close();
+  }
 });
 
 test('a late Runtime-ready observer receives the current authoritative generation once', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
 
@@ -4483,11 +4497,9 @@ test('Runtime disconnect during startup warm-up cannot publish a false ready gen
     return result;
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   const revisions: number[] = [];
   adapter.subscribeRuntimeReady((revision) => {
@@ -4538,7 +4550,6 @@ test('Runtime reconnect warm-up cannot self-await while restoring desired observ
   let factoryCalls = 0;
   const runtimes = [first.runtime, second.runtime, third.runtime];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => {
       const runtime = runtimes[factoryCalls];
@@ -4547,7 +4558,6 @@ test('Runtime reconnect warm-up cannot self-await while restoring desired observ
       return runtime;
     },
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -4595,7 +4605,7 @@ test('reconnect publishes core readiness before restoring a gated desired observ
     fake.sessions.add(observedSessionId);
     fake.sessions.add(historySessionId);
   }
-  const originalObserve = second.runtime.sessions.observe.bind(second.runtime.sessions);
+  const originalObserve = second.runtime.sessions.observeView.bind(second.runtime.sessions);
   let signalObserveStarted!: () => void;
   const observeStarted = new Promise<void>((resolve) => {
     signalObserveStarted = resolve;
@@ -4604,7 +4614,7 @@ test('reconnect publishes core readiness before restoring a gated desired observ
   const observeRelease = new Promise<void>((resolve) => {
     releaseObserve = resolve;
   });
-  second.runtime.sessions.observe = async (...args) => {
+  second.runtime.sessions.observeView = async (...args) => {
     if (args[0] === observedSessionId) {
       signalObserveStarted();
       await observeRelease;
@@ -4613,11 +4623,9 @@ test('reconnect publishes core readiness before restoring a gated desired observ
   };
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : second.runtime),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -4628,7 +4636,7 @@ test('reconnect publishes core readiness before restoring a gated desired observ
   await observeStarted;
   try {
     const history = await Promise.race([
-      adapter.conversationHistoryPage({ sessionId: historySessionId }),
+      adapter.readProductHistory(historySessionId),
       new Promise<never>((_resolve, reject) => {
         setTimeout(() => reject(new Error('history waited for desired observation restore')), 250);
       }),
@@ -4656,7 +4664,7 @@ test('foreground live snapshot overtakes desired observations not yet restoring 
     }
   }
 
-  const originalObserve = second.runtime.sessions.observe.bind(second.runtime.sessions);
+  const originalObserve = second.runtime.sessions.observeView.bind(second.runtime.sessions);
   const started: string[] = [];
   let activeObservations = 0;
   let maxActiveObservations = 0;
@@ -4672,7 +4680,7 @@ test('foreground live snapshot overtakes desired observations not yet restoring 
   const tailGate = new Promise<void>((resolve) => {
     releaseTail = resolve;
   });
-  second.runtime.sessions.observe = async (...args: Parameters<typeof originalObserve>) => {
+  second.runtime.sessions.observeView = async (...args: Parameters<typeof originalObserve>) => {
     const sessionId = args[0];
     started.push(sessionId);
     activeObservations += 1;
@@ -4692,11 +4700,9 @@ test('foreground live snapshot overtakes desired observations not yet restoring 
 
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : second.runtime),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -4736,11 +4742,9 @@ test('foreground live snapshot overtakes desired observations not yet restoring 
 test('background profile refresh bursts coalesce to one in-flight and one trailing read', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
 
@@ -4782,11 +4786,9 @@ test('background profile refresh bursts coalesce to one in-flight and one traili
 test('background profile refresh retains a trailing request when the in-flight read fails', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
 
@@ -4822,435 +4824,23 @@ test('background profile refresh retains a trailing request when the in-flight r
   await adapter.close();
 });
 
-test('known credential recovery cannot hold Runtime readiness or history', async () => {
-  const fake = createFakeRuntime('rt_known_credential_background');
-  fake.sessions.add('s_known_credential_history');
-  let signalResumeStarted!: () => void;
-  const resumeStarted = new Promise<void>((resolve) => {
-    signalResumeStarted = resolve;
-  });
-  let releaseResume!: () => void;
-  const resumeRelease = new Promise<void>((resolve) => {
-    releaseResume = resolve;
-  });
-  fake.runtime.credentials.resumeScoped = async (leaseId) => {
-    signalResumeStarted();
-    await resumeRelease;
-    return { id: leaseId, providers: [] };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-  (
-    adapter as unknown as {
-      credentialLeases: Map<string, unknown>;
-    }
-  ).credentialLeases.set('credential_known_background', {
-    leaseId: 'credential_known_background',
-    provider: 'mock',
-    sessionId: 's_known_credential_history',
-    runBinding: {},
-    broker: async () => undefined,
-  });
-
-  const initializing = adapter.initialize();
-  try {
-    await resumeStarted;
-    await Promise.race([
-      initializing,
-      new Promise<never>((_resolve, reject) => {
-        setTimeout(
-          () => reject(new Error('Runtime readiness waited for credential recovery')),
-          250,
-        );
-      }),
-    ]);
-    const history = await Promise.race([
-      adapter.conversationHistoryPage({ sessionId: 's_known_credential_history' }),
-      new Promise<never>((_resolve, reject) => {
-        setTimeout(() => reject(new Error('history waited for credential recovery')), 250);
-      }),
-    ]);
-    assert.equal(history.outcome, 'ready');
-  } finally {
-    releaseResume();
-    await initializing.catch(() => undefined);
-    await adapter.close();
-  }
-});
-
-test('one post-attach binding stall cannot serialize other desired Session restores', async () => {
-  const first = createFakeRuntime('rt_restore_first');
-  const second = createFakeRuntime('rt_restore_second');
-  const blockerId = 's_restore_binding_blocker';
-  const followerId = 's_restore_binding_follower';
-  for (const fake of [first, second]) {
-    fake.sessions.add(blockerId);
-    fake.sessions.add(followerId);
-  }
-  const originalObserve = second.runtime.sessions.observe.bind(second.runtime.sessions);
-  second.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    if (args[0] !== blockerId) return observation;
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_restore_binding_blocker',
-            sessionId: blockerId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-            requirements: {
-              credential: {
-                leaseId: 'credential_restore_blocker',
-                provider: 'mock',
-                state: 'ready' as const,
-              },
-            },
-          },
-        ],
-      },
-    };
-  };
-  const originalResume = second.runtime.credentials.resumeScoped.bind(second.runtime.credentials);
-  let signalResumeStarted!: () => void;
-  const resumeStarted = new Promise<void>((resolve) => {
-    signalResumeStarted = resolve;
-  });
-  let releaseResume!: () => void;
-  const resumeRelease = new Promise<void>((resolve) => {
-    releaseResume = resolve;
-  });
-  second.runtime.credentials.resumeScoped = async (...args) => {
-    if (args[0] === 'credential_restore_blocker') {
-      signalResumeStarted();
-      await resumeRelease;
-    }
-    return originalResume(...args);
-  };
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : second.runtime),
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.initialize();
-  await adapter.ensureObserved(blockerId);
-  await adapter.ensureObserved(followerId);
-  first.disconnect();
-  await waitForTest(() => adapter.snapshot().state === 'uninitialized');
-  await adapter.initialize();
-  await resumeStarted;
-  try {
-    const follower = await Promise.race([
-      adapter.readSessionLiveSnapshot(followerId),
-      new Promise<never>((_resolve, reject) => {
-        setTimeout(
-          () => reject(new Error('follower live snapshot waited for blocker binding')),
-          250,
-        );
-      }),
-    ]);
-    assert.equal(follower.sessionId, followerId);
-  } finally {
-    releaseResume();
-    await adapter.close();
-  }
-});
-
-test('snapshot binding recovery cannot hold its own core live projection', async () => {
-  const fake = createFakeRuntime('rt_snapshot_binding_background');
-  const sessionId = 's_snapshot_binding_background';
-  fake.sessions.add(sessionId);
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_snapshot_binding_background',
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-            requirements: {
-              credential: {
-                leaseId: 'credential_snapshot_binding_background',
-                provider: 'mock',
-                state: 'ready' as const,
-              },
-            },
-          },
-        ],
-      },
-    };
-  };
-  let signalResumeStarted!: () => void;
-  const resumeStarted = new Promise<void>((resolve) => {
-    signalResumeStarted = resolve;
-  });
-  let releaseResume!: () => void;
-  const resumeRelease = new Promise<void>((resolve) => {
-    releaseResume = resolve;
-  });
-  fake.runtime.credentials.resumeScoped = async (leaseId) => {
-    signalResumeStarted();
-    await resumeRelease;
-    return { id: leaseId, providers: [] };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.initialize();
-  const opening = adapter.readSessionLiveSnapshot(sessionId);
-  try {
-    await resumeStarted;
-    const snapshot = await Promise.race([
-      opening,
-      new Promise<never>((_resolve, reject) => {
-        setTimeout(() => reject(new Error('live projection waited for snapshot binding')), 250);
-      }),
-    ]);
-    assert.equal(snapshot.activeRun?.runId, 'run_snapshot_binding_background');
-  } finally {
-    releaseResume();
-    await opening.catch(() => undefined);
-    await adapter.close();
-  }
-});
-
-test('terminal evidence fences a late same-Runtime snapshot binding', async () => {
-  const fake = createFakeRuntime('rt_terminal_binding_fence');
-  const sessionId = 's_terminal_binding_fence';
-  const runId = 'run_terminal_binding_fence';
-  const leaseId = 'credential_terminal_binding_fence';
-  fake.sessions.add(sessionId);
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId,
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-            requirements: {
-              credential: {
-                leaseId,
-                provider: 'mock',
-                state: 'ready' as const,
-              },
-            },
-          },
-        ],
-      },
-    };
-  };
-  const originalResume = fake.runtime.credentials.resumeScoped.bind(fake.runtime.credentials);
-  let signalResumeStarted!: () => void;
-  const resumeStarted = new Promise<void>((resolve) => {
-    signalResumeStarted = resolve;
-  });
-  let releaseResume!: () => void;
-  const resumeRelease = new Promise<void>((resolve) => {
-    releaseResume = resolve;
-  });
-  fake.runtime.credentials.resumeScoped = async (...args) => {
-    signalResumeStarted();
-    await resumeRelease;
-    return originalResume(...args);
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.initialize();
-  assert.equal((await adapter.readSessionLiveSnapshot(sessionId)).activeRun?.runId, runId);
-  await resumeStarted;
-  fake.emit({
-    id: 'event_terminal_binding_fence',
-    seq: 1,
-    time: '2026-08-05T12:00:01.000Z',
-    type: 'run.completed',
-    sessionId,
-    runId,
-    payload: {
-      runId,
-      sessionId,
-      phase: 'completed',
-      provider: 'mock',
-      mode: 'managed_task',
-      startedAt: '2026-08-05T12:00:00.000Z',
-      endedAt: '2026-08-05T12:00:01.000Z',
-    },
-  });
-  releaseResume();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-
-  const credentialLeases = (
-    adapter as unknown as {
-      credentialLeases: Map<string, unknown>;
-    }
-  ).credentialLeases;
-  assert.equal(credentialLeases.has(leaseId), false);
-  await adapter.close();
-});
-
-test('queued terminal evidence fences a late same-Runtime snapshot binding', async () => {
-  const fake = createFakeRuntime('rt_queued_terminal_binding_fence');
-  const sessionId = 's_queued_terminal_binding_fence';
-  const runId = 'run_queued_terminal_binding_fence';
-  const leaseId = 'credential_queued_terminal_binding_fence';
-  fake.sessions.add(sessionId);
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId,
-            sessionId,
-            phase: 'queued' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-            requirements: {
-              credential: {
-                leaseId,
-                provider: 'mock',
-                state: 'ready' as const,
-              },
-            },
-          },
-        ],
-      },
-    };
-  };
-  let signalResumeStarted!: () => void;
-  const resumeStarted = new Promise<void>((resolve) => {
-    signalResumeStarted = resolve;
-  });
-  let releaseResume!: () => void;
-  const resumeRelease = new Promise<void>((resolve) => {
-    releaseResume = resolve;
-  });
-  fake.runtime.credentials.resumeScoped = async (leaseIdToResume) => {
-    signalResumeStarted();
-    await resumeRelease;
-    return { id: leaseIdToResume, providers: [] };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.initialize();
-  assert.deepEqual(
-    (await adapter.readSessionLiveSnapshot(sessionId)).queuedRuns.map((run) => run.runId),
-    [runId],
-  );
-  await resumeStarted;
-  fake.emit({
-    id: 'event_queued_terminal_binding_fence',
-    seq: 1,
-    time: '2026-08-05T12:00:01.000Z',
-    type: 'run.cancelled',
-    sessionId,
-    runId,
-    payload: {
-      runId,
-      sessionId,
-      phase: 'cancelled',
-      provider: 'mock',
-      mode: 'managed_task',
-      startedAt: '2026-08-05T12:00:00.000Z',
-      endedAt: '2026-08-05T12:00:01.000Z',
-    },
-  });
-  releaseResume();
-  await new Promise<void>((resolve) => setImmediate(resolve));
-
-  const credentialLeases = (
-    adapter as unknown as {
-      credentialLeases: Map<string, unknown>;
-    }
-  ).credentialLeases;
-  assert.equal(credentialLeases.has(leaseId), false);
-  await adapter.close();
-});
-
 test('same-runtime-id reconnect restores an active live projection', async () => {
   const first = createFakeRuntime('rt_stable_reconnect');
   const second = createFakeRuntime('rt_stable_reconnect');
   const sessionId = 's_stable_reconnect';
   first.sessions.add(sessionId);
   second.sessions.add(sessionId);
-  const secondObserve = second.runtime.sessions.observe.bind(second.runtime.sessions);
-  second.runtime.sessions.observe = async (...args) => {
-    const observation = await secondObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_stable_reconnect',
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-          },
-        ],
-      },
-    };
-  };
+  second.publishView(sessionId, {
+    runs: [{ runId: 'run_stable_reconnect', phase: 'running', provider: 'anthropic' }],
+  });
   const controller = new RuntimeProjectionController(
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : second.runtime),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
@@ -5270,242 +4860,6 @@ test('same-runtime-id reconnect restores an active live projection', async () =>
   await adapter.close();
 });
 
-test('active observation retains SDK text and recovers tools from the current view', async () => {
-  const fake = createFakeRuntime('rt_recovered_observation');
-  const sessionId = 's_recovered_observation';
-  const runId = 'run_recovered_observation';
-  fake.sessions.add(sessionId);
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        seq: 7,
-        runs: [
-          {
-            runId,
-            sessionId,
-            turnId: 'turn_recovered_observation',
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-14T00:00:00.000Z',
-          },
-        ],
-        live: {
-          ...observation.snapshot.live,
-          assistantTextByRun: { [runId]: 'replacement' },
-          thinkingTextByRun: { [runId]: 'replacement thinking' },
-          outputSegmentsByRun: {
-            [runId]: {
-              retained: [],
-              active: {
-                responseId: 'response_recovered',
-                providerRequestId: 'request_replacement',
-                mode: 'replace',
-                startedAtSeq: 6,
-                assistantText: 'replacement',
-                thinkingText: 'replacement thinking',
-              },
-            },
-          },
-        },
-      },
-    };
-  };
-  let replayCalls = 0;
-  fake.runtime.sessions.observeView = async (id, listener) => {
-    replayCalls++;
-    return viewReader(
-      [
-        {
-          id: 'recovered-tool',
-          type: 'tool',
-          text: '',
-          sourceRunId: runId,
-          sourceTurnId: 'turn_recovered_observation',
-          tool: { callId: 'tool', name: 'read', status: 'running', inputText: '{}' },
-        },
-      ],
-      id,
-    ).observeView(id, listener);
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.initialize();
-  await adapter.ensureObserved(sessionId);
-
-  const live = await adapter.readSessionLiveSnapshot(sessionId);
-  assert.ok(replayCalls >= 1);
-  assert.equal(live.toolEvents?.[0]?.toolId, 'tool');
-  assert.equal(live.assistantDraft?.text, 'replacement');
-  assert.equal(live.thinkingDraft?.text, 'replacement thinking');
-  assert.equal(live.outputSegment?.active?.providerRequestId, 'request_replacement');
-  assert.equal(live.cursor.seq, 7);
-  await adapter.close();
-});
-
-test('streamed replacement converges with a fresh unbounded output segment snapshot', async () => {
-  const fake = createFakeRuntime('rt_bounded_output_replacement');
-  const sessionId = 's_bounded_output_replacement';
-  const runId = 'run_bounded_output_replacement';
-  const stableText = 's'.repeat(200_000);
-  const abandonedText = 'a'.repeat(100_000);
-  const stableSegment = {
-    responseId: 'response_bounded_output',
-    providerRequestId: 'request_stable',
-    mode: 'append' as const,
-    startedAtSeq: 1,
-    assistantText: stableText,
-    thinkingText: '',
-  };
-  const replacementSegment = {
-    responseId: 'response_bounded_output',
-    providerRequestId: 'request_final_replacement',
-    mode: 'replace' as const,
-    startedAtSeq: 10,
-    assistantText: '',
-    thinkingText: '',
-  };
-  fake.sessions.add(sessionId);
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  let initialObservationSnapshot: RuntimeSessionObservationSnapshot | undefined;
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    initialObservationSnapshot = {
-      ...observation.snapshot,
-      seq: 7,
-      runs: [
-        {
-          runId,
-          sessionId,
-          turnId: 'turn_bounded_output',
-          phase: 'running' as const,
-          provider: 'mock',
-          startedAt: '2026-08-17T00:00:00.000Z',
-        },
-      ],
-      live: {
-        ...observation.snapshot.live,
-        assistantTextByRun: { [runId]: stableText + abandonedText },
-        outputSegmentsByRun: {
-          [runId]: {
-            retained: [stableSegment],
-            active: {
-              responseId: 'response_bounded_output',
-              providerRequestId: 'request_abandoned',
-              mode: 'append' as const,
-              startedAtSeq: 6,
-              assistantText: abandonedText,
-              thinkingText: '',
-            },
-          },
-        },
-      },
-    };
-    return {
-      ...observation,
-      snapshot: initialObservationSnapshot!,
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.initialize();
-  await adapter.ensureObserved(sessionId);
-  fake.emit({
-    id: 'event_first_replacement_segment_8',
-    seq: 8,
-    time: '2026-08-17T00:00:01.000Z',
-    type: 'output.segment.started',
-    sessionId,
-    runId,
-    turnId: 'turn_bounded_output',
-    payload: {
-      responseId: replacementSegment.responseId,
-      providerRequestId: 'request_first_replacement',
-      mode: replacementSegment.mode,
-    },
-  });
-  fake.emit({
-    id: 'event_first_replacement_delta_9',
-    seq: 9,
-    time: '2026-08-17T00:00:02.000Z',
-    type: 'assistant.delta',
-    sessionId,
-    runId,
-    turnId: 'turn_bounded_output',
-    payload: {
-      providerRequestId: 'request_first_replacement',
-      text: 'r'.repeat(100_000),
-    },
-  });
-  fake.emit({
-    id: 'event_final_replacement_segment_10',
-    seq: 10,
-    time: '2026-08-17T00:00:03.000Z',
-    type: 'output.segment.started',
-    sessionId,
-    runId,
-    turnId: 'turn_bounded_output',
-    payload: {
-      responseId: replacementSegment.responseId,
-      providerRequestId: replacementSegment.providerRequestId,
-      mode: replacementSegment.mode,
-    },
-  });
-  const observationState = (
-    adapter as unknown as {
-      observations: Map<string, { eventQueue: Promise<void> }>;
-    }
-  ).observations.get(sessionId);
-  assert.ok(observationState);
-  await observationState.eventQueue;
-
-  const streamed = await adapter.readSessionLiveSnapshot(sessionId);
-  assert.ok(initialObservationSnapshot);
-  const fresh = projectRuntimeSessionSnapshot({
-    ...initialObservationSnapshot,
-    seq: 10,
-    runs: [
-      {
-        runId,
-        sessionId,
-        turnId: 'turn_bounded_output',
-        phase: 'running' as const,
-        provider: 'mock',
-        startedAt: '2026-08-17T00:00:00.000Z',
-      },
-    ],
-    live: {
-      assistantTextByRun: { [runId]: stableText },
-      thinkingTextByRun: {},
-      outputSegmentsByRun: {
-        [runId]: { retained: [stableSegment], active: replacementSegment },
-      },
-      activeTools: [],
-      pendingUserInputs: [],
-      managedTasks: [],
-    },
-  });
-  assert.equal(streamed.assistantDraft?.text, stableText);
-  assert.deepEqual(streamed.outputSegment, fresh.outputSegment);
-  await adapter.close();
-});
-
 test('a stale missing Session result cannot cancel the replacement Runtime restore', async () => {
   const first = createFakeRuntime('rt_stale_missing_first');
   const retired = createFakeRuntime('rt_stale_missing_retired');
@@ -5514,7 +4868,7 @@ test('a stale missing Session result cannot cancel the replacement Runtime resto
   first.sessions.add(sessionId);
   replacement.sessions.add(sessionId);
 
-  const retiredObserve = retired.runtime.sessions.observe.bind(retired.runtime.sessions);
+  const retiredObserve = retired.runtime.sessions.observeView.bind(retired.runtime.sessions);
   let signalRetiredStarted!: () => void;
   const retiredStarted = new Promise<void>((resolve) => {
     signalRetiredStarted = resolve;
@@ -5523,7 +4877,7 @@ test('a stale missing Session result cannot cancel the replacement Runtime resto
   const retiredRelease = new Promise<void>((resolve) => {
     releaseRetired = resolve;
   });
-  retired.runtime.sessions.observe = async (...args) => {
+  retired.runtime.sessions.observeView = async (...args) => {
     if (args[0] === sessionId) {
       signalRetiredStarted();
       await retiredRelease;
@@ -5531,7 +4885,7 @@ test('a stale missing Session result cannot cancel the replacement Runtime resto
     return retiredObserve(...args);
   };
 
-  const replacementObserve = replacement.runtime.sessions.observe.bind(
+  const replacementObserve = replacement.runtime.sessions.observeView.bind(
     replacement.runtime.sessions,
   );
   let signalReplacementStarted!: () => void;
@@ -5542,32 +4896,19 @@ test('a stale missing Session result cannot cancel the replacement Runtime resto
   const replacementRelease = new Promise<void>((resolve) => {
     releaseReplacement = resolve;
   });
-  replacement.runtime.sessions.observe = async (...args) => {
-    const observation = await replacementObserve(...args);
-    if (args[0] !== sessionId) return observation;
-    signalReplacementStarted();
-    await replacementRelease;
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_stale_missing_replacement',
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-          },
-        ],
-      },
-    };
+  replacement.publishView(sessionId, {
+    runs: [{ runId: 'run_stale_missing_replacement', phase: 'running', provider: 'anthropic' }],
+  });
+  replacement.runtime.sessions.observeView = async (...args) => {
+    if (args[0] === sessionId) {
+      signalReplacementStarted();
+      await replacementRelease;
+    }
+    return replacementObserve(...args);
   };
 
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => {
       factoryCalls += 1;
@@ -5576,7 +4917,6 @@ test('a stale missing Session result cannot cancel the replacement Runtime resto
       return replacement.runtime;
     },
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -5603,83 +4943,6 @@ test('a stale missing Session result cannot cancel the replacement Runtime resto
   await adapter.close();
 });
 
-test('a retired Runtime cannot install credential bindings after observation attach', async () => {
-  const first = createFakeRuntime('rt_retired_binding_first');
-  const second = createFakeRuntime('rt_retired_binding_second');
-  const sessionId = 's_retired_binding';
-  first.sessions.add(sessionId);
-  second.sessions.add(sessionId);
-
-  const originalObserve = first.runtime.sessions.observe.bind(first.runtime.sessions);
-  first.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_retired_binding',
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-            requirements: {
-              credential: {
-                leaseId: 'credential_retired_binding',
-                provider: 'mock',
-                state: 'ready' as const,
-              },
-            },
-          },
-        ],
-      },
-    };
-  };
-  const originalResume = first.runtime.credentials.resumeScoped.bind(first.runtime.credentials);
-  let signalResumeStarted!: () => void;
-  const resumeStarted = new Promise<void>((resolve) => {
-    signalResumeStarted = resolve;
-  });
-  let releaseResume!: () => void;
-  const resumeRelease = new Promise<void>((resolve) => {
-    releaseResume = resolve;
-  });
-  first.runtime.credentials.resumeScoped = async (...args) => {
-    signalResumeStarted();
-    await resumeRelease;
-    return originalResume(...args);
-  };
-
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : second.runtime),
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.initialize();
-  const opening = adapter.readSessionLiveSnapshot(sessionId);
-  assert.equal((await opening).activeRun?.runId, 'run_retired_binding');
-  await resumeStarted;
-  first.disconnect();
-  await waitForTest(() => adapter.snapshot().state === 'uninitialized');
-  await adapter.initialize();
-  releaseResume();
-
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  const credentialLeases = (
-    adapter as unknown as {
-      credentialLeases: Map<string, unknown>;
-    }
-  ).credentialLeases;
-  assert.equal(credentialLeases.has('credential_retired_binding'), false);
-  await adapter.close();
-});
-
 test('shared Host conflicts recover the selected product view automatically after the owner becomes idle', async () => {
   const fake = createFakeRuntime();
   const sessionId = 's_shared_host_history';
@@ -5701,11 +4964,9 @@ test('shared Host conflicts recover the selected product view automatically afte
   let attempts = 0;
   const controller = createPendingSdkRuntimeProjection();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     projectionController: controller,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async (options) => {
       attempts++;
       assert.equal(
@@ -5743,10 +5004,8 @@ test('a missing Host after transport loss recovers through SDK startup without a
   const second = createFakeRuntime('rt_after_exit');
   const attempts: boolean[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async (options) => {
       attempts.push(options.autoStart === true);
       if (attempts.length === 1) return first.runtime;
@@ -5772,11 +5031,9 @@ test('closing during a pending reconnect cannot republish recovery after the Hos
   let rejectConnect: ((error: Error) => void) | undefined;
   let attempts = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     projectionController: controller,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async (options) => {
       if (++attempts === 1) return first.runtime;
       await options.onStartupProgress?.({ stage: 'connecting' });
@@ -5809,11 +5066,9 @@ test('transport recovery stops retrying when the SDK reports a permanent incompa
   const controller = createPendingSdkRuntimeProjection();
   let attempts = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     projectionController: controller,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => {
       if (++attempts === 1) return first.runtime;
       throw Object.assign(new Error('A newer Host requires a compatible installation'), {
@@ -5843,10 +5098,8 @@ test('a shared Host reconnects passively and settles exit without a Host profile
   let attempts = 0;
   let exitInput: import('../kodax/runtime-host-adapter.js').RuntimeExitSettlementInput | undefined;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async (options) => {
       if (++attempts === 1) return first.runtime;
       assert.equal('profile' in options, false);
@@ -5879,9 +5132,20 @@ test('a shared Host reconnects passively and settles exit without a Host profile
 });
 
 for (const startupError of [
-  new Error('Runtime daemon is unhealthy; refusing to start a competing owner.'),
-  new Error(
-    'Runtime daemon is unhealthy; refusing to start a competing owner. [state pid=42 status=ready endpoint=pipe pidAlive=true reachable=false identityMatches=false]',
+  Object.assign(new Error('Runtime daemon is unhealthy; refusing to start a competing owner.'), {
+    code: 'daemon_startup_failed',
+    reason: 'unhealthy_owner',
+    retryable: true,
+  }),
+  Object.assign(
+    new Error(
+      'Runtime daemon is unhealthy; refusing to start a competing owner. [state pid=42 status=ready endpoint=pipe pidAlive=true reachable=false identityMatches=false]',
+    ),
+    {
+      kodaxCode: 'unavailable',
+      reason: 'host_busy',
+      retryable: true,
+    },
   ),
   Object.assign(new Error('Host startup exceeded its readiness deadline'), {
     code: 'daemon_startup_failed',
@@ -5893,7 +5157,6 @@ for (const startupError of [
     const fake = createFakeRuntime();
     let factoryCalls = 0;
     const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
       profileRoot: path.resolve('C:\\isolated-profile'),
       runtimeFactory: async (options) => {
         factoryCalls += 1;
@@ -5908,7 +5171,6 @@ for (const startupError of [
         return fake.runtime;
       },
       identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
     });
     const readyRevisions: number[] = [];
     adapter.subscribeRuntimeReady((revision) => {
@@ -5934,17 +5196,18 @@ for (const startupError of [
 test('transient startup retry stops if the daemon then reports a permanent incompatibility', async () => {
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => {
       factoryCalls += 1;
       if (factoryCalls === 1) {
-        throw new Error('Runtime daemon is unhealthy; refusing to start a competing owner.');
+        throw Object.assign(
+          new Error('Runtime daemon is unhealthy; refusing to start a competing owner.'),
+          { code: 'daemon_startup_failed', reason: 'unhealthy_owner', retryable: true },
+        );
       }
       throw new Error('Coder daemon capability upgrade required.');
     },
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   (adapter as unknown as { reconnectAttempt: number }).reconnectAttempt = -10;
 
@@ -5966,11 +5229,9 @@ test('persistent startup failure pauses bounded retries and an explicit retry ca
   let calls = 0;
   let repaired = false;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     projectionController: controller,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => {
       calls += 1;
       if (!repaired)
@@ -6004,11 +5265,9 @@ test('after the fast retries are exhausted Space keeps retrying slowly and recov
   let calls = 0;
   let repaired = false;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     projectionController: controller,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => {
       calls += 1;
       if (!repaired)
@@ -6043,32 +5302,22 @@ test('after the fast retries are exhausted Space keeps retrying slowly and recov
 
 test('Space leaves daemon capability replacement to the SDK and fails closed on rejection', async () => {
   let factoryCalls = 0;
-  let safeStopCalls = 0;
   const upgradeError = Object.assign(new Error('runtimeEventCoalescing requires a newer daemon'), {
     code: 'daemon_capability_upgrade_required',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async (input) => {
+    runtimeFactory: async () => {
       factoryCalls += 1;
-      assert.equal(input.requirements?.runtimeEventCoalescing, 1);
-      assert.equal(input.requirements?.liveOutputSegments, 1);
       throw upgradeError;
     },
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    idleDaemonStop: async () => {
-      safeStopCalls += 1;
-      return { stopped: true };
-    },
   });
   (adapter as unknown as { reconnectAttempt: number }).reconnectAttempt = -10;
 
   await assert.rejects(adapter.initialize(), /runtimeEventCoalescing/);
   await new Promise<void>((resolve) => setTimeout(resolve, 50));
 
-  assert.equal(safeStopCalls, 0);
   assert.equal(factoryCalls, 1);
   assert.equal(adapter.hasReadyRuntime(), false);
   assert.match(adapter.snapshot().error ?? '', /safe automatic restart status is unavailable/i);
@@ -6080,12 +5329,10 @@ test('production complete exit delegates the exact lifecycle settlement to the S
   const fake = createFakeRuntime();
   const calls: import('../kodax/runtime-host-adapter.js').RuntimeExitSettlementInput[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeHomeDir: path.resolve('C:\\runtime-base'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeExitSettler: async (input) => {
       calls.push(input);
       return {
@@ -6101,7 +5348,7 @@ test('production complete exit delegates the exact lifecycle settlement to the S
   assert.equal(calls.length, 1);
   assert.equal(calls[0]?.configHome, path.join(path.resolve('C:\\runtime-base'), '.kodax'));
   assert.equal(calls[0] !== undefined && 'profile' in calls[0], false);
-  assert.equal(calls[0]?.runtime, fake.runtime);
+  assert.ok(calls[0]?.client);
   assert.equal(fake.calls.daemonStops.length, 0);
   assert.equal(fake.calls.close, 1);
   assert.equal(adapter.snapshot().state, 'closed');
@@ -6117,11 +5364,9 @@ test('a settled exit does not re-await the SDK transport close singleflight', as
     },
   } as KodaXDaemonRuntime;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => hungRuntime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeExitSettler: async () => {
       return { status: 'clean', repairs: [] };
     },
@@ -6142,14 +5387,12 @@ test('exit settlement fences reconnect after a committed stop loses transport', 
   const fake = createFakeRuntime();
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => {
       factoryCalls += 1;
       return fake.runtime;
     },
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeExitSettler: async () => {
       fake.disconnect(true);
       await new Promise<void>((resolve) => setTimeout(resolve, 1_100));
@@ -6167,11 +5410,9 @@ test('exit settlement fences reconnect after a committed stop loses transport', 
 test('an SDK settlement rejection after possible mutation requires recovery relaunch', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeExitSettler: async () => {
       throw new Error('stop accepted but ticket phase write failed');
     },
@@ -6188,11 +5429,9 @@ test('an SDK settlement rejection after possible mutation requires recovery rela
 test('SDK exit settlement keeps an unmutated active Runtime open when preflight blocks', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeExitSettler: async () => ({
       status: 'blocked',
       reason: 'active_work',
@@ -6213,10 +5452,8 @@ test('SDK owns prepared-ticket management reconnect when initialization failed',
   const settlementCalls: import('../kodax/runtime-host-adapter.js').RuntimeExitSettlementInput[] =
     [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async (options) => {
       connectAutoStart.push(options.autoStart);
       throw new Error('session projection startup failed');
@@ -6233,7 +5470,7 @@ test('SDK owns prepared-ticket management reconnect when initialization failed',
 
   assert.deepEqual(connectAutoStart, [true]);
   assert.equal(settlementCalls.length, 1);
-  assert.equal(settlementCalls[0]?.runtime, undefined);
+  assert.equal(settlementCalls[0]?.client, undefined);
   assert.equal(adapter.snapshot().state, 'closed');
 });
 
@@ -6242,10 +5479,8 @@ test('startup recovery leaves exact prepared-ticket management reconnect to the 
   const settlementCalls: import('../kodax/runtime-host-adapter.js').RuntimeExitSettlementInput[] =
     [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => {
       factoryCalls += 1;
       throw new Error('Space must not attach its stable identity for SDK exit recovery.');
@@ -6271,7 +5506,7 @@ test('startup recovery leaves exact prepared-ticket management reconnect to the 
   });
   assert.equal(factoryCalls, 0);
   assert.equal(settlementCalls.length, 1);
-  assert.equal(settlementCalls[0]?.runtime, undefined);
+  assert.equal(settlementCalls[0]?.client, undefined);
 });
 
 test('startup recovery retries join a pending SDK verification instead of starting concurrent cleanup', async () => {
@@ -6281,10 +5516,8 @@ test('startup recovery retries join a pending SDK verification instead of starti
     complete = resolve;
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => Promise.reject(new Error('unexpected Space Runtime attach')),
     runtimeExitSettler: async () => {
       calls += 1;
@@ -6306,10 +5539,8 @@ test('startup recovery retries join a pending SDK verification instead of starti
 
 test('startup recovery returns the SDK-owned recovered settlement without a Space close', async () => {
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => Promise.reject(new Error('unexpected Space Runtime attach')),
     runtimeExitSettler: async () => ({ status: 'recovered', repairs: [] }),
   });
@@ -6324,10 +5555,8 @@ test('startup recovery returns the SDK-owned recovered settlement without a Spac
 
 test('startup recovery preserves an SDK-owned nonterminal cleanup result', async () => {
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => Promise.reject(new Error('unexpected Space Runtime attach')),
     runtimeExitSettler: async () => ({
       status: 'blocked',
@@ -6351,10 +5580,8 @@ test('startup recovery does not rescan an SDK-owned prepared ticket', async () =
   let settlementCalls = 0;
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => {
       factoryCalls += 1;
       throw new Error('Space must not attach during SDK ticket recovery');
@@ -6385,11 +5612,9 @@ test('startup recovery does not rescan an SDK-owned prepared ticket', async () =
 test('post-mutation SDK settlement blockage preserves the live projection and requires restart', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     runtimeExitSettler: async () => ({
       status: 'blocked',
       reason: 'cleanup_failed',
@@ -6411,7 +5636,6 @@ test('preserving a shared Host requests only personal client exit and keeps a bl
   const fake = createFakeRuntime();
   const shutdownIntents: (boolean | undefined)[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -6461,7 +5685,6 @@ test('forced exit uses SDK personal cleanup rather than inferred principal owner
     };
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
     profileRoot: path.resolve('C:\\isolated-profile'),
@@ -6540,7 +5763,6 @@ test('Space-started Runtime Agent turns are registered for forced-exit cancellat
     },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -6569,19 +5791,14 @@ test('complete exit rejects an idle legacy daemon without verified containment',
   };
   let ownerReads = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeExitSettler: null,
-    idleDaemonStop: async () => ({ stopped: true }),
     identityStore: testIdentityStore,
     runtimeFactory: async (options) => {
       assert.equal(options.autoStart, false, 'exit cannot start a replacement Host');
       throw new Error('Old owner has no public lifecycle contract.');
     },
     ownerControl: {
-      acquireInline: async () => {
-        throw new Error('not used');
-      },
       getState: async () => {
         ownerReads += 1;
         return ownerReads === 1
@@ -6619,168 +5836,12 @@ test('complete exit rejects an idle legacy daemon without verified containment',
   );
 });
 
-test('daemon rollback restores daemon policy when inline owner acquisition fails after stop', async () => {
-  const fake = createFakeRuntime();
-  let daemonRestores = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    ownerControl: {
-      acquireInline: async () => {
-        throw new Error('inline acquisition failed');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-12T00:00:01.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-07-12T00:00:02.000Z',
-        };
-      },
-    },
-  });
-
-  await adapter.initialize();
-  await assert.rejects(adapter.prepareInlineRollback(), /inline acquisition failed/);
-
-  assert.equal(fake.calls.close, 1);
-  assert.equal(daemonRestores, 1);
-  assert.equal(adapter.snapshot().state, 'closed');
-  assert.equal(adapter.snapshot().error, undefined);
-});
-
-test('daemon rollback preserves restart-required recovery when inline acquisition and daemon restore fail', async () => {
-  const fake = createFakeRuntime();
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    ownerControl: {
-      acquireInline: async () => {
-        throw new Error('inline acquisition failed');
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-12T00:00:01.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
-        throw new Error('daemon restore failed');
-      },
-    },
-  });
-
-  await adapter.initialize();
-  await assert.rejects(
-    adapter.prepareInlineRollback(),
-    (error: unknown) =>
-      isCoderOwnerRecoveryRestartRequired(error) &&
-      error.message.includes('could not complete or recover inline rollback'),
-  );
-  assert.equal(fake.calls.close, 1);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.match(adapter.snapshot().error ?? '', /daemon restore failed.*inline acquisition failed/);
-});
-
-test('daemon owner restoration retains an inline fence and can be retried', async () => {
-  const fake = createFakeRuntime();
-  let inlineOwnerAcquisitions = 0;
-  let inlineOwnerCloses = 0;
-  let daemonRestores = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    ownerControl: {
-      acquireInline: async () => {
-        inlineOwnerAcquisitions += 1;
-        return {
-          profile: 'coder',
-          ownerId: `inline_after_daemon_${inlineOwnerAcquisitions}`,
-          ownerPolicy: {
-            mode: 'inline',
-            revision: 3,
-            updatedAt: '2026-07-12T00:00:01.000Z',
-          },
-          close: () => {
-            inlineOwnerCloses += 1;
-          },
-        };
-      },
-      getState: async () => ({
-        profile: 'coder',
-        policy: {
-          mode: 'inline',
-          revision: 3,
-          updatedAt: '2026-07-12T00:00:01.000Z',
-        },
-        ownerStatus: 'unowned',
-        owner: null,
-      }),
-      enableDaemon: async () => {
-        daemonRestores += 1;
-        if (daemonRestores === 1) throw new Error('daemon enable failed');
-        return {
-          mode: 'daemon',
-          revision: 4,
-          updatedAt: '2026-07-12T00:00:02.000Z',
-        };
-      },
-    },
-  });
-
-  await adapter.initialize();
-  await adapter.prepareInlineRollback();
-  await assert.rejects(
-    adapter.restoreDaemonOwner(),
-    (error: unknown) =>
-      isCoderOwnerRecoveryRestartRequired(error) &&
-      error.message.includes('daemon enable failed') &&
-      error.message.includes('restart required'),
-  );
-
-  assert.equal(inlineOwnerAcquisitions, 2);
-  assert.equal(inlineOwnerCloses, 1);
-  assert.equal(adapter.snapshot().state, 'closed');
-  assert.match(adapter.snapshot().error ?? '', /daemon enable failed/);
-
-  const restored = await adapter.restoreDaemonOwner();
-  assert.equal(restored.mode, 'daemon');
-  assert.equal(daemonRestores, 2);
-  assert.equal(inlineOwnerCloses, 2);
-  assert.equal(adapter.snapshot().error, undefined);
-});
-
 test('daemon connection lifecycle invalidates Runtime authority without waiting for polling', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -6799,7 +5860,6 @@ test('runtime selection accepts an explicit CLI-style base home without moving S
   const profileRoot = path.resolve('C:\\isolated-profile', '.kodax');
   const runtimeHomeDir = path.resolve('C:\\isolated-profile');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot,
     runtimeHomeDir,
     runtimeFactory: async (input) => {
@@ -6812,7 +5872,6 @@ test('runtime selection accepts an explicit CLI-style base home without moving S
   await adapter.initialize();
 
   assert.equal(options[0]?.homeDir, runtimeHomeDir);
-  assert.equal(options[0]?.sessionsDir, path.join(profileRoot, 'sessions'));
   await adapter.close();
 });
 
@@ -6820,360 +5879,27 @@ test('supported session operations use the Runtime facade', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
-  await adapter.transcript('s_1');
-  await adapter.compactSession({ sessionId: 's_1', provider: 'mock' });
-  await adapter.forkSession({ sessionId: 's_1', selector: 'entry_1' });
-  await adapter.rewindSession({ sessionId: 's_1', selector: 'entry_0' });
+  await adapter.compactSession({ sessionId: 's_1', provider: 'anthropic' });
+  await adapter.forkSession({ sessionId: 's_1', turn: { sessionId: 's_1', ref: 'turn-1' } });
+  await adapter.rewindSession({ sessionId: 's_1', turn: { sessionId: 's_1', ref: 'turn-0' } });
 
   assert.deepEqual(fake.calls.transcripts, []);
-  assert.deepEqual(fake.calls.compacted, [{ sessionId: 's_1', provider: 'mock' }]);
+  // The compaction credential lease is covered by the dedicated compaction lease tests.
+  assert.deepEqual(
+    fake.calls.compacted.map((input) => (input as { sessionId: string }).sessionId),
+    ['s_1'],
+  );
   assert.deepEqual(fake.calls.observed, ['s_1']);
-  assert.deepEqual(fake.calls.forked, [{ sessionId: 's_1', selector: 'entry_1' }]);
-  assert.deepEqual(fake.calls.rewound, [{ sessionId: 's_1', selector: 'entry_0' }]);
+  assert.deepEqual(fake.calls.forked, [{ sessionId: 's_1', turn: 'turn-1' }]);
+  assert.deepEqual(fake.calls.rewound, [{ sessionId: 's_1', turn: 'turn-0' }]);
 });
 
-test('a lost fork acknowledgement looks up the reserved child without replaying the write', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('source');
-  let writes = 0;
-  let childId: string | undefined;
-  Object.assign(fake.runtime.sessions, {
-    fork: async (input: { newSessionId: string }) => {
-      writes++;
-      childId = input.newSessionId;
-      fake.sessions.add(input.newSessionId);
-      throw Object.assign(new Error('Lost response'), {
-        code: 'protocol_closed',
-        connectionId: 'test-connection',
-        reconnectable: true,
-      });
-    },
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-  try {
-    const child = await adapter.forkSession({
-      sessionId: 'source',
-      historyBoundary: { entryId: 'target', sourceRevision: 'r' },
-    });
-    assert.ok(childId);
-    assert.equal(child?.id, childId);
-    assert.equal(writes, 1);
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('Coder session listing excludes every Partner ownership marker', async () => {
-  const fake = createFakeRuntime();
-  const filters: unknown[] = [];
-  Object.assign(fake.runtime.sessions, {
-    list: async (filter: unknown) => {
-      filters.push(filter);
-      return [
-        { id: 's_code', title: 'Coder', surface: 'code' },
-        { id: 's_surface_partner', title: 'Partner', surface: 'partner' },
-        { id: 's_tag_partner', title: 'Legacy Partner', tag: 'partner' },
-        { id: 's_profile_partner', title: 'Profile Partner', profileId: 'kodax-space.partner' },
-        { id: 's_runtime_info_partner', runtimeInfo: { surface: 'partner' } },
-      ];
-    },
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  const sessions = await adapter.listSessions({ surface: 'code' });
-  assert.deepEqual(
-    sessions.map((session) => session.id),
-    ['s_code'],
-  );
-  assert.deepEqual(filters, [{}]);
-  assert.equal((await adapter.listSessions({ surface: 'partner' })).length, 4);
-});
-
-test('oversized daemon transcripts are rebuilt from bounded pages and entry chunks', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_paged');
-  const older = {
-    entryId: 'entry_older',
-    parentId: null,
-    logicalId: 'logical_older',
-    timestamp: '2026-07-21T00:00:00.000Z',
-    type: 'message' as const,
-    source: 'user' as const,
-    message: { role: 'user' as const, content: 'older' },
-    active: true,
-  };
-  const newer = {
-    entryId: 'entry_newer',
-    parentId: 'entry_older',
-    logicalId: 'logical_newer',
-    timestamp: '2026-07-21T00:01:00.000Z',
-    type: 'message' as const,
-    source: 'assistant' as const,
-    message: { role: 'assistant' as const, content: 'newer' },
-    active: true,
-  };
-  let legacyTranscriptCalled = false;
-  Object.assign(fake.runtime.sessions, {
-    transcript: async () => {
-      legacyTranscriptCalled = true;
-      throw new Error('use session.transcript.page and session.transcript.entryChunk');
-    },
-    transcriptPage: async (input: { cursor?: string }) =>
-      input.cursor
-        ? {
-            revision: 'rev_1',
-            entries: [
-              { index: 0, entryId: older.entryId, byteLength: 100, oversized: false, entry: older },
-            ],
-            hasMore: false,
-          }
-        : {
-            revision: 'rev_1',
-            entries: [{ index: 1, entryId: newer.entryId, byteLength: 200_000, oversized: true }],
-            hasMore: true,
-            nextCursor: 'older-page',
-          },
-    transcriptEntryChunk: async () => ({
-      revision: 'rev_1',
-      entryIndex: 1,
-      entryId: newer.entryId,
-      encoding: 'base64-json' as const,
-      data: Buffer.from(JSON.stringify(newer), 'utf8').toString('base64'),
-      hasMore: false,
-    }),
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  const transcript = await adapter.transcript('s_paged');
-
-  assert.deepEqual(
-    transcript?.transcriptEntries.map((entry) => entry.entryId),
-    ['entry_older', 'entry_newer'],
-  );
-  assert.deepEqual(
-    transcript?.messages.map((message) => message.content),
-    ['older', 'newer'],
-  );
-  assert.equal(legacyTranscriptCalled, false);
-  await adapter.close();
-});
-
-test('ordinary conversation history preserves SDK order, ambiguity, and oversized entries', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_conversation');
-  const older = {
-    boundaryId: 'entry_user',
-    auditEntryIds: ['entry_user'],
-    message: { role: 'user' as const, content: 'same' },
-  };
-  const newer = {
-    boundaryId: 'entry_assistant',
-    auditEntryIds: ['entry_assistant'],
-    message: { role: 'assistant' as const, content: 'answer' },
-  };
-  const olderByteLength = Buffer.byteLength(JSON.stringify(older), 'utf8');
-  const newerByteLength = Buffer.byteLength(JSON.stringify(newer), 'utf8');
-  let directCalled = false;
-  Object.assign(fake.runtime.sessions, {
-    conversation: async () => {
-      directCalled = true;
-      throw new Error('Space must use immutable conversation pages');
-    },
-    conversationPage: async (input: { cursor?: string }) =>
-      input.cursor
-        ? {
-            revision: 'conversation_rev_1',
-            sourceRevision: 'source_rev_1',
-            status: 'ambiguous' as const,
-            issues: [
-              {
-                code: 'legacy_overlap_ambiguous' as const,
-                message: 'legacy overlap',
-                occurrenceCount: 1,
-                entryCount: 2,
-                entryIds: ['entry_user', 'entry_assistant'],
-              },
-            ],
-            entries: [
-              {
-                index: 0,
-                boundaryId: older.boundaryId,
-                byteLength: olderByteLength,
-                oversized: false,
-                entry: older,
-              },
-            ],
-            hasMore: false,
-          }
-        : {
-            revision: 'conversation_rev_1',
-            sourceRevision: 'source_rev_1',
-            status: 'ambiguous' as const,
-            issues: [
-              {
-                code: 'legacy_overlap_ambiguous' as const,
-                message: 'legacy overlap',
-                occurrenceCount: 1,
-                entryCount: 2,
-                entryIds: ['entry_user', 'entry_assistant'],
-              },
-            ],
-            entries: [
-              {
-                index: 1,
-                boundaryId: newer.boundaryId,
-                byteLength: newerByteLength,
-                oversized: true,
-              },
-            ],
-            hasMore: true,
-            nextCursor: 'older-page',
-          },
-    conversationEntryChunk: async () => ({
-      revision: 'conversation_rev_1',
-      entryIndex: 1,
-      boundaryId: newer.boundaryId,
-      encoding: 'base64-json' as const,
-      data: Buffer.from(JSON.stringify(newer), 'utf8').toString('base64'),
-      hasMore: false,
-    }),
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  const conversation = await adapter.conversationHistory('s_conversation');
-
-  assert.equal(conversation?.status, 'ambiguous');
-  assert.equal(conversation?.sourceRevision, 'source_rev_1');
-  assert.deepEqual(
-    conversation?.entries.map((entry) => entry.boundaryId),
-    ['entry_user', 'entry_assistant'],
-  );
-  assert.deepEqual(await adapter.conversationTurnEndBoundary('s_conversation', 0), {
-    entryId: 'entry_assistant',
-    sourceRevision: 'source_rev_1',
-  });
-  assert.equal(directCalled, false);
-  await adapter.close();
-});
-
-test('bounded conversation page does not traverse older history and fences continuations', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_bounded_conversation');
-  const older = {
-    boundaryId: 'entry_older',
-    auditEntryIds: ['entry_older'],
-    message: { role: 'user' as const, content: 'older query' },
-  };
-  const newer = {
-    boundaryId: 'entry_newer',
-    auditEntryIds: ['entry_newer'],
-    message: { role: 'assistant' as const, content: 'newer answer' },
-  };
-  const calls: Array<{ cursor?: string; limit?: number }> = [];
-  Object.assign(fake.runtime.sessions, {
-    load: async () => {
-      throw new Error('bounded conversation pages must not materialize the full Session');
-    },
-    conversationPage: async (input: { cursor?: string; limit?: number }) => {
-      calls.push(input);
-      const entry = input.cursor ? older : newer;
-      return {
-        revision: 'conversation_rev_bounded',
-        sourceRevision: 'source_rev_bounded',
-        status: 'resolved' as const,
-        issues: [],
-        entries: [
-          {
-            index: input.cursor ? 0 : 1,
-            boundaryId: entry.boundaryId,
-            byteLength: Buffer.byteLength(JSON.stringify(entry), 'utf8'),
-            oversized: false,
-            entry,
-          },
-        ],
-        hasMore: input.cursor === undefined,
-        ...(input.cursor === undefined ? { nextCursor: 'older-page' } : {}),
-      };
-    },
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  const latest = await adapter.conversationHistoryPage({
-    sessionId: 's_bounded_conversation',
-    limit: 64,
-  });
-  assert.equal(latest.outcome, 'ready');
-  assert.deepEqual(
-    calls.map((call) => call.cursor),
-    [undefined],
-  );
-  if (latest.outcome !== 'ready' || latest.page === null) throw new Error('expected page');
-  assert.deepEqual(
-    latest.page.entries.map(({ index }) => index),
-    [1],
-  );
-  assert.equal(latest.page.nextCursor, 'older-page');
-
-  const olderPage = await adapter.conversationHistoryPage({
-    sessionId: 's_bounded_conversation',
-    cursor: 'older-page',
-    revision: latest.page.revision,
-    sourceRevision: latest.page.sourceRevision,
-    limit: 64,
-  });
-  assert.equal(olderPage.outcome, 'ready');
-  assert.deepEqual(
-    calls.map((call) => call.cursor),
-    [undefined, 'older-page'],
-  );
-
-  const stale = await adapter.conversationHistoryPage({
-    sessionId: 's_bounded_conversation',
-    cursor: 'older-page',
-    revision: 'stale-revision',
-    sourceRevision: latest.page.sourceRevision,
-  });
-  assert.deepEqual(stale, { outcome: 'data_changed' });
-  await adapter.close();
-});
-
-test('bounded conversation paging rejects an idle Partner retag without a profile refresh', async () => {
+test('history paging rejects an idle Partner retag without a profile refresh', async () => {
   const sessionId = 's_history_retag';
   const records = new Map<string, Readonly<Record<string, unknown>>>([
     [sessionId, { title: '', messages: [], gitRoot: 'C:\\repo', tag: 'code' }],
@@ -7182,21 +5908,19 @@ test('bounded conversation paging rejects an idle Partner retag without a profil
   const fake = createFakeRuntime();
   fake.sessions.add(sessionId);
   let pageReads = 0;
-  Object.assign(fake.runtime.sessions, {
-    conversationPage: async () => {
+  answerHost(fake.runtime, {
+    'history.read': () => {
       pageReads += 1;
-      return null;
+      throw hostError('not_found');
     },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
-  assert.deepEqual(await adapter.conversationHistoryPage({ sessionId }), {
+  assert.deepEqual(await adapter.readProductHistory(sessionId), {
     outcome: 'ready',
     page: null,
   });
@@ -7204,7 +5928,7 @@ test('bounded conversation paging rejects an idle Partner retag without a profil
   invalidatePersistedSessionCache(sessionId);
 
   await assert.rejects(
-    adapter.conversationHistoryPage({ sessionId }),
+    adapter.readProductHistory(sessionId),
     (error: unknown) =>
       error instanceof Error &&
       (error as Error & { code?: string }).code === 'session_identity_conflict',
@@ -7213,1050 +5937,10 @@ test('bounded conversation paging rejects an idle Partner retag without a profil
   await adapter.close();
 });
 
-test('ordinary conversation paging fails closed on cross-page evidence and transport corruption', async (t) => {
-  const issue = {
-    code: 'legacy_overlap_ambiguous' as const,
-    message: 'legacy overlap',
-    occurrenceCount: 1,
-    entryCount: 1,
-    entryIds: ['entry_0'],
-  };
-  const entry0 = {
-    boundaryId: 'entry_0',
-    auditEntryIds: ['entry_0'],
-    message: { role: 'user' as const, content: 'query' },
-  };
-  const entry1 = {
-    boundaryId: 'entry_1',
-    auditEntryIds: ['entry_1'],
-    message: { role: 'assistant' as const, content: 'answer' },
-  };
-  const descriptor = (index: number, entry: typeof entry0 | typeof entry1) => ({
-    index,
-    boundaryId: entry.boundaryId,
-    byteLength: Buffer.byteLength(JSON.stringify(entry), 'utf8'),
-    oversized: false,
-    entry,
-  });
-
-  await t.test('rejects changed issue entryIds even when summary counts match', async () => {
-    const fake = createFakeRuntime();
-    fake.sessions.add('s_issue_evidence');
-    Object.assign(fake.runtime.sessions, {
-      conversationPage: async (input: { cursor?: string }) =>
-        input.cursor
-          ? {
-              revision: 'rev_issue',
-              sourceRevision: 'source_issue',
-              status: 'ambiguous' as const,
-              issues: [{ ...issue, entryIds: ['different-entry'] }],
-              entries: [descriptor(0, entry0)],
-              hasMore: false,
-            }
-          : {
-              revision: 'rev_issue',
-              sourceRevision: 'source_issue',
-              status: 'ambiguous' as const,
-              issues: [issue],
-              entries: [descriptor(1, entry1)],
-              hasMore: true,
-              nextCursor: 'older',
-            },
-    });
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:\\isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
-      identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
-    });
-    await assert.rejects(
-      adapter.conversationHistory('s_issue_evidence'),
-      /crossed its immutable boundary/i,
-    );
-    await adapter.close();
-  });
-
-  await t.test('rejects duplicate entry indexes', async () => {
-    const fake = createFakeRuntime();
-    fake.sessions.add('s_duplicate_page');
-    Object.assign(fake.runtime.sessions, {
-      conversationPage: async (input: { cursor?: string }) =>
-        input.cursor
-          ? {
-              revision: 'rev_duplicate',
-              sourceRevision: 'source_duplicate',
-              status: 'resolved' as const,
-              issues: [],
-              entries: [descriptor(1, entry1)],
-              hasMore: true,
-              nextCursor: 'older',
-            }
-          : {
-              revision: 'rev_duplicate',
-              sourceRevision: 'source_duplicate',
-              status: 'resolved' as const,
-              issues: [],
-              entries: [descriptor(1, entry1)],
-              hasMore: true,
-              nextCursor: 'older',
-            },
-    });
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:\\isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
-      identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
-    });
-    await assert.rejects(adapter.conversationHistory('s_duplicate_page'), /repeated entry index/i);
-    await adapter.close();
-  });
-
-  await t.test('rejects repeated page continuation cursors', async () => {
-    const fake = createFakeRuntime();
-    fake.sessions.add('s_repeated_cursor');
-    Object.assign(fake.runtime.sessions, {
-      conversationPage: async (input: { cursor?: string }) =>
-        input.cursor
-          ? {
-              revision: 'rev_cursor',
-              sourceRevision: 'source_cursor',
-              status: 'resolved' as const,
-              issues: [],
-              entries: [descriptor(0, entry0)],
-              hasMore: true,
-              nextCursor: 'older',
-            }
-          : {
-              revision: 'rev_cursor',
-              sourceRevision: 'source_cursor',
-              status: 'resolved' as const,
-              issues: [],
-              entries: [descriptor(1, entry1)],
-              hasMore: true,
-              nextCursor: 'older',
-            },
-    });
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:\\isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
-      identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
-    });
-    await assert.rejects(adapter.conversationHistory('s_repeated_cursor'), /repeated.*cursor/i);
-    await adapter.close();
-  });
-
-  await t.test('rejects malformed oversized chunk encoding and byte length', async () => {
-    const fake = createFakeRuntime();
-    fake.sessions.add('s_bad_chunk');
-    const encoded = Buffer.from(JSON.stringify(entry0), 'utf8').toString('base64');
-    Object.assign(fake.runtime.sessions, {
-      conversationPage: async () => ({
-        revision: 'rev_chunk',
-        sourceRevision: 'source_chunk',
-        status: 'resolved' as const,
-        issues: [],
-        entries: [
-          {
-            index: 0,
-            boundaryId: entry0.boundaryId,
-            byteLength: Buffer.byteLength(JSON.stringify(entry0), 'utf8'),
-            oversized: true,
-          },
-        ],
-        hasMore: false,
-      }),
-      conversationEntryChunk: async () => ({
-        revision: 'rev_chunk',
-        entryIndex: 0,
-        boundaryId: entry0.boundaryId,
-        encoding: 'utf8-json' as never,
-        data: encoded,
-        hasMore: false,
-      }),
-    });
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:\\isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
-      identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
-    });
-    await assert.rejects(adapter.conversationHistory('s_bad_chunk'), /unsupported chunk encoding/i);
-    await adapter.close();
-  });
-
-  await t.test('rejects an oversized entry whose reconstructed byte length differs', async () => {
-    const fake = createFakeRuntime();
-    fake.sessions.add('s_bad_chunk_length');
-    const raw = Buffer.from(JSON.stringify(entry0), 'utf8');
-    Object.assign(fake.runtime.sessions, {
-      conversationPage: async () => ({
-        revision: 'rev_chunk_length',
-        sourceRevision: 'source_chunk_length',
-        status: 'resolved' as const,
-        issues: [],
-        entries: [
-          {
-            index: 0,
-            boundaryId: entry0.boundaryId,
-            byteLength: raw.byteLength + 1,
-            oversized: true,
-          },
-        ],
-        hasMore: false,
-      }),
-      conversationEntryChunk: async () => ({
-        revision: 'rev_chunk_length',
-        entryIndex: 0,
-        boundaryId: entry0.boundaryId,
-        encoding: 'base64-json' as const,
-        data: raw.toString('base64'),
-        hasMore: false,
-      }),
-    });
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:\\isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
-      identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
-    });
-    await assert.rejects(adapter.conversationHistory('s_bad_chunk_length'), /encoded byte length/i);
-    await adapter.close();
-  });
-
-  await t.test('rejects repeated oversized-entry chunk cursors', async () => {
-    const fake = createFakeRuntime();
-    fake.sessions.add('s_repeated_chunk_cursor');
-    const raw = Buffer.from(JSON.stringify(entry0), 'utf8');
-    const splitAt = Math.max(1, Math.floor(raw.byteLength / 2));
-    Object.assign(fake.runtime.sessions, {
-      conversationPage: async () => ({
-        revision: 'rev_chunk_cursor',
-        sourceRevision: 'source_chunk_cursor',
-        status: 'resolved' as const,
-        issues: [],
-        entries: [
-          {
-            index: 0,
-            boundaryId: entry0.boundaryId,
-            byteLength: raw.byteLength,
-            oversized: true,
-          },
-        ],
-        hasMore: false,
-      }),
-      conversationEntryChunk: async (input: { cursor?: string }) => ({
-        revision: 'rev_chunk_cursor',
-        entryIndex: 0,
-        boundaryId: entry0.boundaryId,
-        encoding: 'base64-json' as const,
-        data: (input.cursor ? raw.subarray(splitAt) : raw.subarray(0, splitAt)).toString('base64'),
-        hasMore: true,
-        nextCursor: 'same-cursor',
-      }),
-    });
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:\\isolated-profile'),
-      runtimeFactory: async () => fake.runtime,
-      identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
-    });
-    await assert.rejects(
-      adapter.conversationHistory('s_repeated_chunk_cursor'),
-      /repeated a continuation cursor/i,
-    );
-    await adapter.close();
-  });
-});
-
-test('successful rewind invalidates an in-flight ordinary conversation generation', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_rewind_generation');
-  let generation: 'stale' | 'fresh' = 'stale';
-  let releaseStale!: () => void;
-  const staleGate = new Promise<void>((resolve) => {
-    releaseStale = resolve;
-  });
-  let staleStarted!: () => void;
-  const staleStartedPromise = new Promise<void>((resolve) => {
-    staleStarted = resolve;
-  });
-  let pageReads = 0;
-  Object.assign(fake.runtime.sessions, {
-    conversationPage: async () => {
-      pageReads += 1;
-      const captured = generation;
-      if (captured === 'stale') {
-        staleStarted();
-        await staleGate;
-      }
-      const entry = {
-        boundaryId: `entry_${captured}`,
-        auditEntryIds: [`entry_${captured}`],
-        message: { role: 'assistant' as const, content: captured },
-      };
-      return {
-        revision: `revision_${captured}`,
-        sourceRevision: `source_${captured}`,
-        status: 'resolved' as const,
-        issues: [],
-        entries: [
-          {
-            index: 0,
-            boundaryId: entry.boundaryId,
-            byteLength: Buffer.byteLength(JSON.stringify(entry), 'utf8'),
-            oversized: false,
-            entry,
-          },
-        ],
-        hasMore: false,
-      };
-    },
-    rewind: async (input: { sessionId: string }) => {
-      generation = 'fresh';
-      return { id: input.sessionId, title: 'rewound' };
-    },
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  const staleRead = adapter.conversationHistory('s_rewind_generation');
-  await staleStartedPromise;
-  await adapter.rewindSession({ sessionId: 's_rewind_generation', selector: 'entry_0' });
-  const freshRead = adapter.conversationHistory('s_rewind_generation');
-  releaseStale();
-  const [staleResult, freshResult] = await Promise.all([staleRead, freshRead]);
-
-  assert.equal(pageReads, 2);
-  assert.equal(staleResult?.entries[0]?.message.content, 'fresh');
-  assert.equal(freshResult?.entries[0]?.message.content, 'fresh');
-  await adapter.close();
-});
-
-test('concurrent transcript callers share one load and one immutable page traversal', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_coalesced');
-  const entry = {
-    entryId: 'entry_coalesced',
-    parentId: null,
-    logicalId: 'logical_coalesced',
-    timestamp: '2026-08-01T00:00:00.000Z',
-    type: 'message' as const,
-    source: 'assistant' as const,
-    message: { role: 'assistant' as const, content: 'one materialization' },
-    active: true,
-  };
-  let releasePage!: () => void;
-  const pageGate = new Promise<void>((resolve) => {
-    releasePage = resolve;
-  });
-  let pageReads = 0;
-  fake.runtime.sessions.transcriptPage = async () => {
-    pageReads += 1;
-    await pageGate;
-    return {
-      revision: 'rev_coalesced',
-      entries: [{ index: 0, entryId: entry.entryId, byteLength: 100, oversized: false, entry }],
-      hasMore: false,
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  const first = adapter.transcript('s_coalesced');
-  const second = adapter.transcript('s_coalesced');
-  await new Promise((resolve) => setImmediate(resolve));
-  releasePage();
-  const [firstResult, secondResult] = await Promise.all([first, second]);
-
-  assert.deepEqual(firstResult, secondResult);
-  assert.equal(fake.calls.loaded.length, 1);
-  assert.equal(pageReads, 1);
-  await adapter.close();
-});
-
-test('a Runtime event replaces an older in-flight transcript boundary for later callers', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_crossed_boundary');
-  const staleEntry = {
-    entryId: 'entry_stale',
-    parentId: null,
-    logicalId: 'logical_stale',
-    timestamp: '2026-08-01T00:00:00.000Z',
-    type: 'message' as const,
-    source: 'assistant' as const,
-    message: { role: 'assistant' as const, content: 'stale boundary' },
-    active: true,
-  };
-  const freshEntry = {
-    ...staleEntry,
-    entryId: 'entry_fresh',
-    logicalId: 'logical_fresh',
-    timestamp: '2026-08-01T00:01:00.000Z',
-    message: { role: 'assistant' as const, content: 'fresh boundary' },
-  };
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        seq: 10,
-        transcriptRevision: 'rev_stale',
-        session: { id: 's_crossed_boundary', title: 'Crossed boundary', surface: 'code' },
-        transcript: {
-          revision: 'rev_stale',
-          entries: [],
-          hasMore: true,
-          nextCursor: 'stale-page',
-        },
-      },
-    };
-  };
-  let releaseStale!: () => void;
-  const staleGate = new Promise<void>((resolve) => {
-    releaseStale = resolve;
-  });
-  let staleStarted!: () => void;
-  const staleStartedGate = new Promise<void>((resolve) => {
-    staleStarted = resolve;
-  });
-  let releaseFresh!: () => void;
-  const freshGate = new Promise<void>((resolve) => {
-    releaseFresh = resolve;
-  });
-  let freshStarted!: () => void;
-  const freshStartedGate = new Promise<void>((resolve) => {
-    freshStarted = resolve;
-  });
-  let freshPageReads = 0;
-  fake.runtime.sessions.transcriptPage = async (input: { cursor?: string }) => {
-    if (input.cursor === 'stale-page') {
-      staleStarted();
-      await staleGate;
-      return {
-        revision: 'rev_stale',
-        entries: [
-          {
-            index: 0,
-            entryId: staleEntry.entryId,
-            byteLength: 100,
-            oversized: false,
-            entry: staleEntry,
-          },
-        ],
-        hasMore: false,
-      };
-    }
-    freshPageReads += 1;
-    freshStarted();
-    await freshGate;
-    return {
-      revision: 'rev_fresh',
-      entries: [
-        {
-          index: 0,
-          entryId: freshEntry.entryId,
-          byteLength: 100,
-          oversized: false,
-          entry: freshEntry,
-        },
-      ],
-      hasMore: false,
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.ensureObserved('s_crossed_boundary');
-  const crossedRead = adapter.transcript('s_crossed_boundary');
-  await staleStartedGate;
-  fake.emit({
-    id: 'event_crossing_history',
-    seq: 11,
-    time: '2026-08-01T00:01:00.000Z',
-    sessionId: 's_crossed_boundary',
-    runId: 'run_crossed_boundary',
-    type: 'runtime.warning',
-    payload: { message: 'invalidate the transcript seed' },
-  });
-  const laterRead = adapter.transcript('s_crossed_boundary');
-  await freshStartedGate;
-  releaseStale();
-  await new Promise((resolve) => setImmediate(resolve));
-  releaseFresh();
-  const [crossedResult, laterResult] = await Promise.all([crossedRead, laterRead]);
-
-  assert.deepEqual(
-    crossedResult?.transcriptEntries.map((entry) => entry.entryId),
-    [freshEntry.entryId],
-  );
-  assert.deepEqual(crossedResult, laterResult);
-  assert.equal(freshPageReads, 1);
-  await adapter.close();
-});
-
-test('fresh observation transcript seeds history paging without duplicate Session loads', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_snapshot');
-  const older = {
-    entryId: 'entry_snapshot_older',
-    parentId: null,
-    logicalId: 'logical_snapshot_older',
-    timestamp: '2026-07-31T00:00:00.000Z',
-    type: 'message' as const,
-    source: 'user' as const,
-    message: { role: 'user' as const, content: 'older snapshot row' },
-    active: true,
-  };
-  const latest = {
-    entryId: 'entry_snapshot_latest',
-    parentId: older.entryId,
-    logicalId: 'logical_snapshot_latest',
-    timestamp: '2026-07-31T00:01:00.000Z',
-    type: 'message' as const,
-    source: 'assistant' as const,
-    message: { role: 'assistant' as const, content: 'latest snapshot row' },
-    active: true,
-  };
-  const fresh = {
-    entryId: 'entry_after_event',
-    parentId: latest.entryId,
-    logicalId: 'logical_after_event',
-    timestamp: '2026-07-31T00:02:00.000Z',
-    type: 'message' as const,
-    source: 'assistant' as const,
-    message: { role: 'assistant' as const, content: 'fresh after event' },
-    active: true,
-  };
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        seq: 10,
-        transcriptRevision: 'rev_snapshot',
-        session: { id: 's_snapshot', title: 'Snapshot title', surface: 'code' },
-        transcript: {
-          revision: 'rev_snapshot',
-          entries: [
-            {
-              index: 1,
-              entryId: latest.entryId,
-              byteLength: 100,
-              oversized: false,
-              entry: latest,
-            },
-          ],
-          hasMore: true,
-          nextCursor: 'snapshot-older',
-        },
-      },
-    };
-  };
-  const pageInputs: Array<{ cursor?: string }> = [];
-  fake.runtime.sessions.transcriptPage = async (input: { cursor?: string }) => {
-    pageInputs.push(input);
-    if (input.cursor === 'snapshot-older') {
-      return {
-        revision: 'rev_snapshot',
-        entries: [
-          {
-            index: 0,
-            entryId: older.entryId,
-            byteLength: 100,
-            oversized: false,
-            entry: older,
-          },
-        ],
-        hasMore: false,
-      };
-    }
-    return {
-      revision: 'rev_after_event',
-      entries: [
-        {
-          index: 2,
-          entryId: fresh.entryId,
-          byteLength: 100,
-          oversized: false,
-          entry: fresh,
-        },
-      ],
-      hasMore: false,
-    };
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.ensureObserved('s_snapshot');
-  const snapshotTranscript = await adapter.transcript('s_snapshot');
-
-  assert.deepEqual(fake.calls.loaded, []);
-  assert.deepEqual(pageInputs, [{ sessionId: 's_snapshot', cursor: 'snapshot-older' }]);
-  assert.deepEqual(
-    snapshotTranscript?.transcriptEntries.map((entry) => entry.entryId),
-    [older.entryId, latest.entryId],
-  );
-
-  fake.emit({
-    id: 'event_after_snapshot',
-    seq: 11,
-    time: '2026-07-31T00:02:00.000Z',
-    sessionId: 's_snapshot',
-    runId: 'run_snapshot',
-    type: 'runtime.warning',
-    payload: { message: 'transcript may have changed' },
-  });
-  fake.calls.loaded.length = 0;
-  pageInputs.length = 0;
-
-  const refreshedTranscript = await adapter.transcript('s_snapshot');
-
-  assert.deepEqual(pageInputs, [{ sessionId: 's_snapshot' }]);
-  assert.deepEqual(
-    refreshedTranscript?.transcriptEntries.map((entry) => entry.entryId),
-    [fresh.entryId],
-  );
-  assert.equal(fake.calls.loaded.length, 1);
-  await adapter.close();
-});
-
-test('transcript paging restarts from a fresh boundary on resync_required and passes read budgets', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_resync');
-  const entry = {
-    entryId: 'entry_1',
-    parentId: null,
-    logicalId: 'logical_1',
-    timestamp: '2026-07-21T00:00:00.000Z',
-    type: 'message' as const,
-    source: 'assistant' as const,
-    message: { role: 'assistant' as const, content: 'restored' },
-    active: true,
-  };
-  let pageReads = 0;
-  const readOptions: Array<{ timeoutMs?: number; signal?: AbortSignal }> = [];
-  Object.assign(fake.runtime.sessions, {
-    transcriptPage: async (
-      _input: { cursor?: string },
-      options?: { timeoutMs?: number; signal?: AbortSignal },
-    ) => {
-      pageReads += 1;
-      readOptions.push(options ?? {});
-      if (pageReads === 1) {
-        throw Object.assign(new Error('snapshot expired'), { code: 'resync_required' });
-      }
-      return {
-        revision: 'rev_2',
-        entries: [{ index: 0, entryId: entry.entryId, byteLength: 100, oversized: false, entry }],
-        hasMore: false,
-      };
-    },
-  });
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  const transcript = await adapter.transcript('s_resync');
-
-  assert.equal(pageReads, 2);
-  assert.equal(transcript?.messages[0]?.content, 'restored');
-  assert.ok(readOptions.every((options) => options.timeoutMs === 15_000));
-  assert.ok(readOptions.every((options) => options.signal instanceof AbortSignal));
-  await adapter.close();
-});
-
-test('committed root compaction projects its persisted boundary once and filters no-op/child outcomes', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_1');
-  const compactionEntry = {
-    entryId: 'entry_compaction',
-    parentId: null,
-    logicalId: 'entry_compaction',
-    timestamp: '2026-07-29T07:06:50.278Z',
-    type: 'compaction' as const,
-    source: 'system' as const,
-    active: true,
-    summary: 'internal summary',
-    payload: { tokensBefore: 120_000, tokensAfter: 40_000 },
-    message: { role: 'system' as const, content: 'internal summary' },
-  };
-  Object.assign(fake.runtime.sessions, {
-    transcriptPage: async (input: { cursor?: string }) =>
-      input.cursor
-        ? {
-            revision: 'rev_compaction',
-            entries: [
-              {
-                index: 1,
-                entryId: compactionEntry.entryId,
-                byteLength: 256,
-                oversized: false,
-                entry: compactionEntry,
-              },
-            ],
-            hasMore: false,
-          }
-        : {
-            revision: 'rev_compaction',
-            entries: [
-              {
-                index: 0,
-                entryId: 'old_compaction',
-                byteLength: 256,
-                oversized: false,
-                entry: {
-                  ...compactionEntry,
-                  entryId: 'old_compaction',
-                  logicalId: 'old_compaction',
-                  timestamp: '2026-07-29T07:05:50.278Z',
-                  payload: { tokensBefore: 90_000, tokensAfter: 30_000 },
-                },
-              },
-            ],
-            hasMore: true,
-            nextCursor: 'current-page',
-          },
-    transcriptEntryChunk: async () => null,
-  });
-  const pushed: Array<{ channel: string; payload: unknown }> = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    push: (channel, payload) => pushed.push({ channel, payload }),
-  });
-  await adapter.initialize();
-  await adapter.compactSession({ sessionId: 's_1', provider: 'mock' });
-
-  const committedPayload = {
-    contextId: 's_1',
-    contextKind: 'root',
-    committed: true,
-    compactionEntryId: 'entry_compaction',
-    tokensBefore: 120_000,
-    tokensAfter: 40_000,
-    source: 'automatic_threshold',
-  } as const;
-  const committed = {
-    id: 'evt_compaction',
-    seq: 1,
-    time: '2026-07-29T07:06:50.321Z',
-    sessionId: 's_1',
-    runId: 'run_1',
-    type: 'context.compaction.finished',
-    payload: committedPayload,
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent;
-  fake.emit(committed);
-  await waitForTest(() =>
-    pushed.some(
-      ({ payload }) =>
-        (payload as { kind?: unknown; provisionalId?: unknown }).kind === 'lineage_notice' &&
-        (payload as { provisionalId?: unknown }).provisionalId ===
-          'runtime-compaction:evt_compaction',
-    ),
-  );
-  await waitForTest(() =>
-    pushed.some(
-      ({ payload }) =>
-        (payload as { kind?: unknown; entryId?: unknown }).kind === 'lineage_notice' &&
-        (payload as { entryId?: unknown }).entryId === 'entry_compaction',
-    ),
-  );
-  const boundaries = pushed
-    .filter(({ payload }) => (payload as { kind?: unknown }).kind === 'lineage_notice')
-    .map(({ payload }) => payload);
-  assert.deepEqual(boundaries[0], {
-    kind: 'lineage_notice',
-    sessionId: 's_1',
-    noticeKind: 'compaction',
-    text: 'Compaction',
-    provisionalId: 'runtime-compaction:evt_compaction',
-    displayId: 'runtime-compaction:evt_compaction',
-    contextId: 's_1',
-    source: 'automatic_threshold',
-    tokensBefore: 120_000,
-    tokensAfter: 40_000,
-    sentAt: Date.parse('2026-07-29T07:06:50.321Z'),
-  });
-  assert.deepEqual(boundaries[1], {
-    kind: 'lineage_notice',
-    sessionId: 's_1',
-    noticeKind: 'compaction',
-    text: 'internal summary',
-    provisionalId: 'runtime-compaction:evt_compaction',
-    displayId: 'runtime-compaction:evt_compaction',
-    entryId: 'entry_compaction',
-    parentId: null,
-    logicalId: 'entry_compaction',
-    canonicalIndex: 1,
-    contextId: 's_1',
-    source: 'automatic_threshold',
-    tokensBefore: 120_000,
-    tokensAfter: 40_000,
-    sentAt: Date.parse('2026-07-29T07:06:50.278Z'),
-  });
-
-  fake.emit({ ...committed, seq: 2 });
-  fake.emit({
-    ...committed,
-    id: 'evt_compaction_noop',
-    seq: 3,
-    payload: { ...committedPayload, committed: false },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  fake.emit({
-    ...committed,
-    id: 'evt_compaction_child',
-    seq: 4,
-    payload: {
-      ...committedPayload,
-      contextKind: 'child',
-      parentContextId: 's_1',
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  await waitForTest(
-    () =>
-      pushed.filter(({ payload }) => (payload as { kind?: unknown }).kind === 'compact_stats')
-        .length >= 4,
-  );
-  assert.equal(
-    pushed.filter(({ payload }) => (payload as { kind?: unknown }).kind === 'lineage_notice')
-      .length,
-    2,
-  );
-  await adapter.close();
-});
-
-test('committed compaction without a physical entry ID stays provisional and performs no transcript scan', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_1');
-  fake.runtime.sessions.observeView = viewReader(
-    [{ id: 'sdk-output', type: 'assistant', text: 'still streaming' }],
-    's_1',
-  ).observeView;
-  let pageReads = 0;
-  Object.assign(fake.runtime.sessions, {
-    transcriptPage: async () => {
-      pageReads += 1;
-      throw new Error('transcript paging must not run without an exact entry ID');
-    },
-  });
-  const pushed: Array<{ channel: string; payload: unknown }> = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    push: (channel, payload) => pushed.push({ channel, payload }),
-  });
-  await adapter.initialize();
-  await adapter.compactSession({ sessionId: 's_1', provider: 'mock' });
-  const eventBase = {
-    sessionId: 's_1',
-    runId: 'run_1',
-    time: '2026-07-29T07:06:50.321Z',
-  } as const;
-  fake.emit({
-    ...eventBase,
-    id: 'evt_compaction_without_entry_id',
-    seq: 1,
-    type: 'context.compaction.finished',
-    payload: {
-      contextId: 's_1',
-      contextKind: 'root',
-      committed: true,
-      tokensBefore: 120_000,
-      tokensAfter: 40_000,
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  fake.emit({
-    ...eventBase,
-    id: 'evt_segment_after_unbound_compaction',
-    seq: 2,
-    type: 'output.segment.started',
-    payload: {
-      responseId: 'response_compaction',
-      providerRequestId: 'request_compaction',
-      mode: 'append',
-      meta: { contextKind: 'root' },
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  fake.emit({
-    ...eventBase,
-    id: 'evt_text_after_unbound_compaction',
-    seq: 3,
-    type: 'assistant.delta',
-    payload: {
-      text: 'still streaming',
-      providerRequestId: 'request_compaction',
-      meta: { contextKind: 'root' },
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-
-  await waitForTest(() =>
-    pushed.some(({ payload }) => (payload as { kind?: unknown }).kind === 'lineage_notice'),
-  );
-  const transcriptEvents = pushed
-    .map(
-      ({ payload }) =>
-        payload as {
-          kind?: unknown;
-          entryId?: unknown;
-          provisionalId?: unknown;
-          displayId?: unknown;
-        },
-    )
-    .filter(({ kind }) => kind === 'lineage_notice' || kind === 'text_delta');
-  assert.deepEqual(
-    transcriptEvents.map(({ kind }) => kind),
-    ['lineage_notice'],
-  );
-  assert.equal(transcriptEvents[0]?.entryId, undefined);
-  assert.deepEqual(transcriptEvents[0], {
-    kind: 'lineage_notice',
-    sessionId: 's_1',
-    noticeKind: 'compaction',
-    text: 'Compaction',
-    provisionalId: 'runtime-compaction:evt_compaction_without_entry_id',
-    displayId: 'runtime-compaction:evt_compaction_without_entry_id',
-    contextId: 's_1',
-    tokensBefore: 120_000,
-    tokensAfter: 40_000,
-    sentAt: Date.parse('2026-07-29T07:06:50.321Z'),
-  });
-  assert.equal(pageReads, 0);
-  assert.equal((await adapter.readSessionProductView('s_1')).items[0]?.text, 'still streaming');
-  await adapter.close();
-});
-
-test('committed compaction stays visible and does not block later output when paging fails', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_1');
-  fake.runtime.sessions.observeView = viewReader(
-    [{ id: 'sdk-output', type: 'assistant', text: 'still streaming' }],
-    's_1',
-  ).observeView;
-  let pageReads = 0;
-  Object.assign(fake.runtime.sessions, {
-    transcriptPage: async () => {
-      pageReads += 1;
-      throw new Error('transient paging failure');
-    },
-  });
-  const pushed: Array<{ channel: string; payload: unknown }> = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    push: (channel, payload) => pushed.push({ channel, payload }),
-  });
-  await adapter.initialize();
-  await adapter.compactSession({ sessionId: 's_1', provider: 'mock' });
-  const eventBase = {
-    sessionId: 's_1',
-    runId: 'run_1',
-    time: '2026-07-29T07:06:50.321Z',
-  } as const;
-  fake.emit({
-    ...eventBase,
-    id: 'evt_compaction_failed_page',
-    seq: 1,
-    type: 'context.compaction.finished',
-    payload: {
-      contextId: 's_1',
-      contextKind: 'root',
-      committed: true,
-      compactionEntryId: 'entry_missing',
-      tokensBefore: 120_000,
-      tokensAfter: 40_000,
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  fake.emit({
-    ...eventBase,
-    id: 'evt_segment_after_compaction',
-    seq: 2,
-    type: 'output.segment.started',
-    payload: {
-      responseId: 'response_compaction',
-      providerRequestId: 'request_compaction',
-      mode: 'append',
-      meta: { contextKind: 'root' },
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  fake.emit({
-    ...eventBase,
-    id: 'evt_text_after_compaction',
-    seq: 3,
-    type: 'assistant.delta',
-    payload: {
-      text: 'still streaming',
-      providerRequestId: 'request_compaction',
-      meta: { contextKind: 'root' },
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-
-  await waitForTest(() =>
-    pushed.some(({ payload }) => (payload as { kind?: unknown }).kind === 'lineage_notice'),
-  );
-  await waitForTest(() => pageReads >= 3);
-  const transcriptEvents = pushed
-    .map(({ payload }) => payload as { kind?: unknown; entryId?: unknown })
-    .filter(({ kind }) => kind === 'lineage_notice' || kind === 'text_delta');
-  assert.deepEqual(
-    transcriptEvents.map(({ kind }) => kind),
-    ['lineage_notice'],
-  );
-  assert.equal(transcriptEvents[0]?.entryId, undefined);
-  assert.equal(pageReads, 3);
-  assert.equal((await adapter.readSessionProductView('s_1')).items[0]?.text, 'still streaming');
-  await adapter.close();
-});
-
 test('Runtime session mutations invalidate the Space transcript compatibility cache', async () => {
   let transcriptReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async () => null,
     loadFullTranscript: async () => {
@@ -8268,7 +5952,6 @@ test('Runtime session mutations invalidate the Space transcript compatibility ca
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -8278,11 +5961,11 @@ test('Runtime session mutations invalidate the Space transcript compatibility ca
   await loadPersistedTranscript('s_1');
   assert.equal(transcriptReads, 1);
 
-  await adapter.compactSession({ sessionId: 's_1', provider: 'mock' });
+  await adapter.compactSession({ sessionId: 's_1', provider: 'anthropic' });
   await loadPersistedTranscript('s_1');
   assert.equal(transcriptReads, 2);
 
-  await adapter.rewindSession({ sessionId: 's_1', selector: 'entry_0' });
+  await adapter.rewindSession({ sessionId: 's_1', turn: { sessionId: 's_1', ref: 'turn-0' } });
   await loadPersistedTranscript('s_1');
   assert.equal(transcriptReads, 3);
 });
@@ -8290,7 +5973,6 @@ test('Runtime session mutations invalidate the Space transcript compatibility ca
 test('new Coder Sessions use daemon allocation without a historical ID lookup', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -8304,9 +5986,11 @@ test('new Coder Sessions use daemon allocation without a historical ID lookup', 
       });
       assert.ok(fake.sessions.has(sessionId));
       assert.deepEqual(fake.calls.loaded, []);
-      assert.deepEqual(fake.calls.created.at(-1), {
+      // v2 session.create carries no gitRoot; the Host defaults it to the project path.
+      const { requestId, ...created } = fake.calls.created.at(-1) as Record<string, unknown>;
+      assert.match(String(requestId), /^[A-Za-z0-9_-]{1,128}$/);
+      assert.deepEqual(created, {
         projectPath: 'C:\\repo',
-        gitRoot: 'C:\\repo',
         surface: 'space-desktop',
         tag: ephemeral ? 'space-ephemeral' : 'code',
         ...(!ephemeral ? { draft: true } : {}),
@@ -8324,10 +6008,6 @@ test('new Coder Sessions use daemon allocation without a historical ID lookup', 
         'first-send admission must reuse the already persisted Session',
       );
     }
-    await assert.rejects(
-      adapter.createSession({ projectRoot: 'C:\\repo', surface: 'partner', ephemeral: false }),
-      /Partner.*upgraded shared Host/i,
-    );
     assert.equal(fake.calls.created.length, 2);
   } finally {
     await adapter.close();
@@ -8343,7 +6023,6 @@ test('daemon allocated Session identity is checked before Space adopts its ID', 
     surface: 'space-desktop',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -8373,7 +6052,6 @@ test('daemon allocated Sessions still reject a persisted Partner retag before fi
   installPersistedSessionLookup(records);
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -8400,50 +6078,6 @@ test('daemon allocated Sessions still reject a persisted Partner retag before fi
   }
 });
 
-test('ensureSession gates Partner on actual Host capabilities before daemon access', async () => {
-  installPersistedSessionLookup();
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_existing');
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await adapter.ensureSession({
-    sessionId: 's_existing',
-    projectRoot: 'C:\\repo',
-    surface: 'code',
-    ephemeral: false,
-  });
-  await assert.rejects(
-    adapter.ensureSession({
-      sessionId: 's_partner',
-      projectRoot: 'C:\\repo',
-      surface: 'partner',
-      ephemeral: false,
-    }),
-    /Partner.*upgraded shared Host/i,
-  );
-  await adapter.ensureSession({
-    sessionId: 's_new',
-    projectRoot: 'C:\\repo',
-    surface: 'code',
-    ephemeral: false,
-  });
-
-  assert.deepEqual(fake.calls.loaded, ['s_new']);
-  assert.equal(fake.calls.created.length, 1);
-  assert.deepEqual(fake.calls.created[0], {
-    sessionId: 's_new',
-    projectPath: 'C:\\repo',
-    gitRoot: 'C:\\repo',
-    surface: 'space-desktop',
-    tag: 'code',
-  });
-});
-
 test('ensureSession singleflights one identity and retries transient topology changes', async () => {
   const fake = createFakeRuntime();
   const projectRoot = process.platform === 'win32' ? 'C:\\repo' : '/repo';
@@ -8461,7 +6095,6 @@ test('ensureSession singleflights one identity and retries transient topology ch
     return originalLoad(sessionId);
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -8507,7 +6140,6 @@ test('ensureSession rejects an existing Session bound to another project', async
     surface: 'space-desktop',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -8550,7 +6182,6 @@ test('ensureSession rejects a persisted tag-only Partner before daemon reuse', a
     gitRoot: 'C:\\repo',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -8588,7 +6219,6 @@ test('Coder operations reject a persisted tag-only Partner without an expected p
   const fake = createFakeRuntime();
   fake.sessions.add('s_tag_only_partner_operation');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -8597,7 +6227,7 @@ test('Coder operations reject a persisted tag-only Partner without an expected p
   await assert.rejects(
     adapter.compactSession({
       sessionId: 's_tag_only_partner_operation',
-      provider: 'mock',
+      provider: 'anthropic',
     }),
     (error: unknown) =>
       error instanceof Error &&
@@ -8624,13 +6254,12 @@ test('Coder ownership checks observe a cross-process Partner retag without an LR
   const fake = createFakeRuntime();
   fake.sessions.add('s_retagged_partner');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
 
-  await adapter.compactSession({ sessionId: 's_retagged_partner', provider: 'mock' });
+  await adapter.compactSession({ sessionId: 's_retagged_partner', provider: 'anthropic' });
   records.set('s_retagged_partner', {
     title: '',
     messages: [],
@@ -8638,7 +6267,7 @@ test('Coder ownership checks observe a cross-process Partner retag without an LR
     tag: 'partner',
   });
   await assert.rejects(
-    adapter.compactSession({ sessionId: 's_retagged_partner', provider: 'mock' }),
+    adapter.compactSession({ sessionId: 's_retagged_partner', provider: 'anthropic' }),
     (error: unknown) =>
       error instanceof Error &&
       (error as Error & { code?: string }).code === 'session_identity_conflict',
@@ -8647,7 +6276,7 @@ test('Coder ownership checks observe a cross-process Partner retag without an LR
   assert.equal(fake.calls.compacted.length, 1);
 });
 
-test('observation and transcript reads reject a Session retagged to Partner', async () => {
+test('observation reads reject a Session retagged to Partner', async () => {
   const records = new Map<string, Readonly<Record<string, unknown>>>([
     [
       's_observed_retag',
@@ -8662,15 +6291,15 @@ test('observation and transcript reads reject a Session retagged to Partner', as
   installPersistedSessionLookup(records);
   const fake = createFakeRuntime();
   fake.sessions.add('s_observed_retag');
+  const host = createFakeHostClient({});
   const controller = new RuntimeProjectionController(
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
@@ -8688,18 +6317,20 @@ test('observation and transcript reads reject a Session retagged to Partner', as
     error instanceof Error &&
     (error as Error & { code?: string }).code === 'session_identity_conflict';
 
-  await assert.rejects(adapter.transcript('s_observed_retag'), rejectsIdentityConflict);
-  assert.throws(
-    () => controller.sessionLiveSnapshot('s_observed_retag'),
-    RuntimeProjectionUnavailableError,
-  );
-  assert.equal(fake.calls.observationCloses, 1);
-  await assert.rejects(adapter.ensureObserved('s_observed_retag'), rejectsIdentityConflict);
   await assert.rejects(
     adapter.diagnoseSession({ sessionId: 's_observed_retag' }),
     rejectsIdentityConflict,
   );
-  assert.deepEqual(fake.calls.sessionDiagnostics, []);
+  assert.throws(
+    () => controller.sessionLiveSnapshot('s_observed_retag'),
+    RuntimeProjectionUnavailableError,
+  );
+  assert.equal(host.observationCloses(), 1);
+  await assert.rejects(adapter.ensureObserved('s_observed_retag'), rejectsIdentityConflict);
+  assert.deepEqual(
+    host.calls.filter(({ method }) => method === 'session.diagnostics'),
+    [],
+  );
   assert.deepEqual(fake.calls.transcripts, []);
 
   await adapter.close();
@@ -8709,8 +6340,6 @@ test('live snapshot reconciliation uses fresh Runtime ownership without crossing
   let persistedReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async (sessionId) => {
       persistedReads += 1;
@@ -8726,32 +6355,13 @@ test('live snapshot reconciliation uses fresh Runtime ownership without crossing
   } as SessionStoreImpl);
   const fake = createFakeRuntime();
   fake.sessions.add('s_cached_snapshot');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_cached_snapshot',
-            sessionId: 's_cached_snapshot',
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T01:00:00.000Z',
-          },
-        ],
-      },
-    };
-  };
+  fake.publishView('s_cached_snapshot', {
+    runs: [{ runId: 'run_cached_snapshot', phase: 'running', provider: 'anthropic' }],
+  });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -8776,8 +6386,6 @@ test('live snapshot reconciliation uses fresh Runtime ownership without crossing
 test('live ownership reconciliation stays on cached Runtime membership while history changes', async () => {
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async (sessionId) =>
       ({
@@ -8801,11 +6409,9 @@ test('live ownership reconciliation stays on cached Runtime membership while his
     return snapshot;
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -8842,32 +6448,13 @@ test('active Runtime ownership bypass does not certify an external Partner retag
   installPersistedSessionLookup(records);
   const fake = createFakeRuntime();
   fake.sessions.add(sessionId);
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId,
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-          },
-        ],
-      },
-    };
-  };
+  fake.publishView(sessionId, {
+    runs: [{ runId: runId, phase: 'running', provider: 'anthropic' }],
+  });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -8886,22 +6473,9 @@ test('active Runtime ownership bypass does not certify an external Partner retag
     'positive active Runtime evidence remains authoritative while the Run is active',
   );
 
-  fake.emit({
-    id: 'event_active_retag_terminal',
-    seq: 1,
-    time: '2026-08-05T12:00:01.000Z',
-    type: 'run.completed',
-    sessionId,
-    runId,
-    payload: {
-      runId,
-      sessionId,
-      phase: 'completed',
-      provider: 'mock',
-      mode: 'managed_task',
-      startedAt: '2026-08-05T12:00:00.000Z',
-      endedAt: '2026-08-05T12:00:01.000Z',
-    },
+  fake.publishView(sessionId, {
+    session: { id: sessionId, title: '', lastRun: { runId, status: 'completed' } },
+    runs: [],
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -8919,11 +6493,9 @@ test('history and live recovery do not wait for daemon management inspection', a
   const fake = createFakeRuntime();
   for (const sessionId of sessionIds) fake.sessions.add(sessionId);
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -8932,14 +6504,14 @@ test('history and live recovery do not wait for daemon management inspection', a
     return new Promise<RuntimeIntegrationHealth>(() => undefined);
   };
   const privateAdapter = adapter as unknown as {
-    pollIntegrationHealth(runtime: KodaXDaemonRuntime): Promise<void>;
+    pollIntegrationHealth(client: KodaXHostClient<'local'>): Promise<void>;
   };
-  void privateAdapter.pollIntegrationHealth(fake.runtime);
+  void privateAdapter.pollIntegrationHealth(await adapter.hostClient());
   await new Promise<void>((resolve) => setImmediate(resolve));
   for (const sessionId of sessionIds) invalidatePersistedSessionCache(sessionId);
 
   const recovery = Promise.all([
-    ...sessionIds.map((sessionId) => adapter.conversationHistoryPage({ sessionId })),
+    ...sessionIds.map((sessionId) => adapter.readProductHistory(sessionId)),
     ...sessionIds.map((sessionId) => adapter.readSessionLiveSnapshot(sessionId)),
   ]);
   const recovered = await Promise.race([
@@ -8963,15 +6535,13 @@ test('cold live observation bursts are serialized without blocking history reads
   fake.sessions.add('s_observation_one');
   fake.sessions.add('s_observation_two');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
   let releaseFirstObservation!: () => void;
   const firstObservationGate = new Promise<void>((resolve) => {
     releaseFirstObservation = resolve;
@@ -8979,7 +6549,7 @@ test('cold live observation bursts are serialized without blocking history reads
   let startedObservations = 0;
   let activeObservations = 0;
   let maxActiveObservations = 0;
-  fake.runtime.sessions.observe = async (...args: Parameters<typeof originalObserve>) => {
+  fake.runtime.sessions.observeView = async (...args: Parameters<typeof originalObserve>) => {
     startedObservations += 1;
     activeObservations += 1;
     maxActiveObservations = Math.max(maxActiveObservations, activeObservations);
@@ -8998,7 +6568,7 @@ test('cold live observation bursts are serialized without blocking history reads
   assert.equal(startedObservations, 1, 'only one cold observation may enter the Runtime at a time');
 
   const history = await Promise.race([
-    adapter.conversationHistoryPage({ sessionId: 's_observation_two' }),
+    adapter.readProductHistory('s_observation_two'),
     new Promise<never>((_resolve, reject) => {
       setTimeout(() => reject(new Error('history waited behind a cold observation burst')), 250);
     }),
@@ -9016,17 +6586,15 @@ test('a failed cold observation releases the next Session in the Runtime queue',
   const fake = createFakeRuntime();
   fake.sessions.add('s_observation_fails');
   fake.sessions.add('s_observation_recovers');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observeView = async (...args) => {
     if (args[0] === 's_observation_fails') throw new Error('test observation failure');
     return originalObserve(...args);
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -9044,7 +6612,7 @@ test('concurrent cold reads for one Session share a single observation open', as
   const fake = createFakeRuntime();
   const sessionId = 's_observation_singleflight';
   fake.sessions.add(sessionId);
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
   let signalObserveStarted!: () => void;
   const observeStarted = new Promise<void>((resolve) => {
     signalObserveStarted = resolve;
@@ -9054,18 +6622,16 @@ test('concurrent cold reads for one Session share a single observation open', as
     releaseObserve = resolve;
   });
   let starts = 0;
-  fake.runtime.sessions.observe = async (...args) => {
+  fake.runtime.sessions.observeView = async (...args) => {
     starts += 1;
     signalObserveStarted();
     await observeRelease;
     return originalObserve(...args);
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -9086,7 +6652,7 @@ test('a replacement Runtime does not wait for or install a retired observation r
   const sessionId = 's_observation_replacement';
   first.sessions.add(sessionId);
   second.sessions.add(sessionId);
-  const originalObserve = first.runtime.sessions.observe.bind(first.runtime.sessions);
+  const originalObserve = first.runtime.sessions.observeView.bind(first.runtime.sessions);
   let signalOldObserveReady!: () => void;
   const oldObserveReady = new Promise<void>((resolve) => {
     signalOldObserveReady = resolve;
@@ -9095,7 +6661,7 @@ test('a replacement Runtime does not wait for or install a retired observation r
   const oldObserveRelease = new Promise<void>((resolve) => {
     releaseOldObserve = resolve;
   });
-  first.runtime.sessions.observe = async (...args) => {
+  first.runtime.sessions.observeView = async (...args) => {
     const observation = await originalObserve(...args);
     signalOldObserveReady();
     await oldObserveRelease;
@@ -9103,11 +6669,9 @@ test('a replacement Runtime does not wait for or install a retired observation r
   };
   let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : second.runtime),
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -9129,8 +6693,6 @@ test('a quiescent live snapshot read retires observation and reuses its terminal
   let persistedReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async (sessionId) => {
       persistedReads += 1;
@@ -9141,11 +6703,9 @@ test('a quiescent live snapshot read retires observation and reuses its terminal
   const fake = createFakeRuntime();
   fake.sessions.add('s_terminal_cache');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -9167,8 +6727,6 @@ test('cached idle snapshot ownership rejects an external retag without a profile
     | undefined;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async (sessionId) => (records.get(sessionId) ?? null) as never,
     watchSessions: (callback) => {
@@ -9182,11 +6740,9 @@ test('cached idle snapshot ownership rejects an external retag without a profile
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
@@ -9230,7 +6786,7 @@ test('a Runtime profile read refreshes status instead of returning a stale main 
               runId: 'run_profile_refresh',
               sessionId: 's_profile_refresh',
               phase: 'running' as const,
-              provider: 'mock',
+              provider: 'anthropic',
               mode: 'managed_task' as const,
               startedAt: '2026-08-05T01:00:00.000Z',
             },
@@ -9239,11 +6795,9 @@ test('a Runtime profile read refreshes status instead of returning a stale main 
     };
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -9265,8 +6819,6 @@ test('out-of-page active profile rows preserve persisted surface identity for bo
   let persistedReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async (sessionId) => {
       persistedReads += 1;
@@ -9286,14 +6838,14 @@ test('out-of-page active profile rows preserve persisted surface identity for bo
         runId: 'run_out_of_page_coder',
         sessionId: 's_out_of_page_coder',
         phase: 'running',
-        provider: 'mock',
+        provider: 'anthropic',
         startedAt: '2026-08-05T01:00:01.000Z',
       },
       {
         runId: 'run_out_of_page_partner',
         sessionId: 's_out_of_page_partner',
         phase: 'running',
-        provider: 'mock',
+        provider: 'anthropic',
         startedAt: '2026-08-05T01:00:02.000Z',
       },
     ],
@@ -9301,11 +6853,9 @@ test('out-of-page active profile rows preserve persisted surface identity for bo
     workflows: [],
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -9334,7 +6884,7 @@ test('a newer profile terminal invalidates an older retired live cache', async (
             runId: 'run_new_terminal',
             sessionId: 's_terminal_advanced',
             phase: 'completed' as const,
-            provider: 'mock',
+            provider: 'anthropic',
             mode: 'managed_task' as const,
             startedAt: '2026-08-05T01:00:00.000Z',
             endedAt: '2026-08-05T01:00:01.000Z',
@@ -9343,11 +6893,9 @@ test('a newer profile terminal invalidates an older retired live cache', async (
       : [],
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -9366,8 +6914,6 @@ test('a newer profile terminal invalidates an older retired live cache', async (
 test('run status and Stop bypass a history boundary that is busy with active Session writes', async () => {
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async () => {
       throw Object.assign(new Error('Session data changed during the read boundary: active.lock'), {
@@ -9390,13 +6936,12 @@ test('run status and Stop bypass a history boundary that is busy with active Ses
       runId: 'run_active_writer',
       sessionId: 's_1',
       phase: 'running',
-      provider: 'mock',
+      provider: 'anthropic',
       mode: 'managed_task',
       startedAt: '2026-08-01T04:00:00.000Z',
     },
   ];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -9404,9 +6949,8 @@ test('run status and Stop bypass a history boundary that is busy with active Ses
 
   await adapter.initialize();
   assert.equal(await adapter.findActiveRunId('s_1'), 'run_active_writer');
-  const receipt = await adapter.abortSessionRun('s_1');
+  assert.equal(await adapter.abortSessionRun('s_1'), true);
 
-  assert.equal(receipt?.runId, 'run_active_writer');
   assert.deepEqual(fake.calls.aborted, ['run_active_writer']);
   assert.deepEqual(fake.calls.loaded, []);
   await adapter.close();
@@ -9419,15 +6963,12 @@ test('an exact Run Stop never retargets through the Session run list', async () 
     throw new Error('exact Stop must not resolve a replacement Run');
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
 
-  const receipt = await adapter.abortSessionRun('s_1', 'run_visible');
-
-  assert.equal(receipt?.runId, 'run_visible');
+  assert.equal(await adapter.abortSessionRun('s_1', 'run_visible'), true);
   assert.deepEqual(fake.calls.aborted, ['run_visible']);
   await adapter.close();
 });
@@ -9439,22 +6980,19 @@ test('an exact queued Run Stop does not abort or retarget the active Run', async
     runId,
     sessionId: 's_1',
     phase: 'queued' as const,
-    provider: 'mock',
+    provider: 'anthropic',
     startedAt: '2026-08-09T00:00:00.000Z',
   });
   fake.runtime.runs.list = async () => {
     throw new Error('exact queued Stop must not retarget the active Run');
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
 
-  const receipt = await adapter.abortSessionRun('s_1', 'run_queued');
-
-  assert.equal(receipt, undefined);
+  assert.equal(await adapter.abortSessionRun('s_1', 'run_queued'), false);
   assert.deepEqual(fake.calls.aborted, []);
   await adapter.close();
 });
@@ -9466,19 +7004,16 @@ test('an exact unknown active Run Stop remains deliverable', async () => {
     runId,
     sessionId: 's_1',
     phase: 'unknown' as const,
-    provider: 'mock',
+    provider: 'anthropic',
     startedAt: '2026-08-09T00:00:00.000Z',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
 
-  const receipt = await adapter.abortSessionRun('s_1', 'run_unknown');
-
-  assert.equal(receipt?.accepted, true);
+  assert.equal(await adapter.abortSessionRun('s_1', 'run_unknown'), true);
   assert.deepEqual(fake.calls.aborted, ['run_unknown']);
   await adapter.close();
 });
@@ -9490,11 +7025,10 @@ test('an exact Run Stop rejects a foreign Session before aborting it', async () 
     runId,
     sessionId: 's_other',
     phase: 'running' as const,
-    provider: 'mock',
+    provider: 'anthropic',
     startedAt: '2026-08-09T00:00:00.000Z',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -9509,51 +7043,45 @@ test('an exact Run Stop rejects a foreign Session before aborting it', async () 
   await adapter.close();
 });
 
-test('an active observation is positive Stop evidence without waiting for its event queue', async () => {
+test('a working Run in the Session view is positive Stop evidence without waiting for events', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_active_observed');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_active_observed',
-            sessionId: 's_active_observed',
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T01:00:00.000Z',
-          },
-        ],
-      },
-    };
-  };
+  fake.publishView('s_active_observed', {
+    runs: [
+      { runId: 'run_done', phase: 'completed', provider: 'anthropic' },
+      { runId: 'run_active_observed', phase: 'running', provider: 'anthropic' },
+      { runId: 'run_waiting_turn', phase: 'queued', provider: 'anthropic' },
+    ],
+  });
   fake.runtime.sessions.status = async () => {
     throw new Error('active observation should avoid a redundant status read');
   };
+  fake.runtime.runs.list = async () => {
+    throw new Error('positive view evidence should avoid the run index');
+  };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
   await adapter.ensureObserved('s_active_observed');
   const state = (
     adapter as unknown as {
-      observations: Map<string, { eventQueue: Promise<void> }>;
+      observations: Map<string, { productViewQueue: Promise<void> }>;
     }
   ).observations.get('s_active_observed');
   assert.ok(state);
-  state.eventQueue = new Promise<void>(() => undefined);
+  // Nothing the view shows next gets committed; the working Run is read from the view itself.
+  state.productViewQueue = new Promise<void>(() => undefined);
 
+  assert.equal(adapter.activeRunId('s_active_observed'), 'run_active_observed');
   assert.equal(await adapter.findActiveRunId('s_active_observed'), 'run_active_observed');
+  fake.publishView('s_active_observed', {
+    runs: [{ runId: 'run_next', phase: 'waiting_permission', provider: 'anthropic' }],
+  });
+  assert.equal(await adapter.findActiveRunId('s_active_observed'), 'run_next');
   assert.deepEqual(fake.calls.sessionStatuses, []);
   await adapter.close();
 });
@@ -9576,7 +7104,7 @@ test('an idle observation confirms negative active-Run evidence through the run 
             runId: 'run_admitted_after_idle_cursor',
             sessionId: 's_observed_idle',
             phase: 'running' as const,
-            provider: 'mock',
+            provider: 'anthropic',
             mode: 'managed_task' as const,
             startedAt: '2026-08-05T12:00:00.000Z',
           },
@@ -9584,11 +7112,9 @@ test('an idle observation confirms negative active-Run evidence through the run 
       : [];
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -9602,56 +7128,8 @@ test('an idle observation confirms negative active-Run evidence through the run 
   await adapter.close();
 });
 
-test('a queued run.started event is positive evidence before its event handler settles', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_queued_run_event');
-  fake.runtime.sessions.status = async () => {
-    throw Object.assign(new Error('queued run event should avoid canonical Session status'), {
-      code: 'data_changed',
-    });
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-
-  await adapter.initialize();
-  await adapter.ensureObserved('s_queued_run_event');
-  const observed = (
-    adapter as unknown as {
-      observations: Map<string, { eventQueue: Promise<void> }>;
-    }
-  ).observations.get('s_queued_run_event');
-  assert.ok(observed);
-  observed.eventQueue = new Promise<void>(() => undefined);
-  fake.emit({
-    id: 'event_queued_run_started',
-    seq: 1,
-    time: '2026-08-05T10:00:00.000Z',
-    type: 'run.started',
-    sessionId: 's_queued_run_event',
-    runId: 'run_queued_event',
-    payload: {
-      runId: 'run_queued_event',
-      sessionId: 's_queued_run_event',
-      phase: 'running',
-      provider: 'anthropic',
-      mode: 'managed_task',
-      startedAt: '2026-08-05T10:00:00.000Z',
-    },
-  });
-
-  assert.equal(await adapter.findActiveRunId('s_queued_run_event'), 'run_queued_event');
-  assert.deepEqual(fake.calls.sessionStatuses, []);
-  await adapter.close();
-});
-
 test('Stop reports Runtime unavailability instead of claiming that no active Run exists', async () => {
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => {
       throw new Error('daemon unavailable');
@@ -9666,15 +7144,17 @@ test('Stop reports Runtime unavailability instead of claiming that no active Run
 test('run status and Stop reject cross-Session daemon identities before any side effect', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
-  fake.sessionStatuses.set('s_1', {
-    sessionId: 's_other',
-    runtimeId: 'rt_test',
-    phase: 'running',
-    observedAt: '2026-08-01T04:00:00.000Z',
-    runId: 'run_other',
-  });
+  fake.runtime.runs.list = async () => [
+    {
+      runId: 'run_other',
+      sessionId: 's_other',
+      phase: 'running',
+      provider: 'anthropic',
+      mode: 'managed_task',
+      startedAt: '2026-08-01T04:00:00.000Z',
+    },
+  ];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -9682,17 +7162,6 @@ test('run status and Stop reject cross-Session daemon identities before any side
 
   await adapter.initialize();
   await assert.rejects(adapter.findActiveRunId('s_1'), /different Session identity/i);
-
-  fake.runtime.runs.list = async () => [
-    {
-      runId: 'run_other',
-      sessionId: 's_other',
-      phase: 'running',
-      provider: 'mock',
-      mode: 'managed_task',
-      startedAt: '2026-08-01T04:00:00.000Z',
-    },
-  ];
   await assert.rejects(adapter.abortSessionRun('s_1'), /different Session identity/i);
   assert.deepEqual(fake.calls.aborted, []);
 
@@ -9720,7 +7189,6 @@ test('ensureSession prefers workspaceRoot and falls back to gitRoot for project 
     surface: 'space-desktop',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -9750,8 +7218,6 @@ test('ensureSession admits an active verified profile without crossing its persi
   let persistedReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async () => {
       persistedReads += 1;
@@ -9776,14 +7242,13 @@ test('ensureSession admits an active verified profile without crossing its persi
         runId: 'run_active_profile',
         sessionId: 's_active_profile',
         phase: 'running' as const,
-        provider: 'mock',
+        provider: 'anthropic',
         mode: 'managed_task' as const,
         startedAt: '2026-08-05T01:00:00.000Z',
       },
     ],
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -9813,7 +7278,6 @@ test('ensureSession fails closed when an existing Session has no project identit
     surface: 'space-desktop',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -9833,95 +7297,75 @@ test('ensureSession fails closed when an existing Session has no project identit
   );
 });
 
-test('ensureSession reloads and validates a matching concurrent create conflict', async () => {
-  installPersistedSessionLookup();
-  const fake = createFakeRuntime();
-  const sessions = fake.runtime.sessions as unknown as {
-    create(input: { sessionId?: string }): Promise<RuntimeSession>;
-  };
-  sessions.create = async (input) => {
-    const sessionId = input.sessionId ?? 's_race';
-    fake.sessions.add(sessionId);
-    fake.sessionRecords.set(sessionId, {
-      id: sessionId,
-      title: '',
-      workspaceRoot: 'C:\\repo',
-      gitRoot: 'C:\\repo',
-      surface: 'space-desktop',
-    });
-    throw Object.assign(new Error(`Session already exists: ${sessionId}`), { code: 'conflict' });
-  };
+test('a draft the Host lost before its first input is made again under its id and work mode', async () => {
+  const first = createFakeRuntime('rt_draft_first');
+  const second = createFakeRuntime('rt_draft_second');
+  let factoryCalls = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
+    runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : second.runtime),
     identityStore: testIdentityStore,
   });
-
-  assert.equal(
-    await adapter.ensureSession({
-      sessionId: 's_race',
+  try {
+    await adapter.initialize();
+    const sessionId = await adapter.createSession(
+      { projectRoot: 'C:\\repo', surface: 'code', ephemeral: false },
+      'script',
+    );
+    first.disconnect();
+    await waitForTest(() => adapter.snapshot().state === 'uninitialized');
+    await adapter.initialize();
+    const identity = {
+      sessionId,
       projectRoot: 'C:\\repo',
-      surface: 'code',
+      surface: 'code' as const,
       ephemeral: false,
-    }),
-    false,
-  );
-  assert.deepEqual(fake.calls.loaded, ['s_race', 's_race']);
+    };
+    assert.equal(await adapter.ensureSession(identity), true);
+    const [sent] = first.calls.created as Array<Readonly<Record<string, unknown>>>;
+    const [resent] = second.calls.created as Array<Readonly<Record<string, unknown>>>;
+    assert.equal(resent?.requestId, sent?.requestId, 'the same request gives the same id');
+    assert.equal(resent?.draft, true);
+    assert.equal(
+      (await second.runtime.sessions.getSettingsVersioned(sessionId)).value.workMode,
+      'script',
+    );
+    assert.equal(await adapter.ensureSession(identity), false);
+  } finally {
+    await adapter.close();
+  }
 });
 
-test('ensureSession rejects a mismatching concurrent create conflict', async () => {
-  installPersistedSessionLookup();
-  const fake = createFakeRuntime();
-  const sessions = fake.runtime.sessions as unknown as {
-    create(input: { sessionId?: string }): Promise<RuntimeSession>;
-  };
-  sessions.create = async (input) => {
-    const sessionId = input.sessionId ?? 's_race_mismatch';
-    fake.sessions.add(sessionId);
-    fake.sessionRecords.set(sessionId, {
-      id: sessionId,
-      title: '',
-      workspaceRoot: 'C:\\other-repo',
-      gitRoot: 'C:\\other-repo',
-      surface: 'space-desktop',
-    });
-    throw Object.assign(new Error(`Session already exists: ${sessionId}`), { code: 'conflict' });
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(
-    adapter.ensureSession({
-      sessionId: 's_race_mismatch',
-      projectRoot: 'C:\\repo',
-      surface: 'code',
-      ephemeral: false,
-    }),
-    (error: unknown) =>
-      error instanceof Error &&
-      (error as Error & { code?: string }).code === 'session_identity_conflict',
-  );
-});
-
-test('session recovery uses authoritative status and support diagnostics without a durable load', async () => {
+test('session recovery uses the Run index and support diagnostics without a durable load', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_recovery');
-  fake.sessionStatuses.set('s_recovery', {
-    sessionId: 's_recovery',
-    runtimeId: 'rt_test',
-    phase: 'running',
-    observedAt: '2026-07-12T00:00:00.000Z',
-    runId: 'run_recovery',
+  let runPhase = 'running';
+  const host = createFakeHostClient({
+    'run.list': () => ({
+      items: [
+        {
+          id: 'run_recovery',
+          sessionId: 's_recovery',
+          phase: runPhase,
+          provider: 'anthropic',
+          ...(runPhase === 'completed'
+            ? { outcome: { status: 'completed', effects: 'none', code: 'done' } }
+            : {}),
+        },
+      ],
+    }),
+    'session.diagnostics': (params) => ({
+      diagnostics: {
+        runtimeId: 'rt_test',
+        sessionId: (params as { sessionId: string }).sessionId,
+        run: { phase: 'running', stage: 'executing' },
+      },
+    }),
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
     identityStore: testIdentityStore,
   });
 
@@ -9934,41 +7378,24 @@ test('session recovery uses authoritative status and support diagnostics without
   assert.equal(diagnostic.run.phase, 'running');
   assert.equal(diagnostic.run.stage, 'executing');
   assert.deepEqual(fake.calls.loaded, []);
-  assert.deepEqual(fake.calls.sessionStatuses, ['s_recovery']);
-  assert.deepEqual(fake.calls.sessionDiagnostics, [
-    { sessionId: 's_recovery', runId: 'run_recovery', timeoutMs: 1_000 },
+  assert.deepEqual(fake.calls.sessionStatuses, []);
+  assert.deepEqual(host.calls, [
+    { method: 'run.list', params: { sessionId: 's_recovery' } },
+    { method: 'session.diagnostics', params: { sessionId: 's_recovery', runId: 'run_recovery' } },
   ]);
 
-  fake.sessionStatuses.set('s_recovery', {
-    sessionId: 's_recovery',
-    runtimeId: 'rt_test',
-    phase: 'completed',
-    observedAt: '2026-07-12T00:00:01.000Z',
-    runId: 'run_recovery',
-  });
+  runPhase = 'completed';
   assert.equal(await adapter.findActiveRunId('s_recovery'), undefined);
-
-  fake.sessionStatuses.set('s_recovery', {
-    sessionId: 's_recovery',
-    runtimeId: 'rt_test',
-    phase: 'unknown',
-    observedAt: '2026-07-12T00:00:02.000Z',
-  });
-  await assert.rejects(
-    adapter.findActiveRunId('s_recovery'),
-    /reported unknown.*without a Run identity/i,
-  );
 });
 
 test('managed run tracking aborts the active Runtime run and close is idempotent', async () => {
   installPersistedSessionLookup();
   const fake = createFakeRuntime();
+  fake.sessions.add('s_1');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.ensureSession({
     sessionId: 's_1',
@@ -9981,21 +7408,12 @@ test('managed run tracking aborts the active Runtime run and close is idempotent
     sessionId: 's_1',
     prompt: 'hello',
     mode: 'managed_task',
-    options: { provider: 'mock' },
+    options: { provider: 'anthropic' },
   });
   assert.equal(handle.runId, 'run_1');
   assert.equal(adapter.activeRunId('s_1'), 'run_1');
-  const receipt = await adapter.abortSessionRun('s_1');
+  assert.equal(await adapter.abortSessionRun('s_1'), true);
   assert.deepEqual(fake.calls.aborted, ['run_1']);
-  assert.deepEqual(receipt, {
-    runId: 'run_1',
-    sessionId: 's_1',
-    accepted: true,
-    state: 'confirmed',
-    outcome: 'cancelled',
-    phase: 'cancelled',
-    revision: 1,
-  });
   await handle.result;
   assert.equal(adapter.activeRunId('s_1'), undefined);
 
@@ -10008,27 +7426,32 @@ test('managed run tracking aborts the active Runtime run and close is idempotent
 test('confirmed Session Stop releases only its bound Run before the result stream settles', async (t) => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
-  fake.runtime.sessions.cancel = async (input) => ({
-    ...input,
-    frontier: 1,
-    receipts: [
-      {
-        runId: input.expectedRunId,
-        sessionId: 's_1',
-        accepted: true,
-        state: 'confirmed',
-        outcome: 'interrupted',
-        phase: 'interrupted',
-        revision: 1,
-      },
-    ],
-  });
+  const stopped = new Set<string>();
+  const readRun = fake.runtime.runs.get;
+  fake.runtime.runs.get = async (runId) =>
+    stopped.has(runId) ? { ...(await readRun(runId)), phase: 'interrupted' } : readRun(runId);
+  fake.runtime.sessions.cancel = async (input) => {
+    if (input.expectedRunId) stopped.add(input.expectedRunId);
+    return {
+      ...input,
+      frontier: 1,
+      receipts: [
+        {
+          runId: input.expectedRunId,
+          sessionId: 's_1',
+          accepted: true,
+          state: 'confirmed',
+          outcome: 'interrupted',
+          phase: 'interrupted',
+          revision: 1,
+        },
+      ],
+    };
+  };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   t.after(() => adapter.close());
   const first = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'first' });
@@ -10066,11 +7489,9 @@ test('unconfirmed or nonterminal Session Stop keeps the bound Run admission hint
       ],
     });
     const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
       profileRoot: path.resolve('C:\\isolated-profile'),
       runtimeFactory: async () => fake.runtime,
       identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
     });
     t.after(() => adapter.close());
     const first = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'first' });
@@ -10083,23 +7504,21 @@ test('same-session starts are delegated to daemon ordering instead of rejected l
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
 
   const firstStart = adapter.startManagedRun({
     sessionId: 's_1',
     prompt: 'first',
-    options: { provider: 'mock' },
+    options: { provider: 'anthropic' },
   });
   const secondStart = adapter.startManagedRun({
     sessionId: 's_1',
     prompt: 'second',
-    options: { provider: 'mock' },
+    options: { provider: 'anthropic' },
   });
   const [first, second] = await Promise.all([firstStart, secondStart]);
   assert.equal(fake.calls.started.length, 2);
@@ -10114,7 +7533,6 @@ test('close racing initialization closes the late Runtime exactly once', async (
     signalFactoryStarted = resolve;
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: () =>
       new Promise<KodaXDaemonRuntime>((resolve) => {
@@ -10136,28 +7554,10 @@ test('close racing initialization closes the late Runtime exactly once', async (
   assert.equal(fake.calls.close, 1);
 });
 
-test('initialization closes a constructed Runtime when host-tool registration fails', async () => {
-  const fake = createFakeRuntime();
-  fake.runtime.hostTools.register = async () => {
-    throw new Error('host tool registration failed');
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /host tool registration failed/);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
 test('initialization accepts any Runtime identity version that negotiates required capabilities', async () => {
   const fake = createFakeRuntime();
   (fake.runtime.identity as { version: string }).version = '0.7.77';
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -10173,7 +7573,6 @@ test('Space reuses a retained Host without imposing interactive idle exit on it'
   const fake = createFakeRuntime();
   delete (fake.runtime.capabilities as Record<string, unknown>).daemonOrphanExit;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -10189,61 +7588,12 @@ test('Space reuses a retained Host without imposing interactive idle exit on it'
   assert.equal(fake.calls.close, 1);
 });
 
-test('initialization requires the v2 scoped Provider credential broker', async () => {
-  const fake = createFakeRuntime();
-  (fake.runtime.capabilities as Record<string, unknown>).providerCredentialBroker = { version: 1 };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /providerCredentialBroker v2/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('initialization requires secret-safe effective Runtime config', async () => {
-  const fake = createFakeRuntime();
-  delete (fake.runtime.capabilities as Record<string, unknown>).effectiveConfig;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /effectiveConfig v1/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('buffered Runtime events become visible before Actor bootstrap can block observation', async () => {
+test('the Session view is visible before Actor bootstrap can block observation', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_buffered_before_actor');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    args[1]?.(
-      withTestRuntimeCursor({
-        id: 'evt_buffered_before_actor',
-        seq: 1,
-        time: '2026-08-05T12:00:00.000Z',
-        sessionId: 's_buffered_before_actor',
-        runId: 'run_buffered_before_actor',
-        type: 'run.started',
-        payload: {
-          runId: 'run_buffered_before_actor',
-          sessionId: 's_buffered_before_actor',
-          phase: 'running',
-          startedAt: '2026-08-05T12:00:00.000Z',
-          provider: 'mock',
-        },
-      }),
-    );
-    return observation;
-  };
+  fake.publishView('s_buffered_before_actor', {
+    runs: [{ runId: 'run_buffered_before_actor', phase: 'running', provider: 'anthropic' }],
+  });
   const agents = fake.runtime.agents as unknown as {
     tree(sessionId: string): Promise<AgentTreeSnapshot>;
   };
@@ -10262,11 +7612,9 @@ test('buffered Runtime events become visible before Actor bootstrap can block ob
     return originalTree(sessionId);
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   const opening = adapter.ensureObserved('s_buffered_before_actor');
@@ -10281,129 +7629,18 @@ test('buffered Runtime events become visible before Actor bootstrap can block ob
   }
 });
 
-test('initialization requires source-side Runtime event coalescing', async () => {
-  const fake = createFakeRuntime();
-  delete (fake.runtime.capabilities as Record<string, unknown>).runtimeEventCoalescing;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /runtimeEventCoalescing v1/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('initialization requires trusted Main execution authorization', async () => {
-  const fake = createFakeRuntime();
-  delete (fake.runtime.capabilities as Record<string, unknown>).productExecutionAuthorization;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /productExecutionAuthorization v2/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('initialization requires SDK-owned live output segment semantics', async () => {
-  const fake = createFakeRuntime();
-  delete (fake.runtime.capabilities as Record<string, unknown>).liveOutputSegments;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /liveOutputSegments v1/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('initialization requires crash outcome convergence v2', async () => {
-  const fake = createFakeRuntime();
-  (fake.runtime.capabilities as Record<string, unknown>).crashOutcomeModel = { version: 1 };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /crashOutcomeModel v2/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('initialization requires the sandbox v11 lifecycle', async () => {
-  const fake = createFakeRuntime();
-  (fake.runtime.capabilities as Record<string, unknown>).sandboxRuntime = {
-    version: 5,
-    asrtVersion: '0.0.65',
-    backend: 'windows-restricted-user',
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /sandboxRuntime v11/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('initialization requires topology-safe SDK-owned ordinary conversation history', async () => {
-  const fake = createFakeRuntime();
-  delete (fake.runtime.capabilities as Record<string, unknown>).conversationHistory;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /conversationHistory v2/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('initialization rejects the legacy conversation history contract', async () => {
-  const fake = createFakeRuntime();
-  (fake.runtime.capabilities as Record<string, unknown>).conversationHistory = {
-    version: 1,
-    immutablePaging: true,
-    revisionedBoundaries: true,
-    ambiguityReporting: true,
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-
-  await assert.rejects(adapter.initialize(), /conversationHistory v2/i);
-  assert.equal(adapter.snapshot().state, 'failed');
-  assert.equal(fake.calls.close, 1);
-});
-
-test('session settings use revisioned CAS and skip unchanged values', async () => {
+test('session settings use revisioned CAS and send only what changed', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
+  const shellExecution = {
+    version: 1 as const,
+    shell: { kind: 'pwsh' as const, executable: 'C:\\Program Files\\PowerShell\\pwsh.exe' },
+  };
   fake.settings.set('s_1', {
     revision: 2,
-    value: { provider: 'anthropic' },
+    value: { provider: 'anthropic', shellExecution },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -10411,7 +7648,7 @@ test('session settings use revisioned CAS and skip unchanged values', async () =
 
   await adapter.updateSessionSettings('s_1', { provider: 'anthropic' });
   assert.equal(fake.calls.settingsUpdates.length, 0);
-  await adapter.updateSessionSettings('s_1', { model: null, thinking: null });
+  await adapter.updateSessionSettings('s_1', { model: null, effort: null });
   assert.equal(
     fake.calls.settingsUpdates.length,
     0,
@@ -10419,32 +7656,28 @@ test('session settings use revisioned CAS and skip unchanged values', async () =
   );
   await adapter.updateSessionSettings('s_1', {
     model: 'claude-next',
-    agentMode: 'ama',
+    shellExecution: structuredClone(shellExecution),
   });
-  assert.deepEqual(fake.calls.settingsUpdates, [
-    {
-      sessionId: 's_1',
-      patch: { model: 'claude-next', agentMode: 'ama' },
-      options: { expectedRevision: 2 },
-    },
-  ]);
+  assert.deepEqual(
+    fake.calls.settingsUpdates,
+    [{ sessionId: 's_1', patch: { model: 'claude-next' }, options: { expectedRevision: 2 } }],
+    'an unchanged shell is not written again',
+  );
 
-  await adapter.updateSessionSettings('s_1', { model: null, thinking: null });
+  await adapter.updateSessionSettings('s_1', { model: null, effort: null });
   assert.deepEqual(fake.calls.settingsUpdates.at(-1), {
     sessionId: 's_1',
-    patch: { model: null, thinking: null },
+    patch: { model: null },
     options: { expectedRevision: 3 },
   });
   assert.equal(fake.settings.get('s_1')?.value.model, undefined);
 });
 
-test('session settings reuse the observed version instead of rereading mutable Session history', async () => {
+test('an unchanged settings patch is answered by the observed settings without a Host read', async () => {
   let rejectPersistedRead = false;
   let persistedReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async (sessionId) => {
       persistedReads += 1;
@@ -10478,104 +7711,91 @@ test('session settings reuse the observed version instead of rereading mutable S
     });
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
   await adapter.ensureObserved('s_observed_settings');
-  const readsAfterObservation = persistedReads;
-  rejectPersistedRead = true;
   const observed = (
     adapter as unknown as {
-      observations: Map<string, { eventQueue: Promise<void> }>;
+      observations: Map<string, { eventQueue: Promise<void>; settingsSync: Promise<void> }>;
     }
   ).observations.get('s_observed_settings');
   assert.ok(observed);
+  // The install-time copy of the Host's settings fails here; Space keeps its own.
+  await observed.settingsSync.catch(() => undefined);
+  const readsAfterObservation = persistedReads;
+  const settingsReadsAfterObservation = settingsReads;
+  rejectPersistedRead = true;
   observed.eventQueue = new Promise<void>(() => undefined);
   await adapter.updateSessionSettings('s_observed_settings', {
     provider: 'anthropic',
     shellExecution: structuredClone(shellExecution),
   });
 
-  assert.equal(settingsReads, 0);
+  assert.equal(settingsReads, settingsReadsAfterObservation);
   assert.equal(persistedReads, readsAfterObservation);
   assert.deepEqual(fake.calls.settingsUpdates, []);
   await adapter.close();
 });
 
-test('a queued settings event advances the no-op boundary before its handler settles', async () => {
+test('the latest view settings decide which settings patch changes nothing', async () => {
   const fake = createFakeRuntime();
-  fake.sessions.add('s_queued_settings');
-  const autoModeSettings = {
-    autoModeClassifierModel: 'anthropic:classifier',
-  };
-  fake.settings.set('s_queued_settings', {
+  const sessionId = 's_view_settings';
+  fake.sessions.add(sessionId);
+  const autoModeSettings = { autoModeClassifierModel: 'anthropic:classifier' };
+  fake.settings.set(sessionId, {
     revision: 7,
     value: { provider: 'anthropic', ...autoModeSettings },
   });
+  let publish: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[1] | undefined;
+  const observeView = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observeView = async (id, listener, ...rest) => {
+    publish = listener;
+    return observeView(id, listener, ...rest);
+  };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
-  await adapter.ensureObserved('s_queued_settings');
-  const observed = (
-    adapter as unknown as {
-      observations: Map<string, { eventQueue: Promise<void> }>;
-    }
-  ).observations.get('s_queued_settings');
-  assert.ok(observed);
-  observed.eventQueue = new Promise<void>(() => undefined);
-  fake.settings.set('s_queued_settings', {
-    revision: 8,
-    value: { provider: 'openai', ...autoModeSettings },
+  await adapter.ensureObserved(sessionId);
+  await adapter.updateSessionSettings(sessionId, { provider: 'anthropic' });
+  assert.deepEqual(fake.calls.settingsUpdates, []);
+  fake.settings.set(sessionId, { revision: 8, value: { provider: 'openai', ...autoModeSettings } });
+  publish!({
+    session: { id: sessionId, title: '' },
+    queue: [],
+    items: [],
+    interactions: [],
+    runs: [],
+    settings: { provider: 'openai', ...autoModeSettings },
   });
-  fake.emit({
-    id: 'event_queued_settings_updated',
-    seq: 1,
-    time: '2026-08-05T10:00:00.000Z',
-    type: 'session.settings.updated',
-    sessionId: 's_queued_settings',
-    runId: 's_queued_settings',
-    payload: {
-      sessionId: 's_queued_settings',
-      revision: 8,
-      settings: { provider: 'openai', ...autoModeSettings },
-      patch: { provider: 'openai' },
-    },
-  });
-
-  await adapter.updateSessionSettings('s_queued_settings', { provider: 'anthropic' });
+  await adapter.updateSessionSettings(sessionId, { provider: 'anthropic' });
 
   assert.deepEqual(fake.calls.settingsUpdates, [
-    {
-      sessionId: 's_queued_settings',
-      patch: { provider: 'anthropic' },
-      options: { expectedRevision: 8 },
-    },
+    { sessionId, patch: { provider: 'anthropic' }, options: { expectedRevision: 8 } },
   ]);
-  assert.equal(fake.settings.get('s_queued_settings')?.value.provider, 'anthropic');
+  assert.equal(fake.settings.get(sessionId)?.value.provider, 'anthropic');
   await adapter.close();
 });
 
-test('a stale snapshot settings task cannot overwrite a newer Runtime revision', async (t) => {
-  class NoopRuntimeStore extends SessionRuntimeStore {
+test('Space copies each v2 settings revision of a Session once, in order', async (t) => {
+  let writes = 0;
+  class CountingRuntimeStore extends SessionRuntimeStore {
     override async set(): Promise<boolean> {
+      writes += 1;
       return true;
     }
   }
 
-  const sessionId = 's_stale_snapshot_settings';
+  const sessionId = 's_v2_settings_copy';
   await kodaxHost.disposeAll();
-  setSessionRuntimeStoreForTesting(new NoopRuntimeStore(path.resolve('C:\\unused')));
+  setSessionRuntimeStoreForTesting(new CountingRuntimeStore(path.resolve('C:\\unused')));
   t.after(async () => {
     setSessionRuntimeStoreForTesting(null);
     await kodaxHost.disposeAll();
@@ -10587,52 +7807,40 @@ test('a stale snapshot settings task cannot overwrite a newer Runtime revision',
     permissionMode: 'auto',
   });
 
-  const fake = createFakeRuntime('rt_stale_snapshot_settings');
+  const fake = createFakeRuntime('rt_v2_settings_copy');
   fake.sessions.add(sessionId);
-  fake.settings.set(sessionId, {
-    revision: 1,
-    value: { provider: 'anthropic', reasoningMode: 'balanced' },
-  });
+  fake.settings.set(sessionId, { revision: 1, value: { provider: 'anthropic', effort: 'low' } });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
+  try {
+    await adapter.ensureObserved(sessionId);
+    const internals = adapter as unknown as {
+      observations: Map<string, { settingsSync: Promise<void> }>;
+      syncSpaceSessionSettings(state: { settingsSync: Promise<void> }): void;
+    };
+    const state = internals.observations.get(sessionId);
+    assert.ok(state);
+    await state.settingsSync;
+    assert.equal(kodaxHost.get(sessionId)?.provider, 'anthropic');
+    const writesAtRevision1 = writes;
 
-  await adapter.ensureObserved(sessionId);
-  const settingsSync = adapter as unknown as {
-    recordObservedSettings(
-      targetSessionId: string,
-      runtime: typeof fake.runtime,
-      settings: { revision: number; value: RuntimeSessionSettings },
-    ): void;
-    syncSpaceSessionSettings(
-      runtime: typeof fake.runtime,
-      targetSessionId: string,
-      revision: number,
-      settings: RuntimeSessionSettings,
-    ): Promise<void>;
-  };
-  settingsSync.recordObservedSettings(sessionId, fake.runtime, {
-    revision: 2,
-    value: { provider: 'openai', reasoningMode: 'deep' },
-  });
-  await settingsSync.syncSpaceSessionSettings(fake.runtime, sessionId, 2, {
-    provider: 'openai',
-    reasoningMode: 'deep',
-  });
-  assert.equal(kodaxHost.get(sessionId)?.provider, 'openai');
+    fake.settings.set(sessionId, {
+      revision: 2,
+      value: { provider: 'openai', effort: 'high', permissionMode: 'plan' },
+    });
+    internals.syncSpaceSessionSettings(state);
+    internals.syncSpaceSessionSettings(state);
+    await state.settingsSync;
 
-  await settingsSync.syncSpaceSessionSettings(fake.runtime, sessionId, 1, {
-    provider: 'anthropic',
-    reasoningMode: 'balanced',
-  });
-
-  assert.equal(kodaxHost.get(sessionId)?.provider, 'openai');
-  assert.equal(kodaxHost.get(sessionId)?.reasoningMode, 'max');
-  await adapter.close();
+    assert.equal(kodaxHost.get(sessionId)?.provider, 'openai');
+    assert.equal(kodaxHost.get(sessionId)?.permissionMode, 'plan');
+    assert.equal(writes, writesAtRevision1 + 1, 'revision 2 is copied once');
+  } finally {
+    await adapter.close();
+  }
 });
 
 test('concurrent session settings updates serialize their revisioned CAS writes', async () => {
@@ -10640,7 +7848,6 @@ test('concurrent session settings updates serialize their revisioned CAS writes'
   fake.sessions.add('s_1');
   fake.settings.set('s_1', { revision: 2, value: {} });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -10648,7 +7855,7 @@ test('concurrent session settings updates serialize their revisioned CAS writes'
 
   await Promise.all([
     adapter.updateSessionSettings('s_1', { permissionMode: 'auto' }),
-    adapter.updateSessionSettings('s_1', { agentMode: 'sa' }),
+    adapter.updateSessionSettings('s_1', { model: 'claude-next' }),
   ]);
 
   assert.deepEqual(
@@ -10657,14 +7864,13 @@ test('concurrent session settings updates serialize their revisioned CAS writes'
   );
   assert.deepEqual(fake.settings.get('s_1'), {
     revision: 4,
-    value: { permissionMode: 'auto', agentMode: 'sa' },
+    value: { permissionMode: 'auto', model: 'claude-next' },
   });
 });
 
-test('session settings admit a missing Coder session before its first send', async () => {
+test('session settings reach a Coder draft before its first send', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -10675,32 +7881,23 @@ test('session settings admit a missing Coder session before its first send', asy
   const patch = {
     provider: 'openai',
     model: 'gpt-5.4',
-    thinking: null,
-    reasoningMode: 'auto' as const,
+    effort: 'auto',
     permissionMode: 'accept-edits' as const,
-    executionCwd: path.resolve('C:\\project'),
-    agentMode: 'ama' as const,
   };
 
-  await adapter.updateSessionSettings('s_new', patch, {
-    sessionId: 's_new',
-    projectRoot: path.resolve('C:\\project'),
+  const projectRoot = path.resolve('C:\\project');
+  const sessionId = await adapter.createSession({ projectRoot, surface: 'code', ephemeral: false });
+  await adapter.updateSessionSettings(sessionId, patch, {
+    sessionId,
+    projectRoot,
     surface: 'code',
     ephemeral: false,
   });
 
-  assert.deepEqual(fake.calls.created, [
-    {
-      sessionId: 's_new',
-      projectPath: path.resolve('C:\\project'),
-      gitRoot: path.resolve('C:\\project'),
-      surface: 'space-desktop',
-      tag: 'code',
-    },
-  ]);
+  assert.equal(fake.calls.created.length, 1);
   assert.deepEqual(fake.calls.settingsUpdates, [
     {
-      sessionId: 's_new',
+      sessionId,
       patch: {
         ...patch,
         autoModeClassifierModel: 'fast-provider:classifier',
@@ -10721,7 +7918,6 @@ test('Auto LLM defaults fill missing settings without overwriting daemon session
     },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -10757,16 +7953,11 @@ test('Auto LLM default reconciliation retries CAS and preserves a concurrent cli
           autoModeClassifierModel: 'other-client:classifier',
         },
       });
-      const error = new Error(
-        `Session settings revision ${options.expectedRevision} is stale; current revision is 1`,
-      ) as Error & { code: string };
-      error.code = 'revision_conflict';
-      throw error;
+      throw hostError('conflict', 'revision_mismatch');
     }
     return update(sessionId, patch, options);
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -10795,12 +7986,35 @@ test('manual Runtime compaction binds and revokes an operation-scoped credential
   const fake = createFakeRuntime();
   fake.sessions.add('s_compact');
   let credentialReads = 0;
+  const operationId = 'host-selected-compaction';
+  const answers: Array<string | undefined> = [];
+  fake.runtime.sessions.compact = async (input) => {
+    fake.calls.compacted.push(input);
+    const leaseId = input.credential?.leaseId ?? '';
+    const ask = (fields: Readonly<Record<string, unknown>>) =>
+      v2Broker({
+        requestId: 'credential_request_1',
+        leaseId,
+        provider: 'anthropic',
+        sessionId: 's_compact',
+        target: { kind: 'operation', operationId, operation: 'session.compact' },
+        purpose: 'compaction',
+        ...fields,
+      });
+    answers.push(
+      await ask({}),
+      await ask({ sessionId: 's_other' }),
+      await ask({ purpose: 'utility' }),
+      await ask({
+        target: { kind: 'operation', operationId: 'other', operation: 'session.compact' },
+      }),
+    );
+    return { compacted: true, tokensBefore: 200, tokensAfter: 80, messages: [] };
+  };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     credentialResolver: async (provider) => {
       credentialReads += 1;
       return provider === 'anthropic' ? 'compact-secret-from-keychain' : undefined;
@@ -10813,42 +8027,20 @@ test('manual Runtime compaction binds and revokes an operation-scoped credential
   });
 
   assert.equal(result.compacted, true);
-  assert.deepEqual(fake.calls.scopedCredentialRegistrations, [{ providers: ['anthropic'] }]);
+  const lease = lastV2Lease('credential');
+  assert.match(lease.id, /^space-compaction-/);
+  assert.deepEqual(lease.providers, ['anthropic']);
   const compactInput = fake.calls.compacted[0] as {
     credential?: { leaseId: string; mode: string; providers: readonly string[] };
-    operation?: { operationId?: string };
   };
   assert.deepEqual(compactInput.credential, {
-    leaseId: 'scoped_credential_1',
+    leaseId: lease.id,
     mode: 'scoped',
     providers: ['anthropic'],
   });
-  assert.equal(compactInput.operation, undefined, 'Host selects the operation identity');
-  assert.equal(credentialReads, 0, 'no-op Runtime setup must not preload a keychain secret');
-
-  const broker = fake.calls.scopedCredentialBrokers[0];
-  assert.ok(broker);
-  const operationId = 'host-selected-compaction';
-  const validRequest = {
-    requestId: 'credential_request_1',
-    leaseId: 'scoped_credential_1',
-    provider: 'anthropic',
-    sessionId: 's_compact',
-    target: { kind: 'operation' as const, operationId, operation: 'session.compact' as const },
-    purpose: 'compaction' as const,
-  };
-  assert.equal(await broker(validRequest), 'compact-secret-from-keychain');
-  assert.equal(credentialReads, 1);
-  assert.equal(await broker({ ...validRequest, sessionId: 's_other' }), undefined);
-  assert.equal(await broker({ ...validRequest, purpose: 'utility' }), undefined);
-  assert.equal(
-    await broker({
-      ...validRequest,
-      target: { ...validRequest.target, operationId: 'space-compact-other' },
-    }),
-    undefined,
-  );
-  assert.deepEqual(fake.calls.credentialRevokes, ['scoped_credential_1']);
+  assert.deepEqual(answers, ['compact-secret-from-keychain', undefined, undefined, undefined]);
+  assert.equal(credentialReads, 1, 'only the one valid request read the key');
+  assert.equal(v2Revoked.at(-1), lease.id);
   await adapter.close();
 });
 
@@ -10859,11 +8051,9 @@ test('failed manual Runtime compaction revokes its operation-scoped credential l
     throw new Error('compaction failed');
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     credentialResolver: async () => 'compact-secret-from-keychain',
   });
 
@@ -10872,7 +8062,59 @@ test('failed manual Runtime compaction revokes its operation-scoped credential l
     /compaction failed/,
   );
 
-  assert.deepEqual(fake.calls.credentialRevokes, ['scoped_credential_1']);
+  assert.equal(v2Revoked.at(-1), lastV2Lease('credential').id);
+  await adapter.close();
+});
+
+test('Coder commands and reviews run on the v2 Host under the Session leases', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_1');
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    credentialResolver: async (provider) => `${provider}-secret-from-keychain`,
+  });
+  v2Commands.length = 0;
+  const project = 'C:\\repo';
+
+  const done = await adapter.executeProductCommand({
+    sessionId: 's_1',
+    projectRoot: project,
+    name: 'init',
+    args: ['--force'],
+    inputId: 'space-command-1',
+  });
+  const review = await adapter.executeProductCommand({
+    sessionId: 's_1',
+    projectRoot: project,
+    name: 'review',
+    args: ['--staged'],
+    inputId: 'space-review-1',
+  });
+
+  assert.deepEqual(done, { kind: 'completed', success: true, message: 'Done.' });
+  assert.deepEqual(review, { kind: 'started', runId: 'run_review' });
+  const leases = {
+    credential: lastV2Lease('credential').id,
+    hostTools: lastV2Lease('host_tool').id,
+  };
+  assert.deepEqual(v2Commands, [
+    {
+      method: 'command.execute',
+      params: {
+        requestId: 'space-command-1',
+        sessionId: 's_1',
+        args: ['--force'],
+        leases,
+        name: 'init',
+      },
+    },
+    {
+      method: 'review.start',
+      params: { requestId: 'space-review-1', sessionId: 's_1', args: ['--staged'], leases },
+    },
+  ]);
   await adapter.close();
 });
 
@@ -10880,11 +8122,9 @@ test('Space-started runs receive scoped credential and host-tool leases', async 
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     credentialResolver: async (provider) => `${provider}-secret-from-keychain`,
     credentialProvidersResolver: async () => ['anthropic', 'openai'],
   });
@@ -10896,23 +8136,22 @@ test('Space-started runs receive scoped credential and host-tool leases', async 
   });
   assert.deepEqual(fake.calls.loaded, []);
   const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
+  const credential = lastV2Lease('credential');
+  const tools = lastV2Lease('host_tool');
+  assert.match(credential.id, /^space-credential-/);
   assert.deepEqual(started.authorization?.credential, {
-    leaseId: 'scoped_credential_1',
+    leaseId: credential.id,
     mode: 'scoped',
     providers: ['anthropic', 'openai'],
   });
-  assert.deepEqual(started.authorization?.hostTools, { leaseId: 'tools_1' });
+  assert.deepEqual(started.authorization?.hostTools, { leaseId: tools.id });
   assert.match(started.inputId ?? '', /^space-input-/);
-  const registration = fake.calls.hostToolRegistrations[0] as {
-    descriptors: readonly { name: string }[];
-  };
-  assert.ok(registration.descriptors.some((item) => item.name === 'create_artifact'));
-  assert.ok(registration.descriptors.some((item) => item.name === 'create_office_artifact'));
-  const broker = fake.calls.scopedCredentialBrokers[0];
-  assert.ok(broker);
+  assert.ok(tools.tools?.some((item) => item.name === 'create_artifact'));
+  assert.ok(tools.tools?.some((item) => item.name === 'create_office_artifact'));
+  const broker = v2Broker;
   const validRequest = {
     requestId: 'request_1',
-    leaseId: 'scoped_credential_1',
+    leaseId: credential.id,
     provider: 'anthropic',
     sessionId: 's_1',
     target: {
@@ -10974,231 +8213,299 @@ test('Space-started runs receive scoped credential and host-tool leases', async 
     phase: 'completed',
   });
   await handle.result;
-  assert.deepEqual(
-    fake.calls.credentialRevokes,
-    [],
+  assert.equal(
+    v2Revoked.includes(credential.id),
+    false,
     'shared Session grant remains for accepted queued inputs',
   );
   await adapter.close();
 });
 
-function testRuntimeDaemonDisconnectError(reconnectable = true): Error & {
-  readonly code: 'protocol_closed';
-  readonly connectionId: string;
-  readonly reconnectable: boolean;
-} {
-  return Object.assign(new Error('Runtime daemon transport closed.'), {
-    name: 'RuntimeDaemonDisconnectError',
-    code: 'protocol_closed' as const,
-    connectionId: 'connection_test',
-    reconnectable,
+/** The working Run of the live frame the Session view last committed. */
+function projectedRunId(adapter: object, sessionId: string): string | undefined {
+  return (
+    adapter as {
+      observations?: Map<string, { frame?: { live: { activeRun?: { runId: string } } } }>;
+    }
+  ).observations?.get(sessionId)?.frame?.live.activeRun?.runId;
+}
+
+/** Tells every v2 client double that it reached a Host. */
+function connectV2Clients(hostId: string) {
+  for (const listener of v2ConnectionListeners)
+    listener({ state: 'connected', handshake: { host: { id: hostId } } } as Parameters<
+      typeof listener
+    >[0]);
+}
+
+function runWaitAdapter(fake: ReturnType<typeof createFakeRuntime>) {
+  return new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    credentialResolver: async () => 'test-credential',
   });
 }
 
-test('an admitted Run resumes by the same runId after reconnect without replaying start', async () => {
-  const first = createFakeRuntime('rt_run_recovery_first');
-  const replacement = createFakeRuntime('rt_run_recovery_second');
-  const sessionId = 's_run_recovery';
-  first.sessions.add(sessionId);
-  replacement.sessions.add(sessionId);
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : replacement.runtime),
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
+test('a Run wait the Host ends at its limit is asked again until the Run has an outcome', async () => {
+  const fake = createFakeRuntime('rt_run_wait');
+  const sessionId = 's_run_wait';
+  fake.sessions.add(sessionId);
+  const waits: Array<Readonly<Record<string, unknown>>> = [];
+  answerHost(fake.runtime, {
+    'run.wait': (params) => {
+      waits.push(params);
+      if (waits.length === 1) throw hostError('timeout', 'run_in_progress');
+      return {
+        run: {
+          id: params.runId,
+          sessionId,
+          phase: 'failed',
+          provider: 'anthropic',
+          outcome: {
+            status: 'failed',
+            effects: 'none',
+            code: 'provider_error',
+            message: 'Provider rejected this request.',
+          },
+        },
+      };
+    },
   });
+  const adapter = runWaitAdapter(fake);
+  try {
+    const handle = await adapter.startManagedRun({
+      sessionId,
+      prompt: 'wait for this run',
+      options: { provider: 'anthropic' },
+    });
+    const result = await handle.result;
+    assert.equal(result.phase, 'failed');
+    assert.equal(result.error?.message, 'Provider rejected this request.');
+    assert.deepEqual(waits, [
+      { runId: handle.runId, timeoutMs: 60_000 },
+      { runId: handle.runId, timeoutMs: 60_000 },
+    ]);
+    assert.equal(fake.calls.started.length, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a Run wait cut by the exit pause resumes when Space stays open', async () => {
+  const fake = createFakeRuntime('rt_run_wait_pause');
+  const sessionId = 's_run_wait_pause';
+  fake.sessions.add(sessionId);
+  let cutFirstWait: ((error: Error) => void) | undefined;
+  let waits = 0;
+  answerHost(fake.runtime, {
+    'run.wait': (params) => {
+      waits += 1;
+      if (waits === 1)
+        return new Promise((_resolve, reject) => {
+          cutFirstWait = reject;
+        });
+      return {
+        run: {
+          id: params.runId,
+          sessionId,
+          phase: 'completed',
+          provider: 'anthropic',
+          outcome: { status: 'completed', effects: 'known', code: 'completed' },
+        },
+      };
+    },
+  });
+  const adapter = runWaitAdapter(fake);
+  try {
+    const handle = await adapter.startManagedRun({
+      sessionId,
+      prompt: 'keep waiting through an exit that is cancelled',
+      options: { provider: 'anthropic' },
+    });
+    let settled = false;
+    void handle.result.finally(() => {
+      settled = true;
+    });
+    await waitForTest(() => waits === 1);
+    const resume = adapter.pauseStartupForCompleteExit();
+    cutFirstWait?.(hostError('unavailable', 'client_closed'));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    assert.equal(settled, false, 'the paused wait does not fail the Run');
+    assert.equal(waits, 1, 'no v2 link is opened while Space is exiting');
+    resume();
+    assert.equal((await handle.result).phase, 'completed');
+    assert.equal(waits, 2);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a Run wait that fails for another reason fails the Run handle', async () => {
+  const fake = createFakeRuntime('rt_run_wait_failure');
+  const sessionId = 's_run_wait_failure';
+  fake.sessions.add(sessionId);
+  let waits = 0;
+  answerHost(fake.runtime, {
+    'run.wait': () => {
+      waits += 1;
+      throw hostError('not_found', 'run_not_found');
+    },
+  });
+  const adapter = runWaitAdapter(fake);
+  try {
+    const handle = await adapter.startManagedRun({
+      sessionId,
+      prompt: 'lose this run',
+      options: { provider: 'anthropic' },
+    });
+    await assert.rejects(handle.result, /not_found/);
+    assert.equal(waits, 1);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a Coder Run a replaced Host left recovering continues there with its leases and no new input', async () => {
+  const fake = createFakeRuntime('rt_run_before');
+  const sessionId = 's_run_replaced';
+  fake.sessions.add(sessionId);
+  const recovered: Array<Readonly<Record<string, unknown>>> = [];
+  let waits = 0;
+  answerHost(fake.runtime, {
+    'run.wait': (params) => {
+      waits += 1;
+      // The first wait is still held when the client reaches the replacement Host.
+      if (waits === 1) return new Promise(() => undefined);
+      return {
+        run: {
+          id: params.runId,
+          sessionId,
+          phase: 'completed',
+          provider: 'anthropic',
+          outcome: { status: 'completed', effects: 'known', code: 'completed' },
+        },
+      };
+    },
+    'run.get': (params) => ({
+      run: { id: params.runId, sessionId, phase: 'recovering', provider: 'anthropic' },
+    }),
+    'run.recover': (params) => {
+      recovered.push(params);
+      return {
+        run: { id: params.runId, sessionId, phase: 'running', provider: 'anthropic' },
+      };
+    },
+  });
+  const adapter = runWaitAdapter(fake);
+  try {
+    const handle = await adapter.startManagedRun({
+      sessionId,
+      prompt: 'continue the original work',
+      options: { provider: 'anthropic' },
+    });
+    await waitForTest(() => waits === 1);
+    Object.assign(fake.runtime.identity, { runtimeId: 'rt_run_after' });
+    connectV2Clients('rt_run_after');
+    assert.equal((await handle.result).phase, 'completed');
+    assert.equal(recovered.length, 1);
+    const [recover] = recovered as Array<{
+      requestId: string;
+      runId: string;
+      leases: { credential?: string; hostTools?: string };
+    }>;
+    assert.equal(recover?.runId, handle.runId);
+    assert.match(recover?.requestId ?? '', /^[A-Za-z0-9_-]{1,128}$/);
+    assert.ok(recover?.leases.credential);
+    assert.ok(recover?.leases.hostTools);
+    assert.equal(fake.calls.started.length, 1, 'recovery must not resubmit the prompt');
+    assert.equal(waits, 2);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('a Partner Run a replaced Host left recovering continues there with the Partner tools', async () => {
+  const fake = createFakeRuntime('rt_partner_before');
+  Object.assign(fake.runtime.capabilities!, {
+    sessionAdmission: { version: 1, surfaces: ['space-desktop', 'partner'] },
+  });
+  const recovered: Array<{ runId: string; leases: { credential?: string; hostTools?: string } }> =
+    [];
+  let waits = 0;
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+    credentialResolver: async () => 'test-key',
+    credentialProvidersResolver: async () => ['anthropic'],
+  });
+  try {
+    const sessionId = await adapter.createSession({
+      projectRoot: 'C:\\repo',
+      surface: 'partner',
+      ephemeral: false,
+    });
+    answerHost(fake.runtime, {
+      'run.wait': (params) => {
+        waits += 1;
+        if (waits === 1) return new Promise(() => undefined);
+        return {
+          run: {
+            id: params.runId,
+            sessionId,
+            phase: 'completed',
+            provider: 'anthropic',
+            outcome: { status: 'completed', effects: 'known', code: 'completed' },
+          },
+        };
+      },
+      'run.get': (params) => ({
+        run: { id: params.runId, sessionId, phase: 'recovering', provider: 'anthropic' },
+      }),
+      'run.recover': (params) => {
+        recovered.push(params as (typeof recovered)[number]);
+        return { run: { id: params.runId, sessionId, phase: 'running', provider: 'anthropic' } };
+      },
+    });
+    const handle = await adapter.startManagedRun({ sessionId, prompt: 'research' });
+    await waitForTest(() => waits === 1);
+    Object.assign(fake.runtime.identity, { runtimeId: 'rt_partner_after' });
+    connectV2Clients('rt_partner_after');
+    assert.equal((await handle.result).phase, 'completed');
+    assert.equal(recovered.length, 1);
+    assert.equal(recovered[0]?.runId, handle.runId);
+    assert.match(recovered[0]?.leases.hostTools ?? '', /^partner-host-tools-/);
+    assert.ok(recovered[0]?.leases.credential);
+    assert.equal(fake.calls.started.length, 1, 'recovery must not resubmit the prompt');
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('closing the adapter settles a Run still waiting for its outcome', async () => {
+  const fake = createFakeRuntime('rt_run_wait_close');
+  const sessionId = 's_run_wait_close';
+  fake.sessions.add(sessionId);
+  const adapter = runWaitAdapter(fake);
   const handle = await adapter.startManagedRun({
     sessionId,
-    prompt: 'recover this exact run',
+    prompt: 'close while waiting for this run',
     options: { provider: 'anthropic' },
   });
-  replacement.runtime.runs.get = async (runId) => {
-    replacement.calls.runGets.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'interrupted',
-      startedAt: '2026-08-21T00:00:00.000Z',
-      endedAt: '2026-08-21T00:00:01.000Z',
-      provider: 'anthropic',
-      terminal: {
-        revision: 1,
-        kind: 'interrupted',
-        code: 'daemon_crashed',
-        effectOutcome: 'unknown',
-      },
-    };
-  };
-  replacement.runtime.runs.await = async (runId) => {
-    replacement.calls.runAwaits.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'interrupted',
-      terminal: {
-        revision: 1,
-        kind: 'interrupted',
-        code: 'daemon_crashed',
-        effectOutcome: 'unknown',
-      },
-    };
-  };
-
-  first.disconnect(true);
-  first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-
-  await assert.doesNotReject(handle.result);
-  assert.deepEqual(await handle.result, {
-    runId: handle.runId,
-    sessionId,
-    phase: 'interrupted',
-    terminal: {
-      revision: 1,
-      kind: 'interrupted',
-      code: 'daemon_crashed',
-      effectOutcome: 'unknown',
-    },
-  });
-  assert.equal(first.calls.started.length, 1);
-  assert.deepEqual(replacement.calls.started, []);
-  assert.deepEqual(replacement.calls.runGets, [handle.runId]);
-  assert.deepEqual(replacement.calls.runAwaits, [handle.runId]);
+  const settled = assert.rejects(handle.result, /closed while waiting for a Run/i);
+  await waitForTest(() => fake.calls.runAwaits.length === 1);
   await adapter.close();
+  await settled;
 });
-
-test('a finished Run whose result frame was too large settles from its status instead of awaiting again', async () => {
-  // The daemon keeps the oversized result in memory; awaiting it again kills every reconnect.
-  const first = createFakeRuntime('rt_oversize_result_first');
-  const replacement = createFakeRuntime('rt_oversize_result_second');
-  const sessionId = 's_oversize_result';
-  first.sessions.add(sessionId);
-  replacement.sessions.add(sessionId);
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => (factoryCalls++ === 0 ? first.runtime : replacement.runtime),
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({ sessionId, prompt: 'build the deck' });
-  const terminal = {
-    revision: 1,
-    kind: 'completed',
-    code: 'completed',
-    effectOutcome: 'known',
-  } as const;
-  replacement.runtime.runs.get = async (runId) => ({
-    runId,
-    sessionId,
-    phase: 'completed',
-    startedAt: '2026-11-28T12:00:00.000Z',
-    endedAt: '2026-11-28T12:33:06.000Z',
-    provider: 'anthropic',
-    terminal,
-  });
-  replacement.runtime.runs.await = async (runId) => {
-    replacement.calls.runAwaits.push(runId);
-    throw oversizeFrameError();
-  };
-  try {
-    first.disconnect(true);
-    first.pending.get(handle.runId)?.reject(oversizeFrameError());
-    assert.deepEqual(await handle.result, {
-      runId: handle.runId,
-      sessionId,
-      phase: 'completed',
-      terminal,
-    });
-    assert.deepEqual(replacement.calls.runAwaits, []);
-  } finally {
-    await adapter.close();
-  }
-});
-
-test('a Run result rejected as too large settles from its status on the same connection', async () => {
-  // SDK rc.6 fails only the oversized response; the connection stays up, so nothing reconnects.
-  const fake = createFakeRuntime('rt_response_too_large');
-  const sessionId = 's_response_too_large';
-  fake.sessions.add(sessionId);
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => {
-      factoryCalls += 1;
-      return fake.runtime;
-    },
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({ sessionId, prompt: 'build the deck' });
-  const terminal = {
-    revision: 1,
-    kind: 'completed',
-    code: 'completed',
-    effectOutcome: 'known',
-  } as const;
-  fake.runtime.runs.get = async (runId) => {
-    fake.calls.runGets.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'completed',
-      startedAt: '2026-11-29T12:00:00.000Z',
-      endedAt: '2026-11-29T12:33:06.000Z',
-      provider: 'anthropic',
-      terminal,
-    };
-  };
-  try {
-    fake.pending.get(handle.runId)?.reject(responseTooLargeError());
-    assert.deepEqual(await handle.result, {
-      runId: handle.runId,
-      sessionId,
-      phase: 'completed',
-      terminal,
-    });
-    assert.deepEqual(fake.calls.runGets, [handle.runId]);
-    assert.deepEqual(fake.calls.runAwaits, [handle.runId], 'the first await is not repeated');
-    assert.equal(factoryCalls, 1);
-  } finally {
-    await adapter.close();
-  }
-});
-
-function responseTooLargeError(): Error {
-  return Object.assign(new Error('Runtime daemon response exceeds the 8388608-byte limit.'), {
-    name: 'RuntimeDaemonTransportError',
-    code: 'response_too_large' as const,
-    data: { method: 'run.await', bytes: 12_843_108, limit: 8_388_608, fields: [] },
-  });
-}
-
-function oversizeFrameError(): Error {
-  return Object.assign(new Error('Runtime daemon frame exceeds the 8388608-byte limit.'), {
-    name: 'RuntimeDaemonDisconnectError',
-    code: 'invalid_frame' as const,
-    connectionId: 'connection_test',
-    reconnectable: true,
-  });
-}
 
 test('non-mock Runtime runs resolve credentials lazily and fail closed in the broker', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_missing_credential');
   let credentialReads = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     credentialResolver: async () => {
       credentialReads += 1;
       return undefined;
@@ -11211,14 +8518,11 @@ test('non-mock Runtime runs resolve credentials lazily and fail closed in the br
     options: { provider: 'anthropic' },
   });
   assert.equal(credentialReads, 0);
-  assert.equal(fake.calls.scopedCredentialRegistrations.length, 1);
   assert.equal(fake.calls.started.length, 1);
-  const broker = fake.calls.scopedCredentialBrokers[0];
-  assert.ok(broker);
   assert.equal(
-    await broker({
+    await v2Broker({
       requestId: 'request_missing',
-      leaseId: 'scoped_credential_1',
+      leaseId: lastV2Lease('credential').id,
       provider: 'anthropic',
       sessionId: 's_missing_credential',
       target: {
@@ -11243,11 +8547,9 @@ test('true external env credentials are still bound exactly for a shared Runtime
   const fake = createFakeRuntime();
   fake.sessions.add('s_external_credential');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     credentialResolver: async () => 'external-credential',
   });
 
@@ -11257,19 +8559,17 @@ test('true external env credentials are still bound exactly for a shared Runtime
     options: { provider: 'anthropic' },
   });
 
-  assert.equal(fake.calls.scopedCredentialRegistrations.length, 1);
+  const leaseId = lastV2Lease('credential').id;
   const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
   assert.deepEqual(started.authorization?.credential, {
-    leaseId: 'scoped_credential_1',
+    leaseId,
     mode: 'scoped',
     providers: ['anthropic'],
   });
-  const broker = fake.calls.scopedCredentialBrokers[0];
-  assert.ok(broker);
   assert.equal(
-    await broker({
+    await v2Broker({
       requestId: 'request_1',
-      leaseId: 'scoped_credential_1',
+      leaseId,
       provider: 'anthropic',
       sessionId: 's_external_credential',
       target: {
@@ -11283,559 +8583,6 @@ test('true external env credentials are still bound exactly for a shared Runtime
   await adapter.close();
 });
 
-test('Run recovery ignores unrelated retryable business failures while transport stays connected', async () => {
-  const fake = createFakeRuntime('rt_run_business_failure');
-  const sessionId = 's_1';
-  fake.sessions.add(sessionId);
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'surface the provider failure',
-    options: { provider: 'anthropic' },
-  });
-  fake.runtime.runs.await = async (runId) => {
-    fake.calls.runAwaits.push(runId);
-    return { runId, sessionId, phase: 'completed' };
-  };
-
-  fake.pending
-    .get(handle.runId)
-    ?.reject(
-      Object.assign(new Error('Provider retry remains a Run failure.'), { reconnectable: true }),
-    );
-
-  await assert.rejects(handle.result, /Provider retry remains a Run failure/);
-  assert.deepEqual(fake.calls.runGets, []);
-  assert.deepEqual(
-    fake.calls.runAwaits,
-    [handle.runId],
-    'only the initial accepted Run is awaited',
-  );
-  await adapter.close();
-});
-
-test('Run recovery preserves a typed non-reconnectable disconnect failure', async () => {
-  const fake = createFakeRuntime('rt_run_non_reconnectable_disconnect');
-  const sessionId = 's_1';
-  fake.sessions.add(sessionId);
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'do not reconnect this run',
-    options: { provider: 'anthropic' },
-  });
-
-  fake.disconnect(false);
-  fake.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError(false));
-
-  await assert.rejects(handle.result, /Runtime daemon transport closed/);
-  assert.deepEqual(fake.calls.runGets, []);
-  assert.deepEqual(
-    fake.calls.runAwaits,
-    [handle.runId],
-    'only the initial accepted Run is awaited',
-  );
-  await adapter.close();
-});
-
-test('Run recovery ignores a business failure that races with a disconnected Runtime', async () => {
-  const fake = createFakeRuntime('rt_run_business_failure_disconnected');
-  const sessionId = 's_1';
-  fake.sessions.add(sessionId);
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'preserve the business failure',
-    options: { provider: 'anthropic' },
-  });
-  fake.runtime.runs.await = async (runId) => {
-    fake.calls.runAwaits.push(runId);
-    return { runId, sessionId, phase: 'completed' };
-  };
-
-  fake.disconnect(true);
-  fake.pending.get(handle.runId)?.reject(new Error('Provider rejected this request.'));
-
-  await assert.rejects(handle.result, /Provider rejected this request/);
-  assert.deepEqual(fake.calls.runGets, []);
-  assert.deepEqual(
-    fake.calls.runAwaits,
-    [handle.runId],
-    'only the initial accepted Run is awaited',
-  );
-  await adapter.close();
-});
-
-test('a replacement Host resumes the exact checkpointed Run with Main authorization', async () => {
-  const first = createFakeRuntime('rt_checkpoint_before');
-  const replacement = createFakeRuntime('rt_checkpoint_after');
-  const sessionId = 's_checkpoint_resume';
-  first.sessions.add(sessionId);
-  replacement.sessions.add(sessionId);
-  const runtimes = [first.runtime, replacement.runtime];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => runtimes.shift() ?? replacement.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'continue the original work',
-    options: { provider: 'anthropic' },
-  });
-  const recovered: Parameters<KodaXDaemonRuntime['runs']['recover']>[0][] = [];
-  replacement.runtime.runs.get = async (runId) => ({
-    runId,
-    sessionId,
-    phase: 'recovering',
-    startedAt: '2026-10-28T00:00:00Z',
-    provider: 'anthropic',
-    contextRecovery: {
-      waitingSince: '2026-10-28T00:00:01Z',
-      checkpoint: { version: 1, sessionId, activeEntryId: null, messagesDigest: 'a'.repeat(64) },
-    },
-  });
-  replacement.runtime.runs.recover = async (input) => {
-    recovered.push(input);
-    return { runId: handle.runId, sessionId, result: replacement.runtime.runs.await(handle.runId) };
-  };
-  replacement.runtime.runs.await = async (runId) => ({ runId, sessionId, phase: 'completed' });
-  try {
-    first.disconnect(true);
-    first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-    assert.equal((await handle.result).phase, 'completed');
-    assert.equal(recovered.length, 1);
-    assert.equal(recovered[0]?.runId, handle.runId);
-    assert.ok(recovered[0]?.authorization?.credential);
-    assert.ok(recovered[0]?.authorization?.hostTools);
-    assert.equal(first.calls.started.length, 1);
-    assert.deepEqual(replacement.calls.started, [], 'recovery must not resubmit the prompt');
-  } finally {
-    await adapter.close();
-  }
-});
-
-for (const disconnectAt of ['capacity wait', 'recovery acknowledgement'] as const) {
-  test(`a recovered Run keeps waiting across a same-Host reconnect at ${disconnectAt}`, async () => {
-    const first = createFakeRuntime('rt_checkpoint_original');
-    const replacement = createFakeRuntime('rt_checkpoint_owner');
-    const reconnected = createFakeRuntime('rt_checkpoint_owner');
-    const sessionId = 's_checkpoint_capacity_reconnect';
-    first.sessions.add(sessionId);
-    replacement.sessions.add(sessionId);
-    reconnected.sessions.add(sessionId);
-    const runtimes = [first.runtime, replacement.runtime, reconnected.runtime];
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      profileRoot: path.resolve('C:\\isolated-profile'),
-      runtimeFactory: async () => runtimes.shift() ?? reconnected.runtime,
-      identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
-    });
-    const handle = await adapter.startManagedRun({ sessionId, prompt: 'keep the original Run' });
-    let recoveries = 0;
-    let waits = 0;
-    replacement.runtime.runs.get = async (runId) => ({
-      runId,
-      sessionId,
-      phase: 'recovering',
-      startedAt: '2026-10-28T00:00:00Z',
-      provider: 'anthropic',
-      contextRecovery: {
-        waitingSince: '2026-10-28T00:00:01Z',
-        checkpoint: { version: 1, sessionId, activeEntryId: null, messagesDigest: 'b'.repeat(64) },
-      },
-    });
-    const completed = { runId: handle.runId, sessionId, phase: 'completed' as const };
-    replacement.runtime.runs.recover = async () => {
-      recoveries += 1;
-      if (recoveries > 1) throw new Error('The live Host already owns this Run.');
-      if (disconnectAt === 'recovery acknowledgement') replacement.disconnect(true);
-      return { runId: handle.runId, sessionId, result: Promise.resolve(completed) };
-    };
-    replacement.runtime.runs.await = async () => {
-      waits += 1;
-      if (waits === 1 && disconnectAt === 'capacity wait') {
-        replacement.disconnect(true);
-        throw testRuntimeDaemonDisconnectError();
-      }
-      return completed;
-    };
-    reconnected.runtime.runs.get = replacement.runtime.runs.get;
-    reconnected.runtime.runs.recover = replacement.runtime.runs.recover;
-    reconnected.runtime.runs.await = replacement.runtime.runs.await;
-    try {
-      first.disconnect(true);
-      first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-      assert.equal((await handle.result).phase, 'completed');
-      assert.equal(recoveries, 1);
-      assert.equal(waits, disconnectAt === 'capacity wait' ? 2 : 1);
-      assert.deepEqual(replacement.calls.started, []);
-      assert.deepEqual(reconnected.calls.started, []);
-    } finally {
-      await adapter.close();
-    }
-  });
-}
-
-test('Run recovery survives another reconnect while querying the admitted runId', async () => {
-  const first = createFakeRuntime('rt_run_recovery_first');
-  const second = createFakeRuntime('rt_run_recovery_second');
-  const third = createFakeRuntime('rt_run_recovery_third');
-  const sessionId = 's_run_recovery';
-  first.sessions.add(sessionId);
-  second.sessions.add(sessionId);
-  third.sessions.add(sessionId);
-  const runtimes = [first.runtime, second.runtime, third.runtime];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => runtimes.shift() ?? third.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'recover this run across two disconnects',
-    options: { provider: 'anthropic' },
-  });
-  second.runtime.runs.get = async (runId) => {
-    second.calls.runGets.push(runId);
-    second.disconnect(true);
-    throw testRuntimeDaemonDisconnectError();
-  };
-  third.runtime.runs.get = async (runId) => {
-    third.calls.runGets.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'interrupted',
-      startedAt: '2026-08-21T00:00:00.000Z',
-      endedAt: '2026-08-21T00:00:01.000Z',
-      provider: 'anthropic',
-      terminal: {
-        revision: 1,
-        kind: 'interrupted',
-        code: 'daemon_crashed',
-        effectOutcome: 'unknown',
-      },
-    };
-  };
-  third.runtime.runs.await = async (runId) => {
-    third.calls.runAwaits.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'interrupted',
-      terminal: {
-        revision: 1,
-        kind: 'interrupted',
-        code: 'daemon_crashed',
-        effectOutcome: 'unknown',
-      },
-    };
-  };
-
-  first.disconnect(true);
-  first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-
-  await assert.doesNotReject(handle.result);
-  assert.equal(first.calls.started.length, 1);
-  assert.deepEqual(second.calls.started, []);
-  assert.deepEqual(third.calls.started, []);
-  assert.deepEqual(second.calls.runGets, [handle.runId]);
-  assert.deepEqual(third.calls.runGets, [handle.runId]);
-  assert.deepEqual(third.calls.runAwaits, [handle.runId]);
-  await adapter.close();
-});
-
-test('Run recovery retries when attachment changes after runs.get returns', async () => {
-  const first = createFakeRuntime('rt_run_recovery_guard_first');
-  const second = createFakeRuntime('rt_run_recovery_guard_second');
-  const third = createFakeRuntime('rt_run_recovery_guard_third');
-  const sessionId = 's_run_recovery_guard';
-  first.sessions.add(sessionId);
-  second.sessions.add(sessionId);
-  third.sessions.add(sessionId);
-  const runtimes = [first.runtime, second.runtime, third.runtime];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => runtimes.shift() ?? third.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'recover the exact run after a post-read attachment swap',
-    options: { provider: 'anthropic' },
-  });
-  second.runtime.runs.get = async (runId) => {
-    second.calls.runGets.push(runId);
-    second.disconnect(true);
-    return {
-      runId,
-      sessionId,
-      phase: 'running',
-      startedAt: '2026-08-21T00:00:00.000Z',
-      provider: 'anthropic',
-    };
-  };
-  third.runtime.runs.get = async (runId) => {
-    third.calls.runGets.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'interrupted',
-      startedAt: '2026-08-21T00:00:00.000Z',
-      endedAt: '2026-08-21T00:00:01.000Z',
-      provider: 'anthropic',
-      terminal: {
-        revision: 1,
-        kind: 'interrupted',
-        code: 'daemon_crashed',
-        effectOutcome: 'unknown',
-      },
-    };
-  };
-  third.runtime.runs.await = async (runId) => {
-    third.calls.runAwaits.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'interrupted',
-      terminal: {
-        revision: 1,
-        kind: 'interrupted',
-        code: 'daemon_crashed',
-        effectOutcome: 'unknown',
-      },
-    };
-  };
-
-  first.disconnect(true);
-  first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-
-  await assert.doesNotReject(handle.result);
-  assert.equal(first.calls.started.length, 1);
-  assert.deepEqual(second.calls.started, []);
-  assert.deepEqual(third.calls.started, []);
-  assert.deepEqual(second.calls.runGets, [handle.runId]);
-  assert.deepEqual(second.calls.runAwaits, []);
-  assert.deepEqual(third.calls.runGets, [handle.runId]);
-  assert.deepEqual(third.calls.runAwaits, [handle.runId]);
-  await adapter.close();
-});
-
-test('Run recovery waits through a reconnectable Runtime initialization failure', async () => {
-  const first = createFakeRuntime('rt_run_recovery_first');
-  const recovered = createFakeRuntime('rt_run_recovery_recovered');
-  const sessionId = 's_run_recovery';
-  first.sessions.add(sessionId);
-  recovered.sessions.add(sessionId);
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => {
-      factoryCalls += 1;
-      if (factoryCalls === 1) return first.runtime;
-      if (factoryCalls === 2) {
-        throw testRuntimeDaemonDisconnectError();
-      }
-      return recovered.runtime;
-    },
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'recover after a failed replacement attachment',
-    options: { provider: 'anthropic' },
-  });
-  recovered.runtime.runs.get = async (runId) => {
-    recovered.calls.runGets.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'interrupted',
-      startedAt: '2026-08-21T00:00:00.000Z',
-      endedAt: '2026-08-21T00:00:01.000Z',
-      provider: 'anthropic',
-      terminal: {
-        revision: 1,
-        kind: 'interrupted',
-        code: 'daemon_crashed',
-        effectOutcome: 'unknown',
-      },
-    };
-  };
-  recovered.runtime.runs.await = async (runId) => {
-    recovered.calls.runAwaits.push(runId);
-    return {
-      runId,
-      sessionId,
-      phase: 'interrupted',
-      terminal: {
-        revision: 1,
-        kind: 'interrupted',
-        code: 'daemon_crashed',
-        effectOutcome: 'unknown',
-      },
-    };
-  };
-
-  first.disconnect(true);
-  first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-
-  await assert.doesNotReject(handle.result);
-  assert.equal(factoryCalls, 3);
-  assert.equal(first.calls.started.length, 1);
-  assert.deepEqual(recovered.calls.started, []);
-  assert.deepEqual(recovered.calls.runGets, [handle.runId]);
-  assert.deepEqual(recovered.calls.runAwaits, [handle.runId]);
-  await adapter.close();
-});
-
-test('Run recovery waits through a transient daemon health failure', async () => {
-  const first = createFakeRuntime('rt_run_recovery_first');
-  const recovered = createFakeRuntime('rt_run_recovery_recovered');
-  const sessionId = 's_1';
-  first.sessions.add(sessionId);
-  recovered.sessions.add(sessionId);
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => {
-      factoryCalls += 1;
-      if (factoryCalls === 1) return first.runtime;
-      if (factoryCalls === 2) {
-        throw new Error('Runtime daemon is unhealthy; refusing to start a competing owner.');
-      }
-      return recovered.runtime;
-    },
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  recovered.runtime.runs.await = async (runId) => {
-    recovered.calls.runAwaits.push(runId);
-    return { runId, sessionId, phase: 'interrupted' };
-  };
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'recover after a transient health failure',
-    options: { provider: 'anthropic' },
-  });
-
-  first.disconnect(true);
-  first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-
-  assert.equal((await handle.result).runId, handle.runId);
-  assert.equal(factoryCalls, 3);
-  assert.deepEqual(recovered.calls.started, []);
-  assert.deepEqual(recovered.calls.runGets, [handle.runId]);
-  assert.deepEqual(recovered.calls.runAwaits, [handle.runId]);
-  await adapter.close();
-});
-
-test('Run recovery surfaces a permanent error from a scheduled replacement', async () => {
-  const first = createFakeRuntime('rt_run_recovery_first');
-  const sessionId = 's_run_recovery';
-  first.sessions.add(sessionId);
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => {
-      factoryCalls += 1;
-      if (factoryCalls === 1) return first.runtime;
-      if (factoryCalls === 2) {
-        throw testRuntimeDaemonDisconnectError();
-      }
-      throw new Error('replacement Runtime is incompatible');
-    },
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'surface a permanent replacement failure',
-    options: { provider: 'anthropic' },
-  });
-  const settled = assert.rejects(handle.result, /replacement Runtime is incompatible/);
-
-  first.disconnect(true);
-  first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-
-  await settled;
-  assert.equal(factoryCalls, 3);
-  await adapter.close();
-});
-
-test('closing the adapter immediately settles a Run waiting for reconnect', async () => {
-  const first = createFakeRuntime('rt_run_recovery_first');
-  const sessionId = 's_run_recovery';
-  first.sessions.add(sessionId);
-  let factoryCalls = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => {
-      factoryCalls += 1;
-      if (factoryCalls === 1) return first.runtime;
-      throw testRuntimeDaemonDisconnectError();
-    },
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    credentialResolver: async () => 'test-credential',
-  });
-  const handle = await adapter.startManagedRun({
-    sessionId,
-    prompt: 'close while recovering this run',
-    options: { provider: 'anthropic' },
-  });
-  const settled = assert.rejects(handle.result, /closed during Run recovery/i);
-
-  first.disconnect(true);
-  first.pending.get(handle.runId)?.reject(testRuntimeDaemonDisconnectError());
-  await waitForTest(() => factoryCalls === 2);
-
-  await adapter.close();
-  await settled;
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(factoryCalls, 2);
-});
-
 test('failed after-turn submission retains its captured authorization when the acceptance acknowledgement is lost', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
@@ -11843,11 +8590,9 @@ test('failed after-turn submission retains its captured authorization when the a
     throw new Error('transport failed');
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     credentialResolver: async () => 'secret-from-keychain',
   });
 
@@ -11875,44 +8620,18 @@ test('failed after-turn submission retains its captured authorization when the a
 test('after-turn submission uses the provider from the SDK effective Session settings', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_observed_provider');
-  let runReads = 0;
-  fake.runtime.runs.get = async (runId) => {
-    runReads += 1;
-    return {
-      runId,
-      sessionId: 's_observed_provider',
-      phase: 'running',
-      startedAt: '2026-08-05T10:00:00.000Z',
-      provider: 'openai',
-    };
-  };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     credentialResolver: async () => 'secret-from-keychain',
   });
 
   await adapter.initialize();
   await adapter.ensureObserved('s_observed_provider');
   await adapter.updateSessionSettings('s_observed_provider', { provider: 'openai' });
-  fake.emit({
-    id: 'event_observed_provider',
-    seq: 1,
-    time: '2026-08-05T10:00:00.000Z',
-    type: 'run.started',
-    sessionId: 's_observed_provider',
-    runId: 'run_observed_provider',
-    payload: {
-      runId: 'run_observed_provider',
-      sessionId: 's_observed_provider',
-      phase: 'running',
-      provider: 'anthropic',
-      mode: 'managed_task',
-      startedAt: '2026-08-05T10:00:00.000Z',
-    },
+  fake.publishView('s_observed_provider', {
+    runs: [{ runId: 'run_observed_provider', phase: 'running', provider: 'anthropic' }],
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -11923,8 +8642,7 @@ test('after-turn submission uses the provider from the SDK effective Session set
     input: [{ type: 'text', text: 'continue after the turn' }],
   });
 
-  assert.equal(runReads, 0);
-  assert.deepEqual(fake.calls.scopedCredentialRegistrations, [{ providers: ['openai'] }]);
+  assert.deepEqual(lastV2Lease('credential').providers, ['openai']);
   const submitted = fake.calls.submitted[0] as Parameters<
     KodaXDaemonRuntime['runs']['acceptInput']
   >[0];
@@ -11939,8 +8657,6 @@ test('interrupt submission reuses the active run bindings and returns the factua
   let persistedReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async (sessionId) => {
       persistedReads += 1;
@@ -11955,11 +8671,9 @@ test('interrupt submission reuses the active run bindings and returns the factua
   fake.sessions.add('s_1');
 
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     credentialResolver: async () => 'secret-from-keychain',
   });
 
@@ -12009,22 +8723,14 @@ test('interrupt submission reuses the active run bindings and returns the factua
   assert.equal(submitted.targetRunId, active.runId);
   assert.equal(submitted.delivery, 'steer');
   assert.equal(submitted.text, 'steer now');
-  assert.deepEqual(submitted.authorization, originalAuthorization);
-  assert.equal(
-    fake.calls.scopedCredentialRegistrations.length,
-    1,
-    'steer reuses the original grant',
-  );
-  assert.deepEqual(fake.calls.credentialRevokes, []);
+  assert.deepEqual(submitted.authorization, originalAuthorization, 'steer reuses the grant');
   await adapter.close();
 });
 
-test('cold steer without original Main authority rejects without crossing persisted history', async () => {
+test('a cold steer borrows the Session leases without crossing persisted history', async () => {
   let persistedReads = 0;
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async () => {
       persistedReads += 1;
@@ -12044,60 +8750,43 @@ test('cold steer without original Main authority rejects without crossing persis
         runId,
         sessionId,
         phase: 'running' as const,
-        provider: 'mock',
+        provider: 'anthropic',
         mode: 'managed_task' as const,
         startedAt: '2026-08-05T12:00:00.000Z',
       },
     ],
   });
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId,
-            sessionId,
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T12:00:00.000Z',
-          },
-        ],
-      },
-    };
-  };
+  fake.publishView(sessionId, {
+    runs: [{ runId: runId, phase: 'running', provider: 'anthropic' }],
+  });
   fake.runtime.runs.get = async () => ({
     runId,
     sessionId,
     phase: 'running',
     startedAt: '2026-10-11T00:00:00Z',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
-  await assert.rejects(
-    adapter.submitInput({
-      sessionId,
-      afterRunId: runId,
-      delivery: 'interrupt',
-      input: [{ type: 'text', text: 'steer now' }],
-    }),
-    /original Main authorization.*unavailable/,
-  );
+  await adapter.submitInput({
+    sessionId,
+    afterRunId: runId,
+    delivery: 'interrupt',
+    input: [{ type: 'text', text: 'steer now' }],
+  });
 
   assert.equal(persistedReads, 0);
-  assert.equal(fake.calls.submitted.length, 0);
+  const submitted = fake.calls.submitted[0] as Parameters<
+    KodaXDaemonRuntime['runs']['acceptInput']
+  >[0];
+  assert.equal(submitted.delivery, 'steer');
+  assert.equal(submitted.targetRunId, runId);
+  assert.equal(submitted.authorization?.credential?.leaseId, lastV2Lease('credential').id);
   await adapter.close();
 });
 
@@ -12106,11 +8795,9 @@ test('managed-task verification delegates interrupt admission to KodaX Runtime',
   fake.sessions.add('s_1');
 
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.initialize();
@@ -12120,23 +8807,10 @@ test('managed-task verification delegates interrupt admission to KodaX Runtime',
     fake.calls.submitted.push(input);
     throw Object.assign(new Error('Steer window is closed for this Run.'), { code: 'conflict' });
   };
-  fake.emit({
-    id: 'event_verifying',
-    seq: 1,
-    time: '2026-07-24T08:44:30.324Z',
-    type: 'run.progress',
-    sessionId: 's_1',
-    runId: active.runId,
-    payload: {
-      kind: 'managed_task_status',
-      status: {
-        agentMode: 'ama',
-        harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
-        currentRound: 1,
-        maxRounds: 1,
-        upgradeCeiling: 'H2_PLAN_EXECUTE_EVAL',
-        phase: 'verifying',
-      },
+  fake.publishView('s_1', {
+    activity: {
+      runId: active.runId,
+      managedTask: { phase: 'verifying', round: 1, maximumRounds: 1 },
     },
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
@@ -12159,11 +8833,9 @@ test('interrupt submission rejects replacement bindings before reaching Runtime'
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await assert.rejects(
@@ -12181,1794 +8853,16 @@ test('interrupt submission rejects replacement bindings before reaching Runtime'
   await adapter.close();
 });
 
-test('daemon delivered interrupt batch becomes ordered queue-addressable session events', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent(
-    {
-      id: 'event_interrupt_turn_started',
-      seq: 1,
-      time: '2026-07-21T00:00:00.000Z',
-      type: 'turn.started',
-      sessionId: 's_1',
-      runId: 'run_active',
-      turnId: 'turn_active',
-      payload: {
-        sessionId: 's_1',
-        seq: 1,
-        turnId: 'turn_active',
-        deliveryKind: 'initial',
-        contextKind: 'root',
-      },
-    },
-    'rt_test',
-  );
-  bridgeRuntimeEvent(
-    {
-      id: 'event_interrupt_batch',
-      seq: 2,
-      time: '2026-07-21T00:00:00.000Z',
-      type: 'run.input.delivered',
-      sessionId: 's_1',
-      runId: 'run_active',
-      turnId: 'turn_active',
-      payload: {
-        inputs: [
-          {
-            inputId: 'input-1',
-            entryId: 'entry-interrupt-1',
-            afterRunId: 'run_active',
-            input: [{ type: 'text', text: 'first interrupt\n\nattachment overlay' }],
-            queuedAt: '2026-07-21T00:00:00.000Z',
-            deliveredAt: '2026-07-21T00:00:01.000Z',
-          },
-          {
-            inputId: 'input-2',
-            entryId: 'entry-interrupt-2',
-            afterRunId: 'run_active',
-            input: [{ type: 'text', text: 'second interrupt' }],
-            queuedAt: '2026-07-21T00:00:00.000Z',
-            deliveredAt: '2026-07-21T00:00:01.000Z',
-          },
-        ],
-      },
-    },
-    'rt_test',
-  );
-  bridgeRuntimeEvent(
-    {
-      id: 'event_interrupt_progress_mirror',
-      seq: 3,
-      time: '2026-07-21T00:00:01.000Z',
-      type: 'run.progress',
-      sessionId: 's_1',
-      runId: 'run_active',
-      payload: {
-        kind: 'mid_turn_user_messages',
-        contents: ['first interrupt\n\nattachment overlay', 'second interrupt'],
-        meta: { queuedMessageIds: ['msg-1', 'msg-2'] },
-      },
-    },
-    'rt_test',
-  );
-
-  assert.deepEqual(pushed, [
-    {
-      runtimeEvent: {
-        runtimeId: 'rt_test',
-        runId: 'run_active',
-        seq: 1,
-      },
-      kind: 'session_start',
-      sessionId: 's_1',
-      provider: 'unknown',
-      turnId: 'turn_active',
-    },
-    {
-      runtimeEvent: {
-        runtimeId: 'rt_test',
-        runId: 'run_active',
-        seq: 2,
-      },
-      kind: 'mid_turn_user_prompt',
-      sessionId: 's_1',
-      queueId: 'input-1',
-      entryId: 'entry-interrupt-1',
-      content: 'first interrupt\n\nattachment overlay',
-      turnId: 'turn_active',
-      turnUserOrdinal: 1,
-      sentAt: Date.parse('2026-07-21T00:00:00.000Z'),
-    },
-    {
-      runtimeEvent: {
-        runtimeId: 'rt_test',
-        runId: 'run_active',
-        seq: 2,
-      },
-      kind: 'mid_turn_user_prompt',
-      sessionId: 's_1',
-      queueId: 'input-2',
-      entryId: 'entry-interrupt-2',
-      content: 'second interrupt',
-      turnId: 'turn_active',
-      turnUserOrdinal: 2,
-      sentAt: Date.parse('2026-07-21T00:00:00.000Z'),
-    },
-  ]);
-  await adapter.close();
-});
-
-test('a queued Runtime turn defers its user boundary until the delivered input arrives', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent({
-    id: 'event_queued_turn_started',
-    seq: 1,
-    time: '2026-07-29T06:46:27.447Z',
-    type: 'turn.started',
-    sessionId: 's_1',
-    runId: 'run_active',
-    turnId: 'turn_queued',
-    payload: {
-      sessionId: 's_1',
-      seq: 10,
-      turnId: 'turn_queued',
-      deliveryKind: 'queued',
-      contextKind: 'root',
-    },
-  });
-  bridgeRuntimeEvent({
-    id: 'event_queued_turn_input',
-    seq: 2,
-    time: '2026-07-29T06:46:27.453Z',
-    type: 'run.input.delivered',
-    sessionId: 's_1',
-    runId: 'run_active',
-    turnId: 'turn_queued',
-    payload: {
-      inputs: [
-        {
-          inputId: 'input-queued-first',
-          afterRunId: 'run_active',
-          // The daemon input carries the model-only attachment overlay; the transcript does not.
-          input: [
-            {
-              type: 'text',
-              text: `queued turn prompt\n\n${buildAttachmentPathOverlay([
-                { kind: 'file', path: 'D:\\Work\\deck.pptx' },
-              ])}`,
-            },
-          ],
-          queuedAt: '2026-07-29T06:45:00.917Z',
-          deliveredAt: '2026-07-29T06:46:27.453Z',
-        },
-      ],
-    },
-  });
-
-  assert.deepEqual(pushed, [
-    {
-      kind: 'mid_turn_user_prompt',
-      sessionId: 's_1',
-      queueId: 'input-queued-first',
-      content: 'queued turn prompt',
-      turnId: 'turn_queued',
-      turnUserOrdinal: 0,
-      sentAt: Date.parse('2026-07-29T06:46:27.453Z'),
-    },
-  ]);
-  await adapter.close();
-});
-
-test('unproven Runtime delivery kinds do not manufacture a user ordinal', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-  const observeRootTurnStart = (
-    adapter as unknown as {
-      observeRootTurnStart(turnId: string, deliveryKind: unknown): void;
-    }
-  ).observeRootTurnStart.bind(adapter);
-
-  for (const [index, deliveryKind] of ['interrupt', 'resume', 'future-kind'].entries()) {
-    const turnId = `turn_unproven_${index}`;
-    observeRootTurnStart(turnId, deliveryKind);
-    bridgeRuntimeEvent({
-      id: `event_unproven_input_${index}`,
-      seq: 31 + index * 2,
-      time: '2026-07-21T00:02:01.000Z',
-      type: 'run.input.delivered',
-      sessionId: 's_1',
-      runId: 'run_active',
-      turnId,
-      payload: {
-        inputs: [
-          {
-            inputId: `input-unproven-${index}`,
-            afterRunId: 'run_active',
-            input: [{ type: 'text', text: `unproven ${deliveryKind}` }],
-            queuedAt: '2026-07-21T00:02:00.000Z',
-            deliveredAt: '2026-07-21T00:02:01.000Z',
-          },
-        ],
-      },
-    });
-  }
-
-  const delivered = pushed.filter(
-    (event): event is { kind: string; turnUserOrdinal?: number } =>
-      typeof event === 'object' &&
-      event !== null &&
-      (event as { kind?: unknown }).kind === 'mid_turn_user_prompt',
-  );
-  assert.equal(delivered.length, 3);
-  assert.deepEqual(
-    delivered.map((event) => event.turnUserOrdinal),
-    [undefined, undefined, undefined],
-  );
-  await adapter.close();
-});
-
-test('same-adapter reconnect drops stale user ordinals when turn.started is not replayed', async () => {
-  const pushed: unknown[] = [];
-  const first = createFakeRuntime();
-  const second = createFakeRuntime();
-  let connectionAttempt = 0;
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => (connectionAttempt++ === 0 ? first.runtime : second.runtime),
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  await adapter.initialize();
-  bridgeRuntimeEvent({
-    id: 'event_before_disconnect_turn_started',
-    seq: 19,
-    time: '2026-07-21T00:00:58.000Z',
-    type: 'turn.started',
-    sessionId: 's_1',
-    runId: 'run_active',
-    turnId: 'turn_active',
-    payload: {
-      sessionId: 's_1',
-      seq: 19,
-      turnId: 'turn_active',
-      contextKind: 'root',
-      deliveryKind: 'initial',
-    },
-  });
-  first.disconnect(false);
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(adapter.snapshot().state, 'failed');
-  await adapter.initialize();
-
-  pushed.length = 0;
-  bridgeRuntimeEvent({
-    id: 'event_reconnected_interrupt',
-    seq: 20,
-    time: '2026-07-21T00:01:00.000Z',
-    type: 'run.input.delivered',
-    sessionId: 's_1',
-    runId: 'run_active',
-    turnId: 'turn_active',
-    payload: {
-      inputs: [
-        {
-          inputId: 'input-after-reconnect',
-          afterRunId: 'run_active',
-          input: [{ type: 'text', text: 'same text may be new' }],
-          queuedAt: '2026-07-21T00:00:59.000Z',
-          deliveredAt: '2026-07-21T00:01:00.000Z',
-        },
-      ],
-    },
-  });
-
-  assert.deepEqual(pushed, [
-    {
-      kind: 'mid_turn_user_prompt',
-      sessionId: 's_1',
-      queueId: 'input-after-reconnect',
-      content: 'same text may be new',
-      turnId: 'turn_active',
-      sentAt: Date.parse('2026-07-21T00:01:00.000Z'),
-    },
-  ]);
-  await adapter.close();
-});
-
-test('daemon run lifecycle preserves canonical turn identity in renderer events', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent({
-    id: 'event_run_started_identity',
-    seq: 1,
-    time: '2026-07-26T00:00:00.000Z',
-    type: 'run.started',
-    sessionId: 's_1',
-    runId: 'run_identity',
-    payload: {
-      runId: 'run_identity',
-      sessionId: 's_1',
-      phase: 'running',
-      startedAt: '2026-07-26T00:00:00.000Z',
-      provider: 'mock',
-    },
-  });
-  bridgeRuntimeEvent({
-    id: 'event_turn_started_identity',
-    seq: 2,
-    time: '2026-07-26T00:00:00.100Z',
-    type: 'turn.started',
-    sessionId: 's_1',
-    runId: 'run_identity',
-    payload: {
-      sessionId: 's_1',
-      seq: 1,
-      turnId: 'turn_identity',
-      deliveryKind: 'initial',
-      contextKind: 'root',
-    },
-  });
-  bridgeRuntimeEvent({
-    id: 'event_run_completed_identity',
-    seq: 3,
-    time: '2026-07-26T00:00:01.000Z',
-    type: 'run.completed',
-    sessionId: 's_1',
-    runId: 'run_identity',
-    turnId: 'turn_identity',
-    payload: {
-      runId: 'run_identity',
-      sessionId: 's_1',
-      phase: 'completed',
-      startedAt: '2026-07-26T00:00:00.000Z',
-      provider: 'mock',
-    },
-  });
-
-  assert.deepEqual(pushed, [
-    {
-      kind: 'session_start',
-      sessionId: 's_1',
-      provider: 'mock',
-    },
-    {
-      kind: 'session_start',
-      sessionId: 's_1',
-      provider: 'mock',
-      turnId: 'turn_identity',
-    },
-    {
-      kind: 'session_complete',
-      sessionId: 's_1',
-      turnId: 'turn_identity',
-    },
-  ]);
-  await adapter.close();
-});
-
-test('an observation snapshot restores an after-turn marker with its exact admitted Run id', async () => {
+test('Runtime input capability projection follows v2 input.submit method advertisement', () => {
   const fake = createFakeRuntime();
-  fake.sessions.add('s_snapshot_continuation');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_snapshot_continuation',
-            sessionId: 's_snapshot_continuation',
-            phase: 'running' as const,
-            startedAt: '2026-08-04T00:00:00.000Z',
-            provider: 'mock',
-            turnId: 'turn_snapshot_continuation',
-          },
-        ],
-      },
-    };
-  };
-  const pushed: unknown[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  (
-    adapter as unknown as {
-      continuationPrompts: Map<string, { sessionId: string; content: string }>;
-    }
-  ).continuationPrompts.set('run_snapshot_continuation', {
-    sessionId: 's_snapshot_continuation',
-    content: 'snapshot continuation',
-  });
-
-  await adapter.ensureObserved('s_snapshot_continuation');
-
-  assert.deepEqual(pushed, [
-    {
-      kind: 'queued_user_prompt_started',
-      sessionId: 's_snapshot_continuation',
-      queueId: 'run_snapshot_continuation',
-      queueMode: 'after-turn',
-      content: 'snapshot continuation',
-      turnId: 'turn_snapshot_continuation',
-      turnUserOrdinal: 0,
-    },
-  ]);
-  await adapter.close();
-});
-
-test('a terminal fallback restores an after-turn marker with its exact admitted Run id', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_terminal_continuation');
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  await adapter.ensureObserved('s_terminal_continuation');
-  (
-    adapter as unknown as {
-      continuationPrompts: Map<string, { sessionId: string; content: string }>;
-    }
-  ).continuationPrompts.set('run_terminal_continuation', {
-    sessionId: 's_terminal_continuation',
-    content: 'terminal continuation',
-  });
-
-  fake.emit({
-    id: 'event_terminal_continuation',
-    seq: 1,
-    time: '2026-08-04T00:00:01.000Z',
-    type: 'run.completed',
-    sessionId: 's_terminal_continuation',
-    runId: 'run_terminal_continuation',
-    turnId: 'turn_terminal_continuation',
-    payload: {
-      runId: 'run_terminal_continuation',
-      sessionId: 's_terminal_continuation',
-      phase: 'completed',
-      startedAt: '2026-08-04T00:00:00.000Z',
-      provider: 'mock',
-    },
-  });
-  await waitForTest(() =>
-    pushed.some(
-      (payload) =>
-        (payload as { kind?: string; queueId?: string }).kind === 'queued_user_prompt_started' &&
-        (payload as { queueId?: string }).queueId === 'run_terminal_continuation',
-    ),
-  );
-
-  assert.deepEqual(pushed[0], {
-    runtimeEvent: {
-      runtimeId: 'rt_test',
-      runId: 'run_terminal_continuation',
-      seq: 1,
-    },
-    kind: 'queued_user_prompt_started',
-    sessionId: 's_terminal_continuation',
-    queueId: 'run_terminal_continuation',
-    queueMode: 'after-turn',
-    content: 'terminal continuation',
-    turnId: 'turn_terminal_continuation',
-    turnUserOrdinal: 0,
-  });
-  await adapter.close();
-});
-
-test('daemon child turn lifecycle cannot bind the root renderer turn identity', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent({
-    id: 'event_child_turn_started',
-    seq: 1,
-    time: '2026-07-26T00:00:00.100Z',
-    type: 'turn.started',
-    sessionId: 's_1',
-    runId: 'run_identity',
-    payload: {
-      sessionId: 's_1',
-      seq: 1,
-      turnId: 'turn_child',
-      deliveryKind: 'initial',
-      contextKind: 'child',
-      contextId: 's_1/agent/reviewer',
-      agentId: 'reviewer',
-    },
-  });
-
-  assert.deepEqual(pushed, []);
-  await adapter.close();
-});
-
-test('daemon run failure prefers the credential-safe failure detail', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent({
-    id: 'event_run_failed_with_terminal_reason',
-    seq: 1,
-    time: '2026-07-24T02:30:16.281Z',
-    type: 'run.failed',
-    sessionId: 's_1',
-    runId: 'run_blocked_without_sidecar',
-    payload: {
-      runId: 'run_blocked_without_sidecar',
-      sessionId: 's_1',
-      phase: 'failed',
-      startedAt: '2026-07-24T02:26:35.310Z',
-      provider: 'mock',
-      failureDetail: {
-        failureKind: 'auth',
-        stage: 'credential',
-        providerErrorCode: 'authentication_failed',
-        safeMessage: 'Provider authentication failed.',
-        httpStatus: 401,
-        upstreamErrorCode: 'gateway.invalid_api_key-v2',
-        requestId: 'req:custom-shard_2',
-      },
-      terminal: {
-        revision: 1,
-        kind: 'failed',
-        code: 'run_failed',
-        effectOutcome: 'known',
-        failureKind: 'auth',
-        message: 'Choose the target API version.',
-      },
-    },
-  });
-
-  assert.deepEqual(pushed, [
-    {
-      kind: 'session_error',
-      sessionId: 's_1',
-      error: 'Provider authentication failed.',
-      category: 'auth',
-      failureKind: 'auth',
-      failureDetail: {
-        failureKind: 'auth',
-        stage: 'credential',
-        providerErrorCode: 'authentication_failed',
-        safeMessage: 'Provider authentication failed.',
-        httpStatus: 401,
-        upstreamErrorCode: 'gateway.invalid_api_key-v2',
-        requestId: 'req:custom-shard_2',
-      },
-      retriable: false,
-      action: 'open_provider_settings',
-    },
-  ]);
-  await adapter.close();
-});
-
-test('daemon failureDetail omits malformed optional fields and logs only safe issue paths', async () => {
-  const pushed: unknown[] = [];
-  const warnings: unknown[][] = [];
-  const originalWarn = console.warn;
-  console.warn = (...args: unknown[]) => warnings.push(args);
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  try {
-    const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-    bridgeRuntimeEvent({
-      id: 'event_malformed_optional_identifiers',
-      seq: 1,
-      time: '2026-08-28T00:00:00.000Z',
-      type: 'run.failed',
-      sessionId: 's_safe_diagnostic',
-      runId: 'run_safe_diagnostic',
-      payload: {
-        failureDetail: {
-          failureKind: 'provider',
-          stage: 'transport',
-          providerErrorCode: 'provider_error',
-          safeMessage: 'The provider request failed.',
-          httpStatus: 900,
-          upstreamErrorCode: 'secret/upstream value',
-          requestId: 'secret=request value',
-          retryAfterMs: -1,
-          contextTokens: { required: -1, available: 10 },
-        },
-      },
-    } as unknown as TestRuntimeEvent);
-  } finally {
-    console.warn = originalWarn;
-    await adapter.close();
-  }
-
-  const event = pushed[0] as Record<string, unknown>;
-  assert.deepEqual(event.failureDetail, {
-    failureKind: 'provider',
-    stage: 'transport',
-    providerErrorCode: 'provider_error',
-    safeMessage: 'The provider request failed.',
-  });
-  assert.equal(warnings.length, 1);
-  assert.deepEqual(warnings[0], [
-    '[runtime] sanitized malformed failureDetail',
-    {
-      eventType: 'run.failed',
-      runId: 'run_safe_diagnostic',
-      issuePaths: [
-        'httpStatus',
-        'upstreamErrorCode',
-        'requestId',
-        'retryAfterMs',
-        'contextTokens.required',
-      ],
-    },
-  ]);
-  assert.doesNotMatch(JSON.stringify(warnings), /secret\/upstream|secret=request/);
-});
-
-test('daemon failureDetail parse failure keeps the generic fallback and logs no raw values', async () => {
-  const pushed: unknown[] = [];
-  const warnings: unknown[][] = [];
-  const originalWarn = console.warn;
-  console.warn = (...args: unknown[]) => warnings.push(args);
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  try {
-    const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-    bridgeRuntimeEvent({
-      id: 'event_malformed_failure_detail',
-      seq: 1,
-      time: '2026-08-28T00:00:00.000Z',
-      type: 'run.failed',
-      sessionId: 's_safe_diagnostic',
-      runId: 'run_malformed_failure_detail',
-      payload: {
-        failureDetail: {
-          failureKind: 'provider',
-          stage: 'secret invalid stage',
-          providerErrorCode: 'provider_error',
-          safeMessage: 'must-not-cross-diagnostic-boundary',
-        },
-        terminal: { failureKind: 'provider' },
-      },
-    } as unknown as TestRuntimeEvent);
-  } finally {
-    console.warn = originalWarn;
-    await adapter.close();
-  }
-
-  const event = pushed[0] as Record<string, unknown>;
-  assert.equal(event.error, 'Runtime run failed');
-  assert.equal(event.failureDetail, undefined);
-  assert.deepEqual(warnings[0], [
-    '[runtime] sanitized malformed failureDetail',
-    {
-      eventType: 'run.failed',
-      runId: 'run_malformed_failure_detail',
-      issuePaths: ['stage'],
-    },
-  ]);
-  assert.doesNotMatch(JSON.stringify(warnings), /secret invalid stage|must-not-cross/);
-});
-
-test('legacy daemon failure text cannot cross the credential-safe IPC boundary', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent({
-    id: 'event_legacy_provider_failure',
-    seq: 1,
-    time: '2026-08-28T00:00:00.000Z',
-    type: 'run.failed',
-    sessionId: 's_1',
-    runId: 'run_legacy_provider_failure',
-    payload: {
-      runId: 'run_legacy_provider_failure',
-      sessionId: 's_1',
-      phase: 'failed',
-      startedAt: '2026-08-28T00:00:00.000Z',
-      provider: 'custom',
-      error: 'upstream body echoed sk-secret and the user prompt',
-      terminal: {
-        revision: 1,
-        kind: 'failed',
-        code: 'run_failed',
-        effectOutcome: 'known',
-        failureKind: 'provider',
-        message: 'Authorization: Bearer sk-secret',
-      },
-    },
-  });
-
-  assert.equal(pushed.length, 1);
-  const projected = pushed[0] as Record<string, unknown>;
-  assert.equal(projected.error, 'Runtime run failed');
-  assert.equal(projected.failureKind, 'provider');
-  assert.doesNotMatch(JSON.stringify(projected), /sk-secret|user prompt|Authorization/);
-  await adapter.close();
-});
-
-test('daemon failed, cancelled and interrupted terminals preserve structured Runtime diagnostics', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  const cases = [
-    {
-      type: 'run.failed',
-      failureDetail: {
-        failureKind: 'local_execution',
-        stage: 'local_execution',
-        providerErrorCode: 'local_execution_error',
-        safeMessage: 'Local SDK execution failed.',
-        requestId: 'request_local',
-      },
-      expected: { category: 'unknown', retriable: false, action: undefined },
-    },
-    {
-      type: 'run.cancelled',
-      failureDetail: {
-        failureKind: 'cancelled',
-        stage: 'runtime_control',
-        providerErrorCode: 'cancelled',
-        safeMessage: 'Safe run.cancelled diagnostic.',
-        requestId: 'request_0',
-      },
-      expected: { category: 'cancelled', retriable: false, action: undefined },
-    },
-    {
-      type: 'run.interrupted',
-      failureDetail: {
-        failureKind: 'network',
-        stage: 'transport',
-        providerErrorCode: 'tls_error',
-        safeMessage: 'Safe run.interrupted diagnostic.',
-        requestId: 'request_1',
-      },
-      expected: { category: 'network', retriable: true, action: 'check_network' },
-    },
-  ] as const;
-  cases.forEach(({ type, failureDetail }, index) => {
-    bridgeRuntimeEvent({
-      id: `event_structured_${type}`,
-      seq: index + 1,
-      time: '2026-08-28T00:00:00.000Z',
-      type,
-      sessionId: 's_1',
-      runId: `run_${type}`,
-      payload: {
-        runId: `run_${type}`,
-        sessionId: 's_1',
-        phase:
-          type === 'run.failed' ? 'failed' : type === 'run.cancelled' ? 'cancelled' : 'interrupted',
-        startedAt: '2026-08-28T00:00:00.000Z',
-        provider: 'mock',
-        failureDetail,
-      },
-    });
-  });
-
-  assert.deepEqual(
-    pushed.map((value) => {
-      const event = value as Record<string, unknown>;
-      const detail = event.failureDetail as Record<string, unknown>;
-      return {
-        error: event.error,
-        code: detail.providerErrorCode,
-        requestId: detail.requestId,
-        category: event.category,
-        retriable: event.retriable,
-        action: event.action,
-      };
-    }),
-    cases.map(({ failureDetail, expected }) => ({
-      error: failureDetail.safeMessage,
-      code: failureDetail.providerErrorCode,
-      requestId: failureDetail.requestId,
-      ...expected,
-    })),
-  );
-  await adapter.close();
-});
-
-test('daemon failureKind drives credential-safe recovery actions', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-  const cases = [
-    ['rate_limit', 'rate_limit', true, 'retry'],
-    ['network', 'network', true, 'check_network'],
-    ['unknown_provider', 'bad_request', false, 'open_provider_settings'],
-    ['not_found', 'bad_request', false, undefined],
-    ['request', 'bad_request', false, undefined],
-    ['upstream', 'unknown', false, undefined],
-    ['cancelled', 'cancelled', false, undefined],
-    ['provider_aborted', 'unknown', false, undefined],
-    ['invalid_response', 'bad_request', false, 'open_provider_settings'],
-    ['context_capacity', 'bad_request', false, 'change_model'],
-    ['local_execution', 'unknown', false, undefined],
-  ] as const;
-
-  cases.forEach(([failureKind], index) => {
-    bridgeRuntimeEvent({
-      id: `event_failure_kind_${failureKind}`,
-      seq: index + 1,
-      time: '2026-08-22T00:00:00.000Z',
-      type: 'run.failed',
-      sessionId: 's_1',
-      runId: `run_${failureKind}`,
-      payload: {
-        runId: `run_${failureKind}`,
-        sessionId: 's_1',
-        phase: 'failed',
-        startedAt: '2026-08-22T00:00:00.000Z',
-        provider: 'mock',
-        terminal: {
-          revision: 1,
-          kind: 'failed',
-          code: 'run_failed',
-          effectOutcome: 'known',
-          failureKind,
-        },
-      },
-    });
-  });
-
-  assert.deepEqual(
-    pushed.map((event) => {
-      const record = event as Record<string, unknown>;
-      return {
-        failureKind: record.failureKind,
-        category: record.category,
-        retriable: record.retriable,
-        action: record.action,
-      };
-    }),
-    cases.map(([failureKind, category, retriable, action]) => ({
-      failureKind,
-      category,
-      retriable,
-      action,
-    })),
-  );
-  await adapter.close();
-});
-
-test('daemon failureDetail uses stable provider codes for recovery actions', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-  const cases = [
-    ['credential_unavailable', 'credential', 'auth', false, 'open_provider_settings'],
-    ['authentication_failed', 'credential', 'auth', false, 'open_provider_settings'],
-    ['rate_limited', 'transport', 'rate_limit', false, undefined],
-    ['network_error', 'transport', 'network', true, 'check_network'],
-    ['tls_error', 'transport', 'network', true, 'check_network'],
-    ['request_timeout', 'transport', 'network', true, 'check_network'],
-    ['provider_not_registered', 'catalog', 'bad_request', false, 'open_provider_settings'],
-    ['catalog_error', 'catalog', 'bad_request', false, 'open_provider_settings'],
-    ['model_not_found', 'transport', 'model_unavailable', false, 'change_model'],
-    ['endpoint_not_found', 'transport', 'bad_request', false, 'open_provider_settings'],
-    ['resource_not_found', 'transport', 'bad_request', false, undefined],
-    ['request_build_failed', 'request_build', 'bad_request', false, undefined],
-    ['upstream_client_error', 'transport', 'bad_request', false, undefined],
-    ['upstream_server_error', 'transport', 'server_error', true, 'retry'],
-    ['protocol_mismatch', 'response_stream', 'bad_request', false, 'open_provider_settings'],
-    ['response_stream_error', 'response_stream', 'bad_request', false, undefined],
-    ['cancelled', 'runtime_control', 'unknown', false, undefined],
-    ['runtime_settlement_failed', 'runtime_settlement', 'unknown', false, undefined],
-    ['context_capacity_exceeded', 'runtime_control', 'bad_request', false, 'change_model'],
-    ['provider_error', 'transport', 'unknown', false, undefined],
-  ] as const;
-
-  cases.forEach(([providerErrorCode, stage], index) => {
-    bridgeRuntimeEvent({
-      id: `event_failure_code_${providerErrorCode}`,
-      seq: index + 1,
-      time: '2026-08-28T00:00:00.000Z',
-      type: 'run.failed',
-      sessionId: 's_1',
-      runId: `run_${providerErrorCode}`,
-      payload: {
-        runId: `run_${providerErrorCode}`,
-        sessionId: 's_1',
-        phase: 'failed',
-        startedAt: '2026-08-28T00:00:00.000Z',
-        provider: 'mock',
-        failureDetail: {
-          failureKind: 'provider',
-          stage,
-          providerErrorCode,
-          safeMessage: `Safe ${providerErrorCode}.`,
-        },
-        terminal: {
-          revision: 1,
-          kind: 'failed',
-          code: 'run_failed',
-          effectOutcome: 'known',
-        },
-      },
-    });
-  });
-
-  assert.deepEqual(
-    pushed.map((event) => {
-      const record = event as Record<string, unknown>;
-      return {
-        category: record.category,
-        retriable: record.retriable,
-        action: record.action,
-      };
-    }),
-    cases.map(([, , category, retriable, action]) => ({ category, retriable, action })),
-  );
-  await adapter.close();
-});
-
-test('daemon rate-limit failureDetail projects the authoritative retry delay', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-  const endedAt = '1970-01-01T00:50:00.000Z';
-  const failureDetail = {
-    failureKind: 'rate_limit',
-    stage: 'transport',
-    providerErrorCode: 'rate_limited',
-    safeMessage: 'The provider rate limit was reached.',
-    retryAfterMs: 2_500,
-  } as const;
-  const originalNow = Date.now;
-  Date.now = () => 9_000_000;
-  try {
-    bridgeRuntimeEvent({
-      id: 'event_rate_limit_detail',
-      seq: 1,
-      time: '1970-01-01T00:33:20.000Z',
-      type: 'run.failed',
-      sessionId: 's_1',
-      runId: 'run_rate_limit_detail',
-      payload: {
-        runId: 'run_rate_limit_detail',
-        sessionId: 's_1',
-        phase: 'failed',
-        startedAt: '2026-08-28T00:00:00.000Z',
-        endedAt,
-        provider: 'mock',
-        failureDetail,
-        terminal: {
-          revision: 1,
-          kind: 'failed',
-          code: 'run_failed',
-          effectOutcome: 'known',
-        },
-      },
-    });
-  } finally {
-    Date.now = originalNow;
-  }
-
-  const event = pushed[0] as Record<string, unknown>;
-  const projected = projectRuntimeRun({
-    runId: 'run_rate_limit_detail',
-    sessionId: 's_1',
-    phase: 'failed',
-    startedAt: '2026-08-28T00:00:00.000Z',
-    endedAt,
-    provider: 'mock',
-    sessionOrder: 1,
-    failureDetail,
-  } as RuntimeRunStatus);
-  assert.equal(event.retryAvailableAt, 3_002_500);
-  assert.equal(event.retryAvailableAt, projected.retryAvailableAt);
-  assert.equal(event.retriable, true);
-  assert.equal(event.action, 'retry');
-  await adapter.close();
-});
-
-test('daemon rate-limit failureDetail without a retry delay does not offer immediate retry', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent({
-    id: 'event_rate_limit_without_delay',
-    seq: 1,
-    time: '2026-08-28T00:00:00.000Z',
-    type: 'run.failed',
-    sessionId: 's_1',
-    runId: 'run_rate_limit_without_delay',
-    payload: {
-      runId: 'run_rate_limit_without_delay',
-      sessionId: 's_1',
-      phase: 'failed',
-      startedAt: '2026-08-28T00:00:00.000Z',
-      provider: 'mock',
-      failureDetail: {
-        failureKind: 'rate_limit',
-        stage: 'transport',
-        providerErrorCode: 'rate_limited',
-        safeMessage: 'The provider rate limit was reached.',
-      },
-      terminal: {
-        revision: 1,
-        kind: 'failed',
-        code: 'run_failed',
-        effectOutcome: 'known',
-      },
-    },
-  });
-
-  const event = pushed[0] as Record<string, unknown>;
-  assert.equal(event.retriable, false);
-  assert.equal(event.action, undefined);
-  assert.equal(event.retryAvailableAt, undefined);
-  await adapter.close();
-});
-
-test('daemon unknown provider code keeps the default UI path instead of broad-kind actions', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  const futureEvent = {
-    id: 'event_future_provider_code',
-    seq: 1,
-    time: '2026-08-28T00:00:00.000Z',
-    type: 'run.failed',
-    sessionId: 's_1',
-    runId: 'run_future_provider_code',
-    payload: {
-      runId: 'run_future_provider_code',
-      sessionId: 's_1',
-      phase: 'failed',
-      startedAt: '2026-08-28T00:00:00.000Z',
-      provider: 'mock',
-      failureDetail: {
-        failureKind: 'rate_limit',
-        stage: 'transport',
-        providerErrorCode: 'future_rate_limit_policy',
-        safeMessage: 'The provider rejected the request.',
-      },
-      terminal: {
-        revision: 1,
-        kind: 'failed',
-        code: 'run_failed',
-        effectOutcome: 'known',
-      },
-    },
-  } as unknown as TestRuntimeEvent;
-  bridgeRuntimeEvent(futureEvent);
-
-  const event = pushed[0] as Record<string, unknown>;
-  assert.equal(event.category, 'unknown');
-  assert.equal(event.retriable, false);
-  assert.equal(event.action, undefined);
-  await adapter.close();
-});
-
-test('daemon context-capacity failure preserves token facts and never offers blind retry', async () => {
-  const pushed: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent({
-    id: 'event_context_capacity_detail',
-    seq: 1,
-    time: '2026-08-28T00:00:00.000Z',
-    type: 'run.failed',
-    sessionId: 's_1',
-    runId: 'run_context_capacity_detail',
-    payload: {
-      runId: 'run_context_capacity_detail',
-      sessionId: 's_1',
-      phase: 'failed',
-      startedAt: '2026-08-28T00:00:00.000Z',
-      provider: 'mock',
-      failureDetail: {
-        failureKind: 'context_capacity',
-        stage: 'runtime_control',
-        providerErrorCode: 'context_capacity_exceeded',
-        safeMessage: 'The request still exceeds the model context capacity after recovery.',
-        contextTokens: { required: 143_400, available: 131_072 },
-      },
-      terminal: {
-        revision: 1,
-        kind: 'failed',
-        code: 'run_failed',
-        effectOutcome: 'known',
-      },
-    },
-  });
-
-  const event = pushed[0] as Record<string, unknown>;
-  assert.equal(event.error, 'The request still exceeds the model context capacity after recovery.');
-  assert.equal(event.failureKind, 'context_capacity');
-  assert.equal(event.retriable, false);
-  assert.equal(event.retryAvailableAt, undefined);
-  assert.deepEqual((event.failureDetail as { contextTokens?: unknown }).contextTokens, {
-    required: 143_400,
-    available: 131_072,
-  });
-  await adapter.close();
-});
-
-test('daemon bridge preserves Runtime turn identity on live transcript events', async () => {
-  const sessionEvents: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') sessionEvents.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-  const emit = (
-    seq: number,
-    type: import('@kodax-ai/kodax/runtime').RuntimeTypedEvent['type'],
-    payload: unknown,
-  ): void => {
-    bridgeRuntimeEvent({
-      id: `event_${seq}`,
-      seq,
-      time: '2026-08-04T00:00:00.000Z',
-      type,
-      sessionId: 's_turn_identity',
-      runId: 'run_turn_identity',
-      turnId: 'turn_authoritative',
-      payload,
-    } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  };
-
-  emit(1, 'output.segment.started', {
-    responseId: 'response_turn_identity',
-    providerRequestId: 'request_turn_identity',
-    mode: 'append',
-    meta: { contextKind: 'root' },
-  });
-  emit(2, 'thinking.delta', {
-    text: 'reasoning',
-    providerRequestId: 'request_turn_identity',
-    meta: { contextKind: 'root' },
-  });
-  emit(3, 'assistant.delta', {
-    text: 'answer',
-    providerRequestId: 'request_turn_identity',
-    meta: { contextKind: 'root' },
-  });
-  emit(4, 'thinking.finished', {
-    thinking: 'reasoning done',
-    meta: { contextKind: 'root' },
-  });
-  emit(5, 'tool.started', {
-    tool: { id: 'tool_1', name: 'read', input: { path: 'notes.md' } },
-    meta: { contextKind: 'root', toolCallId: 'tool_1' },
-  });
-  emit(6, 'tool.progress', {
-    update: { id: 'tool_1', message: 'reading' },
-    meta: { contextKind: 'root', toolCallId: 'tool_1' },
-  });
-  emit(7, 'tool.progress', {
-    partialJson: '{"path":"notes.md"}',
-    toolName: 'read',
-    meta: { contextKind: 'root', toolCallId: 'tool_1' },
-  });
-  emit(8, 'tool.finished', {
-    result: { id: 'tool_1', name: 'read', content: 'done' },
-    meta: { contextKind: 'root', toolCallId: 'tool_1' },
-  });
-
-  assert.deepEqual(
-    sessionEvents.map((event) => {
-      const row = event as { readonly kind: string; readonly turnId?: string };
-      return [row.kind, row.turnId];
-    }),
-    [
-      ['output_segment_started', 'turn_authoritative'],
-      ['thinking_delta', 'turn_authoritative'],
-      ['text_delta', 'turn_authoritative'],
-      ['thinking_end', 'turn_authoritative'],
-      ['tool_start', 'turn_authoritative'],
-      ['tool_progress', 'turn_authoritative'],
-      ['tool_input_delta', 'turn_authoritative'],
-      ['tool_result', 'turn_authoritative'],
-    ],
-  );
-  await adapter.close();
-});
-
-test('daemon bridge preserves reasoning intent, sent effort and rejection cache provenance', async () => {
-  const sessionEvents: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') sessionEvents.push(payload);
-    },
-  });
-  const bridge = bindTestRuntimeEventBridge(adapter);
-  const resolution = {
-    provider: 'OpenRouter',
-    model: 'reasoner',
-    requestedEffort: 'none',
-    sentEffort: 'minimal',
-    verified: false,
-    fallbacks: [{ effort: 'none', reason: 'cached-rejection' }],
-  } as const;
-  for (const contextKind of ['root', 'child'] as const) {
-    bridge(
-      {
-        id: `reasoning_${contextKind}`,
-        seq: 40,
-        time: '2026-09-17T00:00:00.000Z',
-        type: 'provider.recovery',
-        sessionId: 's_reasoning',
-        runId: 'run_reasoning',
-        turnId: 'turn_reasoning',
-        payload: {
-          kind: 'reasoning_resolved',
-          event: resolution,
-          meta: {
-            contextKind,
-            ...(contextKind === 'child' ? { liveOnly: true, childAgentId: 'child_1' } : {}),
-          },
-        },
-      } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent,
-      'runtime_reasoning',
-    );
-  }
-  assert.deepEqual(sessionEvents, [
-    {
-      runtimeEvent: { runtimeId: 'runtime_reasoning', runId: 'run_reasoning', seq: 40 },
-      turnId: 'turn_reasoning',
-      kind: 'reasoning_resolved',
-      sessionId: 's_reasoning',
-      resolution,
-    },
-  ]);
-  await adapter.close();
-});
-
-for (const recoveryAction of ['stable_boundary_retry', 'text_diagnosis'] as const) {
-  test(`daemon bridge projects root Provider ${recoveryAction} with Runtime provenance`, async () => {
-    const sessionEvents: unknown[] = [];
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      push: (channel, payload) => {
-        if (channel === 'session.event') sessionEvents.push(payload);
-      },
-    });
-    const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-    bridgeRuntimeEvent(
-      {
-        id: 'event_provider_recovery',
-        seq: 41,
-        time: '2026-08-14T00:00:00.000Z',
-        type: 'provider.recovery',
-        sessionId: 's_recovery',
-        runId: 'run_recovery',
-        turnId: 'turn_recovery',
-        payload: {
-          event: {
-            stage: 'mid_stream_text',
-            errorClass: 'connection_failure',
-            attempt: 1,
-            maxAttempts: 4,
-            delayMs: 250,
-            recoveryAction,
-            ladderStep: 2,
-            fallbackUsed: false,
-          },
-          meta: { contextKind: 'root' },
-        },
-      },
-      'runtime_recovery',
-    );
-
-    assert.deepEqual(sessionEvents, [
-      {
-        runtimeEvent: {
-          runtimeId: 'runtime_recovery',
-          runId: 'run_recovery',
-          seq: 41,
-        },
-        turnId: 'turn_recovery',
-        kind: 'provider_recovery',
-        sessionId: 's_recovery',
-        stage: 'mid_stream_text',
-        errorClass: 'connection_failure',
-        attempt: 1,
-        maxAttempts: 4,
-        delayMs: 250,
-        recoveryAction,
-        ladderStep: 2,
-        fallbackUsed: false,
-      },
-    ]);
-    await adapter.close();
-  });
-}
-
-test('daemon bridge rejects malformed and transient child Provider recovery events', async () => {
-  const sessionEvents: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') sessionEvents.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-  const recovery = {
-    stage: 'mid_stream_text',
-    errorClass: 'connection_failure',
-    attempt: 1,
-    maxAttempts: 4,
-    delayMs: 250,
-    recoveryAction: 'stable_boundary_retry',
-    ladderStep: 2,
-    fallbackUsed: false,
-  } as const;
-
-  bridgeRuntimeEvent({
-    id: 'event_malformed_provider_recovery',
-    seq: 42,
-    time: '2026-08-14T00:00:01.000Z',
-    type: 'provider.recovery',
-    sessionId: 's_recovery',
-    runId: 'run_recovery',
-    turnId: 'turn_recovery',
-    payload: {
-      event: { ...recovery, recoveryAction: undefined },
-      meta: { contextKind: 'root' },
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  bridgeRuntimeEvent({
-    id: 'event_child_provider_recovery',
-    seq: 43,
-    time: '2026-08-14T00:00:02.000Z',
-    type: 'provider.recovery',
-    sessionId: 's_recovery',
-    runId: 'run_recovery',
-    turnId: 'turn_recovery',
-    payload: {
-      event: recovery,
-      meta: {
-        contextKind: 'child',
-        contextId: 'child_context_1',
-        parentContextId: 's_recovery',
-        childAgentId: 'child_1',
-        childAgentName: 'Researcher',
-        liveOnly: true,
-        workflowCorrelation: {
-          workflowRunId: 'workflow_1',
-          childAgentId: 'child_1',
-        },
-      },
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-
-  assert.deepEqual(sessionEvents, []);
-  await adapter.close();
-});
-
-test('daemon bridge projects root repo-intelligence traces onto the Repointel chip event', async () => {
-  const sessionEvents: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') sessionEvents.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent(
-    {
-      id: 'event_repo_intel_trace',
-      seq: 44,
-      time: '2026-08-19T00:00:00.000Z',
-      type: 'repo_intelligence.trace',
-      sessionId: 's_repointel',
-      runId: 'run_repointel',
-      turnId: 'turn_repointel',
-      payload: {
-        stage: 'preturn',
-        summary: 'stage=preturn | mode=full/full/ok | cache_hit=yes',
-        capability: {
-          mode: 'full',
-          engine: 'full',
-          level: 'enhanced',
-          status: 'ok',
-          warnings: [],
-        },
-        trace: {
-          mode: 'full',
-          engine: 'full',
-          triggeredAt: '2026-08-19T00:00:00.000Z',
-          source: 'full',
-          cacheHit: true,
-        },
-      },
-    },
-    'rt-repo',
-  );
-
-  assert.deepEqual(sessionEvents, [
-    {
-      kind: 'repointel_trace',
-      runtimeEvent: { runtimeId: 'rt-repo', runId: 'run_repointel', seq: 44 },
-      sessionId: 's_repointel',
-      event: {
-        kind: 'preturn',
-        mode: 'full',
-        engine: 'full',
-        status: 'ok',
-        cacheHit: true,
-      },
-    },
-  ]);
-  await adapter.close();
-});
-
-test('daemon bridge drops transient child repo-intelligence traces', async () => {
-  const sessionEvents: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') sessionEvents.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-  bridgeRuntimeEvent({
-    id: 'event_child_repo_intel_trace',
-    seq: 45,
-    time: '2026-08-19T00:00:01.000Z',
-    type: 'repo_intelligence.trace',
-    sessionId: 's_repointel',
-    runId: 'run_repointel',
-    turnId: 'turn_repointel',
-    payload: {
-      stage: 'module',
-      summary: 'stage=module',
-      capability: {
-        mode: 'full',
-        engine: 'full',
-        level: 'enhanced',
-        status: 'ok',
-        warnings: [],
-      },
-      meta: {
-        contextKind: 'child',
-        contextId: 'child_context_1',
-        parentContextId: 's_repointel',
-        childAgentId: 'child_1',
-        childAgentName: 'Researcher',
-        liveOnly: true,
-        workflowCorrelation: {
-          workflowRunId: 'workflow_1',
-          childAgentId: 'child_1',
-        },
-      },
-    },
-  } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-
-  assert.deepEqual(sessionEvents, []);
-  await adapter.close();
-});
-
-test('daemon bridge routes child activity without inserting it into the primary transcript', async () => {
-  const sessionEvents: unknown[] = [];
-  const workflowActivities: unknown[] = [];
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    push: (channel, payload) => {
-      if (channel === 'session.event') sessionEvents.push(payload);
-      if (channel === 'workflow.activity') workflowActivities.push(payload);
-    },
-  });
-  const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-  const childMeta = {
-    contextKind: 'child',
-    contextId: 'child_context_1',
-    parentContextId: 's_1',
-    childAgentId: 'child_1',
-    childAgentName: 'Researcher',
-    liveOnly: true,
-    workflowCorrelation: { workflowRunId: 'workflow_1', childAgentId: 'child_1' },
-  } as const;
-
-  const emit = (
-    seq: number,
-    type: import('@kodax-ai/kodax/runtime').RuntimeTypedEvent['type'],
-    payload: unknown,
-  ) => {
-    bridgeRuntimeEvent({
-      id: `event_${seq}`,
-      seq,
-      time: '2026-07-22T00:00:00.000Z',
-      type,
-      sessionId: 's_1',
-      runId: 'run_1',
-      payload,
-    } as import('@kodax-ai/kodax/runtime').RuntimeTypedEvent);
-  };
-
-  emit(1, 'assistant.delta', { text: 'child answer must stay out', meta: childMeta });
-  emit(2, 'thinking.delta', { text: 'child reasoning must stay out', meta: childMeta });
-  emit(3, 'thinking.finished', { thinking: 'child reasoning done', meta: childMeta });
-  emit(4, 'tool.started', {
-    tool: { id: 'child_tool', name: 'read', input: { path: 'notes.md' } },
-    meta: { ...childMeta, toolCallId: 'child_tool' },
-  });
-  emit(5, 'tool.progress', {
-    update: { id: 'child_tool', message: 'reading' },
-    meta: { ...childMeta, toolCallId: 'child_tool' },
-  });
-  emit(6, 'tool.finished', {
-    result: { id: 'child_tool', name: 'read', content: 'done' },
-    meta: { ...childMeta, toolCallId: 'child_tool' },
-  });
-  emit(7, 'todo.updated', {
-    items: [{ id: 'child_todo', subject: 'Child work', status: 'completed' }],
-    meta: childMeta,
-  });
-  emit(8, 'child_activity.finished', { meta: childMeta });
-
-  emit(9, 'assistant.delta', { text: 'root answer', meta: { contextKind: 'root' } });
-  emit(10, 'thinking.delta', { text: 'root reasoning', meta: { contextKind: 'root' } });
-  emit(11, 'thinking.finished', {
-    thinking: 'root reasoning done',
-    meta: { contextKind: 'root' },
-  });
-  emit(12, 'tool.started', {
-    tool: { id: 'root_tool', name: 'bash', input: { command: 'npm test' } },
-    meta: { contextKind: 'root', toolCallId: 'root_tool' },
-  });
-  emit(13, 'tool.progress', {
-    update: { id: 'root_tool', message: 'running' },
-    meta: { contextKind: 'root', toolCallId: 'root_tool' },
-  });
-  emit(14, 'tool.finished', {
-    result: { id: 'root_tool', name: 'bash', content: 'passed' },
-    meta: { contextKind: 'root', toolCallId: 'root_tool' },
-  });
-
-  assert.deepEqual(sessionEvents, [
-    { kind: 'text_delta', sessionId: 's_1', text: 'root answer' },
-    { kind: 'thinking_delta', sessionId: 's_1', text: 'root reasoning' },
-    { kind: 'thinking_end', sessionId: 's_1', thinking: 'root reasoning done' },
-    {
-      kind: 'tool_start',
-      sessionId: 's_1',
-      toolId: 'root_tool',
-      toolName: 'bash',
-      input: { command: 'npm test' },
-    },
-    {
-      kind: 'tool_progress',
-      sessionId: 's_1',
-      toolId: 'root_tool',
-      message: 'running',
-    },
-    {
-      kind: 'tool_result',
-      sessionId: 's_1',
-      toolId: 'root_tool',
-      toolName: 'bash',
-      content: 'passed',
-    },
-  ]);
-  assert.deepEqual(workflowActivities, [
-    {
-      runId: 'workflow_1',
-      childAgentId: 'child_1',
-      childAgentName: 'Researcher',
-      kind: 'tool_use',
-      toolName: 'read',
-    },
-    {
-      runId: 'workflow_1',
-      childAgentId: 'child_1',
-      childAgentName: 'Researcher',
-      kind: 'tool_result',
-      toolName: 'read',
-    },
-    {
-      runId: 'workflow_1',
-      childAgentId: 'child_1',
-      childAgentName: 'Researcher',
-      kind: 'end',
-    },
-  ]);
-  await adapter.close();
-});
-
-test('terminal Runtime events fail only undelivered interrupt inputs before closing the session', async () => {
-  const terminalTypes = [
-    ['run.completed', 'completed', 'run_completed', 'session_complete'],
-    ['run.failed', 'failed', 'run_failed', 'session_error'],
-    ['run.cancelled', 'cancelled', 'run_cancelled', 'session_error'],
-    ['run.interrupted', 'interrupted', 'run_interrupted', 'session_error'],
-  ] as const;
-
-  for (const [type, phase, reason, sessionTerminalKind] of terminalTypes) {
-    const pushed: unknown[] = [];
-    const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
-      push: (channel, payload) => {
-        if (channel === 'session.event') pushed.push(payload);
-      },
-    });
-    const bridgeRuntimeEvent = bindTestRuntimeEventBridge(adapter);
-
-    bridgeRuntimeEvent({
-      id: `event_${type}`,
-      seq: 1,
-      time: '2026-07-21T00:00:02.000Z',
-      type,
-      sessionId: 's_1',
-      runId: 'run_active',
-      payload: {
-        runId: 'run_active',
-        sessionId: 's_1',
-        phase,
-        startedAt: '2026-07-21T00:00:00.000Z',
-        provider: 'mock',
-        interruptInputs: [
-          {
-            inputId: 'input-delivered',
-            afterRunId: 'run_active',
-            delivery: 'interrupt',
-            state: 'delivered',
-            contentPreview: 'already delivered',
-            queuedAt: '2026-07-21T00:00:00.000Z',
-            deliveredAt: '2026-07-21T00:00:01.000Z',
-          },
-          {
-            inputId: 'input-terminal',
-            afterRunId: 'run_active',
-            delivery: 'interrupt',
-            state: 'terminal',
-            contentPreview: 'never delivered',
-            queuedAt: '2026-07-21T00:00:01.500Z',
-          },
-        ],
-      },
-    });
-
-    assert.deepEqual(pushed[0], {
-      kind: 'queued_user_prompt_failed',
-      sessionId: 's_1',
-      queueId: 'input-terminal',
-      queueMode: 'interrupt',
-      content: 'never delivered',
-      reason,
-    });
-    assert.equal(
-      (pushed[1] as { kind?: string } | undefined)?.kind,
-      sessionTerminalKind,
-      `${type} must project the queue failure before the session terminal boundary`,
-    );
-    assert.equal(pushed.length, 2, `${type} must ignore already-delivered interrupts`);
-    await adapter.close();
-  }
-});
-
-test('Runtime input capability projection follows interruptInput advertisement', () => {
-  const fake = createFakeRuntime();
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   const projectCapabilities = (
     adapter as unknown as {
-      spaceCapabilities(runtime: KodaXDaemonRuntime): readonly {
+      spaceCapabilities(client: KodaXHostClient<'local'>): readonly {
         id: string;
         version: number;
         available: boolean;
@@ -13977,22 +8871,26 @@ test('Runtime input capability projection follows interruptInput advertisement',
     }
   ).spaceCapabilities.bind(adapter);
 
+  const withoutSubmit = {
+    handshake: { host: { id: 'rt_test', version: '0.7.97-rc.7' }, methods: ['host.get'] },
+  } as unknown as KodaXHostClient<'local'>;
   assert.deepEqual(
-    projectCapabilities(fake.runtime).find((item) => item.id === 'runtime.input.interrupt'),
+    projectCapabilities(withoutSubmit).find((item) => item.id === 'runtime.input.interrupt'),
     {
       id: 'runtime.input.interrupt',
       version: 1,
       available: false,
-      reason: 'The connected KodaX Runtime does not advertise interruptInput.',
     },
   );
 
-  (fake.runtime.capabilities as Record<string, unknown>).interruptInput = { version: 2 };
+  const withSubmit = {
+    handshake: { host: { id: 'rt_test', version: '0.7.97-rc.7' }, methods: ['input.submit'] },
+  } as unknown as KodaXHostClient<'local'>;
   assert.deepEqual(
-    projectCapabilities(fake.runtime).find((item) => item.id === 'runtime.input.interrupt'),
+    projectCapabilities(withSubmit).find((item) => item.id === 'runtime.input.interrupt'),
     {
       id: 'runtime.input.interrupt',
-      version: 2,
+      version: 1,
       available: true,
     },
   );
@@ -14001,7 +8899,6 @@ test('Runtime input capability projection follows interruptInput advertisement',
 test('Runtime event coalescing capability is projected from the connected host', () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -14045,11 +8942,9 @@ test('Runtime event coalescing capability is projected from the connected host',
 test('Runtime exact-history capabilities expose conversation, compaction, paging, and search separately', () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   const capabilities = (
     adapter as unknown as {
@@ -14084,20 +8979,13 @@ test('Runtime exact-history capabilities expose conversation, compaction, paging
 test('observation bootstrap failure closes the daemon subscription', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: { ...observation.snapshot, transcriptRevision: '' },
-    };
-  };
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observeView = async (sessionId, _listener, options) =>
+    originalObserve(sessionId, () => undefined, options);
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await assert.rejects(adapter.ensureObserved('s_1'));
@@ -14115,11 +9003,9 @@ test('busy daemon mutation conflicts cannot split terminal events from the live 
   );
   const pushed: Array<{ channel: string; payload: unknown }> = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
     integrationHealthPollMs: 5,
     push: (channel, payload) => pushed.push({ channel, payload }),
@@ -14136,23 +9022,8 @@ test('busy daemon mutation conflicts cannot split terminal events from the live 
     });
   };
 
-  fake.emit({
-    id: 'evt_run_started_profile_conflict',
-    seq: 1,
-    time: '2026-08-01T15:25:24.204Z',
-    sessionId: 's_1',
-    runId: 'run_profile_conflict',
-    turnId: 'turn_profile_conflict',
-    type: 'run.started',
-    payload: {
-      runId: 'run_profile_conflict',
-      sessionId: 's_1',
-      turnId: 'turn_profile_conflict',
-      phase: 'running',
-      startedAt: '2026-08-01T15:25:24.204Z',
-      provider: 'mock',
-      mode: 'managed_task',
-    },
+  fake.publishView('s_1', {
+    runs: [{ runId: 'run_profile_conflict', phase: 'running', provider: 'anthropic' }],
   });
   await waitForTest(
     () => controller.sessionLiveSnapshot('s_1').activeRun?.runId === 'run_profile_conflict',
@@ -14163,23 +9034,12 @@ test('busy daemon mutation conflicts cannot split terminal events from the live 
   assert.equal(controller.profileSnapshot().connection.stale, false);
   assert.deepEqual(controller.profileSnapshot().connection.integrations, initialIntegrations);
 
-  fake.emit({
-    id: 'evt_run_completed_profile_conflict',
-    seq: 2,
-    time: '2026-08-01T15:26:39.714Z',
-    sessionId: 's_1',
-    runId: 'run_profile_conflict',
-    turnId: 'turn_profile_conflict',
-    type: 'run.completed',
-    payload: {
-      runId: 'run_profile_conflict',
-      sessionId: 's_1',
-      turnId: 'turn_profile_conflict',
-      phase: 'completed',
-      startedAt: '2026-08-01T15:25:24.204Z',
-      endedAt: '2026-08-01T15:26:39.705Z',
-      provider: 'mock',
-      mode: 'managed_task',
+  fake.publishView('s_1', {
+    runs: [],
+    session: {
+      id: 's_1',
+      title: '',
+      lastRun: { runId: 'run_profile_conflict', status: 'completed' },
     },
   });
 
@@ -14193,12 +9053,8 @@ test('busy daemon mutation conflicts cannot split terminal events from the live 
     ),
     false,
   );
-  assert.equal(
-    pushed.some(
-      ({ channel, payload }) =>
-        channel === 'session.event' && (payload as { kind?: string }).kind === 'session_complete',
-    ),
-    true,
+  await waitForTest(
+    () => controller.sessionLiveSnapshot('s_1').lastTerminalRun?.runId === 'run_profile_conflict',
   );
 
   await adapter.close();
@@ -14207,7 +9063,7 @@ test('busy daemon mutation conflicts cannot split terminal events from the live 
 test('observation invalidation notifies renderer immediately before a blocked resync completes', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
   let observeAttempts = 0;
   let releaseSecondObserve!: () => void;
   const secondObserveGate = new Promise<void>((resolve) => {
@@ -14217,7 +9073,7 @@ test('observation invalidation notifies renderer immediately before a blocked re
   const secondObserveStarted = new Promise<void>((resolve) => {
     markSecondObserveStarted = resolve;
   });
-  fake.runtime.sessions.observe = async (...args) => {
+  fake.runtime.sessions.observeView = async (...args) => {
     observeAttempts += 1;
     if (observeAttempts === 2) {
       markSecondObserveStarted();
@@ -14230,11 +9086,9 @@ test('observation invalidation notifies renderer immediately before a blocked re
   );
   const pushed: Array<{ channel: string; payload: unknown }> = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
     push: (channel, payload) => pushed.push({ channel, payload }),
   });
@@ -14248,7 +9102,7 @@ test('observation invalidation notifies renderer immediately before a blocked re
   assert.deepEqual(pushed.find(({ channel }) => channel === 'session.liveInvalidated')?.payload, {
     sessionId: 's_1',
     runtimeId: 'rt_test',
-    reason: 'event_overflow',
+    reason: 'delivery_failed',
     message: 'test event_overflow',
   });
   assert.equal(fake.calls.observationCloses, 1);
@@ -14283,7 +9137,7 @@ test('failed observation resync reconciles a terminal profile without staling a 
               runId: 'run_1',
               sessionId: 's_1',
               phase: 'running' as const,
-              provider: 'mock',
+              provider: 'anthropic',
               mode: 'managed_task' as const,
               startedAt: '2026-08-01T04:00:00.000Z',
             },
@@ -14291,9 +9145,9 @@ test('failed observation resync reconciles a terminal profile without staling a 
         : [],
     };
   };
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
   let observeAttempts = 0;
-  fake.runtime.sessions.observe = async (...args) => {
+  fake.runtime.sessions.observeView = async (...args) => {
     observeAttempts += 1;
     if (observeAttempts === 2) throw new Error('test observation recovery failed');
     return originalObserve(...args);
@@ -14302,11 +9156,9 @@ test('failed observation resync reconciles a terminal profile without staling a 
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
@@ -14340,15 +9192,15 @@ test('failed observation resync retains Stop through a freshly reconciled active
         runId: 'run_1',
         sessionId: 's_1',
         phase: 'running' as const,
-        provider: 'mock',
+        provider: 'anthropic',
         mode: 'managed_task' as const,
         startedAt: '2026-08-01T04:00:00.000Z',
       },
     ],
   });
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
   let observeAttempts = 0;
-  fake.runtime.sessions.observe = async (...args) => {
+  fake.runtime.sessions.observeView = async (...args) => {
     observeAttempts += 1;
     if (observeAttempts === 2) throw new Error('test observation recovery failed');
     return originalObserve(...args);
@@ -14357,11 +9209,9 @@ test('failed observation resync retains Stop through a freshly reconciled active
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
@@ -14382,9 +9232,9 @@ test('failed observation resync retains Stop through a freshly reconciled active
 test('failed observation and profile reconciliation mark the old fallback stale', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
   let observeAttempts = 0;
-  fake.runtime.sessions.observe = async (...args) => {
+  fake.runtime.sessions.observeView = async (...args) => {
     observeAttempts += 1;
     if (observeAttempts === 2) throw new Error('test observation recovery failed');
     return originalObserve(...args);
@@ -14393,11 +9243,9 @@ test('failed observation and profile reconciliation mark the old fallback stale'
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
@@ -14425,11 +9273,9 @@ test('a late profile read from a replaced Runtime cannot overwrite the new attac
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => oldFake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
   await adapter.initialize();
@@ -14450,7 +9296,8 @@ test('a late profile read from a replaced Runtime cannot overwrite the new attac
   };
 
   const privateAdapter = adapter as unknown as {
-    runtime: KodaXDaemonRuntime;
+    client: KodaXHostClient<'local'>;
+    hostDocument: unknown;
     refreshProfile(cursor: number): Promise<void>;
   };
   const lateRefresh = privateAdapter.refreshProfile(1);
@@ -14458,7 +9305,8 @@ test('a late profile read from a replaced Runtime cannot overwrite the new attac
 
   const newFake = createFakeRuntime();
   newFake.sessions.add('s_new');
-  privateAdapter.runtime = newFake.runtime;
+  privateAdapter.client = v1BridgeHostClient(() => newFake.runtime);
+  privateAdapter.hostDocument = undefined;
   await privateAdapter.refreshProfile(2);
   assert.equal(controller.profileSnapshot().sessions[0]?.sessionId, 's_new');
 
@@ -14477,19 +9325,18 @@ test('a replacement Runtime does not inherit the retired attachment profile curs
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => oldFake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
   await adapter.initialize();
 
   const privateAdapter = adapter as unknown as {
-    runtime: KodaXDaemonRuntime;
+    client: KodaXHostClient<'local'>;
+    hostDocument: unknown;
     currentProfileCursor(): number;
-    advanceProfileCursor(runtime: KodaXDaemonRuntime, cursor: number): number;
+    advanceProfileCursor(client: KodaXHostClient<'local'>, cursor: number): number;
     refreshProfile(cursor: number): Promise<void>;
   };
   await privateAdapter.refreshProfile(1_000);
@@ -14497,8 +9344,10 @@ test('a replacement Runtime does not inherit the retired attachment profile curs
 
   const replacement = createFakeRuntime('rt_replacement');
   replacement.sessions.add('s_new');
-  privateAdapter.runtime = replacement.runtime;
-  privateAdapter.advanceProfileCursor(replacement.runtime, 1);
+  const replacementClient = v1BridgeHostClient(() => replacement.runtime);
+  privateAdapter.client = replacementClient;
+  privateAdapter.hostDocument = undefined;
+  privateAdapter.advanceProfileCursor(replacementClient, 1);
   await privateAdapter.refreshProfile(privateAdapter.currentProfileCursor());
 
   assert.equal(controller.profileSnapshot().sessions[0]?.sessionId, 's_new');
@@ -14519,11 +9368,9 @@ test('same-Runtime profile reads are serialized and retain their requested causa
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
   await adapter.initialize();
@@ -14559,12 +9406,12 @@ test('same-Runtime profile reads are serialized and retain their requested causa
   };
 
   const privateAdapter = adapter as unknown as {
-    advanceProfileCursor(runtime: KodaXDaemonRuntime, cursor: number): number;
+    advanceProfileCursor(client: KodaXHostClient<'local'>, cursor: number): number;
     refreshProfile(cursor: number): Promise<void>;
   };
   const firstRefresh = privateAdapter.refreshProfile(10);
   await firstStarted;
-  privateAdapter.advanceProfileCursor(fake.runtime, 30);
+  privateAdapter.advanceProfileCursor(await adapter.hostClient(), 30);
   const secondRefresh = privateAdapter.refreshProfile(20);
   await new Promise<void>((resolve) => setImmediate(resolve));
 
@@ -14600,35 +9447,16 @@ test('trusted observation recovery does not cross the active Session writer boun
   installPersistedSessionLookup(records);
   const fake = createFakeRuntime();
   fake.sessions.add('s_active_writer_recovery');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        runs: [
-          {
-            runId: 'run_active_writer_recovery',
-            sessionId: 's_active_writer_recovery',
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-02T12:00:00.000Z',
-          },
-        ],
-      },
-    };
-  };
+  fake.publishView('s_active_writer_recovery', {
+    runs: [{ runId: 'run_active_writer_recovery', phase: 'running', provider: 'anthropic' }],
+  });
   const controller = new RuntimeProjectionController(
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
@@ -14636,8 +9464,6 @@ test('trusted observation recovery does not cross the active Session writer boun
   await adapter.ensureObserved('s_active_writer_recovery');
   setSessionStoreImpl({
     listSessions: async () => [],
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     loadSession: async () => {
       throw Object.assign(new Error('Session data changed during the read boundary: active.lock'), {
@@ -14669,11 +9495,9 @@ test('a quiescent snapshot read cannot retire an observation during Run admissio
   const fake = createFakeRuntime();
   fake.sessions.add('s_admitting');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   const acceptInput = fake.runtime.runs.acceptInput.bind(fake.runtime.runs);
   fake.runtime.runs.acceptInput = async (input) => {
@@ -14692,33 +9516,19 @@ test('a quiescent snapshot read cannot retire an observation during Run admissio
 function createInputObservationFixture() {
   const fake = createFakeRuntime();
   fake.sessions.add('s_admitting_input');
-  let view: ClientSessionView = {
+  fake.publishView('s_admitting_input', {
     session: { id: 's_admitting_input', title: 'Admitting input' },
-    items: [],
-    queue: [],
-    runs: [],
-    interactions: [],
-    settings: { provider: 'anthropic' },
-  };
-  const viewListeners = new Set<(view: ClientSessionView) => void>();
-  fake.runtime.sessions.observeView = async (_id, listener) => {
-    viewListeners.add(listener);
-    listener(view);
-    return { close: () => viewListeners.delete(listener) };
-  };
+  });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:/isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   return {
     fake,
     adapter,
     publish(patch: Partial<ClientSessionView>) {
-      view = { ...view, ...patch };
-      for (const listener of viewListeners) listener(view);
+      fake.publishView('s_admitting_input', patch);
     },
   };
 }
@@ -14758,7 +9568,14 @@ test('after-turn input retains observation until delayed canonical delivery sett
     await adapter.readSessionLiveSnapshot('s_admitting_input');
     assert.equal(fake.calls.observationCloses, 0, 'an older idle view is still insufficient');
     publish({
-      queue: [{ inputId: result.inputId!, text: 'one distinct input intent', enqueuedAt: 1 }],
+      queue: [
+        {
+          inputId: result.inputId!,
+          text: 'one distinct input intent',
+          enqueuedAt: 1,
+          delivery: 'after_turn',
+        },
+      ],
     });
     const queued = await adapter.readSessionLiveSnapshot('s_admitting_input');
     assert.equal(queued.queuedInputs[0]?.inputId, result.inputId);
@@ -14921,7 +9738,6 @@ test('terminal Session observations retire and are not restored after reconnect'
   let factoryCalls = 0;
   const runtimes = [first.runtime, second.runtime];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => {
       const runtime = runtimes[factoryCalls++];
@@ -14929,50 +9745,21 @@ test('terminal Session observations retire and are not restored after reconnect'
       return runtime;
     },
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.ensureObserved('s_retire');
   assert.deepEqual(first.calls.observed, ['s_retire']);
   assert.equal(first.calls.observationCloses, 0);
 
-  first.emit({
-    id: 'evt_retire_started',
-    seq: 1,
-    time: '2026-08-02T12:00:00.000Z',
-    sessionId: 's_retire',
-    runId: 'run_retire',
-    turnId: 'turn_retire',
-    type: 'run.started',
-    payload: {
-      runId: 'run_retire',
-      sessionId: 's_retire',
-      turnId: 'turn_retire',
-      phase: 'running',
-      startedAt: '2026-08-02T12:00:00.000Z',
-      provider: 'mock',
-    },
+  first.publishView('s_retire', {
+    runs: [{ runId: 'run_retire', phase: 'running', provider: 'anthropic' }],
   });
-  await waitForTest(() => adapter.activeRunId('s_retire') === 'run_retire');
+  await waitForTest(() => projectedRunId(adapter, 's_retire') === 'run_retire');
   assert.equal(first.calls.observationCloses, 0);
 
-  first.emit({
-    id: 'evt_retire_completed',
-    seq: 2,
-    time: '2026-08-02T12:00:01.000Z',
-    sessionId: 's_retire',
-    runId: 'run_retire',
-    turnId: 'turn_retire',
-    type: 'run.completed',
-    payload: {
-      runId: 'run_retire',
-      sessionId: 's_retire',
-      turnId: 'turn_retire',
-      phase: 'completed',
-      startedAt: '2026-08-02T12:00:00.000Z',
-      endedAt: '2026-08-02T12:00:01.000Z',
-      provider: 'mock',
-    },
+  first.publishView('s_retire', {
+    runs: [],
+    session: { id: 's_retire', title: '', lastRun: { runId: 'run_retire', status: 'completed' } },
   });
   await waitForTest(() => first.calls.observationCloses === 1);
   const actorTreeReadsAfterRetirement = first.calls.agentTrees.length;
@@ -15003,110 +9790,27 @@ test('terminal Session observations retire and are not restored after reconnect'
   await adapter.close();
 });
 
-test('observation reopen keeps the same terminal sidecar once and rejects retired owner events', async () => {
+test('observation reopen keeps the terminal Run and a monotonic live revision', async () => {
   const fake = createFakeRuntime();
-  const pushed: unknown[] = [];
-  const liveChanges: unknown[] = [];
   fake.sessions.add('s_reobserve');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  let observationGeneration = 0;
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    observationGeneration += 1;
-    if (observationGeneration === 1) return observation;
-    const reopensTerminalOwner = observationGeneration === 2;
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        seq: reopensTerminalOwner ? 4 : 5,
-        runs: [
-          reopensTerminalOwner
-            ? {
-                runId: 'run_first',
-                sessionId: 's_reobserve',
-                turnId: 'turn_first',
-                phase: 'completed' as const,
-                provider: 'mock',
-                mode: 'managed_task' as const,
-                startedAt: '2026-08-05T01:00:00.000Z',
-                endedAt: '2026-08-05T01:00:01.000Z',
-              }
-            : {
-                runId: 'run_second',
-                sessionId: 's_reobserve',
-                turnId: 'turn_second',
-                phase: 'running' as const,
-                provider: 'mock',
-                mode: 'managed_task' as const,
-                startedAt: '2026-08-05T01:01:00.000Z',
-                interruptInputs: [
-                  {
-                    inputId: 'input-shared',
-                    afterRunId: 'run_second',
-                    delivery: 'interrupt' as const,
-                    state: 'queued' as const,
-                    contentPreview: 'Current turn queued query.',
-                    queuedAt: '2026-08-05T01:01:00.000Z',
-                  },
-                ],
-              },
-        ],
-      },
-    };
-  };
   const controller = new RuntimeProjectionController(
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
-    push: (channel, payload) => {
-      if (channel === 'session.event') pushed.push(payload);
-      if (channel === 'session.liveChanged') liveChanges.push(payload);
-    },
   });
 
   await adapter.initialize();
   await adapter.ensureObserved('s_reobserve');
-  fake.emit({
-    id: 'evt_first_started',
-    seq: 1,
-    time: '2026-08-05T01:00:00.000Z',
-    sessionId: 's_reobserve',
-    runId: 'run_first',
-    turnId: 'turn_first',
-    type: 'run.started',
-    payload: {
-      runId: 'run_first',
-      sessionId: 's_reobserve',
-      turnId: 'turn_first',
-      phase: 'running',
-      provider: 'mock',
-      startedAt: '2026-08-05T01:00:00.000Z',
-    },
+  fake.publishView('s_reobserve', {
+    runs: [{ runId: 'run_first', phase: 'running', provider: 'anthropic' }],
   });
-  fake.emit({
-    id: 'evt_first_completed',
-    seq: 3,
-    time: '2026-08-05T01:00:01.000Z',
-    sessionId: 's_reobserve',
-    runId: 'run_first',
-    turnId: 'turn_first',
-    type: 'run.completed',
-    payload: {
-      runId: 'run_first',
-      sessionId: 's_reobserve',
-      turnId: 'turn_first',
-      phase: 'completed',
-      provider: 'mock',
-      startedAt: '2026-08-05T01:00:00.000Z',
-      endedAt: '2026-08-05T01:00:01.000Z',
-    },
+  fake.publishView('s_reobserve', {
+    runs: [],
+    session: { id: 's_reobserve', title: '', lastRun: { runId: 'run_first', status: 'completed' } },
   });
   await waitForTest(() => fake.calls.observationCloses === 1);
   const firstTerminalRevision = controller.sessionLiveSnapshot('s_reobserve').projectionRevision;
@@ -15114,120 +9818,55 @@ test('observation reopen keeps the same terminal sidecar once and rejects retire
   await adapter.ensureObserved('s_reobserve');
   const reopenedTerminal = await adapter.readSessionLiveSnapshot('s_reobserve');
   assert.equal(reopenedTerminal.lastTerminalRun?.runId, 'run_first');
-  assert.deepEqual(reopenedTerminal.sidecarMessages, []);
   await waitForTest(() => fake.calls.observationCloses === 2);
 
+  fake.publishView('s_reobserve', {
+    runs: [{ runId: 'run_second', phase: 'running', provider: 'anthropic' }],
+  });
   await adapter.ensureObserved('s_reobserve');
   const second = controller.sessionLiveSnapshot('s_reobserve');
   assert.equal(second.activeRun?.runId, 'run_second');
-  assert.deepEqual(second.sidecarMessages, []);
   assert.ok(second.projectionRevision > firstTerminalRevision);
-  pushed.length = 0;
-  liveChanges.length = 0;
-  fake.emit({
-    id: 'evt_late_retired_delivery',
-    seq: 7,
-    time: '2026-08-05T01:01:01.000Z',
-    sessionId: 's_reobserve',
-    runId: 'run_first',
-    turnId: 'turn_first',
-    type: 'run.input.delivered',
-    payload: {
-      inputs: [
-        {
-          inputId: 'input-shared',
-          entryId: 'entry-retired',
-          afterRunId: 'run_first',
-          input: [{ type: 'text', text: 'retired queued query' }],
-          queuedAt: '2026-08-05T01:00:00.000Z',
-          deliveredAt: '2026-08-05T01:01:01.000Z',
-        },
-      ],
-    },
-  });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.deepEqual(pushed, []);
-  assert.deepEqual(liveChanges, []);
-  assert.deepEqual(controller.sessionLiveSnapshot('s_reobserve').sidecarMessages, []);
   await adapter.close();
 });
 
 test('observation invalidation preserves a monotonic live revision for a missed renderer signal', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_invalidated_revision');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  let generation = 0;
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    generation += 1;
-    return {
-      ...observation,
-      snapshot: {
-        ...observation.snapshot,
-        seq: generation === 1 ? 0 : 4,
-        runs: [
-          {
-            runId: generation === 1 ? 'run_before_invalidation' : 'run_after_invalidation',
-            sessionId: 's_invalidated_revision',
-            phase: 'running' as const,
-            provider: 'mock',
-            mode: 'managed_task' as const,
-            startedAt: '2026-08-05T01:00:00.000Z',
-          },
-        ],
-      },
-    };
+  fake.publishView('s_invalidated_revision', {
+    runs: [{ runId: 'run_before_invalidation', phase: 'running', provider: 'anthropic' }],
+  });
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observeView = async (...args) => {
+    // The Host's view when the observation reopens: the Run that followed the missed signal.
+    if (fake.calls.observed.length > 0)
+      fake.publishView('s_invalidated_revision', {
+        runs: [{ runId: 'run_after_invalidation', phase: 'running', provider: 'anthropic' }],
+      });
+    return originalObserve(...args);
   };
   const controller = new RuntimeProjectionController(
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
   await adapter.initialize();
   await adapter.ensureObserved('s_invalidated_revision');
-  fake.emit({
-    id: 'evt_revision_progress_1',
-    seq: 1,
-    time: '2026-08-05T01:00:01.000Z',
-    sessionId: 's_invalidated_revision',
-    runId: 'run_before_invalidation',
-    type: 'run.progress',
-    payload: {
-      kind: 'managed_task_status',
-      status: {
-        agentMode: 'ama',
-        harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
-        currentRound: 1,
-        maxRounds: 2,
-        upgradeCeiling: 'H2_PLAN_EXECUTE_EVAL',
-        phase: 'verifying',
-      },
+  fake.publishView('s_invalidated_revision', {
+    activity: {
+      runId: 'run_before_invalidation',
+      managedTask: { phase: 'verifying', round: 1, maximumRounds: 2 },
     },
   });
-  fake.emit({
-    id: 'evt_revision_progress_2',
-    seq: 2,
-    time: '2026-08-05T01:00:02.000Z',
-    sessionId: 's_invalidated_revision',
-    runId: 'run_before_invalidation',
-    type: 'run.progress',
-    payload: {
-      kind: 'managed_task_status',
-      status: {
-        agentMode: 'ama',
-        harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
-        currentRound: 2,
-        maxRounds: 2,
-        upgradeCeiling: 'H2_PLAN_EXECUTE_EVAL',
-        phase: 'verifying',
-      },
+  fake.publishView('s_invalidated_revision', {
+    activity: {
+      runId: 'run_before_invalidation',
+      managedTask: { phase: 'verifying', round: 2, maximumRounds: 2 },
     },
   });
   await waitForTest(
@@ -15260,29 +9899,15 @@ test('the foreground live snapshot receives idle settings and releases the previ
   fake.sessions.add('s_foreground');
   fake.sessions.add('s_other');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   try {
     await adapter.readSessionLiveSnapshot('s_foreground', true);
     assert.equal(fake.calls.observationCloses, 0);
-    fake.emit({
-      id: 'foreground-settings',
-      seq: 1,
-      time: '2026-11-05T00:00:00Z',
-      type: 'session.settings.updated',
-      sessionId: 's_foreground',
-      runId: 's_foreground',
-      payload: {
-        sessionId: 's_foreground',
-        revision: 1,
-        settings: { workMode: 'coding' },
-        patch: { workMode: 'coding' },
-      },
-    });
+    fake.settings.set('s_foreground', { revision: 1, value: { workMode: 'coding' } });
+    fake.publishView('s_foreground', {});
     assert.equal(
       (await adapter.readSessionLiveSnapshot('s_foreground')).settings?.value.workMode,
       'coding',
@@ -15323,32 +9948,20 @@ test('a late foreground read cannot replace the newer foreground subscription', 
   fake.sessions.add('s_selected');
   const { starting, release } = holdNextSessionObservation(fake, 's_late');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   try {
     const older = adapter.readSessionLiveSnapshot('s_late', true);
     await starting;
-    await adapter.readSessionLiveSnapshot('s_selected', true);
+    // Cold observations open one at a time, so the newer read finishes after the older one.
+    const newer = adapter.readSessionLiveSnapshot('s_selected', true);
     release();
     await older;
-    fake.emit({
-      id: 'newer-foreground-settings',
-      seq: 1,
-      time: '2026-11-05T00:00:00Z',
-      type: 'session.settings.updated',
-      sessionId: 's_selected',
-      runId: 's_selected',
-      payload: {
-        sessionId: 's_selected',
-        revision: 1,
-        settings: { workMode: 'agent' },
-        patch: { workMode: 'agent' },
-      },
-    });
+    await newer;
+    fake.settings.set('s_selected', { revision: 1, value: { workMode: 'agent' } });
+    fake.publishView('s_selected', {});
     assert.equal(
       (await adapter.readSessionLiveSnapshot('s_selected')).settings?.value.workMode,
       'agent',
@@ -15363,11 +9976,9 @@ test('a one-shot terminal Actor snapshot does not leave Session or Actor polling
   const fake = createFakeRuntime();
   fake.sessions.add('s_actor_snapshot');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   const snapshot = await adapter.actorTreeSnapshot('s_actor_snapshot');
@@ -15405,32 +10016,31 @@ test('Actor snapshot rejects an old attachment after a same-runtime-id replaceme
   first.sessions.add(sessionId);
   second.sessions.add(sessionId);
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => first.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.initialize();
 
   const privateAdapter = adapter as unknown as {
-    runtime: KodaXDaemonRuntime | null;
+    client: KodaXHostClient<'local'> | null;
     state: string;
-    ensureActorObserved(runtime: KodaXDaemonRuntime, sessionId: string): Promise<unknown>;
+    ensureActorObserved(client: KodaXHostClient<'local'>, sessionId: string): Promise<unknown>;
   };
   const ensureActorObserved = privateAdapter.ensureActorObserved.bind(privateAdapter);
-  privateAdapter.ensureActorObserved = async (runtime, requestedSessionId) => {
-    const observed = await ensureActorObserved(runtime, requestedSessionId);
+  privateAdapter.ensureActorObserved = async (client, requestedSessionId) => {
+    const observed = await ensureActorObserved(client, requestedSessionId);
     // Model the exact race: the old Actor observer is ready, then a replacement attachment with
     // the same public runtimeId becomes authoritative before the IPC continuation returns it.
-    privateAdapter.runtime = second.runtime;
+    privateAdapter.client = v1BridgeHostClient(() => second.runtime);
     privateAdapter.state = 'ready';
     return observed;
   };
 
   await assert.rejects(
     adapter.actorTreeSnapshot(sessionId),
-    /connection changed while reading Agent Actor snapshot/i,
+    // The v2 Host link fence or the later Actor fence, whichever sees the replacement first.
+    /connection changed while reading Agent Actor snapshot|reach different Hosts/i,
   );
   await adapter.close();
   await first.runtime.close();
@@ -15440,40 +10050,38 @@ test('concurrent Actor snapshots for one Session share the whole bootstrap opera
   const fake = createFakeRuntime();
   const sessionId = 's_actor_snapshot_singleflight';
   fake.sessions.add(sessionId);
-  const originalEvents = fake.runtime.agents.events.bind(fake.runtime.agents);
-  let signalEventsStarted!: () => void;
-  const eventsStarted = new Promise<void>((resolve) => {
-    signalEventsStarted = resolve;
+  const originalTree = fake.runtime.agents.tree.bind(fake.runtime.agents);
+  let signalTreeStarted!: () => void;
+  const treeStarted = new Promise<void>((resolve) => {
+    signalTreeStarted = resolve;
   });
-  let releaseEvents!: () => void;
-  const eventsGate = new Promise<void>((resolve) => {
-    releaseEvents = resolve;
+  let releaseTree!: () => void;
+  const treeGate = new Promise<void>((resolve) => {
+    releaseTree = resolve;
   });
-  let eventCalls = 0;
-  fake.runtime.agents.events = async (...args) => {
-    eventCalls += 1;
-    signalEventsStarted();
-    await eventsGate;
-    return originalEvents(...args);
+  let treeCalls = 0;
+  fake.runtime.agents.tree = async (...args) => {
+    treeCalls += 1;
+    signalTreeStarted();
+    await treeGate;
+    return originalTree(...args);
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   const first = adapter.actorTreeSnapshot(sessionId);
-  await eventsStarted;
+  await treeStarted;
   const second = adapter.actorTreeSnapshot(sessionId);
   await new Promise<void>((resolve) => setImmediate(resolve));
-  assert.equal(eventCalls, 1);
+  assert.equal(treeCalls, 1);
 
-  releaseEvents();
+  releaseTree();
   const [firstSnapshot, secondSnapshot] = await Promise.all([first, second]);
   assert.deepEqual(secondSnapshot, firstSnapshot);
-  assert.equal(eventCalls, 1);
+  assert.equal(treeCalls, 1);
   assert.equal(fake.calls.agentTrees.length, 1);
   await adapter.close();
 });
@@ -15481,41 +10089,18 @@ test('concurrent Actor snapshots for one Session share the whole bootstrap opera
 test('Actor snapshot retirement waits for buffered observation demand', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_actor_buffered_run');
-  const originalObserve = fake.runtime.sessions.observe.bind(fake.runtime.sessions);
-  fake.runtime.sessions.observe = async (...args) => {
-    const observation = await originalObserve(...args);
-    args[1]?.(
-      withTestRuntimeCursor({
-        id: 'evt_buffered_run_started',
-        seq: 1,
-        time: '2026-08-02T12:00:00.000Z',
-        sessionId: 's_actor_buffered_run',
-        runId: 'run_buffered',
-        turnId: 'turn_buffered',
-        type: 'run.started',
-        payload: {
-          runId: 'run_buffered',
-          sessionId: 's_actor_buffered_run',
-          turnId: 'turn_buffered',
-          phase: 'running',
-          startedAt: '2026-08-02T12:00:00.000Z',
-          provider: 'mock',
-        },
-      }),
-    );
-    return observation;
-  };
+  fake.publishView('s_actor_buffered_run', {
+    runs: [{ runId: 'run_buffered', phase: 'running', provider: 'anthropic' }],
+  });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.actorTreeSnapshot('s_actor_buffered_run');
 
-  assert.equal(adapter.activeRunId('s_actor_buffered_run'), 'run_buffered');
+  assert.equal(projectedRunId(adapter, 's_actor_buffered_run'), 'run_buffered');
   assert.equal(fake.calls.observationCloses, 0);
   await adapter.close();
   assert.equal(fake.calls.observationCloses, 1);
@@ -15545,18 +10130,16 @@ test('blocked Actor telemetry cannot hold the next cold Session observation', as
     return originalTree(sessionId);
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   const firstOpening = adapter.ensureObserved('s_actor_blocker');
   await treeStarted;
   try {
     const history = await Promise.race([
-      adapter.conversationHistoryPage({ sessionId: 's_actor_follower' }),
+      adapter.readProductHistory('s_actor_follower'),
       new Promise<never>((_resolve, reject) => {
         setTimeout(() => reject(new Error('history waited for Actor telemetry')), 250);
       }),
@@ -15580,23 +10163,24 @@ test('blocked Actor telemetry cannot hold the next cold Session observation', as
 test('a successfully resynced terminal invalidation retires its replacement observation', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_terminal_resync');
+  const originalObserve = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
+  fake.runtime.sessions.observeView = async (...args) => {
+    // The resynced view shows the compaction finished while the observation was invalid.
+    if (fake.calls.observed.length > 0)
+      fake.publishView('s_terminal_resync', {
+        activity: { runId: 'run_compacting', compacting: false },
+      });
+    return originalObserve(...args);
+  };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.ensureObserved('s_terminal_resync');
-  fake.emit({
-    id: 'evt_compaction_before_invalidation',
-    seq: 1,
-    time: '2026-08-02T12:00:00.000Z',
-    sessionId: 's_terminal_resync',
-    runId: 'run_compaction_before_invalidation',
-    type: 'context.compaction.started',
-    payload: { meta: { contextId: 'ctx_root', contextKind: 'root' } },
+  fake.publishView('s_terminal_resync', {
+    activity: { runId: 'run_compacting', compacting: true },
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
   fake.invalidateObservation('s_terminal_resync', 'event_overflow');
@@ -15624,16 +10208,14 @@ test('invalidation preserves only a factually in-flight local compaction call', 
     return { compacted: true, tokensBefore: 200, tokensAfter: 80, messages: [] };
   };
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   const compacting = adapter.compactSession({
     sessionId: 's_local_compaction_resync',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   await compactStarted;
   fake.invalidateObservation('s_local_compaction_resync', 'event_overflow');
@@ -15658,7 +10240,6 @@ test('a disconnected compaction marker cannot keep a fresh terminal observation 
   let factoryCalls = 0;
   const runtimes = [first.runtime, second.runtime];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => {
       const runtime = runtimes[factoryCalls++];
@@ -15666,18 +10247,11 @@ test('a disconnected compaction marker cannot keep a fresh terminal observation 
       return runtime;
     },
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.ensureObserved('s_compaction_reconnect');
-  first.emit({
-    id: 'evt_compaction_before_disconnect',
-    seq: 1,
-    time: '2026-08-02T12:00:00.000Z',
-    sessionId: 's_compaction_reconnect',
-    runId: 'run_compaction_reconnect',
-    type: 'context.compaction.started',
-    payload: { meta: { contextId: 'ctx_root', contextKind: 'root' } },
+  first.publishView('s_compaction_reconnect', {
+    activity: { runId: 'run_compacting', compacting: true },
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(first.calls.observationCloses, 0);
@@ -15696,34 +10270,16 @@ test('an active context compaction retains observation until its canonical end',
   const fake = createFakeRuntime();
   fake.sessions.add('s_compacting');
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
   await adapter.ensureObserved('s_compacting');
-  fake.emit({
-    id: 'evt_compaction_started',
-    seq: 1,
-    time: '2026-08-02T12:00:00.000Z',
-    sessionId: 's_compacting',
-    runId: 'run_compacting',
-    type: 'context.compaction.started',
-    payload: { meta: { contextId: 'ctx_root', contextKind: 'root' } },
-  });
+  fake.publishView('s_compacting', { activity: { runId: 'run_compacting', compacting: true } });
   await new Promise<void>((resolve) => setImmediate(resolve));
   assert.equal(fake.calls.observationCloses, 0);
 
-  fake.emit({
-    id: 'evt_compaction_ended',
-    seq: 2,
-    time: '2026-08-02T12:00:01.000Z',
-    sessionId: 's_compacting',
-    runId: 'run_compacting',
-    type: 'context.compaction.ended',
-    payload: { meta: { contextId: 'ctx_root', contextKind: 'root' } },
-  });
+  fake.publishView('s_compacting', { activity: { runId: 'run_compacting', compacting: false } });
   await waitForTest(() => fake.calls.observationCloses === 1);
   await adapter.close();
 });
@@ -15733,18 +10289,16 @@ test('Coder observation pushes canonical Actor tree changes with an independent 
   fake.sessions.add('s_1');
   const pushed: unknown[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     push: (channel, payload) => {
       if (channel === 'agent.actor.changed') pushed.push(payload);
     },
   });
 
   await adapter.ensureObserved('s_1');
-  assert.equal(pushed.length, 1);
+  await waitForTest(() => pushed.length === 1);
   assert.equal((pushed[0] as { eventCursor: number }).eventCursor, 0);
 
   const changedTree: AgentTreeSnapshot = {
@@ -15823,7 +10377,7 @@ test('Coder observation pushes canonical Actor tree changes with an independent 
   assert.equal(snapshot.activeNonRootTurns, 1);
   assert.equal(snapshot.actors[1]?.path, '/root/reviewer');
   assert.equal(snapshot.actors[1]?.currentTurnId, 'turn_review');
-  assert.deepEqual(fake.calls.agentEvents.slice(0, 2), [
+  assert.deepEqual(fake.calls.agentWaits.slice(0, 2), [
     { sessionId: 's_1', afterSequence: 0 },
     { sessionId: 's_1', afterSequence: 0 },
   ]);
@@ -15837,11 +10391,9 @@ test('deleting a session closes and removes its authoritative live observation',
     createPendingSdkRuntimeProjection(100).profileSnapshot(),
   );
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
     projectionController: controller,
   });
 
@@ -15859,11 +10411,9 @@ test('deleting a session closes and removes its authoritative live observation',
 test('deleting a Runtime-missing session is idempotent and allows legacy cleanup', async () => {
   const fake = createFakeRuntime();
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   assert.equal(await adapter.deleteSession('s_missing'), 'not_found');
@@ -15901,11 +10451,9 @@ test('observation with an omitted model retains inheritance instead of pinning a
     },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.ensureObserved('s_auto_default_model');
@@ -15952,11 +10500,9 @@ test('observation with an omitted model preserves an explicit create-time model'
     },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
   });
 
   await adapter.ensureObserved('s_explicit_model');
@@ -15966,113 +10512,191 @@ test('observation with an omitted model preserves an explicit create-time model'
   await adapter.close();
 });
 
-test('Runtime permission grants keep their CAS revision for listing and revocation', async () => {
+test('Runtime permission grants keep their opaque v2 revision for listing and revocation', async () => {
   const fake = createFakeRuntime();
+  const revokes: V1BridgeParams[] = [];
+  answerHost(fake.runtime, {
+    'permission.grant.list': () => ({
+      revision: '3',
+      items: [{ id: 'grant_1', toolName: 'bash', sessionId: 's_1', createdAt: 1 }],
+    }),
+    'permission.grant.revoke': (params) => {
+      revokes.push(params);
+      if (params.ifRevision !== '3') throw hostError('conflict', 'revision_mismatch');
+      return {};
+    },
+  });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
 
   assert.deepEqual(await adapter.listPermissionGrants(), {
-    revision: 3,
-    value: [
-      {
-        id: 'grant_1',
-        scope: { toolName: 'bash', sessionId: 's_1' },
-        createdAt: '2026-07-12T00:00:00.000Z',
-      },
-    ],
+    revision: '3',
+    items: [{ id: 'grant_1', toolName: 'bash', sessionId: 's_1', createdAt: 1 }],
   });
-  assert.equal(await adapter.revokePermissionGrant('grant_1', 3), true);
-  assert.deepEqual(fake.calls.permissionGrantRevokes, [
-    { grantId: 'grant_1', expectedRevision: 3 },
-  ]);
+  assert.equal(await adapter.revokePermissionGrant('grant_1', '3'), true);
+  assert.equal(await adapter.revokePermissionGrant('grant_1', '2'), false);
+  assert.deepEqual(
+    revokes.map(({ grantId, ifRevision }) => ({ grantId, ifRevision })),
+    [
+      { grantId: 'grant_1', ifRevision: '3' },
+      { grantId: 'grant_1', ifRevision: '2' },
+    ],
+  );
   await adapter.close();
+});
+
+function answerInteractions(
+  runtime: KodaXDaemonRuntime,
+  items: readonly Readonly<Record<string, unknown>>[],
+  status = 'answered',
+): V1BridgeParams[] {
+  const responses: V1BridgeParams[] = [];
+  answerHost(runtime, {
+    'interaction.list': () => ({ items }),
+    'interaction.respond': (params) => {
+      responses.push(params);
+      return { status };
+    },
+  });
+  return responses;
+}
+
+const pendingPermission = (
+  id: string,
+  grantSuggestions: readonly { id: string; kind: string; label: string }[],
+) => ({
+  id,
+  sessionId: 's_1',
+  runId: 'run_1',
+  createdAt: 1,
+  kind: 'permission',
+  request: { toolName: 'bash', grantSuggestions },
 });
 
 test('Runtime persistent permission responses return only the Runtime-issued suggestion ID', async () => {
   const fake = createFakeRuntime();
-  fake.permissionRequests.push({
-    id: 'permission_1',
-    sessionId: 's_1',
-    runId: 'run_1',
-    toolCallId: 'tool_1',
-    toolName: 'bash',
-    inputPreview: JSON.stringify({ command: 'npm test' }),
-    executionCwd: path.resolve('C:\\project'),
-    grantSuggestions: [
+  const responses = answerInteractions(fake.runtime, [
+    pendingPermission('permission_1', [
       { id: 'session_scope', kind: 'session', label: 'Allow this exact command for this task' },
-      {
-        id: 'persistent_scope',
-        kind: 'persistent',
-        label: 'Always allow this exact command: npm test',
-      },
-    ],
-    createdAt: '2026-07-20T00:00:00.000Z',
-  });
+      { id: 'persistent_scope', kind: 'persistent', label: 'Always allow: npm test' },
+    ]),
+  ]);
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
 
   assert.equal(await adapter.respondPermission('permission_1', 'allow_always'), true);
-  assert.deepEqual(fake.calls.permissionResponses, [
-    {
-      requestId: 'permission_1',
-      decision: { type: 'allow_always', suggestionId: 'persistent_scope' },
-      options: { runId: 'run_1' },
-    },
-  ]);
+  assert.deepEqual(
+    responses.map(({ interactionId, response }) => ({ interactionId, response })),
+    [
+      {
+        interactionId: 'permission_1',
+        response: {
+          kind: 'permission',
+          decision: { type: 'allow_always', suggestionId: 'persistent_scope' },
+        },
+      },
+    ],
+  );
+  assert.equal(typeof responses[0]?.requestId, 'string');
   await adapter.close();
 });
 
 test('Runtime persistent permission responses fail closed without a persistent suggestion', async () => {
   const fake = createFakeRuntime();
-  fake.permissionRequests.push({
-    id: 'permission_session_only',
-    sessionId: 's_1',
-    runId: 'run_1',
-    toolName: 'bash',
-    grantSuggestions: [
+  const responses = answerInteractions(fake.runtime, [
+    pendingPermission('permission_session_only', [
       { id: 'session_scope', kind: 'session', label: 'Allow this exact command for this task' },
-    ],
-    createdAt: '2026-07-20T00:00:00.000Z',
-  });
+    ]),
+  ]);
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
 
   assert.equal(await adapter.respondPermission('permission_session_only', 'allow_always'), false);
-  assert.deepEqual(fake.calls.permissionResponses, []);
+  assert.equal(await adapter.respondPermission('permission_missing', 'allow_once'), false);
+  assert.deepEqual(responses, []);
   await adapter.close();
 });
 
-test('workflow-only subscription errors recover a ready snapshot without replaying events', async () => {
+test('question answers reach the v2 Host by interaction id, and a late one is not accepted', async () => {
   const fake = createFakeRuntime();
-  let onError: ((error: unknown) => void) | undefined;
-  let subscriptions = 0;
-  let closed = 0;
-  let reads = 0;
-  fake.runtime.workflows.subscribe = (_filter, _listener, error) => {
-    subscriptions++;
-    onError = error;
-    return {
-      ready: Promise.resolve(),
-      close() {
-        closed++;
-      },
-    };
+  const question = {
+    id: 'question_1',
+    sessionId: 's_1',
+    runId: 'run_1',
+    createdAt: 1,
+    kind: 'question_input',
+    request: { question: 'Name?' },
   };
-  fake.runtime.workflows.list = async () => {
-    reads++;
-    return [];
+  const responses = answerInteractions(fake.runtime, [question]);
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+
+  assert.equal(await adapter.respondUserInput('question_1', { value: 'Ada' }), true);
+  assert.equal(
+    await adapter.respondUserInput('question_1', { cancelled: true, reason: 'skipped' }),
+    true,
+  );
+  assert.deepEqual(
+    responses.map(({ response }) => response),
+    [{ kind: 'question_input', text: 'Ada' }, { kind: 'skip' }],
+  );
+  answerInteractions(fake.runtime, [question], 'already_resolved');
+  assert.equal(await adapter.respondUserInput('question_1', { value: 'late' }), false);
+  await adapter.close();
+});
+
+test('v2 session observation invalidation recovers workflow snapshot without replaying events', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_wf_recover');
+  const workflowSummary = {
+    id: 'wf_recover_1',
+    name: 'review',
+    status: 'running',
+    spawnedAgents: 1,
+    startedAt: Date.UTC(2026, 6, 12, 0, 0, 0),
+    updatedAt: Date.UTC(2026, 6, 12, 0, 0, 1),
+  };
+  const workflowDetail = {
+    ...workflowSummary,
+    items: [],
+    counts: { pending: 0, running: 1, completed: 0, failed: 0, cancelled: 0, skipped: 0 },
+    progress: {
+      spawnedAgents: 1,
+      finishedAgents: 0,
+      activeAgents: 1,
+      failedAgents: 0,
+      stoppedAgents: 0,
+    },
+  };
+  answerHost(fake.runtime, {
+    'workflow.get': async ({ workflowId }) => {
+      if (workflowId !== workflowDetail.id) throw hostError('not_found', 'workflow_not_found');
+      return { workflow: workflowDetail };
+    },
+  });
+  let viewOpens = 0;
+  let dropObservation: (() => void) | undefined;
+  fake.runtime.sessions.observeView = async (sessionId, listener, options) => {
+    viewOpens += 1;
+    listener({
+      ...emptyClientView(sessionId),
+      workflows: [workflowSummary],
+    } as unknown as ClientSessionView);
+    dropObservation = () =>
+      options?.onStatus?.({ state: 'closed', reason: 'unavailable', message: 'dropped' });
+    return { close() {} };
   };
   const updates: { channel: string; payload: unknown }[] = [];
   const adapter = new RuntimeHostAdapter({
@@ -16082,9 +10706,7 @@ test('workflow-only subscription errors recover a ready snapshot without replayi
   });
   try {
     await adapter.initialize();
-    assert.ok(onError, 'the workflow watcher must handle its own subscription.error');
-    onError(new Error('workflow subscription closed while transport is connected'));
-    await waitForTest(() => subscriptions === 2 && reads > 0);
+    await adapter.readSessionLiveSnapshot('s_wf_recover');
     await waitForTest(() =>
       updates.some(
         (item) =>
@@ -16092,80 +10714,179 @@ test('workflow-only subscription errors recover a ready snapshot without replayi
           (item.payload as { status: string }).status === 'ready',
       ),
     );
-    assert.equal(closed, 1);
     assert.equal(updates.filter((item) => item.channel === 'workflow.event').length, 0);
-    onError?.(new Error('another local failure'));
+    dropObservation?.();
+    await waitForTest(() => viewOpens === 2);
+    await waitForTest(
+      () =>
+        updates.filter(
+          (item) =>
+            item.channel === 'workflow.observation' &&
+            (item.payload as { status: string }).status === 'recovering',
+        ).length === 1 &&
+        updates.filter(
+          (item) =>
+            item.channel === 'workflow.observation' &&
+            (item.payload as { status: string }).status === 'ready',
+        ).length === 2,
+    );
+    assert.equal(
+      updates.filter((item) => item.channel === 'workflow.event').length,
+      0,
+      'recovery snapshots must not synthesize workflow.event notifications',
+    );
   } finally {
     await adapter.close();
   }
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.equal(subscriptions, 2, 'closing cancels a pending local reconnect');
 });
 
-test('Runtime workflow reads and lifecycle controls use the daemon service', async () => {
+test('v2 workflow reads, controls, result, runDir, and view.workflows events use v2 Host RPCs', async () => {
   const fake = createFakeRuntime();
-  const snapshot = {
-    runId: 'workflow_1',
-    workflowName: 'review',
-    status: 'running',
-    startedAt: '2026-07-12T00:00:00.000Z',
-    updatedAt: '2026-07-12T00:00:01.000Z',
-    hostMetadata: { sessionId: 's_1', surface: 'code', projectRoot: 'C:\\repo' },
+  fake.sessions.add('s_1');
+  const startedAt = Date.UTC(2026, 6, 12, 0, 0, 0);
+  const updatedAt = Date.UTC(2026, 6, 12, 0, 0, 1);
+  const endedAt = Date.UTC(2026, 6, 12, 0, 0, 5);
+  let status: 'running' | 'paused' | 'completed' = 'running';
+  const calls: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const currentWorkflow = () => ({
+    id: 'workflow_1',
+    name: 'review',
+    status,
+    spawnedAgents: 1,
+    startedAt,
+    updatedAt: status === 'completed' ? endedAt : updatedAt,
+    ...(status === 'completed' ? { endedAt, result: 'Full workflow final output' } : {}),
+    runDir: 'C:\\repo\\.kodax\\workflows\\workflow_1',
+    latestMessage: status === 'completed' ? 'Done' : 'Checking files',
     items: [],
-    counts: { pending: 0, running: 0, completed: 0, failed: 0, cancelled: 0, skipped: 0 },
+    counts: { pending: 0, running: status === 'completed' ? 0 : 1, completed: status === 'completed' ? 1 : 0, failed: 0, cancelled: 0, skipped: 0 },
     progress: {
-      spawnedAgents: 0,
-      finishedAgents: 0,
-      activeAgents: 0,
+      spawnedAgents: 1,
+      finishedAgents: status === 'completed' ? 1 : 0,
+      activeAgents: status === 'completed' ? 0 : 1,
       failedAgents: 0,
       stoppedAgents: 0,
     },
+  });
+  fake.runtime.sessions.load = async () => ({
+    id: 's_1',
+    title: 'Workflow Session',
+    surface: 'code',
+    workspaceRoot: 'C:\\repo',
+    gitRoot: 'C:\\repo',
+  });
+  answerHost(fake.runtime, {
+    'session.list': async () => ({
+      items: [
+        {
+          id: 's_1',
+          title: 'Workflow Session',
+          archived: false,
+          surface: 'code',
+          workspaceRoot: 'C:\\repo',
+          gitRoot: 'C:\\repo',
+        },
+      ],
+    }),
+    'workflow.list': async (params) => {
+      calls.push({ method: 'workflow.list', params });
+      return {
+        items: params.sessionId === 's_1' ? [currentWorkflow()] : [],
+      };
+    },
+    'workflow.get': async (params) => {
+      calls.push({ method: 'workflow.get', params });
+      if (params.sessionId !== 's_1' || params.workflowId !== 'workflow_1')
+        throw hostError('not_found', 'workflow_not_found');
+      return { workflow: currentWorkflow() };
+    },
+    'workflow.pause': async (params) => {
+      calls.push({ method: 'workflow.pause', params });
+      status = 'paused';
+      return {};
+    },
+    'workflow.resume': async (params) => {
+      calls.push({ method: 'workflow.resume', params });
+      status = 'running';
+      return {};
+    },
+    'workflow.stop': async (params) => {
+      calls.push({ method: 'workflow.stop', params });
+      status = 'completed';
+      return {};
+    },
+  });
+  let pushView: ((view: ClientSessionView) => void) | undefined;
+  fake.runtime.sessions.observeView = async (sessionId, listener) => {
+    pushView = listener;
+    listener({
+      ...emptyClientView(sessionId),
+      session: { id: sessionId, title: 'Workflow Session', workspaceRoot: 'C:\\repo' },
+      workflows: [],
+    } as unknown as ClientSessionView);
+    return { close() {} };
   };
-  fake.runtime.workflows.list = async () => [snapshot] as never;
-  fake.runtime.workflows.get = async (runId: string) =>
-    (runId === snapshot.runId ? snapshot : undefined) as never;
-  const snapshots: unknown[] = [];
+  const events: Array<{ channel: string; payload: unknown }> = [];
   const adapter = new RuntimeHostAdapter({
     push: (channel, payload) => {
-      if (channel === 'workflow.observation') snapshots.push(payload);
+      if (channel === 'workflow.event' || channel === 'workflow.observation')
+        events.push({ channel, payload });
     },
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
   });
 
-  assert.equal((await adapter.listWorkflows({ sessionId: 's_1' }))[0]?.runId, 'workflow_1');
-  assert.equal((await adapter.getWorkflow('workflow_1'))?.projectRoot, 'C:\\repo');
-  assert.equal(await adapter.controlWorkflow('pause', 'workflow_1'), true);
-  assert.deepEqual(fake.calls.workflowControls, [{ action: 'pause', runId: 'workflow_1' }]);
-  await waitForTest(() =>
-    snapshots.some((value) =>
-      (value as { runs?: { runId: string }[] }).runs?.some((run) => run.runId === 'workflow_1'),
-    ),
-  );
-  await adapter.close();
-});
+  try {
+    assert.equal((await adapter.listWorkflows({ sessionId: 's_1' }))[0]?.runId, 'workflow_1');
+    assert.equal((await adapter.getWorkflow('workflow_1'))?.projectRoot, 'C:\\repo');
+    assert.equal(
+      await adapter.workflowRunDirectory('workflow_1'),
+      'C:\\repo\\.kodax\\workflows\\workflow_1',
+    );
+    assert.equal(await adapter.controlWorkflow('pause', 'workflow_1'), true);
+    const pauseCall = calls.find((c) => c.method === 'workflow.pause');
+    assert.equal(pauseCall?.params.sessionId, 's_1');
+    assert.equal(pauseCall?.params.workflowId, 'workflow_1');
+    assert.equal(typeof pauseCall?.params.requestId, 'string');
 
-test('Runtime learning controls are routed through the shared daemon', async () => {
-  const fake = createFakeRuntime();
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
+    assert.equal(await adapter.controlWorkflow('resume', 'workflow_1'), true);
 
-  assert.deepEqual(await adapter.listLearnedCapabilities(), { items: [], revision: 1 });
-  assert.deepEqual(await adapter.learningContext(), { runtimeId: 'rt_test' });
-  assert.deepEqual(await adapter.learningEvents(1), []);
-  await adapter.acknowledgeLearnedCapability('learned-capability');
-  await adapter.controlLearnedCapability('trust', 'learned-capability');
-  assert.deepEqual(fake.calls.learningAcknowledgements, ['learned-capability']);
-  assert.deepEqual(fake.calls.learningControls, [
-    { action: 'trust', nameOrSlug: 'learned-capability' },
-  ]);
-  await adapter.close();
+    await adapter.readSessionLiveSnapshot('s_1', true);
+    // New workflow appears in view.workflows → workflow_started
+    pushView?.({
+      ...emptyClientView('s_1'),
+      session: { id: 's_1', title: 'Workflow Session', workspaceRoot: 'C:\\repo' },
+      workflows: [currentWorkflow()],
+    } as unknown as ClientSessionView);
+    await waitForTest(() =>
+      events.some(
+        (e) =>
+          e.channel === 'workflow.event' &&
+          (e.payload as { type: string }).type === 'workflow_started',
+      ),
+    );
+    // Workflow transitions to completed → workflow_finished + readable result
+    status = 'completed';
+    pushView?.({
+      ...emptyClientView('s_1'),
+      session: { id: 's_1', title: 'Workflow Session', workspaceRoot: 'C:\\repo' },
+      workflows: [currentWorkflow()],
+    } as unknown as ClientSessionView);
+    await waitForTest(() =>
+      events.some(
+        (e) =>
+          e.channel === 'workflow.event' &&
+          (e.payload as { type: string }).type === 'workflow_finished',
+      ),
+    );
+    assert.equal(await adapter.readWorkflowResult('workflow_1'), 'Full workflow final output');
+    // Stopping an already-completed workflow returns false without issuing workflow.stop
+    assert.equal(await adapter.controlWorkflow('stop', 'workflow_1'), false);
+    assert.equal(calls.filter((c) => c.method === 'workflow.stop').length, 0);
+  } finally {
+    await adapter.close();
+  }
 });
 
 test('Runtime external Agent mutations validate session Actor/Turn ownership before control', async () => {
@@ -16209,7 +10930,6 @@ test('Runtime external Agent mutations validate session Actor/Turn ownership bef
     },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => fake.runtime,
     identityStore: testIdentityStore,
@@ -16239,54 +10959,6 @@ test('Runtime external Agent mutations validate session Actor/Turn ownership bef
   await adapter.close();
 });
 
-test('initialization rejects permission authority v5 even when the daemon otherwise matches', async () => {
-  const fake = createFakeRuntime();
-  (fake.runtime.capabilities as Record<string, unknown>).runtimeAutoModeGuardrail = {
-    version: 5,
-    owner: 'session-runtime',
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-  });
-  await assert.rejects(adapter.initialize(), /runtimeAutoModeGuardrail v6/);
-  await adapter.close();
-});
-
-test('identity repair forwards explicit delivery proof and never retries a changed revision', async () => {
-  const fake = createFakeRuntime();
-  fake.sessions.add('s_1');
-  const requests: unknown[] = [];
-  fake.runtime.sessions.confirmIdentityAlias = async (input) => {
-    requests.push(input);
-    throw Object.assign(new Error('reload and revalidate'), { code: 'data_changed' });
-  };
-  const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
-    profileRoot: path.resolve('C:\\isolated-profile'),
-    runtimeFactory: async () => fake.runtime,
-    identityStore: testIdentityStore,
-    runtimeEventParser: testRuntimeEventParser,
-  });
-  await adapter.initialize();
-  const input = {
-    sessionId: 's_1',
-    sourceEntryId: 'delivered',
-    targetEntryId: 'canonical',
-    expectedSourceRevision: 'revision-1',
-    confirmationReference: 'support-review-1',
-    delivery: { runId: 'run-1', inputId: 'input-1', eventId: 'event-1' },
-  };
-  try {
-    await assert.rejects(adapter.confirmSessionIdentityAlias(input), /reload and revalidate/);
-    assert.deepEqual(requests, [input]);
-  } finally {
-    await adapter.close();
-  }
-});
-
 test('startup timing retains the original aggregate for redacted export after every failed attempt', async () => {
   const cause = Object.assign(new Error('startup timeout'), {
     code: 'daemon_startup_failed',
@@ -16298,7 +10970,6 @@ test('startup timing retains the original aggregate for redacted export after ev
   );
   const failures: Readonly<Record<string, unknown>>[] = [];
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => {
       throw failure;
@@ -16329,13 +11000,9 @@ test('daemon capability upgrade failures explain restart and active blockers', a
     preflight: { blockers: ['active_runs', 'pending_interactions'] },
   });
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => Promise.reject(error),
     identityStore: testIdentityStore,
-    idleDaemonStop: async () => {
-      throw new Error('must not attempt to stop a daemon with known blockers');
-    },
   });
 
   await assert.rejects(adapter.initialize(), /runtimeAutoModeGuardrail/);
@@ -16351,7 +11018,6 @@ test('daemon capability upgrade failures explain restart and active blockers', a
     preflight: { blockers: [] },
   });
   const attemptedAdapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => Promise.reject(attemptedError),
     identityStore: testIdentityStore,
@@ -16368,7 +11034,6 @@ test('daemon capability upgrade failures explain restart and active blockers', a
 test('a blocked startup abandons only the Space-owned exit recovery record', async () => {
   let abandoned = 0;
   const adapter = new RuntimeHostAdapter({
-    mode: 'runtime',
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: {
       ...testIdentityStore,
@@ -16377,7 +11042,6 @@ test('a blocked startup abandons only the Space-owned exit recovery record', asy
         return true;
       },
     },
-    runtimeEventParser: testRuntimeEventParser,
     runtimeFactory: async () => Promise.reject(new Error('unexpected Space Runtime attach')),
   });
 
@@ -16406,11 +11070,9 @@ test('an oversized product view triggers one observation rebuild, not a reopen l
     };
     const invalidations: unknown[] = [];
     const adapter = new RuntimeHostAdapter({
-      mode: 'runtime',
       profileRoot: path.resolve('C:\\isolated-profile'),
       runtimeFactory: async () => fake.runtime,
       identityStore: testIdentityStore,
-      runtimeEventParser: testRuntimeEventParser,
       push: (channel, value) => {
         if (channel === 'session.liveInvalidated') invalidations.push(value);
       },
@@ -16426,5 +11088,345 @@ test('an oversized product view triggers one observation rebuild, not a reopen l
     } finally {
       await adapter.close();
     }
+  }
+});
+
+test('v2 actor.agents, agent.registration.list, and preflight handle sessionId and fallback cleanly', async () => {
+  const fake = createFakeRuntime();
+  const registration = {
+    agentId: 'ext:reviewer',
+    displayName: 'Reviewer',
+    description: 'Remote reviewer',
+    enabled: true,
+    executorId: 'a2a',
+    protocol: 'a2a',
+    configurationRevision: 'rev-2',
+    endpointIdentityHash: 'hash-1',
+    credentialConfigured: true,
+    capabilities: {
+      streaming: 'supported',
+      durableTasks: 'conditional',
+      inputRequired: 'unsupported',
+      cancellation: 'supported',
+      artifacts: 'supported',
+    },
+    effects: { remote: 'read', workspace: 'none' },
+    diagnostics: [],
+  };
+  const host = createFakeHostClient({
+    'agent.registration.list': () => ({ items: [registration] }),
+    'actor.agents': (params) => {
+      const { sessionId } = params as { sessionId: string };
+      if (sessionId === 's_draft') throw hostError('not_found', 'session_not_found');
+      return {
+        items: [
+          {
+            id: 'ext:reviewer',
+            name: 'Reviewer',
+            description: 'Remote reviewer',
+            protocol: 'a2a',
+            configurationRevision: 'rev-2',
+            control: { followup: true, interrupt: true, streaming: true, artifacts: true },
+            effects: { remote: 'read', workspace: 'none' },
+            dispatch: { status: 'busy', reasons: ['slot busy'], retryAfterMs: 4_000 },
+          },
+        ],
+      };
+    },
+  });
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
+    identityStore: testIdentityStore,
+  });
+
+  // With sessionId: uses actor.agents for live dispatch status/reasons.
+  const live = await adapter.listRuntimeDispatchableAgents({
+    sessionId: 's_active',
+    readOnly: true,
+  });
+  assert.equal(live[0]?.dispatchability.status, 'busy');
+  assert.deepEqual(live[0]?.dispatchability.reasons, ['slot busy']);
+
+  // Preflight surfaces live reasons and revision mismatch.
+  const preflightBusy = await adapter.preflightRuntimeAgent({
+    agentId: 'ext:reviewer',
+    sessionId: 's_active',
+    readOnly: true,
+    expectedConfigurationRevision: 'rev-1',
+  });
+  assert.equal(preflightBusy.ok, false);
+  assert.deepEqual(preflightBusy.reasons, ['slot busy', 'configuration revision changed']);
+
+  // Without sessionId: uses agent.registration.list cleanly without crashing.
+  const withoutSession = await adapter.listRuntimeDispatchableAgents({ readOnly: true });
+  assert.equal(withoutSession[0]?.descriptor.agentId, 'ext:reviewer');
+  assert.equal(withoutSession[0]?.dispatchability.status, 'dispatchable');
+
+  // With draft sessionId returning not_found: falls back cleanly to agent.registration.list.
+  const draftFallback = await adapter.listRuntimeDispatchableAgents({
+    sessionId: 's_draft',
+    readOnly: true,
+  });
+  assert.equal(draftFallback[0]?.descriptor.agentId, 'ext:reviewer');
+
+  // Registrations list enriches inputRequired from actor.agents when sessionId exists.
+  const regsWithSession = await adapter.listRuntimeAgentRegistrations({ sessionId: 's_active' });
+  assert.equal(regsWithSession[0]?.inputRequired, true);
+  const regsWithoutSession = await adapter.listRuntimeAgentRegistrations();
+  assert.equal(regsWithoutSession[0]?.inputRequired, false);
+
+  await adapter.close();
+});
+
+test('v2 actor.spawn sends agent spec with requestId and translates structured v2 error codes', async () => {
+  const fake = createFakeRuntime();
+  const T0 = Date.parse('2026-07-19T00:00:00.000Z');
+  const T1 = Date.parse('2026-07-19T00:00:01.000Z');
+  let nextError: Error | undefined;
+  const host = createFakeHostClient({
+    'session.get': () => ({
+      session: {
+        id: 's_1',
+        title: 't',
+        projectRoot: 'C:\\repo',
+        createdAt: T0,
+        updatedAt: T0,
+        lastMessageAt: T0,
+        messageCount: 0,
+      },
+      phase: 'idle',
+    }),
+    'actor.spawn': () => {
+      if (nextError) {
+        const err = nextError;
+        nextError = undefined;
+        throw err;
+      }
+      return { actorPath: '/root/external-ext-reviewer', turnId: 'turn_1' };
+    },
+    'actor.get': () => ({
+      actor: {
+        path: '/root/external-ext-reviewer',
+        taskName: 'external-ext-reviewer',
+        parentPath: '/root',
+        kind: 'external',
+        state: 'running',
+        capabilities: {
+          tools: [],
+          filesystem: 'read',
+          network: false,
+          providers: [],
+          canAskUser: false,
+        },
+        turnIds: ['turn_1'],
+        currentTurnId: 'turn_1',
+        mailboxCursor: 0,
+        createdAt: T0,
+        updatedAt: T1,
+        revision: 1,
+      },
+      turns: [
+        {
+          turnId: 'turn_1',
+          actorPath: '/root/external-ext-reviewer',
+          sequence: 1,
+          state: 'running',
+          objective: 'Check diff',
+          forkTurns: 'none',
+          createdAt: T0,
+          startedAt: T1,
+          revision: 1,
+          metadata: {
+            agentId: 'ext:reviewer',
+            protocol: 'a2a',
+            expectedConfigurationRevision: 'rev-2',
+          },
+        },
+      ],
+      mailbox: [],
+    }),
+    'actor.output': () => ({
+      actorPath: '/root/external-ext-reviewer',
+      turnId: 'turn_1',
+      state: 'running',
+      progress: [{ sequence: 1, kind: 'status', summary: 'Analyzing', createdAt: T1 }],
+    }),
+    'actor.send': () => ({}),
+    'actor.interrupt': () => ({}),
+  });
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    hostClientFactory: host.factory,
+    identityStore: testIdentityStore,
+  });
+
+  const task = await adapter.startRuntimeActorTask({
+    sessionId: 's_1',
+    agentId: 'ext:reviewer',
+    objective: 'Check diff',
+    readOnly: true,
+    expectedConfigurationRevision: 'rev-2',
+  });
+  assert.equal(task.agentId, 'ext:reviewer');
+  assert.equal(task.configurationRevision, 'rev-2');
+  const spawnCall = host.calls.find((call) => call.method === 'actor.spawn');
+  assert.ok(spawnCall);
+  const spawnParams = spawnCall.params as {
+    requestId: string;
+    sessionId: string;
+    agent: { id: string; readOnly: boolean; ifRevision?: string };
+  };
+  assert.ok(typeof spawnParams.requestId === 'string' && spawnParams.requestId.length > 0);
+  assert.deepEqual(spawnParams.agent, {
+    id: 'ext:reviewer',
+    readOnly: true,
+    ifRevision: 'rev-2',
+  });
+
+  // actor.send takes text + requestId; actor.interrupt takes turnId + requestId.
+  await adapter.sendRuntimeActorTaskInput('s_1', task.taskId, 'Follow up');
+  const sendCall = host.calls.find((call) => call.method === 'actor.send');
+  const sendParams = sendCall?.params as { requestId: string; text: string };
+  assert.ok(sendParams.requestId.length > 0);
+  assert.equal(sendParams.text, 'Follow up');
+
+  await adapter.cancelRuntimeActorTask('s_1', task.taskId, 'Stop now');
+  const interruptCall = host.calls.find((call) => call.method === 'actor.interrupt');
+  const interruptParams = interruptCall?.params as {
+    requestId: string;
+    turnId: string;
+    reason?: string;
+  };
+  assert.ok(interruptParams.requestId.length > 0);
+  assert.equal(interruptParams.turnId, 'turn_1');
+  assert.equal(interruptParams.reason, 'Stop now');
+
+  // runtimeActorTaskEvents synthesizes events from actor.get + actor.output without actor.events.
+  const events = await adapter.runtimeActorTaskEvents('s_1', task.taskId, 0);
+  assert.equal(events.events.length, 3);
+  assert.equal(events.nextCursor, 3);
+
+  // Verify every v2 error code/reason branch (distinct from error message).
+  nextError = hostError('not_found', 'agent_not_found');
+  await assert.rejects(
+    adapter.startRuntimeActorTask({
+      sessionId: 's_1',
+      agentId: 'ext:reviewer',
+      objective: 'x',
+      readOnly: true,
+    }),
+    /not registered on the Host/,
+  );
+
+  nextError = hostError('conflict', 'revision_mismatch');
+  await assert.rejects(
+    adapter.startRuntimeActorTask({
+      sessionId: 's_1',
+      agentId: 'ext:reviewer',
+      objective: 'x',
+      readOnly: true,
+    }),
+    /configuration changed/,
+  );
+
+  nextError = Object.assign(hostError('unavailable', 'agent_busy'), { retryAfterMs: 4_500 });
+  await assert.rejects(
+    adapter.startRuntimeActorTask({
+      sessionId: 's_1',
+      agentId: 'ext:reviewer',
+      objective: 'x',
+      readOnly: true,
+    }),
+    /busy; retry after 5s/,
+  );
+
+  nextError = hostError('invalid_state', 'agent_unavailable');
+  await assert.rejects(
+    adapter.startRuntimeActorTask({
+      sessionId: 's_1',
+      agentId: 'ext:reviewer',
+      objective: 'x',
+      readOnly: true,
+    }),
+    /currently unavailable/,
+  );
+
+  nextError = hostError('invalid_params', 'agent_params');
+  await assert.rejects(
+    adapter.startRuntimeActorTask({
+      sessionId: 's_1',
+      agentId: 'ext:reviewer',
+      objective: 'x',
+      readOnly: true,
+    }),
+    /Invalid dispatch parameters/,
+  );
+
+  await adapter.close();
+});
+
+test('v2 workflow.start attaches HostLeaseBook leases, handles workflow_declined, and controlWorkflow maps v2 error codes', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_wf_start');
+  let startParams: Record<string, unknown> | undefined;
+  let declineNext = false;
+  let pauseError: Error | undefined;
+  answerHost(fake.runtime, {
+    'workflow.start': async (params) => {
+      startParams = params;
+      if (declineNext) {
+        throw Object.assign(new Error('not suitable for workflow'), {
+          kodaxCode: 'invalid_params',
+          reason: 'workflow_declined',
+        });
+      }
+      return { workflowId: 'wf_v2_started', runId: 'wf_v2_started' };
+    },
+    'workflow.pause': async () => {
+      if (pauseError) throw pauseError;
+      return {};
+    },
+  });
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    await adapter.initialize();
+    const started = await adapter.startWorkflow({
+      sessionId: 's_wf_start',
+      projectRoot: 'C:\\repo',
+      source: { kind: 'name', name: 'deep-review' },
+      args: { mode: 'strict' },
+    });
+    assert.deepEqual(started, { runId: 'wf_v2_started' });
+    assert.equal(startParams?.sessionId, 's_wf_start');
+    assert.equal(startParams?.name, 'deep-review');
+    assert.equal(typeof startParams?.requestId, 'string');
+    const leases = startParams?.leases as { credential?: string; hostTools?: string } | undefined;
+    assert.match(leases?.credential ?? '', /^space-credential-/);
+    assert.match(leases?.hostTools ?? '', /^space-host-tools-/);
+
+    // workflow_declined maps cleanly to { error } without matching message text
+    declineNext = true;
+    const declined = await adapter.startWorkflow({
+      sessionId: 's_wf_start',
+      projectRoot: 'C:\\repo',
+      source: { kind: 'request', request: 'just say hi' },
+    });
+    assert.deepEqual(declined, { error: 'not suitable for workflow' });
+
+    // controlWorkflow uses tracked runId -> sessionId and maps not_found / invalid_state to false
+    pauseError = hostError('invalid_state', 'workflow_ended');
+    assert.equal(await adapter.controlWorkflow('pause', 'wf_v2_started'), false);
+    pauseError = hostError('not_found', 'workflow_not_found');
+    assert.equal(await adapter.controlWorkflow('pause', 'wf_v2_started'), false);
+    pauseError = hostError('internal', 'boom');
+    await assert.rejects(adapter.controlWorkflow('pause', 'wf_v2_started'), /internal/);
+  } finally {
+    await adapter.close();
   }
 });

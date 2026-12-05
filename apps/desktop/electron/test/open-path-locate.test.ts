@@ -92,19 +92,27 @@ test('a name found nowhere still falls back to reveal', async () => {
 
 test("the Session's own tool records pick the file among same-named project files", async () => {
   reset();
-  const { useAppStore } = await import('../../renderer/src/store/appStore.js');
-  useAppStore.setState({
-    eventsBySession: {
-      s1: [
-        {
-          kind: 'tool_start',
-          sessionId: 's1',
-          toolId: 't1',
-          toolName: 'write',
-          input: { path: '/p/b/同名.xlsx' },
+  const { replaceProductSessionView } = await import(
+    '../../renderer/src/store/productSessionView.js'
+  );
+  replaceProductSessionView({
+    sessionId: 's1',
+    runtimeId: 'host',
+    epoch: 'e1',
+    revision: 1,
+    items: [
+      {
+        id: 't1',
+        type: 'tool',
+        text: '',
+        tool: {
+          callId: 't1',
+          name: 'write',
+          status: 'success',
+          inputText: JSON.stringify({ path: '/p/b/同名.xlsx' }),
         },
-      ],
-    },
+      },
+    ],
   });
   await openFileSmart('c/同名.xlsx', { ...ctx, sessionId: 's1' });
   assert.deepEqual(opened, ['b/同名.xlsx']);

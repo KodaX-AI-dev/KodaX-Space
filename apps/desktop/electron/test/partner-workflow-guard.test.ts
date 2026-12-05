@@ -28,7 +28,6 @@ test('Partner Workflow launch uses the same Host and preserves its trusted surfa
   const controller = new WorkflowController(() => undefined);
   const calls: unknown[] = [];
   controller.setHostOwner({
-    enabled: () => true,
     ownsRun: async () => false,
     runDirectory: async () => '/isolated',
     start: async (input) => {

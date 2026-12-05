@@ -1,10 +1,9 @@
 // Zustand 全局 store — F005 起。
 //
 // 设计：
-//   - 三块状态：projects（recent list）/ sessions（当前项目下）/ events（按 sessionId 路由）
+//   - projects（recent list）/ sessions（当前项目下）/ 本地 provisional 气泡与 notices
 //   - actions 只做"应用 main 端响应"，**不**直接修改持久数据；persistence 在 main 侧
-//   - 事件路由：renderer 全局订阅 `session.event` 一次，按 payload.sessionId 进
-//     `eventsBySession.get(sessionId)`；切换 currentSession 不重订阅，只切视图
+//   - 对话正文只来自 Runtime Host 的 Product view（productSessionView），store 不缓存事件
 //
 // 不放进 store 的：
 //   - 临时表单状态（promptDraft 等）—— 留在组件 local state
@@ -12,28 +11,14 @@
 
 import { create } from 'zustand';
 import { productTranscriptSnapshot, resetProductSessionViews } from './productSessionView.js';
-import {
-  retireTranscriptUnits,
-  isRetiredTranscriptEvent,
-  type TranscriptRetirement,
-} from './transcriptRetirement.js';
-import {
-  transcriptUnits,
-  renderTranscriptUnits,
-  transcriptUserIdentity,
-  type TranscriptPlane,
-  type TranscriptUnit,
-} from './transcriptPlanes.js';
 import type {
   LocalNoticeMarker,
   Project,
   ProviderInfo,
   SessionMeta,
-  SessionEvent,
   PermissionRequestPayload,
   AskUserRequestPayload,
   KodaxUserDefaults,
-  QueuedMessageT,
   WorkflowRunT,
   WorkflowEventPayload,
   WorkflowActivityPayload,
@@ -41,17 +26,20 @@ import type {
   LicenseStatusT,
   SpaceCoderConnectionProjectionT,
   SpaceRuntimeProfileProjectionT,
-  SpaceRuntimeCursorT,
   SpaceSessionLiveChangedT,
   SpaceSessionLiveInvalidatedT,
   SpaceSessionLiveProjectionT,
   SpaceSessionStatisticsT,
   AgentActorTreeSnapshotT,
-  SessionHistoryItem,
   SessionProductItem,
+  SessionProductView,
   SessionFlagEntry,
 } from '@kodax-space/space-ipc-schema';
-import { bufferIndexForSelectorTurn } from '../features/session/turnIndex.js';
+import {
+  bufferIndexForSelectorTurn,
+  localNoticeCutoffSentAtForSelectorTurn,
+} from '../features/session/turnIndex.js';
+import { projectProductConversation } from '../features/session/productConversation.js';
 import {
   canonProjectRoot as canonProjectRootShared,
   reasoningModeSchema,
@@ -67,15 +55,7 @@ import {
   sessionMatchesScope,
   type SessionScope,
 } from '../lib/sessionScope.js';
-import {
-  clearLastOpenedFileViewerSnapshotForSession,
-  collectTransientArtifactsFromEvents,
-  snapshotFromCreateArtifactTool,
-  upsertTransientArtifact,
-  type TransientArtifactSnapshot,
-} from '../features/artifact/transientArtifact.js';
-import { applyLiveBudgetFallback } from '../lib/liveTaskProgress.js';
-import { mergeManagedTaskStatus } from '../lib/managedTaskStatusMerge.js';
+import { clearLastOpenedFileViewerSnapshotForSession } from '../features/artifact/transientArtifact.js';
 import {
   applySessionLiveChange,
   createRuntimeProjectionState,
@@ -84,14 +64,9 @@ import {
   replaceSessionLiveProjection as replaceSessionLiveProjectionState,
   runtimeConnectionHasFreshLiveAuthority,
   runtimeTerminalEvidenceCandidates,
+  newlyEndedRuns,
   type ApplySessionLiveChangeStatus,
 } from './runtimeProjectionState.js';
-import {
-  filterEffectiveOutputSegmentEvents,
-  hydrateSessionEventsFromLiveSnapshot as hydrateRuntimeSnapshotEvents,
-  projectionTextSuffix,
-  runtimeDeltasShareSnapshotSide,
-} from './runtimeSnapshotHydration.js';
 import {
   mergeRuntimeActivityIntoSessions,
   mergeRuntimeSettingsIntoSessions,
@@ -106,7 +81,6 @@ export type { UserImageAttachment, UserMessage, QueuedUserMessage } from './tran
 import { pushToast, useToastStore } from './toastStore.js';
 import { mergeRestoredDraft } from './composerRestore.js';
 import { translateMessage } from '../i18n/I18nProvider.js';
-import { isCancelledSessionError } from '../features/session/sessionError.js';
 
 export type MascotMode = 'legacy' | 'sprite' | 'off';
 
@@ -124,16 +98,10 @@ export interface SessionCompactionOutcome {
   readonly commitMs?: number;
 }
 
-/** Exact Runtime Run whose canonical history read started after its terminal evidence. */
-export interface SettledRuntimeHistoryRun {
-  readonly runtimeId: string;
-  readonly runId: string;
-  readonly generation: number;
-}
-
 export interface SessionTokenInfo {
   readonly tokens: number;
-  readonly source: 'iteration_end' | 'compact_stats' | 'estimate';
+  /** `run`: the root Agent's reading in the active Run's product activity. */
+  readonly source: 'run' | 'compact_stats' | 'estimate';
   readonly tokenSource?: 'api' | 'estimate';
   /** Renderer-local ordering for root context identity handoffs. */
   readonly observedOrder?: number;
@@ -154,28 +122,15 @@ export interface SessionTokenUsageInfo {
   readonly sampleCount: number;
   /** Calls explicitly attributed to a child Agent by the SDK. */
   readonly childSampleCount: number;
-  /**
-   * KodaX 0.7.77 provider diagnostics cover every physical request. Older Runtime builds and
-   * mock sessions fall back to iteration summaries until the first diagnostic is observed.
-   */
-  readonly accountingSource?: 'iteration' | 'provider_diagnostic' | 'host_statistics';
   readonly statistics?: SpaceSessionStatisticsT;
-  /** Bounded completed request ids retained across renderer reloads for replay deduplication. */
-  readonly recentRequestIds?: readonly string[];
 }
 
-export type SessionContextBudgetSnapshot = Extract<
-  SessionEvent,
-  { kind: 'context_budget_snapshot' }
-> & {
+/** The root context reading from Host statistics that the context gauge shows. */
+export type SessionContextBudgetSnapshot = SpaceSessionStatisticsT['contexts'][number] & {
+  readonly sessionId: string;
   /** Renderer-local ordering for root context identity handoffs. */
   readonly observedOrder?: number;
 };
-
-export type SessionProviderCacheDiagnostic = Extract<
-  SessionEvent,
-  { kind: 'provider_cache_diagnostic' }
->;
 
 /**
  * Persistent inline notification (NotificationsSurface 渲染源)。
@@ -201,59 +156,6 @@ type SessionFlagsById = Readonly<
   Record<string, { pinnedAt?: number; archivedAt?: number; unread?: boolean } | undefined>
 >;
 
-/** Renderer-only ownership marker for events reconstructed from a replaceable history window. */
-const restoredHistoryEvents = new WeakSet<object>();
-
-interface LiveTranscriptTail {
-  userMessages: readonly UserMessage[];
-  events: readonly SessionEvent[];
-  coverage?: Map<string, number>;
-  retirement?: TranscriptRetirement;
-}
-
-/**
- * A paged history window is repeatedly rebuilt as older pages arrive. Keep the independent live
- * projection separate from the reconciled UI buffers; otherwise a suffix synthesized while the
- * newest history page was stale becomes input to the next rebuild and is rendered twice once the
- * durable page catches up.
- */
-const liveTailBySession = new Map<string, LiveTranscriptTail>();
-interface CanonicalTranscriptPage extends TranscriptPlane {
-  readonly windowSize: number;
-  readonly dataChanged: boolean;
-  readonly revision?: string;
-  readonly cursor?: string;
-  readonly authority?: CertifiedCanonicalTranscriptAuthority;
-  readonly includeLiveProjection: boolean;
-  readonly sourceRevision?: string;
-}
-const canonicalPageBySession = new Map<string, CanonicalTranscriptPage>();
-const projectedViewBySession = new Map<string, TranscriptPlane>();
-
-/** Immutable loaded-page contract. Subscribe through the store projection, then read this page;
- * undefined means paging evicted it. A data_changed reply invalidates the cursor
- * in sessionHistoryPaging; it never installs unverified rows here. */
-export function sessionCanonicalTranscriptPage(
-  sessionId: string,
-):
-  | Pick<
-      CanonicalTranscriptPage,
-      'userMessages' | 'events' | 'revision' | 'sourceRevision' | 'cursor' | 'dataChanged'
-    >
-  | undefined {
-  return canonicalPageBySession.get(sessionId);
-}
-
-export function invalidateSessionCanonicalTranscriptPage(sessionId: string): void {
-  const page = canonicalPageBySession.get(sessionId);
-  if (page)
-    canonicalPageBySession.set(sessionId, {
-      ...page,
-      cursor: undefined,
-      dataChanged: true,
-      authority: undefined,
-    });
-}
 const sessionViewLifecycleResetHandlers = new Set<() => void>();
 
 /**
@@ -267,9 +169,6 @@ export function registerSessionViewLifecycleReset(handler: () => void): () => vo
 }
 
 function resetSessionViewLifecycles(): void {
-  liveTailBySession.clear();
-  canonicalPageBySession.clear();
-  projectedViewBySession.clear();
   for (const reset of sessionViewLifecycleResetHandlers) {
     try {
       reset();
@@ -278,177 +177,6 @@ function resetSessionViewLifecycles(): void {
       console.warn('[appStore] Session view lifecycle reset failed:', error);
     }
   }
-}
-
-function rememberLiveTranscriptTail(sessionId: string, baseline: LiveTranscriptTail): void {
-  // sessionHistoryPaging owns the 32-page cache eviction. Never evict an unresolved tail
-  // independently: it may contain the only copy of a response.
-  liveTailBySession.set(sessionId, baseline);
-}
-
-function rememberHistoryLiveEvent(
-  sessionId: string,
-  event: SessionEvent,
-  snapshotCursor?: RuntimeSnapshotEventBarrier,
-): void {
-  const baseline = liveTailBySession.get(sessionId);
-  if (!baseline) return;
-  if (isCompactionNotice(event)) {
-    baseline.events = baseline.events.filter(
-      (candidate) =>
-        !isCompactionNotice(candidate) ||
-        !(
-          (event.provisionalId !== undefined && candidate.provisionalId === event.provisionalId) ||
-          (event.entryId !== undefined && candidate.entryId === event.entryId)
-        ),
-    );
-  }
-  baseline.events = appendSessionEvent(baseline.events, event, snapshotCursor);
-}
-
-function updateTranscriptOwner(
-  sessionId: string,
-  owner: UserMessage,
-  patch: Partial<UserMessage>,
-): void {
-  const update = (user: UserMessage): UserMessage =>
-    transcriptUserIdentity(user, owner) === 'match' ? { ...user, ...patch, id: user.id } : user;
-  const tail = liveTailBySession.get(sessionId);
-  if (tail) tail.userMessages = tail.userMessages.map(update);
-  const page = canonicalPageBySession.get(sessionId);
-  if (page)
-    canonicalPageBySession.set(sessionId, { ...page, userMessages: page.userMessages.map(update) });
-}
-
-function runtimeOwnerMetadata(user: UserMessage): Partial<UserMessage> {
-  return Object.fromEntries(
-    Object.entries({
-      runtimeRunId: user.runtimeRunId,
-      operationId: user.operationId,
-      operationReservation: user.operationReservation,
-      sendAdmissionSettled: user.sendAdmissionSettled,
-      productInputObserved: user.productInputObserved,
-      deliveryQueueId: user.deliveryQueueId,
-      deliveryQueueMode: user.deliveryQueueMode,
-      sourceQueuedLocalId: user.sourceQueuedLocalId,
-      deliveredInterrupt: user.deliveredInterrupt,
-    }).filter(([, value]) => value !== undefined),
-  );
-}
-
-function snapshotInitialOwnerRetired(
-  projection: SpaceSessionLiveProjectionT,
-  runId: string,
-): boolean {
-  const tail = liveTailBySession.get(projection.sessionId);
-  if (!tail || tail.userMessages.some((user) => user.runtimeRunId === runId)) return false;
-  const turnId = knownProjectionRunTurnId(projection, runId);
-  return (
-    tail.retirement?.receipts.some(
-      (receipt) =>
-        receipt.runtimeId === projection.cursor.runtimeId &&
-        receipt.journalEpoch === projection.cursor.journalEpoch &&
-        receipt.runId === runId &&
-        receipt.turnId === turnId &&
-        receipt.turnUserOrdinal === 0,
-    ) ?? false
-  );
-}
-
-function hydrateSessionEventsFromLiveSnapshot(
-  events: readonly SessionEvent[],
-  projection: SpaceSessionLiveProjectionT | undefined,
-): readonly SessionEvent[] {
-  if (!projection || productTranscriptSnapshot(projection.sessionId)) return events;
-  const hydrated = hydrateRuntimeSnapshotEvents(events, projection);
-  const tail = liveTailBySession.get(projection.sessionId);
-  return tail
-    ? hydrated.filter(
-        (event) => events.includes(event) || !isRetiredTranscriptEvent(tail.retirement, event),
-      )
-    : hydrated;
-}
-
-function liveBaselineUser(message: UserMessage): UserMessage {
-  if (
-    message.hiddenProjectionDuplicate !== true &&
-    message.hiddenProjectionOriginalSentAt === undefined
-  ) {
-    return message;
-  }
-  const {
-    hiddenProjectionDuplicate: _hidden,
-    hiddenProjectionOriginalSentAt,
-    ...liveMessage
-  } = message;
-  return hiddenProjectionOriginalSentAt === undefined
-    ? liveMessage
-    : { ...liveMessage, sentAt: hiddenProjectionOriginalSentAt };
-}
-
-function rememberHistoryLiveUsers(sessionId: string, users: readonly UserMessage[]): void {
-  const baseline = liveTailBySession.get(sessionId);
-  if (!baseline) return;
-  const byId = new Map(
-    baseline.userMessages.map((message) => {
-      const liveMessage = liveBaselineUser(message);
-      return [liveMessage.id, liveMessage] as const;
-    }),
-  );
-  for (const message of users) {
-    // Only live owners enter the tail; canonical rows are read from the installed page.
-    if (message.restoredFromHistory !== true) {
-      byId.set(message.id, liveBaselineUser(message));
-    }
-  }
-  baseline.userMessages = [...byId.values()];
-}
-
-function rememberOpenedHistoryLiveOwner(sessionId: string, message: UserMessage): void {
-  const baseline = liveTailBySession.get(sessionId);
-  if (!baseline) return;
-  const {
-    restoredFromHistory: _restored,
-    canonicalIndex: _canonicalIndex,
-    historyTurnIndex: _historyTurnIndex,
-    historyBoundary: _historyBoundary,
-    historyNoAssistantSegment: _emptySegment,
-    hiddenProjectionDuplicate: _hiddenDuplicate,
-    hiddenProjectionOriginalSentAt,
-    ...liveOwner
-  } = message;
-  const owner = {
-    ...liveOwner,
-    ...(hiddenProjectionOriginalSentAt !== undefined
-      ? { sentAt: hiddenProjectionOriginalSentAt }
-      : {}),
-    id: `${message.id}:runtime`,
-  };
-  baseline.userMessages = [
-    ...baseline.userMessages.filter(
-      (candidate) =>
-        candidate.id !== owner.id &&
-        !(
-          candidate.entryId !== undefined &&
-          owner.entryId !== undefined &&
-          candidate.entryId === owner.entryId
-        ),
-    ),
-    owner,
-  ];
-}
-
-function forgetHistoryLiveUsers(sessionId: string, messageIds: readonly string[]): void {
-  const baseline = liveTailBySession.get(sessionId);
-  if (!baseline || messageIds.length === 0) return;
-  const forgotten = new Set(messageIds);
-  baseline.userMessages = baseline.userMessages.filter((message) => !forgotten.has(message.id));
-}
-
-function clearLiveTranscriptTail(sessionId: string): void {
-  liveTailBySession.delete(sessionId);
-  canonicalPageBySession.delete(sessionId);
-  projectedViewBySession.delete(sessionId);
 }
 
 export interface LocalNoticeMessage {
@@ -498,16 +226,6 @@ interface ReserveSendOperationInput {
   readonly attachments?: readonly UserImageAttachment[];
 }
 
-interface RuntimeSnapshotEventBarrier extends SpaceRuntimeCursorT {
-  readonly runId: string;
-  /**
-   * Terminal Runtime projections intentionally clear run-scoped drafts. A cursor only covers a
-   * queued delta up to the latest accepted snapshot that actually carried that cumulative draft.
-   */
-  readonly assistantDraftSeq?: number;
-  readonly thinkingDraftSeq?: number;
-}
-
 interface PendingSendRuntimeBaseline {
   readonly requestGeneration: number;
   readonly startedAt: number;
@@ -542,15 +260,6 @@ interface AppState {
   currentSessionId: string | null;
   /** Keep the landing page for a composer-created Session until its first send. */
   welcomeDraftSessionId: string | null;
-  /** 每个 sessionId 一桶事件；append-only。Map 用 plain object 避免 zustand referential 问题。*/
-  eventsBySession: Readonly<Record<string, readonly SessionEvent[]>>;
-  /**
-   * 每个 sessionId「已查看到的事件条数」——用户切进该 session 时记下当时的事件长度。
-   * useSessionStatus 据此判定 error 状态点是否已被用户看过：若最新 session_error 的索引
-   * < 已查看长度，则视为已确认、不再亮红点（避免"看完红点还在"的困惑）。新一轮 error
-   * （索引 >= 已查看长度）仍会重新亮起。
-   */
-  errorSeenAtBySession: Readonly<Record<string, number>>;
   /**
    * 每个 sessionId「已查看过的 terminal runId」——用户切进该 session 时记下当时
    * lastTerminalRun.runId。useSessionStatus 据此熄灭 runtime 投影路径的 error 红点：
@@ -559,22 +268,6 @@ interface AppState {
   errorSeenRunIdBySession: Readonly<Record<string, string>>;
   /** All terminal Runtime Runs acknowledged while visiting a Session; bounded per Session. */
   errorSeenRunIdsBySession: Readonly<Record<string, readonly string[]>>;
-  /**
-   * #9 fix: 用户手动关掉 todo-drift 提示（NotificationsSurface × 按钮）时记下的"轮次基线"
-   * ——userMessagesBySession[sid].length。SDK 在同一轮对话里常常因为同一个"todo 没标
-   * in-progress"状态反复推 todo_drift_warning（每次工具调用都可能触发一次）；旧逻辑
-   * dismiss 只是把通知从数组里删掉，下一条同 id 事件一来又被当"新通知"塞回去，等于用户
-   * 点了关闭却立刻弹回来。有了这个基线，同一轮内的重复 drift 事件会被压下；开始新的
-   * 用户轮次（turn index 前进）后自动重新武装。
-   */
-  todoDriftDismissedAtBySession: Readonly<Record<string, number>>;
-  /**
-   * #9 fix 配套字段：dismiss 那一刻的 pending todo 数量，用于识别"同一轮但明显恶化"——
-   * 即便还在同一轮里，如果 pendingCount 比 dismiss 时更高，也重新弹出（不哑掉真正升级的
-   * 警告）。取自 todoListBySession（跟 SDK 计算 pendingCount 用的是同一份 todo 状态）。
-   */
-  todoDriftDismissedPendingCountBySession: Readonly<Record<string, number>>;
-  lastEvent?: SessionEvent;
   /** 每个 sessionId 一桶用户消息（renderer 本地跟踪）。*/
   userMessagesBySession: Readonly<Record<string, readonly UserMessage[]>>;
   queuedUserMessagesBySession: Readonly<Record<string, readonly QueuedUserMessage[]>>;
@@ -613,10 +306,6 @@ interface AppState {
   runtimeProfile: SpaceRuntimeProfileProjectionT | null;
   liveProjectionBySession: Readonly<Record<string, SpaceSessionLiveProjectionT | undefined>>;
   runtimeSnapshotRequiredBySession: Readonly<Record<string, true | undefined>>;
-  /** Latest accepted cumulative live-snapshot cursor; covered Runtime deltas must not replay. */
-  runtimeSnapshotCursorBySession: Readonly<Record<string, RuntimeSnapshotEventBarrier | undefined>>;
-  /** Stable render-busy projection for root context compaction; avoids rescanning event history. */
-  compactingBySession: Readonly<Record<string, true | undefined>>;
   /**
    * Keychain backend 状态。'memory' 表示 key 仅在本进程内有效；
    * UI 应显著告警，否则用户以为配了 key 但重启就丢（review M1-sec）。
@@ -624,21 +313,10 @@ interface AppState {
   keychainBackend: 'keychain' | 'memory' | 'file' | 'unknown';
 
   /**
-   * F008: 每个 session 的当前 Work 预算（used / cap）。
-   * 由 session-event 'work_budget' 增量更新，覆盖最新值（main 端是权威源）。
-   * alpha.1：也从 managed_task_status.globalWorkBudget/budgetUsage 派生。
-   */
-  workBudgetBySession: Readonly<Record<string, { used: number; cap: number } | undefined>>;
-  /**
-   * Derived: 每个 session 的"权威"token 计数。只在 terminal event 时更新：
-   *   - iteration_end → tokens = ev.tokenCount, source = 'iteration_end'
-   *   - session_complete (history restore terminal) → 从 buffer 估算累计 tokens, source = 'estimate'
+   * Derived: 每个 session 的"权威"token 计数，来自 Product view 的 root context 读数
+   * (source = 'run')。只在读数变化时更新，WelcomeDashboard 订阅它不会随流式输出重算。
    *
-   * WelcomeDashboard 订阅这张表而不是 raw eventsBySession——后者每个 text_delta 都
-   * 改 reference 触发 dashboard 全量 re-render；前者只在 turn 结束时变 (~1/min)，几乎
-   * 不触发 dashboard 重计算。
-   *
-   * 未出现在表里的 session：从未点开 (eventsBuffer 空) → 走 dashboard 那边 msgCount × 1500 估算路径。
+   * 未出现在表里的 session：从未点开 → 走 dashboard 那边 msgCount × 1500 估算路径。
    */
   tokensBySession: Readonly<Record<string, SessionTokenInfo | undefined>>;
   /**
@@ -648,56 +326,8 @@ interface AppState {
   sessionTokenUsageBySession: Readonly<Record<string, SessionTokenUsageInfo | undefined>>;
   /** Latest privacy-safe SDK context composition snapshot for each root session. */
   contextBudgetBySession: Readonly<Record<string, SessionContextBudgetSnapshot | undefined>>;
-  /** Latest completed physical Provider request, containing hashes and Provider-reported usage only. */
-  providerCacheDiagnosticBySession: Readonly<
-    Record<string, SessionProviderCacheDiagnostic | undefined>
-  >;
   /**
-   * Derived: transient (transcript-only) artifacts per session, minted from
-   * completed `create_artifact` tool calls. Updated incrementally on tool_result
-   * — the always-mounted RightSidebar/ArtifactsView subscribe to this table
-   * instead of raw eventsBySession, so they don't re-scan the full event log on
-   * every streamed text_delta (mirrors tokensBySession's rationale).
-   */
-  transientArtifactsBySession: Readonly<Record<string, readonly TransientArtifactSnapshot[]>>;
-  /** F008: 每个 session 的当前 harness profile（H0/H1/H2）+ round。
-   *  alpha.1：也从 managed_task_status.harnessProfile/currentRound 派生（profile 名映射）。
-   */
-  harnessProfileBySession: Readonly<
-    Record<
-      string,
-      | { profile: 'H0_DIRECT' | 'H1_EXECUTE_EVAL' | 'H2_PLAN_EXECUTE_EVAL'; round?: number }
-      | undefined
-    >
-  >;
-  /**
-   * alpha.1: Scout-seeded todo list per session.
-   * 由 session-event 'todo_update' 全量替换最新列表。空列表也是有效状态（表示 todo cleared）。
-   */
-  todoListBySession: Readonly<
-    Record<
-      string,
-      | ReadonlyArray<{
-          id: string;
-          content: string;
-          // 与 IPC todoItemSchema / SDK TodoStatus 全量对齐（含 failed/skipped/cancelled 终态）。
-          status: 'pending' | 'in_progress' | 'completed' | 'failed' | 'skipped' | 'cancelled';
-          activeForm?: string;
-        }>
-      | undefined
-    >
-  >;
-  /**
-   * alpha.1: KodaX managed task / subagent 最新状态。
-   * 由 session-event 'managed_task_status' 全量替换最新值（main 端在每次 status 变化时推一次）。
-   * 字段对照 KodaXManagedTaskStatusEvent — agentMode / harnessProfile / activeWorker / budget /
-   * idleWaiting / childFanoutCount / events[] 等。
-   */
-  managedTaskStatusBySession: Readonly<
-    Record<string, Extract<SessionEvent, { kind: 'managed_task_status' }>['status'] | undefined>
-  >;
-  /**
-   * Canonical KodaX Actor/Turn tree. Unlike managedTaskStatusBySession this
+   * Canonical KodaX Actor/Turn tree. Unlike the live managed task this
    * contains native, recursive, Workflow-owned, constructed, and external
    * Actor lifecycle state and survives root-run terminal events.
    */
@@ -819,14 +449,9 @@ interface AppState {
    */
   lastDiffPath: string | null;
   /**
-   * F009 内部：tool_start 的 path 暂存，等 tool_result 落地时取出 → 写 lastDiffPath。
-   * Renderer 永不直接读这个字段；不导出 selector。
-   */
-  pendingToolPaths: Readonly<Record<string, string>>;
-  /**
    * P0: 已 invoke session.send 但还没收到第一个事件的 session 集合。spinner / Send-button
    * 据此提前显示 "Sending…"，消除 user 按 Enter 到第一个事件到达之间几秒的"卡死感"。
-   * appendEvent 收到任意该 session 的事件时清掉；handleSend 错误路径也手动清。
+   * live projection / runtime profile 观察到该 send 的 Run 时清掉；handleSend 错误路径也手动清。
    */
   pendingSendBySession: Readonly<Record<string, true | undefined>>;
   pendingSendRuntimeBaselineBySession: Readonly<
@@ -837,13 +462,6 @@ interface AppState {
    * v0.1.x 不持久化（重启清空）；上限 200 条做 DoS guard。
    */
   inputHistoryBySession: Readonly<Record<string, readonly string[]>>;
-  /**
-   * Queue snapshot shown in the renderer. Space follow-up prompts live in the
-   * SDK process-global queue and are protected by Electron-side session owner
-   * guards. Main pushes updates via 'kodax.queueChanged'.
-   */
-  queueSnapshot: readonly QueuedMessageT[];
-  queueTotalSize: number;
   /**
    * Persistent inline notifications (REPL NotificationsSurface 等价)。区别于 ToastContainer
    * 的"几秒自动消失"语义 — 这些 notice 一直挂着直到用户主动 dismiss 或来源条件消失。
@@ -871,50 +489,12 @@ interface AppState {
   setSessions(sessions: readonly SessionMeta[]): void;
   replaceSessionsForScope(sessions: readonly SessionMeta[], scope: SessionScope): void;
   setCurrentSession(sessionId: string | null): void;
-  appendEvent(event: SessionEvent): void;
-  /** main 推 'kodax.queueChanged' 时 / renderer 主动 kodax.queueGet 后调用,覆盖 snapshot。*/
-  setQueueState(snapshot: readonly QueuedMessageT[], totalSize: number): void;
   /** BottomBar slash action 调,Shell 用 useEffect 消费 (置回 null + 打开 popout)。 */
   requestPopout(kind: string | null): void;
   /** 推入一条持久通知;id 重复时静默 dedupe (避免每个 event 都重弹同一条)。 */
   pushNotification(notice: Notification): void;
   /** 用户点 × 关掉一条;主动消化后不应再因同样事件重新弹出 (id 持续 dedupe)。 */
   dismissNotification(id: string): void;
-  /**
-   * History 恢复专用：把一段历史会话**原子前置**到 userMessages + events buckets 前面。
-   *
-   * 解决 race condition：session.history IPC 是异步的 (~50-200ms 读 jsonl)；如果用户在
-   * await 期间就开始新对话 (appendUserMessage / appendEvent 已写入)，原本的逐条 append
-   * 会把"历史用户消息"追加到"新消息"后面，导致 composeMessages 按 index 配对时全错位。
-   *
-   * 这里在 set(state => ...) 内部 prepend——任何并发的 appendEvent/appendUserMessage 都
-   * 串行在 zustand 写锁后，前置插入与后续 append 不会撕裂（单 set 调用 atomic）。
-   *
-   * items 形态同 session.history IPC 出参；fallbackSentAt 给没有 sentAt 的历史 item 用。
-   */
-  prependSessionHistory(
-    sessionId: string,
-    items: readonly SessionHistoryItem[],
-    fallbackSentAt: number,
-    options?: {
-      readonly replaceLoadedWindow?: boolean;
-      /** Older replacement windows do not mix a newer live transcript into the browsing page. */
-      readonly includeLiveProjection?: boolean;
-      /** Canonical index namespace for conservative live-baseline pruning. */
-      readonly sourceRevision?: string;
-      readonly revision?: string;
-      readonly cursor?: string;
-      /** This resolved replacement is the authoritative newest canonical window. */
-      readonly authoritativeNewest?: boolean;
-      /** Runs proven durable by this exact post-terminal history read. */
-      readonly settledRuntimeRuns?: readonly SettledRuntimeHistoryRun[];
-      /** Daemon conversation projection status. Only an 'ambiguous' page carries proven clone
-       * candidates that share logicalId and must be deduped; a resolved page never dedupes. */
-      readonly conversationStatus?: 'resolved' | 'partial' | 'ambiguous';
-    },
-  ): void;
-  /** Drop only the replaceable history projection while retaining independent live rows. */
-  evictRestoredSessionHistory(sessionId: string): void;
   /** sentAt 可选——缺省 Date.now()；history restore 时传 session.createdAt 让旧消息显示真实时间。 */
   appendUserMessage(
     sessionId: string,
@@ -936,6 +516,8 @@ interface AppState {
   settleSendOperationMessage(sessionId: string, operationId: string): void;
   /** Settle and hand display to the SDK view for every input the product view now carries. */
   observeProductInputs(sessionId: string, items: readonly SessionProductItem[]): void;
+  /** Keep the root Agent's latest context reading; it outlives the Run that reported it. */
+  observeProductContext(sessionId: string, activity: SessionProductView['activity']): void;
   /** Record the exact Runtime Run admitted by session.send, independent of transcript rows. */
   acknowledgePendingSendRun(sessionId: string, runId: string, expectedGeneration?: number): void;
   /** Bind the exact optimistic row to the fresh Runtime Run acknowledged by session.send. */
@@ -951,7 +533,7 @@ interface AppState {
     attachments: readonly UserImageAttachment[],
   ): void;
   /** 追加一条**本地提示条**(slash echo / 本地命令输出):参与时间排序,但不消费 SDK 事件段。
-   *  用于所有不触发 SDK 回合的 slash 输出(见 localNoticesBySession + composeMessages)。 */
+   *  用于所有不触发 SDK 回合的 slash 输出(见 localNoticesBySession + projectProductConversation)。 */
   appendLocalNotice(
     sessionId: string,
     content: string,
@@ -1056,28 +638,23 @@ interface AppState {
   setVisualQuality(q: VisualQuality): void;
   setTranscriptView(v: AppState['transcriptView']): void;
   setTranscriptFontSize(s: AppState['transcriptFontSize']): void;
-  /** 切项目时清空当前 session 选择和事件 buffer（事件留主进程的；renderer 只清缓存）。*/
+  /** 切项目时清空当前 session 选择和 renderer 本地 buffer。*/
   resetSessionView(): void;
-  /** FEATURE_031: /clear 命令清空指定 session 的事件 / 用户消息 buffer (session 本体保留)。*/
-  resetSessionMessages(sessionId: string): void;
   /**
-   * FEATURE_033 fork：把 source 的 user messages [0..forkPointTurnIdx] + 全部对应 events
-   * 复制到 newSessionId 的 buffer。main 端已经把新 session 加进 list (caller responsible
-   * for upsertSession with new meta)；本 action 只负责 buffer 复制。
+   * FEATURE_033 fork：把 source 在 Product view 第 forkPointTurnIdx 个 user turn 之前的本地
+   * notices 复制到 newSessionId。对话正文由 child 的 Product view 读出；caller 负责 upsertSession。
    */
   forkSessionBuffers(srcSessionId: string, newSessionId: string, forkPointTurnIdx: number): void;
   /**
-   * FEATURE_033 rewind：截断 sessionId 的 buffer 到 rewindPastTurnIdx (含)。
-   *   - userMessagesBySession 保留 [0..idx] 共 idx+1 条
-   *   - eventsBySession 保留 [0..events-before-(idx+1)-th-user-message]
-   * 越界 idx 静默 no-op（main 端不持有 events 不会报 invalid_index，校验放这层）。
+   * FEATURE_033 rewind：丢掉 Product view 第 rewindPastTurnIdx 个 user turn 之后的本地
+   * 消息与 notices。越界 idx 静默 no-op。
    */
   rewindSessionBuffers(sessionId: string, rewindPastTurnIdx: number): void;
   /** F009: FilePanel 读完 lastDiffPath 后清掉，避免反复 jump。*/
   clearLastDiffPath(): void;
   /** F041: RightSidebar Changes 节点击文件行 → 设此 path 让 DiffPanel popout 接住。 */
   setLastDiffPath(path: string): void;
-  /** P0: 标记某 session 已 invoke session.send 但还没有事件回流；spinner 据此显示 "Sending…"。*/
+  /** P0: 标记某 session 已 invoke session.send 但 Runtime 还没投影出该 Run；spinner 据此显示 "Sending…"。*/
   setPendingSend(
     sessionId: string,
     pending: boolean,
@@ -1139,7 +716,6 @@ const LS_KEY_MASCOT_MODE = 'kodax-space.mascotMode';
 const LS_KEY_MASCOT_ENABLED = 'kodax-space.mascotEnabled';
 const LS_KEY_SMART_POPOUT = 'kodax-space.smartPopoutEnabled';
 const LS_KEY_NATIVE_COMPLETION_NOTIFICATIONS = 'kodax-space.nativeCompletionNotificationsEnabled';
-const LS_KEY_SESSION_TOKEN_USAGE = 'kodax-space.sessionTokenUsage.v1';
 const LS_KEY_TRANSCRIPT_FONT_SIZE = 'kodax-space.transcriptFontSize';
 const LS_KEY_ERROR_SEEN_RUN_IDS = 'kodax-space.errorSeenRunIds.v1';
 const MAX_PERSISTED_ERROR_SEEN_SESSIONS = 512;
@@ -1250,31 +826,6 @@ function readPersistedExpandedProjects(): Record<string, boolean> {
   }
 }
 
-// pushNotification 的 set-callback 版本: dedupe id + 上限 50 截断,返回新 array。
-// appendEvent 等内部 reducer 路径用 — 比从外层调 store.getState().pushNotification() 更省一次 set。
-function pushNotificationLocal(
-  current: readonly Notification[],
-  notice: Notification,
-): readonly Notification[] {
-  const existingIndex = current.findIndex((n) => n.id === notice.id);
-  if (existingIndex >= 0) {
-    const existing = current[existingIndex]!;
-    if (
-      existing.severity === notice.severity &&
-      existing.text === notice.text &&
-      existing.sessionId === notice.sessionId &&
-      existing.dismissOnOutsideInteraction === notice.dismissOnOutsideInteraction
-    ) {
-      return current;
-    }
-    return [notice, ...current.slice(0, existingIndex), ...current.slice(existingIndex + 1)].slice(
-      0,
-      50,
-    );
-  }
-  return [notice, ...current].slice(0, 50);
-}
-
 function setSessionFlagValue(
   flags: SessionFlagsById,
   sessionId: string,
@@ -1327,2875 +878,18 @@ function isSessionVisiblyOpen(state: AppState, sessionId: string): boolean {
   return !document.hidden && document.hasFocus();
 }
 
-const MAX_MERGED_LIVE_EVENT_TEXT = 256 * 1024;
-type StreamDeltaEvent = Extract<SessionEvent, { kind: 'text_delta' | 'thinking_delta' }>;
-
-function isStreamDeltaEvent(event: SessionEvent): event is StreamDeltaEvent {
-  return event.kind === 'text_delta' || event.kind === 'thinking_delta';
-}
-
-function liveEventRuntimeOriginsMatch(previous: SessionEvent, event: SessionEvent): boolean {
-  const previousOrigin = 'runtimeEvent' in previous ? previous.runtimeEvent : undefined;
-  const eventOrigin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-  if (previousOrigin === undefined || eventOrigin === undefined) {
-    return previousOrigin === undefined && eventOrigin === undefined;
-  }
-  return (
-    previousOrigin.runtimeId === eventOrigin.runtimeId &&
-    previousOrigin.runId === eventOrigin.runId &&
-    previousOrigin.journalEpoch === eventOrigin.journalEpoch
-  );
-}
-
-function liveEventRuntimeSequenceIsContinuous(
-  previous: SessionEvent,
-  event: SessionEvent,
-): boolean {
-  const previousOrigin = 'runtimeEvent' in previous ? previous.runtimeEvent : undefined;
-  const eventOrigin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-  if (previousOrigin === undefined || eventOrigin === undefined) {
-    return previousOrigin === undefined && eventOrigin === undefined;
-  }
-  return (
-    liveEventRuntimeOriginsMatch(previous, event) && eventOrigin.seq === previousOrigin.seq + 1
-  );
-}
-
-/**
- * FEATURE_275 票 5：run 终端之后才到达的同 Run 流式 delta 是该答案的迟到 journal 块（到达序
- * ≠ journal 因果序）。留在终端之后会被轮快照与所有位置消费者孤立 —— 内容对用户静默消失
- * （L 变体 C 的内容丢失形态）。runtime origin 是因果身份：同 Run + turn 兼容则重锚回自己
- * 段内、终端之前。fail-open：origin 不匹配（合成终端 / 跨 Run / 跨 turn）一律不动。
- * 返回该迟到 delta 应重锚到的终端索引；-1 表示无需重锚。
- */
-function lateDeltaSegmentTerminalIndex(
-  bucket: readonly SessionEvent[],
-  event: StreamDeltaEvent,
-): number {
-  const origin = event.runtimeEvent;
-  if (origin === undefined) return -1;
-  for (let index = bucket.length - 1; index >= 0; index--) {
-    const candidate = bucket[index]!;
-    if (
-      candidate.kind === 'session_start' ||
-      candidate.kind === 'mid_turn_user_prompt' ||
-      candidate.kind === 'queued_user_prompt_started'
-    ) {
-      return -1; // 尾块属于其后开启的更新段，不属于任何已闭合 run。
-    }
-    if (candidate.kind === 'session_complete' || candidate.kind === 'session_error') {
-      if (!liveEventRuntimeOriginsMatch(candidate, event)) return -1;
-      if (
-        candidate.turnId !== undefined &&
-        event.turnId !== undefined &&
-        candidate.turnId !== event.turnId
-      ) {
-        return -1;
-      }
-      return index;
+/** A Run that newly ended leaves its Session unread unless the Session is on screen. */
+function markEndedRunsUnread(
+  state: AppState,
+  nextProfile: SpaceRuntimeProfileProjectionT | null,
+): SessionFlagsById {
+  let flags = state.sessionFlags;
+  for (const { sessionId } of newlyEndedRuns(state.runtimeProfile, nextProfile)) {
+    if (!isSessionVisiblyOpen(state, sessionId)) {
+      flags = setSessionFlagValue(flags, sessionId, 'unread', true);
     }
   }
-  return -1;
-}
-
-function runtimeJournalEventWasApplied(
-  events: readonly SessionEvent[],
-  event: SessionEvent,
-): boolean {
-  const incoming = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-  if (incoming?.journalEpoch === undefined) return false;
-  const isDelivery =
-    event.kind === 'mid_turn_user_prompt' || event.kind === 'queued_user_prompt_started';
-
-  for (let index = events.length - 1; index >= 0; index--) {
-    const candidate = events[index]!;
-    const existing = 'runtimeEvent' in candidate ? candidate.runtimeEvent : undefined;
-    if (
-      existing === undefined ||
-      existing.runtimeId !== incoming.runtimeId ||
-      existing.runId !== incoming.runId ||
-      existing.journalEpoch !== incoming.journalEpoch
-    ) {
-      continue;
-    }
-    // The renderer does not receive every journal entry. A larger cursor cannot prove
-    // that a first-seen input was already applied, even inside the same Run.
-    if (isDelivery && existing.seq !== incoming.seq) continue;
-    if (existing.seq > incoming.seq) return true;
-    if (existing.seq < incoming.seq) return false;
-    if (candidate.kind !== event.kind) continue;
-    if (
-      'sourceItemId' in event &&
-      event.sourceItemId !== undefined &&
-      (!('sourceItemId' in candidate) || candidate.sourceItemId !== event.sourceItemId)
-    )
-      continue;
-    if (event.kind === 'mid_turn_user_prompt') {
-      const candidateInputId =
-        candidate.kind === event.kind ? (candidate.queueId ?? candidate.entryId) : undefined;
-      const inputId = event.queueId ?? event.entryId;
-      if (inputId === undefined || candidateInputId === undefined) continue;
-      if (candidateInputId !== inputId) continue;
-    }
-    if (event.kind === 'queued_user_prompt_started') {
-      const candidateQueueId = candidate.kind === event.kind ? candidate.queueId : undefined;
-      if (event.queueId === undefined || candidateQueueId === undefined) continue;
-      if (candidateQueueId !== event.queueId) continue;
-    }
-    return true;
-  }
-  return false;
-}
-
-function appendSessionEvent(
-  bucket: readonly SessionEvent[],
-  event: SessionEvent,
-  snapshotCursor: RuntimeSnapshotEventBarrier | undefined,
-): readonly SessionEvent[] {
-  if (event.kind === 'workflow_notice' && event.key !== undefined) {
-    const existingIndex = bucket.findIndex(
-      (item) => item.kind === 'workflow_notice' && item.key === event.key,
-    );
-    if (existingIndex !== -1) {
-      return bucket.map((item, index) =>
-        index === existingIndex && item.kind === 'workflow_notice'
-          ? { ...event, sentAt: item.sentAt ?? event.sentAt }
-          : item,
-      );
-    }
-  }
-  if (event.kind === 'tool_start' && event.runtimeEvent !== undefined) {
-    for (let index = bucket.length - 1; index >= 0; index--) {
-      const previous = bucket[index]!;
-      if (previous.kind === 'session_complete' || previous.kind === 'session_error') break;
-      if (
-        previous.kind === 'tool_start' &&
-        previous.toolId === event.toolId &&
-        previous.sourceItemId === event.sourceItemId &&
-        previous.runtimeEvent?.runtimeId === event.runtimeEvent.runtimeId &&
-        previous.runtimeEvent.runId === event.runtimeEvent.runId
-      ) {
-        return bucket.map((item, itemIndex) => (itemIndex === index ? event : item));
-      }
-    }
-  }
-  if (isStreamDeltaEvent(event)) {
-    const terminalIndex = lateDeltaSegmentTerminalIndex(bucket, event);
-    if (terminalIndex > 0) {
-      const previous = bucket[terminalIndex - 1]!;
-      if (
-        isStreamDeltaEvent(previous) &&
-        previous.kind === event.kind &&
-        liveEventRuntimeSequenceIsContinuous(previous, event) &&
-        runtimeDeltasShareSnapshotSide(previous, event, snapshotCursor) &&
-        previous.text.length + event.text.length <= MAX_MERGED_LIVE_EVENT_TEXT
-      ) {
-        return [
-          ...bucket.slice(0, terminalIndex - 1),
-          {
-            ...event,
-            text: previous.text + event.text,
-            textStartOffset: previous.textStartOffset,
-            sentAt: previous.sentAt ?? event.sentAt,
-          },
-          ...bucket.slice(terminalIndex),
-        ];
-      }
-      return [...bucket.slice(0, terminalIndex), event, ...bucket.slice(terminalIndex)];
-    }
-  }
-  const last = bucket[bucket.length - 1];
-  if (
-    last !== undefined &&
-    isStreamDeltaEvent(last) &&
-    isStreamDeltaEvent(event) &&
-    last.kind === event.kind &&
-    liveEventRuntimeSequenceIsContinuous(last, event) &&
-    runtimeDeltasShareSnapshotSide(last, event, snapshotCursor) &&
-    last.text.length + event.text.length <= MAX_MERGED_LIVE_EVENT_TEXT
-  ) {
-    return [
-      ...bucket.slice(0, -1),
-      {
-        ...event,
-        text: last.text + event.text,
-        textStartOffset: last.textStartOffset,
-        sentAt: last.sentAt ?? event.sentAt,
-      },
-    ];
-  }
-  if (
-    last?.kind === 'tool_input_delta' &&
-    event.kind === 'tool_input_delta' &&
-    last.toolId !== undefined &&
-    last.toolId === event.toolId &&
-    last.toolName === event.toolName &&
-    liveEventRuntimeSequenceIsContinuous(last, event) &&
-    last.partialJson.length + event.partialJson.length <= MAX_MERGED_LIVE_EVENT_TEXT
-  ) {
-    return [
-      ...bucket.slice(0, -1),
-      { ...event, partialJson: last.partialJson + event.partialJson },
-    ];
-  }
-  if (
-    last?.kind === 'tool_progress' &&
-    event.kind === 'tool_progress' &&
-    last.toolId === event.toolId &&
-    liveEventRuntimeOriginsMatch(last, event)
-  ) {
-    return [...bucket.slice(0, -1), event];
-  }
-  return [...bucket, event];
-}
-
-function snapshotCoversRuntimeDraftEvent(state: AppState, event: SessionEvent): boolean {
-  if (
-    event.kind !== 'text_delta' &&
-    event.kind !== 'thinking_delta' &&
-    event.kind !== 'thinking_end'
-  ) {
-    return false;
-  }
-  const origin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-  if (!origin) return false;
-  const barrier = state.runtimeSnapshotCursorBySession[event.sessionId];
-  const coveredSeq =
-    event.kind === 'text_delta' ? barrier?.assistantDraftSeq : barrier?.thinkingDraftSeq;
-  return (
-    barrier?.runtimeId === origin.runtimeId &&
-    barrier.runId === origin.runId &&
-    barrier.journalEpoch === origin.journalEpoch &&
-    coveredSeq !== undefined &&
-    origin.seq <= coveredSeq
-  );
-}
-
-interface TranscriptTurnSnapshot {
-  readonly messageId: string;
-  readonly userSemantic: string;
-  readonly userIndex: number;
-  readonly eventStart: number;
-  readonly eventEnd: number;
-  readonly sentAt: number;
-  readonly turnId?: string;
-  readonly turnUserOrdinal?: number;
-  readonly runtimeRunId?: string;
-  readonly canonicalIndex?: number;
-  readonly entryId?: string;
-  readonly auditEntryIds?: readonly string[];
-  readonly deliveredInterrupt: boolean;
-  readonly restoredFromHistory: boolean;
-  readonly leadingPartialHistory: boolean;
-  readonly omittedHistoryUserOrdinal: boolean;
-  readonly terminal: boolean;
-  readonly terminalTurnId?: string;
-  readonly terminalRunId?: string;
-  readonly terminalRuntimeId?: string;
-  readonly closed: boolean;
-  readonly thinking: string;
-  readonly text: string;
-  readonly tools: readonly {
-    readonly toolId: string;
-    readonly toolName: string;
-    readonly input: string;
-    readonly result?: string;
-  }[];
-  readonly notices: readonly string[];
-  readonly visibleSequence: readonly string[];
-}
-
-function stableUserMessageSemantic(message: Pick<UserMessage, 'content' | 'attachments'>): string {
-  return stableJson({
-    content: message.content,
-    attachments: (message.attachments ?? []).map((attachment) => ({
-      id: attachment.id,
-      kind: attachment.kind,
-      mediaType: attachment.mediaType,
-      bytes: attachment.bytes,
-      status: attachment.status,
-      // label is optimistic renderer metadata that history does not persist. Capability URLs are
-      // independently re-issued for live and canonical rows. Neither is durable attachment identity.
-    })),
-  });
-}
-
-interface ReconciledTranscriptBuffers {
-  readonly userMessages: readonly UserMessage[];
-  readonly events: readonly SessionEvent[];
-}
-
-function transcriptTurnSnapshots(
-  userMessages: readonly UserMessage[],
-  events: readonly SessionEvent[],
-): TranscriptTurnSnapshot[] {
-  const turns: TranscriptTurnSnapshot[] = [];
-  let eventCursor = 0;
-  for (let userIndex = 0; userIndex < userMessages.length; userIndex++) {
-    const message = userMessages[userIndex]!;
-    const ownedStart = events.findIndex(
-      (event) => 'transcriptOwnerId' in event && event.transcriptOwnerId === message.id,
-    );
-    const eventStart = ownedStart >= 0 ? ownedStart : eventCursor;
-    let ownedEnd = eventStart;
-    if (ownedStart >= 0)
-      while (ownedEnd < events.length) {
-        const ownedEvent = events[ownedEnd]!;
-        if (!('transcriptOwnerId' in ownedEvent) || ownedEvent.transcriptOwnerId !== message.id)
-          break;
-        ownedEnd++;
-      }
-    const eventEnd =
-      ownedStart >= 0
-        ? ownedEnd
-        : message.historyNoAssistantSegment === true
-          ? eventCursor
-          : transcriptSegmentEnd(events, eventCursor);
-    const semantic = transcriptSegmentSemantic(events.slice(eventStart, eventEnd));
-    turns.push({
-      messageId: message.id,
-      userSemantic: stableUserMessageSemantic(message),
-      userIndex,
-      eventStart,
-      eventEnd,
-      sentAt: message.sentAt,
-      ...(message.turnId !== undefined ? { turnId: message.turnId } : {}),
-      ...(message.turnUserOrdinal !== undefined
-        ? { turnUserOrdinal: message.turnUserOrdinal }
-        : {}),
-      ...(message.runtimeRunId !== undefined ? { runtimeRunId: message.runtimeRunId } : {}),
-      ...(message.canonicalIndex !== undefined ? { canonicalIndex: message.canonicalIndex } : {}),
-      ...(message.entryId !== undefined ? { entryId: message.entryId } : {}),
-      ...(message.auditEntryIds !== undefined ? { auditEntryIds: message.auditEntryIds } : {}),
-      deliveredInterrupt: message.deliveredInterrupt === true,
-      restoredFromHistory: message.restoredFromHistory === true,
-      leadingPartialHistory: message.leadingPartialHistory === true,
-      omittedHistoryUserOrdinal: message.omittedHistoryUserOrdinal === true,
-      ...semantic,
-      closed: semantic.terminal || eventEnd < events.length || userIndex < userMessages.length - 1,
-    });
-    eventCursor = eventEnd;
-  }
-  // FEATURE_275 票 4: an after-turn boundary (queued_user_prompt_started) cuts the streamed
-  // turn's segment right after session_start, orphaning the rest of the run's events behind the
-  // last user row. Reattach such a same-turnId orphan tail to that turn so its snapshot carries
-  // the run's terminal and content instead of a session_start-only shell. Reattachment is
-  // all-or-nothing and only when the segment holds no other turn's content: a prompt boundary
-  // can offset a later live row's segment across an earlier turn's stream, and extending such a
-  // mixed segment doubled content in the refresh-equivalence pathB/D lifelines. Events without
-  // a turnId never count as foreign.
-  const lastTurn = turns[turns.length - 1];
-  if (lastTurn !== undefined && lastTurn.turnId !== undefined && eventCursor < events.length) {
-    const turnIdOf = (event: SessionEvent): string | undefined =>
-      'turnId' in event ? event.turnId : undefined;
-    const segmentOwnsNoForeignTurn = events
-      .slice(lastTurn.eventStart, eventCursor)
-      .every((event) => turnIdOf(event) === undefined || turnIdOf(event) === lastTurn.turnId);
-    let orphanEnd = eventCursor;
-    if (segmentOwnsNoForeignTurn) {
-      while (orphanEnd < events.length && turnIdOf(events[orphanEnd]!) === lastTurn.turnId) {
-        orphanEnd += 1;
-      }
-    }
-    if (orphanEnd === events.length) {
-      const semantic = transcriptSegmentSemantic(events.slice(lastTurn.eventStart, orphanEnd));
-      turns[turns.length - 1] = {
-        ...lastTurn,
-        eventEnd: orphanEnd,
-        ...semantic,
-        closed:
-          semantic.terminal ||
-          orphanEnd < events.length ||
-          lastTurn.userIndex < userMessages.length - 1,
-      };
-    }
-  }
-  return turns;
-}
-
-type CanonicalTranscriptRecordKind =
-  | 'user'
-  | 'assistant'
-  | 'tool'
-  | 'sidecar'
-  | 'lineage'
-  | 'workflow';
-
-interface CanonicalTranscriptRecord {
-  readonly kind: CanonicalTranscriptRecordKind;
-  readonly entryId: string;
-  readonly canonicalIndex: number;
-  readonly turnIndex: number;
-  readonly turnId?: string;
-  readonly turnUserOrdinal?: number;
-  readonly userSemantic?: string;
-  readonly eventIndex?: number;
-}
-
-function canonicalHistoryEventKind(event: SessionEvent): CanonicalTranscriptRecordKind | undefined {
-  if (event.kind === 'text_delta' || event.kind === 'thinking_delta') return 'assistant';
-  if (event.kind === 'tool_start' || event.kind === 'tool_result') return 'tool';
-  if (event.kind === 'sidecar_message') return 'sidecar';
-  if (event.kind === 'lineage_notice') return 'lineage';
-  if (event.kind === 'workflow_notice') return 'workflow';
-  return undefined;
-}
-
-function canonicalHistoryEventRecord(
-  event: SessionEvent,
-  eventIndex: number,
-  turnIndex: number,
-): CanonicalTranscriptRecord | undefined {
-  const kind = canonicalHistoryEventKind(event);
-  if (
-    kind === undefined ||
-    !restoredHistoryEvents.has(event) ||
-    !('entryId' in event) ||
-    typeof event.entryId !== 'string' ||
-    !('canonicalIndex' in event) ||
-    typeof event.canonicalIndex !== 'number'
-  ) {
-    return undefined;
-  }
-  const turnId = 'turnId' in event && typeof event.turnId === 'string' ? event.turnId : undefined;
-  return {
-    kind,
-    entryId: event.entryId,
-    canonicalIndex: event.canonicalIndex,
-    turnIndex,
-    eventIndex,
-    ...(turnId !== undefined ? { turnId } : {}),
-  };
-}
-
-function canonicalTranscriptRecords(
-  events: readonly SessionEvent[],
-  turns: readonly TranscriptTurnSnapshot[],
-): CanonicalTranscriptRecord[] {
-  const records: CanonicalTranscriptRecord[] = [];
-  const seen = new Set<string>();
-  for (const [turnIndex, turn] of turns.entries()) {
-    if (
-      turn.restoredFromHistory &&
-      turn.entryId !== undefined &&
-      turn.canonicalIndex !== undefined
-    ) {
-      records.push({
-        kind: 'user',
-        entryId: turn.entryId,
-        canonicalIndex: turn.canonicalIndex,
-        turnIndex,
-        userSemantic: turn.userSemantic,
-        ...(turn.turnId !== undefined ? { turnId: turn.turnId } : {}),
-        ...(turn.turnUserOrdinal !== undefined ? { turnUserOrdinal: turn.turnUserOrdinal } : {}),
-      });
-    }
-    for (let eventIndex = turn.eventStart; eventIndex < turn.eventEnd; eventIndex += 1) {
-      const record = canonicalHistoryEventRecord(events[eventIndex]!, eventIndex, turnIndex);
-      if (record === undefined) continue;
-      const key = `${record.kind}\u0000${record.entryId}\u0000${record.canonicalIndex}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      records.push(record);
-    }
-  }
-  return records;
-}
-
-function sameCanonicalTranscriptRecord(
-  current: CanonicalTranscriptRecord,
-  incoming: CanonicalTranscriptRecord,
-): boolean {
-  if (
-    current.kind !== incoming.kind ||
-    current.entryId !== incoming.entryId ||
-    current.canonicalIndex !== incoming.canonicalIndex
-  ) {
-    return false;
-  }
-  if (current.turnId !== undefined && incoming.turnId !== undefined) {
-    if (current.turnId !== incoming.turnId) return false;
-  }
-  if (current.kind !== 'user') return true;
-  return (
-    current.userSemantic === incoming.userSemantic &&
-    !(
-      current.turnUserOrdinal !== undefined &&
-      incoming.turnUserOrdinal !== undefined &&
-      current.turnUserOrdinal !== incoming.turnUserOrdinal
-    )
-  );
-}
-
-function appendTranscriptTurn(
-  users: UserMessage[],
-  events: SessionEvent[],
-  sourceUsers: readonly UserMessage[],
-  sourceEvents: readonly SessionEvent[],
-  turn: TranscriptTurnSnapshot,
-): void {
-  const sourceUser = sourceUsers[turn.userIndex]!;
-  const previousSentAt = users[users.length - 1]?.sentAt ?? Number.NEGATIVE_INFINITY;
-  const sentAt = Math.max(sourceUser.sentAt, previousSentAt + 1);
-  users.push(sentAt === sourceUser.sentAt ? sourceUser : { ...sourceUser, sentAt });
-  events.push(...sourceEvents.slice(turn.eventStart, turn.eventEnd));
-}
-
-function appendTranscriptTurnWithEvents(
-  users: UserMessage[],
-  events: SessionEvent[],
-  sourceUser: UserMessage,
-  turnEvents: readonly SessionEvent[],
-): void {
-  const previousSentAt = users[users.length - 1]?.sentAt ?? Number.NEGATIVE_INFINITY;
-  const sentAt = Math.max(sourceUser.sentAt, previousSentAt + 1);
-  users.push(sentAt === sourceUser.sentAt ? sourceUser : { ...sourceUser, sentAt });
-  events.push(...turnEvents);
-}
-
-function retainLoadedHistoryPrefix(
-  currentUsers: readonly UserMessage[],
-  currentEvents: readonly SessionEvent[],
-  incomingUsers: readonly UserMessage[],
-  incomingEvents: readonly SessionEvent[],
-): ReconciledTranscriptBuffers {
-  // The canonicalIndex discipline below is self-verifying: a complete newest page starts at
-  // the earliest canonical index (nothing older exists to retain), an older browsing window
-  // holds only indexes below the loaded ones, and a compaction re-root restarts at zero. Do
-  // not gate retention on an explicit history_truncation marker: the ordinary bounded newest
-  // window omits the loaded prefix without one, and a mid-run replacement of that window
-  // collapsed the conversation to the page (history shrinking until Ctrl+R).
-  const incomingTurns = transcriptTurnSnapshots(incomingUsers, incomingEvents);
-  const currentTurns = transcriptTurnSnapshots(currentUsers, currentEvents);
-  const incomingRecords = canonicalTranscriptRecords(incomingEvents, incomingTurns);
-  const firstCanonical = incomingRecords[0];
-  if (firstCanonical === undefined) return { userMessages: incomingUsers, events: incomingEvents };
-  const currentRecords = canonicalTranscriptRecords(currentEvents, currentTurns);
-  const currentCanonical = currentRecords.find((record) =>
-    sameCanonicalTranscriptRecord(record, firstCanonical),
-  );
-  if (currentCanonical === undefined) {
-    return { userMessages: incomingUsers, events: incomingEvents };
-  }
-  const canonicalTurnIndexes = new Set(currentRecords.map((record) => record.turnIndex));
-  const retained = currentTurns
-    .slice(0, currentCanonical.turnIndex)
-    .filter((turn, turnIndex) => turn.restoredFromHistory && canonicalTurnIndexes.has(turnIndex));
-
-  const users: UserMessage[] = [];
-  const events: SessionEvent[] = [];
-  for (const turn of incomingTurns.slice(0, firstCanonical.turnIndex)) {
-    appendTranscriptTurn(users, events, incomingUsers, incomingEvents, turn);
-  }
-  for (const turn of retained) {
-    appendTranscriptTurn(users, events, currentUsers, currentEvents, turn);
-  }
-  if (firstCanonical.eventIndex !== undefined && currentCanonical.eventIndex !== undefined) {
-    const currentTurn = currentTurns[currentCanonical.turnIndex]!;
-    const incomingTurn = incomingTurns[firstCanonical.turnIndex]!;
-    appendTranscriptTurnWithEvents(users, events, currentUsers[currentTurn.userIndex]!, [
-      ...currentEvents.slice(currentTurn.eventStart, currentCanonical.eventIndex),
-      ...incomingEvents.slice(incomingTurn.eventStart, incomingTurn.eventEnd),
-    ]);
-  } else {
-    appendTranscriptTurn(
-      users,
-      events,
-      incomingUsers,
-      incomingEvents,
-      incomingTurns[firstCanonical.turnIndex]!,
-    );
-  }
-  for (const turn of incomingTurns.slice(firstCanonical.turnIndex + 1)) {
-    appendTranscriptTurn(users, events, incomingUsers, incomingEvents, turn);
-  }
-  return { userMessages: users, events };
-}
-
-function transcriptCutForSelectorTurn(
-  userMessages: readonly UserMessage[],
-  events: readonly SessionEvent[],
-  selectorTurnIndex: number,
-): { readonly userEnd: number; readonly eventEnd: number } | null {
-  const userIndex = bufferIndexForSelectorTurn(userMessages, selectorTurnIndex);
-  if (userIndex < 0) return null;
-  const snapshot = transcriptTurnSnapshots(userMessages, events).find(
-    (turn) => turn.userIndex === userIndex,
-  );
-  if (!snapshot) return null;
-  return { userEnd: userIndex + 1, eventEnd: snapshot.eventEnd };
-}
-
-function transcriptSegmentEnd(events: readonly SessionEvent[], cursor: number): number {
-  for (let index = cursor; index < events.length; index++) {
-    const event = events[index]!;
-    if (
-      index > cursor &&
-      (event.kind === 'mid_turn_user_prompt' || event.kind === 'queued_user_prompt_started')
-    ) {
-      return index;
-    }
-    if (event.kind === 'session_complete' || event.kind === 'session_error') {
-      let end = index + 1;
-      while (
-        end < events.length &&
-        terminalBelongsToSameCompatibilitySegment(event, events[end]!)
-      ) {
-        end++;
-      }
-      return end;
-    }
-  }
-  return events.length;
-}
-
-function terminalBelongsToSameCompatibilitySegment(
-  first: SessionEvent,
-  candidate: SessionEvent,
-): boolean {
-  if (
-    (first.kind !== 'session_complete' && first.kind !== 'session_error') ||
-    (candidate.kind !== 'session_complete' && candidate.kind !== 'session_error')
-  ) {
-    return false;
-  }
-  if (first.turnId !== undefined || candidate.turnId !== undefined) {
-    return first.turnId !== undefined && first.turnId === candidate.turnId;
-  }
-  // Legacy embedded adapters could emit error -> complete -> wrapped error for one failed turn.
-  // Preserve that exact compatibility family, but never let a successful completion swallow an
-  // unowned failure from the next prompt. Modern live failures are assigned a renderer-local turn
-  // identity before they enter the event buffer.
-  return first.kind === 'session_error';
-}
-
-/**
- * A history-first observation can place Runtime-only events between the restored history suffix
- * and the first live delivery marker. Those events still need a positional segment owner: without
- * one, the promoted live user consumes the pre-delivery segment, is considered closed at its own
- * marker, and a later prompt steals the response that follows that marker.
- *
- * Add invisible owners only for the proven segment deficit before the marker. The anchors still
- * compose their segment, so an unmatched live-only tool/text prefix remains visible; they merely
- * prevent later user boundaries from shifting left.
- */
-function alignSegmentOwnersBeforePrompt(
-  sessionId: string,
-  userMessages: readonly UserMessage[],
-  events: readonly SessionEvent[],
-  deliveryBoundaryIndex: number,
-  promptSentAt?: number,
-): readonly UserMessage[] {
-  if (
-    deliveryBoundaryIndex < 0 ||
-    deliveryBoundaryIndex >= events.length ||
-    (events[deliveryBoundaryIndex]?.kind !== 'mid_turn_user_prompt' &&
-      events[deliveryBoundaryIndex]?.kind !== 'queued_user_prompt_started')
-  ) {
-    return userMessages;
-  }
-
-  let eventCursor = 0;
-  let requiredOwners = 0;
-  while (eventCursor < deliveryBoundaryIndex) {
-    const eventEnd = transcriptSegmentEnd(events, eventCursor);
-    if (eventEnd <= eventCursor || eventEnd > deliveryBoundaryIndex) break;
-    requiredOwners++;
-    eventCursor = eventEnd;
-  }
-  const existingOwners = userMessages.reduce(
-    (count, message) => count + (message.historyNoAssistantSegment === true ? 0 : 1),
-    0,
-  );
-  const missingOwners = requiredOwners - existingOwners;
-  if (missingOwners <= 0) return userMessages;
-
-  const aligned = [...userMessages];
-  for (let index = 0; index < missingOwners; index++) {
-    const sentAt =
-      promptSentAt === undefined
-        ? nextUserMessageSentAtAfter(aligned)
-        : Math.max(Number.MIN_SAFE_INTEGER, promptSentAt - missingOwners + index);
-    aligned.push({
-      ...createUserMessage(sessionId, '', sentAt),
-      hiddenHistoryAnchor: true,
-    });
-  }
-  return aligned;
-}
-
-function transcriptSegmentSemantic(
-  events: readonly SessionEvent[],
-): Pick<
-  TranscriptTurnSnapshot,
-  | 'terminal'
-  | 'terminalTurnId'
-  | 'terminalRunId'
-  | 'terminalRuntimeId'
-  | 'thinking'
-  | 'text'
-  | 'tools'
-  | 'notices'
-  | 'visibleSequence'
-> {
-  let terminal = false;
-  let terminalTurnId: string | undefined;
-  let terminalRunId: string | undefined;
-  let terminalRuntimeId: string | undefined;
-  let thinking = '';
-  let text = '';
-  const tools: Array<{
-    toolId: string;
-    toolName: string;
-    input: string;
-    result?: string;
-  }> = [];
-  const toolIndexById = new Map<string, number>();
-  const notices: string[] = [];
-  const visibleSequence: string[] = [];
-  const pushVisibleText = (kind: 'thinking' | 'text', value: string): void => {
-    const prefix = `${kind}:`;
-    const last = visibleSequence[visibleSequence.length - 1];
-    if (last?.startsWith(prefix)) {
-      visibleSequence[visibleSequence.length - 1] = `${last}${value}`;
-    } else {
-      visibleSequence.push(`${prefix}${value}`);
-    }
-  };
-  for (const event of events) {
-    if (event.kind === 'session_complete' || event.kind === 'session_error') {
-      terminal = true;
-      terminalTurnId = event.turnId;
-      const runScopedTerminalRunId =
-        'runtimeEvent' in event ? event.runtimeEvent?.runId : undefined;
-      if (runScopedTerminalRunId !== undefined) terminalRunId = runScopedTerminalRunId;
-      const runScopedTerminalRuntimeId =
-        'runtimeEvent' in event ? event.runtimeEvent?.runtimeId : undefined;
-      if (runScopedTerminalRuntimeId !== undefined) {
-        terminalRuntimeId = runScopedTerminalRuntimeId;
-      }
-      if (event.kind === 'session_error') {
-        const error = `error:${event.error}`;
-        notices.push(error);
-        visibleSequence.push(error);
-      }
-    } else if (event.kind === 'thinking_delta') {
-      thinking += event.text;
-      pushVisibleText('thinking', event.text);
-    } else if (event.kind === 'text_delta') {
-      text += event.text;
-      pushVisibleText('text', event.text);
-    } else if (event.kind === 'tool_start') {
-      toolIndexById.set(event.toolId, tools.length);
-      const tool = {
-        toolId: event.toolId,
-        toolName: event.toolName,
-        input: stableJson(event.input ?? {}),
-      };
-      tools.push(tool);
-      visibleSequence.push(`tool-start:${stableJson(tool)}`);
-    } else if (event.kind === 'tool_result') {
-      const toolIndex = toolIndexById.get(event.toolId);
-      if (toolIndex !== undefined) {
-        tools[toolIndex] = { ...tools[toolIndex]!, result: event.content };
-      }
-      visibleSequence.push(
-        `tool-result:${stableJson({
-          toolId: event.toolId,
-          toolName: event.toolName,
-          content: event.content,
-        })}`,
-      );
-    } else if (event.kind === 'sidecar_message') {
-      const notice = `sidecar:${stableJson(event.message)}`;
-      notices.push(notice);
-      visibleSequence.push(notice);
-    } else if (event.kind === 'lineage_notice') {
-      const notice = `lineage:${event.noticeKind}:${event.text}`;
-      notices.push(notice);
-      visibleSequence.push(notice);
-    } else if (event.kind === 'workflow_notice') {
-      const notice = `workflow:${event.text}`;
-      notices.push(notice);
-      visibleSequence.push(notice);
-    } else if (event.kind === 'history_truncation') {
-      const notice = `history-truncation:${event.scope}`;
-      notices.push(notice);
-      visibleSequence.push(notice);
-    } else if (event.kind === 'compact_stats' && event.contextKind !== 'child') {
-      visibleSequence.push(
-        `compact:${stableJson({
-          tokensBefore: event.tokensBefore,
-          tokensAfter: event.tokensAfter,
-          contextId: event.contextId,
-          contextRevision: event.contextRevision,
-          afterRevision: event.afterRevision,
-          committed: event.committed,
-        })}`,
-      );
-    }
-  }
-  return {
-    terminal,
-    ...(terminalTurnId !== undefined ? { terminalTurnId } : {}),
-    ...(terminalRunId !== undefined ? { terminalRunId } : {}),
-    ...(terminalRuntimeId !== undefined ? { terminalRuntimeId } : {}),
-    thinking,
-    text,
-    tools,
-    notices,
-    visibleSequence,
-  };
-}
-
-function hasStrongTurnIdentity(
-  turn: TranscriptTurnSnapshot,
-): turn is TranscriptTurnSnapshot & { readonly turnId: string; readonly turnUserOrdinal: number } {
-  return turn.turnId !== undefined && turn.turnUserOrdinal !== undefined;
-}
-
-function strongTurnIdentityMatches(
-  left: TranscriptTurnSnapshot,
-  right: TranscriptTurnSnapshot,
-): boolean {
-  return (
-    hasStrongTurnIdentity(left) &&
-    hasStrongTurnIdentity(right) &&
-    left.turnId === right.turnId &&
-    left.turnUserOrdinal === right.turnUserOrdinal
-  );
-}
-
-type UserEntryIdentityRelation = 'match' | 'conflict' | 'unknown';
-
-function userEntryIdentityRelation(
-  left: TranscriptTurnSnapshot,
-  right: TranscriptTurnSnapshot,
-): UserEntryIdentityRelation {
-  if (left.entryId === undefined || right.entryId === undefined) return 'unknown';
-  const leftIds = new Set([left.entryId, ...(left.auditEntryIds ?? [])]);
-  const rightIds = [right.entryId, ...(right.auditEntryIds ?? [])];
-  return rightIds.some((entryId) => leftIds.has(entryId)) ? 'match' : 'conflict';
-}
-
-type TurnProjectionAuthority = 'canonical' | 'live' | 'coexist_fail_open';
-
-/**
- * Minimal run identity for settlement-membership checks. Generation is a paging-workflow-local
- * token and carries no authority semantics, so page-derived settlement evidence (ticket 6) and
- * workflow reads (ticket 5) share this shape.
- */
-interface RuntimeRunIdentity {
-  readonly runtimeId: string;
-  readonly runId: string;
-}
-
-/**
- * FEATURE_275 票 6: identity-scoped terminal observation for one Runtime Run, indexed from the
- * whole event buffer. The positional segment a turn snapshot owns can carry another run's
- * terminal (prompt boundaries split multi-turn backlogs), so run-scoped closure must not be
- * read positionally.
- */
-interface RuntimeRunTerminalEvidence {
-  readonly turnId?: string;
-  readonly runtimeId?: string;
-}
-
-function runtimeRunTerminalIndex(
-  events: readonly SessionEvent[],
-): Map<string, RuntimeRunTerminalEvidence> {
-  const index = new Map<string, RuntimeRunTerminalEvidence>();
-  for (const event of events) {
-    if (event.kind !== 'session_complete' && event.kind !== 'session_error') continue;
-    const origin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-    if (origin?.runId === undefined) continue;
-    const previous = index.get(origin.runId);
-    index.set(origin.runId, {
-      ...(event.turnId !== undefined
-        ? { turnId: event.turnId }
-        : previous?.turnId !== undefined
-          ? { turnId: previous.turnId }
-          : {}),
-      ...(origin.runtimeId !== undefined
-        ? { runtimeId: origin.runtimeId }
-        : previous?.runtimeId !== undefined
-          ? { runtimeId: previous.runtimeId }
-          : {}),
-    });
-  }
-  return index;
-}
-
-interface CertifiedCanonicalTranscriptAuthority {
-  readonly sourceRevision: string;
-  readonly canonicalMessageIds: ReadonlySet<string>;
-  /**
-   * FEATURE_275: runs whose durable copy is proven. Two evidence sources — exact post-terminal
-   * workflow reads (票 5) and the installed authoritative page's own coverage of a renderer-closed
-   * live run (票 6 装页平面切割). Membership authorizes certified canonical authority; the guards
-   * in decideTurnProjectionAuthority (identity, terminal self-consistency, user-only page, tool
-   * correspondence) still apply per turn.
-   */
-  readonly settledRuntimeRuns: readonly RuntimeRunIdentity[];
-}
-
-/** Identity and persistence facts decide authority; transcript content and event order never do. */
-function decideTurnProjectionAuthority(
-  durable: TranscriptTurnSnapshot,
-  live: TranscriptTurnSnapshot,
-  authority: CertifiedCanonicalTranscriptAuthority | undefined,
-  runTerminals: ReadonlyMap<string, RuntimeRunTerminalEvidence>,
-): TurnProjectionAuthority {
-  if (authority === undefined || !durable.restoredFromHistory || live.restoredFromHistory) {
-    return live.closed ? 'coexist_fail_open' : 'live';
-  }
-  if (
-    !authority.canonicalMessageIds.has(durable.messageId) ||
-    durable.canonicalIndex === undefined
-  ) {
-    return 'coexist_fail_open';
-  }
-  const entryIdentity = userEntryIdentityRelation(durable, live);
-  const exactOwner =
-    entryIdentity === 'match' ||
-    (entryIdentity !== 'conflict' &&
-      !durable.leadingPartialHistory &&
-      !durable.omittedHistoryUserOrdinal &&
-      strongTurnIdentityMatches(durable, live));
-  // FEATURE_275 票 6（双平面拆分）: prompt boundaries split a multi-turn live backlog into
-  // positional segments whose terminal can belong to the previous run (票 4 段错位分支) or trail
-  // in a later segment. The run's OWN terminal anywhere in the buffer — same Run + turnId
-  // consistent with the owner — is identity-scoped closure evidence and stands in for the
-  // positional terminal when the two disagree.
-  const observedTerminal =
-    live.runtimeRunId !== undefined ? runTerminals.get(live.runtimeRunId) : undefined;
-  const identityScopedClosure =
-    observedTerminal !== undefined &&
-    (observedTerminal.turnId === undefined ||
-      live.turnId === undefined ||
-      observedTerminal.turnId === live.turnId);
-  if (
-    !exactOwner ||
-    live.runtimeRunId === undefined ||
-    (!live.terminal && !identityScopedClosure)
-  ) {
-    return 'coexist_fail_open';
-  }
-  const positionalTerminalConsistent =
-    live.terminalRunId === live.runtimeRunId &&
-    live.terminalRuntimeId !== undefined &&
-    (live.terminalTurnId === undefined ||
-      live.turnId === undefined ||
-      live.terminalTurnId === live.turnId);
-  if (
-    (live.terminalRunId !== live.runtimeRunId ||
-      live.terminalRuntimeId === undefined ||
-      (durable.runtimeRunId !== undefined && durable.runtimeRunId !== live.runtimeRunId) ||
-      (live.terminalTurnId !== undefined &&
-        live.turnId !== undefined &&
-        live.terminalTurnId !== live.turnId)) &&
-    !identityScopedClosure
-  ) {
-    return 'coexist_fail_open';
-  }
-  // A terminal-scoped newest read can race persistence and hold only the turn's
-  // user boundary while none of its assistant rows. Certifying that page hands
-  // the turn to a canonical shell that lacks the painted answer until the next
-  // reload. Withhold certification so the closed-causal empty-durable adoption
-  // keeps the live content under the canonical owner instead.
-  const liveHasAssistantContent =
-    live.text.length > 0 || live.thinking.length > 0 || live.tools.length > 0;
-  if (liveHasAssistantContent && durable.eventStart === durable.eventEnd) {
-    return 'coexist_fail_open';
-  }
-  // FEATURE_275 票 4: a durable segment asserting tool work the live run never performed is a
-  // foreign projection wearing the same turnId. Certifying it would zero the live answer under
-  // canonical authority, so withhold certification and let both projections coexist until
-  // settlement retirement reclaims the shadow.
-  if (liveHasAssistantContent && !turnProjectionContentCorresponds(durable, live)) {
-    return 'coexist_fail_open';
-  }
-  const terminalRuntimeId = positionalTerminalConsistent
-    ? live.terminalRuntimeId
-    : observedTerminal?.runtimeId;
-  return authority.settledRuntimeRuns.some(
-    (run) => run.runtimeId === terminalRuntimeId && run.runId === live.runtimeRunId,
-  )
-    ? 'canonical'
-    : 'coexist_fail_open';
-}
-
-/**
- * Tool-work correspondence for the certified-authority guard (FEATURE_275 票 4): every tool the
- * durable page records must have been executed by the live run it would absorb (multiset
- * containment — parallel tools legitimately complete in a different arrival order than the
- * page's display order, and the page owns that order). Answer text is deliberately NOT an axis:
- * raced persistence legitimately stores partial text, and live segments shift across turn rows
- * at prompt boundaries, so text equality is neither necessary for certification nor evidence of
- * a foreign page. A durable page asserting tool work the live run never performed is foreign
- * content wearing the turn's identity and must not win canonical authority over the live draft.
- */
-function turnProjectionContentCorresponds(
-  durable: TranscriptTurnSnapshot,
-  live: TranscriptTurnSnapshot,
-): boolean {
-  const signature = (tool: TranscriptTurnSnapshot['tools'][number]): string =>
-    `${tool.toolName}\u0000${tool.input}`;
-  const liveSignatures = new Map<string, number>();
-  for (const tool of live.tools) {
-    liveSignatures.set(signature(tool), (liveSignatures.get(signature(tool)) ?? 0) + 1);
-  }
-  return durable.tools.every((tool) => {
-    const remaining = liveSignatures.get(signature(tool)) ?? 0;
-    if (remaining === 0) return false;
-    liveSignatures.set(signature(tool), remaining - 1);
-    return true;
-  });
-}
-
-type LeadingHistoryOwnerResolution =
-  | { readonly kind: 'promote_live_owner' | 'enrich_canonical_owner' }
-  | {
-      readonly kind: 'promote_open_live_owner';
-      readonly liveEvents: readonly SessionEvent[];
-      readonly match: CausalProjectionMatch;
-    };
-
-function visibleProjectionIsSuffix(durable: readonly string[], live: readonly string[]): boolean {
-  if (durable.length === 0 || durable.length > live.length) return false;
-  const offset = live.length - durable.length;
-  // SDK paging retains whole canonical entries, so an in-entry text suffix is not sufficient
-  // identity and would make projection merging duplicate the overlapping text. Only an exact
-  // sequence suffix is admissible; earlier whole thinking/tool/text entries may be absent.
-  return durable.every((value, index) => live[offset + index] === value);
-}
-
-function uniqueLeadingHistoryOwnerResolution(
-  durable: TranscriptTurnSnapshot,
-  duplicate: TranscriptTurnSnapshot,
-  turns: readonly TranscriptTurnSnapshot[],
-  events: readonly SessionEvent[],
-): LeadingHistoryOwnerResolution | undefined {
-  if (
-    !durable.restoredFromHistory ||
-    (!durable.leadingPartialHistory && !durable.omittedHistoryUserOrdinal) ||
-    durable.turnId === undefined ||
-    durable.turnUserOrdinal !== undefined ||
-    duplicate.restoredFromHistory ||
-    !hasStrongTurnIdentity(duplicate) ||
-    duplicate.turnId !== durable.turnId
-  ) {
-    return undefined;
-  }
-  if (durable.leadingPartialHistory) {
-    const durableProjection = events.slice(durable.eventStart, durable.eventEnd);
-    const effectiveCausalProjection = effectiveCausalLiveProjection(
-      events.slice(duplicate.eventStart, duplicate.eventEnd),
-    );
-    const causalProjectionMatch =
-      effectiveCausalProjection === undefined
-        ? undefined
-        : orderedCausalProjectionMatch(durableProjection, effectiveCausalProjection);
-    if (!liveTurnCanFold(duplicate) && effectiveCausalProjection === undefined) return undefined;
-    // A later mid-turn prompt cannot own the assistant prefix which precedes its user boundary.
-    // The canonical response must also map to one unique contiguous live content span; turnId
-    // identifies the Runtime run, not an inner user segment.
-    if (
-      duplicate.turnUserOrdinal !== 0 ||
-      !(effectiveCausalProjection === undefined
-        ? visibleProjectionIsSuffix(durable.visibleSequence, duplicate.visibleSequence)
-        : causalProjectionMatch !== undefined)
-    ) {
-      return undefined;
-    }
-    // The omitted page head does not prove whether it falls before or after a later inner-user
-    // boundary. While the turn is open, require exactly one same-turn live owner of any ordinal.
-    const sameTurnLiveOwners = turns.filter(
-      (candidate) => !candidate.restoredFromHistory && candidate.turnId === durable.turnId,
-    );
-    const possibleLiveOwners = duplicate.closed
-      ? sameTurnLiveOwners.filter(
-          (candidate) => candidate.turnUserOrdinal === undefined || candidate.turnUserOrdinal === 0,
-        )
-      : sameTurnLiveOwners;
-    if (
-      possibleLiveOwners.length !== 1 ||
-      possibleLiveOwners[0]?.messageId !== duplicate.messageId
-    ) {
-      return undefined;
-    }
-    // A retained canonical ordinal zero or unidentified same-turn user is still ambiguous. A
-    // retained strong ordinal greater than zero is a later boundary and cannot own this prefix.
-    const hasRetainedCanonicalOwner = turns.some(
-      (candidate) =>
-        candidate.messageId !== durable.messageId &&
-        candidate.restoredFromHistory &&
-        !candidate.leadingPartialHistory &&
-        candidate.turnId === durable.turnId &&
-        (candidate.turnUserOrdinal === undefined || candidate.turnUserOrdinal === 0),
-    );
-    if (hasRetainedCanonicalOwner) return undefined;
-    if (duplicate.closed) return { kind: 'promote_live_owner' };
-    if (effectiveCausalProjection === undefined || causalProjectionMatch === undefined)
-      return undefined;
-    return {
-      kind: 'promote_open_live_owner',
-      liveEvents: effectiveCausalProjection,
-      match: causalProjectionMatch,
-    };
-  }
-  if (!liveTurnCanFold(duplicate)) return undefined;
-  // Outside a leading partial page, one same-turn live user is required because a Runtime turn can
-  // contain several real inputs and no omitted assistant prefix constrains their ownership.
-  const unique =
-    turns.filter(
-      (candidate) =>
-        !candidate.restoredFromHistory &&
-        hasStrongTurnIdentity(candidate) &&
-        candidate.turnId === durable.turnId,
-    ).length === 1;
-  if (!unique) return undefined;
-  // A shared Runtime turn can contain several sequential user inputs, including history rows not
-  // present in the current bounded window. Uniqueness among the live rows is therefore necessary
-  // but not sufficient for a real canonical user: its visible payload must also be identical.
-  if (durable.userSemantic !== duplicate.userSemantic) return undefined;
-  const hasOmittedCanonicalPrefix = turns.some(
-    (candidate) =>
-      candidate.restoredFromHistory &&
-      candidate.notices.some((notice) => notice.startsWith('history-truncation:')),
-  );
-  if (hasOmittedCanonicalPrefix) return undefined;
-  const matchingCanonicalOwners = turns.filter(
-    (candidate) =>
-      candidate.restoredFromHistory &&
-      !candidate.leadingPartialHistory &&
-      candidate.turnId === durable.turnId &&
-      candidate.userSemantic === duplicate.userSemantic,
-  ).length;
-  // Repeated identical prompts inside one Runtime turn are legal. Without canonical ordinals a
-  // single live row cannot prove which identical canonical boundary it represents.
-  return matchingCanonicalOwners === 1 ? { kind: 'enrich_canonical_owner' } : undefined;
-}
-
-function projectedEventText(
-  events: readonly SessionEvent[],
-  kind: 'text_delta' | 'thinking_delta',
-): string {
-  return events
-    .filter((event): event is Extract<SessionEvent, { kind: typeof kind }> => event.kind === kind)
-    .map((event) => event.text)
-    .join('');
-}
-
-function cumulativeProjectionTextSuffix(
-  durable: string,
-  live: string,
-  durableEvents: readonly SessionEvent[],
-  events: readonly SessionEvent[],
-  kind: 'text_delta' | 'thinking_delta',
-): string | undefined {
-  if (live.length === 0 || durable.includes(live)) return '';
-  if (live.startsWith(durable)) return live.slice(durable.length);
-  // A bounded snapshot can start at a saved tail segment. Require a whole recovered
-  // chunk as an anchor; a coincidental character overlap is not correspondence.
-  let prefix = '';
-  let overlap = 0;
-  for (const event of events) {
-    if (event.kind !== kind) continue;
-    prefix += event.text;
-    if (prefix.length > durable.length) break;
-    if (prefix.length > 0 && durable.endsWith(prefix)) overlap = prefix.length;
-  }
-  let savedTail = '';
-  for (let index = durableEvents.length - 1; index >= 0; index--) {
-    const event = durableEvents[index]!;
-    if (event.kind !== kind) continue;
-    savedTail = event.text + savedTail;
-    if (savedTail.length > live.length) break;
-    if (savedTail.length > overlap && live.startsWith(savedTail)) overlap = savedTail.length;
-  }
-  return overlap > 0 ? live.slice(overlap) : undefined;
-}
-
-function projectionSuffixChunks(
-  events: readonly SessionEvent[],
-  kind: 'text_delta' | 'thinking_delta',
-  suffix: string,
-): ReadonlyMap<number, string> {
-  const chunks = new Map<number, string>();
-  let remaining = suffix.length;
-  for (let index = events.length - 1; index >= 0 && remaining > 0; index--) {
-    const event = events[index]!;
-    if (event.kind !== kind) continue;
-    const length = Math.min(event.text.length, remaining);
-    if (length > 0) chunks.set(index, event.text.slice(-length));
-    remaining -= length;
-  }
-  return chunks;
-}
-
-function projectionNoticeKey(event: SessionEvent): string | undefined {
-  // History can only reconstruct a neutral Sidecar receipt: verdict/delivery are placeholders and
-  // `historical` is true. Source + content are the stable semantic identity shared with the live
-  // journal event; per-turn multiplicity is handled by the callers' counters.
-  if (event.kind === 'sidecar_message') {
-    return `sidecar:${event.message.source}:${event.message.content}`;
-  }
-  if (event.kind === 'lineage_notice') {
-    if (event.entryId !== undefined) return `lineage-entry:${event.entryId}`;
-    if (event.provisionalId !== undefined) return `lineage-provisional:${event.provisionalId}`;
-    return `lineage:${event.noticeKind}:${event.text}`;
-  }
-  if (event.kind === 'workflow_notice') return `workflow:${event.text}`;
-  if (event.kind === 'history_truncation') return `history-truncation:${event.scope}`;
-  return undefined;
-}
-
-function projectionMergeKey(event: SessionEvent): string | undefined {
-  const noticeKey = projectionNoticeKey(event);
-  if (noticeKey !== undefined) return noticeKey;
-  if (event.kind !== 'compact_stats' || event.contextKind === 'child') return undefined;
-  return `compact:${stableJson({
-    tokensBefore: event.tokensBefore,
-    tokensAfter: event.tokensAfter,
-    contextId: event.contextId,
-    contextRevision: event.contextRevision,
-    afterRevision: event.afterRevision,
-    committed: event.committed,
-  })}`;
-}
-
-type TranscriptHistoryOrigin = {
-  readonly entryId?: string;
-  readonly auditEntryIds?: string[];
-  readonly parentId?: string | null;
-  readonly logicalId?: string;
-  readonly sourceEntryId?: string;
-  readonly authoritativeEntryId?: string;
-  readonly canonicalIndex?: number;
-  readonly turnId?: string;
-};
-
-function transcriptHistoryOrigin(item: SessionHistoryItem): TranscriptHistoryOrigin {
-  if (item.kind === 'local_notice' || item.kind === 'history_truncation') return {};
-  return {
-    ...(item.entryId !== undefined ? { entryId: item.entryId } : {}),
-    ...(item.auditEntryIds !== undefined ? { auditEntryIds: [...item.auditEntryIds] } : {}),
-    ...(item.parentId !== undefined ? { parentId: item.parentId } : {}),
-    ...(item.logicalId !== undefined ? { logicalId: item.logicalId } : {}),
-    ...(item.sourceEntryId !== undefined ? { sourceEntryId: item.sourceEntryId } : {}),
-    ...(item.authoritativeEntryId !== undefined
-      ? { authoritativeEntryId: item.authoritativeEntryId }
-      : {}),
-    ...(item.canonicalIndex !== undefined ? { canonicalIndex: item.canonicalIndex } : {}),
-    ...(item.turnId !== undefined ? { turnId: item.turnId } : {}),
-  };
-}
-
-type CompactionNoticeEvent = Extract<SessionEvent, { kind: 'lineage_notice' }>;
-
-function isCompactionNotice(event: SessionEvent): event is CompactionNoticeEvent {
-  return event.kind === 'lineage_notice' && event.noticeKind === 'compaction';
-}
-
-function dedupePersistedCompactionBoundaries(events: readonly SessionEvent[]): SessionEvent[] {
-  const entryIndex = new Map<string, number>();
-  const provisionalIndex = new Map<string, number>();
-  const out: Array<SessionEvent | undefined> = [];
-  for (const event of events) {
-    if (!isCompactionNotice(event)) {
-      out.push(event);
-      continue;
-    }
-    if (event.entryId !== undefined) {
-      const exactSlot = entryIndex.get(event.entryId);
-      const provisionalSlot =
-        event.provisionalId === undefined ? undefined : provisionalIndex.get(event.provisionalId);
-      if (exactSlot !== undefined) {
-        const exact = out[exactSlot];
-        if (isCompactionNotice(exact!)) {
-          // Keep the first durable/canonical position while enriching it with the live
-          // provisional identity. A later exact delivery must also retire its now-proven
-          // placeholder, even when history restored the same physical entry first.
-          out[exactSlot] = { ...exact, ...event, displayId: exact.displayId ?? exact.entryId };
-          if (provisionalSlot !== undefined && provisionalSlot !== exactSlot) {
-            const provisional = out[provisionalSlot];
-            if (isCompactionNotice(provisional!) && provisional.entryId === undefined) {
-              out[provisionalSlot] = undefined;
-            }
-          }
-          if (event.provisionalId !== undefined) {
-            provisionalIndex.set(event.provisionalId, exactSlot);
-          }
-        }
-        continue;
-      }
-      if (provisionalSlot !== undefined) {
-        const existing = out[provisionalSlot];
-        if (
-          isCompactionNotice(existing!) &&
-          existing.entryId !== undefined &&
-          existing.entryId !== event.entryId
-        ) {
-          // One Runtime event cannot legitimately resolve to two physical rows. Preserve both
-          // conflicting facts instead of silently replacing history.
-          entryIndex.set(event.entryId, out.length);
-          out.push(event);
-          continue;
-        }
-        out[provisionalSlot] = event;
-        entryIndex.set(event.entryId, provisionalSlot);
-        continue;
-      }
-      entryIndex.set(event.entryId, out.length);
-      if (event.provisionalId !== undefined) {
-        provisionalIndex.set(event.provisionalId, out.length);
-      }
-      out.push(event);
-      continue;
-    }
-    if (event.provisionalId !== undefined && provisionalIndex.has(event.provisionalId)) continue;
-    if (event.provisionalId !== undefined) provisionalIndex.set(event.provisionalId, out.length);
-    out.push(event);
-  }
-  return out.filter((event): event is SessionEvent => event !== undefined);
-}
-
-function isPromptSegmentBoundary(
-  event: SessionEvent,
-): event is Extract<SessionEvent, { kind: 'mid_turn_user_prompt' | 'queued_user_prompt_started' }> {
-  return event.kind === 'mid_turn_user_prompt' || event.kind === 'queued_user_prompt_started';
-}
-
-function isTranscriptTerminal(
-  event: SessionEvent,
-): event is Extract<SessionEvent, { kind: 'session_complete' | 'session_error' }> {
-  return event.kind === 'session_complete' || event.kind === 'session_error';
-}
-
-/**
- * Merge history/live projections after identity and authority have been decided independently.
- * Compatibility callers retain proven live suffixes. A certified canonical caller keeps durable
- * transcript order while retaining Runtime-only diagnostics, state and richer keyed notices.
- */
-function mergeIdentityProvenTurnProjections(
-  durableEvents: readonly SessionEvent[],
-  liveEvents: readonly SessionEvent[],
-  exactEntryIdentity = false,
-  authority: 'compatible' | 'canonical' = 'compatible',
-): SessionEvent[] {
-  const effectiveLiveEvents = filterEffectiveOutputSegmentEvents(liveEvents);
-  const liveTerminals = effectiveLiveEvents.filter(isTranscriptTerminal);
-  const durableTerminals = durableEvents.filter(isTranscriptTerminal);
-  // A delivered-prompt event is both Runtime state and the positional start boundary for its
-  // user-owned segment. History has already reconstructed the canonical user row, so folding must
-  // retain at most one such marker and keep it at index 0. Appending it after durable text would
-  // turn it into an interior boundary; the next reconciliation scan would then shift every later
-  // assistant segment to the following user.
-  const leadingPromptBoundary =
-    durableEvents.find(isPromptSegmentBoundary) ??
-    effectiveLiveEvents.find(isPromptSegmentBoundary);
-  const durableBody = durableEvents.filter(
-    (event) => !isTranscriptTerminal(event) && !isPromptSegmentBoundary(event),
-  );
-  const textSuffixProjector = (
-    saved: string,
-    recovered: string,
-    kind: 'text_delta' | 'thinking_delta',
-  ) =>
-    exactEntryIdentity
-      ? (cumulativeProjectionTextSuffix(
-          saved,
-          recovered,
-          durableEvents,
-          effectiveLiveEvents,
-          kind,
-        ) ?? '')
-      : projectionTextSuffix(saved, recovered);
-  const textSuffix =
-    authority === 'canonical'
-      ? ''
-      : textSuffixProjector(
-          projectedEventText(durableEvents, 'text_delta'),
-          projectedEventText(effectiveLiveEvents, 'text_delta'),
-          'text_delta',
-        );
-  const thinkingSuffix =
-    authority === 'canonical'
-      ? ''
-      : textSuffixProjector(
-          projectedEventText(durableEvents, 'thinking_delta'),
-          projectedEventText(effectiveLiveEvents, 'thinking_delta'),
-          'thinking_delta',
-        );
-  const liveTextChunks = projectionSuffixChunks(effectiveLiveEvents, 'text_delta', textSuffix);
-  const liveThinkingChunks = projectionSuffixChunks(
-    effectiveLiveEvents,
-    'thinking_delta',
-    thinkingSuffix,
-  );
-  const mergedBody = [...durableBody];
-  const durableToolStarts = new Set(
-    durableBody
-      .filter(
-        (event): event is Extract<SessionEvent, { kind: 'tool_start' }> =>
-          event.kind === 'tool_start',
-      )
-      .map((event) => event.toolId),
-  );
-  const durableToolResultIndex = new Map<string, number>();
-  const durableNoticeCounts = new Map<string, number>();
-  const durableNoticeIndexes = new Map<string, number[]>();
-  for (let index = 0; index < mergedBody.length; index++) {
-    const event = mergedBody[index]!;
-    if (event.kind === 'tool_result') durableToolResultIndex.set(event.toolId, index);
-    const noticeKey = projectionNoticeKey(event);
-    if (noticeKey !== undefined) {
-      durableNoticeCounts.set(noticeKey, (durableNoticeCounts.get(noticeKey) ?? 0) + 1);
-      const indexes = durableNoticeIndexes.get(noticeKey) ?? [];
-      indexes.push(index);
-      durableNoticeIndexes.set(noticeKey, indexes);
-    }
-  }
-
-  const liveExtras: SessionEvent[] = [];
-  for (const [eventIndex, event] of effectiveLiveEvents.entries()) {
-    if (isTranscriptTerminal(event) || isPromptSegmentBoundary(event)) {
-      continue;
-    }
-    if (
-      authority === 'canonical' &&
-      (event.kind === 'session_start' || event.kind === 'output_segment_started')
-    ) {
-      continue;
-    }
-    if (event.kind === 'text_delta') {
-      const text = liveTextChunks.get(eventIndex);
-      if (text) liveExtras.push({ ...event, text });
-      continue;
-    }
-    if (event.kind === 'thinking_delta') {
-      const text = liveThinkingChunks.get(eventIndex);
-      if (text) liveExtras.push({ ...event, text });
-      continue;
-    }
-    if (event.kind === 'tool_start') {
-      if (authority !== 'canonical' && !durableToolStarts.has(event.toolId)) {
-        durableToolStarts.add(event.toolId);
-        liveExtras.push(event);
-      }
-      continue;
-    }
-    if (event.kind === 'tool_result') {
-      const durableIndex = durableToolResultIndex.get(event.toolId);
-      if (durableIndex === undefined) {
-        if (authority !== 'canonical') liveExtras.push(event);
-      } else if (authority !== 'canonical') {
-        const durableResult = mergedBody[durableIndex];
-        if (
-          durableResult?.kind === 'tool_result' &&
-          (durableResult.content !== event.content || durableResult.toolName !== event.toolName)
-        ) {
-          // The live receipt is later than an in-flight history snapshot. Replace in place so
-          // the tool card keeps canonical ordering and receives the final result exactly once.
-          mergedBody[durableIndex] = event;
-        }
-      }
-      continue;
-    }
-    const noticeKey = projectionNoticeKey(event);
-    if (noticeKey !== undefined) {
-      const remaining = durableNoticeCounts.get(noticeKey) ?? 0;
-      if (remaining === 0) liveExtras.push(event);
-      else {
-        if (authority === 'canonical') {
-          const durableIndex = durableNoticeIndexes.get(noticeKey)?.shift();
-          if (durableIndex !== undefined) mergedBody[durableIndex] = event;
-        }
-        if (remaining === 1) durableNoticeCounts.delete(noticeKey);
-        else durableNoticeCounts.set(noticeKey, remaining - 1);
-      }
-      continue;
-    }
-    // Lifecycle, tool progress, artifact/todo/context diagnostics and other runtime-only events
-    // are not reconstructed by session.history. Retain them without trying to content-normalize.
-    liveExtras.push(event);
-  }
-
-  const body =
-    leadingPromptBoundary !== undefined
-      ? [leadingPromptBoundary, ...mergedBody, ...liveExtras]
-      : [...mergedBody, ...liveExtras];
-  // Runtime terminals are authoritative when available. Preserve the whole consecutive sequence:
-  // older adapters/reconnect paths may emit error -> complete -> wrapped error, and the selector
-  // intentionally renders both errors while treating every terminal as one segment delimiter.
-  // Durable history contributes only a synthetic complete today, so mixing both projections would
-  // add a redundant delimiter.
-  const terminals = liveTerminals.length > 0 ? liveTerminals : durableTerminals;
-  return terminals.length > 0 ? [...body, ...terminals] : body;
-}
-
-function liveTurnCanFold(
-  turn: TranscriptTurnSnapshot,
-  exactEntryIdentity = false,
-  runTerminals?: ReadonlyMap<string, RuntimeRunTerminalEvidence>,
-): boolean {
-  if (!turn.closed) return false;
-  if (!turn.terminal) return true;
-  if (turn.restoredFromHistory) return true;
-  if (exactEntryIdentity && turn.entryId !== undefined) return true;
-  if (turn.turnId !== undefined && turn.terminalTurnId === turn.turnId) return true;
-  // FEATURE_275 票 6: prompt boundaries split multi-turn live backlogs so the positional
-  // segment can own the PREVIOUS run's terminal (票 4 段错位分支). The run's own terminal
-  // anywhere in the buffer — same Run + turnId consistent — proves closure identity-scoped.
-  const observed =
-    turn.runtimeRunId !== undefined ? runTerminals?.get(turn.runtimeRunId) : undefined;
-  if (
-    observed !== undefined &&
-    (observed.turnId === undefined || turn.turnId === undefined || observed.turnId === turn.turnId)
-  ) {
-    return true;
-  }
-  // A run-scoped terminal that omits turnId still proves closure for the live owner bound to
-  // that Runtime Run (bindUserMessageRuntimeRun). Without this fallback one turnId-less
-  // terminal blocks the fold forever, and the stale live segment resurfaces at the transcript
-  // bottom on every window rebuild (multi-session terminal contention produces such terminals).
-  return (
-    turn.terminalTurnId === undefined &&
-    turn.terminalRunId !== undefined &&
-    turn.terminalRunId === turn.runtimeRunId
-  );
-}
-
-function transcriptContentSequence(turn: TranscriptTurnSnapshot): readonly string[] {
-  return turn.visibleSequence.filter(
-    (item) =>
-      item.startsWith('thinking:') ||
-      item.startsWith('text:') ||
-      item.startsWith('tool-start:') ||
-      item.startsWith('tool-result:'),
-  );
-}
-
-function effectiveCausalLiveProjection(
-  events: readonly SessionEvent[],
-): readonly SessionEvent[] | undefined {
-  const effective = filterEffectiveOutputSegmentEvents(events);
-  return effective.some((event) => event.kind === 'output_segment_started') ? effective : undefined;
-}
-
-function contentProjectionIsPrefix(
-  durableSequence: readonly string[],
-  liveSequence: readonly string[],
-): boolean {
-  if (durableSequence.length === 0 || durableSequence.length > liveSequence.length) return false;
-  return durableSequence.every((item, index) => {
-    const candidate = liveSequence[index];
-    if (candidate === undefined) return false;
-    const finalCumulativeText =
-      index === durableSequence.length - 1 &&
-      (item.startsWith('thinking:') || item.startsWith('text:'));
-    return finalCumulativeText ? candidate.startsWith(item) : candidate === item;
-  });
-}
-
-function collapseAdjacentTextContent(sequence: readonly string[]): string[] {
-  const collapsed: Array<{ readonly prefix?: 'thinking:' | 'text:'; readonly parts: string[] }> =
-    [];
-  for (const item of sequence) {
-    const prefix = item.startsWith('thinking:')
-      ? ('thinking:' as const)
-      : item.startsWith('text:')
-        ? ('text:' as const)
-        : undefined;
-    const previous = collapsed[collapsed.length - 1];
-    if (prefix !== undefined && previous?.prefix === prefix) {
-      previous.parts.push(item.slice(prefix.length));
-    } else {
-      collapsed.push({ ...(prefix !== undefined ? { prefix } : {}), parts: [item] });
-    }
-  }
-  return collapsed.map((item) => item.parts.join(''));
-}
-
-interface TranscriptContentRun {
-  readonly key: string;
-  readonly eventIndexes: readonly number[];
-  readonly textKind?: 'thinking_delta' | 'text_delta';
-}
-
-function transcriptContentRuns(events: readonly SessionEvent[]): TranscriptContentRun[] {
-  const runs: Array<{
-    key: string;
-    eventIndexes: number[];
-    textKind?: 'thinking_delta' | 'text_delta';
-  }> = [];
-  let mergeableTextRun: number | undefined;
-  for (let index = 0; index < events.length; index++) {
-    const event = events[index]!;
-    if (event.kind === 'thinking_delta' || event.kind === 'text_delta') {
-      const prefix = event.kind === 'thinking_delta' ? 'thinking:' : 'text:';
-      const current = mergeableTextRun === undefined ? undefined : runs[mergeableTextRun];
-      if (current?.textKind === event.kind) {
-        current.key += event.text;
-        current.eventIndexes.push(index);
-      } else {
-        runs.push({ key: `${prefix}${event.text}`, eventIndexes: [index], textKind: event.kind });
-        mergeableTextRun = runs.length - 1;
-      }
-    } else if (event.kind === 'tool_start') {
-      runs.push({
-        key: `tool-start:${stableJson({
-          toolId: event.toolId,
-          toolName: event.toolName,
-          input: stableJson(event.input ?? {}),
-        })}`,
-        eventIndexes: [index],
-      });
-      mergeableTextRun = undefined;
-    } else if (event.kind === 'tool_result') {
-      runs.push({
-        key: `tool-result:${stableJson({
-          toolId: event.toolId,
-          toolName: event.toolName,
-          content: event.content,
-        })}`,
-        eventIndexes: [index],
-      });
-      mergeableTextRun = undefined;
-    } else if (
-      projectionNoticeKey(event) !== undefined ||
-      (event.kind === 'compact_stats' && event.contextKind !== 'child') ||
-      event.kind === 'session_error'
-    ) {
-      mergeableTextRun = undefined;
-    }
-  }
-  return runs;
-}
-
-function contentRunMatches(
-  durable: TranscriptContentRun,
-  live: TranscriptContentRun,
-  finalDurableRun: boolean,
-): boolean {
-  if (durable.key === live.key) return true;
-  return (
-    finalDurableRun &&
-    durable.textKind !== undefined &&
-    durable.textKind === live.textKind &&
-    live.key.startsWith(durable.key)
-  );
-}
-
-function uniqueContiguousContentRunMapping(
-  durableRuns: readonly TranscriptContentRun[],
-  liveRuns: readonly TranscriptContentRun[],
-): readonly number[] | undefined {
-  if (durableRuns.length === 0 || durableRuns.length > liveRuns.length) return undefined;
-  let matchedStart: number | undefined;
-  for (let start = 0; start <= liveRuns.length - durableRuns.length; start++) {
-    const matches = durableRuns.every((durable, index) =>
-      contentRunMatches(durable, liveRuns[start + index]!, index === durableRuns.length - 1),
-    );
-    if (!matches) continue;
-    if (matchedStart !== undefined) return undefined;
-    matchedStart = start;
-  }
-  return matchedStart === undefined
-    ? undefined
-    : durableRuns.map((_, index) => matchedStart + index);
-}
-
-function collapseAdjacentTextRuns(runs: readonly TranscriptContentRun[]): TranscriptContentRun[] {
-  const collapsed: Array<{
-    keyParts: string[];
-    eventIndexes: number[];
-    textKind?: 'thinking_delta' | 'text_delta';
-  }> = [];
-  for (const run of runs) {
-    const previous = collapsed[collapsed.length - 1];
-    if (run.textKind !== undefined && previous?.textKind === run.textKind) {
-      const prefix = run.textKind === 'thinking_delta' ? 'thinking:' : 'text:';
-      previous.keyParts.push(run.key.slice(prefix.length));
-      previous.eventIndexes.push(...run.eventIndexes);
-    } else {
-      collapsed.push({
-        keyParts: [run.key],
-        eventIndexes: [...run.eventIndexes],
-        ...(run.textKind !== undefined ? { textKind: run.textKind } : {}),
-      });
-    }
-  }
-  return collapsed.map((run) => ({
-    key: run.keyParts.join(''),
-    eventIndexes: run.eventIndexes,
-    ...(run.textKind !== undefined ? { textKind: run.textKind } : {}),
-  }));
-}
-
-interface ProjectionContentPosition {
-  readonly runIndex: number;
-  readonly startOffset: number;
-  readonly endOffset: number;
-}
-
-function projectionContentPositions(
-  events: readonly SessionEvent[],
-  runs: readonly TranscriptContentRun[],
-): ReadonlyMap<number, ProjectionContentPosition> {
-  const positions = new Map<number, ProjectionContentPosition>();
-  for (let runIndex = 0; runIndex < runs.length; runIndex++) {
-    let offset = 0;
-    for (const eventIndex of runs[runIndex]!.eventIndexes) {
-      const event = events[eventIndex]!;
-      const size =
-        event.kind === 'thinking_delta' || event.kind === 'text_delta' ? event.text.length : 1;
-      positions.set(eventIndex, {
-        runIndex,
-        startOffset: offset,
-        endOffset: offset + size,
-      });
-      offset += size;
-    }
-  }
-  return positions;
-}
-
-interface AnchoredProjectionEvent {
-  readonly runIndex: number;
-  readonly offset: number;
-  readonly event: SessionEvent;
-}
-
-function anchoredProjectionExtras(
-  events: readonly SessionEvent[],
-  positions: ReadonlyMap<number, ProjectionContentPosition>,
-): AnchoredProjectionEvent[] {
-  const nextPositions: Array<ProjectionContentPosition | undefined> = Array.from({
-    length: events.length,
-  });
-  let nextPosition: ProjectionContentPosition | undefined;
-  for (let eventIndex = events.length - 1; eventIndex >= 0; eventIndex--) {
-    nextPositions[eventIndex] = nextPosition;
-    nextPosition = positions.get(eventIndex) ?? nextPosition;
-  }
-  const extras: AnchoredProjectionEvent[] = [];
-  let previousPosition: ProjectionContentPosition | undefined;
-  for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
-    const event = events[eventIndex]!;
-    const position = positions.get(eventIndex);
-    if (position !== undefined) {
-      previousPosition = position;
-    } else if (!isTranscriptTerminal(event) && !isPromptSegmentBoundary(event)) {
-      const followingPosition = nextPositions[eventIndex];
-      let anchor: { runIndex: number; offset: number };
-      if (
-        previousPosition !== undefined &&
-        followingPosition !== undefined &&
-        previousPosition.runIndex === followingPosition.runIndex
-      ) {
-        anchor = { runIndex: previousPosition.runIndex, offset: previousPosition.endOffset };
-      } else if (followingPosition !== undefined) {
-        anchor = { runIndex: followingPosition.runIndex, offset: followingPosition.startOffset };
-      } else if (previousPosition !== undefined) {
-        anchor = { runIndex: previousPosition.runIndex, offset: previousPosition.endOffset };
-      } else {
-        anchor = { runIndex: 0, offset: 0 };
-      }
-      extras.push({ ...anchor, event });
-    }
-  }
-  return extras;
-}
-
-function projectionAnchorKey(event: AnchoredProjectionEvent): string {
-  return `${event.runIndex}:${event.offset}`;
-}
-
-function unmatchedDurableProjectionExtras(
-  durable: readonly AnchoredProjectionEvent[],
-  live: readonly AnchoredProjectionEvent[],
-): AnchoredProjectionEvent[] {
-  const liveCounts = new Map<string, number>();
-  for (const anchored of live) {
-    const mergeKey = projectionMergeKey(anchored.event);
-    if (mergeKey === undefined) continue;
-    const key = `${projectionAnchorKey(anchored)}:${mergeKey}`;
-    liveCounts.set(key, (liveCounts.get(key) ?? 0) + 1);
-  }
-  return durable.filter((anchored) => {
-    const mergeKey = projectionMergeKey(anchored.event);
-    if (mergeKey === undefined) return true;
-    const key = `${projectionAnchorKey(anchored)}:${mergeKey}`;
-    const remaining = liveCounts.get(key) ?? 0;
-    if (remaining === 0) return true;
-    if (remaining === 1) liveCounts.delete(key);
-    else liveCounts.set(key, remaining - 1);
-    return false;
-  });
-}
-
-interface CausalProjectionMatch {
-  readonly durableExtras: readonly AnchoredProjectionEvent[];
-}
-
-interface ClosedCausalAdoption {
-  readonly liveEvents: readonly SessionEvent[];
-  readonly match: CausalProjectionMatch;
-}
-
-interface MappedDurableProjectionEvent extends AnchoredProjectionEvent {
-  readonly minimumRunIndex: number;
-  readonly minimumOffset: number;
-  readonly maximumRunIndex: number;
-  readonly maximumOffset: number;
-}
-
-function projectionRunSize(run: TranscriptContentRun): number {
-  if (run.textKind === undefined) return 1;
-  const prefix = run.textKind === 'thinking_delta' ? 'thinking:' : 'text:';
-  return run.key.length - prefix.length;
-}
-
-function remapProjectionExtras(
-  extras: readonly AnchoredProjectionEvent[],
-  runMapping: readonly number[],
-  durableRuns: readonly TranscriptContentRun[],
-  liveRuns: readonly TranscriptContentRun[],
-): MappedDurableProjectionEvent[] | undefined {
-  const mapped: MappedDurableProjectionEvent[] = [];
-  for (const extra of extras) {
-    const runIndex = runMapping[extra.runIndex];
-    if (runIndex === undefined) return undefined;
-    const liveOffset = Math.min(extra.offset, projectionRunSize(liveRuns[runIndex]!));
-    let minimumRunIndex = runIndex;
-    let minimumOffset = liveOffset;
-    let maximumRunIndex = runIndex;
-    let maximumOffset = liveOffset;
-    if (extra.offset === 0) {
-      const previousRunIndex = extra.runIndex === 0 ? undefined : runMapping[extra.runIndex - 1];
-      minimumRunIndex = previousRunIndex ?? 0;
-      minimumOffset =
-        previousRunIndex === undefined ? 0 : projectionRunSize(liveRuns[previousRunIndex]!);
-    } else if (
-      extra.runIndex === durableRuns.length - 1 &&
-      extra.offset >= projectionRunSize(durableRuns[extra.runIndex]!)
-    ) {
-      maximumRunIndex = liveRuns.length - 1;
-      maximumOffset = projectionRunSize(liveRuns[maximumRunIndex]!);
-    }
-    mapped.push({
-      ...extra,
-      runIndex,
-      offset: liveOffset,
-      minimumRunIndex,
-      minimumOffset,
-      maximumRunIndex,
-      maximumOffset,
-    });
-  }
-  return mapped;
-}
-
-function unmatchedMappedDurableExtras(
-  durable: readonly MappedDurableProjectionEvent[],
-  live: readonly AnchoredProjectionEvent[],
-): AnchoredProjectionEvent[] | undefined {
-  const liveByKey = new Map<string, AnchoredProjectionEvent[]>();
-  for (const extra of live) {
-    const key = projectionMergeKey(extra.event);
-    if (key === undefined) continue;
-    const matching = liveByKey.get(key) ?? [];
-    matching.push(extra);
-    liveByKey.set(key, matching);
-  }
-  const unmatched: AnchoredProjectionEvent[] = [];
-  for (const extra of durable) {
-    const key = projectionMergeKey(extra.event);
-    if (key === undefined) return undefined;
-    const liveCandidates = liveByKey.get(key) ?? [];
-    const matchingIndex = liveCandidates.findIndex(
-      (candidate) =>
-        projectionPositionCompare(
-          candidate.runIndex,
-          candidate.offset,
-          extra.minimumRunIndex,
-          extra.minimumOffset,
-        ) >= 0 &&
-        projectionPositionCompare(
-          candidate.runIndex,
-          candidate.offset,
-          extra.maximumRunIndex,
-          extra.maximumOffset,
-        ) <= 0,
-    );
-    if (matchingIndex !== -1) {
-      liveCandidates.splice(matchingIndex, 1);
-    } else if (liveCandidates.length > 0) {
-      return undefined;
-    } else {
-      unmatched.push(extra);
-    }
-  }
-  return unmatched;
-}
-
-function noticeOnlyCausalProjectionMatch(
-  durableEvents: readonly SessionEvent[],
-  liveEvents: readonly SessionEvent[],
-): CausalProjectionMatch | undefined {
-  const durableKeys: string[] = [];
-  for (const event of durableEvents) {
-    if (isTranscriptTerminal(event) || isPromptSegmentBoundary(event)) continue;
-    const key = projectionMergeKey(event);
-    if (key === undefined) return undefined;
-    durableKeys.push(key);
-  }
-  if (durableKeys.length === 0) return undefined;
-  const liveKeys = liveEvents.flatMap((event) => {
-    const key = projectionMergeKey(event);
-    return key === undefined ? [] : [key];
-  });
-  let matched = false;
-  for (let start = 0; start <= liveKeys.length - durableKeys.length; start++) {
-    if (!durableKeys.every((key, index) => liveKeys[start + index] === key)) continue;
-    if (matched) return undefined;
-    matched = true;
-  }
-  return matched ? { durableExtras: [] } : undefined;
-}
-
-function orderedCausalProjectionMatch(
-  durableEvents: readonly SessionEvent[],
-  liveEvents: readonly SessionEvent[],
-): CausalProjectionMatch | undefined {
-  const durableRuns = collapseAdjacentTextRuns(transcriptContentRuns(durableEvents));
-  const liveRuns = collapseAdjacentTextRuns(transcriptContentRuns(liveEvents));
-  if (durableRuns.length === 0) {
-    return noticeOnlyCausalProjectionMatch(durableEvents, liveEvents);
-  }
-  const runMapping = uniqueContiguousContentRunMapping(durableRuns, liveRuns);
-  if (runMapping === undefined) return undefined;
-  const durablePositions = projectionContentPositions(durableEvents, durableRuns);
-  const livePositions = projectionContentPositions(liveEvents, liveRuns);
-  const mappedDurableExtras = remapProjectionExtras(
-    anchoredProjectionExtras(durableEvents, durablePositions),
-    runMapping,
-    durableRuns,
-    liveRuns,
-  );
-  if (mappedDurableExtras === undefined) return undefined;
-  const unmatched = unmatchedMappedDurableExtras(
-    mappedDurableExtras,
-    anchoredProjectionExtras(liveEvents, livePositions),
-  );
-  return unmatched === undefined ? undefined : { durableExtras: unmatched };
-}
-
-interface ProjectionEventGroup {
-  readonly runIndex: number;
-  readonly offset: number;
-  readonly events: SessionEvent[];
-}
-
-function anchoredProjectionGroups(
-  extras: readonly AnchoredProjectionEvent[],
-): ProjectionEventGroup[] {
-  const groups: Array<{ runIndex: number; offset: number; events: SessionEvent[] }> = [];
-  for (const extra of extras) {
-    const previous = groups[groups.length - 1];
-    if (previous?.runIndex === extra.runIndex && previous.offset === extra.offset) {
-      previous.events.push(extra.event);
-    } else {
-      groups.push({ runIndex: extra.runIndex, offset: extra.offset, events: [extra.event] });
-    }
-  }
-  return groups;
-}
-
-function projectionPositionCompare(
-  leftRun: number,
-  leftOffset: number,
-  rightRun: number,
-  rightOffset: number,
-): number {
-  return leftRun - rightRun || leftOffset - rightOffset;
-}
-
-function flushProjectionGroupsThrough(
-  groups: readonly ProjectionEventGroup[],
-  cursor: number,
-  runIndex: number,
-  offset: number,
-  output: SessionEvent[],
-): number {
-  while (cursor < groups.length) {
-    const group = groups[cursor]!;
-    if (projectionPositionCompare(group.runIndex, group.offset, runIndex, offset) > 0) break;
-    output.push(...group.events);
-    cursor++;
-  }
-  return cursor;
-}
-
-function mergeCollapsedOpenLiveProjection(
-  durableEvents: readonly SessionEvent[],
-  liveEvents: readonly SessionEvent[],
-  promptBoundary: SessionEvent | undefined,
-): SessionEvent[] {
-  const durableRuns = collapseAdjacentTextRuns(transcriptContentRuns(durableEvents));
-  const liveRuns = collapseAdjacentTextRuns(transcriptContentRuns(liveEvents));
-  const durablePositions = projectionContentPositions(durableEvents, durableRuns);
-  const livePositions = projectionContentPositions(liveEvents, liveRuns);
-  const durableExtras = anchoredProjectionExtras(durableEvents, durablePositions);
-  const liveExtras = anchoredProjectionExtras(liveEvents, livePositions);
-  const groups = anchoredProjectionGroups(
-    unmatchedDurableProjectionExtras(durableExtras, liveExtras),
-  );
-  return mergeLiveProjectionWithDurableGroups(liveEvents, livePositions, groups, promptBoundary);
-}
-
-function mergeLiveProjectionWithDurableGroups(
-  liveEvents: readonly SessionEvent[],
-  livePositions: ReadonlyMap<number, ProjectionContentPosition>,
-  groups: readonly ProjectionEventGroup[],
-  promptBoundary: SessionEvent | undefined,
-): SessionEvent[] {
-  const merged: SessionEvent[] = promptBoundary === undefined ? [] : [promptBoundary];
-  let groupCursor = 0;
-  for (let eventIndex = 0; eventIndex < liveEvents.length; eventIndex++) {
-    const event = liveEvents[eventIndex]!;
-    if (isTranscriptTerminal(event) || isPromptSegmentBoundary(event)) continue;
-    const position = livePositions.get(eventIndex);
-    if (position === undefined) {
-      merged.push(event);
-      continue;
-    }
-    groupCursor = flushProjectionGroupsThrough(
-      groups,
-      groupCursor,
-      position.runIndex,
-      position.startOffset,
-      merged,
-    );
-    if (event.kind !== 'thinking_delta' && event.kind !== 'text_delta') {
-      merged.push(event);
-      continue;
-    }
-    let textOffset = position.startOffset;
-    while (
-      groupCursor < groups.length &&
-      groups[groupCursor]!.runIndex === position.runIndex &&
-      groups[groupCursor]!.offset < position.endOffset
-    ) {
-      const group = groups[groupCursor]!;
-      const splitAt = group.offset - position.startOffset;
-      if (group.offset > textOffset) {
-        merged.push({
-          ...event,
-          text: event.text.slice(textOffset - position.startOffset, splitAt),
-        });
-      }
-      merged.push(...group.events);
-      textOffset = group.offset;
-      groupCursor++;
-    }
-    if (textOffset < position.endOffset) {
-      merged.push({ ...event, text: event.text.slice(textOffset - position.startOffset) });
-    }
-  }
-  while (groupCursor < groups.length) merged.push(...groups[groupCursor++]!.events);
-  return merged;
-}
-
-function mergeOrderedCausalProjection(
-  liveEvents: readonly SessionEvent[],
-  promptBoundary: SessionEvent | undefined,
-  match: CausalProjectionMatch,
-): SessionEvent[] {
-  const liveRuns = collapseAdjacentTextRuns(transcriptContentRuns(liveEvents));
-  const livePositions = projectionContentPositions(liveEvents, liveRuns);
-  return mergeLiveProjectionWithDurableGroups(
-    liveEvents,
-    livePositions,
-    anchoredProjectionGroups(match.durableExtras),
-    promptBoundary,
-  );
-}
-
-function mergeClosedCausalProjection(
-  durableEvents: readonly SessionEvent[],
-  adoption: ClosedCausalAdoption,
-): SessionEvent[] {
-  const promptBoundary =
-    durableEvents.find(isPromptSegmentBoundary) ??
-    adoption.liveEvents.find(isPromptSegmentBoundary);
-  const body = mergeOrderedCausalProjection(
-    adoption.liveEvents,
-    promptBoundary,
-    adoption.match,
-  ).filter((event) => !isTranscriptTerminal(event));
-  const liveTerminals = adoption.liveEvents.filter(isTranscriptTerminal);
-  const terminals =
-    liveTerminals.length > 0 ? liveTerminals : durableEvents.filter(isTranscriptTerminal);
-  return terminals.length > 0 ? [...body, ...terminals] : body;
-}
-
-function projectionContentGaps(
-  events: readonly SessionEvent[],
-  runs: readonly TranscriptContentRun[],
-): SessionEvent[][] {
-  const contentIndexes = new Set(runs.flatMap((run) => run.eventIndexes));
-  const gaps = Array.from({ length: runs.length + 1 }, () => [] as SessionEvent[]);
-  let nextRunIndex = 0;
-  for (let eventIndex = 0; eventIndex < events.length; eventIndex++) {
-    while (
-      nextRunIndex < runs.length &&
-      runs[nextRunIndex]!.eventIndexes[runs[nextRunIndex]!.eventIndexes.length - 1]! < eventIndex
-    ) {
-      nextRunIndex++;
-    }
-    const event = events[eventIndex]!;
-    if (
-      contentIndexes.has(eventIndex) ||
-      isTranscriptTerminal(event) ||
-      isPromptSegmentBoundary(event)
-    ) {
-      continue;
-    }
-    gaps[nextRunIndex]!.push(event);
-  }
-  return gaps;
-}
-
-function mergeOpenLiveTurnProjections(
-  durable: TranscriptTurnSnapshot,
-  durableEvents: readonly SessionEvent[],
-  liveEvents: readonly SessionEvent[],
-): SessionEvent[] {
-  const promptBoundary =
-    durableEvents.find(isPromptSegmentBoundary) ?? liveEvents.find(isPromptSegmentBoundary);
-  const durableRuns = transcriptContentRuns(durableEvents);
-  const liveRuns = transcriptContentRuns(liveEvents);
-  const durableSequence = transcriptContentSequence(durable);
-  const liveSequence = liveRuns.map((run) => run.key);
-  if (!contentProjectionIsPrefix(durableSequence, liveSequence)) {
-    return mergeCollapsedOpenLiveProjection(durableEvents, liveEvents, promptBoundary);
-  }
-  const liveGaps = projectionContentGaps(liveEvents, liveRuns);
-  const durableGaps = projectionContentGaps(durableEvents, durableRuns).map((events, gapIndex) => {
-    const liveMergeKeyCounts = new Map<string, number>();
-    for (const event of liveGaps[gapIndex] ?? []) {
-      const key = projectionMergeKey(event);
-      if (key !== undefined) {
-        liveMergeKeyCounts.set(key, (liveMergeKeyCounts.get(key) ?? 0) + 1);
-      }
-    }
-    return events.filter((event) => {
-      const key = projectionMergeKey(event);
-      if (key === undefined) return true;
-      const remaining = liveMergeKeyCounts.get(key) ?? 0;
-      if (remaining === 0) return true;
-      if (remaining === 1) liveMergeKeyCounts.delete(key);
-      else liveMergeKeyCounts.set(key, remaining - 1);
-      return false;
-    });
-  });
-  const durableRunEvents = durableRuns.map((run) =>
-    run.eventIndexes.map((eventIndex) => durableEvents[eventIndex]!),
-  );
-  const liveRunByEventIndex = new Map<number, number>();
-  for (let runIndex = 0; runIndex < liveRuns.length; runIndex++) {
-    for (const eventIndex of liveRuns[runIndex]!.eventIndexes) {
-      liveRunByEventIndex.set(eventIndex, runIndex);
-    }
-  }
-
-  const merged: SessionEvent[] = promptBoundary === undefined ? [] : [promptBoundary];
-  let emittedDurableTail = false;
-  const emitDurableTail = (): void => {
-    if (emittedDurableTail) return;
-    merged.push(...(durableGaps[durableRuns.length] ?? []));
-    emittedDurableTail = true;
-  };
-  let remainingCumulativePrefix =
-    durableSequence.length === 0
-      ? 0
-      : durableSequence[durableSequence.length - 1]!.slice(
-          durableSequence[durableSequence.length - 1]!.indexOf(':') + 1,
-        ).length;
-
-  for (let eventIndex = 0; eventIndex < liveEvents.length; eventIndex++) {
-    const event = liveEvents[eventIndex]!;
-    if (isTranscriptTerminal(event) || isPromptSegmentBoundary(event)) continue;
-    const runIndex = liveRunByEventIndex.get(eventIndex);
-    if (runIndex === undefined) {
-      merged.push(event);
-      continue;
-    }
-    if (runIndex >= durableRuns.length) {
-      emitDurableTail();
-      merged.push(event);
-      continue;
-    }
-
-    const liveRun = liveRuns[runIndex]!;
-    const firstEventIndex = liveRun.eventIndexes[0]!;
-    const lastEventIndex = liveRun.eventIndexes[liveRun.eventIndexes.length - 1]!;
-    if (eventIndex === firstEventIndex) {
-      merged.push(...(durableGaps[runIndex] ?? []), ...(durableRunEvents[runIndex] ?? []));
-    }
-    const cumulativeText =
-      runIndex === durableRuns.length - 1 &&
-      liveRun.textKind !== undefined &&
-      liveRun.key.startsWith(durableSequence[runIndex]!);
-    if (cumulativeText && event.kind === liveRun.textKind && remainingCumulativePrefix > 0) {
-      if (remainingCumulativePrefix < event.text.length) {
-        emitDurableTail();
-        merged.push({ ...event, text: event.text.slice(remainingCumulativePrefix) });
-        remainingCumulativePrefix = 0;
-      } else {
-        remainingCumulativePrefix -= event.text.length;
-      }
-    } else if (cumulativeText && event.kind === liveRun.textKind) {
-      emitDurableTail();
-      merged.push(event);
-    }
-    if (runIndex === durableRuns.length - 1 && eventIndex === lastEventIndex) emitDurableTail();
-  }
-  emitDurableTail();
-  return merged;
-}
-
-function unitSnapshot(unit: TranscriptUnit, closed: boolean): TranscriptTurnSnapshot {
-  const snapshot = transcriptTurnSnapshots([unit.user], [])[0]!;
-  const semantic = transcriptSegmentSemantic(unit.events);
-  return {
-    ...snapshot,
-    ...semantic,
-    eventEnd: unit.events.length,
-    closed: semantic.terminal || closed,
-  };
-}
-
-interface UnitOverlayInput {
-  readonly durable: TranscriptUnit;
-  readonly live: TranscriptUnit;
-  readonly closed: boolean;
-  readonly page: CanonicalTranscriptPage;
-  readonly terminals: ReadonlyMap<string, RuntimeRunTerminalEvidence>;
-  readonly leadingResolution?: LeadingHistoryOwnerResolution;
-}
-interface UnitOverlayFacts {
-  readonly canonical: TranscriptTurnSnapshot;
-  readonly transient: TranscriptTurnSnapshot;
-  readonly certified: boolean;
-  readonly causal?: readonly SessionEvent[];
-  readonly match?: CausalProjectionMatch;
-  readonly openPrefix: boolean;
-}
-interface UnitOverlay {
-  readonly unit: TranscriptUnit;
-  readonly retired: boolean;
-}
-
-function sameEntryCoversRecoveredContent(
-  durable: TranscriptTurnSnapshot,
-  live: TranscriptTurnSnapshot,
-  durableEvents: readonly SessionEvent[],
-  events: readonly SessionEvent[],
-): boolean {
-  if (userEntryIdentityRelation(durable, live) !== 'match') return false;
-  // Journal recovery may omit durable-only tools, and parallel tools finish in a different order.
-  // Keep canonical ordering only after proving the owner and every recovered content item.
-  const effective = filterEffectiveOutputSegmentEvents(events);
-  if (
-    cumulativeProjectionTextSuffix(
-      durable.text,
-      live.text,
-      durableEvents,
-      effective,
-      'text_delta',
-    ) === undefined ||
-    cumulativeProjectionTextSuffix(
-      durable.thinking,
-      live.thinking,
-      durableEvents,
-      effective,
-      'thinking_delta',
-    ) === undefined
-  )
-    return false;
-  return live.tools.every((tool) => {
-    const candidate = durable.tools.find((saved) => saved.toolId === tool.toolId);
-    // Uncheckpointed tools are live progress. Only contradictory receipts for a shared
-    // invocation prevent folding; requiring every new tool in history duplicates the owner.
-    return (
-      candidate === undefined ||
-      (candidate.toolName === tool.toolName &&
-        candidate.input === tool.input &&
-        (tool.result === undefined ||
-          candidate.result === undefined ||
-          candidate.result === tool.result))
-    );
-  });
-}
-
-function overlayAdmission(
-  input: UnitOverlayInput,
-  facts: UnitOverlayFacts,
-): 'merge' | 'canonical' | 'coexist' {
-  if (facts.certified) return 'merge';
-  const { canonical, transient, causal, match, openPrefix } = facts;
-  if (
-    sameEntryCoversRecoveredContent(canonical, transient, input.durable.events, input.live.events)
-  )
-    return 'merge';
-  if (transient.closed) {
-    if (causal !== undefined && match === undefined && input.durable.events.length > 0)
-      return 'coexist';
-    return liveTurnCanFold(
-      transient,
-      userEntryIdentityRelation(canonical, transient) === 'match',
-      input.terminals,
-    )
-      ? 'merge'
-      : 'coexist';
-  }
-  if (
-    !input.leadingResolution &&
-    !openPrefix &&
-    match === undefined &&
-    input.durable.events.length > 0
-  ) {
-    return durableProjectionCoversOpenLiveContent(canonical, transient) ? 'canonical' : 'coexist';
-  }
-  return 'merge';
-}
-
-function overlayEvents(input: UnitOverlayInput, facts: UnitOverlayFacts): readonly SessionEvent[] {
-  const { durable, live, leadingResolution } = input;
-  if (facts.certified)
-    return mergeIdentityProvenTurnProjections(durable.events, live.events, true, 'canonical');
-  if (facts.openPrefix)
-    return mergeOpenLiveTurnProjections(facts.canonical, durable.events, live.events);
-  if (facts.causal !== undefined && facts.match !== undefined) {
-    return mergeClosedCausalProjection(durable.events, {
-      liveEvents: facts.causal,
-      match: facts.match,
-    });
-  }
-  if (leadingResolution?.kind === 'promote_live_owner') return live.events;
-  return mergeIdentityProvenTurnProjections(
-    durable.events,
-    live.events,
-    userEntryIdentityRelation(facts.canonical, facts.transient) === 'match',
-  );
-}
-
-function renderUnitOverlay(input: UnitOverlayInput, facts: UnitOverlayFacts): UnitOverlay {
-  const merged = overlayEvents(input, facts);
-  const {
-    historyNoAssistantSegment: _empty,
-    hiddenProjectionDuplicate: _hidden,
-    hiddenProjectionOriginalSentAt: _oldTime,
-    ...user
-  } = input.durable.user;
-  const promoted =
-    input.durable.user.hiddenHistoryAnchor === true ||
-    input.leadingResolution?.kind === 'promote_live_owner' ||
-    input.leadingResolution?.kind === 'promote_open_live_owner';
-  return {
-    retired: facts.certified,
-    unit: {
-      user: {
-        ...input.live.user,
-        ...(promoted ? {} : user),
-        restoredFromHistory: true,
-        ...(merged.length === 0 ? { historyNoAssistantSegment: true } : {}),
-      },
-      events: facts.transient.closed
-        ? merged
-        : merged.filter((event) => !isTranscriptTerminal(event)),
-    },
-  };
-}
-
-function overlayTranscriptUnit(input: UnitOverlayInput): UnitOverlay | undefined {
-  if (
-    transcriptUserIdentity(input.durable.user, input.live.user) !== 'match' &&
-    !input.leadingResolution
-  )
-    return undefined;
-  const canonical = unitSnapshot(input.durable, true);
-  const transient = unitSnapshot(input.live, input.closed);
-  const causal = effectiveCausalLiveProjection(input.live.events);
-  const facts: UnitOverlayFacts = {
-    canonical,
-    transient,
-    causal,
-    certified:
-      input.durable.user.hiddenHistoryAnchor !== true &&
-      decideTurnProjectionAuthority(canonical, transient, input.page.authority, input.terminals) ===
-        'canonical',
-    match:
-      causal === undefined ? undefined : orderedCausalProjectionMatch(input.durable.events, causal),
-    openPrefix: !transient.closed && openLiveProjectionCoversDurablePrefix(canonical, transient),
-  };
-  const admission = overlayAdmission(input, facts);
-  if (admission === 'coexist') return undefined;
-  if (admission === 'canonical') return { retired: false, unit: input.durable };
-  return renderUnitOverlay(input, facts);
-}
-
-function leadingUnitResolution(
-  durable: TranscriptUnit,
-  live: TranscriptUnit,
-  canonical: readonly TranscriptUnit[],
-  tail: readonly TranscriptUnit[],
-): LeadingHistoryOwnerResolution | undefined {
-  const units = [...canonical, ...tail];
-  let offset = 0;
-  const snapshots = units.map((unit, index) => {
-    const snapshot = unitSnapshot(unit, index >= canonical.length && index < units.length - 1);
-    const turn = { ...snapshot, eventStart: offset, eventEnd: offset + unit.events.length };
-    offset = turn.eventEnd;
-    return turn;
-  });
-  return uniqueLeadingHistoryOwnerResolution(
-    snapshots[units.indexOf(durable)]!,
-    snapshots[units.indexOf(live)]!,
-    snapshots,
-    units.flatMap((unit) => unit.events),
-  );
-}
-
-/** Place a whole input and its output together; wall-clock timestamps never move owners. */
-function unmatchedLiveInsertion(
-  live: readonly TranscriptUnit[],
-  index: number,
-  canonical: readonly TranscriptUnit[],
-  matches: ReadonlyMap<number, number>,
-): number {
-  const user = live[index]!.user;
-  const laterDelivery = canonical.findIndex(
-    (unit) =>
-      user.turnId !== undefined &&
-      unit.user.turnId === user.turnId &&
-      user.turnUserOrdinal !== undefined &&
-      unit.user.turnUserOrdinal !== undefined &&
-      user.turnUserOrdinal < unit.user.turnUserOrdinal,
-  );
-  if (laterDelivery !== -1) return laterDelivery;
-  const partial = canonical.findIndex(
-    (unit) =>
-      unit.user.leadingPartialHistory &&
-      unit.user.turnId !== undefined &&
-      unit.user.turnId === user.turnId,
-  );
-  if (
-    partial !== -1 &&
-    !canonical.some(
-      (unit) =>
-        unit.user.turnId === user.turnId &&
-        unit.user.turnUserOrdinal !== undefined &&
-        user.turnUserOrdinal !== undefined &&
-        unit.user.turnUserOrdinal < user.turnUserOrdinal,
-    ) &&
-    canonical
-      .slice(partial + 1)
-      .some(
-        (unit) =>
-          unit.user.hiddenHistoryAnchor !== true &&
-          (unit.user.turnId !== user.turnId || unit.user.turnUserOrdinal !== undefined),
-      )
-  )
-    return partial;
-  for (let next = index + 1; next < live.length; next++) {
-    const anchor = matches.get(next);
-    if (anchor !== undefined) return anchor;
-  }
-  return canonical.length;
-}
-
-interface MatchedTranscriptUnit extends UnitOverlay {
-  readonly position: number;
-}
-
-function matchTranscriptUnits(
-  page: CanonicalTranscriptPage,
-  canonical: TranscriptUnit[],
-  live: readonly TranscriptUnit[],
-  terminals: ReadonlyMap<string, RuntimeRunTerminalEvidence>,
-): Map<number, MatchedTranscriptUnit> {
-  const matches = new Map<number, MatchedTranscriptUnit>();
-  const claimed = new Set<number>();
-  for (let index = 0; index < live.length; index++) {
-    const unit = live[index]!;
-    const resolutions = canonical.map((candidate) =>
-      leadingUnitResolution(candidate, unit, canonical, live),
-    );
-    const candidates = canonical.flatMap((candidate, position) =>
-      transcriptUserIdentity(candidate.user, unit.user) === 'match' ||
-      resolutions[position] !== undefined
-        ? [position]
-        : [],
-    );
-    if (candidates.length !== 1 || claimed.has(candidates[0]!)) continue;
-    const position = candidates[0]!;
-    const overlay = overlayTranscriptUnit({
-      durable: canonical[position]!,
-      live: unit,
-      closed: index < live.length - 1,
-      page,
-      terminals,
-      leadingResolution: resolutions[position],
-    });
-    if (!overlay) continue;
-    canonical[position] = overlay.unit;
-    matches.set(index, { ...overlay, position });
-    claimed.add(position);
-  }
-  return matches;
-}
-
-function recordCanonicalCoverage(
-  sessionId: string,
-  page: CanonicalTranscriptPage,
-  tail: LiveTranscriptTail,
-  live: readonly TranscriptUnit[],
-  matches: ReadonlyMap<number, MatchedTranscriptUnit>,
-): Set<string> {
-  const retired = new Set<string>();
-  const rawUnits = transcriptUnits(page);
-  let users = page.userMessages;
-  for (const [index, overlay] of matches) {
-    const unit = live[index]!;
-    if (overlay.retired) {
-      retired.add(unit.user.id);
-      users = users.map((user, i) =>
-        i === overlay.position ? { ...runtimeOwnerMetadata(unit.user), ...user } : user,
-      );
-    } else if (
-      unitSnapshot(unit, index < live.length - 1).closed &&
-      page.userMessages[overlay.position]?.canonicalIndex !== undefined &&
-      durableProjectionCoversMergedContent(
-        unitSnapshot(rawUnits[overlay.position]!, true),
-        overlay.unit.events,
-      )
-    ) {
-      tail.coverage ??= new Map();
-      tail.coverage.set(unit.user.id, page.userMessages[overlay.position]!.canonicalIndex!);
-    }
-  }
-  if (users !== page.userMessages)
-    canonicalPageBySession.set(sessionId, { ...page, userMessages: users });
-  return retired;
-}
-
-function assembleTranscriptUnits(
-  canonical: readonly TranscriptUnit[],
-  live: readonly TranscriptUnit[],
-  matches: ReadonlyMap<number, MatchedTranscriptUnit>,
-): TranscriptUnit[] {
-  const positions = new Map([...matches].map(([index, match]) => [index, match.position]));
-  const insertions = new Map<number, TranscriptUnit[]>();
-  for (let index = 0; index < live.length; index++) {
-    if (matches.has(index)) continue;
-    const position = unmatchedLiveInsertion(live, index, canonical, positions);
-    const bucket = insertions.get(position) ?? [];
-    bucket.push(live[index]!);
-    insertions.set(position, bucket);
-  }
-  const units = canonical.flatMap((unit, index) => [...(insertions.get(index) ?? []), unit]);
-  units.push(...(insertions.get(canonical.length) ?? []));
-  return units;
-}
-
-function retireMatchedTranscriptUnits(
-  tail: LiveTranscriptTail,
-  live: readonly TranscriptUnit[],
-  retired: ReadonlySet<string>,
-  capacity: number,
-): void {
-  if (retired.size === 0) return;
-  const retained = live.filter((unit) => !retired.has(unit.user.id));
-  tail.retirement ??= { receipts: [], capacity };
-  tail.retirement.capacity = Math.max(tail.retirement.capacity, capacity);
-  retireTranscriptUnits(
-    tail.retirement,
-    live.filter((unit) => retired.has(unit.user.id)),
-  );
-  tail.userMessages = retained.map((unit) => unit.user);
-  tail.events = retained.flatMap((unit) => unit.events);
-  for (const id of retired) tail.coverage?.delete(id);
-}
-
-/** Keep unknown or multi-input work out of the explicit tool-call identity path. */
-function toolOnlyRunCall(unit: TranscriptUnit): string | undefined {
-  const user = unit.user;
-  if (
-    user.entryId !== undefined ||
-    !user.runtimeRunId ||
-    (user.turnId !== undefined && !user.turnId.startsWith(LOCAL_TERMINAL_TURN_PREFIX))
-  )
-    return;
-  const tools = unit.events.filter((event) => event.kind === 'tool_start');
-  if (tools.length !== 1) return;
-  const tool = tools[0]!;
-  const origin = tool.runtimeEvent;
-  if (!origin || !unit.events.some((event) => isTranscriptTerminal(event))) return;
-  const mixed = unit.events.some((event) => {
-    if (
-      event.kind === 'text_delta' ||
-      event.kind === 'thinking_delta' ||
-      event.kind === 'mid_turn_user_prompt' ||
-      event.kind === 'queued_user_prompt_started'
-    )
-      return true;
-    if ('toolId' in event && event.toolId !== tool.toolId) return true;
-    const source = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-    return (
-      source === undefined ||
-      source.runId !== user.runtimeRunId ||
-      source.runtimeId !== origin.runtimeId ||
-      source.journalEpoch !== origin.journalEpoch
-    );
-  });
-  return mixed ? undefined : tool.toolId;
-}
-
-/** Explicit tool Runs have no model turn; the SDK tool-call identity anchors their input. */
-function bindToolOnlyRunInputs(
-  canonical: readonly TranscriptUnit[],
-  live: readonly TranscriptUnit[],
-): TranscriptUnit[] {
-  return live.map((unit) => {
-    const toolId = toolOnlyRunCall(unit);
-    if (
-      !toolId ||
-      live.filter((other) => other.user.runtimeRunId === unit.user.runtimeRunId).length !== 1
-    )
-      return unit;
-    const matches = canonical.filter((candidate) => {
-      const owner = candidate.user;
-      const calls = candidate.events.filter((event) => event.kind === 'tool_start');
-      return (
-        owner.entryId !== undefined &&
-        owner.canonicalIndex !== undefined &&
-        owner.turnId === undefined &&
-        !owner.leadingPartialHistory &&
-        !owner.hiddenHistoryAnchor &&
-        calls.length === 1 &&
-        calls[0]!.toolId === toolId
-      );
-    });
-    if (matches.length !== 1) return unit;
-    return { ...unit, user: { ...unit.user, entryId: matches[0]!.user.entryId } };
-  });
-}
-
-function projectSessionTranscript(
-  sessionId: string,
-  page: CanonicalTranscriptPage,
-): TranscriptPlane {
-  const canonical = transcriptUnits(page);
-  const tail = liveTailBySession.get(sessionId);
-  if (!page.includeLiveProjection || !tail) return renderTranscriptUnits(canonical);
-  const live = bindToolOnlyRunInputs(canonical, transcriptUnits(tail));
-  if (canonical.length === 0 && live.length === 0) return { userMessages: [], events: tail.events };
-  const matches = matchTranscriptUnits(page, canonical, live, runtimeRunTerminalIndex(tail.events));
-  const retired = recordCanonicalCoverage(sessionId, page, tail, live, matches);
-  const units = assembleTranscriptUnits(canonical, live, matches);
-  retireMatchedTranscriptUnits(tail, live, retired, page.windowSize);
-  const rendered = renderTranscriptUnits(units);
-  return {
-    ...rendered,
-    events: dedupePersistedCompactionBoundaries([
-      ...rendered.events,
-      ...(live.length === 0 ? tail.events : []),
-    ]),
-  };
-}
-
-function prependCanonicalPage(
-  incoming: TranscriptPlane,
-  previous?: TranscriptPlane,
-): TranscriptPlane {
-  if (!previous) return incoming;
-  const next = transcriptUnits(incoming);
-  const kept = transcriptUnits(previous).filter(
-    (unit) =>
-      !next.some((candidate) => transcriptUserIdentity(candidate.user, unit.user) === 'match'),
-  );
-  return {
-    userMessages: [...next, ...kept].map((unit) => unit.user),
-    events: [...next, ...kept].flatMap((unit) => unit.events),
-  };
-}
-
-function boundCanonicalPage(
-  retained: TranscriptPlane,
-  incoming: TranscriptPlane,
-  limit: number,
-): TranscriptPlane {
-  const units = transcriptUnits(retained);
-  let size = retained.userMessages.length + retained.events.length;
-  while (units.length > 1 && size > limit) {
-    const removed = units.shift()!;
-    size -= 1 + removed.events.length;
-  }
-  if (size > limit) return incoming;
-  return {
-    userMessages: units.map((unit) => unit.user),
-    events: units.flatMap((unit) => unit.events),
-  };
-}
-
-function retainSelectedTranscriptSources(
-  sessionId: string,
-  selected: readonly UserMessage[],
-): void {
-  const retain = (plane: TranscriptPlane): TranscriptPlane => {
-    const units = transcriptUnits(plane).filter((unit) =>
-      selected.some((user) => transcriptUserIdentity(user, unit.user) === 'match'),
-    );
-    return {
-      userMessages: units.map((unit) => unit.user),
-      events: units.flatMap((unit) => unit.events),
-    };
-  };
-  const page = canonicalPageBySession.get(sessionId);
-  const tail = liveTailBySession.get(sessionId);
-  if (page)
-    canonicalPageBySession.set(sessionId, { ...page, ...retain(page), authority: undefined });
-  if (tail) liveTailBySession.set(sessionId, retain(tail));
-}
-
-function releaseCoveredLiveUnits(tail: LiveTranscriptTail, canonicalFloor = Infinity): void {
-  if (!tail.coverage?.size) return;
-  tail.retirement ??= { receipts: [], capacity: tail.coverage.size };
-  const previous = transcriptUnits(tail);
-  const units = previous.filter((unit) => {
-    const coverage = tail.coverage?.get(unit.user.id);
-    if (coverage === undefined || coverage >= canonicalFloor) return true;
-    tail.coverage?.delete(unit.user.id);
-    return false;
-  });
-  retireTranscriptUnits(
-    tail.retirement,
-    previous.filter((unit) => !units.includes(unit)),
-  );
-  tail.userMessages = units.map((unit) => unit.user);
-  tail.events = units.flatMap((unit) => unit.events);
-}
-
-function projectTranscriptUpdate(state: AppState, update: Partial<AppState>): Partial<AppState> {
-  if (update === state) return state;
-  let users = update.userMessagesBySession ?? state.userMessagesBySession;
-  let events = update.eventsBySession ?? state.eventsBySession;
-  let artifacts = update.transientArtifactsBySession ?? state.transientArtifactsBySession;
-  for (const [sessionId, page] of canonicalPageBySession) {
-    if (
-      users[sessionId] === state.userMessagesBySession[sessionId] &&
-      events[sessionId] === state.eventsBySession[sessionId]
-    )
-      continue;
-    const view = projectSessionTranscript(sessionId, page);
-    projectedViewBySession.set(sessionId, view);
-    users = { ...users, [sessionId]: view.userMessages };
-    events = { ...events, [sessionId]: view.events };
-    artifacts = { ...artifacts, [sessionId]: collectTransientArtifactsFromEvents(view.events) };
-  }
-  return {
-    ...update,
-    ...(users !== state.userMessagesBySession ? { userMessagesBySession: users } : {}),
-    ...(events !== state.eventsBySession ? { eventsBySession: events } : {}),
-    ...(artifacts !== state.transientArtifactsBySession
-      ? { transientArtifactsBySession: artifacts }
-      : {}),
-  };
-}
-
-function stableJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map(stableJson).join(',')}]`;
-  if (value && typeof value === 'object') {
-    const record = value as Readonly<Record<string, unknown>>;
-    return `{${Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${stableJson(record[key])}`)
-      .join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'undefined';
-}
-
-function stableHistoryHash(value: unknown): string {
-  const text = typeof value === 'string' ? value : stableJson(value);
-  let hash = 0x811c9dc5;
-  for (let index = 0; index < text.length; index++) {
-    hash ^= text.charCodeAt(index);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0');
-}
-
-function stableHistoryAnchorTurnId(items: readonly SessionHistoryItem[]): string {
-  const leadingProjection: SessionHistoryItem[] = [];
-  for (const item of items) {
-    if (item.kind === 'user') break;
-    if (item.kind !== 'local_notice') leadingProjection.push(item);
-  }
-  return `space-history-anchor:${stableHistoryHash(leadingProjection)}`;
-}
-
-function authoritativeLeadingHistoryTurnId(
-  items: readonly SessionHistoryItem[],
-): string | undefined {
-  let turnId: string | undefined;
-  for (const item of items) {
-    if (item.kind === 'user') break;
-    if (item.kind === 'local_notice' || item.kind === 'history_truncation') continue;
-    // A missing owner is not evidence that this row belongs to a later identified turn. Mixed
-    // legacy/current prefixes must retain the synthetic anchor instead of absorbing unknown rows
-    // into the first Runtime turn that happens to expose a turnId.
-    if (item.turnId === undefined) return undefined;
-    if (turnId !== undefined && turnId !== item.turnId) return undefined;
-    turnId = item.turnId;
-  }
-  return turnId;
-}
-
-function stableHistoryUserMessageId(
-  sessionId: string,
-  item: Extract<SessionHistoryItem, { readonly kind: 'user' }>,
-  fallbackOrdinal: number,
-): string {
-  const identityParts =
-    item.canonicalIndex !== undefined
-      ? ['canonical', String(item.canonicalIndex)]
-      : item.entryId !== undefined
-        ? ['entry', item.entryId]
-        : item.logicalId !== undefined
-          ? ['logical', item.logicalId]
-          : item.turnId !== undefined
-            ? ['turn', item.turnId, String(item.turnUserOrdinal ?? 0)]
-            : ['fallback', String(fallbackOrdinal)];
-  const encodePart = (part: string): string => `${part.length}:${part}`;
-  // Authoritative identities are encoded losslessly instead of folded into a 32-bit hash. The
-  // length-prefixed tuple is injective even when values contain separators; fallback ordinals are
-  // already unique within the canonical item array that is rebuilt atomically.
-  return `u_history_${[sessionId, ...identityParts].map(encodePart).join('|')}`;
-}
-
-function stampLiveStreamEvent(event: SessionEvent): SessionEvent {
-  if (
-    (event.kind === 'text_delta' || event.kind === 'thinking_delta') &&
-    event.sentAt === undefined
-  ) {
-    return { ...event, sentAt: Date.now() };
-  }
-  return event;
+  return flags;
 }
 
 let rootContextReadingOrder = 0;
@@ -4203,63 +897,6 @@ let rootContextReadingOrder = 0;
 function nextRootContextReadingOrder(): number {
   rootContextReadingOrder += 1;
   return rootContextReadingOrder;
-}
-
-function acceptsRootContextUpdate(
-  current: SessionTokenInfo | undefined,
-  contextId: string | undefined,
-  contextRevision: number | undefined,
-): boolean {
-  if (!current) return true;
-  if (current.contextId && contextId && current.contextId !== contextId) return true;
-  if (current.contextRevision === undefined) return true;
-  // Once the 0.7.74 revisioned stream is established, a revision-less compatibility event must
-  // not be allowed to roll it back. Equal revisions remain valid because token use grows between
-  // iterations inside one context revision.
-  return contextRevision !== undefined && contextRevision >= current.contextRevision;
-}
-
-function tokenInfoFromCompaction(
-  event: Extract<SessionEvent, { kind: 'compact_stats' }>,
-): SessionTokenInfo {
-  const committed = event.committed !== false;
-  return {
-    tokens: event.tokensAfter,
-    source: 'compact_stats',
-    ...(committed ? { compactedFrom: event.tokensBefore } : {}),
-    ...(event.contextId ? { contextId: event.contextId } : {}),
-    ...((event.afterRevision ?? event.contextRevision) !== undefined
-      ? { contextRevision: event.afterRevision ?? event.contextRevision }
-      : {}),
-    lastCompaction: {
-      committed,
-      tokensBefore: event.tokensBefore,
-      tokensAfter: event.tokensAfter,
-      ...(event.source ? { source: event.source } : {}),
-      ...(event.elapsedMs !== undefined ? { elapsedMs: event.elapsedMs } : {}),
-      ...(event.strategy ? { strategy: event.strategy } : {}),
-      ...(event.effectiveTriggerTokens !== undefined
-        ? { effectiveTriggerTokens: event.effectiveTriggerTokens }
-        : {}),
-      ...(event.reason ? { reason: event.reason } : {}),
-      ...(event.summaryRequestCount !== undefined
-        ? { summaryRequestCount: event.summaryRequestCount }
-        : {}),
-      ...(event.commitMs !== undefined ? { commitMs: event.commitMs } : {}),
-    },
-  };
-}
-
-// 粗略 token 估算 — 同 bubbles.tsx / ContextWindowIndicator 公式（ASCII/4 + non-ASCII × 1）。
-// 用于 session_complete 时一次性给 tokensBySession 填 estimate，让 Dashboard 不必扫 buffer。
-function approxTokensForStats(text: string): number {
-  let ascii = 0;
-  let nonAscii = 0;
-  for (let i = 0; i < text.length; i++) {
-    if (text.charCodeAt(i) < 128) ascii++;
-    else nonAscii++;
-  }
-  return Math.max(0, Math.round(ascii / 4 + nonAscii));
 }
 
 function lsGet(key: string): string | null {
@@ -4283,162 +920,6 @@ function lsSet(key: string, value: string | null): void {
   } catch {
     // localStorage 不可用（隐私模式 / 配额满）—— 静默；store 仍能跑，只是不持久化
   }
-}
-
-const MAX_PERSISTED_SESSION_USAGE = 500;
-const MAX_RECENT_USAGE_REQUEST_IDS = 256;
-
-function isNonNegativeSafeInteger(value: unknown): value is number {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
-}
-
-function readPersistedSessionTokenUsage(): Record<string, SessionTokenUsageInfo | undefined> {
-  const raw = lsGet(LS_KEY_SESSION_TOKEN_USAGE);
-  if (!raw) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {};
-    const entries = Object.entries(parsed as Record<string, unknown>).slice(
-      -MAX_PERSISTED_SESSION_USAGE,
-    );
-    const result: Record<string, SessionTokenUsageInfo> = {};
-    for (const [sessionId, value] of entries) {
-      if (!value || typeof value !== 'object' || Array.isArray(value)) continue;
-      const record = value as Record<string, unknown>;
-      if (
-        !isNonNegativeSafeInteger(record.inputTokens) ||
-        !isNonNegativeSafeInteger(record.outputTokens) ||
-        !isNonNegativeSafeInteger(record.sampleCount)
-      ) {
-        continue;
-      }
-      if (
-        record.cacheReadInputTokens !== undefined &&
-        !isNonNegativeSafeInteger(record.cacheReadInputTokens)
-      ) {
-        continue;
-      }
-      if (
-        record.cacheWriteInputTokens !== undefined &&
-        !isNonNegativeSafeInteger(record.cacheWriteInputTokens)
-      ) {
-        continue;
-      }
-      result[sessionId] = {
-        inputTokens: record.inputTokens,
-        outputTokens: record.outputTokens,
-        sampleCount: record.sampleCount,
-        childSampleCount: isNonNegativeSafeInteger(record.childSampleCount)
-          ? Math.min(record.childSampleCount, record.sampleCount)
-          : 0,
-        ...(record.cacheReadInputTokens !== undefined
-          ? { cacheReadInputTokens: record.cacheReadInputTokens }
-          : {}),
-        ...(record.cacheWriteInputTokens !== undefined
-          ? { cacheWriteInputTokens: record.cacheWriteInputTokens }
-          : {}),
-        ...(record.accountingSource === 'iteration' ||
-        record.accountingSource === 'provider_diagnostic'
-          ? { accountingSource: record.accountingSource }
-          : {}),
-        ...(Array.isArray(record.recentRequestIds)
-          ? {
-              recentRequestIds: record.recentRequestIds
-                .filter(
-                  (requestId): requestId is string =>
-                    typeof requestId === 'string' &&
-                    requestId.length > 0 &&
-                    requestId.length <= 128,
-                )
-                .slice(-MAX_RECENT_USAGE_REQUEST_IDS),
-            }
-          : {}),
-      };
-    }
-    return result;
-  } catch {
-    return {};
-  }
-}
-
-function persistSessionTokenUsage(
-  usageBySession: Readonly<Record<string, SessionTokenUsageInfo | undefined>>,
-): void {
-  const entries = Object.entries(usageBySession)
-    .filter((entry): entry is [string, SessionTokenUsageInfo] => entry[1] !== undefined)
-    .slice(-MAX_PERSISTED_SESSION_USAGE);
-  lsSet(
-    LS_KEY_SESSION_TOKEN_USAGE,
-    entries.length > 0 ? JSON.stringify(Object.fromEntries(entries)) : null,
-  );
-}
-
-function safeTokenSum(left: number, right: number): number {
-  return Math.min(Number.MAX_SAFE_INTEGER, left + right);
-}
-
-function accumulateSessionTokenUsage(
-  current: SessionTokenUsageInfo | undefined,
-  usage: NonNullable<Extract<SessionEvent, { kind: 'iteration_end' }>['usage']>,
-  isChildAgent: boolean,
-  options: {
-    readonly source: 'iteration' | 'provider_diagnostic';
-    readonly requestId?: string;
-    readonly countWhenUsageMissing?: boolean;
-  },
-): SessionTokenUsageInfo | undefined {
-  if (current?.accountingSource === 'host_statistics') return current;
-  if (
-    options.source === 'provider_diagnostic' &&
-    options.requestId &&
-    current?.recentRequestIds?.includes(options.requestId)
-  ) {
-    return current;
-  }
-  const hasReportedValue =
-    usage.inputTokens !== undefined ||
-    usage.outputTokens !== undefined ||
-    usage.cacheReadInputTokens !== undefined ||
-    usage.cacheWriteInputTokens !== undefined;
-  if (!hasReportedValue && !options.countWhenUsageMissing) return current;
-
-  const cacheReadKnown =
-    current?.cacheReadInputTokens !== undefined || usage.cacheReadInputTokens !== undefined;
-  const cacheWriteKnown =
-    current?.cacheWriteInputTokens !== undefined || usage.cacheWriteInputTokens !== undefined;
-  const recentRequestIds =
-    options.source === 'provider_diagnostic' && options.requestId
-      ? [...(current?.recentRequestIds ?? []), options.requestId].slice(
-          -MAX_RECENT_USAGE_REQUEST_IDS,
-        )
-      : current?.recentRequestIds;
-  return {
-    inputTokens: safeTokenSum(current?.inputTokens ?? 0, usage.inputTokens ?? 0),
-    outputTokens: safeTokenSum(current?.outputTokens ?? 0, usage.outputTokens ?? 0),
-    sampleCount: safeTokenSum(current?.sampleCount ?? 0, 1),
-    childSampleCount: safeTokenSum(current?.childSampleCount ?? 0, isChildAgent ? 1 : 0),
-    accountingSource:
-      options.source === 'provider_diagnostic'
-        ? 'provider_diagnostic'
-        : (current?.accountingSource ?? 'iteration'),
-    ...(recentRequestIds ? { recentRequestIds } : {}),
-    ...(cacheReadKnown
-      ? {
-          cacheReadInputTokens: safeTokenSum(
-            current?.cacheReadInputTokens ?? 0,
-            usage.cacheReadInputTokens ?? 0,
-          ),
-        }
-      : {}),
-    ...(cacheWriteKnown
-      ? {
-          cacheWriteInputTokens: safeTokenSum(
-            current?.cacheWriteInputTokens ?? 0,
-            usage.cacheWriteInputTokens ?? 0,
-          ),
-        }
-      : {}),
-  };
 }
 
 // 模块加载时一次性算 IS_WIN, 跟 LeftSidebar `IS_WIN` 同源 (review MEDIUM-2)。
@@ -4495,18 +976,6 @@ function nextLocalTranscriptSentAt(): number {
   const now = Date.now();
   const next = now > lastLocalTranscriptSentAt ? now : lastLocalTranscriptSentAt + 1;
   lastLocalTranscriptSentAt = next;
-  return next;
-}
-
-function nextUserMessageSentAtAfter(userMessages: readonly UserMessage[]): number {
-  let latestMessageSentAt = Number.NEGATIVE_INFINITY;
-  for (const message of userMessages) {
-    if (Number.isFinite(message.sentAt) && message.sentAt > latestMessageSentAt) {
-      latestMessageSentAt = message.sentAt;
-    }
-  }
-  const next = Math.max(nextLocalTranscriptSentAt(), latestMessageSentAt + 1);
-  lastLocalTranscriptSentAt = Math.max(lastLocalTranscriptSentAt, next);
   return next;
 }
 
@@ -4682,9 +1151,6 @@ function settleSendOperationsPatch(
     return [{ ...message, sendAdmissionSettled: true as const }];
   });
   if (!changed) return null;
-  const updatedUsers = nextUsers.filter(owns);
-  for (const message of updatedUsers) updateTranscriptOwner(sessionId, message, userPatch);
-  if (updatedUsers.length > 0) rememberHistoryLiveUsers(sessionId, updatedUsers);
   return {
     userMessagesBySession: { ...state.userMessagesBySession, [sessionId]: nextUsers },
     queuedUserMessagesBySession: { ...state.queuedUserMessagesBySession, [sessionId]: nextQueued },
@@ -4717,7 +1183,6 @@ function existingSendOperationPatch(
   existing: ExistingSendOperationOwner,
 ): Partial<AppState> {
   if (existing.updatedUser !== undefined) {
-    rememberHistoryLiveUsers(sessionId, [existing.updatedUser]);
     return {
       userMessagesBySession: {
         ...state.userMessagesBySession,
@@ -4791,7 +1256,6 @@ function settledSendOperationPatch(
   const removedUserIds = messages.users
     .filter((message) => !userMessageHasSettledSendAdmission(message))
     .map((message) => message.id);
-  if (removedUserIds.length > 0) forgetHistoryLiveUsers(sessionId, removedUserIds);
   const removedUserIdSet = new Set(removedUserIds);
   return {
     ...pendingPatch,
@@ -4852,7 +1316,6 @@ function removeProvisionalSendOperationPatch(
   removesUser: boolean,
   pendingPatch: Partial<AppState>,
 ): Partial<AppState> {
-  if (removesUser) forgetHistoryLiveUsers(sessionId, [provisional.id]);
   return {
     ...pendingPatch,
     userMessagesBySession: {
@@ -4937,35 +1400,6 @@ function liveProjectionClearsPendingSend(
   return terminal?.runId === baseline.acceptedRunId;
 }
 
-function eventClearsPendingSend(
-  event: SessionEvent,
-  baseline: PendingSendRuntimeBaseline | undefined,
-): boolean {
-  const origin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-  if (baseline?.acceptedRunId === undefined) {
-    return (
-      origin === undefined &&
-      (event.kind === 'session_start' ||
-        event.kind === 'queued_user_prompt_started' ||
-        event.kind === 'mid_turn_user_prompt')
-    );
-  }
-  if (origin === undefined) return false;
-  const sameKnownLiveLineage =
-    baseline.liveCursorSessionId === undefined ||
-    baseline.liveCursorJournalEpoch === undefined ||
-    origin.journalEpoch === undefined ||
-    (baseline.liveCursorSessionId === event.sessionId &&
-      baseline.liveCursorJournalEpoch === origin.journalEpoch);
-  if (
-    (baseline.runtimeId !== undefined && origin.runtimeId !== baseline.runtimeId) ||
-    (sameKnownLiveLineage && origin.seq <= baseline.liveCursorSeq)
-  ) {
-    return false;
-  }
-  return origin.runId === baseline.acceptedRunId;
-}
-
 function runtimeProfileClearsPendingSend(
   profile: SpaceRuntimeProfileProjectionT | null,
   sessionId: string,
@@ -4988,163 +1422,15 @@ function runtimeProfileClearsPendingSend(
 }
 
 function acknowledgedPendingSendAlreadyObserved(
-  state: Pick<AppState, 'runtimeProfile' | 'liveProjectionBySession' | 'eventsBySession'>,
+  state: Pick<AppState, 'runtimeProfile' | 'liveProjectionBySession'>,
   sessionId: string,
   baseline: PendingSendRuntimeBaseline,
 ): boolean {
   const live = state.liveProjectionBySession[sessionId];
   return (
     (live !== undefined && liveProjectionClearsPendingSend(live, baseline)) ||
-    runtimeProfileClearsPendingSend(state.runtimeProfile, sessionId, baseline) ||
-    (state.eventsBySession[sessionId] ?? []).some((event) =>
-      eventClearsPendingSend(event, baseline),
-    )
+    runtimeProfileClearsPendingSend(state.runtimeProfile, sessionId, baseline)
   );
-}
-
-const LOCAL_TERMINAL_TURN_PREFIX = 'space-local-terminal:';
-
-function initialLiveUserCandidates(
-  userMessages: readonly UserMessage[],
-  runId: string | undefined,
-): { readonly run: readonly number[]; readonly unscoped: readonly number[] } {
-  const run: number[] = [];
-  const unscoped: number[] = [];
-  userMessages.forEach((message, index) => {
-    if (
-      message.restoredFromHistory ||
-      message.hiddenHistoryAnchor ||
-      message.turnId !== undefined
-    ) {
-      return;
-    }
-    if (runId === undefined || message.runtimeRunId === undefined) unscoped.push(index);
-    else if (message.runtimeRunId === runId) run.push(index);
-  });
-  return { run, unscoped };
-}
-
-function causallyProvenUnscopedRunTarget(
-  userMessages: readonly UserMessage[],
-  events: readonly SessionEvent[],
-  candidates: readonly number[],
-  runId: string,
-  runStartedAt: number | undefined,
-): number | undefined {
-  if (candidates.length !== 1) return undefined;
-  const targetIndex = candidates[0]!;
-  const turn = transcriptTurnSnapshots(userMessages, events).find(
-    (candidate) => candidate.userIndex === targetIndex,
-  );
-  if (!turn) return undefined;
-  const matchingRunEvents = events
-    .slice(turn.eventStart, turn.eventEnd)
-    .filter((event) => 'runtimeEvent' in event && event.runtimeEvent?.runId === runId);
-  const predatesAuthoritativeStart =
-    runStartedAt !== undefined && userMessages[targetIndex]!.sentAt <= runStartedAt;
-  if (transcriptContentRuns(matchingRunEvents).length === 0) return undefined;
-  return runStartedAt !== undefined && predatesAuthoritativeStart ? targetIndex : undefined;
-}
-
-function initialLiveUserTargetIndex(
-  userMessages: readonly UserMessage[],
-  events: readonly SessionEvent[],
-  turnId: string,
-  runId: string | undefined,
-  unscopedMode: 'none' | 'latest' | 'unique',
-  runStartedAt: number | undefined,
-): number | undefined {
-  const candidates = initialLiveUserCandidates(userMessages, runId);
-  if (turnId.startsWith(LOCAL_TERMINAL_TURN_PREFIX)) {
-    const messageId = turnId.slice(LOCAL_TERMINAL_TURN_PREFIX.length);
-    const localTarget = userMessages.findIndex((message) => message.id === messageId);
-    if (localTarget >= 0) return localTarget;
-  }
-  if (runId !== undefined) {
-    return (
-      candidates.run.at(-1) ??
-      (unscopedMode === 'unique'
-        ? causallyProvenUnscopedRunTarget(
-            userMessages,
-            events,
-            candidates.unscoped,
-            runId,
-            runStartedAt,
-          )
-        : undefined)
-    );
-  }
-  if (unscopedMode === 'latest') return candidates.unscoped.at(-1);
-  return unscopedMode === 'unique' && candidates.unscoped.length === 1
-    ? candidates.unscoped[0]
-    : undefined;
-}
-
-function bindInitialLiveUserTurnIdentity(
-  userMessages: readonly UserMessage[],
-  turnId: string,
-  runId: string | undefined,
-  unscopedMode: 'none' | 'latest' | 'unique',
-  events: readonly SessionEvent[],
-  runStartedAt?: number,
-): readonly UserMessage[] {
-  if (
-    userMessages.some(
-      (message) =>
-        !message.restoredFromHistory && message.turnId === turnId && message.turnUserOrdinal === 0,
-    )
-  ) {
-    return userMessages;
-  }
-  const targetIndex = initialLiveUserTargetIndex(
-    userMessages,
-    events,
-    turnId,
-    runId,
-    unscopedMode,
-    runStartedAt,
-  );
-  if (targetIndex !== undefined) {
-    const next = userMessages.slice();
-    next[targetIndex] = {
-      ...next[targetIndex]!,
-      turnId,
-      turnUserOrdinal: 0,
-      ...(runId !== undefined ? { runtimeRunId: runId } : {}),
-    };
-    return next;
-  }
-  return userMessages;
-}
-
-function openExactRestoredInitialTurn(
-  userMessages: readonly UserMessage[],
-  turnId: string,
-  runId: string | undefined,
-): readonly UserMessage[] {
-  const candidates = userMessages.flatMap((message, index) => {
-    if (
-      message.restoredFromHistory !== true ||
-      message.hiddenHistoryAnchor === true ||
-      message.historyNoAssistantSegment !== true ||
-      message.turnId !== turnId ||
-      message.turnUserOrdinal !== 0 ||
-      (runId !== undefined && message.runtimeRunId !== undefined && message.runtimeRunId !== runId)
-    ) {
-      return [];
-    }
-    return [index];
-  });
-  if (candidates.length !== 1) return userMessages;
-
-  const targetIndex = candidates[0]!;
-  const { historyNoAssistantSegment: _emptySegment, ...restoredOwner } = userMessages[targetIndex]!;
-  const next = userMessages.slice();
-  next[targetIndex] = {
-    ...restoredOwner,
-    ...(runId !== undefined ? { runtimeRunId: runId } : {}),
-  };
-  return next;
 }
 
 function knownProjectionRunTurnId(
@@ -5239,144 +1525,6 @@ function claimUserMessagesByOriginOperation(
   return next ?? users;
 }
 
-function reconcileSnapshotInitialTurnOwners(
-  sessionId: string,
-  userMessages: readonly UserMessage[],
-  events: readonly SessionEvent[],
-  projection: SpaceSessionLiveProjectionT | undefined,
-  target: 'active' | 'terminal' | 'all' = 'all',
-): readonly UserMessage[] {
-  if (projection === undefined) return userMessages;
-  let reconciled = userMessages;
-  if (
-    target !== 'active' &&
-    projection.lastTerminalRun !== undefined &&
-    !snapshotInitialOwnerRetired(projection, projection.lastTerminalRun.runId)
-  ) {
-    reconciled = reconcileProjectionRunInitialTurnOwner(
-      sessionId,
-      reconciled,
-      events,
-      projection.lastTerminalRun,
-      false,
-      projection.cursor,
-    );
-  }
-  if (
-    target !== 'terminal' &&
-    projection.activeRun !== undefined &&
-    !snapshotInitialOwnerRetired(projection, projection.activeRun.runId) &&
-    (target === 'active' || projection.activeRun.runId !== projection.lastTerminalRun?.runId)
-  ) {
-    reconciled = reconcileProjectionRunInitialTurnOwner(
-      sessionId,
-      reconciled,
-      events,
-      projection.activeRun,
-      true,
-      projection.cursor,
-    );
-  }
-  return reconciled;
-}
-
-function reconcileProjectionRunInitialTurnOwner(
-  sessionId: string,
-  userMessages: readonly UserMessage[],
-  events: readonly SessionEvent[],
-  run: NonNullable<
-    SpaceSessionLiveProjectionT['activeRun'] | SpaceSessionLiveProjectionT['lastTerminalRun']
-  >,
-  openRestoredOwner: boolean,
-  cursor: SpaceRuntimeCursorT,
-): readonly UserMessage[] {
-  if (run?.turnId === undefined) return userMessages;
-  const tail = liveTailBySession.get(sessionId);
-  if (
-    tail?.retirement?.receipts.some(
-      (receipt) =>
-        receipt.runId === run.runId &&
-        receipt.turnId === run.turnId &&
-        receipt.turnUserOrdinal === 0 &&
-        receipt.runtimeId === cursor.runtimeId &&
-        receipt.journalEpoch === cursor.journalEpoch,
-    )
-  ) {
-    return userMessages;
-  }
-  if (!userMessages.some((user) => user.turnId === run.turnId && user.turnUserOrdinal === 0)) {
-    const page = canonicalPageBySession.get(sessionId);
-    if (page?.includeLiveProjection) {
-      const openedPage = openExactRestoredInitialTurn(page.userMessages, run.turnId, run.runId);
-      if (openedPage !== page.userMessages) {
-        const owner = openedPage.find(
-          (user) => user.turnId === run.turnId && user.turnUserOrdinal === 0,
-        )!;
-        rememberOpenedHistoryLiveOwner(sessionId, owner);
-        const liveOwner = liveTailBySession
-          .get(sessionId)
-          ?.userMessages.find((user) => user.turnId === run.turnId && user.turnUserOrdinal === 0);
-        if (liveOwner) userMessages = [...userMessages, liveOwner];
-      }
-    }
-  }
-  const opened = openRestoredOwner
-    ? openExactRestoredInitialTurn(userMessages, run.turnId, run.runId)
-    : userMessages;
-  const reconciled = bindInitialLiveUserTurnIdentity(
-    opened,
-    run.turnId,
-    run.runId,
-    'unique',
-    events,
-    run.startedAt,
-  );
-  const openedOwner = reconciled.find(
-    (message) =>
-      message.restoredFromHistory === true &&
-      message.turnId === run.turnId &&
-      message.turnUserOrdinal === 0 &&
-      message.runtimeRunId === run.runId &&
-      message.historyNoAssistantSegment !== true,
-  );
-  if (openedOwner !== undefined) rememberOpenedHistoryLiveOwner(sessionId, openedOwner);
-  return reconciled;
-}
-
-function localTerminalTurnIdForLatestLiveUser(
-  userMessages: readonly UserMessage[],
-): string | undefined {
-  for (let index = userMessages.length - 1; index >= 0; index--) {
-    const message = userMessages[index]!;
-    if (message.restoredFromHistory || message.hiddenHistoryAnchor) continue;
-    const expectedLocalTurnId = `${LOCAL_TERMINAL_TURN_PREFIX}${message.id}`;
-    if (message.turnId === undefined) return expectedLocalTurnId;
-    if (message.turnId === expectedLocalTurnId) return message.turnId;
-    // The newest live user already belongs to an authoritative Runtime turn. Never walk farther
-    // back and steal an older unbound user merely because a later terminal omitted its turn id.
-    return undefined;
-  }
-  return undefined;
-}
-
-function resolveLiveUserOrdinal(userMessages: readonly UserMessage[], turnId: string): number {
-  // The Runtime adapter supplies turnUserOrdinal when it observed the canonical turn from its
-  // start. If that fact is absent (for example, observation attached mid-turn after reconnect),
-  // text/queue/alignment metadata cannot distinguish a replay from a legal same-text prompt.
-  // Always fail open with a fresh ordinal; a duplicate is recoverable, a deleted prompt is not.
-  let maxOrdinal = -1;
-  for (const message of userMessages) {
-    if (
-      message.turnId === turnId &&
-      message.turnUserOrdinal !== undefined &&
-      message.turnUserOrdinal > maxOrdinal
-    ) {
-      maxOrdinal = message.turnUserOrdinal;
-    }
-  }
-  return maxOrdinal + 1;
-}
-
 function normalizeLocalNoticeOptions(options?: number | LocalNoticeOptions): LocalNoticeOptions {
   if (typeof options === 'number') return { sentAt: options };
   return options ?? {};
@@ -5394,7 +1542,10 @@ function randomLocalNoticeSuffix(): string {
   return Math.random().toString(36).slice(2, 10);
 }
 
-function createLocalNotice(content: string, options?: number | LocalNoticeOptions): LocalNoticeMessage {
+function createLocalNotice(
+  content: string,
+  options?: number | LocalNoticeOptions,
+): LocalNoticeMessage {
   const normalized = normalizeLocalNoticeOptions(options);
   const sentAt = normalized.sentAt ?? nextLocalTranscriptSentAt();
   lastLocalTranscriptSentAt = Math.max(lastLocalTranscriptSentAt, sentAt);
@@ -5606,32 +1757,9 @@ function persistLocalNoticeReplace(
     });
 }
 
-function normalizeQueuedMatchContent(content: string): string {
-  const marker = '\n\n[truncated]';
-  if (content.endsWith(marker)) return content.slice(0, -marker.length);
-  return content.endsWith('…') ? content.slice(0, -1) : content;
-}
-
-function queuedMessageMatches(entry: QueuedUserMessage, matchContent: string): boolean {
-  const normalized = normalizeQueuedMatchContent(matchContent);
-  return (
-    entry.matchContent === matchContent ||
-    entry.content === matchContent ||
-    entry.matchContent === normalized ||
-    entry.content === normalized ||
-    entry.matchContent.startsWith(normalized) ||
-    normalized.startsWith(`${entry.matchContent}\n\n`) ||
-    normalized.startsWith(`${entry.content}\n\n`)
-  );
-}
-
 interface RuntimeQueuedInputReconciliation {
   readonly userMessages: UserMessage[];
   readonly queuedMessages: QueuedUserMessage[];
-}
-
-interface RuntimeStartedAfterTurnReconciliation extends RuntimeQueuedInputReconciliation {
-  readonly events: SessionEvent[];
 }
 
 function queuedMessageFromUserOwner(
@@ -5708,7 +1836,6 @@ function reconcileRuntimeQueuedMessages(
           ? { recovery: input.recovery }
           : {}),
         status: failed ? 'failed' : 'queued',
-        ...(failed?.failureReason !== undefined ? { failureReason: failed.failureReason } : {}),
       };
       const insertionIndex =
         matchingIndexes.length === 0 ? nextQueued.length : Math.min(...matchingIndexes);
@@ -5734,117 +1861,131 @@ function reconcileRuntimeQueuedMessages(
   return { userMessages: nextUsers, queuedMessages: nextQueued };
 }
 
-type RuntimeRunProjection = NonNullable<SpaceSessionLiveProjectionT['activeRun']>;
+interface StartedQueueTarget {
+  readonly queueId: string;
+  readonly queueMode: QueuedUserMessage['queueMode'];
+  readonly operationId: string | undefined;
+  readonly runId: string | undefined;
+}
 
-function startedAfterTurnOwner(
-  projection: SpaceSessionLiveProjectionT,
-  run: RuntimeRunProjection,
-  queued: QueuedUserMessage,
-  owner: UserMessage | undefined,
-): UserMessage {
-  const operationId = queued.operationId ?? run.originOperationId;
-  const identity = run.turnId === undefined ? {} : { turnId: run.turnId, turnUserOrdinal: 0 };
-  const base =
-    owner ??
-    createUserMessage(
-      projection.sessionId,
-      queued.content,
-      queued.sentAt,
-      run.turnId === undefined ? undefined : { turnId: run.turnId, turnUserOrdinal: 0 },
-      queued.attachments,
+/** A delivered interrupt proves the Runtime took an owner whose send ACK was lost. */
+function stampDeliveredOwners(
+  users: readonly UserMessage[],
+  delivered: readonly StartedQueueTarget[],
+): UserMessage[] {
+  const next = [...users];
+  for (const target of delivered) {
+    const index = next.findIndex(
+      (user) =>
+        target.operationId !== undefined &&
+        user.operationId === target.operationId &&
+        user.deliveryQueueId === undefined,
     );
-  return {
-    ...base,
-    ...identity,
-    ...(owner === undefined ? { id: queued.id } : {}),
-    ...(owner?.attachments === undefined && queued.attachments !== undefined
-      ? { attachments: queued.attachments }
-      : {}),
-    deliveryQueueId: queued.queueId ?? run.runId,
-    deliveryQueueMode: 'after-turn',
-    runtimeRunId: run.runId,
-    sourceQueuedLocalId: queued.id,
-    ...(operationId !== undefined ? { operationId } : {}),
-  };
+    if (index < 0) continue;
+    next[index] = {
+      ...next[index]!,
+      deliveryQueueId: target.queueId,
+      deliveryQueueMode: target.queueMode,
+      ...(target.runId !== undefined ? { runtimeRunId: target.runId } : {}),
+    };
+  }
+  return next;
 }
 
-function ensureStartedAfterTurnBoundary(
-  events: SessionEvent[],
+/**
+ * Started after-turn Runs and delivered interrupts leave the queue. Their bubble stays as a
+ * provisional user row until the Product view carries the input under the same operationId.
+ */
+function retireStartedQueuedInputs(
+  users: readonly UserMessage[],
+  queued: readonly QueuedUserMessage[],
   projection: SpaceSessionLiveProjectionT,
-  run: RuntimeRunProjection,
-  queued: QueuedUserMessage,
-): number {
-  const existing = events.findIndex(
-    (event) =>
-      event.kind === 'queued_user_prompt_started' &&
-      ((queued.queueId !== undefined && event.queueId === queued.queueId) ||
-        (run.turnId !== undefined && event.turnId === run.turnId)),
+): RuntimeQueuedInputReconciliation {
+  const started = [projection.activeRun, projection.lastTerminalRun].flatMap((run) =>
+    run === undefined
+      ? []
+      : [
+          {
+            queueId: run.runId,
+            queueMode: 'after-turn' as const,
+            operationId: run.originOperationId,
+            runId: run.runId,
+          },
+        ],
   );
-  if (existing !== -1) return existing;
-  const exactTurnStart =
-    run.turnId === undefined
-      ? -1
-      : events.findIndex((event) => 'turnId' in event && event.turnId === run.turnId);
-  const insertionIndex = exactTurnStart === -1 ? events.length : exactTurnStart;
-  events.splice(insertionIndex, 0, {
-    kind: 'queued_user_prompt_started',
-    sessionId: projection.sessionId,
-    queueId: queued.queueId ?? run.runId,
-    queueMode: 'after-turn',
-    content: queued.content,
-    ...(run.turnId !== undefined ? { turnId: run.turnId, turnUserOrdinal: 0 } : {}),
-  });
-  return insertionIndex;
-}
-
-function reconcileRuntimeStartedAfterTurnInputs(
-  events: readonly SessionEvent[],
-  currentUsers: readonly UserMessage[],
-  currentQueued: readonly QueuedUserMessage[],
-  projection: SpaceSessionLiveProjectionT,
-): RuntimeStartedAfterTurnReconciliation {
-  const runs = [projection.activeRun, projection.lastTerminalRun].filter(
-    (run): run is RuntimeRunProjection => run !== undefined,
+  const delivered = projection.queuedInputs.flatMap((input) =>
+    input.delivery === 'interrupt' && input.state === 'delivered'
+      ? [
+          {
+            queueId: input.inputId,
+            queueMode: 'interrupt' as const,
+            operationId: input.originOperationId,
+            runId: input.runId,
+          },
+        ]
+      : [],
   );
-  const nextEvents = [...events];
-  let nextUsers = [...currentUsers];
-  let nextQueued = [...currentQueued];
-  for (const run of runs) {
-    if (snapshotInitialOwnerRetired(projection, run.runId)) continue;
+  let nextUsers = stampDeliveredOwners(users, delivered);
+  let nextQueued = [...queued];
+  for (const target of [...started, ...delivered]) {
     const matches = nextQueued.filter(
       (entry) =>
-        entry.queueMode === 'after-turn' &&
-        (entry.queueId === run.runId ||
-          (run.originOperationId !== undefined && entry.operationId === run.originOperationId)),
+        entry.queueMode === target.queueMode &&
+        (entry.queueId === target.queueId ||
+          (target.operationId !== undefined && entry.operationId === target.operationId)),
     );
     if (matches.length === 0) continue;
-    const queued = matches.find((entry) => !entry.id.startsWith('runtime-queue:')) ?? matches[0]!;
     const matchedIds = new Set(matches.map((entry) => entry.id));
     nextQueued = nextQueued.filter((entry) => !matchedIds.has(entry.id));
-    const ownerIndex = nextUsers.findIndex(
-      (message) =>
-        message.runtimeRunId === run.runId ||
-        (run.originOperationId !== undefined && message.operationId === run.originOperationId) ||
-        (run.turnId !== undefined &&
-          message.turnId === run.turnId &&
-          (message.turnUserOrdinal ?? 0) === 0),
-    );
-    const owner = ownerIndex === -1 ? undefined : nextUsers[ownerIndex];
-    const promoted = startedAfterTurnOwner(projection, run, queued, owner);
-    let remainingUsers: readonly UserMessage[] = nextUsers.filter(
-      (_message, index) => index !== ownerIndex,
-    );
-    const boundaryIndex = ensureStartedAfterTurnBoundary(nextEvents, projection, run, queued);
-    remainingUsers = alignSegmentOwnersBeforePrompt(
-      projection.sessionId,
-      remainingUsers,
-      nextEvents,
-      boundaryIndex,
-      promoted.sentAt,
-    );
-    nextUsers = [...remainingUsers, promoted];
+    const entry = matches.find((candidate) => !candidate.id.startsWith('runtime-queue:'))!;
+    const operationId = entry?.operationId ?? target.operationId;
+    if (entry === undefined || operationId === undefined) continue;
+    if (nextUsers.some((user) => user.operationId === operationId)) continue;
+    nextUsers = [
+      ...nextUsers,
+      {
+        id: entry.id,
+        content: entry.content,
+        sentAt: entry.sentAt,
+        ...(entry.attachments !== undefined ? { attachments: entry.attachments } : {}),
+        operationId,
+        ...(entry.operationReservation !== undefined
+          ? { operationReservation: entry.operationReservation }
+          : {}),
+        ...(target.runId !== undefined ? { runtimeRunId: target.runId } : {}),
+        deliveryQueueId: target.queueId,
+        deliveryQueueMode: target.queueMode,
+        sourceQueuedLocalId: entry.id,
+      },
+    ];
   }
-  return { events: nextEvents, userMessages: nextUsers, queuedMessages: nextQueued };
+  const usersUnchanged =
+    nextUsers.length === users.length && nextUsers.every((user, index) => user === users[index]);
+  return usersUnchanged && nextQueued.length === queued.length
+    ? { userMessages: users as UserMessage[], queuedMessages: nextQueued }
+    : { userMessages: nextUsers, queuedMessages: nextQueued };
+}
+
+/** Queue bubbles follow the live projection; a Run identity also claims its own send. */
+function reconcileLiveInputs(
+  users: readonly UserMessage[],
+  queued: readonly QueuedUserMessage[],
+  projection: SpaceSessionLiveProjectionT,
+  appliesRunIdentity: boolean,
+): { readonly userMessages: readonly UserMessage[]; readonly queuedMessages: QueuedUserMessage[] } {
+  const pending = reconcileRuntimeQueuedMessages(users, queued, projection);
+  const started = retireStartedQueuedInputs(
+    pending.userMessages,
+    pending.queuedMessages,
+    projection,
+  );
+  const userMessages = appliesRunIdentity
+    ? claimUserMessagesByOriginOperation(started.userMessages, projection)
+    : started.userMessages;
+  const unchanged =
+    userMessages.length === users.length &&
+    userMessages.every((user, index) => user === users[index]);
+  return { userMessages: unchanged ? users : userMessages, queuedMessages: started.queuedMessages };
 }
 
 interface AcceptedQueuedMessageResolution {
@@ -5883,560 +2024,18 @@ function resolveAcceptedQueuedMessage(
       ...(queueId !== undefined ? { queueId } : {}),
       queueMode: acceptedMode,
       status: failed ? 'failed' : 'queued',
-      ...(failed?.failureReason !== undefined ? { failureReason: failed.failureReason } : {}),
     },
     remaining: bucket.filter((_entry, index) => !matched.has(index)),
     insertionIndex: Math.min(...matchingIndexes),
   };
 }
 
-interface RuntimeDeliveredInputReconciliation {
-  readonly events: SessionEvent[];
-  readonly userMessages: UserMessage[];
-  readonly queuedMessages: QueuedUserMessage[];
-}
-
 type RuntimeQueuedInputProjection = SpaceSessionLiveProjectionT['queuedInputs'][number];
-
-function deliveredInputIdentity(
-  projection: SpaceSessionLiveProjectionT,
-  input: RuntimeQueuedInputProjection,
-): StrongUserTurnIdentity | undefined {
-  const canonical =
-    input.entryId === undefined
-      ? undefined
-      : canonicalPageBySession
-          .get(projection.sessionId)
-          ?.userMessages.find((user) => user.entryId === input.entryId);
-  const turnId = input.turnId ?? canonical?.turnId;
-  const ordinal =
-    input.turnUserOrdinal ??
-    (canonical?.turnId === turnId ? canonical?.turnUserOrdinal : undefined);
-  // A turn may contain several inputs. Only the exact canonical entry can supply
-  // its missing ordinal; a partial turn ID must not claim another input's output.
-  return turnId !== undefined && ordinal !== undefined
-    ? { turnId, turnUserOrdinal: ordinal }
-    : undefined;
-}
-
-function createDeliveredInputUserMessage(
-  projection: SpaceSessionLiveProjectionT,
-  input: RuntimeQueuedInputProjection,
-  queued: QueuedUserMessage | undefined,
-  content: string,
-): UserMessage {
-  const created = createUserMessage(
-    projection.sessionId,
-    content,
-    input.deliveredAt ?? input.createdAt,
-    deliveredInputIdentity(projection, input),
-    queued?.attachments,
-  );
-  return {
-    ...created,
-    // A queued projection can migrate an ordinary provisional row before delivery. Moving it
-    // back must retain that renderer owner and its attempt fence, not manufacture another row.
-    ...(queued !== undefined ? { id: queued.id } : {}),
-    deliveryQueueId: input.inputId,
-    deliveryQueueMode: 'interrupt',
-    deliveredInterrupt: true,
-    ...(queued ? { sourceQueuedLocalId: queued.id } : {}),
-    ...(queued?.operationId !== undefined
-      ? { operationId: queued.operationId }
-      : input.originOperationId !== undefined
-        ? { operationId: input.originOperationId }
-        : {}),
-    ...(queued?.operationReservation !== undefined
-      ? { operationReservation: queued.operationReservation }
-      : {}),
-    entryId: input.entryId,
-  };
-}
-
-function deliveredInputUserMessage(
-  projection: SpaceSessionLiveProjectionT,
-  input: RuntimeQueuedInputProjection,
-  owner: UserMessage | undefined,
-  queued: QueuedUserMessage | undefined,
-  content: string,
-): UserMessage {
-  if (owner === undefined)
-    return createDeliveredInputUserMessage(projection, input, queued, content);
-  return {
-    ...owner,
-    content,
-    sentAt: input.deliveredAt ?? input.createdAt,
-    ...(deliveredInputIdentity(projection, input) ?? {}),
-    deliveryQueueId: input.inputId,
-    deliveryQueueMode: 'interrupt',
-    deliveredInterrupt: true,
-    ...(queued !== undefined ? { sourceQueuedLocalId: queued.id } : {}),
-    ...(owner.operationId !== undefined
-      ? { operationId: owner.operationId }
-      : input.originOperationId !== undefined
-        ? { operationId: input.originOperationId }
-        : {}),
-    ...(owner.attachments !== undefined
-      ? { attachments: owner.attachments }
-      : queued?.attachments !== undefined
-        ? { attachments: queued.attachments }
-        : {}),
-    entryId: input.entryId,
-  };
-}
-
-function createDeliveredInputBoundary(
-  projection: SpaceSessionLiveProjectionT,
-  input: RuntimeQueuedInputProjection,
-  content: string,
-): Extract<SessionEvent, { kind: 'mid_turn_user_prompt' }> {
-  return {
-    kind: 'mid_turn_user_prompt',
-    sessionId: projection.sessionId,
-    queueId: input.inputId,
-    content,
-    entryId: input.entryId,
-    ...(deliveredInputIdentity(projection, input) ?? {}),
-    ...(input.deliveredAt !== undefined ? { sentAt: input.deliveredAt } : {}),
-    ...(input.runId !== undefined && input.deliverySeq !== undefined
-      ? {
-          runtimeEvent: {
-            runtimeId: projection.cursor.runtimeId,
-            runId: input.runId,
-            ...(projection.cursor.journalEpoch !== undefined
-              ? { journalEpoch: projection.cursor.journalEpoch }
-              : {}),
-            seq: input.deliverySeq,
-          },
-        }
-      : {}),
-  };
-}
-
-function deliveredInputBoundaryInsertionIndex(
-  events: readonly SessionEvent[],
-  projection: SpaceSessionLiveProjectionT,
-  input: RuntimeQueuedInputProjection,
-): number {
-  const deliverySeq = input.deliverySeq;
-  if (deliverySeq !== undefined) {
-    return events.findIndex((event) => {
-      const origin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-      return (
-        origin?.runtimeId === projection.cursor.runtimeId &&
-        origin?.journalEpoch === projection.cursor.journalEpoch &&
-        origin.seq > deliverySeq
-      );
-    });
-  }
-  const deliveredAt = input.deliveredAt;
-  if (deliveredAt === undefined) return -1;
-  return events.findIndex((event) => {
-    const origin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-    const sentAt = 'sentAt' in event ? event.sentAt : undefined;
-    const sameOwner =
-      (input.runId !== undefined && origin?.runId === input.runId) ||
-      (input.turnId !== undefined && 'turnId' in event && event.turnId === input.turnId);
-    return sameOwner && sentAt !== undefined && sentAt >= deliveredAt;
-  });
-}
-
-/**
- * FEATURE_275 票 3（B1）：delivered-input owner 的就位摆放索引。
- *
- * 组合投影把 events 按段（delivery 边界 / terminal 切开）与 user 行按位置配对，
- * 所以一个 delivered interrupt 的 owner 行必须插在 users 数组中"边界之前已有的段数"
- * 对应的位置——尾部 append 只在"边界落在最后一个段"时恰好正确；一次快照携带多个
- * 已投递 interrupt 且投影列表序 ≠ 投递序时，处理序驱动的尾部 append 会让边界更早的
- * owner 被后处理的 owner 压到错误位置，回答拼到别人的提问之下。
- *
- * 计数走与 `alignSegmentOwnersBeforePrompt` 相同的段遍历（边界事件本身归属下一段）；
- * `historyNoAssistantSegment` 行不占位置段，跳过计数。
- */
-function deliveredInputOwnerInsertionIndex(
-  userMessages: readonly UserMessage[],
-  events: readonly SessionEvent[],
-  boundaryIndex: number,
-): number {
-  let segmentOwners = 0;
-  let eventCursor = 0;
-  while (eventCursor < boundaryIndex) {
-    const eventEnd = transcriptSegmentEnd(events, eventCursor);
-    if (eventEnd <= eventCursor || eventEnd > boundaryIndex) break;
-    segmentOwners += 1;
-    eventCursor = eventEnd;
-  }
-  let visibleOwners = 0;
-  for (let index = 0; index < userMessages.length; index += 1) {
-    if (userMessages[index]?.historyNoAssistantSegment === true) continue;
-    if (visibleOwners >= segmentOwners) return index;
-    visibleOwners += 1;
-  }
-  return userMessages.length;
-}
-
-function reconcileRuntimeDeliveredInputs(
-  events: readonly SessionEvent[],
-  userMessages: readonly UserMessage[],
-  queuedMessages: readonly QueuedUserMessage[],
-  projection: SpaceSessionLiveProjectionT,
-): RuntimeDeliveredInputReconciliation {
-  const nextEvents = [...events];
-  const nextUsers = [...userMessages];
-  let nextQueued = [...queuedMessages];
-  for (const input of projection.queuedInputs) {
-    const activeRun = projection.activeRun;
-    const tail = liveTailBySession.get(projection.sessionId);
-    if (
-      tail &&
-      isRetiredTranscriptEvent(
-        tail.retirement,
-        createDeliveredInputBoundary(projection, input, input.contentPreview ?? ''),
-      )
-    )
-      continue;
-    if (
-      input.delivery !== 'interrupt' ||
-      input.state !== 'delivered' ||
-      !input.entryId ||
-      (input.deliverySeq === undefined && input.deliveredAt === undefined) ||
-      activeRun === undefined ||
-      input.runId !== activeRun.runId ||
-      (activeRun.turnId !== undefined && input.turnId !== activeRun.turnId)
-    ) {
-      continue;
-    }
-    const matchingQueued = nextQueued.filter(
-      (entry) =>
-        entry.queueMode === 'interrupt' &&
-        (entry.queueId === input.inputId ||
-          (input.originOperationId !== undefined && entry.operationId === input.originOperationId)),
-    );
-    const queued =
-      matchingQueued.find((entry) => !entry.id.startsWith('runtime-queue:')) ?? matchingQueued[0];
-    const matchingQueuedIds = new Set(matchingQueued.map((entry) => entry.id));
-    nextQueued = nextQueued.filter((entry) => !matchingQueuedIds.has(entry.id));
-    const matchingUserIndexes = nextUsers.flatMap((message, index) =>
-      message.entryId === input.entryId ||
-      (input.originOperationId !== undefined && message.operationId === input.originOperationId)
-        ? [index]
-        : [],
-    );
-    const ownerIndex =
-      matchingUserIndexes.find(
-        (index) =>
-          input.originOperationId !== undefined &&
-          nextUsers[index]?.operationId === input.originOperationId,
-      ) ?? matchingUserIndexes[0];
-    const owner = ownerIndex === undefined ? undefined : nextUsers[ownerIndex];
-    const content = owner?.content ?? queued?.content ?? input.contentPreview ?? '';
-    const delivered = deliveredInputUserMessage(projection, input, owner, queued, content);
-    const matchedUsers = new Set(matchingUserIndexes);
-    let remainingUsers: readonly UserMessage[] = nextUsers.filter(
-      (_message, index) => !matchedUsers.has(index),
-    );
-    let boundaryIndex = nextEvents.findIndex(
-      (event) => event.kind === 'mid_turn_user_prompt' && event.entryId === input.entryId,
-    );
-    if (boundaryIndex === -1) {
-      const boundary = createDeliveredInputBoundary(projection, input, content);
-      const insertionIndex = deliveredInputBoundaryInsertionIndex(nextEvents, projection, input);
-      boundaryIndex = insertionIndex === -1 ? nextEvents.length : insertionIndex;
-      nextEvents.splice(boundaryIndex, 0, boundary);
-    }
-    remainingUsers = alignSegmentOwnersBeforePrompt(
-      projection.sessionId,
-      remainingUsers,
-      nextEvents,
-      boundaryIndex,
-      delivered.sentAt,
-    );
-    // 就位摆放（B1）：owner 落在其 delivery 边界对应的事件段位置，而非数组尾部。
-    const ownerInsertionIndex = deliveredInputOwnerInsertionIndex(
-      remainingUsers,
-      nextEvents,
-      boundaryIndex,
-    );
-    const alignedUsers = [...remainingUsers];
-    alignedUsers.splice(ownerInsertionIndex, 0, delivered);
-    nextUsers.splice(0, nextUsers.length, ...alignedUsers);
-  }
-  return { events: nextEvents, userMessages: nextUsers, queuedMessages: nextQueued };
-}
-
-type ProjectedSidecarMessage = NonNullable<SpaceSessionLiveProjectionT['sidecarMessages']>[number];
-
-function toProjectedSidecarEvent(
-  projection: SpaceSessionLiveProjectionT,
-  item: ProjectedSidecarMessage,
-): Extract<SessionEvent, { kind: 'sidecar_message' }> {
-  return {
-    kind: 'sidecar_message',
-    sessionId: projection.sessionId,
-    ...(item.turnId !== undefined ? { turnId: item.turnId } : {}),
-    sentAt: item.createdAt,
-    runtimeEvent: {
-      runtimeId: projection.cursor.runtimeId,
-      runId: item.runId,
-      ...(projection.cursor.journalEpoch !== undefined
-        ? { journalEpoch: projection.cursor.journalEpoch }
-        : {}),
-      seq: item.seq,
-    },
-    message: item.message,
-  };
-}
-
-function projectedSidecarMatches(
-  event: SessionEvent,
-  projected: Extract<SessionEvent, { kind: 'sidecar_message' }>,
-): boolean {
-  const origin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-  return (
-    event.kind === 'sidecar_message' &&
-    origin?.runtimeId === projected.runtimeEvent?.runtimeId &&
-    origin?.runId === projected.runtimeEvent?.runId &&
-    origin?.journalEpoch === projected.runtimeEvent?.journalEpoch &&
-    origin?.seq === projected.runtimeEvent?.seq &&
-    event.message.source === projected.message.source &&
-    event.message.content === projected.message.content
-  );
-}
-
-function projectedSidecarInsertionIndex(
-  events: readonly SessionEvent[],
-  projected: Extract<SessionEvent, { kind: 'sidecar_message' }>,
-): number {
-  return events.findIndex((event) => {
-    const origin = 'runtimeEvent' in event ? event.runtimeEvent : undefined;
-    return (
-      origin?.runtimeId === projected.runtimeEvent?.runtimeId &&
-      origin?.journalEpoch === projected.runtimeEvent?.journalEpoch &&
-      origin !== undefined &&
-      projected.runtimeEvent !== undefined &&
-      origin.seq > projected.runtimeEvent.seq
-    );
-  });
-}
-
-function hydrateProjectedSidecarMessages(
-  events: readonly SessionEvent[],
-  projection: SpaceSessionLiveProjectionT,
-): SessionEvent[] {
-  const recoveryOwner = projection.activeRun ?? projection.lastTerminalRun;
-  const sidecars = (projection.sidecarMessages ?? []).filter(
-    (item) =>
-      recoveryOwner !== undefined &&
-      recoveryOwner.turnId !== undefined &&
-      item.runId === recoveryOwner.runId &&
-      item.turnId === recoveryOwner.turnId,
-  );
-  if (sidecars.length === 0) return events as SessionEvent[];
-  const next = [...events];
-  const tail = liveTailBySession.get(projection.sessionId);
-  const matchedHistoryIndexes = new Set<number>();
-  for (const item of sidecars) {
-    const projected = toProjectedSidecarEvent(projection, item);
-    if (isRetiredTranscriptEvent(tail?.retirement, projected)) continue;
-    if (next.some((event) => projectedSidecarMatches(event, projected))) continue;
-    const historyIndex = next.findIndex(
-      (event, index) =>
-        !matchedHistoryIndexes.has(index) &&
-        event.kind === 'sidecar_message' &&
-        event.runtimeEvent === undefined &&
-        event.message.source === item.message.source &&
-        event.message.content === item.message.content &&
-        (event.turnId === undefined || item.turnId === undefined || event.turnId === item.turnId),
-    );
-    if (historyIndex !== -1) {
-      matchedHistoryIndexes.add(historyIndex);
-      continue;
-    }
-    const laterIndex = projectedSidecarInsertionIndex(next, projected);
-    if (laterIndex === -1) next.push(projected);
-    else next.splice(laterIndex, 0, projected);
-  }
-  return next.length === events.length ? (events as SessionEvent[]) : next;
-}
-
-function promoteQueuedUserMessageForPrompt(
-  state: AppState,
-  sessionId: string,
-  queueMode: QueuedUserMessage['queueMode'],
-  matchContent: string,
-  queueId?: string,
-  identity?: StrongUserTurnIdentity,
-  entryId?: string,
-  ordinalSelfResolved?: boolean,
-): Partial<AppState> {
-  const queued = state.queuedUserMessagesBySession[sessionId] ?? [];
-  const queueIdIndex =
-    queueId === undefined
-      ? -1
-      : queued.findIndex((entry) => entry.queueMode === queueMode && entry.queueId === queueId);
-  const idx =
-    queueIdIndex !== -1
-      ? queueIdIndex
-      : queued.findIndex(
-          (entry) =>
-            entry.queueMode === queueMode &&
-            (queueId === undefined || entry.queueId === undefined) &&
-            queuedMessageMatches(entry, matchContent),
-        );
-  const userBucket = state.userMessagesBySession[sessionId] ?? [];
-  const createPromotedUserMessage = (
-    content: string,
-    attachments?: readonly UserImageAttachment[],
-    sourceQueuedLocalId?: string,
-    operationId?: string,
-  ): UserMessage => ({
-    ...createUserMessage(
-      sessionId,
-      content,
-      nextUserMessageSentAtAfter(userBucket),
-      identity,
-      attachments,
-    ),
-    ...(queueId !== undefined ? { deliveryQueueId: queueId, deliveryQueueMode: queueMode } : {}),
-    ...(queueMode === 'interrupt' ? { deliveredInterrupt: true as const } : {}),
-    ...(queueMode === 'after-turn' && queueId !== undefined ? { runtimeRunId: queueId } : {}),
-    ...(sourceQueuedLocalId !== undefined ? { sourceQueuedLocalId } : {}),
-    ...(operationId !== undefined ? { operationId } : {}),
-    ...(entryId !== undefined ? { entryId } : {}),
-  });
-
-  if (idx === -1) {
-    const normalized = normalizeQueuedMatchContent(matchContent);
-    const alreadyRendered = entryId
-      ? userBucket.some((message) => !message.restoredFromHistory && message.entryId === entryId)
-      : identity !== undefined
-        ? userBucket.some(
-            (message) =>
-              !message.restoredFromHistory &&
-              message.turnId === identity.turnId &&
-              message.turnUserOrdinal === identity.turnUserOrdinal,
-          ) ||
-          // A self-resolved ordinal (fail-open max+1) is a replay signal, not an owner
-          // fact: it can never equal a canonical row's ordinal, and a live owner for the
-          // same turn already carries the delivery (Issue 207 ghost bubble). An explicit
-          // daemon ordinal is untouched — legal same-text interrupts keep minting fresh.
-          (ordinalSelfResolved === true &&
-            (userBucket.some(
-              (message) =>
-                !message.restoredFromHistory &&
-                message.turnId === identity.turnId &&
-                (message.content === matchContent || message.content === normalized),
-            ) ||
-              userBucket.some(
-                (message) =>
-                  message.restoredFromHistory === true &&
-                  message.turnId === identity.turnId &&
-                  (message.content === matchContent || message.content === normalized),
-              )))
-        : userBucket.some(
-            (message) => message.content === matchContent || message.content === normalized,
-          );
-    if (alreadyRendered) return {};
-    return {
-      userMessagesBySession: {
-        ...state.userMessagesBySession,
-        [sessionId]: [...userBucket, createPromotedUserMessage(matchContent)],
-      },
-    };
-  }
-
-  const entry = queued[idx]!;
-  const nextQueued = [...queued.slice(0, idx), ...queued.slice(idx + 1)];
-  const alreadyLiveByIdentity = entryId
-    ? userBucket.some((message) => !message.restoredFromHistory && message.entryId === entryId)
-    : identity !== undefined &&
-      userBucket.some(
-        (message) =>
-          !message.restoredFromHistory &&
-          message.turnId === identity.turnId &&
-          message.turnUserOrdinal === identity.turnUserOrdinal,
-      );
-  return {
-    queuedUserMessagesBySession: {
-      ...state.queuedUserMessagesBySession,
-      [sessionId]: nextQueued,
-    },
-    userMessagesBySession: {
-      ...state.userMessagesBySession,
-      [sessionId]: alreadyLiveByIdentity
-        ? userBucket
-        : [
-            ...userBucket,
-            createPromotedUserMessage(
-              entry.content,
-              entry.attachments,
-              entry.id,
-              entry.operationId,
-            ),
-          ],
-    },
-  };
-}
-
-function failQueuedUserMessageForPrompt(
-  state: AppState,
-  event: Extract<SessionEvent, { kind: 'queued_user_prompt_failed' }>,
-): Partial<AppState> {
-  const queued = state.queuedUserMessagesBySession[event.sessionId] ?? [];
-  const queueIdIndex = queued.findIndex(
-    (entry) => entry.queueMode === event.queueMode && entry.queueId === event.queueId,
-  );
-  const idx =
-    queueIdIndex !== -1
-      ? queueIdIndex
-      : queued.findIndex(
-          (entry) =>
-            entry.queueMode === event.queueMode &&
-            entry.queueId === undefined &&
-            queuedMessageMatches(entry, event.content),
-        );
-  if (idx === -1) return {};
-
-  const entry = queued[idx]!;
-  if (
-    entry.status === 'failed' &&
-    entry.queueId === event.queueId &&
-    entry.failureReason === event.reason
-  ) {
-    return {};
-  }
-  const nextQueued = queued.slice();
-  nextQueued[idx] = {
-    ...entry,
-    queueId: event.queueId,
-    status: 'failed',
-    failureReason: event.reason,
-  };
-  return {
-    queuedUserMessagesBySession: {
-      ...state.queuedUserMessagesBySession,
-      [event.sessionId]: nextQueued,
-    },
-  };
-}
 
 const initialMascotMode = readPersistedMascotMode();
 const initialRuntimeProjectionState = createRuntimeProjectionState();
 
-export const useAppStore = create<AppState>((setState) => {
-  const set = (update: Partial<AppState> | ((state: AppState) => Partial<AppState>)): void => {
-    setState((state) => {
-      // Explicit external buffer replacement is a new lifecycle, not a replay of cached planes.
-      for (const [sessionId, view] of projectedViewBySession) {
-        if (
-          state.userMessagesBySession[sessionId] !== view.userMessages ||
-          state.eventsBySession[sessionId] !== view.events
-        )
-          clearLiveTranscriptTail(sessionId);
-      }
-      return projectTranscriptUpdate(state, typeof update === 'function' ? update(state) : update);
-    });
-  };
+export const useAppStore = create<AppState>((set) => {
   return {
     projects: [],
     licenseStatus: null,
@@ -6447,13 +2046,8 @@ export const useAppStore = create<AppState>((setState) => {
     removingSessionIds: new Set<string>(),
     currentSessionId: null,
     welcomeDraftSessionId: null,
-    eventsBySession: {},
-    errorSeenAtBySession: {},
     errorSeenRunIdBySession: {},
     errorSeenRunIdsBySession: readPersistedErrorSeenRunIds(),
-    todoDriftDismissedAtBySession: {},
-    todoDriftDismissedPendingCountBySession: {},
-    transientArtifactsBySession: {},
     userMessagesBySession: {},
     queuedUserMessagesBySession: {},
     composerRestoreBySession: {},
@@ -6470,16 +2064,9 @@ export const useAppStore = create<AppState>((setState) => {
     runtimeProfile: initialRuntimeProjectionState.profile,
     liveProjectionBySession: initialRuntimeProjectionState.liveBySession,
     runtimeSnapshotRequiredBySession: initialRuntimeProjectionState.snapshotRequiredBySession,
-    runtimeSnapshotCursorBySession: {},
-    compactingBySession: {},
-    workBudgetBySession: {},
-    harnessProfileBySession: {},
     tokensBySession: {},
-    sessionTokenUsageBySession: readPersistedSessionTokenUsage(),
+    sessionTokenUsageBySession: {},
     contextBudgetBySession: {},
-    providerCacheDiagnosticBySession: {},
-    todoListBySession: {},
-    managedTaskStatusBySession: {},
     agentActorSnapshotBySession: {},
     workflowRuns: {},
     repoIntelStatusRevision: 0,
@@ -6497,12 +2084,9 @@ export const useAppStore = create<AppState>((setState) => {
     workflowRunRevisions: {},
     workflowActivityByRun: {},
     lastDiffPath: null,
-    pendingToolPaths: {},
     pendingSendBySession: {},
     pendingSendRuntimeBaselineBySession: {},
     inputHistoryBySession: {},
-    queueSnapshot: [],
-    queueTotalSize: 0,
     notifications: [],
     requestedPopout: null,
     pendingProviderId: null,
@@ -6597,7 +2181,6 @@ export const useAppStore = create<AppState>((setState) => {
           welcomeDraftSessionId: null,
           sessions,
           lastDiffPath: null,
-          pendingToolPaths: {},
         };
       });
     },
@@ -6648,8 +2231,7 @@ export const useAppStore = create<AppState>((setState) => {
         if (sessionId === null) return { currentSessionId: null, ...draftPatch };
         const readFlags = setSessionFlagValue(state.sessionFlags, sessionId, 'unread', false);
         const found = state.sessions.find((s) => s.sessionId === sessionId);
-        // 查看即确认：记下当前事件长度，让已看过的 error 状态点熄灭（新 error 会再亮）。
-        // runtime 投影路径同理：记下当前 lastTerminalRun.runId，让已看过的红点熄灭。
+        // 查看即确认：记下当前 terminal runId，让已看过的 error 红点熄灭（新一轮失败会再亮）。
         const seenRunId = state.liveProjectionBySession[sessionId]?.lastTerminalRun?.runId;
         const terminalRunIds = runtimeTerminalEvidenceCandidates(
           {
@@ -6660,11 +2242,6 @@ export const useAppStore = create<AppState>((setState) => {
           sessionId,
         ).map((terminal) => terminal.runId);
         if (seenRunId !== undefined) terminalRunIds.push(seenRunId);
-        for (const event of state.eventsBySession[sessionId] ?? []) {
-          if (event.kind === 'session_error' && event.runtimeEvent?.runId !== undefined) {
-            terminalRunIds.push(event.runtimeEvent.runId);
-          }
-        }
         const seenRunIds = [...(state.errorSeenRunIdsBySession[sessionId] ?? []), ...terminalRunIds]
           .filter((runId, index, all) => all.indexOf(runId) === index)
           .slice(-16);
@@ -6676,10 +2253,6 @@ export const useAppStore = create<AppState>((setState) => {
         const patch = {
           ...draftPatch,
           ...(readFlags === state.sessionFlags ? {} : { sessionFlags: readFlags }),
-          errorSeenAtBySession: {
-            ...state.errorSeenAtBySession,
-            [sessionId]: state.eventsBySession[sessionId]?.length ?? 0,
-          },
           ...(seenRunId
             ? {
                 errorSeenRunIdBySession: {
@@ -6727,7 +2300,6 @@ export const useAppStore = create<AppState>((setState) => {
           operationId,
         );
         messageId = msg.id;
-        rememberHistoryLiveUsers(sessionId, [msg]);
         return {
           sessions: state.sessions.map((session) =>
             session.sessionId === sessionId
@@ -6776,7 +2348,6 @@ export const useAppStore = create<AppState>((setState) => {
 
         const message = createReservedUserMessage(sessionId, input, users);
         owner = { kind: 'user', id: message.id };
-        rememberHistoryLiveUsers(sessionId, [message]);
         return {
           sessions: state.sessions.map((session) =>
             session.sessionId === sessionId
@@ -6859,6 +2430,31 @@ export const useAppStore = create<AppState>((setState) => {
         set((state) => settleSendOperationsPatch(state, sessionId, inputIds, true) ?? state);
     },
 
+    observeProductContext: (sessionId, activity) => {
+      const context = activity?.context;
+      if (!context) return;
+      set((state) => {
+        const current = state.tokensBySession[sessionId];
+        if (
+          current?.source === 'run' &&
+          current.tokens === context.tokenCount &&
+          current.tokenSource === context.tokenSource
+        )
+          return state;
+        return {
+          tokensBySession: {
+            ...state.tokensBySession,
+            [sessionId]: {
+              tokens: context.tokenCount,
+              source: 'run',
+              tokenSource: context.tokenSource,
+              ...(current?.lastCompaction ? { lastCompaction: current.lastCompaction } : {}),
+            },
+          },
+        };
+      });
+    },
+
     acknowledgePendingSendRun: (sessionId, runId, expectedGeneration) =>
       set((state) => {
         if (!state.pendingSendBySession[sessionId]) return state;
@@ -6913,34 +2509,12 @@ export const useAppStore = create<AppState>((setState) => {
         if (
           !target ||
           target.restoredFromHistory ||
-          target.hiddenHistoryAnchor ||
           (target.runtimeRunId !== undefined && target.runtimeRunId !== runId)
         ) {
           return state;
         }
-        const events = state.eventsBySession[sessionId] ?? [];
-        let turnId: string | undefined;
-        for (const event of events) {
-          if (
-            'turnId' in event &&
-            typeof event.turnId === 'string' &&
-            'runtimeEvent' in event &&
-            event.runtimeEvent?.runId === runId
-          ) {
-            turnId = event.turnId;
-            break;
-          }
-        }
-        if (turnId !== undefined && target.turnId !== undefined && target.turnId !== turnId) {
-          return state;
-        }
         const boundUsers = users.slice();
-        boundUsers[targetIndex] = {
-          ...target,
-          runtimeRunId: runId,
-          ...(turnId !== undefined ? { turnId, turnUserOrdinal: target.turnUserOrdinal ?? 0 } : {}),
-        };
-        rememberHistoryLiveUsers(sessionId, boundUsers);
+        boundUsers[targetIndex] = { ...target, runtimeRunId: runId };
         return {
           userMessagesBySession: { ...state.userMessagesBySession, [sessionId]: boundUsers },
         };
@@ -6965,8 +2539,6 @@ export const useAppStore = create<AppState>((setState) => {
           ...current,
           attachments: nextAttachments,
         };
-        updateTranscriptOwner(sessionId, current, { attachments: nextAttachments });
-        rememberHistoryLiveUsers(sessionId, [nextBucket[messageIndex]!]);
         return {
           userMessagesBySession: {
             ...state.userMessagesBySession,
@@ -7000,12 +2572,6 @@ export const useAppStore = create<AppState>((setState) => {
           return { ...message, attachments: mergeAttachments(message.attachments) };
         });
         if (!changed) return state;
-        const updatedUsers = nextUserBucket.filter(
-          (message) => message.operationId === operationId,
-        );
-        for (const message of updatedUsers)
-          updateTranscriptOwner(sessionId, message, { attachments: message.attachments });
-        if (updatedUsers.length > 0) rememberHistoryLiveUsers(sessionId, updatedUsers);
         return {
           userMessagesBySession: {
             ...state.userMessagesBySession,
@@ -7034,7 +2600,6 @@ export const useAppStore = create<AppState>((setState) => {
                     attachments: original.attachments,
                     admissionError: undefined,
                     status: 'failed' as const,
-                    failureReason: undefined,
                     withdrawn: true as const,
                   }
                 : item,
@@ -7149,9 +2714,6 @@ export const useAppStore = create<AppState>((setState) => {
         const nextUserBucket = userBucket.map((message) => {
           if (message.sourceQueuedLocalId !== localId) return message;
           changed = true;
-          updateTranscriptOwner(sessionId, message, {
-            attachments: mergeAttachments(message.attachments),
-          });
           return {
             ...message,
             attachments: mergeAttachments(message.attachments),
@@ -7199,12 +2761,6 @@ export const useAppStore = create<AppState>((setState) => {
               ? { operationId: resolution.target.operationId }
               : {}),
           };
-          updateTranscriptOwner(sessionId, formal, {
-            content: resolution.target.content,
-            attachments: resolution.target.attachments,
-            sourceQueuedLocalId: localId,
-            operationId: resolution.target.operationId,
-          });
           return {
             queuedUserMessagesBySession: {
               ...state.queuedUserMessagesBySession,
@@ -7260,7 +2816,6 @@ export const useAppStore = create<AppState>((setState) => {
           sourceQueuedLocalId: localId,
         };
         promotedMessageId = promotedMessage.id;
-        rememberHistoryLiveUsers(sessionId, [promotedMessage]);
         return {
           queuedUserMessagesBySession: {
             ...state.queuedUserMessagesBySession,
@@ -7290,7 +2845,6 @@ export const useAppStore = create<AppState>((setState) => {
         // late/cached queued result must never move the admitted user turn back into the queue.
         if (userMessageHasSettledSendAdmission(message)) return state;
 
-        forgetHistoryLiveUsers(sessionId, [message.id]);
         localId = `qu_${sessionId}_${++queuedUserMessageCounter}`;
         const queuedBucket = state.queuedUserMessagesBySession[sessionId] ?? [];
         const queued: QueuedUserMessage = {
@@ -7371,7 +2925,6 @@ export const useAppStore = create<AppState>((setState) => {
         if (!bucket || bucket.length === 0) return state;
         const messageIndex = bucket.findIndex((message) => message.id === messageId);
         if (messageIndex === -1) return state;
-        forgetHistoryLiveUsers(sessionId, [messageId]);
         return {
           userMessagesBySession: {
             ...state.userMessagesBySession,
@@ -7379,520 +2932,6 @@ export const useAppStore = create<AppState>((setState) => {
           },
         };
       }),
-
-    prependSessionHistory: (sessionId, items, fallbackSentAt, options) =>
-      set((state) => {
-        if (!state.sessions.some((s) => s.sessionId === sessionId)) return state;
-        // 在 set callback 内构造 historical buckets,确保读到最新 currentBucket,避免 await 期
-        // user 已经 append 了新消息后被覆盖。
-        //
-        // v0.1.x 全量回放: items 可能是 user / assistant / tool_call 交替序列。
-        //   一个 turn = 一段从 user 到下一个 user 之前的 events; session_complete 在 turn 末尾插。
-        //   composeMessages 按 session_complete 切段配对 user message ↔ events。
-        const histMsgs: UserMessage[] = [];
-        const histEvents: SessionEvent[] = [];
-        const histLocalNotices: LocalNoticeMessage[] = [];
-        const leadingPartialTurnId = authoritativeLeadingHistoryTurnId(items);
-        const historyAnchorTurnId = leadingPartialTurnId ?? stableHistoryAnchorTurnId(items);
-        const historyPrefixAnchorTurnId = `space-history-prefix:${stableHistoryHash(items)}`;
-        // Only an explicitly ambiguous projection may carry proven clone candidates (same logicalId
-        // re-created and archived — verified on disk, session 20260816_132905_g1806cde81c389).
-        // Resolved pages never dedupe: distinct legitimate rows can share a logicalId family.
-        const seenAmbiguousLogicalIds =
-          options?.conversationStatus === 'ambiguous' ? new Set<string>() : null;
-        // Issue 186 review hardening: among ambiguous candidates sharing a logicalId,
-        // prefer the smallest canonicalIndex when both candidates carry one; mixed or
-        // index-less duplicates keep the first-seen copy (keep-first fallback).
-        const skipAmbiguousItemIndex = new Set<number>();
-        if (seenAmbiguousLogicalIds !== null) {
-          const bestByLogicalId = new Map<string, { index: number; canonicalIndex: number }>();
-          items.forEach((item, index) => {
-            if (!('logicalId' in item) || typeof item.logicalId !== 'string') return;
-            if (!('canonicalIndex' in item) || typeof item.canonicalIndex !== 'number') return;
-            const best = bestByLogicalId.get(item.logicalId);
-            if (best === undefined) {
-              bestByLogicalId.set(item.logicalId, { index, canonicalIndex: item.canonicalIndex });
-              return;
-            }
-            if (item.canonicalIndex < best.canonicalIndex) {
-              skipAmbiguousItemIndex.add(best.index);
-              bestByLogicalId.set(item.logicalId, { index, canonicalIndex: item.canonicalIndex });
-            } else {
-              skipAmbiguousItemIndex.add(index);
-            }
-          });
-        }
-        let firstCanonicalHistoricalSentAt: number | undefined;
-        for (const item of items) {
-          if (item.kind === 'local_notice') continue;
-          if (!('sentAt' in item) || !Number.isFinite(item.sentAt)) continue;
-          firstCanonicalHistoricalSentAt = item.sentAt;
-          break;
-        }
-        let lastHistoricalUserSentAt = Number.NEGATIVE_INFINITY;
-        const nextHistoricalUserSentAt = (candidateSentAt?: number): number => {
-          const fallback =
-            typeof fallbackSentAt === 'number' && Number.isFinite(fallbackSentAt)
-              ? fallbackSentAt
-              : Date.now();
-          const base =
-            typeof candidateSentAt === 'number' && Number.isFinite(candidateSentAt)
-              ? candidateSentAt
-              : fallback;
-          const sentAt = Math.max(base, lastHistoricalUserSentAt + 1);
-          lastHistoricalUserSentAt = sentAt;
-          return sentAt;
-        };
-        // 用来跟踪"上一项是否为 user (turn 边界)"-- 在 user 到来前如果有 pending assistant
-        // events 还没 session_complete,先 flush 一个 complete
-        let assistantPendingComplete = false;
-        let openUserWithoutAssistant = false;
-        let leadingHistoryPrefixPending = false;
-        const flushTurnIfNeeded = (): void => {
-          if (assistantPendingComplete) {
-            histEvents.push({ kind: 'session_complete', sessionId });
-            assistantPendingComplete = false;
-            openUserWithoutAssistant = false;
-          }
-        };
-        const flushEmptyTurnIfNeeded = (): void => {
-          if (!assistantPendingComplete && openUserWithoutAssistant) {
-            const lastIndex = histMsgs.length - 1;
-            const last = histMsgs[lastIndex];
-            if (last) {
-              histMsgs[lastIndex] = { ...last, historyNoAssistantSegment: true };
-            }
-            openUserWithoutAssistant = false;
-          }
-        };
-        const markTurnHasEvents = (): void => {
-          assistantPendingComplete = true;
-          openUserWithoutAssistant = false;
-        };
-        // composeMessages 按 userMessages 索引配对 events 段。如果 items 以 assistant
-        // 或 tool_call 开头 (KodaX 偶尔会有 greeting / initiative turn 没有 user prompt),
-        // 这些前置 events 会落到 tail 块,把后续真正 turn 的 (user, events) 配对全推错位。
-        // 解决: 第一条非 user item 触发前如果 histMsgs 还空,先塞一条隐藏的历史锚点
-        // (sentAt 用 fallback),让索引对齐，但不把内部锚点渲染成空白 user 气泡。
-        const ensureLeadingHistoryAnchor = (): void => {
-          let needsAnchor = histMsgs.length === 0;
-          if (leadingHistoryPrefixPending) {
-            flushTurnIfNeeded();
-            leadingHistoryPrefixPending = false;
-            needsAnchor = true;
-          }
-          if (needsAnchor) {
-            const id = `u_${sessionId}_history_anchor_${stableHistoryHash(historyAnchorTurnId)}`;
-            histMsgs.push({
-              id,
-              content: '',
-              // The Session list's fallback can describe this Runtime attachment rather than the
-              // bounded page's first record. Prefer canonical item time so a leading hidden anchor
-              // cannot push every restored user beyond a concurrently submitted live query.
-              sentAt: nextHistoricalUserSentAt(firstCanonicalHistoricalSentAt ?? fallbackSentAt),
-              restoredFromHistory: true,
-              hiddenHistoryAnchor: true,
-              turnId: historyAnchorTurnId,
-              ...(leadingPartialTurnId !== undefined
-                ? { leadingPartialHistory: true as const }
-                : { turnUserOrdinal: 0 }),
-            });
-            openUserWithoutAssistant = true;
-          }
-        };
-        const ensureLeadingHistoryPrefixAnchor = (): void => {
-          if (histMsgs.length > 0) return;
-          const sentAt = Number.MIN_SAFE_INTEGER;
-          lastHistoricalUserSentAt = sentAt;
-          histMsgs.push({
-            id: `u_${sessionId}_history_anchor_${stableHistoryHash(historyPrefixAnchorTurnId)}`,
-            content: '',
-            // A history-scope truncation describes records before every retained row, including an
-            // omitted live query recovered below. Keep its invisible owner first regardless of the
-            // first retained assistant timestamp.
-            sentAt,
-            restoredFromHistory: true,
-            hiddenHistoryAnchor: true,
-            turnId: historyPrefixAnchorTurnId,
-            turnUserOrdinal: 0,
-          });
-          openUserWithoutAssistant = true;
-        };
-        for (const [itemIndex, item] of items.entries()) {
-          const historyOrigin = transcriptHistoryOrigin(item);
-          const itemLogicalId =
-            'logicalId' in item && typeof item.logicalId === 'string' ? item.logicalId : undefined;
-          if (seenAmbiguousLogicalIds !== null) {
-            // The daemon's ambiguous projection serves both the re-created and the archived copy of
-            // a compaction-retained suffix. logicalId is the documented stable clone identity
-            // (space-ipc-schema session.ts); drop proven duplicates instead of rendering the same
-            // logical entry twice. When both candidates carry canonicalIndex the pre-scan above
-            // already picked the smaller one; remaining duplicates keep the first-seen copy.
-            if (skipAmbiguousItemIndex.has(itemIndex)) continue;
-            if (itemLogicalId !== undefined) {
-              if (seenAmbiguousLogicalIds.has(itemLogicalId)) continue;
-              seenAmbiguousLogicalIds.add(itemLogicalId);
-            }
-          }
-          if (item.kind === 'user') {
-            if (assistantPendingComplete) flushTurnIfNeeded();
-            else flushEmptyTurnIfNeeded();
-            leadingHistoryPrefixPending = false;
-            const id = stableHistoryUserMessageId(sessionId, item, histMsgs.length);
-            // History pairing is transcript-order based, while composeMessages still sorts by
-            // sentAt. SDK compaction/re-root and tool-result restores can collapse or backdate
-            // historical timestamps, so normalize only restored user turns to keep sort order
-            // equal to transcript order.
-            histMsgs.push({
-              id,
-              content: item.content,
-              sentAt: nextHistoricalUserSentAt(item.sentAt),
-              restoredFromHistory: true,
-              ...historyOrigin,
-              ...(item.attachments !== undefined ? { attachments: item.attachments } : {}),
-              ...(item.turnId !== undefined ? { turnId: item.turnId } : {}),
-              ...(item.turnUserOrdinal !== undefined
-                ? { turnUserOrdinal: item.turnUserOrdinal }
-                : {}),
-              ...(item.turnId !== undefined && item.turnUserOrdinal === undefined
-                ? { omittedHistoryUserOrdinal: true as const }
-                : {}),
-              ...(item.historyTurnIndex !== undefined
-                ? { historyTurnIndex: item.historyTurnIndex }
-                : {}),
-              ...(item.historyBoundary !== undefined
-                ? { historyBoundary: item.historyBoundary }
-                : {}),
-            });
-            openUserWithoutAssistant = true;
-          } else if (item.kind === 'assistant') {
-            ensureLeadingHistoryAnchor();
-            const assistantSentAt =
-              item.sentAt ?? histMsgs[histMsgs.length - 1]?.sentAt ?? fallbackSentAt;
-            if (item.thinking !== undefined && item.thinking.length > 0) {
-              histEvents.push({
-                ...historyOrigin,
-                kind: 'thinking_delta',
-                sessionId,
-                text: item.thinking,
-                sentAt: assistantSentAt,
-              });
-            }
-            if (item.text.length > 0) {
-              histEvents.push({
-                ...historyOrigin,
-                kind: 'text_delta',
-                sessionId,
-                text: item.text,
-                sentAt: assistantSentAt,
-              });
-            }
-            markTurnHasEvents();
-          } else if (item.kind === 'sidecar_message') {
-            ensureLeadingHistoryAnchor();
-            histEvents.push({
-              ...historyOrigin,
-              kind: 'sidecar_message',
-              sessionId,
-              message: item.message,
-            });
-            markTurnHasEvents();
-          } else if (item.kind === 'lineage_notice') {
-            ensureLeadingHistoryAnchor();
-            histEvents.push({
-              ...historyOrigin,
-              kind: 'lineage_notice',
-              sessionId,
-              noticeKind: item.noticeKind,
-              text: item.text,
-              ...(item.entryId !== undefined ? { displayId: item.entryId } : {}),
-              ...(item.sentAt !== undefined ? { sentAt: item.sentAt } : {}),
-              ...(item.tokensBefore !== undefined ? { tokensBefore: item.tokensBefore } : {}),
-              ...(item.tokensAfter !== undefined ? { tokensAfter: item.tokensAfter } : {}),
-            });
-            if (
-              item.noticeKind === 'compaction' &&
-              item.tokensBefore !== undefined &&
-              item.tokensAfter !== undefined
-            ) {
-              histEvents.push({
-                kind: 'compact_stats',
-                sessionId,
-                tokensBefore: item.tokensBefore,
-                tokensAfter: item.tokensAfter,
-              });
-            }
-            markTurnHasEvents();
-          } else if (item.kind === 'workflow_notice') {
-            ensureLeadingHistoryAnchor();
-            histEvents.push({
-              ...historyOrigin,
-              kind: 'workflow_notice',
-              sessionId,
-              text: item.text,
-            });
-            markTurnHasEvents();
-          } else if (item.kind === 'history_truncation') {
-            const isLeadingHistoryPrefix = item.scope === 'history' && histMsgs.length === 0;
-            if (isLeadingHistoryPrefix) ensureLeadingHistoryPrefixAnchor();
-            else ensureLeadingHistoryAnchor();
-            histEvents.push({
-              kind: 'history_truncation',
-              sessionId,
-              scope: item.scope,
-              omittedItems: item.omittedItems,
-            });
-            markTurnHasEvents();
-            if (isLeadingHistoryPrefix) leadingHistoryPrefixPending = true;
-          } else if (item.kind === 'local_notice') {
-            lastLocalTranscriptSentAt = Math.max(lastLocalTranscriptSentAt, item.sentAt);
-            histLocalNotices.push({
-              id: item.id,
-              content: item.content,
-              sentAt: item.sentAt,
-              ...(item.variant !== undefined ? { variant: item.variant } : {}),
-              ...(item.marker !== undefined ? { marker: item.marker } : {}),
-            });
-          } else {
-            // A bounded page can begin after a history_truncation in the middle of a turn. Keep
-            // the prefix notice on its own invisible owner and attach the leading tool segment to
-            // the authoritative partial-turn anchor so live/canonical folding cannot strand a
-            // duplicate tool above the query that owns it.
-            ensureLeadingHistoryAnchor();
-            histEvents.push({
-              ...historyOrigin,
-              kind: 'tool_start',
-              sessionId,
-              toolId: item.toolId,
-              toolName: item.toolName,
-              ...(item.interrupted ? { interrupted: true } : {}),
-              ...(item.input ? { input: item.input } : {}),
-            });
-            if (item.result !== undefined) {
-              histEvents.push({
-                ...historyOrigin,
-                kind: 'tool_result',
-                sessionId,
-                toolId: item.toolId,
-                toolName: item.toolName,
-                content: item.result,
-              });
-            }
-            markTurnHasEvents();
-          }
-        }
-        // tail: 最后一项是 assistant/tool_call 时补一个 session_complete 让段闭合
-        if (assistantPendingComplete) flushTurnIfNeeded();
-        else flushEmptyTurnIfNeeded();
-        for (const event of histEvents) restoredHistoryEvents.add(event);
-        const replaceLoadedWindow = options?.replaceLoadedWindow === true;
-        let liveBaseline = liveTailBySession.get(sessionId);
-        if (liveBaseline === undefined) {
-          liveBaseline = {
-            userMessages: (state.userMessagesBySession[sessionId] ?? []).filter(
-              (message) => message.restoredFromHistory !== true,
-            ),
-            events: (state.eventsBySession[sessionId] ?? []).filter(
-              (event) => !restoredHistoryEvents.has(event),
-            ),
-          };
-          rememberLiveTranscriptTail(sessionId, liveBaseline);
-        }
-        const includeLiveProjection = options?.includeLiveProjection !== false;
-        const currentLocalNotices = state.localNoticesBySession[sessionId] ?? [];
-        const previousPage = canonicalPageBySession.get(sessionId);
-        if (
-          options?.authoritativeNewest !== true &&
-          previousPage?.sourceRevision !== undefined &&
-          previousPage.sourceRevision !== options?.sourceRevision
-        )
-          liveBaseline.coverage?.clear();
-        const windowSize = Math.max(
-          previousPage?.windowSize ?? 0,
-          histMsgs.length + histEvents.length,
-        );
-        const retainedHistory = replaceLoadedWindow
-          ? boundCanonicalPage(
-              retainLoadedHistoryPrefix(
-                previousPage?.userMessages ?? state.userMessagesBySession[sessionId] ?? [],
-                previousPage?.events ?? state.eventsBySession[sessionId] ?? [],
-                histMsgs,
-                histEvents,
-              ),
-              { userMessages: histMsgs, events: histEvents },
-              windowSize +
-                histMsgs.filter((user) => user.historyNoAssistantSegment === true).length,
-            )
-          : prependCanonicalPage({ userMessages: histMsgs, events: histEvents }, previousPage);
-        if (replaceLoadedWindow) {
-          const floor = histMsgs.find(
-            (message) => message.canonicalIndex !== undefined,
-          )?.canonicalIndex;
-          if (floor !== undefined) releaseCoveredLiveUnits(liveBaseline, floor);
-        }
-        const settledRuntimeRuns = options?.settledRuntimeRuns ?? [];
-        const certifiedCanonicalAuthority =
-          replaceLoadedWindow &&
-          options?.authoritativeNewest === true &&
-          options.conversationStatus === 'resolved' &&
-          options.sourceRevision !== undefined &&
-          settledRuntimeRuns.length > 0
-            ? {
-                sourceRevision: options.sourceRevision,
-                canonicalMessageIds: new Set(
-                  histMsgs
-                    .filter((message) => message.canonicalIndex !== undefined)
-                    .map((message) => message.id),
-                ),
-                settledRuntimeRuns,
-              }
-            : undefined;
-        canonicalPageBySession.set(sessionId, {
-          windowSize,
-          dataChanged: false,
-          ...retainedHistory,
-          userMessages: retainedHistory.userMessages.map((user) => {
-            const known = previousPage?.userMessages.find(
-              (previous) => transcriptUserIdentity(previous, user) === 'match',
-            );
-            return known ? { ...runtimeOwnerMetadata(known), ...user } : user;
-          }),
-          includeLiveProjection,
-          sourceRevision: options?.sourceRevision,
-          revision: options?.revision,
-          cursor: options?.cursor,
-          authority: certifiedCanonicalAuthority,
-        });
-        if (includeLiveProjection)
-          liveBaseline.userMessages = reconcileSnapshotInitialTurnOwners(
-            sessionId,
-            liveBaseline.userMessages,
-            liveBaseline.events,
-            state.liveProjectionBySession[sessionId],
-          );
-        const combinedEvents = retainedHistory.events;
-        const combinedMsgs = retainedHistory.userMessages;
-        let restoredTokenInfo = state.tokensBySession[sessionId];
-        if (restoredTokenInfo === undefined) {
-          const latestCompactStats = [...histEvents]
-            .reverse()
-            .find(
-              (event): event is Extract<SessionEvent, { kind: 'compact_stats' }> =>
-                event.kind === 'compact_stats' && event.contextKind !== 'child',
-            );
-          if (latestCompactStats) {
-            restoredTokenInfo = tokenInfoFromCompaction(latestCompactStats);
-          } else {
-            let total = 0;
-            for (const message of combinedMsgs) total += approxTokensForStats(message.content);
-            for (const event of combinedEvents) {
-              if (event.kind === 'text_delta' || event.kind === 'thinking_delta') {
-                total += approxTokensForStats(event.text);
-              } else if (event.kind === 'tool_result') {
-                total += approxTokensForStats(event.content);
-              }
-            }
-            if (total > 0) restoredTokenInfo = { tokens: total, source: 'estimate' };
-          }
-        }
-        // v0.1.9 fix: 历史 events 已经发生过,director 不应该再"自动展开"那些信号触发的
-        // popout (用户点已有 session 不该弹 worker/diff/plan popout)。 扫一遍 histEvents,
-        // 提前 mark 该 session 已经"促发"过的 SmartPopoutKind,让 director 视为 already
-        // promoted = 不触发。逻辑跟 popout-director/rules.ts decideAutoPromote 同构,
-        // 但避免跨模块循环 import (store 不能 import rules.ts,rules.ts 已 import 不了 store)。
-        const FILE_MUTATION_TOOLS = new Set([
-          'write',
-          'edit',
-          'multi_edit',
-          'str_replace',
-          'insert_after_anchor',
-        ]);
-        const histPromoted = new Set<string>(state.promotedPopoutsBySession[sessionId] ?? []);
-        for (const ev of histEvents) {
-          if (ev.kind === 'tool_start' && FILE_MUTATION_TOOLS.has(ev.toolName))
-            histPromoted.add('diff');
-          else if (ev.kind === 'todo_update' && ev.items.length > 0) histPromoted.add('plan');
-          else if (ev.kind === 'managed_task_status' && ev.status.activeWorkerId)
-            histPromoted.add('tasks');
-        }
-        return {
-          userMessagesBySession: {
-            ...state.userMessagesBySession,
-            // 历史前置——若 race 期 user 已 append 了 Q3,结果是 [hist..., Q3]
-            [sessionId]: combinedMsgs,
-          },
-          eventsBySession: {
-            ...state.eventsBySession,
-            [sessionId]: combinedEvents,
-          },
-          localNoticesBySession: {
-            ...state.localNoticesBySession,
-            [sessionId]: mergeLocalNotices([histLocalNotices, currentLocalNotices]),
-          },
-          transientArtifactsBySession: {
-            ...state.transientArtifactsBySession,
-            [sessionId]: collectTransientArtifactsFromEvents(combinedEvents),
-          },
-          ...(restoredTokenInfo
-            ? {
-                tokensBySession: {
-                  ...state.tokensBySession,
-                  [sessionId]: restoredTokenInfo,
-                },
-              }
-            : {}),
-          promotedPopoutsBySession: {
-            ...state.promotedPopoutsBySession,
-            [sessionId]: histPromoted,
-          },
-        };
-      }),
-
-    evictRestoredSessionHistory: (sessionId) => {
-      const liveBaseline = liveTailBySession.get(sessionId);
-      if (liveBaseline !== undefined) {
-        // A closed live owner that already folded into canonical history is only a cache shadow.
-        // Restoring it while dropping its durable proof would let it reappear at the tail later.
-        releaseCoveredLiveUnits(liveBaseline);
-      }
-      canonicalPageBySession.delete(sessionId);
-      projectedViewBySession.delete(sessionId);
-      set((state) => {
-        const currentUsers = state.userMessagesBySession[sessionId];
-        const currentEvents = state.eventsBySession[sessionId];
-        if (
-          currentUsers === undefined &&
-          currentEvents === undefined &&
-          liveBaseline === undefined
-        ) {
-          return state;
-        }
-        const liveUsers = (
-          liveBaseline?.userMessages ??
-          (currentUsers ?? []).filter((message) => message.restoredFromHistory !== true)
-        ).map(liveBaselineUser);
-        const liveEvents =
-          liveBaseline?.events ??
-          (currentEvents ?? []).filter((event) => !restoredHistoryEvents.has(event));
-        return {
-          userMessagesBySession: {
-            ...state.userMessagesBySession,
-            [sessionId]: liveUsers,
-          },
-          eventsBySession: {
-            ...state.eventsBySession,
-            [sessionId]: liveEvents,
-          },
-          transientArtifactsBySession: {
-            ...state.transientArtifactsBySession,
-            [sessionId]: collectTransientArtifactsFromEvents(liveEvents),
-          },
-        };
-      });
-    },
-
-    setQueueState: (snapshot, totalSize) =>
-      set({ queueSnapshot: snapshot, queueTotalSize: totalSize }),
 
     requestPopout: (kind) => set({ requestedPopout: kind }),
 
@@ -7906,28 +2945,7 @@ export const useAppStore = create<AppState>((setState) => {
       }),
 
     dismissNotification: (id) =>
-      set((state) => {
-        const notifications = state.notifications.filter((n) => n.id !== id);
-        // #9 fix: dismiss 一条 todo-drift 提示时记下"轮次基线" + 当时的 pending 数——见
-        // AppState.todoDriftDismissedAtBySession 注释。appendEvent 的 todo_drift_warning
-        // 分支据此判断"同一轮未恶化"的重复事件要不要压下。
-        if (!id.startsWith('todo-drift:')) return { notifications };
-        const sessionId = id.slice('todo-drift:'.length);
-        const pendingCount = (state.todoListBySession[sessionId] ?? []).filter(
-          (item) => item.status === 'pending',
-        ).length;
-        return {
-          notifications,
-          todoDriftDismissedAtBySession: {
-            ...state.todoDriftDismissedAtBySession,
-            [sessionId]: state.userMessagesBySession[sessionId]?.length ?? 0,
-          },
-          todoDriftDismissedPendingCountBySession: {
-            ...state.todoDriftDismissedPendingCountBySession,
-            [sessionId]: pendingCount,
-          },
-        };
-      }),
+      set((state) => ({ notifications: state.notifications.filter((n) => n.id !== id) })),
 
     // F060 Workflow Harness：push workflow.event → 覆盖式 upsert（每事件带全量 snapshot）。
     upsertWorkflowRun: (payload) =>
@@ -8043,742 +3061,6 @@ export const useAppStore = create<AppState>((setState) => {
         return { workflowActivityByRun: next };
       }),
 
-    appendEvent: (event) =>
-      set((state) => {
-        // 切项目 / 删除 session 后，旧 session 的迟到事件仍会通过同一 push channel 到达。
-        // 如果 renderer 没有这条 session 的记录就 drop——否则会累积无人引用的 bucket。
-        // main 端事件是权威；renderer 只缓存自己 UI 里能见到的部分。
-        if (
-          !state.sessions.some((s) => s.sessionId === event.sessionId) &&
-          state.currentSessionId !== event.sessionId
-        ) {
-          return state;
-        }
-        const currentUsers = state.userMessagesBySession[event.sessionId] ?? [];
-        if (
-          (event.kind === 'mid_turn_user_prompt' || event.kind === 'queued_user_prompt_started') &&
-          event.queueId !== undefined
-        ) {
-          const deliveryQueueMode =
-            event.kind === 'mid_turn_user_prompt' ? 'interrupt' : event.queueMode;
-          if (
-            currentUsers.some(
-              (message) =>
-                message.deliveryQueueId === event.queueId &&
-                message.deliveryQueueMode === deliveryQueueMode,
-            )
-          ) {
-            // Reconnect/replay may redeliver an already-consumed Runtime input. Drop the entire
-            // boundary event: suppressing only the user bubble would still shift every later event
-            // segment to the next visible prompt.
-            return state;
-          }
-        }
-        const bucket = state.eventsBySession[event.sessionId] ?? [];
-        const liveTail = liveTailBySession.get(event.sessionId);
-        if (liveTail && isRetiredTranscriptEvent(liveTail.retirement, event)) return state;
-        if (runtimeJournalEventWasApplied(liveTail?.events ?? bucket, event)) {
-          return state;
-        }
-        if (snapshotCoversRuntimeDraftEvent(state, event)) return state;
-        if (isCompactionNotice(event)) {
-          rememberHistoryLiveEvent(event.sessionId, stampLiveStreamEvent(event));
-          const provisionalIndex =
-            event.provisionalId === undefined
-              ? -1
-              : bucket.findIndex(
-                  (existing) =>
-                    isCompactionNotice(existing) && existing.provisionalId === event.provisionalId,
-                );
-          const exactIndex =
-            event.entryId === undefined
-              ? -1
-              : bucket.findIndex(
-                  (existing) => isCompactionNotice(existing) && existing.entryId === event.entryId,
-                );
-          if (provisionalIndex >= 0) {
-            const existing = bucket[provisionalIndex]!;
-            if (!isCompactionNotice(existing) || event.entryId === undefined) return state;
-            if (existing.entryId === undefined) {
-              const storedEvent = stampLiveStreamEvent(event);
-              if (exactIndex >= 0 && exactIndex !== provisionalIndex) {
-                // History restored the durable row before this provisional resolved. Now that the
-                // Runtime supplies the same physical entryId, retain the canonical history slot and
-                // its already-rendered identity, then remove only the proven placeholder.
-                const canonical = bucket[exactIndex]!;
-                const reconciledEvent = isCompactionNotice(canonical)
-                  ? {
-                      ...canonical,
-                      ...storedEvent,
-                      displayId:
-                        canonical.displayId ??
-                        canonical.entryId ??
-                        event.displayId ??
-                        event.provisionalId ??
-                        event.entryId,
-                    }
-                  : storedEvent;
-                const reconciled = bucket.flatMap((candidate, index) => {
-                  if (index === provisionalIndex) return [];
-                  return [index === exactIndex ? reconciledEvent : candidate];
-                });
-                return {
-                  eventsBySession: {
-                    ...state.eventsBySession,
-                    [event.sessionId]: reconciled,
-                  },
-                  lastEvent: reconciledEvent,
-                };
-              }
-              // Durable provenance arrived after the immediate placeholder. Upgrade the exact same
-              // array slot so later text/tool/end events can never be overtaken or reparented.
-              const upgraded = bucket.slice();
-              upgraded[provisionalIndex] = storedEvent;
-              return {
-                eventsBySession: {
-                  ...state.eventsBySession,
-                  [event.sessionId]: upgraded,
-                },
-                lastEvent: storedEvent,
-              };
-            }
-            // Conflicting exact rows for one provisional identity are corrupt/ambiguous. Fall
-            // through and preserve the new fact instead of deleting or overwriting either row.
-          }
-          if (exactIndex >= 0) {
-            // Physical entry identity is authoritative. This check deliberately happens after
-            // provisional reconciliation so history-first delivery can retire its proven live
-            // placeholder instead of leaving a duplicate behind.
-            return state;
-          }
-        }
-        // A failure may happen before Runtime admission, so there is no authoritative session_start
-        // and no Runtime turnId to bind the optimistic root query. Give only that live failure a
-        // renderer-local owner identity. Without it, a restored session_complete immediately before
-        // the failure looks like a legacy duplicate-terminal chain and every later response shifts
-        // one user bubble to the left.
-        const latestLocalTerminalTurnId =
-          (event.kind === 'session_error' || event.kind === 'session_complete') &&
-          event.turnId === undefined
-            ? localTerminalTurnIdForLatestLiveUser(currentUsers)
-            : undefined;
-        const previousEvent = bucket.at(-1);
-        const localTerminalTurnId =
-          event.kind === 'session_error'
-            ? latestLocalTerminalTurnId
-            : event.kind === 'session_complete' &&
-                previousEvent?.kind === 'session_error' &&
-                previousEvent.turnId !== undefined &&
-                previousEvent.turnId === latestLocalTerminalTurnId
-              ? latestLocalTerminalTurnId
-              : undefined;
-        const eventWithLocalOwner =
-          localTerminalTurnId === undefined ? event : { ...event, turnId: localTerminalTurnId };
-        const storedEvent = stampLiveStreamEvent(eventWithLocalOwner);
-        if (isCancelledSessionError(event)) {
-          // Deduplicate the optimistic BottomBar cancellation and the later main-process receipt.
-          // Renderer-local owners make consecutive pre-admission cancellations distinguishable even
-          // when neither has a session_start. Fall back to positional dedupe only when both legacy
-          // events genuinely lack identity, and never cross a session_start boundary.
-          const storedTerminalTurnId = 'turnId' in storedEvent ? storedEvent.turnId : undefined;
-          for (let i = bucket.length - 1; i >= 0; i--) {
-            const previous = bucket[i];
-            if (!previous) continue;
-            if (previous.kind === 'session_start') break;
-            if (previous.kind === 'session_error' && isCancelledSessionError(previous)) {
-              if (storedTerminalTurnId !== undefined || previous.turnId !== undefined) {
-                if (
-                  storedTerminalTurnId !== undefined &&
-                  storedTerminalTurnId === previous.turnId
-                ) {
-                  return state;
-                }
-                continue;
-              }
-              return state;
-            }
-          }
-        }
-        rememberHistoryLiveEvent(
-          event.sessionId,
-          storedEvent,
-          state.runtimeSnapshotCursorBySession[event.sessionId],
-        );
-        const appendedEvents = appendSessionEvent(
-          bucket,
-          storedEvent,
-          state.runtimeSnapshotCursorBySession[event.sessionId],
-        );
-        const lifecycleTurnId =
-          'turnId' in storedEvent && typeof storedEvent.turnId === 'string'
-            ? storedEvent.turnId
-            : undefined;
-        const runtimeRunId =
-          'runtimeEvent' in storedEvent ? storedEvent.runtimeEvent?.runId : undefined;
-        const originlessStartCanRepair =
-          event.kind === 'session_start' &&
-          (!('runtimeEvent' in storedEvent) || storedEvent.runtimeEvent === undefined);
-        // Runtime-origin lifecycle events may only claim an owner already bound by the send ACK.
-        // Their position in the live stream is not causal proof: an observation gap can replay an
-        // older Run after a newer anonymous query. Legacy originless starts retain positional repair.
-        const unscopedTurnBinding =
-          event.kind === 'session_start'
-            ? originlessStartCanRepair
-              ? 'latest'
-              : 'none'
-            : event.kind === 'session_complete' || event.kind === 'session_error'
-              ? 'unique'
-              : 'none';
-        const initialTurnUsers =
-          event.kind === 'session_start' && lifecycleTurnId !== undefined
-            ? openExactRestoredInitialTurn(currentUsers, lifecycleTurnId, runtimeRunId)
-            : currentUsers;
-        if (initialTurnUsers !== currentUsers && lifecycleTurnId !== undefined) {
-          const openedOwner = initialTurnUsers.find(
-            (message) =>
-              message.restoredFromHistory === true &&
-              message.turnId === lifecycleTurnId &&
-              message.turnUserOrdinal === 0 &&
-              message.historyNoAssistantSegment !== true,
-          );
-          if (openedOwner) rememberOpenedHistoryLiveOwner(event.sessionId, openedOwner);
-        }
-        const lifecycleBoundUsers =
-          lifecycleTurnId !== undefined && !isPromptSegmentBoundary(storedEvent)
-            ? bindInitialLiveUserTurnIdentity(
-                initialTurnUsers,
-                lifecycleTurnId,
-                runtimeRunId,
-                unscopedTurnBinding,
-                appendedEvents,
-              )
-            : initialTurnUsers;
-        const lifecycleIdentityChanged = lifecycleBoundUsers !== currentUsers;
-        const next: Partial<AppState> = {
-          eventsBySession: {
-            ...state.eventsBySession,
-            [event.sessionId]: appendedEvents,
-          },
-          ...(lifecycleIdentityChanged
-            ? {
-                userMessagesBySession: {
-                  ...state.userMessagesBySession,
-                  [event.sessionId]: lifecycleBoundUsers,
-                },
-              }
-            : {}),
-          lastEvent: storedEvent,
-        };
-        const rootContextEvent =
-          !('contextKind' in event) ||
-          event.contextKind === undefined ||
-          event.contextKind === 'root';
-        const startsCompaction = event.kind === 'compact_start' && rootContextEvent;
-        const endsCompaction =
-          (event.kind === 'compact_end' && rootContextEvent) ||
-          event.kind === 'session_complete' ||
-          event.kind === 'session_error';
-        if (startsCompaction && state.compactingBySession[event.sessionId] !== true) {
-          next.compactingBySession = {
-            ...state.compactingBySession,
-            [event.sessionId]: true,
-          };
-        } else if (endsCompaction && state.compactingBySession[event.sessionId] === true) {
-          const { [event.sessionId]: _drop, ...restCompacting } = state.compactingBySession;
-          next.compactingBySession = restCompacting;
-        }
-        // 只在"运行真正开始/结束"的生命周期事件到达时才清 pendingSend，把 spinner 交给 event-driven 状态。
-        // ⚠️ 不能"任一事件到达就清"：repo-intelligence（repointel_trace）/ managed_task_status 等**非生命周期**
-        // 事件可能先于 session_start 到达；若此时就清了 pendingSend，而 snapshotFromEvents 又只把
-        // session_start / queued_user_prompt_started / mid_turn_user_prompt 当 streaming，spinner 会在
-        // session_start 到达前整段消失
-        // ——用户看到 query 气泡却没有任何"正在做什么"指示（新会话首个 query 期间 repo 分析最久，尤其明显）。
-        // 这里的生命周期 kind 必须与 ActivitySpinner.snapshotFromEvents 认的那组保持一致。
-        const clearsPendingSend =
-          event.kind === 'session_start' ||
-          event.kind === 'queued_user_prompt_started' ||
-          event.kind === 'mid_turn_user_prompt' ||
-          event.kind === 'session_complete' ||
-          event.kind === 'session_error';
-        if (
-          clearsPendingSend &&
-          state.pendingSendBySession[event.sessionId] &&
-          eventClearsPendingSend(event, state.pendingSendRuntimeBaselineBySession[event.sessionId])
-        ) {
-          const { [event.sessionId]: _drop, ...restPending } = state.pendingSendBySession;
-          const { [event.sessionId]: _dropBaseline, ...restBaselines } =
-            state.pendingSendRuntimeBaselineBySession;
-          next.pendingSendBySession = restPending;
-          next.pendingSendRuntimeBaselineBySession = restBaselines;
-        }
-        if (event.kind === 'mid_turn_user_prompt') {
-          const currentPromptUsers =
-            next.userMessagesBySession?.[event.sessionId] ??
-            state.userMessagesBySession[event.sessionId] ??
-            [];
-          const userMessages = alignSegmentOwnersBeforePrompt(
-            event.sessionId,
-            currentPromptUsers,
-            appendedEvents,
-            appendedEvents.length - 1,
-          );
-          const identity =
-            event.turnId !== undefined
-              ? {
-                  turnId: event.turnId,
-                  turnUserOrdinal:
-                    event.turnUserOrdinal ?? resolveLiveUserOrdinal(userMessages, event.turnId),
-                }
-              : undefined;
-          const promotionState =
-            userMessages === state.userMessagesBySession[event.sessionId]
-              ? state
-              : ({
-                  ...state,
-                  userMessagesBySession: {
-                    ...state.userMessagesBySession,
-                    [event.sessionId]: userMessages,
-                  },
-                } as AppState);
-          Object.assign(
-            next,
-            promoteQueuedUserMessageForPrompt(
-              promotionState,
-              event.sessionId,
-              'interrupt',
-              event.content,
-              event.queueId,
-              identity,
-              event.entryId,
-              event.turnUserOrdinal === undefined,
-            ),
-          );
-        } else if (event.kind === 'queued_user_prompt_started') {
-          const currentPromptUsers =
-            next.userMessagesBySession?.[event.sessionId] ??
-            state.userMessagesBySession[event.sessionId] ??
-            [];
-          const userMessages = alignSegmentOwnersBeforePrompt(
-            event.sessionId,
-            currentPromptUsers,
-            appendedEvents,
-            appendedEvents.length - 1,
-          );
-          const identity =
-            event.turnId !== undefined
-              ? {
-                  turnId: event.turnId,
-                  turnUserOrdinal:
-                    event.turnUserOrdinal ?? resolveLiveUserOrdinal(userMessages, event.turnId),
-                }
-              : undefined;
-          const promotionState =
-            userMessages === state.userMessagesBySession[event.sessionId]
-              ? state
-              : ({
-                  ...state,
-                  userMessagesBySession: {
-                    ...state.userMessagesBySession,
-                    [event.sessionId]: userMessages,
-                  },
-                } as AppState);
-          Object.assign(
-            next,
-            promoteQueuedUserMessageForPrompt(
-              promotionState,
-              event.sessionId,
-              event.queueMode,
-              event.content,
-              event.queueId,
-              identity,
-              undefined,
-              event.turnUserOrdinal === undefined,
-            ),
-          );
-        } else if (event.kind === 'queued_user_prompt_failed') {
-          Object.assign(next, failQueuedUserMessageForPrompt(state, event));
-        } else if (isCancelledSessionError(event)) {
-          const queued = state.queuedUserMessagesBySession[event.sessionId];
-          if (queued && queued.length > 0) {
-            const retained = queued.filter((entry) => entry.status === 'failed');
-            next.queuedUserMessagesBySession = {
-              ...state.queuedUserMessagesBySession,
-              [event.sessionId]: retained,
-            };
-          }
-        }
-        if (
-          lifecycleIdentityChanged ||
-          event.kind === 'session_start' ||
-          event.kind === 'mid_turn_user_prompt' ||
-          event.kind === 'queued_user_prompt_started' ||
-          event.kind === 'session_complete' ||
-          event.kind === 'session_error'
-        ) {
-          const candidateUsers =
-            next.userMessagesBySession?.[event.sessionId] ??
-            state.userMessagesBySession[event.sessionId] ??
-            [];
-          rememberHistoryLiveUsers(event.sessionId, candidateUsers);
-        }
-        // F008: 同步抽取 work_budget / harness_profile 到 derived maps
-        // —— 视图不必每次 scan 整条 bucket
-        if (event.kind === 'iteration_end') {
-          if (event.contextKind !== 'child') {
-            // Context window belongs to the root Agent only. Child context sizes must never
-            // overwrite the gauge, even though their Provider usage contributes to session cost.
-            const current = state.tokensBySession[event.sessionId];
-            if (acceptsRootContextUpdate(current, event.contextId, event.contextRevision)) {
-              next.tokensBySession = {
-                ...state.tokensBySession,
-                [event.sessionId]: {
-                  tokens: event.tokenCount,
-                  source: 'iteration_end',
-                  ...(event.tokenSource !== undefined ? { tokenSource: event.tokenSource } : {}),
-                  ...(event.contextId ? { observedOrder: nextRootContextReadingOrder() } : {}),
-                  ...(event.contextId ? { contextId: event.contextId } : {}),
-                  ...(event.contextRevision !== undefined
-                    ? { contextRevision: event.contextRevision }
-                    : {}),
-                  ...(current?.lastCompaction ? { lastCompaction: current.lastCompaction } : {}),
-                },
-              };
-            }
-          }
-
-          // KodaX 0.7.77 diagnostics are emitted before iteration_end and cover physical calls
-          // that have no iteration summary (child/retry/fallback/repair/compaction helpers).
-          // Keep iteration_end only as the compatibility source until diagnostics activate.
-          const currentUsage = state.sessionTokenUsageBySession[event.sessionId];
-          if (event.usage && currentUsage?.accountingSource !== 'provider_diagnostic') {
-            const accumulated = accumulateSessionTokenUsage(
-              currentUsage,
-              event.usage,
-              event.contextKind === 'child',
-              { source: 'iteration' },
-            );
-            if (accumulated) {
-              const usageBySession = {
-                ...state.sessionTokenUsageBySession,
-                [event.sessionId]: accumulated,
-              };
-              next.sessionTokenUsageBySession = usageBySession;
-              persistSessionTokenUsage(usageBySession);
-            }
-          }
-        } else if (event.kind === 'context_budget_snapshot' && event.contextKind !== 'child') {
-          next.contextBudgetBySession = {
-            ...state.contextBudgetBySession,
-            [event.sessionId]: {
-              ...event,
-              ...(event.contextId ? { observedOrder: nextRootContextReadingOrder() } : {}),
-            },
-          };
-        } else if (event.kind === 'provider_cache_diagnostic') {
-          const accumulated = accumulateSessionTokenUsage(
-            state.sessionTokenUsageBySession[event.sessionId],
-            event,
-            event.contextKind === 'child',
-            {
-              source: 'provider_diagnostic',
-              requestId: event.requestId,
-              countWhenUsageMissing: true,
-            },
-          );
-          if (accumulated !== state.sessionTokenUsageBySession[event.sessionId]) {
-            const usageBySession = {
-              ...state.sessionTokenUsageBySession,
-              [event.sessionId]: accumulated,
-            };
-            next.sessionTokenUsageBySession = usageBySession;
-            persistSessionTokenUsage(usageBySession);
-          }
-          if (event.contextKind !== 'child') {
-            next.providerCacheDiagnosticBySession = {
-              ...state.providerCacheDiagnosticBySession,
-              [event.sessionId]: event,
-            };
-          }
-        } else if (event.kind === 'compact_stats' && event.contextKind !== 'child') {
-          // Compaction changes the active model context without deleting visible scrollback.
-          // Keep the authoritative post-compaction value separate from transcript history.
-          const current = state.tokensBySession[event.sessionId];
-          const contextRevision = event.afterRevision ?? event.contextRevision;
-          // A revision-less compact_stats event is only safe to apply over a
-          // revisioned reading when it explicitly confirms both commitment and
-          // ownership of the current root context. Legacy events that omit
-          // either signal may be stale and must not roll the gauge backwards.
-          const compatibleCommittedCompaction =
-            event.committed === true &&
-            contextRevision === undefined &&
-            current?.contextRevision !== undefined &&
-            event.contextId !== undefined &&
-            current.contextId !== undefined &&
-            current.contextId === event.contextId;
-          if (
-            compatibleCommittedCompaction ||
-            acceptsRootContextUpdate(current, event.contextId, contextRevision)
-          ) {
-            next.tokensBySession = {
-              ...state.tokensBySession,
-              [event.sessionId]: {
-                ...tokenInfoFromCompaction(event),
-                ...(compatibleCommittedCompaction && current?.contextId
-                  ? { contextId: current.contextId }
-                  : {}),
-                ...(compatibleCommittedCompaction && current?.contextRevision !== undefined
-                  ? { contextRevision: current.contextRevision }
-                  : {}),
-              },
-            };
-            if (event.committed !== false && state.contextBudgetBySession[event.sessionId]) {
-              const { [event.sessionId]: _staleBudget, ...remainingBudgets } =
-                state.contextBudgetBySession;
-              next.contextBudgetBySession = remainingBudgets;
-            }
-          }
-        } else if (event.kind === 'session_complete') {
-          if (!isSessionVisiblyOpen(state, event.sessionId)) {
-            const unreadFlags = setSessionFlagValue(
-              next.sessionFlags ?? state.sessionFlags,
-              event.sessionId,
-              'unread',
-              true,
-            );
-            if (unreadFlags !== state.sessionFlags) next.sessionFlags = unreadFlags;
-          }
-          // History restore 的 terminal — 若到此还没有 iteration_end 写入 tokensBySession，
-          // 从已有 buffer 累加一次给 dashboard 用。只算一次（已有真实 tokens 时不覆盖）。
-          const existing = state.tokensBySession[event.sessionId];
-          const terminalUsers =
-            next.userMessagesBySession?.[event.sessionId] ??
-            state.userMessagesBySession[event.sessionId] ??
-            [];
-          const terminalEvents = next.eventsBySession?.[event.sessionId] ?? appendedEvents;
-          const foldedHistoryBoundary = terminalEvents !== appendedEvents;
-          if (existing === undefined || (foldedHistoryBoundary && existing.source === 'estimate')) {
-            // Count the reconciled buffers. In the history-first race the pre-terminal state
-            // temporarily contains both copies; counting `state`/`bucket` would double the
-            // estimate even though this terminal atomically folds the duplicate boundary.
-            let total = 0;
-            for (const um of terminalUsers) total += approxTokensForStats(um.content);
-            for (const ev of terminalEvents) {
-              if (ev.kind === 'text_delta' || ev.kind === 'thinking_delta') {
-                total += approxTokensForStats(ev.text);
-              } else if (ev.kind === 'tool_result') {
-                total += approxTokensForStats(ev.content);
-              }
-            }
-            if (total > 0) {
-              next.tokensBySession = {
-                ...state.tokensBySession,
-                [event.sessionId]: { tokens: total, source: 'estimate' },
-              };
-            }
-          }
-          // #4 fix: run 结束时清掉 managed_task_status 快照——否则 AMA strip / BackgroundTaskBar /
-          // Workers popout 会一直把这个已完成的 run 当作 still-active 展示(快照从来没被清过,
-          // 一直停在最后一次收到的 status)。AmaWorkStrip / WorkersSection / TasksPanel 在
-          // snapshot 为 undefined 时已经渲染空闲态,直接删掉这个 key 即可。
-          if (state.managedTaskStatusBySession[event.sessionId] !== undefined) {
-            const { [event.sessionId]: _droppedMtsComplete, ...restMtsComplete } =
-              state.managedTaskStatusBySession;
-            next.managedTaskStatusBySession = restMtsComplete;
-          }
-        } else if (event.kind === 'session_error') {
-          if (!isCancelledSessionError(event) && !isSessionVisiblyOpen(state, event.sessionId)) {
-            const unreadFlags = setSessionFlagValue(
-              next.sessionFlags ?? state.sessionFlags,
-              event.sessionId,
-              'unread',
-              true,
-            );
-            if (unreadFlags !== state.sessionFlags) next.sessionFlags = unreadFlags;
-          }
-          // #4 fix: 同 session_complete——出错终止时也清掉 managed_task_status 快照,不让已经
-          // 结束(哪怕是异常结束)的 run 一直显示成活跃状态。
-          if (state.managedTaskStatusBySession[event.sessionId] !== undefined) {
-            const { [event.sessionId]: _droppedMtsError, ...restMtsError } =
-              state.managedTaskStatusBySession;
-            next.managedTaskStatusBySession = restMtsError;
-          }
-        } else if (event.kind === 'work_budget') {
-          next.workBudgetBySession = {
-            ...state.workBudgetBySession,
-            [event.sessionId]: { used: event.used, cap: event.cap },
-          };
-        } else if (event.kind === 'harness_profile') {
-          next.harnessProfileBySession = {
-            ...state.harnessProfileBySession,
-            [event.sessionId]: { profile: event.profile, round: event.round },
-          };
-        } else if (event.kind === 'todo_update') {
-          // alpha.1: 全量替换；空列表表示 cleared
-          next.todoListBySession = {
-            ...state.todoListBySession,
-            [event.sessionId]: event.items,
-          };
-        } else if (event.kind === 'managed_task_status') {
-          // alpha.1: 直接覆盖最新值。同时派生 legacy work_budget / harness_profile
-          // 以便老 TasksPanel/Tabs 仍能渲染。
-          //
-          // #4 fix: SDK 有时会在收尾时先推一条 phase==='completed' 的 managed_task_status
-          // 快照,再推 session_complete/session_error。若原样存下这条"completed"快照,
-          // 两条事件之间会有一帧 UI 显示"看起来还在跑但 phase=completed"的过渡怪状态。
-          // 这里直接不存 completed 快照(等同于清空),让下游的空闲态立即生效,不必等
-          // session_complete 分支来清。
-          if (event.status.phase === 'completed') {
-            if (state.managedTaskStatusBySession[event.sessionId] !== undefined) {
-              const { [event.sessionId]: _droppedMtsPhase, ...restMtsPhase } =
-                state.managedTaskStatusBySession;
-              next.managedTaskStatusBySession = restMtsPhase;
-            }
-          } else {
-            const previousStatus = state.managedTaskStatusBySession[event.sessionId];
-            next.managedTaskStatusBySession = {
-              ...state.managedTaskStatusBySession,
-              [event.sessionId]: mergeManagedTaskStatus(previousStatus, event.status),
-            };
-          }
-          const ws = event.status;
-          if (ws.budgetUsage !== undefined && ws.globalWorkBudget !== undefined) {
-            next.workBudgetBySession = {
-              ...state.workBudgetBySession,
-              [event.sessionId]: { used: ws.budgetUsage, cap: ws.globalWorkBudget },
-            };
-          }
-          // KodaX harnessProfile 是字符串（KodaXHarnessProfile）；老 enum 限 H0/H1/H2。
-          // 已知映射：'H0_DIRECT' / 'H1_EXECUTE_EVAL' / 'H2_PLAN_EXECUTE_EVAL' 字面量直接通过；
-          // 其他 KodaX 自定义 profile 留 undefined（保留旧值，避免抖动）。
-          const profile = ws.harnessProfile;
-          if (
-            profile === 'H0_DIRECT' ||
-            profile === 'H1_EXECUTE_EVAL' ||
-            profile === 'H2_PLAN_EXECUTE_EVAL'
-          ) {
-            next.harnessProfileBySession = {
-              ...state.harnessProfileBySession,
-              [event.sessionId]: { profile, round: ws.currentRound },
-            };
-          }
-        } else if (event.kind === 'todo_drift_warning') {
-          const driftNoticeId = `todo-drift:${event.sessionId}`;
-          const legacyDriftNoticePrefix = `${driftNoticeId}:`;
-          const notificationsWithoutLegacyDrift = (
-            next.notifications ?? state.notifications
-          ).filter((notice) => !notice.id.startsWith(legacyDriftNoticePrefix));
-          // #9 fix: 用户关掉这条提示后，SDK 同一轮里常因为同样的"todo 没标 in-progress"状态
-          // 反复再推 todo_drift_warning（每次工具调用都可能触发一次）——之前的实现里 dismiss
-          // 只是从 notifications 数组删掉，下一条同 id 事件一来 pushNotificationLocal 找不到
-          // 旧 id 就当"新通知"塞回去，等于用户点了关闭却立刻弹回来。这里按"同一轮 + 没有明显
-          // 恶化"压下重复事件；开始新一轮（用户发了新消息）或 pendingCount 涨了则照常弹出，
-          // 并清掉过期的 dismiss 标记（下次再关闭会用新的基线重新武装抑制）。
-          const dismissedTurn = state.todoDriftDismissedAtBySession[event.sessionId];
-          const dismissedPendingCount =
-            state.todoDriftDismissedPendingCountBySession[event.sessionId];
-          const currentTurn =
-            (next.userMessagesBySession ?? state.userMessagesBySession)[event.sessionId]?.length ??
-            0;
-          const sameTurn = dismissedTurn !== undefined && currentTurn <= dismissedTurn;
-          const notEscalated =
-            dismissedPendingCount !== undefined &&
-            event.warning.pendingCount <= dismissedPendingCount;
-          if (sameTurn && notEscalated) {
-            next.notifications = notificationsWithoutLegacyDrift;
-          } else {
-            const subject = event.warning.firstPendingTodoSubject
-              ? translateMessage('notification.todoDriftSubject', {
-                  subject: event.warning.firstPendingTodoSubject.slice(0, 120),
-                })
-              : '';
-            next.notifications = pushNotificationLocal(notificationsWithoutLegacyDrift, {
-              id: driftNoticeId,
-              severity: 'info',
-              text: translateMessage('notification.todoDrift', {
-                tool: event.warning.toolName,
-                pending: event.warning.pendingCount,
-                subject,
-              }),
-              sessionId: event.sessionId,
-              createdAt: Date.now(),
-              dismissOnOutsideInteraction: true,
-            });
-            if (dismissedTurn !== undefined || dismissedPendingCount !== undefined) {
-              const { [event.sessionId]: _droppedDriftTurn, ...restDriftTurn } =
-                state.todoDriftDismissedAtBySession;
-              const { [event.sessionId]: _droppedDriftPending, ...restDriftPending } =
-                state.todoDriftDismissedPendingCountBySession;
-              next.todoDriftDismissedAtBySession = restDriftTurn;
-              next.todoDriftDismissedPendingCountBySession = restDriftPending;
-            }
-          }
-        } else if (event.kind === 'tool_start') {
-          // F009：记 toolId → path 暂存；等 tool_result 来配对决定要不要 jump 到 diff
-          // input.path 由 mock-session / real adapter 在 tool_start 时附上
-          if (
-            (event.toolName === 'write' || event.toolName === 'edit') &&
-            event.input &&
-            typeof event.input.path === 'string'
-          ) {
-            next.pendingToolPaths = {
-              ...state.pendingToolPaths,
-              [event.toolId]: event.input.path,
-            };
-          }
-        } else if (event.kind === 'tool_result') {
-          // F009：write/edit 完成 + tool_start 暂存了 path → 触发 FilePanel 跳 diff
-          const pendingPath = state.pendingToolPaths[event.toolId];
-          if (pendingPath && (event.toolName === 'write' || event.toolName === 'edit')) {
-            next.lastDiffPath = pendingPath;
-            // 同时清掉 pending（防止内存累积）
-            const { [event.toolId]: _drop, ...restPending } = state.pendingToolPaths;
-            next.pendingToolPaths = restPending;
-          }
-          // Derived transient-artifact table (see AppState.transientArtifactsBySession):
-          // when a create_artifact tool completes, mint/merge its snapshot once, here,
-          // rather than re-scanning the whole event log per streamed token in the view.
-          // The matching tool_start (with input) is already in `bucket` — start always
-          // precedes result — so we read it back (scanning from the end: it's recent).
-          let artifactInput: Record<string, unknown> | undefined;
-          let isArtifactResult = false;
-          for (let i = bucket.length - 1; i >= 0; i--) {
-            const started = bucket[i];
-            if (started.kind === 'tool_start' && started.toolId === event.toolId) {
-              isArtifactResult = started.toolName === 'create_artifact';
-              artifactInput = started.input;
-              break;
-            }
-          }
-          if (isArtifactResult) {
-            const snapshot = snapshotFromCreateArtifactTool({
-              status: 'done',
-              input: artifactInput,
-              result: event.content,
-            });
-            if (snapshot) {
-              next.transientArtifactsBySession = {
-                ...state.transientArtifactsBySession,
-                [event.sessionId]: upsertTransientArtifact(
-                  state.transientArtifactsBySession[event.sessionId] ?? [],
-                  snapshot,
-                ),
-              };
-            }
-          }
-        }
-        const currentBudget = (next.workBudgetBySession ?? state.workBudgetBySession)[
-          event.sessionId
-        ];
-        const liveBudget = applyLiveBudgetFallback(currentBudget, event);
-        if (liveBudget && liveBudget !== currentBudget) {
-          next.workBudgetBySession = {
-            ...(next.workBudgetBySession ?? state.workBudgetBySession),
-            [event.sessionId]: liveBudget,
-          };
-        }
-        return next;
-      }),
-
     upsertSession: (meta) =>
       set((state) => {
         const [withActivity] = mergeRuntimeActivityIntoSessions(
@@ -8797,43 +3079,24 @@ export const useAppStore = create<AppState>((setState) => {
 
     removeSession: (sessionId) => {
       resetProductSessionViews(sessionId);
-      clearLiveTranscriptTail(sessionId);
       clearLastOpenedFileViewerSnapshotForSession(sessionId);
       failedLocalNoticeAppends.delete(sessionId);
       failedLocalNoticeAppendNeedsReconcile.delete(sessionId);
       failedLocalNoticeReplaces.delete(sessionId);
       clearLocalNoticePersistenceFailure(sessionId);
       set((state) => {
-        // 同时清掉对应事件 buffer 和 user message buffer——session 不在了，留着就是泄漏
-        const { [sessionId]: _evt, ...restEvents } = state.eventsBySession;
-        const { [sessionId]: _esa, ...restErrorSeen } = state.errorSeenAtBySession;
+        // 同时清掉 session-keyed buffer——session 不在了，留着就是泄漏
         const { [sessionId]: _esr, ...restErrorSeenRun } = state.errorSeenRunIdBySession;
         const { [sessionId]: _esrs, ...restErrorSeenRuns } = state.errorSeenRunIdsBySession;
         persistErrorSeenRunIds(restErrorSeenRuns);
-        // #9 fix: todo-drift dismiss 基线也是 per-session 派生态，session 删了要一起清。
-        const { [sessionId]: _tdda, ...restTodoDriftDismissedAt } =
-          state.todoDriftDismissedAtBySession;
-        const { [sessionId]: _tddp, ...restTodoDriftDismissedPending } =
-          state.todoDriftDismissedPendingCountBySession;
-        const { [sessionId]: _ta, ...restTransientArtifacts } = state.transientArtifactsBySession;
         const { [sessionId]: _msg, ...restMsgs } = state.userMessagesBySession;
         const { [sessionId]: _queuedMsg, ...restQueuedMsgs } = state.queuedUserMessagesBySession;
         const { [sessionId]: _localNotice, ...restLocalNotices } = state.localNoticesBySession;
         const { [sessionId]: _wfn, ...restWorkflowNotices } = state.workflowNoticesBySession;
-        const { [sessionId]: _bud, ...restBudgets } = state.workBudgetBySession;
-        const { [sessionId]: _prof, ...restProfiles } = state.harnessProfileBySession;
-        const { [sessionId]: _todo, ...restTodos } = state.todoListBySession;
-        const { [sessionId]: _mts, ...restMts } = state.managedTaskStatusBySession;
         const { [sessionId]: _actors, ...restActorSnapshots } = state.agentActorSnapshotBySession;
-        const { [sessionId]: _snapshotCursor, ...restSnapshotCursors } =
-          state.runtimeSnapshotCursorBySession;
-        const { [sessionId]: _compacting, ...restCompacting } = state.compactingBySession;
         const { [sessionId]: _tok, ...restTokens } = state.tokensBySession;
         const { [sessionId]: _usage, ...restUsage } = state.sessionTokenUsageBySession;
         const { [sessionId]: _contextBudget, ...restContextBudgets } = state.contextBudgetBySession;
-        const { [sessionId]: _providerCache, ...restProviderCacheDiagnostics } =
-          state.providerCacheDiagnosticBySession;
-        persistSessionTokenUsage(restUsage);
         // KX-I-02 review HIGH-3 — director 的 per-session promoted set 同样跟着 session
         // 走,session 删了就清掉,避免 long-lived 进程下泄漏。
         const { [sessionId]: _prom, ...restPromoted } = state.promotedPopoutsBySession;
@@ -8848,28 +3111,16 @@ export const useAppStore = create<AppState>((setState) => {
         const { [sessionId]: _sf, ...restFlags } = state.sessionFlags;
         return {
           sessions: state.sessions.filter((s) => s.sessionId !== sessionId),
-          eventsBySession: restEvents,
-          errorSeenAtBySession: restErrorSeen,
           errorSeenRunIdBySession: restErrorSeenRun,
           errorSeenRunIdsBySession: restErrorSeenRuns,
-          todoDriftDismissedAtBySession: restTodoDriftDismissedAt,
-          todoDriftDismissedPendingCountBySession: restTodoDriftDismissedPending,
-          transientArtifactsBySession: restTransientArtifacts,
           userMessagesBySession: restMsgs,
           queuedUserMessagesBySession: restQueuedMsgs,
           localNoticesBySession: restLocalNotices,
           workflowNoticesBySession: restWorkflowNotices,
-          workBudgetBySession: restBudgets,
-          harnessProfileBySession: restProfiles,
-          todoListBySession: restTodos,
-          managedTaskStatusBySession: restMts,
           agentActorSnapshotBySession: restActorSnapshots,
-          runtimeSnapshotCursorBySession: restSnapshotCursors,
-          compactingBySession: restCompacting,
           tokensBySession: restTokens,
           sessionTokenUsageBySession: restUsage,
           contextBudgetBySession: restContextBudgets,
-          providerCacheDiagnosticBySession: restProviderCacheDiagnostics,
           promotedPopoutsBySession: restPromoted,
           inputHistoryBySession: restHistory,
           pendingSendBySession: restPending,
@@ -8884,7 +3135,7 @@ export const useAppStore = create<AppState>((setState) => {
           permissionQueue: state.permissionQueue.filter((p) => p.sessionId !== sessionId),
           askUserQueue: state.askUserQueue.filter((p) => p.sessionId !== sessionId),
           currentSessionId: state.currentSessionId === sessionId ? null : state.currentSessionId,
-          // F009: 删 session 不能让 pending tool path / lastDiffPath 留指着已删 session
+          // F009: 删 session 不能让 lastDiffPath 留指着已删 session
           lastDiffPath: state.currentSessionId === sessionId ? null : state.lastDiffPath,
         };
       });
@@ -8970,11 +3221,7 @@ export const useAppStore = create<AppState>((setState) => {
           state.runtimeConnection.runtimeId !== next.connection.runtimeId;
         const retiredRuntimeSessionIds = new Set<string>();
         if (replacesKnownRuntime) {
-          for (const session of state.sessions) {
-            if (session.surface === 'code' || session.provider !== 'mock') {
-              retiredRuntimeSessionIds.add(session.sessionId);
-            }
-          }
+          for (const session of state.sessions) retiredRuntimeSessionIds.add(session.sessionId);
           for (const session of state.runtimeProfile?.sessions ?? []) {
             retiredRuntimeSessionIds.add(session.sessionId);
           }
@@ -9009,7 +3256,6 @@ export const useAppStore = create<AppState>((setState) => {
             ? {}
             : {
                 agentActorSnapshotBySession: {},
-                runtimeSnapshotCursorBySession: {},
                 ...(replacesKnownRuntime
                   ? {
                       pendingSendBySession: {},
@@ -9090,18 +3336,14 @@ export const useAppStore = create<AppState>((setState) => {
             pendingSendRuntimeBaselineBySession = restBaselines;
           }
         }
+        const sessionFlags = markEndedRunsUnread(state, next.profile);
         return {
           sessions: mergeRuntimeActivityIntoSessions(state.sessions, next.profile),
+          ...(sessionFlags === state.sessionFlags ? {} : { sessionFlags }),
           runtimeConnection: next.connection,
           runtimeProfile: next.profile,
           liveProjectionBySession: next.liveBySession,
           runtimeSnapshotRequiredBySession: next.snapshotRequiredBySession,
-          runtimeSnapshotCursorBySession:
-            next.connection.runtimeId !== undefined &&
-            next.connection.runtimeId === state.runtimeConnection.runtimeId &&
-            runtimeConnectionHasFreshLiveAuthority(next.connection)
-              ? state.runtimeSnapshotCursorBySession
-              : {},
           agentActorSnapshotBySession:
             next.connection.runtimeId !== undefined &&
             next.connection.runtimeId === state.runtimeConnection.runtimeId &&
@@ -9138,24 +3380,31 @@ export const useAppStore = create<AppState>((setState) => {
           cacheWriteInputTokens: usage.cacheWriteTokens,
           sampleCount: statistics.requestCount,
           childSampleCount: 0,
-          accountingSource: 'host_statistics',
           statistics,
         };
+        // The newest root reading, from a Run or a compaction, is what the context gauge shows.
         const root = statistics.contexts
-          .filter((context) => context.target.kind === 'run' && context.contextKind !== 'child')
+          .filter(
+            (context) => context.target.kind !== 'actor_turn' && context.contextKind !== 'child',
+          )
           .sort((left, right) => right.revision - left.revision)[0];
+        const shown = state.contextBudgetBySession[statistics.sessionId];
+        const newReading =
+          root !== undefined &&
+          (shown?.contextId !== root.contextId ||
+            shown?.contextRevision !== root.contextRevision ||
+            shown?.usedTokens !== root.usedTokens);
         return {
           sessionTokenUsageBySession: {
             ...state.sessionTokenUsageBySession,
             [statistics.sessionId]: updated,
           },
-          ...(root && state.contextBudgetBySession[statistics.sessionId] === undefined
+          ...(newReading
             ? {
                 contextBudgetBySession: {
                   ...state.contextBudgetBySession,
                   [statistics.sessionId]: {
                     ...root,
-                    kind: 'context_budget_snapshot' as const,
                     sessionId: statistics.sessionId,
                     observedOrder: nextRootContextReadingOrder(),
                   },
@@ -9224,63 +3473,9 @@ export const useAppStore = create<AppState>((setState) => {
                 [projection.sessionId]: storedProjection,
               }
             : next.liveBySession;
-        const snapshotRun = identityProjection.activeRun ?? identityProjection.lastTerminalRun;
-        const previousBarrier = state.runtimeSnapshotCursorBySession[projection.sessionId];
-        const sameBarrierRun =
-          snapshotRun !== undefined &&
-          previousBarrier?.runtimeId === projection.cursor.runtimeId &&
-          previousBarrier.runId === snapshotRun.runId;
-        const currentEvents =
-          liveTailBySession.get(projection.sessionId)?.events ??
-          state.eventsBySession[projection.sessionId] ??
-          [];
-        const currentUsers =
-          liveTailBySession.get(projection.sessionId)?.userMessages ??
-          state.userMessagesBySession[projection.sessionId] ??
-          [];
+        const currentUsers = state.userMessagesBySession[projection.sessionId] ?? [];
         const currentQueued = state.queuedUserMessagesBySession[projection.sessionId] ?? [];
-        const queuedInputs = reconcileRuntimeQueuedMessages(
-          currentUsers,
-          currentQueued,
-          identityProjection,
-        );
-        const startedAfterTurnInputs = reconcileRuntimeStartedAfterTurnInputs(
-          currentEvents,
-          queuedInputs.userMessages,
-          queuedInputs.queuedMessages,
-          identityProjection,
-        );
-        const deliveredInputs = reconcileRuntimeDeliveredInputs(
-          startedAfterTurnInputs.events,
-          startedAfterTurnInputs.userMessages,
-          startedAfterTurnInputs.queuedMessages,
-          identityProjection,
-        );
-        const sidecarHydratedEvents = hydrateProjectedSidecarMessages(
-          deliveredInputs.events,
-          identityProjection,
-        );
-        const hydratedEvents = hydrateSessionEventsFromLiveSnapshot(
-          sidecarHydratedEvents,
-          identityProjection,
-        );
-        const snapshotOwnedUsers = reconcileSnapshotInitialTurnOwners(
-          projection.sessionId,
-          deliveredInputs.userMessages,
-          hydratedEvents,
-          identityProjection,
-        );
-        const operationClaimedUsers = claimUserMessagesByOriginOperation(
-          snapshotOwnedUsers,
-          identityProjection,
-        );
-        const reconciledUsers = operationClaimedUsers;
-        const reconciledEvents = hydratedEvents;
-        const liveBaseline = liveTailBySession.get(projection.sessionId);
-        if (liveBaseline !== undefined) {
-          liveBaseline.userMessages = operationClaimedUsers;
-          liveBaseline.events = hydratedEvents;
-        }
+        const inputs = reconcileLiveInputs(currentUsers, currentQueued, identityProjection, true);
         const clearsPendingSend =
           Boolean(state.pendingSendBySession[projection.sessionId]) &&
           liveProjectionClearsPendingSend(
@@ -9314,40 +3509,11 @@ export const useAppStore = create<AppState>((setState) => {
           sessions: mergeRuntimeSettingsIntoSessions(state.sessions, projection, currentProjection),
           liveProjectionBySession,
           runtimeSnapshotRequiredBySession: next.snapshotRequiredBySession,
-          ...(snapshotRun
-            ? {
-                runtimeSnapshotCursorBySession: {
-                  ...state.runtimeSnapshotCursorBySession,
-                  [projection.sessionId]: {
-                    ...projection.cursor,
-                    runId: snapshotRun.runId,
-                    ...(projection.assistantDraft !== undefined
-                      ? { assistantDraftSeq: projection.cursor.seq }
-                      : sameBarrierRun && previousBarrier.assistantDraftSeq !== undefined
-                        ? { assistantDraftSeq: previousBarrier.assistantDraftSeq }
-                        : {}),
-                    ...(projection.thinkingDraft !== undefined
-                      ? { thinkingDraftSeq: projection.cursor.seq }
-                      : sameBarrierRun && previousBarrier.thinkingDraftSeq !== undefined
-                        ? { thinkingDraftSeq: previousBarrier.thinkingDraftSeq }
-                        : {}),
-                  },
-                },
-              }
-            : {}),
-          ...(reconciledEvents !== currentEvents
-            ? {
-                eventsBySession: {
-                  ...state.eventsBySession,
-                  [projection.sessionId]: reconciledEvents,
-                },
-              }
-            : {}),
-          ...(reconciledUsers !== currentUsers
+          ...(inputs.userMessages !== currentUsers
             ? {
                 userMessagesBySession: {
                   ...state.userMessagesBySession,
-                  [projection.sessionId]: reconciledUsers,
+                  [projection.sessionId]: inputs.userMessages,
                 },
               }
             : {}),
@@ -9363,7 +3529,7 @@ export const useAppStore = create<AppState>((setState) => {
           ],
           queuedUserMessagesBySession: {
             ...state.queuedUserMessagesBySession,
-            [projection.sessionId]: deliveredInputs.queuedMessages,
+            [projection.sessionId]: inputs.queuedMessages,
           },
           ...pendingSendPatch,
         };
@@ -9406,76 +3572,16 @@ export const useAppStore = create<AppState>((setState) => {
           result.status === 'applied' &&
           projection !== undefined &&
           (change.change.domain === 'run' || change.change.domain === 'terminal');
-        const appliesDeliveredInputs =
+        const appliesInputs =
           result.status === 'applied' &&
           projection !== undefined &&
           (appliesRunIdentity || change.change.domain === 'queue');
-        const appliesSidecar =
-          result.status === 'applied' &&
-          projection !== undefined &&
-          change.change.domain === 'sidecar';
-        const currentEvents =
-          liveTailBySession.get(change.sessionId)?.events ??
-          state.eventsBySession[change.sessionId] ??
-          [];
-        const currentUsers =
-          liveTailBySession.get(change.sessionId)?.userMessages ??
-          state.userMessagesBySession[change.sessionId] ??
-          [];
+        const currentUsers = state.userMessagesBySession[change.sessionId] ?? [];
         const currentQueued = state.queuedUserMessagesBySession[change.sessionId] ?? [];
-        const queuedInputs =
-          appliesDeliveredInputs && projection !== undefined
-            ? reconcileRuntimeQueuedMessages(currentUsers, currentQueued, projection)
+        const inputs =
+          appliesInputs && projection !== undefined
+            ? reconcileLiveInputs(currentUsers, currentQueued, projection, appliesRunIdentity)
             : { userMessages: currentUsers, queuedMessages: currentQueued };
-        const startedAfterTurnInputs =
-          appliesDeliveredInputs && projection !== undefined
-            ? reconcileRuntimeStartedAfterTurnInputs(
-                currentEvents,
-                queuedInputs.userMessages,
-                queuedInputs.queuedMessages,
-                projection,
-              )
-            : { events: currentEvents, ...queuedInputs };
-        const deliveredInputs =
-          appliesDeliveredInputs && projection !== undefined
-            ? reconcileRuntimeDeliveredInputs(
-                startedAfterTurnInputs.events,
-                startedAfterTurnInputs.userMessages,
-                startedAfterTurnInputs.queuedMessages,
-                projection,
-              )
-            : {
-                events: currentEvents,
-                userMessages: currentUsers,
-                queuedMessages: currentQueued,
-              };
-        const sidecarHydratedEvents =
-          (appliesRunIdentity || appliesSidecar) && projection !== undefined
-            ? hydrateProjectedSidecarMessages(deliveredInputs.events, projection)
-            : deliveredInputs.events;
-        const hydratedEvents = appliesRunIdentity
-          ? hydrateSessionEventsFromLiveSnapshot(sidecarHydratedEvents, projection)
-          : sidecarHydratedEvents;
-        const snapshotOwnedUsers = appliesRunIdentity
-          ? reconcileSnapshotInitialTurnOwners(
-              change.sessionId,
-              deliveredInputs.userMessages,
-              hydratedEvents,
-              projection,
-              change.change.domain === 'terminal' ? 'terminal' : 'active',
-            )
-          : deliveredInputs.userMessages;
-        const operationClaimedUsers =
-          appliesRunIdentity && projection !== undefined
-            ? claimUserMessagesByOriginOperation(snapshotOwnedUsers, projection)
-            : snapshotOwnedUsers;
-        const reconciledUsers = operationClaimedUsers;
-        const reconciledEvents = hydratedEvents;
-        const liveBaseline = liveTailBySession.get(change.sessionId);
-        if ((appliesDeliveredInputs || appliesSidecar) && liveBaseline !== undefined) {
-          liveBaseline.userMessages = operationClaimedUsers;
-          liveBaseline.events = hydratedEvents;
-        }
         const clearsPendingSend =
           result.status === 'applied' &&
           projection !== undefined &&
@@ -9543,26 +3649,18 @@ export const useAppStore = create<AppState>((setState) => {
             ? {
                 queuedUserMessagesBySession: {
                   ...state.queuedUserMessagesBySession,
-                  [change.sessionId]: deliveredInputs.queuedMessages,
+                  [change.sessionId]: inputs.queuedMessages,
                 },
               }
             : {};
         return {
           liveProjectionBySession,
           runtimeSnapshotRequiredBySession: result.state.snapshotRequiredBySession,
-          ...(reconciledEvents !== currentEvents
-            ? {
-                eventsBySession: {
-                  ...state.eventsBySession,
-                  [change.sessionId]: reconciledEvents,
-                },
-              }
-            : {}),
-          ...(reconciledUsers !== currentUsers
+          ...(inputs.userMessages !== currentUsers
             ? {
                 userMessagesBySession: {
                   ...state.userMessagesBySession,
-                  [change.sessionId]: reconciledUsers,
+                  [change.sessionId]: inputs.userMessages,
                 },
               }
             : {}),
@@ -9584,11 +3682,8 @@ export const useAppStore = create<AppState>((setState) => {
           return state;
         }
         const { [invalidation.sessionId]: _live, ...remainingLive } = state.liveProjectionBySession;
-        const { [invalidation.sessionId]: _cursor, ...remainingCursors } =
-          state.runtimeSnapshotCursorBySession;
         return {
           liveProjectionBySession: remainingLive,
-          runtimeSnapshotCursorBySession: remainingCursors,
           runtimeSnapshotRequiredBySession: {
             ...state.runtimeSnapshotRequiredBySession,
             [invalidation.sessionId]: true,
@@ -9799,263 +3894,87 @@ export const useAppStore = create<AppState>((setState) => {
       set({
         currentSessionId: null,
         welcomeDraftSessionId: null,
-        eventsBySession: {},
-        compactingBySession: {},
-        transientArtifactsBySession: {},
         userMessagesBySession: {},
         queuedUserMessagesBySession: {},
         localNoticesBySession: {},
         workflowNoticesBySession: {},
         permissionQueue: [],
         askUserQueue: [],
-        workBudgetBySession: {},
-        harnessProfileBySession: {},
         tokensBySession: {},
         contextBudgetBySession: {},
-        providerCacheDiagnosticBySession: {},
-        todoListBySession: {},
-        managedTaskStatusBySession: {},
         agentActorSnapshotBySession: {},
-        runtimeSnapshotCursorBySession: {},
         sessions: [],
         lastDiffPath: null,
-        pendingToolPaths: {},
       });
     },
 
-    resetSessionMessages: (sessionId) => {
-      clearLiveTranscriptTail(sessionId);
-      set((state) => {
-        // 同步剥掉本 session 在 pendingToolPaths 中暂存的 tool_id → path 记录
-        // 否则 /clear 后若一个迟来的 tool_result 带相同 toolId，会触发 FilePanel
-        // 跳到一个用户刚清掉的 diff（F031+F009 交互回归 — reviewer batch HIGH-1）。
-        const events = state.eventsBySession[sessionId] ?? [];
-        const toolIdsInThisSession = new Set<string>();
-        for (const ev of events) {
-          if (ev.kind === 'tool_start') toolIdsInThisSession.add(ev.toolId);
-        }
-        const nextPending: Record<string, string> = {};
-        for (const [tid, path] of Object.entries(state.pendingToolPaths)) {
-          if (!toolIdsInThisSession.has(tid)) nextPending[tid] = path;
-        }
-        return {
-          eventsBySession: { ...state.eventsBySession, [sessionId]: [] },
-          transientArtifactsBySession: { ...state.transientArtifactsBySession, [sessionId]: [] },
-          userMessagesBySession: { ...state.userMessagesBySession, [sessionId]: [] },
-          queuedUserMessagesBySession: { ...state.queuedUserMessagesBySession, [sessionId]: [] },
-          localNoticesBySession: { ...state.localNoticesBySession, [sessionId]: [] },
-          workflowNoticesBySession: { ...state.workflowNoticesBySession, [sessionId]: [] },
-          contextBudgetBySession: {
-            ...state.contextBudgetBySession,
-            [sessionId]: undefined,
-          },
-          providerCacheDiagnosticBySession: {
-            ...state.providerCacheDiagnosticBySession,
-            [sessionId]: undefined,
-          },
-          runtimeSnapshotCursorBySession: {
-            ...state.runtimeSnapshotCursorBySession,
-            [sessionId]: undefined,
-          },
-          pendingToolPaths: nextPending,
-        };
-      });
-      persistLocalNoticeReplace(sessionId, []);
-    },
-
-    // FEATURE_033: fork = clone source buffer through the selected absolute turn.
-    // Disk is authoritative, but the optimistic renderer copy must use the same cut or the child
-    // briefly shows source-only turns that do not exist in its persisted transcript.
-    //
-    // **pendingToolPaths 不复制到 fork**（reviewer batch HIGH-2 的 follow-up）：
-    // toolId 是 per-invocation UUID 全局唯一，永不复用——source 的 in-flight 工具 tool_result
-    // 会路由回 source session（不是 fork），让 source 的 pending 自己清。fork 的"pending tool"
-    // 概念只对 fork 自己产生的新 tool_start 才有意义。所以 fork 启动时 pendingToolPaths 自然为空。
+    // FEATURE_033: the child's transcript is read from its own Product view; only the source's
+    // local notices before the cut are Space's to copy.
     forkSessionBuffers: (srcSessionId, newSessionId, forkPointTurnIdx) => {
-      let copiedLocalNotices: readonly LocalNoticeMessage[] | null = null;
+      const cutoff = productTurnCutoff(srcSessionId, forkPointTurnIdx);
+      if (cutoff === undefined) return;
+      const before = <T extends { readonly sentAt: number }>(rows: readonly T[] | undefined) =>
+        (rows ?? []).filter((row) => row.sentAt < cutoff);
+      let copiedNotices: readonly LocalNoticeMessage[] = [];
       set((state) => {
-        const srcEvents = state.eventsBySession[srcSessionId] ?? [];
-        const srcMsgs = state.userMessagesBySession[srcSessionId] ?? [];
-        const srcLocalNotices = state.localNoticesBySession[srcSessionId] ?? [];
-        const srcNotices = state.workflowNoticesBySession[srcSessionId] ?? [];
-        const cut = transcriptCutForSelectorTurn(srcMsgs, srcEvents, forkPointTurnIdx);
-        // Never populate a child with a demonstrably different branch when the requested selector
-        // is absent from the bounded renderer window. The authoritative child history can hydrate it.
-        if (!cut) return state;
-        // Every row before the fork boundary is inherited history in the child, even when that row
-        // was still a live renderer projection in the source. The successful main-process fork has
-        // already made this prefix durable for the child; retaining the source's live classification
-        // would append the optimistic clone again when canonical child history hydrates.
-        const copiedMsgs = srcMsgs
-          .slice(0, cut.userEnd)
-          .map((message) => ({ ...message, restoredFromHistory: true as const }));
-        const copiedEvents = srcEvents.slice(0, cut.eventEnd);
-        const firstRemovedSentAt = srcMsgs[cut.userEnd]?.sentAt ?? Number.POSITIVE_INFINITY;
-        const copiedNotices = srcLocalNotices.filter(
-          (notice) => notice.sentAt < firstRemovedSentAt,
-        );
-        const copiedWorkflowNotices = srcNotices.filter(
-          (notice) => notice.sentAt < firstRemovedSentAt,
-        );
-        copiedLocalNotices = copiedNotices;
-        // events 里的 sessionId 字段是 source 的——为新 session 重建 events 时需要改 sessionId，
-        // 否则 ConversationStreamV2 按 sessionId 过滤会读不到。这里直接做映射。
-        const remapped = copiedEvents.map((event) => {
-          const copy = { ...event, sessionId: newSessionId } as SessionEvent;
-          // History/live ownership is tracked by object identity. All optimistic fork-prefix events
-          // are inherited history in the child, regardless of whether they were restored or live in
-          // the source; otherwise canonical hydration can replay the copied prefix as child-live.
-          restoredHistoryEvents.add(copy);
-          return copy;
-        });
-        clearLiveTranscriptTail(newSessionId);
-        canonicalPageBySession.set(newSessionId, {
-          userMessages: copiedMsgs,
-          events: remapped,
-          includeLiveProjection: true,
-          windowSize: copiedMsgs.length + remapped.length,
-          dataChanged: false,
-        });
-        liveTailBySession.set(newSessionId, { userMessages: [], events: [] });
+        copiedNotices = before(state.localNoticesBySession[srcSessionId]);
         return {
-          eventsBySession: { ...state.eventsBySession, [newSessionId]: remapped },
-          transientArtifactsBySession: {
-            ...state.transientArtifactsBySession,
-            [newSessionId]: collectTransientArtifactsFromEvents(remapped),
-          },
-          userMessagesBySession: { ...state.userMessagesBySession, [newSessionId]: copiedMsgs },
-          queuedUserMessagesBySession: {
-            ...state.queuedUserMessagesBySession,
-            [newSessionId]: [],
-          },
-          localNoticesBySession: {
-            ...state.localNoticesBySession,
-            [newSessionId]: copiedNotices,
-          },
+          userMessagesBySession: { ...state.userMessagesBySession, [newSessionId]: [] },
+          queuedUserMessagesBySession: { ...state.queuedUserMessagesBySession, [newSessionId]: [] },
+          localNoticesBySession: { ...state.localNoticesBySession, [newSessionId]: copiedNotices },
           workflowNoticesBySession: {
             ...state.workflowNoticesBySession,
-            [newSessionId]: copiedWorkflowNotices,
+            [newSessionId]: before(state.workflowNoticesBySession[srcSessionId]),
           },
         };
       });
-      if (copiedLocalNotices !== null) persistLocalNoticeReplace(newSessionId, copiedLocalNotices);
+      persistLocalNoticeReplace(newSessionId, copiedNotices);
     },
 
-    // FEATURE_033 rewind: 截断 userMessages 与 events buffer 到 rewindPastTurnIdx (含)。
-    //   - userMessages 保留前 idx+1 条
-    //   - events 按 session_complete / session_error 分 turn：保留前 idx+1 个 turn 的全部 events
-    //   - idx >= 现有 turn 数 → silent no-op (renderer 校验，main 不持有 events)
-    //
-    // **同时清空 derived state maps**（reviewer F033 HIGH-1）：
-    // todoList / workBudget / managedTaskStatus / harnessProfile 都是 per-session 派生状态，
-    // 由 appendEvent 累积。rewind 跨过 turn 边界后，这些值不再对应剩余 events——若不重置会
-    // 在 UI 上显示 stale 数据（如已被截掉那轮的 todo list、过高的 work budget 计数）。
-    // 重置后用户继续 send 时自然由新 events 重新填充。
+    // FEATURE_033 rewind: drop local rows after the selected Product view turn. Per-session derived
+    // readings no longer describe the remaining conversation, so they reset until the Host reports.
     rewindSessionBuffers: (sessionId, rewindPastTurnIdx) => {
+      const cutoff = productTurnCutoff(sessionId, rewindPastTurnIdx);
+      if (cutoff === undefined) return;
+      const before = <T extends { readonly sentAt: number }>(rows: readonly T[] | undefined) =>
+        (rows ?? []).filter((row) => row.sentAt < cutoff);
       set((state) => {
-        const msgs = state.userMessagesBySession[sessionId] ?? [];
-        const localNotices = state.localNoticesBySession[sessionId] ?? [];
-        const notices = state.workflowNoticesBySession[sessionId] ?? [];
-        const events = state.eventsBySession[sessionId] ?? [];
-        const cut = transcriptCutForSelectorTurn(msgs, events, rewindPastTurnIdx);
-        // selector idx 不在当前可见窗口 → 啥都不做
-        if (!cut) return state;
-        const newMsgs = msgs.slice(0, cut.userEnd);
-        retainSelectedTranscriptSources(sessionId, newMsgs);
-        const firstRemovedSentAt = msgs[cut.userEnd]?.sentAt ?? Number.POSITIVE_INFINITY;
-        const newLocalNotices = localNotices.filter((notice) => notice.sentAt < firstRemovedSentAt);
-        const newNotices = notices.filter((notice) => notice.sentAt < firstRemovedSentAt);
-        // A user with historyNoAssistantSegment does not consume an event segment. Use the same
-        // user→event projection as compose/history reconciliation instead of a raw user-array index.
-        const sliceEnd = cut.eventEnd;
-        // 同步清掉 derived state（不区分 turn 边界——简单一致，让 events 重新驱动）
-        const { [sessionId]: _todo, ...restTodos } = state.todoListBySession;
-        const { [sessionId]: _bud, ...restBudgets } = state.workBudgetBySession;
-        const { [sessionId]: _mts, ...restMts } = state.managedTaskStatusBySession;
         const { [sessionId]: _actors, ...restActorSnapshots } = state.agentActorSnapshotBySession;
-        const { [sessionId]: _prof, ...restProfiles } = state.harnessProfileBySession;
         const { [sessionId]: _tok, ...restTokens } = state.tokensBySession;
         const { [sessionId]: _contextBudget, ...restContextBudgets } = state.contextBudgetBySession;
-        const { [sessionId]: _providerCache, ...restProviderCacheDiagnostics } =
-          state.providerCacheDiagnosticBySession;
         return {
-          userMessagesBySession: { ...state.userMessagesBySession, [sessionId]: newMsgs },
+          userMessagesBySession: {
+            ...state.userMessagesBySession,
+            [sessionId]: before(state.userMessagesBySession[sessionId]),
+          },
           queuedUserMessagesBySession: { ...state.queuedUserMessagesBySession, [sessionId]: [] },
           localNoticesBySession: {
             ...state.localNoticesBySession,
-            [sessionId]: newLocalNotices,
+            [sessionId]: before(state.localNoticesBySession[sessionId]),
           },
           workflowNoticesBySession: {
             ...state.workflowNoticesBySession,
-            [sessionId]: newNotices,
+            [sessionId]: before(state.workflowNoticesBySession[sessionId]),
           },
-          eventsBySession: { ...state.eventsBySession, [sessionId]: events.slice(0, sliceEnd) },
-          transientArtifactsBySession: {
-            ...state.transientArtifactsBySession,
-            [sessionId]: collectTransientArtifactsFromEvents(events.slice(0, sliceEnd)),
-          },
-          todoListBySession: restTodos,
-          workBudgetBySession: restBudgets,
-          managedTaskStatusBySession: restMts,
           agentActorSnapshotBySession: restActorSnapshots,
-          harnessProfileBySession: restProfiles,
           tokensBySession: restTokens,
           contextBudgetBySession: restContextBudgets,
-          providerCacheDiagnosticBySession: restProviderCacheDiagnostics,
         };
       });
     },
   };
 });
 
-function openLiveProjectionCoversDurablePrefix(
-  durable: TranscriptTurnSnapshot,
-  live: TranscriptTurnSnapshot,
-): boolean {
-  if (live.closed) return false;
-  const durableSequence = transcriptContentSequence(durable);
-  const liveSequence = transcriptContentSequence(live);
-  if (contentProjectionIsPrefix(durableSequence, liveSequence)) return true;
-  // A notice can split one text stream into two visible runs even though the other projection stores
-  // the same prefix as one assistant entry. Matching the same-kind content stream remains exact;
-  // notice positions are reconciled separately by content offset.
-  return contentProjectionIsPrefix(
-    collapseAdjacentTextContent(durableSequence),
-    collapseAdjacentTextContent(liveSequence),
-  );
-}
-
-function durableProjectionCoversOpenLiveContent(
-  durable: TranscriptTurnSnapshot,
-  live: TranscriptTurnSnapshot,
-): boolean {
-  let durableIndex = 0;
-  return live.visibleSequence.every((item, liveIndex) => {
-    const finalCumulativeText =
-      liveIndex === live.visibleSequence.length - 1 &&
-      (item.startsWith('thinking:') || item.startsWith('text:'));
-    while (durableIndex < durable.visibleSequence.length) {
-      const candidate = durable.visibleSequence[durableIndex++]!;
-      if (finalCumulativeText ? candidate.startsWith(item) : candidate === item) return true;
-    }
-    return false;
-  });
-}
-
-function durableProjectionCoversMergedContent(
-  durable: TranscriptTurnSnapshot,
-  mergedEvents: readonly SessionEvent[],
-): boolean {
-  const durableSequence = transcriptContentSequence(durable);
-  const mergedSequence = transcriptSegmentSemantic(mergedEvents).visibleSequence.filter(
-    (item) =>
-      item.startsWith('thinking:') ||
-      item.startsWith('text:') ||
-      item.startsWith('tool-start:') ||
-      item.startsWith('tool-result:'),
-  );
+/**
+ * The first removed timestamp after a Product view user turn, or undefined when that turn is not
+ * in the loaded view. Notices are ordered by time, independently of the transcript.
+ */
+function productTurnCutoff(sessionId: string, selectorTurnIndex: number): number | undefined {
+  const turns = projectProductConversation(
+    productTranscriptSnapshot(sessionId)?.items ?? [],
+  ).userMessages;
+  if (bufferIndexForSelectorTurn(turns, selectorTurnIndex) < 0) return undefined;
   return (
-    durableSequence.length === mergedSequence.length &&
-    durableSequence.every((item, index) => item === mergedSequence[index])
+    localNoticeCutoffSentAtForSelectorTurn(turns, selectorTurnIndex) ?? Number.POSITIVE_INFINITY
   );
 }

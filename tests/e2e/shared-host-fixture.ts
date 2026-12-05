@@ -21,7 +21,7 @@ async function stopDaemonCli(root: string): Promise<void> {
   let lastError: unknown;
   for (let attempt = 0; attempt < 5; attempt += 1) {
     try {
-      await runFile(process.execPath, [cli, 'daemon', 'stop', '--timeout-ms', '5000', '--json'], {
+      await runFile(process.execPath, [cli, 'host', 'stop', '--timeout-ms', '5000', '--json'], {
         env: { ...process.env, KODAX_HOME: root },
         windowsHide: true,
         timeout: 20_000,

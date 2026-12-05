@@ -7,7 +7,7 @@ test('a retired statistics cursor restarts the read and explicitly replaces the 
     async (options) => {
       cursors.push(options.cursor);
       if (options.cursor)
-        throw Object.assign(new Error('projection replaced'), { code: 'conflict' });
+        throw Object.assign(new Error('projection replaced'), { kodaxCode: 'resync_required' });
       return { revision: 2, items: [{ id: 'new', revision: 2 }] };
     },
     { cursor: 'retired', limit: 20 },
@@ -23,5 +23,14 @@ test('a retired statistics cursor restarts the read and explicitly replaces the 
       { cursor: 'retired' },
     ),
     /unreadable/,
+  );
+  await assert.rejects(
+    readExecutionFactsPage(
+      async () => {
+        throw Object.assign(new Error('busy'), { kodaxCode: 'conflict' });
+      },
+      { cursor: 'retired' },
+    ),
+    /busy/,
   );
 });

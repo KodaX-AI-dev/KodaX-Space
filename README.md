@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>Provider-neutral, local-first desktop workbench for KodaX coding agents.</b><br>
-  Electron + React desktop client for project-aware AI sessions, review surfaces, workflow visibility, MCP, artifacts, memory governance, and the KodaX SDK runtime.
+  Electron + React desktop client for project-aware AI sessions, review surfaces, workflow visibility, MCP, artifacts, memory notes, and the KodaX SDK runtime.
 </p>
 
 <p align="center">
@@ -83,7 +83,7 @@ npm run dev
     </td>
     <td valign="top">
       <h3>Rich project context</h3>
-      Built-in terminal tabs, PDF/docx/xlsx preview, image input, workflow panels, memory governance, and scoped Markdown agents help long sessions stay inspectable.
+      Built-in terminal tabs, PDF/docx/xlsx preview, image input, workflow panels, memory notes, and scoped Markdown agents help long sessions stay inspectable.
     </td>
   </tr>
 </table>
@@ -163,7 +163,7 @@ This release aligns KodaX Space with `@kodax-ai/kodax@0.7.63` and ships the F103
 | Environment Hub        | Routes Changes, Location, Branch, Commit/Push, Sources, and Mode/Permission to the correct deeper surfaces.          |
 | Task Dock              | Organizes Run, Plan, Agents, Workflow, Changes, Sources, Artifacts, and Context into a persistent task side surface. |
 | Floating Surface Host  | Centralizes z-index, backdrop, Escape handling, focus trap/restore, and topmost-surface behavior.                    |
-| Memory Governance      | Adds a Coder-only Memory popout and IPC/service surface over the KodaX memory control plane.                         |
+| Memory notes           | Coder-only Memory popout and `/memory` over the KodaX notes the agent keeps (v2 Host `memory.*`).                    |
 | Scoped Markdown agents | Enables scoped project agents through the KodaX 0.7.63 runtime path.                                                 |
 | Licensing              | KodaX Space 0.1.27+ official KodaX-AI distributions use KAI-FCL or accompanying customer terms.                      |
 
@@ -180,7 +180,7 @@ See [CHANGELOG.md](CHANGELOG.md) and [docs/features/v0.1.29.md](docs/features/v0
 | Artifact workspace | Preview, inspect, and export generated artifacts.                                                                                                                                                                                                        |
 | Terminal workspace | Real PTY terminal tabs scoped to the selected project.                                                                                                                                                                                                   |
 | MCP and Skills     | Desktop management and display paths for KodaX MCP servers and skills, plus vetted builtin skills such as `frontend-slides`.                                                                                                                             |
-| Memory Governance  | Review, approve, reject, and inspect memory proposals and approved references.                                                                                                                                                                           |
+| Memory notes       | Confirm the notes the agent inferred, read any note, and forget the ones that no longer hold.                                                                                                                                                            |
 | Partner surface    | Enabled workspace-first knowledge-work surface with Sources, KB, Outputs, checkpointed writes, Office/PDF convenience writers, and local policy/audit controls.                                                                                          |
 | External Agents    | KodaX 0.7.78 Runtime-configured Coder Agents use exclusive Actor ownership and unified Actor/Turn tasks; Space Reference Agents retain main-window administration and the durable Task Dock intervention path. MCP Tasks and governed HTTP remain gated. |
 
@@ -327,27 +327,25 @@ npm run e2e:headed
 
 Near-term planned work is tracked in [docs/FEATURE_LIST.md](docs/FEATURE_LIST.md). Current highlights:
 
-| Lane                         | Focus                                                                                                                                                                                     |
-| ---------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `v0.1.32`                    | Published shared-daemon Coder, Partner project knowledge/citations, vetted builtins, exact-history UX, Windows icon/tray, and release hardening.                                          |
-| `v0.1.33`                    | Corrected KodaX 0.7.77 release with safe Daemon/Embedded selection, conversation file actions, attachment/context fixes, and packaged Runtime gates.                                      |
-| `v0.1.34`                    | KodaX 0.7.78 Runtime safety, resilient integrations, visible complete exit, packaged sandbox helpers, startup UX, and history replay hardening.                                           |
-| `v0.1.35`                    | Published KodaX 0.7.80, durable managed-Run negotiation, session-history integrity, Auto timeout defaults, and the matching manual/test contract.                                         |
-| `v0.1.36`                    | Session input-admission, history/live reconciliation, renderer recovery, and KodaX 0.7.82 maintenance hardening.                                                                          |
-| `v0.1.37`                    | KodaX 0.7.83, multi-Session recovery, safe-close relaunch, semantic bootstrap surface, and release documentation alignment.                                                               |
-| `v0.1.38`                    | KodaX 0.7.84, Agent progress/Stop convergence, Session reactivation recovery, tracked icon packaging, and complete release documentation alignment.                                       |
-| `v0.1.39`                    | KodaX 0.7.85, Actor settlement convergence, Session journal epoch isolation, unknown Run admission, exact Stop, input deduplication, and complete release documentation alignment.        |
-| `v0.1.40`                    | KodaX 0.7.86, sandboxRuntime v3, Issue 128 packaged Shell coverage, stale owner recovery, retryable owner cleanup, and complete release documentation alignment.                          |
-| `v0.1.42`                    | Latest KodaX 0.7.89, Actor settlement convergence v2, causal transcript ownership, Session deletion feedback, permission reason visibility, and complete release documentation alignment. |
-| `v0.1.43`                    | Latest KodaX 0.7.92, SDK-owned complete-exit settlement, sandboxRuntime v4, crashOutcomeModel v2, live output segments, and complete release documentation alignment.                     |
-| `v0.1.44`                    | Exact KodaX 0.7.93, F145 native attention, background complete exit, Task Dock/Repointel/history alignment, and recoverable external-task states.                                         |
-| `v0.1.45`                    | Exact KodaX 0.7.95, inline ask-user/guardrail cards, conversation-history v2, sandbox v5, admitted-Run reconnect recovery, and idempotent single-bubble sends.                            |
-| `v0.1.61`                    | Independently authored Chinese-first DOCX/PDF/XLSX/PPTX builtins plus semantic UI polish, with bounded execution and truthful validation receipts.                                        |
-| `v0.1.64`、`v0.1.66-v0.1.68` | Partner Skill workspace, knowledge quality/curation, Presentation Project, and the SDK-gated Memory Agent host.                                                                           |
-| `v0.1.72`                    | Localization completion, beta diagnostics, release channels, updater/distribution trust.                                                                                                  |
-| `v0.2.x`                     | Governed browser and Partner packs, read-only connector snapshots, local automations, and refreshable artifacts.                                                                          |
+| Lane              | Focus                                                                                                                                                                                                                                                                                  |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v0.1.32`         | Published shared-daemon Coder, Partner project knowledge/citations, vetted builtins, exact-history UX, Windows icon/tray, and release hardening.                                                                                                                                       |
+| `v0.1.33`         | Corrected KodaX 0.7.77 release with safe Daemon/Embedded selection, conversation file actions, attachment/context fixes, and packaged Runtime gates.                                                                                                                                   |
+| `v0.1.34`         | KodaX 0.7.78 Runtime safety, resilient integrations, visible complete exit, packaged sandbox helpers, startup UX, and history replay hardening.                                                                                                                                        |
+| `v0.1.35`         | Published KodaX 0.7.80, durable managed-Run negotiation, session-history integrity, Auto timeout defaults, and the matching manual/test contract.                                                                                                                                      |
+| `v0.1.36`         | Session input-admission, history/live reconciliation, renderer recovery, and KodaX 0.7.82 maintenance hardening.                                                                                                                                                                       |
+| `v0.1.37`         | KodaX 0.7.83, multi-Session recovery, safe-close relaunch, semantic bootstrap surface, and release documentation alignment.                                                                                                                                                            |
+| `v0.1.38`         | KodaX 0.7.84, Agent progress/Stop convergence, Session reactivation recovery, tracked icon packaging, and complete release documentation alignment.                                                                                                                                    |
+| `v0.1.39`         | KodaX 0.7.85, Actor settlement convergence, Session journal epoch isolation, unknown Run admission, exact Stop, input deduplication, and complete release documentation alignment.                                                                                                     |
+| `v0.1.40`         | KodaX 0.7.86, sandboxRuntime v3, Issue 128 packaged Shell coverage, stale owner recovery, retryable owner cleanup, and complete release documentation alignment.                                                                                                                       |
+| `v0.1.42`         | Latest KodaX 0.7.89, Actor settlement convergence v2, causal transcript ownership, Session deletion feedback, permission reason visibility, and complete release documentation alignment.                                                                                              |
+| `v0.1.43`         | Latest KodaX 0.7.92, SDK-owned complete-exit settlement, sandboxRuntime v4, crashOutcomeModel v2, live output segments, and complete release documentation alignment.                                                                                                                  |
+| `v0.1.44`         | Exact KodaX 0.7.93, F145 native attention, background complete exit, Task Dock/Repointel/history alignment, and recoverable external-task states.                                                                                                                                      |
+| `v0.1.45`         | Exact KodaX 0.7.95, inline ask-user/guardrail cards, conversation-history v2, sandbox v5, admitted-Run reconnect recovery, and idempotent single-bubble sends.                                                                                                                         |
+| `v0.1.61-v0.1.73` | Bug-fix only (2026-11-29).                                                                                                                                                                                                                                                             |
+| `v0.2.x`          | KodaX SDK v2 Host migration with a continuous transcript (`v0.2.0`), then release readiness, localization, governed browser, capabilities shared by Coder and Partner, local automations, native document Skills, memory notes, an LLM Wiki knowledge base and verified presentations. |
 
-Remote runners, notebooks, knowledge graphs, desktop screen automation, and unshipped External Agent adapters are reopen-gated watchlist items, not committed release features.
+Remote runners, notebooks, knowledge graphs, vector retrieval, desktop screen automation, and unshipped External Agent adapters are reopen-gated watchlist items, not committed release features.
 
 ## License
 

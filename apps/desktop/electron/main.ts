@@ -47,15 +47,7 @@ import { registerSlashChannels, registerBuiltinSlashCommands } from './ipc/slash
 import { registerSkillChannels } from './ipc/skill.js';
 import { registerAgentChannels } from './ipc/agent.js';
 import { registerMcpChannels } from './ipc/mcp.js';
-import { prewarmSdkMcpStore } from './mcp/config-reader.js';
-import { disposeMcpManager } from './mcp/manager.js';
 import { registerKodaxChannels } from './ipc/kodax.js';
-import {
-  drainQueueForSession,
-  hasQueuedCoderPrompts,
-  registerQueueChannels,
-  startQueueWatch,
-} from './ipc/queue.js';
 import { registerAdminPolicyAuditChannels } from './ipc/admin.js';
 import { prewarmKodaxUserConfig, registerKodaxCustomProviders } from './kodax/user-config.js';
 import { probeKodaxSdk } from './kodax/kodax-sdk-probe.js';
@@ -112,9 +104,7 @@ import { registerShellChannels } from './ipc/shell.js';
 import { registerArtifactChannels } from './ipc/artifact.js';
 import { registerWorkflowChannels } from './ipc/workflow.js';
 import { registerMemoryChannels } from './ipc/memory.js';
-import { learningEventBridge, registerLearningChannels } from './ipc/learning.js';
 import { workflowController } from './kodax/workflow-controller.js';
-import { workflowPolicyStore } from './kodax/workflow-policy.js';
 import { registerArtifactWindowChannel } from './artifact/artifact-window.js';
 import { installNavigationGuards } from './window/navigation-guards.js';
 import { installRemoteFramePermissionGuards } from './window/remote-frame-permissions.js';
@@ -148,7 +138,7 @@ import { kodaxHost } from './kodax/host.js';
 import { externalAgentGateway } from './kodax/external-agent-gateway.js';
 import { runtimeHostAdapter, type RuntimeExitSettlement } from './kodax/runtime-host-adapter.js';
 import { startBackgroundRuntimeInitialization } from './kodax/background-runtime-startup.js';
-import { CoderRuntimeModeSwitchCoordinator } from './kodax/coder-runtime-mode-switch.js';
+import { CoderAdmissionGate } from './kodax/coder-admission.js';
 import {
   createCoderOwnerRecoveryRestartError,
   isCoderOwnerRecoveryRestartRequired,
@@ -195,8 +185,6 @@ import {
   runAdmittedCompleteExit,
   runForcedCompleteExit,
   runPreservedRuntimeCompleteExit,
-  shouldCancelSessionWideOnForcedExit,
-  shouldCountLocalSessionExitBlocker,
   shouldKeepLastWindowVisibleForCompleteExit,
   shouldRecoverRuntimeAfterShutdownTimeout,
   shouldRequestCompleteExitOnBeforeQuit,
@@ -443,7 +431,6 @@ let stopDaemonOnQuit = false;
 let daemonStopConfirmedBeforeQuit = false;
 let forcedExitCommitted = false;
 let sharedRuntimeExitCommitted = false;
-let coderRuntimeRestartScheduled = false;
 let startupRecoveryRestartScheduled = false;
 let secondaryInstanceExit = false;
 let completeExitRequested = false;
@@ -487,7 +474,6 @@ let mainWindowBootStatusUpdater:
   | null = null;
 let mainWindowAwaitingInitialReveal = false;
 let pendingMainWindowActivation = false;
-let queueWatchShutdown: (() => void) | null = null;
 const RUNTIME_EXIT_RECOVERY_ARG = '--space-runtime-exit-recovery';
 const runtimeExitRecoveryRequested = process.argv.includes(RUNTIME_EXIT_RECOVERY_ARG);
 let runtimeExitRecoverySettlement: RuntimeExitSettlement | undefined;
@@ -534,25 +520,6 @@ function relaunchOptions(extraArgs: readonly string[] = []): Electron.RelaunchOp
   ];
   const execPath = process.env.APPIMAGE || process.env.PORTABLE_EXECUTABLE_FILE;
   return execPath ? { execPath, args } : { args };
-}
-
-function scheduleCoderRuntimeModeRestart(): void {
-  if (coderRuntimeRestartScheduled) return;
-  commitRelaunchBeforeDelayedQuit({
-    commitRelaunch: () => app.relaunch(relaunchOptions()),
-    markCommitted: () => {
-      coderRuntimeRestartScheduled = true;
-    },
-    scheduleQuit: (callback, delayMs) => {
-      setTimeout(callback, delayMs);
-    },
-    requestQuit: () => {
-      stopDaemonOnQuit = false;
-      daemonStopConfirmedBeforeQuit = false;
-      app.quit();
-    },
-    delayMs: 250,
-  });
 }
 
 function scheduleStartupRecoveryRestart(): boolean {
@@ -1511,7 +1478,7 @@ async function releaseBlockedStartupExit(
   diagnosticsLogger?.warn('runtime', 'startup_exit_recovery_released', settlement.message, {
     reason: settlement.reason,
     nextAction: settlement.nextAction,
-    requestId: settlement.receipt?.requestId,
+    requestId: settlement.receipt?.id,
     runtimeId: settlement.receipt?.runtimeId,
     cleanupIssues: settlement.receipt?.cleanup.issues,
   });
@@ -1783,13 +1750,13 @@ async function collectBackgroundRuntimeStatus(): Promise<BackgroundRuntimeStatus
     return {
       state: 'ready',
       activeWork:
-        preflight.activeRuns.length +
-        preflight.queuedRuns.length +
-        preflight.activeWorkflows.length +
+        preflight.activeRunIds.length +
+        preflight.queuedRunIds.length +
+        preflight.activeWorkflowIds.length +
         preflight.activeAgentTurns.length +
-        preflight.pendingPermissions.length +
-        preflight.pendingUserInputs.length,
-      otherClients: Math.max(0, preflight.clientCount - 1),
+        preflight.pendingInteractions +
+        (preflight.pendingBackgroundWork ?? 0),
+      otherClients: Math.max(0, preflight.clients.length - 1),
       canStop: preflight.canStop,
       blockers: preflight.blockers,
     };
@@ -1813,16 +1780,11 @@ async function collectActiveSpaceExitBlockers(
 ): Promise<readonly string[]> {
   const externalTasksPromise = externalAgentGateway.listTasks();
   const runtime = runtimeStatus === undefined ? undefined : await runtimeStatus;
-  const runtimeSelected = runtimeHostAdapter.selectedHost() === 'runtime';
-  const runningSessions = kodaxHost.listInFlight().filter(
-    (session) =>
-      session.isRunning() &&
-      shouldCountLocalSessionExitBlocker({
-        surface: session.surface,
-        runtimeSelected: session.provider !== 'mock' && runtimeSelected,
-        runtimeAuthorityReady: runtime?.state === 'ready',
-      }),
-  ).length;
+  // A ready daemon preflight is authoritative for Host-backed Runs; local stream cleanup may lag.
+  const runningSessions =
+    runtime?.state === 'ready'
+      ? 0
+      : kodaxHost.listInFlight().filter((session) => session.isRunning()).length;
   const runningWorkflows = workflowController
     .list()
     .filter((run) => run.status === 'running' || run.status === 'paused').length;
@@ -1839,7 +1801,6 @@ async function collectActiveSpaceExitBlockers(
     runningWorkflows,
     pendingPermissions: permissionBroker.pendingCount(),
     pendingUserInputs: askUserBroker.pendingCount(),
-    queuedPrompts: hasQueuedCoderPrompts() ? 1 : 0,
     activeExternalTasks,
   });
 }
@@ -1862,18 +1823,8 @@ async function runForcedExitStep<T>(label: string, operation: Promise<T>): Promi
 }
 
 async function stopSpaceOwnedWorkForForcedExit(): Promise<void> {
-  const sessions = kodaxHost.listInFlight();
-  const sessionIds = sessions.map((session) => session.sessionId);
-  const runningSessions = sessions.filter((session) => session.isRunning());
-  // A daemon-backed Coder Session may also be attached by another client.
-  // Never use its Session-wide Stop path during Space force-close; the Runtime
-  // adapter below cancels only principal/run identities attributable to Space.
-  const locallyOwnedRunningSessions = runningSessions.filter((session) =>
-    shouldCancelSessionWideOnForcedExit({
-      surface: session.surface,
-      runtimeSelected: session.provider !== 'mock' && runtimeHostAdapter.isRuntimeSelected(),
-    }),
-  );
+  // A daemon-backed Session may also be attached by another client. Never use its Session-wide
+  // Stop during force-close; the Runtime adapter below cancels only Space's principal/run identities.
   const runningWorkflows = workflowController
     .list()
     .filter((run) => run.status === 'running' || run.status === 'paused');
@@ -1889,8 +1840,6 @@ async function stopSpaceOwnedWorkForForcedExit(): Promise<void> {
   permissionBroker.cancelAll('shutdown');
   askUserBroker.cancelAll('shutdown');
   const localStops = await Promise.allSettled([
-    ...locallyOwnedRunningSessions.map((session) => kodaxHost.cancel(session.sessionId)),
-    ...sessionIds.map((sessionId) => drainQueueForSession(sessionId)),
     ...runningWorkflows.map((run) => workflowController.stop(run.runId, 'KodaX Space force close')),
     ...activeExternalTasks.map((task) =>
       externalAgentGateway.cancelTask(task.taskId, 'KodaX Space force close'),
@@ -2432,7 +2381,6 @@ const startupPromise = app
     // Explorer PATH even if hydration completed a few milliseconds later.
     const startupSettings = await settingsStore.load();
     if (startupShutdownCoordinator.isShutdownRequested()) return;
-    runtimeHostAdapter.configureStartupMode('runtime');
     await hydrateShellEnvOnce({
       preference: startupSettings.terminalShell,
       cwd: startupSettings.defaultWorkspace,
@@ -2469,18 +2417,7 @@ const startupPromise = app
               return false;
             }),
         prepareStartup: async () => {
-          await Promise.all([
-            probeKodaxSdk(),
-            probeSkillRegistry(),
-            // F064: 在窗口/首跑前 await 加载 Workflow Host Policy——real-session 同步 get() 读缓存，
-            // 否则首个 session 可能撞上默认值而非用户持久化的策略（~100µs 文件读，零额外延迟）。
-            workflowPolicyStore.load().catch((err) => {
-              console.warn(
-                '[main] workflow policy load failed:',
-                err instanceof Error ? err.message : err,
-              );
-            }),
-          ]);
+          await Promise.all([probeKodaxSdk(), probeSkillRegistry()]);
         },
         initializeRuntime: (runtimeOwnerPolicyReady) => {
           if (startupShutdownCoordinator.isShutdownRequested()) return;
@@ -2567,7 +2504,6 @@ const startupPromise = app
     // connecting projection until the published daemon adapter replaces it.
     registerRuntimeProjectionChannels();
     registerRuntimeStatisticsChannels();
-    registerLearningChannels();
     registerDiagnosticsChannels({
       getMainWindow: () => mainWindow,
       spaceVersion: SPACE_VERSION,
@@ -2583,43 +2519,28 @@ const startupPromise = app
     registerSpaceControlChannels();
     registerRepointelChannels();
     registerHandoffChannels();
-    const coderRuntimeModeSwitchCoordinator = new CoderRuntimeModeSwitchCoordinator({
-      currentHost: () => runtimeHostAdapter.selectedHost(),
-      hasActiveSpaceRun: async () => (await collectActiveSpaceExitBlockers()).length > 0,
-      prepareEmbeddedRestart: () => runtimeHostAdapter.prepareEmbeddedRestart(),
-      prepareDaemonRestart: () => runtimeHostAdapter.prepareDaemonRestart(),
-      restoreDaemonOwner: () => runtimeHostAdapter.restoreDaemonOwner(),
-      persist: (mode) => settingsStore.setCoderRuntimeMode(mode),
-      scheduleRestart: scheduleCoderRuntimeModeRestart,
-    });
-    beginCoderShutdown = () =>
-      coderRuntimeModeSwitchCoordinator.beginShutdown({ drainTimeoutMs: 10_000 });
+    const coderAdmissionGate = new CoderAdmissionGate();
+    beginCoderShutdown = () => coderAdmissionGate.beginShutdown({ drainTimeoutMs: 10_000 });
     registerSessionChannels({
-      beginCoderAdmission: () => coderRuntimeModeSwitchCoordinator.beginCoderAdmission(),
+      beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
     });
     registerProjectChannels();
     registerPermissionChannels();
     registerAskUserChannels();
     registerBuiltinSlashCommands();
     registerSlashChannels({
-      beginCoderAdmission: () => coderRuntimeModeSwitchCoordinator.beginCoderAdmission(),
+      beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
     });
     registerSkillChannels();
     registerAgentChannels({
-      beginCoderAdmission: () => coderRuntimeModeSwitchCoordinator.beginCoderAdmission(),
+      beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
     });
     registerMcpChannels({
-      beginCoderAdmission: () => coderRuntimeModeSwitchCoordinator.beginCoderAdmission(),
+      beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
     });
     registerKodaxChannels();
     registerAdminPolicyAuditChannels();
-    registerQueueChannels();
-    // v0.1.6 cleanup: 预热 SDK MCP module 让首次 mcp.discover 不命中空 fallback
-    // （DEFAULT_IMPL 首次同步调返回 {}，prewarm 异步触发后续调用走真 SDK）
-    void prewarmSdkMcpStore().catch((err) =>
-      console.warn('[main] SDK MCP prewarm failed:', err instanceof Error ? err.message : err),
-    );
-    // v0.1.6 cleanup: 同上，预热 root SDK module + 把 ~/.kodax/config.json 的 customProviders
+    // v0.1.6 cleanup: 预热 root SDK module + 把 ~/.kodax/config.json 的 customProviders
     // 注册进 SDK runtime LLM registry。完成后 `/provider <name>` 可切到 KodaX-CLI 配的
     // 自定义 provider（如用户的 newapi-anthropic / openrouter-xxx）。失败不阻塞启动。
     try {
@@ -2669,8 +2590,7 @@ const startupPromise = app
       (count) => appBadgeController.setCount(count),
     );
     registerSettingsChannels({
-      switchCoderRuntimeMode: (target) => coderRuntimeModeSwitchCoordinator.switchMode(target),
-      beginCoderAdmission: () => coderRuntimeModeSwitchCoordinator.beginCoderAdmission(),
+      beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
     });
     registerLicenseChannels();
     // F020 native OS notification — renderer 调 notification.show 弹 OS 原生通知
@@ -2725,10 +2645,9 @@ const startupPromise = app
     // F060 Workflow Harness 支持：list/get IPC + 订阅 SDK 进程事件流转发到 renderer（workflow.event）。
     // init 是 best-effort（lazy-load SDK run manager + 加载持久化归属）；失败只降级为"无实时工作流面"。
     registerWorkflowChannels({
-      beginCoderAdmission: () => coderRuntimeModeSwitchCoordinator.beginCoderAdmission(),
+      beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
     });
     workflowController.setHostOwner({
-      enabled: () => runtimeHostAdapter.isRuntimeSelected(),
       ownsRun: async (runId) => (await runtimeHostAdapter.getWorkflow(runId)) !== undefined,
       start: async (input) => {
         if (
@@ -2770,18 +2689,6 @@ const startupPromise = app
     // 启动期保证默认 workspace 目录存在 (~/kodax_workspace 或用户改过的路径)。
     // 不阻塞窗口创建——mkdir 失败 (磁盘满 / 权限) 不致命，UI 仍能用 + 用户可走 Open folder.
     void settingsStore.ensureWorkspaceExists();
-    // KodaX SDK MessageQueue (process-global) 订阅 — 实时把 enqueued/dequeued/cleared 推 renderer.
-    // 失败 (SDK chunk import 错) 不阻塞启动,renderer 仍能调 kodax.queueGet 轮询。
-    void startupShutdownCoordinator
-      .trackStartupTask(
-        startQueueWatch().then((unsubscribe) => {
-          queueWatchShutdown?.();
-          queueWatchShutdown = unsubscribe;
-        }),
-      )
-      .catch((err) => {
-        console.warn('[main] startQueueWatch failed:', err instanceof Error ? err.message : err);
-      });
     // FEATURE_083 FileTracingProcessor (opt-in): 设 SPACE_TRACE_DIR=/some/abs/path 后启动期注册,
     // SDK 把 span/trace lifecycle JSONL 写入该目录。默认不写 (避免文件落盘而用户不知情)。
     void startupShutdownCoordinator.trackStartupTask(startFileTracingIfEnabled()).catch((err) => {
@@ -2910,7 +2817,7 @@ app.on('before-quit', (event) => {
       daemonStopCommitted: stopDaemonOnQuit,
       forcedExitCommitted,
       sharedRuntimeExitCommitted,
-      runtimeModeRestartScheduled: coderRuntimeRestartScheduled || startupRecoveryRestartScheduled,
+      runtimeModeRestartScheduled: startupRecoveryRestartScheduled,
       secondaryInstanceExit: secondaryInstanceExit || testExitBypass,
     })
   ) {
@@ -2947,8 +2854,6 @@ app.on('before-quit', (event) => {
   const disposalPromise = startupShutdownCoordinator.disposeAfterStartup(() => {
     const tracingShutdown = _fileTracingShutdown;
     _fileTracingShutdown = null;
-    const stopQueueWatch = queueWatchShutdown;
-    queueWatchShutdown = null;
     // Startup must settle before any close() call: otherwise an early user quit
     // can race Runtime initialize() and leave a newly spawned resource behind.
     const disposals: Promise<unknown>[] = [
@@ -2956,18 +2861,10 @@ app.on('before-quit', (event) => {
         console.warn('[main] connector authorization cleanup did not complete'),
       ),
       Promise.resolve()
-        .then(() => stopQueueWatch?.())
-        .catch((err) =>
-          console.warn('[main] queue watch shutdown:', err instanceof Error ? err.message : err),
-        ),
-      Promise.resolve()
         .then(() => workflowController.dispose())
         .catch((err) =>
           console.warn('[main] workflow shutdown:', err instanceof Error ? err.message : err),
         ),
-      disposeMcpManager().catch((err) =>
-        console.warn('[main] mcp shutdown:', err instanceof Error ? err.message : err),
-      ),
       kodaxHost
         // Runtime cancellation was already filtered by principal/run identity
         // in the force-close admission step. Session disposal must only detach;
@@ -2975,14 +2872,6 @@ app.on('before-quit', (event) => {
         .disposeAll({ detachRuntimeRuns: true })
         .catch((err) =>
           console.error('[main] disposeAll on quit:', err instanceof Error ? err.message : err),
-        ),
-      learningEventBridge
-        .stop()
-        .catch((err) =>
-          console.warn(
-            '[main] learning stream shutdown:',
-            err instanceof Error ? err.message : err,
-          ),
         ),
       runtimeHostAdapter
         .close()

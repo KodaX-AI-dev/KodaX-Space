@@ -1,11 +1,10 @@
 import { test, expect } from '@playwright/test';
 import path from 'node:path';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 test('Partner host switches the same library between connectors and experts', async () => {
-  const space = await launchSpace(`partner-library-navigation-${Date.now()}`, {
-    env: { KODAX_SPACE_RUNTIME_HOST: 'legacy' },
-  });
+  const space = await launchSpace(`partner-library-navigation-${Date.now()}`);
   try {
     const { page } = space;
     await page.getByRole('button', { name: 'Partner', exact: true }).click();
@@ -78,10 +77,13 @@ test('bundled Partner is available with the default Coder runtime', async () => 
 test('a fresh Space profile can select and use the bundled Partner expert', async () => {
   const space = await launchSpace(`partner-bundled-${Date.now()}`, {
     executablePath: process.env.SPACE_BUNDLED_TEST_EXECUTABLE,
-    env: { KODAX_SPACE_RUNTIME_HOST: 'legacy' },
   });
+  const provider = await useContractProvider(space);
   const { page } = space;
   try {
+    // The renderer reads the default provider at startup; pick up the fixture model.
+    await page.reload();
+    await page.waitForLoadState('domcontentloaded');
     const installed = await page.evaluate(async () => {
       const result = await window.kodaxSpace!.invoke('space.extensions.list', {});
       if (!result.ok) throw new Error(result.error.message);
@@ -120,7 +122,7 @@ test('a fresh Space profile can select and use the bundled Partner expert', asyn
     await expect(
       page
         .getByTestId('conversation-stream')
-        .getByText(/Ran 1 command/)
+        .getByText(/CONTRACT_DONE:/)
         .first(),
     ).toBeVisible({ timeout: 20_000 });
     const expert = await page.evaluate(async () => {
@@ -159,6 +161,7 @@ test('a fresh Space profile can select and use the bundled Partner expert', asyn
     await expect(page.getByTestId('partner-expert-chip')).toHaveCount(0);
     await expect(page.getByTestId('partner-plugins-nav')).toHaveCount(0);
   } finally {
+    await provider.close();
     await space.close();
   }
 });

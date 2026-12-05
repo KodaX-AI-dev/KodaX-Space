@@ -1081,7 +1081,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     setRightSidebarOpenForCurrentSurface,
   ]);
 
-  // 右侧栏跟 KodaX 计划列表（todoListBySession）联动：plan 出现 → 自动打开；
+  // 右侧栏跟 KodaX 计划列表（live projection todos）联动：plan 出现 → 自动打开；
   // plan 清空 → 自动折叠。只在 hasPlan 状态切换的瞬间动一次，中间段用户的手动 toggle 不会被打扰。
   // 首次挂载只记录状态、不覆盖 localStorage 持久化值——避免用户上次手动设置被开屏一瞬间冲掉。
   const currentHistoryPaging = useSessionHistoryPaging(currentSessionIdForPlan);
@@ -1092,9 +1092,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       : undefined;
   const planLength = useAppStore((s) => {
     const sid = s.currentSessionId;
-    return sid
-      ? (s.liveProjectionBySession[sid]?.todos.length ?? s.todoListBySession[sid]?.length ?? 0)
-      : 0;
+    return sid ? (s.liveProjectionBySession[sid]?.todos.length ?? 0) : 0;
   });
   const smartPopoutEnabled = useAppStore((s) => s.smartPopoutEnabled);
   const lastAutoPlanRef = useRef<{ sessionId: string | null; hasPlan: boolean } | null>(null);
@@ -1194,15 +1192,8 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       window.removeEventListener('kodax-space.open-files-workspace', onOpenFilesWorkspace);
   }, [showLeftSidebar]);
 
-  // 历史 session 切换时按需从 KodaX SDK 拉持久化对话内容回填 store。
-  // events / userMessages buffer 是 in-memory；重启 / 切到 new session 后空 → 调
-  // session.history → 拍平 messages 喂回 store，让 ConversationStreamV2 能渲染。
-  // 分页缓存是唯一的“已恢复”权威；淘汰元数据时也同步淘汰 store 内历史正文。
-  //
-  // **race condition 修复 (2026-05)**：用 prependSessionHistory 原子前置 historical，
-  // 避免 IPC 等待期用户已经发了新消息时旧逻辑(逐条 appendUserMessage)把 user array
-  // 顺序打乱(新消息 Q3 跑到 historical U1/U2 前面 → composeMessages 按 index 配对全错位)。
-  // 现在哪怕 race 发生,前置后变 [hist..., new]; 顺序与 composeMessages 一致。
+  // 历史 session 切换时按需读 Runtime Host 的 Product view 历史页（session.history）。
+  // 分页缓存是唯一的“已恢复”权威；淘汰时同步淘汰该 Session 的 Product view。
   useEffect(() => {
     const sid = currentSessionIdForPlan;
     if (!sid || !window.kodaxSpace) return;
@@ -1213,8 +1204,6 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       void revalidateNewestSessionHistory(sid, currentSurface).catch(() => {});
       return () => deactivateSessionHistoryPaging(sid);
     }
-    // 注意:不再在 IPC 调用前 short-circuit "buffer 非空"——那是旧版兜底,现在 prepend
-    // 是原子的,即使 buffer 已经有 in-flight 会话也能正确插入历史在前面。
     let cancelled = false;
     let settleFrame = 0;
     let releaseFrame = 0;

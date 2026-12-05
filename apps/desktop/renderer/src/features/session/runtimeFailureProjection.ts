@@ -1,6 +1,6 @@
 import type { SpaceRuntimeFailureDetailT } from '@kodax-space/space-ipc-schema';
 
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 
 type SystemNotice = Extract<ConversationMessage, { kind: 'system_notice' }>;
 

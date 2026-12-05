@@ -107,41 +107,40 @@ test('alpha.11 restored structured reports and original tool content survive rel
       .filter({ hasText: 'ALPHA11_HISTORY' })
       .click();
     const stream = space.page.getByTestId('conversation-stream');
-    const reports = stream.getByTestId('system-notice').filter({ hasText: 'Task report' });
+    // Both saved child reports stay visible as Host info items in their saved order.
+    const reports = stream
+      .getByTestId('system-notice')
+      .filter({ hasText: /(Child|Unknown) report/ });
     await expect(reports).toHaveCount(2, { timeout: 30_000 });
-    await expect(reports.filter({ hasText: 'Failed' })).toHaveCount(1);
-    await expect(reports.filter({ hasText: 'Status unknown' })).toHaveCount(1);
-    const failedReport = reports.filter({ hasText: 'Failed' });
-    await failedReport.locator('summary').click();
-    await expect(failedReport.locator('code')).toHaveText('&quot;');
-    await expect(failedReport).toHaveAttribute('data-notice-variant', 'info');
+    await expect(reports.first()).toContainText('Child report');
+    await expect(reports.last()).toContainText('Unknown report');
+    await expect(reports.first()).toContainText('`&quot;`');
+    await expect(reports.first()).toHaveAttribute('data-notice-variant', 'info');
     await expect(
       stream.getByTestId('system-notice').filter({ hasText: 'Child delivery' }),
     ).toHaveCount(1);
     const view = await readSdkProductView(space, SESSION);
-    expect(
-      view.items.find((item) => item.taskResult?.status === 'unknown')?.taskResult?.taskId,
-    ).toBeUndefined();
     const history = await readSdkHistoryPage(space, SESSION);
-    for (const [source, items] of [
-      ['view', view.items],
-      ['history', history.productItems ?? []],
-    ] as const) {
+    for (const items of [view.items, history.productItems ?? []]) {
       const tool = items.find((item) => item.type === 'tool');
-      expect(tool?.tool?.outputPath).toBeTruthy();
+      expect(tool?.tool?.outputSaved).toBe(true);
       if (!tool) throw new Error('No saved tool');
       const full = await readProductItemText(
         tool,
-        async (offset) => {
+        async (cursor) => {
           const reply = await space.page.evaluate(
             (args) => window.kodaxSpace!.invoke('session.productItem', args),
-            { sessionId: SESSION, itemId: tool.id, source, part: 'original' as const, offset },
+            {
+              sessionId: SESSION,
+              itemId: tool.id,
+              part: 'output' as const,
+              ...(cursor ? { cursor } : {}),
+            },
           );
           if (!reply.ok) throw new Error(reply.error.message);
           return reply.data;
         },
-        'original',
-        source,
+        'output',
       );
       expect(full).toBe(ORIGINAL);
     }
@@ -160,7 +159,6 @@ test('alpha.11 restored structured reports and original tool content survive rel
       .filter({ hasText: 'ALPHA11_HISTORY' })
       .click();
     await expect(reports).toHaveCount(2, { timeout: 30_000 });
-    await reports.first().locator('summary').click();
     await reports.evaluateAll(async (elements) => {
       await Promise.all(
         elements.flatMap((element) =>
@@ -298,12 +296,14 @@ test('alpha.11 thinking and tool argument progress display the Host token estima
       await sendSdkPrompt(space, prompt);
       const sessionId = await currentSdkSession(space);
       await expect
-        .poll(async () => (await readSdkProductView(space, sessionId)).activity?.streaming.kind)
+        .poll(async () => (await readSdkProductView(space, sessionId)).activity?.streaming?.kind)
         .toBe(kind);
       const activity = (await readSdkProductView(space, sessionId)).activity!;
-      expect(activity.streaming.estimatedTokenCount).toBeGreaterThan(0);
-      // The streaming estimate joins the Run's output total as ↓~N.
-      await expect(space.page.getByTestId('activity-spinner-row')).toContainText(/↓~[0-9.]+k?/);
+      expect(activity.streaming?.estimatedTokenCount).toBeGreaterThan(0);
+      // The Host's estimate for the streaming block shows as ~N tokens.
+      await expect(space.page.getByTestId('activity-spinner-row')).toContainText(
+        /~[0-9.]+k? tokens/,
+      );
       await space.page.screenshot({ path: test.info().outputPath(`${kind}-tokens.png`) });
       const stopped = await space.page.evaluate(
         (args) => window.kodaxSpace!.invoke('session.cancel', args),

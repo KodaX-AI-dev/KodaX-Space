@@ -1,14 +1,4 @@
-import type { KodaXDaemonRuntime, RuntimeHostToolLease } from '@kodax-ai/kodax/runtime';
-import type {
-  RuntimeExecutionProfileSource,
-  RuntimeExecutionBindingSnapshot,
-  RuntimeExecutionProfile,
-  RuntimeBusinessBinding,
-} from '@kodax-ai/kodax/client';
-import {
-  capturePartnerBusinessBinding,
-  readPartnerBusinessBinding,
-} from './partner-business-binding.js';
+import type { HostCallParams } from '@kodax-ai/kodax/client';
 import { getSessionRuntimeStore } from '../session-runtime-store.js';
 import { buildPartnerAgentProfile, buildPartnerSourceSummary } from '../partner-profile.js';
 import { retrievePartnerEvidenceForTurn } from '../partner-context-broker.js';
@@ -17,7 +7,7 @@ import { partnerSourceStore } from '../partner-source-store.js';
 import { getSpaceExpertCatalog } from '../../space-extensions/runtime.js';
 import { createPartnerConnectorRunRuntime } from '../partner-connector-runtime.js';
 import {
-  registerSpaceHostTools,
+  type HostSessionReader,
   type SpaceToolDefinition,
   type SpaceToolHandler,
 } from './space-host-tools.js';
@@ -82,18 +72,8 @@ export function partnerHostToolDefinitions(): readonly Tool[] {
   ];
 }
 
-interface PartnerExecutionInput {
-  readonly explicitMethod?: boolean;
-  readonly query?: string;
-  readonly recovery?: {
-    readonly agentProfile?: import('@kodax-ai/kodax/coding').KodaXAgentProfile;
-    readonly binding?: RuntimeExecutionBindingSnapshot;
-    readonly profile?: RuntimeExecutionProfile;
-  };
-}
-
-async function trustedPartnerState(runtime: KodaXDaemonRuntime, sessionId: string) {
-  const session = await runtime.sessions.load(sessionId);
+async function trustedPartnerState(host: HostSessionReader, sessionId: string) {
+  const { session } = await (await host()).call('session.get', { sessionId });
   const markers = [
     session.surface,
     session.tag,
@@ -118,34 +98,23 @@ async function trustedPartnerState(runtime: KodaXDaemonRuntime, sessionId: strin
     bindings: structuredClone(local?.partnerConnectors ?? []),
     readSelection,
     kodaxHost,
+    host,
   };
 }
 
-export async function hasExplicitHostSkill(
-  runtime: KodaXDaemonRuntime,
-  projectRoot: string,
-  query: string,
-): Promise<boolean> {
-  const coding = await import('@kodax-ai/kodax/coding');
-  const names = new Set((await runtime.catalog.skills({ projectRoot })).map((skill) => skill.name));
-  return [
-    ...coding.parseInlineSkillReferences(query),
-    ...coding.parseBareInlineSlashReferences(query),
-  ].some((reference) => names.has(reference.name));
-}
-
 async function connectorHostTools(
-  runtime: KodaXDaemonRuntime,
   state: Awaited<ReturnType<typeof trustedPartnerState>>,
 ): Promise<readonly Tool[]> {
+  const { settings } = await (
+    await state.host()
+  ).call('session.settings.get', { sessionId: state.sessionId });
   let latestBindings = state.bindings;
   const connectorRuntime = await createPartnerConnectorRunRuntime(undefined, {
     sessionId: state.sessionId,
     projectRoot: state.projectRoot,
     surface: 'partner',
     bindings: state.bindings,
-    permissionMode:
-      (await runtime.sessions.getSettings(state.sessionId)).permissionMode ?? 'accept-edits',
+    permissionMode: settings.permissionMode ?? 'accept-edits',
     getCurrentBindings: () =>
       state.kodaxHost.get(state.sessionId)?.partnerConnectors ?? latestBindings,
   });
@@ -168,84 +137,81 @@ async function connectorHostTools(
   }));
 }
 
-async function partnerExecutionContext(
-  state: Awaited<ReturnType<typeof trustedPartnerState>>,
-  input: PartnerExecutionInput,
-): Promise<RuntimeExecutionProfileSource> {
+/** The Host's limits (host-protocol/session.ts): agent profile instructions and all prompt entry text. */
+const MAX_PROFILE_INSTRUCTIONS = 32_000;
+const MAX_PROMPT_TEXT = 8_000;
+
+/** Cuts at the last line that fits, so a list is never left with half an entry. */
+function withinLimit(text: string, limit: number): string {
+  if (text.length <= limit) return text;
+  const cut = text.lastIndexOf('\n', limit);
+  return text.slice(0, cut > 0 ? cut : limit);
+}
+
+export type PartnerSessionPolicy = HostCallParams<'session.policy.update'>['policy'];
+export type PartnerInputPrompt = NonNullable<HostCallParams<'input.submit'>['prompt']>;
+
+/**
+ * The Partner preset as the Session policy (ADR-012): the persona of the selected expert with the
+ * selected sources, its default Skill, and questions that wait for the person. Only trusted Main
+ * state supplies it, never Product input. The Host reads it when a Run starts.
+ */
+export async function partnerSessionPolicy(
+  host: HostSessionReader,
+  sessionId: string,
+): Promise<PartnerSessionPolicy> {
+  const state = await trustedPartnerState(host, sessionId);
   if (state.expert) await getSpaceExpertCatalog().requireAvailable(state.expert);
-  if (input.recovery)
-    return {
-      requiredWorkMode: input.recovery.profile?.requiredWorkMode ?? 'agent',
-      ...(input.recovery.binding?.defaultSkill
-        ? { defaultSkill: input.recovery.binding.defaultSkill }
-        : {}),
-      ...(input.recovery.agentProfile ? { agentProfile: input.recovery.agentProfile } : {}),
-    };
-  const profile = buildPartnerAgentProfile(state.expert);
-  const sources = await partnerSourceStore.list(state.sessionId);
-  const evidence = input.query
-    ? await retrievePartnerEvidenceForTurn({
-        surface: 'partner',
-        automaticRecall: partnerKnowledgeFeatures.automaticRecall,
-        sessionId: state.sessionId,
-        projectRoot: state.projectRoot,
-        query: input.query,
-      })
-    : null;
+  const { id, name, version, surface, instructions, verification } = buildPartnerAgentProfile(
+    state.expert,
+  );
+  const sources = buildPartnerSourceSummary(await partnerSourceStore.list(sessionId));
   return {
-    requiredWorkMode: 'agent',
-    ...(!input.explicitMethod && state.expert?.useSkill !== false && state.expert?.expert.skillRef
+    agentProfile: {
+      id,
+      name,
+      version,
+      surface,
+      instructions: withinLimit(`${instructions}\n\n${sources}`, MAX_PROFILE_INSTRUCTIONS),
+    },
+    ...(state.expert?.useSkill !== false && state.expert?.expert.skillRef
       ? { defaultSkill: { name: state.expert.expert.skillRef } }
       : {}),
-    agentProfile: {
-      ...profile,
-      instructions: [profile.instructions, buildPartnerSourceSummary(sources), evidence?.overlay]
-        .filter(Boolean)
-        .join('\n\n'),
-    },
+    interactions: 'wait',
+    verification,
   };
 }
 
-/** Only trusted Main state supplies persona and bindings, never Product input authority. */
-export async function registerPartnerHostExecution(
-  runtime: KodaXDaemonRuntime,
+/** The evidence recalled for one input, carried with that input alone. */
+export async function partnerInputPrompt(
+  host: HostSessionReader,
   sessionId: string,
-  resumeLeaseId?: string,
-  input: PartnerExecutionInput = {},
-): Promise<{
-  readonly lease: RuntimeHostToolLease;
-  readonly context: RuntimeExecutionProfileSource;
-  readonly businessBinding: RuntimeBusinessBinding;
-}> {
-  if ((input.recovery || resumeLeaseId) && !input.recovery?.binding)
-    throw Object.assign(
-      new Error(
-        'The original Partner business scope cannot be verified. Start a new input after reviewing the selection.',
-      ),
-      { code: 'execution_binding_unavailable' },
-    );
-  let state = await trustedPartnerState(runtime, sessionId);
-  if (input.recovery?.binding) {
-    const original = await readPartnerBusinessBinding(
-      input.recovery.binding.businessBinding,
-      sessionId,
-      state.projectRoot,
-    );
-    state = { ...state, expert: original.expert, bindings: original.bindings };
-  }
-  const businessBinding = await capturePartnerBusinessBinding({
+  query: string,
+): Promise<PartnerInputPrompt | undefined> {
+  const state = await trustedPartnerState(host, sessionId);
+  const evidence = await retrievePartnerEvidenceForTurn({
+    surface: 'partner',
+    automaticRecall: partnerKnowledgeFeatures.automaticRecall,
     sessionId,
     projectRoot: state.projectRoot,
-    expert: state.expert,
-    bindings: [...state.bindings],
+    query,
+    maxChars: MAX_PROMPT_TEXT,
   });
-  const context = await partnerExecutionContext(state, {
-    ...input,
-    ...(resumeLeaseId ? { recovery: input.recovery ?? {} } : {}),
-  });
-  const lease = await registerSpaceHostTools(runtime, resumeLeaseId, [
-    ...partnerHostToolDefinitions(),
-    ...(await connectorHostTools(runtime, state)),
-  ]);
-  return { lease, context, businessBinding };
+  const text = evidence?.overlay.trim();
+  return text
+    ? {
+        context: [
+          { key: 'partner-evidence', kind: 'reference', text: withinLimit(text, MAX_PROMPT_TEXT) },
+        ],
+      }
+    : undefined;
+}
+
+/** The Partner and selected connector tools a Partner Session lends besides the Space tools. */
+export async function partnerHostTools(
+  host: HostSessionReader,
+  sessionId: string,
+): Promise<readonly Tool[]> {
+  const state = await trustedPartnerState(host, sessionId);
+  return [...partnerHostToolDefinitions(), ...(await connectorHostTools(state))];
 }

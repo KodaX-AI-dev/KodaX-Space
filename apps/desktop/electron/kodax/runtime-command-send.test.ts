@@ -18,7 +18,6 @@ after(() => rm(profile, { recursive: true, force: true, maxRetries: 3 }));
 for (const prompt of ['/inspect "src/a b.ts"', '!git status --short']) {
   test(`session.send admits ${prompt} as a tool Run, without Skill expansion`, async (t) => {
     let admitted: RuntimeDaemonStartRunInput | undefined;
-    t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
     t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
     t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
     t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
@@ -50,11 +49,10 @@ for (const prompt of ['/inspect "src/a b.ts"', '!git status --short']) {
     const session = new RealKodaXSession({
       sessionId: 'command-session',
       projectRoot: process.cwd(),
-      provider: 'mock',
+      provider: 'anthropic',
       reasoningMode: 'auto',
       permissionMode: 'accept-edits',
       surface: 'code',
-      emit: () => undefined,
       requestPermission: async () => 'allow_once',
     });
     const result = await session.send(prompt, undefined, { operationId: 'command-operation' });

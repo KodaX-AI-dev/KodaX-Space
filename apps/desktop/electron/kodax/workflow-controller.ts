@@ -23,7 +23,7 @@ import { pushToRenderer } from '../ipc/push.js';
 import { artifactStore } from '../artifact/store.js';
 import { detectArtifactKind } from '../artifact/workflow-artifact-bridge.js';
 import { reasoningModeToEffort } from './reasoning-effort.js';
-import { workflowPolicyStore, buildWorkflowHostPolicy } from './workflow-policy.js';
+import { DEFAULT_WORKFLOW_POLICY, buildWorkflowHostPolicy } from './runtime/host-workflow.js';
 import { externalAgentGateway } from './external-agent-gateway.js';
 import { repoIntelContextFields } from './repo-intel-gate.js';
 import { replaceFileWithoutFollowingAliases } from './atomic-file.js';
@@ -1080,7 +1080,6 @@ const defaultPush: PushFn = (payload) => pushToRenderer('workflow.event', payloa
 export class WorkflowController {
   private hostOwner:
     | {
-        enabled(): boolean;
         ownsRun(runId: string): Promise<boolean>;
         start(input: ClientWorkflowStartInput): Promise<WorkflowStartResult>;
         runDirectory(runId: string): Promise<string>;
@@ -1315,14 +1314,14 @@ export class WorkflowController {
 
   /** 改 run 显示名(不改 runId)。 */
   async rename(runId: string, displayName: string): Promise<boolean> {
-    if (this.hostOwner?.enabled() && (await this.hostOwner.ownsRun(runId)))
+    if (this.hostOwner && (await this.hostOwner.ownsRun(runId)))
       throw new Error('The current Host SDK does not support rename for shared workflows.');
     return (await this.lifecycle?.renameWorkflowRun(runId, displayName)) ?? false;
   }
 
   /** 删终态 run(活跃 run 被 SDK 拒,除非 force)。删后清本地归属。 */
   async deleteRun(runId: string, force?: boolean): Promise<boolean> {
-    if (this.hostOwner?.enabled() && (await this.hostOwner.ownsRun(runId)))
+    if (this.hostOwner && (await this.hostOwner.ownsRun(runId)))
       throw new Error('The current Host SDK does not support delete for shared workflows.');
     const ok =
       (await this.lifecycle?.deleteWorkflowRun(runId, force ? { force } : undefined)) ?? false;
@@ -1418,7 +1417,7 @@ export class WorkflowController {
    * manager.startFromOptions → 登记归属。事件经 F060 订阅自然回流到 renderer。
    */
   async start(input: LaunchInput): Promise<{ runId: string } | { error: string }> {
-    if (this.hostOwner?.enabled()) {
+    if (this.hostOwner) {
       if (input.agentTarget)
         return {
           error: 'The shared Host does not expose a workflow-wide external Agent target override.',
@@ -1528,7 +1527,7 @@ export class WorkflowController {
     request: string,
     session: LaunchSession,
   ): Promise<WorkflowStartResult> {
-    if (this.hostOwner?.enabled())
+    if (this.hostOwner)
       return this.startOnHost(
         session,
         { kind: 'request', request },
@@ -1571,7 +1570,7 @@ export class WorkflowController {
   ): Promise<WorkflowStartResult> {
     const sdk = await loadCodingSdk();
     if (!sdk?.loadGeneratedWorkflowFromRun) return { error: 'workflow rerun unavailable' };
-    const runDir = this.hostOwner?.enabled()
+    const runDir = this.hostOwner
       ? await this.hostOwner.runDirectory(runId)
       : generatedRunDir(this.runBaseDir, runId);
     if (runDir === null) return { error: 'invalid runId' };
@@ -1585,7 +1584,7 @@ export class WorkflowController {
     } catch (err) {
       return { error: err instanceof Error ? err.message : String(err) };
     }
-    if (this.hostOwner?.enabled()) {
+    if (this.hostOwner) {
       const capsule = asWorkflowCapsule(loaded.capsule);
       return this.startOnHost(
         session,
@@ -1616,7 +1615,7 @@ export class WorkflowController {
   ): Promise<WorkflowSavedResult> {
     const sdk = await loadCodingSdk();
     if (!sdk?.saveGeneratedWorkflowFromRun) return { error: 'workflow save unavailable' };
-    const runDir = this.hostOwner?.enabled()
+    const runDir = this.hostOwner
       ? await this.hostOwner.runDirectory(runId)
       : generatedRunDir(this.runBaseDir, runId);
     if (runDir === null) return { error: 'invalid runId' };
@@ -1685,7 +1684,7 @@ export class WorkflowController {
     if (input.replace && !input.saved) {
       return { error: 'revise --replace requires a saved workflow name target' };
     }
-    if (this.hostOwner?.enabled())
+    if (this.hostOwner)
       return {
         error:
           'The shared Host does not expose non-executing workflow revision and persistence yet.',
@@ -1861,9 +1860,8 @@ export class WorkflowController {
   // ---- 内部 ----
 
   private async launchOptions(s: LaunchSession): Promise<Record<string, unknown>> {
-    // C2: forward the user-configured Workflow Host Policy so maxAgents/maxConcurrency/tokenBudget
-    // caps actually bound explicit /workflow runs (mirrors the AMA run_workflow path in real-session).
-    const policy = workflowPolicyStore.get();
+    // Legacy non-Host fallback uses default limits; shared Host reads config.workflow directly.
+    const policy = DEFAULT_WORKFLOW_POLICY;
     // Repo-intelligence is a LICENSED capability, and EVERY workflow-launch path funnels
     // through launchOptions() — so this is the single gate for /workflow, the Workflow
     // Panel (workflow.* IPC), generate/revise, and module runs (parity with the chat-turn

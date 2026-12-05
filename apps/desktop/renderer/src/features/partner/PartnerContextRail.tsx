@@ -28,6 +28,7 @@ import {
   type PartnerWorkbenchPendingSourceRef,
 } from './partnerWorkbench.js';
 import { usePartnerTaskCollaboration } from './usePartnerTaskCollaboration.js';
+import { useTranscriptArtifacts } from '../artifact/useTranscriptArtifacts.js';
 import {
   collectPartnerRemoteResultEntries,
   partnerDetailTargetForRemoteResult,
@@ -362,7 +363,6 @@ function TaskCard({
   );
 }
 
-const EMPTY_TRANSIENT_ARTIFACTS: readonly TransientArtifactSnapshot[] = [];
 const EMPTY_LOAD_RESULT: ContextLoadResult = {
   scopeKey: partnerContextScopeKey(null, null),
   summary: EMPTY_PARTNER_CONTEXT_SUMMARY,
@@ -389,11 +389,7 @@ export function PartnerContextRail({
   const { t } = useI18n();
   const currentProjectPath = useAppStore((state) => state.currentProjectPath);
   const currentSessionId = useAppStore((state) => state.currentSessionId);
-  const transientArtifacts = useAppStore((state) =>
-    currentSessionId
-      ? (state.transientArtifactsBySession[currentSessionId] ?? EMPTY_TRANSIENT_ARTIFACTS)
-      : EMPTY_TRANSIENT_ARTIFACTS,
-  );
+  const transientArtifacts = useTranscriptArtifacts(currentSessionId);
   const collaboration = usePartnerTaskCollaboration();
   const [loaded, setLoaded] = useState<ContextLoadResult>(EMPTY_LOAD_RESULT);
   const scopedLoaded = partnerContextResultForScope(loaded, currentProjectPath, currentSessionId);

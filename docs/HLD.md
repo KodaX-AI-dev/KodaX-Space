@@ -199,14 +199,14 @@ const runtime: KodaXRuntime = await createKodaXRuntime({
 
 - Coder daemon initialization/identity, capability validation, subscription readiness and detach-only close;
 - Coder session/run/live projection, transcript, compact, fork, rewind, queue and shared settings routes;
-- Runtime interaction, Workflow read/control, Learning, catalog/MCP and configured Agent Actor/Turn services;
+- Runtime interaction, Workflow read/control, catalog/MCP and configured Agent Actor/Turn services;
 - compaction v3 durability, revision-bound transcript paging/search, root/child history ownership,
   privacy-safe root context-budget snapshots, and Provider usage/cache diagnostics;
 - mailbox-driven model coordination while Space keeps Actor progress on the UI/SDK telemetry path;
 - Partner inline initialization plus the customer-selectable, restart-bound Coder Daemon/Embedded
   owner boundary.
 
-The adapter does **not** claim every public Runtime service as a migrated Space route. For Coder, Runtime owns sessions/runs/settings/interactions, Workflow observation/control, Learning operations, catalog discovery, MCP tool discovery/reload, and configured External Agent Actor/Turns. Space remains authoritative for renderer projection, Partner tools/profile/policy, MCP process lifecycle/logs, Workflow library/start/admin, artifacts, and the Reference Agent executor-plane store. These residual paths are reported as host providers, not Runtime-native support.
+The adapter does **not** claim every public Runtime service as a migrated Space route. For Coder, Runtime owns sessions/runs/settings/interactions, Workflow observation/control, catalog discovery, MCP tool discovery/reload, and configured External Agent Actor/Turns. Space remains authoritative for renderer projection, Partner tools/profile/policy, MCP process lifecycle/logs, Workflow library/start/admin, artifacts, and the Reference Agent executor-plane store. These residual paths are reported as host providers, not Runtime-native support.
 
 The published `v0.1.33` default attaches Coder to the profile daemon and keeps Partner inline
 because Partner injects process-local tools, profiles, callbacks and policy. F141 exposes only the
@@ -372,6 +372,8 @@ KodaX 生态已有 MCP 能力。`v0.1.33` 按公开服务拆分所有权：Coder
 
 ### 6.4 Connector foundation（F096）
 
+> 2026-11-29：F096 已移出路线图。连接器已交付（PF002、PF004–PF006），F153（`v0.2.12`）把同一连接器目录开放给 Coder，与 MCP 并列。本节保留为设计约束。
+
 Connector 不是 “OAuth-flavored MCP” 的同义词。F096 定义 provider-specific adapter + shared catalog/auth/read snapshot/provenance/revocation boundary：
 
 - token/credential 只进 OS credential store；renderer/model/KB/log 不接触 secret；
@@ -517,22 +519,21 @@ type RootState = {
 
 ### 9.4 Surface 抽象
 
-> Partner surface 的完整决策见 [ADR-007](ADR/ADR-007-partner-surface-model.md)：Partner = 同一 KodaX SDK substrate 上的**画像组合**（surface spec + skill packs + artifact），不等于与 Coder 共用同一个 daemon owner。本节给数据形态。
+> 决策见 [ADR-012](ADR/ADR-012-partner-is-a-session-policy-preset.md)（部分替代 [ADR-007](ADR/ADR-007-partner-surface-model.md)）：Partner 与 Coder 使用同一引擎和同一 Host owner，Partner 是会话策略预设加简化界面，能力通用。本节给数据形态。
 
 ```typescript
 type Surface = 'code' | 'partner';
 
 interface SurfaceSpec {
   sessionKind: 'code' | 'partner';
-  // 工具白名单：理想态由 SDK 工具能力维度元数据驱动（依赖 R3），
-  // 交付前 Space 侧按名单裁剪（参照 plan-mode blocklist 先例）。
+  // 工具不按界面删减；两个界面都受权限模式门控。
   tools: ToolPolicy;
   layout: 'code-workspace' | 'doc-workspace';
-  // Partner 专属：作用域不限 git，artifact 为一等产物
+  // Partner 默认：作用域不限 git，artifact 为一等产物
   scope?: 'git-root' | 'any-dir'; // partner = any-dir（含 Documents/Downloads）
   artifacts?: boolean; // partner = true
-  // Partner 的自定义画像（instructions + 工具子集 + faithfulness reasoning），
-  // 经 SDK「自定义画像 + 完整 harness」入口下发（依赖 R1/R2）。
+  // Partner 的会话策略预设（专家 profile、提示词、默认 Skill、租约绑定），
+  // F152 第 5 批起经 v2 `session.policy.update` 下发。
   agentProfile?: 'coding-default' | 'partner';
 }
 
@@ -547,8 +548,8 @@ const SURFACES: Record<Surface, SurfaceSpec> = {
   },
   partner: {
     sessionKind: 'partner',
-    tools: 'non-bash-subset', // read/grep/glob + 富格式 IO + web；默认无 bash
-    layout: 'doc-workspace', // 三栏：Sources | 对话+任务进度 | Artifact 预览
+    tools: 'all-coding', // 与 Coder 相同；默认权限模式更保守
+    layout: 'doc-workspace', // 对话 + 上下文栏 + 统一详情工作区（PF003）
     scope: 'any-dir',
     artifacts: true,
     agentProfile: 'partner',
@@ -565,13 +566,13 @@ type QuickAskParams = {
 };
 ```
 
-**`agentProfile='partner'` 的下发路径**：KodaX KX-F247 已提供公开 Agent Profile contract。Space 在 `PartnerInlineAdapter` 中绑定 Partner identity/instructions/tool visibility/verification contract，并叠加仅含当前 Sources 与 Space-owned tool policy 的动态 run context。它与 Coder 共用 SDK substrate，但不进入 Coder daemon。
+**`agentProfile='partner'` 的下发路径**：Partner 运行在共享 Host 上，`partnerExecutionContext` 给出 `requiredWorkMode: 'agent'`、带 Partner 指令与证据叠加的 agent profile 和专家默认 Skill，并追加 Partner Host Tool 租约。F152 第 5 批把这组绑定改为一次 `session.policy.update`；不再有单独的 Partner 执行路径。旧嵌入式路径的工具白名单随 F152 第 8 批删除。
 
 **Artifact 模型**：Partner 产出（report/slides/sheet/doc）登记为可预览、可迭代（带版本）、可导出的 Space Artifact，由 Space store 持久化并由 renderer 在右栏 `doc-workspace` 预览。SDK 的 input artifact handle 仅是模型输入概念，不是 Space Artifact store。
 
 - 当前：Coder/Partner surface switcher、独立 session scope、Partner Sources/KB/Outputs/checkpointed writes 已发布。
 - Quick Ask 是独立 frameless `BrowserWindow`，使用显式 temporary plan-mode session 语义；true side-query 仍是 watchlist gate。
-- 后续 Partner 能力通过正式 packs、governed browser、Connector snapshots 和 refreshable artifacts 扩展，不改造成第二套 runtime。
+- 后续能力（连接器、专家、输出文件、证据、浏览器、文档 Skill、记忆笔记、知识库）作为两个界面共用的能力交付（F153 等），Partner 只在默认值、预设和界面上不同。
 
 ### 9.5 三个 BrowserWindow
 
@@ -642,7 +643,7 @@ Space → CLI:
 | IPC schema  | zod，验证所有 renderer↔main channel                                                                                                     |
 | Keychain    | `@napi-rs/keyring`（Win Credential Manager / macOS Keychain / Linux Secret Service）                                                    |
 | 自动更新    | Squirrel.Mac + Squirrel.Windows                                                                                                         |
-| 安装包      | NSIS (Win) + DMG/ZIP (macOS x64/arm64) + AppImage/deb (Linux x64/arm64, glibc 2.28); signing/notarization/channel trust tracked by F101 |
+| 安装包      | NSIS (Win) + DMG/ZIP (macOS x64/arm64) + AppImage/deb (Linux x64/arm64, glibc 2.28); signing/notarization/channel trust tracked by F094 |
 | 测试        | Vitest（unit）+ Playwright for Electron（E2E）                                                                                          |
 
 ### 11.1 不引入
@@ -698,7 +699,7 @@ Space-owned stores use their declared schemas/migrators. KodaX integration files
 
 | 威胁                   | 场景                                | 缓解                                                                                                 |
 | ---------------------- | ----------------------------------- | ---------------------------------------------------------------------------------------------------- |
-| Spoofing               | 假 MCP/Connector/Agent 冒充可信能力 | 显式 catalog/source/capability/preflight；签名与 distribution trust 由 F101/后续 adapter policy 管理 |
+| Spoofing               | 假 MCP/Connector/Agent 冒充可信能力 | 显式 catalog/source/capability/preflight；签名与 distribution trust 由 F094/后续 adapter policy 管理 |
 | Tampering              | 恶意 skill 改用户文件               | Skill sandbox / Permission gating                                                                    |
 | Repudiation            | 用户否认操作                        | Tamper-evident audit log + signed transcript                                                         |
 | Information disclosure | API key 泄露                        | Permission-protected auth.json + explicit source + Main broker + redacted logs                       |
@@ -722,7 +723,7 @@ Space-owned stores use their declared schemas/migrators. KodaX integration files
 
 - Windows/macOS/Linux updater manifests 与 release assets 已进入当前 release staging。
 - 启动和退出不检查、下载或安装更新；设置内显式检查，下载与重启安装分别确认。正式版只接收正式候选，预发布版只接收同通道或正式候选；候选、下载和安装边界均校验通道及确认的版本，禁止降级。
-- 安装前复用 Main 的完全退出准入：活动任务或其他客户端阻止安装；Runtime 停止及本地清理完成后才启动安装器。未签名 macOS 构建从 Releases 手动下载 DMG。发布签名/notarization 与发布信任门槛仍按 F101 跟踪。
+- 安装前复用 Main 的完全退出准入：活动任务或其他客户端阻止安装；Runtime 停止及本地清理完成后才启动安装器。未签名 macOS 构建从 Releases 手动下载 DMG。发布签名/notarization 与发布信任门槛仍按 F094 跟踪。
 - Manifest URL/asset name 必须一致，架构合并不得覆盖，缺失 payload/sidecar/native binary 时 release staging 失败。
 
 ---
@@ -759,16 +760,16 @@ Space-owned stores use their declared schemas/migrators. KodaX integration files
    - Windows PE icon/version resources patched through pinned pure-JavaScript `resedit`
 7. packaged smoke verifies app.asar, restored KodaX builtin Markdown, the exact external Space builtin tree, node-pty/keyring/native/Runtime Worker sidecars, boot, and core journeys
 8. stage/validate updater manifests, asset names, checksums, and architecture merge
-9. publish GitHub Release according to F101 channel/signing policy
+9. publish GitHub Release according to F094 channel/signing policy
 ```
 
 ### 15.2 平台支持
 
 | Platform      | Current release artifact | Trust/coverage note                                                                               |
 | ------------- | ------------------------ | ------------------------------------------------------------------------------------------------- |
-| macOS arm64   | DMG + updater ZIP        | signing/notarization policy tracked by F101                                                       |
-| macOS x64     | DMG + updater ZIP        | signing/notarization policy tracked by F101                                                       |
-| Windows x64   | NSIS EXE                 | signing policy tracked by F101                                                                    |
+| macOS arm64   | DMG + updater ZIP        | signing/notarization policy tracked by F094                                                       |
+| macOS x64     | DMG + updater ZIP        | signing/notarization policy tracked by F094                                                       |
+| Windows x64   | NSIS EXE                 | signing policy tracked by F094                                                                    |
 | Windows arm64 | not currently committed  | reopen through distribution evidence                                                              |
 | Linux x64     | AppImage + deb           | existing release/staging path; keep smoke green                                                   |
 | Linux arm64   | AppImage + deb           | F150: built and accepted on the GitHub `ubuntu-24.04-arm` runner, glibc 2.28 (Anolis OS 8 target) |
@@ -822,47 +823,23 @@ Space 严格遵守：
 
 ## 19. 未来扩展点
 
-### 19.1 Memory Agent 与 Learned Skill Safety Surface
+### 19.1 记忆笔记与知识库
 
 - 0.1.31 已验证 KodaX 0.7.68 `/experimental-memory`、policy shape 和 managed-run lifecycle，并只向 `space.version`/脱敏诊断投影 bounded metadata；KodaX/F228 仍分别是 runtime 与 durable governance owner。
-- F117 通过已发布 KX-F260 contract 扩展现有 F088 Memory Governance；完整 Episodes/Activity/correction/forget/purge 和 activation/rollback 仍受精确 host contract 门控。
-- F118 通过已发布的 `learningCenter:1` + `skillLearningLoop:1` 承载 learned Skill 生命周期；Space 不写第二套 learning store。
-- 首版只做 attention/list/detail 与 review/trust/reject/disable/rollback 的最小安全控制面，展示 Runtime 返回的 evidence、immutable revision、fingerprint、canary、validation 与 previous-good；不建设 Memory/Extension/Workflow carrier union。
-- archive/restore 不在公开 Runtime facade 中，Extension self-learning 已从 KodaX 路线移除；二者都不能作为 F118 隐藏验收项。
-
-#### F118 implemented boundary (`v0.1.35`)
-
-- Renderer access is gated by negotiated `learningCenter:1` and
-  `skillLearningLoop:1`. `LearningSafetySection` consumes only the strict
-  `learning.*` IPC projection; unknown records remain read-only.
-- `LearningSafetyService` in `apps/desktop/electron/ipc/learning.ts` re-reads an
-  exact capability ID and verifies revision/fingerprint before one Runtime
-  action. The public daemon facade has no caller-supplied mutation CAS token, so
-  Space treats Runtime as the serialized authority and verifies exactly the
-  next revision plus the action-specific lifecycle after the call instead of
-  claiming atomic client-side CAS. `lastAction` is not used as proof because
-  lifecycle transitions do not guarantee that it is rewritten.
-- Space has no learned-capability database. Its sole durable learning state is
-  `{ runtimeId, revision }` in `runtime-learning-cursor.json`; replay is
-  deduplicated and any identity change or sequence gap recovers from the Runtime
-  snapshot.
-- IPC never exposes Runtime absolute artifact paths or promotion/archive/restore
-  mutations. Review, trust, reject, disable, and rollback use exact capability
-  IDs and explicit confirmation; acknowledgement is a separate read-state
-  operation.
-- `SPACE_DISABLE_LEARNING_MUTATIONS=1` is the product rollback boundary:
-  Runtime records remain readable while desktop and `/learn` mutation paths fail
-  closed.
+- F117（`v0.2.16`）改为记忆笔记：Coder 与 Partner 共用同一组用户级与项目级笔记，运行提出候选、用户审阅、KodaX 自动召回。原 KX-F260/F228 Memory Agent 设计作废。
+- 知识库是 F154（`v0.2.6`，设计中）：按 [LLM Wiki](llm-wiki.md) 模式的 markdown wiki（`raw/`、`wiki/`、`index.md`、`log.md`、schema），索引 + 链接 + 全文检索，不用向量；两个界面共用，替换现有 `partner-kb.json`。KodaX SDK 保持业务无关，只提供通用运行时原语（`writableRoots`/`readOnlyRoots`、`session.list` 临时会话过滤、ADR-091 规则收紧与既有路径判定导出）；Wiki 无 UI 纯 TS 核心模块（零 Electron 耦合，定型后可抽独立包 `@kodax-ai/wiki`）、Space 内置 `wiki` Skill 与 4 套模板、桌面管理界面、Markdown/`[[wikilink]]` 阅读器、二进制 `raw/` 隔离抽取旁路、批量入库交互与旧库迁移均由 Space 独立演进。记忆不保存文档正文；笔记可引用 wiki 页面。
+- KodaX FEATURE_308 把记忆重建为笔记（每条一个 markdown 文件，user/project 两个范围，candidate/active/disputed/archived 状态），F228 的 inbox/refs/curator/hints 契约随之退出。Space 的 Memory 面板与 `/memory` 改走 v2 Host `memory.list/get/approve/forget`：`RuntimeHostAdapter.hostClient()` 惰性打开一个 `ensureKodaXHostClient` 连接，与 v1 Runtime 共用同一 Host，关闭时一并关闭；`MemoryNotesService` 目前只解析 Coder session 的 projectRoot（F117 扩展到 Partner），命令带 `requestId` 与所看版本的 `ifRevision`。这是 v1→v2 迁移的第一个域，其余域仍走 v1，直到适配层整体迁移。
+- F118 learned Skill safety surface（`v0.1.35`）已随 KodaX ADR-085（FEATURE_309）退役：KodaX 不再自动学习 Skill，删除了 `runtime.learning`、Host `learning.*`、`learningCenter`/`skillLearningLoop` 能力和 `learning:*` scope。Space 相应删除 Task Dock 的 Learned Skills 分区、`learning.*` IPC、`/learn`、`/skill(s) pending|ledger`、`/workflow pending` 与 `SPACE_DISABLE_LEARNING_MUTATIONS`。已批准的学到的 Skill 由 Host 启动时一次性转成用户 Skill，按普通 Skill 显示；旧的 `runtime-learning-cursor.json` 不再读取。
 
 ### 19.2 Governed Browser 与 Connectors
 
 - Browser 是 Space-owned Electron capability，以 bounded tool contract 暴露，页面内容与 application origin 隔离。
-- Connector 是 provider-specific API adapter + shared catalog/auth/snapshot/provenance/revocation，不与浏览器会话混为一体。
+- Connector 是 provider-specific API adapter + shared catalog/auth/snapshot/provenance/revocation，不与浏览器会话混为一体；目录对 Coder 与 Partner 共用（F153）。
 - Connector `v1` read-only；写操作需要独立 captured target/action preview/idempotency/reconciliation/audit 设计。
 
 ### 19.3 Local Automations 与 Refreshable Artifacts
 
-- Space owns schedule/OS wake；KodaX Runtime owns run/task/event/permission execution truth。
+- Space owns schedule（首版不做 OS wake）；KodaX Runtime owns run/task/event/permission execution truth。
 - 每次 automation 都有 Runtime session/run/task correlation，不以 untracked CLI spawn 为主架构。
 - Refreshable artifacts 复用 sandboxed `interactive-html`、artifact versions 和 explicit data bindings；不重接 LiveCanvas。
 
@@ -886,9 +863,6 @@ Space 严格遵守：
 | `v0.1.33`           | Stabilize KodaX 0.7.77 Actor/history/usage contracts and add bounded Shell/F140 desktop lifecycle control.                                                                                                                                                                                            |
 | corrected `v0.1.33` | Add safe customer-selectable Coder ownership and exact packaged Runtime dependency/boot gates before reissuing the withdrawn release.                                                                                                                                                                 |
 | `v0.1.34`           | Adopt KodaX 0.7.78 safety contracts, resilient integration health, visible complete exit/orphan recovery, physical sandbox helpers, one startup overlay, and exact positional history replay.                                                                                                         |
-| `v0.1.61`           | Add the independently authored F137 native document Skill suite and F139 semantic UI polish without weakening F138 boundaries.                                                                                                                                                                        |
-| `v0.1.64`           | F130 Partner Composer-First Skill Workspace becomes the sole Partner task-workspace UX authority over the shipped F095/F103 shell.                                                                                                                                                                    |
-| `v0.1.68`           | Host KX-F260 Memory Agent over existing F228/F088 governance when published.                                                                                                                                                                                                                          |
 | `v0.1.35`           | Host the minimum learned-Skill safety surface over published `learningCenter:1` + `skillLearningLoop:1`.                                                                                                                                                                                              |
 | `v0.1.36`           | Harden active-Session input admission, exact run/turn ownership, paged history reconciliation, and renderer recovery without adding a second Runtime store.                                                                                                                                           |
 | `v0.1.37`           | Align the exact KodaX 0.7.83 package and release docs while preserving multi-Session recovery, safe-close recovery, and renderer ownership boundaries.                                                                                                                                                |
@@ -900,19 +874,26 @@ Space 严格遵守：
 | `v0.1.45`           | Align exact KodaX 0.7.95 with `conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5`, replace the ask-user modal with inline conversation cards plus dock recall and head-card keyboard control, recover admitted Runs after daemon reconnect, and keep one bubble per idempotent send. |
 | `v0.1.40`           | Align the exact KodaX 0.7.86 package and manual, require sandboxRuntime v3, qualify the packaged Windows Shell chain, and reconcile stale inline owners through the SDK.                                                                                                                              |
 | `v0.1.38`           | Align the exact KodaX 0.7.84 package and manual while preserving bounded Agent progress, same-owner Stop recovery, and Session reactivation identity boundaries.                                                                                                                                      |
-| `v0.1.72`           | Complete locale gates, release diagnostics, channels/updater/distribution trust.                                                                                                                                                                                                                      |
+| `v0.1.61-v0.1.73`   | Bug-fix only (2026-11-29); former feature lanes moved to 0.2.x (§20.2).                                                                                                                                                                                                                               |
 
 ### 20.2 Active 0.2.x architecture lanes
 
-| Lane     | Architectural change                                                                                       |
-| -------- | ---------------------------------------------------------------------------------------------------------- |
-| `v0.2.0` | Add isolated governed browser sessions and formal Partner document/research packs.                         |
-| `v0.2.3` | Add connector adapter boundary, authorization state, immutable read snapshots, provenance, and revocation. |
-| `v0.2.6` | Add Space-owned scheduling over Runtime dispatch and explicitly refreshable/versioned artifacts.           |
+| Lane      | Architectural change                                                                                                             |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `v0.2.0`  | Replace the v1 daemon connection with the v2 Host protocol; one continuous transcript per Session (F152).                        |
+| `v0.2.2`  | Release gate on the v2 Host: version cohesion, Host identity in diagnostics, packaged smoke, channels and signing policy (F094). |
+| `v0.2.5`  | Complete locale gates, including main-process and connector strings (F076).                                                      |
+| `v0.2.6`  | LLM Wiki knowledge base for both surfaces, design-first (F154).                                                                  |
+| `v0.2.11` | Add isolated governed browser sessions bound through v2 Host Tool leases, with citable web snapshots.                            |
+| `v0.2.12` | Make connectors, experts, output files and evidence shared capabilities of both surfaces; delete Partner-only copies (F153).     |
+| `v0.2.14` | Add Space-owned scheduling over v2 dispatch and explicitly refreshable/versioned artifacts.                                      |
+| `v0.2.15` | One Space document Host Tool for DOCX/PDF/XLSX/PPTX bound to both surfaces (F137).                                               |
+| `v0.2.16` | Memory notes for both surfaces over v2 `memory.*` (F117); semantic motion (F139).                                                |
+| `v0.2.18` | Verified native PPTX on the F137 service for both surfaces (F129).                                                               |
 
 ### 20.3 Non-committed watchlist
 
-Native helpers, `zh-Hant`, knowledge graph, remote runners, local workspace isolation, NotebookEdit, desktop screen automation, External Agent A2A/MCP Tasks/governed HTTP adapters, and Connector writes remain reopen-gated in [FEATURES_ARCHIVED.md](FEATURES_ARCHIVED.md#watchlist-and-reopen-gates). A worktree is workspace isolation, not a security sandbox.
+Native helpers, `zh-Hant`, knowledge graph, vector retrieval, remote runners, local workspace isolation, NotebookEdit, desktop screen automation, External Agent A2A/MCP Tasks/governed HTTP adapters, and Connector writes remain reopen-gated in [FEATURES_ARCHIVED.md](FEATURES_ARCHIVED.md#watchlist-and-reopen-gates). A worktree is workspace isolation, not a security sandbox.
 
 ---
 
@@ -924,6 +905,7 @@ Native helpers, `zh-Hant`, knowledge graph, remote runners, local workspace isol
 - [ADR-002 — Rust 集成策略：NAPI-RS 选择性热路径](ADR/ADR-002-rust-integration-napi.md)
 - [ADR-003 — KodaX 集成模式：in-process import](ADR/ADR-003-kodax-integration-in-process.md)
 - [ADR-004 — 面板模型：双面板 + Quick Ask](ADR/ADR-004-panel-model.md)
+- [ADR-012 — Partner 是同一引擎上的会话策略预设，能力通用](ADR/ADR-012-partner-is-a-session-policy-preset.md)
 
 ---
 

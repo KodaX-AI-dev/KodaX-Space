@@ -18,11 +18,10 @@ import {useAppStore} from '../store/appStore.ts';
 import {replaceProductSessionView,resetProductSessionViews} from '../store/productSessionView.ts';
 import {I18nProvider} from '../i18n/I18nProvider.tsx';
 window.kodaxSpace={invoke:async channel=>({ok:true,data:channel==='settings.get'?{languageMode:'en-US',effectiveLocale:'en-US'}:{contextWindow:200000,source:'fallback',compactionTriggerPercent:75}})};
-useAppStore.setState({currentSessionId:'s',sessions:[{sessionId:'s',provider:'openai',model:'fixture',reasoningMode:'off',surface:'code'}],providers:[{id:'openai',displayName:'OpenAI',configured:true,models:['fixture'],defaultModel:'fixture'}],eventsBySession:{s:[]}});
+useAppStore.setState({currentSessionId:'s',sessions:[{sessionId:'s',provider:'openai',model:'fixture',reasoningMode:'off',surface:'code'}],providers:[{id:'openai',displayName:'OpenAI',configured:true,models:['fixture'],defaultModel:'fixture'}]});
 window.report=(kind)=>{const reasoning={provider:kind==='other'?'other':'openai',model:'fixture',requestedEffort:'none',sentEffort:'minimal',verified:false,fallbacks:[{effort:'none',reason:'cached-rejection'}]};
- if(kind==='viewless'){resetProductSessionViews();useAppStore.setState({eventsBySession:{s:[{kind:'reasoning_resolved',sessionId:'s',resolution:reasoning}]}});return;}
- replaceProductSessionView({sessionId:'s',runtimeId:'rt',revision:window.revision=(window.revision||0)+1,items:[],...(kind==='missing'?{}:{activity:{runId:'r',reasoning}})});
- if(kind==='missing')useAppStore.setState({eventsBySession:{s:[{kind:'reasoning_resolved',sessionId:'s',resolution:reasoning}]}});
+ if(kind==='viewless'){resetProductSessionViews();return;}
+ replaceProductSessionView({sessionId:'s',runtimeId:'rt',epoch:'e1',revision:window.revision=(window.revision||0)+1,items:[],...(kind==='missing'?{}:{activity:{runId:'r',reasoning}})});
 };window.report('current');
 createRoot(document.getElementById('root')).render(<I18nProvider><ModelEffortSelector/></I18nProvider>);`,
         resolveDir: fileURLToPath(new URL('.', import.meta.url)),
@@ -63,7 +62,7 @@ createRoot(document.getElementById('root')).render(<I18nProvider><ModelEffortSel
     assert.equal(
       await observation.count(),
       0,
-      'canonical absence must not display a legacy observation',
+      'an absent Host observation must not display a stale one',
     );
     assert.match((await picker.textContent()) ?? '', /Off/);
     await page.evaluate("window.report('current')");

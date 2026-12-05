@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createHash } from 'node:crypto';
-import type { ClientItemContent } from '@kodax-ai/kodax/client';
+import type { HostCallResult } from '@kodax-ai/kodax/client';
 import { readHostImage } from './host-image.js';
 import {
   issueHostImageAttachment,
@@ -9,61 +9,49 @@ import {
   revokeSessionAttachmentPreviews,
 } from '../../window/session-attachment-protocol.js';
 
+type Chunk = HostCallResult<'blob.read', 'local'>;
 const png = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
   'base64',
 );
-const image = {
-  mediaType: 'image/png' as const,
-  dataBase64: png.toString('base64'),
+const chunk: Chunk = {
+  mediaType: 'image/png',
+  data: png.toString('base64'),
   sha256: createHash('sha256').update(png).digest('hex'),
-  width: 1,
-  height: 1,
-  offset: 0,
-  totalLength: png.length,
+  byteLength: png.length,
 };
-const item: ClientItemContent = { id: 'item', text: '', offset: 0, totalLength: 0, image };
 
-test('image content rejects a different item, digest, dimensions, overflow and non-progressing chunks', async () => {
+test('blob chunks reject a wrong digest, type, overflow, empty data and short totals', async () => {
   for (const invalid of [
-    { ...item, id: 'other-item' },
-    { ...item, image: { ...image, sha256: '0'.repeat(64) } },
-    { ...item, image: { ...image, width: 2 } },
-    { ...item, image: { ...image, mediaType: 'image/gif' as const } },
-    { ...item, image: { ...image, totalLength: 10 * 1024 * 1024 + 1 } },
-    { ...item, image: { ...image, nextOffset: 0 } },
+    { ...chunk, sha256: '0'.repeat(64) },
+    { ...chunk, mediaType: 'image/gif' },
+    { ...chunk, mediaType: 'image/svg+xml' },
+    { ...chunk, byteLength: 10 * 1024 * 1024 + 1 },
+    { ...chunk, data: '' },
+    { ...chunk, byteLength: png.length - 1 },
+    { ...chunk, byteLength: png.length + 1 },
   ])
-    await assert.rejects(readHostImage(async () => invalid, 'item', 0));
+    await assert.rejects(readHostImage(async () => invalid, 'blob'));
 });
 
-test('continuation pins the first hash and rejects replacement bytes', async () => {
-  let calls = 0;
+test('continuation follows the Host cursor and pins the first digest', async () => {
+  const cursors: (string | undefined)[] = [];
+  const first = { ...chunk, data: png.subarray(0, 32).toString('base64'), nextCursor: 'c1' };
+  const rest = { ...chunk, data: png.subarray(32).toString('base64') };
+  const read = await readHostImage(async (blobId, cursor) => {
+    assert.equal(blobId, 'blob');
+    cursors.push(cursor);
+    return cursor === undefined ? first : rest;
+  }, 'blob');
+  assert.deepEqual(cursors, [undefined, 'c1']);
+  assert.deepEqual(read.bytes, png);
   await assert.rejects(
     readHostImage(
-      async (_id, options) => {
-        calls++;
-        if (calls === 1)
-          return {
-            ...item,
-            image: { ...image, dataBase64: png.subarray(0, 32).toString('base64'), nextOffset: 32 },
-          };
-        assert.equal(options.expectedImageSha256, image.sha256);
-        return {
-          ...item,
-          image: {
-            ...image,
-            offset: 32,
-            dataBase64: png.subarray(32).toString('base64'),
-            sha256: '1'.repeat(64),
-          },
-        };
-      },
-      'item',
-      0,
+      async (_id, cursor) => (cursor === undefined ? first : { ...rest, sha256: '1'.repeat(64) }),
+      'blob',
     ),
     /changed/,
   );
-  assert.equal(calls, 2);
 });
 
 for (const [mediaType, base64] of [
@@ -82,24 +70,20 @@ for (const [mediaType, base64] of [
 ] as const) {
   test(`Host image preserves ${mediaType} bytes and validates the actual media type`, async () => {
     const bytes = Buffer.from(base64, 'base64');
-    const content = {
-      ...item,
-      image: {
-        ...image,
-        mediaType,
-        dataBase64: base64,
-        sha256: createHash('sha256').update(bytes).digest('hex'),
-        totalLength: bytes.length,
-      },
+    const content: Chunk = {
+      mediaType,
+      data: base64,
+      sha256: createHash('sha256').update(bytes).digest('hex'),
+      byteLength: bytes.length,
     };
-    const result = await readHostImage(async () => content, 'item', 0);
+    const result = await readHostImage(async () => content, 'blob');
     assert.equal(result.mediaType, mediaType);
     assert.deepEqual(result.bytes, bytes);
     const preview = issueHostImageAttachment(
       'formats',
       'item',
       0,
-      () => readHostImage(async () => content, 'item', 0),
+      () => readHostImage(async () => content, 'blob'),
       mediaType,
     );
     assert.equal(preview.status, 'available');
@@ -115,13 +99,9 @@ for (const [mediaType, base64] of [
       readHostImage(
         async () => ({
           ...content,
-          image: {
-            ...content.image,
-            mediaType: mediaType === 'image/jpeg' ? 'image/webp' : 'image/jpeg',
-          },
+          mediaType: mediaType === 'image/jpeg' ? 'image/webp' : 'image/jpeg',
         }),
-        'item',
-        0,
+        'blob',
       ),
       /integrity/,
     );

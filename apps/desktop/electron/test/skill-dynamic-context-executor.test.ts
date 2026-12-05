@@ -3,48 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { AutoModeToolGuardrail } from '@kodax-ai/kodax/coding';
 import {
-  createAutoSkillDynamicContextAuthorizer,
   createSkillDynamicContextExecutor,
   terminateDynamicContextProcessTree,
 } from '../skill/dynamic-context-executor.js';
-
-test('Auto Skill authorization preserves run intent and transcript constraints', async () => {
-  const permissionIntent = {
-    rootUserIntent: 'Review only. Do not execute shell and do not read secrets.',
-    bindingConstraints: ['do not execute shell', 'do not read secrets'],
-    readOnly: true,
-  } as const;
-  const messages = [
-    { role: 'user' as const, content: permissionIntent.rootUserIntent },
-    { role: 'assistant' as const, content: 'I will inspect the change.' },
-  ];
-  const capturedContexts: Array<Parameters<NonNullable<AutoModeToolGuardrail['beforeTool']>>[1]> =
-    [];
-  const guardrail = {
-    kind: 'tool',
-    beforeTool: async (_call, context) => {
-      capturedContexts.push(context);
-      return { action: 'allow' as const };
-    },
-  } as AutoModeToolGuardrail;
-  const authorize = createAutoSkillDynamicContextAuthorizer({
-    guardrail,
-    context: {
-      agent: { name: 'test-skill', instructions: '' } as never,
-      messages,
-      permissionIntent,
-    },
-  });
-
-  assert.equal(await authorize('echo hidden-skill-command', process.cwd(), 'skill-tool-id'), true);
-  assert.equal(capturedContexts.length, 1);
-  const capturedContext = capturedContexts[0];
-  assert.ok(capturedContext);
-  assert.strictEqual(capturedContext.permissionIntent, permissionIntent);
-  assert.strictEqual(capturedContext.messages, messages);
-});
 
 test('Partner dynamic context is disabled before authorization or process spawn', async () => {
   let authorizeCalls = 0;
@@ -105,7 +67,8 @@ test(
   { skip: process.platform !== 'win32' },
   async (t) => {
     const fixtureRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'space-skill-abort-win-tree-'));
-    t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true }));
+    // Windows releases a killed process's cwd handle asynchronously; retry EBUSY briefly.
+    t.after(() => fs.rm(fixtureRoot, { recursive: true, force: true, maxRetries: 10 }));
     const parentFactPath = path.join(fixtureRoot, 'parent.json');
     const grandchildFactPath = path.join(fixtureRoot, 'grandchild.json');
     const grandchild = path.join(fixtureRoot, 'grandchild.cjs');

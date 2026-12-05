@@ -1,7 +1,7 @@
 // App — renderer bootstrap shell.
 //
 // 顶层负责：
-//   - 一次性订阅 push channel `session.event`，按 sessionId 路由进 store
+//   - 一次性订阅 Runtime live projection push channels（session.liveChanged 等），按 sessionId 路由进 store
 //   - 启动期拉取 version / providers / defaults / project 列表
 //   - 渲染新 Shell，以及仍需 hoist 到 App 层的 provider settings / quick ask overlay
 //
@@ -18,7 +18,6 @@ import type {
 import { useAppStore } from './store/appStore.js';
 import { migrateLegacyProjectOrder } from './store/projectOrderSync.js';
 import { loadSessionFlags } from './store/sessionFlagSync.js';
-import { replaceProductSessionView } from './store/productSessionView.js';
 import { replaceChildAgentLive } from './store/childAgentLive.js';
 import { pushToast } from './store/toastStore.js';
 import { useI18n } from './i18n/I18nProvider.js';
@@ -42,28 +41,23 @@ import {
   shouldReconcileRuntimeConnection,
   shouldRerunRejectedHydrationSnapshot,
   shouldRequestSessionLiveSnapshot,
-  terminalEventEvidence,
   type RuntimeTerminalEvidence,
 } from './store/runtimeProjectionState.js';
-import { createSessionEventBatcher } from './store/sessionEventBatcher.js';
+import { productTranscriptSnapshot } from './store/productSessionView.js';
+import { editedPath, newlyEndedToolCalls } from './features/session/productTools.js';
 import { invokeWithTimeout } from './lib/ipcInvokeWithTimeout.js';
 import { SPACE_VERSION_REFRESH_EVENT } from './lib/versionEvents.js';
 import {
+  applyProductSessionView,
   convergeNewestSessionHistory,
   historyPhaseAllowsRuntimeObservation,
-  invalidateSessionHistoryPaging,
   reconcileTerminalSessionHistory,
-  refreshDeferredSessionHistory,
-  sessionEventInvalidatesHistoryCache,
   sessionHistoryPagingSnapshot,
   useSessionHistoryPaging,
   wakeWaitingSessionHistory,
 } from './shell/sessionHistoryPaging.js';
 
 // Shell owns the visible layout; App keeps process-wide bootstrapping and global listeners.
-// Workflow notice dedup lives in appendEvent keyed workflow_notice events, not a module
-// Set here. The notices must share the session.event stream with assistant text so a
-// workflow result lands before the main-agent report that follows it.
 
 interface LiveSnapshotRequestOptions {
   readonly allowEqualHydration?: boolean;
@@ -78,7 +72,6 @@ export default function App(): JSX.Element {
   // F018 Quick Ask popover —— Cmd/Ctrl+K toggles
   const [showQuickAsk, setShowQuickAsk] = useState(false);
   const { t } = useI18n();
-  const appendEvent = useAppStore((s) => s.appendEvent);
   const enqueuePermission = useAppStore((s) => s.enqueuePermission);
   const dequeuePermission = useAppStore((s) => s.dequeuePermission);
   const enqueueAskUser = useAppStore((s) => s.enqueueAskUser);
@@ -95,7 +88,6 @@ export default function App(): JSX.Element {
   const setPendingReasoningMode = useAppStore((s) => s.setPendingReasoningMode);
   const setPendingPermissionMode = useAppStore((s) => s.setPendingPermissionMode);
   const setPendingAgentMode = useAppStore((s) => s.setPendingAgentMode);
-  const setQueueState = useAppStore((s) => s.setQueueState);
   const upsertWorkflowRun = useAppStore((s) => s.upsertWorkflowRun);
   const seedWorkflowRuns = useAppStore((s) => s.seedWorkflowRuns);
   const appendWorkflowActivity = useAppStore((s) => s.appendWorkflowActivity);
@@ -196,40 +188,6 @@ export default function App(): JSX.Element {
       for (const terminal of evidence) reconcileTerminalHistory(terminal);
       return true;
     };
-    const reconcileTerminalEventHistory = (event: Parameters<typeof appendEvent>[0]): boolean => {
-      if (event.kind !== 'session_complete' && event.kind !== 'session_error') return false;
-      const state = useAppStore.getState();
-      const evidence = terminalEventEvidence({
-        kind: event.kind,
-        sessionId: event.sessionId,
-        runtimeEvent: event.runtimeEvent,
-        connection: state.runtimeConnection,
-        liveBySession: state.liveProjectionBySession,
-      });
-      if (evidence === undefined) {
-        return reconcileAuthoritativeTerminalHistory(event.sessionId);
-      }
-      reconcileTerminalHistory(evidence);
-      return true;
-    };
-    const sessionEventBatcher = createSessionEventBatcher(
-      (event) => {
-        appendEvent(event);
-        if (event.kind === 'session_complete' || event.kind === 'session_error') {
-          if (!reconcileTerminalEventHistory(event)) {
-            invalidateSessionHistoryPaging(event.sessionId);
-          }
-          void refreshDeferredSessionHistory(event.sessionId).catch((error: unknown) => {
-            console.error('[session.history] deferred terminal refresh failed', error);
-          });
-        }
-      },
-      {
-        snapshotCursor: (sessionId) =>
-          useAppStore.getState().runtimeSnapshotCursorBySession[sessionId],
-      },
-    );
-
     const requireLiveSnapshot = (sessionId: string): void => {
       useAppStore.setState((state) =>
         state.runtimeSnapshotRequiredBySession[sessionId] === true
@@ -302,10 +260,6 @@ export default function App(): JSX.Element {
         allowEqualHydration: options.allowEqualHydration === true,
       };
       liveSnapshotActiveIntents.set(sessionId, activeIntent);
-      // Hold this Session's cursor-bearing Runtime events until the authoritative snapshot cursor
-      // arrives. Draining the held events in raw order before reconciliation preserves lifecycle
-      // and tool positions; the accepted per-draft watermark rejects only later covered replays.
-      sessionEventBatcher.pause(sessionId);
       let scheduledRetry = false;
       void invokeWithTimeout(bridge, 'session.liveSnapshot', {
         sessionId,
@@ -322,8 +276,9 @@ export default function App(): JSX.Element {
                 product.data &&
                 product.data.runtimeId === useAppStore.getState().runtimeConnection.runtimeId
               ) {
-                replaceProductSessionView(product.data);
+                applyProductSessionView(product.data);
                 useAppStore.getState().observeProductInputs(sessionId, product.data.items);
+                useAppStore.getState().observeProductContext(sessionId, product.data.activity);
               }
             })
             .catch((error: unknown) =>
@@ -335,33 +290,6 @@ export default function App(): JSX.Element {
                 useAppStore.getState().replaceSessionStatistics(summary.data);
             })
             .catch((error) => console.warn('[session.statistics] read failed:', error));
-          // Install the incoming causal barrier while draining. This lets a large fragment backlog
-          // collapse without joining a covered delta to a post-snapshot delta.
-          const previousBarrier = useAppStore.getState().runtimeSnapshotCursorBySession[sessionId];
-          const snapshotRun = result.data.activeRun ?? result.data.lastTerminalRun;
-          const sameBarrierRun =
-            snapshotRun !== undefined &&
-            previousBarrier?.runtimeId === result.data.cursor.runtimeId &&
-            previousBarrier.runId === snapshotRun.runId;
-          sessionEventBatcher.drain(
-            sessionId,
-            snapshotRun === undefined
-              ? result.data.cursor
-              : {
-                  ...result.data.cursor,
-                  runId: snapshotRun.runId,
-                  ...(result.data.assistantDraft !== undefined
-                    ? { assistantDraftSeq: result.data.cursor.seq }
-                    : sameBarrierRun && previousBarrier.assistantDraftSeq !== undefined
-                      ? { assistantDraftSeq: previousBarrier.assistantDraftSeq }
-                      : {}),
-                  ...(result.data.thinkingDraft !== undefined
-                    ? { thinkingDraftSeq: result.data.cursor.seq }
-                    : sameBarrierRun && previousBarrier.thinkingDraftSeq !== undefined
-                      ? { thinkingDraftSeq: previousBarrier.thinkingDraftSeq }
-                      : {}),
-                },
-          );
           const accepted = replaceSessionLiveProjection(
             result.data,
             activeIntent.allowEqualHydration ? { allowEqualHydration: true } : undefined,
@@ -402,10 +330,7 @@ export default function App(): JSX.Element {
           const rerun = liveSnapshotReruns.get(sessionId);
           if (rerun !== undefined) {
             liveSnapshotReruns.delete(sessionId);
-            sessionEventBatcher.resume(sessionId);
             requestLiveSnapshot(sessionId, rerun);
-          } else {
-            sessionEventBatcher.resume(sessionId);
           }
         });
     };
@@ -607,9 +532,8 @@ export default function App(): JSX.Element {
           }
         });
     };
-    const flushSessionEventsIfActive = (): void => {
+    const reconcileIfActive = (): void => {
       if (document.hidden || !document.hasFocus()) return;
-      sessionEventBatcher.flush();
       requestRuntimeProfileSnapshot();
       recoverCurrentSessionAtRuntimeEdge({ rerunIfInFlight: false });
       // Reconcile every observed active Session, not only the selected one. A missed terminal
@@ -629,7 +553,7 @@ export default function App(): JSX.Element {
       }
       if (windowReconciliationActive) return;
       windowReconciliationActive = true;
-      flushSessionEventsIfActive();
+      reconcileIfActive();
     };
     // Foreground convergence guarantee (Issue 206): canonical truth must never depend on having
     // received every push. Whenever the window is visible, the current Session's newest canonical
@@ -700,8 +624,12 @@ export default function App(): JSX.Element {
       }),
       bridge.on('session.productChanged', (view) => {
         if (view.runtimeId === useAppStore.getState().runtimeConnection.runtimeId) {
-          replaceProductSessionView(view);
+          const previous = productTranscriptSnapshot(view.sessionId)?.view?.items;
+          const edited = editedPath(newlyEndedToolCalls(previous, view.items));
+          applyProductSessionView(view);
           useAppStore.getState().observeProductInputs(view.sessionId, view.items);
+          useAppStore.getState().observeProductContext(view.sessionId, view.activity);
+          if (edited !== undefined) useAppStore.getState().setLastDiffPath(edited);
         }
       }),
       bridge.on('session.statisticsChanged', (statistics) => {
@@ -825,35 +753,6 @@ export default function App(): JSX.Element {
       if (refreshR && refreshR.ok) useAppStore.getState().setProjects(refreshR.data.projects);
     })();
 
-    // 全局 session.event 订阅——所有 session 共用这个监听，store 按 sessionId 路由
-    unsubsRef.current.push(
-      bridge.on('session.event', (event) => {
-        if (
-          sessionEventInvalidatesHistoryCache(event.kind) &&
-          event.kind !== 'session_complete' &&
-          event.kind !== 'session_error'
-        ) {
-          invalidateSessionHistoryPaging(event.sessionId);
-        }
-        sessionEventBatcher.push(event);
-        if (
-          event.kind === 'tool_result' &&
-          event.runtimeEvent &&
-          !event.sourceItemId &&
-          useAppStore
-            .getState()
-            .liveProjectionBySession[
-              event.sessionId
-            ]?.toolEvents?.some((tool) => tool.sourceItemId && tool.toolId === event.toolId && tool.runId === event.runtimeEvent?.runId)
-        ) {
-          requestLiveSnapshot(event.sessionId, { allowEqualHydration: true });
-        }
-        if (event.kind === 'session_complete' || event.kind === 'session_error') {
-          requestLiveSnapshot(event.sessionId);
-        }
-      }),
-    );
-
     // F007: permission ask-and-wait — push 进队列，modal 渲染队列头
     unsubsRef.current.push(
       bridge.on('permission.request', (payload) => {
@@ -889,18 +788,6 @@ export default function App(): JSX.Element {
       }),
     );
 
-    // Queue snapshot reads the SDK process-global MessageQueue. Space follow-up
-    // prompts live there too, with Electron-side session ownership guards; enqueue/dequeue
-    // ownership stays in main/SDK.
-    bridge.invoke('kodax.queueGet', {}).then((r) => {
-      if (r.ok) setQueueState(r.data.messages, r.data.totalSize);
-    });
-    unsubsRef.current.push(
-      bridge.on('kodax.queueChanged', (payload) => {
-        setQueueState(payload.snapshot, payload.totalSize);
-      }),
-    );
-
     // F060 Workflow Harness — 启动期播种已知 run，然后订阅 SDK 进程事件实时流（按 runId 覆盖式 upsert）。
     const workflowReadRevision = useAppStore.getState().workflowObservationRevision;
     bridge
@@ -930,13 +817,9 @@ export default function App(): JSX.Element {
         upsertWorkflowRun(payload);
         if (payload.sessionId !== undefined && payload.surface !== 'partner') {
           for (const notice of formatWorkflowEventNotices(payload)) {
-            sessionEventBatcher.push({
-              kind: 'workflow_notice',
-              sessionId: payload.sessionId,
-              text: notice.text,
-              ...(notice.key !== undefined ? { key: notice.key } : {}),
-              ...(notice.sentAt !== undefined ? { sentAt: notice.sentAt } : {}),
-            });
+            useAppStore
+              .getState()
+              .appendWorkflowNotice(payload.sessionId, notice.text, notice.sentAt, notice.key);
           }
         }
         if (
@@ -964,11 +847,6 @@ export default function App(): JSX.Element {
       disposed = true;
       for (const u of unsubsRef.current) u();
       unsubsRef.current = [];
-      // An i18n/dependency-driven effect rebuild can happen while snapshots are in flight. Preserve
-      // every paused Session event before disposing this batcher; flush() intentionally skips them.
-      for (const sessionId of liveSnapshotRequests) {
-        sessionEventBatcher.drain(sessionId);
-      }
       liveSnapshotRequests.clear();
       liveSnapshotActiveIntents.clear();
       liveSnapshotReruns.clear();
@@ -982,12 +860,9 @@ export default function App(): JSX.Element {
       window.removeEventListener('blur', reconcileWindowActivation);
       window.removeEventListener(SPACE_VERSION_REFRESH_EVENT, refreshSpaceVersion);
       document.removeEventListener('visibilitychange', reconcileWindowActivation);
-      sessionEventBatcher.flush();
-      sessionEventBatcher.dispose();
     };
   }, [
     t,
-    appendEvent,
     enqueuePermission,
     dequeuePermission,
     enqueueAskUser,
@@ -1004,7 +879,6 @@ export default function App(): JSX.Element {
     setPendingReasoningMode,
     setPendingPermissionMode,
     setPendingAgentMode,
-    setQueueState,
     upsertWorkflowRun,
     seedWorkflowRuns,
     appendWorkflowActivity,
@@ -1071,14 +945,7 @@ export default function App(): JSX.Element {
   // Background Session reads still retire; each selection edge coalesces one fresh intent,
   // including A → B → A when an older A response is still in flight. No periodic polling.
   useEffect(() => {
-    if (
-      !currentSessionId ||
-      !coderRuntimeReady ||
-      !currentSessionHistoryAllowsObservation ||
-      useAppStore.getState().sessions.find((session) => session.sessionId === currentSessionId)
-        ?.provider === 'mock'
-    )
-      return;
+    if (!currentSessionId || !coderRuntimeReady || !currentSessionHistoryAllowsObservation) return;
     requestSessionLiveSnapshotRef.current(currentSessionId, {
       allowEqualHydration: true,
     });

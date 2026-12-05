@@ -2,23 +2,19 @@
 //
 // 职责：
 //   - 维护 Map<sessionId, ManagedSession>
-//   - createSession(...) 用注入的 SessionFactory 生成实例（Mock / Real 都走这个口）
-//   - 所有 session 事件通过 emit() 统一走 pushToRenderer('session.event', ...)
+//   - createSession(...) 用注入的 SessionFactory 生成实例（默认 RealKodaXSession，测试可注入）
 //   - 提供查询 / 取消 / 删除接口给 IPC handler 用
-//
-// 当前默认 factory：MockKodaXSession（F003 阶段）。
-// 后续 chore：加 RealKodaXSession 实现并由配置开关切换。
+// Every Session executes on the shared Host; its live state reaches the renderer through the
+// Product view, never through per-Session events.
 
 import { randomUUID } from 'node:crypto';
 import type {
   ChannelInput,
   ChannelOutput,
   HistoryTurnTarget,
-  SessionEvent,
   SpaceRuntimeRunStopReceiptT,
 } from '@kodax-space/space-ipc-schema';
 import { canonProjectRoot } from '@kodax-space/space-ipc-schema';
-import { pushToRenderer } from '../ipc/push.js';
 import { permissionBroker } from '../permission/broker.js';
 import { askUserBroker } from '../permission/ask-user-broker.js';
 import type {
@@ -27,21 +23,13 @@ import type {
   SessionCancelResult,
   SessionFactory,
 } from './session-adapter.js';
-import { MockKodaXSession } from './mock-session.js';
 import { RealKodaXSession } from './real-session.js';
 import {
   listPersistedSessions,
-  forkPersistedSession,
-  rewindPersistedSession,
-  deletePersistedSession,
   loadPersistedSession,
-  compactPersistedSession,
-  findPersistedTurnEndBoundary,
-  retagPersistedSession,
   sdkTagToSurface,
   invalidatePersistedSessionListCache,
 } from './session-store.js';
-import { runWithExactProviderCredential } from '../providers/credential-scope.js';
 import {
   loadKodaxCustomProviders,
   loadKodaxUserDefaults,
@@ -60,18 +48,9 @@ import {
 } from '../ipc/clipboard.js';
 import { revokeSessionAttachmentPreviews } from '../window/session-attachment-protocol.js';
 import { historyTurnChangedReason, runtimeHostAdapter } from './runtime-host-adapter.js';
+import { isHostError } from './runtime/host-catalog.js';
+import { getDiagnosticsLogger } from '../diagnostics/runtime.js';
 import { runtimeSettingEffort } from './reasoning-effort.js';
-
-// alpha.2: Real KodaX 内核 vs Mock 切换。
-//
-// 规则：
-//   - provider === 'mock'           → 始终走 Mock (F003 演示路径)
-//   - 其他 (anthropic/zhipu-coding/kimi-code/deepseek-v4/ark-coding/...) → 默认走 Real
-//   - env KODAX_FORCE_MOCK=1        → 强制全部 Mock（测试 / 离线开发）
-//
-// 这跟 user 实际工作流对齐：用户已在本地配好 ZHIPU_API_KEY / KIMI_API_KEY 等 env，
-// 起 provider != 'mock' 就直接接 KodaX runtime；想 demo / 开发 UI 选 'mock' 走脚本流。
-const FORCE_MOCK = process.env.KODAX_FORCE_MOCK === '1';
 
 function runtimeCancelResult(stop?: SpaceRuntimeRunStopReceiptT): SessionCancelResult {
   if (!stop) return { cancelled: false };
@@ -85,12 +64,7 @@ function runtimeCancelResult(stop?: SpaceRuntimeRunStopReceiptT): SessionCancelR
   };
 }
 
-const defaultFactory: SessionFactory = (opts) => {
-  if (FORCE_MOCK || opts.provider === 'mock') {
-    return new MockKodaXSession(opts);
-  }
-  return new RealKodaXSession(opts);
-};
+const defaultFactory: SessionFactory = (opts) => new RealKodaXSession(opts);
 
 /**
  * 临时 title 生成：剥不可见字符 → 折叠空白 → 按 Unicode scalar 切到 50 字。
@@ -156,9 +130,7 @@ export function providerIsConfigured(
   providerId: string,
   kodaxCustomProviders: readonly KodaxConfigCustomProvider[],
 ): boolean {
-  return (
-    providerId === 'mock' || providerDescriptor(providerId, kodaxCustomProviders) !== undefined
-  );
+  return providerDescriptor(providerId, kodaxCustomProviders) !== undefined;
 }
 
 /**
@@ -192,14 +164,8 @@ export function sanitizeTitle(input: string, maxLen: number): string {
 }
 
 function sameHistoryTurn(a: HistoryTurnTarget, b: HistoryTurnTarget): boolean {
-  return (
-    a.sessionId === b.sessionId &&
-    a.expectedHead === b.expectedHead &&
-    a.historyBoundary.entryId === b.historyBoundary.entryId &&
-    a.historyBoundary.sourceRevision === b.historyBoundary.sourceRevision &&
-    a.startBoundary.entryId === b.startBoundary.entryId &&
-    a.startBoundary.sourceRevision === b.startBoundary.sourceRevision
-  );
+  // The SDK TurnRef is deterministic: equal refs name the same turn of the same history.
+  return a.sessionId === b.sessionId && a.ref === b.ref;
 }
 
 async function rewindConfirmedTurn(
@@ -230,26 +196,19 @@ async function rewindConfirmedTurn(
       return { ok: false, reason: 'stop_unconfirmed' };
   }
   try {
-    // The SDK validates the complete turn and its expected head under the storage lock.
-    const diskRewound = await runtimeHostAdapter.rewindSession({ sessionId, turn: target.turn });
-    if (!diskRewound)
-      return {
-        ok: false,
-        reason: target.activeRunId ? 'stopped_history_changed' : 'target_changed',
-      };
+    // The SDK validates the whole turn against the current head before it moves history.
+    await runtimeHostAdapter.rewindSession({ sessionId, turn: target.turn });
     return { ok: true, diskRewound: true };
   } catch (error) {
-    const code = error && typeof error === 'object' && 'code' in error ? error.code : undefined;
     // `conflict` is active work; `resync_required` is an expired target. Both leave history intact.
-    if (code === 'conflict')
+    if (isHostError(error, 'conflict'))
       return { ok: false, reason: target.activeRunId ? 'stop_unconfirmed' : 'session_busy' };
-    if (code === 'resync_required')
+    if (isHostError(error, 'resync_required'))
       return {
         ok: false,
         reason: target.activeRunId ? 'stopped_history_changed' : 'target_changed',
       };
     if (target.activeRunId) return { ok: false, reason: 'stopped_write_unknown' };
-    if (code === 'history_write_unconfirmed') return { ok: false, reason: 'write_unknown' };
     throw error;
   }
 }
@@ -311,7 +270,7 @@ class KodaXHost {
   private factory: SessionFactory = defaultFactory;
 
   /**
-   * 覆盖默认 factory——测试用 Mock 工厂注入预制行为。
+   * 覆盖默认 factory——测试注入 fake ManagedSession。
    * 传 null 恢复默认（测试 afterEach 用，避免污染后续 case）。
    */
   setFactory(factory: SessionFactory | null): void {
@@ -363,13 +322,6 @@ class KodaXHost {
     if (opts.partnerConnectors?.length && opts.ephemeral) {
       throw new Error('Partner connectors require a persistent session');
     }
-    if (
-      surface === 'code' &&
-      runtimeHostAdapter.selectedHost() === 'legacy' &&
-      !runtimeHostAdapter.hasLegacyOwner()
-    ) {
-      throw new Error('Space cannot create an inline Coder session without the owner fence.');
-    }
     if (opts.sessionId !== undefined && opts.existingSessionId !== undefined) {
       throw new Error('A Session cannot be both newly allocated and resumed.');
     }
@@ -399,10 +351,6 @@ class KodaXHost {
       ephemeral: opts.ephemeral ?? false,
       parentSessionId: opts.parentSessionId,
       forkPointTurnIdx: opts.forkPointTurnIdx,
-      emit: (event: SessionEvent) => {
-        // 统一从 host 这里 push——session 实现不直接知道 renderer 存在
-        pushToRenderer('session.event', event);
-      },
       requestPermission: async (req: Parameters<PermissionRequestFn>[0]) => {
         // F007 permission gate：session 实现调用前转 broker，broker 推 IPC 弹窗给 renderer
         // Run-owned callers pass an immutable mode snapshot. Legacy callers omit
@@ -569,10 +517,7 @@ class KodaXHost {
         restore();
         return 'session-not-found';
       }
-      if (
-        (session.surface === 'code' || session instanceof RealKodaXSession) &&
-        runtimeHostAdapter.hasReadyRuntime()
-      ) {
+      if (runtimeHostAdapter.hasReadyRuntime()) {
         // A newly-created Space session is intentionally admitted to the daemon
         // lazily. Settings can be changed before the first send, so admit it here
         // as well and seed the complete settings snapshot instead of applying only
@@ -582,12 +527,8 @@ class KodaXHost {
           {
             provider: session.provider,
             model: session.model ?? null,
-            thinking: session.thinking ?? null,
             effort: runtimeSettingEffort(session.reasoningMode),
-            reasoningMode: null,
             permissionMode: session.permissionMode,
-            executionCwd: session.projectRoot,
-            agentMode: session.agentMode,
           },
           {
             sessionId,
@@ -600,10 +541,7 @@ class KodaXHost {
       if (await this.persistRuntime(sessionId)) {
         return 'ok';
       }
-      if (
-        (session.surface === 'code' || session instanceof RealKodaXSession) &&
-        runtimeHostAdapter.hasReadyRuntime()
-      ) {
+      if (runtimeHostAdapter.hasReadyRuntime()) {
         const reasoningContextChanged =
           before.provider !== session.provider ||
           before.model !== session.model ||
@@ -611,17 +549,12 @@ class KodaXHost {
         const rollbackPatch = {
           ...(before.provider !== session.provider ? { provider: before.provider } : {}),
           ...(before.model !== session.model ? { model: before.model ?? null } : {}),
-          ...(before.thinking !== session.thinking ? { thinking: before.thinking ?? null } : {}),
           ...(reasoningContextChanged
-            ? {
-                effort: runtimeSettingEffort(before.reasoningMode),
-                reasoningMode: null,
-              }
+            ? { effort: runtimeSettingEffort(before.reasoningMode) }
             : {}),
           ...(before.permissionMode !== session.permissionMode
             ? { permissionMode: before.permissionMode }
             : {}),
-          ...(before.agentMode !== session.agentMode ? { agentMode: before.agentMode } : {}),
         };
         await runtimeHostAdapter
           .updateSessionSettings(sessionId, rollbackPatch)
@@ -696,7 +629,7 @@ class KodaXHost {
     }
     const persistedRuntime = await getSessionRuntimeStore().read(sessionId);
     // Resolve current defaults only as the explicit fallback for legacy sessions.
-    let fallbackProvider = 'mock';
+    let fallbackProvider: string | undefined;
     let configuredModel: string | undefined;
     let configuredThinking: boolean | undefined;
     try {
@@ -712,7 +645,7 @@ class KodaXHost {
       const defaultId = providerConfigStore.getDefaultProviderId();
       if (defaultId) fallbackProvider = defaultId;
     } catch {
-      // Use the KodaX user default or mock.
+      // Use the KodaX user default.
     }
     const kodaxCustomProviders = await loadKodaxCustomProviders().catch(() => []);
     const persistedProvider = persistedRuntime?.provider;
@@ -728,7 +661,10 @@ class KodaXHost {
       usePersistedIdentity && persistedProvider !== undefined
         ? persistedProvider
         : fallbackProvider;
-    if (provider !== 'mock' && !getBuiltin(provider)) {
+    if (provider === undefined) {
+      throw new Error('No provider is configured. Choose a provider before resuming the Session.');
+    }
+    if (!getBuiltin(provider)) {
       await registerKodaxCustomProviders(providerConfigStore.listCustom());
     }
     const runtimeDefaults = await resolveRuntimeDefaults({
@@ -755,8 +691,6 @@ class KodaXHost {
     ) {
       return false;
     }
-    // Persisted mock sessions still resume through the real adapter because mock
-    // sessions do not attach to the SDK's on-disk lineage.
     this.createSession({
       projectRoot,
       provider,
@@ -839,13 +773,7 @@ class KodaXHost {
     const s = this.sessions.get(sessionId);
     if (!s) return false;
     if (s.ephemeral !== true) return true;
-    if (s instanceof RealKodaXSession && runtimeHostAdapter.isRuntimeSelected()) {
-      await runtimeHostAdapter.promoteSession(sessionId, s.surface);
-      s.ephemeral = false;
-      return true;
-    }
-    if (!(await this.persistRuntime(sessionId))) return false;
-    if (!(await retagPersistedSession({ sessionId, tag: s.surface }))) return false;
+    await runtimeHostAdapter.promoteSession(sessionId, s.surface);
     s.ephemeral = false;
     return true;
   }
@@ -933,7 +861,7 @@ class KodaXHost {
   ): Promise<SessionCancelResult> {
     const s = this.sessions.get(sessionId);
     if (!s) {
-      if (retry && runId && requestId && runtimeHostAdapter.isRuntimeSelected()) {
+      if (retry && runId && requestId) {
         return runtimeCancelResult(
           await runtimeHostAdapter.cancelSessionRuns(sessionId, runId, requestId, retry),
         );
@@ -947,41 +875,17 @@ class KodaXHost {
       // FEATURE_032：同样取消 askUser pending，否则 modal 残留
       askUserBroker.cancelSession(sessionId, 'session_cancelled');
     };
-    const runtimeCoder = s instanceof RealKodaXSession && runtimeHostAdapter.isRuntimeSelected();
-    if (runtimeCoder) {
-      const stop = await s.cancel(runId, requestId, retry);
-      if (!stop) return { cancelled: false };
-      if ('kind' in stop) {
-        cancelSessionInteractions();
-        return { cancelled: true };
-      }
-      // Atomic Stop owns pending interactions up to its frontier. Clearing all Session
-      // interactions here could cancel a later Run submitted after that frontier.
-      if (!stop.sessionCancellation && (stop.accepted || runId === undefined))
-        cancelSessionInteractions();
-      return runtimeCancelResult(stop);
+    const stop = await s.cancel(runId, requestId, retry);
+    if (!stop) return { cancelled: false };
+    if ('kind' in stop) {
+      cancelSessionInteractions();
+      return { cancelled: true };
     }
-
-    // Legacy streams have no structured Stop receipt. Main owns their terminal
-    // event so the renderer can stop immediately even if SDK teardown blocks.
-    cancelSessionInteractions();
-    {
-      pushToRenderer('session.event', {
-        kind: 'session_error',
-        sessionId,
-        error: 'cancelled',
-        category: 'cancelled',
-        retriable: true,
-      });
-    }
-    const cancelPromise = s.cancel().catch((err) => {
-      console.warn(
-        `[host.cancel] cancel ${sessionId} failed:`,
-        err instanceof Error ? err.message : err,
-      );
-    });
-    void cancelPromise;
-    return { cancelled: true };
+    // Atomic Stop owns pending interactions up to its frontier. Clearing all Session
+    // interactions here could cancel a later Run submitted after that frontier.
+    if (!stop.sessionCancellation && (stop.accepted || runId === undefined))
+      cancelSessionInteractions();
+    return runtimeCancelResult(stop);
   }
 
   /**
@@ -1069,10 +973,6 @@ class KodaXHost {
     const s = this.sessions.get(sessionId);
     if (!s) return { ok: false, reason: `session not found: ${sessionId}` };
 
-    const usesRuntime = s instanceof RealKodaXSession && runtimeHostAdapter.isRuntimeSelected();
-    // Runtime-backed sessions emit their own revisioned lifecycle. The compatibility events below
-    // are retained only for embedded/legacy sessions, which do not have a daemon observation.
-    if (!usesRuntime) pushToRenderer('session.event', { kind: 'compact_start', sessionId });
     // Test-only hold (e2e): keep the compaction in-flight so the compacting UI state and the
     // composer-clear timing become deterministic. Never set outside the e2e fixtures.
     const compactTestHoldMs = Number.parseInt(process.env.SPACE_TEST_COMPACT_DELAY_MS ?? '', 10);
@@ -1085,39 +985,15 @@ class KodaXHost {
         ...(s.model !== undefined ? { model: s.model } : {}),
         ...(customInstructions?.trim() ? { customInstructions: customInstructions.trim() } : {}),
       };
-      const result = usesRuntime
-        ? await runtimeHostAdapter.compactSession({ sessionId, ...compactInput })
-        : await runWithExactProviderCredential(s.provider, () =>
-            compactPersistedSession(sessionId, compactInput),
-          );
-      if (!usesRuntime && result.compacted) {
-        // KodaX 0.7.96-beta.4: mirror the Runtime finished event's bounded summary metrics
-        // (count + durable commit duration) on the embedded path's compatibility event.
-        const report = 'report' in result ? result.report : undefined;
-        pushToRenderer('session.event', {
-          kind: 'compact_stats',
-          sessionId,
-          tokensBefore: result.tokensBefore,
-          tokensAfter: result.tokensAfter,
-          source: 'manual',
-          committed: true,
-          ...(Array.isArray(report?.summaryRequests) && report.summaryRequests.length > 0
-            ? { summaryRequestCount: report.summaryRequests.length }
-            : {}),
-          ...(typeof report?.commitMs === 'number' ? { commitMs: report.commitMs } : {}),
-        });
-      }
+      const result = await runtimeHostAdapter.compactSession({ sessionId, ...compactInput });
       return {
         ok: true,
         compacted: result.compacted,
         tokensBefore: result.tokensBefore,
         tokensAfter: result.tokensAfter,
-        ...(result.reason ? { reason: result.reason } : {}),
       };
     } catch (error) {
       return { ok: false, reason: error instanceof Error ? error.message : String(error) };
-    } finally {
-      if (!usesRuntime) pushToRenderer('session.event', { kind: 'compact_end', sessionId });
     }
   }
 
@@ -1153,28 +1029,24 @@ class KodaXHost {
     return true;
   }
 
-  private async cleanupFailedFork(sessionId: string, usesRuntime: boolean): Promise<void> {
+  private async cleanupFailedFork(sessionId: string): Promise<void> {
     try {
-      const deleted = usesRuntime
-        ? await runtimeHostAdapter
-            .deleteSession(sessionId)
-            .then(
-              async (outcome) =>
-                outcome === 'deleted' || (await loadPersistedSession(sessionId)) === null,
-            )
-        : (await deletePersistedSession({ sessionId })) === 'ok';
-      if (!deleted) {
-        console.warn(
-          `[host.fork] cleanup remains unverified for ${sessionId}; attachments retained`,
+      const deleted = await runtimeHostAdapter
+        .deleteSession(sessionId)
+        .then(
+          async (outcome) =>
+            outcome === 'deleted' || (await loadPersistedSession(sessionId)) === null,
         );
+      if (!deleted) {
+        getDiagnosticsLogger()?.warn('host', 'fork_cleanup_unverified', undefined, { sessionId });
         return;
       }
       await cleanupClipboardForSession(sessionId);
     } catch (error: unknown) {
-      console.warn(
-        `[host.fork] original owner cleanup failed for ${sessionId}; data retained:`,
-        error,
-      );
+      getDiagnosticsLogger()?.warn('host', 'fork_cleanup_failed', undefined, {
+        sessionId,
+        error: error instanceof Error ? error.message : String(error),
+      });
     }
   }
 
@@ -1203,68 +1075,36 @@ class KodaXHost {
     if (!src) return null;
 
     const forkTitle = src.title !== undefined ? `${stripForkSuffix(src.title)} (fork)` : undefined;
-    const usesRuntime = src.surface === 'code' || src instanceof RealKodaXSession;
-    if (usesRuntime && !runtimeHostAdapter.hasReadyRuntime()) {
-      throw new Error('Runtime is unavailable for an exact Coder Session fork.');
+    if (!runtimeHostAdapter.hasReadyRuntime()) {
+      throw new Error('Runtime is unavailable for an exact Session fork.');
     }
-    if (usesRuntime && historyBoundary === undefined && turn === undefined) {
-      throw new Error('An exact persisted history boundary is required for a Coder Session fork.');
-    }
-    if (
-      turn &&
-      (!usesRuntime || historyBoundary !== undefined || turn.sessionId !== sourceSessionId)
-    )
-      throw new Error('A resolved history turn must be the only Fork target of its Coder Session.');
-    const runtimeBoundary =
-      usesRuntime && historyBoundary
-        ? { entryId: historyBoundary.boundaryId, sourceRevision: historyBoundary.sourceRevision }
-        : null;
-    const persistedBoundary = usesRuntime
-      ? null
-      : historyBoundary !== undefined
-        ? { kind: 'conversation' as const, historyBoundary }
-        : await findPersistedTurnEndBoundary(sourceSessionId, forkPointTurnIdx);
-    if (
-      (usesRuntime && runtimeBoundary === null && !turn) ||
-      (!usesRuntime && persistedBoundary === null)
-    ) {
-      throw new Error(
-        `invalid_index: turn ${forkPointTurnIdx} has no authoritative boundary in session ${sourceSessionId}`,
-      );
-    }
+    if (turn?.sessionId !== sourceSessionId || historyBoundary !== undefined)
+      throw new Error('A Session forks only at a resolved history turn of its own.');
     let changed: ReturnType<typeof historyTurnChangedReason>;
-    const sdkResult = usesRuntime
-      ? await runtimeHostAdapter
-          .forkSession({
-            sessionId: sourceSessionId,
-            ...(turn ? { turn } : { historyBoundary: runtimeBoundary! }),
-            ...(forkTitle !== undefined ? { title: forkTitle } : {}),
-          })
-          .catch((error: unknown) => {
-            changed = turn ? historyTurnChangedReason(error) : undefined;
-            if (changed) return null;
-            throw error;
-          })
-      : await forkPersistedSession({
-          sourceSessionId,
-          ...(persistedBoundary?.kind === 'conversation'
-            ? { historyBoundary: persistedBoundary.historyBoundary }
-            : { selector: persistedBoundary!.selector }),
-          title: forkTitle,
-        });
+    const sdkResult = await runtimeHostAdapter
+      .forkSession({
+        sessionId: sourceSessionId,
+        turn,
+        ...(forkTitle !== undefined ? { title: forkTitle } : {}),
+      })
+      .catch((error: unknown) => {
+        changed = historyTurnChangedReason(error);
+        if (changed) return null;
+        throw error;
+      });
     if (changed) return { changed };
     if (!sdkResult) return null; // SDK 找不到 source（盘上没记录），不视作错误（fork 一个未持久化的全新 session 是合法的）
 
     // 用 SDK 返回的 sessionId 实例化（不走 createSession 因为后者自己 randomUUID）
-    const sessionId = 'newSessionId' in sdkResult ? sdkResult.newSessionId : sdkResult.id;
+    const sessionId = sdkResult.id;
     const createdAt = Date.now();
     try {
       await cloneClipboardAttachmentsForFork(sourceSessionId, sessionId);
     } catch (error) {
-      await this.cleanupFailedFork(sessionId, usesRuntime);
+      await this.cleanupFailedFork(sessionId);
       throw error;
     }
-    await this.adoptDerivedSession(src, sessionId, forkTitle, usesRuntime, forkPointTurnIdx);
+    await this.adoptDerivedSession(src, sessionId, forkTitle, forkPointTurnIdx);
     return { newSessionId: sessionId, createdAt };
   }
 
@@ -1277,10 +1117,9 @@ class KodaXHost {
     src: ManagedSession,
     sessionId: string,
     title: string | undefined,
-    usesRuntime: boolean,
     forkPointTurnIdx?: number,
   ): Promise<void> {
-    // reviewer HIGH-1：factory 可能抛（MockKodaXSession / RealKodaXSession 构造路径）。
+    // reviewer HIGH-1：factory 可能抛。
     // SDK 已经写盘，但 factory 失败时 in-memory 实例缺失 → 盘上 orphan session。
     // 用 try/catch 回滚：擦盘后重抛，调用方拿到的是确定的失败状态。
     let session: ManagedSession;
@@ -1301,9 +1140,6 @@ class KodaXHost {
         partnerConnectors: src.partnerConnectors,
         parentSessionId: src.sessionId,
         ...(forkPointTurnIdx !== undefined ? { forkPointTurnIdx } : {}),
-        emit: (event: SessionEvent) => {
-          pushToRenderer('session.event', event);
-        },
         requestPermission: async (req: Parameters<PermissionRequestFn>[0]) => {
           const current = this.sessions.get(sessionId);
           const resolved = await permissionBroker.request({
@@ -1320,7 +1156,7 @@ class KodaXHost {
       });
     } catch (err) {
       // best-effort 回滚：擦掉刚写盘的 fork——失败也无所谓，下一次 list/cleanup 会发现
-      await this.cleanupFailedFork(sessionId, usesRuntime);
+      await this.cleanupFailedFork(sessionId);
       throw err;
     }
     this.sessions.set(sessionId, session);
@@ -1329,7 +1165,7 @@ class KodaXHost {
     if (!(await this.persistRuntime(sessionId))) {
       await session.dispose().catch(() => undefined);
       this.sessions.delete(sessionId);
-      await this.cleanupFailedFork(sessionId, usesRuntime);
+      await this.cleanupFailedFork(sessionId);
       throw new Error('derived session runtime metadata could not be persisted');
     }
   }
@@ -1342,15 +1178,12 @@ class KodaXHost {
   async recover(sourceSessionId: string): Promise<ChannelOutput<'session.recover'> | null> {
     const src = this.sessions.get(sourceSessionId);
     if (!src) return null;
-    if (!(src.surface === 'code' || src instanceof RealKodaXSession)) {
-      throw new Error('Only Runtime sessions can be recovered into a new session.');
-    }
     if (!runtimeHostAdapter.hasReadyRuntime()) {
       throw new Error('Runtime is unavailable for session recovery.');
     }
-    const recovered = await runtimeHostAdapter.recoverSession({ sessionId: sourceSessionId });
+    const recovered = await runtimeHostAdapter.recoverSession(sourceSessionId);
     const createdAt = Date.now();
-    await this.adoptDerivedSession(src, recovered.id, recovered.title, true);
+    await this.adoptDerivedSession(src, recovered.id, recovered.title);
     return { newSessionId: recovered.id, createdAt, title: recovered.title };
   }
 
@@ -1379,62 +1212,16 @@ class KodaXHost {
   ): Promise<ChannelOutput<'session.rewind'>> {
     const s = this.sessions.get(sessionId);
     if (!s) return { ok: false, reason: 'session_not_found' };
-    const usesRuntime = s.surface === 'code' || s instanceof RealKodaXSession;
-    if (usesRuntime && !runtimeHostAdapter.hasReadyRuntime()) {
-      throw new Error('Runtime is unavailable for an exact Coder Session rewind.');
+    if (!runtimeHostAdapter.hasReadyRuntime()) {
+      throw new Error('Runtime is unavailable for an exact Session rewind.');
     }
-    if (confirmedTurn) {
-      if (!usesRuntime || historyBoundary !== undefined)
-        throw new Error(
-          'A confirmed history turn must be the only Rewind target of a Coder Session.',
-        );
-      const result = await rewindConfirmedTurn(sessionId, rewindPastTurnIdx, confirmedTurn);
-      if (result.diskRewound) s.lastActivityAt = Date.now();
-      return result;
-    }
-    // Real Runtime sessions (Coder and Partner) rewind only through a confirmed SDK turn.
-    if (s instanceof RealKodaXSession || (s.surface === 'code' && s.provider !== 'mock'))
-      return { ok: false, reason: 'target_changed' };
-    if (usesRuntime && historyBoundary === undefined) {
-      throw new Error(
-        'An exact persisted history boundary is required for a Coder Session rewind.',
-      );
-    }
-    const runtimeBoundary = usesRuntime
-      ? {
-          entryId: historyBoundary!.boundaryId,
-          sourceRevision: historyBoundary!.sourceRevision,
-        }
-      : null;
-    const persistedBoundary = usesRuntime
-      ? null
-      : historyBoundary !== undefined
-        ? { kind: 'conversation' as const, historyBoundary }
-        : await findPersistedTurnEndBoundary(sessionId, rewindPastTurnIdx);
-    if ((usesRuntime && runtimeBoundary === null) || (!usesRuntime && persistedBoundary === null)) {
-      return { ok: false, reason: 'invalid_index' };
-    }
-    // cancel in-flight，避免 rewind 后还有迟来的 event 把截掉的位置塞回去
-    permissionBroker.cancelSession(sessionId, 'session_cancelled');
-    askUserBroker.cancelSession(sessionId, 'session_cancelled');
-    // await cancel：确保 IPC ack 返回时 stream 已彻底终止，renderer 截 buffer 时不会有
-    // late event 把截掉的内容再塞回去。cancel 通常是 ms 级。
-    await s.cancel().catch(() => undefined);
-    // 持久化截断（NEVER throws；不存在 / 无可退则 no-op；返回 false 让 renderer 知道）
-    const diskRewound = usesRuntime
-      ? (await runtimeHostAdapter.rewindSession({
-          sessionId,
-          historyBoundary: runtimeBoundary!,
-        })) !== null
-      : await rewindPersistedSession({
-          sessionId,
-          ...(persistedBoundary?.kind === 'conversation'
-            ? { historyBoundary: persistedBoundary.historyBoundary }
-            : { selector: persistedBoundary!.selector }),
-        });
-    s.lastActivityAt = Date.now();
-    // forkPointTurnIdx 不变（rewind 不影响 fork 元数据）
-    return { ok: true, diskRewound };
+    // Sessions rewind only through a confirmed SDK turn.
+    if (!confirmedTurn) return { ok: false, reason: 'target_changed' };
+    if (historyBoundary !== undefined)
+      throw new Error('A confirmed history turn must be the only Rewind target of a Session.');
+    const result = await rewindConfirmedTurn(sessionId, rewindPastTurnIdx, confirmedTurn);
+    if (result.diskRewound) s.lastActivityAt = Date.now();
+    return result;
   }
 
   /**
@@ -1467,11 +1254,7 @@ class KodaXHost {
     await this.resumePromises.get(sessionId)?.catch(() => undefined);
     await this.runtimeMutationLocks.get(sessionId)?.catch(() => undefined);
     const s = this.sessions.get(sessionId);
-    if (
-      runtimeHostAdapter.isRuntimeSelected() &&
-      !runtimeHostAdapter.hasReadyRuntime() &&
-      s?.provider !== 'mock'
-    ) {
+    if (!runtimeHostAdapter.hasReadyRuntime()) {
       throw new Error('Shared Host is unavailable. Reconnect before deleting the Session.');
     }
     if (s) {
@@ -1481,32 +1264,27 @@ class KodaXHost {
       this.sessions.delete(sessionId);
     }
     // 持久化擦盘——即便 in-memory 不存在也尝试擦（用户对 historical session 直接删）
-    const diskDeleteResult = await (
-      runtimeHostAdapter.hasReadyRuntime()
-        ? runtimeHostAdapter
-            .deleteSession(sessionId)
-            .then(async (outcome) =>
-              outcome === 'not_found' && (await loadPersistedSession(sessionId)) !== null
-                ? ('not_found' as const)
-                : ('ok' as const),
-            )
-        : deletePersistedSession({ sessionId })
-    ).catch((error: unknown) => ({ error }));
+    const diskDeleteResult = await runtimeHostAdapter
+      .deleteSession(sessionId)
+      .then(async (outcome) =>
+        outcome === 'not_found' && (await loadPersistedSession(sessionId)) !== null
+          ? ('not_found' as const)
+          : ('ok' as const),
+      )
+      .catch((error: unknown) => ({ error }));
     if (diskDeleteResult !== 'ok') {
       if (s) {
         const restored = await this.resumePersistedSession(sessionId, this.disposeEpoch, {
           ignoreDeleteFence: true,
         }).catch((error: unknown) => {
-          console.warn(
-            `[host.delete] failed to restore session ${sessionId} after deletion failed:`,
-            error,
-          );
+          getDiagnosticsLogger()?.warn('host', 'delete_restore_failed', undefined, {
+            sessionId,
+            error: error instanceof Error ? error.message : String(error),
+          });
           return false;
         });
         if (!restored) {
-          console.warn(
-            `[host.delete] session ${sessionId} is no longer attached after deletion failed`,
-          );
+          getDiagnosticsLogger()?.warn('host', 'delete_session_detached', undefined, { sessionId });
         }
       }
       if (typeof diskDeleteResult === 'object') throw diskDeleteResult.error;

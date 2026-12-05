@@ -1,4 +1,3 @@
-import type { ClientViewItem } from '@kodax-ai/kodax/client';
 import {
   sessionProductItemSchema,
   type SessionImageAttachment,
@@ -8,7 +7,8 @@ import {
   issueSessionImageAttachment,
   issueHostImageAttachment,
 } from '../../window/session-attachment-protocol.js';
-import { readHostImage, type HostItemReader } from './host-image.js';
+import { readHostImage, type HostBlobReader } from './host-image.js';
+import { imageBlobs, toProductItem, type HostViewItem } from './host-transcript.js';
 
 /**
  * Only image capabilities are adapted; item IDs, text and order remain SDK-owned. Tool images
@@ -17,30 +17,38 @@ import { readHostImage, type HostItemReader } from './host-image.js';
  */
 export async function projectProductItems(
   sessionId: string,
-  items: readonly ClientViewItem[],
+  items: readonly HostViewItem[],
   previous: readonly SessionProductItem[] = [],
-  readHostItem?: HostItemReader,
+  readBlob?: HostBlobReader,
 ): Promise<SessionProductItem[]> {
   return Promise.all(
     items.map(async (item) => {
-      if (!item.attachments?.length) return sessionProductItemSchema.parse(item);
+      const fields = toProductItem(item);
+      if (!fields.attachments?.length) return sessionProductItemSchema.parse(fields);
       const retained = previous.find((candidate) => candidate.id === item.id);
-      const sameImages = imageKey(retained?.attachments) === imageKey(item.attachments);
+      const sameImages = imageKey(retained?.attachments) === imageKey(fields.attachments);
+      const blobs = imageBlobs(item);
       const imageAttachments =
         sameImages && retained?.imageAttachments
           ? retained.imageAttachments
           : await Promise.all(
-              item.attachments.map((attachment, ordinal) =>
-                projectImage(sessionId, item, attachment, ordinal, readHostItem),
+              fields.attachments.map((attachment, ordinal) =>
+                projectImage(
+                  sessionId,
+                  item,
+                  attachment,
+                  blobs[ordinal]!.blobId,
+                  ordinal,
+                  readBlob,
+                ),
               ),
             );
-      return sessionProductItemSchema.parse({ ...item, imageAttachments });
+      return sessionProductItemSchema.parse({ ...fields, imageAttachments });
     }),
   );
 }
 
-/** The schema keeps only these fields; SDK observation metadata must not defeat reuse. */
-function imageKey(attachments: ClientViewItem['attachments'] | undefined): string {
+function imageKey(attachments: SessionProductItem['attachments'] | undefined): string {
   return JSON.stringify(
     attachments?.map(({ kind, path, mediaType }) => [kind, path, mediaType ?? null]),
   );
@@ -48,20 +56,21 @@ function imageKey(attachments: ClientViewItem['attachments'] | undefined): strin
 
 async function projectImage(
   sessionId: string,
-  item: ClientViewItem,
+  item: HostViewItem,
   attachment: { readonly path: string; readonly mediaType?: string },
+  blobId: string,
   ordinal: number,
-  readHostItem?: HostItemReader,
+  readBlob?: HostBlobReader,
 ): Promise<SessionImageAttachment> {
   const local = () =>
     issueSessionImageAttachment({ sessionId, artifactPath: attachment.path, ordinal });
-  if (!readHostItem) return local();
+  if (!readBlob) return local();
   const host = () =>
     issueHostImageAttachment(
       sessionId,
       item.id,
       ordinal,
-      () => readHostImage(readHostItem, item.id, ordinal),
+      () => readHostImage(readBlob, blobId),
       attachment.mediaType ?? 'image/png',
     );
   if (item.type === 'tool') return host();

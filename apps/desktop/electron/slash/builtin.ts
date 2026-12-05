@@ -16,25 +16,12 @@ import type {
   PermissionMode,
   AgentMode,
   WorkflowRunT,
-  MemoryActionProposalT,
-  MemoryApplyResultT,
-  MemoryGovernanceReportT,
-  MemoryItemRefT,
-  MemoryRejectResultT,
+  MemoryNoteT,
   ReasoningMode,
 } from '@kodax-space/space-ipc-schema';
 import { reasoningModeSchema } from '@kodax-space/space-ipc-schema';
-import type {
-  ReviewableLearningProposal,
-  SkillTrustRecord,
-  SkillUsageRecord,
-  StoredLearningApprovalResult,
-  StoredLearningProposal,
-  LearnedCapabilityRecord,
-} from '@kodax-ai/kodax/agent';
 import type { SlashCommandDef, SlashHandlerContext, SlashHandlerResult } from './registry.js';
 import { kodaxHost, providerDescriptor } from '../kodax/host.js';
-import { learningSafetyService } from '../ipc/learning.js';
 import { isRepoIntelEntitled } from '../kodax/repo-intel-gate.js';
 import { workflowController, type LaunchSession } from '../kodax/workflow-controller.js';
 import { loadPersistedSession } from '../kodax/session-store.js';
@@ -49,7 +36,7 @@ import { isBuiltinId } from '../providers/catalog.js';
 import { providerConfigStore } from '../providers/config.js';
 import { listSlashCommands } from './registry.js';
 import { getBuiltin } from '../providers/catalog.js';
-import { memoryGovernanceService } from '../memory/memory-service.js';
+import { memoryNotesService } from '../memory/memory-service.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 
 const PERMISSION_MODES: readonly PermissionMode[] = ['plan', 'accept-edits', 'auto', 'full-access'];
@@ -165,853 +152,130 @@ function loadAgentSdk(): Promise<AgentSdkModule> {
   return agentSdkModule;
 }
 
-type LearningFilter = 'all' | 'skill' | 'workflow' | 'memory';
-
-const LEARNING_FILTER_LABEL: Record<LearningFilter, string> = {
-  all: 'learning proposals',
-  skill: 'skill learning proposals',
-  workflow: 'workflow learning handoffs',
-  memory: 'memory learning handoffs',
-};
-
-function learningHelp(): string {
-  return [
-    'Usage:',
-    '  /learn pending',
-    '  /learn diff <proposal-id>',
-    '  /learn review <name-or-slug>       (Coder Runtime)',
-    '  /learn trust <name-or-slug>        (Coder Runtime, after review)',
-    '  /learn disable <name-or-slug>      (Coder Runtime)',
-    '  /learn rollback <name-or-slug>     (Coder Runtime)',
-    '  /learn approve <proposal-id> [--ack-impact]  (Partner proposal)',
-    '  /learn reject <proposal-id> [reason]',
-    '  /skill pending',
-    '  /workflow pending',
-    '  /memory pending',
-  ].join('\n');
-}
-
-function truncateLearningText(value: string | undefined, max = 160): string {
+function truncateSlashText(value: string | undefined, max = 160): string {
   const normalized = (value ?? '').replace(/\s+/g, ' ').trim();
   if (!normalized) return '(none)';
   if (normalized.length <= max) return normalized;
   return `${normalized.slice(0, Math.max(0, max - 14))} ... truncated`;
 }
 
-function truncateLearningBlock(value: string, max = 700): string {
+function truncateSlashBlock(value: string, max = 700): string {
   if (value.length <= max) return value;
   return `${value.slice(0, Math.max(0, max - 14))}\n... truncated`;
-}
-
-function learningKindLabel(proposal: ReviewableLearningProposal): string {
-  switch (proposal.destination) {
-    case 'skill_patch':
-      return 'skill patch';
-    case 'skill_create':
-      return 'skill create';
-    case 'workflow_handoff':
-      return 'workflow handoff';
-    case 'memdir_handoff':
-      return 'memory handoff';
-    case 'reasoning_handoff':
-      return 'reasoning handoff';
-  }
-}
-
-function learningProposalMatchesFilter(
-  entry: StoredLearningProposal,
-  filter: LearningFilter,
-): boolean {
-  if (filter === 'all') return true;
-  const destination = entry.proposal.destination;
-  if (filter === 'skill') return destination === 'skill_patch' || destination === 'skill_create';
-  if (filter === 'workflow') return destination === 'workflow_handoff';
-  return destination === 'memdir_handoff';
-}
-
-function usesRuntimeSession(sessionId: string): boolean {
-  const session = kodaxHost.get(sessionId);
-  return session !== undefined && runtimeHostAdapter.isRuntimeSelected();
-}
-
-function usesRuntimeLearning(sessionId: string): boolean {
-  // Partner proposal approval and KB remain Space product state, independent of the Session writer.
-  return kodaxHost.get(sessionId)?.surface === 'code' && usesRuntimeSession(sessionId);
-}
-
-function runtimeLearningMatchesFilter(
-  entry: LearnedCapabilityRecord,
-  filter: LearningFilter,
-): boolean {
-  if (filter === 'all') return true;
-  if (filter === 'skill') return entry.carrier === 'skill' || entry.carrier === 'extension';
-  if (filter === 'workflow') return entry.carrier === 'workflow_handoff';
-  return false;
-}
-
-function formatRuntimeLearningRecord(entry: LearnedCapabilityRecord): string {
-  const lines = [
-    `${entry.slug}  ${entry.lifecycle}  ${entry.carrier}`,
-    `  Name: ${entry.displayName}`,
-    `  Revision: ${entry.revision}; updated: ${entry.updatedAt}`,
-    entry.previousGoodRevision !== undefined
-      ? `  Previous good revision: ${entry.previousGoodRevision}`
-      : '',
-    entry.diagnostics?.length ? `  Diagnostics: ${entry.diagnostics.join('; ')}` : '',
-  ];
-  if (entry.schemaVersion === 2) {
-    const evidenceRefs = entry.canary.invocations
-      .flatMap((invocation) => invocation.evidenceRefs)
-      .slice(0, 6);
-    lines.push(
-      `  Scope: project=${entry.scope.projectHash}; tenant=${entry.scope.tenantHash}; config=${entry.scope.configHomeHash}`,
-      `  Artifact: ${entry.artifact.relativePath}; content revision=${entry.artifact.contentRevision}`,
-      `  Fingerprint: ${entry.artifact.fingerprint}`,
-      entry.previousGoodArtifact
-        ? `  Previous good artifact: revision=${entry.previousGoodArtifact.contentRevision}; fingerprint=${entry.previousGoodArtifact.fingerprint}`
-        : '',
-      `  Provenance: decision=${entry.provenance.decisionId}; action=${entry.provenance.actionId}; input=${entry.provenance.inputHash}`,
-      `  Canary: ${entry.canary.invocationCount}/${entry.canary.maxInvocations}; verified=${entry.canary.verifiedSuccesses}; credible-negative=${entry.canary.credibleNegatives}`,
-      evidenceRefs.length ? `  Canary evidence: ${evidenceRefs.join(', ')}` : '',
-    );
-  }
-  return lines.filter(Boolean).join('\n');
-}
-
-async function handleRuntimeLearningPending(filter: LearningFilter): Promise<SlashHandlerResult> {
-  try {
-    const page = await runtimeHostAdapter.listLearnedCapabilities({ limit: 100 });
-    const pending = page.items.filter(
-      (entry) =>
-        runtimeLearningMatchesFilter(entry, filter) &&
-        entry.lifecycle !== 'active_learned' &&
-        entry.lifecycle !== 'promoted_user' &&
-        entry.lifecycle !== 'archived' &&
-        entry.lifecycle !== 'rejected',
-    );
-    const lines = pending.length
-      ? [
-          `Pending ${LEARNING_FILTER_LABEL[filter]}: ${pending.length}`,
-          ...pending.map(formatRuntimeLearningRecord),
-          'Next: /learn diff <name-or-slug>, /learn review <name-or-slug>, /learn trust <name-or-slug>, or /learn reject <name-or-slug>.',
-        ]
-      : [`No pending ${LEARNING_FILTER_LABEL[filter]} in the Coder daemon.`];
-    return { ok: true, message: compactSlashMessage(lines.join('\n\n')), echo: true };
-  } catch {
-    return {
-      ok: false,
-      message: 'Coder learning center is unavailable. Restart the Coder daemon and retry.',
-      echo: true,
-    };
-  }
-}
-
-function formatConsumerImpact(impact: {
-  readonly workflowCapsules: readonly string[];
-  readonly savedWorkflows: readonly string[];
-  readonly constructedAgents: readonly string[];
-  readonly promptReferences: readonly string[];
-  readonly action: string;
-}): string {
-  const details = [
-    impact.workflowCapsules.length ? `workflow capsules: ${impact.workflowCapsules.length}` : '',
-    impact.savedWorkflows.length ? `saved workflows: ${impact.savedWorkflows.length}` : '',
-    impact.constructedAgents.length ? `constructed agents: ${impact.constructedAgents.length}` : '',
-    impact.promptReferences.length ? `prompt references: ${impact.promptReferences.length}` : '',
-  ].filter(Boolean);
-  return `${impact.action}${details.length ? ` (${details.join(', ')})` : ''}`;
-}
-
-function formatLearningProposalSummary(entry: StoredLearningProposal): string {
-  const proposal = entry.proposal;
-  const lines = [
-    `${entry.proposalId}  ${entry.status}  ${learningKindLabel(proposal)}`,
-    `  Created: ${entry.createdAt}`,
-  ];
-
-  switch (proposal.destination) {
-    case 'skill_patch':
-    case 'skill_create':
-      lines.push(
-        `  Skill: ${proposal.skillName}`,
-        `  Change: ${truncateLearningText(proposal.changeSummary)}`,
-        `  Trigger: ${truncateLearningText(proposal.trigger, 120)}`,
-        `  Confidence: ${Math.round(proposal.confidence * 100)}%`,
-      );
-      break;
-    case 'workflow_handoff':
-      lines.push(
-        `  Action: ${proposal.suggestedAction}; risk: ${proposal.risk}`,
-        `  Why workflow: ${truncateLearningText(proposal.whyWorkflowNotSkill)}`,
-        `  Impact: ${formatConsumerImpact(proposal.consumerImpact)}`,
-      );
-      break;
-    case 'memdir_handoff':
-      lines.push(
-        `  Memory: ${proposal.memoryKind}`,
-        `  Body: ${truncateLearningText(proposal.body)}`,
-      );
-      break;
-    case 'reasoning_handoff':
-      lines.push(`  Title: ${proposal.title}`, `  Body: ${truncateLearningText(proposal.body)}`);
-      break;
-  }
-
-  if (entry.applyPlan?.kind === 'skill') {
-    lines.push(`  Apply plan: ${entry.applyPlan.changes.length} skill file change(s)`);
-  } else {
-    lines.push('  Apply plan: handoff only');
-  }
-  if (entry.rejectedReason)
-    lines.push(`  Rejected reason: ${truncateLearningText(entry.rejectedReason)}`);
-  return lines.join('\n');
-}
-
-async function resolveLearningStoreForSession(
-  sessionId: string,
-): Promise<
-  | { readonly ok: true; readonly storePath: string }
-  | { readonly ok: false; readonly message: string }
-> {
-  const session = kodaxHost.get(sessionId);
-  if (!session) return { ok: false, message: `session not found: ${sessionId}` };
-  const sdk = await loadAgentSdk();
-  return { ok: true, storePath: sdk.resolveLearningProposalStore(session.projectRoot) };
-}
-
-function selectLearningProposal(
-  entries: readonly StoredLearningProposal[],
-  target: string,
-):
-  | { readonly ok: true; readonly entry: StoredLearningProposal }
-  | { readonly ok: false; readonly message: string } {
-  const normalized = target.trim().toLowerCase();
-  if (!normalized) return { ok: false, message: 'proposal id is required' };
-  const exact = entries.find((entry) => entry.proposalId.toLowerCase() === normalized);
-  if (exact) return { ok: true, entry: exact };
-  const matches = entries.filter((entry) => entry.proposalId.toLowerCase().startsWith(normalized));
-  if (matches.length === 1) return { ok: true, entry: matches[0]! };
-  if (matches.length > 1) {
-    return {
-      ok: false,
-      message: `ambiguous proposal id '${target}': ${matches.map((entry) => entry.proposalId).join(', ')}`,
-    };
-  }
-  return { ok: false, message: `learning proposal not found: ${target}` };
-}
-
-async function handleLearningPending(
-  ctx: SlashHandlerContext,
-  filter: LearningFilter,
-): Promise<SlashHandlerResult> {
-  if (usesRuntimeLearning(ctx.sessionId)) return handleRuntimeLearningPending(filter);
-  const resolved = await resolveLearningStoreForSession(ctx.sessionId);
-  if (!resolved.ok) return resolved;
-  const sdk = await loadAgentSdk();
-  const result = await sdk.readLearningProposalStore(resolved.storePath);
-  const pending = result.proposals
-    .filter((entry) => entry.status === 'pending' && learningProposalMatchesFilter(entry, filter))
-    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
-  const lines = pending.length
-    ? [
-        `Pending ${LEARNING_FILTER_LABEL[filter]}: ${pending.length}`,
-        ...pending.map(formatLearningProposalSummary),
-      ]
-    : [`No pending ${LEARNING_FILTER_LABEL[filter]} for this project.`];
-  if (result.warnings.length)
-    lines.push('Warnings:', ...result.warnings.map((warning) => `  ${warning}`));
-  if (pending.length) {
-    lines.push(
-      'Next: /learn diff <proposal-id>, /learn approve <proposal-id> [--ack-impact], or /learn reject <proposal-id> [reason].',
-    );
-  }
-  return { ok: true, message: compactSlashMessage(lines.join('\n\n')), echo: true };
-}
-
-function formatSkillUsageRecord(record: SkillUsageRecord): string {
-  return [
-    `${record.skillName} (${record.source})`,
-    `  views=${record.views} invokes=${record.invokes} patchProposals=${record.patchProposals} patchApplies=${record.patchApplies}`,
-    `  first=${record.firstEventAt} last=${record.lastEventAt}`,
-  ].join('\n');
-}
-
-function formatSkillTrustRecord(record: SkillTrustRecord): string {
-  return [
-    `${record.skillName} (${record.source})  ${record.state}`,
-    `  ownership=${record.ownership} createdByAgent=${record.createdByAgent} updated=${record.updatedAt}`,
-    record.reason ? `  reason=${record.reason}` : '',
-  ]
-    .filter(Boolean)
-    .join('\n');
-}
-
-async function handleLearningLedger(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const session = kodaxHost.get(ctx.sessionId);
-  if (!session) return { ok: false, message: `session not found: ${ctx.sessionId}` };
-  if (usesRuntimeLearning(ctx.sessionId)) {
-    try {
-      const [snapshot, page] = await Promise.all([
-        runtimeHostAdapter.learningSnapshot(),
-        runtimeHostAdapter.listLearnedCapabilities({ limit: 10 }),
-      ]);
-      return {
-        ok: true,
-        echo: true,
-        message: compactSlashMessage(
-          [
-            'Coder daemon learning center',
-            `Revision: ${snapshot.revision}; ready=${snapshot.ready}; newlyActive=${snapshot.newlyActive}; attention=${snapshot.attention}; active=${snapshot.active}`,
-            '',
-            'Recent capabilities:',
-            ...(page.items.length ? page.items.map(formatRuntimeLearningRecord) : ['  (none)']),
-          ].join('\n'),
-          3200,
-        ),
-      };
-    } catch {
-      return {
-        ok: false,
-        message: 'Coder learning center is unavailable. Restart the Coder daemon and retry.',
-        echo: true,
-      };
-    }
-  }
-  const sdk = await loadAgentSdk();
-  const usagePath = sdk.resolveSkillUsageLedger(session.projectRoot);
-  const trustPath = sdk.resolveSkillTrustLedger(session.projectRoot);
-  const [usage, trust] = await Promise.all([
-    sdk.readSkillUsageLedger(usagePath),
-    sdk.readSkillTrustLedger(trustPath),
-  ]);
-  const usageRecords = usage.records
-    .slice()
-    .sort((a, b) => b.lastEventAt.localeCompare(a.lastEventAt))
-    .slice(0, 10);
-  const trustRecords = trust.records
-    .slice()
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-    .slice(0, 10);
-  const lines = [
-    'Skill learning ledgers',
-    `Project: ${session.projectRoot}`,
-    `Usage ledger: ${usage.records.length} record(s) at ${usagePath}`,
-    `Trust ledger: ${trust.records.length} record(s) at ${trustPath}`,
-    '',
-    'Recent usage:',
-    ...(usageRecords.length ? usageRecords.map(formatSkillUsageRecord) : ['  (none)']),
-    '',
-    'Trust records:',
-    ...(trustRecords.length ? trustRecords.map(formatSkillTrustRecord) : ['  (none)']),
-  ];
-  if (usage.warnings.length || trust.warnings.length) {
-    lines.push(
-      '',
-      'Warnings:',
-      ...usage.warnings.map((warning) => `  usage: ${warning}`),
-      ...trust.warnings.map((warning) => `  trust: ${warning}`),
-    );
-  }
-  return { ok: true, message: compactSlashMessage(lines.join('\n'), 3200), echo: true };
-}
-
-function formatLearningDiff(entry: StoredLearningProposal): string {
-  const lines = ['Learning proposal:', formatLearningProposalSummary(entry)];
-  if (entry.applyPlan?.kind !== 'skill') {
-    lines.push(
-      '',
-      'No direct apply plan. Approving this records the SDK handoff state; downstream workflow, memory, or reasoning work still needs its dedicated surface.',
-    );
-    return lines.join('\n');
-  }
-
-  const plan = entry.applyPlan;
-  lines.push(
-    '',
-    `Apply plan: ${plan.kind}`,
-    `Skill root: ${plan.skillRoot}`,
-    `Governance: ${plan.governance.action}/${plan.governance.ownership} from ${plan.governance.source}`,
-  );
-  for (const change of plan.changes) {
-    if (change.kind === 'write') {
-      lines.push(
-        '',
-        `--- write ${change.relativePath} (${change.content.length} chars)`,
-        truncateLearningBlock(change.content),
-      );
-    } else {
-      lines.push('', `--- delete ${change.relativePath}`);
-    }
-  }
-  return lines.join('\n');
-}
-
-function formatLearningApproval(
-  entry: StoredLearningProposal,
-  result: StoredLearningApprovalResult,
-): string {
-  switch (result.status) {
-    case 'approved_applied':
-      return [
-        `Approved and applied ${entry.proposalId}.`,
-        result.changedPaths.length ? `Changed: ${result.changedPaths.join(', ')}` : '',
-        result.snapshotPath ? `Snapshot: ${result.snapshotPath}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    case 'approved_already_applied':
-      return [
-        `Approved ${entry.proposalId}; changes were already applied.`,
-        result.changedPaths.length ? `Changed: ${result.changedPaths.join(', ')}` : '',
-        result.snapshotPath ? `Snapshot: ${result.snapshotPath}` : '',
-      ]
-        .filter(Boolean)
-        .join('\n');
-    case 'approved_handoff':
-      return `Approved ${entry.proposalId}; handoff recorded.`;
-    case 'blocked_not_pending':
-      return `Cannot approve ${entry.proposalId}; current status is ${result.reviewStatus}.`;
-    case 'blocked_missing_apply_plan':
-      return `Cannot apply ${entry.proposalId}; this proposal has no safe apply plan.`;
-    case 'blocked_snapshot_conflict':
-      return `Cannot apply ${entry.proposalId}; snapshot conflict at ${result.relativePath}. Snapshot: ${result.snapshotPath}`;
-    case 'blocked_consumer_impact':
-      return [
-        `Approval blocked for ${entry.proposalId} by consumer impact: ${formatConsumerImpact(result.impact)}.`,
-        `Review /learn diff ${entry.proposalId}; rerun /learn approve ${entry.proposalId} --ack-impact only after checking downstream consumers.`,
-      ].join('\n');
-  }
-}
-
-async function handleLearningDiff(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const target = ctx.args[1];
-  if (!target) return { ok: false, message: learningHelp() };
-  if (usesRuntimeLearning(ctx.sessionId)) {
-    try {
-      const entry = await runtimeHostAdapter.getLearnedCapability(target);
-      return { ok: true, message: formatRuntimeLearningRecord(entry), echo: true };
-    } catch {
-      return { ok: false, message: `learned capability not found: ${target}`, echo: true };
-    }
-  }
-  const resolved = await resolveLearningStoreForSession(ctx.sessionId);
-  if (!resolved.ok) return resolved;
-  const sdk = await loadAgentSdk();
-  const result = await sdk.readLearningProposalStore(resolved.storePath);
-  const selected = selectLearningProposal(result.proposals, target);
-  if (!selected.ok) return { ok: false, message: selected.message };
-  return { ok: true, message: compactSlashMessage(formatLearningDiff(selected.entry)), echo: true };
-}
-
-async function handleLearningApprove(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const acknowledgeImpact = ctx.args.includes('--ack-impact');
-  const target = ctx.args.slice(1).find((arg) => arg !== '--ack-impact');
-  if (!target) return { ok: false, message: learningHelp() };
-  if (usesRuntimeLearning(ctx.sessionId)) {
-    return {
-      ok: false,
-      message:
-        `Coder learned capabilities keep review and trust separate. ` +
-        `Run /learn review ${target}, inspect the result, then run /learn trust ${target}.`,
-      echo: true,
-    };
-  }
-  const resolved = await resolveLearningStoreForSession(ctx.sessionId);
-  if (!resolved.ok) return resolved;
-  const sdk = await loadAgentSdk();
-  const store = await sdk.readLearningProposalStore(resolved.storePath);
-  const selected = selectLearningProposal(store.proposals, target);
-  if (!selected.ok) return { ok: false, message: selected.message };
-  const approval = await sdk.approveStoredLearningProposal(resolved.storePath, selected.entry, {
-    acknowledgeImpact,
-  });
-  return {
-    ok: approval.status.startsWith('approved_'),
-    message: formatLearningApproval(selected.entry, approval),
-    echo: true,
-  };
-}
-
-async function handleRuntimeLearningAction(
-  ctx: SlashHandlerContext,
-  action: 'review' | 'trust' | 'disable' | 'rollback',
-): Promise<SlashHandlerResult> {
-  const target = ctx.args[1];
-  if (!target) return { ok: false, message: learningHelp() };
-  if (!usesRuntimeLearning(ctx.sessionId)) {
-    return {
-      ok: false,
-      message: `/learn ${action} is available only for Coder Runtime learned capabilities.`,
-      echo: true,
-    };
-  }
-  try {
-    const record = await runtimeHostAdapter.getLearnedCapability(target);
-    await learningSafetyService.action({
-      action,
-      capabilityId: record.capabilityId,
-      expectedRevision: record.revision,
-      ...(record.schemaVersion === 2 ? { expectedFingerprint: record.artifact.fingerprint } : {}),
-    });
-    const verb =
-      action === 'review'
-        ? 'Reviewed'
-        : action === 'trust'
-          ? 'Trusted'
-          : action === 'disable'
-            ? 'Disabled'
-            : 'Rolled back';
-    return { ok: true, message: `${verb} learned capability ${target}.`, echo: true };
-  } catch {
-    return {
-      ok: false,
-      message: `Cannot ${action} learned capability ${target}; inspect it with /learn diff ${target}.`,
-      echo: true,
-    };
-  }
-}
-
-async function handleLearningReject(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const target = ctx.args[1];
-  if (!target) return { ok: false, message: learningHelp() };
-  if (usesRuntimeLearning(ctx.sessionId)) {
-    try {
-      const record = await runtimeHostAdapter.getLearnedCapability(target);
-      await learningSafetyService.action({
-        action: 'reject',
-        capabilityId: record.capabilityId,
-        expectedRevision: record.revision,
-        ...(record.schemaVersion === 2 ? { expectedFingerprint: record.artifact.fingerprint } : {}),
-      });
-      return { ok: true, message: `Rejected learned capability ${target}.`, echo: true };
-    } catch {
-      return { ok: false, message: `Cannot reject learned capability ${target}.`, echo: true };
-    }
-  }
-  const resolved = await resolveLearningStoreForSession(ctx.sessionId);
-  if (!resolved.ok) return resolved;
-  const sdk = await loadAgentSdk();
-  const store = await sdk.readLearningProposalStore(resolved.storePath);
-  const selected = selectLearningProposal(store.proposals, target);
-  if (!selected.ok) return { ok: false, message: selected.message };
-  if (selected.entry.status !== 'pending') {
-    return {
-      ok: false,
-      message: `Cannot reject ${selected.entry.proposalId}; current status is ${selected.entry.status}.`,
-    };
-  }
-  const reason = ctx.args.slice(2).join(' ').trim();
-  const updated = await sdk.updateLearningProposalStatus(
-    resolved.storePath,
-    selected.entry.proposalId,
-    'rejected',
-    {
-      ...(reason ? { rejectedReason: reason } : {}),
-    },
-  );
-  return {
-    ok: true,
-    message: `Rejected ${updated.proposalId}${reason ? `: ${reason}` : '.'}`,
-    echo: true,
-  };
-}
-
-async function handleLearningCommand(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const sub = ctx.args[0]?.toLowerCase();
-  if (!sub || sub === 'pending' || sub === 'list' || sub === 'ls')
-    return handleLearningPending(ctx, 'all');
-  if (sub === 'ledger' || sub === 'ledgers') return handleLearningLedger(ctx);
-  if (sub === 'skill' || sub === 'skills') return handleLearningPending(ctx, 'skill');
-  if (sub === 'workflow' || sub === 'workflows') return handleLearningPending(ctx, 'workflow');
-  if (sub === 'memory' || sub === 'memories') return handleLearningPending(ctx, 'memory');
-  if (sub === 'diff' || sub === 'show') return handleLearningDiff(ctx);
-  if (sub === 'review') return handleRuntimeLearningAction(ctx, 'review');
-  if (sub === 'trust') return handleRuntimeLearningAction(ctx, 'trust');
-  if (sub === 'disable') return handleRuntimeLearningAction(ctx, 'disable');
-  if (sub === 'rollback') return handleRuntimeLearningAction(ctx, 'rollback');
-  if (sub === 'approve') return handleLearningApprove(ctx);
-  if (sub === 'reject') return handleLearningReject(ctx);
-  if (sub === 'help' || sub === '--help' || sub === '-h')
-    return { ok: true, message: learningHelp(), echo: true };
-  return { ok: false, message: learningHelp() };
 }
 
 function memoryHelp(): string {
   return [
     'Usage:',
-    '  /memory inbox',
-    '  /memory list',
-    '  /memory show <proposal-or-ref-id>',
-    '  /memory approve <proposal-id>',
-    '  /memory reject <proposal-id> [reason]',
-    '  /memory curate',
-    '  /memory open',
-    '  /memory help',
+    '  /memory               List the notes the agent reads at startup',
+    '  /memory candidates    Notes the agent inferred and you have not confirmed',
+    '  /memory show <id>     Show one note',
+    '  /memory approve <id>  Confirm a candidate or disputed note so the agent reads it',
+    '  /memory forget <id>   Delete one note',
+    '  /memory open          Open the Memory panel',
+    'Prefix an id with project: or user: when both scopes have it.',
+    'Ask in conversation to remember or forget something.',
   ].join('\n');
 }
 
-function formatMemoryRef(ref: MemoryItemRefT): string {
-  const title = ref.title ? `  ${truncateLearningText(ref.title, 96)}` : '';
-  const storage = ref.storageUri ? `\n  Path: ${truncateLearningText(ref.storageUri, 140)}` : '';
-  const sources = ref.sourceRefs.length
-    ? `\n  Sources: ${ref.sourceRefs.slice(0, 4).join(', ')}`
-    : '';
-  return `${ref.id}  ${ref.lifecycle}  ${ref.kind}/${ref.scope}${title}${storage}${sources}`;
-}
-
-function formatMemoryProposalSummary(proposal: MemoryActionProposalT): string {
-  const targets =
-    proposal.targetRefs
-      .map((ref) => ref.id)
-      .slice(0, 4)
-      .join(', ') || '(none)';
-  const sources =
-    proposal.sourceRefs
-      .map((ref) => ref.id)
-      .slice(0, 4)
-      .join(', ') || '(none)';
-  return [
-    `${proposal.id}  ${proposal.action}  risk=${proposal.risk}`,
-    `  Created: ${proposal.createdAt}`,
-    `  Preview: ${truncateLearningText(proposal.preview.summary, 180)}`,
-    `  Rationale: ${truncateLearningText(proposal.rationale, 180)}`,
-    `  Targets: ${targets}`,
-    `  Sources: ${sources}`,
-  ].join('\n');
-}
-
-function formatMemoryProposalDetail(proposal: MemoryActionProposalT): string {
-  const lines = [
-    'Memory proposal',
-    `${proposal.id}  ${proposal.action}  risk=${proposal.risk}`,
-    `Created: ${proposal.createdAt}`,
-    `Rationale: ${proposal.rationale}`,
-    '',
-    `Preview: ${proposal.preview.summary}`,
-    '',
-    'Target refs:',
-    ...(proposal.targetRefs.length
-      ? proposal.targetRefs.map((ref) => `  - ${formatMemoryRef(ref).replace(/\n/g, '\n    ')}`)
-      : ['  (none)']),
-    '',
-    'Source refs:',
-    ...(proposal.sourceRefs.length
-      ? proposal.sourceRefs.map((ref) => `  - ${formatMemoryRef(ref).replace(/\n/g, '\n    ')}`)
-      : ['  (none)']),
-    '',
-    'Changed paths:',
-    ...(proposal.preview.changedPaths.length
-      ? proposal.preview.changedPaths.map((p) => `  - ${p}`)
-      : ['  (none)']),
-  ];
-  const warnings = proposal.preview.warnings;
-  if (warnings.length) lines.push('', 'Warnings:', ...warnings.map((warning) => `  - ${warning}`));
-  const fingerprintKeys = Object.keys(proposal.expectedFingerprints);
-  if (fingerprintKeys.length)
-    lines.push('', 'Fingerprint guard:', ...fingerprintKeys.map((key) => `  - ${key}`));
-  if (proposal.preview.diff) {
-    lines.push('', 'Diff preview:', truncateLearningBlock(proposal.preview.diff, 1600));
-  }
-  lines.push('', `Next: /memory approve ${proposal.id} or /memory reject ${proposal.id} [reason].`);
-  return lines.join('\n');
-}
-
-function formatMemoryApplyResult(result: MemoryApplyResultT): string {
-  if (!result.applied) {
-    return [
-      `Approval blocked for ${result.proposalId}: ${result.skippedReason ?? 'not applied'}`,
-      'Re-run /memory show before approving if the preview changed.',
-      ...(result.warnings.length
-        ? ['', 'Warnings:', ...result.warnings.map((warning) => `  - ${warning}`)]
-        : []),
-    ].join('\n');
-  }
-  return [
-    `Applied ${result.proposalId}.`,
-    ...(result.changedPaths.length
-      ? ['Changed paths:', ...result.changedPaths.map((p) => `  - ${p}`)]
-      : ['No path changes reported.']),
-    ...(result.warnings.length
-      ? ['', 'Warnings:', ...result.warnings.map((warning) => `  - ${warning}`)]
-      : []),
-  ].join('\n');
-}
-
-function formatMemoryRejectResult(result: MemoryRejectResultT): string {
-  if (!result.rejected) {
-    return `Reject skipped for ${result.proposalId}: ${result.skippedReason ?? 'not rejected'}`;
-  }
-  const lines = [`Rejected ${result.proposalId}.`];
-  if (result.warnings.length)
-    lines.push('', 'Warnings:', ...result.warnings.map((warning) => `  - ${warning}`));
-  if (result.review?.warnings.length) {
-    lines.push('', 'Review:', ...result.review.warnings.map((warning) => `  - ${warning}`));
-  }
-  return lines.join('\n');
-}
-
-function formatMemoryReport(report: MemoryGovernanceReportT): string {
-  return [
-    `Memory governance report ${report.reportId}`,
-    `Generated: ${report.generatedAt}`,
-    '',
-    'Findings:',
-    ...(report.findings.length
-      ? report.findings.map((finding) => {
-          const refs = finding.refIds.length ? ` refs=${finding.refIds.join(',')}` : '';
-          return `  - ${finding.kind}/${finding.severity}: ${finding.summary} -> ${finding.suggestedAction}${refs}`;
-        })
-      : ['  (none)']),
-    ...(report.warnings.length
-      ? ['', 'Warnings:', ...report.warnings.map((warning) => `  - ${warning}`)]
-      : []),
-  ].join('\n');
-}
-
-function selectMemoryProposal(
-  proposals: readonly MemoryActionProposalT[],
-  target: string,
-):
-  | { readonly ok: true; readonly proposal: MemoryActionProposalT }
-  | { readonly ok: false; readonly message: string } {
-  const normalized = target.trim().toLowerCase();
-  if (!normalized) return { ok: false, message: 'memory proposal id is required' };
-  const exact = proposals.find((proposal) => proposal.id.toLowerCase() === normalized);
-  if (exact) return { ok: true, proposal: exact };
-  const matches = proposals.filter((proposal) => proposal.id.toLowerCase().startsWith(normalized));
-  if (matches.length === 1) return { ok: true, proposal: matches[0]! };
-  if (matches.length > 1) {
-    return {
-      ok: false,
-      message: `ambiguous memory proposal id '${target}': ${matches.map((p) => p.id).join(', ')}`,
-    };
-  }
-  return { ok: false, message: `memory proposal not found: ${target}` };
-}
-
-function selectMemoryRef(
-  refs: readonly MemoryItemRefT[],
-  target: string,
-):
-  | { readonly ok: true; readonly ref: MemoryItemRefT }
-  | { readonly ok: false; readonly message: string } {
-  const normalized = target.trim().toLowerCase();
-  if (!normalized) return { ok: false, message: 'memory ref id is required' };
-  const exact = refs.find((ref) => ref.id.toLowerCase() === normalized);
-  if (exact) return { ok: true, ref: exact };
-  const matches = refs.filter((ref) => ref.id.toLowerCase().startsWith(normalized));
-  if (matches.length === 1) return { ok: true, ref: matches[0]! };
-  if (matches.length > 1) {
-    return {
-      ok: false,
-      message: `ambiguous memory ref id '${target}': ${matches.map((ref) => ref.id).join(', ')}`,
-    };
-  }
-  return { ok: false, message: `memory ref not found: ${target}` };
-}
-
-async function handleMemoryInbox(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const result = await memoryGovernanceService.list({ sessionId: ctx.sessionId });
-  const lines = result.inbox.length
-    ? [
-        `Memory inbox: ${result.inbox.length}`,
-        ...result.inbox.map(formatMemoryProposalSummary),
-        'Next: /memory show <proposal-id>, /memory approve <proposal-id>, or /memory reject <proposal-id> [reason].',
-      ]
-    : ['No pending memory proposals for this project.'];
-  if (result.warnings.length)
-    lines.push('', 'Warnings:', ...result.warnings.map((warning) => `  - ${warning}`));
-  return { ok: true, message: compactSlashMessage(lines.join('\n\n'), 3200), echo: true };
-}
+const isPendingNote = (note: MemoryNoteT): boolean =>
+  note.status === 'candidate' || note.status === 'disputed';
 
 async function handleMemoryList(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const query = ctx.args.slice(1).join(' ').trim();
-  const result = await memoryGovernanceService.list({
-    sessionId: ctx.sessionId,
-    ...(query ? { query } : {}),
-  });
-  const lines = result.refs.length
-    ? [`Memory refs: ${result.refs.length}`, ...result.refs.map(formatMemoryRef)]
-    : ['No governed memory refs for this project yet.'];
-  if (result.inbox.length)
-    lines.push('', `Pending proposals: ${result.inbox.length} (run /memory inbox)`);
-  return { ok: true, message: compactSlashMessage(lines.join('\n\n'), 3200), echo: true };
+  const { notes } = await memoryNotesService.list({ sessionId: ctx.sessionId });
+  const lines: string[] = [];
+  for (const scope of ['project', 'user'] as const) {
+    const scoped = notes.filter((note) => note.scope === scope);
+    const active = scoped.filter((note) => note.status === 'active');
+    lines.push(`${scope} notes:`);
+    lines.push(
+      ...(active.length
+        ? active.map((note) => `  ${note.id}  ${truncateSlashText(note.description, 140)}`)
+        : ['  (none yet)']),
+    );
+    const waiting = scoped.filter(isPendingNote).length;
+    if (waiting) lines.push(`  ${waiting} unconfirmed — /memory candidates`);
+  }
+  return { ok: true, message: compactSlashMessage(lines.join('\n'), 3200), echo: true };
+}
+
+async function handleMemoryCandidates(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
+  const { notes } = await memoryNotesService.list({ sessionId: ctx.sessionId });
+  const pending = notes.filter(isPendingNote);
+  const lines = pending.length
+    ? [
+        'Unconfirmed notes (the agent does not read these until you approve them):',
+        ...pending.flatMap((note) => [
+          `  ${note.scope}:${note.id} [${note.status}]  ${truncateSlashText(note.description, 140)}`,
+          ...(note.why ? [`      why: ${truncateSlashText(note.why, 180)}`] : []),
+        ]),
+        'Next: /memory show <id>, /memory approve <id>, or /memory forget <id>.',
+      ]
+    : ['No unconfirmed notes.'];
+  return { ok: true, message: compactSlashMessage(lines.join('\n'), 3200), echo: true };
+}
+
+function selectNote(
+  notes: readonly MemoryNoteT[],
+  target: string | undefined,
+):
+  | { readonly ok: true; readonly note: MemoryNoteT }
+  | { readonly ok: false; readonly message: string } {
+  if (!target) return { ok: false, message: 'name the note id, e.g. /memory show build-cmd' };
+  const match = /^(project|user):(.+)$/.exec(target);
+  const id = match ? match[2]! : target;
+  const hits = notes.filter((note) => note.id === id && (!match || note.scope === match[1]));
+  if (hits.length === 1) return { ok: true, note: hits[0]! };
+  if (hits.length > 1)
+    return { ok: false, message: `both scopes have ${id}; use project:${id} or user:${id}` };
+  return { ok: false, message: `no note named ${target}` };
 }
 
 async function handleMemoryShow(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const target = ctx.args[1];
-  if (!target) return { ok: false, message: memoryHelp() };
-  const listed = await memoryGovernanceService.list({ sessionId: ctx.sessionId });
-  const proposal = selectMemoryProposal(listed.inbox, target);
-  if (proposal.ok) {
-    return {
-      ok: true,
-      message: compactSlashMessage(formatMemoryProposalDetail(proposal.proposal), 4200),
-      echo: true,
-    };
-  }
-  const ref = selectMemoryRef(listed.refs, target);
-  if (!ref.ok) return { ok: false, message: `${proposal.message}\n${ref.message}` };
-  const snapshot = await memoryGovernanceService.readRef({
+  const { notes } = await memoryNotesService.list({ sessionId: ctx.sessionId });
+  const selected = selectNote(notes, ctx.args[1]);
+  if (!selected.ok) return { ok: false, message: selected.message };
+  const { note } = await memoryNotesService.get({
     sessionId: ctx.sessionId,
-    ref: ref.ref,
+    scope: selected.note.scope,
+    id: selected.note.id,
   });
+  const source = note.source ? `, from ${note.source}` : '';
   const lines = [
-    'Memory ref',
-    formatMemoryRef(snapshot.snapshot.ref),
-    `Fingerprint: ${snapshot.snapshot.bodyFingerprint}`,
-    `Read at: ${snapshot.snapshot.readAt}`,
-    ...(snapshot.snapshot.warnings.length
-      ? ['', 'Warnings:', ...snapshot.snapshot.warnings.map((warning) => `  - ${warning}`)]
-      : []),
-    '',
-    truncateLearningBlock(snapshot.snapshot.body, 2200),
+    `${note.scope}:${note.id}  ${note.type}, ${note.status}${source}, read ${note.used} times`,
+    note.description,
+    ...(note.why ? [`why: ${note.why}`] : []),
+    ...(note.check ? [`check: ${note.check}`] : []),
+    ...(note.body.trim() ? ['', truncateSlashBlock(note.body.trim(), 2200)] : []),
   ];
   return { ok: true, message: compactSlashMessage(lines.join('\n'), 4200), echo: true };
 }
 
-async function handleMemoryApprove(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const target = ctx.args[1];
-  if (!target) return { ok: false, message: memoryHelp() };
-  const listed = await memoryGovernanceService.list({ sessionId: ctx.sessionId });
-  const selected = selectMemoryProposal(listed.inbox, target);
+async function handleMemoryChange(
+  ctx: SlashHandlerContext,
+  action: 'approve' | 'forget',
+): Promise<SlashHandlerResult> {
+  const { notes } = await memoryNotesService.list({ sessionId: ctx.sessionId });
+  const selected = selectNote(notes, ctx.args[1]);
   if (!selected.ok) return { ok: false, message: selected.message };
-  const approved = await memoryGovernanceService.approve({
+  const { note } = selected;
+  const ref = {
     sessionId: ctx.sessionId,
-    proposalId: selected.proposal.id,
-    expectedFingerprints: selected.proposal.expectedFingerprints,
-  });
-  return {
-    ok: approved.result.applied,
-    message: compactSlashMessage(formatMemoryApplyResult(approved.result), 3200),
-    echo: true,
+    scope: note.scope,
+    id: note.id,
+    ifRevision: note.revision,
   };
-}
-
-async function handleMemoryReject(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const target = ctx.args[1];
-  if (!target) return { ok: false, message: memoryHelp() };
-  const listed = await memoryGovernanceService.list({ sessionId: ctx.sessionId });
-  const selected = selectMemoryProposal(listed.inbox, target);
-  if (!selected.ok) return { ok: false, message: selected.message };
-  const reason = ctx.args.slice(2).join(' ').trim();
-  const rejected = await memoryGovernanceService.reject({
-    sessionId: ctx.sessionId,
-    proposalId: selected.proposal.id,
-    ...(reason ? { reason } : {}),
-  });
-  return {
-    ok: rejected.result.rejected,
-    message: compactSlashMessage(formatMemoryRejectResult(rejected.result), 3200),
-    echo: true,
-  };
-}
-
-async function handleMemoryCurate(ctx: SlashHandlerContext): Promise<SlashHandlerResult> {
-  const report = await memoryGovernanceService.curate({ sessionId: ctx.sessionId });
+  const name = `${note.scope}:${note.id}`;
+  if (action === 'forget') {
+    await memoryNotesService.forget(ref);
+    return { ok: true, message: `Forgot ${name}.`, echo: true };
+  }
+  if (!isPendingNote(note))
+    return { ok: true, message: `${name} is already ${note.status}.`, echo: true };
+  await memoryNotesService.approve(ref);
   return {
     ok: true,
-    message: compactSlashMessage(formatMemoryReport(report.report), 4200),
+    message: `Approved ${name}; the agent reads it from the next Run.`,
     echo: true,
   };
 }
@@ -1022,17 +286,15 @@ async function handleMemoryCommand(ctx: SlashHandlerContext): Promise<SlashHandl
   if (session.surface === 'partner') {
     return {
       ok: false,
-      message:
-        'Memory Governance is available from the Coder surface. Partner KB remains separate.',
+      message: 'KodaX Memory is available from the Coder surface. Partner KB remains separate.',
     };
   }
-  const sub = ctx.args[0]?.toLowerCase();
-  if (!sub || sub === 'inbox' || sub === 'pending') return handleMemoryInbox(ctx);
+  const sub = (ctx.args[0] ?? 'list').toLowerCase();
   if (sub === 'list' || sub === 'ls') return handleMemoryList(ctx);
-  if (sub === 'show' || sub === 'read') return handleMemoryShow(ctx);
-  if (sub === 'approve') return handleMemoryApprove(ctx);
-  if (sub === 'reject') return handleMemoryReject(ctx);
-  if (sub === 'curate' || sub === 'governance') return handleMemoryCurate(ctx);
+  if (sub === 'candidates' || sub === 'inbox' || sub === 'pending')
+    return handleMemoryCandidates(ctx);
+  if (sub === 'show') return handleMemoryShow(ctx);
+  if (sub === 'approve' || sub === 'forget') return handleMemoryChange(ctx, sub);
   if (sub === 'open') return { ok: true, message: '__action__:show-memory', echo: false };
   if (sub === 'help' || sub === '--help' || sub === '-h')
     return { ok: true, message: memoryHelp(), echo: true };
@@ -1185,15 +447,13 @@ async function handleRecoveryCommand(ctx: SlashHandlerContext): Promise<SlashHan
         .map(([role, count]) => `${role}=${count}`)
         .join(', ') || '(none)'
     }`,
-    firstUser
-      ? `First user: ${truncateLearningText(extractMessageText(firstUser.content), 180)}`
-      : '',
+    firstUser ? `First user: ${truncateSlashText(extractMessageText(firstUser.content), 180)}` : '',
     lastAssistant
-      ? `Last assistant: ${truncateLearningText(extractMessageText(lastAssistant.content), 180)}`
+      ? `Last assistant: ${truncateSlashText(extractMessageText(lastAssistant.content), 180)}`
       : '',
     '',
     'Summary:',
-    truncateLearningBlock(seed.summary, 900),
+    truncateSlashBlock(seed.summary, 900),
   ].filter(Boolean);
   return { ok: true, message: compactSlashMessage(lines.join('\n'), 3200), echo: true };
 }
@@ -1411,22 +671,6 @@ function shellAction(action: string): { ok: true; message: string; echo: false }
   return { ok: true, message: `__action__:${action}`, echo: false };
 }
 
-type GoalStatus = 'active' | 'paused' | 'complete' | 'blocked';
-interface SlashGoalState {
-  readonly objective: string;
-  readonly status: GoalStatus;
-  readonly tokenBudget: number | null;
-  readonly tokensUsed: number;
-  readonly createdAt: number;
-  readonly updatedAt: number;
-}
-
-const goalBySession = new Map<string, SlashGoalState>();
-
-export function clearSlashGoalForSession(sessionId: string): void {
-  goalBySession.delete(sessionId);
-}
-
 function parseGoalCreateArgs(args: readonly string[]):
   | {
       readonly objective: string;
@@ -1462,7 +706,7 @@ function parseGoalCreateArgs(args: readonly string[]):
 
 function formatGoalStatus(
   goal:
-    | { objective: string; status: string; tokenBudget: number | null; tokensUsed: number }
+    | { objective: string; status: string; tokenBudget?: number | null; tokensUsed: number }
     | null
     | undefined,
 ): string {
@@ -1471,7 +715,7 @@ function formatGoalStatus(
     `Goal: ${goal.objective}`,
     `Status: ${goal.status}`,
     `Tokens used: ${goal.tokensUsed}`,
-    goal.tokenBudget === null
+    goal.tokenBudget == null
       ? 'Token budget: none'
       : `Token budget: ${goal.tokenBudget} (remaining ${Math.max(0, goal.tokenBudget - goal.tokensUsed)})`,
   ];
@@ -1528,14 +772,12 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     source: 'builtin',
     handler: async ({ sessionId, args }) => {
       const session = kodaxHost.get(sessionId);
-      if (session?.surface !== 'code' || !runtimeHostAdapter.isRuntimeSelected())
+      if (session?.surface !== 'code')
         return { ok: false, message: 'Work modes require a Coder Host session.' };
       const mode = args[0];
       if (args.length > 1 || (mode !== undefined && !['agent', 'coding', 'script'].includes(mode)))
         return { ok: false, message: 'Usage: /work-mode [agent|coding|script]' };
       const current = await runtimeHostAdapter.readWorkMode(sessionId);
-      if (!current.supported)
-        return { ok: false, message: 'This Host requires an upgrade to support work modes.' };
       if (mode !== undefined && current.locked && mode !== current.workMode)
         return {
           ok: false,
@@ -1614,7 +856,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       // 走 session.setProvider 等价的 catalog 检查 (review F008 C1-sec)
       let shouldRefreshCustomRegistry = false;
       let kodaxCustomProviders: Awaited<ReturnType<typeof loadKodaxCustomProviders>> = [];
-      if (targetProvider !== 'mock' && !isBuiltinId(targetProvider)) {
+      if (!isBuiltinId(targetProvider)) {
         await providerConfigStore.load();
         const existsInSpaceStore = Boolean(providerConfigStore.getCustom(targetProvider));
         kodaxCustomProviders = await loadKodaxCustomProviders();
@@ -1787,7 +1029,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
         const targetModel = target.slice(slashIdx + 1);
         if (!targetProvider || !targetModel)
           return { ok: false, message: 'Usage: /model <provider>/<model>' };
-        if (targetProvider !== 'mock' && !isBuiltinId(targetProvider)) {
+        if (!isBuiltinId(targetProvider)) {
           await providerConfigStore.load();
           const existsInSpaceStore = Boolean(providerConfigStore.getCustom(targetProvider));
           const existsInKodaxConfig = (await loadKodaxCustomProviders()).some(
@@ -1818,7 +1060,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
         );
       }
 
-      if (target === 'mock' || isBuiltinId(target)) {
+      if (isBuiltinId(target)) {
         return commitModelSlashMutation(
           ctx.sessionId,
           () => {
@@ -1903,16 +1145,15 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
 
   {
     name: 'clear',
-    description: 'Clear current session message view (does not delete session)',
+    description: 'Clear the conversation and continue in a new session (current chat remains in Recents)',
     source: 'builtin',
     handler: async (ctx) => {
-      // 实际清屏由 renderer 端决定——main 仅确认 sessionId 有效并通过 clearStream=true
-      // 显式请求 renderer 清空 eventsBySession/userMessagesBySession。
-      // 用独立 flag 而非 name 匹配是为了 F035 user 命令可能同名 'clear' 时不出歧义。
+      // The transcript is the Host Product view, which cannot be wiped; like the KodaX CLI,
+      // clearing moves to a fresh session and the cleared one stays resumable.
       if (!kodaxHost.get(ctx.sessionId)) {
         return { ok: false, message: `session not found: ${ctx.sessionId}` };
       }
-      return { ok: true, message: 'cleared', echo: true, clearStream: true };
+      return { ok: true, message: '__action__:new-session', echo: false };
     },
   },
 
@@ -1968,8 +1209,6 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       const launchSession = sessionToLaunchSession(session);
       if (!session || !launchSession)
         return { ok: false, message: `session not found: ${ctx.sessionId}` };
-
-      if (ctx.args[0]?.toLowerCase() === 'pending') return handleLearningPending(ctx, 'workflow');
 
       const invocation = parseWorkflowInvocation(ctx.args);
       if (invocation.kind === 'retired')
@@ -2286,29 +1525,17 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'repointel',
     aliases: ['ri'],
-    description: 'Show recent KodaX repo-intelligence trace events',
-    argsHint: '[status|mode|trace|warm|endpoint|bin]',
+    description: 'Inspect KodaX repo-intelligence status and prewarm',
+    argsHint: '[status|mode|warm|endpoint|bin]',
     source: 'builtin',
     handler: async (ctx) => {
       const session = kodaxHost.get(ctx.sessionId);
       if (!session) {
         return { ok: false, message: `session not found: ${ctx.sessionId}` };
       }
-      // renderer 端 dispatchSlashAction 读 events buffer 抽 repointel_trace
       const detailMode = ctx.args[0]?.toLowerCase();
       if (!detailMode || detailMode === 'status' || detailMode === 'doctor') {
         return { ok: true, message: '__action__:show-repointel-status', echo: false };
-      }
-      if (detailMode === 'trace') {
-        if (ctx.args[1]) {
-          return {
-            ok: true,
-            message:
-              '[repointel] trace is read-only in Space; use /repointel trace to show recent session trace events.',
-            echo: true,
-          };
-        }
-        return { ok: true, message: '__action__:show-repointel-trace', echo: false };
       }
       if (detailMode === 'warm') {
         // Repo-intelligence is a licensed capability — don't prewarm the built-in engine
@@ -2322,24 +1549,11 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
             echo: true,
           };
         }
-        if (runtimeHostAdapter.isRuntimeSelected()) {
-          const status = await runtimeHostAdapter.inspectRepoIntelligence(ctx.sessionId, true);
-          return {
-            ok: true,
-            echo: true,
-            message: `[repointel] Host status=${status.status}, initialized=${status.initialized}, effective=${status.effectiveEngine}.${status.warnings.length ? '\n' + status.warnings.join('\n') : ''}`,
-          };
-        }
-        const sdk = await loadSpaceSdkCoding();
-        sdk.prewarmRepoIntelligenceCaches({
-          gitRoot: session.projectRoot,
-          executionCwd: session.projectRoot,
-        });
+        const status = await runtimeHostAdapter.inspectRepoIntelligence(ctx.sessionId, true);
         return {
           ok: true,
-          message:
-            '[repointel] repo-intelligence prewarm started for this project. It is best-effort; use /repointel status or /repointel trace to inspect results.',
           echo: true,
+          message: `[repointel] Host status=${status.status}, initialized=${status.initialized}, effective=${status.effectiveEngine}.${status.warnings.length ? '\n' + status.warnings.join('\n') : ''}`,
         };
       }
       if (detailMode === 'mode' || detailMode === 'endpoint' || detailMode === 'bin') {
@@ -2436,17 +1650,9 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argsHint: '[status | <p1,p2,...> | off]',
     source: 'builtin',
     handler: async (ctx) => {
-      const usesRuntime = usesRuntimeSession(ctx.sessionId);
-      const effective = usesRuntime
-        ? await runtimeHostAdapter.readEffectiveRuntimeConfig()
-        : undefined;
-      const configured = effective
-        ? runtimeEffectiveEntry(effective, 'fallbackProviders')
-        : undefined;
-      const currentSource = usesRuntime
-        ? runtimeEffectiveValue(configured)
-        : (process.env.KODAX_FALLBACK_PROVIDERS ?? '');
-      const current = fallbackChain(currentSource);
+      const effective = await runtimeHostAdapter.readEffectiveRuntimeConfig();
+      const configured = runtimeEffectiveEntry(effective, 'fallbackProviders');
+      const current = fallbackChain(runtimeEffectiveValue(configured));
       const sub = ctx.args[0]?.toLowerCase();
       if (!sub || sub === 'status') {
         const status =
@@ -2455,18 +1661,15 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
             : `Child-task provider fallback: on\n  Order: ${current.join(' -> ')}`;
         return {
           ok: true,
-          message: usesRuntime ? `${status}\n${runtimeEffectiveSourceNote(configured)}` : status,
+          message: `${status}\n${runtimeEffectiveSourceNote(configured)}`,
           echo: true,
         };
       }
       if (sub === 'off' || sub === 'clear' || sub === 'none') {
-        if (usesRuntime) await runtimeHostAdapter.patchRuntimeConfig({ fallbackProviders: [] });
-        else delete process.env.KODAX_FALLBACK_PROVIDERS;
+        await runtimeHostAdapter.patchRuntimeConfig({ fallbackProviders: [] });
         return {
           ok: true,
-          message: usesRuntime
-            ? 'Child-task provider fallback disabled in persisted Coder daemon config.'
-            : 'Child-task provider fallback disabled for this Space process.',
+          message: 'Child-task provider fallback disabled in persisted Coder daemon config.',
           echo: true,
         };
       }
@@ -2478,11 +1681,10 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       if (chain.length === 0) {
         return { ok: false, message: 'Usage: /fallback ark-coding,kimi-code (or /fallback off)' };
       }
-      if (usesRuntime) await runtimeHostAdapter.patchRuntimeConfig({ fallbackProviders: chain });
-      else process.env.KODAX_FALLBACK_PROVIDERS = chain.join(',');
+      await runtimeHostAdapter.patchRuntimeConfig({ fallbackProviders: chain });
       return {
         ok: true,
-        message: `Child-task fallback order: ${chain.join(' -> ')}\n${usesRuntime ? 'Saved to persisted Coder daemon config.' : 'Applied to the current Space process.'}`,
+        message: `Child-task fallback order: ${chain.join(' -> ')}\nSaved to persisted Coder daemon config.`,
         echo: true,
       };
     },
@@ -2494,38 +1696,21 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     argsHint: '[on|off]',
     source: 'builtin',
     handler: async (ctx) => {
-      const usesRuntime = usesRuntimeSession(ctx.sessionId);
-      const runtimeConfig = usesRuntime
-        ? await runtimeHostAdapter.readEffectiveRuntimeConfig()
-        : undefined;
+      const entry = runtimeEffectiveEntry(
+        await runtimeHostAdapter.readEffectiveRuntimeConfig(),
+        'stallLog',
+      );
       const parsed = parseToggleValue(ctx.args[0]);
       if (!ctx.args[0]) {
-        const enabled = usesRuntime
-          ? runtimeEffectiveToggle(runtimeEffectiveEntry(runtimeConfig, 'stallLog'))
-          : process.env.KODAX_STALL_LOG === '1';
-        const source = usesRuntime
-          ? runtimeEffectiveSourceNote(runtimeEffectiveEntry(runtimeConfig, 'stallLog'))
-          : undefined;
         return {
           ok: true,
-          message: usesRuntime
-            ? `Stall Sidecar log: ${enabled ? 'on' : 'off'}\n${source}\nUsage: /stall-log [on|off]`
-            : `Stall Sidecar log: ${enabled ? 'on' : 'off'}\nUsage: /stall-log [on|off]`,
+          message: `Stall Sidecar log: ${runtimeEffectiveToggle(entry) ? 'on' : 'off'}\n${runtimeEffectiveSourceNote(entry)}\nUsage: /stall-log [on|off]`,
           echo: true,
         };
       }
       if (!parsed) return { ok: false, message: 'Usage: /stall-log [on|off]' };
-      if (usesRuntime) {
-        await runtimeHostAdapter.patchRuntimeConfig({ stallLog: parsed === 'on' });
-      } else if (parsed === 'on') process.env.KODAX_STALL_LOG = '1';
-      else delete process.env.KODAX_STALL_LOG;
-      return {
-        ok: true,
-        message: usesRuntime
-          ? `Stall Sidecar log config saved: ${parsed}.`
-          : `Stall Sidecar log: ${parsed} for this Space process`,
-        echo: true,
-      };
+      await runtimeHostAdapter.patchRuntimeConfig({ stallLog: parsed === 'on' });
+      return { ok: true, message: `Stall Sidecar log config saved: ${parsed}.`, echo: true };
     },
   },
 
@@ -2538,60 +1723,10 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       if (!kodaxHost.get(ctx.sessionId)) {
         return { ok: false, message: `session not found: ${ctx.sessionId}` };
       }
-      if (kodaxHost.get(ctx.sessionId)?.provider !== 'mock') return handleHostGoal(ctx);
-      const sub = ctx.args[0]?.toLowerCase();
-      const current = goalBySession.get(ctx.sessionId);
-      if (!sub || sub === 'status') {
-        return { ok: true, message: formatGoalStatus(current), echo: true };
-      }
-      if (sub === 'help' || sub === '--help' || sub === '-h') {
-        return { ok: true, message: goalHelp(), echo: true };
-      }
-      if (sub === 'clear') {
-        goalBySession.delete(ctx.sessionId);
-        return { ok: true, message: 'Goal cleared.', echo: true };
-      }
-      if (sub === 'pause' || sub === 'resume' || sub === 'complete' || sub === 'blocked') {
-        if (!current)
-          return { ok: false, message: 'No goal set. Use /goal <objective> [--tokens N] first.' };
-        const status: GoalStatus =
-          sub === 'resume'
-            ? 'active'
-            : sub === 'pause'
-              ? 'paused'
-              : sub === 'complete'
-                ? 'complete'
-                : 'blocked';
-        goalBySession.set(ctx.sessionId, { ...current, status, updatedAt: Date.now() });
-        return {
-          ok: true,
-          message: formatGoalStatus(goalBySession.get(ctx.sessionId)),
-          echo: true,
-        };
-      }
-      const parsed = parseGoalCreateArgs(ctx.args);
-      if ('error' in parsed) return { ok: false, message: `${goalHelp()}\n${parsed.error}` };
-      const now = Date.now();
-      goalBySession.set(ctx.sessionId, {
-        objective: parsed.objective,
-        tokenBudget: parsed.tokenBudget,
-        tokensUsed: current?.tokensUsed ?? 0,
-        status: 'active',
-        createdAt: now,
-        updatedAt: now,
-      });
-      return { ok: true, message: formatGoalStatus(goalBySession.get(ctx.sessionId)), echo: true };
+      return handleHostGoal(ctx);
     },
   },
 
-  {
-    name: 'learn',
-    description: 'Review SDK learning proposals for this project',
-    argsHint:
-      'pending|ledger|diff <id>|review|trust|disable|rollback <id>|approve <id> [--ack-impact]|reject <id> [reason]',
-    source: 'builtin',
-    handler: handleLearningCommand,
-  },
   {
     name: 'exit',
     aliases: ['quit', 'q', 'bye'],
@@ -2662,58 +1797,6 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
         return { ok: false, message: 'Usage: /extensions [status|refresh|sdk [load]]' };
       }
       return shellAction('show-extensions');
-    },
-  },
-
-  {
-    name: 'repair-identity',
-    description: 'Confirm a legacy history alias using an audited delivery receipt',
-    argsHint: '<source-entry> <target-entry> <revision> <run> <input> <event> <confirmation-ref>',
-    source: 'builtin',
-    handler: async (ctx) => {
-      const session = kodaxHost.get(ctx.sessionId);
-      if (!session || !runtimeHostAdapter.isRuntimeSelected()) {
-        return { ok: false, message: 'Identity repair requires a Host session.' };
-      }
-      const [
-        sourceEntryId,
-        targetEntryId,
-        expectedSourceRevision,
-        runId,
-        inputId,
-        eventId,
-        confirmationReference,
-      ] = ctx.args;
-      if (
-        ctx.args.length !== 7 ||
-        ctx.args.some((arg) => !arg.trim() || arg.length > 1_024) ||
-        !sourceEntryId ||
-        !targetEntryId ||
-        !expectedSourceRevision ||
-        !runId ||
-        !inputId ||
-        !eventId ||
-        !confirmationReference ||
-        sourceEntryId === targetEntryId
-      ) {
-        return {
-          ok: false,
-          message:
-            'Usage: /repair-identity <source-entry> <target-entry> <revision> <run> <input> <event> <confirmation-ref>. Supply verified identities; aliases are never inferred.',
-        };
-      }
-      await runtimeHostAdapter.confirmSessionIdentityAlias({
-        sessionId: ctx.sessionId,
-        sourceEntryId,
-        targetEntryId,
-        expectedSourceRevision,
-        confirmationReference,
-        delivery: { runId, inputId, eventId },
-      });
-      return {
-        ok: true,
-        message: 'History identity confirmed. Reload this session to display the repaired history.',
-      };
     },
   },
 
@@ -2827,14 +1910,11 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'skills',
     description: 'List available skills',
-    argsHint: '[pending|ledger]',
     source: 'builtin',
     handler: async (ctx) => {
       if (!kodaxHost.get(ctx.sessionId)) {
         return { ok: false, message: `session not found: ${ctx.sessionId}` };
       }
-      if (ctx.args[0]?.toLowerCase() === 'pending') return handleLearningPending(ctx, 'skill');
-      if (ctx.args[0]?.toLowerCase() === 'ledger') return handleLearningLedger(ctx);
       return shellAction('list-skills');
     },
   },
@@ -2842,22 +1922,20 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'skill',
     description: 'List skills; invoke a skill with /skill:<name> [args]',
-    argsHint: '[pending|ledger|:name] [args]',
+    argsHint: '[:name] [args]',
     source: 'builtin',
     handler: async (ctx) => {
       if (!kodaxHost.get(ctx.sessionId)) {
         return { ok: false, message: `session not found: ${ctx.sessionId}` };
       }
-      if (ctx.args[0]?.toLowerCase() === 'pending') return handleLearningPending(ctx, 'skill');
-      if (ctx.args[0]?.toLowerCase() === 'ledger') return handleLearningLedger(ctx);
       return shellAction('list-skills');
     },
   },
 
   {
     name: 'memory',
-    description: 'Review governed memory proposals and refs',
-    argsHint: '[inbox|list|show|approve|reject|curate|open|help]',
+    description: 'Review and confirm the notes KodaX remembers',
+    argsHint: '[list|candidates|show|approve|forget|open|help]',
     source: 'builtin',
     handler: handleMemoryCommand,
   },

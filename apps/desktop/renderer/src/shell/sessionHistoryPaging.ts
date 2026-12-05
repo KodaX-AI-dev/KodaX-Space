@@ -1,22 +1,20 @@
 import { useSyncExternalStore } from 'react';
 import type {
   ChannelInput,
-  SessionEvent,
   SessionHistoryItem,
   SessionProductItem,
+  SessionProductView,
 } from '@kodax-space/space-ipc-schema';
-import {
-  registerSessionViewLifecycleReset,
-  invalidateSessionCanonicalTranscriptPage,
-  useAppStore,
-  type SettledRuntimeHistoryRun,
-} from '../store/appStore.js';
+import { registerSessionViewLifecycleReset, useAppStore } from '../store/appStore.js';
 import { invokeWithTimeout } from '../lib/ipcInvokeWithTimeout.js';
 import { startHistoryLoadTrace } from '../lib/historyLoadDiagnostics.js';
 import {
-  installProductHistory,
+  forgetProductHistoryCursors,
+  installProductHistoryPage,
   productTranscriptSnapshot,
+  replaceProductSessionView,
   resetProductSessionViews,
+  type ProductHistoryPlacement,
 } from '../store/productSessionView.js';
 import {
   runtimeConnectionHasFreshLiveAuthority,
@@ -28,21 +26,15 @@ import {
 
 export interface SessionHistoryPagingState {
   readonly phase: 'idle' | 'waiting' | 'loading' | 'ready' | 'error';
-  readonly revision?: string;
-  readonly sourceRevision?: string;
+  /** The loaded transcript does not reach the conversation start. */
   readonly hasMore: boolean;
-  readonly nextCursor?: string;
-  readonly newerCursor?: string;
   readonly conversationStatus?: 'resolved' | 'partial' | 'ambiguous';
   readonly surface?: 'code' | 'partner';
-  readonly hasNewer?: boolean;
   /** Cause of the current waiting/error cycle: the shared Runtime is not ready for this
    * surface. Cleared by ready/data_changed/epoch-reset publishes and re-set by each
    * runtime_unavailable response, so it never outlives the cycle it describes. */
   readonly runtimeUnavailable?: boolean;
   readonly runtimeFailureReason?: string;
-  /** The reader can still inspect the frozen page after its continuation expires. */
-  readonly savedPageChanged?: boolean;
 }
 const IDLE_HISTORY_STATE: SessionHistoryPagingState = {
   phase: 'idle',
@@ -63,20 +55,20 @@ const runtimeReadyWakeups = new Map<
   string,
   { readonly token: symbol; readonly promise: Promise<void> }
 >();
-const loadedItems = new Map<string, readonly SessionHistoryItem[]>();
 const retryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 const retryAttempts = new Map<string, number>();
 const activeTokens = new Map<string, symbol>();
 const cacheOrder = new Map<string, true>();
 const invalidationEpochs = new Map<string, number>();
 const loadedEpochs = new Map<string, number>();
-interface HistoryPageReference {
+/** A page next to a loaded edge item: through its cursor, or around the item when none is left. */
+interface HistoryEdgeTarget {
+  readonly side: 'older' | 'newer';
+  readonly edgeId: string;
   readonly cursor?: string;
-  readonly around?: ChannelInput<'session.history'>['around'];
-  readonly revision?: string;
-  readonly sourceRevision?: string;
 }
-const deferredReadyRevalidations = new Set<string>();
+/** Saved pages no longer read even by item id: the next newest page replaces them. */
+const rebuildOnNewest = new Set<string>();
 type TerminalHistoryWorkflowStatus = 'pending' | 'in-flight' | 'completed';
 interface TerminalHistoryWorkflowGroup {
   readonly runtimeId: string;
@@ -85,38 +77,12 @@ interface TerminalHistoryWorkflowGroup {
     readonly runId: string;
     readonly generation: number;
     readonly status: TerminalHistoryWorkflowStatus;
-    /** FEATURE_274: the settled Run's turn identity. Present turns require the newest page to
-     * actually contain the turn's rows before a read may settle this evidence. */
-    readonly turnId?: string;
-    /** page.revision of the last read that lacked the turn rows; two identical consecutive
-     * revisions prove the source settled and the turn legitimately persisted nothing. */
-    readonly lastSeenRevision?: string;
   }[];
-}
-interface TerminalHistoryRequestScope {
-  readonly runtimeId: string;
-  readonly runs: readonly {
-    readonly runId: string;
-    readonly generation: number;
-    readonly turnId?: string;
-  }[];
-}
-/** The terminal evidence read about to install. `items` may be a stitched
- * multi-page window; `revision` is the newest page's revision, which the
- * stitch fence has already proven identical across every merged page. */
-interface TerminalHistoryRead {
-  readonly items: readonly SessionHistoryItem[];
-  readonly revision?: string;
-}
-interface TerminalHistoryRequestCompletion {
-  readonly needsRetry: boolean;
-  readonly settledRuntimeRuns: readonly SettledRuntimeHistoryRun[];
 }
 const terminalHistoryEvidenceBySession = new Map<string, TerminalHistoryWorkflowGroup>();
 const MAX_TERMINAL_HISTORY_RUN_IDS = 16;
 const MAX_RUNTIME_RETRY_ATTEMPTS = 30;
 const MAX_CACHED_SESSION_HISTORIES = 32;
-const MAX_NEWEST_STITCH_PAGES = 16;
 let historyRequestOrdinal = 0;
 
 function updateTerminalHistoryWorkflow(
@@ -153,131 +119,16 @@ function terminalHistoryWorkflowPending(sessionId: string): boolean {
   );
 }
 
-function captureTerminalHistoryRequestScope(
-  sessionId: string,
-): TerminalHistoryRequestScope | undefined {
+/** The newest-page read starting now settles every terminal Run already pending. */
+function markTerminalHistoryReadsInFlight(sessionId: string): void {
   const group = terminalHistoryEvidenceBySession.get(sessionId);
-  if (group === undefined) return undefined;
-  const runs = group.runs
-    .filter((run) => run.status !== 'completed')
-    .map(({ runId, generation, turnId }) => ({
-      runId,
-      generation,
-      ...(turnId !== undefined ? { turnId } : {}),
-    }));
-  if (runs.length === 0) return undefined;
+  if (group === undefined) return;
   terminalHistoryEvidenceBySession.set(sessionId, {
     ...group,
     runs: group.runs.map((run) =>
       run.status === 'completed' ? run : { ...run, status: 'in-flight' as const },
     ),
   });
-  return { runtimeId: group.runtimeId, runs };
-}
-
-/** FEATURE_274: presence of the Run's own rows is the identity fact a read must show. */
-function pageContainsRunTurn(page: TerminalHistoryRead, turnId: string): boolean {
-  return page.items.some(
-    (item) => item.kind !== 'user' && 'turnId' in item && item.turnId === turnId,
-  );
-}
-
-/**
- * FEATURE_275 票 6（双平面拆分）：renderer 已观察到的 Run terminal（runId → 身份），在读取
- * capture 时点采样。一个 terminal 已在本地下水的 Run，其 journal 贡献必然先于本次读取的
- * snapshot —— 该读取对它是 exact post-terminal read，无需 workflow 证据。身份事实只此一层：
- * 页面是否携带该 Run 的 turn 行（pageContainsRunTurn，与 workflow 同一判据）。
- */
-interface ObservedRuntimeTerminal {
-  readonly runtimeId: string;
-  readonly turnId?: string;
-}
-
-function captureObservedRuntimeTerminals(sessionId: string): Map<string, ObservedRuntimeTerminal> {
-  const state = useAppStore.getState();
-  const observed = new Map<string, ObservedRuntimeTerminal>();
-  for (const event of state.eventsBySession[sessionId] ?? []) {
-    if (event.kind !== 'session_complete' && event.kind !== 'session_error') continue;
-    const origin = event.runtimeEvent;
-    if (origin === undefined) continue;
-    const previous = observed.get(origin.runId);
-    observed.set(origin.runId, {
-      runtimeId: origin.runtimeId,
-      ...(event.turnId !== undefined
-        ? { turnId: event.turnId }
-        : previous?.turnId !== undefined
-          ? { turnId: previous.turnId }
-          : {}),
-    });
-  }
-  return observed;
-}
-
-/**
- * 票 6 装页平面切割的成员授予：capture 时已观察到 terminal、且本次读取的页面携带该 Run 的
- * turn 行（非 user durable 行在场 = 204 守卫：user-only 页不授予）的 Run，加入 settled
- * 成员。workflow scope 内的 Run 不在此授予 —— 它们按 FEATURE_274 阶梯（presence →
- * source-quiet 放行）走，本授予不得绕过其 pending 语义。
- */
-function grantPostTerminalCoveredRuns(
-  observed: ReadonlyMap<string, ObservedRuntimeTerminal>,
-  page: TerminalHistoryRead,
-  scopedRunIds: ReadonlySet<string>,
-): SettledRuntimeHistoryRun[] {
-  if (observed.size === 0) return [];
-  const granted: SettledRuntimeHistoryRun[] = [];
-  for (const [runId, terminal] of observed) {
-    if (scopedRunIds.has(runId) || terminal.turnId === undefined) continue;
-    if (!pageContainsRunTurn(page, terminal.turnId)) continue;
-    // generation 是 paging workflow 的本地 token，对 store 的成员判定无语义。
-    granted.push({ runtimeId: terminal.runtimeId, runId, generation: 0 });
-  }
-  return granted;
-}
-
-/** Complete only evidence that existed when this authoritative newest-page read started.
- * A run carrying a turnId settles only when the page contains that turn's rows (identity
- * certification) or when two consecutive reads returned the identical page revision —
- * provably stable storage that will never contain the turn (e.g. a run that failed before
- * producing assistant output). Everything else stays pending on the existing retry ladder. */
-function completeTerminalHistoryRequestScope(
-  sessionId: string,
-  scope: TerminalHistoryRequestScope | undefined,
-  page: TerminalHistoryRead,
-): TerminalHistoryRequestCompletion {
-  if (scope === undefined) return { needsRetry: false, settledRuntimeRuns: [] };
-  const group = terminalHistoryEvidenceBySession.get(sessionId);
-  if (group === undefined || group.runtimeId !== scope.runtimeId) {
-    return { needsRetry: true, settledRuntimeRuns: [] };
-  }
-  const scopes = new Map(scope.runs.map((run) => [run.runId, run]));
-  const runs = group.runs.map((run) => {
-    const scoped = scopes.get(run.runId);
-    if (scoped === undefined || scoped.generation !== run.generation) return run;
-    if (scoped.turnId === undefined || pageContainsRunTurn(page, scoped.turnId)) {
-      return { ...run, status: 'completed' as const };
-    }
-    if (run.lastSeenRevision !== undefined && run.lastSeenRevision === page.revision) {
-      return { ...run, status: 'completed' as const };
-    }
-    return {
-      ...run,
-      status: 'pending' as const,
-      ...(page.revision !== undefined ? { lastSeenRevision: page.revision } : {}),
-    };
-  });
-  terminalHistoryEvidenceBySession.set(sessionId, { ...group, runs });
-  const needsRetry = runs.some((run) => run.status !== 'completed');
-  return {
-    needsRetry,
-    settledRuntimeRuns: needsRetry
-      ? []
-      : runs.map((run) => ({
-          runtimeId: group.runtimeId,
-          runId: run.runId,
-          generation: run.generation,
-        })),
-  };
 }
 
 function nextHistoryRequestId(): string {
@@ -315,15 +166,13 @@ function touchCache(sessionId: string): void {
     cacheOrder.delete(candidate);
     clearRetry(candidate);
     states.delete(candidate);
-    loadedItems.delete(candidate);
     invalidationEpochs.delete(candidate);
+    rebuildOnNewest.delete(candidate);
     loadedEpochs.delete(candidate);
-    deferredReadyRevalidations.delete(candidate);
     terminalHistoryEvidenceBySession.delete(candidate);
     listeners.delete(candidate);
     inFlight.delete(candidate);
     resetProductSessionViews(candidate);
-    useAppStore.getState().evictRestoredSessionHistory(candidate);
   }
 }
 
@@ -392,7 +241,6 @@ export function hasReadySessionHistory(sessionId: string): boolean {
   const state = states.get(sessionId);
   return (
     state?.phase === 'ready' &&
-    loadedItems.has(sessionId) &&
     loadedEpochs.get(sessionId) === (invalidationEpochs.get(sessionId) ?? 0) &&
     state.conversationStatus !== 'partial' &&
     state.conversationStatus !== 'ambiguous'
@@ -405,18 +253,13 @@ export function hasReadySessionHistory(sessionId: string): boolean {
  * not. The next activation therefore re-reads the authoritative newest page without polling on
  * every token or guessing from timestamps/content.
  */
-export function sessionEventInvalidatesHistoryCache(kind: SessionEvent['kind']): boolean {
-  return kind === 'session_complete' || kind === 'session_error' || kind === 'lineage_notice';
-}
-
 export function invalidateSessionHistoryPaging(sessionId: string): void {
-  if (!states.has(sessionId) && !loadedItems.has(sessionId) && !inFlight.has(sessionId)) return;
+  if (!states.has(sessionId) && !loadedEpochs.has(sessionId) && !inFlight.has(sessionId)) return;
   invalidationEpochs.set(sessionId, (invalidationEpochs.get(sessionId) ?? 0) + 1);
   const state = states.get(sessionId);
   if (
     activeTokens.has(sessionId) &&
     state?.phase === 'ready' &&
-    state.hasNewer !== true &&
     (state.conversationStatus === 'partial' || state.conversationStatus === 'ambiguous')
   ) {
     // A warning already visible in the active Session must not wait for a switch-away/back cycle
@@ -432,8 +275,8 @@ export function invalidateSessionHistoryPaging(sessionId: string): void {
  * A terminal Runtime boundary means the newest canonical page may now contain rows that were not
  * durable during the preceding live read. Reconcile the newest page for the exact Runtime Run;
  * the read that satisfies evidence must start after that evidence exists. Duplicate profile/live
- * facts are idempotent, a request cannot settle evidence that arrived while it was in flight, and
- * an explicitly older browsing window is never replaced underneath the user.
+ * facts are idempotent and a request cannot settle evidence that arrived while it was in flight.
+ * The newest page joins the loaded transcript by id, so older pages being read stay in place.
  */
 export function reconcileTerminalSessionHistory(evidence: RuntimeTerminalEvidence): Promise<void> {
   const previousGroup = terminalHistoryEvidenceBySession.get(evidence.sessionId);
@@ -454,40 +297,23 @@ export function reconcileTerminalSessionHistory(evidence: RuntimeTerminalEvidenc
         runId: evidence.runId,
         generation: currentGroup.nextGeneration,
         status: 'pending' as const,
-        ...(evidence.turnId !== undefined ? { turnId: evidence.turnId } : {}),
       },
     ].slice(-MAX_TERMINAL_HISTORY_RUN_IDS),
   });
 
   const state = sessionHistoryPagingSnapshot(evidence.sessionId);
-  if (state.hasNewer === true) {
-    updateTerminalHistoryWorkflow(evidence.sessionId, evidence.runId, 'completed');
-    return Promise.resolve();
-  }
   if (
     !states.has(evidence.sessionId) &&
-    !loadedItems.has(evidence.sessionId) &&
+    !loadedEpochs.has(evidence.sessionId) &&
     !inFlight.has(evidence.sessionId)
   ) {
     return Promise.resolve();
   }
 
-  deferredReadyRevalidations.delete(evidence.sessionId);
   invalidateSessionHistoryPaging(evidence.sessionId);
   if (!activeTokens.has(evidence.sessionId)) return Promise.resolve();
   updateTerminalHistoryWorkflow(evidence.sessionId, evidence.runId, 'in-flight');
   return requestHistory(evidence.sessionId, false, state.surface, state.phase === 'ready');
-}
-
-/**
- * An older bounded window can have no DOM row in common with the newer window it replaces.
- * Its semantic seam is therefore the older window's newest (bottom) edge.
- */
-export function olderHistoryWindowSeamScrollTop(
-  scrollHeight: number,
-  clientHeight: number,
-): number {
-  return Math.max(0, scrollHeight - clientHeight);
 }
 
 /**
@@ -518,108 +344,6 @@ export function useSessionHistoryPaging(sessionId: string | null): SessionHistor
   );
 }
 
-function mergeLoadedHistoryItems(
-  previous: readonly SessionHistoryItem[],
-  incoming: readonly SessionHistoryItem[],
-): readonly SessionHistoryItem[] {
-  const previousConversation = previous.filter(
-    (item) => item.kind !== 'history_truncation' && item.kind !== 'local_notice',
-  );
-  const incomingConversation = incoming.filter(
-    (item) => item.kind !== 'history_truncation' && item.kind !== 'local_notice',
-  );
-  const truncation = incoming.find((item) => item.kind === 'history_truncation');
-  const notices = new Map<string, Extract<SessionHistoryItem, { readonly kind: 'local_notice' }>>();
-  for (const item of [...previous, ...incoming]) {
-    if (item.kind === 'local_notice') notices.set(item.id, item);
-  }
-  return [
-    ...(truncation !== undefined ? [truncation] : []),
-    ...incomingConversation,
-    ...previousConversation,
-    ...[...notices.values()].sort((left, right) => left.sentAt - right.sentAt),
-  ];
-}
-
-type HistoryUserItem = Extract<SessionHistoryItem, { readonly kind: 'user' }>;
-type CanonicalHistoryItem = Exclude<
-  SessionHistoryItem,
-  { readonly kind: 'history_truncation' | 'local_notice' }
-> & { readonly entryId: string; readonly canonicalIndex: number };
-
-function sameHistoryUserSemantic(left: HistoryUserItem, right: HistoryUserItem): boolean {
-  if (left.content !== right.content) return false;
-  const attachmentSemantic = (item: HistoryUserItem): string =>
-    JSON.stringify(
-      (item.attachments ?? []).map(({ id, kind, mediaType, bytes, status }) => ({
-        id,
-        kind,
-        mediaType,
-        bytes,
-        status,
-      })),
-    );
-  return attachmentSemantic(left) === attachmentSemantic(right);
-}
-
-/** Physical Runtime identity plus canonical position is the proof that two bounded pages overlap. */
-function sameCanonicalHistoryItem(
-  left: CanonicalHistoryItem,
-  right: CanonicalHistoryItem,
-): boolean {
-  if (
-    left.kind !== right.kind ||
-    left.entryId === undefined ||
-    right.entryId === undefined ||
-    left.entryId !== right.entryId ||
-    left.canonicalIndex === undefined ||
-    left.canonicalIndex !== right.canonicalIndex
-  ) {
-    return false;
-  }
-  if (left.turnId !== undefined && right.turnId !== undefined && left.turnId !== right.turnId) {
-    return false;
-  }
-  if (left.kind !== 'user' || right.kind !== 'user') return true;
-  if (!sameHistoryUserSemantic(left, right)) return false;
-  return !(
-    left.turnUserOrdinal !== undefined &&
-    right.turnUserOrdinal !== undefined &&
-    left.turnUserOrdinal !== right.turnUserOrdinal
-  );
-}
-
-function hasCanonicalHistoryIdentity(item: SessionHistoryItem): item is CanonicalHistoryItem {
-  return (
-    item.kind !== 'history_truncation' &&
-    item.kind !== 'local_notice' &&
-    item.entryId !== undefined &&
-    item.canonicalIndex !== undefined
-  );
-}
-
-function canonicalHistoryItemsOverlap(
-  loaded: readonly SessionHistoryItem[],
-  incoming: readonly SessionHistoryItem[],
-): boolean {
-  const loadedItemsByIndex = new Map<number, CanonicalHistoryItem[]>();
-  for (const item of loaded) {
-    if (hasCanonicalHistoryIdentity(item)) {
-      const candidates = loadedItemsByIndex.get(item.canonicalIndex) ?? [];
-      candidates.push(item);
-      loadedItemsByIndex.set(item.canonicalIndex, candidates);
-    }
-  }
-  return incoming.some((item) => {
-    if (!hasCanonicalHistoryIdentity(item)) return false;
-    return (
-      loadedItemsByIndex
-        .get(item.canonicalIndex)
-        ?.some((candidate) => sameCanonicalHistoryItem(candidate, item)) === true
-    );
-  });
-}
-
 interface HistoryResultData {
   readonly productItems?: readonly SessionProductItem[];
   readonly sessionId: string;
@@ -629,66 +353,12 @@ interface HistoryResultData {
   readonly page?:
     | {
         readonly outcome: 'ready';
-        readonly revision: string;
-        readonly sourceRevision: string;
-        readonly hasMore: boolean;
         readonly nextCursor?: string;
         readonly newerCursor?: string;
-        readonly windowMode: 'replace' | 'prepend';
-        readonly hasNewer: boolean;
+        readonly locatedItemId?: string;
       }
     | { readonly outcome: 'data_changed' }
     | { readonly outcome: 'runtime_unavailable' };
-}
-
-function applyHistoryResult(
-  sessionId: string,
-  data: unknown,
-  continuation: boolean,
-  settledRuntimeRuns: readonly SettledRuntimeHistoryRun[] = [],
-): void {
-  // Kept as a narrow runtime helper below; this signature prevents exporting generated IPC types
-  // through a renderer-only module.
-  const result = data as {
-    readonly items: readonly SessionHistoryItem[];
-    readonly conversation?: { readonly status: 'resolved' | 'partial' | 'ambiguous' };
-    readonly page?: {
-      readonly windowMode?: 'replace' | 'prepend';
-      readonly hasNewer?: boolean;
-      readonly outcome?: 'ready' | 'data_changed' | 'runtime_unavailable';
-      readonly sourceRevision?: string;
-      readonly revision?: string;
-      readonly nextCursor?: string;
-    };
-  };
-  const nextItems =
-    continuation && result.page?.windowMode === 'prepend'
-      ? mergeLoadedHistoryItems(loadedItems.get(sessionId) ?? [], result.items)
-      : [...result.items];
-  loadedItems.set(sessionId, nextItems);
-  const store = useAppStore.getState();
-  const session = store.sessions.find((candidate) => candidate.sessionId === sessionId);
-  store.prependSessionHistory(sessionId, nextItems, session?.createdAt ?? Date.now(), {
-    replaceLoadedWindow: true,
-    revision: result.page?.revision,
-    cursor: result.page?.nextCursor,
-    // A prepend retains the newest canonical page already resident in nextItems, so the live
-    // projection still belongs at its bottom. Only a true replacement browsing window excludes it.
-    includeLiveProjection: result.page?.windowMode === 'prepend' || result.page?.hasNewer !== true,
-    ...(result.page?.sourceRevision !== undefined
-      ? { sourceRevision: result.page.sourceRevision }
-      : {}),
-    ...(!continuation &&
-    result.page?.outcome === 'ready' &&
-    result.page.hasNewer !== true &&
-    result.conversation?.status === 'resolved'
-      ? { authoritativeNewest: true }
-      : {}),
-    ...(result.conversation?.status !== undefined
-      ? { conversationStatus: result.conversation.status }
-      : {}),
-    ...(settledRuntimeRuns.length > 0 ? { settledRuntimeRuns } : {}),
-  });
 }
 
 function scheduleRuntimeRetry(
@@ -770,21 +440,27 @@ function sessionHasOpenLiveTurn(sessionId: string): boolean {
         : undefined;
     activeRunId = liveActiveRunId ?? profileActiveRunId;
   }
-  const events = state.eventsBySession[sessionId] ?? [];
-  for (let index = events.length - 1; index >= 0; index--) {
-    const event = events[index]!;
-    const runtimeRunId = 'runtimeEvent' in event ? event.runtimeEvent?.runId : undefined;
-    if (snapshotRequired && event.kind === 'session_start' && runtimeRunId === undefined) continue;
-    if (runtimeRunId !== undefined && runtimeRunId !== activeRunId) continue;
-    if (event.kind === 'session_complete' || event.kind === 'session_error') {
-      if (runtimeRunId === undefined && activeRunId !== undefined) continue;
-      return false;
-    }
-    if (event.kind === 'session_start') return true;
-  }
-  // Runtime event buffers are replayable paint data, not current lifecycle authority. A stale
-  // scoped start with no matching active projection therefore cannot block canonical history.
   return activeRunId !== undefined;
+}
+
+/** The placement and Host reference that read the page next to a loaded edge. */
+function edgeRead(target: HistoryEdgeTarget): {
+  readonly reference: Pick<ChannelInput<'session.history'>, 'cursor' | 'around'>;
+  readonly placement: ProductHistoryPlacement;
+} {
+  if (target.cursor === undefined) {
+    return { reference: { around: { itemId: target.edgeId } }, placement: 'around' };
+  }
+  return {
+    reference: { cursor: target.cursor },
+    placement: target.side === 'older' ? { older: target.edgeId } : { newer: target.edgeId },
+  };
+}
+
+/** The top of the loaded transcript is the conversation start, or nothing is loaded. */
+function productHistoryHasMore(sessionId: string): boolean {
+  const top = productTranscriptSnapshot(sessionId)?.segments[0];
+  return top !== undefined && top.start !== true;
 }
 
 async function requestHistory(
@@ -792,7 +468,7 @@ async function requestHistory(
   continuation: boolean,
   expectedSurface?: 'code' | 'partner',
   retainReadyProjection = false,
-  newerPage?: HistoryPageReference,
+  edge?: HistoryEdgeTarget,
 ): Promise<void> {
   const activeToken = activeTokens.get(sessionId);
   if (activeToken === undefined) return;
@@ -800,18 +476,10 @@ async function requestHistory(
   if (existing?.token === activeToken) return existing.promise;
   const previous = sessionHistoryPagingSnapshot(sessionId);
   const requestedEpoch = invalidationEpochs.get(sessionId) ?? 0;
-  const continueFromCurrentBoundary =
-    continuation && newerPage === undefined && loadedEpochs.get(sessionId) === requestedEpoch;
-  if (continueFromCurrentBoundary && (!previous.hasMore || previous.nextCursor === undefined)) {
-    return;
-  }
-  const terminalHistoryRequestScope = continuation
-    ? undefined
-    : captureTerminalHistoryRequestScope(sessionId);
-  // 票 6：watermark 必须在 fetch 之前采样 —— capture 时已在本地下水的 terminal，其 Run 的
-  // journal 贡献先于本次读取 snapshot，读取即该 Run 的 exact post-terminal read。
-  const observedTerminalsAtCapture = captureObservedRuntimeTerminals(sessionId);
-  const scopedRunIds = new Set((terminalHistoryRequestScope?.runs ?? []).map((run) => run.runId));
+  // Saved pages join the transcript by SDK id, so they are fenced by the view epoch they were
+  // read in; the persistence-boundary epoch only decides whether a newest read may settle.
+  const transcriptEpoch = productTranscriptSnapshot(sessionId)?.epoch;
+  if (!continuation) markTerminalHistoryReadsInFlight(sessionId);
 
   const pending = (async () => {
     const bridge = window.kodaxSpace;
@@ -821,25 +489,16 @@ async function requestHistory(
     if (!(retainReadyProjection && boundary.phase === 'ready')) {
       publish(sessionId, { ...boundary, phase: 'loading', ...(surface ? { surface } : {}) });
     }
-    const trace = startHistoryLoadTrace(
-      newerPage ? 'newer' : continueFromCurrentBoundary ? 'older' : 'newest',
-    );
+    const trace = startHistoryLoadTrace(edge?.side ?? 'newest');
     const invokeHistoryPage = async (
-      pageBoundary?: HistoryPageReference,
+      reference: Pick<ChannelInput<'session.history'>, 'cursor' | 'around'> = {},
     ): Promise<HistoryResultData> => {
       const requestId = nextHistoryRequestId();
       const response = await invokeWithTimeout(bridge, 'session.history', {
         sessionId,
         requestId,
         ...(surface !== undefined ? { expectedSurface: surface } : {}),
-        ...(pageBoundary !== undefined
-          ? {
-              cursor: pageBoundary.cursor,
-              ...(pageBoundary.around ? { around: pageBoundary.around } : {}),
-              revision: pageBoundary.revision,
-              sourceRevision: pageBoundary.sourceRevision,
-            }
-          : {}),
+        ...reference,
       });
       if (!response.ok) throw new Error(response.error?.message ?? 'Session history load failed.');
       trace.received();
@@ -854,22 +513,18 @@ async function requestHistory(
       }
       return response.data;
     };
-    const requestedBoundary =
-      newerPage ??
-      (continueFromCurrentBoundary && boundary.nextCursor !== undefined
-        ? {
-            cursor: boundary.nextCursor,
-            revision: boundary.revision,
-            sourceRevision: boundary.sourceRevision,
-          }
-        : undefined);
-    let result = await invokeHistoryPage(requestedBoundary);
+    let read = edge ? edgeRead(edge) : undefined;
+    let result = await invokeHistoryPage(read?.reference);
     if (activeTokens.get(sessionId) !== activeToken) return;
-    if ((invalidationEpochs.get(sessionId) ?? 0) !== requestedEpoch) {
-      if (continuation && productTranscriptSnapshot(sessionId)?.browsingOlder) {
-        publish(sessionId, { ...previous, phase: 'error', savedPageChanged: true });
-        return;
-      }
+    // The Host fences every cursor to its saved conversation: an expired one is `data_changed`.
+    // Loaded items keep their ids, so the same edge is read again by id.
+    if (edge?.cursor !== undefined && result.page?.outcome === 'data_changed') {
+      forgetProductHistoryCursors(sessionId);
+      read = edgeRead({ side: edge.side, edgeId: edge.edgeId });
+      result = await invokeHistoryPage(read.reference);
+      if (activeTokens.get(sessionId) !== activeToken) return;
+    }
+    if (!continuation && (invalidationEpochs.get(sessionId) ?? 0) !== requestedEpoch) {
       // A terminal/lineage persistence boundary overtook this read. Do not install a page or a
       // diagnostic from the older source generation; restart from the newest canonical boundary.
       loadedEpochs.delete(sessionId);
@@ -885,25 +540,9 @@ async function requestHistory(
       scheduleRuntimeRetry(sessionId, surface, retainReadyProjection);
       return;
     }
-    let page = result.page;
-    if (
-      page?.outcome === 'data_changed' ||
-      (result.productItems !== undefined &&
-        page?.outcome === 'ready' &&
-        requestedBoundary &&
-        ((requestedBoundary.revision !== undefined &&
-          page.revision !== requestedBoundary.revision) ||
-          (requestedBoundary.sourceRevision !== undefined &&
-            page.sourceRevision !== requestedBoundary.sourceRevision)))
-    ) {
-      if (continuation && productTranscriptSnapshot(sessionId)?.browsingOlder) {
-        publish(sessionId, { ...previous, phase: 'error', savedPageChanged: true });
-        return;
-      }
-      invalidateSessionCanonicalTranscriptPage(sessionId);
-      const retainsReady = retainReadyProjection && previous.phase === 'ready';
-      // A retained window keeps its cursor and revision, so it keeps its epoch: the SDK, not this
-      // failed refresh, decides whether an older page of that revision is still readable.
+    const page = result.page;
+    if (page?.outcome === 'data_changed') {
+      const retainsReady = (continuation || retainReadyProjection) && previous.phase === 'ready';
       if (!retainsReady) loadedEpochs.delete(sessionId);
       publish(sessionId, {
         ...(retainsReady ? previous : IDLE_HISTORY_STATE),
@@ -912,7 +551,9 @@ async function requestHistory(
           ? { conversationStatus: boundary.conversationStatus }
           : {}),
       });
-      scheduleRuntimeRetry(sessionId, surface, retainReadyProjection);
+      // Even the item ids no longer read: rebuild from the newest page, keeping what is shown.
+      rebuildOnNewest.add(sessionId);
+      scheduleRuntimeRetry(sessionId, surface, retainsReady);
       return;
     }
     if (page?.outcome === 'runtime_unavailable') {
@@ -929,260 +570,48 @@ async function requestHistory(
       scheduleRuntimeRetry(sessionId, surface, retainReadyProjection);
       return;
     }
-    const installsPrepend = continueFromCurrentBoundary && page?.windowMode === 'prepend';
-    if (result.productItems !== undefined && page?.outcome === 'ready') {
-      // Product history owns SDK bodies; its early return must still restore Space's receipts.
-      useAppStore.getState().restoreLocalNotices(
-        sessionId,
-        result.items.filter((item) => item.kind === 'local_notice'),
-      );
-      // Only adjacent pages proven to share this revision may extend the saved source.
-      const extendsHistory = continueFromCurrentBoundary || newerPage !== undefined;
-      const retained = extendsHistory
-        ? (productTranscriptSnapshot(sessionId)?.historyItems ?? [])
-        : [];
-      const incomingIds = new Set(result.productItems.map((item) => item.id));
-      const unchanged = retained.filter((item) => !incomingIds.has(item.id));
-      const items = newerPage
-        ? [...unchanged, ...result.productItems]
-        : [...result.productItems, ...unchanged];
-      const nextCursor = newerPage ? previous.nextCursor : page.nextCursor;
-      const newerCursor =
-        retained.length > 0 && !newerPage ? previous.newerCursor : page.newerCursor;
-      const selectedSavedPage = extendsHistory || page.hasNewer || !!newerCursor;
-      installProductHistory(sessionId, items, selectedSavedPage);
-      updateAllTerminalHistoryWorkflows(sessionId, 'in-flight', 'completed');
-      deferredReadyRevalidations.delete(sessionId);
-      loadedEpochs.set(sessionId, requestedEpoch);
-      clearRetry(sessionId);
-      publish(sessionId, {
-        phase: 'ready',
-        ...(surface ? { surface } : {}),
-        revision: page.revision,
-        sourceRevision: page.sourceRevision,
-        hasMore: newerPage ? previous.hasMore : page.hasMore,
-        hasNewer: selectedSavedPage,
-        ...(nextCursor ? { nextCursor } : {}),
-        ...(newerCursor ? { newerCursor } : {}),
-        ...(result.conversation ? { conversationStatus: result.conversation.status } : {}),
-      });
-      trace.installed(result.productItems.length);
-      return;
+    if (result.productItems === undefined || page?.outcome !== 'ready') {
+      // Only the Runtime Host's Product view carries a transcript; a legacy reader page has none.
+      throw new Error('Session history returned no Product view page.');
     }
-    if (!installsPrepend && previous.phase === 'ready' && sessionHasOpenLiveTurn(sessionId)) {
-      // A background revalidation can overtake the next run and return a canonical copy of its
-      // still-open turn. Replacing an already-painted ready window here would overlap that copy
-      // with the live projection and temporarily reorder or suppress streaming content. Keep the
-      // prior canonical window until the run reaches its persistence boundary; that terminal
-      // event invalidates and revalidates the newest generation. Only a response that will
-      // actually install as an immutable prepend window may proceed while a Run is open: an
-      // invalidated continuation restarts at newest and therefore needs this same deferral.
-      if (sessionHistoryPagingSnapshot(sessionId).phase !== 'ready') {
-        publish(sessionId, previous);
-      }
-      deferredReadyRevalidations.add(sessionId);
-      return;
-    }
-    const previouslyLoaded = loadedItems.get(sessionId) ?? [];
-    if (
-      !continueFromCurrentBoundary &&
-      loadedItems.has(sessionId) &&
-      page?.outcome === 'ready' &&
-      page.windowMode === 'replace' &&
-      page.hasMore &&
-      page.nextCursor !== undefined &&
-      previouslyLoaded.some(hasCanonicalHistoryIdentity) &&
-      !canonicalHistoryItemsOverlap(previouslyLoaded, result.items)
-    ) {
-      const newestPage = page;
-      let stagedItems = [...result.items];
-      let foundOverlap = false;
-      let reachedResolvedRoot = false;
-      for (let pageCount = 1; pageCount < MAX_NEWEST_STITCH_PAGES; pageCount += 1) {
-        const stagedPage = result.page;
-        if (
-          stagedPage?.outcome !== 'ready' ||
-          !stagedPage.hasMore ||
-          stagedPage.nextCursor === undefined
-        ) {
-          break;
-        }
-        const older = await invokeHistoryPage({
-          cursor: stagedPage.nextCursor,
-          revision: stagedPage.revision,
-          sourceRevision: stagedPage.sourceRevision,
-        });
-        if (activeTokens.get(sessionId) !== activeToken) return;
-        if ((invalidationEpochs.get(sessionId) ?? 0) !== requestedEpoch) {
-          if (previous.phase === 'ready') publish(sessionId, previous);
-          scheduleRuntimeRetry(
-            sessionId,
-            surface,
-            previous.phase === 'ready' || retainReadyProjection,
-          );
-          return;
-        }
-        const olderPage = older.page;
-        if (
-          olderPage?.outcome !== 'ready' ||
-          olderPage.revision !== newestPage.revision ||
-          olderPage.sourceRevision !== newestPage.sourceRevision
-        ) {
-          if (previous.phase === 'ready') publish(sessionId, previous);
-          scheduleRuntimeRetry(sessionId, surface, true);
-          return;
-        }
-        stagedItems = [...mergeLoadedHistoryItems(stagedItems, older.items)];
-        result = older;
-        if (canonicalHistoryItemsOverlap(previouslyLoaded, older.items)) {
-          foundOverlap = true;
-          result = {
-            ...older,
-            items: stagedItems,
-            conversation: result.conversation,
-            page: {
-              ...olderPage,
-              windowMode: 'replace',
-              hasNewer: newestPage.hasNewer,
-            },
-          };
-          page = result.page;
-          break;
-        }
-        if (!olderPage.hasMore && older.conversation?.status === 'resolved') {
-          reachedResolvedRoot = true;
-          break;
-        }
-      }
-      if (!foundOverlap) {
-        if (reachedResolvedRoot) {
-          const resetNewest = await invokeHistoryPage();
-          if (activeTokens.get(sessionId) !== activeToken) return;
-          if ((invalidationEpochs.get(sessionId) ?? 0) !== requestedEpoch) {
-            if (previous.phase === 'ready') publish(sessionId, previous);
-            scheduleRuntimeRetry(
-              sessionId,
-              surface,
-              previous.phase === 'ready' || retainReadyProjection,
-            );
-            return;
-          }
-          const resetPage = resetNewest.page;
-          if (
-            resetPage?.outcome === 'ready' &&
-            resetPage.windowMode === 'replace' &&
-            resetPage.revision === newestPage.revision &&
-            resetPage.sourceRevision === newestPage.sourceRevision
-          ) {
-            result = resetNewest;
-            page = resetPage;
-          } else {
-            if (previous.phase === 'ready') publish(sessionId, previous);
-            scheduleRuntimeRetry(sessionId, surface, true);
-            return;
-          }
-        } else {
-          if (result.page?.outcome === 'ready' && result.page.hasMore) {
-            // Retrying from the cursorless newest boundary would scan these same pages forever.
-            // Keep the proven prior transcript painted, release observation, and make a later
-            // activation/user retry start a fresh bounded attempt instead of hiding an active loop.
-            clearRetry(sessionId);
-            updateAllTerminalHistoryWorkflows(sessionId, 'in-flight', 'pending');
-            publish(sessionId, { ...previous, phase: 'error' });
-          } else if (previous.phase === 'ready') {
-            publish(sessionId, previous);
-          }
-          return;
-        }
-      }
-    }
-    // Stitching can span several IPC round trips. Re-check the live owner immediately before the
-    // single install so a Run that started after the first response gets the same deferral fence.
-    if (
-      !continueFromCurrentBoundary &&
-      previous.phase === 'ready' &&
-      sessionHasOpenLiveTurn(sessionId)
-    ) {
-      if (sessionHistoryPagingSnapshot(sessionId).phase !== 'ready') publish(sessionId, previous);
-      deferredReadyRevalidations.add(sessionId);
-      return;
-    }
-    const terminalHistoryCompletion = completeTerminalHistoryRequestScope(
+    // The SDK owns the bodies; Space's local receipts come with the same reply.
+    useAppStore.getState().restoreLocalNotices(
       sessionId,
-      terminalHistoryRequestScope,
-      {
-        items: result.items,
-        revision: page?.outcome === 'ready' ? page.revision : undefined,
-      },
+      result.items.filter((item) => item.kind === 'local_notice'),
     );
-    // 票 6：workflow 结算 + 装页平面切割授予（capture 后置 terminal 的页面覆盖 Run）同一
-    // 成员表进 store；装页侧的 certified 阶梯仍逐轮复核身份/204 守卫/工具对应性。
-    const settledRuntimeRuns = [
-      ...terminalHistoryCompletion.settledRuntimeRuns,
-      ...grantPostTerminalCoveredRuns(
-        observedTerminalsAtCapture,
-        { items: result.items },
-        scopedRunIds,
-      ),
-    ];
-    if (terminalHistoryCompletion.needsRetry) {
-      publish(sessionId, {
-        ...(retainReadyProjection && previous.phase === 'ready'
-          ? previous
-          : { ...IDLE_HISTORY_STATE, phase: 'waiting' as const }),
-        ...(surface ? { surface } : {}),
-      });
-      scheduleRuntimeRetry(sessionId, surface, retainReadyProjection);
+    const installed = installProductHistoryPage(
+      sessionId,
+      {
+        items: result.productItems,
+        ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+        ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
+      },
+      read?.placement ?? (rebuildOnNewest.has(sessionId) ? 'rebuild' : 'newest'),
+      transcriptEpoch,
+    );
+    if (installed && !read) rebuildOnNewest.delete(sessionId);
+    if (!installed && !continuation) {
+      // The view moved to another epoch while this page was read.
+      publish(sessionId, previous.phase === 'ready' ? previous : boundary);
+      scheduleRuntimeRetry(sessionId, surface, previous.phase === 'ready');
       return;
     }
-    // A user can request an older page just after a terminal event invalidates the loaded
-    // boundary. A KodaX cursor may still validly serve that immutable old snapshot, so epoch
-    // mismatch must restart at newest instead of accidentally certifying an old continuation as
-    // the current generation.
-    // A newest-boundary read of an identical, fully-resolved projection cannot change the
-    // composed transcript: re-running the fold on it is a no-op at best and an ordering
-    // hazard at worst (Issue 207 — repeated foreground revalidation re-ran an unstable fold
-    // ~2x/minute on a healthy page). Terminal evidence was already settled above, so this
-    // skip only drops the redundant re-install.
-    if (
-      !continueFromCurrentBoundary &&
-      previous.phase === 'ready' &&
-      page?.outcome === 'ready' &&
-      page.windowMode === 'replace' &&
-      page.hasMore === false &&
-      page.hasNewer !== true &&
-      result.conversation?.status === 'resolved' &&
-      previous.revision !== undefined &&
-      previous.revision === page.revision &&
-      previous.sourceRevision === page.sourceRevision
-    ) {
-      deferredReadyRevalidations.delete(sessionId);
+    if (!continuation) {
+      updateAllTerminalHistoryWorkflows(sessionId, 'in-flight', 'completed');
       loadedEpochs.set(sessionId, requestedEpoch);
       clearRetry(sessionId);
-      publish(sessionId, { ...previous, ...(surface !== undefined ? { surface } : {}) });
-      return;
     }
-    applyHistoryResult(sessionId, result, continueFromCurrentBoundary, settledRuntimeRuns);
-    deferredReadyRevalidations.delete(sessionId);
-    loadedEpochs.set(sessionId, requestedEpoch);
-    clearRetry(sessionId);
     publish(sessionId, {
       phase: 'ready',
-      ...(surface !== undefined ? { surface } : {}),
-      ...(page?.outcome === 'ready'
-        ? {
-            revision: page.revision,
-            sourceRevision: page.sourceRevision,
-            hasMore: page.hasMore,
-            hasNewer: page.hasNewer,
-            ...(page.nextCursor !== undefined ? { nextCursor: page.nextCursor } : {}),
-          }
-        : { hasMore: false }),
-      ...(result.conversation?.status !== undefined
+      ...(surface ? { surface } : {}),
+      hasMore: productHistoryHasMore(sessionId),
+      ...(result.conversation
         ? { conversationStatus: result.conversation.status }
-        : {}),
+        : previous.conversationStatus
+          ? { conversationStatus: previous.conversationStatus }
+          : {}),
     });
-    trace.installed(result.items.length);
+    trace.installed(result.productItems.length);
   })()
     .catch((error: unknown) => {
       if (activeTokens.get(sessionId) === activeToken) {
@@ -1260,186 +689,119 @@ export function restoreNewestSessionHistory(
 }
 
 /**
- * Leave saved pages for the live view. The live view already is the newest authority, so the
- * switch needs no read; a newest read during a Run can be slow or conflict with the writer. The
- * saved window is refreshed in the background and never re-selected by that refresh.
+ * Return to the latest rows below a trailing gap: after the read in flight lands, the newest page
+ * replaces the saved rows that do not reach it. Without a trailing gap the latest rows are loaded.
  */
-export function returnToLiveSessionHistory(
+export async function returnToLatestSessionHistory(
   sessionId: string,
   expectedSurface: 'code' | 'partner',
 ): Promise<void> {
-  const product = productTranscriptSnapshot(sessionId);
-  if (!product?.view || !product.browsingOlder) {
-    return restoreNewestSessionHistory(sessionId, expectedSurface);
-  }
-  clearRetry(sessionId);
-  // A new lifecycle token fences any older-page read still in flight.
-  activateSessionHistoryPaging(sessionId);
-  installProductHistory(sessionId, product.historyItems, false);
-  const {
-    savedPageChanged: _savedPageChanged,
-    newerCursor: _newerCursor,
-    ...state
-  } = sessionHistoryPagingSnapshot(sessionId);
-  publish(sessionId, { ...state, phase: 'ready', hasNewer: false });
-  void requestHistory(sessionId, false, expectedSurface, true).catch((error: unknown) => {
-    console.error('[session.history] background refresh after live return failed', {
-      sessionId,
-      error,
-    });
-  });
-  return Promise.resolve();
+  // The read in flight reports its own failure to its caller.
+  await inFlight.get(sessionId)?.promise.catch(() => undefined);
+  const gaps = productTranscriptSnapshot(sessionId)?.gaps ?? [];
+  if (!gaps.some((gap) => gap.beforeId === undefined)) return;
+  rebuildOnNewest.add(sessionId);
+  return restoreNewestSessionHistory(sessionId, expectedSurface);
 }
 
-export async function loadNewerSessionHistory(sessionId: string): Promise<void> {
-  const token = activeTokens.get(sessionId);
-  if (token === undefined) return;
-  const pending = inFlight.get(sessionId);
-  if (pending?.token === token) return pending.promise;
-  const state = sessionHistoryPagingSnapshot(sessionId);
-  if (!state.hasNewer) return;
-  if (
-    productTranscriptSnapshot(sessionId)?.browsingOlder &&
-    loadedEpochs.get(sessionId) !== (invalidationEpochs.get(sessionId) ?? 0)
-  ) {
-    publish(sessionId, { ...state, phase: 'error', savedPageChanged: true });
-    return;
-  }
-  const target = state.newerCursor
-    ? {
-        cursor: state.newerCursor,
-        revision: state.revision,
-        sourceRevision: state.sourceRevision,
-      }
-    : undefined;
-  if (
-    target !== undefined &&
-    loadedEpochs.get(sessionId) === (invalidationEpochs.get(sessionId) ?? 0)
-  ) {
-    return requestHistory(sessionId, true, state.surface, false, target);
-  }
-  const product = productTranscriptSnapshot(sessionId);
-  // Already-read newer pages remain mounted. Only the explicit newest action selects live.
-  if (product) return;
-  return restoreNewestSessionHistory(sessionId, state.surface ?? 'code');
-}
-
-export async function loadOlderSessionHistory(sessionId: string): Promise<void> {
+/**
+ * Read the page next to a loaded edge item: above a segment (`older`) or below it (`newer`).
+ * A gap is filled from either side until the ids of both sides overlap.
+ */
+export async function loadSessionHistoryEdge(
+  sessionId: string,
+  side: 'older' | 'newer',
+  edgeId: string,
+): Promise<void> {
   const activeToken = activeTokens.get(sessionId);
   if (activeToken === undefined) return;
   const existing = inFlight.get(sessionId);
   if (existing?.token === activeToken) {
     if (existing.continuation) return existing.promise;
-    // A retained newest revalidation leaves the older-page affordance usable. Preserve the
-    // user's explicit prepend intent: wait for that replacement to establish its current cursor,
-    // then continue from the same lifecycle token instead of treating the newest read as success.
+    // A retained newest revalidation leaves the edge usable. Preserve the user's explicit
+    // intent: wait for that read to join the transcript, then continue from the same token.
     await existing.promise.catch(() => undefined);
     if (activeTokens.get(sessionId) !== activeToken) return;
   }
-  const product = productTranscriptSnapshot(sessionId);
-  const state = sessionHistoryPagingSnapshot(sessionId);
-  if (
-    product?.browsingOlder &&
-    loadedEpochs.get(sessionId) !== (invalidationEpochs.get(sessionId) ?? 0)
-  ) {
-    publish(sessionId, { ...state, phase: 'error', savedPageChanged: true });
-    return;
-  }
-  if (
-    state.phase === 'ready' &&
-    product?.view &&
-    !product.browsingOlder &&
-    product.historyItems.length > 0
-  ) {
-    installProductHistory(sessionId, product.historyItems, true);
-    publish(sessionId, { ...state, hasNewer: true });
-    return;
-  }
-  return requestHistory(sessionId, true);
+  const segment = productTranscriptSnapshot(sessionId)?.segments.find((candidate) =>
+    side === 'older' ? candidate.items[0]?.id === edgeId : candidate.items.at(-1)?.id === edgeId,
+  );
+  // A segment that reaches the conversation start or end has nothing to read on that side.
+  if (!segment || (side === 'older' ? segment.start : segment.end)) return;
+  const cursor = side === 'older' ? segment.olderCursor : segment.newerCursor;
+  return requestHistory(sessionId, true, undefined, false, {
+    side,
+    edgeId,
+    ...(cursor !== undefined ? { cursor } : {}),
+  });
 }
 
-/** Read first, then switch the frozen window only when the SDK proved the requested source. */
+/** Read above the top of the loaded transcript until it reaches the conversation start. */
+export function loadOlderSessionHistory(sessionId: string): Promise<void> {
+  const top = productTranscriptSnapshot(sessionId)?.segments[0];
+  const edgeId = top?.items[0]?.id;
+  if (!top || top.start || edgeId === undefined) return Promise.resolve();
+  return loadSessionHistoryEdge(sessionId, 'older', edgeId);
+}
+
+/** The located item's turn: its neighbours up to the surrounding user messages open with it. */
+function locatedTurnItemIds(items: readonly SessionProductItem[], index: number): string[] {
+  if (items[index]?.type === 'user') return [items[index].id];
+  let start = index;
+  let end = index + 1;
+  while (start > 0 && items[start - 1]?.type !== 'user') start--;
+  while (end < items.length && items[end]?.type !== 'user') end++;
+  return items.slice(start, end).map((candidate) => candidate.id);
+}
+
+/** Read the page around a search position or item and join it to the transcript by id. */
 export async function openLocatedHistory(
   sessionId: string,
   around: NonNullable<ChannelInput<'session.history'>['around']>,
   signal: AbortSignal,
-): Promise<
-  { itemId: string; itemIds: readonly string[]; restore: () => void } | 'stale' | undefined
-> {
+): Promise<{ itemId: string; itemIds: readonly string[] } | 'stale' | undefined> {
   const bridge = window.kodaxSpace;
   const token = activeTokens.get(sessionId);
   const origin = productTranscriptSnapshot(sessionId);
   if (!bridge || !token || !origin || signal.aborted) return;
   const state = sessionHistoryPagingSnapshot(sessionId);
   if (state.phase === 'loading') return;
-  const epoch = invalidationEpochs.get(sessionId) ?? 0;
   const requestId = nextHistoryRequestId();
   const trace = startHistoryLoadTrace('around');
   const reply = await invokeWithTimeout(bridge, 'session.history', {
     sessionId,
     requestId,
-    expectedSurface: 'code',
+    expectedSurface: state.surface ?? 'code',
     around,
   });
   trace.received();
-  if (
-    signal.aborted ||
-    activeTokens.get(sessionId) !== token ||
-    sessionHistoryPagingSnapshot(sessionId) !== state
-  )
-    return;
-  if ((invalidationEpochs.get(sessionId) ?? 0) !== epoch) return 'stale';
+  if (signal.aborted || activeTokens.get(sessionId) !== token) return;
   if (!reply.ok) throw new Error(reply.error.message);
   const data = reply.data;
   const page = data.page;
   if (data.requestId !== requestId || data.sessionId !== sessionId) return;
   if (page?.outcome === 'data_changed') return 'stale';
-  if (page?.outcome !== 'ready' || !page.locatedBoundaryId || !data.productItems) return;
-  const locatedItems = data.productItems.filter(
-    (candidate) =>
-      candidate.historyBoundary?.entryId === page.locatedBoundaryId &&
-      candidate.historyBoundary?.sourceRevision === page.sourceRevision,
-  );
-  const item =
-    locatedItems.find(
-      (candidate) =>
-        candidate.type === 'user' || (candidate.type === 'assistant' && candidate.text.length > 0),
-    ) ?? locatedItems[0];
+  if (page?.outcome !== 'ready' || !page.locatedItemId || !data.productItems) return;
+  const index = data.productItems.findIndex((candidate) => candidate.id === page.locatedItemId);
+  const item = data.productItems[index];
   if (!item) return;
-  activateSessionHistoryPaging(sessionId);
-  const owner = activeTokens.get(sessionId);
-  clearRetry(sessionId);
-  installProductHistory(sessionId, data.productItems, true);
-  loadedEpochs.set(sessionId, epoch);
+  const installed = installProductHistoryPage(
+    sessionId,
+    {
+      items: data.productItems,
+      ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+      ...(page.newerCursor ? { newerCursor: page.newerCursor } : {}),
+    },
+    'around',
+    origin.epoch,
+  );
+  if (!installed) return 'stale';
   publish(sessionId, {
-    phase: 'ready',
-    surface: 'code',
-    revision: page.revision,
-    sourceRevision: page.sourceRevision,
-    conversationStatus: data.conversation?.status,
-    hasMore: page.hasMore,
-    hasNewer: true,
-    nextCursor: page.nextCursor,
-    newerCursor: page.newerCursor,
+    ...sessionHistoryPagingSnapshot(sessionId),
+    hasMore: productHistoryHasMore(sessionId),
   });
   trace.installed(data.productItems.length);
-  return {
-    itemId: item.id,
-    itemIds: locatedItems.map((candidate) => candidate.id),
-    restore: () => {
-      if (activeTokens.get(sessionId) !== owner) return;
-      activateSessionHistoryPaging(sessionId);
-      clearRetry(sessionId);
-      installProductHistory(sessionId, origin.historyItems, origin.browsingOlder);
-      if ((invalidationEpochs.get(sessionId) ?? 0) !== epoch) {
-        loadedEpochs.delete(sessionId);
-        publish(sessionId, { ...state, phase: 'error', savedPageChanged: true });
-      } else {
-        loadedEpochs.set(sessionId, epoch);
-        publish(sessionId, state);
-      }
-    },
-  };
+  return { itemId: item.id, itemIds: locatedTurnItemIds(data.productItems, index) };
 }
 
 /**
@@ -1451,9 +813,18 @@ export function revalidateNewestSessionHistory(
   sessionId: string,
   expectedSurface: 'code' | 'partner',
 ): Promise<void> {
-  if (productTranscriptSnapshot(sessionId)?.browsingOlder) return Promise.resolve();
   clearRetry(sessionId);
   return requestHistory(sessionId, false, expectedSurface, true);
+}
+
+/** A view frame. A new epoch rebuilds the transcript, so its newest saved page is read again. */
+export function applyProductSessionView(view: SessionProductView): void {
+  if (!replaceProductSessionView(view)) return;
+  const { sessionId } = view;
+  const surface = sessionHistoryPagingSnapshot(sessionId).surface ?? 'code';
+  void revalidateNewestSessionHistory(sessionId, surface).catch((error: unknown) => {
+    console.error('[session.history] reread after a new view epoch failed', { sessionId, error });
+  });
 }
 
 /**
@@ -1469,41 +840,6 @@ export function convergeNewestSessionHistory(
   return revalidateNewestSessionHistory(sessionId, expectedSurface);
 }
 
-/** Resume a ready-page refresh only after its deferred Run has reached a terminal boundary. */
-export async function refreshDeferredSessionHistory(sessionId: string): Promise<void> {
-  const activeToken = activeTokens.get(sessionId);
-  if (!deferredReadyRevalidations.has(sessionId) || activeToken === undefined) return;
-  const pending = inFlight.get(sessionId);
-  if (pending?.token === activeToken) {
-    try {
-      await pending.promise;
-    } catch (error) {
-      if (activeTokens.get(sessionId) === activeToken) {
-        deferredReadyRevalidations.add(sessionId);
-        const state = sessionHistoryPagingSnapshot(sessionId);
-        scheduleRuntimeRetry(sessionId, state.surface, state.phase === 'ready');
-      }
-      throw error;
-    }
-  }
-  if (activeTokens.get(sessionId) !== activeToken) return;
-  const state = sessionHistoryPagingSnapshot(sessionId);
-  if (state.phase !== 'ready') return;
-  if (state.hasNewer === true) {
-    deferredReadyRevalidations.delete(sessionId);
-    return;
-  }
-  try {
-    await requestHistory(sessionId, false, state.surface, true);
-  } catch (error) {
-    if (activeTokens.get(sessionId) === activeToken) {
-      deferredReadyRevalidations.add(sessionId);
-      scheduleRuntimeRetry(sessionId, state.surface, true);
-    }
-    throw error;
-  }
-}
-
 export function activateSessionHistoryPaging(sessionId: string): void {
   activeTokens.set(sessionId, Symbol(sessionId));
   touchCache(sessionId);
@@ -1512,7 +848,6 @@ export function activateSessionHistoryPaging(sessionId: string): void {
 /** Stop retries and make every in-flight response stale when a Session leaves the active view. */
 export function deactivateSessionHistoryPaging(sessionId: string): void {
   activeTokens.delete(sessionId);
-  deferredReadyRevalidations.delete(sessionId);
   clearRetry(sessionId);
 }
 
@@ -1528,11 +863,10 @@ export function resetSessionHistoryPagingLifecycle(): void {
   inFlight.clear();
   runtimeReadyWakeups.clear();
   states.clear();
-  loadedItems.clear();
   cacheOrder.clear();
   invalidationEpochs.clear();
+  rebuildOnNewest.clear();
   loadedEpochs.clear();
-  deferredReadyRevalidations.clear();
   terminalHistoryEvidenceBySession.clear();
   for (const listener of new Set(subscribers)) listener();
 }

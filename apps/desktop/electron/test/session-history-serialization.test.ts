@@ -1,10 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import {
-  resolveSessionHistoryBackend,
-  runSerializedSessionHistoryOperation,
-} from '../ipc/session.js';
+import { runSerializedSessionHistoryOperation } from '../ipc/session.js';
 
 function deferred(): { readonly promise: Promise<void>; readonly resolve: () => void } {
   let resolve!: () => void;
@@ -65,11 +62,4 @@ test('a failed history operation releases the same-Session writer queue', async 
 
   await assert.rejects(failure, /expected history read failure/);
   assert.equal(await successor, 'success');
-});
-
-test('shared Host history never falls back to a private Partner reader', () => {
-  assert.equal(resolveSessionHistoryBackend('code', 'legacy', false), 'persisted');
-  assert.equal(resolveSessionHistoryBackend('code', 'runtime', false), 'runtime-unavailable');
-  assert.equal(resolveSessionHistoryBackend('code', 'runtime', true), 'runtime');
-  assert.equal(resolveSessionHistoryBackend('partner', 'runtime', true), 'runtime');
 });

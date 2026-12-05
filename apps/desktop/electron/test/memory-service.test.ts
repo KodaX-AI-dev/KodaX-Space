@@ -1,237 +1,69 @@
-import { afterEach, beforeEach, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm, writeFile, mkdir } from 'node:fs/promises';
-import os from 'node:os';
-import path from 'node:path';
-import type { MemoryLearningHandoff } from '@kodax-ai/kodax/agent';
-import { MemoryGovernanceService } from '../memory/memory-service.js';
+import { MemoryNotesService, type MemoryNotesHost } from '../memory/memory-service.js';
 
-type AgentSdkModule = typeof import('@kodax-ai/kodax/agent');
+const note = {
+  id: 'build-cmd',
+  scope: 'project',
+  type: 'project',
+  status: 'candidate',
+  source: 'inferred',
+  description: 'Build before e2e',
+  used: 0,
+  revision: 'r1',
+  _meta: { traceId: 'x' },
+} as const;
 
-let tempRoots: string[] = [];
-
-beforeEach(() => {
-  tempRoots = [];
-});
-
-afterEach(async () => {
-  await Promise.all(tempRoots.map((dir) => rm(dir, { recursive: true, force: true })));
-  tempRoots = [];
-});
-
-async function makeHarness(): Promise<{
-  readonly sdk: AgentSdkModule;
-  readonly service: MemoryGovernanceService;
-  readonly projectRoot: string;
-  readonly storePath: string;
-  readonly memoryRoot: string;
-}> {
-  const sdk = await import('@kodax-ai/kodax/agent');
-  const projectRoot = await mkdtemp(path.join(os.tmpdir(), 'kodax-space-memory-service-'));
-  tempRoots.push(projectRoot);
-  const storePath = path.join(projectRoot, '.test-memory', 'learning-proposals.json');
-  const memoryRoot = path.join(projectRoot, '.test-memory', 'memory-root');
-  const service = new MemoryGovernanceService({
-    loadSdk: async () => sdk,
-    resolveSession: async (sessionId) => ({ sessionId, projectRoot, surface: 'code' }),
-    resolvePaths: () => ({ learningStorePath: storePath, memoryRoot }),
-  });
-  return { sdk, service, projectRoot, storePath, memoryRoot };
-}
-
-function makeMemoryProposal(proposalId: string, body: string): MemoryLearningHandoff {
-  return {
-    destination: 'memdir_handoff',
-    proposalId,
-    origin: 'assistant_tool',
-    userLabel: 'context_note',
-    memoryKind: 'project',
-    body,
-    metadata: {
-      writeOrigin: 'assistant_tool',
-      executionContext: 'primary',
-      sessionId: 's_memory',
-      platform: 'kodax-space-test',
-      sourceTool: 'memory-service.test',
-      sourceRefs: ['session:s_memory', 'turn:3'],
-      completedTurn: true,
-    },
+function harness(surface: 'code' | 'partner' = 'code') {
+  const calls: { method: string; params: Record<string, unknown> }[] = [];
+  const call = async (method: string, params: Record<string, unknown>) => {
+    calls.push({ method, params });
+    if (method === 'memory.list') return { items: [note] };
+    if (method === 'memory.forget') return {};
+    return { note: { ...note, body: 'Run npm run build:smoke.', path: 'C:/n/build-cmd.md' } };
   };
+  const host = { call: call as MemoryNotesHost['call'] };
+  const service = new MemoryNotesService({
+    hostClient: async () => host,
+    resolveSession: async (sessionId) =>
+      sessionId === 'gone' ? null : { sessionId, projectRoot: 'C:/project', surface },
+  });
+  return { service, calls };
 }
 
-async function seed(
-  harness: Awaited<ReturnType<typeof makeHarness>>,
-  proposalId: string,
-  body = 'Always run npm run typecheck before shipping Memory Governance changes.',
-): Promise<void> {
-  await harness.sdk.upsertLearningProposal(
-    harness.storePath,
-    makeMemoryProposal(proposalId, body),
-    { now: () => '2026-07-07T01:02:03.000Z' },
-  );
-}
-
-test('list exposes pending memory proposals through the 0.7.62 controller', async () => {
-  const harness = await makeHarness();
-  await seed(harness, 'mem-list-1');
-
-  const listed = await harness.service.list({ sessionId: 's_memory' });
-
-  assert.equal(listed.inbox.length, 1);
-  assert.equal(listed.inbox[0]?.id, 'memory:mem-list-1');
-  assert.equal(listed.inbox[0]?.action, 'write_memdir');
-  assert.equal(listed.refs.length, 1);
-  assert.equal(listed.refs[0]?.kind, 'learning_proposal');
+test('list asks the Host for the notes of the session project', async () => {
+  const { service, calls } = harness();
+  const result = await service.list({ sessionId: 's1' });
+  assert.deepEqual(calls, [{ method: 'memory.list', params: { projectRoot: 'C:/project' } }]);
+  assert.equal(result.notes[0]?.id, 'build-cmd');
+  assert.equal('_meta' in result.notes[0]!, false);
 });
 
-test('Coder memory uses the Host controller and forwards the reviewed revision unchanged', async () => {
-  const harness = await makeHarness();
-  await seed(harness, 'host-proposal');
-  const controller = harness.sdk.createMemoryControlPlane({
-    cwd: harness.projectRoot,
-    memoryRoot: harness.memoryRoot,
-    learningStorePath: harness.storePath,
-    discoverSkills: false,
+test('get returns the body and path of one note', async () => {
+  const { service, calls } = harness();
+  const result = await service.get({ sessionId: 's1', scope: 'project', id: 'build-cmd' });
+  assert.deepEqual(calls[0]?.params, {
+    projectRoot: 'C:/project',
+    scope: 'project',
+    id: 'build-cmd',
   });
-  const expectedRevision = harness.sdk.memoryProposalRevision(
-    (await controller.showProposal('memory:host-proposal'))!,
-  );
-  const service = new MemoryGovernanceService({
-    resolveSession: async (sessionId) => ({
-      sessionId,
-      projectRoot: harness.projectRoot,
-      surface: 'code',
-    }),
-    loadSdk: async () => {
-      throw new Error('must not create a second Memory owner');
-    },
-    resolveHostController: async (session) => {
-      assert.equal(session.projectRoot, harness.projectRoot);
-      return {
-        ...controller,
-        showProposal: async (id) => {
-          const proposal = await controller.showProposal(id);
-          return proposal ? { ...proposal, revision: 'reviewed-revision' } : undefined;
-        },
-        approveProposal: async (_id, _fingerprints, revision) => {
-          assert.equal(revision, expectedRevision);
-          return {
-            proposalId: 'host-proposal',
-            applied: false,
-            changedRefs: [],
-            changedPaths: [],
-            skippedReason: 'conflict',
-            warnings: [],
-          };
-        },
-      };
-    },
-  });
-  const shown = await service.proposal({
-    sessionId: 's_memory',
-    proposalId: 'memory:host-proposal',
-  });
-  assert.equal(shown.proposal?.revision, expectedRevision);
-  const result = await service.approve({
-    sessionId: 's_memory',
-    proposalId: 'memory:host-proposal',
-    expectedFingerprints: {},
-    expectedRevision: shown.proposal!.revision,
-  });
-  assert.equal(result.result.skippedReason, 'conflict');
-  await assert.rejects(
-    service.approve({
-      sessionId: 's_memory',
-      proposalId: 'memory:host-proposal',
-      expectedFingerprints: {},
-    }),
-    /revision/i,
-  );
+  assert.equal(result.note.body, 'Run npm run build:smoke.');
+  assert.equal(result.note.path, 'C:/n/build-cmd.md');
 });
 
-test('approve returns applied=false when fingerprints are missing', async () => {
-  const harness = await makeHarness();
-  await seed(harness, 'mem-fingerprint-1');
-
-  const result = await harness.service.approve({
-    sessionId: 's_memory',
-    proposalId: 'memory:mem-fingerprint-1',
-    expectedFingerprints: {},
-  });
-
-  assert.equal(result.result.applied, false);
-  assert.equal(result.result.skippedReason, 'approval fingerprints do not cover proposal preview');
+test('approve and forget are Host commands guarded by the reviewed revision', async () => {
+  const { service, calls } = harness();
+  await service.approve({ sessionId: 's1', scope: 'project', id: 'build-cmd', ifRevision: 'r1' });
+  await service.forget({ sessionId: 's1', scope: 'user', id: 'tone' });
+  assert.equal(calls[0]?.method, 'memory.approve');
+  assert.equal(calls[0]?.params.ifRevision, 'r1');
+  assert.match(String(calls[0]?.params.requestId), /^[A-Za-z0-9_-]{1,128}$/);
+  assert.equal(calls[1]?.method, 'memory.forget');
+  assert.equal('ifRevision' in calls[1]!.params, false);
+  assert.notEqual(calls[0]?.params.requestId, calls[1]?.params.requestId);
 });
 
-test('approval fails closed when MEMORY.md changes after preview', async () => {
-  const harness = await makeHarness();
-  await seed(harness, 'mem-stale-1');
-  const shown = await harness.service.proposal({
-    sessionId: 's_memory',
-    proposalId: 'memory:mem-stale-1',
-  });
-  assert.ok(shown.proposal);
-  const entrypoint = shown.proposal.preview.changedPaths.find((p) => p.endsWith('MEMORY.md'));
-  assert.ok(entrypoint);
-  await mkdir(path.dirname(entrypoint), { recursive: true });
-  await writeFile(entrypoint, '# external edit\n', 'utf8');
-
-  const result = await harness.service.approve({
-    sessionId: 's_memory',
-    proposalId: shown.proposal.id,
-    expectedFingerprints: shown.proposal.expectedFingerprints,
-  });
-
-  assert.equal(result.result.applied, false);
-  assert.equal(result.result.skippedReason, 'MEMORY.md changed after preview');
-});
-
-test('approve after refreshed preview writes memdir refs and pack selects them', async () => {
-  const harness = await makeHarness();
-  await seed(harness, 'mem-apply-1');
-  const shown = await harness.service.proposal({
-    sessionId: 's_memory',
-    proposalId: 'memory:mem-apply-1',
-  });
-  assert.ok(shown.proposal);
-
-  const approved = await harness.service.approve({
-    sessionId: 's_memory',
-    proposalId: shown.proposal.id,
-    expectedFingerprints: shown.proposal.expectedFingerprints,
-  });
-
-  assert.equal(approved.result.applied, true);
-  assert.ok(approved.result.changedPaths.some((p) => p.endsWith('MEMORY.md')));
-
-  const listed = await harness.service.list({ sessionId: 's_memory' });
-  assert.equal(listed.inbox.length, 0);
-  assert.ok(listed.refs.some((ref) => ref.kind === 'memdir' && ref.lifecycle === 'active'));
-
-  const pack = await harness.service.pack({
-    sessionId: 's_memory',
-    task: 'finish Memory Governance UI',
-    maxHints: 3,
-    includeSnippets: true,
-  });
-  assert.equal(pack.pack.traceMetadata.suppressed, false);
-  assert.ok(pack.pack.hints.length >= 1);
-});
-
-test('reject removes proposal from inbox and curator can return no-op report', async () => {
-  const harness = await makeHarness();
-  await seed(harness, 'mem-reject-1', 'Reject path should leave the Memory Governance inbox.');
-
-  const rejected = await harness.service.reject({
-    sessionId: 's_memory',
-    proposalId: 'memory:mem-reject-1',
-    reason: 'not durable',
-  });
-  assert.equal(rejected.result.rejected, true);
-
-  const listed = await harness.service.list({ sessionId: 's_memory' });
-  assert.equal(listed.inbox.length, 0);
-
-  const report = await harness.service.curate({ sessionId: 's_memory' });
-  assert.ok(report.report.findings.some((finding) => finding.kind === 'no_op'));
+test('Partner sessions and unknown sessions do not reach Coder memory', async () => {
+  await assert.rejects(harness('partner').service.list({ sessionId: 's1' }), /Coder surface/);
+  await assert.rejects(harness().service.list({ sessionId: 'gone' }), /session not found/);
 });

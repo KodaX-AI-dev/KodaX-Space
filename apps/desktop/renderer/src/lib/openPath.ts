@@ -26,6 +26,7 @@ import {
   toProjectRelative,
 } from './pathClassify.js';
 import { detectKind, type RichPreviewKind } from '../features/preview/binaryUtils.js';
+import { productToolCallsOf } from '../features/session/productTools.js';
 import { partnerDeliveryPreviewVersion } from './generatedResourceRef.js';
 import {
   bestFileNameMatches,
@@ -516,8 +517,7 @@ async function locateByFileName(
   projectRoot: string,
   sessionId: string | null,
 ): Promise<readonly string[]> {
-  const events = sessionId ? (useAppStore.getState().eventsBySession[sessionId] ?? []) : [];
-  const touched = toolInputPaths(events)
+  const touched = toolInputPaths(productToolCallsOf(sessionId))
     .filter((p) => !isAbsolutePathOutsideProject(p, projectRoot))
     .map((p) => toProjectRelative(p, projectRoot));
   const fromSession = bestFileNameMatches(path, touched);

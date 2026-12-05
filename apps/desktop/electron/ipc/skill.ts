@@ -63,18 +63,9 @@ export function registerSkillChannels(): void {
     if (input.forceReload) {
       invalidateSkillCache(input.projectRoot);
     }
-    if (runtimeHostAdapter.isRuntimeSelected()) {
-      const runtimeSkills = keepValidSkillMetas(
-        (await runtimeHostAdapter.listRuntimeSkills(input.projectRoot)).map(toSkillMeta),
-      );
-      return { skills: runtimeSkills.slice(0, 256) };
-    }
-    const registry = await getSkillRegistry(input.projectRoot);
-    // Per-item validate + drop the invalid (instead of letting one bad skill fail
-    // the whole array via OUTPUT_INVALID). toSkillMeta already clamps the common
-    // overflow (long descriptions); this catches anything still off-spec (e.g. a
-    // SKILL.md with a non-kebab name) so the picker/slash list degrade gracefully.
-    const skills = keepValidSkillMetas(registry.listUserInvocable().map(toSkillMeta)).slice(0, 256); // schema caps the array at 256
+    const skills = keepValidSkillMetas(
+      (await runtimeHostAdapter.listRuntimeSkills(input.projectRoot)).map(toSkillMeta),
+    ).slice(0, 256);
     return { skills };
   });
 

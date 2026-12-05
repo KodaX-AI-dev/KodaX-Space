@@ -5,7 +5,6 @@ import { WorkflowController } from '../kodax/workflow-controller.js';
 test('shared Host workflows refuse legacy-controller mutations with an explicit SDK requirement', async () => {
   const controller = new WorkflowController();
   controller.setHostOwner({
-    enabled: () => true,
     ownsRun: async () => true,
     start: async () => ({ runId: 'host-run' }),
     runDirectory: async () => '/unused',

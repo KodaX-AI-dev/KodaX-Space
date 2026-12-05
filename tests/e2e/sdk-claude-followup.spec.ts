@@ -12,6 +12,10 @@ import {
   waitSdkIdle,
 } from './sdk-provider-fixture.js';
 import type { SpaceInstance } from './fixtures.js';
+import {
+  isProductItemPreview,
+  readProductItemText,
+} from '../../apps/desktop/renderer/src/lib/productItemContent.js';
 
 test.setTimeout(150_000);
 
@@ -235,10 +239,21 @@ test('published beta.1 oversized history remains visible with its full Unicode b
     const id = await currentSdkSession(space);
     await waitSdkIdle(space, id);
     const page = await readSdkHistoryPage(space, id);
-    expect(page.productOversized?.length).toBeGreaterThan(0);
-    expect(page.productItems?.some((item) => item.text.startsWith('FOLLOWUP_LARGE_HEAD'))).toBe(
-      true,
+    // The oversized reply arrives as a preview; its whole body reads through Host cursors.
+    const large = page.productItems?.find(
+      (item) => item.type === 'assistant' && isProductItemPreview(item, 'text'),
     );
+    if (!large) throw new Error('The oversized reply is not a preview');
+    const full = await readProductItemText(large, async (cursor) => {
+      const reply = await space.page.evaluate(
+        (input) => window.kodaxSpace!.invoke('session.productItem', input),
+        { sessionId: id, itemId: large.id, part: 'text' as const, ...(cursor ? { cursor } : {}) },
+      );
+      if (!reply.ok) throw new Error(reply.error.message);
+      return reply.data;
+    });
+    expect(full.startsWith('FOLLOWUP_LARGE_HEAD')).toBe(true);
+    expect(full.endsWith('FOLLOWUP_LARGE_TAIL')).toBe(true);
     await space.page.reload();
     await space.page
       .getByTestId('sidebar-session-row')

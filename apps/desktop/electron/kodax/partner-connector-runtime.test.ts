@@ -763,7 +763,7 @@ test('the run adapter preserves existing MCP capability and lifecycle methods wi
   assert.equal(runtime.getToolRegistrationOwners?.(), owners);
   runtime.pinExecutionContributions?.();
   assert.deepEqual(calls, ['same-session', 'pinned']);
-  await runtime.emit?.('session:start', { provider: 'mock', sessionId: 'same-session' });
+  await runtime.emit?.('session:start', { provider: 'anthropic', sessionId: 'same-session' });
   await runtime.runHook?.('todo:before-create', { seed: { subject: 'Preserved hook' } });
   assert.deepEqual(calls, ['same-session', 'pinned', 'session:start', 'todo:before-create']);
   assert.equal(runtime.hasCapabilityProvider?.('existing'), true);

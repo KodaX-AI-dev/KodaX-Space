@@ -137,7 +137,7 @@ test('first records request resumes a disk-only Partner session and still reject
   setSessionRuntimeStoreForTesting(runtime);
   const persisted = installSessionStoreMock();
   setUserConfigImpl({
-    loadConfig: (() => ({ provider: 'mock' })) as never,
+    loadConfig: (() => ({ provider: 'anthropic' })) as never,
     registerCustomProviders: (() => undefined) as never,
   });
   t.after(async () => {
@@ -151,8 +151,8 @@ test('first records request resumes a disk-only Partner session and still reject
   await projectStore.addOrBump(otherProject);
   persisted.seedTagged('disk-only-partner', directory, 'partner');
   persisted.seedTagged('disk-only-coder', directory, 'code');
-  await runtime.set('disk-only-partner', { provider: 'mock' });
-  await runtime.set('disk-only-coder', { provider: 'mock' });
+  await runtime.set('disk-only-partner', { provider: 'anthropic' });
+  await runtime.set('disk-only-coder', { provider: 'anthropic' });
   const source = {
     id: randomUUID(),
     sessionId: 'disk-only-partner',

@@ -233,7 +233,10 @@ export const workflowListChannel = {
 export const workflowGetChannel = {
   name: 'workflow.get',
   direction: 'invoke',
-  input: z.object({ runId: z.string().min(1).max(SHORT) }),
+  input: z.object({
+    runId: z.string().min(1).max(SHORT),
+    sessionId: z.string().min(1).max(128).optional(),
+  }),
   output: z.object({ run: workflowRunSchema.nullable() }),
 } as const;
 
@@ -244,13 +247,17 @@ export const workflowGetChannel = {
 // ============================================================================
 
 const okResult = z.object({ ok: z.boolean() });
-const runIdInput = z.object({ runId: z.string().min(1).max(SHORT) });
+const runIdInput = z.object({
+  runId: z.string().min(1).max(SHORT),
+  sessionId: z.string().min(1).max(128).optional(),
+});
 
 export const workflowStopChannel = {
   name: 'workflow.stop',
   direction: 'invoke',
   input: z.object({
     runId: z.string().min(1).max(SHORT),
+    sessionId: z.string().min(1).max(128).optional(),
     reason: z.string().max(SHORT).optional(),
   }),
   output: okResult,
@@ -472,7 +479,10 @@ export type WorkflowPolicyT = z.infer<typeof workflowPolicySchema>;
 export const workflowResultChannel = {
   name: 'workflow.result',
   direction: 'invoke',
-  input: z.object({ runId: z.string().min(1).max(SHORT) }),
+  input: z.object({
+    runId: z.string().min(1).max(SHORT),
+    sessionId: z.string().min(1).max(128).optional(),
+  }),
   output: z.object({ result: z.string().max(1_048_576).optional() }), // 1MB 上限
 } as const;
 

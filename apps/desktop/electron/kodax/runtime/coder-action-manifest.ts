@@ -68,7 +68,6 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'handoff.dismiss',
   'handoff.list',
   'kodax.getDefaults',
-  'kodax.queueGet',
   'mcp.discover',
   'mcp.logs',
   'mcp.reload',
@@ -80,12 +79,9 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'mcpb.list',
   'mcpb.uninstall',
   'memory.approve',
-  'memory.curate',
+  'memory.forget',
+  'memory.get',
   'memory.list',
-  'memory.pack',
-  'memory.proposal',
-  'memory.readRef',
-  'memory.reject',
   'notification.show',
   'permission.answer',
   'permission.list',
@@ -143,7 +139,6 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'settings.kodaxConfig.get',
   'settings.kodaxConfig.planIntegrationMigration',
   'settings.kodaxConfig.setCompaction',
-  'settings.setCoderRuntimeMode',
   'settings.setDefaultWorkspace',
   'settings.setLanguageMode',
   'settings.setRuntimeDefaults',
@@ -185,7 +180,6 @@ export const CODER_DAEMON_ROUTED_ENTRYPOINTS = [
   'agent.external.task.sendInput',
   'agent.external.task.start',
   'askUser.reply',
-  'kodax.queueGet',
   'mcp.reload',
   'mcp.tools',
   'permission.answer',
@@ -249,9 +243,6 @@ function targetOwnerFor(entrypoint: InvokeChannelName): CoderActionTargetOwner {
   ) {
     return 'space-ui-only';
   }
-  if (entrypoint === 'settings.setCoderRuntimeMode') {
-    return 'space-host-provider';
-  }
   return 'space-host-provider';
 }
 
@@ -266,7 +257,6 @@ function capabilityFor(entrypoint: InvokeChannelName): string | undefined {
   if (entrypoint.startsWith('permission.')) return 'runtime.permissions';
   if (entrypoint === 'session.statistics' || entrypoint === 'session.executionFacts')
     return 'runtime.statistics';
-  if (entrypoint === 'kodax.queueGet') return 'runtime.inputQueue';
   if (entrypoint === 'provider.setDefault') return 'runtime.config.cas';
   if (
     entrypoint === 'settings.setRuntimeDefaults' ||

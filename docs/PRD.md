@@ -46,9 +46,9 @@ KodaX Space 是 KodaX 生态的**桌面客户端**——不是另一个 IDE，�
   - `v0.1.36`：活动 Session 输入准入、历史/live 对齐与恢复隔离维护发布
   - `v0.1.37`：KodaX 0.7.83、多 Session 恢复、安全退出恢复与发布文档同步
   - `v0.1.38`：KodaX 0.7.84、Agent progress/Stop 收敛、Session 重新激活恢复与全量发布文档同步
-  - `v0.1.64`、`v0.1.66-v0.1.68`：Partner Skill workspace、knowledge quality/curation、Presentation Project、Memory Agent
-  - `v0.1.72`：本地化、诊断、release channel/distribution trust 完成 0.1.x beta gate
-  - `v0.2.x`：Governed Browser、正式 Partner packs、Connector read snapshots、local automations、refreshable artifacts
+  - `v0.1.61-v0.1.73`：仅修 bug（2026-11-29）
+  - `v0.2.0`：Space 迁移到 SDK v2 Host + 连续会话 transcript（F152）
+  - `v0.2.2-v0.2.18`：v2 发布就绪、本地化、governed browser、Coder/Partner 共享能力、local automations、原生文档 Skill、记忆笔记、LLM Wiki 知识库、原生演示
 
 ---
 
@@ -109,27 +109,27 @@ KodaX Space **不取代** CLI/REPL。三者关系：
 
 ### 2.1 Claude Desktop 当前能力（2026 Q1 状态）
 
-| 能力                                               | Claude Desktop                                                   | Codex Desktop App            | KodaX Space 立场                                                                 |
-| -------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------- |
-| 面板组织                                           | 三 tab（Chat / Cowork / Code，Code 实际埋在 Chat icon hover 下） | 单壳多 agent                 | **双面板（Code / Partner）+ Quick Ask popover**；不做独立 Chat                   |
-| MCP server 本地宿主                                | ✅ 原生                                                          | ✅ 通过 plugin/skill         | ✅ 必须对齐                                                                      |
-| 桌面扩展（`.mcpb` 一键安装）                       | ✅                                                               | ❌ 不兼容                    | ✅ 必须兼容 `.mcpb` 标准                                                         |
-| Skills / Plugins 仓库                              | 内建                                                             | 90+ plugins                  | ✅ 复用 KodaX skills + `.mcpb`；F135 随包提供审定的 `frontend-slides` 等 builtin |
-| Connector（GitHub/Slack/Notion 等图形化接入）      | ✅                                                               | ✅ 90+                       | `v0.2.3` 先做授权清晰、可撤销的只读 snapshot foundation                          |
-| Quick Entry / 全局热键                             | ✅ macOS only                                                    | —                            | ✅ Quick Ask / floating surfaces 已发布，继续做 Runtime 对齐                     |
-| 集成终端（应用内 shell）                           | ✅                                                               | ✅ 多 tab                    | ✅ 已发布                                                                        |
-| 文件面板（diff / PDF / docx 预览）                 | ✅                                                               | ✅ 富预览                    | ✅ diff、artifact 与 Office/PDF 预览已发布                                       |
-| In-app browser plugin（agent 操控本地 dev server） | —                                                                | ✅                           | `v0.2.0` governed Electron browser；不用 MCP 代替 host policy                    |
-| Routines / Automations（定时 / 事件触发）          | ✅ 云                                                            | ✅ 复用 thread               | 不做云；`v0.2.6` 建立本地、可见、可审计 scheduler                                |
-| 远端 SSH session / devbox                          | ✅                                                               | ✅ alpha                     | 观察清单；没有版本承诺，先明确权限、所有权与恢复模型                             |
-| Automatic Review Agent（高风险动作经审阅子 agent） | —                                                                | ✅                           | `v0.1.64` 做 Evidence Review，不创建第二套 Advisor primitive                     |
-| 多 agent 并行可视化                                | 较新                                                             | ✅ 卖点                      | ✅ Subagent/Workflow/External Agent 投影已发布                                   |
-| Cloud Sandbox / VM 执行                            | —                                                                | ✅ Cloud Tasks               | ❌ 与 ChatGPT Agent 划清                                                         |
-| 模型选择                                           | Anthropic only                                                   | OpenAI only                  | **12+ provider + 自定义** ← 关键差异                                             |
-| 自托管                                             | ❌                                                               | ❌                           | ✅ ← 关键差异                                                                    |
-| 数据本地化                                         | 部分（经 Anthropic 服务器）                                      | 部分（云 task 上行）         | ✅ 默认 ← 关键差异                                                               |
-| 开源                                               | ❌                                                               | ❌（CLI 开源、Desktop 闭源） | ✅ KodaX 内核 Apache 2.0                                                         |
-| Linux                                              | ❌                                                               | ❌                           | ✅ AppImage + deb release path already ships; channel/signing trust remains F101 |
+| 能力                                               | Claude Desktop                                                   | Codex Desktop App            | KodaX Space 立场                                                                            |
+| -------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------- |
+| 面板组织                                           | 三 tab（Chat / Cowork / Code，Code 实际埋在 Chat icon hover 下） | 单壳多 agent                 | **双面板（Code / Partner）+ Quick Ask popover**；不做独立 Chat                              |
+| MCP server 本地宿主                                | ✅ 原生                                                          | ✅ 通过 plugin/skill         | ✅ 必须对齐                                                                                 |
+| 桌面扩展（`.mcpb` 一键安装）                       | ✅                                                               | ❌ 不兼容                    | ✅ 必须兼容 `.mcpb` 标准                                                                    |
+| Skills / Plugins 仓库                              | 内建                                                             | 90+ plugins                  | ✅ 复用 KodaX skills + `.mcpb`；F135 随包提供审定的 `frontend-slides` 等 builtin            |
+| Connector（GitHub/Slack/Notion 等图形化接入）      | ✅                                                               | ✅ 90+                       | 连接器已交付（PF002、PF004–PF006）；F153 让 Coder 也可使用                                  |
+| Quick Entry / 全局热键                             | ✅ macOS only                                                    | —                            | ✅ Quick Ask / floating surfaces 已发布，继续做 Runtime 对齐                                |
+| 集成终端（应用内 shell）                           | ✅                                                               | ✅ 多 tab                    | ✅ 已发布                                                                                   |
+| 文件面板（diff / PDF / docx 预览）                 | ✅                                                               | ✅ 富预览                    | ✅ diff、artifact 与 Office/PDF 预览已发布                                                  |
+| In-app browser plugin（agent 操控本地 dev server） | —                                                                | ✅                           | `v0.2.11` governed Electron browser（F050）；不用 MCP 代替 host policy                      |
+| Routines / Automations（定时 / 事件触发）          | ✅ 云                                                            | ✅ 复用 thread               | 不做云；`v0.2.14` 建立本地、可见、可审计 scheduler（F097）                                  |
+| 远端 SSH session / devbox                          | ✅                                                               | ✅ alpha                     | 观察清单；没有版本承诺，先明确权限、所有权与恢复模型                                        |
+| Automatic Review Agent（高风险动作经审阅子 agent） | —                                                                | ✅                           | 观察清单；F130 已关闭，不创建第二套 Advisor primitive                                       |
+| 多 agent 并行可视化                                | 较新                                                             | ✅ 卖点                      | ✅ Subagent/Workflow/External Agent 投影已发布                                              |
+| Cloud Sandbox / VM 执行                            | —                                                                | ✅ Cloud Tasks               | ❌ 与 ChatGPT Agent 划清                                                                    |
+| 模型选择                                           | Anthropic only                                                   | OpenAI only                  | **12+ provider + 自定义** ← 关键差异                                                        |
+| 自托管                                             | ❌                                                               | ❌                           | ✅ ← 关键差异                                                                               |
+| 数据本地化                                         | 部分（经 Anthropic 服务器）                                      | 部分（云 task 上行）         | ✅ 默认 ← 关键差异                                                                          |
+| 开源                                               | ❌                                                               | ❌（CLI 开源、Desktop 闭源） | ✅ KodaX 内核 Apache 2.0                                                                    |
+| Linux                                              | ❌                                                               | ❌                           | ✅ AppImage + deb release path already ships; channel/signing trust remains F094 (`v0.2.2`) |
 
 ### 2.2 与 Cursor / Windsurf / Cline 的差异
 
@@ -145,14 +145,14 @@ KodaX Space **不是 IDE 替代品**。它的设计哲学是：
 
 ### 2.3 Partner 全场景 / 全功能
 
-> **定位修订（2026-06-08）**：早期 PRD 把 Partner 限定为"Phase 1 不直接对标 Cowork 全场景、只做 preview"，并把它绑死在"等 KodaX 出独立 Partner 内核"上。复核 KodaX SDK 后确认该内核不存在且未排期。现按 [ADR-007](ADR/ADR-007-partner-surface-model.md) 重新定位：**Partner 是 Space 在同一 KodaX runtime 上组合出来的知识工作 surface（surface spec + skill packs + artifact 三件套），不等独立内核。** 本节先列全场景全功能（不预设哪些不做），分阶段见 §9 里程碑与 [ADR-007](ADR/ADR-007-partner-surface-model.md)。
+> **定位（2026-11-29，[ADR-012](ADR/ADR-012-partner-is-a-session-policy-preset.md)）**：Partner 与 Coder 使用同一引擎。Partner 是一组会话策略预设（agent profile 或专家、提示词、默认 Skill、工具与租约绑定、更保守的默认权限），外加面向非技术用户的简化界面。它在编码方面比 Coder 轻——界面不暴露编码复杂度，但不移除工具——在办公和拓展方面能力更多。连接器、专家、文档 Skill、记忆笔记、知识库、输出文件、资料与证据、浏览器都是通用能力，两个界面都能使用（F153、F154、F117、F137、F050、F129）。分阶段见 §9。
 
-Partner 与 Coder 共用同一引擎，差异只在四件事：
+Partner 与 Coder 共用同一引擎，默认侧重不同：
 
 |              | **Coder**                      | **Partner**                                       |
 | ------------ | ------------------------------ | ------------------------------------------------- |
 | 工作对象     | 代码库（git repo）             | 任意知识源（本地文档 + 网络 + Connector）         |
-| 主工具       | edit / bash / test / Repointel | read / synthesize / generate / 富格式 IO / 强 web |
+| 侧重工具     | edit / bash / test / Repointel | read / synthesize / generate / 富格式 IO / 强 web |
 | 证据标准     | diff / 测试 / verifier         | **引用与来源核验**（不杜撰、有出处）              |
 | 产出物       | 代码变更（落进 repo）          | **Artifact**（报告 / slides / 表格 / 文档）       |
 | Harness 目标 | correctness                    | **completeness + faithfulness**                   |
@@ -164,8 +164,9 @@ Partner 与 Coder 共用同一引擎，差异只在四件事：
 - 本地文件 / 文件夹作用域：任意目录（含非 git 的 Documents / Downloads），多目录混合
 - 富格式读取：PDF、docx、pptx、xlsx、csv、md、图片
 - 图像 / 扫描件理解：图表解读、UI 截图、OCR
-- Web 研究：联网搜索 + 网页抓取 + 引用留存；并向**浏览器引擎级 web 能力**演进（JS 渲染 / 导航 / 交互 / 截图 / 结构化抽取）——由 **Space 自有 in-process 有头浏览器工具**（Electron Chromium，经 `registerTool` 注册，不走 MCP、不劳内核）提供，服务 Coder + Partner 双 surface，见 [ADR-007](ADR/ADR-007-partner-surface-model.md)
-- Connector 知识源：邮件、Slack、Notion、Drive、GitHub Issues / PR（与 Connector 路线合流）
+- Web 研究：联网搜索 + 网页抓取 + 引用留存；并向**浏览器引擎级 web 能力**演进（JS 渲染 / 导航 / 交互 / 截图 / 结构化抽取）——由 **Space 自有有头浏览器工具**（Electron Chromium，经 v2 Host Tool 租约绑定，不走 MCP）提供，服务 Coder + Partner 双 surface，见 F050
+- Connector 知识源：邮件、Slack、飞书、腾讯文档、GitHub 等；一个连接器目录，Coder 也可使用（F153）
+- 知识库：LLM Wiki 形式的 markdown wiki，随时加入资料，跨项目或项目专用（F154）
 - 多源汇聚：把上述来源聚成一个带出处的"研究上下文"
 
 **2️⃣ 任务 / 能力层（Skill Packs）—— Partner 的"应用面"**
@@ -188,16 +189,15 @@ Partner 与 Coder 共用同一引擎，差异只在四件事：
 
 - Partner verification profile：以 completeness + faithfulness 为验收目标，已通过 KodaX Agent Profile/Verifier contract 接入；不再等待独立 H1-Partner 内核
 - 来源核验：deep-research 那套"对抗验证 + 引用"内化进 harness
-- 工具白名单：`non-bash-subset`，默认不开 bash；受控放开转换工具
+- 工具：与 Coder 相同，不按界面删减；Partner 默认权限模式更保守
 - Oversight：文档写盘 / web 外呼 / Connector 访问各自的权限确认（复用 Space 现有 permission UX）
 
 **5️⃣ 交互 / UI 层（outcome-first doc workspace）**
 
-- 当前已发布的 `Sources（左）| 对话 + 任务进度（中）| Artifact 预览（右）` 是 F130 之前的兼容基线；`v0.1.64` 默认布局不再保留嵌套 Partner 左栏
-- 新任务可选 `分析报告 / 表格与数据 / PPT 演示 / 文档写作 / 文件整理` 结果入口，也可直接自然语言输入；入口不新增工作模式、Skill 选择器或权限状态
-- 资料通过 `Add material` 按需进入统一上下文抽屉；中间保持对话、澄清与简短回执；右栏固定为 `成果 / 过程 / 文件`
+- 当前布局：对话居中，上下文栏与统一详情工作区（PF003）展示资料、协作、产物和交付；专家与场景模板（PF001、PF012）作为入口
+- 界面隐藏编码复杂度（终端、diff、工具细节默认收起），不新增工作模式或权限状态
 - 隐式入口（极简且智能）：拖一个 PDF/docx 进来、或在非 git 目录开 session → 自动判定为知识工作并切到 doc-workspace，tab 只作锚点不作唯一入口
-- 多步进度（"读 3 个源 → 抽表 → 生成报告"）进入右栏 `过程`，不得由 assistant 文本臆造，也不长期占用中间对话空间
+- 多步进度（"读 3 个源 → 抽表 → 生成报告"）来自运行事实，不得由 assistant 文本臆造
 
 **6️⃣ 复用层（不重造）**
 
@@ -405,11 +405,12 @@ Repointel 的核心调用契约（`status / warm / preturn / context-pack / impa
 - 桌面通知（长任务完成、需要审批时）
 - 内置终端多 tab（对标 Codex Desktop）
 - 文件富预览：PDF / docx / xlsx / pptx 只读渲染（对标 Codex Desktop）
-- Connector foundation：先交付 catalog、授权状态、可撤销的只读 snapshot、provenance 与 Partner KB ingestion；写动作另行建项和威胁建模
-- **Partner surface（当前已发布，继续扩展）** —— 见 [ADR-007](ADR/ADR-007-partner-surface-model.md)：
-  - _Surface spec + 当前兼容布局_（已交付）：Surface 抽象、F130 前三栏基线、受限工具策略、非 git 作用域与隐式入口
-  - _Outcome-first workspace_（`v0.1.64`）：五个可选结果入口、按需项目资料、对话居中、`成果 / 过程 / 文件` 右栏；不改变 Coder、Auto LLM 或权限/自治契约
-  - _Skill packs + Artifact 层_（`v0.2.0` 扩展）：在已发布 artifact/Office writers 上增加 governed browser、document pack 与 research/citation pack
+- 共享能力（F153，`v0.2.12`）：连接器目录、专家、输出文件与交付、资料与证据对 Coder 与 Partner 通用；连接器写动作另行建项和威胁建模
+- LLM Wiki 知识库（F154，`v0.2.6`，设计中）：markdown wiki，随时加入资料，ingest/query/lint，无向量检索
+- 记忆笔记（F117，`v0.2.16`）：两个界面共用，运行提出、用户审阅、自动召回
+- **Partner（当前已发布，继续扩展）** —— 见 [ADR-012](ADR/ADR-012-partner-is-a-session-policy-preset.md)：
+  - _会话策略预设与工作区_（已交付）：专家库、场景模板、统一详情工作区（PF001、PF003、PF012），非 git 作用域与隐式入口；F152 第 5 批把 Partner 执行改为 `session.policy.update` 预设
+  - _Browser + Artifact 层_（`v0.2.11` 起）：governed browser 与可引用网页证据（F050），可刷新产物（F110，`v0.2.14`）。文档与研究能力由 Partner 专家库与 Skill 承担（2026-11-29 起 F051/F052 移出）
   - _Partner verification contract_（已交付）：Agent Profile、工具可见性、source-faithfulness/citation-completeness 规则；后续只按真实 eval 缺口增强，不再保留 SDK R1/R2 Blocked 占位
   - 全场景全功能见 [§2.3](#23-partner-全场景--全功能)
 
@@ -499,9 +500,9 @@ File panel 内点击 git diff
   → 提示：这是 preview；适合非编码、文档/分析类任务
   → 选择工作区目录（默认排除 .git）
   → 内置 skill：summarize-folder / draft-rfc / extract-table-from-pdf
-  → 任务进入 Partner Agent Profile（区别于 Coder profile）：
-       - 工具集子集：read / grep / glob / pdf-extract / docx-write
-       - 不暴露 bash（除非用户显式打开）
+  → 任务使用 Partner 会话策略预设（专家 profile、默认 Skill、更保守的默认权限）：
+       - 工具与 Coder 相同，由权限模式门控
+       - 界面默认收起终端与工具细节
 ```
 
 ---
@@ -589,29 +590,30 @@ File panel 内点击 git diff
 | `v0.1.44`         | F145 跨平台原生提醒、后台完整退出、Task Dock/Repointel/历史页头对齐、外部任务恢复态与 KodaX 0.7.93                                                       |
 | `v0.1.45`         | FEATURE_032 v2 流内提问卡、KodaX 0.7.95（conversationHistory:2/runtimeExitSettlement:2/sandboxRuntime:5）、准入 Run 重连恢复与幂等发送单一气泡           |
 | `v0.1.46-v0.1.60` | 维护与稳定化预留；`v0.1.45` 之后无 feature 分配                                                                                                          |
-| `v0.1.61`         | F137 中文优先 DOCX/PDF/XLSX/PPTX builtin 与 F139 语义 UI 精修                                                                                            |
-| `v0.1.64`         | Partner composer-first Skill workspace                                                                                                                   |
-| `v0.1.66`         | Partner hybrid retrieval/evidence ranking 与 curated knowledge lifecycle                                                                                 |
-| `v0.1.67`         | F129 Partner Presentation Project：复用 F137 PPTX format service，增加模板优先 Studio、真实预览和目标 Office 引擎验证                                    |
-| `v0.1.68`         | Memory Agent Desktop Host；硬门槛为已发布、兼容的 KX-F260 contract                                                                                       |
-| `v0.1.70`         | Partner knowledge freshness、conflict 与 access integrity                                                                                                |
-| `v0.1.71`         | Partner knowledge integrity 稳定化预留                                                                                                                   |
-| `v0.1.72`         | Localization、beta/release diagnostics、distribution trust 与 Partner knowledge quality                                                                  |
-| `v0.1.73`         | 0.1.x patch/RC reserve                                                                                                                                   |
+| `v0.1.61-v0.1.73` | 仅修 bug（2026-11-29）；原 feature lane 移到 `v0.2.x`，见 §9.3                                                                                           |
 
-KX-F260/F266 未按时发布时，Space 调换 feature lane，不绕过 capability gate。
+2026-11-29 复核：F130 已由 PF001/PF003/PF012 交付并关闭；F125/F127/F128 删除；F126 并入 F154；F101 并入 F094。
 
 ### 9.3 0.2.x Desktop-native expansion
 
-| Version lane    | Outcome                                                                    |
-| --------------- | -------------------------------------------------------------------------- |
-| `v0.2.0`        | Governed Browser Runtime + Partner Document/Research packs                 |
-| `v0.2.1-v0.2.2` | Connected Partner patch reserve                                            |
-| `v0.2.3`        | Connector catalog/auth/read snapshots/provenance/revocation；不含写操作    |
-| `v0.2.4-v0.2.5` | Connector patch reserve                                                    |
-| `v0.2.6`        | Runtime-backed local automations + refreshable/versioned Partner artifacts |
+| Version lane     | Outcome                                                                  |
+| ---------------- | ------------------------------------------------------------------------ |
+| `v0.2.0`         | Space on the SDK v2 Host + continuous session transcript (F152)          |
+| `v0.2.1`         | v2 stabilization                                                         |
+| `v0.2.2`         | v2 release readiness, channels and signing policy (F094, absorbs F101)   |
+| `v0.2.3-v0.2.4`  | v2 stabilization reserve                                                 |
+| `v0.2.5`         | Localization completion (F076)                                           |
+| `v0.2.6`         | LLM Wiki knowledge base, design-first (F154)                             |
+| `v0.2.7-v0.2.10` | v2 stabilization reserve                                                 |
+| `v0.2.11`        | Governed browser and web evidence capture (F050)                         |
+| `v0.2.12`        | Shared capabilities for Coder and Partner (F153)                         |
+| `v0.2.13`        | Patch reserve                                                            |
+| `v0.2.14`        | Local automations + refreshable/versioned Partner artifacts (F097, F110) |
+| `v0.2.15`        | Native DOCX/PDF/XLSX/PPTX Skills for Coder and Partner (F137)            |
+| `v0.2.16`        | Memory notes for Coder and Partner (F117) + semantic motion (F139)       |
+| `v0.2.18`        | Verified native presentations for Coder and Partner (F129)               |
 
-Remote runner、Notebook、knowledge graph、desktop screen automation、`zh-Hant`、local workspace isolation 和 Connector 写操作均有价值，但在满足 [FEATURES_ARCHIVED.md](FEATURES_ARCHIVED.md#watchlist-and-reopen-gates) 的 reopen gate 前不是版本承诺。
+Remote runner、Notebook、knowledge graph、向量检索、desktop screen automation、`zh-Hant`、local workspace isolation 和 Connector 写操作均有价值，但在满足 [FEATURES_ARCHIVED.md](FEATURES_ARCHIVED.md#watchlist-and-reopen-gates) 的 reopen gate 前不是版本承诺。
 
 ### 9.4 post-v0.5.x security hardening
 
@@ -690,18 +692,18 @@ Worker/独立子进程、私有 staging、超时取消、禁宏/链接更新和�
 
 ## 13. 开放问题（需要早期决策）
 
-| #       | 问题                                                       | 决策                                                                                         |
-| ------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| ~~Q1~~  | ~~Electron vs Tauri？~~                                    | **Electron**，见 [ADR-001](ADR/ADR-001-shell-electron.md)                                    |
-| Q2      | 是否在 Space 内置 Node runtime？                           | 是，与 KodaX bundle 同源                                                                     |
-| Q3      | Linux 当前状态？                                           | AppImage/deb 与 release staging 已存在；签名、channel policy 和持续平台 smoke 由 F101 完成。 |
-| ~~Q4~~  | ~~Chat 面板是否复用 Coder session 后端？~~                 | **作废**：用 Quick Ask popover 替代独立 Chat 面板，见 [ADR-004](ADR/ADR-004-panel-model.md)  |
-| Q5      | 是否提供官方"Anthropic 兼容" connectors（GitHub、Slack）？ | 是，M2，作为可选                                                                             |
-| Q6      | 名称 "Partner" 是否最终化？                                | 暂定；M2 前与法务/品牌确认                                                                   |
-| Q7      | 与 Claude Desktop 的 `.mcpb` 是否做到 100% 二进制兼容？    | 是；不兼容时降级为半自动安装                                                                 |
-| Q8      | Session 持久化路径是否复用 `~/.kodax/sessions/`？          | 是；Space 不引入新目录                                                                       |
-| ~~Q9~~  | ~~KodaX 集成是 in-process 还是 ACP？~~                     | **in-process**，见 [ADR-003](ADR/ADR-003-kodax-integration-in-process.md)                    |
-| ~~Q10~~ | ~~是否引入 Rust？~~                                        | **按需 NAPI-RS 热路径**，见 [ADR-002](ADR/ADR-002-rust-integration-napi.md)                  |
+| #       | 问题                                                       | 决策                                                                                                    |
+| ------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
+| ~~Q1~~  | ~~Electron vs Tauri？~~                                    | **Electron**，见 [ADR-001](ADR/ADR-001-shell-electron.md)                                               |
+| Q2      | 是否在 Space 内置 Node runtime？                           | 是，与 KodaX bundle 同源                                                                                |
+| Q3      | Linux 当前状态？                                           | AppImage/deb 与 release staging 已存在；签名、channel policy 和持续平台 smoke 由 F094（`v0.2.2`）完成。 |
+| ~~Q4~~  | ~~Chat 面板是否复用 Coder session 后端？~~                 | **作废**：用 Quick Ask popover 替代独立 Chat 面板，见 [ADR-004](ADR/ADR-004-panel-model.md)             |
+| Q5      | 是否提供官方"Anthropic 兼容" connectors（GitHub、Slack）？ | 是，M2，作为可选                                                                                        |
+| Q6      | 名称 "Partner" 是否最终化？                                | 暂定；M2 前与法务/品牌确认                                                                              |
+| Q7      | 与 Claude Desktop 的 `.mcpb` 是否做到 100% 二进制兼容？    | 是；不兼容时降级为半自动安装                                                                            |
+| Q8      | Session 持久化路径是否复用 `~/.kodax/sessions/`？          | 是；Space 不引入新目录                                                                                  |
+| ~~Q9~~  | ~~KodaX 集成是 in-process 还是 ACP？~~                     | **in-process**，见 [ADR-003](ADR/ADR-003-kodax-integration-in-process.md)                               |
+| ~~Q10~~ | ~~是否引入 Rust？~~                                        | **按需 NAPI-RS 热路径**，见 [ADR-002](ADR/ADR-002-rust-integration-napi.md)                             |
 
 ---
 

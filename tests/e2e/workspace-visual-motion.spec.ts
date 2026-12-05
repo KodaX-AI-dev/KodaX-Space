@@ -1,8 +1,8 @@
 import { expect, test, type Page } from '@playwright/test';
-import { mkdir } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 import {
   createLocalSdkProvider,
   currentSdkSession,
@@ -11,8 +11,29 @@ import {
   waitSdkIdle,
 } from './sdk-provider-fixture.js';
 
-// Actual Electron UI with deterministic display content. Real parallel SDK execution
-// remains covered by integrated-workspace.spec.ts; these events are visual fixtures.
+// Actual Electron UI; conversation content comes from real Runs against a local contract model.
+// Real parallel SDK execution remains covered by integrated-workspace.spec.ts.
+const ATLAS_PROMPT = '梳理首页的交互与内容层级';
+const SPACE_PROMPT = '检查工作区的交互细节';
+const MENU_PROMPT = 'Check menu placement';
+const SPACE_REPLY = [
+  '### 让工作保持连贯',
+  '已检查工作区的主要入口。项目与会话状态都保留在左侧，切换设置时仍可继续后台任务。',
+  [
+    '- **阅读层级**：将主要操作与辅助信息区分开。',
+    '- **交互反馈**：聚焦、展开与选择都有明确反馈。',
+    '- **视觉材质**：玻璃集中在输入区和固定界面，正文保持清晰。',
+  ].join('\n'),
+].join('\n\n');
+const ATLAS_REPLY = '首页的交互与内容层级已梳理。';
+
+/** One plain reply, and one README read followed by a structured Chinese summary. */
+const visualPlans = {
+  [ATLAS_PROMPT]: [{ text: ATLAS_REPLY }],
+  [SPACE_PROMPT]: [{ name: 'read', input: { path: 'README.md' } }, { text: SPACE_REPLY }],
+  [MENU_PROMPT]: [{ text: 'Menu placement checked.' }],
+};
+
 test('Chinese workspace, menus and settings form a coherent visual journey', async () => {
   test.setTimeout(90_000);
   const evidence = process.env.SPACE_VISUAL_AUDIT_DIR;
@@ -22,6 +43,7 @@ test('Chinese workspace, menus and settings form a coherent visual journey', asy
     onPageError: (error) => errors.push(error.message),
     ...(evidence ? { recordVideo: { dir: evidence, size: { width: 1440, height: 960 } } } : {}),
   });
+  const provider = await useContractProvider(space, visualPlans);
   const { page } = space;
   try {
     await page.setViewportSize({ width: 1440, height: 960 });
@@ -43,6 +65,7 @@ test('Chinese workspace, menus and settings form a coherent visual journey', asy
     await page.waitForTimeout(850);
     expect(errors).toEqual([]);
   } finally {
+    await provider.close();
     await space.close();
     if (evidence) await page.video()?.saveAs(path.join(evidence, 'journey.webm'));
   }
@@ -102,12 +125,19 @@ test('Full quality stays quiet during real parallel SDK output and restores the 
 });
 test('animated context menus retain their final size inside the viewport', async () => {
   const space = await launchSpace(`visual-menu-edge-${Date.now()}`);
+  const provider = await useContractProvider(space, visualPlans);
   const { page } = space;
   try {
+    const project = path.join(space.testDataDir, 'Menu Edge');
+    await mkdir(project);
+    await space.seedProject(project);
     await page.setViewportSize({ width: 1000, height: 400 });
     const composer = page.getByTestId('composer-input');
-    await composer.fill('Check menu placement');
+    await composer.fill(MENU_PROMPT);
     await composer.press('Enter');
+    await expect(page.getByText('Menu placement checked.', { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
     const row = page.getByTestId('sidebar-session-row').first();
     await expect(row).toBeVisible();
     await row.click({ button: 'right' });
@@ -126,6 +156,7 @@ test('animated context menus retain their final size inside the viewport', async
     await page.keyboard.press('Escape');
     await expect(menu).toHaveCount(0);
   } finally {
+    await provider.close();
     await space.close();
   }
 });
@@ -137,54 +168,25 @@ async function captureVisualStep(page: Page, name: string): Promise<void> {
   });
 }
 
-function visualEvents(sessionId: string): SessionEvent[] {
-  return [
-    {
-      kind: 'text_delta',
-      sessionId,
-      text: '### 让工作保持连贯\n\n已检查工作区的主要入口。项目与会话状态都保留在左侧，切换设置时仍可继续后台任务。\n\n- **阅读层级**：将主要操作与辅助信息区分开。\n- **交互反馈**：聚焦、展开与选择都有明确反馈。\n- **视觉材质**：玻璃集中在输入区和固定界面，正文保持清晰。',
-    },
-    {
-      kind: 'tool_start',
-      sessionId,
-      toolId: 'visual-read',
-      toolName: 'read',
-      input: { path: 'README.md' },
-    },
-    {
-      kind: 'tool_result',
-      sessionId,
-      toolId: 'visual-read',
-      toolName: 'read',
-      content: '# KodaX Space\n\nA workspace for ideas, agents and projects.',
-    },
-    { kind: 'session_complete', sessionId },
-  ];
-}
-
 async function seedVisualConversation(space: SpaceInstance): Promise<void> {
   const { page } = space;
-  for (const name of ['Atlas Web', 'KodaX Space']) {
+  for (const [name, prompt, reply] of [
+    ['Atlas Web', ATLAS_PROMPT, ATLAS_REPLY],
+    ['KodaX Space', SPACE_PROMPT, '让工作保持连贯'],
+  ]) {
     const project = path.join(space.testDataDir, name);
     await mkdir(project);
+    await writeFile(
+      path.join(project, 'README.md'),
+      '# KodaX Space\n\nA workspace for ideas, agents and projects.\n',
+    );
     await space.seedProject(project);
     const input = page.getByTestId('composer-input');
     await expect(input).toBeEnabled();
-    await input.fill(name === 'Atlas Web' ? '梳理首页的交互与内容层级' : '检查工作区的交互细节');
+    await input.fill(prompt);
     await input.press('Enter');
-    await expect(page.getByTestId('user-message-bubble').first()).toBeVisible();
+    await expect(page.getByText(reply)).toBeVisible({ timeout: 30_000 });
   }
-  const sessionId = await page.evaluate(async () => {
-    const result = await window.kodaxSpace.invoke('session.list', { surface: 'code' });
-    return result.ok ? result.data.sessions[0]?.sessionId : undefined;
-  });
-  expect(sessionId).toBeTruthy();
-  if (!sessionId) throw new Error('Visual fixture session missing');
-  const events = visualEvents(sessionId);
-  await space.app.evaluate(({ BrowserWindow }, payloads) => {
-    for (const payload of payloads)
-      BrowserWindow.getAllWindows()[0].webContents.send('session.event', payload);
-  }, events);
 }
 
 async function selectChineseFullAppearance(page: Page): Promise<void> {

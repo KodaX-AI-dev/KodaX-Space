@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
 import { messages, type MessageKey } from '../i18n/messages.js';
-import { activityStatusKind, activityStatusText, runTokenTotals } from './activityStatus.js';
+import { activityStatusKind, activityStatusText } from './activityStatus.js';
 
 const zh = (key: MessageKey, vars?: Record<string, string | number>): string =>
   Object.entries(vars ?? {}).reduce<string>(
@@ -18,7 +17,6 @@ test('every Runtime phase status reads in the UI language', () => {
     'Waiting for agents…',
     'Recovering…',
     'Stopping and repairing run state…',
-    'Finalizing…',
     'Waiting for Space…',
     'Working…',
     'Stopping…',
@@ -62,42 +60,7 @@ test('statuses split into work the live group already shows, run phases and task
     'Waiting for 2 agents…',
     'Compacting context…',
     'Stopping…',
-    'Verifying…',
   ])
     assert.equal(activityStatusKind(status), 'phase', status);
   assert.equal(activityStatusKind('调研三个上游仓库源码…'), 'task');
-});
-
-test('run tokens add up every root step of the active Run, input with cache, output alone', () => {
-  const end = (
-    runId: string,
-    usage: Record<string, number> | undefined,
-    extra: Record<string, unknown> = {},
-  ): SessionEvent =>
-    ({
-      kind: 'iteration_end',
-      sessionId: 's',
-      iter: 1,
-      maxIter: 0,
-      tokenCount: 999,
-      ...(usage ? { usage } : {}),
-      runtimeEvent: { runtimeId: 'rt', runId, seq: 1, journalEpoch: 'e' },
-      ...extra,
-    }) as SessionEvent;
-  const events: SessionEvent[] = [
-    { kind: 'session_start', sessionId: 's', provider: 'p' } as SessionEvent,
-    end('old', { inputTokens: 50_000, outputTokens: 9_000 }),
-    { kind: 'session_start', sessionId: 's', provider: 'p' } as SessionEvent,
-    end('run', {
-      inputTokens: 1_000,
-      cacheReadInputTokens: 9_000,
-      cacheWriteInputTokens: 500,
-      outputTokens: 300,
-    }),
-    end('run', { inputTokens: 200, outputTokens: 100 }, { contextKind: 'child' }),
-    end('run', undefined),
-    end('run', { inputTokens: 2_000, outputTokens: 700 }),
-  ];
-  assert.deepEqual(runTokenTotals(events, 'run'), { up: 12_500, down: 1_000 });
-  assert.equal(runTokenTotals(events, 'missing'), undefined);
 });

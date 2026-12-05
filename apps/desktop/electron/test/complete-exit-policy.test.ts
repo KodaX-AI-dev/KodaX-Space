@@ -12,8 +12,6 @@ import {
   resolveBlockedCompleteExitAction,
   resolveFailedCompleteExitAction,
   shouldRetryDaemonStopAfterFailedCompleteExit,
-  shouldCancelSessionWideOnForcedExit,
-  shouldCountLocalSessionExitBlocker,
   shouldRecoverRuntimeAfterShutdownTimeout,
   shouldKeepLastWindowVisibleForCompleteExit,
   shouldRequestCompleteExitOnBeforeQuit,
@@ -163,46 +161,6 @@ test('forced shutdown timeouts never schedule Runtime recovery', () => {
   );
 });
 
-test('forced exit never applies a Session-wide Stop to daemon-backed Coder work', () => {
-  assert.equal(
-    shouldCancelSessionWideOnForcedExit({ surface: 'code', runtimeSelected: true }),
-    false,
-  );
-  assert.equal(
-    shouldCancelSessionWideOnForcedExit({ surface: 'code', runtimeSelected: false }),
-    true,
-  );
-  assert.equal(
-    shouldCancelSessionWideOnForcedExit({ surface: 'partner', runtimeSelected: true }),
-    false,
-  );
-});
-
-test('authoritative daemon idle ignores only stale local daemon Coder activity', () => {
-  assert.equal(
-    shouldCountLocalSessionExitBlocker({
-      surface: 'code',
-      runtimeSelected: true,
-      runtimeAuthorityReady: true,
-    }),
-    false,
-  );
-  assert.equal(
-    shouldCountLocalSessionExitBlocker({
-      surface: 'partner',
-      runtimeSelected: true,
-      runtimeAuthorityReady: true,
-    }),
-    false,
-  );
-  for (const input of [
-    { surface: 'code' as const, runtimeSelected: false, runtimeAuthorityReady: true },
-    { surface: 'code' as const, runtimeSelected: true, runtimeAuthorityReady: false },
-  ]) {
-    assert.equal(shouldCountLocalSessionExitBlocker(input), true);
-  }
-});
-
 test('complete exit reports every Space-owned executable-work blocker', () => {
   assert.deepEqual(
     collectSpaceExitWorkBlockers({
@@ -210,7 +168,6 @@ test('complete exit reports every Space-owned executable-work blocker', () => {
       runningWorkflows: 1,
       pendingPermissions: 1,
       pendingUserInputs: 1,
-      queuedPrompts: 3,
       activeExternalTasks: 1,
     }),
     [
@@ -218,7 +175,6 @@ test('complete exit reports every Space-owned executable-work blocker', () => {
       'space_workflows:1',
       'space_permissions:1',
       'space_user_inputs:1',
-      'space_queued_prompts:3',
       'space_external_tasks:1',
     ],
   );
@@ -228,7 +184,6 @@ test('complete exit reports every Space-owned executable-work blocker', () => {
       runningWorkflows: 0,
       pendingPermissions: 0,
       pendingUserInputs: 0,
-      queuedPrompts: 0,
       activeExternalTasks: 0,
     }),
     [],

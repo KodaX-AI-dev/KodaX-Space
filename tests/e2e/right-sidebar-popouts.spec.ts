@@ -5,15 +5,87 @@ import { promises as fs } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
+import { useContractProvider } from './sdk-contract-fixture.js';
+import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
+
+type ContractPlans = NonNullable<Parameters<typeof useContractProvider>[1]>;
 
 const execFileAsync = promisify(execFile);
 
 test.setTimeout(90_000);
 
-interface SessionListEnvelope {
-  ok: boolean;
-  data?: { sessions?: Array<{ sessionId: string; projectRoot?: string }> };
+const PLAN_PROMPT = 'seed expandable right sidebar plan';
+const POPOUT_PROMPT = 'seed right sidebar popout e2e session';
+const POPOUT_PLAN_PROMPT = 'plan the right sidebar popout checks';
+const WORKFLOW_FILE = 'right-sidebar';
+
+/** Seven plan steps, the first already in progress. */
+const planPlans: ContractPlans = {
+  [PLAN_PROMPT]: [
+    ...Array.from({ length: 7 }, (_, index) => ({
+      name: 'todo_create',
+      input: {
+        subject: `Plan step ${index + 1}`,
+        ...(index === 0 ? { status: 'in_progress' } : {}),
+      },
+    })),
+    { text: 'Plan seeded.' },
+  ],
+};
+
+/** After the Workflow, a plan and then a reply held so the Run stays live while panels toggle. */
+const popoutPlans: ContractPlans = {
+  [POPOUT_PROMPT]: [{ text: 'Popout session seeded.' }],
+  [POPOUT_PLAN_PROMPT]: [
+    {
+      name: 'todo_create',
+      input: { subject: 'Inspect plan popout button', status: 'in_progress' },
+    },
+    { name: 'todo_create', input: { subject: 'Close from right sidebar section button' } },
+    { text: 'Popout plan settled.', delayMs: 60_000 },
+  ],
+};
+
+/** A saved project Workflow with one checker Agent, started from the Workflow launcher. */
+async function writeSavedWorkflow(projectDir: string): Promise<void> {
+  const dir = path.join(projectDir, '.kodax', 'workflows');
+  await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(
+    path.join(dir, `${WORKFLOW_FILE}.workflow.json`),
+    JSON.stringify({
+      manifest: {
+        name: 'Right Sidebar Workflow',
+        description: 'Inspect the right sidebar.',
+        phases: ['Inspect right sidebar'],
+        readOnly: true,
+        maxAgents: 1,
+        maxConcurrency: 1,
+        patterns: ['fan-out-and-synthesize'],
+      },
+      source: [
+        'async function run(wf, args) {',
+        "  return wf.phase('Inspect right sidebar', () =>",
+        "    wf.runAgent({ name: 'Sidebar checker', prompt: 'Check the right sidebar.', readOnly: true }),",
+        '  );',
+        '}',
+      ].join('\n'),
+    }),
+  );
+}
+
+async function startSavedWorkflow(page: Page, name: string): Promise<void> {
+  await page.getByRole('button', { name: 'Activity views', exact: true }).click();
+  await page.getByRole('button', { name: 'Workflow', exact: true }).click();
+  const panel = page.getByTestId('workflow-management-panel');
+  await panel.getByRole('button', { name: 'Start workflow', exact: true }).click();
+  await panel.getByRole('button', { name: `Start ${name}`, exact: true }).click();
+  await expect(page.getByText(/Workflow started:/).first()).toBeVisible({ timeout: 10_000 });
+  await page
+    .locator('[data-popout-kind]')
+    .filter({ has: panel })
+    .getByLabel('Close popout')
+    .click();
+  await expect(panel).toBeHidden({ timeout: 5_000 });
 }
 
 async function createGitProject(testId: string): Promise<string> {
@@ -26,9 +98,16 @@ async function createGitProject(testId: string): Promise<string> {
 
 async function launchSeededSpace(
   testId: string,
-): Promise<{ space: SpaceInstance; projectDir: string }> {
+  plans: ContractPlans,
+): Promise<{
+  space: SpaceInstance;
+  projectDir: string;
+  provider: Awaited<ReturnType<typeof useContractProvider>>;
+}> {
   const projectDir = await createGitProject(testId);
   const space = await launchSpace(testId);
+  // The seeded draft Session keeps the provider that is default when it is created.
+  const provider = await useContractProvider(space, plans);
   await space.seedProject(projectDir);
   await space.page.evaluate(() => {
     localStorage.setItem('kodax-space.smartPopoutEnabled', '0');
@@ -36,154 +115,16 @@ async function launchSeededSpace(
   });
   await space.page.reload();
   await space.page.waitForLoadState('domcontentloaded');
-  return { space, projectDir };
+  return { space, projectDir, provider };
 }
 
-async function createSession(space: SpaceInstance, prompt: string): Promise<string> {
+async function sendPrompt(space: SpaceInstance, prompt: string): Promise<void> {
   const textarea = space.page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
   await expect(space.page.getByTestId('conversation-stream').getByText(prompt).first()).toBeVisible(
     { timeout: 10_000 },
-  );
-
-  const readSessionId = () =>
-    space.page.evaluate(async () => {
-      const bridge = (
-        window as unknown as {
-          kodaxSpace: {
-            invoke: (name: string, input: unknown) => Promise<SessionListEnvelope>;
-          };
-        }
-      ).kodaxSpace;
-      const result = await bridge.invoke('session.list', { surface: 'code' });
-      if (!result.ok) return null;
-      return result.data?.sessions?.[0]?.sessionId ?? null;
-    });
-
-  await expect.poll(readSessionId, { timeout: 20_000 }).not.toBeNull();
-  const sessionId = await readSessionId();
-  if (!sessionId) throw new Error('Session was not created');
-  return sessionId;
-}
-
-async function emitSessionEvent(space: SpaceInstance, event: SessionEvent): Promise<void> {
-  await space.app.evaluate(({ BrowserWindow }, payload) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    if (!win) throw new Error('No BrowserWindow available');
-    win.webContents.send('session.event', payload);
-  }, event);
-}
-
-async function emitWorkflowStarted(space: SpaceInstance, sessionId: string): Promise<void> {
-  await space.app.evaluate(
-    ({ BrowserWindow }, payload) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) throw new Error('No BrowserWindow available');
-      win.webContents.send('workflow.event', payload);
-    },
-    {
-      type: 'workflow_started',
-      sessionId,
-      surface: 'code',
-      message: 'workflow e2e started',
-      snapshot: {
-        runId: 'right-sidebar-popout-workflow',
-        workflowName: 'generated',
-        displayName: 'Right Sidebar Workflow',
-        status: 'running',
-        startedAt: '2026-06-26T00:00:00.000Z',
-        updatedAt: '2026-06-26T00:00:00.000Z',
-        patterns: ['fan-out-and-synthesize'],
-        activePhaseIndex: 0,
-        phaseCount: 2,
-        latestMessage: 'workflow e2e started',
-        items: [
-          { id: 'phase-1', title: 'Inspect right sidebar', kind: 'phase', status: 'running' },
-          {
-            id: 'agent-1',
-            title: 'Sidebar checker',
-            kind: 'agent',
-            phaseId: 'phase-1',
-            status: 'running',
-          },
-        ],
-        counts: { pending: 0, running: 2, completed: 0, failed: 0, cancelled: 0, skipped: 0 },
-        progress: {
-          spawnedAgents: 1,
-          finishedAgents: 0,
-          activeAgents: 1,
-          failedAgents: 0,
-          stoppedAgents: 0,
-          plannedItems: 2,
-        },
-      },
-    },
-  );
-}
-
-async function seedRightSidebarSignals(space: SpaceInstance, sessionId: string): Promise<void> {
-  await emitSessionEvent(space, {
-    kind: 'todo_update',
-    sessionId,
-    items: [
-      { id: 'todo-1', content: 'Inspect plan popout button', status: 'in_progress' },
-      { id: 'todo-2', content: 'Close from right sidebar section button', status: 'pending' },
-    ],
-  });
-  await emitSessionEvent(space, {
-    kind: 'managed_task_status',
-    sessionId,
-    status: {
-      agentMode: 'ama',
-      harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
-      activeWorkerId: 'worker-1',
-      activeWorkerTitle: 'Sidebar worker',
-      childFanoutClass: 'fan-out',
-      childFanoutCount: 1,
-      currentRound: 1,
-      maxRounds: 2,
-      phase: 'checking',
-      globalWorkBudget: 5,
-      budgetUsage: 1,
-      events: [
-        {
-          key: 'worker-1-progress',
-          kind: 'progress',
-          phase: 'checking',
-          workerId: 'worker-1',
-          workerTitle: 'Sidebar worker',
-          summary: 'Checking right sidebar full panel toggle',
-        },
-      ],
-    },
-  });
-}
-
-async function startStreamingNoise(
-  space: SpaceInstance,
-  sessionId: string,
-  durationMs = 1200,
-): Promise<void> {
-  await space.app.evaluate(
-    ({ BrowserWindow }, input) => {
-      const win = BrowserWindow.getAllWindows()[0];
-      if (!win) throw new Error('No BrowserWindow available');
-      let count = 0;
-      const timer = setInterval(() => {
-        win.webContents.send('session.event', {
-          kind: 'text_delta',
-          sessionId: input.sessionId,
-          text: `stream-${count++} `,
-        });
-      }, 8);
-      setTimeout(() => {
-        clearInterval(timer);
-        win.webContents.send('session.event', { kind: 'stream_end', sessionId: input.sessionId });
-      }, input.durationMs);
-    },
-    { sessionId, durationMs },
   );
 }
 
@@ -248,19 +189,11 @@ test('Changes expands a fully untracked directory into reviewable file rows', as
 
 test('right sidebar reveals every plan step from the more-items row', async () => {
   const testId = `right-sidebar-plan-more-${Date.now()}`;
-  const { space, projectDir } = await launchSeededSpace(testId);
+  const { space, projectDir, provider } = await launchSeededSpace(testId, planPlans);
   try {
     const page = space.page;
-    const sessionId = await createSession(space, 'seed expandable right sidebar plan');
-    await emitSessionEvent(space, {
-      kind: 'todo_update',
-      sessionId,
-      items: Array.from({ length: 7 }, (_, index) => ({
-        id: `todo-${index + 1}`,
-        content: `Plan step ${index + 1}`,
-        status: index === 0 ? ('in_progress' as const) : ('pending' as const),
-      })),
-    });
+    await sendPrompt(space, PLAN_PROMPT);
+    await expect(page.getByText('Plan seeded.', { exact: true })).toBeVisible({ timeout: 30_000 });
 
     const showSidebar = page.getByLabel('Show right sidebar');
     if (await showSidebar.isVisible()) await showSidebar.click();
@@ -278,42 +211,35 @@ test('right sidebar reveals every plan step from the more-items row', async () =
     }
     await expect(showMore).toHaveCount(0);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
 });
 
-test('right sidebar full-panel buttons open and close promptly while a session streams', async () => {
-  // Quarantined on the Windows CI runner only. Seeding + rendering the sidebar
-  // signals while a session streams intermittently stalls on the Windows runner
-  // (the "Inspect plan popout button" signal does not appear in time) — a
-  // Windows-CI-only flake not reproducible locally or on Linux and not fixed by
-  // larger poll timeouts. Still runs on Linux CI and local dev. TODO:
-  // root-cause the streaming-time sidebar render stall, then re-enable.
-  test.skip(
-    !!process.env.CI && process.platform === 'win32',
-    'flaky on Windows CI: sidebar signal render intermittently stalls while streaming (tracked)',
-  );
+test('right sidebar full-panel buttons open and close promptly while a session runs', async () => {
   const testId = `right-sidebar-popouts-${Date.now()}`;
-  const { space, projectDir } = await launchSeededSpace(testId);
+  const { space, projectDir, provider } = await launchSeededSpace(testId, popoutPlans);
+  await writeSavedWorkflow(projectDir);
   try {
     const page = space.page;
-    const sessionId = await createSession(space, 'seed right sidebar popout e2e session');
+    await sendPrompt(space, POPOUT_PROMPT);
+    await expect(page.getByText('Popout session seeded.', { exact: true })).toBeVisible({
+      timeout: 30_000,
+    });
+    await startSavedWorkflow(page, WORKFLOW_FILE);
 
-    await emitWorkflowStarted(space, sessionId);
-
+    const showSidebar = page.getByLabel('Show right sidebar');
+    if (await showSidebar.isVisible()) await showSidebar.click();
     const sidebar = page.getByTestId('right-sidebar');
-    await expect(sidebar).toBeVisible({ timeout: 5_000 });
-    await startStreamingNoise(space, sessionId);
-    await expect
-      .poll(
-        async () => {
-          await seedRightSidebarSignals(space, sessionId);
-          return (await sidebar.textContent()) ?? '';
-        },
-        { timeout: 5_000, intervals: [100, 250, 500, 1000] },
-      )
-      .toContain('Inspect plan popout button');
+    const workflow = page.getByTestId('right-sidebar-section-workflow');
+    await expect(workflow).toContainText('Right Sidebar Workflow', { timeout: 20_000 });
+    await expect(workflow).toContainText('completed', { timeout: 30_000 });
+    await waitSdkIdle(space, await currentSdkSession(space));
+
+    // A new Run creates the plan and stays live while the panels open and close.
+    await sendPrompt(space, POPOUT_PLAN_PROMPT);
+    await expect(sidebar).toContainText('Inspect plan popout button', { timeout: 20_000 });
 
     await expectSectionPopoutToggle(page, 'plan');
     await expectSectionPopoutToggle(page, 'tasks');
@@ -326,6 +252,7 @@ test('right sidebar full-panel buttons open and close promptly while a session s
     await page.getByTestId('popout-diff').getByLabel('Close popout').click();
     await expect(page.getByTestId('popout-diff')).toBeHidden({ timeout: 2_000 });
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

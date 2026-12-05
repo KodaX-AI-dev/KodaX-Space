@@ -3,7 +3,8 @@
 // Two layers:
 //   1. Generic sweep — click every visible, enabled button in each shell region
 //      (titlebar, left sidebar, chip row, composer toolbar, right sidebar,
-//      conversation hover actions) in an isolated mock-profile app. After every
+//      conversation hover actions) in an isolated profile whose model is a local
+//      contract fixture, so the seeded Run is real Host output. After every
 //      click the shell must stay mounted and produce no pageerror / console
 //      error. Effects are classified (overlay opened / toggle flipped / no
 //      visible effect) and reported. Obviously destructive labels are recorded
@@ -22,8 +23,8 @@ import { test, expect, type Page } from '@playwright/test';
 import path from 'node:path';
 import os from 'node:os';
 import { promises as fs } from 'node:fs';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 const DESTRUCTIVE_LABEL_RE =
   /delete|remove|清空|删除|移除|退出|shutdown|reset|factory|uninstall|quit|close window|minimi|maximi|restore down/i;
@@ -152,56 +153,33 @@ async function sweepRegion(
   return outcomes;
 }
 
-async function seedRichSession(space: SpaceInstance): Promise<string> {
+const SEED_PROMPT = '请检查 README 和工作区配置，汇总需要调整的界面细节。';
+
+/** Three tool calls, then a reasoned Chinese summary: a settled tool group to sweep. */
+const richSessionPlans = {
+  [SEED_PROMPT]: [
+    ...[0, 1, 2].map((i) =>
+      i % 2
+        ? { name: 'read', input: { path: 'README.md' } }
+        : { name: 'bash', input: { command: `echo sweep output ${i}` } },
+    ),
+    {
+      thinking: '检查项目结构、交互入口和显示状态。'.repeat(20),
+      text: '### 工作区检查结果\n\n项目的运行状态和会话数据均已保留。本次调整集中在阅读层级和交互组件。\n\n- **导航**：项目、会话和辅助信息采用不同的字号与间距。\n- **设置**：设置分类接替项目导航，返回后恢复文件搜索和原工作面。\n- **组件**：菜单、工具记录和输入控件统一，状态信息按需突出。\n\n上下文占用与 token 统计沿用原有实现；长正文和工具记录使用实色表面，避免滚动时采样背景。',
+    },
+  ],
+};
+
+async function seedRichSession(space: SpaceInstance): Promise<void> {
   const { page } = space;
   const textarea = page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
-  await textarea.fill('请检查 README 和工作区配置，汇总需要调整的界面细节。');
+  await textarea.fill(SEED_PROMPT);
   await textarea.press('Enter');
-  await expect(page.getByTestId('user-message-bubble').first()).toBeVisible({ timeout: 15_000 });
-  await page.waitForTimeout(400);
-
-  const sessionId = await page.evaluate(async () => {
-    const r = await window.kodaxSpace.invoke('session.list', { surface: 'code' });
-    return r.ok ? (r.data.sessions?.[0]?.sessionId ?? null) : null;
-  });
-  if (!sessionId) throw new Error('seed session missing');
-
-  const events: SessionEvent[] = [
-    { kind: 'thinking_delta', sessionId, text: '检查项目结构、交互入口和显示状态。'.repeat(20) },
-    {
-      kind: 'text_delta',
-      sessionId,
-      text: '### 工作区检查结果\n\n项目的运行状态和会话数据均已保留。本次调整集中在阅读层级和交互组件。\n\n- **导航**：项目、会话和辅助信息采用不同的字号与间距。\n- **设置**：设置分类接替项目导航，返回后恢复文件搜索和原工作面。\n- **组件**：菜单、工具记录和输入控件统一，状态信息按需突出。\n\n上下文占用与 token 统计沿用原有实现；长正文和工具记录使用实色表面，避免滚动时采样背景。',
-    },
-  ];
-  for (let i = 0; i < 3; i++) {
-    events.push(
-      {
-        kind: 'tool_start',
-        sessionId,
-        toolId: `sweep-tool-${i}`,
-        toolName: i % 2 ? 'read' : 'bash',
-        input: { path: 'README.md' },
-      },
-      {
-        kind: 'tool_result',
-        sessionId,
-        toolId: `sweep-tool-${i}`,
-        toolName: i % 2 ? 'read' : 'bash',
-        content: `sweep output ${i}\n${'x'.repeat(200)}`,
-      },
-    );
-  }
-  events.push({ kind: 'session_complete', sessionId });
-  await space.app.evaluate(({ BrowserWindow }, payloads) => {
-    const win = BrowserWindow.getAllWindows()[0];
-    for (const payload of payloads) win.webContents.send('session.event', payload);
-  }, events);
+  await expect(page.getByText('工作区检查结果')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('process-receipt-tool_cluster').first()).toBeVisible({
     timeout: 8_000,
   });
-  return sessionId;
 }
 
 test('UI button sweep keeps the shell reliable across every region', async () => {
@@ -218,6 +196,7 @@ test('UI button sweep keeps the shell reliable across every region', async () =>
     onPageError: (err) => pageErrors.push(err.message),
   });
 
+  const provider = await useContractProvider(space, richSessionPlans);
   try {
     const { page } = space;
     await page.setViewportSize({ width: 1600, height: 900 });
@@ -306,22 +285,19 @@ test('UI button sweep keeps the shell reliable across every region', async () =>
     const reactErrors = consoleErrors.filter((e) => /React error #\d{3}/i.test(e));
     expect(reactErrors, `React errors:\n${reactErrors.join('\n')}`).toEqual([]);
     expect(pageErrors, `Uncaught pageerrors:\n${pageErrors.join('\n')}`).toEqual([]);
-    // Known mock-environment noise (isolated test daemon + mock-host sessions):
-    // the optional Runtime bootstrap and the live-snapshot reconciliation for a
-    // Session the daemon has never persisted both fail open with bounded
-    // retries. Real profiles bootstrap cleanly; any OTHER console error fails.
+    // The first Runtime profile bootstrap can race the isolated test daemon's startup; it
+    // fails open and retries within a bound. Any OTHER console error fails the sweep.
     const meaningfulConsoleErrors = consoleErrors.filter(
       (e) =>
         !/favicon|Autofill|Download the React DevTools/i.test(e) &&
-        !/\[runtime\.profileSnapshot\] bootstrap failed/.test(e) &&
-        !/\[session\.liveSnapshot\] reconciliation failed/.test(e) &&
-        !/\[session\.history\] Runtime-ready wake failed/.test(e),
+        !/\[runtime\.profileSnapshot\] bootstrap failed/.test(e),
     );
     expect(
       meaningfulConsoleErrors,
       `Console errors during sweep:\n${meaningfulConsoleErrors.slice(0, 10).join('\n')}`,
     ).toEqual([]);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

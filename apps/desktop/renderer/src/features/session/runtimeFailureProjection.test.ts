@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 import { runtimeFailureProjectionMatches } from './runtimeFailureProjection.js';
 
 type SystemNotice = Extract<ConversationMessage, { kind: 'system_notice' }>;

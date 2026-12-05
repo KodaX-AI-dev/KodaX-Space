@@ -210,10 +210,19 @@ export function createSessionOutputFileStore(
   return new SessionOutputFileStore(filePath, dir);
 }
 
-type SessionEventLike = { readonly kind: string; readonly [key: string]: unknown };
+/** The fields of a `session.liveChanged` push that mark where a Run starts and ends. */
+export type LiveRunChange = {
+  readonly sessionId: string;
+  readonly change: {
+    readonly domain: string;
+    readonly activeRun?: { readonly runId: string } | null;
+    readonly lastTerminalRun?: { readonly runId: string };
+    readonly resetRunScopedState?: boolean;
+  };
+};
 type PendingRun = {
   readonly projectRoot: string;
-  readonly runId?: string;
+  readonly runId: string;
   readonly before: Promise<ProjectSnapshot>;
 };
 
@@ -226,7 +235,7 @@ export type SessionOutputTrackerDeps = {
   readonly now?: () => number;
 };
 
-/** Watches `session.event` pushes: snapshot on a Run's start, diff and record at its terminal. */
+/** Watches Runtime live Run changes: snapshot on a Run's start, diff and record at its terminal. */
 export class SessionOutputTracker {
   private readonly pending = new Map<string, PendingRun>();
   private readonly snapshot: (root: string) => Promise<ProjectSnapshot>;
@@ -237,35 +246,27 @@ export class SessionOutputTracker {
     this.now = deps.now ?? Date.now;
   }
 
-  async observe(event: SessionEventLike): Promise<void> {
-    const sessionId = typeof event.sessionId === 'string' ? event.sessionId : null;
-    if (!sessionId) return;
-    if (event.kind === 'session_start') this.start(sessionId, event.runtimeEvent);
-    else if (event.kind === 'session_complete' || event.kind === 'session_error')
-      await this.finish(sessionId);
+  async observe({ sessionId, change }: LiveRunChange): Promise<void> {
+    const ended = change.lastTerminalRun?.runId;
+    if (ended !== undefined) await this.finish(sessionId, ended);
+    if (change.domain === 'run' && change.resetRunScopedState && change.activeRun)
+      this.start(sessionId, change.activeRun.runId);
   }
 
-  private start(sessionId: string, origin: unknown): void {
-    // turn.started also projects a session_start inside the same Run: keep the first snapshot.
+  private start(sessionId: string, runId: string): void {
+    // A Run that started before the previous one was seen to end keeps the first snapshot.
     if (this.pending.has(sessionId)) return;
     const projectRoot = this.deps.resolveProjectRoot(sessionId);
     if (!projectRoot) return;
-    const runId =
-      origin !== null &&
-      typeof origin === 'object' &&
-      'runId' in origin &&
-      typeof origin.runId === 'string'
-        ? origin.runId
-        : undefined;
     const before = this.snapshot(projectRoot);
     // The rejection is handled again in finish(); this keeps it from going unhandled meanwhile.
     before.catch(() => undefined);
-    this.pending.set(sessionId, { projectRoot, ...(runId ? { runId } : {}), before });
+    this.pending.set(sessionId, { projectRoot, runId, before });
   }
 
-  private async finish(sessionId: string): Promise<void> {
+  private async finish(sessionId: string, runId: string): Promise<void> {
     const run = this.pending.get(sessionId);
-    if (!run) return;
+    if (!run || run.runId !== runId) return;
     this.pending.delete(sessionId);
     try {
       const before = await run.before;
@@ -274,7 +275,7 @@ export class SessionOutputTracker {
       if (diff.changed.length === 0 && diff.deleted.length === 0 && !after.capped) return;
       await this.deps.store.record(sessionId, {
         projectRoot: run.projectRoot,
-        ...(run.runId ? { runId: run.runId } : {}),
+        runId: run.runId,
         changedAt: this.now(),
         ...diff,
         incomplete: before.capped || after.capped,

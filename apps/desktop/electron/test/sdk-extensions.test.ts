@@ -6,9 +6,7 @@ import path from 'node:path';
 import {
   createSpaceSdkExtensionRuntime,
   disposeActiveSpaceSdkExtensionRuntime,
-  getSpaceSdkExtensionConfigGeneration,
   hasEnabledMcpServers,
-  invalidateSpaceSdkExtensionRuntimes,
   sdkExtensionsEnabledByEnv,
 } from '../kodax/sdk-extensions.js';
 import { loadKodaxProjectMcpServers } from '../mcp/kodax-user-config-loader.js';
@@ -312,30 +310,6 @@ test('createSpaceSdkExtensionRuntime replaces and disposes active runtimes only 
 
   await disposeActiveSpaceSdkExtensionRuntime({ loadSdkCoding: async () => sdk as never });
   assert.equal(secondActive?.disposed, true);
-  assert.equal(getActiveRuntime(), null);
-});
-
-test('invalidateSpaceSdkExtensionRuntimes increments generation and disposes active runtime', async () => {
-  const { sdk, getActiveRuntime, getRuntimes } = makeFakeSdk({}, { freshRuntimePerCreate: true });
-  const before = getSpaceSdkExtensionConfigGeneration();
-
-  await createSpaceSdkExtensionRuntime(
-    { projectRoot: 'C:/repo/space', setActive: true },
-    {
-      loadSdkCoding: async () => sdk as never,
-      loadMcpServers: async () => ({ mcp: { command: 'node' } }) as never,
-      env: {},
-    },
-  );
-  const active = getRuntimes()[0];
-  assert.equal(getActiveRuntime(), active);
-
-  const after = await invalidateSpaceSdkExtensionRuntimes({
-    loadSdkCoding: async () => sdk as never,
-  });
-
-  assert.equal(after, before + 1);
-  assert.equal(active?.disposed, true);
   assert.equal(getActiveRuntime(), null);
 });
 

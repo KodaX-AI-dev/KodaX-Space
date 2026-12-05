@@ -7,9 +7,9 @@
 //   - Local chip → Local ✓ + ⚙ (打开 Settings popover 改默认 workspace)
 //   - Project chip → Recent + Open folder...
 //   - Branch chip → branches list (alpha.1 占位, v0.1.x 接 git)
-//   - Repointel chip (F015) → 当前 mode (auto/oss/premium-*) + 最近 traces 列表
+//   - Repointel chip (F015) → 引擎就绪态 + git/warm 状态
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { MapPin, Folder, GitBranch, Check, Settings, Lock } from 'lucide-react';
 import type { RepointelStatusOutput } from '@kodax-space/space-ipc-schema';
 import { isLicenseActive } from '@kodax-space/space-ipc-schema';
@@ -18,7 +18,7 @@ import { useSurfaceStore } from '../store/surface.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { SettingsModal } from '../features/settings/SettingsModal.js';
 import { projectShellChrome } from './shellChromeProjection.js';
-import { repointelReadyMode } from './repointelPillMode.js';
+import { repointelReadyMode, type RepointelReadyMode } from './repointelPillMode.js';
 
 export function ChipBar(): JSX.Element | null {
   const projectPath = useAppStore((s) => s.currentProjectPath);
@@ -234,43 +234,18 @@ function BranchChip(): JSX.Element {
 
 // ---- F015 Repointel chip ----
 
-interface RepointelTraceSlim {
-  readonly kind: string;
-  readonly mode?: string;
-  readonly engine?: string;
-  readonly bridge?: string;
-  readonly status?: string;
-  readonly latencyMs?: number;
-  readonly cacheHit?: boolean;
-}
-
-const REPOINTEL_MODE_LABEL: Record<string, string> = {
-  // KodaX 0.7.57+ effective repo-intel modes.
-  off: 'off',
-  light: 'Light',
+const REPOINTEL_MODE_LABEL: Record<RepointelReadyMode, string> = {
   full: 'Full',
-  auto: 'auto',
+  light: 'Light',
   // Default `auto`: git-based repo tools on, semantic index opt-in.
   git: 'Git',
-  // Legacy values (pre-0.7.57) kept for back-compat with older SDK traces.
-  oss: 'OSS',
-  'premium-shared': 'Premium (shared)',
-  'premium-native': 'Premium',
 };
 
 /**
- * Repointel chip —— pill 反映 repo-intelligence 的**就绪态 + 本 session 活动**。
- *
- * 两个数据源:
- *  1. live `repointel_trace` 事件(SDK onRepoIntelligenceTrace → push → events buffer):
- *     本 session 真跑过 repo-intel 时的"活动"状态,pill 显示该 trace 的 mode。
- *  2. `repointel.status`(probe:false)的 `effectiveEngine`:引擎的"就绪"状态。
- *
- * 关键设计:没有 live trace 时,pill **不再**显示误导性的 "idle",而是回落到引擎就绪态
- * (entitled + effective=full/light → "Full"/"Light")。否则一个满血就绪、已授权的
- * repo-intel,只要当前 session 没恰好调用过它(如纯 bash/git 的 workflow 会话),就会被
- * 错画成 idle/坏了。未授权 → RepointelLockedChip。auto-warm 由 composer 首次输入触发(见
- * BottomBar),此处只负责展示。
+ * Repointel chip —— pill 反映 repo-intelligence 的引擎就绪态(`repointel.status` probe:false 的
+ * `effectiveEngine`)。Runtime Host 不上报本 session 的 repo-intel trace,所以这里只展示就绪态:
+ * entitled + effective=full/light → "Full"/"Light";未授权 → RepointelLockedChip。auto-warm 由
+ * composer 首次输入触发(见 BottomBar),此处只负责展示。
  */
 function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.Element | null {
   const { t } = useI18n();
@@ -282,25 +257,6 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
   const runtimeId = useAppStore((s) => s.runtimeConnection.runtimeId);
   const refreshRevision = useAppStore((s) => s.repoIntelStatusRevision);
   const licenseStatus = useAppStore((s) => s.licenseStatus);
-  // 订阅原始 events array，避免 selector 返回新数组引用造成 zustand re-render 风暴
-  const events = useAppStore((s) =>
-    currentSessionId ? s.eventsBySession[currentSessionId] : undefined,
-  );
-  // useMemo 派生最近 3 条 trace —— 空时复用 EMPTY_TRACES 常引用
-  const latestTraces = useMemo<readonly RepointelTraceSlim[]>(() => {
-    if (!events || events.length === 0) return EMPTY_TRACES;
-    const collected: RepointelTraceSlim[] = [];
-    for (let i = events.length - 1; i >= 0 && collected.length < 3; i--) {
-      const ev = events[i];
-      if (
-        ev?.kind === 'repointel_trace' &&
-        (!runtimeId || ev.runtimeEvent?.runtimeId === runtimeId)
-      )
-        collected.push(ev.event);
-    }
-    return collected.length === 0 ? EMPTY_TRACES : collected;
-  }, [events, runtimeId]);
-
   useEffect(() => {
     if (!open) return;
     function onDocDown(e: MouseEvent): void {
@@ -311,9 +267,7 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
   }, [open]);
 
   // Fetch repo-intel status for THIS project with probe:false (cheap, config-only — no
-  // semantic-worker spawn) so the pill can reflect ENGINE READINESS even before any live
-  // trace arrives. Refetch on project change; status is kept across the fetch (not reset
-  // to null) to avoid an idle→ready flicker. Also used by the popover.
+  // semantic-worker spawn); the pill and the popover both show its engine readiness.
   useEffect(() => {
     if (!window.kodaxSpace) return;
     let cancelled = false;
@@ -345,32 +299,10 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
     return <RepointelLockedChip />;
   }
 
-  // Pill state: a live trace (repo-intel actually ran THIS session) wins and shows its
-  // mode as "active"; otherwise fall back to engine READINESS from status (Full/Light when
-  // enabled + healthy, Git under the default auto mode) so a licensed, ready repo-intel
-  // isn't shown as a misleading "idle" just because this session hasn't invoked it yet.
-  // Only genuinely off/unknown → 'idle'.
-  const latest = latestTraces[0];
-  const liveMode = latest?.mode;
-  const readyMode = repointelReadyMode(status);
-  const mode = liveMode ?? readyMode;
-  const active = liveMode !== undefined;
-  const modeLabel = mode ? (REPOINTEL_MODE_LABEL[mode] ?? mode) : 'idle';
-  const dotColor =
-    mode === undefined || mode === 'off'
-      ? 'bg-fg-muted'
-      : mode === 'full' || mode === 'premium-shared' || mode === 'premium-native'
-        ? 'bg-info'
-        : mode === 'light' || mode === 'oss' || mode === 'git'
-          ? 'bg-ok'
-          : 'bg-warn';
-  const titleStatus = active
-    ? latest?.status
-      ? t('chip.repointel.status', { status: latest.status })
-      : t('chip.repointel.active')
-    : readyMode
-      ? t('chip.repointel.ready')
-      : '';
+  const mode = repointelReadyMode(status);
+  const modeLabel = mode ? REPOINTEL_MODE_LABEL[mode] : 'idle';
+  const dotColor = mode === undefined ? 'bg-fg-muted' : mode === 'full' ? 'bg-info' : 'bg-ok';
+  const titleStatus = mode ? t('chip.repointel.ready') : '';
 
   return (
     <div className="relative" ref={ref}>
@@ -387,11 +319,8 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
       </button>
       {open && (
         <div className="absolute right-0 bottom-full mb-1 w-72 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 z-50">
-          <div className="px-3 py-1 text-fg-muted text-[11px] uppercase tracking-wider flex justify-between">
+          <div className="px-3 py-1 text-fg-muted text-[11px] uppercase tracking-wider">
             <span>Repointel · {modeLabel}</span>
-            <span className="text-fg-faint normal-case tracking-normal">
-              {t('chip.repointel.latestTraces')}
-            </span>
           </div>
           <div className="border-t border-border-default/60 px-3 py-1.5 text-[11px] text-fg-muted">
             {status ? (
@@ -416,37 +345,6 @@ function RepointelChip({ projectPath }: { readonly projectPath: string }): JSX.E
               <span>{t('chip.repointel.loadingStatus')}</span>
             )}
           </div>
-          {latestTraces.length === 0 ? (
-            <div className="px-3 py-1.5 text-[11px] text-fg-muted italic">
-              {t('chip.repointel.noTraces')}
-            </div>
-          ) : (
-            latestTraces.map((t, i) => (
-              <div
-                key={i}
-                className="px-3 py-1 border-t border-border-default/60 text-[11px] font-mono"
-              >
-                <div className="flex justify-between gap-2">
-                  <span className="text-fg-secondary truncate">{t.kind}</span>
-                  {t.latencyMs !== undefined && (
-                    <span className="text-fg-muted flex-shrink-0">{t.latencyMs}ms</span>
-                  )}
-                </div>
-                {(t.status || t.engine || t.bridge !== undefined) && (
-                  <div className="text-fg-muted truncate">
-                    {[
-                      t.status,
-                      t.engine,
-                      t.bridge ? `bridge:${t.bridge}` : null,
-                      t.cacheHit ? 'cache-hit' : null,
-                    ]
-                      .filter(Boolean)
-                      .join(' · ')}
-                  </div>
-                )}
-              </div>
-            ))
-          )}
         </div>
       )}
     </div>
@@ -516,4 +414,3 @@ function RepointelLockedChip(): JSX.Element {
 }
 
 // 稳定空数组：让 selector 没 trace 时返同一引用，避免 zustand 误判 re-render
-const EMPTY_TRACES: readonly RepointelTraceSlim[] = [];

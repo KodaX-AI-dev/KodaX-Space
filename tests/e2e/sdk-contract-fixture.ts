@@ -4,11 +4,20 @@ import { test, expect } from '@playwright/test';
 import type { SpaceInstance } from './fixtures.js';
 import { listenFetchableLoopback } from '../../apps/desktop/electron/loopback-http.js';
 import { stopOwnedTestDaemon } from './fixture-daemon-cleanup.js';
+import { registerFixtureProvider } from './sdk-provider-fixture.js';
 
 interface ToolAction {
   readonly name: string;
   readonly input: Record<string, unknown>;
 }
+/** A scripted final reply, optionally preceded by streamed reasoning. */
+interface ReplyAction {
+  readonly text: string;
+  readonly thinking?: string;
+  /** Hold the response this long, keeping the request in flight (e.g. a visible compaction). */
+  readonly delayMs?: number;
+}
+type PlanStep = ToolAction | ReplyAction;
 export interface ContractRequest {
   readonly prompt: string;
   readonly model: string;
@@ -21,8 +30,12 @@ interface WireRequest {
   messages: { role: string; content: unknown }[];
   tools?: { function?: { name?: string } }[];
 }
-interface FixtureState {
-  plans: Readonly<Record<string, readonly ToolAction[]>>;
+export interface ContractOptions {
+  /** Answers the SDK's compaction summary request (no tools, a `<conversation>` transcript prompt). */
+  readonly summary?: ReplyAction;
+}
+interface FixtureState extends ContractOptions {
+  plans: Readonly<Record<string, readonly PlanStep[]>>;
   requests: ContractRequest[];
   steps: Map<string, number>;
 }
@@ -33,18 +46,19 @@ function nextAction(wire: WireRequest, state: FixtureState) {
     wire.messages.findLast((message) => message.role === 'user')?.content ?? '',
   );
   const index = state.steps.get(prompt) ?? 0;
-  let action: ToolAction | undefined;
+  let action: PlanStep | undefined;
   if (tools.includes('emit_sidecar_verdict'))
     action = {
       name: 'emit_sidecar_verdict',
       input: { verdict: 'accept', reason: 'Local contract fixture.' },
     };
+  // KodaX's background note reflection runs after root Runs; answer with no notes, unrecorded.
+  else if (tools.includes('memory_reflect')) action = undefined;
   else if (tools.includes('commit_episode_learning_review'))
     action = {
       name: 'commit_episode_learning_review',
       input: {
         memoryPlan: { actions: [], warnings: [] },
-        capabilityDecision: { disposition: 'discard', reasonCodes: ['fixture'] },
       },
     };
   else {
@@ -53,9 +67,18 @@ function nextAction(wire: WireRequest, state: FixtureState) {
       .map((message) => String(message.content));
     state.requests.push({ prompt, model: wire.model, tools, results });
     state.steps.set(prompt, index + 1);
-    action = state.plans[prompt]?.[index];
+    const summary = tools.length === 0 && prompt.startsWith('<conversation>');
+    action =
+      (state.plans[prompt] ?? state.plans[childObjective(prompt)])?.[index] ??
+      (summary ? state.summary : undefined);
   }
   return { prompt, index, action };
+}
+
+/** Child and Workflow Agents get a generated task prompt; plans may key them by its objective. */
+function childObjective(prompt: string): string {
+  if (!prompt.startsWith('# Child Agent Task')) return '';
+  return /\n## Objective\n([\s\S]*?)\n\n## /.exec(prompt)?.[1] ?? '';
 }
 
 async function respond(request: IncomingMessage, response: ServerResponse, state: FixtureState) {
@@ -67,35 +90,48 @@ async function respond(request: IncomingMessage, response: ServerResponse, state
   for await (const chunk of request) body += String(chunk);
   const wire = JSON.parse(body) as WireRequest;
   const { prompt, index, action } = nextAction(wire, state);
-  const delta = action
-    ? {
-        tool_calls: [
-          {
-            index: 0,
-            id: `contract-${index}`,
-            type: 'function',
-            function: { name: action.name, arguments: JSON.stringify(action.input) },
-          },
-        ],
-      }
-    : { content: `CONTRACT_DONE:${prompt}` };
-  response.writeHead(200, { 'content-type': 'text/event-stream' });
-  response.end(
+  const tool = action && 'name' in action ? action : undefined;
+  const reply = action && 'text' in action ? action : undefined;
+  if (reply?.delayMs) await new Promise((resolve) => setTimeout(resolve, reply.delayMs));
+  const deltas: Record<string, unknown>[] = tool
+    ? [
+        {
+          tool_calls: [
+            {
+              index: 0,
+              id: `contract-${index}`,
+              type: 'function',
+              function: { name: tool.name, arguments: JSON.stringify(tool.input) },
+            },
+          ],
+        },
+      ]
+    : [
+        ...(reply?.thinking ? [{ reasoning_content: reply.thinking }] : []),
+        { content: reply?.text ?? `CONTRACT_DONE:${prompt}` },
+      ];
+  const chunk = (delta: Record<string, unknown>, last: boolean) =>
     `data: ${JSON.stringify({
       id: 'contract',
       object: 'chat.completion.chunk',
       model: wire.model,
-      choices: [{ index: 0, delta, finish_reason: action ? 'tool_calls' : 'stop' }],
-      usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 },
-    })}\n\ndata: [DONE]\n\n`,
+      choices: [{ index: 0, delta, finish_reason: last ? (tool ? 'tool_calls' : 'stop') : null }],
+      ...(last ? { usage: { prompt_tokens: 100, completion_tokens: 20, total_tokens: 120 } } : {}),
+    })}\n\n`;
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  response.end(
+    deltas.map((delta, i) => chunk(delta, i === deltas.length - 1)).join('') + 'data: [DONE]\n\n',
   );
 }
 
 /** Deterministic model responses; tools, permissions and persistence run in the real SDK. */
-export async function createContractProvider(plans: FixtureState['plans']) {
+export async function createContractProvider(
+  plans: FixtureState['plans'],
+  options: ContractOptions = {},
+) {
   const requests: ContractRequest[] = [];
   const errors: string[] = [];
-  const state: FixtureState = { plans, requests, steps: new Map() };
+  const state: FixtureState = { ...options, plans, requests, steps: new Map() };
   const server = createServer((request, response) => {
     void respond(request, response, state).catch((error) => {
       errors.push(String(error));
@@ -117,6 +153,22 @@ export async function createContractProvider(plans: FixtureState['plans']) {
       );
     },
   };
+}
+
+/** Route a launched Space's sends through the real Host to a deterministic local model. */
+export async function useContractProvider(
+  space: SpaceInstance,
+  plans: FixtureState['plans'] = {},
+  options: ContractOptions = {},
+) {
+  const provider = await createContractProvider(plans, options);
+  try {
+    await registerFixtureProvider(space.page, provider.url);
+    return provider;
+  } catch (error) {
+    await provider.close();
+    throw error;
+  }
 }
 
 export async function restartIsolatedHost(space: SpaceInstance) {

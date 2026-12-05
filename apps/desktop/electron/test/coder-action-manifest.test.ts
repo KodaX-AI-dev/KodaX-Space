@@ -26,7 +26,7 @@ test('Partner-only expert selection is excluded without hiding shared Session en
 });
 
 test('startup retry is owned by Space and remains available without a daemon', () => {
-  const action = CODER_ACTION_MANIFEST.find(entry => entry.entrypoint === 'runtime.retryStartup');
+  const action = CODER_ACTION_MANIFEST.find((entry) => entry.entrypoint === 'runtime.retryStartup');
   assert.equal(action?.targetOwner, 'space-host-provider');
   assert.equal(action?.requiredCapability, undefined);
   assert.equal(action?.unavailableBehavior, 'not-applicable');
@@ -48,7 +48,12 @@ test('Coder action manifest has one explicit non-inline disposition per entrypoi
 });
 
 test('Space Artifact, credential and notification entrypoints remain Space-owned', () => {
-  for (const entrypoint of ['artifact.create', 'artifact.read', 'provider.shareKey', 'notification.show'] as const) {
+  for (const entrypoint of [
+    'artifact.create',
+    'artifact.read',
+    'provider.shareKey',
+    'notification.show',
+  ] as const) {
     const entry = CODER_ACTION_MANIFEST.find((item) => item.entrypoint === entrypoint);
     assert.ok(entry);
     assert.equal(entry.targetOwner, 'space-host-provider');
@@ -57,7 +62,6 @@ test('Space Artifact, credential and notification entrypoints remain Space-owned
 
 test('Space settings mutations remain host projections and explicitly reload daemon config', () => {
   for (const entrypoint of [
-    'settings.setCoderRuntimeMode',
     'settings.setRuntimeDefaults',
     'settings.kodaxConfig.applyIntegrationMigration',
     'settings.kodaxConfig.setCompaction',

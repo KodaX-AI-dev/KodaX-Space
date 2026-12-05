@@ -3,7 +3,7 @@ import type { RepointelStatusOutput } from '@kodax-space/space-ipc-schema';
 export type RepointelReadyMode = 'full' | 'light' | 'git';
 
 /**
- * Engine readiness shown by the Repointel pill when no live trace exists. Under the
+ * Engine readiness shown by the Repointel pill. Under the
  * default `auto` mode the Host offers only the git-based repo tools and leaves the
  * semantic index off; that is a working state ("git"), not idle.
  */

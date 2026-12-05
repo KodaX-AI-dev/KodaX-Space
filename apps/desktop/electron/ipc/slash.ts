@@ -10,10 +10,7 @@ import { BUILTIN_SLASH_COMMANDS } from '../slash/builtin.js';
 import { kodaxHost } from '../kodax/host.js';
 import { assertSessionSendScope } from './session.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
-import {
-  runWithCoderAdmission,
-  type CoderAdmissionOptions,
-} from '../kodax/coder-runtime-mode-switch.js';
+import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
 
 /**
@@ -48,16 +45,13 @@ export async function executeSlashCommand(input: SlashExecInput): Promise<SlashE
       expectedProjectRoot: input.expectedProjectRoot,
       expectedSurface: input.expectedSurface,
     });
-  if (
-    session !== undefined &&
-    runtimeHostAdapter.isRuntimeSelected() &&
-    (!handler || input.name === 'review')
-  ) {
+  if (session !== undefined && (!handler || input.name === 'review')) {
     const command =
       input.name === 'review'
         ? undefined
         : await runtimeHostAdapter.resolveRuntimeCommandInfo(input.name, session.projectRoot);
-    if (input.name === 'review' || command?.promptCommand || command?.source === 'prompt') {
+    // v2 `command.list` lists exactly the commands `command.execute` runs.
+    if (input.name === 'review' || command) {
       if ((await kodaxHost.commitRuntimeMutation(session.sessionId, () => true)) !== 'ok')
         return { ok: false, message: 'Session execution settings could not be persisted.' };
       const result = await runtimeHostAdapter.executeProductCommand({
@@ -88,7 +82,6 @@ export function registerSlashChannels(options: CoderAdmissionOptions = {}): void
   registerChannel('slash.discover', () =>
     runWithCoderAdmission(options, async () => {
       const local = [...listSlashCommands()];
-      if (!runtimeHostAdapter.isRuntimeSelected()) return { commands: local };
       try {
         const runtime = (await runtimeHostAdapter.listRuntimeCommands())
           .map((command) => ({

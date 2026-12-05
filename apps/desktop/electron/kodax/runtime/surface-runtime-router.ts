@@ -19,7 +19,9 @@ export interface TrustedSurfaceSessionRecord {
 }
 
 export type SurfaceRuntimeRouteErrorCode =
-  'SURFACE_MISMATCH' | 'TRUSTED_SURFACE_MISSING' | 'TRUSTED_SURFACE_UNSUPPORTED';
+  | 'SURFACE_MISMATCH'
+  | 'TRUSTED_SURFACE_MISSING'
+  | 'TRUSTED_SURFACE_UNSUPPORTED';
 
 export class SurfaceRuntimeRouteError extends Error {
   readonly code: SurfaceRuntimeRouteErrorCode;

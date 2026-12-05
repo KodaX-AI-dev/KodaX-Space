@@ -78,7 +78,7 @@ test('a failed send whose draft returns to the composer is not also shown as a s
   assert.deepEqual(visibleUserTexts(sid, earlier), ['earlier question']);
 });
 
-test('a never-admitted ambiguous send does not linger after later snapshots and history reloads', () => {
+test('a never-admitted ambiguous send does not linger after later Product views', () => {
   const sid = 's_ambiguous_forever';
   useAppStore.getState().setSessions([sessionFor(sid)]);
   reserve(sid, 'follow-up', 'op-b', 1);
@@ -90,7 +90,6 @@ test('a never-admitted ambiguous send does not linger after later snapshots and 
     { id: 'late-answer', type: 'assistant', text: 'unrelated output', timestamp: 3 },
   ];
   useAppStore.getState().observeProductInputs(sid, later);
-  useAppStore.getState().evictRestoredSessionHistory(sid);
 
   assert.deepEqual(visibleUserTexts(sid, later), ['earlier question']);
 });

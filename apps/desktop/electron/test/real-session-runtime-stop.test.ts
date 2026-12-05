@@ -29,7 +29,6 @@ function stoppedSession(t: TestContext, confirmed = true) {
   const next = pendingResult('next');
   const starts: string[] = [];
   patchRuntime(t, {
-    isRuntimeSelected: () => true,
     initialize: async () => undefined,
     ensureSession: async () => false,
     ensureObserved: async () => undefined,
@@ -62,7 +61,6 @@ function stoppedSession(t: TestContext, confirmed = true) {
     reasoningMode: 'balanced',
     permissionMode: 'auto',
     surface: 'code',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
   return { session, starts, old };

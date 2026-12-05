@@ -42,6 +42,7 @@ export function WorkflowLauncher(): JSX.Element {
       const [r, agentResult] = await Promise.all([
         window.kodaxSpace?.invoke('workflow.library', projectRoot ? { projectRoot } : {}),
         window.kodaxSpace?.invoke('agent.external.dispatchable.list', {
+          ...(sessionId ? { sessionId } : {}),
           ...(projectRoot ? { projectRoot } : {}),
           readOnly: true,
         }),
@@ -117,6 +118,7 @@ export function WorkflowLauncher(): JSX.Element {
       if (selectedAgent) {
         const preflight = await window.kodaxSpace?.invoke('agent.external.preflight', {
           agentId: selectedAgent.descriptor.agentId,
+          sessionId,
           ...(projectRoot ? { projectRoot } : {}),
           readOnly: true,
           expectedConfigurationRevision: selectedAgent.descriptor.configurationRevision,
@@ -297,13 +299,23 @@ function AgentTargetPicker({
               <div className="flex items-center gap-1.5 text-[11px] font-medium">
                 <Bot size={11} className="text-info" aria-hidden />
                 <span className="truncate">{entry.descriptor.displayName}</span>
-                <span className="ml-auto text-[9px] uppercase text-ok">
+                <span
+                  className={`ml-auto text-[9px] uppercase ${dispatchabilityClassName(entry.dispatchability.status)}`}
+                >
                   {dispatchabilityLabel(entry.dispatchability.status, t)}
                 </span>
               </div>
               <div className="mt-0.5 truncate text-[10px] text-fg-muted">
                 {entry.descriptor.skills.join(', ') || t('workflow.externalTargetNoSkills')}
               </div>
+              {entry.dispatchability.reasons.length > 0 && (
+                <div
+                  className="mt-0.5 line-clamp-2 text-[10px] text-warning"
+                  data-testid="workflow-external-agent-reasons"
+                >
+                  {entry.dispatchability.reasons.join('; ')}
+                </div>
+              )}
             </button>
           );
         })}
@@ -313,6 +325,20 @@ function AgentTargetPicker({
       </div>
     </div>
   );
+}
+
+function dispatchabilityClassName(
+  status: DispatchableAgentListingT['dispatchability']['status'],
+): string {
+  switch (status) {
+    case 'dispatchable':
+      return 'text-ok';
+    case 'degraded':
+    case 'busy':
+      return 'text-warning';
+    case 'unavailable':
+      return 'text-danger';
+  }
 }
 
 function dispatchabilityLabel(

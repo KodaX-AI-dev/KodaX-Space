@@ -1,16 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
+import type { ProductToolCall } from '../../renderer/src/features/session/productTools.js';
 import {
   clearLastOpenedFileViewerSnapshotForSession,
-  collectTransientArtifactsFromEvents,
+  collectTransientArtifacts,
   dispatchOpenFileViewer,
   getLastOpenedFileViewerSnapshot,
   isFileViewerSnapshot,
   mergeTransientArtifactSnapshots,
-  snapshotFromCreateArtifactTool,
-  upsertTransientArtifact,
-  type TransientArtifactSnapshot,
 } from '../../renderer/src/features/artifact/transientArtifact.js';
 
 test('Session attachment File Viewer snapshot is scoped to both project and Session', () => {
@@ -86,42 +83,27 @@ test('file and Delivery previews belong to File Viewer, not Artifacts', () => {
   );
 });
 
-function createArtifactStart(toolId: string, content: string, summary: string): SessionEvent {
+function createArtifact(
+  id: string,
+  content: string,
+  summary: string,
+  version: number,
+): ProductToolCall {
   return {
-    kind: 'tool_start',
-    sessionId: 's1',
-    toolId,
-    toolName: 'create_artifact',
-    input: {
-      kind: 'html',
-      title: 'Launch Film',
-      summary,
-      content,
-    },
-  } as unknown as SessionEvent;
+    id,
+    name: 'create_artifact',
+    inputText: JSON.stringify({ kind: 'html', title: 'Launch Film', summary, content }),
+    ended: true,
+    result: `Created artifact Launch Film (id=a1, v${version})`,
+  };
 }
 
-function createArtifactResult(toolId: string, version: number): SessionEvent {
-  return {
-    kind: 'tool_result',
-    sessionId: 's1',
-    toolId,
-    toolName: 'create_artifact',
-    content: `Created artifact Launch Film (id=a1, v${version})`,
-  } as unknown as SessionEvent;
-}
-
-test('collectTransientArtifactsFromEvents groups create_artifact versions from transcript', () => {
-  const events: SessionEvent[] = [
-    createArtifactStart('t1', '<h1>v1</h1>', 'first'),
-    createArtifactResult('t1', 1),
-    createArtifactStart('t2', '<h1>v2</h1>', 'second'),
-    createArtifactResult('t2', 2),
-    createArtifactStart('t3', '<canvas></canvas><script>draw()</script>', 'third'),
-    createArtifactResult('t3', 3),
-  ];
-
-  const artifacts = collectTransientArtifactsFromEvents(events);
+test('collectTransientArtifacts groups create_artifact versions from the transcript tools', () => {
+  const artifacts = collectTransientArtifacts([
+    createArtifact('t1', '<h1>v1</h1>', 'first', 1),
+    createArtifact('t2', '<h1>v2</h1>', 'second', 2),
+    createArtifact('t3', '<canvas></canvas><script>draw()</script>', 'third', 3),
+  ]);
 
   assert.equal(artifacts.length, 1);
   assert.equal(artifacts[0]?.id, 'a1');
@@ -141,62 +123,21 @@ test('collectTransientArtifactsFromEvents groups create_artifact versions from t
   );
 });
 
-test('upsertTransientArtifact folded incrementally equals a full transcript rescan', () => {
-  // The appStore reducer maintains transientArtifactsBySession incrementally: on
-  // each create_artifact tool_result it reads the matching tool_start input from
-  // the prior events, snapshots, and upserts. This must match the full rescan the
-  // view used to run on every text_delta — otherwise fork/rewind (which rescan)
-  // and live streaming (which fold) would disagree.
-  const events: SessionEvent[] = [
-    createArtifactStart('t1', '<h1>v1</h1>', 'first'),
-    createArtifactResult('t1', 1),
-    createArtifactStart('t2', '<h1>v2</h1>', 'second'),
-    createArtifactResult('t2', 2),
-    createArtifactStart('t3', '<canvas></canvas><script>draw()</script>', 'third'),
-    createArtifactResult('t3', 3),
-  ];
-
-  let incremental: readonly TransientArtifactSnapshot[] = [];
-  const seen: SessionEvent[] = [];
-  for (const event of events) {
-    if (event.kind === 'tool_result') {
-      const start = [...seen]
-        .reverse()
-        .find(
-          (e) =>
-            e.kind === 'tool_start' &&
-            e.toolId === event.toolId &&
-            e.toolName === 'create_artifact',
-        );
-      if (start && start.kind === 'tool_start') {
-        const snapshot = snapshotFromCreateArtifactTool({
-          status: 'done',
-          input: start.input,
-          result: event.content,
-        });
-        if (snapshot) incremental = upsertTransientArtifact(incremental, snapshot);
-      }
-    }
-    seen.push(event);
-  }
-
-  assert.deepEqual(incremental, collectTransientArtifactsFromEvents(events));
+test('a create_artifact call still running mints nothing', () => {
+  const { result: _result, ...started } = createArtifact('t1', '<h1>v1</h1>', 'first', 1);
+  assert.deepEqual(collectTransientArtifacts([{ ...started, ended: false }]), []);
 });
 
 test('mergeTransientArtifactSnapshots preserves transcript versions when focusing one card', () => {
-  const grouped = collectTransientArtifactsFromEvents([
-    createArtifactStart('t1', '<h1>v1</h1>', 'first'),
-    createArtifactResult('t1', 1),
-    createArtifactStart('t2', '<h1>v2</h1>', 'second'),
-    createArtifactResult('t2', 2),
-    createArtifactStart('t3', '<h1>v3</h1>', 'third'),
-    createArtifactResult('t3', 3),
+  const grouped = collectTransientArtifacts([
+    createArtifact('t1', '<h1>v1</h1>', 'first', 1),
+    createArtifact('t2', '<h1>v2</h1>', 'second', 2),
+    createArtifact('t3', '<h1>v3</h1>', 'third', 3),
   ])[0];
   assert.ok(grouped);
 
-  const focused = collectTransientArtifactsFromEvents([
-    createArtifactStart('t3-focus', '<h1>v3</h1>', 'third'),
-    createArtifactResult('t3-focus', 3),
+  const focused = collectTransientArtifacts([
+    createArtifact('t3-focus', '<h1>v3</h1>', 'third', 3),
   ])[0];
   assert.ok(focused);
 

@@ -1,19 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
-import type {
-  PartnerExpertSnapshotT,
-  SessionEvent,
-  SkillMeta,
-} from '@kodax-space/space-ipc-schema';
+import type { PartnerExpertSnapshotT, SkillMeta } from '@kodax-space/space-ipc-schema';
 import { useAppStore, type UserMessage } from '../../store/appStore.js';
 import { usePartnerExpert } from '../extensions/PartnerExpertProvider.js';
+import { useProductToolCalls } from '../session/productTools.js';
 import {
   collectPartnerTaskSkillNames,
+  PARTNER_SKILL_TOOLS,
   partnerTaskCollaborationScopeKey,
   selectPartnerTaskSkillsForScope,
 } from './partnerTaskCollaboration.js';
 
 const EMPTY_MESSAGES: readonly UserMessage[] = [];
-const EMPTY_EVENTS: readonly SessionEvent[] = [];
 
 interface SkillDiscoveryState {
   readonly scopeKey: string;
@@ -35,11 +32,7 @@ export function usePartnerTaskCollaboration(): {
       ? (state.userMessagesBySession[state.currentSessionId] ?? EMPTY_MESSAGES)
       : EMPTY_MESSAGES,
   );
-  const events = useAppStore((state) =>
-    state.currentSessionId
-      ? (state.eventsBySession[state.currentSessionId] ?? EMPTY_EVENTS)
-      : EMPTY_EVENTS,
-  );
+  const toolCalls = useProductToolCalls(sessionId, 'session', PARTNER_SKILL_TOOLS);
   const partnerExpert = usePartnerExpert();
   const expert = partnerExpert?.snapshot.state.expert ?? null;
   const scopeKey = partnerTaskCollaborationScopeKey(projectRoot, sessionId);
@@ -91,7 +84,7 @@ export function usePartnerTaskCollaboration(): {
     const names = collectPartnerTaskSkillNames({
       skills: installedSkills,
       messageTexts: messages.map((message) => message.content),
-      events,
+      toolCalls,
       ...(expert?.expert.skillRef && expert.useSkill !== false
         ? { expertSkillName: expert.expert.skillRef }
         : {}),
@@ -101,7 +94,7 @@ export function usePartnerTaskCollaboration(): {
       const skill = byName.get(name);
       return skill ? [skill] : [];
     });
-  }, [events, expert, installedSkills, messages]);
+  }, [toolCalls, expert, installedSkills, messages]);
 
   return {
     expert,

@@ -6,7 +6,7 @@
 
 import { preferredSystemLanguages as getPreferredSystemLanguages } from '../settings/locale.js';
 import { registerChannel } from './register.js';
-import { settingsStore, type SpaceSettings } from '../settings/store.js';
+import { settingsStore } from '../settings/store.js';
 import { validateProjectRoot } from './validate.js';
 import { resolveEffectiveLocale, type SpaceSettingsT } from '@kodax-space/space-ipc-schema';
 import { loadKodaxConfigOverview, updateKodaxCompactionConfig } from '../kodax/user-config.js';
@@ -15,17 +15,13 @@ import {
   planKodaxIntegrationMigration,
 } from '../kodax/integration-migration.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
-import {
-  runWithCoderAdmission,
-  type CoderAdmissionOptions,
-} from '../kodax/coder-runtime-mode-switch.js';
+import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
 
 function toSettingsOutput(settings: {
   readonly defaultWorkspace: string;
   readonly languageMode: SpaceSettingsT['languageMode'];
   readonly terminalShell: SpaceSettingsT['terminalShell'];
   readonly windowCloseBehavior: SpaceSettingsT['windowCloseBehavior'];
-  readonly coderRuntimeMode: SpaceSettingsT['coderRuntimeMode'];
   readonly runtimeDefaults?: SpaceSettingsT['runtimeDefaults'];
 }): SpaceSettingsT {
   const preferredSystemLanguages = getPreferredSystemLanguages();
@@ -34,19 +30,13 @@ function toSettingsOutput(settings: {
     languageMode: settings.languageMode,
     terminalShell: settings.terminalShell,
     windowCloseBehavior: settings.windowCloseBehavior,
-    coderRuntimeMode: settings.coderRuntimeMode,
     effectiveLocale: resolveEffectiveLocale(settings.languageMode, preferredSystemLanguages),
     preferredSystemLanguages,
     runtimeDefaults: settings.runtimeDefaults ?? {},
   };
 }
 
-export interface SettingsChannelsOptions extends CoderAdmissionOptions {
-  readonly switchCoderRuntimeMode?: (mode: SpaceSettingsT['coderRuntimeMode']) => Promise<{
-    readonly settings: SpaceSettings;
-    readonly restarting: boolean;
-  }>;
-}
+export type SettingsChannelsOptions = CoderAdmissionOptions;
 
 function rethrowActionableConfigConflict(error: unknown): never {
   const name =
@@ -74,7 +64,6 @@ async function reloadRuntimeConfigAfterWrite(channel: string): Promise<{
   readonly warning?: string;
   readonly application?: import('@kodax-space/space-ipc-schema').KodaxConfigOverviewT['application'];
 }> {
-  if (!runtimeHostAdapter.isRuntimeSelected()) return { status: 'not-required' };
   try {
     await runtimeHostAdapter.reloadRuntimeConfig();
     const { application } = await runtimeHostAdapter.readEffectiveRuntimeConfig();
@@ -96,21 +85,6 @@ export function registerSettingsChannels(options: SettingsChannelsOptions = {}):
   registerChannel('settings.get', async () => {
     const s = await settingsStore.load();
     return toSettingsOutput(s);
-  });
-
-  registerChannel('settings.setCoderRuntimeMode', async ({ coderRuntimeMode }) => {
-    if (coderRuntimeMode !== 'daemon')
-      throw new Error('Embedded execution is retired. Space uses a shared Host.');
-    const result = options.switchCoderRuntimeMode
-      ? await options.switchCoderRuntimeMode(coderRuntimeMode)
-      : {
-          settings: await settingsStore.setCoderRuntimeMode(coderRuntimeMode),
-          restarting: false,
-        };
-    return {
-      settings: toSettingsOutput(result.settings),
-      restarting: result.restarting,
-    };
   });
 
   registerChannel('settings.setDefaultWorkspace', async ({ path }) => {

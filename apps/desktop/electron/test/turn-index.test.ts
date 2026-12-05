@@ -12,10 +12,8 @@ import {
 
 test('selector turn indexes preserve absolute history position across truncation and live append', () => {
   const messages = [
-    { id: 'prefix-anchor', hiddenHistoryAnchor: true },
     { id: 'restored-42', historyTurnIndex: 42 },
     { id: 'restored-43', historyTurnIndex: 43 },
-    { id: 'hidden-live-copy', hiddenProjectionDuplicate: true },
     { id: 'live-44' },
     { id: 'live-45' },
   ];
@@ -29,8 +27,8 @@ test('selector turn indexes preserve absolute history position across truncation
       ['live-45', 45],
     ],
   );
-  assert.equal(bufferIndexForSelectorTurn(messages, 42), 1);
-  assert.equal(bufferIndexForSelectorTurn(messages, 44), 4);
+  assert.equal(bufferIndexForSelectorTurn(messages, 42), 0);
+  assert.equal(bufferIndexForSelectorTurn(messages, 44), 2);
   assert.equal(bufferIndexForSelectorTurn(messages, 41), -1);
   assert.equal(latestSelectorTurnIndex(messages), 45);
   assert.equal(previousSelectorTurnIndex(messages), 44);
@@ -50,11 +48,9 @@ test('selector lookup returns the exact persisted boundary carried by the chosen
   assert.equal(messageForSelectorTurn(messages, 41), undefined);
 });
 
-test('rewind eligibility ignores hidden anchors and uses absolute restored turn indexes', () => {
+test('rewind eligibility uses absolute restored turn indexes', () => {
   const messages = [
-    { id: 'prefix-anchor', hiddenHistoryAnchor: true },
     { id: 'restored-42', historyTurnIndex: 42 },
-    { id: 'hidden-live-copy', hiddenProjectionDuplicate: true },
     { id: 'restored-43', historyTurnIndex: 43 },
   ];
 
@@ -63,11 +59,8 @@ test('rewind eligibility ignores hidden anchors and uses absolute restored turn 
   assert.equal(previousSelectorTurnIndex(messages), 42);
 });
 
-test('hidden-only history has no selector turn', () => {
-  const messages = [
-    { id: 'prefix-anchor', hiddenHistoryAnchor: true },
-    { id: 'hidden-live-copy', hiddenProjectionDuplicate: true },
-  ];
+test('empty history has no selector turn', () => {
+  const messages: { id: string }[] = [];
 
   assert.equal(latestSelectorTurnIndex(messages), undefined);
   assert.equal(previousSelectorTurnIndex(messages), undefined);

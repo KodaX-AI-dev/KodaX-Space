@@ -1,7 +1,7 @@
 // Partner mode e2e coverage.
 //
 // These tests intentionally mirror Coder's core "normal use" path while staying
-// on the Partner surface: create by first send, receive a mock assistant turn,
+// on the Partner surface: create by first send, receive a fixture-model turn,
 // use slash/mode controls, switch surfaces, resume after reload, manage sources,
 // and recover the composer after deleting the current Partner session.
 import { test, expect, type Page } from '@playwright/test';
@@ -10,6 +10,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { createHash } from 'node:crypto';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 type Surface = 'code' | 'partner';
 
@@ -47,12 +48,7 @@ async function switchSurface(page: Page, surface: 'Coder' | 'Partner'): Promise<
 }
 
 function launchPartnerSpace(testId: string) {
-  // These scenarios exercise the Partner renderer against the mock session
-  // host. Shared-daemon startup has separate lifecycle coverage and can block
-  // an otherwise isolated UI profile while another local Space is running.
-  return launchSpace(testId, {
-    env: { KODAX_SPACE_RUNTIME_HOST: 'legacy' },
-  });
+  return launchSpace(testId);
 }
 
 async function readSessions(
@@ -89,9 +85,11 @@ async function createPartnerSession(page: Page, projectRoot: string): Promise<st
   const result = await page.evaluate(async (root) => {
     const bridge = window.kodaxSpace;
     if (!bridge) throw new Error('KodaX Space bridge unavailable');
+    const providers = await bridge.invoke('provider.list', undefined);
+    if (!providers.ok || !providers.data.defaultProviderId) throw new Error('No default provider');
     return bridge.invoke('session.create', {
       projectRoot: root,
-      provider: 'mock',
+      provider: providers.data.defaultProviderId,
       surface: 'partner',
     });
   }, projectRoot);
@@ -132,7 +130,9 @@ async function sendPartnerPrompt(page: Page, prompt: string): Promise<void> {
   await expect(stream.getByTestId('user-message-bubble').filter({ hasText: prompt })).toBeVisible({
     timeout: 10_000,
   });
-  await expect(stream.getByText(/Ran 1 command/).first()).toBeVisible({ timeout: 20_000 });
+  await expect(stream.getByText(`CONTRACT_DONE:${prompt}`).first()).toBeVisible({
+    timeout: 20_000,
+  });
 }
 
 async function seedPartnerDeliveries(options: {
@@ -361,6 +361,7 @@ test('Partner supports normal composer use, slash clear, mode shortcut, and resu
   const testId = `partner-parity-${Date.now()}`;
   const projectDir = await createProject(testId);
   const space = await launchPartnerSpace(testId);
+  const provider = await useContractProvider(space);
 
   try {
     const { page } = space;
@@ -480,6 +481,7 @@ test('Partner supports normal composer use, slash clear, mode shortcut, and resu
     });
     await expect(textarea).toBeEnabled();
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -491,6 +493,7 @@ test('Partner artifact card updates without stealing focus and opens typed file 
   const testId = `partner-deliveries-${Date.now()}`;
   const projectDir = await createProject(testId);
   const space = await launchPartnerSpace(testId);
+  const provider = await useContractProvider(space);
 
   try {
     const { page } = space;
@@ -550,6 +553,7 @@ test('Partner artifact card updates without stealing focus and opens typed file 
     await expect(activeFileViewer.getByTestId('markdown-artifact-preview')).toBeVisible();
     await expect(page.getByTestId('partner-file-proposals-panel')).toHaveCount(0);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -601,6 +605,7 @@ test('Partner sources can be attached and removed, and deleting the session reco
   const testId = `partner-sources-delete-${Date.now()}`;
   const projectDir = await createProject(testId);
   const space = await launchPartnerSpace(testId);
+  const provider = await useContractProvider(space);
 
   try {
     const { page } = space;
@@ -700,6 +705,7 @@ test('Partner sources can be attached and removed, and deleting the session reco
     await composer.fill('typing after partner delete still works');
     await expect(composer).toHaveText('typing after partner delete still works');
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -709,6 +715,7 @@ test('Partner can stage sources before the first composer send creates the sessi
   const testId = `partner-staged-sources-${Date.now()}`;
   const projectDir = await createProject(testId);
   const space = await launchPartnerSpace(testId);
+  const provider = await useContractProvider(space);
 
   try {
     const { page } = space;
@@ -759,6 +766,7 @@ test('Partner can stage sources before the first composer send creates the sessi
       { timeout: 10_000 },
     );
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

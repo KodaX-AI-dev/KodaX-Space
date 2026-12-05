@@ -1602,7 +1602,6 @@ function daemonRequirements() {
     productExitControl: 1,
     ...(process.platform === 'win32' ? { daemonShutdownVerification: 1 } : {}),
     integrationConfigResilience: 1,
-    skillLearningLoop: 1,
     runtimeAutoModeGuardrail: 6,
   };
 }

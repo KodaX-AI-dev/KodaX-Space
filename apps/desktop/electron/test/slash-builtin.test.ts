@@ -14,7 +14,6 @@ import assert from 'node:assert/strict';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import type { SkillLearningProposal, WorkflowLearningHandoff } from '@kodax-ai/kodax/agent';
 import { kodaxHost } from '../kodax/host.js';
 import { setUserConfigImpl, type KodaxUserConfigImpl } from '../kodax/user-config.js';
 import { setRendererTarget } from '../ipc/push.js';
@@ -24,12 +23,13 @@ import {
   listSlashCommands,
   registerSlash,
 } from '../slash/registry.js';
-import { BUILTIN_SLASH_COMMANDS, clearSlashGoalForSession } from '../slash/builtin.js';
+import { BUILTIN_SLASH_COMMANDS } from '../slash/builtin.js';
 import {
   SessionRuntimeStore,
   setSessionRuntimeStoreForTesting,
 } from '../kodax/session-runtime-store.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
+import { memoryNotesService } from '../memory/memory-service.js';
 import { installSessionStoreMock } from './_helpers/session-store-mock.js';
 
 let captured: Array<{ channel: string; payload: unknown }>;
@@ -121,67 +121,19 @@ function mockUserConfig(config: Record<string, unknown>): void {
   setUserConfigImpl(impl);
 }
 
-async function createLearningSession(): Promise<{
+async function createProjectSession(): Promise<{
   readonly sessionId: string;
   readonly projectRoot: string;
 }> {
-  const projectRoot = await mkdtemp(path.join(os.tmpdir(), 'kodax-space-learn-'));
+  const projectRoot = await mkdtemp(path.join(os.tmpdir(), 'kodax-space-slash-'));
   tempProjectRoots.push(projectRoot);
   process.env.KODAX_HOME = path.join(projectRoot, '.kodax-home');
   const { sessionId } = kodaxHost.createSession({
     projectRoot,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
   });
   return { sessionId, projectRoot };
-}
-
-function makeSkillLearningProposal(proposalId = 'learn-skill-1'): SkillLearningProposal {
-  return {
-    destination: 'skill_patch',
-    proposalId,
-    origin: 'background_learning',
-    userLabel: 'method_guide',
-    skillName: 'demo-skill',
-    whyDurable: 'The project repeatedly asks for this checkout guardrail.',
-    trigger: 'When changing desktop slash commands, add targeted node:test coverage.',
-    changeSummary: 'Document the slash-command coverage pattern for future changes.',
-    sourceTraceIds: ['trace-skill'],
-    confidence: 0.92,
-  };
-}
-
-function makeWorkflowLearningProposal(proposalId = 'learn-workflow-1'): WorkflowLearningHandoff {
-  return {
-    destination: 'workflow_handoff',
-    proposalId,
-    origin: 'background_learning',
-    userLabel: 'runnable_workflow',
-    evidenceRunIds: ['run-learning-1'],
-    sourceTraceIds: ['trace-workflow'],
-    suggestedAction: 'save_from_run',
-    whyWorkflowNotSkill: 'The behavior spans planning, implementation, and verification steps.',
-    requiredWorkflowEvidence: ['A completed run with tests and docs updates.'],
-    risk: 'medium',
-    consumerImpact: {
-      workflowCapsules: [],
-      savedWorkflows: [],
-      constructedAgents: [],
-      promptReferences: [],
-      action: 'none',
-    },
-    appliedByF224: false,
-  };
-}
-
-async function seedLearningProposal(
-  projectRoot: string,
-  proposal: SkillLearningProposal | WorkflowLearningHandoff,
-) {
-  const sdk = await import('@kodax-ai/kodax/agent');
-  const storePath = sdk.resolveLearningProposalStore(projectRoot);
-  const entry = await sdk.upsertLearningProposal(storePath, proposal);
-  return { storePath, entry };
 }
 
 test('listSlashCommands returns all builtin commands in alpha order', () => {
@@ -204,7 +156,6 @@ test('listSlashCommands returns all builtin commands in alpha order', () => {
     'goal',
     'help',
     'history',
-    'learn',
     'load',
     'mcp',
     'memory',
@@ -235,6 +186,8 @@ test('listSlashCommands returns all builtin commands in alpha order', () => {
   // 排序正确性仍校验
   assert.deepEqual(sorted, [...cmds].sort());
   assert.equal(cmds.includes('agent-mode'), false);
+  // KodaX removed automatic Skill learning (ADR-085), so /learn is not offered.
+  assert.equal(getSlashHandler('learn'), undefined);
   assert.equal(typeof getSlashHandler('agent-mode')?.handler, 'function');
 });
 
@@ -253,17 +206,14 @@ test('/fallback reads and patches the selected Coder daemon config', async (t) =
   const originalOverride = process.env.KODAX_FALLBACK_PROVIDERS;
   delete process.env.KODAX_FALLBACK_PROVIDERS;
   const adapter = runtimeHostAdapter as unknown as {
-    isRuntimeSelected(): boolean;
     readEffectiveRuntimeConfig(): Promise<unknown>;
     patchRuntimeConfig(patch: Record<string, unknown>): Promise<unknown>;
   };
   const originals = {
-    isRuntimeSelected: adapter.isRuntimeSelected,
     readEffectiveRuntimeConfig: adapter.readEffectiveRuntimeConfig,
     patchRuntimeConfig: adapter.patchRuntimeConfig,
   };
   const patches: Record<string, unknown>[] = [];
-  adapter.isRuntimeSelected = () => true;
   adapter.readEffectiveRuntimeConfig = async () =>
     effectiveRuntimeConfig({ fallbackProviders: 'old-provider,second-provider' }, 'environment');
   adapter.patchRuntimeConfig = async (patch) => {
@@ -278,7 +228,7 @@ test('/fallback reads and patches the selected Coder daemon config', async (t) =
 
   const { sessionId } = kodaxHost.createSession({
     projectRoot: '/r',
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'code',
   });
   const status = await runCmd('fallback', sessionId, ['status']);
@@ -295,17 +245,14 @@ test('/fallback does not infer shared daemon state from the Electron environment
   const originalOverride = process.env.KODAX_FALLBACK_PROVIDERS;
   process.env.KODAX_FALLBACK_PROVIDERS = 'env-provider';
   const adapter = runtimeHostAdapter as unknown as {
-    isRuntimeSelected(): boolean;
     readEffectiveRuntimeConfig(): Promise<unknown>;
     patchRuntimeConfig(patch: Record<string, unknown>): Promise<unknown>;
   };
   const originals = {
-    isRuntimeSelected: adapter.isRuntimeSelected,
     readEffectiveRuntimeConfig: adapter.readEffectiveRuntimeConfig,
     patchRuntimeConfig: adapter.patchRuntimeConfig,
   };
   const patches: Record<string, unknown>[] = [];
-  adapter.isRuntimeSelected = () => true;
   adapter.readEffectiveRuntimeConfig = async () =>
     effectiveRuntimeConfig({ fallbackProviders: ['config-provider'] }, 'persisted', false);
   adapter.patchRuntimeConfig = async (patch) => {
@@ -320,7 +267,7 @@ test('/fallback does not infer shared daemon state from the Electron environment
 
   const { sessionId } = kodaxHost.createSession({
     projectRoot: '/r',
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'code',
   });
   const status = await runCmd('fallback', sessionId, ['status']);
@@ -338,17 +285,14 @@ test('daemon observability slash commands patch Runtime config instead of Electr
   const originalStallOverride = process.env.KODAX_STALL_LOG;
   delete process.env.KODAX_STALL_LOG;
   const adapter = runtimeHostAdapter as unknown as {
-    isRuntimeSelected(): boolean;
     readEffectiveRuntimeConfig(): Promise<unknown>;
     patchRuntimeConfig(patch: Record<string, unknown>): Promise<unknown>;
   };
   const originals = {
-    isRuntimeSelected: adapter.isRuntimeSelected,
     readEffectiveRuntimeConfig: adapter.readEffectiveRuntimeConfig,
     patchRuntimeConfig: adapter.patchRuntimeConfig,
   };
   const patches: Record<string, unknown>[] = [];
-  adapter.isRuntimeSelected = () => true;
   adapter.readEffectiveRuntimeConfig = async () => effectiveRuntimeConfig({ stallLog: false });
   adapter.patchRuntimeConfig = async (patch) => {
     patches.push(patch);
@@ -362,7 +306,7 @@ test('daemon observability slash commands patch Runtime config instead of Electr
 
   const { sessionId } = kodaxHost.createSession({
     projectRoot: '/r',
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'code',
   });
   assert.match((await runCmd('stall-log', sessionId)).message ?? '', /off/);
@@ -375,17 +319,14 @@ test('daemon observability commands do not infer shared daemon state from Electr
   const originalStallOverride = process.env.KODAX_STALL_LOG;
   process.env.KODAX_STALL_LOG = '0';
   const adapter = runtimeHostAdapter as unknown as {
-    isRuntimeSelected(): boolean;
     readEffectiveRuntimeConfig(): Promise<unknown>;
     patchRuntimeConfig(patch: Record<string, unknown>): Promise<unknown>;
   };
   const originals = {
-    isRuntimeSelected: adapter.isRuntimeSelected,
     readEffectiveRuntimeConfig: adapter.readEffectiveRuntimeConfig,
     patchRuntimeConfig: adapter.patchRuntimeConfig,
   };
   const patches: Record<string, unknown>[] = [];
-  adapter.isRuntimeSelected = () => true;
   adapter.readEffectiveRuntimeConfig = async () =>
     effectiveRuntimeConfig({ stallLog: '1' }, 'environment', {
       stallLog: true,
@@ -402,7 +343,7 @@ test('daemon observability commands do not infer shared daemon state from Electr
 
   const { sessionId } = kodaxHost.createSession({
     projectRoot: '/r',
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'code',
   });
   assert.match((await runCmd('stall-log', sessionId)).message ?? '', /log: on/i);
@@ -420,16 +361,13 @@ test('Partner configuration uses the same shared Host without changing Electron 
   process.env.KODAX_FALLBACK_PROVIDERS = 'partner-old';
   process.env.KODAX_STALL_LOG = '1';
   const adapter = runtimeHostAdapter as unknown as {
-    isRuntimeSelected(): boolean;
     readEffectiveRuntimeConfig(): Promise<unknown>;
     patchRuntimeConfig(patch: Record<string, unknown>): Promise<unknown>;
   };
   const originals = {
-    isRuntimeSelected: adapter.isRuntimeSelected,
     readEffectiveRuntimeConfig: adapter.readEffectiveRuntimeConfig,
     patchRuntimeConfig: adapter.patchRuntimeConfig,
   };
-  adapter.isRuntimeSelected = () => true;
   const patches: Record<string, unknown>[] = [];
   adapter.readEffectiveRuntimeConfig = async () =>
     effectiveRuntimeConfig(
@@ -450,7 +388,7 @@ test('Partner configuration uses the same shared Host without changing Electron 
   });
   const { sessionId } = kodaxHost.createSession({
     projectRoot: '/r',
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
   });
 
@@ -469,7 +407,7 @@ test('Partner configuration uses the same shared Host without changing Electron 
 test('/mode full-access switches to the canonical direct-host profile', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('mode', sessionId, ['full-access']);
   assert.equal(result.ok, true);
@@ -480,7 +418,7 @@ test('/mode full-access switches to the canonical direct-host profile', async ()
 test('/mode rolls back the in-memory change when runtime metadata cannot be persisted', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: '/r',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const runtimePath = path.join(runtimeDir, `${sessionId}.json`);
   const malformed = Buffer.from('{preserve malformed runtime state', 'utf-8');
@@ -497,7 +435,7 @@ test('/mode rolls back the in-memory change when runtime metadata cannot be pers
 test('/mode with no args returns usage', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('mode', sessionId);
   assert.equal(result.ok, true);
@@ -507,7 +445,7 @@ test('/mode with no args returns usage', async () => {
 test('/mode with unknown enum value returns valid-list message', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('mode', sessionId, ['turbo']);
   assert.equal(result.ok, false);
@@ -526,7 +464,7 @@ test('/mode on unknown session returns false', async () => {
 test('/reasoning quick switches reasoning mode', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('reasoning', sessionId, ['quick']);
   assert.equal(result.ok, true);
@@ -536,7 +474,7 @@ test('/reasoning quick switches reasoning mode', async () => {
 test('/reasoning canonicalizes an SDK/provider effort token', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('reasoning', sessionId, [' ULTRA ']);
   assert.equal(result.ok, true);
@@ -548,20 +486,11 @@ test('/reasoning canonicalizes an SDK/provider effort token', async () => {
 test('/provider with unknown id rejects (catalog gate)', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('provider', sessionId, ['nonsense-provider']);
   assert.equal(result.ok, false);
   assert.ok(result.message?.includes('unknown'));
-});
-
-test('/provider mock accepted', async () => {
-  const { sessionId } = kodaxHost.createSession({
-    projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
-  });
-  const result = await runCmd('provider', sessionId, ['mock']);
-  assert.equal(result.ok, true);
 });
 
 test('/provider accepts custom provider from KodaX config.json', async () => {
@@ -578,7 +507,7 @@ test('/provider accepts custom provider from KodaX config.json', async () => {
   });
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
 
   const result = await runCmd('provider', sessionId, ['newapi-anthropic']);
@@ -588,26 +517,15 @@ test('/provider accepts custom provider from KodaX config.json', async () => {
   assert.equal((await runtimeStore.read(sessionId))?.model, 'claude-sonnet-4-6');
 });
 
-test('/clear returns echo=true + clearStream=true for renderer-side reset', async () => {
+test('/clear continues in a new session like the KodaX CLI', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
+  // The Host Product view cannot be wiped, so clearing moves to a fresh session.
   const result = await runCmd('clear', sessionId);
   assert.equal(result.ok, true);
-  assert.equal(result.echo, true);
-  assert.equal(result.clearStream, true);
-});
-
-test('non-clear builtins do NOT set clearStream', async () => {
-  const { sessionId } = kodaxHost.createSession({
-    projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
-  });
-  const help = await runCmd('help', sessionId);
-  assert.equal(help.clearStream, undefined, '/help should not request clearStream');
-  const mode = await runCmd('mode', sessionId, ['plan']);
-  assert.equal(mode.clearStream, undefined, '/mode should not request clearStream');
+  assert.equal(result.message, '__action__:new-session');
 });
 
 test('/clear on unknown session returns false', async () => {
@@ -618,7 +536,7 @@ test('/clear on unknown session returns false', async () => {
 test('/help returns echo=true with command list', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('help', sessionId);
   assert.equal(result.ok, true);
@@ -630,7 +548,7 @@ test('/help returns echo=true with command list', async () => {
 test('/help supports command topics and aliases', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('help', sessionId, ['model']);
   assert.equal(result.ok, true);
@@ -671,7 +589,7 @@ test('KodaX-compatible aliases resolve to canonical handlers', () => {
 test('/model sets model override on session (v0.7.42 SDK wired)', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('model', sessionId, ['claude-opus-4-7']);
   assert.equal(result.ok, true);
@@ -682,7 +600,7 @@ test('/model sets model override on session (v0.7.42 SDK wired)', async () => {
 test('/model default clears the override', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   await runCmd('model', sessionId, ['claude-opus-4-7']);
   assert.equal((await runtimeStore.read(sessionId))?.model, 'claude-opus-4-7');
@@ -740,7 +658,7 @@ test('/model returns a timeline marker naming both models only when the model ch
 test('/compact returns a compaction marker with the measured token counts', async (t) => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   t.mock.method(kodaxHost, 'requestCompact', async () => ({
     ok: true,
@@ -750,13 +668,81 @@ test('/compact returns a compaction marker with the measured token counts', asyn
   }));
   const result = await runCmd('compact', sessionId);
   assert.equal(result.echo, true);
-  assert.deepEqual(result.marker, { kind: 'compaction', tokensBefore: 142_000, tokensAfter: 31_000 });
+  assert.deepEqual(result.marker, {
+    kind: 'compaction',
+    tokensBefore: 142_000,
+    tokensAfter: 31_000,
+  });
+});
+
+test('/memory lists, confirms and forgets KodaX notes by scope-qualified id', async (t) => {
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:\\tmp\\proj',
+    provider: 'anthropic',
+  });
+  const base = { type: 'project' as const, used: 2, revision: 'r1' };
+  const notes = [
+    {
+      ...base,
+      id: 'build',
+      scope: 'project' as const,
+      status: 'active',
+      description: 'Build first',
+    },
+    {
+      ...base,
+      id: 'tone',
+      scope: 'user' as const,
+      status: 'candidate',
+      description: 'Be terse',
+      why: 'Asked twice',
+    },
+    {
+      ...base,
+      id: 'tone',
+      scope: 'project' as const,
+      status: 'disputed',
+      description: 'Be chatty',
+    },
+  ];
+  t.mock.method(memoryNotesService, 'list', async () => ({ notes }));
+  const approve = t.mock.method(memoryNotesService, 'approve', async () => ({
+    note: { ...notes[1]!, status: 'active', body: '' },
+  }));
+  const forget = t.mock.method(memoryNotesService, 'forget', async () => ({}));
+  t.mock.method(memoryNotesService, 'get', async () => ({
+    note: { ...notes[0]!, body: 'Use npm run build:smoke.' },
+  }));
+
+  const listed = await runCmd('memory', sessionId, []);
+  assert.match(listed.message ?? '', /project notes:\n {2}build {2}Build first\n {2}1 unconfirmed/);
+  const candidates = await runCmd('memory', sessionId, ['candidates']);
+  assert.match(candidates.message ?? '', /user:tone \[candidate\]/);
+  assert.match(candidates.message ?? '', /why: Asked twice/);
+  const ambiguous = await runCmd('memory', sessionId, ['approve', 'tone']);
+  assert.equal(ambiguous.ok, false);
+  assert.match(ambiguous.message ?? '', /use project:tone or user:tone/);
+  const approved = await runCmd('memory', sessionId, ['approve', 'user:tone']);
+  assert.equal(approved.ok, true);
+  assert.deepEqual(approve.mock.calls[0]?.arguments[0], {
+    sessionId,
+    scope: 'user',
+    id: 'tone',
+    ifRevision: 'r1',
+  });
+  const already = await runCmd('memory', sessionId, ['approve', 'build']);
+  assert.match(already.message ?? '', /already active/);
+  assert.equal(approve.mock.callCount(), 1);
+  await runCmd('memory', sessionId, ['forget', 'project:tone']);
+  assert.equal(forget.mock.calls[0]?.arguments[0]?.scope, 'project');
+  const shown = await runCmd('memory', sessionId, ['show', 'build']);
+  assert.match(shown.message ?? '', /read 2 times[\s\S]*Use npm run build:smoke\./);
 });
 
 test('/model without arg returns usage', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('model', sessionId, []);
   assert.equal(result.ok, true);
@@ -766,26 +752,39 @@ test('/model without arg returns usage', async () => {
 test('/auto alias switches permission mode to auto', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('a', sessionId);
   assert.equal(result.ok, true);
   assert.equal(kodaxHost.get(sessionId)?.permissionMode, 'auto');
 });
 
-test('/goal creates and reports an in-session goal', async () => {
+test('/goal creates the goal on the Host and reports its objective and budget', async (t) => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
+  const goal = t.mock.method(runtimeHostAdapter, 'sessionGoal', async () => ({
+    version: 1 as const,
+    id: 'host-goal',
+    objective: 'ship workflow',
+    status: 'active' as const,
+    tokenBudget: 100,
+    tokensUsed: 0,
+    timeUsedSeconds: 0,
+    blockerTurnCount: 0,
+    lastBlockerKind: null,
+    createdAt: 1,
+    updatedAt: 1,
+  }));
   const created = await runCmd('goal', sessionId, ['ship', 'workflow', '--tokens', '100']);
   assert.equal(created.ok, true);
   assert.ok(created.message?.includes('ship workflow'));
   assert.ok(created.message?.includes('100'));
-
-  const status = await runCmd('goal', sessionId, ['status']);
-  assert.equal(status.ok, true);
-  assert.ok(status.message?.includes('ship workflow'));
+  assert.deepEqual(goal.mock.calls[0]?.arguments, [
+    sessionId,
+    { action: 'create', objective: 'ship workflow', tokenBudget: 100 },
+  ]);
 });
 
 test('/goal status reads the Host objective and measured usage instead of a process-local map', async (t) => {
@@ -823,24 +822,10 @@ test('/model default clears the override instead of pinning the current provider
   assert.equal(kodaxHost.get(sessionId)?.model, undefined);
 });
 
-test('clearSlashGoalForSession drops per-session goal state', async () => {
-  const { sessionId } = kodaxHost.createSession({
-    projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
-  });
-  const created = await runCmd('goal', sessionId, ['ship', 'workflow']);
-  assert.equal(created.ok, true);
-
-  clearSlashGoalForSession(sessionId);
-  const status = await runCmd('goal', sessionId, ['status']);
-  assert.equal(status.ok, true);
-  assert.ok(status.message?.includes('No goal set'));
-});
-
 test('/load, /delete, /mcp return renderer actions where appropriate', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   assert.equal((await runCmd('load', sessionId)).message, '__action__:list-sessions');
   assert.equal((await runCmd('load', sessionId, ['s_123'])).message, '__action__:load-session');
@@ -852,7 +837,7 @@ test('/load, /delete, /mcp return renderer actions where appropriate', async () 
 test('/thinking on sets thinking=true on session', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('thinking', sessionId, ['on']);
   assert.equal(result.ok, true);
@@ -863,7 +848,7 @@ test('/thinking on sets thinking=true on session', async () => {
 test('/thinking off sets thinking=false on session', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('thinking', sessionId, ['off']);
   assert.equal(result.ok, true);
@@ -873,7 +858,7 @@ test('/thinking off sets thinking=false on session', async () => {
 test('/thinking accepts and canonicalizes custom SDK efforts', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('thinking', sessionId, ['ULTRA']);
   assert.equal(result.ok, true);
@@ -884,7 +869,7 @@ test('/thinking accepts and canonicalizes custom SDK efforts', async () => {
 test('/agent-mode rejects retired AMAW inputs with a migration hint', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('agent-mode', sessionId, ['amaw']);
   assert.equal(result.ok, false);
@@ -900,7 +885,7 @@ test('/agent-mode rejects retired AMAW inputs with a migration hint', async () =
 test('/agent-mode keeps legacy toggle on AMA and rejects retired SA', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   assert.equal(kodaxHost.get(sessionId)?.agentMode, 'ama');
   assert.equal((await runCmd('agent-mode', sessionId, ['toggle'])).ok, true);
@@ -912,98 +897,8 @@ test('/agent-mode keeps legacy toggle on AMA and rejects retired SA', async () =
   assert.equal(kodaxHost.get(sessionId)?.agentMode, 'ama');
 });
 
-test('/learn pending lists SDK learning proposals', async () => {
-  const { sessionId, projectRoot } = await createLearningSession();
-  await seedLearningProposal(projectRoot, makeSkillLearningProposal());
-
-  const result = await runCmd('learn', sessionId, ['pending']);
-
-  assert.equal(result.ok, true);
-  assert.equal(result.echo, true);
-  assert.ok(result.message?.includes('learn-skill-1'));
-  assert.ok(result.message?.includes('demo-skill'));
-});
-
-test('/learn diff and reject operate on SDK learning proposals', async () => {
-  const { sessionId, projectRoot } = await createLearningSession();
-  const { storePath } = await seedLearningProposal(
-    projectRoot,
-    makeSkillLearningProposal('learn-reject-1'),
-  );
-
-  const diff = await runCmd('learn', sessionId, ['diff', 'learn-reject-1']);
-  assert.equal(diff.ok, true);
-  assert.ok(diff.message?.includes('learn-reject-1'));
-  assert.ok(diff.message?.includes('No direct apply plan'));
-
-  const rejected = await runCmd('learn', sessionId, ['reject', 'learn-reject-1', 'not', 'durable']);
-  assert.equal(rejected.ok, true);
-  assert.ok(rejected.message?.includes('Rejected learn-reject-1'));
-
-  const sdk = await import('@kodax-ai/kodax/agent');
-  const store = await sdk.readLearningProposalStore(storePath);
-  const entry = store.proposals.find((proposal) => proposal.proposalId === 'learn-reject-1');
-  assert.equal(entry?.status, 'rejected');
-  assert.equal(entry?.rejectedReason, 'not durable');
-});
-
-test('/learn keeps Runtime review/trust controls separate from Partner proposal approval', async () => {
-  const { sessionId } = await createLearningSession();
-  for (const action of ['review', 'trust', 'disable', 'rollback']) {
-    const result = await runCmd('learn', sessionId, [action, 'learned-skill']);
-    assert.equal(result.ok, false);
-    assert.match(result.message ?? '', /only for Coder Runtime learned capabilities/);
-  }
-});
-
-test('/skill pending and /workflow pending filter learning proposals', async () => {
-  const { sessionId, projectRoot } = await createLearningSession();
-  await seedLearningProposal(projectRoot, makeSkillLearningProposal('learn-skill-filter'));
-  await seedLearningProposal(projectRoot, makeWorkflowLearningProposal('learn-workflow-filter'));
-
-  const skillPending = await runCmd('skill', sessionId, ['pending']);
-  assert.equal(skillPending.ok, true);
-  assert.ok(skillPending.message?.includes('learn-skill-filter'));
-  assert.equal(skillPending.message?.includes('learn-workflow-filter'), false);
-
-  const workflowPending = await runCmd('workflow', sessionId, ['pending']);
-  assert.equal(workflowPending.ok, true);
-  assert.ok(workflowPending.message?.includes('learn-workflow-filter'));
-  assert.equal(workflowPending.message?.includes('learn-skill-filter'), false);
-});
-
-test('/learn ledger and /skill ledger read SDK skill ledgers', async () => {
-  const { sessionId, projectRoot } = await createLearningSession();
-  const sdk = await import('@kodax-ai/kodax/agent');
-  await sdk.recordSkillUsage(sdk.resolveSkillUsageLedger(projectRoot), {
-    skillName: 'demo-skill',
-    source: 'project',
-    event: 'invoke',
-  });
-  const trusted = await sdk.updateSkillTrustLedger(sdk.resolveSkillTrustLedger(projectRoot), {
-    skillName: 'demo-skill',
-    source: 'project',
-    ownership: 'background_created',
-    origin: 'background_learning',
-    state: 'trusted',
-    reason: 'approved in slash test',
-  });
-  assert.equal(trusted.updated, true);
-
-  const result = await runCmd('learn', sessionId, ['ledger']);
-  assert.equal(result.ok, true);
-  assert.ok(result.message?.includes('Skill learning ledgers'));
-  assert.ok(result.message?.includes('demo-skill'));
-  assert.ok(result.message?.includes('invokes=1'));
-  assert.ok(result.message?.includes('trusted'));
-
-  const alias = await runCmd('skill', sessionId, ['ledger']);
-  assert.equal(alias.ok, true);
-  assert.ok(alias.message?.includes('demo-skill'));
-});
-
 test('/extensions sdk reports SDK extension discovery without loading by default', async () => {
-  const { sessionId } = await createLearningSession();
+  const { sessionId } = await createProjectSession();
 
   const result = await runCmd('extensions', sessionId, ['sdk']);
 
@@ -1014,7 +909,7 @@ test('/extensions sdk reports SDK extension discovery without loading by default
 });
 
 test('/recover candidate uses SDK recovery classifier', async () => {
-  const { sessionId } = await createLearningSession();
+  const { sessionId } = await createProjectSession();
 
   const result = await runCmd('recover', sessionId, ['candidate', '8', 'context length exceeded']);
 
@@ -1025,7 +920,7 @@ test('/recover candidate uses SDK recovery classifier', async () => {
 test('/workflow runs works before workflow manager init', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('workflow', sessionId, ['runs']);
   assert.equal(result.ok, true);
@@ -1036,7 +931,7 @@ test('/workflow runs works before workflow manager init', async () => {
 test('/workflow help offers single-use execution without persistence management', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('workflow', sessionId, ['help']);
   assert.equal(result.ok, true);
@@ -1048,7 +943,7 @@ test('/workflow help offers single-use execution without persistence management'
 test('/workflow management refuses to mutate retained definitions and history', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('workflow', sessionId, ['prune', '--dry-run']);
   assert.equal(result.ok, false);
@@ -1058,7 +953,7 @@ test('/workflow management refuses to mutate retained definitions and history', 
 test('/workflow create without request returns usage', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('workflow', sessionId, ['create']);
   assert.equal(result.ok, false);
@@ -1080,7 +975,7 @@ test('/thinking on unknown session returns session_not_found', async () => {
 test('/thinking with an unsafe effort token returns Usage', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: 'C:\\tmp\\proj',
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const result = await runCmd('thinking', sessionId, ['../max']);
   assert.equal(result.ok, false);

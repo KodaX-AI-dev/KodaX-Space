@@ -1,9 +1,8 @@
-import { registerPartnerSpaceToolPolicy } from './partner-tools.js';
 import {
   resolveSessionRunContext,
   type SdkToolExecutionContextLike,
 } from './session-run-context.js';
-import { partnerKbStore, type PartnerKbStore, type PartnerKbPage } from './partner-kb-store.js';
+import { type PartnerKbStore, type PartnerKbPage } from './partner-kb-store.js';
 
 const MAX_KB_TOOL_RESULT_CHARS = 180_000;
 
@@ -189,55 +188,4 @@ export function makePartnerKbWriteHandler(store: PartnerKbStore): ToolHandler {
       return `Error writing Partner KB page: ${message.slice(0, 240)}`;
     }
   };
-}
-
-let registered = false;
-
-export function _resetPartnerKbToolRegistrationForTesting(): void {
-  registered = false;
-}
-
-export function ensurePartnerKbToolsRegistered(sdk: unknown): void {
-  if (registered) return;
-  const reg = (sdk as { registerTool?: (def: unknown) => () => void }).registerTool;
-  if (typeof reg !== 'function') {
-    console.warn('[partner-kb] sdk.registerTool unavailable; Partner KB tools not registered');
-    return;
-  }
-  reg({ ...PARTNER_KB_LIST_TOOL, handler: makePartnerKbListHandler(partnerKbStore) });
-  reg({ ...PARTNER_KB_READ_TOOL, handler: makePartnerKbReadHandler(partnerKbStore) });
-  reg({ ...PARTNER_KB_SEARCH_TOOL, handler: makePartnerKbSearchHandler(partnerKbStore) });
-  reg({ ...PARTNER_KB_MAINTENANCE_TOOL, handler: makePartnerKbMaintenanceHandler(partnerKbStore) });
-  reg({ ...PARTNER_KB_WRITE_TOOL, handler: makePartnerKbWriteHandler(partnerKbStore) });
-  registerPartnerSpaceToolPolicy({
-    name: PARTNER_KB_LIST_TOOL.name,
-    scope: 'knowledge-base',
-    sideEffect: PARTNER_KB_LIST_TOOL.sideEffect,
-    description: 'Lists current-project Partner KB pages.',
-  });
-  registerPartnerSpaceToolPolicy({
-    name: PARTNER_KB_READ_TOOL.name,
-    scope: 'knowledge-base',
-    sideEffect: PARTNER_KB_READ_TOOL.sideEffect,
-    description: 'Reads current-project Partner KB pages.',
-  });
-  registerPartnerSpaceToolPolicy({
-    name: PARTNER_KB_SEARCH_TOOL.name,
-    scope: 'knowledge-base',
-    sideEffect: PARTNER_KB_SEARCH_TOOL.sideEffect,
-    description: 'Searches current-project Partner KB pages.',
-  });
-  registerPartnerSpaceToolPolicy({
-    name: PARTNER_KB_MAINTENANCE_TOOL.name,
-    scope: 'knowledge-base',
-    sideEffect: PARTNER_KB_MAINTENANCE_TOOL.sideEffect,
-    description: 'Runs current-project Partner KB maintenance checks in Space state.',
-  });
-  registerPartnerSpaceToolPolicy({
-    name: PARTNER_KB_WRITE_TOOL.name,
-    scope: 'knowledge-base',
-    sideEffect: PARTNER_KB_WRITE_TOOL.sideEffect,
-    description: 'Creates or updates current-project Partner KB pages in Space state.',
-  });
-  registered = true;
 }

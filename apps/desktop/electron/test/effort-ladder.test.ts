@@ -4,7 +4,7 @@ import test from 'node:test';
 import {
   sdkEffortToReasoningMode,
   visibleEffortLadder,
-  latestReasoningResolution,
+  matchingReasoningResolution,
 } from '../../renderer/src/shell/effortLadder.js';
 
 test('wire observation remains separate from selection and cannot leak across model or intent changes', () => {
@@ -12,11 +12,11 @@ test('wire observation remains separate from selection and cannot leak across mo
     provider: 'OpenRouter', model: 'reasoner', requestedEffort: 'none', sentEffort: 'minimal',
     verified: false as const, fallbacks: [{ effort: 'none', reason: 'cached-rejection' as const }],
   };
-  const events = [{ kind: 'reasoning_resolved' as const, sessionId: 's', resolution }];
-  assert.deepEqual(latestReasoningResolution(events, 'OpenRouter', 'reasoner', 'off'), resolution);
-  assert.equal(latestReasoningResolution(events, 'OpenRouter', 'other', 'off'), undefined);
-  assert.equal(latestReasoningResolution(events, 'Other', 'reasoner', 'off'), undefined);
-  assert.equal(latestReasoningResolution(events, 'OpenRouter', 'reasoner', 'max'), undefined);
+  assert.deepEqual(matchingReasoningResolution(resolution, 'openrouter', 'reasoner', 'off'), resolution);
+  assert.equal(matchingReasoningResolution(resolution, 'OpenRouter', 'other', 'off'), undefined);
+  assert.equal(matchingReasoningResolution(resolution, 'Other', 'reasoner', 'off'), undefined);
+  assert.equal(matchingReasoningResolution(resolution, 'OpenRouter', 'reasoner', 'max'), undefined);
+  assert.equal(matchingReasoningResolution(undefined, 'OpenRouter', 'reasoner', 'off'), undefined);
 });
 
 test('provider-declared xhigh and max remain distinct visible choices', () => {

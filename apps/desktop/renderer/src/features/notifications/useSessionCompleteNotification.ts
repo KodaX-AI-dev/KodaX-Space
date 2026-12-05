@@ -1,34 +1,21 @@
 import { useEffect, useRef } from 'react';
 import { useAppStore } from '../../store/appStore.js';
+import { newlyEndedRuns } from '../../store/runtimeProjectionState.js';
 import {
-  completionTerminalMatchesPrompt,
   formatElapsed,
-  isFreshLivePromptStart,
-  liveStartMatchesPromptRun,
   shouldNotifyForCompletion,
   type CompletionFocusSnapshot,
-  type CompletionPromptOwner,
 } from './sessionCompleteNotificationModel.js';
-import { isCancelledSessionError } from '../session/sessionError.js';
 import { translateMessage } from '../../i18n/I18nProvider.js';
-
-type ActivePromptRecord = CompletionPromptOwner;
 
 interface SessionLite {
   readonly sessionId: string;
   readonly title?: string;
 }
 
-/**
- * Native OS completion notifications are intentionally driven by live session_start events.
- * Restored history can contain terminal events with old user-message timestamps; without a
- * live start marker those events must never create a new toast.
- */
+/** Announces each Run the Runtime profile newly reports ended, unless the user cancelled it. */
 export function useSessionCompleteNotification(): void {
   const nativeEnabled = useAppStore((s) => s.nativeCompletionNotificationsEnabled);
-
-  const activePromptRef = useRef<Map<string, ActivePromptRecord>>(new Map());
-  const notifiedTerminalRef = useRef<Set<string>>(new Set());
   const nativeEnabledRef = useRef(nativeEnabled);
 
   useEffect(() => {
@@ -37,86 +24,19 @@ export function useSessionCompleteNotification(): void {
 
   useEffect(() => {
     return useAppStore.subscribe((state, previousState) => {
-      const event = state.lastEvent;
-      if (!event || event === previousState.lastEvent) return;
-      const sessionId = event.sessionId;
-
-      if (event.kind === 'session_start') {
-        const livePromptStart = getLivePromptStart(state, sessionId, event);
-        if (livePromptStart) {
-          activePromptRef.current.set(sessionId, livePromptStart);
-        }
-        return;
+      if (state.runtimeProfile === previousState.runtimeProfile) return;
+      for (const run of newlyEndedRuns(previousState.runtimeProfile, state.runtimeProfile)) {
+        if (run.startedAt === undefined) continue;
+        void maybeNotify({
+          sessionId: run.sessionId,
+          outcome: run.phase === 'completed' ? 'complete' : 'error',
+          startedAt: run.startedAt,
+          sessions: state.sessions,
+          nativeEnabled: nativeEnabledRef.current,
+        });
       }
-
-      if (event.kind !== 'session_complete' && event.kind !== 'session_error') return;
-      const activePrompt = activePromptRef.current.get(sessionId);
-      if (
-        !activePrompt ||
-        !completionTerminalMatchesPrompt(activePrompt, {
-          runtimeId: event.runtimeEvent?.runtimeId,
-          runId: event.runtimeEvent?.runId,
-          turnId: event.turnId,
-        })
-      ) {
-        return;
-      }
-      if (isCancelledSessionError(event)) {
-        activePromptRef.current.delete(sessionId);
-        return;
-      }
-
-      activePromptRef.current.delete(sessionId);
-      const terminalKey = `${sessionId}:${activePrompt.runId ?? activePrompt.userMessageId}:${activePrompt.turnId ?? activePrompt.startedAt}:${event.kind}`;
-      if (notifiedTerminalRef.current.has(terminalKey)) return;
-      rememberTerminalNotification(notifiedTerminalRef.current, terminalKey);
-
-      void maybeNotify({
-        sessionId,
-        outcome: event.kind === 'session_complete' ? 'complete' : 'error',
-        startedAt: activePrompt.startedAt,
-        sessions: state.sessions,
-        nativeEnabled: nativeEnabledRef.current,
-      });
     });
   }, []);
-}
-
-function getLivePromptStart(
-  state: ReturnType<typeof useAppStore.getState>,
-  sessionId: string,
-  event: Extract<
-    NonNullable<ReturnType<typeof useAppStore.getState>['lastEvent']>,
-    { kind: 'session_start' }
-  >,
-): ActivePromptRecord | null {
-  const messages = state.userMessagesBySession[sessionId] ?? [];
-  const last = messages[messages.length - 1];
-  if (last?.sentAt && isFreshLivePromptStart(last.sentAt)) {
-    const runId = event.runtimeEvent?.runId;
-    if (!liveStartMatchesPromptRun(last.runtimeRunId, runId)) {
-      return null;
-    }
-    return {
-      userMessageId: last.id,
-      startedAt: last.sentAt,
-      ...(event.runtimeEvent?.runtimeId !== undefined
-        ? { runtimeId: event.runtimeEvent.runtimeId }
-        : {}),
-      ...(runId !== undefined ? { runId } : {}),
-      ...((event.turnId ?? last.turnId) !== undefined
-        ? { turnId: event.turnId ?? last.turnId }
-        : {}),
-    };
-  }
-  return null;
-}
-
-function rememberTerminalNotification(keys: Set<string>, key: string): void {
-  keys.add(key);
-  if (keys.size <= 200) return;
-  const oldest = keys.values().next().value;
-  if (typeof oldest === 'string') keys.delete(oldest);
 }
 
 async function maybeNotify(input: {

@@ -170,3 +170,30 @@ test('external-agent status does not inflate unshipped protocol adapters', () =>
   });
   assert.deepEqual(parsed.adapters, { a2a: false, mcpTasks: false, governedHttp: false });
 });
+
+test('external-agent registration, dispatchable, and preflight channels accept optional sessionId', () => {
+  assert.deepEqual(invokeChannels['agent.external.registration.list'].input.parse({}), {});
+  assert.deepEqual(
+    invokeChannels['agent.external.registration.list'].input.parse({ sessionId: 's_1' }),
+    { sessionId: 's_1' },
+  );
+  assert.deepEqual(
+    invokeChannels['agent.external.dispatchable.list'].input.parse({ readOnly: true }),
+    { readOnly: true },
+  );
+  assert.deepEqual(
+    invokeChannels['agent.external.dispatchable.list'].input.parse({
+      sessionId: 's_1',
+      readOnly: false,
+    }),
+    { sessionId: 's_1', readOnly: false },
+  );
+  assert.deepEqual(
+    invokeChannels['agent.external.preflight'].input.parse({
+      agentId: 'ext-1',
+      sessionId: 's_1',
+      readOnly: true,
+    }),
+    { agentId: 'ext-1', sessionId: 's_1', readOnly: true },
+  );
+});

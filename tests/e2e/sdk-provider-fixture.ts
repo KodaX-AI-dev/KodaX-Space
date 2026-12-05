@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { randomUUID } from 'node:crypto';
 import type { ClientExitReceipt } from '@kodax-ai/kodax/client';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import type {
   ChannelOutput,
   IpcError,
@@ -148,6 +148,11 @@ export async function createLocalSdkProvider() {
     const prompt = String(
       parsed.messages.findLast((message) => message.role === 'user')?.content ?? '',
     );
+    // KodaX's background note reflection runs after root Runs; answer with no notes, unrecorded.
+    if (parsed.tools?.some((tool) => tool.function?.name === 'memory_reflect')) {
+      reply(response, 'No durable notes.');
+      return;
+    }
     requests.push(prompt);
     requestInstructions.push(
       parsed.messages
@@ -569,22 +574,10 @@ export async function createLocalSdkProvider() {
   };
 }
 
-export async function launchRealSdkSpace(
-  testId: string,
-  baseUrl: string,
-  prepareProfile?: (root: string) => Promise<void>,
-  recordVideo?: LaunchSpaceOptions['recordVideo'],
-) {
-  const space = await launchSpace(testId, {
-    env: { KODAX_FORCE_MOCK: '0', SPACE_TEST_COMPLETE_EXIT_TRIGGER: '1' },
-    prepareProfile,
-    recordVideo,
-  });
-  try {
-    const projectRoot = path.join(space.testDataDir, 'project');
-    await mkdir(projectRoot, { recursive: true });
-    await writeFile(path.join(projectRoot, 'README.md'), '# Local SDK E2E\n');
-    const providerId = await space.page.evaluate(async (url) => {
+/** Make a local OpenAI-compatible fixture the isolated profile's default provider. */
+export async function registerFixtureProvider(page: Page, baseUrl: string, fullAccess = false) {
+  return await page.evaluate(
+    async ({ url, fullAccess }) => {
       const added = await window.kodaxSpace!.invoke('provider.addCustom', {
         displayName: 'Local SDK E2E',
         protocol: 'openai',
@@ -604,20 +597,43 @@ export async function launchRealSdkSpace(
         (provider) => provider.id === id,
       )?.credentialState;
       if (!credentialState) throw new Error('Fixture provider credential revision is unavailable');
-      for (const result of [
+      const results = [
         await window.kodaxSpace!.invoke('provider.setKey', {
           providerId: id,
           apiKey: 'space-e2e-fixture',
           expected: credentialState,
         }),
         await window.kodaxSpace!.invoke('provider.setDefault', { providerId: id }),
-        await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
-          runtimeDefaults: { permissionMode: 'full-access', agentMode: 'ama' },
-        }),
-      ])
-        if (!result.ok) throw new Error(result.error.message);
+      ];
+      if (fullAccess)
+        results.push(
+          await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
+            runtimeDefaults: { permissionMode: 'full-access', agentMode: 'ama' },
+          }),
+        );
+      for (const result of results) if (!result.ok) throw new Error(result.error.message);
       return id;
-    }, baseUrl);
+    },
+    { url: baseUrl, fullAccess },
+  );
+}
+
+export async function launchRealSdkSpace(
+  testId: string,
+  baseUrl: string,
+  prepareProfile?: (root: string) => Promise<void>,
+  recordVideo?: LaunchSpaceOptions['recordVideo'],
+) {
+  const space = await launchSpace(testId, {
+    env: { SPACE_TEST_COMPLETE_EXIT_TRIGGER: '1' },
+    prepareProfile,
+    recordVideo,
+  });
+  try {
+    const projectRoot = path.join(space.testDataDir, 'project');
+    await mkdir(projectRoot, { recursive: true });
+    await writeFile(path.join(projectRoot, 'README.md'), '# Local SDK E2E\n');
+    const providerId = await registerFixtureProvider(space.page, baseUrl, true);
     await space.seedProject(projectRoot);
     await expect(space.page.getByTestId('composer-input')).toBeEditable({ timeout: 15_000 });
     return { space, projectRoot, providerId };
@@ -680,13 +696,7 @@ async function readHistoryBoundary(
         sessionId: id,
         requestId: crypto.randomUUID(),
         expectedSurface: 'code',
-        ...(previous?.nextCursor
-          ? {
-              cursor: previous.nextCursor,
-              revision: previous.revision,
-              sourceRevision: previous.sourceRevision,
-            }
-          : {}),
+        ...(previous?.nextCursor ? { cursor: previous.nextCursor } : {}),
       }),
     { id: sessionId, previous },
   );

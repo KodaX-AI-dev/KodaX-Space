@@ -1,180 +1,226 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from './appStore.js';
 import {
+  forgetProductHistoryCursors,
+  installProductHistoryPage,
+  installProductItemContent,
   productTranscriptSnapshot,
   replaceProductSessionView,
   resetProductSessionViews,
-  installProductHistory,
-  installProductItemContent,
-  liveViewReachesHistoryStart,
 } from './productSessionView.js';
 
-test('complete bodies belong to the selected SDK source and runtime', () => {
+const item = (id: string, fields: Partial<SessionProductItem> = {}): SessionProductItem => ({
+  id,
+  type: 'assistant',
+  text: id,
+  ...fields,
+});
+const draft = (id: string) => item(id, { outputState: 'draft' });
+const view = (ids: readonly (string | SessionProductItem)[], revision: number, epoch = 'e1') => ({
+  sessionId: 's',
+  runtimeId: 'rt',
+  epoch,
+  revision,
+  items: ids.map((id) => (typeof id === 'string' ? item(id) : id)),
+});
+const page = (ids: readonly string[], nextCursor?: string, newerCursor?: string) => ({
+  items: ids.map((id) => item(id)),
+  ...(nextCursor ? { nextCursor } : {}),
+  ...(newerCursor ? { newerCursor } : {}),
+});
+const ids = () => productTranscriptSnapshot('s')?.items.map(({ id }) => id);
+const segments = () =>
+  productTranscriptSnapshot('s')?.segments.map((s) => s.items.map(({ id }) => id));
+const gaps = () => productTranscriptSnapshot('s')?.gaps;
+
+test('a settled item that leaves the view stays; a draft that leaves it is dropped', () => {
   resetProductSessionViews();
-  const item = { id: 'opaque', type: 'assistant' as const, text: 'x', totalTextLength: 3 };
-  replaceProductSessionView({ sessionId: 's', runtimeId: 'one', revision: 1, items: [item] });
-  installProductItemContent('s', item, 'text', 'one');
-  installProductHistory('s', [item], true);
-  assert.equal(productTranscriptSnapshot('s')?.items[0]?.text, 'x');
-  installProductItemContent('s', item, 'text', 'two');
-  assert.equal(productTranscriptSnapshot('s')?.view?.items[0]?.text, 'one');
-  installProductHistory('s', [], false);
-  replaceProductSessionView({ sessionId: 's', runtimeId: 'two', revision: 1, items: [item] });
-  assert.equal(productTranscriptSnapshot('s')?.items[0]?.text, 'x');
+  replaceProductSessionView(view([item('u', { type: 'user' }), 'a1', draft('a2')], 1));
+  replaceProductSessionView(view(['a1', 'a3'], 2));
+  assert.deepEqual(ids(), ['u', 'a1', 'a3']);
+  assert.deepEqual(gaps(), []);
+});
+
+test('a view frame replaces its items in place, even when the text changes', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view([item('in', { type: 'user' }), draft('out')], 1));
+  replaceProductSessionView(
+    view([item('in', { type: 'user', text: 'prompt\npaths' }), item('out', { text: 'done' })], 2),
+  );
+  assert.deepEqual(
+    productTranscriptSnapshot('s')?.items.map(({ text }) => text),
+    ['prompt\npaths', 'done'],
+  );
+});
+
+test('a late frame cannot roll back the view and items with equal text stay distinct', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view([item('1', { text: 'again' }), item('2', { text: 'again' })], 2));
+  replaceProductSessionView(view([], 1));
+  assert.deepEqual(ids(), ['1', '2']);
+});
+
+test('a new epoch rebuilds the transcript from the view and drops loaded pages', () => {
+  resetProductSessionViews();
+  assert.equal(replaceProductSessionView(view(['x'], 1)), false);
+  installProductHistoryPage('s', page(['a', 'x'], 'k'), 'newest', 'e1');
+  assert.deepEqual(ids(), ['a', 'x']);
+  assert.equal(replaceProductSessionView(view(['y'], 2, 'e2')), true);
+  assert.deepEqual(segments(), [['y']]);
+  assert.equal(productTranscriptSnapshot('s')?.epoch, 'e2');
+  assert.equal(installProductHistoryPage('s', page(['old']), 'newest', 'e1'), false);
+  assert.deepEqual(ids(), ['y']);
+});
+
+test('the newest page joins the view by id and an older cursor page extends it to the start', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view(['c', draft('d')], 1));
+  installProductHistoryPage('s', page(['a', 'b', 'c'], 'k'), 'newest', 'e1');
+  assert.deepEqual(segments(), [['a', 'b', 'c', 'd']]);
+  assert.equal(productTranscriptSnapshot('s')?.segments[0]?.olderCursor, 'k');
+  assert.equal(productTranscriptSnapshot('s')?.segments[0]?.start, undefined);
+  installProductHistoryPage('s', page(['z']), { older: 'a' }, 'e1');
+  assert.deepEqual(segments(), [['z', 'a', 'b', 'c', 'd']]);
+  assert.equal(productTranscriptSnapshot('s')?.segments[0]?.start, true);
+  assert.equal(productTranscriptSnapshot('s')?.segments[0]?.olderCursor, undefined);
+});
+
+test('within the view only its items show; a saved item read under a revision-scoped id is dropped', () => {
+  resetProductSessionViews();
+  // The SDK names an item without input/output ids by the saved revision; the view names it otherwise.
+  replaceProductSessionView(view(['q', 'a', 'view-report'], 1));
+  installProductHistoryPage('s', page(['old', 'q', 'a', 'rev1-report'], 'older'), 'newest', 'e1');
+  installProductHistoryPage('s', page(['old', 'q', 'a', 'rev2-report'], 'older'), 'newest', 'e1');
+  assert.deepEqual(ids(), ['old', 'q', 'a', 'view-report']);
+  assert.deepEqual(gaps(), []);
+});
+
+test('a page that starts at the same item as the view keeps the page cursor above it', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view(['n'], 1));
+  installProductHistoryPage('s', page(['n'], 'k'), 'newest', 'e1');
+  assert.equal(productTranscriptSnapshot('s')?.segments[0]?.olderCursor, 'k');
+  installProductHistoryPage('s', page(['m', 'n']), { older: 'n' }, 'e1');
+  assert.deepEqual(segments(), [['m', 'n']]);
+  assert.equal(productTranscriptSnapshot('s')?.segments[0]?.start, true);
+});
+
+test('a newest page that cannot reach the view leaves an unjoinable gap until a page bridges it', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view(['x', 'y'], 1));
+  installProductHistoryPage('s', page(['a', 'b'], 'k'), 'newest', 'e1');
+  assert.deepEqual(segments(), [
+    ['a', 'b'],
+    ['x', 'y'],
+  ]);
+  assert.deepEqual(gaps(), [{ at: 2, afterId: 'b', beforeId: 'x', unjoinable: true }]);
+  installProductHistoryPage('s', page(['b', 'm', 'x']), 'around', 'e1');
+  assert.deepEqual(segments(), [['a', 'b', 'm', 'x', 'y']]);
+  assert.deepEqual(gaps(), []);
+});
+
+test('a located page without overlap replaces other saved segments and fills toward the view', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view(['x', 'y'], 1));
+  installProductHistoryPage('s', page(['a', 'b'], 'k'), 'newest', 'e1');
+  installProductHistoryPage('s', page(['p', 'q'], 'o', 'n'), 'around', 'e1');
+  assert.deepEqual(segments(), [
+    ['p', 'q'],
+    ['x', 'y'],
+  ]);
+  assert.deepEqual(gaps(), [{ at: 2, afterId: 'q', beforeId: 'x', unjoinable: false }]);
+  installProductHistoryPage('s', page(['r'], undefined, 'n2'), { newer: 'q' }, 'e1');
+  assert.deepEqual(segments(), [
+    ['p', 'q', 'r'],
+    ['x', 'y'],
+  ]);
+  assert.equal(productTranscriptSnapshot('s')?.segments[0]?.newerCursor, 'n2');
+  installProductHistoryPage('s', page(['s1', 'x']), { newer: 'r' }, 'e1');
+  assert.deepEqual(segments(), [['p', 'q', 'r', 's1', 'x', 'y']]);
+});
+
+test('a cursor page whose edge item is gone is discarded', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view(['x'], 1));
+  assert.equal(installProductHistoryPage('s', page(['w']), { older: 'gone' }, 'e1'), false);
+  assert.deepEqual(ids(), ['x']);
+});
+
+test('a view that no longer overlaps the tail starts a new tail; the old one keeps settled items', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view(['a', draft('b')], 1));
+  replaceProductSessionView(view(['x'], 2));
+  assert.deepEqual(segments(), [['a'], ['x']]);
+  assert.deepEqual(gaps(), [{ at: 1, afterId: 'a', beforeId: 'x', unjoinable: false }]);
+});
+
+test('without a view, an empty conversation and a trailing gap are explicit', () => {
+  resetProductSessionViews();
+  installProductHistoryPage('s', page([]), 'newest', undefined);
+  assert.deepEqual(productTranscriptSnapshot('s')?.segments, [
+    { items: [], start: true, end: true },
+  ]);
+  assert.deepEqual(gaps(), []);
+  installProductHistoryPage('s', page(['p', 'q'], 'o', 'n'), 'around', undefined);
+  assert.deepEqual(segments(), [['p', 'q']]);
+  assert.deepEqual(gaps(), [{ at: 2, afterId: 'q', unjoinable: false }]);
+});
+
+test('a rebuild replaces every saved segment with the newest page and keeps the view tail', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view(['x', 'y'], 1));
+  installProductHistoryPage('s', page(['a', 'b'], 'k'), 'newest', 'e1');
+  installProductHistoryPage('s', page(['n', 'x'], 'k2'), 'rebuild', 'e1');
+  assert.deepEqual(segments(), [['n', 'x', 'y']]);
+  resetProductSessionViews();
+  installProductHistoryPage('s', page(['p', 'q'], 'o', 'n'), 'around', undefined);
+  installProductHistoryPage('s', page(['z']), 'rebuild', undefined);
+  assert.deepEqual(segments(), [['z']]);
+  assert.deepEqual(gaps(), []);
+});
+
+test('an expired saved revision forgets every cursor but keeps the loaded items', () => {
+  resetProductSessionViews();
+  installProductHistoryPage('s', page(['p', 'q'], 'o', 'n'), 'around', undefined);
+  forgetProductHistoryCursors('s');
+  const [segment] = productTranscriptSnapshot('s')?.segments ?? [];
+  assert.deepEqual(segment, { items: [item('p'), item('q')] });
+});
+
+test('a completed body follows its item across the view and pages until a new epoch', () => {
+  resetProductSessionViews();
+  const output = item('out', { text: 'tail', textOffset: 4, totalTextLength: 8 });
+  replaceProductSessionView(view([output], 1));
+  installProductItemContent('s', output, 'text', 'headtail');
+  replaceProductSessionView(view([output], 2));
+  assert.equal(productTranscriptSnapshot('s')?.items[0]?.text, 'headtail');
+  replaceProductSessionView(view(['next'], 3));
+  installProductHistoryPage('s', { items: [output, item('next')] }, 'newest', 'e1');
+  assert.equal(productTranscriptSnapshot('s')?.items[0]?.text, 'headtail');
+  replaceProductSessionView(view([{ ...output, outputState: 'draft' }], 4, 'e2'));
+  assert.equal(productTranscriptSnapshot('s')?.items[0]?.text, 'tail');
+});
+
+test('a tool input body completes a saved page and a reply for a removed item is ignored', () => {
+  resetProductSessionViews();
+  const tool = item('tool', {
+    type: 'tool',
+    tool: { callId: 'c', name: 'write', status: 'success', inputText: '{', totalInputLength: 4 },
+  });
+  installProductHistoryPage('s', { items: [tool] }, 'newest', undefined);
+  installProductItemContent('s', tool, 'input', '{}{}');
+  assert.equal(productTranscriptSnapshot('s')?.items[0]?.tool?.inputText, '{}{}');
+  installProductItemContent('s', item('gone'), 'text', 'late');
+  assert.deepEqual(ids(), ['tool']);
+  resetProductSessionViews('s');
+  assert.equal(productTranscriptSnapshot('s'), undefined);
 });
 
 test('removing a session releases its SDK transcript and full bodies', () => {
   resetProductSessionViews();
-  replaceProductSessionView({
-    sessionId: 'removed',
-    runtimeId: 'rt',
-    revision: 1,
-    items: [{ id: 'output', type: 'assistant', text: 'answer' }],
-  });
+  replaceProductSessionView({ ...view(['output'], 1), sessionId: 'removed' });
   useAppStore.getState().removeSession('removed');
   assert.equal(productTranscriptSnapshot('removed'), undefined);
-});
-
-test('SDK current views replace the display even when persisted text differs and turnId is absent', () => {
-  resetProductSessionViews();
-  replaceProductSessionView({
-    sessionId: 'session',
-    runtimeId: 'runtime',
-    revision: 1,
-    items: [
-      { id: 'input', type: 'user', inputId: 'accepted', text: 'prompt' },
-      {
-        id: 'output',
-        type: 'assistant',
-        outputId: 'response',
-        outputState: 'draft',
-        text: 'partial',
-      },
-    ],
-  });
-  replaceProductSessionView({
-    sessionId: 'session',
-    runtimeId: 'runtime',
-    revision: 2,
-    items: [
-      { id: 'input', type: 'user', inputId: 'accepted', text: 'prompt\nattached paths' },
-      {
-        id: 'output',
-        type: 'assistant',
-        outputId: 'response',
-        outputState: 'committed',
-        text: 'complete',
-      },
-    ],
-  });
-  assert.deepEqual(
-    productTranscriptSnapshot('session')?.items.map((item) => item.id),
-    ['input', 'output'],
-  );
-  assert.equal(productTranscriptSnapshot('session')?.items[1]?.text, 'complete');
-});
-
-test('an older SDK history window stays frozen while the current view advances', () => {
-  resetProductSessionViews();
-  installProductHistory('session', [{ id: 'old', type: 'user', text: 'old' }], true);
-  replaceProductSessionView({
-    sessionId: 'session',
-    runtimeId: 'runtime',
-    revision: 1,
-    items: [{ id: 'new', type: 'user', text: 'new' }],
-  });
-  assert.deepEqual(
-    productTranscriptSnapshot('session')?.items.map((item) => item.id),
-    ['old'],
-  );
-  installProductHistory('session', [], false);
-  assert.deepEqual(
-    productTranscriptSnapshot('session')?.items.map((item) => item.id),
-    ['new'],
-  );
-});
-
-test('distinct SDK items with identical text remain distinct and a late snapshot cannot roll back the view', () => {
-  resetProductSessionViews();
-  replaceProductSessionView({
-    sessionId: 'session',
-    runtimeId: 'runtime',
-    revision: 2,
-    items: [
-      { id: 'input-1', type: 'user', inputId: 'intent-1', text: 'again' },
-      { id: 'input-2', type: 'user', inputId: 'intent-2', text: 'again' },
-    ],
-  });
-  replaceProductSessionView({ sessionId: 'session', runtimeId: 'runtime', revision: 1, items: [] });
-  assert.equal(productTranscriptSnapshot('session')?.items.length, 2);
-});
-
-test('a completed body read survives later bounded views of the same immutable output', () => {
-  resetProductSessionViews();
-  const item = {
-    id: 'output',
-    type: 'assistant' as const,
-    text: 'tail',
-    textOffset: 4,
-    totalTextLength: 8,
-    outputState: 'committed' as const,
-    textRevision: 0,
-  };
-  replaceProductSessionView({
-    sessionId: 'session',
-    runtimeId: 'runtime',
-    revision: 1,
-    items: [item],
-  });
-  installProductItemContent('session', item, 'text', 'headtail');
-  replaceProductSessionView({
-    sessionId: 'session',
-    runtimeId: 'runtime',
-    revision: 2,
-    items: [item],
-  });
-  assert.equal(productTranscriptSnapshot('session')?.items[0]?.text, 'headtail');
-  replaceProductSessionView({
-    sessionId: 'session',
-    runtimeId: 'runtime',
-    revision: 3,
-    items: [{ ...item, outputState: 'draft', textRevision: 1 }],
-  });
-  assert.equal(productTranscriptSnapshot('session')?.items[0]?.text, 'tail');
-});
-
-test('tool input completion stays in its frozen history window and late removed body replies are ignored', () => {
-  resetProductSessionViews();
-  const item = {
-    id: 'tool-ref',
-    type: 'tool' as const,
-    text: 'receipt',
-    tool: {
-      callId: 'call',
-      name: 'write',
-      status: 'success' as const,
-      inputText: '{',
-      totalInputLength: 4,
-    },
-  };
-  installProductHistory('session', [item], true);
-  installProductItemContent('session', item, 'input', '{}{}');
-  assert.equal(productTranscriptSnapshot('session')?.items[0]?.tool?.inputText, '{}{}');
-  installProductHistory('session', [], true);
-  installProductItemContent('session', item, 'input', 'late');
-  assert.deepEqual(productTranscriptSnapshot('session')?.items, []);
-  resetProductSessionViews('session');
-  assert.equal(productTranscriptSnapshot('session'), undefined);
-});
-
-test('the live view reaches the saved history start only when it holds the oldest saved item', () => {
-  const user = (id: string, inputId: string) => ({ id, type: 'user' as const, text: inputId, inputId });
-  const history = [user('h1', 'in-1'), user('h2', 'in-2')];
-  // View and history may name the same input with different item ids.
-  assert.equal(liveViewReachesHistoryStart([user('v1', 'in-1'), user('v2', 'in-2')], history), true);
-  assert.equal(liveViewReachesHistoryStart([user('v2', 'in-2')], history), false);
-  assert.equal(liveViewReachesHistoryStart([user('v1', 'in-1')], []), false);
-  const notice = { id: 'n1', type: 'info' as const, text: 'note' };
-  assert.equal(liveViewReachesHistoryStart([notice], [notice]), true);
 });

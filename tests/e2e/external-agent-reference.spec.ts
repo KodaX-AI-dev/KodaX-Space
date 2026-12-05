@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 
 import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 const TEST_ID = `external-agent-reference-${Date.now()}`;
 
@@ -155,6 +156,7 @@ test('Task Dock continues input-required tasks and preserves independent cancell
   const testId = `${TEST_ID}-task-dock`;
   const projectDir = await createProject(testId);
   const space = await launchSpace(testId);
+  const provider = await useContractProvider(space);
   try {
     const { page } = space;
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -185,9 +187,10 @@ test('Task Dock continues input-required tasks and preserves independent cancell
     expect(started.ok).toBe(true);
     expect(started.data.state).toBe('input-required');
 
+    const providers = await invoke<{ defaultProviderId: string }>(page, 'provider.list', undefined);
     const secondSession = await invoke<SessionCreateResult>(page, 'session.create', {
       projectRoot: projectDir,
-      provider: 'mock',
+      provider: providers.data.defaultProviderId,
       surface: 'code',
     });
     expect(secondSession.ok).toBe(true);
@@ -255,6 +258,7 @@ test('Task Dock continues input-required tasks and preserves independent cancell
     await expect(cancelCard).toContainText('Canceled', { timeout: 10_000 });
     await expect(cancelCard).toContainText('Cancellation: confirmed');
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

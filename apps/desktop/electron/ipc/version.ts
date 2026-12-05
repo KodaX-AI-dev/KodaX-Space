@@ -38,18 +38,15 @@ function readKodaxSdkVersion(): string {
 
 function runtimeHostCapability(snapshot: RuntimeHostSnapshot): SpaceCapability {
   const ready = snapshot.state === 'ready';
-  const legacy = snapshot.state === 'legacy';
   const failed = snapshot.state === 'failed';
   const identity = snapshot.identity;
   const detail = ready
     ? `KodaX Runtime ${identity?.version ?? 'unknown'} (${identity?.mode ?? 'embedded'}/${identity?.isolation ?? 'inline'}) owns Coder Product inputs, current views, canonical history, execution statistics and client lifecycle. The same Host owns Partner Agent execution; Space supplies explicitly leased desktop tools.`
-    : legacy
-      ? 'The internal legacy rollback host is selected before run start. No Runtime-managed run is active.'
-      : failed
-        ? `The Runtime host failed before run start${snapshot.error ? `: ${snapshot.error}` : '.'} Coder runs are blocked instead of falling back to inline execution; Partner remains available on its inline path.`
-        : snapshot.state === 'initializing' || snapshot.state === 'uninitialized'
-          ? `The Runtime host is ${snapshot.state}. Coder runs wait for initialization and fail closed if it fails; Partner remains available on its inline path.`
-          : 'The Runtime host is closed and cannot accept new runs.';
+    : failed
+      ? `The Runtime host failed before run start${snapshot.error ? `: ${snapshot.error}` : '.'} Coder and Partner runs are blocked until it recovers.`
+      : snapshot.state === 'initializing' || snapshot.state === 'uninitialized'
+        ? `The Runtime host is ${snapshot.state}. Runs wait for initialization and fail closed if it fails.`
+        : 'The Runtime host is closed and cannot accept new runs.';
   return {
     id: 'runtime.hostAdapter',
     label: 'Runtime Host Adapter',
@@ -94,23 +91,11 @@ function buildCapabilityLedger(
     experimentalMemoryCapability(getExperimentalMemorySdkCapability()),
     sandboxCommandCapability(getSandboxSdkCapability()),
     {
-      id: 'repointel.trace',
-      label: 'Repointel trace',
-      // Repo-intelligence is a licensed capability — 'blocked' on community/unlicensed
-      // builds so the panel matches the runtime gate (real-session forces the engine
-      // off) and the chip's locked state.
-      status: entitled ? 'supported' : 'blocked',
-      detail: entitled
-        ? 'KodaX SDK session trace events are mapped into Space session events and shown in the chip and /repointel trace view.'
-        : 'Repo-intelligence is a licensed capability — activate a license to enable repo-intel and its trace events. Without a license Space forces the engine off and the chip shows a locked state.',
-      since: '0.1.19',
-    },
-    {
       id: 'repointel.status',
       label: 'Repointel local status',
       status: entitled ? 'supported' : 'blocked',
       detail: entitled
-        ? 'Space exposes SDK repo-intelligence inspection for project, git root, trace source, worker/cache health, and best-effort warm support.'
+        ? 'Space exposes SDK repo-intelligence inspection for project, git root, worker/cache health, and best-effort warm support.'
         : 'Repo-intelligence is a licensed capability. /repointel status still inspects project/git/entitlement, but warm and repo-aware assistance require an active license.',
     },
     {

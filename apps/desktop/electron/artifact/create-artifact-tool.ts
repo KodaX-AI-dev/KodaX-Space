@@ -15,13 +15,10 @@ import {
   type ArtifactKindT,
 } from '@kodax-space/space-ipc-schema';
 import type { ArtifactStore } from './store.js';
-import { artifactStore } from './store.js';
 import {
   resolveSessionRunContext,
   type SdkToolExecutionContextLike,
 } from '../kodax/session-run-context.js';
-import { pushToRenderer } from '../ipc/push.js';
-import { registerPartnerSpaceToolPolicy } from '../kodax/partner-tools.js';
 
 /** True if `p` (relative or absolute) resolves inside `root`. */
 function isInsideProject(root: string, p: string): boolean {
@@ -248,45 +245,4 @@ export function makeCreateArtifactHandler(deps: CreateArtifactHandlerDeps): Tool
       return `Error creating artifact: ${sanitizeErrorForTool(err)}`;
     }
   };
-}
-
-// registerTool is idempotent across the process (the registry is global).
-let registered = false;
-
-/** Test hook: reset the register-once flag so registration paths can be re-exercised. */
-export function _resetCreateArtifactRegistrationForTesting(): void {
-  registered = false;
-}
-
-/**
- * Register create_artifact once with the SDK coding runtime. Call after
- * loadSdkCoding(), before runManagedTask, so the agent's tool schema includes it.
- * `sdk` is the loaded coding module; typed `unknown` + runtime-guarded to avoid
- * SDK-type variance friction and to fail soft if registerTool ever drifts away.
- */
-export function ensureCreateArtifactToolRegistered(sdk: unknown): void {
-  if (registered) return;
-  const reg = (sdk as { registerTool?: (def: unknown) => () => void }).registerTool;
-  if (typeof reg !== 'function') {
-    console.warn('[artifact] sdk.registerTool unavailable — create_artifact not registered');
-    return;
-  }
-  // Set the flag only AFTER a successful registration, so a throwing reg() doesn't
-  // permanently lock out re-registration on the next run. Safe to re-check the flag
-  // without a lock: callers invoke this synchronously right after `await loadSdkCoding()`
-  // with no intervening await, so the JS event loop serializes concurrent first-calls.
-  reg({
-    ...CREATE_ARTIFACT_TOOL,
-    handler: makeCreateArtifactHandler({
-      store: artifactStore,
-      notifyChanged: (payload) => pushToRenderer('artifact.changed', payload),
-    }),
-  });
-  registerPartnerSpaceToolPolicy({
-    name: CREATE_ARTIFACT_TOOL.name,
-    scope: 'artifact',
-    sideEffect: CREATE_ARTIFACT_TOOL.sideEffect,
-    description: 'Creates or updates Space artifacts for Partner deliverables.',
-  });
-  registered = true;
 }

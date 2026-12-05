@@ -12,11 +12,11 @@ import{createRoot}from'react-dom/client';
 import{replaceProductSessionView,productTranscriptSnapshot,useProductSessionTranscript,installProductItemContent}from'./productSessionView.ts';
 window.samples=[];window.frame=0;
 const tick=()=>{window.frame++;requestAnimationFrame(tick)};requestAnimationFrame(tick);
-const items=Array.from({length:120},(_,index)=>({id:'body-'+index,type:'assistant',text:'tail',textOffset:4,totalTextLength:8,outputState:'committed',textRevision:0}));
+const items=Array.from({length:120},(_,index)=>({id:'body-'+index,type:'assistant',text:'tail',textOffset:4,totalTextLength:8,outputState:'committed'}));
 function Transcript(){const snapshot=useProductSessionTranscript('session');const completed=snapshot?.items.filter(item=>item.text==='headtail').length??0;
 useLayoutEffect(()=>{window.samples.push({frame:window.frame,completed})},[snapshot]);return <output id="completed">{completed}</output>}
 createRoot(document.getElementById('root')).render(<Transcript/>);
-window.complete=async()=>{replaceProductSessionView({sessionId:'session',runtimeId:'runtime',revision:1,items});
+window.complete=async()=>{replaceProductSessionView({sessionId:'session',runtimeId:'runtime',epoch:'e1',revision:1,items});
 await Promise.all(items.map(item=>new Promise(resolve=>setTimeout(resolve,0)).then(()=>installProductItemContent('session',item,'text','headtail'))));
 return productTranscriptSnapshot('session').items.filter(item=>item.text==='headtail').length;};
 `;

@@ -7,7 +7,6 @@ test('complete exit cancels a cold startup without requiring force close', async
   test.setTimeout(60_000);
   const space = await launchSpace(`startup-exit-${Date.now()}`, {
     env: {
-      KODAX_FORCE_MOCK: '0',
       KODAX_INTERNAL_DAEMON_TEST_READY_DELAY_MS: '30000',
       SPACE_TEST_BYPASS_COMPLETE_EXIT: '0',
       SPACE_TEST_COMPLETE_EXIT_TRIGGER: '1',

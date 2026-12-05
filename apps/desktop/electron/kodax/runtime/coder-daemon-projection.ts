@@ -1,108 +1,47 @@
-import { isDeepStrictEqual } from 'node:util';
-import type {
-  RuntimeIntegrationHealth,
-  RuntimePermissionRequest,
-  RuntimeRunStatus,
-  RuntimeSessionSettings,
-  RuntimeSessionObservationSnapshot,
-  RuntimeStatusSnapshot,
-  RuntimeUserInputRequest,
-  RuntimeTypedEvent,
-} from '@kodax-ai/kodax/runtime';
-import type { KodaXOutputSegmentProjection } from '@kodax-ai/kodax/coding';
+import type { HostDocumentView } from '@kodax-ai/kodax/client';
 import {
-  agentIterationProgressSchema,
   spaceRuntimeProfileProjectionSchema,
-  spaceRuntimeRunProjectionSchema,
-  spaceRuntimeToolSandboxSchema,
-  spaceSessionLiveChangedSchema,
-  spaceSessionLiveProjectionSchema,
+  spaceRuntimeRunPhaseSchema,
   type SpaceRuntimeCapabilityT,
   type SpaceRuntimeIntegrationHealthT,
   type SpaceRuntimeInteractionT,
   type SpaceRuntimeProfileProjectionT,
   type SpaceRuntimeRunProjectionT,
-  type SpaceSessionLiveChangedT,
-  type SpaceSessionLiveProjectionT,
-  type SpaceRuntimeToolSandboxT,
 } from '@kodax-space/space-ipc-schema';
 import { assessRisk } from '../../permission/risk.js';
-import { sanitizeForDisplay, sanitizeInputForDisplay } from '../../permission/sanitize.js';
-import { projectAutoModeDiagnostics } from '../../permission/auto-mode-diagnostics.js';
-import { isTransientChildEvent, type ChildMeta } from '../workflow-activity.js';
 import {
-  parseRuntimeFailureDetail,
-  runtimeFailurePresentation,
-  runtimeRetryAvailableAt,
-} from './runtime-failure.js';
+  sanitizeForDisplay,
+  sanitizeInputForDisplay,
+  sanitizeMultilineForDisplay,
+} from '../../permission/sanitize.js';
+import type { HostIntegrationHealth } from './host-catalog.js';
 
-type OutputSegmentSdk = Pick<
-  typeof import('@kodax-ai/kodax/coding'),
-  'createOutputSegmentProjection' | 'effectiveOutputSegmentText' | 'reduceOutputSegmentProjection'
->;
+export type HostDocument = HostDocumentView<'local'>;
+export type HostDocumentSession = HostDocument['sessions'][number];
+export type HostDocumentRun = HostDocument['runs'][number];
+export type HostInteraction = HostDocument['interactions'][number];
 
-let outputSegmentSdk: OutputSegmentSdk | undefined;
-let outputSegmentSdkPromise: Promise<OutputSegmentSdk> | undefined;
-
-export async function initializeCoderDaemonProjectionSdk(): Promise<void> {
-  if (outputSegmentSdk !== undefined) return;
-  const loading = outputSegmentSdkPromise ?? import('@kodax-ai/kodax/coding');
-  outputSegmentSdkPromise = loading;
-  try {
-    outputSegmentSdk = await loading;
-  } finally {
-    if (outputSegmentSdkPromise === loading) outputSegmentSdkPromise = undefined;
-  }
-}
-
-function requireOutputSegmentSdk(): OutputSegmentSdk {
-  if (outputSegmentSdk === undefined) {
-    throw new Error('KodaX output-segment projection SDK was not initialized.');
-  }
-  return outputSegmentSdk;
-}
-
-function createOutputSegmentProjection(): KodaXOutputSegmentProjection {
-  return requireOutputSegmentSdk().createOutputSegmentProjection();
-}
-
-function effectiveOutputSegmentText(
-  state: KodaXOutputSegmentProjection,
-  kind: 'assistant' | 'thinking',
-): string {
-  return requireOutputSegmentSdk().effectiveOutputSegmentText(state, kind);
-}
-
-function reduceOutputSegmentProjection(
-  state: KodaXOutputSegmentProjection,
-  event: Parameters<OutputSegmentSdk['reduceOutputSegmentProjection']>[1],
-): ReturnType<OutputSegmentSdk['reduceOutputSegmentProjection']> {
-  return requireOutputSegmentSdk().reduceOutputSegmentProjection(state, event);
-}
-
-const MAX_DRAFT = 256 * 1024;
 const MAX_REASON = 512;
 const MAX_PERMISSION_INPUT_PREVIEW = 8_192;
-const MAX_TODOS = 1_000;
-const MAX_TOOLS = 128;
 const MAX_PROFILE_SESSIONS = 500;
-const ACTIVE_PHASES = new Set([
+const RUN_PHASES: ReadonlySet<string> = new Set(spaceRuntimeRunPhaseSchema.options);
+const ACTIVE_PHASES: ReadonlySet<string> = new Set([
+  'starting',
   'running',
   'waiting_agent',
   'recovering',
   'waiting_permission',
   'waiting_user_input',
+  'waiting_credential',
+  'cancelling',
   'unknown',
-] as const);
-const TERMINAL_PHASES = new Set(['completed', 'failed', 'cancelled', 'interrupted'] as const);
-const TODO_STATUSES = new Set([
-  'pending',
-  'in_progress',
+]);
+const TERMINAL_PHASES: ReadonlySet<string> = new Set([
   'completed',
   'failed',
-  'skipped',
   'cancelled',
-] as const);
+  'interrupted',
+]);
 const READ_OPERATIONS = new Set([
   'read',
   'read_file',
@@ -125,21 +64,6 @@ function record(value: unknown): Readonly<Record<string, unknown>> | undefined {
     : undefined;
 }
 
-export function isTransientChildRuntimeEvent(event: RuntimeTypedEvent): boolean {
-  const payload = record(event.payload);
-  return (
-    isTransientChildEvent(payload as ChildMeta) ||
-    isTransientChildEvent(record(payload?.meta) as ChildMeta)
-  );
-}
-
-export function runtimeTurnStartedId(event: RuntimeTypedEvent): string | undefined {
-  if (event.type !== 'turn.started') return undefined;
-  if (event.turnId !== undefined) return event.turnId;
-  const payload = record(event.payload);
-  return typeof payload?.turnId === 'string' ? payload.turnId : undefined;
-}
-
 /**
  * Runtime summaries from older Sessions may expose only the persisted Space
  * tag. Treat every available ownership marker as authoritative so a legacy
@@ -157,18 +81,18 @@ export function isPartnerRuntimeSessionIdentity(value: unknown): boolean {
 }
 
 /**
- * `status.snapshot()` bounds its recent Session summaries independently from its Run index. An
+ * `observeHost()` bounds its recent Session summaries independently from its Run list. An
  * out-of-page Run has no surface identity, so include it only after main has independently verified
- * the persisted Session as Coder. Unknown identities fail closed at the Coder/Partner boundary.
+ * the persisted Session. Unknown identities fail closed at the Coder/Partner boundary.
  */
 export function runtimeSessionIds(
-  status: RuntimeStatusSnapshot,
+  document: Pick<HostDocument, 'sessions' | 'runs'>,
   verifiedOutOfPageSessionIds: ReadonlySet<string> = new Set(),
 ): ReadonlySet<string> {
-  const sessionById = new Map(status.sessions.map((session) => [session.id, session]));
-  const sessionIds = new Set(status.sessions.map((session) => session.id));
-  for (const run of status.runs) {
-    if (run.phase !== 'queued' && !ACTIVE_PHASES.has(run.phase as never)) continue;
+  const sessionById = new Map(document.sessions.map((session) => [session.id, session]));
+  const sessionIds = new Set(document.sessions.map((session) => session.id));
+  for (const run of document.runs) {
+    if (run.phase !== 'queued' && !ACTIVE_PHASES.has(run.phase)) continue;
     const knownSession = sessionById.get(run.sessionId);
     if (knownSession === undefined && !verifiedOutOfPageSessionIds.has(run.sessionId)) continue;
     sessionIds.add(run.sessionId);
@@ -187,16 +111,14 @@ function timestamp(value: unknown, fallback = 0): number {
   return Number.isFinite(parsed) && parsed >= 0 ? parsed : fallback;
 }
 
-function nonNegativeInteger(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+function normalizePhase(phase: string): SpaceRuntimeRunProjectionT['phase'] {
+  return RUN_PHASES.has(phase) ? (phase as SpaceRuntimeRunProjectionT['phase']) : 'unknown';
 }
 
-function runtimePhase(phase: RuntimeRunStatus['phase']): SpaceRuntimeRunProjectionT['phase'] {
-  return phase;
-}
-
-function genericRuntimeTerminalReason(phase: RuntimeRunStatus['phase']): string | undefined {
-  switch (phase) {
+function genericTerminalReason(
+  status: 'completed' | 'failed' | 'cancelled' | 'interrupted',
+): string | undefined {
+  switch (status) {
     case 'failed':
       return 'Runtime run failed';
     case 'cancelled':
@@ -208,155 +130,9 @@ function genericRuntimeTerminalReason(phase: RuntimeRunStatus['phase']): string 
   }
 }
 
-function contextRecoveryProjection(
-  run: RuntimeRunStatus,
-): SpaceRuntimeRunProjectionT['contextRecovery'] {
-  const recovery = run.contextRecovery;
-  if (!recovery) return undefined;
-  const capacity =
-    recovery.requiredTokens !== undefined
-      ? recovery
-      : (recovery.children?.find((child) => child.requiredTokens !== undefined) ?? recovery);
-  const requiredTokens = nonNegativeInteger(capacity.requiredTokens);
-  const availableTokens = nonNegativeInteger(capacity.availableTokens);
-  return {
-    waitingSince: timestamp(recovery.waitingSince),
-    ...(requiredTokens !== undefined ? { requiredTokens } : {}),
-    ...(availableTokens !== undefined ? { availableTokens } : {}),
-  };
-}
-
-export function projectRuntimeRun(
-  run: RuntimeRunStatus,
-  queuePosition?: number,
-): SpaceRuntimeRunProjectionT {
-  const origin = run.origin;
-  const activeSubtaskCount = nonNegativeInteger(run.activeSubtaskCount);
-  const completedAt = run.endedAt !== undefined ? timestamp(run.endedAt) : undefined;
-  const failureDetailResult = parseRuntimeFailureDetail(run.failureDetail);
-  if (failureDetailResult.issuePaths.length > 0) {
-    console.warn('[runtime] sanitized malformed failureDetail', {
-      eventType: 'runtime.run_projection',
-      runId: run.runId,
-      issuePaths: failureDetailResult.issuePaths,
-    });
-  }
-  const failureDetail = failureDetailResult.detail;
-  const contextRecovery = contextRecoveryProjection(run);
-  const terminalReason = failureDetail?.safeMessage ?? genericRuntimeTerminalReason(run.phase);
-  const retryAvailableAt = runtimeRetryAvailableAt(run.endedAt, failureDetail?.retryAfterMs);
-  const failurePresentation =
-    failureDetail !== undefined
-      ? runtimeFailurePresentation(
-          failureDetail.failureKind,
-          failureDetail.providerErrorCode,
-          retryAvailableAt !== undefined ? failureDetail.retryAfterMs : undefined,
-        )
-      : undefined;
-  return {
-    runId: run.runId,
-    sessionId: run.sessionId,
-    ...(run.turnId !== undefined ? { turnId: run.turnId } : {}),
-    phase: runtimePhase(run.phase),
-    ...(run.workMode !== undefined ? { workMode: run.workMode } : {}),
-    ...(run.effectiveConfig !== undefined
-      ? {
-          effectiveConfig: spaceRuntimeRunProjectionSchema.shape.effectiveConfig.parse(
-            run.effectiveConfig,
-          ),
-        }
-      : {}),
-    ...(contextRecovery ? { contextRecovery } : {}),
-    ...(run.stage !== undefined ? { stage: run.stage } : {}),
-    ...(run.stageChangedAt !== undefined ? { stageChangedAt: timestamp(run.stageChangedAt) } : {}),
-    ...(activeSubtaskCount !== undefined ? { activeSubtaskCount } : {}),
-    ...(run.queuedAt !== undefined
-      ? { queuedAt: timestamp(run.queuedAt) }
-      : run.phase === 'queued'
-        ? { queuedAt: timestamp(run.acceptedAt ?? run.startedAt) }
-        : {}),
-    ...(run.runningAt !== undefined || run.startedAt !== undefined
-      ? { startedAt: timestamp(run.runningAt ?? run.startedAt) }
-      : {}),
-    ...(completedAt !== undefined ? { completedAt } : {}),
-    ...(queuePosition !== undefined ? { queuePosition } : {}),
-    ...(terminalReason !== undefined
-      ? { terminalReason: terminalReason.slice(0, MAX_REASON) }
-      : {}),
-    ...(run.terminal?.failureKind !== undefined ? { failureKind: run.terminal.failureKind } : {}),
-    ...(run.terminal
-      ? {
-          terminal: {
-            revision: run.terminal.revision,
-            kind: run.terminal.kind,
-            code: run.terminal.code,
-            effectOutcome: run.terminal.effectOutcome,
-            ...(run.terminal.failureKind !== undefined
-              ? { failureKind: run.terminal.failureKind }
-              : {}),
-          },
-        }
-      : {}),
-    ...(failureDetail !== undefined
-      ? {
-          failureKind: failureDetail.failureKind,
-          failureDetail,
-        }
-      : {}),
-    ...(failurePresentation !== undefined
-      ? {
-          retriable: failurePresentation.retriable,
-          ...(failurePresentation.action !== undefined
-            ? { action: failurePresentation.action }
-            : {}),
-        }
-      : {}),
-    ...(retryAvailableAt !== undefined ? { retryAvailableAt } : {}),
-    ...(run.lifecycleError !== undefined
-      ? {
-          lifecycleError: {
-            code: run.lifecycleError.code,
-            message: run.lifecycleError.message.slice(0, MAX_REASON),
-            retryable: run.lifecycleError.retryable,
-          },
-        }
-      : {}),
-    ...(origin !== undefined
-      ? {
-          initiatedBy: {
-            clientId: origin.principalId.slice(0, 128),
-            name: (origin.clientName ?? origin.principalId).slice(0, 128),
-          },
-        }
-      : {}),
-    ...(run.requirements?.credential || run.requirements?.hostTools
-      ? {
-          requirements: {
-            ...(run.requirements.credential
-              ? { credential: run.requirements.credential.state }
-              : {}),
-            ...(run.requirements.hostTools ? { hostTools: run.requirements.hostTools.state } : {}),
-          },
-        }
-      : {}),
-    ...(run.stop !== undefined
-      ? {
-          stop: {
-            requestedAt: timestamp(run.stop.requestedAt),
-            state: run.stop.state,
-            outcome: run.stop.outcome,
-            reason: run.stop.reason.slice(0, MAX_REASON) || 'Stop outcome is unknown.',
-            ...(run.stop.resolvedAt !== undefined
-              ? { resolvedAt: timestamp(run.stop.resolvedAt) }
-              : {}),
-          },
-        }
-      : {}),
-  };
-}
-
 function runsForSession(
-  runs: readonly RuntimeRunStatus[],
+  runs: readonly HostDocumentRun[],
+  session: HostDocumentSession | undefined,
   sessionId: string,
 ): {
   activeRun?: SpaceRuntimeRunProjectionT;
@@ -364,19 +140,44 @@ function runsForSession(
   lastTerminalRun?: SpaceRuntimeRunProjectionT;
 } {
   const own = runs.filter((run) => run.sessionId === sessionId);
-  const active = own
-    .filter((run) => ACTIVE_PHASES.has(run.phase as never))
-    .sort((a, b) => (b.sessionOrder ?? 0) - (a.sessionOrder ?? 0))[0];
-  const queued = own
-    .filter((run) => run.phase === 'queued')
-    .sort((a, b) => (a.sessionOrder ?? 0) - (b.sessionOrder ?? 0));
-  const terminal = own
-    .filter((run) => TERMINAL_PHASES.has(run.phase as never))
-    .sort((a, b) => timestamp(b.endedAt ?? b.startedAt) - timestamp(a.endedAt ?? a.startedAt))[0];
+  const active = own.find((run) => ACTIVE_PHASES.has(run.phase));
+  const queued = own.filter((run) => run.phase === 'queued');
+  const lastRun = session?.lastRun;
+  const lastTerminalRun: SpaceRuntimeRunProjectionT | undefined =
+    lastRun !== undefined && TERMINAL_PHASES.has(lastRun.status)
+      ? {
+          runId: lastRun.id,
+          sessionId,
+          phase: lastRun.status as 'completed' | 'failed' | 'cancelled' | 'interrupted',
+          ...(lastRun.endedAt !== undefined ? { completedAt: timestamp(lastRun.endedAt) } : {}),
+          ...(genericTerminalReason(
+            lastRun.status as 'completed' | 'failed' | 'cancelled' | 'interrupted',
+          ) !== undefined
+            ? {
+                terminalReason: genericTerminalReason(
+                  lastRun.status as 'completed' | 'failed' | 'cancelled' | 'interrupted',
+                ),
+              }
+            : {}),
+        }
+      : undefined;
   return {
-    ...(active !== undefined ? { activeRun: projectRuntimeRun(active) } : {}),
-    queuedRuns: queued.map((run, index) => projectRuntimeRun(run, index + 1)),
-    ...(terminal !== undefined ? { lastTerminalRun: projectRuntimeRun(terminal) } : {}),
+    ...(active !== undefined
+      ? {
+          activeRun: {
+            runId: active.id,
+            sessionId,
+            phase: normalizePhase(active.phase),
+          },
+        }
+      : {}),
+    queuedRuns: queued.map((run, index) => ({
+      runId: run.id,
+      sessionId,
+      phase: 'queued' as const,
+      queuePosition: index + 1,
+    })),
+    ...(lastTerminalRun !== undefined ? { lastTerminalRun } : {}),
   };
 }
 
@@ -530,10 +331,14 @@ function permissionOperation(
   return 'unknown';
 }
 
+const PERMISSION_RISKS = new Set(['low', 'medium', 'high', 'danger'] as const);
+type PermissionRisk = 'low' | 'medium' | 'high' | 'danger';
+
 function permissionInteraction(
-  request: RuntimePermissionRequest,
+  interaction: Extract<HostInteraction, { readonly kind: 'permission' }>,
   fallbackExecutionCwd?: string,
 ): SpaceRuntimeInteractionT {
+  const request = interaction.request;
   const rawInput = parsePermissionInput(request.inputPreview);
   const safeInput = sanitizeInputForDisplay(rawInput);
   const safeToolName = sanitizeForDisplay(request.toolName, 128) || '(unnamed)';
@@ -545,11 +350,8 @@ function permissionInteraction(
     : (text(request.reason, 512) ?? description ?? assessment.reason);
   const reason =
     sanitizeForDisplay(reasonSource, 512) || `Permission requested for ${safeToolName}`;
-  const extendedRequest = request as RuntimePermissionRequest & {
-    readonly executionCwd?: unknown;
-  };
   const executionCwd = sanitizeForDisplay(
-    text(extendedRequest.executionCwd, 4_096) ?? fallbackExecutionCwd ?? '',
+    text(request.executionCwd, 4_096) ?? fallbackExecutionCwd ?? '',
     4_096,
   );
   const persistentGrantSuggestion = request.grantSuggestions?.find(
@@ -558,32 +360,41 @@ function permissionInteraction(
   const persistentGrantLabel = persistentGrantSuggestion
     ? sanitizeForDisplay(persistentGrantSuggestion.label, 512)
     : '';
-  const autoModeDiagnostics = projectAutoModeDiagnostics(request.autoModeDiagnostics);
+  const diff = request.diff && {
+    added: request.diff.added,
+    removed: request.diff.removed,
+    unified: sanitizeMultilineForDisplay(request.diff.unified, 64 * 1024),
+    ...(request.diff.truncated ? { truncated: true as const } : {}),
+  };
   const extensionAsks = (request.extensionAsks ?? []).slice(0, 16).map((ask) => ({
     extension: sanitizeForDisplay(ask.extension, 128) || '(unnamed extension)',
     reason: sanitizeForDisplay(ask.reason, 512),
   }));
+  const requestedRisk =
+    request.risk !== undefined && PERMISSION_RISKS.has(request.risk as PermissionRisk)
+      ? (request.risk as PermissionRisk)
+      : undefined;
   return {
     source: 'coder-runtime',
     kind: 'permission',
-    ...(request.runId ? { runId: request.runId } : {}),
-    createdAt: timestamp(request.createdAt),
+    ...(interaction.runId ? { runId: interaction.runId } : {}),
+    createdAt: timestamp(interaction.createdAt),
     state: 'pending',
     request: {
-      reqId: request.id,
-      sessionId: request.sessionId,
-      risk: assessment.dangerous ? 'danger' : (request.risk ?? assessment.risk),
+      reqId: interaction.id,
+      sessionId: interaction.sessionId,
+      risk: assessment.dangerous ? 'danger' : (requestedRisk ?? assessment.risk),
       reason,
       ...(request.plan !== undefined ? { plan: request.plan } : {}),
       ...(extensionAsks.length ? { extensionAsks } : {}),
-      ...(autoModeDiagnostics ? { autoModeDiagnostics } : {}),
       toolCall: {
-        toolId: request.toolCallId ?? request.id,
+        toolId: request.toolCallId ?? interaction.id,
         toolName: safeToolName,
         operation: permissionOperation(request.toolName),
         ...(executionCwd ? { executionCwd } : {}),
         ...(safeInput ? { input: safeInput } : {}),
       },
+      ...(diff ? { diff } : {}),
       ...(!assessment.dangerous && request.plan === undefined && persistentGrantLabel
         ? {
             allowAlwaysScope: {
@@ -594,11 +405,6 @@ function permissionInteraction(
         : {}),
     },
   };
-}
-
-function projectSandboxObservation(value: unknown): SpaceRuntimeToolSandboxT | undefined {
-  const parsed = spaceRuntimeToolSandboxSchema.safeParse(value);
-  return parsed.success ? parsed.data : undefined;
 }
 
 function normalizeQuestionOption(value: unknown): {
@@ -657,22 +463,27 @@ function normalizeMultiQuestion(value: unknown) {
   };
 }
 
-function userInputInteraction(request: RuntimeUserInputRequest): SpaceRuntimeInteractionT | null {
-  const options = record(request.options);
-  if (request.kind === 'askUserMulti') {
+function questionInteraction(
+  interaction: Extract<
+    HostInteraction,
+    { readonly kind: 'question' | 'question_multi' | 'question_input' }
+  >,
+): SpaceRuntimeInteractionT | null {
+  const options = record(interaction.request);
+  if (interaction.kind === 'question_multi') {
     const rawQuestions = Array.isArray(options?.questions) ? options.questions.slice(0, 20) : [];
     const questions = rawQuestions.map(normalizeMultiQuestion);
     if (questions.length === 0 || questions.some((question) => question === null)) return null;
     return {
       source: 'coder-runtime',
       kind: 'ask-user',
-      runId: request.runId,
-      createdAt: timestamp(request.createdAt),
+      runId: interaction.runId,
+      createdAt: timestamp(interaction.createdAt),
       state: 'pending',
       request: {
         kind: 'multi',
-        reqId: request.id,
-        sessionId: request.sessionId,
+        reqId: interaction.id,
+        sessionId: interaction.sessionId,
         questions: questions.filter(
           (question): question is NonNullable<typeof question> => question !== null,
         ),
@@ -681,7 +492,8 @@ function userInputInteraction(request: RuntimeUserInputRequest): SpaceRuntimeInt
   }
   const question = text(options?.question, 2_048);
   if (!question) return null;
-  const kind = request.kind === 'askUserInput' || options?.kind === 'input' ? 'input' : 'select';
+  const kind =
+    interaction.kind === 'question_input' || options?.kind === 'input' ? 'input' : 'select';
   const normalizedOptions = Array.isArray(options?.options)
     ? options.options
         .map(normalizeQuestionOption)
@@ -701,13 +513,13 @@ function userInputInteraction(request: RuntimeUserInputRequest): SpaceRuntimeInt
   return {
     source: 'coder-runtime',
     kind: 'ask-user',
-    runId: request.runId,
-    createdAt: timestamp(request.createdAt),
+    runId: interaction.runId,
+    createdAt: timestamp(interaction.createdAt),
     state: 'pending',
     request: {
       kind,
-      reqId: request.id,
-      sessionId: request.sessionId,
+      reqId: interaction.id,
+      sessionId: interaction.sessionId,
       question,
       ...(header ? { header } : {}),
       ...(kind === 'select' ? { options: normalizedOptions } : {}),
@@ -731,107 +543,37 @@ function userInputInteraction(request: RuntimeUserInputRequest): SpaceRuntimeInt
   };
 }
 
-export function projectRuntimeInteractions(
-  permissions: readonly RuntimePermissionRequest[],
-  userInputs: readonly RuntimeUserInputRequest[],
+export function projectHostInteractions(
+  interactions: readonly HostInteraction[],
   sessionId?: string,
   executionCwd?: string,
 ): SpaceRuntimeInteractionT[] {
-  const permissionItems = permissions
-    .filter((request) => sessionId === undefined || request.sessionId === sessionId)
-    .map((request) => permissionInteraction(request, executionCwd));
-  const inputItems = userInputs
-    .filter((request) => sessionId === undefined || request.sessionId === sessionId)
-    .map(userInputInteraction)
-    .filter((item): item is SpaceRuntimeInteractionT => item !== null);
-  return [...permissionItems, ...inputItems]
-    .sort((a, b) => a.createdAt - b.createdAt)
-    .slice(0, 500);
-}
-
-function textForRun(
-  drafts: Readonly<Record<string, string>>,
-  runs: readonly RuntimeRunStatus[],
-  runId: string | undefined,
-): { text: string; startedAt: number } | undefined {
-  if (runId === undefined) return undefined;
-  const value = drafts[runId];
-  if (value === undefined || value.length === 0) return undefined;
-  const run = runs.find((item) => item.runId === runId);
-  return {
-    text: value.slice(-MAX_DRAFT),
-    startedAt: timestamp(run?.runningAt ?? run?.startedAt),
-  };
-}
-
-function boundedOutputSegmentProjection(
-  projection: KodaXOutputSegmentProjection,
-): NonNullable<SpaceSessionLiveProjectionT['outputSegment']> {
-  const source = [...projection.retained, ...(projection.active ? [projection.active] : [])].slice(
-    -MAX_TOOLS,
-  );
-  let assistantRemaining = MAX_DRAFT;
-  let thinkingRemaining = MAX_DRAFT;
-  const bounded = [...source]
-    .reverse()
-    .map((segment) => {
-      const assistantText =
-        assistantRemaining === 0 ? '' : segment.assistantText.slice(-assistantRemaining);
-      const thinkingText =
-        thinkingRemaining === 0 ? '' : segment.thinkingText.slice(-thinkingRemaining);
-      assistantRemaining -= assistantText.length;
-      thinkingRemaining -= thinkingText.length;
-      return {
-        ...segment,
-        assistantText,
-        thinkingText,
-        assistantTextStartOffset: segment.assistantText.length - assistantText.length,
-        thinkingTextStartOffset: segment.thinkingText.length - thinkingText.length,
-      };
-    })
-    .reverse();
-  const hasActive = projection.active !== undefined;
-  return {
-    retained: hasActive ? bounded.slice(0, -1) : bounded,
-    ...(hasActive && bounded.length > 0 ? { active: bounded.at(-1)! } : {}),
-  };
-}
-
-function toolProjection(
-  value: RuntimeSessionObservationSnapshot['live']['activeTools'][number],
-  runs: readonly RuntimeRunStatus[],
-): SpaceSessionLiveProjectionT['activeTools'][number] | null {
-  const started = record(value.started);
-  const tool = record(started?.tool) ?? started;
-  const meta = record(started?.meta);
-  const keyTail = value.key.split(':').at(-1);
-  const toolCallId = text(meta?.toolCallId, 128) ?? text(tool?.id, 128) ?? text(keyTail, 128);
-  const name = text(tool?.name, 128) ?? text(started?.toolName, 128);
-  if (!toolCallId || !name) return null;
-  const progressRecord = record(value.progress);
-  const progress =
-    text(progressRecord?.update, 1_024) ??
-    text(progressRecord?.partialJson, 1_024) ??
-    text(value.progress, 1_024);
-  const run = runs.find((item) => item.runId === value.runId);
-  const sandboxUpdate = record(record(value.sandbox)?.update);
-  const sandbox = projectSandboxObservation(sandboxUpdate?.observation);
-  return {
-    toolCallId,
-    name,
-    startedAt: timestamp(run?.runningAt ?? run?.startedAt),
-    ...(progress ? { progress } : {}),
-    ...(sandbox ? { sandbox } : {}),
-  };
+  const projected: SpaceRuntimeInteractionT[] = [];
+  for (const item of interactions) {
+    if (sessionId !== undefined && item.sessionId !== sessionId) continue;
+    if (item.kind === 'permission') {
+      projected.push(permissionInteraction(item, executionCwd));
+      continue;
+    }
+    if (
+      item.kind === 'question' ||
+      item.kind === 'question_multi' ||
+      item.kind === 'question_input'
+    ) {
+      const converted = questionInteraction(item);
+      if (converted !== null) projected.push(converted);
+    }
+  }
+  return projected.sort((a, b) => a.createdAt - b.createdAt).slice(0, 500);
 }
 
 function projectIntegrationHealth(
-  value: RuntimeIntegrationHealth | undefined,
+  value: HostIntegrationHealth | undefined,
 ): SpaceRuntimeIntegrationHealthT | undefined {
   if (!value) return undefined;
   return {
     state: value.state,
-    domains: value.domains.slice(0, 3).map((domain) => {
+    domains: value.domains.slice(0, 4).map((domain) => {
       const diagnosticMessage = domain.diagnostic
         ? sanitizeForDisplay(domain.diagnostic.message, MAX_REASON)
         : '';
@@ -858,305 +600,28 @@ function projectIntegrationHealth(
   };
 }
 
-function todoProjection(value: unknown): SpaceSessionLiveProjectionT['todos'] {
-  const payload = record(value);
-  const items = Array.isArray(payload?.items) ? payload.items : Array.isArray(value) ? value : [];
-  return items
-    .map((raw) => {
-      const item = record(raw);
-      const id = text(item?.id, 128);
-      const content = text(item?.subject ?? item?.content, 2_048);
-      const status = item?.status;
-      if (!id || !content || typeof status !== 'string' || !TODO_STATUSES.has(status as never)) {
-        return null;
-      }
-      const activeForm = text(item?.activeForm, 2_048);
-      return {
-        id,
-        content,
-        status: status as SpaceSessionLiveProjectionT['todos'][number]['status'],
-        ...(activeForm ? { activeForm } : {}),
-      };
-    })
-    .filter((item): item is SpaceSessionLiveProjectionT['todos'][number] => item !== null)
-    .slice(0, MAX_TODOS);
-}
-
-function pendingUserInputsFromSnapshot(
-  snapshot: RuntimeSessionObservationSnapshot,
-): RuntimeUserInputRequest[] {
-  return snapshot.live.pendingUserInputs
-    .map((item): RuntimeUserInputRequest | null => {
-      const value = record(item.detail);
-      if (!value) return null;
-      const kind = value.kind;
-      if (kind !== 'askUser' && kind !== 'askUserMulti' && kind !== 'askUserInput') return null;
-      if (typeof value.id === 'string') return item.detail as RuntimeUserInputRequest;
-
-      // Older emitters use the compact typed event payload. Observation still
-      // carries its authoritative request/run identity; response always reloads
-      // the current request/revision from userInputs.listPending().
-      const run = snapshot.runs.find((candidate) => candidate.runId === item.runId);
-      const createdAt = run?.runningAt ?? run?.startedAt ?? run?.acceptedAt ?? run?.queuedAt;
-      return {
-        id: item.requestId,
-        revision: 0,
-        sessionId: snapshot.session.id,
-        runId: item.runId,
-        ...(item.turnId ? { turnId: item.turnId } : {}),
-        kind,
-        options: value.options,
-        createdAt: createdAt ?? new Date(0).toISOString(),
-        expiresAt: '',
-      };
-    })
-    .filter((item): item is RuntimeUserInputRequest => item !== null);
-}
-
-function queuedInputsProjection(
-  runs: readonly RuntimeRunStatus[],
-  sessionId: string,
-): SpaceSessionLiveProjectionT['queuedInputs'] {
-  const afterTurn = runs
-    .filter(
-      (run) =>
-        run.sessionId === sessionId &&
-        run.continuation?.delivery === 'after_turn' &&
-        run.continuation.state === 'queued',
-    )
-    .sort((a, b) => (a.sessionOrder ?? 0) - (b.sessionOrder ?? 0))
-    .slice(0, 500)
-    .map((run, index) => ({
-      // session.send and queued_user_prompt_started both expose the continuation Run id as the
-      // public after-turn queue identity. Keep the live projection on that same identity.
-      inputId: run.runId,
-      sessionId: run.sessionId,
-      delivery: 'after-turn' as const,
-      state: 'queued' as const,
-      createdAt: timestamp(run.queuedAt ?? run.acceptedAt ?? run.startedAt),
-      runId: run.runId,
-      position: index + 1,
-      contentPreview: run.continuation!.contentPreview.slice(0, 4_096),
-      ...(run.origin
-        ? {
-            initiatedBy: {
-              clientId: run.origin.principalId.slice(0, 128),
-              name: (run.origin.clientName ?? run.origin.principalId).slice(0, 128),
-            },
-          }
-        : {}),
-    }));
-  const interrupts = runs.flatMap((run) =>
-    run.sessionId !== sessionId
-      ? []
-      : (() => {
-          const inputs = run.interruptInputs ?? [];
-          const latestDelivered = inputs.reduce<(typeof inputs)[number] | undefined>(
-            (latest, input) =>
-              input.state === 'delivered' &&
-              input.deliveredAt !== undefined &&
-              (latest === undefined ||
-                timestamp(input.deliveredAt) >= timestamp(latest.deliveredAt))
-                ? input
-                : latest,
-            undefined,
-          );
-          return inputs.flatMap((input) => {
-            // Retain the current active turn's newest delivered input as a bounded repair witness.
-            // Older delivered inputs are durable history and must not be resurrected as queue state.
-            const currentDelivered =
-              input.state === 'delivered' &&
-              input === latestDelivered &&
-              input.entryId !== undefined &&
-              run.turnId !== undefined &&
-              ACTIVE_PHASES.has(run.phase as never);
-            if (input.state !== 'queued' && !currentDelivered) return [];
-            const origin = input.origin ?? run.origin;
-            return [
-              {
-                inputId: input.inputId,
-                sessionId: run.sessionId,
-                delivery: 'interrupt' as const,
-                state: input.state,
-                createdAt: timestamp(input.queuedAt),
-                ...(input.deliveredAt ? { deliveredAt: timestamp(input.deliveredAt) } : {}),
-                runId: run.runId,
-                contentPreview: input.contentPreview.slice(0, 4_096),
-                ...(input.entryId ? { entryId: input.entryId } : {}),
-                ...(run.turnId ? { turnId: run.turnId } : {}),
-                // Per-input operation identity is authoritative for interrupts. Falling back to the
-                // root Run origin would alias every interrupt submitted to that Run.
-                ...(origin
-                  ? {
-                      initiatedBy: {
-                        clientId: origin.principalId.slice(0, 128),
-                        name: (origin.clientName ?? origin.principalId).slice(0, 128),
-                      },
-                    }
-                  : {}),
-              },
-            ];
-          });
-        })(),
-  );
-  return [...afterTurn, ...interrupts]
-    .sort((left, right) => left.createdAt - right.createdAt)
-    .slice(0, 500)
-    .map((input, index) => ({ ...input, position: index + 1 }));
-}
-
-const REASONING_MODES = new Set(['off', 'auto', 'quick', 'balanced', 'deep']);
-const PERMISSION_MODES = new Set(['plan', 'accept-edits', 'auto', 'full-access']);
-
-function settingsProjection(
-  revision: number,
-  value: RuntimeSessionSettings,
-): NonNullable<SpaceSessionLiveProjectionT['settings']> {
-  return {
-    revision: Math.max(0, Math.trunc(revision)),
-    value: {
-      ...(text(value.provider, 64) ? { provider: text(value.provider, 64)! } : {}),
-      ...(text(value.model, 128) ? { model: text(value.model, 128)! } : {}),
-      ...(text(value.effort, 64) ? { effort: text(value.effort, 64)! } : {}),
-      ...(typeof value.thinking === 'boolean' ? { thinking: value.thinking } : {}),
-      ...(typeof value.reasoningMode === 'string' && REASONING_MODES.has(value.reasoningMode)
-        ? {
-            reasoningMode: value.reasoningMode as 'off' | 'auto' | 'quick' | 'balanced' | 'deep',
-          }
-        : {}),
-      ...(typeof value.permissionMode === 'string' && PERMISSION_MODES.has(value.permissionMode)
-        ? {
-            permissionMode: value.permissionMode as
-              | 'plan'
-              | 'accept-edits'
-              | 'auto'
-              | 'full-access',
-          }
-        : {}),
-      ...(text(value.executionCwd, 4_096)
-        ? { executionCwd: text(value.executionCwd, 4_096)! }
-        : {}),
-      ...(['agent', 'coding', 'script'].includes(String(value.workMode))
-        ? { workMode: value.workMode as 'agent' | 'coding' | 'script' }
-        : {}),
-      ...(value.agentMode === 'ama' || value.agentMode === 'sa'
-        ? { agentMode: value.agentMode }
-        : {}),
-      ...(text(value.autoModeClassifierModel, 128)
-        ? { autoModeClassifierModel: text(value.autoModeClassifierModel, 128)! }
-        : {}),
-    },
-  };
-}
-
-function managedTaskProjection(
-  snapshot: RuntimeSessionObservationSnapshot,
-): SpaceSessionLiveProjectionT['managedTask'] {
-  const candidate = snapshot.live.managedTasks
-    .filter((item) => item.runId && snapshot.runs.some((run) => run.runId === item.runId))
-    .sort((a, b) => {
-      const runA = snapshot.runs.find((run) => run.runId === a.runId);
-      const runB = snapshot.runs.find((run) => run.runId === b.runId);
-      return (
-        timestamp(runB?.runningAt ?? runB?.startedAt) -
-        timestamp(runA?.runningAt ?? runA?.startedAt)
-      );
-    })[0];
-  if (!candidate) return undefined;
-  const status = candidate.status;
-  const run = snapshot.runs.find((item) => item.runId === candidate.runId);
-  const phase = text(status.phase ?? status.harnessProfile, 64);
-  if (!phase) return undefined;
-  return {
-    phase,
-    ...(text(status.activeWorkerId, 128)
-      ? { activeWorkerId: text(status.activeWorkerId, 128)! }
-      : {}),
-    ...(text(status.activeWorkerTitle, 256)
-      ? { activeWorkerTitle: text(status.activeWorkerTitle, 256)! }
-      : {}),
-    ...(text(status.note ?? status.detailNote, 1_024)
-      ? { summary: text(status.note ?? status.detailNote, 1_024)! }
-      : {}),
-    updatedAt: timestamp(run?.runningAt ?? run?.startedAt),
-  };
-}
-
-export function projectRuntimeSessionSnapshot(
-  snapshot: RuntimeSessionObservationSnapshot,
-  userInputs: readonly RuntimeUserInputRequest[] = pendingUserInputsFromSnapshot(snapshot),
-): SpaceSessionLiveProjectionT {
-  const runs = runsForSession(snapshot.runs, snapshot.session.id);
-  // Drafts repair only an active Run. Terminal answer tails converge through canonical history;
-  // projecting a leftover draft after terminal would both bypass persistence and risk assigning a
-  // different Run's keyed text to lastTerminalRun.
-  const runId = runs.activeRun?.runId;
-  const iterations = snapshot.live.iterationsByRun;
-  const iteration = agentIterationProgressSchema.safeParse(runId ? iterations?.[runId] : undefined);
-  const rawOutputSegment = runId ? snapshot.live.outputSegmentsByRun[runId] : undefined;
-  const outputSegment = rawOutputSegment
-    ? boundedOutputSegmentProjection(rawOutputSegment)
-    : undefined;
-  const legacyAssistantDraft = textForRun(snapshot.live.assistantTextByRun, snapshot.runs, runId);
-  const legacyThinkingDraft = textForRun(snapshot.live.thinkingTextByRun, snapshot.runs, runId);
-  if (outputSegment === undefined && (legacyAssistantDraft || legacyThinkingDraft)) {
-    throw new Error('KodaX Runtime live draft is missing its liveOutputSegments projection.');
-  }
-  const startedAt = timestamp(
-    snapshot.runs.find((run) => run.runId === runId)?.runningAt ??
-      snapshot.runs.find((run) => run.runId === runId)?.startedAt,
-  );
-  const assistantText = outputSegment ? effectiveOutputSegmentText(outputSegment, 'assistant') : '';
-  const thinkingText = outputSegment ? effectiveOutputSegmentText(outputSegment, 'thinking') : '';
-  const assistantDraft = assistantText ? { text: assistantText, startedAt } : undefined;
-  const thinkingDraft = thinkingText ? { text: thinkingText, startedAt } : undefined;
-  const managedTask = managedTaskProjection(snapshot);
-  return spaceSessionLiveProjectionSchema.parse({
-    sessionId: snapshot.session.id,
-    projectionRevision: 1,
-    cursor: {
-      runtimeId: snapshot.runtimeId,
-      sessionId: snapshot.session.id,
-      seq: snapshot.seq,
-    },
-    transcriptRevision: snapshot.transcriptRevision,
-    ...runs,
-    ...(iteration.success && runId ? { iteration: { ...iteration.data, runId } } : {}),
-    ...(assistantDraft ? { assistantDraft } : {}),
-    ...(thinkingDraft ? { thinkingDraft } : {}),
-    ...(outputSegment ? { outputSegment } : {}),
-    activeTools: snapshot.live.activeTools
-      .map((item) => toolProjection(item, snapshot.runs))
-      .filter((item): item is NonNullable<typeof item> => item !== null)
-      .slice(0, MAX_TOOLS),
-    todos: todoProjection(snapshot.live.todo),
-    ...(managedTask ? { managedTask } : {}),
-    settings: settingsProjection(snapshot.settings.revision, snapshot.settings.value),
-    queuedInputs: queuedInputsProjection(snapshot.runs, snapshot.session.id),
-    sidecarMessages: [],
-    interactions: projectRuntimeInteractions(
-      snapshot.pendingPermissions,
-      userInputs,
-      snapshot.session.id,
-      snapshot.settings.value.executionCwd,
-    ),
-  });
-}
-
-function projectSessionActivity(status: RuntimeStatusSnapshot) {
+function projectSessionActivity(
+  sessions: readonly HostDocumentSession[],
+  extraActivity?: ReadonlyMap<string, number>,
+) {
   const activity = new Map<string, number>();
-  for (const run of status.runs) {
+  for (const session of sessions) {
     const lastActivityAt = Math.max(
-      timestamp(run.acceptedAt),
-      timestamp(run.startedAt),
-      timestamp(run.runningAt),
-      timestamp(run.endedAt),
+      timestamp(session.lastMessageAt),
+      timestamp(session.lastRun?.endedAt),
     );
-    if (lastActivityAt > (activity.get(run.sessionId) ?? 0)) {
-      activity.set(run.sessionId, lastActivityAt);
+    if (lastActivityAt > (activity.get(session.id) ?? 0)) {
+      activity.set(session.id, lastActivityAt);
     }
   }
-  // Keep the transport bounded even if a future SDK returns a larger Run window.
+  if (extraActivity !== undefined) {
+    for (const [sessionId, at] of extraActivity) {
+      const normalized = timestamp(at);
+      if (normalized > (activity.get(sessionId) ?? 0)) {
+        activity.set(sessionId, normalized);
+      }
+    }
+  }
   return [...activity]
     .map(([sessionId, lastActivityAt]) => ({ sessionId, lastActivityAt }))
     .sort((a, b) => b.lastActivityAt - a.lastActivityAt)
@@ -1164,20 +629,23 @@ function projectSessionActivity(status: RuntimeStatusSnapshot) {
 }
 
 export function projectRuntimeProfile(input: {
-  readonly status: RuntimeStatusSnapshot;
+  readonly runtimeId: string;
+  readonly profile?: string;
+  readonly document: Pick<HostDocument, 'sessions' | 'runs' | 'interactions'>;
+  readonly extraSessions?: readonly HostDocumentSession[];
+  readonly extraActivity?: ReadonlyMap<string, number>;
   readonly verifiedOutOfPageSessionIds?: ReadonlySet<string>;
   readonly sessionSurfaces?: ReadonlyMap<string, 'code' | 'partner'>;
-  readonly userInputs: readonly RuntimeUserInputRequest[];
   readonly cursor: number;
   readonly projectionRevision: number;
   readonly changedAt: number;
   readonly capabilities: readonly SpaceRuntimeCapabilityT[];
-  readonly integrations?: RuntimeIntegrationHealth;
+  readonly integrations?: HostIntegrationHealth;
   readonly connectionState?: 'ready' | 'degraded';
   readonly reason?: string;
 }): SpaceRuntimeProfileProjectionT {
-  const sessions = input.status.sessions;
-  const sessionIds = runtimeSessionIds(input.status, input.verifiedOutOfPageSessionIds);
+  const sessions = input.document.sessions;
+  const sessionIds = runtimeSessionIds(input.document, input.verifiedOutOfPageSessionIds);
   const recentSessionIds = new Set(sessions.map((session) => session.id));
   const activeSessionIdsOutsideRecentPage = [...sessionIds].filter(
     (sessionId) => !recentSessionIds.has(sessionId),
@@ -1192,32 +660,34 @@ export function projectRuntimeProfile(input: {
       .slice(0, MAX_PROFILE_SESSIONS)
       .map((sessionId) => ({ sessionId, session: undefined })),
   ];
+  const allKnownSessions =
+    input.extraSessions && input.extraSessions.length > 0
+      ? [...sessions, ...input.extraSessions]
+      : sessions;
   return spaceRuntimeProfileProjectionSchema.parse({
     connection: {
       state: input.connectionState ?? 'ready',
       changedAt: input.changedAt,
       stale: input.connectionState === 'degraded',
-      runtimeId: input.status.runtimeId,
-      profile: input.status.profile,
+      runtimeId: input.runtimeId,
+      ...(input.profile ? { profile: input.profile } : {}),
       ...(input.reason ? { reason: input.reason.slice(0, MAX_REASON) } : {}),
       capabilities: input.capabilities,
       ...(input.integrations ? { integrations: projectIntegrationHealth(input.integrations) } : {}),
     },
     projectionRevision: input.projectionRevision,
-    cursor: { runtimeId: input.status.runtimeId, seq: input.cursor },
-    sessionActivity: projectSessionActivity(input.status),
+    cursor: { runtimeId: input.runtimeId, seq: input.cursor },
+    sessionActivity: projectSessionActivity(allKnownSessions, input.extraActivity),
     sessions: projectedSessions.map(({ sessionId, session }) => {
-      const runs = runsForSession(input.status.runs, sessionId);
-      const ownRuns = input.status.runs.filter((run) => run.sessionId === sessionId);
-      const createdAt =
-        session !== undefined
-          ? timestamp(session.createdAt)
-          : Math.min(...ownRuns.map((run) => timestamp(run.acceptedAt ?? run.startedAt)));
+      const runs = runsForSession(input.document.runs, session, sessionId);
+      const createdAt = session !== undefined ? timestamp(session.createdAt) : 0;
+      const lastMessageAt =
+        session?.lastMessageAt !== undefined ? timestamp(session.lastMessageAt, NaN) : NaN;
       const lastActivityAt = Math.max(
         createdAt,
-        ...ownRuns.map((run) => timestamp(run.endedAt ?? run.runningAt ?? run.startedAt)),
+        Number.isFinite(lastMessageAt) ? lastMessageAt : 0,
+        runs.lastTerminalRun?.completedAt ?? 0,
       );
-      const lastMessageAt = timestamp(session?.lastMessageAt, NaN);
       return {
         sessionId,
         surface:
@@ -1233,482 +703,9 @@ export function projectRuntimeProfile(input: {
         ...runs,
       };
     }),
-    interactions: projectRuntimeInteractions(
-      input.status.pendingPermissions.filter((request) => sessionIds.has(request.sessionId)),
-      input.userInputs.filter((request) => sessionIds.has(request.sessionId)),
+    interactions: projectHostInteractions(
+      input.document.interactions.filter((item) => sessionIds.has(item.sessionId)),
     ),
     notifications: [],
   });
-}
-
-function runStatusFromEvent(event: RuntimeTypedEvent): RuntimeRunStatus | undefined {
-  const value = record(event.payload);
-  if (
-    !value ||
-    typeof value.runId !== 'string' ||
-    typeof value.sessionId !== 'string' ||
-    typeof value.phase !== 'string' ||
-    typeof value.startedAt !== 'string' ||
-    typeof value.provider !== 'string'
-  ) {
-    return undefined;
-  }
-  return event.payload as RuntimeRunStatus;
-}
-
-export class CoderSessionProjectionReducer {
-  #productQueue: SpaceSessionLiveProjectionT['queuedInputs'] | undefined;
-  #projection: SpaceSessionLiveProjectionT;
-  #draftTurnId: string | undefined;
-  #outputSegment: KodaXOutputSegmentProjection | undefined;
-  readonly #runs = new Map<string, RuntimeRunStatus>();
-
-  constructor(
-    projection: SpaceSessionLiveProjectionT,
-    runs: readonly RuntimeRunStatus[] = [],
-    outputSegment?: KodaXOutputSegmentProjection,
-  ) {
-    this.#projection = spaceSessionLiveProjectionSchema.parse(projection);
-    this.#draftTurnId = this.#projection.activeRun?.turnId;
-    this.#outputSegment = structuredClone(outputSegment ?? this.#projection.outputSegment);
-    for (const run of runs) this.#runs.set(run.runId, run);
-  }
-
-  snapshot(): SpaceSessionLiveProjectionT {
-    return structuredClone(this.#projection);
-  }
-
-  replaceProductQueue(
-    queue: readonly {
-      readonly inputId: string;
-      readonly text: string;
-      readonly enqueuedAt: number;
-      readonly recovery?: 'restoring' | 'ready' | 'unavailable' | 'blocked';
-      readonly admissionError?: {
-        readonly code:
-          | 'execution_binding_unavailable'
-          | 'execution_binding_rejected'
-          | 'execution_binding_changed'
-          | 'default_skill_unavailable'
-          | 'execution_mode_mismatch';
-        readonly message: string;
-      };
-    }[],
-  ): SpaceSessionLiveChangedT | undefined {
-    const next = queue.map((item, index) => ({
-      inputId: item.inputId,
-      originOperationId: item.inputId,
-      sessionId: this.#projection.sessionId,
-      delivery: 'after-turn' as const,
-      state: 'queued' as const,
-      createdAt: item.enqueuedAt,
-      contentPreview: item.text.slice(0, 4096),
-      ...(item.recovery ? { recovery: item.recovery } : {}),
-      ...(item.admissionError ? { admissionError: item.admissionError } : {}),
-      position: index + 1,
-    }));
-    if (isDeepStrictEqual(next, this.#productQueue)) return undefined;
-    this.#productQueue = next;
-    if (isDeepStrictEqual(next, this.#projection.queuedInputs)) return undefined;
-    return this.#commit(this.#projection.cursor.seq, {
-      domain: 'queue',
-      queuedInputs: this.#productQueue,
-    });
-  }
-
-  replaceInteractions(
-    seq: number,
-    permissions: readonly RuntimePermissionRequest[],
-    userInputs: readonly RuntimeUserInputRequest[],
-  ): SpaceSessionLiveChangedT {
-    return this.#commit(seq, {
-      domain: 'interaction',
-      interactions: projectRuntimeInteractions(permissions, userInputs, this.#projection.sessionId),
-    });
-  }
-
-  apply(event: RuntimeTypedEvent): SpaceSessionLiveChangedT | null {
-    if (event.sessionId !== this.#projection.sessionId) return null;
-    if (event.seq <= this.#projection.cursor.seq) return null;
-    const payload = record(event.payload);
-    if (
-      isTransientChildRuntimeEvent(event) &&
-      (event.type === 'turn.started' ||
-        event.type === 'output.segment.started' ||
-        event.type === 'assistant.delta' ||
-        event.type === 'thinking.delta' ||
-        event.type === 'thinking.finished' ||
-        event.type === 'tool.started' ||
-        event.type === 'tool.progress' ||
-        event.type === 'tool.sandbox' ||
-        event.type === 'tool.finished' ||
-        event.type === 'todo.updated')
-    ) {
-      return null;
-    }
-    const startedTurnId = runtimeTurnStartedId(event);
-    if (
-      event.type === 'turn.started' &&
-      event.runId === this.#projection.activeRun?.runId &&
-      startedTurnId !== undefined &&
-      startedTurnId !== this.#draftTurnId
-    ) {
-      const activeRun = { ...this.#projection.activeRun, turnId: startedTurnId };
-      const run = this.#runs.get(event.runId);
-      if (run) this.#runs.set(event.runId, { ...run, turnId: startedTurnId });
-      this.#outputSegment = createOutputSegmentProjection();
-      this.#draftTurnId = startedTurnId;
-      return this.#commit(event.seq, {
-        domain: 'run',
-        activeRun,
-        queuedRuns: this.#projection.queuedRuns,
-        queuedInputs: this.#projection.queuedInputs.filter((input) => input.state !== 'delivered'),
-        resetRunScopedState: true,
-      });
-    }
-    if (
-      event.type === 'output.segment.started' &&
-      typeof payload?.responseId === 'string' &&
-      typeof payload?.providerRequestId === 'string' &&
-      (payload.mode === 'append' || payload.mode === 'replace')
-    ) {
-      return this.#applyOutputSegmentEvent(event, {
-        type: 'segment.started',
-        responseId: payload.responseId,
-        providerRequestId: payload.providerRequestId,
-        mode: payload.mode,
-        startedAtSeq: event.seq,
-      });
-    }
-    if (
-      (event.type === 'assistant.delta' || event.type === 'thinking.delta') &&
-      typeof payload?.text === 'string'
-    ) {
-      const meta = record(payload.meta);
-      const providerRequestId = text(payload.providerRequestId ?? meta?.providerRequestId, 256);
-      if (!providerRequestId) {
-        throw new Error(`${event.type} is missing liveOutputSegments providerRequestId.`);
-      }
-      return this.#applyOutputSegmentEvent(event, {
-        type: event.type,
-        providerRequestId,
-        text: payload.text,
-      });
-    }
-    if (event.type === 'tool.started') {
-      const meta = record(payload?.meta);
-      const tool = record(payload?.tool);
-      const toolCallId = text(meta?.toolCallId, 128) ?? text(tool?.id, 128) ?? event.id;
-      const name = text(tool?.name, 128) ?? text(payload?.toolName, 128) ?? 'tool';
-      const activeTools = [
-        ...this.#projection.activeTools.filter((item) => item.toolCallId !== toolCallId),
-        { toolCallId, name, startedAt: timestamp(event.time) },
-      ].slice(-MAX_TOOLS);
-      return this.#commit(event.seq, { domain: 'tools', activeTools });
-    }
-    if (event.type === 'tool.progress') {
-      const meta = record(payload?.meta);
-      const update = record(payload?.update);
-      const toolCallId = text(meta?.toolCallId, 128) ?? text(update?.id, 128);
-      const progress = text(update?.message, 1_024) ?? text(payload?.partialJson, 1_024);
-      const index = toolCallId
-        ? this.#projection.activeTools.findIndex((item) => item.toolCallId === toolCallId)
-        : this.#projection.activeTools.length - 1;
-      if (index < 0) return null;
-      const activeTools = [...this.#projection.activeTools];
-      activeTools[index] = { ...activeTools[index]!, ...(progress ? { progress } : {}) };
-      return this.#commit(event.seq, { domain: 'tools', activeTools });
-    }
-    if (event.type === 'tool.sandbox') {
-      const meta = record(payload?.meta);
-      const update = record(payload?.update);
-      const toolCallId = text(meta?.toolCallId, 128) ?? text(update?.id, 128);
-      const sandbox = projectSandboxObservation(record(update?.observation));
-      if (!toolCallId || !sandbox) return null;
-      const index = this.#projection.activeTools.findIndex(
-        (item) => item.toolCallId === toolCallId,
-      );
-      if (index < 0) return null;
-      const activeTools = [...this.#projection.activeTools];
-      activeTools[index] = { ...activeTools[index]!, sandbox };
-      return this.#commit(event.seq, { domain: 'tools', activeTools });
-    }
-    if (event.type === 'tool.finished') {
-      const meta = record(payload?.meta);
-      const result = record(payload?.result);
-      const toolCallId =
-        text(meta?.toolCallId, 128) ?? text(result?.id, 128) ?? text(result?.toolCallId, 128);
-      const activeTools = toolCallId
-        ? this.#projection.activeTools.filter((item) => item.toolCallId !== toolCallId)
-        : this.#projection.activeTools.slice(0, -1);
-      return this.#commit(event.seq, { domain: 'tools', activeTools });
-    }
-    if (event.type === 'todo.updated') {
-      return this.#commit(event.seq, { domain: 'todos', todos: todoProjection(event.payload) });
-    }
-    if (
-      event.type === 'run.progress' &&
-      (payload?.kind === 'iteration_start' || payload?.kind === 'iteration_end')
-    ) {
-      const info = payload.kind === 'iteration_end' ? record(payload.info) : payload;
-      const meta = record(payload.meta) ?? info;
-      if (isTransientChildEvent(meta as ChildMeta) || isTransientChildRuntimeEvent(event))
-        return null;
-      const iteration = agentIterationProgressSchema.safeParse({
-        current: info?.iter,
-        max: info?.maxIter,
-      });
-      if (!iteration.success || event.runId !== this.#projection.activeRun?.runId) return null;
-      return this.#commit(event.seq, {
-        domain: 'run',
-        activeRun: this.#projection.activeRun,
-        queuedRuns: this.#projection.queuedRuns,
-        iteration: { ...iteration.data, runId: event.runId },
-      });
-    }
-    if (event.type === 'run.progress' && payload?.kind === 'managed_task_status') {
-      const status = record(payload.status);
-      const phase = text(status?.phase, 64);
-      if (!phase) return null;
-      return this.#commit(event.seq, {
-        domain: 'managedTask',
-        managedTask: {
-          phase,
-          ...(text(status?.activeWorkerId, 128)
-            ? { activeWorkerId: text(status?.activeWorkerId, 128)! }
-            : {}),
-          ...(text(status?.activeWorkerTitle, 256)
-            ? { activeWorkerTitle: text(status?.activeWorkerTitle, 256)! }
-            : {}),
-          ...(text(status?.note ?? status?.detailNote, 1_024)
-            ? { summary: text(status?.note ?? status?.detailNote, 1_024)! }
-            : {}),
-          updatedAt: timestamp(event.time),
-        },
-      });
-    }
-    if (event.type === 'session.settings.updated') {
-      const revision = payload?.revision;
-      const settings = record(payload?.settings);
-      if (!Number.isInteger(revision) || !settings) return null;
-      return this.#commit(event.seq, {
-        domain: 'settings',
-        settings: settingsProjection(Number(revision), settings as RuntimeSessionSettings),
-      });
-    }
-    if (event.type === 'run.input.delivered') {
-      const activeRun = this.#projection.activeRun;
-      if (
-        activeRun === undefined ||
-        activeRun.runId !== event.runId ||
-        activeRun.turnId === undefined ||
-        event.turnId === undefined ||
-        activeRun.turnId !== event.turnId
-      ) {
-        return null;
-      }
-      const inputs = Array.isArray(payload?.inputs) ? payload.inputs : [];
-      const delivered = new Map<string, Readonly<Record<string, unknown>>>();
-      for (const value of inputs) {
-        const input = record(value);
-        const inputId = text(input?.inputId, 128);
-        if (inputId) delivered.set(inputId, input!);
-      }
-      if (delivered.size === 0) return null;
-      let changed = false;
-      const queuedInputs = this.#projection.queuedInputs.map((input) => {
-        const delivery = delivered.get(input.inputId);
-        if (!delivery) return input;
-        changed = true;
-        const deliveredAt = text(delivery.deliveredAt, 128);
-        const entryId = text(delivery.entryId, 256);
-        return {
-          ...input,
-          state: 'delivered' as const,
-          runId: event.runId,
-          deliverySeq: event.seq,
-          ...(event.turnId !== undefined ? { turnId: event.turnId } : {}),
-          ...(deliveredAt ? { deliveredAt: timestamp(deliveredAt) } : {}),
-          ...(entryId ? { entryId } : {}),
-        };
-      });
-      return changed ? this.#commit(event.seq, { domain: 'queue', queuedInputs }) : null;
-    }
-    if (event.type.startsWith('run.')) {
-      const previousActiveRunId = this.#projection.activeRun?.runId;
-      const run = runStatusFromEvent(event);
-      if (!run) return null;
-      this.#runs.set(run.runId, run);
-      const runs = runsForSession([...this.#runs.values()], this.#projection.sessionId);
-      const nextActiveRunId = runs.activeRun?.runId;
-      const resetRunScopedState =
-        (TERMINAL_PHASES.has(run.phase as never) && previousActiveRunId === run.runId) ||
-        (nextActiveRunId !== undefined && nextActiveRunId !== previousActiveRunId);
-      if (resetRunScopedState) {
-        this.#outputSegment = createOutputSegmentProjection();
-        this.#draftTurnId = runs.activeRun?.turnId;
-      }
-      return this.#commit(event.seq, {
-        domain: 'run',
-        activeRun: runs.activeRun ?? null,
-        queuedRuns: runs.queuedRuns,
-        ...(runs.lastTerminalRun ? { lastTerminalRun: runs.lastTerminalRun } : {}),
-        queuedInputs: queuedInputsProjection([...this.#runs.values()], this.#projection.sessionId),
-        ...(resetRunScopedState ? { resetRunScopedState: true } : {}),
-      });
-    }
-    return null;
-  }
-
-  #runStartedAt(runId: string, fallback: string): number {
-    const run = this.#runs.get(runId);
-    return timestamp(run?.runningAt ?? run?.startedAt, timestamp(fallback));
-  }
-
-  #applyOutputSegmentEvent(
-    runtimeEvent: RuntimeTypedEvent,
-    event: Parameters<typeof reduceOutputSegmentProjection>[1],
-  ): SpaceSessionLiveChangedT | null {
-    if (this.#projection.activeRun?.runId !== runtimeEvent.runId) return null;
-    const reduced = reduceOutputSegmentProjection(
-      this.#outputSegment ?? createOutputSegmentProjection(),
-      event,
-    );
-    if (!reduced.accepted) return null;
-    this.#outputSegment = reduced.state;
-    const outputSegment = boundedOutputSegmentProjection(reduced.state);
-    const startedAt = this.#runStartedAt(runtimeEvent.runId, runtimeEvent.time);
-    const assistantText = effectiveOutputSegmentText(outputSegment, 'assistant');
-    const thinkingText = effectiveOutputSegmentText(outputSegment, 'thinking');
-    return this.#commit(runtimeEvent.seq, {
-      domain: 'draft',
-      assistantDraft: assistantText ? { text: assistantText, startedAt } : null,
-      thinkingDraft: thinkingText ? { text: thinkingText, startedAt } : null,
-      outputSegment: {
-        retained: [...outputSegment.retained],
-        ...(outputSegment.active ? { active: outputSegment.active } : {}),
-      },
-    });
-  }
-
-  #commit(seq: number, change: SpaceSessionLiveChangedT['change']): SpaceSessionLiveChangedT {
-    if (
-      this.#productQueue !== undefined &&
-      (change.domain === 'run' || change.domain === 'queue')
-    ) {
-      change = {
-        ...change,
-        queuedInputs: [
-          ...this.#productQueue,
-          ...(change.queuedInputs ?? []).filter((item) => item.delivery === 'interrupt'),
-        ],
-      };
-    }
-    const baseProjectionRevision = this.#projection.projectionRevision;
-    const projectionRevision = baseProjectionRevision + 1;
-    const cursor = { ...this.#projection.cursor, seq };
-    switch (change.domain) {
-      case 'run':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          activeRun: change.activeRun ?? undefined,
-          ...(change.iteration ? { iteration: change.iteration } : {}),
-          queuedRuns: change.queuedRuns,
-          ...(change.lastTerminalRun ? { lastTerminalRun: change.lastTerminalRun } : {}),
-          ...(change.queuedInputs !== undefined ? { queuedInputs: change.queuedInputs } : {}),
-          ...(change.resetRunScopedState
-            ? {
-                iteration: undefined,
-                assistantDraft: undefined,
-                thinkingDraft: undefined,
-                outputSegment: undefined,
-                activeTools: [],
-                managedTask: undefined,
-                interactions: [],
-                ...(change.activeRun !== null ? { sidecarMessages: [] } : {}),
-              }
-            : {}),
-        };
-        break;
-      case 'draft':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          assistantDraft: change.assistantDraft ?? undefined,
-          thinkingDraft: change.thinkingDraft ?? undefined,
-          outputSegment: change.outputSegment,
-        };
-        break;
-      case 'tools':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          activeTools: change.activeTools,
-        };
-        break;
-      case 'todos':
-        this.#projection = { ...this.#projection, projectionRevision, cursor, todos: change.todos };
-        break;
-      case 'managedTask':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          managedTask: change.managedTask ?? undefined,
-        };
-        break;
-      case 'settings':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          settings: change.settings,
-        };
-        break;
-      case 'interaction':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          interactions: change.interactions,
-        };
-        break;
-      case 'queue':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          queuedInputs: change.queuedInputs,
-        };
-        break;
-      case 'terminal':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          lastTerminalRun: change.lastTerminalRun,
-        };
-        break;
-      case 'sidecar':
-        this.#projection = {
-          ...this.#projection,
-          projectionRevision,
-          cursor,
-          sidecarMessages: change.sidecarMessages,
-        };
-        break;
-    }
-    this.#projection = spaceSessionLiveProjectionSchema.parse(this.#projection);
-    return spaceSessionLiveChangedSchema.parse({
-      sessionId: this.#projection.sessionId,
-      baseProjectionRevision,
-      projectionRevision,
-      cursor,
-      change,
-    });
-  }
 }

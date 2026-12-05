@@ -12,7 +12,6 @@ for (const mode of ['none', 'transient', 'persistent', 'cleanup'] as const) {
     test.setTimeout(150_000);
     const preload = fileURLToPath(new URL('./runtime-offline-preload.cjs', import.meta.url));
     const env: Record<string, string> = {
-      KODAX_FORCE_MOCK: '0',
       HTTP_PROXY: '',
       HTTPS_PROXY: '',
       ALL_PROXY: '',
@@ -193,14 +192,12 @@ for (const mode of ['none', 'transient', 'persistent', 'cleanup'] as const) {
         );
       }
     } catch (error) {
-      await test
-        .info()
-        .attach('offline-process-events', {
-          body: await readFile(env.SPACE_TEST_JOB_EVENTS!).catch(() =>
-            Buffer.from('No probe events'),
-          ),
-          contentType: 'application/json',
-        });
+      await test.info().attach('offline-process-events', {
+        body: await readFile(env.SPACE_TEST_JOB_EVENTS!).catch(() =>
+          Buffer.from('No probe events'),
+        ),
+        contentType: 'application/json',
+      });
       throw error;
     } finally {
       await provider?.close();

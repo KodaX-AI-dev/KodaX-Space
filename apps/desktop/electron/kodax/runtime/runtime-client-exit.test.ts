@@ -1,19 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { ClientExitReceipt } from '@kodax-ai/kodax/client';
 import {
   projectClientExitReceipt,
   settleRuntimeClientExit,
   runtimeExitConfirmsHostStopped,
+  type HostExitRecord,
 } from './runtime-client-exit.js';
 
-const receipt: ClientExitReceipt = {
-  requestId: 'exit',
-  clientId: 'client',
+const receipt: HostExitRecord = {
+  id: 'exit',
   runtimeId: 'host',
-  accepted: true,
-  requestedAt: '2026-10-10T00:00:00Z',
-  updatedAt: '2026-10-10T00:00:00Z',
+  requestedAt: Date.parse('2026-10-10T00:00:00Z'),
+  updatedAt: Date.parse('2026-10-10T00:00:00Z'),
   cleanup: {
     state: 'succeeded',
     actorTurns: [],
@@ -22,7 +20,7 @@ const receipt: ClientExitReceipt = {
     withdrawnInputs: [],
     issues: [],
   },
-  host: { requested: true, state: 'accepted', owner: { runtimeId: 'host', pid: 123 } },
+  host: { requested: true, state: 'accepted' },
 };
 
 test('an accepted Host exit does not prove complete exit', () => {
@@ -41,7 +39,7 @@ test('a peer protected after preflight permits personal exit but cannot authoriz
     host: { ...receipt.host, state: 'protected' },
     recovery: {
       state: 'blocked',
-      checkedAt: '2026-11-02T00:00:00Z',
+      checkedAt: Date.parse('2026-11-02T00:00:00Z'),
       reason: 'host_protected',
       nextAction: 'retry_exit',
     },
@@ -75,7 +73,7 @@ test('verified exit of the old Host cannot authorize installation over its repla
     host: { ...receipt.host, state: 'succeeded', replacementRunning: true },
     recovery: {
       state: 'ready',
-      checkedAt: '2026-11-02T00:00:00Z',
+      checkedAt: Date.parse('2026-11-02T00:00:00Z'),
       reason: 'host_shutdown_verified',
       nextAction: 'start_or_connect',
     },
@@ -85,13 +83,13 @@ test('verified exit of the old Host cannot authorize installation over its repla
 });
 
 test('fresh SDK readiness releases startup without rewriting unknown historical cleanup', () => {
-  const historical: ClientExitReceipt = {
+  const historical: HostExitRecord = {
     ...receipt,
     cleanup: { ...receipt.cleanup, state: 'unknown', issues: ['original outcome is unknown'] },
     host: { ...receipt.host, state: 'succeeded' },
     recovery: {
       state: 'ready',
-      checkedAt: '2026-10-28T00:00:00Z',
+      checkedAt: Date.parse('2026-10-28T00:00:00Z'),
       reason: 'host_shutdown_verified',
       nextAction: 'start_or_connect',
     },
@@ -108,7 +106,7 @@ test('a fresh blocking recovery assessment overrides a historical clean receipt'
     host: { ...receipt.host, state: 'succeeded' },
     recovery: {
       state: 'blocked',
-      checkedAt: '2026-10-28T00:00:00Z',
+      checkedAt: Date.parse('2026-10-28T00:00:00Z'),
       reason: 'containment_active',
       nextAction: 'retry_verification',
     },
@@ -121,7 +119,7 @@ test('a fresh blocking recovery assessment overrides a historical clean receipt'
 });
 
 test('crash recovery readiness preserves unknown cleanup and cannot certify graceful Host shutdown', () => {
-  const historical: ClientExitReceipt = {
+  const historical: HostExitRecord = {
     ...receipt,
     cleanup: {
       ...receipt.cleanup,
@@ -131,14 +129,11 @@ test('crash recovery readiness preserves unknown cleanup and cannot certify grac
     host: { ...receipt.host, state: 'unknown' },
     recovery: {
       state: 'ready',
-      checkedAt: '2026-11-06T00:00:00Z',
-      reason: 'host_shutdown_verified',
+      checkedAt: Date.parse('2026-11-06T00:00:00Z'),
+      reason: 'host_generation_terminated',
       nextAction: 'start_or_connect',
     },
   };
-  // Exercise the new wire assessment while the app remains installable with
-  // the currently published SDK's narrower declaration.
-  Object.assign(historical.recovery!, { reason: 'host_generation_terminated' });
   const settlement = projectClientExitReceipt(historical);
 
   assert.equal(settlement.status, 'recovered');
@@ -154,7 +149,7 @@ test('verified personal cleanup can finish while the SDK protects an online peer
     host: { ...receipt.host, state: 'protected' },
     recovery: {
       state: 'blocked',
-      checkedAt: '2026-10-28T00:00:00Z',
+      checkedAt: Date.parse('2026-10-28T00:00:00Z'),
       reason: 'host_protected',
       nextAction: 'retry_exit',
     },
@@ -170,20 +165,20 @@ test('exit waits for verified cleanup using the accepted request identity', asyn
     configHome: 'unused',
     requestId: 'exit',
     onAccepted: async (value) => {
-      calls.push(`persist:${value.requestId}`);
+      calls.push(`persist:${value.id}`);
     },
-    runtime: {
-      lifecycle: {
-        requestExit: async (input) => {
-          calls.push(`request:${input.requestId}`);
-          return { ...receipt, cleanup: { ...receipt.cleanup, state: 'pending' } };
-        },
-        readExit: async (id) => {
-          calls.push(`read:${id}`);
-          return { ...receipt, host: { ...receipt.host, state: 'succeeded' } };
-        },
-        listPendingExits: async () => [],
-      },
+    client: {
+      call: (async (method: string, params?: Record<string, unknown>) => {
+        if (method === 'client.exit.request') {
+          calls.push(`request:${String(params?.requestId)}`);
+          return { exit: { ...receipt, cleanup: { ...receipt.cleanup, state: 'pending' } } };
+        }
+        if (method === 'client.exit.get') {
+          calls.push(`read:${String(params?.exitId)}`);
+          return { exit: { ...receipt, host: { ...receipt.host, state: 'succeeded' } } };
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as NonNullable<Parameters<typeof settleRuntimeClientExit>[0]['client']>['call'],
     },
   });
   assert.equal(result.status, 'clean');
@@ -204,15 +199,16 @@ test('a nonresponding confirmation stays unknown and retains the accepted receip
     onAccepted: async () => {
       accepted = true;
     },
-    runtime: {
-      lifecycle: {
-        requestExit: async () => ({
-          ...receipt,
-          cleanup: { ...receipt.cleanup, state: 'pending' },
-        }),
-        readExit: () => new Promise(() => undefined),
-        listPendingExits: async () => [],
-      },
+    client: {
+      call: (async (method: string) => {
+        if (method === 'client.exit.request') {
+          return { exit: { ...receipt, cleanup: { ...receipt.cleanup, state: 'pending' } } };
+        }
+        if (method === 'client.exit.get') {
+          return new Promise(() => undefined);
+        }
+        throw new Error(`unexpected method ${method}`);
+      }) as NonNullable<Parameters<typeof settleRuntimeClientExit>[0]['client']>['call'],
     },
   });
   await Promise.resolve();
@@ -221,6 +217,6 @@ test('a nonresponding confirmation stays unknown and retains the accepted receip
   const result = await pending;
   assert.equal(accepted, true);
   assert.equal(result.status, 'blocked');
-  assert.equal(result.receipt?.requestId, 'exit');
+  assert.equal(result.receipt?.id, 'exit');
   assert.equal(result.receipt?.cleanup.state, 'pending');
 });

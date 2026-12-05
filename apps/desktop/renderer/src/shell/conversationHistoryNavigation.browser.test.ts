@@ -9,11 +9,16 @@ import {
   sendHistoryPointer,
   startUnread,
   waitLoaded,
-  type HistoryDirection,
 } from './conversationHistoryBrowserFixture.js';
 
+const atBottom = (page: Page) =>
+  page.waitForFunction(() => {
+    const element = document.querySelector('[data-testid="conversation-scroll-container"]')!;
+    return element.scrollHeight - element.scrollTop - element.clientHeight < 2;
+  });
+
 historyTest(
-  'saved history boundary explains single-page navigation and preserves the return position',
+  'the live view and saved history read as one transcript down to the conversation start',
   async (t) => {
     const { page, errors } = await openHistoryFixture(t);
     page.setDefaultTimeout(3500);
@@ -21,31 +26,34 @@ historyTest(
       'window.singlePage=true;window.historyStatus="resolved";window.primeLive()',
     );
     const scroller = page.getByTestId('conversation-scroll-container');
-    // The newest live row: the first one is not mounted at the bottom.
     await page.getByText('Live 19', { exact: true }).waitFor();
+    // Opening at the latest row settles before the reader scrolls.
+    await page.evaluate('window.settle(24)');
+    const ids = await loadedIds(page);
+    assert.ok(
+      ids.indexOf('info-NEWEST') >= 0 && ids.indexOf('info-NEWEST') < ids.indexOf('view-0'),
+      'saved rows sit directly above the live rows',
+    );
     await scroller.evaluate((element) => {
       element.scrollTop = 0;
     });
-    const browse = page.getByRole('button', { name: 'Browse history messages', exact: true });
-    await browse.waitFor({ timeout: 3000 });
-    // The live rows open mid-turn, so the destination names the saved query.
-    await page
-      .getByText(
-        "This turn's query and earlier steps are in saved history. Opens at the most recent saved messages.",
-        { exact: true },
-      )
-      .waitFor();
-    assert.equal(await page.getByText('Start of this conversation', { exact: true }).count(), 0);
-    await browse.click();
-    // The saved page opens at its newest message; its first row is a spacer there.
-    await waitLoaded(page, 'NEWEST0');
     await page.getByText('Start of this conversation', { exact: true }).waitFor();
-    assert.deepEqual(await page.evaluate('window.requests'), ['newest']);
-    await page.getByRole('button', { name: 'Return to reading position' }).click();
-    await page.getByText('Live 0', { exact: true }).waitFor();
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="conversation-scroll-container"]')!.scrollTop < 30,
-    );
+    await page.getByText('NEWEST 0', { exact: true }).waitFor();
+    assert.equal(await page.getByTestId('transcript-gap').count(), 0);
+    assert.equal(await page.getByRole('button', { name: 'Return to reading position' }).count(), 0);
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await page.evaluate('window.settle(24)');
+    // A live row branches by its stable item id, like a saved one.
+    await page
+      .locator('[data-msg-id="view-19"]')
+      .getByRole('button', { name: 'Keep through this turn and create a branch' })
+      .evaluate((button: HTMLElement) => button.click());
+    assert.deepEqual(await page.evaluate('JSON.parse(JSON.stringify(window.selectedTurn))'), {
+      kind: 'item',
+      itemId: 'view-19',
+    });
     await page.keyboard.press('Control+f');
     const search = page.getByTestId('transcript-search-bar');
     assert.equal(await search.getByRole('combobox').inputValue(), 'page');
@@ -61,37 +69,51 @@ historyTest(
 );
 
 historyTest(
-  'a live view that starts mid-turn says the query is saved and counts its steps as a minimum',
+  'saved history read before the live view fills the gap between them as the reader reaches it',
   async (t) => {
     const { page, errors } = await openHistoryFixture(t);
-    page.setDefaultTimeout(3500);
-    await page.evaluate('window.primeTurn(false)');
-    await page
-      .getByText(
-        "This turn's query and earlier steps are in saved history. Opens at the most recent saved messages.",
-        { exact: true },
-      )
-      .waitFor();
-    await page.getByText('Ran at least 3 commands', { exact: true }).waitFor();
-    // Clusters after a query in the window are complete.
-    await page.getByText('Ran 2 commands', { exact: true }).waitFor();
-    assert.equal(await page.getByText('Ran 3 commands', { exact: true }).count(), 0);
+    page.setDefaultTimeout(5000);
+    await page.evaluate('window.primeGap()');
+    await page.getByText('Live 19', { exact: true }).waitFor();
+    const scroller = page.getByTestId('conversation-scroll-container');
+    const gap = page.getByTestId('transcript-gap');
+    for (let step = 0; step < 60 && !(await isLoaded(page, 'MIDDLE0')); step += 1) {
+      await scroller.evaluate((element) => {
+        element.scrollTop -= element.clientHeight;
+      });
+      await page.evaluate('window.settle()');
+    }
+    assert.ok(await isLoaded(page, 'MIDDLE0'), 'the rows around the gap edge are read');
+    const ids = await loadedIds(page);
+    assert.ok(ids.indexOf('info-NEWEST') < ids.indexOf('view-0'));
+    assert.equal(await gap.count(), 0);
+    assert.ok(
+      (await page.evaluate<string[]>('window.requests')).includes('view-0'),
+      'a gap reached from below and without a cursor is read around its lower edge item',
+    );
     assert.deepEqual(errors, []);
   },
 );
 
-historyTest(
-  'a live view that starts at a query keeps exact counts and the plain destination',
-  async (t) => {
-    const { page, errors } = await openHistoryFixture(t);
-    page.setDefaultTimeout(3500);
-    await page.evaluate('window.primeTurn(true)');
-    await page.getByText('Opens at the most recent saved messages.', { exact: true }).waitFor();
-    await page.getByText('Ran 3 commands', { exact: true }).waitFor();
-    assert.equal(await page.getByText('Ran at least 3 commands', { exact: true }).count(), 0);
-    assert.deepEqual(errors, []);
-  },
-);
+historyTest('a live view that starts mid-turn counts its steps as a minimum', async (t) => {
+  const { page, errors } = await openHistoryFixture(t);
+  page.setDefaultTimeout(3500);
+  await page.evaluate('window.primeTurn(false)');
+  await page.getByText('Ran at least 3 commands', { exact: true }).waitFor();
+  // Clusters after a query in the transcript are complete.
+  await page.getByText('Ran 2 commands', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Ran 3 commands', { exact: true }).count(), 0);
+  assert.deepEqual(errors, []);
+});
+
+historyTest('a live view that starts at a query keeps exact counts', async (t) => {
+  const { page, errors } = await openHistoryFixture(t);
+  page.setDefaultTimeout(3500);
+  await page.evaluate('window.primeTurn(true)');
+  await page.getByText('Ran 3 commands', { exact: true }).waitFor();
+  assert.equal(await page.getByText('Ran at least 3 commands', { exact: true }).count(), 0);
+  assert.deepEqual(errors, []);
+});
 
 historyTest(
   'earlier-history boundary keeps readable messages during failure and offers a working retry',
@@ -99,8 +121,10 @@ historyTest(
     const { page, errors } = await openHistoryFixture(t);
     page.setDefaultTimeout(3500);
     await page.evaluate('window.historyStatus="resolved";window.middle()');
-    await waitLoaded(page, 'MIDDLE0');
-    await page.evaluate('window.settle(48);window.hold=true');
+    // The gap below the located page fills first; only the earlier read is held.
+    await waitLoaded(page, 'NEWEST0');
+    await page.evaluate('window.settle(48)');
+    await page.evaluate('window.hold=true');
     await page.getByRole('button', { name: 'Load earlier messages', exact: true }).click();
     await page.waitForFunction('window.requests.at(-1)==="oldest"');
     await page.getByTestId('history-paging-status').waitFor();
@@ -119,39 +143,33 @@ historyTest(
 );
 
 historyTest(
-  'a saved-history revision change keeps the read rows in place and returns to newest without them',
+  'an expired cursor reads the same edge again by id and keeps the reader on their row',
   async (t) => {
     const { page, errors } = await openHistoryFixture(t);
     page.setDefaultTimeout(3500);
     await page.evaluate('window.middle()');
-    await waitLoaded(page, 'MIDDLE0');
+    await waitLoaded(page, 'NEWEST0');
     await page.evaluate('window.settle(48)');
-    const stream = page.getByTestId('conversation-stream');
-    const before = await rowInView(page);
-    await page.evaluate('window.revision="r2"');
+    // The receipt above it turns its minimum count exact once the turn start is read.
+    const before = await rowInView(page, 'info-MIDDLE');
+    const count = await page.evaluate<number>('window.requests.length');
+    await page.evaluate('window.dataChanged=true');
     // A pointer click would first scroll the button at the top into view.
     await page
       .getByRole('button', { name: 'Load earlier messages', exact: true })
       .evaluate((button: HTMLElement) => button.click());
-    await page
-      .getByText('Saved history changed while you were reading. This page is still available.')
-      .waitFor();
+    await waitLoaded(page, 'OLDEST0');
     await page.evaluate('window.settle(24)');
-    assert.ok(await isLoaded(page, 'MIDDLE0'), 'the read page stays');
-    assert.equal(await isLoaded(page, 'OLDEST0'), false, 'no page of the new revision is mixed in');
+    assert.deepEqual((await page.evaluate<string[]>('window.requests')).slice(count), [
+      'oldest',
+      'MIDDLE0',
+    ]);
+    assert.ok(await isLoaded(page, 'MIDDLE0'), 'the read rows stay');
     const after = await rowInView(page, before.id);
     assert.ok(
       Math.abs(after.offset - before.offset) <= 2,
       `${before.id} moved from ${before.offset} to ${after.offset}`,
     );
-    await page.getByRole('button', { name: 'Return to newest messages', exact: true }).click();
-    await stream.getByText('NEWEST 11', { exact: true }).waitFor();
-    await page.evaluate('window.settle(24)');
-    assert.equal(await isLoaded(page, 'MIDDLE0'), false, 'the stale page is not revived');
-    await page.waitForFunction(() => {
-      const element = document.querySelector('[data-testid="conversation-scroll-container"]')!;
-      return element.scrollHeight - element.scrollTop - element.clientHeight < 2;
-    });
     assert.deepEqual(errors, []);
   },
 );
@@ -166,8 +184,13 @@ historyTest(
         Object.assign(window, { singlePage: true, historyStatus: value });
       }, status);
       await page.evaluate('window.primeLive()');
-      await page.getByRole('button', { name: 'Browse history messages', exact: true }).click();
-      await waitLoaded(page, 'NEWEST0');
+      await page.getByText('Live 19', { exact: true }).waitFor();
+      await page.evaluate('window.settle(24)');
+      await page.getByTestId('conversation-scroll-container').evaluate((element) => {
+        element.scrollTop = 0;
+      });
+      await page.getByText('NEWEST 0', { exact: true }).waitFor();
+      await page.evaluate('window.settle(24)');
       assert.equal(await page.getByText('Start of this conversation', { exact: true }).count(), 0);
       if (status)
         await page
@@ -181,15 +204,15 @@ historyTest(
 );
 
 historyTest(
-  'one bottom control returns from frozen history to the real latest message and downward gestures visit adjacent pages',
+  'find counts every loaded row and its scrolling never reads adjacent history',
   async (t) => {
     const { page, errors } = await openHistoryFixture(t);
     const cdp = await page.context().newCDPSession(page);
     await page.evaluate('window.start()');
-    const stream = page.getByTestId('conversation-stream');
     const scroller = page.getByTestId('conversation-scroll-container');
     await waitLoaded(page, 'OLDEST11');
-    assert.deepEqual(await page.evaluate('window.requests'), ['newest', 'middle', 'oldest']);
+    const requests = await page.evaluate<string[]>('window.requests');
+    assert.deepEqual(requests.slice(-2), ['middle', 'oldest']);
     await page.keyboard.press('Control+f');
     const search = page.getByTestId('transcript-search-bar');
     await search.getByRole('searchbox').fill('concealed tool result');
@@ -214,22 +237,37 @@ historyTest(
     await page.evaluate('window.settle()');
     assert.deepEqual(
       await page.evaluate('window.requests'),
-      ['newest', 'middle', 'oldest'],
+      requests,
       'search scrolling must not request an adjacent history page',
     );
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 1 });
     await page.evaluate('window.detail("summary")');
     await search.getByText('0/0').waitFor();
-    await page.evaluate('window.detail("normal")');
+    assert.deepEqual(errors, []);
+  },
+);
+
+historyTest(
+  'a saved-search jump lands in the transcript and back to results returns to the reading row',
+  async (t) => {
+    const { page, errors } = await openHistoryFixture(t);
+    await page.evaluate('window.start()');
+    const stream = page.getByTestId('conversation-stream');
+    await waitLoaded(page, 'OLDEST11');
+    await page.evaluate('window.settle(48)');
+    await page.keyboard.press('Control+f');
+    const search = page.getByTestId('transcript-search-bar');
     await search.getByRole('searchbox').fill('needle');
     await search.getByText('0/0').waitFor();
-    const scope = search.getByRole('combobox');
-    await scope.selectOption('session', { timeout: 1500 });
+    await search.getByRole('combobox').selectOption('session', { timeout: 1500 });
+    await page.evaluate('window.settle(12)');
+    const reading = await rowInView(page);
     await search.getByText('Archived needle', { exact: true }).click();
     assert.equal(await search.getByText('0/0').count(), 0);
     await stream.getByText('Located record', { exact: true }).waitFor();
     await page.getByRole('button', { name: 'Back to results' }).click();
-    await waitLoaded(page, 'OLDEST11');
+    await waitLoaded(page, reading.id);
+    await page.locator(`[data-msg-id="${reading.id}"]`).waitFor();
     await search.getByText('Archived needle', { exact: true }).waitFor();
     await page.waitForFunction(
       () => document.activeElement?.getAttribute('data-hit-id') === 'unique-hit',
@@ -264,142 +302,34 @@ historyTest(
       await page.waitForFunction(
         () => document.activeElement?.getAttribute('data-hit-id') === 'unique-hit',
       );
-      assert.equal(
-        await page.evaluate(() => document.activeElement?.getAttribute('data-hit-id')),
-        'unique-hit',
-      );
     }
     await page.evaluate('window.detail("normal")');
     await page.keyboard.press('Escape');
-    const latest = page.getByRole('button', { name: 'Jump to bottom', exact: true });
-    await latest.waitFor({ state: 'visible', timeout: 3000 });
-    assert.equal(
-      await latest.count(),
-      1,
-      'the normal bottom arrow must also be available at the bottom of older history',
-    );
-    assert.equal(
-      await page.getByRole('button', { name: 'Return to newest messages', exact: true }).count(),
-      0,
-    );
-    await scroller.evaluate((element) => {
-      element.scrollTop = element.scrollHeight;
-    });
-    await scroller.hover();
-    await page.mouse.wheel(0, 300);
-    await waitLoaded(page, 'MIDDLE0');
-    await page.evaluate('window.settle(48)');
-    assert.deepEqual(await page.evaluate('window.requests'), ['newest', 'middle', 'oldest']);
-    assert.ok(await isLoaded(page, 'OLDEST11'));
-    assert.ok(await isLoaded(page, 'NEWEST11'));
-    await latest.click();
-    await stream.getByText('NEWEST 11', { exact: true }).waitFor();
-    const reportMarker = await stream
-      .getByTestId('system-notice')
-      .evaluate(
-        (element) =>
-          element
-            .closest('[data-testid="conversation-render-row"]')
-            ?.querySelector('.conversation-timeline-decoration')?.className,
-      );
-    assert.doesNotMatch(
-      reportMarker ?? '',
-      /bg-warn/,
-      'the report timeline marker is informational too',
-    );
-    await page.waitForFunction(() => {
-      const el = document.querySelector('[data-testid="conversation-scroll-container"]')!;
-      return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
-    });
-    await page.evaluate('window.middle()');
-    await waitLoaded(page, 'MIDDLE0');
-    // A direct scrollTop write is not a user gesture, so it must wait out the page's own scrolls.
-    await page.evaluate('window.settle(48)');
-    await page.evaluate('window.hold=true');
-    await scroller.evaluate((element) => {
-      element.scrollTop = 0;
-    });
-    await scroller.hover();
-    await page.mouse.wheel(0, -300);
-    await page.waitForFunction('window.requests.at(-1)==="oldest"');
-    await latest.click();
-    await stream.getByText('NEWEST 11', { exact: true }).waitFor();
-    await page.evaluate('window.fail=true;window.release()');
-    await page.waitForFunction(() => {
-      const el = document.querySelector('[data-testid="conversation-scroll-container"]')!;
-      return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
-    });
-    assert.ok(
-      !(await isLoaded(page, 'OLDEST0')),
-      'late older replies cannot replace the selected newest window',
-    );
-    assert.deepEqual(
-      await page.evaluate('window.toasts()'),
-      [],
-      'obsolete navigation failures cannot raise notices',
-    );
-    await page.evaluate('window.hold=false;window.middle()');
-    await waitLoaded(page, 'MIDDLE0');
-    await page.evaluate('window.holdNewest=true');
-    await latest.click();
-    await page.waitForFunction('window.newestHeld');
-    await page.evaluate('window.select("other")');
-    await page.locator('[data-session-id="other"]').waitFor();
-    await page.evaluate('window.select("s")');
-    await page.locator('[data-session-id="s"]').waitFor();
-    await page.evaluate('window.releaseNewest()');
-    await page.evaluate('window.settle()');
-    assert.deepEqual(
-      await page.evaluate('window.toasts()'),
-      [],
-      'an unmounted Session owner cannot report failure after A to B to A',
-    );
-    await page.evaluate('window.primeLive()');
-    const saved = page.getByRole('button', { name: 'Browse history messages' });
-    await saved.waitFor();
-    await saved.focus();
-    // A direct scrollTop write is not a user gesture, so it must wait out the page's own scrolls;
-    // the reading position saved on Enter is wherever the reader then is.
-    await page.evaluate('window.settle(48)');
-    await scroller.evaluate((element) => {
-      element.scrollTop = 0;
-    });
-    await stream.getByText('Live 0', { exact: true }).waitFor();
-    await page.keyboard.press('ArrowUp');
-    await saved.waitFor();
-    await page.keyboard.press('Enter');
-    await stream.getByText('NEWEST 11', { exact: true }).waitFor();
-    await page.getByRole('button', { name: 'Return to reading position' }).click();
-    await stream.getByText('Live 0', { exact: true }).waitFor();
-    await page.waitForFunction(
-      () => document.querySelector('[data-testid="conversation-scroll-container"]')!.scrollTop < 30,
-    );
-    await stream
-      .locator('[data-msg-id="view-0"]')
-      .getByRole('button', { name: 'Keep through this turn and create a branch' })
-      .click();
-    assert.deepEqual(await page.evaluate('JSON.parse(JSON.stringify(window.selectedTurn))'), {
-      kind: 'item',
-      source: 'view',
-      itemId: 'view-0',
-      outputId: 'output-0',
-    });
-    // Enter saved history through its real UI owner before testing same-page
-    // receipt reuse. Direct store reads bypass that owner's live-follow guard.
+    assert.deepEqual(errors, []);
+  },
+);
+
+historyTest(
+  'a search hit already in the transcript reuses its rows and their open state',
+  async (t) => {
+    const { page, errors } = await openHistoryFixture(t);
+    const cdp = await page.context().newCDPSession(page);
     // Keep this interaction valid on a slower renderer too.
     await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 });
-    await page.evaluate('window.locatedKind="same-page"');
-    await saved.click();
+    await page.evaluate('window.locatedKind="same-page";window.locate("newest")');
+    const stream = page.getByTestId('conversation-stream');
     await stream.getByText('NEWEST 11', { exact: true }).waitFor();
+    await page.evaluate('window.settle(24)');
+    const requests = await page.evaluate<string[]>('window.requests');
     await stream.getByTestId('process-receipt-tool_cluster').getByRole('button').first().click();
     const reusedTool = stream.getByTestId('tool-call-card');
     await reusedTool.waitFor();
-    assert.equal(await page.evaluate('window.requests.at(-1)'), 'newest');
     assert.equal(
       await reusedTool.getByRole('button').first().getAttribute('aria-expanded'),
       'false',
     );
     await page.keyboard.press('Control+f');
+    const search = page.getByTestId('transcript-search-bar');
     await search.getByRole('searchbox').fill('needle');
     await search.getByRole('combobox').selectOption('session');
     await search.getByText('Archived needle', { exact: true }).click();
@@ -408,10 +338,10 @@ historyTest(
     );
     await page.getByRole('button', { name: 'Back to results' }).click();
     await reusedTool.waitFor();
-    assert.equal(await page.evaluate('window.requests.at(-1)'), 'newest');
     await page.waitForFunction(
       () => document.activeElement?.getAttribute('data-hit-id') === 'unique-hit',
     );
+    assert.deepEqual(await page.evaluate('window.requests'), requests);
     assert.equal(
       await reusedTool.getByRole('button').first().getAttribute('aria-expanded'),
       'false',
@@ -439,7 +369,7 @@ async function sendHistoryTouch(
 async function dispatchHistoryGesture(
   page: Page,
   input: HistoryGesture,
-  direction: HistoryDirection,
+  direction: 'older' | 'newer',
 ): Promise<void> {
   const stream = page.getByTestId('conversation-stream');
   if (input === 'keyboard') {
@@ -458,111 +388,64 @@ async function dispatchHistoryGesture(
 }
 
 for (const input of ['keyboard', 'touch', 'scrollbar'] as const) {
-  historyTest(
-    `${input} reads unread adjacent pages and keeps every already-read page`,
-    async (t) => {
-      const { page, errors } = await openHistoryFixture(t, input === 'scrollbar');
-      const scroller = page.getByTestId('conversation-scroll-container');
-      for (const direction of ['older', 'newer'] as const) {
-        await startUnread(page, direction);
-        await scroller.evaluate((element, direction) => {
-          element.scrollTop =
-            direction === 'newer' ? element.scrollHeight - element.clientHeight - 100 : 100;
-        }, direction);
-        await page.evaluate('window.settle()');
-        const before = await page.evaluate<number>('window.requests.length');
-        await dispatchHistoryGesture(page, input, direction);
-        await page.waitForFunction(
-          (count) => (window as unknown as { requests: string[] }).requests.length > count,
-          before,
-        );
-        await waitLoaded(page, 'MIDDLE11');
-        await waitLoaded(page, direction === 'older' ? 'NEWEST11' : 'OLDEST11');
-        await page.evaluate('window.settle(48)');
-        if (input === 'scrollbar') await sendHistoryPointer(page, 'pointerup');
-        // Reversing over already-read content must not refetch or change source.
-        const requests = await page.evaluate('window.requests');
-        const ids = await loadedIds(page);
-        await dispatchHistoryGesture(page, input, direction === 'older' ? 'newer' : 'older');
-        await page.evaluate('window.settle(48)');
-        if (input === 'scrollbar') await sendHistoryPointer(page, 'pointercancel');
-        assert.deepEqual(await page.evaluate('window.requests'), requests);
-        assert.deepEqual(await loadedIds(page), ids);
-      }
-      assert.deepEqual(errors, []);
-    },
-  );
+  historyTest(`${input} reads earlier history and keeps every already-read row`, async (t) => {
+    const { page, errors } = await openHistoryFixture(t, input === 'scrollbar');
+    const scroller = page.getByTestId('conversation-scroll-container');
+    await startUnread(page, 'older');
+    await scroller.evaluate((element) => {
+      element.scrollTop = 100;
+    });
+    await page.evaluate('window.settle()');
+    const before = await page.evaluate<number>('window.requests.length');
+    await dispatchHistoryGesture(page, input, 'older');
+    await page.waitForFunction(
+      (count) => (window as unknown as { requests: string[] }).requests.length > count,
+      before,
+    );
+    await waitLoaded(page, 'MIDDLE11');
+    assert.ok(await isLoaded(page, 'NEWEST11'));
+    await page.evaluate('window.settle(48)');
+    if (input === 'scrollbar') await sendHistoryPointer(page, 'pointerup');
+    // Reversing over already-read content must not refetch or change source.
+    const requests = await page.evaluate('window.requests');
+    const ids = await loadedIds(page);
+    await dispatchHistoryGesture(page, input, 'newer');
+    await page.evaluate('window.settle(48)');
+    if (input === 'scrollbar') await sendHistoryPointer(page, 'pointercancel');
+    assert.deepEqual(await page.evaluate('window.requests'), requests);
+    assert.deepEqual(await loadedIds(page), ids);
+    assert.deepEqual(errors, []);
+  });
 }
 
 historyTest(
-  'scrolling down past the newest saved page returns to the live view instead of leaving a stale latest pill',
+  'a located page reads the rows below it as the reader nears them and keeps what it read',
   async (t) => {
     const { page, errors } = await openHistoryFixture(t);
-    page.setDefaultTimeout(3500);
-    await page.evaluate('window.singlePage=true;window.primeLive()');
-    const stream = page.getByTestId('conversation-stream');
+    page.setDefaultTimeout(5000);
     const scroller = page.getByTestId('conversation-scroll-container');
-    await stream.getByText('Live 19', { exact: true }).waitFor();
-    await page.evaluate('window.settle(48)');
-    await scroller.evaluate((element) => {
-      element.scrollTop = 0;
-    });
-    await page.getByRole('button', { name: 'Browse history messages', exact: true }).click();
-    await waitLoaded(page, 'NEWEST0');
-    await page.getByRole('button', { name: 'Return to reading position' }).waitFor();
-    await page.evaluate('window.settle(48)');
+    await startUnread(page, 'newer');
+    for (let step = 0; step < 60 && !(await isLoaded(page, 'NEWEST11')); step += 1) {
+      await scroller.evaluate((element) => {
+        element.scrollTop = element.scrollHeight;
+      });
+      await page.evaluate('window.settle()');
+    }
+    assert.ok(await isLoaded(page, 'MIDDLE11'));
+    assert.ok(await isLoaded(page, 'NEWEST11'));
+    assert.ok(await isLoaded(page, 'OLDEST0'));
+    assert.equal(await page.getByTestId('transcript-gap').count(), 0);
     await scroller.evaluate((element) => {
       element.scrollTop = element.scrollHeight;
     });
-    await scroller.hover();
-    await page.mouse.wheel(0, 300);
-    await stream.getByText('Live 19', { exact: true }).waitFor();
-    await page
-      .getByRole('button', { name: 'Jump to bottom', exact: true })
-      .waitFor({ state: 'detached' });
-    assert.equal(await page.getByRole('button', { name: 'Return to reading position' }).count(), 0);
-    // A live write forces a follow-write pin: entering the live view over still-mounting content
-    // can leave the physical scroll a few hundred pixels short on a loaded runner while the app
-    // already reports at-bottom, and a static stream never re-pins (Intel smoke stalls). A pin
-    // that lands while rows are still mounting ends short again, so keep the stream alive, as a
-    // run that is still producing output is, and write again until the view rests at the bottom.
-    // Loaded CI runners can lag this settle-and-wheel round badly (the Intel smoke runner runs
-    // this frame-paced dance several times slower than arm64): the single-write settle exceeded
-    // 45 s (fb46a699 smoke) and then 90 s (3e27dd5e smoke), so the whole loop keeps that budget.
-    const restsAtBottom = () =>
-      page.waitForFunction(
-        () => {
-          const el = document.querySelector('[data-testid="conversation-scroll-container"]')!;
-          return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
-        },
-        undefined,
-        { timeout: 15_000 },
-      );
-    for (let writes = 1; ; writes += 1) {
-      await page.evaluate('window.live(23, "RETURNED LIVE")');
-      await stream.getByText('RETURNED LIVE', { exact: true }).waitFor();
-      const rested = await restsAtBottom().then(
-        () => true,
-        () => false,
-      );
-      if (rested) break;
-      assert.ok(writes < 6, 'the live view did not rest at the bottom within 90 s');
-    }
-    // Back in the live view it follows new output again.
-    await page.evaluate('window.streaming(true);window.live(24, "FOLLOWED TAIL")');
-    await stream.getByText('FOLLOWED TAIL', { exact: true }).waitFor();
-    await page.waitForFunction(
-      () => {
-        const el = document.querySelector('[data-testid="conversation-scroll-container"]')!;
-        return el.scrollHeight - el.scrollTop - el.clientHeight < 2;
-      },
-      undefined,
-      { timeout: 90_000 },
-    );
-    assert.equal(
-      await page.getByRole('button', { name: 'Jump to bottom', exact: true }).count(),
-      0,
-    );
+    await atBottom(page);
+    const requests = await page.evaluate<string[]>('window.requests');
+    assert.deepEqual(requests.slice(-2), ['middle', 'newest']);
+    await scroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await page.evaluate('window.settle(48)');
+    assert.deepEqual(await page.evaluate('window.requests'), requests);
     assert.deepEqual(errors, []);
   },
 );

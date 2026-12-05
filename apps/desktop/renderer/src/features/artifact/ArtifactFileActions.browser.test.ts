@@ -26,7 +26,7 @@ if(channel==='artifact.openWindow')return{ok:true,data:{opened:true}};
 return{ok:false,error:{message:'Unexpected '+channel}};
 }};
 useAppStore.setState({currentSessionId:'s',currentProjectPath:'/project',sessions:[{sessionId:'s',projectRoot:'/project',surface:'code',provider:'anthropic',createdAt:1,lastActivityAt:1}],runtimeConnection:{state:'ready',runtimeId:'host',stale:false}});
-replaceProductSessionView({sessionId:'s',runtimeId:'host',revision:1,items:[{id:'create',type:'tool',text:'Artifact created (id=anatomy, v1)',tool:{callId:'create',name:'create_artifact',status:'success',resultRecorded:true,inputText:JSON.stringify({kind:'file',title:'Anatomy HTML',path:'/project/anatomy-v1.html'})}}]});
+replaceProductSessionView({sessionId:'s',runtimeId:'host',epoch:'e1',revision:1,items:[{id:'create',type:'tool',text:'Artifact created (id=anatomy, v1)',tool:{callId:'create',name:'create_artifact',status:'success',inputText:JSON.stringify({kind:'file',title:'Anatomy HTML',path:'/project/anatomy-v1.html'})}}]});
 const root=createRoot(document.getElementById('root'));
 window.renderMode=mode=>root.render(<I18nProvider>{mode==='card'?<ConversationStreamV2/>:mode==='window'?<ArtifactWindow params={{id:'anatomy',version:1,projectRoot:'/project',title:'Anatomy HTML'}}/>:<ArtifactsView focusedId='anatomy'/>}</I18nProvider>);
 window.toasts=()=>useToastStore.getState().toasts;
