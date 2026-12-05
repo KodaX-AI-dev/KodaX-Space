@@ -19,6 +19,7 @@ const POPOUT_WIDTH: Record<string, string> = {
   preview: 'w-[880px]',
   terminal: 'w-[800px]',
   memory: 'w-[760px]',
+  wiki: 'w-[760px]',
   workflow: 'w-[900px]',
 };
 const DEFAULT_POPOUT_WIDTH = 'w-[480px]';
@@ -43,6 +44,7 @@ import { PlanPanel } from './PlanPanel.js';
 import { AgentsMdPanel } from './AgentsMdPanel.js';
 import { McpPanel } from './McpPanel.js';
 import { MemoryPanel } from './MemoryPanel.js';
+import { WikiPanel } from '../../features/wiki/WikiPanel.js';
 import { ArtifactsView } from '../../features/artifact/ArtifactsView.js';
 import { WorkflowManagementPanel } from '../../features/workflow/WorkflowManagementPanel.js';
 import { FloatingSurfaceHost } from '../FloatingSurfaceHost.js';
@@ -131,6 +133,7 @@ const POPOUT_TITLE_KEYS: Record<PopoutKind, MessageKey> = {
   agents: 'popout.title.agents',
   mcp: 'popout.title.mcp',
   memory: 'popout.title.memory',
+  wiki: 'popout.title.wiki',
   artifact: 'popout.title.artifact',
   workflow: 'popout.title.workflow',
 };
@@ -214,6 +217,7 @@ export function PopoutOverlay({
             {kind === 'agents' && <AgentsMdPanel />}
             {kind === 'mcp' && <McpPanel />}
             {kind === 'memory' && <MemoryPanel />}
+            {kind === 'wiki' && <WikiPanel />}
             {kind === 'artifact' && <ArtifactsView />}
             {kind === 'workflow' && (
               <div className="h-full min-h-0 overflow-hidden">

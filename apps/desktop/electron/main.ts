@@ -104,6 +104,7 @@ import { registerShellChannels } from './ipc/shell.js';
 import { registerArtifactChannels } from './ipc/artifact.js';
 import { registerWorkflowChannels } from './ipc/workflow.js';
 import { registerMemoryChannels } from './ipc/memory.js';
+import { registerWikiChannels } from './ipc/wiki.js';
 import { workflowController } from './kodax/workflow-controller.js';
 import { registerArtifactWindowChannel } from './artifact/artifact-window.js';
 import { installNavigationGuards } from './window/navigation-guards.js';
@@ -2642,6 +2643,7 @@ const startupPromise = app
     // LC sandbox（路径 D）的 loopback server 已移除，待 LiveCanvas 稳定后作为独立 feature 重接。
     registerArtifactChannels();
     registerMemoryChannels();
+    registerWikiChannels();
     // F060 Workflow Harness 支持：list/get IPC + 订阅 SDK 进程事件流转发到 renderer（workflow.event）。
     // init 是 best-effort（lazy-load SDK run manager + 加载持久化归属）；失败只降级为"无实时工作流面"。
     registerWorkflowChannels({

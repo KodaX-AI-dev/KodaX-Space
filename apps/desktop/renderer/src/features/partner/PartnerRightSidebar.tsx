@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { ArchiveRestore, FileCheck2, FileText, Plus, X } from 'lucide-react';
+import { ArchiveRestore, BookOpen, FileCheck2, FileText, Plus, X } from 'lucide-react';
 import { FileProposalsPanel } from './FileProposalsPanel.js';
 import { DeliveriesPanel } from './DeliveriesPanel.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
@@ -27,6 +27,7 @@ import { PartnerRemoteRecords } from '../extensions/PartnerRemoteRecords.js';
 import { PartnerFeishuBaseTaskPanel } from './PartnerFeishuBaseTaskPanel.js';
 import { PartnerCollaborationPanel } from './PartnerCollaborationPanel.js';
 import { PartnerSkillDetails } from './PartnerSkillDetails.js';
+import { WikiPanel } from '../wiki/WikiPanel.js';
 
 interface PartnerRightSidebarProps {
   readonly open: boolean;
@@ -139,7 +140,8 @@ export function PartnerRightSidebar({
       tab: createPartnerDetailTab(target, detailTitle(target.kind, t), nextUniqueIdRef.current),
     });
   };
-  const launch = (kind: 'files' | 'fileReviews' | 'deliveries'): void => openLocalDetail({ kind });
+  const launch = (kind: 'wiki' | 'files' | 'fileReviews' | 'deliveries'): void =>
+    openLocalDetail({ kind });
 
   const closeTab = (id: string): void => {
     focusAfterStateChangeRef.current = true;
@@ -315,6 +317,14 @@ export function PartnerRightSidebar({
           })}
 
         {state.tabs
+          .filter((tab) => tab.kind === 'wiki')
+          .map((tab) => (
+            <DetailTabPanel key={tab.id} tab={tab} active={activeTab?.id === tab.id}>
+              {activeTab?.id === tab.id && <WikiPanel />}
+            </DetailTabPanel>
+          ))}
+
+        {state.tabs
           .filter((tab) => tab.kind === 'materials')
           .map((tab) => (
             <DetailTabPanel key={tab.id} tab={tab} active={activeTab?.id === tab.id}>
@@ -451,6 +461,7 @@ function detailTitle(kind: PartnerDetailTabKind, t: ReturnType<typeof useI18n>['
   if (kind === 'connector') return t('connectors.setup');
   if (kind === 'expert') return t('extensions.expertDetails');
   if (kind === 'materials') return t('partner.taskCards.materials');
+  if (kind === 'wiki') return t('wiki.title');
   if (kind === 'fileReviews') return t('partner.fileProposals.title');
   if (kind === 'deliveries') return t('partner.deliveries.title');
   if (kind === 'outputs' || kind === 'artifact') return t('partner.taskCards.artifacts');
@@ -465,7 +476,7 @@ function detailTitle(kind: PartnerDetailTabKind, t: ReturnType<typeof useI18n>['
 function PartnerDetailLauncher({
   onLaunch,
 }: {
-  readonly onLaunch: (kind: 'files' | 'fileReviews' | 'deliveries') => void;
+  readonly onLaunch: (kind: 'wiki' | 'files' | 'fileReviews' | 'deliveries') => void;
 }): JSX.Element {
   const { t } = useI18n();
   return (
@@ -482,6 +493,12 @@ function PartnerDetailLauncher({
         </div>
       </div>
       <div className="grid w-full max-w-sm grid-cols-1 gap-2">
+        <LauncherButton
+          icon={<BookOpen className="h-5 w-5" strokeWidth={1.7} aria-hidden />}
+          label={t('wiki.title')}
+          onClick={() => onLaunch('wiki')}
+          testId="partner-detail-open-wiki"
+        />
         <LauncherButton
           icon={<FileText className="h-5 w-5" strokeWidth={1.7} aria-hidden />}
           label={t('partner.detail.files')}

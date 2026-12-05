@@ -1,0 +1,918 @@
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import type {
+  ProviderInfo,
+  WikiProjectMountT,
+  WikiScopeT,
+  WikiSummaryT,
+  WikiTemplateIdT,
+} from '@kodax-space/space-ipc-schema';
+import {
+  AlertTriangle,
+  BookOpen,
+  FolderOpen,
+  FolderPlus,
+  Loader2,
+  Lock,
+  Pencil,
+  Plus,
+  RefreshCw,
+  Settings2,
+  Shield,
+  Trash2,
+} from 'lucide-react';
+import { useAppStore } from '../../store/appStore.js';
+import { requestConfirm } from '../../store/confirmStore.js';
+import { pushToast } from '../../store/toastStore.js';
+import { useI18n } from '../../i18n/I18nProvider.js';
+import type { MessageKey } from '../../i18n/messages.js';
+import {
+  WIKI_TEMPLATE_OPTIONS,
+  buildProviderOptions,
+  formatAllowedProvidersLabel,
+  resolveAllowedProvidersPatch,
+  setProjectMountReadOnly,
+  toggleProjectMount,
+} from './wikiPanelModel.js';
+
+type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+
+const TEMPLATE_LABEL_KEY: Record<WikiTemplateIdT, MessageKey> = {
+  general: 'wiki.template.general',
+  project: 'wiki.template.project',
+  research: 'wiki.template.research',
+  dossier: 'wiki.template.dossier',
+};
+
+const SCOPE_LABEL_KEY: Record<WikiScopeT, MessageKey> = {
+  user: 'wiki.scope.user',
+  project: 'wiki.scope.project',
+  external: 'wiki.scope.external',
+};
+
+export interface WikiPanelProps {
+  /** Optional initial state for SSR/unit tests without an Electron IPC bridge. */
+  readonly initialWikis?: readonly WikiSummaryT[];
+  readonly initialMounts?: readonly WikiProjectMountT[];
+  readonly projectRootOverride?: string | null;
+  readonly providersOverride?: readonly ProviderInfo[];
+}
+
+export function WikiPanel({
+  initialWikis,
+  initialMounts,
+  projectRootOverride,
+  providersOverride,
+}: WikiPanelProps = {}): JSX.Element {
+  const { t } = useI18n();
+  const storeProjectPath = useAppStore((s) => s.currentProjectPath);
+  const storeProviders = useAppStore((s) => s.providers);
+  const currentProjectPath =
+    projectRootOverride !== undefined ? projectRootOverride : storeProjectPath;
+  const providers = providersOverride ?? storeProviders;
+
+  const [wikis, setWikis] = useState<readonly WikiSummaryT[]>(initialWikis ?? []);
+  const [mounts, setMounts] = useState<readonly WikiProjectMountT[]>(initialMounts ?? []);
+  const [loading, setLoading] = useState(false);
+  const [busyId, setBusyId] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [createOpen, setCreateOpen] = useState(false);
+  const [editingWikiId, setEditingWikiId] = useState<string | null>(null);
+
+  const mountById = useMemo(
+    () => new Map(mounts.map((mount) => [mount.wikiId, mount])),
+    [mounts],
+  );
+
+  const refresh = useCallback(async (): Promise<void> => {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const [listRes, mountsRes] = await Promise.all([
+        bridge.invoke('wiki.list', undefined),
+        currentProjectPath
+          ? bridge.invoke('wiki.mounts.list', { projectRoot: currentProjectPath })
+          : Promise.resolve(null),
+      ]);
+      if (!listRes.ok) {
+        setError(listRes.error.message);
+      } else {
+        setWikis(listRes.data.wikis);
+      }
+      if (mountsRes === null) {
+        setMounts([]);
+      } else if (!mountsRes.ok) {
+        setError(mountsRes.error.message);
+      } else {
+        setMounts(mountsRes.data.mounts);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setLoading(false);
+    }
+  }, [currentProjectPath]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  async function saveMounts(nextMounts: readonly WikiProjectMountT[], targetId: string): Promise<void> {
+    const bridge = window.kodaxSpace;
+    if (!bridge || !currentProjectPath) return;
+    const previous = mounts;
+    setMounts(nextMounts);
+    setBusyId(`mount:${targetId}`);
+    setError(null);
+    try {
+      const res = await bridge.invoke('wiki.mounts.set', {
+        projectRoot: currentProjectPath,
+        mounts: [...nextMounts],
+      });
+      if (!res.ok) {
+        setMounts(previous);
+        setError(res.error.message);
+      } else {
+        setMounts(res.data.mounts);
+      }
+    } catch (err) {
+      setMounts(previous);
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleRegisterExternal(): Promise<void> {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    setBusyId('registerExternal');
+    setError(null);
+    try {
+      const picked = await bridge.invoke('project.openDialog', undefined);
+      if (!picked.ok) {
+        setError(picked.error.message);
+        return;
+      }
+      if (!picked.data.path) return;
+
+      const res = await bridge.invoke('wiki.registerExternal', { rootDir: picked.data.path });
+      if (!res.ok) {
+        setError(res.error.message);
+        return;
+      }
+      pushToast(
+        t(res.data.alreadyRegistered ? 'wiki.alreadyRegisteredToast' : 'wiki.registeredToast', {
+          name: res.data.wiki.name,
+        }),
+        'success',
+      );
+      await refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleOpenFolder(wikiId: string): Promise<void> {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    setBusyId(`open:${wikiId}`);
+    setError(null);
+    try {
+      const res = await bridge.invoke('wiki.openFolder', { wikiId });
+      if (!res.ok) {
+        setError(res.error.message);
+      } else if (!res.data.opened) {
+        setError(t('wiki.openFolderFailed'));
+      }
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function handleUnregister(wiki: WikiSummaryT): Promise<void> {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    const confirmed = await requestConfirm({
+      title: t('wiki.unregisterConfirmTitle'),
+      message: t('wiki.unregisterConfirmBody', { name: wiki.name }),
+      confirmLabel: t('wiki.unregisterConfirmAction'),
+      danger: true,
+    });
+    if (!confirmed) return;
+
+    setBusyId(`unregister:${wiki.id}`);
+    setError(null);
+    try {
+      const res = await bridge.invoke('wiki.unregister', { wikiId: wiki.id });
+      if (!res.ok) {
+        setError(res.error.message);
+        return;
+      }
+      if (editingWikiId === wiki.id) setEditingWikiId(null);
+      pushToast(t('wiki.unregisteredToast', { name: wiki.name }), 'success');
+      await refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <div
+      data-testid="wiki-panel"
+      className="flex h-full min-h-0 flex-col bg-surface text-xs text-fg-primary"
+    >
+      <header className="flex flex-shrink-0 items-center gap-2 border-b border-border-default px-3 py-2.5">
+        <BookOpen className="h-4 w-4 flex-shrink-0 text-accent-ink" strokeWidth={1.75} aria-hidden />
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-2">
+            <span className="font-medium text-fg-primary">{t('wiki.title')}</span>
+            {currentProjectPath && (
+              <span className="rounded-full bg-surface-3 px-2 py-0.5 text-[10px] text-fg-muted">
+                {t('wiki.mountedSummary', { count: mounts.length })}
+              </span>
+            )}
+          </div>
+          <div className="truncate text-[11px] text-fg-muted">{t('wiki.subtitle')}</div>
+        </div>
+        <button
+          type="button"
+          onClick={() => void refresh()}
+          className="inline-flex h-7 items-center gap-1 rounded-md border border-border-default px-2 text-[11px] text-fg-secondary hover:bg-hover-bg"
+          title={t('wiki.refresh')}
+          aria-label={t('wiki.refresh')}
+        >
+          {loading ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden />
+          ) : (
+            <RefreshCw className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+          )}
+        </button>
+      </header>
+
+      <div className="flex flex-shrink-0 flex-wrap items-center gap-2 border-b border-border-default px-3 py-2">
+        <button
+          type="button"
+          data-testid="wiki-create-open"
+          onClick={() => setCreateOpen((open) => !open)}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-2.5 text-[11px] font-medium text-accent-ink hover:bg-accent-soft/80"
+        >
+          <Plus className="h-3.5 w-3.5" strokeWidth={1.9} aria-hidden />
+          {t('wiki.createButton')}
+        </button>
+        <button
+          type="button"
+          data-testid="wiki-register-external"
+          disabled={busyId === 'registerExternal'}
+          onClick={() => void handleRegisterExternal()}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-surface-2 px-2.5 text-[11px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-50"
+        >
+          {busyId === 'registerExternal' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.75} aria-hidden />
+          ) : (
+            <FolderPlus className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+          )}
+          {t('wiki.registerExternalButton')}
+        </button>
+        <span className="text-[11px] text-fg-muted">{t('wiki.registerHint')}</span>
+      </div>
+
+      {!currentProjectPath && (
+        <div className="flex-shrink-0 border-b border-border-default bg-surface-2/60 px-3 py-1.5 text-[11px] text-fg-muted">
+          {t('wiki.noProjectHint')}
+        </div>
+      )}
+
+      {error && (
+        <div
+          role="alert"
+          className="flex flex-shrink-0 items-start gap-2 border-b border-border-default bg-danger/10 px-3 py-2 text-[11px] text-danger"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+          <span className="break-words">{error}</span>
+        </div>
+      )}
+
+      <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-3">
+        {createOpen && (
+          <WikiCreateForm
+            t={t}
+            currentProjectPath={currentProjectPath}
+            onClose={() => setCreateOpen(false)}
+            onCreated={async (createdName) => {
+              setCreateOpen(false);
+              pushToast(t('wiki.createdToast', { name: createdName }), 'success');
+              await refresh();
+            }}
+            onError={setError}
+          />
+        )}
+
+        {wikis.length === 0 ? (
+          <div className="flex min-h-[200px] flex-col items-center justify-center rounded-xl border border-dashed border-border-default p-6 text-center">
+            <BookOpen className="mb-2 h-6 w-6 text-fg-faint" strokeWidth={1.6} aria-hidden />
+            <div className="font-medium text-fg-secondary">{t('wiki.emptyTitle')}</div>
+            <p className="mt-1 max-w-sm text-[11px] leading-relaxed text-fg-muted">
+              {t('wiki.emptyBody')}
+            </p>
+          </div>
+        ) : (
+          wikis.map((wiki) => (
+            <WikiCard
+              key={wiki.id}
+              t={t}
+              wiki={wiki}
+              mount={mountById.get(wiki.id) ?? null}
+              canMount={Boolean(currentProjectPath)}
+              providers={providers}
+              editing={editingWikiId === wiki.id}
+              busyId={busyId}
+              onToggleMount={() =>
+                void saveMounts(toggleProjectMount(mounts, wiki.id), wiki.id)
+              }
+              onSetReadOnly={(readOnly) =>
+                void saveMounts(setProjectMountReadOnly(mounts, wiki.id, readOnly), wiki.id)
+              }
+              onToggleEdit={() =>
+                setEditingWikiId((current) => (current === wiki.id ? null : wiki.id))
+              }
+              onOpenFolder={() => void handleOpenFolder(wiki.id)}
+              onUnregister={() => void handleUnregister(wiki)}
+              onPolicySaved={async () => {
+                setEditingWikiId(null);
+                pushToast(t('wiki.settingsSaved'), 'success');
+                await refresh();
+              }}
+              onError={setError}
+            />
+          ))
+        )}
+      </div>
+    </div>
+  );
+}
+
+function WikiCreateForm({
+  t,
+  currentProjectPath,
+  onClose,
+  onCreated,
+  onError,
+}: {
+  readonly t: Translate;
+  readonly currentProjectPath: string | null;
+  readonly onClose: () => void;
+  readonly onCreated: (name: string) => Promise<void>;
+  readonly onError: (message: string | null) => void;
+}): JSX.Element {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [template, setTemplate] = useState<WikiTemplateIdT>('general');
+  const [scope, setScope] = useState<'user' | 'project'>('user');
+  const [customDir, setCustomDir] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  async function pickCustomDir(): Promise<void> {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    const res = await bridge.invoke('project.openDialog', undefined);
+    if (res.ok && res.data.path) {
+      setCustomDir(res.data.path);
+    }
+  }
+
+  async function handleSubmit(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    const bridge = window.kodaxSpace;
+    if (!bridge || !name.trim()) return;
+    setSubmitting(true);
+    onError(null);
+    try {
+      const res = await bridge.invoke('wiki.create', {
+        name: name.trim(),
+        description: description.trim(),
+        template,
+        scope,
+        ...(scope === 'project' && currentProjectPath ? { projectRoot: currentProjectPath } : {}),
+        ...(customDir ? { customDir } : {}),
+      });
+      if (!res.ok) {
+        onError(res.error.message);
+        return;
+      }
+      await onCreated(res.data.wiki.name);
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSubmitting(false);
+    }
+  }
+
+  return (
+    <form
+      data-testid="wiki-create-form"
+      onSubmit={(event) => void handleSubmit(event)}
+      className="space-y-3 rounded-xl border border-border-default bg-surface-2 p-3"
+    >
+      <div className="font-medium text-fg-primary">{t('wiki.createTitle')}</div>
+
+      <div className="space-y-1">
+        <label className="block text-[11px] text-fg-secondary" htmlFor="wiki-create-name">
+          {t('wiki.nameLabel')}
+        </label>
+        <input
+          id="wiki-create-name"
+          data-testid="wiki-create-name"
+          value={name}
+          onChange={(event) => setName(event.currentTarget.value)}
+          placeholder={t('wiki.namePlaceholder')}
+          required
+          maxLength={120}
+          className="w-full rounded-md border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary outline-none focus:border-accent-border"
+        />
+      </div>
+
+      <div className="space-y-1">
+        <label className="block text-[11px] text-fg-secondary" htmlFor="wiki-create-desc">
+          {t('wiki.descriptionLabel')}
+        </label>
+        <input
+          id="wiki-create-desc"
+          value={description}
+          onChange={(event) => setDescription(event.currentTarget.value)}
+          placeholder={t('wiki.descriptionPlaceholder')}
+          maxLength={1000}
+          className="w-full rounded-md border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary outline-none focus:border-accent-border"
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="text-[11px] text-fg-secondary">{t('wiki.templateLabel')}</div>
+        <div className="grid grid-cols-2 gap-1.5">
+          {WIKI_TEMPLATE_OPTIONS.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              data-testid={`wiki-template-${option.id}`}
+              onClick={() => setTemplate(option.id)}
+              className={`rounded-lg border p-2 text-left transition-colors ${
+                template === option.id
+                  ? 'border-accent-border bg-accent-soft text-fg-primary'
+                  : 'border-border-default bg-surface text-fg-secondary hover:bg-hover-bg'
+              }`}
+            >
+              <div className="font-medium">{t(option.labelKey)}</div>
+              <div className="mt-0.5 text-[10px] leading-snug text-fg-muted">
+                {t(option.descKey)}
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="text-[11px] text-fg-secondary">{t('wiki.scopeLabel')}</div>
+        <div className="grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setScope('user')}
+            className={`rounded-lg border p-2 text-left ${
+              scope === 'user'
+                ? 'border-accent-border bg-accent-soft text-fg-primary'
+                : 'border-border-default bg-surface text-fg-secondary hover:bg-hover-bg'
+            }`}
+          >
+            <div className="font-medium">{t('wiki.scope.user')}</div>
+            <div className="mt-0.5 text-[10px] text-fg-muted">{t('wiki.scope.userDesc')}</div>
+          </button>
+          <button
+            type="button"
+            disabled={!currentProjectPath}
+            onClick={() => setScope('project')}
+            className={`rounded-lg border p-2 text-left disabled:cursor-not-allowed disabled:opacity-50 ${
+              scope === 'project'
+                ? 'border-accent-border bg-accent-soft text-fg-primary'
+                : 'border-border-default bg-surface text-fg-secondary hover:bg-hover-bg'
+            }`}
+          >
+            <div className="font-medium">{t('wiki.scope.project')}</div>
+            <div className="mt-0.5 text-[10px] text-fg-muted">{t('wiki.scope.projectDesc')}</div>
+          </button>
+        </div>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[11px] text-fg-muted">{t('wiki.customDirLabel')}:</span>
+        <button
+          type="button"
+          onClick={() => void pickCustomDir()}
+          className="rounded border border-border-default bg-surface px-2 py-1 text-[11px] text-fg-secondary hover:bg-hover-bg"
+        >
+          {t('wiki.chooseFolder')}
+        </button>
+        {customDir && (
+          <>
+            <span className="min-w-0 max-w-xs truncate font-mono text-[10px] text-fg-secondary" title={customDir}>
+              {customDir}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCustomDir(null)}
+              className="text-[10px] text-fg-muted underline hover:text-fg-primary"
+            >
+              {t('wiki.clearCustomDir')}
+            </button>
+          </>
+        )}
+      </div>
+
+      <div className="flex items-center justify-end gap-2 pt-1">
+        <button
+          type="button"
+          onClick={onClose}
+          className="h-7 rounded-md border border-border-default px-2.5 text-[11px] text-fg-secondary hover:bg-hover-bg"
+        >
+          {t('common.cancel')}
+        </button>
+        <button
+          type="submit"
+          data-testid="wiki-create-submit"
+          disabled={submitting || !name.trim()}
+          className="inline-flex h-7 items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-3 text-[11px] font-medium text-accent-ink hover:bg-accent-soft/80 disabled:opacity-50"
+        >
+          {submitting && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
+          {submitting ? t('wiki.creating') : t('wiki.createSubmit')}
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function WikiCard({
+  t,
+  wiki,
+  mount,
+  canMount,
+  providers,
+  editing,
+  busyId,
+  onToggleMount,
+  onSetReadOnly,
+  onToggleEdit,
+  onOpenFolder,
+  onUnregister,
+  onPolicySaved,
+  onError,
+}: {
+  readonly t: Translate;
+  readonly wiki: WikiSummaryT;
+  readonly mount: WikiProjectMountT | null;
+  readonly canMount: boolean;
+  readonly providers: readonly ProviderInfo[];
+  readonly editing: boolean;
+  readonly busyId: string | null;
+  readonly onToggleMount: () => void;
+  readonly onSetReadOnly: (readOnly: boolean) => void;
+  readonly onToggleEdit: () => void;
+  readonly onOpenFolder: () => void;
+  readonly onUnregister: () => void;
+  readonly onPolicySaved: () => Promise<void>;
+  readonly onError: (message: string | null) => void;
+}): JSX.Element {
+  const mounted = mount !== null;
+  const providerSummary = formatAllowedProvidersLabel(
+    wiki.allowedProviders,
+    providers,
+    t('wiki.providersAll'),
+  );
+
+  return (
+    <article
+      data-testid={`wiki-card-${wiki.id}`}
+      className="rounded-xl border border-border-default bg-surface-2 p-3 space-y-2"
+    >
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="font-medium text-fg-primary">{wiki.name}</span>
+            <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-secondary">
+              {t(TEMPLATE_LABEL_KEY[wiki.template])}
+            </span>
+            <span className="rounded border border-border-default px-1.5 py-0.5 text-[10px] text-fg-muted">
+              {t(SCOPE_LABEL_KEY[wiki.scope])}
+            </span>
+          </div>
+          {wiki.description && (
+            <p className="mt-0.5 text-[11px] leading-snug text-fg-secondary">{wiki.description}</p>
+          )}
+          <div
+            className="mt-1 truncate font-mono text-[10px] text-fg-muted"
+            title={wiki.rootDir}
+          >
+            {wiki.rootDir}
+          </div>
+          <div className="mt-1 flex items-center gap-1 text-[10px] text-fg-muted">
+            <Shield className="h-3 w-3 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            <span className="truncate">
+              {t('wiki.providersLabel')}: {providerSummary}
+            </span>
+          </div>
+        </div>
+
+        <div className="flex flex-shrink-0 items-center gap-1">
+          <button
+            type="button"
+            data-testid={`wiki-edit-${wiki.id}`}
+            disabled={!wiki.exists}
+            onClick={onToggleEdit}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border-default text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-40"
+            title={t('wiki.editSettings')}
+            aria-label={t('wiki.editSettings')}
+          >
+            <Settings2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+          </button>
+          <button
+            type="button"
+            data-testid={`wiki-open-folder-${wiki.id}`}
+            disabled={!wiki.exists || busyId === `open:${wiki.id}`}
+            onClick={onOpenFolder}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border-default text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-40"
+            title={t('wiki.openFolder')}
+            aria-label={t('wiki.openFolder')}
+          >
+            <FolderOpen className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+          </button>
+          <button
+            type="button"
+            data-testid={`wiki-unregister-${wiki.id}`}
+            disabled={busyId === `unregister:${wiki.id}`}
+            onClick={onUnregister}
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border-default text-fg-muted hover:bg-hover-bg hover:text-danger disabled:opacity-40"
+            title={t('wiki.unregister')}
+            aria-label={t('wiki.unregister')}
+          >
+            <Trash2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+          </button>
+        </div>
+      </div>
+
+      {!wiki.exists && (
+        <div
+          data-testid={`wiki-missing-warning-${wiki.id}`}
+          className="flex items-center gap-1.5 rounded-md border border-danger/30 bg-danger/10 px-2 py-1 text-[11px] text-danger"
+        >
+          <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+          <span>{t('wiki.missingWarning')}</span>
+        </div>
+      )}
+
+      {wiki.exists && wiki.policyMissing && (
+        <div className="flex items-center gap-1.5 rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-[11px] text-warn">
+          <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+          <span>{t('wiki.policyMissingWarning')}</span>
+        </div>
+      )}
+
+      {wiki.reservedNameWarnings.length > 0 && (
+        <div className="flex items-center gap-1.5 rounded-md border border-warn/30 bg-warn/10 px-2 py-1 text-[11px] text-warn">
+          <AlertTriangle className="h-3.5 w-3.5 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+          <span>{t('wiki.reservedNameWarning', { count: wiki.reservedNameWarnings.length })}</span>
+        </div>
+      )}
+
+      {canMount && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-default/70 pt-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-fg-secondary">
+            <input
+              type="checkbox"
+              data-testid={`wiki-mount-toggle-${wiki.id}`}
+              checked={mounted}
+              disabled={busyId === `mount:${wiki.id}` || (!mounted && !wiki.exists)}
+              onChange={onToggleMount}
+              className="rounded border-border-default"
+            />
+            <span>{t('wiki.mountLabel')}</span>
+          </label>
+
+          {mounted && (
+            <div
+              role="group"
+              aria-label={t('wiki.mountLabel')}
+              className="inline-flex overflow-hidden rounded-md border border-border-default bg-surface text-[11px]"
+            >
+              <button
+                type="button"
+                data-testid={`wiki-writable-${wiki.id}`}
+                aria-pressed={!mount.readOnly}
+                disabled={busyId === `mount:${wiki.id}`}
+                onClick={() => {
+                  if (mount.readOnly) onSetReadOnly(false);
+                }}
+                className={`inline-flex items-center gap-1 px-2 py-1 ${
+                  !mount.readOnly
+                    ? 'bg-ok/15 font-medium text-ok'
+                    : 'text-fg-muted hover:bg-hover-bg hover:text-fg-primary'
+                }`}
+              >
+                <Pencil className="h-3 w-3" strokeWidth={1.75} aria-hidden />
+                {t('wiki.modeWritable')}
+              </button>
+              <button
+                type="button"
+                data-testid={`wiki-readonly-${wiki.id}`}
+                aria-pressed={mount.readOnly}
+                disabled={busyId === `mount:${wiki.id}`}
+                onClick={() => {
+                  if (!mount.readOnly) onSetReadOnly(true);
+                }}
+                className={`inline-flex items-center gap-1 border-l border-border-default px-2 py-1 ${
+                  mount.readOnly
+                    ? 'bg-warn/15 font-medium text-warn'
+                    : 'text-fg-muted hover:bg-hover-bg hover:text-fg-primary'
+                }`}
+              >
+                <Lock className="h-3 w-3" strokeWidth={1.75} aria-hidden />
+                {t('wiki.modeReadOnly')}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {editing && (
+        <WikiPolicyEditor
+          t={t}
+          wiki={wiki}
+          providers={providers}
+          onCancel={onToggleEdit}
+          onSaved={onPolicySaved}
+          onError={onError}
+        />
+      )}
+    </article>
+  );
+}
+
+function WikiPolicyEditor({
+  t,
+  wiki,
+  providers,
+  onCancel,
+  onSaved,
+  onError,
+}: {
+  readonly t: Translate;
+  readonly wiki: WikiSummaryT;
+  readonly providers: readonly ProviderInfo[];
+  readonly onCancel: () => void;
+  readonly onSaved: () => Promise<void>;
+  readonly onError: (message: string | null) => void;
+}): JSX.Element {
+  const [name, setName] = useState(wiki.name);
+  const [description, setDescription] = useState(wiki.description);
+  const [restricted, setRestricted] = useState(Boolean(wiki.allowedProviders?.length));
+  const [selectedProviders, setSelectedProviders] = useState<string[]>(
+    () => [...(wiki.allowedProviders ?? [])],
+  );
+  const [saving, setSaving] = useState(false);
+
+  const options = useMemo(
+    () => buildProviderOptions(providers, wiki.allowedProviders),
+    [providers, wiki.allowedProviders],
+  );
+
+  function toggleProvider(providerId: string): void {
+    setSelectedProviders((current) =>
+      current.includes(providerId)
+        ? current.filter((item) => item !== providerId)
+        : [...current, providerId],
+    );
+  }
+
+  async function handleSave(event: FormEvent): Promise<void> {
+    event.preventDefault();
+    const bridge = window.kodaxSpace;
+    if (!bridge || !name.trim()) return;
+    if (restricted && selectedProviders.length === 0) {
+      onError(t('wiki.providersNoneSelected'));
+      return;
+    }
+    setSaving(true);
+    onError(null);
+    try {
+      const res = await bridge.invoke('wiki.policy.update', {
+        wikiId: wiki.id,
+        name: name.trim(),
+        description: description.trim(),
+        allowedProviders: resolveAllowedProvidersPatch(restricted, selectedProviders),
+      });
+      if (!res.ok) {
+        onError(res.error.message);
+        return;
+      }
+      await onSaved();
+    } catch (err) {
+      onError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form
+      data-testid={`wiki-policy-editor-${wiki.id}`}
+      onSubmit={(event) => void handleSave(event)}
+      className="space-y-2.5 border-t border-border-default pt-2.5"
+    >
+      <div className="space-y-1">
+        <label className="block text-[11px] text-fg-secondary" htmlFor={`wiki-name-${wiki.id}`}>
+          {t('wiki.nameLabel')}
+        </label>
+        <input
+          id={`wiki-name-${wiki.id}`}
+          value={name}
+          onChange={(event) => setName(event.currentTarget.value)}
+          required
+          maxLength={120}
+          className="w-full rounded-md border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary outline-none focus:border-accent-border"
+        />
+      </div>
+
+      <div className="space-y-1">
+        <label className="block text-[11px] text-fg-secondary" htmlFor={`wiki-desc-${wiki.id}`}>
+          {t('wiki.descriptionLabel')}
+        </label>
+        <input
+          id={`wiki-desc-${wiki.id}`}
+          value={description}
+          onChange={(event) => setDescription(event.currentTarget.value)}
+          maxLength={1000}
+          className="w-full rounded-md border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary outline-none focus:border-accent-border"
+        />
+      </div>
+
+      <div className="space-y-1.5">
+        <div className="text-[11px] text-fg-secondary">{t('wiki.providersLabel')}</div>
+        <div className="flex flex-wrap gap-3 text-[11px]">
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="radio"
+              name={`wiki-providers-mode-${wiki.id}`}
+              checked={!restricted}
+              onChange={() => setRestricted(false)}
+            />
+            <span>{t('wiki.providersUnrestricted')}</span>
+          </label>
+          <label className="inline-flex cursor-pointer items-center gap-1.5">
+            <input
+              type="radio"
+              name={`wiki-providers-mode-${wiki.id}`}
+              checked={restricted}
+              onChange={() => setRestricted(true)}
+            />
+            <span>{t('wiki.providersRestricted')}</span>
+          </label>
+        </div>
+
+        {restricted && (
+          <div className="grid grid-cols-2 gap-1.5 rounded-lg border border-border-default bg-surface p-2">
+            {options.map((provider) => (
+              <label
+                key={provider.id}
+                className="inline-flex cursor-pointer items-center gap-1.5 truncate text-[11px] text-fg-secondary"
+              >
+                <input
+                  type="checkbox"
+                  checked={selectedProviders.includes(provider.id)}
+                  onChange={() => toggleProvider(provider.id)}
+                />
+                <span className="truncate">{provider.label}</span>
+              </label>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="flex items-center justify-end gap-2">
+        <button
+          type="button"
+          onClick={onCancel}
+          className="h-7 rounded-md border border-border-default px-2.5 text-[11px] text-fg-secondary hover:bg-hover-bg"
+        >
+          {t('common.cancel')}
+        </button>
+        <button
+          type="submit"
+          disabled={saving || !name.trim()}
+          className="inline-flex h-7 items-center gap-1 rounded-md border border-accent-border bg-accent-soft px-3 text-[11px] font-medium text-accent-ink hover:bg-accent-soft/80 disabled:opacity-50"
+        >
+          {saving && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
+          {t('wiki.saveSettings')}
+        </button>
+      </div>
+    </form>
+  );
+}

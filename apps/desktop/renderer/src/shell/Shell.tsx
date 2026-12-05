@@ -1550,6 +1550,16 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                 width={leftWidth}
                 filesActive={false}
                 onOpenFiles={openFilesInLeftSidebar}
+                wikiActive={currentSurface === 'code' && activePopout === 'wiki'}
+                onOpenWiki={() => {
+                  closeSettings();
+                  if (currentSurface === 'partner') {
+                    closeExtensionView();
+                    openPartnerDetail({ kind: 'wiki' });
+                  } else {
+                    setActivePopout(activePopout === 'wiki' ? null : 'wiki');
+                  }
+                }}
                 onOpenSettings={openPreferencesSettings}
                 pluginsAvailable={enabledExtensions.length > 0}
                 pluginsActive={visibleExtension !== null}

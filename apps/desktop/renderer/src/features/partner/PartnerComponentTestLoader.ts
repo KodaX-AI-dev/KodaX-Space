@@ -12,6 +12,7 @@ const stubs = new Map([
   ['PartnerConnectorDetails', 'PartnerConnectorDetails'],
   ['PartnerCollaborationPanel', 'PartnerCollaborationPanel'],
   ['PartnerSkillDetails', 'PartnerSkillDetails'],
+  ['WikiPanel', 'WikiPanel'],
 ]);
 
 export const resolve: ResolveHookSync = (specifier, context, nextResolve) => {

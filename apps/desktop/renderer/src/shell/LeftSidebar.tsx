@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Archive,
   ArchiveRestore,
+  BookOpen,
   Plus,
   ChevronDown,
   Ellipsis,
@@ -81,6 +82,8 @@ interface LeftSidebarProps {
   width?: number;
   readonly filesActive?: boolean;
   readonly onOpenFiles?: () => void;
+  readonly wikiActive?: boolean;
+  readonly onOpenWiki?: () => void;
   readonly pluginsAvailable?: boolean;
   readonly pluginsActive?: boolean;
   readonly onOpenPlugins?: () => void;
@@ -92,6 +95,8 @@ export function LeftSidebar({
   width,
   filesActive = false,
   onOpenFiles,
+  wikiActive = false,
+  onOpenWiki,
   pluginsAvailable = false,
   pluginsActive = false,
   onOpenPlugins,
@@ -251,6 +256,24 @@ export function LeftSidebar({
           <FolderTree className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
           {t('files.openProjectFiles')}
         </button>
+        {onOpenWiki && (
+          <button
+            type="button"
+            data-testid="sidebar-wiki-nav"
+            onClick={() => {
+              onNavigate?.();
+              onOpenWiki();
+            }}
+            aria-pressed={wikiActive}
+            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
+              wikiActive ? 'bg-surface-3' : ''
+            }`}
+            title={t('wiki.title')}
+          >
+            <BookOpen className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            {t('wiki.title')}
+          </button>
+        )}
         {currentSurface === 'partner' && pluginsAvailable && (
           <button
             type="button"

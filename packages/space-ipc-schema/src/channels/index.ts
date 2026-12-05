@@ -1,4 +1,5 @@
 import { partnerComponentInvokeChannels } from './partner-components.js';
+import { wikiInvokeChannels } from './wiki.js';
 // Channel registry — single source of truth.
 //
 // 新加 channel 步骤：
@@ -594,8 +595,10 @@ export const invokeChannels: typeof runtimeInvokeChannels &
   typeof extensionInvokeChannels &
   typeof connectorInvokeChannels &
   typeof connectorOnboardingInvokeChannels &
-  typeof partnerComponentInvokeChannels = {
+  typeof partnerComponentInvokeChannels &
+  typeof wikiInvokeChannels = {
   ...partnerComponentInvokeChannels,
+  ...wikiInvokeChannels,
   ...runtimeInvokeChannels,
   ...sessionInvokeChannels,
   ...historyTurnInvokeChannels,

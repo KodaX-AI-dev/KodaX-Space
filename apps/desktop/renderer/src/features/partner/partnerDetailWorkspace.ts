@@ -10,6 +10,7 @@ import { partnerDeliveryPreviewVersion } from '../../lib/generatedResourceRef.js
 
 export type PartnerDetailTabKind =
   | 'materials'
+  | 'wiki'
   | 'outputs'
   | 'fileReviews'
   | 'deliveries'
@@ -50,6 +51,7 @@ export interface PartnerDetailWorkspaceState {
 
 export type PartnerDetailOpenTarget =
   | { readonly kind: 'materials'; readonly openPicker?: boolean }
+  | { readonly kind: 'wiki' }
   | { readonly kind: 'outputs' }
   | { readonly kind: 'fileReviews' }
   | { readonly kind: 'deliveries' }
@@ -141,6 +143,7 @@ export function createPartnerDetailTab(
 ): PartnerDetailTab {
   const staticId =
     target.kind === 'materials' ||
+    target.kind === 'wiki' ||
     target.kind === 'outputs' ||
     target.kind === 'fileReviews' ||
     target.kind === 'deliveries' ||

@@ -777,6 +777,29 @@ export {
 } from './channels/memory.js';
 
 export {
+  wikiIdSchema,
+  wikiTemplateIdSchema,
+  wikiScopeSchema,
+  wikiReservedNameWarningSchema,
+  wikiSummarySchema,
+  wikiProjectMountSchema,
+  wikiListChannel,
+  wikiCreateChannel,
+  wikiRegisterExternalChannel,
+  wikiUnregisterChannel,
+  wikiPolicyUpdateChannel,
+  wikiOpenFolderChannel,
+  wikiMountsListChannel,
+  wikiMountsSetChannel,
+  wikiInvokeChannels,
+  type WikiTemplateIdT,
+  type WikiScopeT,
+  type WikiReservedNameWarningT,
+  type WikiSummaryT,
+  type WikiProjectMountT,
+} from './channels/wiki.js';
+
+export {
   INVOKE_CHANNEL_NAMES,
   PUSH_CHANNEL_NAMES,
   getInvokeChannel,
