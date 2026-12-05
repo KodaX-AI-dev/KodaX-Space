@@ -3,13 +3,16 @@ import test, { afterEach, beforeEach, mock } from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type {
   ProviderInfo,
+  WikiDeterministicLintResultT,
   WikiIngestEstimateT,
+  WikiLintFixResultT,
   WikiLogContentT,
   WikiMaintenanceProgressT,
   WikiMountEvaluationT,
   WikiPageContentT,
   WikiPageEntryT,
   WikiProjectMountT,
+  WikiSemanticLintResultT,
   WikiSnapshotMetaT,
   WikiSourceUpdateItemT,
   WikiSummaryT,
@@ -36,6 +39,13 @@ import {
 import { selectWritableWikis } from './wikiMountsStore.js';
 import { SaveToWikiButton } from './SaveToWikiButton.js';
 import { WikiIngestModal } from './WikiIngestModal.js';
+import {
+  WikiLintView,
+  buildDeterministicFixItem,
+  buildSemanticFixItem,
+  isDeterministicIssueFixable,
+  isNavigableWikiPagePath,
+} from './WikiLintView.js';
 import { WikiReaderView } from './WikiReaderView.js';
 import { WikiPanel } from './WikiPanel.js';
 
@@ -125,6 +135,12 @@ test('en-US and zh-CN i18n message catalogs have exact key parity including wiki
   assert.ok(enKeys.includes('wiki.ingest.organizeCheckbox'));
   assert.ok(enKeys.includes('wiki.sourceUpdates.banner'));
   assert.ok(enKeys.includes('wiki.sourceUpdates.reingestAction'));
+  assert.ok(enKeys.includes('wiki.tabLint'));
+  assert.ok(enKeys.includes('wiki.lint.button'));
+  assert.ok(enKeys.includes('wiki.lint.nudgeBadge'));
+  assert.ok(enKeys.includes('wiki.lint.runSemantic'));
+  assert.ok(enKeys.includes('wiki.lint.fixSelected'));
+  assert.ok(enKeys.includes('wiki.lint.viewChanges'));
 });
 
 test('wikiPanelModel toggles mounts, switches readOnly, and normalizes provider allowlists', () => {
@@ -701,4 +717,171 @@ test('WikiPanel renders Add Sources button, source update banner, live ingest pr
     </I18nProvider>,
   );
   assert.match(readerHtml, /data-testid="wiki-reader-add-sources"/);
+});
+
+test('WikiPanel and WikiReaderView render Health Check button/tab and subtle nudge badge when lintNudgeRecommended is true', () => {
+  const nudgedWikis: readonly WikiSummaryT[] = [
+    {
+      ...sampleWikis[0]!,
+      ingestsSinceLastLint: 5,
+      lintNudgeRecommended: true,
+    },
+    sampleWikis[1]!,
+  ];
+
+  const panelHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiPanel
+        initialWikis={nudgedWikis}
+        initialMounts={sampleMounts}
+        projectRootOverride="/workspace/repo"
+        providersOverride={sampleProviders}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(panelHtml, /data-testid="wiki-lint-research-notes"/);
+  assert.match(panelHtml, /data-testid="wiki-lint-nudge-research-notes"/);
+  assert.match(panelHtml, /Health check suggested/);
+
+  const readerHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiReaderView
+        wikis={nudgedWikis}
+        activeWikiId="research-notes"
+        projectRoot="/workspace/repo"
+        onBackToLibrary={() => undefined}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(readerHtml, /data-testid="wiki-tab-lint"/);
+  assert.match(readerHtml, /data-testid="wiki-reader-lint-nudge"/);
+});
+
+test('WikiLintView renders Layer 1 grouped issues (separating frontier_redlink), Layer 2 semantic findings, checkboxes, and fix summary', () => {
+  const detReport: WikiDeterministicLintResultT = {
+    wikiId: 'research-notes',
+    pageCount: 6,
+    indexEstimatedTokens: 450,
+    ingestsSinceLastLint: 6,
+    nudgeThreshold: 5,
+    nudgeRecommended: true,
+    issues: [
+      {
+        code: 'broken_link',
+        severity: 'error',
+        relPath: 'wiki/Architecture.md',
+        target: 'Missing Page',
+        message: 'Broken wikilink "[[Missing Page]]" in wiki/Architecture.md.',
+      },
+      {
+        code: 'raw_integrity',
+        severity: 'error',
+        relPath: 'raw/spec.pdf',
+        detail: 'raw_modified',
+        message: 'Immutable raw source "raw/spec.pdf" SHA-256 mismatch.',
+      },
+      {
+        code: 'orphan_page',
+        severity: 'warning',
+        relPath: 'wiki/Orphan.md',
+        message: 'Page "wiki/Orphan.md" has no inbound links.',
+      },
+      {
+        code: 'frontier_redlink',
+        severity: 'info',
+        relPath: 'wiki/open_questions.md',
+        target: 'Future Roadmap',
+        message: 'Unresolved frontier topic "[[Future Roadmap]]" tracked in wiki/open_questions.md.',
+      },
+    ],
+  };
+
+  const semanticResult: WikiSemanticLintResultT = {
+    wikiId: 'research-notes',
+    wikiName: 'Research Notes',
+    status: 'completed',
+    findings: [
+      {
+        id: 'sem-1',
+        kind: 'contradiction',
+        title: 'Conflicting timeout value',
+        summary: 'API page says 30s while Spec says 60s.',
+        pages: ['wiki/API.md', 'wiki/Spec.md'],
+        suggestedFix: 'Reconcile timeout with raw/spec.pdf.',
+      },
+      {
+        id: 'sem-2',
+        kind: 'missing_crosslink',
+        title: 'Link Auth to Session',
+        summary: 'Auth discusses session rotation without linking [[Session]].',
+        pages: ['wiki/Auth.md'],
+        suggestedFix: 'Add [[Session]] reference.',
+      },
+    ],
+    usage: { inputTokens: 300, outputTokens: 120, totalTokens: 420 },
+  };
+
+  const fixResult: WikiLintFixResultT = {
+    wikiId: 'research-notes',
+    wikiName: 'Research Notes',
+    status: 'completed',
+    fixedItemCount: 2,
+    snapshotId: '20261206T000000000Z-00001-abc123',
+    changes: [{ relPath: 'wiki/Architecture.md', status: 'modified', addedLines: 5, removedLines: 2 }],
+    totalAddedLines: 5,
+    totalRemovedLines: 2,
+    rawModified: false,
+    schemaModified: false,
+    usage: { inputTokens: 200, outputTokens: 80, totalTokens: 280 },
+  };
+
+  // Pure helper assertions
+  assert.equal(isDeterministicIssueFixable(detReport.issues[0]!), true);
+  assert.equal(isDeterministicIssueFixable(detReport.issues[1]!), false, 'raw_integrity is not LLM-fixable');
+  assert.equal(isNavigableWikiPagePath('wiki/Architecture.md'), true);
+  assert.equal(isNavigableWikiPagePath('index.md'), true);
+  assert.equal(isNavigableWikiPagePath('raw/spec.pdf'), false);
+
+  const detFixItem = buildDeterministicFixItem(detReport.issues[0]!, 0);
+  assert.equal(detFixItem.layer, 'deterministic');
+  assert.equal(detFixItem.code, 'broken_link');
+  assert.deepEqual(detFixItem.pages, ['wiki/Architecture.md']);
+
+  const semFixItem = buildSemanticFixItem(semanticResult.findings[0]!);
+  assert.equal(semFixItem.layer, 'semantic');
+  assert.equal(semFixItem.code, 'contradiction');
+  assert.deepEqual(semFixItem.pages, ['wiki/API.md', 'wiki/Spec.md']);
+
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <WikiLintView
+        wikiId="research-notes"
+        onOpenPage={() => undefined}
+        onOpenChanges={() => undefined}
+        initialDeterministic={detReport}
+        initialSemantic={semanticResult}
+        initialFixResult={fixResult}
+        initialSelectedIds={[detFixItem.id, semFixItem.id]}
+      />
+    </I18nProvider>,
+  );
+
+  assert.match(html, /data-testid="wiki-lint-view"/);
+  assert.match(html, /data-testid="wiki-lint-nudge-banner"/);
+  assert.match(html, /data-testid="wiki-lint-errors"/);
+  assert.match(html, /data-testid="wiki-lint-warnings"/);
+  assert.match(html, /data-testid="wiki-lint-frontier"/);
+  assert.match(html, /Future Roadmap/);
+  assert.match(html, /data-testid="wiki-lint-run-semantic"/);
+  assert.match(html, /Conflicting timeout value/);
+  assert.match(html, /Link Auth to Session/);
+  assert.match(html, /420/);
+  assert.match(html, /data-testid="wiki-lint-fix-selected"/);
+  assert.match(html, /data-testid="wiki-lint-fix-result"/);
+  assert.match(html, /data-testid="wiki-lint-view-changes"/);
+  assert.match(html, /\+5/);
+  assert.match(html, /-2/);
+  assert.match(html, /280/);
 });

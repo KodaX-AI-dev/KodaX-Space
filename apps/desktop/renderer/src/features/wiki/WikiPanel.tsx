@@ -25,6 +25,7 @@ import {
   Settings2,
   Shield,
   ShieldAlert,
+  Stethoscope,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -485,10 +486,12 @@ export function WikiPanel({
           wikis={wikis}
           activeWikiId={readerTarget.wikiId}
           projectRoot={currentProjectPath}
+          {...(activeProvider ? { activeProvider } : {})}
           externalTarget={readerTarget}
           onBackToLibrary={() => setReaderTarget(null)}
           onAddSources={(wikiId) => void handleAddSources(wikiId)}
           onDropFiles={(wikiId, paths) => void startIngestEstimate(wikiId, paths, false)}
+          onWikiMutated={() => void refresh()}
           sourceUpdates={sourceUpdatesByWikiId[readerTarget.wikiId] ?? []}
           onReingestUpdates={handleReingestUpdates}
           maintenanceBanner={maintenanceBanner}
@@ -638,6 +641,13 @@ export function WikiPanel({
                 setReaderTarget({
                   wikiId: wiki.id,
                   tab: 'changes',
+                  requestId: Date.now(),
+                })
+              }
+              onOpenLint={() =>
+                setReaderTarget({
+                  wikiId: wiki.id,
+                  tab: 'lint',
                   requestId: Date.now(),
                 })
               }
@@ -875,6 +885,7 @@ function WikiCard({
   onReingestUpdates,
   onBrowse,
   onOpenChanges,
+  onOpenLint,
   onOpenFolder,
   onUnregister,
   onPolicySaved,
@@ -899,6 +910,7 @@ function WikiCard({
   readonly onReingestUpdates: () => void;
   readonly onBrowse: () => void;
   readonly onOpenChanges: () => void;
+  readonly onOpenLint: () => void;
   readonly onOpenFolder: () => void;
   readonly onUnregister: () => void;
   readonly onPolicySaved: () => Promise<void>;
@@ -958,6 +970,18 @@ function WikiCard({
             <span className="rounded border border-border-default px-1.5 py-0.5 text-[10px] text-fg-muted">
               {t(SCOPE_LABEL_KEY[wiki.scope])}
             </span>
+            {wiki.exists && wiki.lintNudgeRecommended && (
+              <button
+                type="button"
+                data-testid={`wiki-lint-nudge-${wiki.id}`}
+                onClick={onOpenLint}
+                title={t('wiki.lint.nudgeBanner', { count: wiki.ingestsSinceLastLint ?? 5 })}
+                className="inline-flex items-center gap-1 rounded-full border border-warn/40 bg-warn/10 px-1.5 py-0.5 text-[10px] font-medium text-warn hover:bg-warn/20"
+              >
+                <Stethoscope className="h-2.5 w-2.5" strokeWidth={1.8} aria-hidden />
+                <span>{t('wiki.lint.nudgeBadge')}</span>
+              </button>
+            )}
           </div>
           {wiki.description && (
             <p className="mt-0.5 text-[11px] leading-snug text-fg-secondary">{wiki.description}</p>
@@ -1016,6 +1040,18 @@ function WikiCard({
           >
             <FileDiff className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
             <span>{t('wiki.viewChanges')}</span>
+          </button>
+          <button
+            type="button"
+            data-testid={`wiki-lint-${wiki.id}`}
+            disabled={!wiki.exists}
+            onClick={onOpenLint}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border-default bg-surface px-2 text-[11px] text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-40"
+            title={t('wiki.lint.button')}
+            aria-label={t('wiki.lint.button')}
+          >
+            <Stethoscope className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+            <span>{t('wiki.lint.button')}</span>
           </button>
           <button
             type="button"

@@ -20,6 +20,7 @@ import {
   PanelLeft,
   RefreshCw,
   Search,
+  Stethoscope,
   Upload,
   X,
 } from 'lucide-react';
@@ -29,6 +30,7 @@ import { pushToast } from '../../store/toastStore.js';
 import { Markdown } from '../session/messages/Markdown.js';
 import { WikiChangesView } from './WikiChangesView.js';
 import { extractDroppedFilePaths } from './WikiIngestModal.js';
+import { WikiLintView } from './WikiLintView.js';
 import {
   canGoBack,
   canGoForward,
@@ -44,7 +46,7 @@ import {
   type WikiHistoryState,
 } from './wikiReaderModel.js';
 
-export type WikiReaderTab = 'pages' | 'changes' | 'log';
+export type WikiReaderTab = 'pages' | 'changes' | 'lint' | 'log';
 
 export interface WikiExternalNavigationTarget {
   readonly wikiId: string;
@@ -58,10 +60,12 @@ export interface WikiReaderViewProps {
   readonly wikis: readonly WikiSummaryT[];
   readonly activeWikiId: string;
   readonly projectRoot: string | null;
+  readonly activeProvider?: string;
   readonly externalTarget?: WikiExternalNavigationTarget | null;
   readonly onBackToLibrary: () => void;
   readonly onAddSources?: (wikiId: string) => void;
   readonly onDropFiles?: (wikiId: string, filePaths: readonly string[]) => void;
+  readonly onWikiMutated?: () => void;
   readonly sourceUpdates?: readonly WikiSourceUpdateItemT[];
   readonly onReingestUpdates?: (wikiId: string) => void;
   readonly maintenanceBanner?: JSX.Element | null;
@@ -83,10 +87,12 @@ export function WikiReaderView({
   wikis,
   activeWikiId,
   projectRoot,
+  activeProvider,
   externalTarget = null,
   onBackToLibrary,
   onAddSources,
   onDropFiles,
+  onWikiMutated,
   sourceUpdates = [],
   onReingestUpdates,
   maintenanceBanner = null,
@@ -540,6 +546,28 @@ export function WikiReaderView({
           <button
             type="button"
             role="tab"
+            aria-selected={activeTab === 'lint'}
+            data-testid="wiki-tab-lint"
+            onClick={() => setActiveTab('lint')}
+            className={`inline-flex h-7 items-center gap-1 border-l border-border-default px-2.5 ${
+              activeTab === 'lint'
+                ? 'bg-accent-soft font-medium text-accent-ink'
+                : 'text-fg-secondary hover:bg-hover-bg hover:text-fg-primary'
+            }`}
+          >
+            <Stethoscope className="h-3 w-3" strokeWidth={1.75} aria-hidden />
+            <span>{t('wiki.tabLint')}</span>
+            {currentWiki?.lintNudgeRecommended && (
+              <span
+                data-testid="wiki-reader-lint-nudge"
+                title={t('wiki.lint.nudgeBadge')}
+                className="h-1.5 w-1.5 rounded-full bg-warn"
+              />
+            )}
+          </button>
+          <button
+            type="button"
+            role="tab"
             aria-selected={activeTab === 'log'}
             data-testid="wiki-tab-log"
             onClick={() => setActiveTab('log')}
@@ -661,6 +689,17 @@ export function WikiReaderView({
           loading={snapshotsLoading}
           undoingId={undoingSnapshotId}
           onUndo={(snapshot) => void handleUndoSnapshot(snapshot)}
+        />
+      ) : activeTab === 'lint' ? (
+        <WikiLintView
+          wikiId={currentWikiId}
+          {...(activeProvider ? { activeProvider } : {})}
+          onOpenPage={(relPath) => openEntry({ wikiId: currentWikiId, relPath }, true)}
+          onOpenChanges={() => setActiveTab('changes')}
+          onWikiMutated={() => {
+            void loadPages(currentWikiId);
+            onWikiMutated?.();
+          }}
         />
       ) : activeTab === 'log' ? (
         <div data-testid="wiki-log-view" className="min-h-0 flex-1 overflow-y-auto p-4">

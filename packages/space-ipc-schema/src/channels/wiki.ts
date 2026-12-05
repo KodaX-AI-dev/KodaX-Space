@@ -66,6 +66,8 @@ export const wikiSummarySchema = z.object({
   registeredAt: z.string().min(1).max(64),
   createdAt: z.string().min(1).max(64).optional(),
   updatedAt: z.string().min(1).max(64).optional(),
+  ingestsSinceLastLint: z.number().int().nonnegative().optional(),
+  lintNudgeRecommended: z.boolean().optional(),
 });
 export type WikiSummaryT = z.infer<typeof wikiSummarySchema>;
 
@@ -604,6 +606,146 @@ export const wikiSourceCheckUpdatesChannel = {
   }),
 } as const;
 
+export const wikiLintIssueCodeSchema = z.enum([
+  'broken_link',
+  'frontier_redlink',
+  'path_link',
+  'orphan_page',
+  'index_drift',
+  'index_oversized',
+  'raw_integrity',
+  'reserved_name',
+]);
+export type WikiLintIssueCodeT = z.infer<typeof wikiLintIssueCodeSchema>;
+
+export const wikiLintSeveritySchema = z.enum(['error', 'warning', 'info']);
+export type WikiLintSeverityT = z.infer<typeof wikiLintSeveritySchema>;
+
+export const wikiLintDetailSchema = z.enum([
+  'not_indexed',
+  'indexed_missing',
+  'raw_missing',
+  'raw_modified',
+  'raw_untracked',
+  'extracted_missing',
+]);
+export type WikiLintDetailT = z.infer<typeof wikiLintDetailSchema>;
+
+export const wikiLintIssueSchema = z.object({
+  code: wikiLintIssueCodeSchema,
+  severity: wikiLintSeveritySchema,
+  relPath: z.string().min(1).max(2048),
+  message: z.string().min(1).max(2048),
+  target: z.string().min(1).max(1024).optional(),
+  detail: wikiLintDetailSchema.optional(),
+});
+export type WikiLintIssueT = z.infer<typeof wikiLintIssueSchema>;
+
+export const wikiSemanticLintKindSchema = z.enum([
+  'contradiction',
+  'stale_claim',
+  'missing_page',
+  'missing_crosslink',
+]);
+export type WikiSemanticLintKindT = z.infer<typeof wikiSemanticLintKindSchema>;
+
+export const wikiSemanticLintFindingSchema = z.object({
+  id: z.string().min(1).max(64),
+  kind: wikiSemanticLintKindSchema,
+  title: z.string().min(1).max(512),
+  summary: z.string().min(1).max(4000),
+  pages: z.array(z.string().min(1).max(2048)).max(100),
+  suggestedFix: z.string().max(4000),
+});
+export type WikiSemanticLintFindingT = z.infer<typeof wikiSemanticLintFindingSchema>;
+
+export const wikiLintFixItemSchema = z.object({
+  id: z.string().min(1).max(128),
+  layer: z.enum(['deterministic', 'semantic']),
+  code: z.string().min(1).max(64),
+  title: z.string().trim().min(1).max(512),
+  description: z.string().trim().min(1).max(4000),
+  pages: z.array(z.string().min(1).max(2048)).max(100),
+  target: z.string().min(1).max(1024).optional(),
+  suggestedFix: z.string().max(4000).optional(),
+});
+export type WikiLintFixItemT = z.infer<typeof wikiLintFixItemSchema>;
+
+export const wikiDeterministicLintResultSchema = z.object({
+  wikiId: wikiIdSchema,
+  pageCount: z.number().int().nonnegative(),
+  indexEstimatedTokens: z.number().int().nonnegative(),
+  issues: z.array(wikiLintIssueSchema).max(5000),
+  ingestsSinceLastLint: z.number().int().nonnegative(),
+  nudgeThreshold: z.number().int().positive(),
+  nudgeRecommended: z.boolean(),
+});
+export type WikiDeterministicLintResultT = z.infer<typeof wikiDeterministicLintResultSchema>;
+
+export const wikiSemanticLintResultSchema = z.object({
+  wikiId: wikiIdSchema,
+  wikiName: z.string().min(1).max(256),
+  status: z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']),
+  findings: z.array(wikiSemanticLintFindingSchema).max(500),
+  usage: wikiTokenUsageSchema.optional(),
+  rawOutput: z.string().max(120_000).optional(),
+  parseWarning: z.string().max(1024).optional(),
+  error: z.string().max(2048).optional(),
+});
+export type WikiSemanticLintResultT = z.infer<typeof wikiSemanticLintResultSchema>;
+
+export const wikiLintFixResultSchema = z.object({
+  wikiId: wikiIdSchema,
+  wikiName: z.string().min(1).max(256),
+  status: z.enum(['completed', 'failed', 'cancelled', 'interrupted', 'unknown']),
+  fixedItemCount: z.number().int().nonnegative(),
+  snapshotId: wikiSnapshotIdSchema.optional(),
+  changes: z.array(wikiFileChangeSchema).max(5000),
+  totalAddedLines: z.number().int().nonnegative(),
+  totalRemovedLines: z.number().int().nonnegative(),
+  rawModified: z.boolean(),
+  schemaModified: z.boolean(),
+  usage: wikiTokenUsageSchema.optional(),
+  finalText: z.string().max(40_000).optional(),
+  error: z.string().max(2048).optional(),
+});
+export type WikiLintFixResultT = z.infer<typeof wikiLintFixResultSchema>;
+
+// ---- wiki.lint.deterministic ----
+export const wikiLintDeterministicChannel = {
+  name: 'wiki.lint.deterministic',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+  }),
+  output: wikiDeterministicLintResultSchema,
+} as const;
+
+// ---- wiki.lint.semantic ----
+export const wikiLintSemanticChannel = {
+  name: 'wiki.lint.semantic',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+    provider: z.string().trim().min(1).max(128).optional(),
+    model: z.string().trim().min(1).max(256).optional(),
+  }),
+  output: wikiSemanticLintResultSchema,
+} as const;
+
+// ---- wiki.lint.fix ----
+export const wikiLintFixChannel = {
+  name: 'wiki.lint.fix',
+  direction: 'invoke',
+  input: z.object({
+    wikiId: wikiIdSchema,
+    items: z.array(wikiLintFixItemSchema).min(1).max(200),
+    provider: z.string().trim().min(1).max(128).optional(),
+    model: z.string().trim().min(1).max(256).optional(),
+  }),
+  output: wikiLintFixResultSchema,
+} as const;
+
 // ---- wiki.maintenance.progress (push) ----
 export const wikiMaintenanceProgressChannel = {
   name: 'wiki.maintenance.progress',
@@ -632,6 +774,9 @@ export const wikiInvokeChannels = {
   [wikiIngestRunChannel.name]: wikiIngestRunChannel,
   [wikiIngestCancelChannel.name]: wikiIngestCancelChannel,
   [wikiSourceCheckUpdatesChannel.name]: wikiSourceCheckUpdatesChannel,
+  [wikiLintDeterministicChannel.name]: wikiLintDeterministicChannel,
+  [wikiLintSemanticChannel.name]: wikiLintSemanticChannel,
+  [wikiLintFixChannel.name]: wikiLintFixChannel,
 } as const;
 
 export const wikiPushChannels = {

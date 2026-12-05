@@ -10,6 +10,9 @@ import {
   wikiIngestCancelChannel,
   wikiIngestEstimateChannel,
   wikiIngestRunChannel,
+  wikiLintDeterministicChannel,
+  wikiLintFixChannel,
+  wikiLintSemanticChannel,
   wikiListChannel,
   wikiLogReadChannel,
   wikiMaintenanceProgressChannel,
@@ -53,6 +56,9 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
     'wiki.ingest.cancel',
     'wiki.ingest.estimate',
     'wiki.ingest.run',
+    'wiki.lint.deterministic',
+    'wiki.lint.fix',
+    'wiki.lint.semantic',
     'wiki.list',
     'wiki.log.read',
     'wiki.mounts.list',
@@ -93,6 +99,9 @@ test('wiki management channels are registered in invokeChannels and INVOKE_CHANN
   assert.equal(invokeChannels['wiki.ingest.run'], wikiIngestRunChannel);
   assert.equal(invokeChannels['wiki.ingest.cancel'], wikiIngestCancelChannel);
   assert.equal(invokeChannels['wiki.source.checkUpdates'], wikiSourceCheckUpdatesChannel);
+  assert.equal(invokeChannels['wiki.lint.deterministic'], wikiLintDeterministicChannel);
+  assert.equal(invokeChannels['wiki.lint.semantic'], wikiLintSemanticChannel);
+  assert.equal(invokeChannels['wiki.lint.fix'], wikiLintFixChannel);
 });
 
 test('wiki.list accepts undefined input and parses wiki summaries', () => {
@@ -432,6 +441,124 @@ test('wiki ingest, cancel, source updates, pickFiles, and maintenance progress p
       totalRemovedLines: 4,
       snapshotIds: ['snap-1'],
       usage: { inputTokens: 100, outputTokens: 50, totalTokens: 150 },
+    }).success,
+    true,
+  );
+});
+
+test('wiki two-layer lint channels and summary nudge fields validate properly', () => {
+  assert.equal(
+    wikiSummarySchema.safeParse({
+      ...sampleWiki,
+      ingestsSinceLastLint: 5,
+      lintNudgeRecommended: true,
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    wikiLintDeterministicChannel.input.safeParse({ wikiId: 'product-notes' }).success,
+    true,
+  );
+  assert.equal(
+    wikiLintDeterministicChannel.input.safeParse({ wikiId: '../bad' }).success,
+    false,
+  );
+  assert.equal(
+    wikiLintDeterministicChannel.output.safeParse({
+      wikiId: 'product-notes',
+      pageCount: 4,
+      indexEstimatedTokens: 320,
+      issues: [
+        {
+          code: 'broken_link',
+          severity: 'error',
+          relPath: 'wiki/Arch.md',
+          target: 'Missing',
+          message: 'Broken wikilink "[[Missing]]" in wiki/Arch.md.',
+        },
+        {
+          code: 'frontier_redlink',
+          severity: 'info',
+          relPath: 'wiki/open_questions.md',
+          target: 'Future Topic',
+          message: 'Unresolved frontier topic.',
+        },
+      ],
+      ingestsSinceLastLint: 5,
+      nudgeThreshold: 5,
+      nudgeRecommended: true,
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    wikiLintSemanticChannel.input.safeParse({
+      wikiId: 'product-notes',
+      provider: 'anthropic',
+      model: 'claude-sonnet-4-5',
+    }).success,
+    true,
+  );
+  assert.equal(
+    wikiLintSemanticChannel.output.safeParse({
+      wikiId: 'product-notes',
+      wikiName: 'Product Notes',
+      status: 'completed',
+      findings: [
+        {
+          id: 'sem-1',
+          kind: 'contradiction',
+          title: 'Timeout mismatch',
+          summary: 'A says 30s, B says 60s.',
+          pages: ['wiki/A.md', 'wiki/B.md'],
+          suggestedFix: 'Reconcile timeout against raw/spec.md.',
+        },
+      ],
+      usage: { inputTokens: 200, outputTokens: 80, totalTokens: 280 },
+    }).success,
+    true,
+  );
+
+  assert.equal(
+    wikiLintFixChannel.input.safeParse({
+      wikiId: 'product-notes',
+      items: [],
+    }).success,
+    false,
+    'empty fix item list must be rejected',
+  );
+  assert.equal(
+    wikiLintFixChannel.input.safeParse({
+      wikiId: 'product-notes',
+      provider: 'anthropic',
+      items: [
+        {
+          id: 'det-1',
+          layer: 'deterministic',
+          code: 'path_link',
+          title: 'Normalize link',
+          description: 'Use bare wikilink',
+          pages: ['wiki/Arch.md'],
+          target: 'wiki/Sub.md',
+        },
+      ],
+    }).success,
+    true,
+  );
+  assert.equal(
+    wikiLintFixChannel.output.safeParse({
+      wikiId: 'product-notes',
+      wikiName: 'Product Notes',
+      status: 'completed',
+      fixedItemCount: 1,
+      snapshotId: '20261206T000000000Z-00001-abc123',
+      changes: [{ relPath: 'wiki/Arch.md', status: 'modified', addedLines: 1, removedLines: 1 }],
+      totalAddedLines: 1,
+      totalRemovedLines: 1,
+      rawModified: false,
+      schemaModified: false,
+      usage: { inputTokens: 100, outputTokens: 40, totalTokens: 140 },
     }).success,
     true,
   );

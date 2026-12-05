@@ -24,6 +24,7 @@ import {
   walkFiles,
 } from './fs-utils.js';
 import { initWiki } from './init.js';
+import { countIngestsSinceLastLint } from './lint-runner.js';
 import { readWikiPolicy, writeWikiPolicy } from './manifest.js';
 import type { WikiPolicy, WikiReservedNameWarning, WikiTemplateId } from './types.js';
 
@@ -252,6 +253,8 @@ export class WikiRegistryStore {
     const exists = await isDirectory(entry.rootDir);
     let policy: WikiPolicy | null = null;
     let reservedNameWarnings: WikiReservedNameWarning[] = [];
+    let ingestsSinceLastLint: number | undefined;
+    let lintNudgeRecommended: boolean | undefined;
 
     if (exists) {
       try {
@@ -259,6 +262,17 @@ export class WikiRegistryStore {
       } catch (error) {
         console.warn(
           `[WikiRegistryStore] failed to read policy for ${entry.id}:`,
+          error instanceof Error ? error.message : String(error),
+        );
+      }
+
+      try {
+        const nudge = await countIngestsSinceLastLint(entry.rootDir);
+        ingestsSinceLastLint = nudge.ingestsSinceLastLint;
+        lintNudgeRecommended = nudge.nudgeRecommended;
+      } catch (error) {
+        console.warn(
+          `[WikiRegistryStore] failed to count ingests for ${entry.id}:`,
           error instanceof Error ? error.message : String(error),
         );
       }
@@ -288,6 +302,8 @@ export class WikiRegistryStore {
       registeredAt: entry.registeredAt,
       ...(policy?.createdAt ? { createdAt: policy.createdAt } : {}),
       ...(policy?.updatedAt ? { updatedAt: policy.updatedAt } : {}),
+      ...(ingestsSinceLastLint !== undefined ? { ingestsSinceLastLint } : {}),
+      ...(lintNudgeRecommended !== undefined ? { lintNudgeRecommended } : {}),
     };
   }
 

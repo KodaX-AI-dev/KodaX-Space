@@ -31,7 +31,14 @@ async function withWikiIpcHarness(
     readonly progressEvents: WikiMaintenanceProgressT[];
     readonly pickedFiles: string[];
     readonly setRunHook: (
-      hook: ((text: string, signal?: AbortSignal) => Promise<'completed' | 'cancelled'>) | null,
+      hook:
+        | ((
+            text: string,
+            signal?: AbortSignal,
+          ) => Promise<
+            'completed' | 'cancelled' | { readonly status: 'completed' | 'cancelled'; readonly finalText?: string }
+          >)
+        | null,
     ) => void;
   }) => Promise<void>,
 ): Promise<void> {
@@ -44,8 +51,14 @@ async function withWikiIpcHarness(
   const sessions = new Map<string, WikiSaveSessionTarget>();
   const progressEvents: WikiMaintenanceProgressT[] = [];
   const pickedFiles: string[] = [];
-  let runHook: ((text: string, signal?: AbortSignal) => Promise<'completed' | 'cancelled'>) | null =
-    null;
+  let runHook:
+    | ((
+        text: string,
+        signal?: AbortSignal,
+      ) => Promise<
+        'completed' | 'cancelled' | { readonly status: 'completed' | 'cancelled'; readonly finalText?: string }
+      >)
+    | null = null;
 
   let fakeSeq = 0;
   const fakeInputByRun = new Map<string, { sessionId: string; text: string }>();
@@ -85,7 +98,9 @@ async function withWikiIpcHarness(
       if (method === 'run.wait') {
         const p = params as HostCallParams<'run.wait'>;
         const meta = fakeInputByRun.get(p.runId)!;
-        const status = runHook ? await runHook(meta.text, options?.signal) : 'completed';
+        const hookResult = runHook ? await runHook(meta.text, options?.signal) : 'completed';
+        const status = typeof hookResult === 'string' ? hookResult : hookResult.status;
+        const finalText = typeof hookResult === 'string' ? undefined : hookResult.finalText;
         return {
           run: {
             id: p.runId,
@@ -96,6 +111,7 @@ async function withWikiIpcHarness(
               status,
               effects: 'known',
               code: status === 'completed' ? 'ok' : status,
+              ...(finalText !== undefined ? { finalText } : {}),
               usage: { inputTokens: 120, outputTokens: 40, totalTokens: 160 },
             },
           },
@@ -619,5 +635,127 @@ test('wiki pickFiles, ingest.estimate, ingest.run, ingest.cancel, progress push,
       await handlers.ingestCancel({ wikiId: created.wiki.id }),
     );
     assert.equal(noCancel.cancelled, false);
+  });
+});
+
+test('wiki.lint.deterministic, wiki.lint.semantic, wiki.lint.fix, and wiki.list nudge satisfy IPC contracts', async () => {
+  await withWikiIpcHarness(async ({ handlers, progressEvents, setRunHook }) => {
+    const created = await handlers.create({
+      name: 'Lint IPC Wiki',
+      description: 'Testing two-layer lint IPC',
+      template: 'general',
+      scope: 'user',
+    });
+    await handlers.policyUpdate({
+      wikiId: created.wiki.id,
+      allowedProviders: ['anthropic'],
+    });
+
+    const archPath = path.join(created.wiki.rootDir, 'wiki', 'Architecture.md');
+    await fs.writeFile(
+      archPath,
+      '# Architecture\n\nSee [[Missing Page]] and [[wiki/Sub.md]].\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(created.wiki.rootDir, 'wiki', 'open_questions.md'),
+      '# Open Questions\n\n- [[Planned Topic]]\n',
+      'utf8',
+    );
+    await fs.writeFile(
+      path.join(created.wiki.rootDir, 'log.md'),
+      Array.from({ length: 5 }, (_, i) => `## [2026-12-01 08:0${i}:00] ingest | src-${i}.md`).join(
+        '\n',
+      ) + '\n',
+      'utf8',
+    );
+
+    // wiki.list exposes lightweight lint nudge status
+    const listedBefore = invokeChannels['wiki.list'].output.parse(await handlers.list());
+    const summaryBefore = listedBefore.wikis.find((w) => w.id === created.wiki.id)!;
+    assert.equal(summaryBefore.ingestsSinceLastLint, 5);
+    assert.equal(summaryBefore.lintNudgeRecommended, true);
+
+    // Layer 1 deterministic report (zero LLM cost)
+    const detReport = invokeChannels['wiki.lint.deterministic'].output.parse(
+      await handlers.lintDeterministic({ wikiId: created.wiki.id }),
+    );
+    assert.equal(detReport.pageCount, 2);
+    assert.equal(detReport.ingestsSinceLastLint, 5);
+    assert.equal(detReport.nudgeRecommended, true);
+    assert.ok(detReport.issues.some((i) => i.code === 'broken_link'));
+    assert.ok(detReport.issues.some((i) => i.code === 'frontier_redlink' && i.severity === 'info'));
+
+    // Layer 2 semantic lint refuses disallowed provider
+    await assert.rejects(
+      () => handlers.lintSemantic({ wikiId: created.wiki.id, provider: 'openai' }),
+      /not permitted|openai/i,
+    );
+
+    // Layer 2 semantic lint parses structured findings + usage
+    setRunHook(async () => ({
+      status: 'completed',
+      finalText: JSON.stringify([
+        {
+          kind: 'contradiction',
+          title: 'Conflicting retry count',
+          summary: 'Retry count differs across sections.',
+          pages: ['wiki/Architecture.md'],
+          suggestedFix: 'Standardize retry count to 3.',
+        },
+      ]),
+    }));
+    const semReport = invokeChannels['wiki.lint.semantic'].output.parse(
+      await handlers.lintSemantic({ wikiId: created.wiki.id, provider: 'anthropic' }),
+    );
+    assert.equal(semReport.status, 'completed');
+    assert.equal(semReport.findings.length, 1);
+    assert.equal(semReport.findings[0]?.kind, 'contradiction');
+    assert.equal(semReport.usage?.totalTokens, 160);
+
+    // Selective fix applies edits, produces undoable snapshot, and clears nudge
+    setRunHook(async () => {
+      await fs.writeFile(archPath, '# Architecture\n\nSee [[Sub]].\n', 'utf8');
+      return { status: 'completed', finalText: 'Applied selected fixes.' };
+    });
+    const fixResult = invokeChannels['wiki.lint.fix'].output.parse(
+      await handlers.lintFix({
+        wikiId: created.wiki.id,
+        provider: 'anthropic',
+        items: [
+          {
+            id: 'det-1',
+            layer: 'deterministic',
+            code: 'path_link',
+            title: 'Normalize path wikilink',
+            description: 'Use bare [[Sub]] link.',
+            pages: ['wiki/Architecture.md'],
+            target: 'wiki/Sub.md',
+          },
+        ],
+      }),
+    );
+    assert.equal(fixResult.status, 'completed');
+    assert.equal(fixResult.fixedItemCount, 1);
+    assert.ok(fixResult.snapshotId);
+    assert.equal(fixResult.changes.length, 1);
+    assert.equal(fixResult.usage?.totalTokens, 160);
+    assert.ok(progressEvents.some((e) => e.kind === 'lint' && e.phase === 'done'));
+
+    // Nudge cleared after lint fix
+    const listedAfter = invokeChannels['wiki.list'].output.parse(await handlers.list());
+    const summaryAfter = listedAfter.wikis.find((w) => w.id === created.wiki.id)!;
+    assert.equal(summaryAfter.ingestsSinceLastLint, 0);
+    assert.equal(summaryAfter.lintNudgeRecommended, false);
+
+    // Snapshot is one-click undoable via wiki.snapshot.undo
+    const undone = invokeChannels['wiki.snapshot.undo'].output.parse(
+      await handlers.snapshotUndo({ wikiId: created.wiki.id, snapshotId: fixResult.snapshotId! }),
+    );
+    assert.deepEqual(undone.restoredFiles, ['wiki/Architecture.md']);
+    assert.equal(
+      await fs.readFile(archPath, 'utf8'),
+      '# Architecture\n\nSee [[Missing Page]] and [[wiki/Sub.md]].\n',
+    );
   });
 });

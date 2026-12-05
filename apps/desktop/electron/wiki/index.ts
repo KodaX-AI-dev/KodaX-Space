@@ -68,6 +68,26 @@ export {
 } from './snapshots.js';
 export { INDEX_OVERSIZED_TOKEN_THRESHOLD, lintWiki } from './lint.js';
 export {
+  LINT_NUDGE_THRESHOLD,
+  buildSemanticLintPrompt,
+  buildWikiLintFixPrompt,
+  countIngestsSinceLastLint,
+  parseSemanticLintFindings,
+  runDeterministicWikiLint,
+  runSemanticWikiLint,
+  runWikiLintFix,
+  type DeterministicWikiLintResult,
+  type ParseSemanticLintResult,
+  type RunSemanticWikiLintInput,
+  type RunSemanticWikiLintResult,
+  type RunWikiLintFixInput,
+  type RunWikiLintFixResult,
+  type WikiLintFixItem,
+  type WikiLintNudgeStatus,
+  type WikiSemanticLintFinding,
+  type WikiSemanticLintKind,
+} from './lint-runner.js';
+export {
   MAX_READ_ONLY_ROOTS,
   MAX_WRITABLE_ROOTS,
   prepareWikiSessionMounts,

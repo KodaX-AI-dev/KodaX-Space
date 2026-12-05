@@ -24,7 +24,10 @@ import {
   readWikiLog,
   readWikiPage,
   resolveWikiLink,
+  runDeterministicWikiLint,
+  runSemanticWikiLint,
   runWikiIngest,
+  runWikiLintFix,
   undoWikiSnapshot,
   type BinaryTextExtractor,
   type WikiLinkCandidate,
@@ -145,6 +148,15 @@ export interface WikiHandlers {
   readonly sourceCheckUpdates: (
     input: ChannelInput<'wiki.source.checkUpdates'>,
   ) => Promise<ChannelOutput<'wiki.source.checkUpdates'>>;
+  readonly lintDeterministic: (
+    input: ChannelInput<'wiki.lint.deterministic'>,
+  ) => Promise<ChannelOutput<'wiki.lint.deterministic'>>;
+  readonly lintSemantic: (
+    input: ChannelInput<'wiki.lint.semantic'>,
+  ) => Promise<ChannelOutput<'wiki.lint.semantic'>>;
+  readonly lintFix: (
+    input: ChannelInput<'wiki.lint.fix'>,
+  ) => Promise<ChannelOutput<'wiki.lint.fix'>>;
 }
 
 async function requireExistingWiki(store: WikiRegistryStore, wikiId: string): Promise<WikiSummaryT> {
@@ -548,6 +560,97 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
       });
       return { wikiId: input.wikiId, updates };
     },
+
+    async lintDeterministic(input) {
+      const rootDir = await requireExistingWikiDir(deps.store, input.wikiId);
+      const report = await runDeterministicWikiLint(rootDir, {
+        kodaxHome: deps.kodaxHome ?? getKodaxDir(),
+      });
+      return {
+        wikiId: input.wikiId,
+        pageCount: report.pageCount,
+        indexEstimatedTokens: report.indexEstimatedTokens,
+        issues: [...report.issues],
+        ingestsSinceLastLint: report.ingestsSinceLastLint,
+        nudgeThreshold: report.nudgeThreshold,
+        nudgeRecommended: report.nudgeRecommended,
+      };
+    },
+
+    async lintSemantic(input) {
+      const wiki = await requireExistingWiki(deps.store, input.wikiId);
+      const effectiveProvider = input.provider ?? (await resolveDefaultProvider());
+      const getClient = deps.getMaintenanceClient ?? (() => runtimeHostAdapter.hostClient());
+      const issueLeases: WikiMaintenanceLeaseIssuer =
+        deps.issueMaintenanceLeases ??
+        ((_client, sessionId, provider) =>
+          runtimeHostAdapter.issueRunLeasesForSession(sessionId, provider));
+
+      const hostClient = await getClient();
+      const result = await runSemanticWikiLint({
+        wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
+        hostClient,
+        issueLeases,
+        ...(effectiveProvider ? { provider: effectiveProvider } : {}),
+        ...(input.model ? { model: input.model } : {}),
+      });
+      return {
+        ...result,
+        findings: result.findings.map((finding) => ({
+          ...finding,
+          pages: [...finding.pages],
+        })),
+      };
+    },
+
+    async lintFix(input) {
+      const wiki = await requireExistingWiki(deps.store, input.wikiId);
+      for (const existing of activeIngestJobs.values()) {
+        if (existing.wikiId === wiki.id) {
+          throw new Error(`A maintenance job is already running for wiki "${wiki.name}".`);
+        }
+      }
+
+      const effectiveProvider = input.provider ?? (await resolveDefaultProvider());
+      const getClient = deps.getMaintenanceClient ?? (() => runtimeHostAdapter.hostClient());
+      const issueLeases: WikiMaintenanceLeaseIssuer =
+        deps.issueMaintenanceLeases ??
+        ((_client, sessionId, provider) =>
+          runtimeHostAdapter.issueRunLeasesForSession(sessionId, provider));
+      const pushProgress =
+        deps.pushProgress ??
+        ((payload: WikiMaintenanceProgressT) => pushToRenderer('wiki.maintenance.progress', payload));
+
+      const jobId = randomUUID();
+      const controller = new AbortController();
+      activeIngestJobs.set(jobId, { wikiId: wiki.id, controller });
+
+      try {
+        const hostClient = await getClient();
+        const result = await runWikiLintFix({
+          jobId,
+          wiki: { id: wiki.id, name: wiki.name, rootDir: wiki.rootDir },
+          items: input.items,
+          hostClient,
+          issueLeases,
+          ...(effectiveProvider ? { provider: effectiveProvider } : {}),
+          ...(input.model ? { model: input.model } : {}),
+          signal: controller.signal,
+          onProgress: (event) => {
+            pushProgress({
+              ...event,
+              snapshotIds: [...event.snapshotIds],
+            });
+          },
+        });
+        return {
+          ...result,
+          changes: [...result.changes],
+        };
+      } finally {
+        activeIngestJobs.delete(jobId);
+      }
+    },
   };
 }
 
@@ -601,4 +704,7 @@ export function registerWikiChannels(): void {
   registerChannel('wiki.ingest.run', (input) => handlers.ingestRun(input));
   registerChannel('wiki.ingest.cancel', (input) => handlers.ingestCancel(input));
   registerChannel('wiki.source.checkUpdates', (input) => handlers.sourceCheckUpdates(input));
+  registerChannel('wiki.lint.deterministic', (input) => handlers.lintDeterministic(input));
+  registerChannel('wiki.lint.semantic', (input) => handlers.lintSemantic(input));
+  registerChannel('wiki.lint.fix', (input) => handlers.lintFix(input));
 }
