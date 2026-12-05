@@ -21,7 +21,8 @@ test('Partner agent profile steers knowledge work without leaving managed task h
   assert.match(profile.instructions, /small task-local helper tools/);
   assert.match(profile.instructions, /run_partner_helper/);
   assert.match(profile.instructions, /Partner run output workspace/);
-  assert.match(profile.instructions, /Partner KB tools/);
+  assert.match(profile.instructions, /Knowledge Base wikis/);
+  assert.doesNotMatch(profile.instructions, /Partner KB tools/);
   assert.match(profile.instructions, /approvals/);
   assert.match(profile.instructions, /including shell, file writes and child agents/);
   assert.equal(profile.verification.rubricFamily, 'partner-research');

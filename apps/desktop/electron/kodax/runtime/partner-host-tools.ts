@@ -11,13 +11,11 @@ import {
   type SpaceToolDefinition,
   type SpaceToolHandler,
 } from './space-host-tools.js';
-import * as kb from '../partner-kb-tools.js';
 import * as source from '../partner-source-tool.js';
 import * as delivery from '../partner-delivery-tool.js';
 import * as workspace from '../partner-workspace-file-tool.js';
 import * as proposal from '../partner-file-proposal-tool.js';
 import * as helper from '../partner-helper-runner-tool.js';
-import { partnerKbStore } from '../partner-kb-store.js';
 import { partnerDeliveryStore } from '../partner-delivery-store.js';
 import { partnerCheckpointStore } from '../partner-checkpoint-store.js';
 import { partnerFileProposalStore } from '../partner-file-proposal-store.js';
@@ -31,14 +29,6 @@ export function partnerHostToolDefinitions(): readonly Tool[] {
       ...source.PARTNER_SOURCE_READ_TOOL,
       handler: source.makePartnerSourceReadHandler({ store: partnerSourceStore }),
     },
-    { ...kb.PARTNER_KB_LIST_TOOL, handler: kb.makePartnerKbListHandler(partnerKbStore) },
-    { ...kb.PARTNER_KB_READ_TOOL, handler: kb.makePartnerKbReadHandler(partnerKbStore) },
-    { ...kb.PARTNER_KB_SEARCH_TOOL, handler: kb.makePartnerKbSearchHandler(partnerKbStore) },
-    {
-      ...kb.PARTNER_KB_MAINTENANCE_TOOL,
-      handler: kb.makePartnerKbMaintenanceHandler(partnerKbStore),
-    },
-    { ...kb.PARTNER_KB_WRITE_TOOL, handler: kb.makePartnerKbWriteHandler(partnerKbStore) },
     {
       ...delivery.WRITE_PARTNER_DELIVERABLE_TOOL,
       handler: delivery.makeWritePartnerDeliverableHandler(partnerDeliveryStore),

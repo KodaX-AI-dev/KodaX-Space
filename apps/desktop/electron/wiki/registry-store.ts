@@ -49,6 +49,7 @@ const registryFileSchema = z.object({
   version: z.literal(1),
   wikis: z.array(registryEntrySchema),
   mountsByProject: z.record(z.string(), z.array(mountEntrySchema)),
+  migratedPartnerKbProjects: z.record(z.string(), z.string()).optional(),
 });
 
 export type WikiRegistryEntry = z.infer<typeof registryEntrySchema>;
@@ -100,6 +101,13 @@ export interface UpdateWikiPolicyInput {
   readonly name?: string;
   readonly description?: string;
   readonly allowedProviders?: readonly string[] | null;
+}
+
+export interface RegisterMigratedPartnerKbWikiInput {
+  readonly id: string;
+  readonly rootDir: string;
+  readonly projectRoot: string;
+  readonly fallbackName: string;
 }
 
 function emptyRegistryData(): RegistryFileData {
@@ -377,6 +385,7 @@ export class WikiRegistryStore {
       }
 
       const nextData: RegistryFileData = {
+        ...data,
         version: 1,
         wikis: [...data.wikis, entry],
         mountsByProject: nextMountsByProject,
@@ -471,6 +480,7 @@ export class WikiRegistryStore {
       }
 
       await this.persist({
+        ...data,
         version: 1,
         wikis: nextWikis,
         mountsByProject: nextMountsByProject,
@@ -580,6 +590,7 @@ export class WikiRegistryStore {
       }
 
       await this.persist({
+        ...data,
         version: 1,
         wikis: data.wikis,
         mountsByProject: nextMountsByProject,
@@ -589,6 +600,74 @@ export class WikiRegistryStore {
 
     await this.notifyMountsChanged([{ projectRoot: key, mounts: saved }]);
     return saved;
+  }
+
+  async isPartnerKbProjectMigrated(projectRoot: string): Promise<boolean> {
+    const data = await this.load();
+    const key = canonicalProjectKey(projectRoot);
+    return typeof data.migratedPartnerKbProjects?.[key] === 'string';
+  }
+
+  async getMigratedPartnerKbProjects(): Promise<Record<string, string>> {
+    const data = await this.load();
+    return { ...(data.migratedPartnerKbProjects ?? {}) };
+  }
+
+  async registerMigratedPartnerKbWiki(
+    input: RegisterMigratedPartnerKbWikiInput,
+  ): Promise<{ readonly wiki: WikiSummaryT; readonly mounted: boolean }> {
+    const resolvedRoot = path.resolve(input.rootDir);
+    const projectKey = canonicalProjectKey(input.projectRoot);
+    let mountEvent: WikiMountsChangedEvent | null = null;
+
+    const result = await this.enqueue(async () => {
+      const data = await this.load();
+      if (data.wikis.some((item) => item.id === input.id)) {
+        throw new Error(`Wiki id already registered: ${input.id}`);
+      }
+      const normalizedRoot = normalizePathForCompare(resolvedRoot);
+      if (data.wikis.some((item) => normalizePathForCompare(item.rootDir) === normalizedRoot)) {
+        throw new Error(`A wiki is already registered at ${resolvedRoot}`);
+      }
+
+      const entry: WikiRegistryEntry = {
+        id: input.id,
+        rootDir: resolvedRoot,
+        scope: 'user',
+        fallbackName: input.fallbackName,
+        registeredAt: new Date().toISOString(),
+      };
+
+      const currentMounts = data.mountsByProject[projectKey] ?? [];
+      const updatedMounts = deduplicateMounts([
+        ...currentMounts,
+        { wikiId: input.id, readOnly: false },
+      ]);
+      mountEvent = { projectRoot: projectKey, mounts: updatedMounts };
+
+      const nextData: RegistryFileData = {
+        ...data,
+        version: 1,
+        wikis: [...data.wikis, entry],
+        mountsByProject: {
+          ...data.mountsByProject,
+          [projectKey]: updatedMounts,
+        },
+        migratedPartnerKbProjects: {
+          ...(data.migratedPartnerKbProjects ?? {}),
+          [projectKey]: input.id,
+        },
+      };
+      await this.persist(nextData);
+
+      return {
+        wiki: await this.hydrateSummary(entry),
+        mounted: true,
+      };
+    });
+
+    if (mountEvent) await this.notifyMountsChanged([mountEvent]);
+    return result;
   }
 }
 

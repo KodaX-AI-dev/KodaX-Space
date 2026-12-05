@@ -5,7 +5,6 @@ import { projectStore } from '../projects/store.js';
 import { resolveInsideProject, toPosixRelative } from './files-core.js';
 import { kodaxHost } from '../kodax/host.js';
 import { adminPolicyAuditStore } from '../kodax/admin-policy-audit-store.js';
-import { partnerKbStore } from '../kodax/partner-kb-store.js';
 import { partnerSourceStore } from '../kodax/partner-source-store.js';
 import { partnerSourceIngestion } from '../kodax/partner-source-ingestion.js';
 import { partnerCitationService } from '../kodax/partner-citation-service.js';
@@ -104,7 +103,6 @@ export function registerPartnerSourceChannels(): void {
       targetKind: actualTargetKind,
       ...(input.label !== undefined ? { label: input.label } : {}),
     });
-    await partnerKbStore.upsertSourceReference(source);
     await adminPolicyAuditStore.record({
       category: 'source',
       action: 'source.attach',

@@ -138,3 +138,11 @@ export {
   type WikiOrganizeResult,
   type WikiSourceUpdateItem,
 } from './maintenance-runner.js';
+export {
+  migratePartnerKbJson,
+  type FailedPartnerKbProject,
+  type MigratePartnerKbOptions,
+  type MigratePartnerKbResult,
+  type MigratedPartnerKbProject,
+  type PartnerKbMigrationRegistry,
+} from './partner-kb-migration.js';

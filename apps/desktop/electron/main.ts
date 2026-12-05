@@ -57,7 +57,7 @@ import {
   resolveSpaceBuiltinSkillsPath,
 } from './skill/space-builtins.js';
 import { hydrateShellEnvOnce } from './kodax/shell-env-hydrate.js';
-import { getKodaxDir, getScopedUserDataDir } from './kodax/data-paths.js';
+import { getKodaxDir, getScopedUserDataDir, getSpaceDataDir } from './kodax/data-paths.js';
 import { dataRootStartupNotice } from './kodax/data-root-notice.js';
 import { writeDataRootPointer } from './kodax/data-root.js';
 import {
@@ -76,7 +76,6 @@ import { autoActivateProvidersFromEnv } from './providers/auto-activate.js';
 import { loadCliBridgeModels } from './providers/catalog.js';
 import { registerFilesChannels } from './ipc/files.js';
 import { registerPartnerSourceChannels } from './ipc/partner-sources.js';
-import { registerPartnerKbChannels } from './ipc/partner-kb.js';
 import { registerPartnerDeliveryChannels } from './ipc/partner-deliveries.js';
 import { registerPartnerCheckpointChannels } from './ipc/partner-checkpoints.js';
 import { registerPartnerFileProposalChannels } from './ipc/partner-file-proposals.js';
@@ -105,6 +104,7 @@ import { registerArtifactChannels } from './ipc/artifact.js';
 import { registerWorkflowChannels } from './ipc/workflow.js';
 import { registerMemoryChannels } from './ipc/memory.js';
 import { registerWikiChannels } from './ipc/wiki.js';
+import { migratePartnerKbJson } from './wiki/partner-kb-migration.js';
 import { wikiRegistryStore } from './wiki/registry-store.js';
 import { workflowController } from './kodax/workflow-controller.js';
 import { registerArtifactWindowChannel } from './artifact/artifact-window.js';
@@ -2498,6 +2498,37 @@ const startupPromise = app
       console.warn(`[startup] MCP bundle migration skipped: ${mcpbMigration.message}`);
     }
 
+    // F154 (Q14): one-time idempotent migration from legacy partner-kb.json to Markdown wikis.
+    try {
+      const kodaxHome = getKodaxDir();
+      const partnerKbMigration = await migratePartnerKbJson({
+        partnerKbPath: path.join(getSpaceDataDir(), 'partner-kb.json'),
+        wikisBaseDir: path.join(kodaxHome, 'wikis'),
+        registry: wikiRegistryStore,
+        kodaxHome,
+      });
+      if (startupShutdownCoordinator.isShutdownRequested()) return;
+      if (partnerKbMigration.migratedProjects.length > 0) {
+        console.info(
+          `[startup] Migrated ${partnerKbMigration.migratedProjects.length} legacy Partner KB project(s) to Markdown wikis.`,
+        );
+      }
+      if (partnerKbMigration.status === 'invalid') {
+        console.warn(
+          `[startup] Legacy partner-kb.json migration skipped: ${partnerKbMigration.error ?? 'invalid format'}`,
+        );
+      } else if (partnerKbMigration.failedProjects.length > 0) {
+        console.warn(
+          `[startup] Legacy partner-kb.json migration had ${partnerKbMigration.failedProjects.length} failed project(s); unmigrated projects will retry on next startup.`,
+        );
+      }
+    } catch (error) {
+      console.warn(
+        '[startup] Legacy partner-kb.json migration failed:',
+        error instanceof Error ? error.message : String(error),
+      );
+    }
+
     // IPC handlers must be registered before rendererStartupGate is released;
     // the already-visible trusted boot page does not invoke application IPC.
     registerVersionChannel();
@@ -2582,7 +2613,6 @@ const startupPromise = app
     registerProviderChannels();
     registerFilesChannels();
     registerPartnerSourceChannels();
-    registerPartnerKbChannels();
     registerPartnerDeliveryChannels();
     registerPartnerCheckpointChannels();
     registerPartnerFileProposalChannels();

@@ -14,7 +14,6 @@ import { join, resolve } from 'node:path';
 import { AdminPolicyAuditStore } from '../kodax/admin-policy-audit-store.js';
 import { PartnerCheckpointStore } from '../kodax/partner-checkpoint-store.js';
 import { PartnerFileProposalStore } from '../kodax/partner-file-proposal-store.js';
-import { PartnerKbStore } from '../kodax/partner-kb-store.js';
 import { PartnerSourceStore } from '../kodax/partner-source-store.js';
 
 async function withForcedMetadataFallback(
@@ -104,28 +103,6 @@ test('Partner durable stores never write through a hard-link metadata alias on W
           content: '# Reviewed spec',
         });
         assert.equal(proposal.status, 'pending');
-      },
-    );
-  });
-
-  await t.test('knowledge base registry', async () => {
-    await withForcedMetadataFallback(
-      'partner-kb',
-      JSON.stringify({
-        version: 1,
-        pages: [],
-        events: [],
-        configs: [],
-        maintenanceReports: [],
-      }),
-      async ({ metadataPath }) => {
-        const store = new PartnerKbStore(metadataPath);
-        const result = await store.upsert({
-          projectRoot: '/project',
-          title: 'Atomic note',
-          content: 'Preserved content',
-        });
-        assert.equal(result.created, true);
       },
     );
   });

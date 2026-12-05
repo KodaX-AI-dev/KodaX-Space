@@ -24,7 +24,6 @@ import { FileNameText } from '../../components/FileNameText.js';
 import { previewFileInViewer } from '../../lib/openPath.js';
 import { requestConfirm } from '../../store/confirmStore.js';
 import { FileTree } from '../code/FileTree.js';
-import { KnowledgeBasePanel } from './KnowledgeBasePanel.js';
 import { PartnerRemoteRecords } from '../extensions/PartnerRemoteRecords.js';
 import { activatePartnerProjectFile } from './partnerProjectFileActivation.js';
 import type { PartnerDetailOpenTarget } from './partnerDetailWorkspace.js';
@@ -473,8 +472,6 @@ export function SourcesPanel({
             </div>
           )}
         </div>
-
-        <KnowledgeBasePanel />
 
         <div className="flex-shrink-0 border-b border-border-default">
           <div className="px-3 py-2 flex items-center justify-between">
