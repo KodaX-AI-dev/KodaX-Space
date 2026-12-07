@@ -1,5 +1,7 @@
 # Space builtin skill maintenance
 
+> 2026-12-07 版本基线：Space `0.1.47-rc.11` / Registry SDK `0.7.97-rc.11`。内置 Skill 仍为 17 个；本版把 SDK 升到 rc.11（Windows 原生辅助程序改为就地运行、原生组件失败的四个不可重试错误码、经 junction 迁移的配置目录、`kodax-windows-sandbox.exe` 的版本信息与 `asInvoker` 清单），不涉及内置 Skill 的分发、`SKILL.md` 内容或打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.11 发布记录](releases/v0.1.47-rc.11-release-readiness.md)；下方 rc.10 与更早的基线记录保留原语境。
+
 > 2026-12-04 版本基线：Space `0.1.47-rc.10` / Registry SDK `0.7.97-rc.10`。内置 Skill 仍为 17 个；本版把 SDK 升到 rc.10（“完全访问”的询问范围收窄、直接写入 `extensions/` 与 `integrations/`、审查模型默认值由 Host 读取、MiniMax 目录变更、短 API Key 的流式回复修复），不涉及内置 Skill 的分发、`SKILL.md` 内容或打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.10 发布记录](releases/v0.1.47-rc.10-release-readiness.md)；下方 rc.9 与更早的基线记录保留原语境。
 
 > 2026-12-02 版本基线：Space `0.1.47-rc.9` / Registry SDK `0.7.97-rc.7`。内置 Skill 仍为 17 个，SDK 不变；本版的变化（轮换后的 license 公钥、设置里打开用户/项目技能目录与安装选择框从“下载”开始）不涉及内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.9 发布记录](releases/v0.1.47-rc.9-release-readiness.md)。
