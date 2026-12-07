@@ -23,7 +23,9 @@ export default function activate(api) {
 }`;
 
 async function waitForGate(workspace) {
-  const deadline = Date.now() + 5000;
+  // The deadline only bounds a Host that never reaches the tool, so it leaves room for a
+  // loaded runner.
+  const deadline = Date.now() + 30_000;
   while (true) {
     try {
       const marker = await readFile(path.join(workspace, 'entered'), 'utf8');
@@ -72,7 +74,9 @@ async function fixture(t, extensionSource) {
 
 test(
   'published owner cancels its queue frontier; replay does not cancel a later Run',
-  { timeout: 20_000 },
+  // Same budget as the other published-Host suites: a stall on the Windows runner once ran out
+  // of the former 20 s, and a hang is still reported, only later.
+  { timeout: 60_000 },
   async (t) => {
     const { runtime, sessionId, workspace } = await fixture(t, gateExtension);
     assert.equal(runtime.capabilities.sessionCancellation.version, 1);
@@ -141,7 +145,7 @@ test('published managed extension command receives its Run scope and joins neste
 
 test(
   'published owner rejects a fresh Stop bound to a terminal Run without cancelling its successor',
-  { timeout: 20000 },
+  { timeout: 60_000 },
   async (t) => {
     const { runtime, sessionId, workspace } = await fixture(t, gateExtension);
     const first = await runtime.runs.start({
