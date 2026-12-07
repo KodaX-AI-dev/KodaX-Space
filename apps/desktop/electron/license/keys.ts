@@ -9,5 +9,12 @@ export const EMBEDDED_LICENSE_KEYS = [
     publicKeyPem:
       '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEApS5/PyjyopCM+aXbAZUZI/MHtIWbR9ppPznb7OhYxjM=\n-----END PUBLIC KEY-----\n',
     production: true,
+  },
+  {
+    kid: 'kai-prod-2026-q4',
+    alg: 'Ed25519',
+    publicKeyPem:
+      '-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEArOkzdq8QdXdl/zaaZV1oNUm6Xm4fQBa4RLU11yQRiQA=\n-----END PUBLIC KEY-----\n',
+    production: true,
   }
 ] as const satisfies readonly VerificationKey[];

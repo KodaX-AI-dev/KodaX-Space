@@ -124,7 +124,12 @@ import {
 } from './permission.js';
 import { askUserRequestChannel, askUserReplyChannel, askUserCancelledChannel } from './ask-user.js';
 import { slashDiscoverChannel, slashExecChannel } from './slash.js';
-import { skillDiscoverChannel, skillInstallChannel, skillInvokeChannel } from './skill.js';
+import {
+  skillDiscoverChannel,
+  skillInstallChannel,
+  skillInvokeChannel,
+  skillOpenDirectoryChannel,
+} from './skill.js';
 import {
   agentDiscoverChannel,
   agentActorSnapshotChannel,
@@ -446,6 +451,7 @@ const sessionInvokeChannels = {
   [skillDiscoverChannel.name]: skillDiscoverChannel,
   [skillInvokeChannel.name]: skillInvokeChannel,
   [skillInstallChannel.name]: skillInstallChannel,
+  [skillOpenDirectoryChannel.name]: skillOpenDirectoryChannel,
   [agentDiscoverChannel.name]: agentDiscoverChannel,
   [agentActorSnapshotChannel.name]: agentActorSnapshotChannel,
   [externalAgentStatusChannel.name]: externalAgentStatusChannel,

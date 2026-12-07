@@ -167,7 +167,8 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           foreach ($kind in @('Setup', 'Portable')) {
-            Get-ChildItem -LiteralPath out -Filter "*$kind-*.exe" | ForEach-Object {
+            # Names state the system and CPU since rc.7: KodaX-Space-<version>-windows-x64-<kind>.exe
+            Get-ChildItem -LiteralPath out -Filter "*-$kind.exe" | ForEach-Object {
               $zipPath = Join-Path $_.DirectoryName ($_.BaseName + '.zip')
               if (Test-Path -LiteralPath $zipPath) {
                 Remove-Item -LiteralPath $zipPath -Force

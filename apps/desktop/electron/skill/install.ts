@@ -40,6 +40,16 @@ export function getSkillTargetDir(
   return path.join(path.normalize(projectRoot), '.kodax', 'skills');
 }
 
+/** Returns the skills directory for a target, creating it when missing. */
+export async function ensureSkillTargetDir(
+  target: SkillInstallTarget,
+  projectRoot?: string,
+): Promise<string> {
+  const targetDir = getSkillTargetDir(target, projectRoot);
+  await fsp.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  return targetDir;
+}
+
 export async function installSkillFromPath(
   source: SkillInstallSource,
   sourcePath: string,
@@ -53,8 +63,7 @@ async function installSkillDirectory(
   sourceDir: string,
   options: SkillInstallOptions,
 ): Promise<InstalledSkillResult> {
-  const targetDir = getSkillTargetDir(options.target, options.projectRoot);
-  await fsp.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  const targetDir = await ensureSkillTargetDir(options.target, options.projectRoot);
 
   const absSource = path.resolve(sourceDir);
   const stat = await fsp.stat(absSource).catch(() => null);
@@ -78,8 +87,7 @@ async function installSkillArchive(
   sourcePath: string,
   options: SkillInstallOptions,
 ): Promise<InstalledSkillResult> {
-  const targetDir = getSkillTargetDir(options.target, options.projectRoot);
-  await fsp.mkdir(targetDir, { recursive: true, mode: 0o700 });
+  const targetDir = await ensureSkillTargetDir(options.target, options.projectRoot);
 
   const absSource = path.resolve(sourcePath);
   const stat = await fsp.stat(absSource).catch(() => null);

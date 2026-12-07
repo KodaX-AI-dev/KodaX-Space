@@ -19,7 +19,7 @@ const commands=[
  {name:'sessions',description:'Sessions',source:'builtin'},
  {name:'extensions',description:'Extensions',source:'builtin'},
 ];
-window.kodaxSpace={platform:'win32',on:()=>()=>{},invoke:async(channel,input)=>{
+window.kodaxSpace={platform:'win32',on:()=>()=>{},getPathForFile:(file)=>window.filePaths?.[file.name]??null,invoke:async(channel,input)=>{
  if(channel==='slash.discover'){
   if(window.discoveryMode==='hold')await new Promise(resolve=>window.releaseCommands=resolve);
   if(window.discoveryMode==='fail')return{ok:false,error:{message:'Discovery failed'}};
@@ -28,10 +28,12 @@ window.kodaxSpace={platform:'win32',on:()=>()=>{},invoke:async(channel,input)=>{
  if(channel==='skill.discover')return{ok:true,data:{skills:[{name:'example-skill',path:'/skills/example',description:'Example skill'}]}};
  if(channel==='session.send'){window.sent.push(input.prompt);return{ok:true,data:{accepted:true}};}
  if(channel==='slash.exec'){window.executed.push({name:input.name,args:input.args});return{ok:true,data:{ok:true}};}
+ if(channel==='clipboard.saveImage')return{ok:true,data:{path:'/tmp/pasted.png',mediaType:input.mediaType,bytes:4}};
+ if(channel==='provider.modelContextWindow')return{ok:true,data:{contextWindow:200000,source:'provider',compactionTriggerPercent:75,...(window.imageSupport?{multimodalSupport:window.imageSupport}:{})}};
  return{ok:false,error:{message:'Not used in this scenario'}};
 }};
 useAppStore.setState({currentProjectPath:'/project',currentSessionId:'s',
- sessions:[{sessionId:'s',title:'Test',surface:'code',projectRoot:'/project'}]});
+ sessions:[{sessionId:'s',title:'Test',surface:'code',projectRoot:'/project',provider:'zhipu-coding',model:'glm-5.3'}]});
 window.store=useAppStore;
 createRoot(document.getElementById('root')).render(<I18nProvider><BottomBar/></I18nProvider>);
 `;
@@ -163,3 +165,64 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+test(
+  'files copied in the file manager paste into the composer as references',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor, errors } = await openComposer(t);
+    await editor.focus();
+    await page.keyboard.type('review these');
+    await editor.evaluate((el) => {
+      Object.assign(window, {
+        filePaths: { 'notes.txt': '/project/docs/notes.txt', 'spec.md': 'D:/shared/spec.md' },
+      });
+      const data = new DataTransfer();
+      data.items.add(new File(['a'], 'notes.txt', { type: 'text/plain' }));
+      data.items.add(new File(['b'], 'spec.md', { type: 'text/markdown' }));
+      el.dispatchEvent(
+        new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+      );
+    });
+    await page.getByText('spec.md').first().waitFor();
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => (window as unknown as { sent: string[] }).sent.length > 0);
+    const [prompt] = (await page.evaluate('window.sent')) as string[];
+    assert.match(prompt, /^review these\n\n@docs\/notes\.txt /);
+    assert.match(prompt, /spec\.md/);
+    assert.equal(await editor.evaluate((el) => (el as HTMLElement).innerText.trim()), '');
+    assert.deepEqual(errors, []);
+  },
+);
+
+for (const [imageSupport, warns] of [
+  ['none', true],
+  ['image-input', false],
+] as const) {
+  test(
+    `a pasted image ${warns ? 'warns' : 'does not warn'} when the model's image support is ${imageSupport}`,
+    { skip: !browserAvailable },
+    async (t) => {
+      const { page, editor, errors } = await openComposer(t);
+      await page.evaluate(
+        (support) => Object.assign(window, { imageSupport: support }),
+        imageSupport,
+      );
+      await editor.evaluate((el) => {
+        const data = new DataTransfer();
+        data.items.add(new File(['png'], 'shot.png', { type: 'image/png' }));
+        el.dispatchEvent(
+          new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }),
+        );
+      });
+      await page.getByText('shot.png').first().waitFor();
+      const warning = page.getByText('The selected model does not accept image input');
+      if (warns) await warning.waitFor();
+      else {
+        await page.waitForTimeout(200);
+        assert.equal(await warning.count(), 0);
+      }
+      assert.deepEqual(errors, []);
+    },
+  );
+}

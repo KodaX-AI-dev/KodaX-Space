@@ -164,3 +164,26 @@ test('Linux release packages glibc 2.28 native modules and gates every shipped E
     ],
   );
 });
+
+test('Windows zip fallbacks follow the system-named installers', async () => {
+  const release = await workflow('release.yml');
+  const step = release.jobs.build.steps.find(
+    (s) => s.name === 'Create Windows zip fallback downloads',
+  );
+  const filter = /-Filter "([^"]+)"/.exec(step.run)[1];
+  const builder = parse(
+    await readFile(new URL('../../electron-builder.yml', import.meta.url), 'utf8'),
+  );
+  for (const kind of ['Setup', 'Portable']) {
+    const artifact = builder[kind === 'Setup' ? 'nsis' : 'portable'].artifactName
+      .replace('${version}', '1.2.3')
+      .replace('${arch}', 'x64')
+      .replace('${ext}', 'exe');
+    // The filter is a leading wildcard plus a suffix; the artifact name must end with that suffix.
+    const suffix = filter.replace('$kind', kind).slice(1);
+    assert.ok(
+      filter.startsWith('*') && artifact.endsWith(suffix),
+      `${artifact} must match ${filter}`,
+    );
+  }
+});

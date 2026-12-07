@@ -3,10 +3,9 @@
 // 启动 main 时 main.ts 调 registerSkillChannels()，注册 skill.discover + compatibility-only
 // skill.invoke。Composer 的真实执行路径是单次 session.send；这里不拥有 Run admission。
 
-import { BrowserWindow, dialog, type OpenDialogOptions } from 'electron';
+import { app, BrowserWindow, dialog, shell, type OpenDialogOptions } from 'electron';
 import { skillMetaSchema } from '@kodax-space/space-ipc-schema';
 import { registerChannel } from './register.js';
-import { validateProjectRoot } from './validate.js';
 import { kodaxHost } from '../kodax/host.js';
 import {
   getSkillRegistry,
@@ -15,7 +14,12 @@ import {
   type SkillMeta,
 } from '../skill/registry.js';
 import { createSkillDynamicContextExecutor } from '../skill/dynamic-context-executor.js';
-import { installSkillFromPath } from '../skill/install.js';
+import {
+  ensureSkillTargetDir,
+  installSkillFromPath,
+  type SkillInstallTarget,
+} from '../skill/install.js';
+import { projectStore } from '../projects/store.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 
 /**
@@ -49,6 +53,16 @@ function keepValidSkillMetas(skills: readonly SkillMeta[]): SkillMeta[] {
   });
 }
 
+/** Project skill targets must belong to a registered project; user targets need no root. */
+async function allowedSkillProjectRoot(input: {
+  readonly target: SkillInstallTarget;
+  readonly projectRoot?: string;
+}): Promise<string | undefined> {
+  if (input.target === 'user') return undefined;
+  if (!input.projectRoot) throw new Error('project skill directory requires projectRoot');
+  return projectStore.assertAllowed(input.projectRoot);
+}
+
 export function registerSkillChannels(): void {
   // skill.discover
   // 列出所有可显式调用的 enabled Skill。KodaX 0.7.94 起
@@ -79,20 +93,16 @@ export function registerSkillChannels(): void {
   });
 
   registerChannel('skill.install', async (input) => {
-    const projectRoot = input.projectRoot ? validateProjectRoot(input.projectRoot) : undefined;
-    if (input.target === 'project' && !projectRoot) {
-      throw new Error('project skill install requires projectRoot');
-    }
-
+    const projectRoot = await allowedSkillProjectRoot(input);
     const parent = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0];
+    // Without a defaultPath Windows reopens whichever folder Space last used.
+    const defaultPath = app.getPath('downloads');
     const dialogOptions: OpenDialogOptions =
       input.source === 'directory'
-        ? {
-            title: 'Install KodaX skill folder',
-            properties: ['openDirectory'],
-          }
+        ? { title: 'Install KodaX skill folder', defaultPath, properties: ['openDirectory'] }
         : {
             title: 'Install KodaX skill archive',
+            defaultPath,
             filters: [{ name: 'KodaX skill archive (.zip)', extensions: ['zip'] }],
             properties: ['openFile'],
           };
@@ -110,6 +120,15 @@ export function registerSkillChannels(): void {
     if (input.target === 'user') invalidateSkillCache();
     else invalidateSkillCache(projectRoot);
     return installed;
+  });
+
+  // Users install folder skills by copying them here; discovery rescans on the next `/`.
+  registerChannel('skill.openDirectory', async (input) => {
+    const projectRoot = await allowedSkillProjectRoot(input);
+    const dir = await ensureSkillTargetDir(input.target, projectRoot);
+    const error = await shell.openPath(dir);
+    if (error) throw new Error(`failed to open ${dir}: ${error}`);
+    return { path: dir };
   });
 
   // Compatibility prompt preview only. Production explicit-Skill execution resolves trusted

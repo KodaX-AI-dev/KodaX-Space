@@ -23,9 +23,13 @@ export const sandboxSetupFailureReasonSchema = z.enum([
   'uac-timeout',
   'setup-busy',
   'account-busy',
+  'native-missing',
   'native-blocked',
+  'native-access-denied',
+  'native-cache-path',
   'acl-restart',
   'step-failed',
+  'launch-failed',
   'incomplete',
 ]);
 

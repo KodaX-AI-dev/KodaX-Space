@@ -141,6 +141,55 @@ test('Runtime Full Access and reviewed Auto write outside workspace; a later den
   }
 });
 
+// KodaX 0.7.97-rc.10 amends ADR-091: under Full Access a text tool write to extensions/ or
+// integrations/ in the config home no longer asks. Edits and Auto still ask, one call at a time.
+test('Runtime Full Access writes extensions/ and integrations/ without asking; Accept edits still asks', async (t) => {
+  const paths = await fixture(t, async () => response('done'));
+  for (const [mode, asks] of [
+    ['full-access', false],
+    ['accept-edits', true],
+  ]) {
+    const { runtime, close } = await runtimeFixture(paths, mode);
+    try {
+      for (const folder of ['extensions', 'integrations']) {
+        const session = await runtime.sessions.create({ projectPath: paths.workspace });
+        await runtime.sessions.updateSettings(session.id, { permissionMode: mode });
+        const requested = [];
+        const respondFailures = [];
+        const target = path.join(paths.root, 'home', '.kodex', folder, `${mode}.json`);
+        const subscription = runtime.events.subscribe({ sessionId: session.id }, (event) => {
+          if (event.type !== 'permission.requested' || typeof event.payload?.id !== 'string')
+            return;
+          requested.push(event.payload.id);
+          runtime.permissions
+            .respond(event.payload.id, { type: 'reject' }, { runId: event.runId })
+            .catch((error) => respondFailures.push(error));
+        });
+        await subscription.ready;
+        try {
+          const run = await startOwnedTestRun(runtime, {
+            sessionId: session.id,
+            prompt: 'Write this fixture.',
+            options: {
+              lsp: false,
+              toolInvocation: { name: 'write', input: { path: target, content: 'fixture' } },
+            },
+          });
+          await run.result;
+        } finally {
+          subscription.close();
+        }
+        assert.deepEqual(respondFailures, []);
+        assert.equal(requested.length, asks ? 1 : 0, `${mode} ${folder}`);
+        if (asks) await assert.rejects(fs.access(target), { code: 'ENOENT' });
+        else assert.equal(await fs.readFile(target, 'utf8'), 'fixture');
+      }
+    } finally {
+      await close();
+    }
+  }
+});
+
 test('direct SDK Full Access writes external targets and reports its actual mode', async (t) => {
   let target;
   let calls;

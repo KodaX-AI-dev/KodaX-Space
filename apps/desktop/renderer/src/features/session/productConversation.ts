@@ -4,17 +4,22 @@ import type { UserMessage, QueuedUserMessage } from '../../store/transcriptTypes
 import type { ConversationMessage } from './composeMessages.js';
 import type { LocalNoticeMessage, WorkflowNoticeMessage } from '../../store/appStore.js';
 
+type QueuedRow = Extract<ConversationMessage, { kind: 'queued_user' }>;
+
 interface ProductNotices {
   readonly local?: readonly LocalNoticeMessage[];
   readonly workflow?: readonly WorkflowNoticeMessage[];
 }
 
+/** Places notices and settled local rows by time, before the first later user or queued row. */
 function insertProductNotices(
   messages: ConversationMessage[],
   notices: ProductNotices,
+  settled: readonly QueuedRow[],
 ): ConversationMessage[] {
   const pending = (
     [
+      ...settled,
       ...(notices.local ?? []).map((notice) => ({
         kind: 'local_notice' as const,
         ...notice,
@@ -33,7 +38,7 @@ function insertProductNotices(
   ).sort((left, right) => left.sentAt - right.sentAt);
   const result: ConversationMessage[] = [];
   for (const message of messages) {
-    if (message.kind === 'user') {
+    if (message.kind === 'user' || message.kind === 'queued_user') {
       while (pending.length && pending[0]!.sentAt < message.sentAt) {
         result.push(pending.shift()!);
       }
@@ -192,7 +197,7 @@ function provisionalProductMessages(
   items: readonly SessionProductItem[],
   users: readonly UserMessage[],
   queued: readonly QueuedUserMessage[],
-): ConversationMessage[] {
+): { readonly open: ConversationMessage[]; readonly settled: QueuedRow[] } {
   // A merged batch is one user item that consumed every input in inputIds.
   const accepted = new Set(
     items.flatMap((item) => (item.inputId ? [item.inputId, ...(item.inputIds ?? [])] : [])),
@@ -204,7 +209,10 @@ function provisionalProductMessages(
     ('queueMode' in message
       ? message.queueId === undefined
       : (message.runtimeRunId ?? message.deliveryQueueId ?? message.turnId) === undefined);
-  return [
+  const queuedRows = queued
+    .filter((user) => !failed(user) && (!user.operationId || !accepted.has(user.operationId)))
+    .map((user) => ({ kind: 'queued_user' as const, ...user }));
+  const open = [
     ...users
       .filter(
         (user) =>
@@ -221,10 +229,10 @@ function provisionalProductMessages(
         sentAt: user.sentAt,
         attachments: user.attachments,
       })),
-    ...queued
-      .filter((user) => !failed(user) && (!user.operationId || !accepted.has(user.operationId)))
-      .map((user) => ({ kind: 'queued_user' as const, ...user })),
+    // Failed (undelivered or withdrawn) inputs never become product items; they are placed by time.
+    ...queuedRows.filter((row) => row.status !== 'failed'),
   ];
+  return { open, settled: queuedRows.filter((row) => row.status === 'failed') };
 }
 
 /** Layout projection only: SDK item order and IDs are never reconstructed from events or text. */
@@ -271,6 +279,7 @@ export function projectProductConversation(
       ),
     );
   }
-  messages.push(...provisionalProductMessages(items, provisionalUsers, queuedUsers));
-  return { messages: insertProductNotices(messages, notices), userMessages };
+  const provisional = provisionalProductMessages(items, provisionalUsers, queuedUsers);
+  messages.push(...provisional.open);
+  return { messages: insertProductNotices(messages, notices, provisional.settled), userMessages };
 }

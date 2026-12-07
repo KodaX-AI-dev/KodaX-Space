@@ -33,9 +33,12 @@ test('published SDK decoder accepts PNG and rejects a JPEG with headers but no f
     height: 1,
   });
   assert.deepEqual(await validateImageBytes(broken), { status: 'invalid' });
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'space-sdk-image-'));
+  // The SDK reports the path it is given, except that Windows 8.3 short names become long ones
+  // (a CI runner's `RUNNER~1` temp dir), and macOS temp dirs are symlinks (`/var` -> `/private/var`),
+  // so hand it the resolved path, as kodax-runtime-control does.
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'space-sdk-image-')));
   t.after(async () => {
-    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(root), await fs.realpath(os.tmpdir()));
     assert.ok(path.basename(root).startsWith('space-sdk-image-'));
     await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
@@ -131,9 +134,10 @@ function imageOptions(root, expected, fail, onGuard) {
 }
 
 async function fixture(t, route = 'read', fail = false) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'space-sdk-image-'));
+  // Resolved for the same reason as above: the SDK echoes this path.
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'space-sdk-image-')));
   t.after(async () => {
-    assert.equal(path.dirname(root), path.resolve(os.tmpdir()));
+    assert.equal(path.dirname(root), await fs.realpath(os.tmpdir()));
     assert.ok(path.basename(root).startsWith('space-sdk-image-'));
     await fs.rm(root, { recursive: true, force: true, maxRetries: 3 });
   });

@@ -1176,6 +1176,12 @@ export const messages = {
     'runtime.startup.failureDetails': 'Failure details',
     'runtime.startup.nativeArtifactBlocked':
       'A local KodaX security component could not be prepared. Security software may have blocked or quarantined kodax-windows-sandbox.exe. Trust the KodaX Space install folder and %LOCALAPPDATA%\\KodaXNativeArtifactsV3 (or restore the file from quarantine), then retry startup.',
+    'runtime.startup.nativeArtifactMissing':
+      'kodax-windows-sandbox.exe is missing from the KodaX Space install folder. Security software may have removed or quarantined it. Trust the install folder and restore the file (or reinstall KodaX Space), then retry startup.',
+    'runtime.startup.nativeArtifactAccessDenied':
+      'Windows denied access while preparing %LOCALAPPDATA%\\KodaXNativeArtifactsV3. Security software or a folder policy may block kodax-windows-sandbox.exe from writing there. Allow kodax-windows-sandbox.exe and %LOCALAPPDATA% (or repair folder permissions), then retry startup.',
+    'runtime.startup.nativeArtifactCachePathUnsupported':
+      'The local native cache under %LOCALAPPDATA%\\KodaXNativeArtifactsV3 requires a local NTFS or ReFS drive with no symbolic links or junctions inside the cache folder.',
     'shell.runtime': 'Runtime',
     'shell.closeDiagnostics': 'Close diagnostics',
     'shell.license': 'license',
@@ -1716,12 +1722,20 @@ export const messages = {
       'Another sandbox setup (for example from the kodax CLI) was still running after 45 minutes. Wait for it to finish, then refresh.',
     'settings.sandbox.reason.account-busy':
       'Setup could not confirm that the sandbox account is idle. Close sandboxed shells, or restart Windows, then try again.',
+    'settings.sandbox.reason.native-missing':
+      'A shipped KodaX native sandbox file is missing from the KodaX Space install folder. Restore it from quarantine or reinstall KodaX Space, then try again.',
     'settings.sandbox.reason.native-blocked':
-      'A KodaX native sandbox file is missing or was blocked. Check Windows Security protection history, then try again.',
+      'A KodaX native sandbox file is missing or was blocked. Check Windows Security protection history, trust the install folder and %LOCALAPPDATA%\\KodaXNativeArtifactsV3, then try again.',
+    'settings.sandbox.reason.native-access-denied':
+      'Windows denied access while preparing %LOCALAPPDATA%\\KodaXNativeArtifactsV3. Allow kodax-windows-sandbox.exe and %LOCALAPPDATA% in security software or repair folder permissions, then try again.',
+    'settings.sandbox.reason.native-cache-path':
+      'The Windows sandbox cache under %LOCALAPPDATA%\\KodaXNativeArtifactsV3 requires a local NTFS or ReFS drive with no links inside the cache folder.',
     'settings.sandbox.reason.acl-restart':
       'Windows sandbox permission cleanup is unconfirmed. Restart Windows, then refresh.',
     'settings.sandbox.reason.step-failed':
       'A setup step failed after you approved the permission prompt. Try again; if it fails again, export diagnostics from Settings → Troubleshooting for support.',
+    'settings.sandbox.reason.launch-failed':
+      'Setup finished, but the sandbox account could not start a test command. Trying again usually does not help; export diagnostics from Settings → Troubleshooting for support.',
     'settings.sandbox.reason.incomplete':
       'Setup stopped before it completed. Review the guidance in sandbox settings, then try again.',
     'settings.integrationHealth.title': 'Runtime integration health',
@@ -1888,13 +1902,14 @@ export const messages = {
     'settings.mcp.reloaded': 'MCP reloaded: {count} server(s)',
     'settings.skills.title': 'Skills',
     'settings.skills.description':
-      'Install a skill folder or .zip into the shared user skill folder or the current project.',
+      'Skills live in the user skills folder (shared by all projects) or in the current project.',
     'settings.skills.userDir': 'User skills',
     'settings.skills.projectDir': 'Project skills',
-    'settings.skills.installUserFolder': 'User folder',
-    'settings.skills.installUserZip': 'User ZIP',
-    'settings.skills.installProjectFolder': 'Project folder',
-    'settings.skills.installProjectZip': 'Project ZIP',
+    'settings.skills.openFolder': 'Open folder',
+    'settings.skills.installFolder': 'Install from folder…',
+    'settings.skills.installZip': 'Install from ZIP…',
+    'settings.skills.copyHint':
+      'Copy a skill folder (the one containing SKILL.md) into one of these folders, or use Install to have Space validate it. No restart needed: type / to see it.',
     'settings.skills.projectUnavailable': 'Open a project before installing a project skill.',
     'settings.skills.installed': 'Skill installed: {name}',
     'workflow.policy.hint':
@@ -3272,6 +3287,7 @@ export const messages = {
     'bottom.maxFileRefs': 'Max {max} file references per draft.',
     'bottom.unresolvedDroppedFiles': '{count} dropped file path(s) could not be resolved.',
     'bottom.unresolvedSelectedFiles': '{count} selected file path(s) could not be resolved.',
+    'bottom.unresolvedPastedFiles': '{count} pasted file path(s) could not be resolved.',
     'bottom.ipcUnavailable': 'IPC unavailable',
     'bottom.queuedAfterTurn': 'Queued - will run after the current turn',
     'bottom.queuedNextSafePoint': 'Queued - will join at the next safe point',
@@ -3279,6 +3295,10 @@ export const messages = {
       'Message not sent: the active Run boundary changed. Your draft was restored; retry after the status updates.',
     'bottom.sendRejected.unsupportedInterrupt':
       'Message not sent: this Runtime does not support mid-turn interrupt input. Use Ctrl/Cmd+Enter to queue it after the current turn.',
+    'bottom.sendRejected.imageInputUnsupported':
+      'Message not sent: the selected model does not accept image input. Your draft was restored; remove the images or switch to a model that accepts images.',
+    'bottom.imageInputUnsupported':
+      'The selected model does not accept image input, so this message will be refused. Remove the images or switch models.',
     'bottom.sendRejected.interruptWindowClosed':
       'Message not sent: the active run has passed its final safe insertion point. Your draft was restored; retry after the run finishes.',
     'bottom.sendRejected.sessionDataChanged':
@@ -3567,7 +3587,8 @@ export const messages = {
     'mode.description.plan': 'Plan only, no execution (all mutating tools denied)',
     'mode.description.acceptEdits': 'Edits are approved; shell and network actions still prompt',
     'mode.description.auto': 'Sandbox-first execution governed by the KodaX LLM guardrail',
-    'mode.description.fullAccess': 'Direct host execution, still governed by Exec Policy',
+    'mode.description.fullAccess':
+      'Direct host execution, still governed by Exec Policy; asks only before deleting an important folder',
     'mode.footer': 'Auto is sandbox-first. Full access runs directly on the host.',
     'partner.permissionMode.header': 'Execution permission',
     'partner.permissionMode.status': 'Execution: {mode}',
@@ -3582,7 +3603,7 @@ export const messages = {
     'partner.permissionMode.description.auto':
       'Run sandboxed actions under the KodaX Auto[LLM] guardrail',
     'partner.permissionMode.description.fullAccess':
-      'Direct host execution; connector resource scopes and reviewed-write requirements still apply',
+      'Direct host execution; asks only before deleting an important folder, and connector resource scopes and reviewed-write requirements still apply',
     'partner.permissionMode.footer':
       'Auto is sandbox-first. Full access runs directly on the host; connector scopes and reviewed writes still apply.',
   },
@@ -4664,6 +4685,12 @@ export const messages = {
     'runtime.startup.failureDetails': '失败详情',
     'runtime.startup.nativeArtifactBlocked':
       '本地安全组件准备失败，kodax-windows-sandbox.exe 可能被安全软件拦截或隔离。请在安全软件中信任 KodaX Space 安装目录和 %LOCALAPPDATA%\\KodaXNativeArtifactsV3（或从隔离区恢复该文件），然后点击“重试启动”。',
+    'runtime.startup.nativeArtifactMissing':
+      'KodaX Space 安装目录缺少 kodax-windows-sandbox.exe，可能被安全软件删除或隔离。请在安全软件中信任 KodaX Space 安装目录并恢复该文件（或重新安装 KodaX Space），然后点击“重试启动”。',
+    'runtime.startup.nativeArtifactAccessDenied':
+      '准备 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 时被系统拒绝访问。安全软件或文件夹保护可能阻止了 kodax-windows-sandbox.exe 写入该目录。请放行 kodax-windows-sandbox.exe 与 %LOCALAPPDATA%（或检查目录权限），然后点击“重试启动”。',
+    'runtime.startup.nativeArtifactCachePathUnsupported':
+      '本地原生缓存目录 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 必须位于本地 NTFS 或 ReFS 分区，且缓存目录内部不能包含符号链接或目录联接。',
     'shell.runtime': '运行时',
     'shell.closeDiagnostics': '关闭诊断',
     'shell.license': '许可',
@@ -6417,6 +6444,7 @@ export const messages = {
     'bottom.maxFileRefs': '每个草稿最多 {max} 个文件引用。',
     'bottom.unresolvedDroppedFiles': '有 {count} 个拖入文件路径无法解析。',
     'bottom.unresolvedSelectedFiles': '有 {count} 个所选文件路径无法解析。',
+    'bottom.unresolvedPastedFiles': '有 {count} 个粘贴文件路径无法解析。',
     'bottom.ipcUnavailable': 'IPC 不可用',
     'bottom.queuedAfterTurn': '已排队 - 将在当前回合结束后运行',
     'bottom.queuedNextSafePoint': '已排队 - 将在下一个安全点加入',
@@ -6424,6 +6452,10 @@ export const messages = {
       '消息未发送：当前任务边界已经变化。草稿已恢复；请在状态更新后重试。',
     'bottom.sendRejected.unsupportedInterrupt':
       '消息未发送：当前 Runtime 不支持回合中途插入。可用 Ctrl/Cmd+Enter 改为在本回合结束后排队。',
+    'bottom.sendRejected.imageInputUnsupported':
+      '消息未发送：当前模型不支持图片输入。草稿已恢复；请移除图片或切换到支持图片输入的模型。',
+    'bottom.imageInputUnsupported':
+      '当前模型不支持图片输入，这条消息会被拒绝。请移除图片或切换模型。',
     'bottom.sendRejected.interruptWindowClosed':
       '消息未发送：当前任务已越过最后一个安全插入点。草稿已恢复，请在任务结束后重试。',
     'bottom.sendRejected.sessionDataChanged':
@@ -6698,7 +6730,8 @@ export const messages = {
     'mode.description.plan': '只规划不执行（全部拒绝 mutating 工具）',
     'mode.description.acceptEdits': '编辑自动批准，shell 与网络操作仍需确认',
     'mode.description.auto': '沙箱优先执行，并由 KodaX LLM guardrail 守门',
-    'mode.description.fullAccess': '直接在宿主机执行，但仍受 Exec Policy 约束',
+    'mode.description.fullAccess':
+      '直接在宿主机执行，但仍受 Exec Policy 约束；只在删除重要文件夹前询问',
     'mode.footer': 'Auto 沙箱优先；完全访问直接在宿主机执行。',
     'partner.permissionMode.header': '执行权限',
     'partner.permissionMode.status': '执行权限：{mode}',
@@ -6711,7 +6744,7 @@ export const messages = {
     'partner.permissionMode.description.acceptEdits': '自动应用安全编辑，高风险操作仍会先询问',
     'partner.permissionMode.description.auto': '在 KodaX Auto[LLM] 守门下以沙箱方式执行',
     'partner.permissionMode.description.fullAccess':
-      '直接在宿主机执行；连接器资源范围与写入审核仍然有效',
+      '直接在宿主机执行；只在删除重要文件夹前询问，连接器资源范围与写入审核仍然有效',
     'partner.permissionMode.footer':
       'Auto 沙箱优先；完全访问直接在宿主机执行，但连接器范围与写入审核仍然有效。',
     'settings.runtime': '运行时',
@@ -6780,11 +6813,19 @@ export const messages = {
       '另一个沙箱设置（例如来自 kodax 命令行）45 分钟后仍在进行。请等它完成后再刷新。',
     'settings.sandbox.reason.account-busy':
       '无法确认沙箱账户处于空闲状态。请关闭在沙箱中运行的命令窗口，或重启 Windows 后重试。',
+    'settings.sandbox.reason.native-missing':
+      'KodaX Space 安装目录缺少原生沙箱文件。请从隔离区恢复该文件，或重新安装 KodaX Space 后重试。',
     'settings.sandbox.reason.native-blocked':
-      'KodaX 原生沙箱文件缺失或被拦截。请检查 Windows 安全中心的保护历史记录，然后重试。',
+      'KodaX 原生沙箱文件缺失或被拦截。请检查安全软件的保护历史，信任安装目录和 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 后重试。',
+    'settings.sandbox.reason.native-access-denied':
+      '准备 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 时被系统拒绝访问。请在安全软件中放行 kodax-windows-sandbox.exe 与 %LOCALAPPDATA%（或检查目录权限）后重试。',
+    'settings.sandbox.reason.native-cache-path':
+      'Windows 沙箱缓存目录 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 必须位于本地 NTFS 或 ReFS 分区，且缓存目录内部不能包含符号链接或目录联接。',
     'settings.sandbox.reason.acl-restart': '沙箱权限清理尚未确认。请重启 Windows 后再刷新。',
     'settings.sandbox.reason.step-failed':
       '批准权限提示后，有一个设置步骤失败了。请重试；如果再次失败，请在“设置 → 故障排查”中导出诊断信息提交给支持人员。',
+    'settings.sandbox.reason.launch-failed':
+      '设置已完成，但沙箱账户无法启动检查命令。重试通常无效，请在“设置 → 故障排查”中导出诊断信息提交给支持人员。',
     'settings.sandbox.reason.incomplete': '设置在完成前中止。请查看沙箱设置中的指引后重试。',
     'settings.integrationHealth.title': 'Runtime 集成健康状态',
     'settings.integrationHealth.description':
@@ -6941,13 +6982,14 @@ export const messages = {
     'settings.mcp.reload': '重载 MCP',
     'settings.mcp.reloaded': 'MCP 已重载：{count} 个服务',
     'settings.skills.title': '技能',
-    'settings.skills.description': '把技能文件夹或 .zip 安装到共享用户技能目录，或当前项目目录。',
+    'settings.skills.description': '技能放在用户技能目录（所有项目共用）或当前项目的技能目录中。',
     'settings.skills.userDir': '用户技能',
     'settings.skills.projectDir': '项目技能',
-    'settings.skills.installUserFolder': '用户文件夹',
-    'settings.skills.installUserZip': '用户 ZIP',
-    'settings.skills.installProjectFolder': '项目文件夹',
-    'settings.skills.installProjectZip': '项目 ZIP',
+    'settings.skills.openFolder': '打开文件夹',
+    'settings.skills.installFolder': '从文件夹安装…',
+    'settings.skills.installZip': '从 ZIP 安装…',
+    'settings.skills.copyHint':
+      '添加技能：把技能文件夹（包含 SKILL.md 的那一层）复制到上面的目录，或用“从文件夹/ZIP 安装”让 Space 校验后安装。无需重启，输入 / 就能看到。',
     'settings.skills.projectUnavailable': '请先打开项目，再安装项目技能。',
     'settings.skills.installed': '技能已安装：{name}',
   },

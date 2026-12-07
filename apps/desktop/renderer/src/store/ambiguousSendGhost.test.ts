@@ -157,3 +157,29 @@ test('guard: an ambiguous failure shows again once the Runtime starts its run', 
   useAppStore.getState().bindUserMessageRuntimeRun(sid, owner.id, 'run-op-f');
   assert.deepEqual(visibleUserTexts(sid, earlier), ['earlier question', 'follow-up']);
 });
+
+test('an ambiguous failure stays hidden once the session has an installed history page', () => {
+  const sid = 's_ambiguous_with_history';
+  useAppStore.getState().setSessions([sessionFor(sid)]);
+  // Opening a session installs its canonical page; later updates re-render from the live tail.
+  useAppStore.getState().prependSessionHistory(sid, [], 100, {
+    replaceLoadedWindow: true,
+    authoritativeNewest: true,
+    conversationStatus: 'resolved',
+    sourceRevision: 'revision',
+  });
+  reserve(sid, 'same text', 'op-g1', 1);
+  failAmbiguously(sid, 'op-g1', 1);
+  assert.deepEqual(visibleUserTexts(sid, earlier), ['earlier question']);
+
+  // The user removes the image and sends the same text again; only that send is admitted.
+  const second = reserve(sid, 'same text', 'op-g2', 2);
+  assert.equal(second?.kind, 'user');
+  const carried: SessionProductItem[] = [
+    ...earlier,
+    { id: 'second-user', type: 'user', inputId: 'op-g2', text: 'same text' },
+    { id: 'second-answer', type: 'assistant', text: 'answer', timestamp: 4 },
+  ];
+  acceptAndObserve(sid, second.id, 'op-g2', carried);
+  assert.deepEqual(visibleUserTexts(sid, carried), ['earlier question', 'same text']);
+});

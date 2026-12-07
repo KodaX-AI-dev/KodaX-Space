@@ -119,6 +119,21 @@ test('sandbox status is bounded and models setup outcome independently from read
     }).success,
     true,
   );
+  for (const reason of [
+    'native-missing',
+    'native-blocked',
+    'native-access-denied',
+    'native-cache-path',
+  ]) {
+    assert.equal(
+      sandboxSetupChannel.output.safeParse({
+        ...failed,
+        lastOperation: { ...failed.lastOperation, reason },
+      }).success,
+      true,
+      `accepts setup failure reason ${reason}`,
+    );
+  }
   assert.equal(
     sandboxStatusChannel.output.safeParse({
       ...readyStatus,

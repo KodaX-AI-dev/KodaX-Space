@@ -25,7 +25,7 @@ import {
   type ResolvedContextWindowReading,
 } from './contextWindowReading.js';
 import { getModelContextCap } from './modelContextCaps.js';
-import { resolveActiveModel } from './resolveActiveModel.js';
+import { useActiveModelRoute } from './activeModelRoute.js';
 
 const DEFAULT_COMPACTION_TRIGGER_PERCENT = 75;
 export const COMPACTION_CONFIG_CHANGED_EVENT = 'kodax:compaction-config-changed';
@@ -123,40 +123,13 @@ export function ContextWindowIndicator({
   const rawContextBudget = useAppStore((s) =>
     currentSessionId ? s.contextBudgetBySession[currentSessionId] : undefined,
   );
-  // 当前 active model — session 优先；无 session 时用 pendingModel / kodaxDefaults / provider 默认
-  const sessions = useAppStore((s) => s.sessions);
-  const providers = useAppStore((s) => s.providers);
-  const defaultProviderId = useAppStore((s) => s.defaultProviderId);
-  const kodaxDefaults = useAppStore((s) => s.kodaxDefaults);
-  const pendingProviderId = useAppStore((s) => s.pendingProviderId);
-  const pendingModel = useAppStore((s) => s.pendingModel);
   const [contextOpen, setContextOpen] = useState(false);
   const [sessionUsageOpen, setSessionUsageOpen] = useState(false);
 
   // Active provider / model 必须在 early-return 之前算好，让下面的 useResolvedContextWindow
-  // 永远以稳定顺序被 React 调用。即便 currentSessionId 为 null，hook 也调一次（输入 null →
+  // 永远以稳定顺序被 React 调用。即便没有 session，hook 也调一次（输入 null →
   // 返回 hardcodedFallback，没有副作用）。
-  const session = currentSessionId
-    ? sessions.find((s) => s.sessionId === currentSessionId)
-    : undefined;
-  const activeProviderId =
-    session?.provider ?? pendingProviderId ?? defaultProviderId ?? kodaxDefaults?.provider ?? null;
-  const activeProvider = activeProviderId
-    ? providers.find((p) => p.id === activeProviderId)
-    : undefined;
-  const preferredModel = resolveActiveModel({
-    activeProviderId,
-    activeProviderModels: activeProvider?.models,
-    activeProviderDefaultModel: activeProvider?.defaultModel,
-    pendingModel,
-    kodaxDefaultsProvider: kodaxDefaults?.provider,
-    kodaxDefaultsModel: kodaxDefaults?.model,
-  });
-  const activeModel = session
-    ? (session.model ?? activeProvider?.defaultModel ?? null)
-    : preferredModel !== '—'
-      ? preferredModel
-      : null;
+  const { providerId: activeProviderId, model: activeModel } = useActiveModelRoute();
   const contextBudget =
     rawContextBudget &&
     (!rawContextBudget.provider || rawContextBudget.provider === activeProviderId) &&

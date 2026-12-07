@@ -99,6 +99,10 @@ export function isWindowsAclRecoveryText(value: string): boolean {
 }
 
 const SETUP_INTERRUPTED_DIAGNOSTIC = '[windows_setup_interrupted]';
+// The SDK prefixes the post-setup proof that the sandbox account can start a process.
+const LAUNCH_PROBE_FAILED = 'sandbox launch probe failed';
+// ERROR_DIRECTORY: the sandbox account cannot open the working directory it was given.
+const LAUNCH_DIRECTORY_DENIED = '0x8007010b';
 
 function safeDiagnostic(value: string): string {
   const normalized = compactText(value).toLowerCase();
@@ -107,6 +111,11 @@ function safeDiagnostic(value: string): string {
   }
   if (isWindowsAclRecoveryText(normalized)) {
     return 'Windows sandbox ACL cleanup is unconfirmed.';
+  }
+  if (normalized.includes(LAUNCH_PROBE_FAILED)) {
+    return normalized.includes(LAUNCH_DIRECTORY_DENIED)
+      ? 'The sandbox account cannot open the working directory of the launch check.'
+      : 'The sandbox account could not start a test command.';
   }
   if (
     normalized.includes('account') ||
@@ -128,6 +137,18 @@ function safeDiagnostic(value: string): string {
     normalized.includes('node interpreter')
   ) {
     return 'The sandbox JavaScript interpreter is unavailable.';
+  }
+  if (normalized.includes('[native_artifact_missing]')) {
+    return 'A shipped KodaX native sandbox file is missing from the installation folder.';
+  }
+  if (normalized.includes('[native_artifact_removed_after_provision]')) {
+    return 'A KodaX native sandbox file was removed right after it was prepared.';
+  }
+  if (normalized.includes('[native_artifact_provision_access_denied]')) {
+    return 'Access was denied while preparing the KodaX native sandbox cache.';
+  }
+  if (normalized.includes('[native_artifact_cache_path_unsupported]')) {
+    return 'The local cache path for the KodaX native sandbox is unsupported.';
   }
   if (
     normalized.includes('enoent') ||
@@ -259,9 +280,29 @@ const SETUP_FAILURES: Readonly<
     'native-blocked',
     'A KodaX native sandbox file is missing or was blocked. Check Windows Security protection history, then try again.',
   ],
+  native_artifact_missing: [
+    'native-missing',
+    'A shipped KodaX native sandbox file is missing from the installation folder. Restore it from quarantine or reinstall KodaX Space, then try again.',
+  ],
+  native_artifact_removed_after_provision: [
+    'native-blocked',
+    'A KodaX native sandbox file was removed right after it was written. Trust the KodaX Space install folder and %LOCALAPPDATA%\\KodaXNativeArtifactsV3 (or restore the file from quarantine), then try again.',
+  ],
+  native_artifact_provision_access_denied: [
+    'native-access-denied',
+    'Access was denied while creating the protected KodaX native sandbox cache under %LOCALAPPDATA%\\KodaXNativeArtifactsV3. Allow kodax-windows-sandbox.exe and %LOCALAPPDATA% in security software or check folder permissions, then try again.',
+  ],
+  native_artifact_cache_path_unsupported: [
+    'native-cache-path',
+    'The Windows sandbox cache under %LOCALAPPDATA%\\KodaXNativeArtifactsV3 requires a local NTFS/ReFS drive with no links inside the cache folder.',
+  ],
   elevated_step_failed: [
     'step-failed',
     'A setup step failed after the UAC prompt was approved. The diagnostics log has its output.',
+  ],
+  launch_probe_failed: [
+    'launch-failed',
+    'Setup finished, but the sandbox account could not start a test command. Trying again usually does not help; the diagnostics log has the cause.',
   ],
 };
 
@@ -282,8 +323,10 @@ function setupFailure(activation: {
         'Windows sandbox ACL cleanup is unconfirmed. Restart Windows, then refresh sandbox readiness.',
     };
   }
+  const bracketCode = /^\[([a-z0-9_]+)\]/i.exec(error.trim())?.[1]?.toLowerCase();
   const [reason, message] =
     (activation.code === undefined ? undefined : SETUP_FAILURES[activation.code]) ??
+    (bracketCode === undefined ? undefined : SETUP_FAILURES[bracketCode]) ??
     (/native artifact|quarantin/i.test(error)
       ? SETUP_FAILURES.native_artifact_unavailable
       : undefined) ??

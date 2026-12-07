@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { deflateRawSync } from 'node:zlib';
 import { getKodaxDir, _resetDataPathsCacheForTesting } from '../kodax/data-paths.js';
-import { installSkillFromPath } from '../skill/install.js';
+import { ensureSkillTargetDir, installSkillFromPath } from '../skill/install.js';
 
 let tmpSourceRoot: string;
 let tmpProjectRoot: string;
@@ -128,6 +128,18 @@ function writeZip(zipPath: string, entries: readonly ZipEntryInput[]): void {
 
   fs.writeFileSync(zipPath, Buffer.concat([...localParts, ...centralParts, end]));
 }
+
+test('ensureSkillTargetDir creates the user and project skills directories', async () => {
+  const userDir = await ensureSkillTargetDir('user');
+  const projectDir = await ensureSkillTargetDir('project', tmpProjectRoot);
+
+  assert.equal(userDir, path.join(getKodaxDir(), 'skills'));
+  assert.equal(projectDir, path.join(tmpProjectRoot, '.kodax', 'skills'));
+  assert.equal(fs.statSync(userDir).isDirectory(), true);
+  assert.equal(fs.statSync(projectDir).isDirectory(), true);
+  // Idempotent: opening an existing directory must not fail.
+  assert.equal(await ensureSkillTargetDir('user'), userDir);
+});
 
 test('installs a selected skill folder into the user skills directory', async () => {
   const source = writeSkill(tmpSourceRoot, 'demo-skill');

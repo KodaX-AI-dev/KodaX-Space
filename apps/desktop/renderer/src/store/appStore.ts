@@ -4824,6 +4824,11 @@ function ambiguousSendFailurePatch(
         ? { ...message, sendFailedAmbiguously: true as const }
         : message,
     );
+  if (isUser) {
+    // Once a history page is installed every update re-renders users from the live tail, so the
+    // mark must live there too or the next update shows the owner again.
+    rememberHistoryLiveUsers(sessionId, [{ ...provisional, sendFailedAmbiguously: true }]);
+  }
   return isUser
     ? {
         ...pendingPatch,
