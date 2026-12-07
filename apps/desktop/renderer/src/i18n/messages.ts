@@ -1134,6 +1134,12 @@ export const messages = {
     'runtime.startup.failureDetails': 'Failure details',
     'runtime.startup.nativeArtifactBlocked':
       'A local KodaX security component could not be prepared. Security software may have blocked or quarantined kodax-windows-sandbox.exe. Trust the KodaX Space install folder and %LOCALAPPDATA%\\KodaXNativeArtifactsV3 (or restore the file from quarantine), then retry startup.',
+    'runtime.startup.nativeArtifactMissing':
+      'kodax-windows-sandbox.exe is missing from the KodaX Space install folder. Security software may have removed or quarantined it. Trust the install folder and restore the file (or reinstall KodaX Space), then retry startup.',
+    'runtime.startup.nativeArtifactAccessDenied':
+      'Windows denied access while preparing %LOCALAPPDATA%\\KodaXNativeArtifactsV3. Security software or a folder policy may block kodax-windows-sandbox.exe from writing there. Allow kodax-windows-sandbox.exe and %LOCALAPPDATA% (or repair folder permissions), then retry startup.',
+    'runtime.startup.nativeArtifactCachePathUnsupported':
+      'The local native cache under %LOCALAPPDATA%\\KodaXNativeArtifactsV3 requires a local NTFS or ReFS drive with no symbolic links or junctions inside the cache folder.',
     'shell.runtime': 'Runtime',
     'shell.closeDiagnostics': 'Close diagnostics',
     'shell.license': 'license',
@@ -1674,8 +1680,14 @@ export const messages = {
       'Another sandbox setup (for example from the kodax CLI) was still running after 45 minutes. Wait for it to finish, then refresh.',
     'settings.sandbox.reason.account-busy':
       'Setup could not confirm that the sandbox account is idle. Close sandboxed shells, or restart Windows, then try again.',
+    'settings.sandbox.reason.native-missing':
+      'A shipped KodaX native sandbox file is missing from the KodaX Space install folder. Restore it from quarantine or reinstall KodaX Space, then try again.',
     'settings.sandbox.reason.native-blocked':
-      'A KodaX native sandbox file is missing or was blocked. Check Windows Security protection history, then try again.',
+      'A KodaX native sandbox file is missing or was blocked. Check Windows Security protection history, trust the install folder and %LOCALAPPDATA%\\KodaXNativeArtifactsV3, then try again.',
+    'settings.sandbox.reason.native-access-denied':
+      'Windows denied access while preparing %LOCALAPPDATA%\\KodaXNativeArtifactsV3. Allow kodax-windows-sandbox.exe and %LOCALAPPDATA% in security software or repair folder permissions, then try again.',
+    'settings.sandbox.reason.native-cache-path':
+      'The Windows sandbox cache under %LOCALAPPDATA%\\KodaXNativeArtifactsV3 requires a local NTFS or ReFS drive with no links inside the cache folder.',
     'settings.sandbox.reason.acl-restart':
       'Windows sandbox permission cleanup is unconfirmed. Restart Windows, then refresh.',
     'settings.sandbox.reason.step-failed':
@@ -4592,6 +4604,12 @@ export const messages = {
     'runtime.startup.failureDetails': '失败详情',
     'runtime.startup.nativeArtifactBlocked':
       '本地安全组件准备失败，kodax-windows-sandbox.exe 可能被安全软件拦截或隔离。请在安全软件中信任 KodaX Space 安装目录和 %LOCALAPPDATA%\\KodaXNativeArtifactsV3（或从隔离区恢复该文件），然后点击“重试启动”。',
+    'runtime.startup.nativeArtifactMissing':
+      'KodaX Space 安装目录缺少 kodax-windows-sandbox.exe，可能被安全软件删除或隔离。请在安全软件中信任 KodaX Space 安装目录并恢复该文件（或重新安装 KodaX Space），然后点击“重试启动”。',
+    'runtime.startup.nativeArtifactAccessDenied':
+      '准备 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 时被系统拒绝访问。安全软件或文件夹保护可能阻止了 kodax-windows-sandbox.exe 写入该目录。请放行 kodax-windows-sandbox.exe 与 %LOCALAPPDATA%（或检查目录权限），然后点击“重试启动”。',
+    'runtime.startup.nativeArtifactCachePathUnsupported':
+      '本地原生缓存目录 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 必须位于本地 NTFS 或 ReFS 分区，且缓存目录内部不能包含符号链接或目录联接。',
     'shell.runtime': '运行时',
     'shell.closeDiagnostics': '关闭诊断',
     'shell.license': '许可',
@@ -6714,8 +6732,14 @@ export const messages = {
       '另一个沙箱设置（例如来自 kodax 命令行）45 分钟后仍在进行。请等它完成后再刷新。',
     'settings.sandbox.reason.account-busy':
       '无法确认沙箱账户处于空闲状态。请关闭在沙箱中运行的命令窗口，或重启 Windows 后重试。',
+    'settings.sandbox.reason.native-missing':
+      'KodaX Space 安装目录缺少原生沙箱文件。请从隔离区恢复该文件，或重新安装 KodaX Space 后重试。',
     'settings.sandbox.reason.native-blocked':
-      'KodaX 原生沙箱文件缺失或被拦截。请检查 Windows 安全中心的保护历史记录，然后重试。',
+      'KodaX 原生沙箱文件缺失或被拦截。请检查安全软件的保护历史，信任安装目录和 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 后重试。',
+    'settings.sandbox.reason.native-access-denied':
+      '准备 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 时被系统拒绝访问。请在安全软件中放行 kodax-windows-sandbox.exe 与 %LOCALAPPDATA%（或检查目录权限）后重试。',
+    'settings.sandbox.reason.native-cache-path':
+      'Windows 沙箱缓存目录 %LOCALAPPDATA%\\KodaXNativeArtifactsV3 必须位于本地 NTFS 或 ReFS 分区，且缓存目录内部不能包含符号链接或目录联接。',
     'settings.sandbox.reason.acl-restart': '沙箱权限清理尚未确认。请重启 Windows 后再刷新。',
     'settings.sandbox.reason.step-failed':
       '批准权限提示后，有一个设置步骤失败了。请重试；如果再次失败，请在“设置 → 故障排查”中导出诊断信息提交给支持人员。',

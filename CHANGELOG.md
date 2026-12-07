@@ -14,8 +14,13 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+### Changed
+
+- Space uses KodaX `0.7.97-rc.11` (SDK Issues 476–479, ADR-104). On Windows, normal Host startup (Job supervision, SID probe, process helper, text binding and elevated setup helper) now runs the shipped, hash-checked `kodax-windows-sandbox.exe` directly from the install folder instead of copying a host-only image into `%LOCALAPPDATA%\KodaXNativeArtifactsV3`, eliminating the unsigned self-copy path for users without sandbox enabled. Only sandbox activation still writes a protected copy under `%LOCALAPPDATA%\KodaXNativeArtifactsV3`, and `kodax-windows-sandbox.exe` now carries PE version metadata and an `asInvoker` manifest.
+
 ### Fixed
 
+- Windows native artifact and sandbox cache failures (`native_artifact_missing`, `native_artifact_removed_after_provision`, `native_artifact_provision_access_denied`, `native_artifact_cache_path_unsupported`) are treated as non-retryable on startup, keep the real helper error visible after path redaction (including install paths with spaces such as `KodaX Space`), and map to distinct localized recovery messages in both the startup banner and the Windows sandbox setup flow.
 - A fresh profile no longer mistakes its own first start for an upgrade from an older version. On a slow machine the project list could be written just before Space decided whether to look for credentials stored by an older version, and the app then read the OS keyring for the rest of that launch. The decision is now made before the workspace window opens.
 
 ## [0.1.47-rc.10] - 2026-12-04

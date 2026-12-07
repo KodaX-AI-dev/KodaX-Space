@@ -140,6 +140,9 @@ test('setup failures are explained in the user language, not the raw English mes
     assert.ok(messages[locale]['settings.sandbox.running.phase.waiting-for-other-setup']);
     assert.ok(messages[locale]['settings.sandbox.running.phase.elevated']);
     assert.ok(messages[locale]['settings.sandbox.reason.step-failed']);
+    assert.ok(messages[locale]['settings.sandbox.reason.native-missing']);
+    assert.ok(messages[locale]['settings.sandbox.reason.native-access-denied']);
+    assert.ok(messages[locale]['settings.sandbox.reason.native-cache-path']);
   }
   assert.equal(
     sandboxSetupFailureText(

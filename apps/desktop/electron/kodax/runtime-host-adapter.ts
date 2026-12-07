@@ -1679,10 +1679,42 @@ function assertSpaceDaemonRequiredCapabilities(runtime: KodaXDaemonRuntime): voi
   }
 }
 
+const NON_RETRYABLE_NATIVE_ARTIFACT_CODES: ReadonlySet<string> = new Set([
+  'native_artifact_missing',
+  'native_artifact_removed_after_provision',
+  'native_artifact_provision_access_denied',
+  'native_artifact_cache_path_unsupported',
+]);
+
+function isNonRetryableNativeArtifactFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { readonly code?: unknown; readonly reason?: unknown };
+  if (
+    typeof candidate.code === 'string' &&
+    NON_RETRYABLE_NATIVE_ARTIFACT_CODES.has(candidate.code)
+  ) {
+    return true;
+  }
+  if (
+    typeof candidate.reason === 'string' &&
+    NON_RETRYABLE_NATIVE_ARTIFACT_CODES.has(candidate.reason)
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : '';
+  for (const code of NON_RETRYABLE_NATIVE_ARTIFACT_CODES) {
+    if (message.includes(`[${code}]`)) return true;
+  }
+  return false;
+}
+
 function sanitizeDiagnosticError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message
-    .replace(/([A-Za-z]:[\\/][^\s]+|\\\\[^\s]+|\/[A-Za-z][^\s]+)/g, '<path>')
+    .replace(
+      /([A-Za-z]:[\\/][^\s:;'"<>|()[\],]*(?: [^\s\\/:;'"<>|()[\],]+[\\/][^\s:;'"<>|()[\],]*)*|\\\\[^\s]+|\/[A-Za-z][^\s]+)/g,
+      '<path>',
+    )
     .slice(0, MAX_DIAGNOSTIC_ERROR);
 }
 
@@ -1724,6 +1756,7 @@ function isTransientDaemonHealthFailure(error: unknown): boolean {
 
 function isRetryableDaemonStartupFailure(error: unknown): boolean {
   if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  if (isNonRetryableNativeArtifactFailure(error)) return false;
   return (
     (error.code === 'session_storage_owned' ||
       error.code === 'daemon_capability_upgrade_required' ||

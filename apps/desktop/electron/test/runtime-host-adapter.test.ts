@@ -6041,6 +6041,63 @@ test('after the fast retries are exhausted Space keeps retrying slowly and recov
   }
 });
 
+for (const reason of [
+  'native_artifact_missing',
+  'native_artifact_removed_after_provision',
+  'native_artifact_provision_access_denied',
+  'native_artifact_cache_path_unsupported',
+] as const) {
+  test(`native artifact startup failure ${reason} is non-retryable and keeps the full reason`, async () => {
+    const fake = createFakeRuntime();
+    const controller = createPendingSdkRuntimeProjection();
+    let calls = 0;
+    let repaired = false;
+    const adapter = new RuntimeHostAdapter({
+      mode: 'runtime',
+      profileRoot: path.resolve('C:\\isolated-profile'),
+      projectionController: controller,
+      identityStore: testIdentityStore,
+      runtimeEventParser: testRuntimeEventParser,
+      runtimeFactory: async () => {
+        calls += 1;
+        if (!repaired) {
+          throw Object.assign(
+            new Error(
+              `Runtime daemon launch failed: [${reason}] D:\\KodaX\\KodaX Space\\resources\\app.asar.unpacked\\node_modules\\@kodax-ai\\kodax\\dist\\native\\win32-x64\\kodax-windows-sandbox.exe: kodax-windows-sandbox protocol 10 failed: Access is denied (os error 5)`,
+            ),
+            {
+              code: 'daemon_startup_failed',
+              reason,
+              // Even if an upstream error mistakenly marks it retryable, Space must not spend retries on it.
+              retryable: true,
+            },
+          );
+        }
+        return fake.runtime;
+      },
+    });
+    const tuning = adapter as unknown as { reconnectAttempt: number; slowRetryBaseMs: number };
+    tuning.reconnectAttempt = -10;
+    tuning.slowRetryBaseMs = 20;
+    try {
+      await assert.rejects(adapter.initialize(), new RegExp(`\\[${reason}\\]`));
+      await new Promise((resolve) => setTimeout(resolve, 120));
+      assert.equal(calls, 1, `${reason} must not trigger automatic startup retries`);
+      const connection = controller.profileSnapshot().connection;
+      assert.equal(connection.state, 'incompatible');
+      assert.match(connection.reason ?? '', new RegExp(`\\[${reason}\\]`));
+      assert.match(connection.reason ?? '', /Access is denied \(os error 5\)/);
+      assert.doesNotMatch(connection.reason ?? '', /KodaX Space\\resources/);
+      repaired = true;
+      adapter.requestStartupRetry();
+      await waitForTest(() => adapter.hasReadyRuntime(), 2_000);
+      assert.equal(calls, 2);
+    } finally {
+      await adapter.close();
+    }
+  });
+}
+
 test('Space leaves daemon capability replacement to the SDK and fails closed on rejection', async () => {
   let factoryCalls = 0;
   let safeStopCalls = 0;
