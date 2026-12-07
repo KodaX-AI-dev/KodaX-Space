@@ -12,7 +12,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
-## [Unreleased]
+## [0.1.47-rc.11] - 2026-12-07
 
 ### Changed
 
@@ -22,6 +22,17 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 - Windows native artifact and sandbox cache failures (`native_artifact_missing`, `native_artifact_removed_after_provision`, `native_artifact_provision_access_denied`, `native_artifact_cache_path_unsupported`) are treated as non-retryable on startup, keep the real helper error visible after path redaction (including install paths with spaces such as `KodaX Space`), and map to distinct localized recovery messages in both the startup banner and the Windows sandbox setup flow.
 - A fresh profile no longer mistakes its own first start for an upgrade from an older version. On a slow machine the project list could be written just before Space decided whether to look for credentials stored by an older version, and the app then read the OS keyring for the rest of that launch. The decision is now made before the workspace window opens.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate: the Windows Host runs its native helper in place from the install folder, a native helper failure names one of four non-retryable codes, and Space shows a hint for each of them. The in-app `space_manual` troubleshooting topic and the user manual describe where the helper runs and what to do for each code, and both tell a Windows user to exit every running KodaX before an update, because a running Host keeps the helper open in the install folder; the SDK's own `kodax_manual` is never overwritten. The version design gets a section for SDK rc.11.
+- This is a release-candidate prerelease on the rc.11 SDK; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines, Issue 264 on the customer's AppImage machine, and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. The Win10 startup failure reported on rc.10 (the Issue 257 follow-up) is not yet confirmed fixed on the reporting machines. Locally, with a fresh profile, the Host starts and a text-tool write lands without creating anything under `%LOCALAPPDATA%\KodaXNativeArtifactsV3`; where that folder cannot be created at all, the Host still starts, but the first text-tool write fails with `[native_artifact_provision_access_denied]` inside the Run. Space's tests cover how Space handles the four codes, against simulated startup and setup failures; the in-place run itself is the SDK's. Qualification is tracked in the [rc.11 readiness record](docs/releases/v0.1.47-rc.11-release-readiness.md).
+
+### Known issues
+
+- On Windows, where `%LOCALAPPDATA%\KodaXNativeArtifactsV3` cannot be created, the Coder service now starts, but text-tool writes fail with `[native_artifact_provision_access_denied]` until security software allows that folder or its permissions are repaired (Issue 257 follow-up). The Win10 machines that reported the rc.10 startup failure have not yet confirmed this build.
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
 
 ## [0.1.47-rc.10] - 2026-12-04
 
