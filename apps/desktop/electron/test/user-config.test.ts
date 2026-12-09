@@ -1010,3 +1010,30 @@ test('custom provider round-trips OpenAI Responses API, baseProvider, and video 
   assert.equal('videoInput' in (updated ?? {}), false);
   assert.equal('maxVideoBytes' in (updated ?? {}), false);
 });
+
+test('custom provider without apiKeyEnv (FEATURE_329) loads and registers without injecting empty apiKeyEnv', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  mockUserConfig(
+    {
+      customProviders: [
+        {
+          name: 'keyless-cli-gw',
+          protocol: 'openai',
+          baseUrl: 'https://cli-gw.example.com/v1',
+          model: 'gpt-6.2-sol',
+        },
+      ],
+    },
+    { registerCalls: calls },
+  );
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0]?.id, 'keyless-cli-gw');
+  assert.equal(loaded[0]?.apiKeyEnv, '');
+
+  await registerKodaxCustomProviders();
+  const registered = calls[0]?.customProviders?.[0] as Record<string, unknown> | undefined;
+  assert.equal(registered?.name, 'keyless-cli-gw');
+  assert.equal('apiKeyEnv' in (registered ?? {}), false);
+});

@@ -73,6 +73,11 @@ test('notices draw the v1 glyph by kind, including compaction', () => {
     toProductItem(settled({ id: 'r', type: 'info', notice: { kind: 'retry' } })).icon,
     '⏳',
   );
+  const outputNotice = toProductItem(
+    settled({ id: 'o', type: 'info', notice: { kind: 'output', code: 'output_limit' } }),
+  );
+  assert.equal(outputNotice.icon, '⚠');
+  assert.equal(outputNotice.noticeCode, 'output_limit');
   assert.equal(
     'icon' in toProductItem(settled({ id: 'x', type: 'info', notice: { kind: 'other' } })),
     false,

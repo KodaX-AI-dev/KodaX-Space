@@ -522,3 +522,52 @@ test('children become live rows: a tool child shows the tool, others their text'
     { id: 'b', label: 'Critic', startedAt: 6, thinking: 'x'.repeat(400) },
   ]);
 });
+
+test('paused and handoff waits do not falsely trigger contextRecovery (FEATURE_326)', () => {
+  for (const kind of ['paused', 'handoff'] as const) {
+    const live = projectLiveView(
+      facts({
+        view: view({
+          runs: [
+            {
+              id: 'r_wait',
+              phase: 'recovering',
+              provider: 'p',
+              waiting: { kind, since: 10, reason: 'Human takeover' },
+            },
+          ],
+        }),
+      }),
+    );
+    assert.equal(live.activeRun?.phase, 'recovering');
+    assert.equal(live.activeRun?.contextRecovery, undefined);
+  }
+});
+
+test('RunBudget terminal codes token_limit and iteration_limit_wrapped_up project cleanly (FEATURE_337)', () => {
+  for (const [status, code] of [
+    ['interrupted', 'token_limit'],
+    ['completed', 'iteration_limit_wrapped_up'],
+  ] as const) {
+    const live = projectLiveView(
+      facts({
+        view: view({
+          session: { id: 's', title: 'T', lastRun: { id: 'r_b', status, endedAt: 2_000 } },
+        } as Partial<HostView>),
+        runs: new Map([
+          [
+            'r_b',
+            run({
+              id: 'r_b',
+              phase: status,
+              endedAt: 2_000,
+              outcome: { status, effects: 'known', code },
+            }),
+          ],
+        ]),
+      }),
+    );
+    assert.equal(live.lastTerminalRun?.terminal?.code, code);
+    assert.equal(live.lastTerminalRun?.terminal?.kind, status);
+  }
+});

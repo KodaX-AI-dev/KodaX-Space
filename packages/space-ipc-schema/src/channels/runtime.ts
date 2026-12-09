@@ -320,6 +320,8 @@ const runtimeTerminalFactSchema = z.object({
     'cancelled',
     'interrupted',
     'time_limit',
+    'token_limit',
+    'iteration_limit_wrapped_up',
     'runtime_restarted',
     'daemon_crashed',
     'credential_unavailable',

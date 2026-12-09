@@ -53,9 +53,22 @@ const READ_OPERATIONS = new Set([
   'search',
   'view',
   'web_search',
+  'tool_search',
+  'mcp_search',
+  'mcp_describe',
+  'artifact_open',
+  'artifact_capture',
 ]);
 const WRITE_OPERATIONS = new Set(['write', 'edit', 'patch', 'multi_edit', 'apply_diff']);
-const EXECUTE_OPERATIONS = new Set(['bash', 'shell', 'exec', 'skill_dynamic_context']);
+const EXECUTE_OPERATIONS = new Set([
+  'bash',
+  'shell',
+  'exec',
+  'script_exec',
+  'background_shells',
+  'schedule',
+  'skill_dynamic_context',
+]);
 const NETWORK_OPERATIONS = new Set(['fetch', 'http', 'curl', 'network', 'web_fetch']);
 
 function record(value: unknown): Readonly<Record<string, unknown>> | undefined {

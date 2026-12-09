@@ -36,7 +36,11 @@ const TOOL_STATUSES: ReadonlySet<string> = new Set<ProductTool['status']>([
   'awaiting_approval',
 ]);
 /** v2 names a notice by kind; Space still draws the glyph the v1 view carried. */
-const NOTICE_ICONS: Readonly<Record<string, string>> = { retry: '⏳', compaction: '✨' };
+const NOTICE_ICONS: Readonly<Record<string, string>> = {
+  retry: '⏳',
+  compaction: '✨',
+  output: '⚠',
+};
 
 /** Drops keys whose value is undefined, so the strict IPC schema sees absent fields. */
 function defined<T extends Record<string, unknown>>(value: T): T {

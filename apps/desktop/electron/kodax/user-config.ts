@@ -555,21 +555,25 @@ function normalizeKodaxConfigCustomProvider(
   const name = raw.name;
   const protocol = raw.protocol;
   const baseUrl = raw.baseUrl;
-  const apiKeyEnv = raw.apiKeyEnv;
+  const rawApiKeyEnv = raw.apiKeyEnv;
   const model = raw.model;
   if (
     !isNonEmptyString(name) ||
     !isSafeProviderId(name) ||
     !isSupportedCustomProtocol(protocol) ||
     !isNonEmptyString(baseUrl) ||
-    !isNonEmptyString(apiKeyEnv) ||
     !isNonEmptyString(model)
   ) {
     return null;
   }
 
-  const envErr = validateApiKeyEnv(apiKeyEnv);
-  if (envErr) return null;
+  // KodaX FEATURE_329 makes apiKeyEnv optional when keys come from auth.json or a credential lease.
+  let apiKeyEnv = '';
+  if (rawApiKeyEnv !== undefined) {
+    if (!isNonEmptyString(rawApiKeyEnv)) return null;
+    if (validateApiKeyEnv(rawApiKeyEnv)) return null;
+    apiKeyEnv = rawApiKeyEnv;
+  }
 
   const urlCheck = validateBaseUrl(baseUrl, { skipValidation: true });
   if (!urlCheck.ok || !urlCheck.normalizedUrl) return null;
@@ -684,7 +688,7 @@ function spaceCustomProviderToSdk(provider: SpaceCustomProviderForSdk): SdkCusto
     name: provider.id,
     protocol: provider.protocol,
     baseUrl: provider.baseUrl,
-    apiKeyEnv: provider.apiKeyEnv,
+    ...(provider.apiKeyEnv.length > 0 ? { apiKeyEnv: provider.apiKeyEnv } : {}),
     model: provider.defaultModel,
   };
   if (provider.imagePixelCap !== undefined) {
@@ -734,8 +738,7 @@ function spaceCustomProviderToSdk(provider: SpaceCustomProviderForSdk): SdkCusto
 export function normalizeSpaceCustomProviderForSdk(
   provider: SpaceCustomProviderForSdk,
 ): SdkCustomProviderConfig | null {
-  const envErr = validateApiKeyEnv(provider.apiKeyEnv);
-  if (envErr) return null;
+  if (provider.apiKeyEnv.length > 0 && validateApiKeyEnv(provider.apiKeyEnv)) return null;
   if (
     provider.contextWindow !== undefined &&
     normalizeCustomProviderContextWindow(provider.contextWindow) === undefined

@@ -96,13 +96,14 @@ function activeRun(facts: LiveFacts): RunProjection | undefined {
     originOperationId: run?.inputId,
     phase: RUN_PHASES.has(viewRun.phase) ? (viewRun.phase as RunProjection['phase']) : 'running',
     startedAt: run?.startedAt,
-    contextRecovery: waiting
-      ? defined({
-          waitingSince: waiting.since ?? 0,
-          requiredTokens: waiting.requiredTokens,
-          availableTokens: waiting.availableTokens,
-        })
-      : undefined,
+    contextRecovery:
+      waiting?.kind === 'context'
+        ? defined({
+            waitingSince: waiting.since ?? 0,
+            requiredTokens: waiting.requiredTokens,
+            availableTokens: waiting.availableTokens,
+          })
+        : undefined,
     stop: run?.stop && {
       requestedAt: run.stop.requestedAt ?? 0,
       state: run.stop.confirmed ? ('confirmed' as const) : ('unknown' as const),

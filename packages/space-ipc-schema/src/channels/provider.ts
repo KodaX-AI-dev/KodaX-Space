@@ -103,7 +103,8 @@ const credentialStateSchema = z.object({
 const providerInfoSchema = z.object({
   id: z.string().min(1).max(64),
   displayName: z.string().min(1).max(128),
-  apiKeyEnv: z.string().min(1).max(128),
+  // Empty string when a KodaX CLI custom provider omits apiKeyEnv (FEATURE_329; key stored via auth.json/lease).
+  apiKeyEnv: z.string().max(128),
   protocol: z.enum([
     'anthropic',
     'openai',

@@ -4773,7 +4773,13 @@ export class RuntimeHostAdapter {
     const { run } = await client.call('run.get', { runId });
     if (run.sessionId !== sessionId)
       throw new Error('The Host answered with a Run of a different Session.');
-    if (run.phase !== 'recovering' || run.stop !== undefined || run.outcome !== undefined) return;
+    if (
+      run.phase !== 'recovering' ||
+      run.stop !== undefined ||
+      run.outcome !== undefined ||
+      (run.waiting !== undefined && run.waiting.kind !== 'context')
+    )
+      return;
     await client.call('run.recover', {
       requestId: randomUUID(),
       runId,

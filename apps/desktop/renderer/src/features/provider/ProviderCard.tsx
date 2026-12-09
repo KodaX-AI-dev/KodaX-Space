@@ -299,7 +299,7 @@ export function ProviderCard({
         </p>
       )}
       <dl className="mt-4 grid gap-2 rounded-lg border border-border-default bg-surface px-3 py-3 text-xs">
-        <MetaRow label={t('provider.meta.env')} value={provider.apiKeyEnv} />
+        {provider.apiKeyEnv && <MetaRow label={t('provider.meta.env')} value={provider.apiKeyEnv} />}
         <MetaRow
           label={t('provider.meta.key')}
           value={
@@ -438,8 +438,10 @@ export function ProviderCard({
                     setReveal(false);
                   }
                 }}
-                placeholder={t('provider.pasteKey', { env: provider.apiKeyEnv })}
-                aria-label={`${provider.apiKeyEnv} ${t('provider.apiKey')}`}
+                placeholder={t('provider.pasteKey', {
+                  env: provider.apiKeyEnv || provider.displayName,
+                })}
+                aria-label={`${provider.apiKeyEnv || provider.displayName} ${t('provider.apiKey')}`}
                 className="h-9 w-full rounded-lg border border-border-default bg-surface px-9 text-xs font-mono text-fg-primary outline-none focus:border-info disabled:cursor-not-allowed disabled:opacity-60"
                 autoComplete="off"
                 disabled={busy}

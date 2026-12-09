@@ -161,7 +161,7 @@ export async function testProvider(
           ? { baseProvider: provider.baseProvider as KodaXCustomProviderConfig['baseProvider'] }
           : {}),
         baseUrl: urlCheck.normalizedUrl,
-        apiKeyEnv: provider.apiKeyEnv,
+        ...(provider.apiKeyEnv.length > 0 ? { apiKeyEnv: provider.apiKeyEnv } : {}),
         model: provider.defaultModel,
         models: provider.models ? [...provider.models] : undefined,
         ...(provider.videoInput === true ? { videoInput: true } : {}),
