@@ -414,7 +414,7 @@ alpha.10 接入后的普通提问默认无限等待，不自动提交默认答�
 
 扩展（`tool:before`）可以要求确认：审批卡逐条显示“扩展 X 要求确认：原因”，只能允许一次或拒绝；即使 Space 同时判定该操作危险，也不会覆盖扩展给出的原因。
 
-写入 KodaX 自身状态（凭据、`config.json`、执行策略、项目 `.kodax/`；接受编辑与 Auto 下还包括 `extensions/`、`integrations/`，完全访问下这两个目录直接写入），以及完全访问下删除重要文件夹（递归删除文件系统或盘符根、盘符或主目录下的一级文件夹、主目录、项目根或其上级；或用 `rm *`、`rm -rf ./*` 这类通配清空其中之一，带不带 `-r` 都算），由 Runtime 逐次请求确认（KodaX 0.7.97-rc.10 起；rc.7 曾对 `mkfs`、`dd` 写设备、fork 炸弹和项目外的任何递归删除询问，现在不再询问）：审批卡显示 Runtime 给出的原因，只能允许这一次或拒绝，已保存的“始终允许”授权不适用。Memory 和运行中的 Host 状态在任何模式下都拒绝文本工具写入。`rm -rf node_modules dist` 这类日常清理不受影响。
+写入 KodaX 自身状态（凭据、`config.json`、执行策略、项目 `.kodax/`；接受编辑与 Auto 下还包括 `extensions/`、`integrations/`，完全访问下这两个目录直接写入），以及完全访问下删除重要文件夹（递归删除文件系统或盘符根、盘符或主目录下的一级文件夹、主目录、项目根或其上级；或用 `rm *`、`rm -rf ./*` 这类通配清空其中之一，带不带 `-r` 都算），由 Runtime 逐次请求确认（KodaX 0.7.97-rc.10 起；rc.7 曾对 `mkfs`、`dd` 写设备、fork 炸弹和项目外的任何递归删除询问，现在不再询问）：审批卡显示 Runtime 给出的原因，只能允许这一次或拒绝，已保存的“始终允许”授权不适用。状态目录名只匹配 KodaX 数据目录的顶层：嵌套在用户项目里的同名子目录不受保护，`config.json` 与 `auth.json` 在任意深度都受保护。Memory 和运行中的 Host 状态在任何模式下都拒绝文本工具写入。`rm -rf node_modules dist` 这类日常清理不受影响。开启命令沙箱时，沙箱中的命令也不能读取 `auth.json`、`mcp-tokens/` 与 `mcp-clients/`（KodaX 0.7.97 起）。
 
 PowerShell 的 `-Path` 支持 `[...]` 通配符。最新版 KodaX 会把这类方括号路径视为不完整并升级确认，防止 `[.]kodax/config.json` 解析到受保护路径后绕过 Auto 审查；如果目标确实是名称中带方括号的普通文件，请使用 `-LiteralPath` 或 `-PSPath`，例如 `build/file[12].txt`，它仍会按精确目标建模。
 
@@ -477,7 +477,7 @@ Coder 标题栏的“对话 / 成果”切换复用已有 Artifact 工作区；�
 
 ### Provider
 
-内置 Provider 和自定义 OpenAI-compatible/Anthropic-compatible Provider 都从“模型与服务商”管理。环境变量也可提供凭据；UI 会尽量说明凭据来源。自定义 Provider 的 Base URL、协议和模型名必须与服务端实际兼容。如果端点模型确实支持视觉输入，可显式勾选“启用图片输入”；KodaX 会据此放行并转发图片 Artifact，但不会替你验证上游模型的真实视觉能力，纯文本模型不要启用。可选的“图片像素上限”决定图片发送前缩小到多少像素，对默认模型和模型列表都生效；留空使用 KodaX 默认（约 115 万像素），GLM 视觉模型可填 6100000。在 KodaX CLI 里为各模型分别设置的上限不会显示在这里，保存表单时也保持不变。
+内置 Provider 和自定义 OpenAI-compatible/Anthropic-compatible Provider 都从“模型与服务商”管理。环境变量也可提供凭据；UI 会尽量说明凭据来源。自定义 Provider 的 Base URL、协议和模型名必须与服务端实际兼容；为官方端点配置第二个 API Key 时，可在表单中选择“继承内置服务商（`baseProvider`）”，协议和官方 Base URL 匹配时自动继承内置模型列表、上下限、推理设置、缓存能力和费率，显式填写的字段仍优先。如果端点模型确实支持视觉输入，可显式勾选“启用图片输入”；KodaX 会据此放行并转发图片 Artifact，但不会替你验证上游模型的真实视觉能力，纯文本模型不要启用。可选的“图片像素上限”决定图片发送前缩小到多少像素，对默认模型和模型列表都生效；留空使用 KodaX 默认（约 115 万像素），GLM 视觉模型可填 6100000。在 KodaX CLI 里为各模型分别设置的上限不会显示在这里，保存表单时也保持不变。
 
 v0.1.46-alpha.10 起，KodaX 目录中的 DeepSeek 默认模型为 `deepseek-flash`（DeepSeek-V4.1-Flash，1M 上下文、384000 最大输出、原生图片输入，走官方 Anthropic 兼容端点），`deepseek-v4-pro` 保持纯文本可选；`zhipu`、`zhipu-coding`、`zai-coding` 三条路由上仍提供多模态 `glm-5.3-flash`。GLM Flash 的目录元数据为 1M 上下文、131072 最大输出且不能关闭思考。除 DeepSeek 的默认模型更名外，已有默认模型不因此改变。
 
@@ -822,6 +822,8 @@ flowchart TD
 | 历史看起来不完整            | 重开 session；检查是否 compact/rewind；确认 CLI 是否同时改写                                                                                                             |
 | 文件存在但无法定位          | 若提示“不在 KodaX 已授权目录”，请打开正确项目或先把文件纳入受支持的项目/Delivery 边界；不要把它当成文件丢失                                                              |
 | PowerShell 方括号路径被确认 | `-Path` 的 `[]` 是通配符；精确文件名改用 `-LiteralPath`/`-PSPath`                                                                                                        |
+| 模型输出变成无意义循环后中止 | `RUNAWAY_STREAM`：SDK 在重复输出达到阈值时主动中止流，不自动重试；重新发送，反复出现时更换模型                                                                         |
+| 任务提前结束且没有报错         | 可能是循环断路器结束了本轮运行（反复相同的工具调用、交替循环或同一工具连续失败）；查看最后几条工具结果，换一种做法重新发送。Space 自带的工具不计入“有进展”，同样的调用连续 5 次会被拦截 |
 | CLI 自动恢复到了空会话      | 新版会跳过空 ACP 占位；核对实际包 SHA256、版本和是否仍有旧进程                                                                                                           |
 | 普通 query 会闪出多个 cmd   | 0.7.77 保留非交互子进程隐藏；若仍出现，请记录 Space/KodaX 版本、进程名和触发操作，按回归问题报告                                                                         |
 | MCP 工具不可见              | MCP 面板 Refresh/Reload、server 状态、PATH、`integrations/mcp.json` 来源和 diagnostics                                                                                   |
