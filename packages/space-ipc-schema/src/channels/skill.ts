@@ -84,16 +84,18 @@ export const skillInvokeChannel = {
   }),
 } as const;
 
+const skillTarget = {
+  target: z.enum(['user', 'project']),
+  projectRoot: z.string().min(1).max(4096).optional(),
+};
+
+// ---- Invoke: skill.install ----
+//
+// Validates and copies a skill folder or .zip chosen in a main-owned file dialog.
 export const skillInstallChannel = {
   name: 'skill.install',
   direction: 'invoke',
-  input: z
-    .object({
-      source: z.enum(['directory', 'archive']),
-      target: z.enum(['user', 'project']),
-      projectRoot: z.string().min(1).max(4096).optional(),
-    })
-    .strict(),
+  input: z.object({ source: z.enum(['directory', 'archive']), ...skillTarget }).strict(),
   output: z
     .object({
       cancelled: z.boolean().optional(),
@@ -108,6 +110,17 @@ export const skillInstallChannel = {
       targetDir: z.string().min(1).max(4096).optional(),
     })
     .strict(),
+} as const;
+
+// ---- Invoke: skill.openDirectory ----
+//
+// Main resolves the user or project skills directory, creates it when missing, and opens it in
+// the OS file manager. The renderer never supplies the path.
+export const skillOpenDirectoryChannel = {
+  name: 'skill.openDirectory',
+  direction: 'invoke',
+  input: z.object(skillTarget).strict(),
+  output: z.object({ path: z.string().min(1).max(4096) }).strict(),
 } as const;
 
 export type SkillMeta = z.infer<typeof skillMetaSchema>;

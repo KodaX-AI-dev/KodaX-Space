@@ -25,10 +25,33 @@ const initializationLabels = {
   listener: 'runtime.startup.listener',
 } as const;
 
-// SDK Windows native artifact resolution/provisioning errors all contain this phrase. Security
-// software removing the provisioned copy is the observed cause (Issue 257); a raw path list alone
-// gives the user no action.
-const NATIVE_ARTIFACT_FAILURE = /native artifact/i;
+// SDK 0.7.97-rc.11 prefixes Windows native artifact/cache failures with four stable codes
+// (Issues 476-479). Keep the generic "native artifact" fallback for older Hosts.
+type NativeArtifactHintKey =
+  | 'runtime.startup.nativeArtifactMissing'
+  | 'runtime.startup.nativeArtifactAccessDenied'
+  | 'runtime.startup.nativeArtifactCachePathUnsupported'
+  | 'runtime.startup.nativeArtifactBlocked';
+
+function nativeArtifactHintKey(reason: string | undefined): NativeArtifactHintKey | undefined {
+  if (!reason) return undefined;
+  if (reason.includes('[native_artifact_missing]')) {
+    return 'runtime.startup.nativeArtifactMissing';
+  }
+  if (reason.includes('[native_artifact_provision_access_denied]')) {
+    return 'runtime.startup.nativeArtifactAccessDenied';
+  }
+  if (reason.includes('[native_artifact_cache_path_unsupported]')) {
+    return 'runtime.startup.nativeArtifactCachePathUnsupported';
+  }
+  if (
+    reason.includes('[native_artifact_removed_after_provision]') ||
+    /native artifact/i.test(reason)
+  ) {
+    return 'runtime.startup.nativeArtifactBlocked';
+  }
+  return undefined;
+}
 
 export function RuntimeStartupStatus() {
   const connection = useAppStore((state) => state.runtimeConnection);
@@ -50,6 +73,7 @@ export function RuntimeStartupStatus() {
     }
   }
   if (connection.state === 'incompatible' || connection.state === 'disconnected') {
+    const artifactHint = nativeArtifactHintKey(connection.reason);
     return (
       <div
         role="alert"
@@ -60,9 +84,7 @@ export function RuntimeStartupStatus() {
         <div className="min-w-0 flex-1">
           <p>{t('runtime.startup.failed')}</p>
           <p className="mt-1 text-fg-muted">{t('runtime.startup.serviceDescription')}</p>
-          {connection.reason && NATIVE_ARTIFACT_FAILURE.test(connection.reason) && (
-            <p className="mt-1">{t('runtime.startup.nativeArtifactBlocked')}</p>
-          )}
+          {artifactHint && <p className="mt-1">{t(artifactHint)}</p>}
           {connection.reason && (
             <details className="mt-1 break-words text-fg-muted">
               <summary>{t('runtime.startup.failureDetails')}</summary>

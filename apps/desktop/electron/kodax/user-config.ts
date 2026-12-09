@@ -57,10 +57,6 @@ export interface KodaxUserDefaults {
   readonly customProvidersCount: number;
 }
 
-export interface KodaxAutoModeDefaults {
-  readonly classifierModel?: string;
-}
-
 export interface KodaxRunConfig {
   readonly compaction: KodaxCompactionSettingsT;
 }
@@ -206,20 +202,6 @@ export async function loadKodaxUserDefaults(): Promise<KodaxUserDefaults> {
     return value;
   });
   return userDefaultsPromise;
-}
-
-/**
- * Runtime sessions do not load the REPL's `autoMode` config path themselves.
- * Resolve the same classifier-model precedence in Space. KodaX 0.7.96 uses
- * Auto[LLM] exclusively; retired engine/timing fields are intentionally omitted.
- */
-export async function loadKodaxAutoModeDefaults(): Promise<KodaxAutoModeDefaults> {
-  const defaults = await loadKodaxUserDefaults();
-  return {
-    ...(defaults.autoModeClassifierModel !== undefined
-      ? { classifierModel: defaults.autoModeClassifierModel }
-      : {}),
-  };
 }
 
 async function computeUserDefaults(): Promise<KodaxUserDefaults> {

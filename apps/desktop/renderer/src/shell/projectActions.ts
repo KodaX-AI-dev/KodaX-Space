@@ -5,6 +5,7 @@ import type { Project } from '@kodax-space/space-ipc-schema';
 import type { MessageKey } from '../i18n/messages.js';
 import { requestConfirm } from '../store/confirmStore.js';
 import { pushToast } from '../store/toastStore.js';
+import { pushArchivedToast } from '../lib/archivedNavigation.js';
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -22,7 +23,8 @@ export async function setProjectArchived(
     pushToast(t('menu.project.archiveUpdateFailed'), 'error');
     return false;
   }
-  pushToast(t(archived ? 'menu.project.archived' : 'menu.project.unarchived'), 'info', 1500);
+  if (archived) pushArchivedToast(t('menu.project.archivedHint'));
+  else pushToast(t('menu.project.unarchived'), 'info', 1500);
   return true;
 }
 

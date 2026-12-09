@@ -4,7 +4,7 @@ import { mkdtemp, mkdir, readFile, rename, rm, symlink, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
-import { verifyPackagedFeishuCliResources } from '../smoke-pack.mjs';
+import { findInstaller, verifyPackagedFeishuCliResources } from '../smoke-pack.mjs';
 
 const VERSION = '1.0.92';
 const APP_VERSION = JSON.parse(
@@ -72,7 +72,10 @@ async function fixture(target = 'darwin-arm64', options = {}) {
   }
   if (macDir === 'mac' && options.includeDmg !== false) {
     const artifactArch = options.artifactArch ?? target.slice('darwin-'.length);
-    await writeFile(path.join(root, `KodaX-Space-${APP_VERSION}-${artifactArch}.dmg`), 'fixture');
+    await writeFile(
+      path.join(root, `KodaX-Space-${APP_VERSION}-macos-${artifactArch}.dmg`),
+      'fixture',
+    );
   }
   return {
     root,
@@ -133,7 +136,10 @@ test('packaged Feishu CLI smoke anchors macOS inference and supports arm64 in ma
       const f = await fixture(target, { tempParent: ancestor, macDir: 'mac', artifactArch });
       try {
         if (target === 'darwin-x64') {
-          await writeFile(path.join(f.root, `KodaX-Space-${APP_VERSION}-arm64.dmg`), 'fixture');
+          await writeFile(
+            path.join(f.root, `KodaX-Space-${APP_VERSION}-macos-arm64.dmg`),
+            'fixture',
+          );
         }
         assert.equal(
           (
@@ -237,5 +243,36 @@ test('packaged Feishu CLI smoke rejects archive tampering and a missing license 
     );
   } finally {
     await rm(f.root, { recursive: true, force: true });
+  }
+});
+
+test('packaged smoke requires the system-named installers of the current version on every platform', async () => {
+  const names = {
+    win32: [
+      `KodaX-Space-${APP_VERSION}-windows-x64-Setup.exe`,
+      `KodaX-Space-${APP_VERSION}-windows-x64-Portable.exe`,
+    ],
+    darwin: [
+      `KodaX-Space-${APP_VERSION}-macos-arm64.dmg`,
+      `KodaX-Space-${APP_VERSION}-macos-x64.dmg`,
+    ],
+    linux: [
+      `KodaX-Space-${APP_VERSION}-linux-x86_64.AppImage`,
+      `KodaX-Space-${APP_VERSION}-linux-amd64.deb`,
+      `KodaX-Space-${APP_VERSION}-linux-arm64.AppImage`,
+      `KodaX-Space-${APP_VERSION}-linux-arm64.deb`,
+    ],
+  };
+  for (const [platform, expected] of Object.entries(names)) {
+    const dir = await mkdtemp(path.join(tmpdir(), 'space-smoke-installers-'));
+    try {
+      for (const name of expected) await writeFile(path.join(dir, name), '');
+      // An installer of another version must not count as the current one.
+      await writeFile(path.join(dir, 'KodaX-Space-Setup-9.9.9.exe'), '');
+      const found = (await findInstaller(dir, platform)).map((file) => path.basename(file));
+      assert.deepEqual(found.sort(), [...expected].sort(), platform);
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   }
 });

@@ -1,6 +1,18 @@
 # Known Issues
 
-Last Updated: 2026-11-29
+Last Updated: 2026-12-07
+
+> 2026-12-07: Space 0.1.47-rc.11 pins Registry SDK `0.7.97-rc.11` (SDK Issues 476–479, ADR-104). Windows Host startup now runs the shipped, hash-checked `kodax-windows-sandbox.exe` directly from the install folder instead of copying a host-only image into `%LOCALAPPDATA%\KodaXNativeArtifactsV3`, eliminating the unsigned self-copy path for users without sandbox enabled (Issue 257 follow-up). Four non-retryable `[code]` reasons (`native_artifact_missing`, `native_artifact_removed_after_provision`, `native_artifact_provision_access_denied`, `native_artifact_cache_path_unsupported`) replace the truncated generic error, `kodax-windows-sandbox.exe` includes PE version metadata and an `asInvoker` manifest, and `%LOCALAPPDATA%` junctions resolve to their real folder. Space treats all four codes as non-retryable, fixes path-with-spaces redaction in startup diagnostics, and shows targeted hints in both the startup banner and sandbox setup. The Win10 machines that reported the rc.10 startup failure have not yet confirmed the fix. On a machine where `%LOCALAPPDATA%\KodaXNativeArtifactsV3` cannot be created at all, the Host now starts, but the first text-tool write still fails with `[native_artifact_provision_access_denied]` as a tool error inside the Run, which Space does not turn into a startup hint (Issue 257). The release also carries the startup ordering fix made after the rc.10 tag: a fresh profile decides its legacy credential baseline before the workspace window opens, so a slow first start no longer reads the OS keyring.
+
+> 2026-12-04: Space 0.1.47-rc.10 pins Registry SDK `0.7.97-rc.10` (SDK Issues 458/463/469, ADR-091 amended, ADR-092 narrowed). Full access asks only before deleting an important folder and writes `extensions/` and `integrations/` directly; MiniMax Coding adds M4 and drops M3 / M2.7. A custom provider with a very short API key (reported on a private DeepSeek deployment) no longer shows one streamed reply as many replies that each repeat a longer prefix: KodaX's credential redaction rewrote ids containing the key, and rc.10 redacts content only. The Auto reviewer model from `config.json` now takes effect through the Host, so Space's own copy into session settings is removed. No tracked issue in the index is opened or closed by this change.
+
+> 2026-12-02: Space 0.1.47-rc.9 keeps Registry SDK `0.7.97-rc.7` (no SDK change). It trusts the rotated production license key `kai-prod-2026-q4` next to `kai-prod-2026-q3` and adds "Open folder" and Downloads-first install dialogs to Settings → Skills. No issue is opened, fixed or closed by it.
+
+> 2026-12-01: Space 0.1.47-rc.8 keeps Registry SDK `0.7.97-rc.7` (no SDK change). The composer now warns as soon as an image is attached when the selected model does not accept image input, sending images to a text-only model is refused cleanly as `image_input_unsupported` with the draft and images restored and no unsent bubble left behind, ambiguous send failures stay hidden once saved history is loaded, and undelivered/withdrawn queued inputs and local notices keep their send-time position. No tracked issue in the index is opened or closed by this release.
+
+> 2026-12-01: Space 0.1.47-rc.7 pins Registry SDK `0.7.97-rc.7` (SDK Issues 456/457, ADR-091/092/093). rc.7: Full access asks before a command nobody can undo, a write to KodaX state needs the user one call at a time, an A2A activation failure no longer holds Host startup, and the Windows sandbox readiness check runs in the shell's folder. Issue 263 is fixed in this release; confirmation on the reporting machines is pending. Issue 264 (a slow Linux AppImage start stays on the startup screen) is fixed in this release; the customer's confirmation with the rc.7 AppImage is pending. With it, files copied in the file manager paste into the composer as references, and release file names state their system and CPU.
+
+> 2026-11-30: Space 0.1.47-rc.6 keeps Registry SDK `0.7.97-rc.6`; there is no SDK change. Archived projects and tasks move from the sidebar to a Settings page (F152) and the live Run mark sits on the timeline rail. No issue is opened, fixed or closed by it.
 
 > 2026-11-29: Space 0.1.47-rc.5 pins Registry SDK `0.7.97-rc.6`. rc.5: request images over 8000 px are scaled, images a model never accepted are retried at 2000 px and then omitted after a provider rejection, and a history the provider keeps rejecting can be continued in a new Session. rc.6: the AMA work budget counts model turns instead of tool calls, and a daemon response over 8 MiB fails only that request instead of closing the connection, which ends the "Preparing session" loop (Issue 262). Issues 260 and 261 are fixed in this release. The 0.1.47-rc.4 release used SDK `0.7.97-rc.4`.
 
@@ -14,7 +26,7 @@ Last Updated: 2026-11-29
 
 > 2026-11-08：工作树已安装 Registry SDK `0.7.97-beta.4`，见 [beta.4 接入记录](releases/kodax-beta4-space-adaptation.md)；beta.3 实测见 [适配与实测记录](releases/kodax-beta3-space-adaptation.md)。已发布 alpha.4 的 beta.1 构建记录用于追溯当次发布。SDK Issue 371 历史首读性能与客户环境验收继续单独记录。
 
-> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.5 / SDK 0.7.97-rc.6 from the Registry (the rc.4 release used SDK 0.7.97-rc.4, the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.5 release status](releases/v0.1.47-rc.5-release-readiness.md); the published rc.4, rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
+> Historical issue details retain their dated evidence. Current source baseline is Space 0.1.47-rc.11 / SDK 0.7.97-rc.11 from the Registry (the rc.10 release used SDK 0.7.97-rc.10, the rc.9, rc.8 and rc.7 releases used SDK 0.7.97-rc.7, the rc.6 and rc.5 releases used SDK 0.7.97-rc.6, the rc.4 release used SDK 0.7.97-rc.4, the rc.2 release used SDK 0.7.97-rc.2, the rc.1 release SDK 0.7.97-rc.1 and the beta.4 release SDK 0.7.97-beta.13; the beta.2 release used SDK 0.7.97-beta.11; [beta.9 adaptation](releases/kodax-beta9-space-adaptation.md), [beta.8 adaptation](releases/kodax-beta8-space-adaptation.md), [beta.7 adaptation](releases/kodax-beta7-space-adaptation.md)); the beta.1 release used SDK 0.7.97-beta.10; the alpha.5 release used SDK 0.7.97-beta.4; stable remains v0.1.46. See [rc.11 release status](releases/v0.1.47-rc.11-release-readiness.md); the published rc.10, rc.9, rc.8, rc.7, rc.6, rc.5, rc.4, rc.2, rc.1, beta.4, beta.2, beta.1 and alpha.4 records stay for those releases. Older publication-pending statements describe their original verification date; SDK/customer-only investigations are not closed by this release.
 
 ## Issue Index
 
@@ -57,8 +69,10 @@ Last Updated: 2026-11-29
 | 258 | High     | Resolved in 0.1.47-rc.4; real-UAC acceptance on the customer machine pending                                 | Windows sandbox setup froze the window and failed when the UAC prompt was approved late                                                                                                     | Setup in Electron main since F143 (v0.1.35); SDK setups before 0.7.97-rc.4 (SDK Issue 448)                 | 2026-11-28 |
 | 259 | Medium   | In Progress - reproduced locally under load; the SDK reports only `storage_failed`                           | Windows: switching a Provider to the environment source can fail with "OAuth credential storage failed" under load                                                                          | First seen in the 0.1.47-rc.4 candidate CI (SDK 0.7.97-rc.4); first affected version unknown               | 2026-11-28 |
 | 260 | High     | Resolved in 0.1.47-rc.5; customer confirmation pending                                                       | The composer can stop accepting typing and deletion until the project is switched or the window reloads                                                                                     | Lexical composer (before 0.1.36); reported on 0.1.47-rc.2                                                  | 2026-11-28 |
-| 261 | Medium   | Resolved in 0.1.47-rc.5                                                                                       | An attached file's model-only `<attached_paths>` context shows in the user query, its chip loses the icon and extension, and the title shows the raw file link                              | Coder daemon adoption (KodaX 0.7.97-alpha.3)                                                               | 2026-11-28 |
-| 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                        | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                   | 2026-11-28 |
+| 261 | Medium   | Resolved in 0.1.47-rc.5                                                                                      | An attached file's model-only `<attached_paths>` context shows in the user query, its chip loses the icon and extension, and the title shows the raw file link                              | Coder daemon adoption (KodaX 0.7.97-alpha.3)                                                               | 2026-11-28 |
+| 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                       | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result                                                      | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                    | 2026-11-28 |
+| 263 | High     | Fixed in 0.1.47-rc.7 (KodaX 0.7.97-rc.7; reporter machines pending)                                          | Windows sandbox stays "Setup required" and every Setup asks for UAC again, although `kodax sandbox doctor` reports ready                                                                    | KodaX launch probe in the Host's working folder (SDK Issue 456); reported on 0.1.47-rc.6, per-user install | 2026-11-30 |
+| 264 | High     | Fixed in source (0.1.47-rc.7); customer confirmed the switch on rc.6                                         | Linux: a slow AppImage start stays on the startup screen ("needs attention") because the boot overlay hides the Shell it waits for                                                          | Boot overlay `WebContentsView` (v0.1.34); reported on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64 AppImage | 2026-12-01 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3031,10 +3045,39 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
   provisions its own protected copy and the `provision` and `control` PowerShell scripts are gone. If the
   copy still vanishes right after it is written, startup fails with
   `[native_artifact_removed_after_provision] KodaX native artifact <path> disappeared right after it was
-  written; security software ... likely quarantined it`, reason `native_artifact_removed_after_provision`,
+written; security software ... likely quarantined it`, reason `native_artifact_removed_after_provision`,
   `retryable: false`, so `RuntimeHostAdapter` does not spend automatic retries on it. That text still
   contains "native artifact", so the Space hint shows for it too (covered by `RuntimeStartupStatus.test.ts`).
-- **Remaining work**: verify on a machine with the customer's security product with Space on SDK rc.4.
+- **Follow-up on Win10 & SDK rc.11 fix (2026-12-07, SDK Issues 476–479, ADR-104)**: another Win10
+  customer on `0.7.97-rc.10` still hit `Cannot provision protected KodaX native artifact: kodax-windows-san`
+  (truncated at 512 chars because `sanitizeDiagnosticError` stopped at the space in `KodaX Space` and the
+  expected `app.asar\...\chunks\native` miss filled the front of the message) with no
+  `%LOCALAPPDATA%\KodaXNativeArtifactsV3` directory created. Local reproduction confirmed two exit-2 causes:
+  access denied (`os error 5`) creating the cache directory under `%LOCALAPPDATA%` (security software / folder
+  policy) or a reparse point / unsupported filesystem on `%LOCALAPPDATA%`. SDK `0.7.97-rc.11` resolves this by
+  running the shipped, hash-checked `kodax-windows-sandbox.exe` in place from the install folder for all
+  Host-side uses (no `%LOCALAPPDATA%` copy on normal startup), splitting failures into four non-retryable
+  `[code]` reasons (`native_artifact_missing`, `native_artifact_removed_after_provision`,
+  `native_artifact_provision_access_denied`, `native_artifact_cache_path_unsupported`), adding PE
+  `VERSIONINFO` + `asInvoker` manifest to the helper, and resolving `%LOCALAPPDATA%` junctions. Space treats
+  all four codes as non-retryable, fixes path-with-spaces redaction, and maps each code to specific guidance
+  in both `RuntimeStartupStatus` and `SandboxController`.
+- **Local check of rc.11 (2026-12-07, Space `0.1.47-rc.11`, Windows dev machine, fresh profiles)**: with a
+  writable `%LOCALAPPDATA%` the Host starts and a text-tool write lands while nothing under
+  `%LOCALAPPDATA%\KodaXNativeArtifactsV3` is created or changed, and no `host-only` folder is created for the
+  rc.11 helper; the packaged Host's helper process runs from
+  `resources\app.asar.unpacked\node_modules\@kodax-ai\kodax\dist\native\win32-x64\`, and only the copy under
+  `v2\win32-x64\shellSandbox\sandbox-<id>\` is used by sandboxed processes. With `LOCALAPPDATA` reached through
+  a junction the Host starts and the write lands. With `LOCALAPPDATA` unwritable (a deny-write ACL on the
+  folder) the Host still starts, and the first text-tool write fails as a tool error:
+  `[native_artifact_provision_access_denied] Windows denied KodaX access to its native cache <path>. Security
+  software or a folder policy blocks it; allow KodaX there or repair the folder permissions, then restart
+  KodaX. Unable to canonicalize Runtime filesystem policy root: <path>`. So rc.11 removes the startup failure,
+  and a cache folder that cannot be created still needs the permission or security-software fix the message
+  names. Space shows this failure inside the Run as the tool error; it is not a startup failure, so the
+  startup banner does not appear for it.
+- **Remaining work**: verify on the reporting Win10 customer machines with Space on SDK `0.7.97-rc.11`,
+  including a text-tool write and a shell command after startup.
 
 ## Issue 258 — Windows sandbox setup froze the window and failed when the UAC prompt was approved late
 
@@ -3130,13 +3173,13 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
 
 ## Summary
 
-- Total: 36
+- Total: 38
 - Open: 2
 - Ready: 5
 - In Progress: 12
-- Resolved, awaiting release or verification: 15
+- Resolved, awaiting release or verification: 17
 - Other (partially fixed / under investigation): 2
-- High: 17
+- High: 19
 - Medium: 17
 - Low: 2
 - Next ready to resolve: 222
@@ -3233,5 +3276,82 @@ ENOENT: no such file or directory, lstat '<path>'`. The customer's install folde
 - **SDK fix** (`0.7.97-rc.6`, SDK Issues 453/454, ADR-089): a Run result leaves out
   `runtimeSessionSnapshot`, which the Host already saves in the Session; a daemon response over
   8 MiB fails only that request with `response_too_large` (`data: { method, bytes, limit,
-  fields }`); script call records keep a hash in place of an inline base64 image.
+fields }`); script call records keep a hash in place of an inline base64 image.
 
+## Issue 263 — Windows sandbox stays "Setup required" after a setup that finished
+
+- **Priority**: High (Coder commands cannot use the sandbox; each Setup click asks for UAC and
+  replaces the sandbox account again).
+- **Status**: Fixed in 0.1.47-rc.7 with KodaX `0.7.97-rc.7` (2026-12-01); confirmation on the reporting machines pending.
+- **Created**: 2026-11-30, from a user report on 0.1.47-rc.6, Windows 11: after UAC, Settings
+  showed "Setup stopped before it completed" and the status stayed "Setup required" with "The
+  sandbox readiness check reported an unavailable component", while `kodax sandbox doctor` in a
+  terminal reported ready. Seen on a C: default install and on a D: install with `D:\.kodax`.
+- **Cause**: the SDK doctor proves readiness by starting `cmd /c whoami` as the sandbox account in
+  the Host's working folder. The per-user installer starts Space in its install folder under
+  `%LOCALAPPDATA%\Programs`, whose DACL is protected, so the sandbox account cannot open it and
+  `CreateProcessWithLogonW` fails with `ERROR_DIRECTORY` (`0x8007010B`). Setup's `when-launch-fails`
+  path then replaced the account on every attempt. Reproduced locally by starting the Host in an
+  app folder under `%LOCALAPPDATA%\Programs`; the terminal works because it starts in the user folder.
+  The D: case was not reproduced here; the same check applies to whatever folder Space starts in.
+- **SDK fix** (`0.7.97-rc.7`, SDK Issue 456): the launch probe starts in the shell's own folder, and a
+  setup that ends with the sandbox still unable to start a process returns `error` and
+  `code: 'launch_probe_failed'`.
+- **Fix in Space**: `launch_probe_failed` maps to the `launch-failed` reason ("Setup finished, but
+  the sandbox account could not start a test command") instead of "stopped before it completed",
+  and doctor diagnostics name a working folder the sandbox account cannot open (`0x8007010B`)
+  separately from other launch failures. Regression tests: `sandbox-controller.test.ts`.
+- **Workaround before rc.7**: start Space with the user folder as its working directory.
+
+## Issue 264 — Linux: a slow AppImage start stays on the startup screen
+
+- **Priority**: High (Space never opens; the user only sees "KodaX Space needs attention" with Try again).
+- **Status**: Fixed in source (0.1.47-rc.7), 2026-12-01; awaiting the rc.7 AppImage on the customer machine.
+- **Introduced**: with the boot overlay `WebContentsView` (v0.1.34). Windows has been protected since
+  `ea063f3e` by an unrelated Windows-only guard (see Root cause).
+- **Created**: 2026-12-01, from a customer report on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64,
+  x86_64 AppImage (FUSE 2.9.7, `user.max_user_namespaces` enabled).
+- **Original problem**:
+  - Current: starting the AppImage shows the boot overlay; `space-main.jsonl` logs `main window
+shown via boot-timeout`, then three `renderer load attempt` / `renderer dom-ready` pairs, each
+    followed by `no renderer-ready signal after 12000ms`, then `renderer did not commit after 3
+attempt(s)`. The renderer's JS runs (`[runtime.profileSnapshot] bootstrap failed` is printed).
+  - Expected: the Shell opens, as it does on the same machine from the extracted AppImage
+    (`--appimage-extract`, then `squashfs-root/AppRun`) or from the deb converted to an rpm.
+  - Reproduction: start the AppImage from its FUSE mount on a machine where that start is slow.
+    Here the start took 4 s to reach `app_protocol_installed` (0.04 s extracted) and the GPU
+    process started 4.4 s after the window was created.
+- **Root cause**:
+  - The FUSE-mounted, xz-compressed AppImage starts slowly, so the boot overlay does not load
+    within 1.5 s and `bootFallbackTimer` (`main.ts`) shows the window first. In the normal path the
+    Shell renders in the hidden window and reports ready before the window is shown.
+  - Once the window is visible, Chromium's occlusion tracking marks the main webContents, fully
+    covered by the opaque overlay, as occluded: `document.visibilityState` is `hidden` and
+    `requestAnimationFrame` stops. `backgroundThrottling: false` does not prevent this.
+  - `Shell.tsx` sends `boot.rendererReady` only after two animation frames, and main removes the
+    overlay only after that signal: a deadlock. Every retry navigates under the same overlay.
+  - `installWindowsRenderingGuards` adds `--disable-backgrounding-occluded-windows` on Windows
+    only, which is why Windows never showed it.
+- **Evidence**:
+  - Minimal Electron 42.5.0 script (the shipped version) on Windows without the switch: showing
+    the window with an opaque `WebContentsView` over it and then loading a page gives 1 animation
+    frame in 2 s, `visibilityState: hidden`, also after a reload; removing the overlay resumes it.
+    Loading in the hidden window first, or showing without the overlay, gives about 280 frames.
+    With `--disable-backgrounding-occluded-windows`, every case paints.
+  - The customer started the same rc.6 AppImage with `--disable-backgrounding-occluded-windows`
+    and the Shell opened (2026-12-01).
+  - The same probe, without Playwright, on GitHub runners (Electron 42.5.0, 2026-12-01): Ubuntu
+    24.04 x64 under Xvfb gives 0 frames/s and `hidden` when the window is shown before the page
+    loads under the overlay, and 61 frames/s with the switch. macOS 15 x64 and arm64 keep painting
+    (27 and 51 frames/s, `visible`) without the switch, so macOS is not affected. Playwright-driven
+    E2E cannot show the bug: it passed on Windows with the switch removed.
+- **Resolution** (2026-12-01, fixed in 0.1.47-rc.7): Space also adds
+  `--disable-backgrounding-occluded-windows` on Linux, where Chromium does not compute occlusion
+  between native windows, so the switch affects only the in-window overlay.
+  `CalculateNativeWinOcclusion` stays Windows-only; macOS keeps Chromium defaults, where a covered page keeps painting.
+  - Files changed: `apps/desktop/electron/window/rendering-guards.ts` (per-platform switches and
+    features), `apps/desktop/electron/main.ts` (`installRenderingGuards` replaces
+    `installWindowsRenderingGuards`).
+  - Tests added: `apps/desktop/electron/test/rendering-guards.test.ts`.
+- **Workaround**: start the AppImage with `--disable-backgrounding-occluded-windows`, or run the
+  extracted AppImage.

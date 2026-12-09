@@ -306,6 +306,7 @@ export {
   skillDiscoverChannel,
   skillInstallChannel,
   skillInvokeChannel,
+  skillOpenDirectoryChannel,
   skillMetaSchema,
   type SkillMeta,
   type SkillSource,

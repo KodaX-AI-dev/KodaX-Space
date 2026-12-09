@@ -6,13 +6,13 @@ import { build } from 'esbuild';
 import { chromium, type Page } from 'playwright';
 
 // The project list is one manual order owned by main (projects.json); the sidebar shows it as
-// returned, never re-sorting by added time or recent use. Archived tasks and projects share one
-// collapsed "Archived" section at the bottom.
+// returned, never re-sorting by added time or recent use. Archived tasks and projects leave the
+// sidebar for the Settings "Archived" page (F152), reached from the footer entry.
 const fixture = `
 import React from 'react';import{createRoot}from'react-dom/client';
 import{LeftSidebar}from'./LeftSidebar.tsx';import{I18nProvider}from'../i18n/I18nProvider.tsx';
 import{useAppStore}from'../store/appStore.ts';import{useConfirmStore}from'../store/confirmStore.ts';
-import{useToastStore}from'../store/toastStore.ts';
+import{useToastStore}from'../store/toastStore.ts';import{ArchivedSettings}from'../features/settings/ArchivedSettings.tsx';
 const projects=[
 {path:'/p/charlie',name:'charlie',addedAt:3,lastUsedAt:5},
 {path:'/p/alpha',name:'alpha',addedAt:1,lastUsedAt:1},
@@ -37,6 +37,7 @@ return{ok:false,error:{message:'Unused fixture channel: '+channel}};
 }};
 useAppStore.setState({projects,expandedProjects:{'/p/alpha':true},sessions,sessionFlags:{shelved:{archivedAt:1}},pendingSendBySession:{runOld:true,runNew:true}});
 createRoot(document.getElementById('root')).render(<I18nProvider><div style={{width:280,height:600,display:'flex',flexDirection:'column'}}><LeftSidebar onOpenSettings={()=>{}}/></div></I18nProvider>);
+window.openedTasks=0;window.mountArchived=()=>{const el=document.createElement('div');document.body.append(el);createRoot(el).render(<I18nProvider><ArchivedSettings onOpenTask={()=>{window.openedTasks+=1;}}/></I18nProvider>);};
 `;
 
 function bundleFixture() {
@@ -168,7 +169,7 @@ test(
 );
 
 test(
-  'archive comes before delete: live tasks archive, archived tasks unarchive or delete',
+  'archive comes before delete: live tasks archive rather than delete',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
     const { page, errors } = await openFixture(t);
@@ -176,11 +177,6 @@ test(
     const liveActions = await menuActions(page);
     assert.ok(liveActions.includes('archive-session'));
     assert.ok(!liveActions.includes('delete-session'));
-    await page.keyboard.press('Escape');
-
-    await page.getByRole('button', { name: /^Archived/ }).click();
-    await page.locator('[data-session-id="shelved"]').click({ button: 'right' });
-    assert.deepEqual(await menuActions(page), ['unarchive-session', 'delete-session']);
     assert.deepEqual(errors, []);
   },
 );
@@ -193,10 +189,40 @@ type Win = {
       settle(id: number, ok: boolean): void;
     };
   };
-  toastStore: { getState(): { toasts: readonly { message: string }[] } };
+  toastStore: {
+    getState(): {
+      toasts: readonly { message: string; action?: { label: string; run(): void } }[];
+    };
+  };
 };
 
-const archivedSection = (page: Page) => page.locator('[data-testid="sidebar-archived-section"]');
+const archivedEntry = (page: Page) => page.getByTestId('archived-entry');
+
+function waitForArchivedCount(page: Page, count: number): Promise<unknown> {
+  return page.waitForFunction(
+    (label) =>
+      document.querySelector('[data-testid="archived-entry"]')?.getAttribute('aria-label') ===
+      label,
+    `Archived (${count})`,
+  );
+}
+
+async function openArchivedPage(page: Page) {
+  await page.evaluate('window.mountArchived()');
+  const view = page.getByTestId('archived-settings');
+  await view.waitFor();
+  return view;
+}
+
+function archiveProject(page: Page, path: string): Promise<void> {
+  return page.evaluate((target) => {
+    const store = (window as unknown as Win).store;
+    const projects = store.getState().projects as { path: string }[];
+    store.setState({
+      projects: projects.map((p) => (p.path === target ? { ...p, archived: true } : p)),
+    });
+  }, path);
+}
 
 async function confirmPending(page: Page): Promise<{ title?: string; danger: boolean }> {
   await page.waitForFunction(() => (window as unknown as Win).confirmStore.getState().current);
@@ -214,30 +240,26 @@ function settleConfirm(page: Page, ok: boolean): Promise<void> {
 }
 
 test(
-  'archived tasks leave their project list for the bottom Archived section',
+  'archived tasks leave their project list; the footer entry counts them',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
     const { page, errors } = await openFixture(t);
     await page.getByRole('button', { name: /^live/ }).waitFor();
     assert.equal(await page.getByRole('button', { name: /^shelved/ }).count(), 0);
-    // One place for everything archived: no separate toggle next to "Projects".
+    // No archived section or toggle in the sidebar; the footer entry is the way in.
     assert.equal(await page.getByRole('button', { name: 'Show archived sessions' }).count(), 0);
+    assert.equal(await page.locator('[data-testid="sidebar-archived-section"]').count(), 0);
+    await waitForArchivedCount(page, 1);
 
-    const header = page.getByRole('button', { name: /^Archived \(1\)/ });
-    assert.equal(await header.getAttribute('aria-expanded'), 'false');
-    await header.click();
-    const shelved = archivedSection(page).locator('[data-session-id="shelved"]');
-    await shelved.waitFor();
-    // Grouped under the project it belongs to, dimmed like other archived items.
-    assert.equal(await archivedSection(page).getByText('alpha', { exact: true }).count(), 1);
-    assert.match((await shelved.getAttribute('class')) ?? '', /\bopacity-60\b/);
-    assert.equal(await page.getByRole('button', { name: 'Filter projects / sessions' }).count(), 0);
+    const view = await openArchivedPage(page);
+    const group = view.locator('[data-testid="archived-group"][data-project-path="/p/alpha"]');
+    await group.locator('[data-session-id="shelved"]').waitFor();
     assert.deepEqual(errors, []);
   },
 );
 
 test(
-  'archiving the open task moves it to the Archived section and says where it went',
+  'archiving the open task says where it went and offers a way there',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
     const { page, errors } = await openFixture(t);
@@ -248,32 +270,95 @@ test(
     await live.hover();
     await page.getByRole('button', { name: 'Archive: live' }).click();
     await live.waitFor({ state: 'detached' });
-    const toasts = await page.evaluate(() =>
-      (window as unknown as Win).toastStore.getState().toasts.map((toast) => toast.message),
-    );
-    assert.ok(
-      toasts.some((message) => /bottom of the sidebar/.test(message)),
-      toasts.join(' | '),
-    );
+    await waitForArchivedCount(page, 2);
+    const toast = await page.evaluate(() => {
+      const found = (window as unknown as Win).toastStore
+        .getState()
+        .toasts.find((item) => item.action !== undefined);
+      return found && { message: found.message, label: found.action!.label };
+    });
+    assert.match(toast?.message ?? '', /Settings › Archived/);
+    assert.equal(toast?.label, 'View');
 
-    await page.getByRole('button', { name: /^Archived \(2\)/ }).click();
-    await archivedSection(page).locator('[data-session-id="live"][aria-current="page"]').waitFor();
+    await page.evaluate(() => {
+      const w = window as unknown as Win & { opened: number };
+      w.opened = 0;
+      window.addEventListener('kodax-space.open-archived-settings', () => (w.opened += 1));
+      w.toastStore
+        .getState()
+        .toasts.find((item) => item.action !== undefined)!
+        .action!.run();
+    });
+    assert.equal(await page.evaluate('window.opened'), 1);
     assert.deepEqual(errors, []);
   },
 );
 
 test(
-  'an archived task unarchives from its hover button back into its project',
+  'the footer entry opens the Archived page',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
     const { page, errors } = await openFixture(t);
-    await page.getByRole('button', { name: /^Archived/ }).click();
-    await archivedSection(page).locator('[data-session-id="shelved"]').hover();
-    // Archived tasks are not pinned; their actions are unarchive and delete.
-    assert.equal(await page.getByRole('button', { name: 'Pin task: shelved' }).count(), 0);
-    await page.getByRole('button', { name: 'Unarchive: shelved' }).click();
-    await page.getByRole('button', { name: /^Archived/ }).waitFor({ state: 'detached' });
+    await page.evaluate(() => {
+      const w = window as unknown as { opened: number };
+      w.opened = 0;
+      window.addEventListener('kodax-space.open-archived-settings', () => (w.opened += 1));
+    });
+    await archivedEntry(page).click();
+    assert.equal(await page.evaluate('window.opened'), 1);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'the Archived page searches and filters by kind and project',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openFixture(t);
+    await archiveProject(page, '/p/bravo');
+    const view = await openArchivedPage(page);
+    const groups = view.locator('[data-testid="archived-group"]');
+    await groups.nth(1).waitFor();
+    assert.equal(await groups.count(), 2);
+
+    const kind = view.getByRole('combobox', { name: 'Type' });
+    await kind.selectOption('projects');
+    await view.locator('[data-project-path="/p/alpha"]').waitFor({ state: 'detached' });
+    assert.equal(await groups.count(), 1);
+    await kind.selectOption('all');
+
+    const search = view.getByRole('searchbox');
+    await search.fill('SHELV');
+    await view.locator('[data-project-path="/p/bravo"]').waitFor({ state: 'detached' });
+    await view.locator('[data-session-id="shelved"]').waitFor();
+    await search.fill('nothing like this');
+    await view.getByText('No archived projects or tasks match.').waitFor();
+    await search.fill('');
+
+    await view.getByRole('combobox', { name: 'Project' }).selectOption('/p/bravo');
+    await view.locator('[data-project-path="/p/alpha"]').waitFor({ state: 'detached' });
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'an archived task opens in the middle or unarchives back into its project',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openFixture(t);
+    const view = await openArchivedPage(page);
+    const shelved = view.locator('[data-session-id="shelved"]');
+    await shelved.getByRole('button', { name: /^shelved/ }).click();
+    assert.equal(
+      await page.evaluate(() => (window as unknown as Win).store.getState().currentSessionId),
+      'shelved',
+    );
+    assert.equal(await page.evaluate('window.openedTasks'), 1);
+
+    await view.getByRole('button', { name: 'Unarchive: shelved' }).click();
+    await shelved.waitFor({ state: 'detached' });
     assert.ok((await sessionRowIds(page, false)).includes('shelved'));
+    await waitForArchivedCount(page, 0);
     assert.deepEqual(await page.evaluate('window.flagCalls'), [
       { sessionId: 'shelved', archived: false },
     ]);
@@ -282,14 +367,13 @@ test(
 );
 
 test(
-  'an archived task deletes from a red hover button only after confirming',
+  'an archived task deletes from a red button only after confirming',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
     const { page, errors } = await openFixture(t);
-    await page.getByRole('button', { name: /^Archived/ }).click();
-    const shelved = archivedSection(page).locator('[data-session-id="shelved"]');
-    await shelved.hover();
-    const remove = page.getByRole('button', { name: 'Delete task: shelved' });
+    const view = await openArchivedPage(page);
+    const shelved = view.locator('[data-session-id="shelved"]');
+    const remove = view.getByRole('button', { name: 'Delete task: shelved' });
     assert.match((await remove.getAttribute('class')) ?? '', /\btext-danger\b/);
 
     await remove.click();
@@ -297,50 +381,17 @@ test(
     await settleConfirm(page, false);
     assert.deepEqual(await page.evaluate('window.deleteCalls'), []);
 
-    await shelved.hover();
     await remove.click();
     await confirmPending(page);
     await settleConfirm(page, true);
     await shelved.waitFor({ state: 'detached' });
     assert.deepEqual(await page.evaluate('window.deleteCalls'), [{ sessionId: 'shelved' }]);
-    await page.getByRole('button', { name: /^Archived/ }).waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
   },
 );
 
 test(
-  'an archived project offers unarchive and a red remove that confirms first, but no new task',
-  { skip: !existsSync(chromium.executablePath()) },
-  async (t) => {
-    const { page, errors } = await openFixture(t);
-    await page.evaluate(() => {
-      const store = (window as unknown as Win).store;
-      const projects = store.getState().projects as { path: string }[];
-      store.setState({
-        projects: projects.map((p) => (p.path === '/p/bravo' ? { ...p, archived: true } : p)),
-      });
-    });
-    await page.getByRole('button', { name: /^Archived \(2\)/ }).click();
-    await page.getByRole('button', { name: 'bravo', exact: true }).hover();
-    assert.equal(
-      await page.getByRole('button', { name: 'New session in this project: bravo' }).count(),
-      0,
-    );
-    assert.equal(await page.getByRole('button', { name: 'Unarchive: bravo' }).count(), 1);
-    const remove = page.getByRole('button', { name: 'Remove: bravo' });
-    assert.match((await remove.getAttribute('class')) ?? '', /\btext-danger\b/);
-
-    await remove.click();
-    assert.equal((await confirmPending(page)).danger, true);
-    await settleConfirm(page, true);
-    await page.getByRole('button', { name: 'bravo', exact: true }).waitFor({ state: 'detached' });
-    assert.deepEqual(await page.evaluate('window.removeCalls'), [{ path: '/p/bravo' }]);
-    assert.deepEqual(errors, []);
-  },
-);
-
-test(
-  'projects archive first, remove only once archived, and unarchive back to their place',
+  'projects archive first, then unarchive back to their place from the Archived page',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
     const { page, errors } = await openFixture(t);
@@ -352,22 +403,42 @@ test(
     await page.locator('[data-menu-action="archive-project"]').click();
     await alpha.waitFor({ state: 'detached' });
     assert.deepEqual(await projectNames(page), ['charlie', 'bravo']);
+    // The archived project counts once; its archived task "shelved" sits inside it.
+    await waitForArchivedCount(page, 1);
 
-    // alpha's archived task "shelved" now sits inside the archived project, not in its own group.
-    await page.getByRole('button', { name: /^Archived \(1\)/ }).click();
-    await alpha.click({ button: 'right' });
-    assert.deepEqual(await menuActions(page), ['unarchive-project', 'remove-project']);
-    await page.locator('[data-menu-action="unarchive-project"]').click();
-    // Back in the main list; "shelved" stays archived under an "alpha" label in the section.
+    const view = await openArchivedPage(page);
+    const group = view.locator('[data-project-path="/p/alpha"]');
+    await group.locator('[data-session-id="shelved"]').waitFor();
+    assert.equal(await group.getByText('Archived project').count(), 1);
+    await view.getByRole('button', { name: 'Unarchive: alpha' }).click();
     await page.getByRole('button', { name: 'alpha', exact: true }).waitFor();
-    await page
-      .locator('[data-testid="sidebar-archived-section"] [data-session-id="shelved"]')
-      .waitFor();
     assert.deepEqual(await projectNames(page), ['charlie', 'alpha', 'bravo']);
+    // The task stays archived, now as an individually archived task of an open project.
+    await group.getByText('Archived project').waitFor({ state: 'detached' });
+    await group.locator('[data-session-id="shelved"]').waitFor();
     assert.deepEqual(await page.evaluate('window.archiveCalls'), [
       { path: '/p/alpha', archived: true },
       { path: '/p/alpha', archived: false },
     ]);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'an archived project removes from a red button that confirms first',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openFixture(t);
+    await archiveProject(page, '/p/bravo');
+    await page.getByRole('button', { name: 'bravo', exact: true }).waitFor({ state: 'detached' });
+    const view = await openArchivedPage(page);
+    const remove = view.getByRole('button', { name: 'Remove: bravo' });
+    assert.match((await remove.getAttribute('class')) ?? '', /\btext-danger\b/);
+    await remove.click();
+    assert.equal((await confirmPending(page)).danger, true);
+    await settleConfirm(page, true);
+    await view.locator('[data-project-path="/p/bravo"]').waitFor({ state: 'detached' });
+    assert.deepEqual(await page.evaluate('window.removeCalls'), [{ path: '/p/bravo' }]);
     assert.deepEqual(errors, []);
   },
 );

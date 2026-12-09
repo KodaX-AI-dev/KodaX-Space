@@ -1,5 +1,17 @@
 # KodaX Space 运行与开发指南
 
+> 2026-12-07 发布准备：版本基线更新为 Space `0.1.47-rc.11` / npm Registry `@kodax-ai/kodax@0.7.97-rc.11`（自 rc.10 的 SDK rc.10 升级）：Root、Desktop 与 lockfile 精确固定同一 Registry tarball（`sha512-/YZSrbAhqp+kjXBtR7nmRRXMjymfCdlgVFYJPhniC/LFLPVDD/VNZsw+bVN3QKzoVSjL7RsJD7DzeCua09OsYg==`），`kodax-runtime-compat.test.ts` 的 SDK pin 断言随之更新。Windows：宿主启动直接运行安装目录里的 `kodax-windows-sandbox.exe`，不再向 `%LOCALAPPDATA%\KodaXNativeArtifactsV3` 写入宿主副本；只有开启命令沙箱才在该目录准备受保护副本。原生组件或缓存失败不会自动重试，启动横幅按错误码给出恢复步骤（缺文件 → 信任安装目录并恢复或重装；写入缓存被拒 → 放行 `kodax-windows-sandbox.exe` 与 `%LOCALAPPDATA%` 或检查目录权限；缓存路径不支持 → 本地 NTFS/ReFS 分区且目录内无链接；文件写完后消失 → 信任安装目录与缓存目录或从隔离区恢复），处理后点“重试启动”。验证入口不变：`npm run typecheck`、`npm run lint`、`SKIP_PTY_TESTS=1 npm test`、`npm run build:smoke`、`npm run e2e`；命令、构建矩阵与 21 个发布资产校验不变（五平台，含 Linux x64 与 arm64）。本机注意：`node_modules` 里的 `better-sqlite3` 只有一个原生绑定槽位，`npm test` 按 Node ABI 编译，`npm run e2e`、`npm run build:win` 与成品验收按 Electron ABI 编译，二者不能同时运行，否则依赖 SQLite 的单测会以 `NODE_MODULE_VERSION` 不匹配失败。发布门见 [rc.11 发布记录](releases/v0.1.47-rc.11-release-readiness.md)；下方 rc.10 发布准备记录保留原语境。
+
+> 2026-12-04 发布准备：版本基线更新为 Space `0.1.47-rc.10` / npm Registry `@kodax-ai/kodax@0.7.97-rc.10`（自 rc.7、rc.8、rc.9 的 SDK rc.7 升级）：Root、Desktop 与 lockfile 精确固定同一 Registry tarball（`sha512-tTh8RA9sAhD8klAczOOmu0mwB9iDUVOu9lawn4H3QzALEJCRpV1s/I0WYyrDaS2SrenzW1hfhO1CmY4OnC8CxQ==`），`kodax-runtime-compat.test.ts` 的 SDK pin 断言随之更新。权限：SDK rc.10 收窄“完全访问”的询问范围（只在删除重要文件夹前询问），并允许“完全访问”直接写 `extensions/`、`integrations/`；Auto 审查模型默认值由 Host 从 `config.json#autoMode.classifierModel`（或 Host 进程环境里的 `KODAX_AUTO_MODE_CLASSIFIER_MODEL`）读取，Space 删除 `loadKodaxAutoModeDefaults` 与 `updateSessionSettings` 里的默认值合并；`minimax-coding` 目录新增 `MiniMax-M4`、移出 M3 与 M2.7。验证入口不变：`npm run typecheck`、`npm run lint`、`SKIP_PTY_TESTS=1 npm test`、`npm run build:smoke`、`npm run e2e`；命令、构建矩阵与 21 个发布资产校验不变（五平台，含 Linux x64 与 arm64）。发布门见 [rc.10 发布记录](releases/v0.1.47-rc.10-release-readiness.md)；下方 rc.9 发布准备记录保留原语境。
+
+> 2026-12-02 发布准备：版本基线更新为 Space `0.1.47-rc.9`，SDK 不变（npm Registry `@kodax-ai/kodax@0.7.97-rc.7`）：许可证：内置生产验签公钥新增轮换后的 `kai-prod-2026-q4`，原 `kai-prod-2026-q3` 保留，两把 key 签发的 license 都能离线验证（`license/keys.ts` 由 `npm run license:sync-public-key` 生成，只含公钥）。技能设置：用户目录与项目目录下各有“打开文件夹”“从文件夹安装…”“从 ZIP 安装…”，“打开文件夹”经新的 invoke 通道 `skill.openDirectory` 由主进程解析并创建目录后用系统文件管理器打开（渲染层不提供路径），安装选择框从“下载”目录开始；项目目标须为已登记项目（`projectStore.assertAllowed`）。生产公钥轮换时把签发端导出的全部生产公钥 JSON 一次传给 `npm run license:sync-public-key`（脚本整体重写 `keys.ts`），旧 key 在其签发的 license 到期前不得移除。
+
+> 2026-12-01 发布准备：版本基线更新为 Space `0.1.47-rc.8`，SDK 不变（npm Registry `@kodax-ai/kodax@0.7.97-rc.7`）：当前模型不支持图片输入时 composer 提前提示，`session.send` 新增拒绝原因 `image_input_unsupported` 并干净恢复草稿与图片，已加载历史页的会话不复现不确定失败气泡，未送达/已撤回排队消息与本地命令通知按时间留在原位。命令、构建矩阵与 21 个发布资产校验不变（五平台，含 Linux x64 与 arm64）。发布门见 [rc.8 发布记录](releases/v0.1.47-rc.8-release-readiness.md)；下方 rc.7 发布准备记录保留原语境。
+
+> 2026-12-01 发布准备：版本基线更新为 Space `0.1.47-rc.7` / npm Registry `@kodax-ai/kodax@0.7.97-rc.7`（自 rc.6 的 SDK rc.6 升级）：发布文件名写明系统与 CPU（Windows `KodaX-Space-<版本>-windows-x64-Setup.exe` / `-windows-x64-Portable.exe` 及其 zip 备用包，macOS `-macos-x64` / `-macos-arm64` 的 dmg 与 zip，Linux `-linux-x86_64.AppImage`、`-linux-amd64.deb`、`-linux-arm64.AppImage`、`-linux-arm64.deb`），`scripts/prepare-release-files.mjs` 按新名称校验 21 个必需资产与 4 个更新清单，`smoke-pack` 与打包后的自动更新检查同步；命令与构建矩阵不变（五平台，含 Linux x64 与 arm64）。Windows runner 的 `%TEMP%` 是 8.3 短路径（`C:\Users\RUNNER~1\...`），SDK rc.7 会把路径里已有的短名段展开为长名，经 SDK 解析再比对路径的测试要用 `fs.realpath` 的结果（`kodax-multimodal-contract`、`kodax-runtime-control`），本机可用短路径 `TEMP` / `TMP` 复现。发布门见 [rc.7 发布记录](releases/v0.1.47-rc.7-release-readiness.md)；下方 rc.6 发布准备记录保留原语境。
+
+> 2026-11-30 发布准备：版本基线更新为 Space `0.1.47-rc.6`，SDK 不变（npm Registry `@kodax-ai/kodax@0.7.97-rc.6`）：设置新增“已归档”页，侧栏只显示未归档的项目和任务，底部常驻“已归档”入口（F152）；运行中的 Run 标记位于时间线轨道的末端；侧栏底部栏、标题栏品牌标题与折叠项目的提醒标记有小幅调整（均只涉及渲染层）。命令、构建与打包没有变化，发布资产与 rc.5 相同（五平台，含 Linux x64 与 arm64）。发布门见 [rc.6 发布记录](releases/v0.1.47-rc.6-release-readiness.md)；下方 rc.5 发布准备记录保留原语境。
+
 > 2026-11-29 发布准备：版本基线更新为 Space `0.1.47-rc.5` / npm Registry `@kodax-ai/kodax@0.7.97-rc.6`（自 rc.4 的 SDK rc.4 升级，含 rc.5 与 rc.6 两个 SDK 版本）：被同一 Provider 和模型连续两次以相同内容错误拒绝的会话可“在新会话中继续”（新通道 `session.recover`）；超过 8 MiB 的 daemon 响应只让该请求失败，Space 按运行状态收尾，不再重连（Issue 262）；AMA 工作预算按模型轮次计；“成果”视图列出本会话运行期间变化的文件（F151，`session.outputFiles.list`）；自定义 Provider 可选填“图片像素上限”。Linux 新增 arm64 的 AppImage 与 deb（F150）：`npm run build:linux:arm64`，发布工作流在原生 arm64 runner 上构建与验收（见第 7 节）。随发对话左侧时间线的行图标、文件查看器工具栏的“用系统默认应用打开 / 在文件管理器中显示”，以及 composer 输入（Issue 260）与附件显示（Issue 261）的修复。发布门见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)；下方 rc.4 发布准备记录保留原语境。
 
 > 2026-11-28 发布准备：版本基线更新为 Space `0.1.47-rc.4` / npm Registry `@kodax-ai/kodax@0.7.97-rc.4`（自 SDK rc.2 升级，含 rc.3 与 rc.4）：Windows 沙箱 setup 在独立子进程中运行（主窗口不再卡死，整个 setup 只弹一次 UAC），启动后的卡片与设置页显示进度阶段和失败原因；server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可取消、默认 300 秒超时；Windows 沙箱辅助程序不再经 PowerShell 写入；安装 ffmpeg 后可审阅视频。随发文件查看器“用系统默认应用打开”（新通道 `shell.openFile`）、PDF 上一页修复、长 Run 中途打开实时视图时的“至少运行了 N 个命令”标记、安装包瘦身，以及 Linux 原生模块的 glibc 2.28 构建（见第 7 节）。发布门见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)；下方 rc.2 发布准备记录保留原语境。
@@ -255,7 +267,7 @@ arm64 审计 `out/linux-arm64-unpacked`），任何一个
 引用高于 `GLIBC_2.28` / `GLIBCXX_3.4.25` / `CXXABI_1.3.11` 符号的文件都会让构建失败。直接在
 较新发行版上执行 `npm run build:linux` 得到的包只保证兼容构建机的 glibc，不能据此宣称支持
 RHEL 8 家族系统；Anolis OS 8 等 glibc 2.28 系统请使用 AppImage，并安装 `libX11-xcb` 与
-`fuse-libs`。arm64 包产出 `KodaX-Space-<版本>-arm64.AppImage`、`KodaX-Space-<版本>-arm64.deb` 与
+`fuse-libs`。arm64 包产出 `KodaX-Space-<版本>-linux-arm64.AppImage`、`KodaX-Space-<版本>-linux-arm64.deb` 与
 `latest-linux-arm64.yml`（electron-updater 在 Linux arm64 上读取它），发布 job 缺少任一项即失败。
 背景与实测见 [Linux glibc 2.28 构建调研](research/kodax-space-linux-glibc-2-28-build.md)
 与 [Anolis OS 8 兼容性调研](research/kodax-space-anolis-8-compatibility.md)。
@@ -266,7 +278,7 @@ dispatcher teardown 都有界，超时或非法 URL 会明确失败并结束进�
 `scripts/pack.mjs`，先核对 `HTTPS_PROXY`/`NO_PROXY` 和 Registry 连通性，再运行
 `npm run test:release`；不要用扩大超时或跳过完整性校验掩盖网络问题。
 
-[rc.5 发布准备](releases/v0.1.47-rc.5-release-readiness.md)记录当前候选；历史
+[rc.11 发布准备](releases/v0.1.47-rc.11-release-readiness.md)记录当前候选；历史
 [v0.1.44 发布记录](releases/v0.1.44-release-readiness.md)与
 [v0.1.34 发布记录](releases/v0.1.34-release-readiness.md)等继续保留当时事实。v0.1.45 已通过
 精确 Registry 依赖一致性、`conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5` 契约、完整依赖闭包、

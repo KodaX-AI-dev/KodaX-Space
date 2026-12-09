@@ -1,5 +1,17 @@
 # Space builtin skill maintenance
 
+> 2026-12-07 版本基线：Space `0.1.47-rc.11` / Registry SDK `0.7.97-rc.11`。内置 Skill 仍为 17 个；本版把 SDK 升到 rc.11（Windows 原生辅助程序改为就地运行、原生组件失败的四个不可重试错误码、经 junction 迁移的配置目录、`kodax-windows-sandbox.exe` 的版本信息与 `asInvoker` 清单），不涉及内置 Skill 的分发、`SKILL.md` 内容或打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.11 发布记录](releases/v0.1.47-rc.11-release-readiness.md)；下方 rc.10 与更早的基线记录保留原语境。
+
+> 2026-12-04 版本基线：Space `0.1.47-rc.10` / Registry SDK `0.7.97-rc.10`。内置 Skill 仍为 17 个；本版把 SDK 升到 rc.10（“完全访问”的询问范围收窄、直接写入 `extensions/` 与 `integrations/`、审查模型默认值由 Host 读取、MiniMax 目录变更、短 API Key 的流式回复修复），不涉及内置 Skill 的分发、`SKILL.md` 内容或打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.10 发布记录](releases/v0.1.47-rc.10-release-readiness.md)；下方 rc.9 与更早的基线记录保留原语境。
+
+> 2026-12-02 版本基线：Space `0.1.47-rc.9` / Registry SDK `0.7.97-rc.7`。内置 Skill 仍为 17 个，SDK 不变；本版的变化（轮换后的 license 公钥、设置里打开用户/项目技能目录与安装选择框从“下载”开始）不涉及内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.9 发布记录](releases/v0.1.47-rc.9-release-readiness.md)。
+
+> 2026-12-01 版本基线：Space `0.1.47-rc.8` / Registry SDK `0.7.97-rc.7`。内置 Skill 仍为 17 个，SDK 不变；本版的变化（纯文本模型附带图片提前提示与拒收恢复、未发送/未送达消息排序修复）不涉及内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.8 发布记录](releases/v0.1.47-rc.8-release-readiness.md)；下方 rc.7 与更早的基线记录保留原语境。
+
+> 2026-12-01 版本基线：Space `0.1.47-rc.7` / Registry SDK `0.7.97-rc.7`。内置 Skill 仍为 17 个；本版的变化（粘贴文件引用、SDK rc.7 的权限询问与 Windows 沙箱修复、写明系统的发布文件名、Linux 启动画面修复）不涉及内置 Skill 的分发与打包完整性门禁，SDK rc.7 的状态写入限制不含 Skill 目录。本轮发布状态、验收与未关闭边界见 [rc.7 发布记录](releases/v0.1.47-rc.7-release-readiness.md)；下方 rc.6 与更早的基线记录保留原语境。
+
+> 2026-11-30 版本基线：Space `0.1.47-rc.6` / Registry SDK `0.7.97-rc.6`。内置 Skill 仍为 17 个，SDK 不变，本版的功能变化（设置“已归档”页、时间线末端的 Run 标记、侧栏底部栏与提醒标记）不涉及内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.6 发布记录](releases/v0.1.47-rc.6-release-readiness.md)；下方 rc.5 与更早的基线记录保留原语境。
+
 > 2026-11-29 版本基线：Space `0.1.47-rc.5` / Registry SDK `0.7.97-rc.6`。内置 Skill 仍为 17 个，本版没有增减；SDK rc.5 / rc.6 不改变内置 Skill 的分发与打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.5 发布记录](releases/v0.1.47-rc.5-release-readiness.md)；下方 rc.4 与更早的基线记录保留原语境。
 
 > 2026-11-28 版本基线：Space `0.1.47-rc.4` / Registry SDK `0.7.97-rc.4`。内置 Skill 为 17 个：不再随包发布 `huashu-design`（固定上游快照已停止同步，其背景音乐与风格样张约 37 MB），需要它的用户可作为用户或项目 Skill 安装。本轮发布状态、验收与未关闭边界见 [rc.4 发布记录](releases/v0.1.47-rc.4-release-readiness.md)；下方 beta.3 与更早的基线记录保留原语境。

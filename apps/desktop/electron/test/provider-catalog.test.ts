@@ -13,6 +13,9 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   BUILTIN_PROVIDERS,
   buildFallbackProviders,
@@ -67,11 +70,14 @@ test('KodaX 0.7.77 Kimi catalog exposes public K3 and preserves Kimi Code tiers'
   assert.ok(kimiCode.models?.includes('kimi-for-coding-highspeed'));
 });
 
-test('KodaX rc.7 MiniMax Coding defaults to M3.1 Flash and includes M4', () => {
+test('KodaX rc.10 MiniMax Coding defaults to M3.1 Flash, adds M4 and drops M3 / M2.7', () => {
   const minimax = getBuiltin('minimax-coding');
   assert.ok(minimax);
   assert.equal(minimax.defaultModel, 'MiniMax-M3.1-Flash');
   assert.ok(minimax.models?.includes('MiniMax-M4'));
+  for (const removed of ['MiniMax-M3', 'MiniMax-M2.7', 'MiniMax-M2.7-highspeed']) {
+    assert.ok(!minimax.models?.includes(removed), removed);
+  }
 });
 
 test('catalog has fallback data for all 16 anchor providers (disaster recovery)', () => {
@@ -185,8 +191,31 @@ test('disaster fallbacks follow the published SDK default models', async () => {
     .filter((p) => fallbacks.get(p.id) !== p.defaultModel)
     .map((p) => `${p.id}: fallback ${fallbacks.get(p.id)} vs SDK ${p.defaultModel}`);
   assert.deepEqual(drift, []);
-  assert.equal(fallbacks.get('codex-cli'), llm.getCodexCliDefaultModel());
+  assert.equal(
+    fallbacks.get('codex-cli'),
+    publishedCliDefault(() => llm.getCodexCliDefaultModel()),
+  );
 });
+
+/**
+ * The SDK prefers the model configured in `~/.codex/config.toml` over its own default. A
+ * disaster fallback follows the published default, so read it from a home without one.
+ */
+function publishedCliDefault(read: () => string): string {
+  const home = mkdtempSync(join(tmpdir(), 'space-codex-home-'));
+  const previous = { HOME: process.env.HOME, USERPROFILE: process.env.USERPROFILE };
+  try {
+    process.env.HOME = home;
+    process.env.USERPROFILE = home;
+    return read();
+  } finally {
+    for (const [name, value] of Object.entries(previous)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
+    rmSync(home, { recursive: true, force: true });
+  }
+}
 
 function isCliBridgeId(id: string): boolean {
   return id === 'codex-cli' || id === 'gemini-cli';

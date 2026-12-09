@@ -234,6 +234,32 @@ test('permission projection keeps each asking extension and its own reason, even
   ]);
 });
 
+test('a one-call request shows the Runtime reason, even for deleting an important folder', () => {
+  const reason =
+    'Recursive deletion of `~` removes the project, the home directory or a top-level folder, and cannot be undone.';
+  const asked: PermissionFixture = {
+    interactions: [
+      {
+        ...permission,
+        id: 'permission_one_call',
+        request: {
+          ...permission.request,
+          reason,
+          inputPreview: JSON.stringify({ command: 'rm -rf ~' }),
+          grantSuggestions: [],
+        },
+      },
+    ],
+  };
+
+  const interaction = interactionsOf(asked).interactions[0];
+  assert.equal(interaction?.kind, 'permission');
+  if (interaction?.kind !== 'permission') throw new Error('Expected permission');
+  assert.equal(interaction.request.risk, 'danger');
+  assert.equal(interaction.request.reason, reason);
+  assert.equal(interaction.request.allowAlwaysScope, undefined);
+});
+
 test('permission projection hides Always allow when Runtime omits a persistent suggestion', () => {
   const sessionOnlyObservation: PermissionFixture = {
     interactions: [

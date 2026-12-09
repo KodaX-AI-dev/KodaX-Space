@@ -124,6 +124,17 @@ test('the manual describes current composer, permission and ask_user behavior', 
   assert.match(own('skills'), /allowed-tools 字段会被忽略/);
 });
 
+test('the manual describes the Full access ask, the Auto reviewer model and MiniMax models', () => {
+  assert.match(own('permissions'), /Full access 下删除重要文件夹/);
+  assert.match(own('permissions'), /Full access 下这两个目录直接写入/);
+  assert.match(own('permissions'), /autoMode\.classifierModel/);
+  assert.match(own('providers'), /MiniMax-M4/);
+  assert.match(
+    own('providers'),
+    /MiniMax-M3、MiniMax-M2\.7 和 MiniMax-M2\.7-highspeed 已不在目录中/,
+  );
+});
+
 test('the manual describes RepoIntel auto as git tools with an opt-in semantic index', () => {
   const repo = own('repo-intelligence');
   assert.match(repo, /Git：默认 auto 模式.*repo_overview、changed_scope、changed_diff/);
@@ -146,9 +157,38 @@ test('the manual locates providers, data roots and the terminal environment corr
 test('the manual describes the Linux arm64 packages and the file viewer toolbar actions', () => {
   const install = own('install');
   assert.match(install, /Linux arm64/);
-  assert.match(install, /-arm64\.AppImage/);
-  assert.match(install, /-arm64\.deb/);
+  assert.match(install, /-linux-arm64\.AppImage/);
+  assert.match(install, /-linux-arm64\.deb/);
+  assert.match(install, /-windows-x64-Setup\.exe/);
+  assert.match(install, /-macos-arm64/);
   assert.match(own('preview-terminal'), /在文件管理器中显示/);
+});
+
+test('the manual describes the Archived settings page and the live Run mark on the timeline rail', () => {
+  const sessions = own('sessions');
+  assert.doesNotMatch(sessions, /已归档 \(N\)：默认折叠/);
+  assert.match(sessions, /Settings 的“已归档”页/);
+  assert.match(own('settings'), /Archived（已归档）/);
+  const uiMap = own('ui-map');
+  assert.match(uiMap, /Run 标记放在左侧时间线的最后一个节点上/);
+  assert.match(uiMap, /只显示图标/);
+  assert.match(uiMap, /不含置顶任务/);
+  assert.match(uiMap, /展开显示 \/ 展示全部/);
+});
+
+test('the manual describes files pasted from the file manager as references', () => {
+  const composer = own('composer');
+  assert.match(composer, /在文件管理器里复制文件.*粘贴/);
+  assert.match(composer, /图片文件成为图片标签/);
+  assert.match(own('image-paste'), /粘贴的非图片文件/);
+});
+
+test('the manual describes the text-only model image warning and undelivered/withdrawn ordering', () => {
+  const composer = own('composer');
+  assert.match(composer, /当前所选模型不支持图片输入.*附加上图片后输入框会立即提示/);
+  assert.match(composer, /不会在对话中留下未发送气泡/);
+  assert.match(composer, /按发送时间留在原位/);
+  assert.match(own('image-paste'), /当前所选模型不支持图片输入.*附加上图片后输入框会立即提示/);
 });
 
 test('the SDK sandbox topic is served as shipped, without a Space overlay', () => {

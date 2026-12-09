@@ -38,11 +38,17 @@ function manifest(files) {
 }
 
 async function writeCompleteFixture(artifactsDir) {
-  const windows = ['KodaX-Space-Setup-0.1.30.exe', 'KodaX-Space-Portable-0.1.30.exe'];
-  const linux = ['KodaX-Space-0.1.30-x86_64.AppImage', 'KodaX-Space-0.1.30-amd64.deb'];
-  const linuxArm64 = ['KodaX-Space-0.1.30-arm64.AppImage', 'KodaX-Space-0.1.30-arm64.deb'];
-  const macX64 = ['KodaX-Space-0.1.30-x64.zip', 'KodaX-Space-0.1.30-x64.dmg'];
-  const macArm64 = ['KodaX-Space-0.1.30-arm64.zip', 'KodaX-Space-0.1.30-arm64.dmg'];
+  const windows = [
+    'KodaX-Space-0.1.30-windows-x64-Setup.exe',
+    'KodaX-Space-0.1.30-windows-x64-Portable.exe',
+  ];
+  const linux = ['KodaX-Space-0.1.30-linux-x86_64.AppImage', 'KodaX-Space-0.1.30-linux-amd64.deb'];
+  const linuxArm64 = [
+    'KodaX-Space-0.1.30-linux-arm64.AppImage',
+    'KodaX-Space-0.1.30-linux-arm64.deb',
+  ];
+  const macX64 = ['KodaX-Space-0.1.30-macos-x64.zip', 'KodaX-Space-0.1.30-macos-x64.dmg'];
+  const macArm64 = ['KodaX-Space-0.1.30-macos-arm64.zip', 'KodaX-Space-0.1.30-macos-arm64.dmg'];
   for (const name of windows) await writeArtifact(artifactsDir, 'win', name);
   for (const name of linux) await writeArtifact(artifactsDir, 'linux', name);
   for (const name of linuxArm64) await writeArtifact(artifactsDir, 'linux-arm64', name);
@@ -72,38 +78,38 @@ test('stages updater-compatible assets and merges both macOS architectures', asy
   assert.deepEqual(
     macManifest.files.map((file) => file.url),
     [
-      'KodaX-Space-0.1.30-x64.zip',
-      'KodaX-Space-0.1.30-x64.dmg',
-      'KodaX-Space-0.1.30-arm64.zip',
-      'KodaX-Space-0.1.30-arm64.dmg',
+      'KodaX-Space-0.1.30-macos-x64.zip',
+      'KodaX-Space-0.1.30-macos-x64.dmg',
+      'KodaX-Space-0.1.30-macos-arm64.zip',
+      'KodaX-Space-0.1.30-macos-arm64.dmg',
     ],
   );
-  assert.equal(macManifest.path, 'KodaX-Space-0.1.30-x64.zip');
+  assert.equal(macManifest.path, 'KodaX-Space-0.1.30-macos-x64.zip');
 });
 
 test('rejects an updater manifest whose URL has no identically named asset', async () => {
   const { artifactsDir, releaseDir } = await fixture();
   await writeCompleteFixture(artifactsDir);
   await fs.rename(
-    path.join(artifactsDir, 'win', 'KodaX-Space-Setup-0.1.30.exe'),
-    path.join(artifactsDir, 'win', 'KodaX.Space-Setup-0.1.30.exe'),
+    path.join(artifactsDir, 'win', 'KodaX-Space-0.1.30-windows-x64-Setup.exe'),
+    path.join(artifactsDir, 'win', 'KodaX.Space-0.1.30-windows-x64-Setup.exe'),
   );
 
   await assert.rejects(
     prepareReleaseFiles({ artifactsDir, releaseDir, expectedTag: 'v0.1.30' }),
-    /latest\.yml references missing release asset KodaX-Space-Setup-0\.1\.30\.exe/,
+    /latest\.yml references missing release asset KodaX-Space-0\.1\.30-windows-x64-Setup\.exe/,
   );
 });
 
 test('rejects a macOS release without an updater ZIP for each architecture', async () => {
   const { artifactsDir, releaseDir } = await fixture();
   await writeCompleteFixture(artifactsDir);
-  await fs.rm(path.join(artifactsDir, 'mac-arm64', 'KodaX-Space-0.1.30-arm64.zip'));
+  await fs.rm(path.join(artifactsDir, 'mac-arm64', 'KodaX-Space-0.1.30-macos-arm64.zip'));
   await writeArtifact(
     artifactsDir,
     'mac-arm64',
     'latest-mac.yml',
-    manifest(['KodaX-Space-0.1.30-arm64.dmg']),
+    manifest(['KodaX-Space-0.1.30-macos-arm64.dmg']),
   );
 
   await assert.rejects(
@@ -114,8 +120,8 @@ test('rejects a macOS release without an updater ZIP for each architecture', asy
 
 test('rejects a release without the Linux arm64 packages and updater manifest', async () => {
   for (const missing of [
-    'KodaX-Space-0.1.30-arm64.deb',
-    'KodaX-Space-0.1.30-arm64.AppImage',
+    'KodaX-Space-0.1.30-linux-arm64.deb',
+    'KodaX-Space-0.1.30-linux-arm64.AppImage',
     'latest-linux-arm64.yml',
   ]) {
     const { artifactsDir, releaseDir } = await fixture();
@@ -135,7 +141,7 @@ test('rejects unexpected updater manifests instead of publishing them', async ()
     artifactsDir,
     'linux',
     'latest-experimental.yml',
-    manifest(['KodaX-Space-0.1.30-x86_64.AppImage']),
+    manifest(['KodaX-Space-0.1.30-linux-x86_64.AppImage']),
   );
 
   await assert.rejects(

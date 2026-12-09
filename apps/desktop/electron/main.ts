@@ -73,6 +73,7 @@ import { registerProviderChannels, injectAllKeysToEnv } from './ipc/provider.js'
 import { syncSpaceCustomProvidersToRuntime } from './providers/runtime-catalog.js';
 import { customProviderMutationQueue } from './providers/custom-provider-mutations.js';
 import { autoActivateProvidersFromEnv } from './providers/auto-activate.js';
+import { initializeProviderCredentialStorage } from './providers/provider-storage.js';
 import { loadCliBridgeModels } from './providers/catalog.js';
 import { registerFilesChannels } from './ipc/files.js';
 import { registerPartnerSourceChannels } from './ipc/partner-sources.js';
@@ -131,6 +132,7 @@ import {
   type BootSplashRecoveryAction,
 } from './window/boot-splash.js';
 import { BootSplashOverlay } from './window/boot-splash-overlay.js';
+import { chromiumRenderingGuards } from './window/rendering-guards.js';
 import { cleanupOrphanKodaxSpaceDirWithLog } from './kodax/cleanup-orphan-kodax-space.js';
 import { migrateLegacyMcpbStorage } from './mcpb/registry.js';
 import { getPtyHost } from './terminal/ptyHost.js';
@@ -223,15 +225,11 @@ function appendDisabledChromiumFeature(feature: string): void {
   app.commandLine.appendSwitch('disable-features', [...features, feature].join(','));
 }
 
-function installWindowsRenderingGuards(): void {
-  if (process.platform !== 'win32') return;
-
-  // Chromium's native Windows occlusion detector can occasionally misclassify
-  // frameless/glass Electron windows as fully hidden after focus loss. When that
-  // happens, compositor painting/input can stall until resize or remount forces
-  // a repaint. Install before app ready so Chromium sees it.
-  appendDisabledChromiumFeature('CalculateNativeWinOcclusion');
-  app.commandLine.appendSwitch('disable-backgrounding-occluded-windows');
+// Install before app ready so Chromium sees them; see rendering-guards.ts.
+function installRenderingGuards(): void {
+  const guards = chromiumRenderingGuards(process.platform);
+  for (const feature of guards.disabledFeatures) appendDisabledChromiumFeature(feature);
+  for (const name of guards.switches) app.commandLine.appendSwitch(name);
 }
 
 function installHardwareAccelerationOverride(): void {
@@ -306,7 +304,7 @@ if (deprecatedProfileDir !== null) {
   );
 }
 installHardwareAccelerationOverride();
-installWindowsRenderingGuards();
+installRenderingGuards();
 installChildProcessDiagnostics();
 
 // 路径：dist-electron 与 apps/desktop/dist 是兄弟目录。
@@ -2419,7 +2417,18 @@ const startupPromise = app
               return false;
             }),
         prepareStartup: async () => {
-          await Promise.all([probeKodaxSdk(), probeSkillRegistry()]);
+          await Promise.all([
+            probeKodaxSdk(),
+            probeSkillRegistry(),
+            // 决定 legacy 凭据基线时，配置必须还是本次启动看到的样子：慢机器上渲染进程的
+            // 首启项目恢复（projects.json）可能先落盘，被误当成旧版本升级的证据。
+            initializeProviderCredentialStorage().catch((err) => {
+              console.warn(
+                '[main] Provider credential storage initialization failed:',
+                err instanceof Error ? err.message : err,
+              );
+            }),
+          ]);
         },
         initializeRuntime: (runtimeOwnerPolicyReady) => {
           if (startupShutdownCoordinator.isShutdownRequested()) return;

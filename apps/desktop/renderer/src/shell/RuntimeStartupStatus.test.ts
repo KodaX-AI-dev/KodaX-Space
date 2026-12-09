@@ -103,4 +103,41 @@ test('startup failure names security software when a Windows native artifact is 
     ),
     /%LOCALAPPDATA%\\KodaXNativeArtifactsV3/,
   );
+
+  // SDK 0.7.97-rc.11 distinguishes missing install files, cache access denied, and unsupported cache paths.
+  const renderHtml = () =>
+    renderToStaticMarkup(
+      createElement(
+        I18nProvider as ComponentType<PropsWithChildren>,
+        {},
+        createElement(RuntimeStartupStatus),
+      ),
+    );
+  initial.runtimeConnection = {
+    ...initial.runtimeConnection,
+    state: 'incompatible',
+    reason:
+      'Runtime daemon launch failed: [native_artifact_missing] The KodaX shellSandbox native artifact is missing from this installation.',
+  };
+  const missingHtml = renderHtml();
+  assert.match(missingHtml, /reinstall|重新安装/i);
+  assert.doesNotMatch(missingHtml, /%LOCALAPPDATA%\\KodaXNativeArtifactsV3/);
+
+  initial.runtimeConnection = {
+    ...initial.runtimeConnection,
+    reason:
+      'Runtime daemon launch failed: [native_artifact_provision_access_denied] Windows denied KodaX access to its native cache <path>.',
+  };
+  const accessDeniedHtml = renderHtml();
+  assert.match(accessDeniedHtml, /permissions|权限/i);
+  assert.match(accessDeniedHtml, /%LOCALAPPDATA%\\KodaXNativeArtifactsV3/);
+
+  initial.runtimeConnection = {
+    ...initial.runtimeConnection,
+    reason:
+      'Runtime daemon launch failed: [native_artifact_cache_path_unsupported] The KodaX native cache <path> must be on a local NTFS or ReFS volume.',
+  };
+  const cachePathHtml = renderHtml();
+  assert.match(cachePathHtml, /NTFS/);
+  assert.doesNotMatch(cachePathHtml, /quarantine|隔离/i);
 });

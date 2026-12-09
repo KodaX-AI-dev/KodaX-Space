@@ -62,7 +62,9 @@ test('CLI working files are removed after success, failure, timeout, output limi
     const pending = run({
       args: [
         '-e',
-        'const fs=require("node:fs");fs.mkdirSync("resources");fs.writeFileSync("resources/canary.html","PRIVATE_CANARY");fs.writeFileSync(process.argv[1],JSON.stringify({cwd:process.cwd(),pid:process.pid}));switch(process.argv[2]){case "success":process.exit(0);break;case "failure":process.exit(1);break;case "output_limit":process.stdout.write("x".repeat(1024));default:setInterval(()=>{},1000);}',
+        // The report is renamed into place once complete: the caller aborts as soon as it
+        // exists, and a kill between creating the file and writing its bytes leaves it empty.
+        'const fs=require("node:fs");fs.mkdirSync("resources");fs.writeFileSync("resources/canary.html","PRIVATE_CANARY");fs.writeFileSync(process.argv[1]+".part",JSON.stringify({cwd:process.cwd(),pid:process.pid}));fs.renameSync(process.argv[1]+".part",process.argv[1]);switch(process.argv[2]){case "success":process.exit(0);break;case "failure":process.exit(1);break;case "output_limit":process.stdout.write("x".repeat(1024));default:setInterval(()=>{},1000);}',
         '--',
         report,
         mode,

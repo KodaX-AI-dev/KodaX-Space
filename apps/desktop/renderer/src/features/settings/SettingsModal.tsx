@@ -21,6 +21,8 @@ import {
   CheckCircle2,
   Database,
   FileArchive,
+  FolderArchive,
+  FolderInput,
   FolderOpen,
   KeyRound,
   Languages,
@@ -77,6 +79,7 @@ import { setSpaceLanguage } from '../../space-control/semanticActions.js';
 import { SpaceExtensionsProvider } from '../extensions/SpaceExtensionsProvider.js';
 import { ExtensionSettingsPanel } from '../extensions/ExtensionSettingsPanel.js';
 import { AppearanceSettings } from './AppearanceSettings.js';
+import { ArchivedSettings } from './ArchivedSettings.js';
 import { UpdateSettings } from '../updater/UpdateSettings.js';
 
 import {
@@ -130,6 +133,13 @@ const TABS: readonly SettingsTabMeta[] = [
     labelKey: 'settings.nav.context',
     descriptionKey: 'settings.nav.context.description',
     Icon: Archive,
+  },
+  {
+    id: 'archived',
+    group: 'tasks',
+    labelKey: 'settings.nav.archived',
+    descriptionKey: 'settings.nav.archived.description',
+    Icon: FolderArchive,
   },
   {
     id: 'external-agents',
@@ -420,6 +430,9 @@ function SettingsModalContent({
                   projectRoot={currentProjectPath ?? undefined}
                 />
               </div>
+            </SettingsPage>
+            <SettingsPage id="archived" active={tab} mounted={visited.has('archived')}>
+              <ArchivedSettings onOpenTask={onClose} />
             </SettingsPage>
             <SettingsPage id="sandbox" active={tab} mounted={visited.has('sandbox')}>
               <div>
@@ -1140,7 +1153,8 @@ function WindowCloseBehaviorSection(): JSX.Element {
   );
 }
 
-type SkillInstallBusy = 'user-directory' | 'user-archive' | 'project-directory' | 'project-archive';
+type SkillTarget = 'user' | 'project';
+type SkillInstallSource = 'directory' | 'archive';
 
 function SettingsError({
   message,
@@ -1176,7 +1190,7 @@ function RuntimePanels({
   const [mcpReloading, setMcpReloading] = useState(false);
   const [migrationPlan, setMigrationPlan] = useState<KodaxIntegrationMigrationPlanT | null>(null);
   const [migrationApplying, setMigrationApplying] = useState(false);
-  const [installing, setInstalling] = useState<SkillInstallBusy | null>(null);
+  const [installing, setInstalling] = useState<`${SkillTarget}-${SkillInstallSource}` | null>(null);
   const [triggerPercent, setTriggerPercent] = useState('');
   const [triggerTokens, setTriggerTokens] = useState('');
   const [contextWindow, setContextWindow] = useState('');
@@ -1403,25 +1417,33 @@ function RuntimePanels({
     }
   }
 
-  async function installSkill(
-    source: 'directory' | 'archive',
-    target: 'user' | 'project',
-  ): Promise<void> {
-    const setOperationError = (message: string | null): void => setErr(message, 'skills');
-    if (!window.kodaxSpace) return;
-    if (target === 'project' && !currentProjectPath) {
-      setOperationError(t('settings.skills.projectUnavailable'));
-      return;
+  function skillTargetInput(
+    target: SkillTarget,
+  ): { readonly target: SkillTarget; readonly projectRoot?: string } | null {
+    if (target === 'user') return { target };
+    if (!currentProjectPath) {
+      setErr(t('settings.skills.projectUnavailable'), 'skills');
+      return null;
     }
-    const busyKey = `${target}-${source}` as SkillInstallBusy;
-    setInstalling(busyKey);
+    return { target, projectRoot: currentProjectPath };
+  }
+
+  async function openSkillDirectory(target: SkillTarget): Promise<void> {
+    const input = skillTargetInput(target);
+    if (!window.kodaxSpace || !input) return;
+    setErr(null, 'skills');
+    const result = await window.kodaxSpace.invoke('skill.openDirectory', input);
+    if (!result.ok) setErr(`${result.error.code}: ${result.error.message}`, 'skills');
+  }
+
+  async function installSkill(target: SkillTarget, source: SkillInstallSource): Promise<void> {
+    const setOperationError = (message: string | null): void => setErr(message, 'skills');
+    const input = skillTargetInput(target);
+    if (!window.kodaxSpace || !input) return;
+    setInstalling(`${target}-${source}`);
     setOperationError(null);
     try {
-      const result = await window.kodaxSpace.invoke('skill.install', {
-        source,
-        target,
-        ...(target === 'project' && currentProjectPath ? { projectRoot: currentProjectPath } : {}),
-      });
+      const result = await window.kodaxSpace.invoke('skill.install', { ...input, source });
       if (!result.ok) {
         setOperationError(`${result.error.code}: ${result.error.message}`);
         return;
@@ -1627,42 +1649,49 @@ function RuntimePanels({
         <div>
           <SettingsError message={errors['skills'] ?? overviewError} />
           <SettingsSection title={t('settings.skills.locationsTitle')} icon={FileArchive}>
-            <div className="grid gap-x-6 gap-y-3 text-xs sm:grid-cols-2">
-              <RuntimeField
-                label={t('settings.skills.userDir')}
-                value={overview?.skills.userSkillsDir ?? t('common.loading')}
-                mono
-              />
-              <RuntimeField label={t('settings.skills.projectDir')} value={projectSkillDir} mono />
+            <div className="grid gap-x-6 gap-y-4 text-xs sm:grid-cols-2">
+              {(
+                [
+                  [
+                    'user',
+                    'settings.skills.userDir',
+                    overview?.skills.userSkillsDir ?? t('common.loading'),
+                  ],
+                  ['project', 'settings.skills.projectDir', projectSkillDir],
+                ] as const
+              ).map(([target, labelKey, dir]) => {
+                const unavailable = target === 'project' && !currentProjectPath;
+                return (
+                  <div key={target}>
+                    <RuntimeField label={t(labelKey)} value={dir} mono />
+                    <div className="mt-2 flex flex-wrap gap-2">
+                      <SkillInstallButton
+                        label={t('settings.skills.openFolder')}
+                        busy={false}
+                        icon={FolderOpen}
+                        disabled={unavailable}
+                        onClick={() => void openSkillDirectory(target)}
+                      />
+                      <SkillInstallButton
+                        label={t('settings.skills.installFolder')}
+                        busy={installing === `${target}-directory`}
+                        icon={FolderInput}
+                        disabled={unavailable}
+                        onClick={() => void installSkill(target, 'directory')}
+                      />
+                      <SkillInstallButton
+                        label={t('settings.skills.installZip')}
+                        busy={installing === `${target}-archive`}
+                        icon={Upload}
+                        disabled={unavailable}
+                        onClick={() => void installSkill(target, 'archive')}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            <div className="mt-4 flex flex-wrap gap-2">
-              <SkillInstallButton
-                label={t('settings.skills.installUserFolder')}
-                busy={installing === 'user-directory'}
-                icon={FolderOpen}
-                onClick={() => void installSkill('directory', 'user')}
-              />
-              <SkillInstallButton
-                label={t('settings.skills.installUserZip')}
-                busy={installing === 'user-archive'}
-                icon={Upload}
-                onClick={() => void installSkill('archive', 'user')}
-              />
-              <SkillInstallButton
-                label={t('settings.skills.installProjectFolder')}
-                busy={installing === 'project-directory'}
-                icon={FolderOpen}
-                disabled={!currentProjectPath}
-                onClick={() => void installSkill('directory', 'project')}
-              />
-              <SkillInstallButton
-                label={t('settings.skills.installProjectZip')}
-                busy={installing === 'project-archive'}
-                icon={Upload}
-                disabled={!currentProjectPath}
-                onClick={() => void installSkill('archive', 'project')}
-              />
-            </div>
+            <p className="mt-3 text-xs text-fg-secondary">{t('settings.skills.copyHint')}</p>
           </SettingsSection>
         </div>
       </SettingsPage>

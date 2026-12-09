@@ -118,16 +118,16 @@ async function validateReleaseFiles(releaseDir, expectedVersion) {
 
   const escapedVersion = expectedVersion.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   const requiredAssets = [
-    new RegExp(`^KodaX-Space-Setup-${escapedVersion}\\.exe$`),
-    new RegExp(`^KodaX-Space-Portable-${escapedVersion}\\.exe$`),
-    new RegExp(`^KodaX-Space-${escapedVersion}-x86_64\\.AppImage$`),
-    new RegExp(`^KodaX-Space-${escapedVersion}-amd64\\.deb$`),
-    new RegExp(`^KodaX-Space-${escapedVersion}-arm64\\.AppImage$`),
-    new RegExp(`^KodaX-Space-${escapedVersion}-arm64\\.deb$`),
-    new RegExp(`^KodaX-Space-${escapedVersion}-x64\\.dmg$`),
-    new RegExp(`^KodaX-Space-${escapedVersion}-arm64\\.dmg$`),
-    new RegExp(`^KodaX-Space-${escapedVersion}-x64\\.zip$`),
-    new RegExp(`^KodaX-Space-${escapedVersion}-arm64\\.zip$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-windows-x64-Setup\\.exe$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-windows-x64-Portable\\.exe$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-linux-x86_64\\.AppImage$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-linux-amd64\\.deb$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-linux-arm64\\.AppImage$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-linux-arm64\\.deb$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-macos-x64\\.dmg$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-macos-arm64\\.dmg$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-macos-x64\\.zip$`),
+    new RegExp(`^KodaX-Space-${escapedVersion}-macos-arm64\\.zip$`),
   ];
   for (const required of requiredAssets) {
     if (![...names].some((name) => required.test(name))) {

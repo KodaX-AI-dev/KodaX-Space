@@ -12,7 +12,138 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
-## [Unreleased]
+## [0.1.47-rc.11] - 2026-12-07
+
+### Changed
+
+- Space uses KodaX `0.7.97-rc.11` (SDK Issues 476–479, ADR-104). On Windows, normal Host startup (Job supervision, SID probe, process helper, text binding and elevated setup helper) now runs the shipped, hash-checked `kodax-windows-sandbox.exe` directly from the install folder instead of copying a host-only image into `%LOCALAPPDATA%\KodaXNativeArtifactsV3`, eliminating the unsigned self-copy path for users without sandbox enabled. Only sandbox activation still writes a protected copy under `%LOCALAPPDATA%\KodaXNativeArtifactsV3`, and `kodax-windows-sandbox.exe` now carries PE version metadata and an `asInvoker` manifest.
+
+### Fixed
+
+- Windows native artifact and sandbox cache failures (`native_artifact_missing`, `native_artifact_removed_after_provision`, `native_artifact_provision_access_denied`, `native_artifact_cache_path_unsupported`) are treated as non-retryable on startup, keep the real helper error visible after path redaction (including install paths with spaces such as `KodaX Space`), and map to distinct localized recovery messages in both the startup banner and the Windows sandbox setup flow.
+- A fresh profile no longer mistakes its own first start for an upgrade from an older version. On a slow machine the project list could be written just before Space decided whether to look for credentials stored by an older version, and the app then read the OS keyring for the rest of that launch. The decision is now made before the workspace window opens.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate: the Windows Host runs its native helper in place from the install folder, a native helper failure names one of four non-retryable codes, and Space shows a hint for each of them. The in-app `space_manual` troubleshooting topic and the user manual describe where the helper runs and what to do for each code, and both tell a Windows user to exit every running KodaX before an update, because a running Host keeps the helper open in the install folder; the SDK's own `kodax_manual` is never overwritten. The version design gets a section for SDK rc.11.
+- This is a release-candidate prerelease on the rc.11 SDK; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines, Issue 264 on the customer's AppImage machine, and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. The Win10 startup failure reported on rc.10 (the Issue 257 follow-up) is not yet confirmed fixed on the reporting machines. Locally, with a fresh profile, the Host starts and a text-tool write lands without creating anything under `%LOCALAPPDATA%\KodaXNativeArtifactsV3`; where that folder cannot be created at all, the Host still starts, but the first text-tool write fails with `[native_artifact_provision_access_denied]` inside the Run. Space's tests cover how Space handles the four codes, against simulated startup and setup failures; the in-place run itself is the SDK's. Qualification is tracked in the [rc.11 readiness record](docs/releases/v0.1.47-rc.11-release-readiness.md).
+
+### Known issues
+
+- On Windows, where `%LOCALAPPDATA%\KodaXNativeArtifactsV3` cannot be created, the Coder service now starts, but text-tool writes fail with `[native_artifact_provision_access_denied]` until security software allows that folder or its permissions are repaired (Issue 257 follow-up). The Win10 machines that reported the rc.10 startup failure have not yet confirmed this build.
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
+
+## [0.1.47-rc.10] - 2026-12-04
+
+### Changed
+
+- Space uses KodaX `0.7.97-rc.10`. Full access now asks only before deleting an important folder: recursive deletion of the filesystem or a drive root, a top-level folder of a drive or of the home folder, the home folder, or the project or a folder above it, and a glob such as `rm *` that empties one of them, with or without `-r`. `mkfs`, `dd` to a device, fork bombs and deeper deletions outside the project run without a card. Under Full access, writes to `extensions/` and `integrations/` no longer ask; Accept edits and Auto still ask one call at a time. The Full access mode descriptions and both manuals say so.
+- MiniMax Coding adds MiniMax-M4 (1M context, image input). The default stays MiniMax-M3.1 Flash. MiniMax-M3, MiniMax-M2.7 and MiniMax-M2.7-highspeed leave the list because MiniMax no longer offers them on the plan; a session or `config.json` that names one must switch to M4 or M3.1 Flash.
+
+### Fixed
+
+- A provider with a very short API key (such as `1`) no longer turns one streamed reply into a pile of replies that each repeat a longer prefix of the answer. KodaX's credential redaction rewrote message ids that happened to contain the key, so every streamed piece started a new message.
+- The Auto reviewer model set in `~/.kodax/config.json` (`autoMode.classifierModel`) or in `KODAX_AUTO_MODE_CLASSIFIER_MODEL` is now applied by KodaX itself as each session's default; a session's own choice still wins. Space no longer copies it into session settings.
+- After you approve a change to a file outside the workspace, the agent's `undo` of that change now runs instead of being refused.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate: the Full access ask narrowed to deleting an important folder, direct `extensions/` and `integrations/` writes under Full access, the reviewer model the Host applies from `config.json`, the MiniMax Coding catalog change and the short-key streaming fix. The in-app `space_manual` `permissions` and `providers` topics carry the same rules; the SDK's own `kodax_manual` is never overwritten. The version design gets a section for SDK rc.10.
+- This is a release-candidate prerelease on the rc.10 SDK; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines and Issue 264 on the customer's AppImage machine; the manual cases of the F151 and F152 guides and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. The commands that Full access no longer asks about (`mkfs`, `dd` to a device, fork bombs and deeper deletions outside the project) were not run against a live model on the release build; the rules are the SDK's. A contract test against the pinned SDK checks the other half of the change on the real Runtime: Full access writes `extensions/` and `integrations/` without a permission request, and Accept edits still asks. Space's other tests cover the cards the Runtime sends. Qualification is tracked in the [rc.10 readiness record](docs/releases/v0.1.47-rc.10-release-readiness.md).
+- The disaster-recovery fallback test reads the SDK's published Codex CLI default from a home without a `~/.codex/config.toml`. The SDK prefers the model configured there, so on a machine whose Codex CLI names another model the test failed although Space's fallback (`gpt-6.2-sol`) was right.
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
+
+## [0.1.47-rc.9] - 2026-12-02
+
+### Changed
+
+- Settings → Skills now shows "Open folder", "Install from folder…" and "Install from ZIP…" under both the user and the project skills folder. "Open folder" creates the folder when it does not exist and opens it in the file manager; copy a skill folder (the one containing `SKILL.md`) into it and it shows up the next time you type `/`, without a restart. The two install dialogs now start in Downloads instead of whatever folder Space used last.
+
+### Fixed
+
+- Enterprise licenses signed with the rotated production key `kai-prod-2026-q4` are accepted. Licenses already issued under `kai-prod-2026-q3` keep working.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate. The in-app `space_manual` `skills` topic describes the new buttons; the SDK's own `kodax_manual` is never overwritten.
+- This is a release-candidate prerelease keeping the published `0.7.97-rc.7` SDK unchanged; stable remains v0.1.46. Every limitation carried by rc.8 still applies, including Issues 256 and 259 below. Qualification is tracked in the [rc.9 readiness record](docs/releases/v0.1.47-rc.9-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The fix is not part of this release.
+
+## [0.1.47-rc.8] - 2026-12-01
+
+### Changed
+
+- When the selected model does not accept image input, the composer now says so as soon as an image is attached, before the message is sent. Sending is not blocked; the send-time check still refuses the images and restores the draft.
+
+### Fixed
+
+- Sending images to a text-only model (for example `glm-5.3`) no longer leaves the unsent message in the conversation. Space rejected the send, but its bubble stayed. After the user removed the images and sent the text again, the old bubble moved below the new answer. The send is now refused as "the selected model does not accept image input": the draft and images return to the composer, and no bubble is left behind. A send that failed for other reasons and was restored to the composer could also reappear at the bottom of a session that had loaded saved history; it now stays hidden unless the Runtime turns out to have taken it.
+- An interrupt that was not delivered before the run ended, or a queued input with images that was taken back, now stays where it was sent instead of moving below every later turn. A local command notice such as `/status` shows above a message queued after it.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release candidate: the upfront composer warning when attaching images with a text-only model, clean send-time refusal (`image_input_unsupported`) with draft and image restoration, live-tail persistence for ambiguous send failures once saved history is loaded, and send-time placement of undelivered interrupts, withdrawn queued inputs and local notices. The in-app `space_manual` `composer` and `image-paste` topics carry the same rules; the SDK's own `kodax_manual` is never overwritten.
+- This is a release-candidate prerelease keeping the published `0.7.97-rc.7` SDK unchanged; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines and Issue 264 on the customer's AppImage machine; the manual cases of the F151 and F152 guides and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. Qualification is tracked in the [rc.8 readiness record](docs/releases/v0.1.47-rc.8-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
+
+## [0.1.47-rc.7] - 2026-12-01
+
+### Added
+
+- Files copied in the system file manager can be pasted into the composer. They become references exactly like dragged files: project files as `@path`, outside files as file links, image files as inline images, up to 32 references. Pasting images alone still works without an open project.
+
+### Changed
+
+- Space uses KodaX `0.7.97-rc.7`. Full access now asks before a command nobody can undo: recursive deletion of the root, the home folder, the project or a folder above it, or anything outside the project; `mkfs`/`format`; `dd` to a device; and fork bombs. Writes to KodaX's own state (credentials, `config.json`, Exec Policy, the project `.kodax/`, `extensions/`, `integrations/`) ask in Accept edits and Auto, and in Full access for `extensions/` and `integrations/`. These cards show KodaX's reason for asking, even for a command Space rates dangerous, and allow only this one call: saved Always allow grants do not apply. Routine cleanup such as `rm -rf node_modules dist` runs without a card. The Full access mode description says so. A2A serving that cannot start (busy port, task store in use) no longer holds Host startup; Settings → Troubleshooting → integration health shows the cause and fix, and the Host retries on its own.
+- Release file names now state their system. macOS and Linux used the same `KodaX-Space-<version>-<arch>` names, so the four `arm64` files differed only by extension, and the Windows files named neither system nor CPU. They are now `KodaX-Space-<version>-windows-x64-Setup.exe` / `-windows-x64-Portable.exe` (and their `.zip` fallbacks), `-macos-x64` / `-macos-arm64` `.dmg` and `.zip`, and `-linux-x86_64.AppImage`, `-linux-amd64.deb`, `-linux-arm64.AppImage` / `.deb`. In-app updates read the new names from the `latest*.yml` manifests; the first update from an older build can fall back to downloading the whole package, because electron-updater guesses the old blockmap URL from the new file name.
+
+### Fixed
+
+- Windows sandbox stays usable on a per-user install (Issue 263). Space starts in its install folder under `%LOCALAPPDATA%\Programs`, which the sandbox account cannot open; the KodaX readiness check ran its test command there, so a working sandbox reported "Setup required" and every Setup asked for UAC and replaced the sandbox account again, while `kodax sandbox doctor` in a terminal reported ready. KodaX 0.7.97-rc.7 runs that check in the shell's own folder (SDK Issue 456). When setup finishes but the sandbox account still cannot start a command, Settings now says so instead of "Setup stopped before it completed", and the diagnostics name a working folder the account cannot open (`0x8007010B`) separately from other launch failures.
+- Linux: a slow AppImage start no longer leaves Space on the startup screen with "KodaX Space needs attention" (Issue 264). When the startup screen took longer than 1.5 s to appear, the window was shown before the app had drawn; Chromium then treated the app, hidden under the startup screen, as an occluded window and stopped drawing it, so it never reported ready and the startup screen never went away. Linux now keeps drawing occluded content, as Windows already did. The workaround on rc.6 is to start the AppImage with `--disable-backgrounding-occluded-windows`.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, known issues, capability ledger, builtin skill note) with this release candidate: the rc.7 permission cards and the Full access description, an A2A failure under integration health, the per-user Windows sandbox (Issue 263), files pasted from the file manager, release file names that state their system, and the Linux startup screen (Issue 264). The in-app `space_manual` `composer` and `image-paste` topics describe pasted files; `runtime-host`, `permissions` and `troubleshooting` carry the SDK rc.7 facts; the SDK's own `kodax_manual` is never overwritten. The version design gets sections for SDK rc.7, pasted files and the file names.
+- KodaX `0.7.97-rc.7` expands Windows 8.3 short names in tool paths, and the GitHub Windows runner's temp folder is `C:\Users\RUNNER~1\...`. The multimodal contract test compared the path it passed in with the SDK's echo and failed in the Windows smoke build of the SDK commit ([build 46547124022](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/46547124022)); a first fix that resolved only the expected path failed both macOS smoke builds ([build 46570224168](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/46570224168)), because a macOS temp folder sits under the `/var` symlink. The fixture now hands the SDK the resolved folder; both cases were reproduced locally with a short-name and with a junction-backed temp folder.
+- The first run of the release workflow ([run 46580813270](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/46580813270)) then failed in the Windows installer build: the packaging smoke (`scripts/smoke-pack.mjs`) and the zip fallback step of `release.yml` still looked for the old `Setup-<version>.exe` and `Portable-<version>.exe` names, which only the release workflow exercises. Both follow the system-named files now, with a test each, and the Windows installer build and the zip step were repeated locally before the tag moved to the corrected commit.
+- This is a release-candidate prerelease on the rc.7 SDK; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines and Issue 264 on the customer's AppImage machine; the manual cases of the F152 guide have not been run on the release build, and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. Qualification is tracked in the [rc.7 readiness record](docs/releases/v0.1.47-rc.7-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
+
+## [0.1.47-rc.6] - 2026-11-30
+
+### Changed
+
+- Archived tasks and projects moved from the bottom of the sidebar to a new "Archived" page in Settings (F152). The page groups them by project; an archived project is marked and lists all its tasks. You can search by project name or task title, filter by type (all, projects, tasks) and by project, open a task in the middle, unarchive, or delete or remove after confirming. An "Archived" entry, always shown left of Settings at the bottom of the sidebar, shows the count and an attention badge for archived tasks that need you, and opens the page. Archiving now shows a "View" button in its notice. Before, archived projects differed from active ones only by a lighter colour, and the expanded section header could scroll out of view.
+- The live progress line at the end of a running turn now puts its Run mark on the timeline rail, in line with the avatars and step icons, and the rail ends there. Child-agent rows below it line up with its text and no longer have their own vertical line.
+- The sidebar footer no longer clips: it drops the "KodaX Space" text, puts Archived at the start and Settings at the end, and shows only the icons (with the count and the attention mark) as soon as both labels no longer fit beside each other. The footer measures its own entries for that, because the labels need more width with the wider system fonts of Linux than with Segoe UI; the fixed sidebar width it first used left the footer clipped there. The title bar's "KodaX Space" title is larger and semibold, with "Space" in the theme's accent colour. A collapsed project's attention mark and running count no longer count pinned tasks, which show in the Pinned area; when tasks that need the user outnumber a project's first page of rows, "Show more" / "Show all" carries a mark summarising the hidden ones.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, known issues, capability ledger, builtin skill note) with this release candidate: F152 (archived projects and tasks in a Settings page, reached from the sidebar footer entry and the archive notice's "View" action), the sidebar footer that keeps its icons in a narrow sidebar, the hidden-attention marks and the title bar brand, and the live Run mark on the timeline rail. The in-app `space_manual` `sessions`, `settings`, `ui-map` and `runtime-host` topics describe them, and the version design gets sections for the Run mark and the footer; the SDK's own `kodax_manual` is never overwritten. The user manual, the F152 design and its test guide came with the feature.
+- This is a release-candidate prerelease on the rc.5 SDK; stable remains v0.1.46. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. The manual cases of the F152 guide have not been run on the release build, and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. Qualification is tracked in the [rc.6 readiness record](docs/releases/v0.1.47-rc.6-release-readiness.md).
+
+### Known issues
+
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
 
 ### Added
 

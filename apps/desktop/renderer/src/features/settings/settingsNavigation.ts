@@ -12,6 +12,7 @@ export type SettingsPageId =
   | 'appearance'
   | 'providers'
   | 'context'
+  | 'archived'
   | 'external-agents'
   | 'mcp'
   | 'skills'

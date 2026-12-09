@@ -105,11 +105,7 @@ import {
 import { effortToReasoningMode } from './reasoning-effort.js';
 import { resolveRuntimeToolInvocation, type RuntimeToolInvocation } from './runtime-command.js';
 import { getKodaxDir } from './data-paths.js';
-import {
-  loadKodaxAutoModeDefaults,
-  type KodaxAutoModeDefaults,
-  type SdkCustomProviderConfig,
-} from './user-config.js';
+import { type SdkCustomProviderConfig } from './user-config.js';
 import {
   invalidatePersistedSessionCache,
   isSessionNotFoundError,
@@ -742,7 +738,6 @@ export interface RuntimeHostAdapterOptions {
   readonly credentialResolver?: RuntimeProviderCredentialResolver;
   readonly credentialProvidersResolver?: () => Promise<readonly string[]>;
   readonly ownerControl?: RuntimeOwnerControl;
-  readonly autoModeDefaultsResolver?: () => Promise<KodaxAutoModeDefaults>;
   /** Test seam for the SDK-owned full exit settlement and recovery flow. */
   readonly runtimeExitSettler?: RuntimeExitSettler | null;
   /**
@@ -827,10 +822,42 @@ async function closeHostClientInstance(client: KodaXHostClient<'local'>): Promis
   await client.closed;
 }
 
+const NON_RETRYABLE_NATIVE_ARTIFACT_CODES: ReadonlySet<string> = new Set([
+  'native_artifact_missing',
+  'native_artifact_removed_after_provision',
+  'native_artifact_provision_access_denied',
+  'native_artifact_cache_path_unsupported',
+]);
+
+function isNonRetryableNativeArtifactFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const candidate = error as { readonly code?: unknown; readonly reason?: unknown };
+  if (
+    typeof candidate.code === 'string' &&
+    NON_RETRYABLE_NATIVE_ARTIFACT_CODES.has(candidate.code)
+  ) {
+    return true;
+  }
+  if (
+    typeof candidate.reason === 'string' &&
+    NON_RETRYABLE_NATIVE_ARTIFACT_CODES.has(candidate.reason)
+  ) {
+    return true;
+  }
+  const message = error instanceof Error ? error.message : '';
+  for (const code of NON_RETRYABLE_NATIVE_ARTIFACT_CODES) {
+    if (message.includes(`[${code}]`)) return true;
+  }
+  return false;
+}
+
 function sanitizeDiagnosticError(error: unknown): string {
   const message = error instanceof Error ? error.message : String(error);
   return message
-    .replace(/([A-Za-z]:[\\/][^\s]+|\\\\[^\s]+|\/[A-Za-z][^\s]+)/g, '<path>')
+    .replace(
+      /([A-Za-z]:[\\/][^\s:;'"<>|()[\],]*(?: [^\s\\/:;'"<>|()[\],]+[\\/][^\s:;'"<>|()[\],]*)*|\\\\[^\s]+|\/[A-Za-z][^\s]+)/g,
+      '<path>',
+    )
     .slice(0, MAX_DIAGNOSTIC_ERROR);
 }
 
@@ -883,6 +910,7 @@ function isRetryableHostProtocolFailure(error: unknown): boolean {
 function isRetryableDaemonStartupFailure(error: unknown): boolean {
   if (isRetryableHostProtocolFailure(error)) return true;
   if (!error || typeof error !== 'object' || !('code' in error)) return false;
+  if (isNonRetryableNativeArtifactFailure(error)) return false;
   return (
     (error.code === 'session_storage_owned' ||
       error.code === 'daemon_capability_upgrade_required' ||
@@ -1266,7 +1294,6 @@ export class RuntimeHostAdapter {
   private readonly inputAuthorizationStore: RuntimeInputAuthorizationStore;
   private readonly profileRoot: string;
   private readonly runtimeHomeDir: string | undefined;
-  private readonly autoModeDefaultsResolver: () => Promise<KodaxAutoModeDefaults>;
   private readonly hostClientFactory: HostClientFactory;
   private readonly identityStore: RuntimeIdentityStoreLike;
   private readonly projectionController: RuntimeProjectionController;
@@ -1405,7 +1432,6 @@ export class RuntimeHostAdapter {
     this.profileRoot = path.resolve(options.profileRoot ?? getKodaxDir());
     this.runtimeHomeDir =
       options.runtimeHomeDir === undefined ? undefined : path.resolve(options.runtimeHomeDir);
-    this.autoModeDefaultsResolver = options.autoModeDefaultsResolver ?? loadKodaxAutoModeDefaults;
     this.hostClientFactory = options.hostClientFactory ?? createPublishedHostClient;
     this.wikiSync = options.wikiSessionSync ?? wikiSessionSync;
     this.identityStore =
@@ -3070,7 +3096,7 @@ export class RuntimeHostAdapter {
     const known = hasCurrentObservation ? observed.viewSettings : undefined;
     const providerSpecified = patch.provider !== undefined;
     const effectiveProvider = patch.provider === null ? undefined : patch.provider;
-    if (known && !changedSettings(known, await this.withMissingAutoModeDefaults(known, patch))) {
+    if (known && !changedSettings(known, patch)) {
       if (providerSpecified) {
         await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
       }
@@ -3078,10 +3104,7 @@ export class RuntimeHostAdapter {
     }
     for (let attempt = 0; ; attempt += 1) {
       const current = await client.call('session.settings.get', { sessionId });
-      const changed = changedSettings(
-        current.settings,
-        await this.withMissingAutoModeDefaults(current.settings, patch),
-      );
+      const changed = changedSettings(current.settings, patch);
       if (!changed) {
         if (providerSpecified) {
           await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
@@ -3103,36 +3126,6 @@ export class RuntimeHostAdapter {
         if (attempt === 2 || !isHostError(error, 'conflict', 'revision_mismatch')) throw error;
       }
     }
-  }
-
-  private async withMissingAutoModeDefaults(
-    current: { readonly autoModeClassifierModel?: unknown },
-    patch: HostSettingsPatch,
-  ): Promise<HostSettingsPatch> {
-    if (
-      current.autoModeClassifierModel !== undefined ||
-      patch.autoModeClassifierModel !== undefined
-    ) {
-      return patch;
-    }
-    let defaults: KodaxAutoModeDefaults;
-    try {
-      defaults = await this.autoModeDefaultsResolver();
-    } catch (error) {
-      console.warn(
-        '[runtime] Auto LLM classifier defaults load failed; using SDK defaults:',
-        sanitizeDiagnosticError(error),
-      );
-      defaults = {};
-    }
-    return {
-      ...patch,
-      ...(current.autoModeClassifierModel === undefined &&
-      patch.autoModeClassifierModel === undefined &&
-      defaults.classifierModel !== undefined
-        ? { autoModeClassifierModel: defaults.classifierModel }
-        : {}),
-    };
   }
 
   async ensureObserved(sessionId: string): Promise<void> {

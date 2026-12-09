@@ -44,6 +44,7 @@ test('fallback caps do not over-claim vs SDK 0.7.58 per-model context windows', 
   // neighbors that ARE 1M must stay 1M (rule ordering sanity):
   assert.equal(getModelContextCap('deepseek-v4-pro'), 1_000_000);
   assert.equal(getModelContextCap('MiniMax-M3'), 1_000_000);
+  assert.equal(getModelContextCap('MiniMax-M4'), 1_000_000);
 });
 
 test('fallback caps track SDK 0.7.58 for flagship / previously-stale models', () => {

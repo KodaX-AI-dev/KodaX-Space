@@ -48,6 +48,7 @@ import { PopoutOverlay } from './popouts/PopoutOverlay.js';
 import { FilesPanel } from './popouts/FilesPanel.js';
 import { PermissionModal } from '../features/permission/PermissionModal.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
+import { OPEN_ARCHIVED_SETTINGS_EVENT } from '../lib/archivedNavigation.js';
 import { SandboxSetupCard } from '../features/settings/SandboxSetupCard.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { VisualQualityToggle } from './VisualQualityToggle.js';
@@ -991,10 +992,13 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
 
   useEffect(() => {
     const openProviders = (): void => openSettingsAt('providers');
+    const openArchived = (): void => openSettingsAt('archived');
     window.addEventListener('kodax-space.open-provider-settings', openProviders);
+    window.addEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
     window.addEventListener(NEW_CONVERSATION_EVENT, closeSettings);
     return () => {
       window.removeEventListener('kodax-space.open-provider-settings', openProviders);
+      window.removeEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
       window.removeEventListener(NEW_CONVERSATION_EVENT, closeSettings);
     };
   }, [closeSettings, openSettingsAt]);
@@ -2242,8 +2246,8 @@ export function AppTopMenu({
         </div>
       ))}
 
-      <span className="ml-2 hidden max-w-[180px] truncate text-[11px] text-fg-faint sm:inline">
-        KodaX Space
+      <span className="ml-2 hidden max-w-[180px] truncate text-[13px] font-semibold tracking-tight text-fg-primary sm:inline">
+        KodaX <span className="text-accent-ink">Space</span>
       </span>
     </div>
   );
