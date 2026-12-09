@@ -191,8 +191,12 @@ export function registerProviderChannels(): void {
         isCustom: true,
         baseUrl: c.baseUrl,
         skipBaseUrlValidation: c.skipBaseUrlValidation,
+        ...(c.api !== undefined ? { api: c.api } : {}),
+        ...(c.baseProvider !== undefined ? { baseProvider: c.baseProvider } : {}),
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
+        ...(c.videoInput === true ? { videoInput: true } : {}),
+        ...(c.maxVideoBytes !== undefined ? { maxVideoBytes: c.maxVideoBytes } : {}),
         ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
         ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
         ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
@@ -215,8 +219,12 @@ export function registerProviderChannels(): void {
         isCustom: true,
         baseUrl: c.baseUrl,
         skipBaseUrlValidation: c.skipBaseUrlValidation,
+        ...(c.api !== undefined ? { api: c.api } : {}),
+        ...(c.baseProvider !== undefined ? { baseProvider: c.baseProvider } : {}),
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
+        ...(c.videoInput === true ? { videoInput: true } : {}),
+        ...(c.maxVideoBytes !== undefined ? { maxVideoBytes: c.maxVideoBytes } : {}),
         ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
         ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
         ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
@@ -323,6 +331,8 @@ export function registerProviderChannels(): void {
       const id = await addSpaceCustomProvider({
         displayName: input.displayName,
         protocol: input.protocol,
+        ...(input.api !== undefined ? { api: input.api } : {}),
+        ...(input.baseProvider !== undefined ? { baseProvider: input.baseProvider } : {}),
         baseUrl: urlCheck.normalizedUrl,
         skipBaseUrlValidation: input.skipBaseUrlValidation === true ? true : undefined,
         apiKeyEnv: input.apiKeyEnv,
@@ -330,6 +340,8 @@ export function registerProviderChannels(): void {
         models: input.models,
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
+        ...(input.videoInput === true ? { videoInput: true } : {}),
+        ...(input.maxVideoBytes !== undefined ? { maxVideoBytes: input.maxVideoBytes } : {}),
         ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
         ...(input.imagePixelCap !== undefined ? { imagePixelCap: input.imagePixelCap } : {}),
         ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
@@ -362,6 +374,8 @@ export function registerProviderChannels(): void {
       const update = {
         displayName: input.displayName,
         protocol: input.protocol,
+        ...(input.api !== undefined ? { api: input.api } : {}),
+        ...(input.baseProvider !== undefined ? { baseProvider: input.baseProvider } : {}),
         baseUrl: urlCheck.normalizedUrl,
         skipBaseUrlValidation: input.skipBaseUrlValidation === true ? true : undefined,
         apiKeyEnv: input.apiKeyEnv,
@@ -369,6 +383,8 @@ export function registerProviderChannels(): void {
         models: input.models,
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
+        ...(input.videoInput === true ? { videoInput: true } : {}),
+        ...(input.maxVideoBytes !== undefined ? { maxVideoBytes: input.maxVideoBytes } : {}),
         ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
         ...(input.imagePixelCap !== undefined ? { imagePixelCap: input.imagePixelCap } : {}),
         ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
@@ -556,6 +572,7 @@ export function registerProviderChannels(): void {
       ))
         ? 'none'
         : images.modelImageSupport(capabilities, provider.getCapabilityProfile(input.model));
+      const videoSupport = await images.readModelVideoSupport(input.providerId, input.model);
       return {
         contextWindow: cw,
         source,
@@ -566,6 +583,10 @@ export function registerProviderChannels(): void {
         ...(reasoning.defaultEffort ? { defaultEffort: reasoning.defaultEffort } : {}),
         canDisableThinking: reasoning.canDisableThinking,
         ...(multimodalSupport !== undefined ? { multimodalSupport } : {}),
+        videoInput: videoSupport.supported,
+        ...(videoSupport.maxVideoBytes !== undefined
+          ? { maxVideoBytes: videoSupport.maxVideoBytes }
+          : {}),
       };
     } catch (err) {
       // resolveProvider 不识别 custom_* id 时会 throw — 报 fallback 200k 让 UI 渲染

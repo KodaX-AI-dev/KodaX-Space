@@ -79,18 +79,20 @@ test('notices draw the v1 glyph by kind, including compaction', () => {
   );
 });
 
-test('image attachments keep path and media type; blobs need no width or height', () => {
+test('image and video attachments keep path and media type; imageBlobs stay image-only', () => {
   const item = settled({
     id: 'img',
     type: 'user',
     attachments: [
       { kind: 'image', blobId: 'b1', path: '/p/one.png', mediaType: 'image/png' },
       { kind: 'file', blobId: 'b2', path: '/p/doc.txt' },
+      { kind: 'video', blobId: 'b_vid', path: '/p/demo.mp4', mediaType: 'video/mp4' },
       { kind: 'image', blobId: 'b3', path: '/p/two.png' },
     ],
   });
   assert.deepEqual(toProductItem(item).attachments, [
     { kind: 'image', path: '/p/one.png', mediaType: 'image/png' },
+    { kind: 'video', path: '/p/demo.mp4', mediaType: 'video/mp4' },
     { kind: 'image', path: '/p/two.png' },
   ]);
   assert.deepEqual(
@@ -99,6 +101,14 @@ test('image attachments keep path and media type; blobs need no width or height'
   );
   assert.equal('attachments' in toProductItem(settled({ id: 'none', type: 'user' })), false);
   assert.deepEqual(imageBlobs(settled({ id: 'none', type: 'user' })), []);
+});
+
+test('thinking items preserve endedAt timestamps for duration rendering', () => {
+  const item = toProductItem(
+    settled({ id: 'th_1', type: 'thinking', text: 'reasoning', at: 1_000, endedAt: 5_200 }),
+  );
+  assert.equal(item.timestamp, 1_000);
+  assert.equal(item.endedAt, 5_200);
 });
 
 test('tool status falls back by item state and keeps input, saved output and timing', () => {

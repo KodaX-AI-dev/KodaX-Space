@@ -53,6 +53,7 @@ export function assertSessionSendScope(
   }
 }
 import { agentsMdEditTargets, loadAgentsMd, type AgentsFile } from '../kodax/agents-md-loader.js';
+import { promises as fsp } from 'node:fs';
 import path from 'node:path';
 import { getKodaxDir } from '../kodax/data-paths.js';
 import {
@@ -295,7 +296,7 @@ async function loadSdkSessionCached(): Promise<SdkSessionModule> {
 
 type SdkMediaModule = Pick<
   typeof import('@kodax-ai/kodax/media'),
-  'validateInputArtifactsForModel'
+  'inferVideoMediaType' | 'validateInputArtifactsForModel'
 >;
 let sdkMediaCache: SdkMediaModule | null = null;
 async function loadSdkMediaCached(): Promise<SdkMediaModule> {
@@ -303,6 +304,40 @@ async function loadSdkMediaCached(): Promise<SdkMediaModule> {
     sdkMediaCache = await import('@kodax-ai/kodax/media');
   }
   return sdkMediaCache;
+}
+
+const VIDEO_SNIFF_BYTES = 4096;
+
+/**
+ * Local video attachments are passed by Host path instead of copying 20+ MiB over IPC.
+ * Enforce absolute path, supported video extension (never .ts/.mts/.cts), regular file,
+ * and container magic-byte verification so arbitrary host files cannot be read as video.
+ */
+async function assertValidLocalVideoArtifact(
+  artifact: Extract<InputArtifact, { readonly kind: 'video' }>,
+): Promise<void> {
+  if (!path.isAbsolute(artifact.path)) {
+    throw new Error(`video artifact path must be absolute: ${artifact.path}`);
+  }
+  const sdkMedia = await loadSdkMediaCached();
+  if (!sdkMedia.inferVideoMediaType(artifact.path)) {
+    throw new Error(`unsupported video file extension: ${path.basename(artifact.path)}`);
+  }
+  const stats = await fsp.stat(artifact.path);
+  if (!stats.isFile() || stats.size <= 0) {
+    throw new Error(`video artifact is not a readable non-empty file: ${path.basename(artifact.path)}`);
+  }
+  const handle = await fsp.open(artifact.path, 'r');
+  try {
+    const header = Buffer.alloc(Math.min(VIDEO_SNIFF_BYTES, stats.size));
+    const { bytesRead } = await handle.read(header, 0, header.length, 0);
+    const { detectVideoMediaType } = await import('@kodax-ai/kodax/llm');
+    if (!detectVideoMediaType(header.subarray(0, bytesRead))) {
+      throw new Error(`invalid video container header: ${path.basename(artifact.path)}`);
+    }
+  } finally {
+    await handle.close();
+  }
 }
 
 async function validateInputArtifactsForSession(
@@ -904,10 +939,19 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
         // 把任意文件读进 multimodal content 发给 LLM。这里在调 session.send 前对每个 artifact
         // path 做沙箱校验——必须落在持久 Session attachment 目录或兼容的旧版临时
         // clipboard 目录之内，且 sid 等于本次 send 的 sessionId (不许跨 session 引用图)。
-        if (input.artifacts && input.artifacts.length > 0) {
-          for (const a of input.artifacts) {
-            await assertArtifactPathInClipboardSandbox(input.sessionId, a.path);
-          }
+        const imageArtifacts =
+          input.artifacts?.filter(
+            (a): a is Extract<InputArtifact, { readonly kind: 'image' }> => a.kind === 'image',
+          ) ?? [];
+        const videoArtifacts =
+          input.artifacts?.filter(
+            (a): a is Extract<InputArtifact, { readonly kind: 'video' }> => a.kind === 'video',
+          ) ?? [];
+        for (const a of imageArtifacts) {
+          await assertArtifactPathInClipboardSandbox(input.sessionId, a.path);
+        }
+        for (const a of videoArtifacts) {
+          await assertValidLocalVideoArtifact(a);
         }
         if (input.attachmentPaths) {
           for (const attachment of input.attachmentPaths) {
@@ -917,21 +961,29 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
           }
         }
         await ensureProviderKeyInjected(session.provider);
-        if (
-          await (
-            await import('../providers/model-images.js')
-          ).modelRejectsImageInput(input.artifacts, session.provider, session.model)
-        ) {
+        const modelMedia = await import('../providers/model-images.js');
+        if (await modelMedia.modelRejectsImageInput(input.artifacts, session.provider, session.model)) {
           return {
             accepted: false as const,
             reason: 'image_input_unsupported' as const,
             queueMode: input.queueMode,
           };
         }
+        if (await modelMedia.modelRejectsVideoInput(input.artifacts, session.provider, session.model)) {
+          return {
+            accepted: false as const,
+            reason: 'video_input_unsupported' as const,
+            queueMode: input.queueMode,
+          };
+        }
         await validateInputArtifactsForSession(input.artifacts, session);
-        const preparedArtifacts =
-          input.artifacts && input.artifacts.length > 0
-            ? await prepareClipboardArtifactsForSend(input.sessionId, input.artifacts)
+        const preparedImageArtifacts =
+          imageArtifacts.length > 0
+            ? await prepareClipboardArtifactsForSend(input.sessionId, imageArtifacts)
+            : [];
+        const preparedArtifacts: InputArtifact[] | undefined =
+          preparedImageArtifacts.length > 0 || videoArtifacts.length > 0
+            ? [...preparedImageArtifacts, ...videoArtifacts]
             : undefined;
         const attachmentPathOverlay = buildAttachmentPathOverlay(input.attachmentPaths);
         const promptOverlay = [input.partnerPromptOverlay, attachmentPathOverlay]
@@ -950,8 +1002,8 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
             queueMode: result.queueMode,
           };
         }
-        if (input.artifacts && input.artifacts.length > 0) {
-          await finalizePendingClipboardArtifacts(input.sessionId, input.artifacts).catch(
+        if (imageArtifacts.length > 0) {
+          await finalizePendingClipboardArtifacts(input.sessionId, imageArtifacts).catch(
             (error: unknown) => {
               console.warn(
                 `[session.send] accepted prompt but failed to remove draft attachments: ${
@@ -962,9 +1014,9 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
           );
         }
         const attachments =
-          preparedArtifacts && preparedArtifacts.length > 0
+          preparedImageArtifacts.length > 0
             ? await Promise.all(
-                preparedArtifacts.map((artifact, ordinal) =>
+                preparedImageArtifacts.map((artifact, ordinal) =>
                   issueSessionImageAttachment({
                     sessionId: input.sessionId,
                     artifactPath: artifact.path,
@@ -1226,6 +1278,9 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
   registerChannel('session.setTitle', (input) =>
     runWithCoderAdmission(options, async () => {
       const ok = await kodaxHost.setTitle(input.sessionId, input.title);
+      if (ok) {
+        void runtimeHostAdapter.renameSession(input.sessionId, input.title);
+      }
       return { ok };
     }),
   );

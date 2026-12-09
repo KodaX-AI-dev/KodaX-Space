@@ -223,12 +223,31 @@ export const sessionCreateChannel = {
 //          by assertArtifactPathInClipboardSandbox. A picker path must never be
 //          forwarded directly as an image artifact.
 const inputArtifactSourceSchema = z.enum(['user-inline', 'clipboard', 'drag-drop', 'file-picker']);
-const inputArtifactSchema = z.object({
-  kind: z.literal('image'),
-  path: z.string().min(1).max(4096),
-  mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
-  source: inputArtifactSourceSchema.default('user-inline'),
-});
+export const inputVideoMediaTypeSchema = z.enum([
+  'video/mp4',
+  'video/mpeg',
+  'video/quicktime',
+  'video/x-msvideo',
+  'video/x-flv',
+  'video/webm',
+  'video/x-ms-wmv',
+  'video/3gpp',
+]);
+export type InputVideoMediaType = z.infer<typeof inputVideoMediaTypeSchema>;
+const inputArtifactSchema = z.discriminatedUnion('kind', [
+  z.object({
+    kind: z.literal('image'),
+    path: z.string().min(1).max(4096),
+    mediaType: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+    source: inputArtifactSourceSchema.default('user-inline'),
+  }),
+  z.object({
+    kind: z.literal('video'),
+    path: z.string().min(1).max(4096),
+    mediaType: inputVideoMediaTypeSchema,
+    source: inputArtifactSourceSchema.default('user-inline'),
+  }),
+]);
 export type InputArtifact = z.infer<typeof inputArtifactSchema>;
 
 const SESSION_ATTACHMENT_PREVIEW_URL_RE =
@@ -312,7 +331,7 @@ export const sessionProductItemSchema = z
     attachments: z
       .array(
         z.object({
-          kind: z.literal('image'),
+          kind: z.enum(['image', 'video']),
           path: z.string().max(32768),
           mediaType: z.string().max(256).optional(),
         }),
@@ -517,6 +536,7 @@ const sessionSendRejectionReasonSchema = z.enum([
   'stale_run',
   'unsupported_capability',
   'image_input_unsupported',
+  'video_input_unsupported',
   'interrupt_window_closed',
   'session_data_changed',
   'session_recovering',

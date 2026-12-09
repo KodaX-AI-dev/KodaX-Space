@@ -13,11 +13,16 @@ import {
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
   CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX,
   CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN,
+  CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT,
+  CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX,
+  CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN,
+  type CustomProviderApi,
   type CustomProviderReasoning,
   type ProviderInfo,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
+import { useAppStore } from '../../store/appStore.js';
 
 interface CustomProviderFormProps {
   readonly provider?: ProviderInfo;
@@ -129,6 +134,22 @@ function parseImagePixelCap(value: string): number | undefined {
   );
 }
 
+function parseMaxVideoBytes(value: string): number | undefined {
+  return parseWholeNumber(
+    value,
+    CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN,
+    CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX,
+  );
+}
+
+function isOfficialAnthropicBaseUrl(value: string): boolean {
+  try {
+    return new URL(value.trim()).hostname.toLowerCase() === 'api.anthropic.com';
+  } catch {
+    return false;
+  }
+}
+
 const MODEL_PLACEHOLDERS: Record<
   CustomProtocol,
   { readonly defaultModel: string; readonly models: string }
@@ -148,6 +169,10 @@ const FIELD_IDS = {
   displayNameHint: 'custom-provider-display-name-hint',
   protocolLabel: 'custom-provider-protocol-label',
   protocolHint: 'custom-provider-protocol-hint',
+  apiLabel: 'custom-provider-api-label',
+  apiHint: 'custom-provider-api-hint',
+  baseProvider: 'custom-provider-base-provider',
+  baseProviderHint: 'custom-provider-base-provider-hint',
   baseUrl: 'custom-provider-base-url',
   baseUrlHint: 'custom-provider-base-url-hint',
   skipBaseUrlValidation: 'custom-provider-skip-base-url-validation',
@@ -156,6 +181,10 @@ const FIELD_IDS = {
   promptCacheAffinityHint: 'custom-provider-prompt-cache-affinity-hint',
   imageInput: 'custom-provider-image-input',
   imageInputHint: 'custom-provider-image-input-hint',
+  videoInput: 'custom-provider-video-input',
+  videoInputHint: 'custom-provider-video-input-hint',
+  maxVideoBytes: 'custom-provider-max-video-bytes',
+  maxVideoBytesHint: 'custom-provider-max-video-bytes-hint',
   credentialModeLabel: 'custom-provider-credential-mode-label',
   credentialModeHint: 'custom-provider-credential-mode-hint',
   apiKeyEnv: 'custom-provider-api-key-env',
@@ -184,6 +213,7 @@ export function CustomProviderForm({
   onCancel,
 }: CustomProviderFormProps): JSX.Element {
   const { t } = useI18n();
+  const providers = useAppStore((s) => s.providers);
   const mountedRef = useRef(true);
   const isEditing = provider !== undefined;
   const initialProtocol = useMemo(() => providerProtocol(provider), [provider]);
@@ -191,6 +221,12 @@ export function CustomProviderForm({
   const initialModelsCsv = useMemo(() => providerModelsCsv(provider), [provider]);
   const [displayName, setDisplayName] = useState(provider?.displayName ?? '');
   const [protocol, setProtocol] = useState<CustomProtocol>(initialProtocol);
+  const [api, setApi] = useState<CustomProviderApi>(
+    initialProtocol === 'openai' && provider?.api === 'responses'
+      ? 'responses'
+      : 'chat-completions',
+  );
+  const [baseProvider, setBaseProvider] = useState(provider?.baseProvider ?? '');
   const [credentialMode, setCredentialMode] = useState<CredentialMode>(initialCredentialMode);
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl ?? '');
   const [skipBaseUrlValidation, setSkipBaseUrlValidation] = useState(
@@ -200,6 +236,10 @@ export function CustomProviderForm({
     provider?.promptCacheAffinity ?? false,
   );
   const [imageInput, setImageInput] = useState(provider?.imageInput ?? false);
+  const [videoInput, setVideoInput] = useState(provider?.videoInput ?? false);
+  const [maxVideoBytes, setMaxVideoBytes] = useState(
+    provider?.maxVideoBytes !== undefined ? String(provider.maxVideoBytes) : '',
+  );
   const [apiKeyEnv, setApiKeyEnv] = useState(provider?.apiKeyEnv ?? '');
   const [defaultModel, setDefaultModel] = useState(provider?.defaultModel ?? '');
   const [contextWindow, setContextWindow] = useState(
@@ -262,10 +302,25 @@ export function CustomProviderForm({
           }),
         );
       }
+      const parsedMaxVideoBytes = parseMaxVideoBytes(maxVideoBytes);
+      if (maxVideoBytes.trim().length > 0 && parsedMaxVideoBytes === undefined) {
+        throw new Error(
+          t('customProvider.maxVideoBytes.invalid', {
+            min: CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN,
+            max: CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX,
+          }),
+        );
+      }
       const reasoning = buildReasoning(reasoningNone, reasoningEfforts, reasoningDefault);
+      const trimmedBaseProvider = baseProvider.trim();
+      const effectiveApi: CustomProviderApi | undefined =
+        protocol === 'openai' && api === 'responses' ? 'responses' : undefined;
+      const effectiveVideoInput = videoInput && !videoInputBlocked;
       const config = {
         displayName: displayName.trim(),
         protocol,
+        ...(effectiveApi !== undefined ? { api: effectiveApi } : {}),
+        ...(trimmedBaseProvider.length > 0 ? { baseProvider: trimmedBaseProvider } : {}),
         baseUrl: baseUrl.trim(),
         skipBaseUrlValidation: skipBaseUrlValidation ? true : undefined,
         apiKeyEnv: effectiveApiKeyEnv,
@@ -273,6 +328,8 @@ export function CustomProviderForm({
         models,
         promptCacheAffinity: promptCacheAffinity ? true : undefined,
         imageInput: imageInput ? true : undefined,
+        videoInput: effectiveVideoInput ? true : undefined,
+        ...(parsedMaxVideoBytes !== undefined ? { maxVideoBytes: parsedMaxVideoBytes } : {}),
         ...(parsedContextWindow !== undefined ? { contextWindow: parsedContextWindow } : {}),
         ...(parsedImagePixelCap !== undefined ? { imagePixelCap: parsedImagePixelCap } : {}),
         ...(reasoning !== undefined ? { reasoning } : {}),
@@ -403,13 +460,29 @@ export function CustomProviderForm({
     contextWindow.trim().length === 0 || parseContextWindow(contextWindow) !== undefined;
   const imagePixelCapValid =
     imagePixelCap.trim().length === 0 || parseImagePixelCap(imagePixelCap) !== undefined;
+  const maxVideoBytesValid =
+    maxVideoBytes.trim().length === 0 || parseMaxVideoBytes(maxVideoBytes) !== undefined;
+  const videoBlockedByResponses = protocol === 'openai' && api === 'responses';
+  const videoBlockedByOfficialAnthropic =
+    protocol === 'anthropic' &&
+    (baseProvider.trim() === 'anthropic' || isOfficialAnthropicBaseUrl(baseUrl));
+  const videoInputBlocked = videoBlockedByResponses || videoBlockedByOfficialAnthropic;
+  const baseProviderChoices = useMemo(() => {
+    const builtins = providers.filter((item) => !item.isCustom && item.protocol === protocol);
+    const trimmed = baseProvider.trim();
+    if (trimmed.length > 0 && !builtins.some((item) => item.id === trimmed)) {
+      return [...builtins, { id: trimmed, displayName: trimmed }];
+    }
+    return builtins;
+  }, [providers, protocol, baseProvider]);
   const valid =
     displayName.trim().length > 0 &&
     baseUrl.trim().length > 0 &&
     credentialValid &&
     defaultModel.trim().length > 0 &&
     contextWindowValid &&
-    imagePixelCapValid;
+    imagePixelCapValid &&
+    maxVideoBytesValid;
   const canSubmit = valid && !createdProviderId;
   const formLocked = busy || createdProviderId !== null;
   const modelPlaceholders = MODEL_PLACEHOLDERS[protocol];
@@ -476,10 +549,68 @@ export function CustomProviderForm({
             <ProtocolButton
               active={protocol === 'anthropic'}
               label={t('customProvider.protocol.anthropic')}
-              onClick={() => setProtocol('anthropic')}
+              onClick={() => {
+                setProtocol('anthropic');
+                setApi('chat-completions');
+              }}
               disabled={formLocked}
             />
           </div>
+        </Field>
+
+        {protocol === 'openai' && (
+          <Field
+            label={t('customProvider.api.label')}
+            hint={t('customProvider.api.hint')}
+            labelId={FIELD_IDS.apiLabel}
+            hintId={FIELD_IDS.apiHint}
+          >
+            <div
+              role="group"
+              aria-labelledby={FIELD_IDS.apiLabel}
+              aria-describedby={FIELD_IDS.apiHint}
+              className="grid grid-cols-2 gap-2"
+            >
+              <ProtocolButton
+                active={api === 'chat-completions'}
+                label={t('customProvider.api.chatCompletions')}
+                onClick={() => setApi('chat-completions')}
+                disabled={formLocked}
+              />
+              <ProtocolButton
+                active={api === 'responses'}
+                label={t('customProvider.api.responses')}
+                onClick={() => {
+                  setApi('responses');
+                  setVideoInput(false);
+                }}
+                disabled={formLocked}
+              />
+            </div>
+          </Field>
+        )}
+
+        <Field
+          label={t('customProvider.baseProvider.label')}
+          hint={t('customProvider.baseProvider.hint')}
+          inputId={FIELD_IDS.baseProvider}
+          hintId={FIELD_IDS.baseProviderHint}
+        >
+          <select
+            id={FIELD_IDS.baseProvider}
+            value={baseProvider}
+            onChange={(e) => setBaseProvider(e.target.value)}
+            className={inputClass}
+            disabled={formLocked}
+            aria-describedby={FIELD_IDS.baseProviderHint}
+          >
+            <option value="">{t('customProvider.baseProvider.none')}</option>
+            {baseProviderChoices.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.displayName} ({item.id})
+              </option>
+            ))}
+          </select>
         </Field>
 
         <Field
@@ -576,6 +707,38 @@ export function CustomProviderForm({
               className="mt-0.5 block text-[11px] leading-5 text-fg-muted"
             >
               {t('customProvider.imageInput.description')}
+            </span>
+          </span>
+        </label>
+
+        <label
+          htmlFor={FIELD_IDS.videoInput}
+          className={`flex items-start gap-3 rounded-lg border border-info/35 bg-info/10 px-3 py-3 lg:col-span-2 ${
+            videoInputBlocked ? 'cursor-not-allowed opacity-65' : 'cursor-pointer'
+          }`}
+        >
+          <input
+            id={FIELD_IDS.videoInput}
+            type="checkbox"
+            checked={videoInput && !videoInputBlocked}
+            onChange={(e) => setVideoInput(e.target.checked)}
+            className="mt-1 h-4 w-4 accent-info"
+            disabled={formLocked || videoInputBlocked}
+            aria-describedby={FIELD_IDS.videoInputHint}
+          />
+          <span className="min-w-0">
+            <span className="block text-xs font-medium text-fg-primary">
+              {t('customProvider.videoInput.title')}
+            </span>
+            <span
+              id={FIELD_IDS.videoInputHint}
+              className="mt-0.5 block text-[11px] leading-5 text-fg-muted"
+            >
+              {videoBlockedByResponses
+                ? t('customProvider.videoInput.unavailableResponses')
+                : videoBlockedByOfficialAnthropic
+                  ? t('customProvider.videoInput.unavailableAnthropic')
+                  : t('customProvider.videoInput.description')}
             </span>
           </span>
         </label>
@@ -715,6 +878,27 @@ export function CustomProviderForm({
             className={`${inputClass} font-mono`}
             disabled={formLocked}
             aria-describedby={FIELD_IDS.imagePixelCapHint}
+          />
+        </Field>
+
+        <Field
+          label={t('customProvider.maxVideoBytes.label')}
+          hint={t('customProvider.maxVideoBytes.hint')}
+          inputId={FIELD_IDS.maxVideoBytes}
+          hintId={FIELD_IDS.maxVideoBytesHint}
+        >
+          <input
+            id={FIELD_IDS.maxVideoBytes}
+            type="number"
+            min={CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN}
+            max={CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX}
+            step={1}
+            value={maxVideoBytes}
+            onChange={(e) => setMaxVideoBytes(e.target.value)}
+            placeholder={String(CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT)}
+            className={`${inputClass} font-mono`}
+            disabled={formLocked}
+            aria-describedby={FIELD_IDS.maxVideoBytesHint}
           />
         </Field>
 

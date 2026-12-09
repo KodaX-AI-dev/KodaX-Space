@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react';
-import type { ProviderInfo } from '@kodax-space/space-ipc-schema';
+import {
+  CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT,
+  type ProviderInfo,
+} from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { resolveActiveModel } from './resolveActiveModel.js';
 
@@ -59,4 +62,40 @@ export function useActiveModelRejectsImages(enabled: boolean): boolean {
     };
   }, [enabled, providerId, model]);
   return rejects;
+}
+
+export interface ActiveModelVideoSupport {
+  readonly rejects: boolean;
+  readonly maxVideoBytes: number;
+}
+
+/** Whether the active model accepts native video input and its inline byte cap. */
+export function useActiveModelVideoSupport(enabled: boolean): ActiveModelVideoSupport {
+  const { providerId, model } = useActiveModelRoute();
+  const [state, setState] = useState<ActiveModelVideoSupport>({
+    rejects: false,
+    maxVideoBytes: CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT,
+  });
+  useEffect(() => {
+    setState({ rejects: false, maxVideoBytes: CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT });
+    if (!enabled || !providerId || !model || !window.kodaxSpace) return;
+    let cancelled = false;
+    void window.kodaxSpace
+      .invoke('provider.modelContextWindow', { providerId, model })
+      .then((r) => {
+        if (!cancelled && r.ok) {
+          setState({
+            rejects: r.data.videoInput === false,
+            maxVideoBytes: r.data.maxVideoBytes ?? CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT,
+          });
+        }
+      })
+      .catch(() => {
+        // Hint only: the send-time check still refuses unsupported video attachments.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [enabled, providerId, model]);
+  return state;
 }

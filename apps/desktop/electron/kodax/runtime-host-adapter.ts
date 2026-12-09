@@ -3075,6 +3075,31 @@ export class RuntimeHostAdapter {
     return outcome;
   }
 
+  /**
+   * Sync a user-chosen session title to the v2 Host (`session.rename`), marking
+   * `titleSource: 'custom'` so automatic first-turn naming never overwrites it.
+   */
+  async renameSession(sessionId: string, title: string): Promise<boolean> {
+    if (!this.client) return false;
+    try {
+      await this.assertHostSession(this.client, sessionId);
+      await this.client.call('session.rename', {
+        requestId: randomUUID(),
+        sessionId,
+        title: title.slice(0, 200),
+      });
+      this.scheduleProfileRefresh(this.currentProfileCursor());
+      return true;
+    } catch (error) {
+      if (isSessionMissing(error)) return false;
+      console.warn(
+        `[runtime-host-adapter] session.rename failed for ${sessionId}:`,
+        error instanceof Error ? error.message : error,
+      );
+      return false;
+    }
+  }
+
   async updateSessionSettings(
     sessionId: string,
     patch: HostSettingsPatch,

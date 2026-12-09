@@ -960,3 +960,53 @@ test('clearing a shared image pixel cap removes it but leaves per-model CLI caps
   const perModel = [{ id: 'glm-v', imagePixelCap: 6_100_000 }, 'glm-v-alt'];
   assert.deepEqual(await updateGlmModels(perModel), perModel);
 });
+
+test('custom provider round-trips OpenAI Responses API, baseProvider, and video settings', async () => {
+  const config: Record<string, unknown> = {
+    customProviders: [
+      {
+        name: 'openai-resp',
+        protocol: 'openai',
+        api: 'responses',
+        baseProvider: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKeyEnv: 'OPENAI_ALT_KEY',
+        model: 'gpt-6.2-sol',
+      },
+      {
+        name: 'video-gw',
+        protocol: 'openai',
+        api: 'chat-completions',
+        baseUrl: 'https://video.example.com/v1',
+        apiKeyEnv: 'VIDEO_GW_KEY',
+        model: 'video-model',
+        videoInput: true,
+        maxVideoBytes: 16 * 1024 * 1024,
+      },
+    ],
+  };
+  mockUserConfig(config);
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.equal(loaded[0]?.api, 'responses');
+  assert.equal(loaded[0]?.baseProvider, 'openai');
+  assert.equal(loaded[1]?.api, 'chat-completions');
+  assert.equal(loaded[1]?.videoInput, true);
+  assert.equal(loaded[1]?.maxVideoBytes, 16 * 1024 * 1024);
+
+  // Clearing videoInput and switching to Responses API replaces modeled keys cleanly.
+  await updateKodaxConfigCustomProvider('video-gw', {
+    displayName: 'video-gw',
+    protocol: 'openai',
+    api: 'responses',
+    baseProvider: 'openai',
+    baseUrl: 'https://video.example.com/v1',
+    apiKeyEnv: 'VIDEO_GW_KEY',
+    defaultModel: 'video-model',
+  });
+  const updated = (config.customProviders as Array<Record<string, unknown>>)[1];
+  assert.equal(updated?.api, 'responses');
+  assert.equal(updated?.baseProvider, 'openai');
+  assert.equal('videoInput' in (updated ?? {}), false);
+  assert.equal('maxVideoBytes' in (updated ?? {}), false);
+});

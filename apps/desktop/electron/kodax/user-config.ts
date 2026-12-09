@@ -21,10 +21,13 @@ import {
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
   CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX,
   CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN,
+  CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX,
+  CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN,
   KODAX_COMPACTION_TRIGGER_PERCENT_MAX,
   KODAX_COMPACTION_TRIGGER_PERCENT_MIN,
   KODAX_SANDBOX_ENV_NAME_MAX,
   KODAX_SANDBOX_ENV_PASS_MAX,
+  type CustomProviderApi,
   type CustomProviderReasoning,
   type KodaxCompactionSettingsT,
   type KodaxConfigOverviewT,
@@ -66,6 +69,8 @@ export interface KodaxConfigCustomProvider {
   readonly id: string;
   readonly displayName: string;
   readonly protocol: SdkCustomProviderConfig['protocol'];
+  readonly api?: CustomProviderApi;
+  readonly baseProvider?: string;
   readonly baseUrl: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
@@ -73,6 +78,8 @@ export interface KodaxConfigCustomProvider {
   readonly models?: readonly string[];
   readonly promptCacheAffinity?: boolean;
   readonly imageInput?: boolean;
+  readonly videoInput?: boolean;
+  readonly maxVideoBytes?: number;
   readonly contextWindow?: number;
   readonly imagePixelCap?: number;
   readonly reasoning?: CustomProviderReasoning;
@@ -81,6 +88,8 @@ export interface KodaxConfigCustomProvider {
 export interface KodaxConfigCustomProviderUpdate {
   readonly displayName: string;
   readonly protocol: 'anthropic' | 'openai';
+  readonly api?: CustomProviderApi;
+  readonly baseProvider?: string;
   readonly baseUrl: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
@@ -88,6 +97,8 @@ export interface KodaxConfigCustomProviderUpdate {
   readonly models?: readonly string[];
   readonly promptCacheAffinity?: boolean;
   readonly imageInput?: boolean;
+  readonly videoInput?: boolean;
+  readonly maxVideoBytes?: number;
   readonly contextWindow?: number;
   readonly imagePixelCap?: number;
   readonly reasoning?: CustomProviderReasoning;
@@ -95,6 +106,8 @@ export interface KodaxConfigCustomProviderUpdate {
 export interface SpaceCustomProviderForSdk {
   readonly id: string;
   readonly protocol: SdkCustomProviderConfig['protocol'];
+  readonly api?: CustomProviderApi;
+  readonly baseProvider?: string;
   readonly baseUrl: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
@@ -102,6 +115,8 @@ export interface SpaceCustomProviderForSdk {
   readonly models?: readonly string[];
   readonly promptCacheAffinity?: boolean;
   readonly imageInput?: boolean;
+  readonly videoInput?: boolean;
+  readonly maxVideoBytes?: number;
   readonly contextWindow?: number;
   readonly imagePixelCap?: number;
   readonly reasoning?: CustomProviderReasoning;
@@ -560,8 +575,12 @@ function normalizeKodaxConfigCustomProvider(
   if (!urlCheck.ok || !urlCheck.normalizedUrl) return null;
 
   const models = normalizeModelList(raw.models);
+  const api = protocol === 'openai' ? normalizeCustomProviderApi(raw.api) : undefined;
+  const baseProvider = normalizeBaseProvider(raw.baseProvider);
   const promptCacheAffinity = raw.promptCacheAffinity === true ? true : undefined;
   const imageInput = raw.imageInput === true ? true : undefined;
+  const videoInput = raw.videoInput === true ? true : undefined;
+  const maxVideoBytes = normalizeMaxVideoBytes(raw.maxVideoBytes);
   const contextWindow = normalizeCustomProviderContextWindow(raw.contextWindow);
   const imagePixelCap = sharedImagePixelCap(raw);
   const reasoning = normalizeReasoningConfig(raw.reasoning);
@@ -569,6 +588,8 @@ function normalizeKodaxConfigCustomProvider(
     id: name,
     displayName: name,
     protocol,
+    ...(api ? { api } : {}),
+    ...(baseProvider ? { baseProvider } : {}),
     baseUrl: urlCheck.normalizedUrl,
     skipBaseUrlValidation: true,
     apiKeyEnv,
@@ -576,6 +597,8 @@ function normalizeKodaxConfigCustomProvider(
     ...(models ? { models } : {}),
     ...(promptCacheAffinity ? { promptCacheAffinity } : {}),
     ...(imageInput ? { imageInput } : {}),
+    ...(videoInput ? { videoInput } : {}),
+    ...(maxVideoBytes !== undefined ? { maxVideoBytes } : {}),
     ...(contextWindow !== undefined ? { contextWindow } : {}),
     ...(imagePixelCap !== undefined ? { imagePixelCap } : {}),
     ...(reasoning ? { reasoning } : {}),
@@ -618,6 +641,25 @@ function normalizeImagePixelCap(raw: unknown): number | undefined {
     : undefined;
 }
 
+function normalizeCustomProviderApi(raw: unknown): CustomProviderApi | undefined {
+  return raw === 'chat-completions' || raw === 'responses' ? raw : undefined;
+}
+
+function normalizeBaseProvider(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(trimmed) ? trimmed : undefined;
+}
+
+function normalizeMaxVideoBytes(raw: unknown): number | undefined {
+  return typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw >= CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN &&
+    raw <= CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX
+    ? raw
+    : undefined;
+}
+
 /**
  * The provider-level cap Space edits: set only when the default model and every listed model
  * declare the same `imagePixelCap`. Per-model caps set in the KodaX CLI read as unset.
@@ -653,11 +695,23 @@ function spaceCustomProviderToSdk(provider: SpaceCustomProviderForSdk): SdkCusto
   } else if (provider.models && provider.models.length > 0) {
     config.models = [...provider.models];
   }
+  if (provider.protocol === 'openai' && provider.api !== undefined) {
+    config.api = provider.api;
+  }
+  if (provider.baseProvider !== undefined) {
+    config.baseProvider = provider.baseProvider;
+  }
   if (provider.promptCacheAffinity === true) {
     config.promptCacheAffinity = true;
   }
   if (provider.imageInput === true) {
     config.imageInput = true;
+  }
+  if (provider.videoInput === true) {
+    config.videoInput = true;
+  }
+  if (provider.maxVideoBytes !== undefined) {
+    config.maxVideoBytes = provider.maxVideoBytes;
   }
   if (provider.contextWindow !== undefined) {
     config.contextWindow = provider.contextWindow;
@@ -691,6 +745,24 @@ export function normalizeSpaceCustomProviderForSdk(
   if (
     provider.imagePixelCap !== undefined &&
     normalizeImagePixelCap(provider.imagePixelCap) === undefined
+  ) {
+    return null;
+  }
+  if (
+    provider.maxVideoBytes !== undefined &&
+    normalizeMaxVideoBytes(provider.maxVideoBytes) === undefined
+  ) {
+    return null;
+  }
+  if (
+    provider.api !== undefined &&
+    (provider.protocol !== 'openai' || normalizeCustomProviderApi(provider.api) === undefined)
+  ) {
+    return null;
+  }
+  if (
+    provider.baseProvider !== undefined &&
+    normalizeBaseProvider(provider.baseProvider) === undefined
   ) {
     return null;
   }
@@ -995,12 +1067,16 @@ async function readProjectConfigSummary(
 const CUSTOM_PROVIDER_MODELED_KEYS: ReadonlySet<string> = new Set([
   'name',
   'protocol',
+  'api',
+  'baseProvider',
   'baseUrl',
   'apiKeyEnv',
   'model',
   'models',
   'promptCacheAffinity',
   'imageInput',
+  'videoInput',
+  'maxVideoBytes',
   'contextWindow',
   // 'reasoning' 是 Space 表单建模并作为其权威编辑器的字段（表单会用现有值预填,见
   // CustomProviderForm reasoningNone/reasoningEfforts/reasoningDefault）。必须纳入 modeled
@@ -1076,6 +1152,8 @@ function customProviderUpdateToSdk(
   return spaceCustomProviderToSdk({
     id: providerId,
     protocol: update.protocol,
+    ...(update.api !== undefined ? { api: update.api } : {}),
+    ...(update.baseProvider !== undefined ? { baseProvider: update.baseProvider } : {}),
     baseUrl: update.baseUrl,
     skipBaseUrlValidation: update.skipBaseUrlValidation,
     apiKeyEnv: update.apiKeyEnv,
@@ -1083,6 +1161,8 @@ function customProviderUpdateToSdk(
     models: update.models,
     promptCacheAffinity: update.promptCacheAffinity,
     imageInput: update.imageInput,
+    videoInput: update.videoInput,
+    maxVideoBytes: update.maxVideoBytes,
     contextWindow: update.contextWindow,
     imagePixelCap: update.imagePixelCap,
     ...(update.reasoning !== undefined ? { reasoning: update.reasoning } : {}),

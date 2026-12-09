@@ -38,7 +38,13 @@ export function questionResponse(
   interaction: HostPendingInteraction,
   reply: SpaceQuestionReply,
 ): HostResponse | undefined {
-  if (interaction.kind === 'permission') return undefined;
+  if (
+    interaction.kind !== 'question' &&
+    interaction.kind !== 'question_input' &&
+    interaction.kind !== 'question_multi'
+  ) {
+    return undefined;
+  }
   if (reply.cancelled)
     return reply.reason === 'non_interactive'
       ? { kind: 'skip', reason: 'non_interactive' }

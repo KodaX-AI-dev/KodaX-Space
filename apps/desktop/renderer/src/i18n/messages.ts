@@ -2373,6 +2373,27 @@ export const messages = {
     'customProvider.imageInput.title': 'Enable image input',
     'customProvider.imageInput.description':
       'Enable only when the endpoint model supports vision. KodaX will then allow image artifacts and forward them using the selected compatible protocol.',
+    'customProvider.api.label': 'OpenAI API mode',
+    'customProvider.api.hint':
+      'Chat Completions is standard for most compatible gateways; Responses API uses native /responses (store: false) with encrypted reasoning replay.',
+    'customProvider.api.chatCompletions': 'Chat Completions',
+    'customProvider.api.responses': 'Responses API',
+    'customProvider.baseProvider.label': 'Inherit built-in provider',
+    'customProvider.baseProvider.hint':
+      'Optional. Inherit model limits, reasoning profiles, and request settings from a built-in provider (for example, using a second API key on an official endpoint).',
+    'customProvider.baseProvider.none': 'None (standalone)',
+    'customProvider.videoInput.title': 'Enable native video input',
+    'customProvider.videoInput.description':
+      'Enable only when this endpoint accepts inline video payloads (OpenAI Chat Completions or Anthropic-compatible proxies). Not supported with OpenAI Responses API or official Anthropic endpoints.',
+    'customProvider.videoInput.unavailableResponses':
+      'Native video input is not supported with OpenAI Responses API. Switch API mode to Chat Completions to enable it.',
+    'customProvider.videoInput.unavailableAnthropic':
+      'Native video input is not supported for official Anthropic endpoints.',
+    'customProvider.maxVideoBytes.label': 'Max video size (bytes)',
+    'customProvider.maxVideoBytes.hint':
+      'Optional inline video byte cap (default 20971520 = 20 MiB). Videos above this limit are omitted with a frame-capture hint.',
+    'customProvider.maxVideoBytes.invalid':
+      'Max video size must be a whole number from {min} to {max} bytes.',
     'customProvider.credentialMode.label': 'Credential source',
     'customProvider.credentialMode.hint':
       'Choose one: protect a pasted key with OS credential storage, or point to an environment variable you already set.',
@@ -3108,6 +3129,14 @@ export const messages = {
       'Message not sent: the selected model does not accept image input. Your draft was restored; remove the images or switch to a model that accepts images.',
     'bottom.imageInputUnsupported':
       'The selected model does not accept image input, so this message will be refused. Remove the images or switch models.',
+    'bottom.sendRejected.videoInputUnsupported':
+      'Message not sent: the selected model does not support native video input. Your draft was restored; remove the videos or switch to a video-capable model.',
+    'bottom.videoInputUnsupported':
+      'The selected model does not support native video input, so this message will be refused. Remove the videos or switch to a video-capable model.',
+    'bottom.videoTooLarge':
+      'Video {name} ({size}) exceeds this model inline limit ({max}). It will be omitted unless you choose a smaller clip or raise maxVideoBytes.',
+    'bottom.maxVideos': 'At most {max} videos can be attached per message.',
+    'bottom.videoAttachmentsAria': 'Video attachments',
     'bottom.sendRejected.interruptWindowClosed':
       'Message not sent: the active run has passed its final safe insertion point. Your draft was restored; retry after the run finishes.',
     'bottom.sendRejected.sessionDataChanged':
@@ -5597,6 +5626,26 @@ export const messages = {
     'customProvider.imageInput.title': '启用图片输入',
     'customProvider.imageInput.description':
       '仅在端点模型确实支持视觉输入时启用。KodaX 随后会放行图片 Artifact，并按所选兼容协议转发。',
+    'customProvider.api.label': 'OpenAI API 模式',
+    'customProvider.api.hint':
+      '大多数兼容网关使用 Chat Completions；Responses API 走原生 /responses（store: false）并支持加密推理状态回传。',
+    'customProvider.api.chatCompletions': 'Chat Completions',
+    'customProvider.api.responses': 'Responses API',
+    'customProvider.baseProvider.label': '继承内置 Provider',
+    'customProvider.baseProvider.hint':
+      '可选。继承某个内置 Provider 的模型上限、推理档位与请求细节（例如给官方端点配置第二个 API Key 时）。',
+    'customProvider.baseProvider.none': '不继承（独立配置）',
+    'customProvider.videoInput.title': '启用原生视频输入',
+    'customProvider.videoInput.description':
+      '仅在端点模型支持内联视频输入时启用（OpenAI Chat Completions 或兼容代理）。OpenAI Responses API 与 Anthropic 官方端点不支持原生视频。',
+    'customProvider.videoInput.unavailableResponses':
+      'OpenAI Responses API 模式不支持原生视频输入；如需启用请切回 Chat Completions。',
+    'customProvider.videoInput.unavailableAnthropic':
+      'Anthropic 官方端点不支持原生视频输入。',
+    'customProvider.maxVideoBytes.label': '视频大小上限（字节）',
+    'customProvider.maxVideoBytes.hint':
+      '可选的内联视频字节上限（默认 20971520，即 20 MiB）。超过上限的视频会自动省略并提示改用帧截取工具。',
+    'customProvider.maxVideoBytes.invalid': '视频大小上限必须是 {min} 到 {max} 之间的整数。',
     'customProvider.credentialMode.label': '凭证来源',
     'customProvider.credentialMode.hint':
       '二选一：用系统凭据存储保护粘贴的 API Key，或引用你已经设置好的环境变量。',
@@ -6318,6 +6367,14 @@ export const messages = {
       '消息未发送：当前模型不支持图片输入。草稿已恢复；请移除图片或切换到支持图片输入的模型。',
     'bottom.imageInputUnsupported':
       '当前模型不支持图片输入，这条消息会被拒绝。请移除图片或切换模型。',
+    'bottom.sendRejected.videoInputUnsupported':
+      '消息未发送：当前模型不支持原生视频输入。草稿已恢复；请移除视频或切换到支持原生视频的模型。',
+    'bottom.videoInputUnsupported':
+      '当前模型不支持原生视频输入，这条消息会被拒绝。请移除视频或切换到支持视频的模型。',
+    'bottom.videoTooLarge':
+      '视频 {name}（{size}）超过当前模型的内联上限（{max}），发送时会被省略；请改用更小片段或调高 maxVideoBytes。',
+    'bottom.maxVideos': '单条消息最多附加 {max} 个视频。',
+    'bottom.videoAttachmentsAria': '视频附件',
     'bottom.sendRejected.interruptWindowClosed':
       '消息未发送：当前任务已越过最后一个安全插入点。草稿已恢复，请在任务结束后重试。',
     'bottom.sendRejected.sessionDataChanged':

@@ -113,6 +113,13 @@ function displayItem(
   localUserId?: string,
 ): ConversationMessage {
   const body = productItemBodyLength(item, 'text') !== undefined ? { productItem: item } : {};
+  const videoAttachments =
+    item.attachments
+      ?.filter((attachment) => attachment.kind === 'video')
+      .map(({ path, mediaType }) => ({
+        path,
+        ...(mediaType !== undefined ? { mediaType } : {}),
+      })) ?? [];
   if (item.type === 'user')
     return {
       kind: 'user',
@@ -122,6 +129,7 @@ function displayItem(
       content: item.text,
       sentAt: item.timestamp ?? 0,
       ...(item.imageAttachments ? { attachments: item.imageAttachments } : {}),
+      ...(videoAttachments.length > 0 ? { videoAttachments } : {}),
     };
   if (item.type === 'assistant' || item.type === 'thinking')
     return {
@@ -130,6 +138,9 @@ function displayItem(
       id: item.id,
       text: item.type === 'assistant' ? item.text : '',
       ...(item.type === 'thinking' ? { thinking: item.text } : {}),
+      ...(item.type === 'thinking' && item.endedAt !== undefined
+        ? { thinkingEndedAt: item.endedAt }
+        : {}),
       completed: item.outputState !== 'draft',
       sentAt: item.timestamp,
       turnIndex,
@@ -144,6 +155,7 @@ function displayItem(
         ? { productItem: item }
         : body),
       ...(item.imageAttachments ? { attachments: item.imageAttachments } : {}),
+      ...(videoAttachments.length > 0 ? { videoAttachments } : {}),
       input: toolInput(item.tool.inputText),
       result:
         item.outputState === 'committed' ||

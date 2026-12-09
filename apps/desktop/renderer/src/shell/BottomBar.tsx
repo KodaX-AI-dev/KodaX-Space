@@ -2,7 +2,7 @@
 // Composer footer: chips, textarea, attachments, mode controls, and send/stop.
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, FileText, Folder, Plus, X } from 'lucide-react';
+import { ArrowUp, FileText, Film, Folder, Plus, X } from 'lucide-react';
 import {
   readPendingSessionStops,
   settlePendingSessionStops,
@@ -24,7 +24,10 @@ import { readProductItemText } from '../lib/productItemContent.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { ChipBar } from './ChipBar.js';
 import { ModelEffortSelector } from './ModelEffortSelector.js';
-import { useActiveModelRejectsImages } from './activeModelRoute.js';
+import {
+  useActiveModelRejectsImages,
+  useActiveModelVideoSupport,
+} from './activeModelRoute.js';
 import { ModeSelector } from './ModeSelector.js';
 import { ContextWindowIndicator } from './ContextWindowIndicator.js';
 import { AttachMenu } from './AttachMenu.js';
@@ -50,8 +53,11 @@ import {
   clipboardImageFiles,
   createPendingAttachmentGate,
   inlineImageMediaType,
+  inlineVideoMediaType,
   type InlineImageMediaType,
+  type InlineVideoMediaType,
   isSupportedInlineImage,
+  isSupportedInlineVideo,
   type PendingAttachmentGate,
 } from './attachmentFiles.js';
 import { useActivityState } from './ActivitySpinner.js';
@@ -151,6 +157,8 @@ export function rejectedSessionSendText(result: RejectedSessionSend, t: Translat
       return t('bottom.sendRejected.unsupportedInterrupt');
     case 'image_input_unsupported':
       return t('bottom.sendRejected.imageInputUnsupported');
+    case 'video_input_unsupported':
+      return t('bottom.sendRejected.videoInputUnsupported');
     case 'interrupt_window_closed':
       return t('bottom.sendRejected.interruptWindowClosed');
     case 'session_data_changed':
@@ -189,6 +197,14 @@ interface PendingImage {
   readonly label: string;
 }
 
+interface PendingVideo {
+  readonly path: string;
+  readonly name: string;
+  readonly mediaType: InlineVideoMediaType;
+  readonly source: InputArtifactSource;
+  readonly bytes: number;
+}
+
 interface PendingFileRef {
   readonly path: string;
   readonly name: string;
@@ -200,6 +216,7 @@ interface PendingFileRef {
 }
 
 const MAX_PENDING_IMAGES = 8;
+const MAX_PENDING_VIDEOS = 4;
 const MAX_PENDING_FILE_REFS = 32;
 
 function useTrackedState<T>(initialValue: T) {
@@ -613,6 +630,7 @@ export function BottomBar(): JSX.Element {
   const [attachOpen, setAttachOpen] = useState(false);
   // Images already persisted to main-process temp storage and awaiting send.
   const [pendingImages, setPendingImages, pendingImagesRef] = useTrackedState<PendingImage[]>([]);
+  const [pendingVideos, setPendingVideos, pendingVideosRef] = useTrackedState<PendingVideo[]>([]);
   const [pendingFileRefs, setPendingFileRefs, pendingFileRefsRef] = useTrackedState<
     PendingFileRef[]
   >([]);
@@ -648,6 +666,7 @@ export function BottomBar(): JSX.Element {
   // Paste/drop warnings are local to the composer.
   const [imageErr, setImageErr] = useState<string | null>(null);
   const modelRejectsImages = useActiveModelRejectsImages(pendingImages.length > 0);
+  const modelVideoSupport = useActiveModelVideoSupport(pendingVideos.length > 0);
   const textareaRef = useRef<ComposerEditorHandle | null>(null);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const draftRef = useRef<string>('');
@@ -670,6 +689,7 @@ export function BottomBar(): JSX.Element {
   const composerDraftIsOccupied = (): boolean =>
     promptRef.current.length > 0 ||
     pendingImagesRef.current.length > 0 ||
+    pendingVideosRef.current.length > 0 ||
     pendingFileRefsRef.current.length > 0;
 
   function focusComposerSoon(): void {
@@ -1146,6 +1166,10 @@ export function BottomBar(): JSX.Element {
     setPendingFileRefs((prev) => prev.filter((_, i) => i !== idx));
   }
 
+  function removePendingVideo(idx: number): void {
+    setPendingVideos((prev) => prev.filter((_, i) => i !== idx));
+  }
+
   async function attachLocalFiles(
     files: readonly File[],
     source: 'drag-drop' | 'file-picker' | 'clipboard',
@@ -1158,7 +1182,12 @@ export function BottomBar(): JSX.Element {
 
     setImageErr(null);
     const imageFiles = files.filter(isSupportedInlineImage);
-    const referenceFiles = files.filter((file) => !isSupportedInlineImage(file));
+    const videoFiles = files.filter(
+      (file) => !isSupportedInlineImage(file) && isSupportedInlineVideo(file),
+    );
+    const referenceFiles = files.filter(
+      (file) => !isSupportedInlineImage(file) && !isSupportedInlineVideo(file),
+    );
     const room = Math.max(0, MAX_PENDING_FILE_REFS - pendingFileRefs.length);
     const acceptedRefs = referenceFiles.slice(0, room);
     if (acceptedRefs.length < referenceFiles.length) {
@@ -1190,8 +1219,33 @@ export function BottomBar(): JSX.Element {
       );
     }
 
+    const videoRoom = Math.max(0, MAX_PENDING_VIDEOS - pendingVideos.length);
+    const acceptedVideos = videoFiles.slice(0, videoRoom);
+    if (acceptedVideos.length < videoFiles.length) {
+      setImageErr(t('bottom.maxVideos', { max: MAX_PENDING_VIDEOS }));
+    }
+    const videos: PendingVideo[] = [];
+    for (const file of acceptedVideos) {
+      const filePath = getDroppedFilePath(file);
+      const mediaType = inlineVideoMediaType(file);
+      if (!filePath || !mediaType) {
+        unresolved += 1;
+        continue;
+      }
+      videos.push({
+        path: filePath,
+        name: file.name || filePath.split(/[\\/]/).at(-1) || 'video',
+        mediaType,
+        source,
+        bytes: file.size,
+      });
+    }
+
     if (refs.length > 0) {
       setPendingFileRefs((prev) => [...prev, ...refs]);
+    }
+    if (videos.length > 0) {
+      setPendingVideos((prev) => [...prev, ...videos]);
     }
     if (unresolved > 0) {
       setImageErr(t(UNRESOLVED_FILES_MESSAGE[source], { count: unresolved }));
@@ -2093,7 +2147,13 @@ export function BottomBar(): JSX.Element {
     const fileRefPrompt = pendingFileReferencePrompt(trimmed, pendingFileRefs);
     const textAndFilePrompt = combinePromptAndFileReferences(trimmed, fileRefPrompt);
     const effectivePrompt =
-      textAndFilePrompt !== '' ? textAndFilePrompt : pendingImages.length > 0 ? '(image)' : '';
+      textAndFilePrompt !== ''
+        ? textAndFilePrompt
+        : pendingImages.length > 0
+          ? '(image)'
+          : pendingVideos.length > 0
+            ? '(video)'
+            : '';
     if (effectivePrompt === '') return;
     let resolvedSessionId: string | null = null;
     if (trimmed.startsWith('/')) {
@@ -2122,6 +2182,7 @@ export function BottomBar(): JSX.Element {
       setPrompt('');
       draftRef.current = '';
       const imagesAtSubmit = pendingImages;
+      const videosAtSubmit = pendingVideos;
       const fileRefsAtSubmit = pendingFileRefs;
       const shouldSendThroughSession =
         legacySkillName !== null || (await execSlashOrSkill(sid, token, args));
@@ -2141,6 +2202,7 @@ export function BottomBar(): JSX.Element {
         }
         // 快照守卫：慢命令执行期间新附的图片/文件引用属于下一次提交，不能误清。
         setPendingImages((prev) => (prev === imagesAtSubmit ? [] : prev));
+        setPendingVideos((prev) => (prev === videosAtSubmit ? [] : prev));
         setPendingFileRefs((prev) => (prev === fileRefsAtSubmit ? [] : prev));
         setImageErr(null);
         return;
@@ -2162,6 +2224,7 @@ export function BottomBar(): JSX.Element {
       if (!(await attachPendingPartnerSourcesForSend(sid))) return;
       const promptForAI = effectivePrompt;
       const imagesAtSend = pendingImages;
+      const videosAtSend = pendingVideos;
       const optimisticAttachmentNonce = Date.now();
       const optimisticAttachments: readonly UserImageAttachment[] = imagesAtSend.map(
         (image, index) => ({
@@ -2176,17 +2239,25 @@ export function BottomBar(): JSX.Element {
         }),
       );
       const fileRefsAtSend = pendingFileRefs;
+      const combinedArtifacts: InputArtifact[] = [
+        ...imagesAtSend.map((img) => ({
+          kind: 'image' as const,
+          path: img.path,
+          mediaType: img.mediaType,
+          source: img.source,
+        })),
+        ...videosAtSend.map((video) => ({
+          kind: 'video' as const,
+          path: video.path,
+          mediaType: video.mediaType,
+          source: video.source,
+        })),
+      ].slice(0, 8);
       const artifactsForSend: InputArtifact[] | undefined =
-        imagesAtSend.length > 0
-          ? imagesAtSend.map((img) => ({
-              kind: 'image' as const,
-              path: img.path,
-              mediaType: img.mediaType,
-              source: img.source,
-            }))
-          : undefined;
+        combinedArtifacts.length > 0 ? combinedArtifacts : undefined;
       setPrompt('');
       setPendingImages([]);
+      setPendingVideos([]);
       setPendingFileRefs([]);
       setImageErr(null);
       // Set an initial title only for untitled sessions.
@@ -2299,6 +2370,9 @@ export function BottomBar(): JSX.Element {
             }
             if (imagesAtSend.length > 0) {
               setPendingImages((prev) => (prev.length === 0 ? imagesAtSend : prev));
+            }
+            if (videosAtSend.length > 0) {
+              setPendingVideos((prev) => (prev.length === 0 ? videosAtSend : prev));
             }
             if (fileRefsAtSend.length > 0) {
               setPendingFileRefs((prev) => (prev.length === 0 ? fileRefsAtSend : prev));
@@ -2608,10 +2682,16 @@ export function BottomBar(): JSX.Element {
   const compactingSlash = busy && busySlashName === 'compact';
   const runControls = composerRunControls(isStreaming, compactingSlash, currentRuntimePhase);
   const composerReadOnly = busy && !compactingSlash;
+  const oversizedVideo = pendingVideos.find(
+    (video) => video.bytes > modelVideoSupport.maxVideoBytes,
+  );
   const mascotInputActive =
-    prompt.trim().length > 0 || pendingImages.length > 0 || pendingFileRefs.length > 0;
-  const mascotInputActivityKey = `${prompt.length}:${pendingImages.length}:${pendingFileRefs.length}`;
-  // Send is enabled for text, inline images, or pending file references.
+    prompt.trim().length > 0 ||
+    pendingImages.length > 0 ||
+    pendingVideos.length > 0 ||
+    pendingFileRefs.length > 0;
+  const mascotInputActivityKey = `${prompt.length}:${pendingImages.length}:${pendingVideos.length}:${pendingFileRefs.length}`;
+  // Send is enabled for text, inline images/videos, or pending file references.
   const canSend =
     !busy &&
     !workModeBusy &&
@@ -2619,7 +2699,10 @@ export function BottomBar(): JSX.Element {
     !isAttaching &&
     runControls.canSendDuringActivity &&
     !!currentProjectPath &&
-    (prompt.trim().length > 0 || pendingImages.length > 0 || pendingFileRefs.length > 0);
+    (prompt.trim().length > 0 ||
+      pendingImages.length > 0 ||
+      pendingVideos.length > 0 ||
+      pendingFileRefs.length > 0);
   const sendButtonTitle =
     currentRuntimePhase === 'unknown'
       ? t('bottom.sendTitle.afterTurn')
@@ -2705,7 +2788,10 @@ export function BottomBar(): JSX.Element {
             {currentSurface === 'partner' && <PartnerConnectorChips />}
             {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
           </div>
-          {(pendingImages.length > 0 || pendingFileRefs.length > 0 || imageErr) && (
+          {(pendingImages.length > 0 ||
+            pendingVideos.length > 0 ||
+            pendingFileRefs.length > 0 ||
+            imageErr) && (
             <div className="space-y-1">
               {pendingImages.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -2727,6 +2813,34 @@ export function BottomBar(): JSX.Element {
                         onClick={() => removePendingImage(idx)}
                         className="ml-0.5 w-4 h-4 rounded-full text-fg-muted hover:bg-hover-bg hover:text-fg-primary flex items-center justify-center leading-none"
                         aria-label={t('bottom.removeAttachment', { name: img.label })}
+                        title={t('bottom.remove')}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {pendingVideos.length > 0 && (
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  aria-label={t('bottom.videoAttachmentsAria')}
+                >
+                  {pendingVideos.map((video, idx) => (
+                    <div
+                      key={`${video.path}:${idx}`}
+                      data-testid="pending-video-chip"
+                      className="group inline-flex min-w-0 max-w-full items-center gap-1.5 bg-surface-3 border border-border-default rounded-md px-1.5 py-1 text-xs text-fg-secondary"
+                      title={`${video.path} - ${formatBytes(video.bytes)}`}
+                    >
+                      <Film className="w-3.5 h-3.5 text-info flex-shrink-0" aria-hidden />
+                      <FileNameText name={video.name} className="max-w-[160px] font-medium" />
+                      <span className="shrink-0 text-fg-muted">{formatBytes(video.bytes)}</span>
+                      <button
+                        type="button"
+                        onClick={() => removePendingVideo(idx)}
+                        className="ml-0.5 w-4 h-4 rounded-full text-fg-muted hover:bg-hover-bg hover:text-fg-primary flex items-center justify-center leading-none"
+                        aria-label={t('bottom.removeAttachment', { name: video.name })}
                         title={t('bottom.remove')}
                       >
                         <X className="w-3 h-3" />
@@ -2777,6 +2891,18 @@ export function BottomBar(): JSX.Element {
               {imageErr && <div className="text-xs text-warn">{imageErr}</div>}
               {modelRejectsImages && pendingImages.length > 0 && (
                 <div className="text-xs text-warn">{t('bottom.imageInputUnsupported')}</div>
+              )}
+              {modelVideoSupport.rejects && pendingVideos.length > 0 && (
+                <div className="text-xs text-warn">{t('bottom.videoInputUnsupported')}</div>
+              )}
+              {!modelVideoSupport.rejects && oversizedVideo && (
+                <div className="text-xs text-warn">
+                  {t('bottom.videoTooLarge', {
+                    name: oversizedVideo.name,
+                    size: formatBytes(oversizedVideo.bytes),
+                    max: formatBytes(modelVideoSupport.maxVideoBytes),
+                  })}
+                </div>
               )}
             </div>
           )}

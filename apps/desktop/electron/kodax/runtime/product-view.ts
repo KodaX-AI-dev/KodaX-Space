@@ -24,15 +24,19 @@ export async function projectProductItems(
   return Promise.all(
     items.map(async (item) => {
       const fields = toProductItem(item);
-      if (!fields.attachments?.length) return sessionProductItemSchema.parse(fields);
+      const imageEntries =
+        fields.attachments?.filter((attachment) => attachment.kind === 'image') ?? [];
+      if (imageEntries.length === 0) return sessionProductItemSchema.parse(fields);
       const retained = previous.find((candidate) => candidate.id === item.id);
-      const sameImages = imageKey(retained?.attachments) === imageKey(fields.attachments);
+      const sameImages =
+        imageKey(retained?.attachments?.filter((attachment) => attachment.kind === 'image')) ===
+        imageKey(imageEntries);
       const blobs = imageBlobs(item);
       const imageAttachments =
         sameImages && retained?.imageAttachments
           ? retained.imageAttachments
           : await Promise.all(
-              fields.attachments.map((attachment, ordinal) =>
+              imageEntries.map((attachment, ordinal) =>
                 projectImage(
                   sessionId,
                   item,

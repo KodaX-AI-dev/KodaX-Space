@@ -11,6 +11,11 @@ import type {
 import type { QueuedUserMessage, UserMessage } from '../../store/appStore.js';
 import type { TranscriptGap } from '../../store/productSessionView.js';
 
+export interface VideoAttachmentRef {
+  readonly path: string;
+  readonly mediaType?: string;
+}
+
 export type ConversationMessage =
   | {
       kind: 'user';
@@ -20,6 +25,7 @@ export type ConversationMessage =
       sourceItemId?: string;
       content: string;
       attachments?: UserMessage['attachments'];
+      videoAttachments?: readonly VideoAttachmentRef[];
       sentAt: number;
     }
   | {
@@ -51,6 +57,8 @@ export type ConversationMessage =
       text: string;
       /** 累积的 thinking_delta 拼接（如果有）。*/
       thinking?: string;
+      /** Epoch ms when the thinking block ended (v2 ViewItem.endedAt). */
+      thinkingEndedAt?: number;
       turnIndex?: number;
       completed?: boolean;
       /**
@@ -67,6 +75,7 @@ export type ConversationMessage =
       toolName: string;
       productItem?: SessionProductItem;
       attachments?: UserMessage['attachments'];
+      videoAttachments?: readonly VideoAttachmentRef[];
       input?: Record<string, unknown>;
       result?: string;
       progress?: string;

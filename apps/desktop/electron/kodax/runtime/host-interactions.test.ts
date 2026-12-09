@@ -73,6 +73,13 @@ test('a question is answered by its own kind, and a skip keeps only non_interact
   assert.throws(() => questionResponse(question('question_input'), { value: 42 }), /typed text/);
   assert.throws(() => questionResponse(question('question_multi'), { value: 'a' }), /answers/);
   assert.equal(questionResponse(permission(), { value: 'a' }), undefined);
+  const handoff: HostPendingInteraction = {
+    ...base,
+    id: 'h_1',
+    kind: 'handoff',
+    request: { reason: 'Complete CAPTCHA in browser' },
+  };
+  assert.equal(questionResponse(handoff, { value: 'done' }), undefined);
 });
 
 test('only an answer that settled the interaction counts as accepted', () => {

@@ -19,6 +19,7 @@ import {
   ChevronUp,
   Copy,
   CornerDownRight,
+  Film,
   GitFork,
   ImageOff,
   Maximize2,
@@ -30,7 +31,7 @@ import {
   isSessionAttachmentPreviewUrl,
   type SlashCommandMeta,
 } from '@kodax-space/space-ipc-schema';
-import type { ConversationMessage } from '../conversationMessage.js';
+import type { ConversationMessage, VideoAttachmentRef } from '../conversationMessage.js';
 import { isCancelledNotice } from '../sessionError.js';
 import { useAppStore, type UserImageAttachment } from '../../../store/appStore.js';
 import { Markdown } from './Markdown.js';
@@ -594,19 +595,59 @@ function UserImageAttachments({
   );
 }
 
+function UserVideoAttachments({
+  videos,
+}: {
+  videos: readonly VideoAttachmentRef[];
+}): JSX.Element {
+  const { t } = useI18n();
+  const currentProjectPath = useAppStore((state) => state.currentProjectPath);
+
+  return (
+    <div
+      className="flex max-w-full flex-wrap gap-1.5"
+      data-testid="user-video-attachments"
+      aria-label={t('bottom.videoAttachmentsAria')}
+    >
+      {videos.map((video, index) => {
+        const name = video.path.split(/[\\/]/).at(-1) || `Video ${index + 1}`;
+        return (
+          <button
+            key={`${video.path}:${index}`}
+            type="button"
+            onClick={() => void openFileSmart(video.path, { projectRoot: currentProjectPath })}
+            className="inline-flex max-w-[260px] items-center gap-1.5 rounded-lg border border-info/25 bg-surface-2/75 px-2 py-1 text-xs text-fg-secondary transition-colors hover:border-info/50 hover:bg-hover-bg hover:text-fg-primary"
+            title={video.path}
+          >
+            <Film className="h-3.5 w-3.5 shrink-0 text-info" aria-hidden />
+            <FileNameText name={name} className="truncate font-medium" />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function UserBubble({
   content,
   attachments = [],
+  videoAttachments = [],
   sentAt,
   turnActions,
 }: {
   content: string;
   attachments?: readonly UserImageAttachment[];
+  videoAttachments?: readonly VideoAttachmentRef[];
   turnActions?: TurnFooterActions;
   sentAt?: number;
 }): JSX.Element {
   const { t } = useI18n();
-  const visibleContent = attachments.length > 0 && content.trim() === '(image)' ? '' : content;
+  const trimmed = content.trim();
+  const visibleContent =
+    (attachments.length > 0 && trimmed === '(image)') ||
+    (videoAttachments.length > 0 && trimmed === '(video)')
+      ? ''
+      : content;
   const senderLabel = t('message.userQueryLabel');
   // Chat-style query: left-aligned bubble in the reply's reading column, no label row. The
   // sender avatar sits on the transcript rail beside the first line. The footer shows while
@@ -629,6 +670,11 @@ export function UserBubble({
         {attachments.length > 0 && (
           <div className={visibleContent.length > 0 ? 'mt-2' : undefined}>
             <UserImageAttachments attachments={attachments} />
+          </div>
+        )}
+        {videoAttachments.length > 0 && (
+          <div className={visibleContent.length > 0 || attachments.length > 0 ? 'mt-2' : undefined}>
+            <UserVideoAttachments videos={videoAttachments} />
           </div>
         )}
       </div>
@@ -764,6 +810,7 @@ export function QueuedUserBubble({
 export function AssistantBubble({
   text,
   thinking,
+  thinkingEndedAt,
   sentAt,
   turnIndex,
   completed,
@@ -776,6 +823,7 @@ export function AssistantBubble({
 }: {
   text: string;
   thinking?: string;
+  thinkingEndedAt?: number;
   sentAt?: number;
   turnIndex?: number;
   completed?: boolean;
@@ -789,7 +837,14 @@ export function AssistantBubble({
 }): JSX.Element {
   const { t } = useI18n();
   const [showThinking, setShowThinking] = useRowDisclosure(DisclosurePart.assistantThinking, false);
-  const thinkingTokenLabel = t('transcript.view.thinking');
+  const thinkingDurationMs =
+    thinkingEndedAt !== undefined && sentAt !== undefined && thinkingEndedAt > sentAt
+      ? thinkingEndedAt - sentAt
+      : undefined;
+  const thinkingTokenLabel =
+    thinkingDurationMs !== undefined
+      ? `${t('transcript.view.thinking')} · ${(thinkingDurationMs / 1000).toFixed(1)}s`
+      : t('transcript.view.thinking');
   const turnActions =
     completed === true && turnIndex !== undefined && (onForkTurn || onRewindTurn)
       ? {
@@ -902,6 +957,7 @@ function ToolCallCardBody({
   productItem,
   toolName,
   attachments,
+  videoAttachments,
   input,
   result,
   progress,
@@ -962,6 +1018,7 @@ function ToolCallCardBody({
       className={`conversation-tool-card tool-card-anim rounded-xl border ${colorClass} text-sm`}
     >
       {attachments?.length ? <UserImageAttachments attachments={attachments} /> : null}
+      {videoAttachments?.length ? <UserVideoAttachments videos={videoAttachments} /> : null}
       {/* 2026-06-18: header 拆成「折叠 toggle」+「文件路径打开」两个**并列** button（不再把可点
           span 嵌进 button —— 嵌套 interactive 在部分浏览器键盘不可达）。input 含文件路径字段时
           右侧渲染裸路径可点击按钮（argSummary 带 "path: " 前缀+空格，不能直接判路径）；否则

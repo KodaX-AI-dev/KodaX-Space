@@ -3268,6 +3268,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
           content={message.content}
           turnActions={savedActions}
           attachments={message.attachments}
+          videoAttachments={message.videoAttachments}
           sentAt={message.sentAt}
         />
       );
@@ -3283,6 +3284,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         <AssistantBubble
           text={message.text}
           thinking={message.thinking}
+          thinkingEndedAt={message.thinkingEndedAt}
           sentAt={message.sentAt}
           turnIndex={message.turnIndex}
           completed={message.completed}

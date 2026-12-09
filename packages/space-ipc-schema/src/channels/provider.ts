@@ -48,6 +48,24 @@ export const customProviderImagePixelCapSchema = z
   .min(CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN)
   .max(CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX);
 
+export const customProviderApiSchema = z.enum(['chat-completions', 'responses']);
+export type CustomProviderApi = z.infer<typeof customProviderApiSchema>;
+
+export const customProviderBaseProviderSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, { message: 'baseProvider must be a built-in provider id' });
+
+export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN = 1;
+export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT = 20 * 1024 * 1024;
+export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX = 2_147_483_647;
+export const customProviderMaxVideoBytesSchema = z
+  .number()
+  .int()
+  .min(CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN)
+  .max(CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX);
+
 // --- 共享：单个 provider 描述 ---
 //
 // `id` 是稳定的标识符（如 'anthropic'、'zhipu-coding'）
@@ -118,8 +136,12 @@ const providerInfoSchema = z.object({
   // 自定义 provider 才有；built-in 走 SDK 内置 baseUrl
   baseUrl: z.string().min(1).max(512).optional(),
   skipBaseUrlValidation: z.boolean().optional(),
+  api: customProviderApiSchema.optional(),
+  baseProvider: customProviderBaseProviderSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
+  videoInput: z.boolean().optional(),
+  maxVideoBytes: customProviderMaxVideoBytesSchema.optional(),
   contextWindow: customProviderContextWindowSchema.optional(),
   imagePixelCap: customProviderImagePixelCapSchema.optional(),
   // 自定义 provider 的 reasoning 声明（friendly 形态）；缺省 = 未声明（走 SDK 默认能力表）
@@ -241,6 +263,8 @@ function isHttpsBaseUrl(value: string): boolean {
 const customProviderConfigInputSchema = z.object({
   displayName: z.string().min(1).max(128),
   protocol: z.enum(['anthropic', 'openai']),
+  api: customProviderApiSchema.optional(),
+  baseProvider: customProviderBaseProviderSchema.optional(),
   baseUrl: z.string().min(1).max(512),
   skipBaseUrlValidation: z.boolean().optional(),
   apiKeyEnv: z
@@ -252,27 +276,68 @@ const customProviderConfigInputSchema = z.object({
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
+  videoInput: z.boolean().optional(),
+  maxVideoBytes: customProviderMaxVideoBytesSchema.optional(),
   contextWindow: customProviderContextWindowSchema.optional(),
   imagePixelCap: customProviderImagePixelCapSchema.optional(),
   reasoning: customProviderReasoningSchema.optional(),
 });
 
-function validateCustomProviderBaseUrl(
-  value: { readonly baseUrl: string; readonly skipBaseUrlValidation?: boolean },
+function isOfficialAnthropicBaseUrl(value: string): boolean {
+  try {
+    return new URL(value).hostname.toLowerCase() === 'api.anthropic.com';
+  } catch {
+    return false;
+  }
+}
+
+function validateCustomProviderInput(
+  value: {
+    readonly protocol: 'anthropic' | 'openai';
+    readonly api?: CustomProviderApi;
+    readonly baseProvider?: string;
+    readonly baseUrl: string;
+    readonly skipBaseUrlValidation?: boolean;
+    readonly videoInput?: boolean;
+  },
   ctx: z.RefinementCtx,
 ): void {
-  if (value.skipBaseUrlValidation === true) return;
-  if (isHttpsBaseUrl(value.baseUrl)) return;
-
-  ctx.addIssue({
-    code: z.ZodIssueCode.custom,
-    path: ['baseUrl'],
-    message: 'baseUrl must use https:// unless URL validation is skipped',
-  });
+  if (value.skipBaseUrlValidation !== true && !isHttpsBaseUrl(value.baseUrl)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['baseUrl'],
+      message: 'baseUrl must use https:// unless URL validation is skipped',
+    });
+  }
+  if (value.api !== undefined && value.protocol !== 'openai') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['api'],
+      message: 'api is only valid for protocol="openai"',
+    });
+  }
+  if (value.videoInput === true) {
+    if (value.protocol === 'openai' && value.api === 'responses') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['videoInput'],
+        message: 'videoInput is not supported with api="responses"',
+      });
+    } else if (
+      value.protocol === 'anthropic' &&
+      (value.baseProvider === 'anthropic' || isOfficialAnthropicBaseUrl(value.baseUrl))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['videoInput'],
+        message: 'videoInput is not supported for official Anthropic endpoints',
+      });
+    }
+  }
 }
 
 const providerAddCustomInputSchema = customProviderConfigInputSchema.superRefine(
-  validateCustomProviderBaseUrl,
+  validateCustomProviderInput,
 );
 
 const providerUpdateCustomInputSchema = customProviderConfigInputSchema
@@ -280,7 +345,7 @@ const providerUpdateCustomInputSchema = customProviderConfigInputSchema
     providerId: z.string().min(1).max(64),
     expectedCredential: credentialStateSchema.optional(),
   })
-  .superRefine(validateCustomProviderBaseUrl);
+  .superRefine(validateCustomProviderInput);
 
 export const providerAddCustomChannel = {
   name: 'provider.addCustom',
@@ -358,6 +423,8 @@ export const providerModelContextWindowChannel = {
      */
     canDisableThinking: z.boolean().optional(),
     multimodalSupport: z.enum(['none', 'image-input', 'full']).optional(),
+    videoInput: z.boolean().optional(),
+    maxVideoBytes: customProviderMaxVideoBytesSchema.optional(),
   }),
 } as const;
 

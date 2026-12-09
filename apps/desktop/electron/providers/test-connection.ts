@@ -26,11 +26,15 @@ import {
 export interface CustomProviderProbe {
   readonly id: string;
   readonly protocol: KodaXCustomProviderConfig['protocol'];
+  readonly api?: KodaXCustomProviderConfig['api'];
+  readonly baseProvider?: string;
   readonly baseUrl: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
   readonly defaultModel: string;
   readonly models?: readonly string[];
+  readonly videoInput?: boolean;
+  readonly maxVideoBytes?: number;
 }
 
 type Probe = BuiltinProvider | CustomProviderProbe;
@@ -152,10 +156,16 @@ export async function testProvider(
       instance = sdk.createCustomProvider(full ?? {
         name: provider.id,
         protocol: provider.protocol,
+        ...(provider.api !== undefined ? { api: provider.api } : {}),
+        ...(provider.baseProvider !== undefined
+          ? { baseProvider: provider.baseProvider as KodaXCustomProviderConfig['baseProvider'] }
+          : {}),
         baseUrl: urlCheck.normalizedUrl,
         apiKeyEnv: provider.apiKeyEnv,
         model: provider.defaultModel,
         models: provider.models ? [...provider.models] : undefined,
+        ...(provider.videoInput === true ? { videoInput: true } : {}),
+        ...(provider.maxVideoBytes !== undefined ? { maxVideoBytes: provider.maxVideoBytes } : {}),
       });
     } catch {
       // 不回传 err.message —— SDK 的 validateCustomProviderConfig 错误可能含 apiKeyEnv 名等配置字段。

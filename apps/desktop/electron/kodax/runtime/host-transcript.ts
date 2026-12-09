@@ -46,7 +46,12 @@ function defined<T extends Record<string, unknown>>(value: T): T {
 /** An item type or tool status this Space does not know reads as plain text by its state. */
 export function toProductItem(item: HostViewItem): ProductItemFields {
   const [inputId, ...merged] = item.inputIds ?? [];
-  const images = item.attachments?.filter((attachment) => attachment.kind === 'image') ?? [];
+  const mediaAttachments =
+    item.attachments?.filter(
+      (attachment): attachment is HostViewItem['attachments'] extends readonly (infer A)[] | undefined
+        ? A & { readonly kind: 'image' | 'video' }
+        : never => attachment.kind === 'image' || attachment.kind === 'video',
+    ) ?? [];
   return defined({
     id: item.id,
     type: (PRODUCT_ITEM_TYPES.has(item.type) ? item.type : 'info') as SessionProductItem['type'],
@@ -66,8 +71,10 @@ export function toProductItem(item: HostViewItem): ProductItemFields {
     icon: item.notice ? NOTICE_ICONS[item.notice.kind] : undefined,
     noticeCode: item.notice?.code,
     attachments:
-      images.length > 0
-        ? images.map(({ path, mediaType }) => defined({ kind: 'image' as const, path, mediaType }))
+      mediaAttachments.length > 0
+        ? mediaAttachments.map(({ kind, path, mediaType }) =>
+            defined({ kind, path, mediaType }),
+          )
         : undefined,
     tool: item.tool && toProductTool(item.tool, item.state),
   });
