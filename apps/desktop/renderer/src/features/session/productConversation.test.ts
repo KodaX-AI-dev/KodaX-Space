@@ -228,13 +228,25 @@ test('a cut-off tool input preview keeps its complete leading string fields', ()
       id: 'edit',
       type: 'tool',
       text: '',
-      tool: { callId: 'e', name: 'edit', status: 'success', inputText: editPreview, totalInputLength: 900 },
+      tool: {
+        callId: 'e',
+        name: 'edit',
+        status: 'success',
+        inputText: editPreview,
+        totalInputLength: 900,
+      },
     },
     {
       id: 'bridged',
       type: 'tool',
       text: '',
-      tool: { callId: 'b', name: 'tool_call', status: 'success', inputText: bridgedPreview, totalInputLength: 900 },
+      tool: {
+        callId: 'b',
+        name: 'tool_call',
+        status: 'success',
+        inputText: bridgedPreview,
+        totalInputLength: 900,
+      },
     },
     {
       id: 'complete',
@@ -246,7 +258,12 @@ test('a cut-off tool input preview keeps its complete leading string fields', ()
       id: 'not-json',
       type: 'tool',
       text: '',
-      tool: { callId: 'n', name: 'bash', status: 'running', inputText: String.raw`{"command":"a\q","x` },
+      tool: {
+        callId: 'n',
+        name: 'bash',
+        status: 'running',
+        inputText: String.raw`{"command":"a\q","x`,
+      },
     },
   ]);
   const inputs = projected.messages.map((message) =>
@@ -308,5 +325,58 @@ test('a local notice issued before a queued send stays above that queued bubble'
   assert.deepEqual(
     projected.messages.map((message) => message.id),
     ['user-1', 'command', 'queued'],
+  );
+});
+
+test('SDK retry and recovery notices keep their order ahead of thinking and assistant output', () => {
+  const projected = projectProductConversation([
+    { id: 'user-1', type: 'user', inputId: 'in-1', text: '你好', timestamp: 10 },
+    {
+      id: 'retry-1',
+      type: 'info',
+      icon: '⏳',
+      text: 'Provider request timed out · retrying 1/4 in 2s',
+      afterInputId: 'in-1',
+      timestamp: 12,
+    },
+    {
+      id: 'retry-2',
+      type: 'info',
+      icon: '⏳',
+      text: 'Stream unstable, switching to non-streaming mode',
+      afterInputId: 'in-1',
+      timestamp: 14,
+    },
+    {
+      id: 'think-1',
+      type: 'thinking',
+      outputId: 'out-1',
+      outputState: 'committed',
+      text: '思考中...',
+      timestamp: 18,
+    },
+    {
+      id: 'answer-1',
+      type: 'assistant',
+      outputId: 'out-1',
+      outputState: 'committed',
+      text: '你好！已就位。',
+      timestamp: 20,
+    },
+  ]);
+
+  assert.deepEqual(
+    projected.messages.map((message) => [
+      message.id,
+      message.kind,
+      message.kind === 'system_notice' ? message.icon : undefined,
+    ]),
+    [
+      ['user-1', 'user', undefined],
+      ['retry-1', 'system_notice', '⏳'],
+      ['retry-2', 'system_notice', '⏳'],
+      ['think-1', 'assistant_text', undefined],
+      ['answer-1', 'assistant_text', undefined],
+    ],
   );
 });
