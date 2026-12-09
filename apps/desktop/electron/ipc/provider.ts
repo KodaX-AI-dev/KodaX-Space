@@ -142,6 +142,37 @@ async function refreshSdkCustomProviderRegistry(): Promise<void> {
   await registerKodaxCustomProviders(providerConfigStore.listCustom(), { force: true });
 }
 
+async function resolveInheritedCustomModels(
+  providers: readonly {
+    readonly id: string;
+    readonly defaultModel: string;
+    readonly models?: readonly string[];
+    readonly baseProvider?: string;
+  }[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  const candidates = providers.filter(
+    (provider) => provider.baseProvider !== undefined && !provider.models?.length,
+  );
+  if (candidates.length === 0) return new Map();
+  try {
+    await refreshSdkCustomProviderRegistry();
+    const { getCustomProviderModels } = await import('@kodax-ai/kodax/llm');
+    const inherited = new Map<string, readonly string[]>();
+    for (const candidate of candidates) {
+      const models = getCustomProviderModels(candidate.id);
+      if (
+        models &&
+        (models.length > 1 || (models.length === 1 && models[0] !== candidate.defaultModel))
+      ) {
+        inherited.set(candidate.id, models);
+      }
+    }
+    return inherited;
+  } catch {
+    return new Map();
+  }
+}
+
 export function registerProviderChannels(): void {
   // provider.list
   registerChannel('provider.list', async () => {
@@ -176,45 +207,33 @@ export function registerProviderChannels(): void {
         isCustom: false,
       });
     }
-    for (const c of providerConfigStore.listCustom()) {
-      const source = providerCredentialSource(c.id, c.apiKeyEnv, keychainAccounts);
-      seenProviderIds.add(c.id);
-      list.push({
-        id: c.id,
-        displayName: c.displayName,
-        apiKeyEnv: c.apiKeyEnv,
-        protocol: c.protocol,
-        defaultModel: c.defaultModel,
-        models: c.models ? [...c.models] : undefined,
-        configured: source !== 'none',
-        configuredSource: source,
-        isDefault: defaultId === c.id,
-        isCustom: true,
-        baseUrl: c.baseUrl,
-        skipBaseUrlValidation: c.skipBaseUrlValidation,
-        ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
-        ...(c.imageInput === true ? { imageInput: true } : {}),
-        ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
-        ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
-        ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
-      });
-    }
-    for (const c of await loadKodaxCustomProviders()) {
+    const spaceCustom = providerConfigStore.listCustom();
+    const kodaxCustom = (await loadKodaxCustomProviders()).filter(
+      (c) => !seenProviderIds.has(c.id) && !spaceCustom.some((s) => s.id === c.id),
+    );
+    const inheritedModelsById = await resolveInheritedCustomModels([
+      ...spaceCustom,
+      ...kodaxCustom,
+    ]);
+    for (const c of [...spaceCustom, ...kodaxCustom]) {
       if (seenProviderIds.has(c.id)) continue;
       const source = providerCredentialSource(c.id, c.apiKeyEnv, keychainAccounts);
       seenProviderIds.add(c.id);
+      const inheritedModels = inheritedModelsById.get(c.id);
       list.push({
         id: c.id,
         displayName: c.displayName,
         apiKeyEnv: c.apiKeyEnv,
         protocol: c.protocol,
         defaultModel: c.defaultModel,
-        models: c.models ? [...c.models] : undefined,
+        models: c.models ? [...c.models] : inheritedModels ? [...inheritedModels] : undefined,
+        ...(inheritedModels ? { inheritedModels: true } : {}),
         configured: source !== 'none',
         configuredSource: source,
         isDefault: defaultId === c.id,
         isCustom: true,
         baseUrl: c.baseUrl,
+        ...(c.baseProvider !== undefined ? { baseProvider: c.baseProvider } : {}),
         skipBaseUrlValidation: c.skipBaseUrlValidation,
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
@@ -325,6 +344,7 @@ export function registerProviderChannels(): void {
         displayName: input.displayName,
         protocol: input.protocol,
         baseUrl: urlCheck.normalizedUrl,
+        ...(input.baseProvider !== undefined ? { baseProvider: input.baseProvider } : {}),
         skipBaseUrlValidation: input.skipBaseUrlValidation === true ? true : undefined,
         apiKeyEnv: input.apiKeyEnv,
         defaultModel: input.defaultModel,
@@ -364,6 +384,7 @@ export function registerProviderChannels(): void {
         displayName: input.displayName,
         protocol: input.protocol,
         baseUrl: urlCheck.normalizedUrl,
+        ...(input.baseProvider !== undefined ? { baseProvider: input.baseProvider } : {}),
         skipBaseUrlValidation: input.skipBaseUrlValidation === true ? true : undefined,
         apiKeyEnv: input.apiKeyEnv,
         defaultModel: input.defaultModel,

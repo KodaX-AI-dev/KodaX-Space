@@ -98,6 +98,8 @@ const providerInfoSchema = z.object({
   ]),
   defaultModel: z.string().min(1).max(128),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
+  /** True when `models` was inherited from a verified `baseProvider` rather than set explicitly. */
+  inheritedModels: z.boolean().optional(),
   configured: z.boolean(),
   configuredSource: z.enum([
     'none',
@@ -117,6 +119,8 @@ const providerInfoSchema = z.object({
   isCustom: z.boolean(),
   // 自定义 provider 才有；built-in 走 SDK 内置 baseUrl
   baseUrl: z.string().min(1).max(512).optional(),
+  /** Optional official built-in provider id to inherit models, limits, reasoning, cache, and cost rates from. */
+  baseProvider: z.string().min(1).max(64).optional(),
   skipBaseUrlValidation: z.boolean().optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
@@ -242,6 +246,7 @@ const customProviderConfigInputSchema = z.object({
   displayName: z.string().min(1).max(128),
   protocol: z.enum(['anthropic', 'openai']),
   baseUrl: z.string().min(1).max(512),
+  baseProvider: z.string().min(1).max(64).optional(),
   skipBaseUrlValidation: z.boolean().optional(),
   apiKeyEnv: z
     .string()

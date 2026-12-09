@@ -48,7 +48,7 @@ function providerHasManagedKey(provider: ProviderInfo | undefined): boolean {
 }
 
 function providerModelsCsv(provider: ProviderInfo | undefined): string {
-  return (provider?.models ?? []).join(', ');
+  return provider?.inheritedModels ? '' : (provider?.models ?? []).join(', ');
 }
 
 function suggestedApiKeyEnv(displayName: string): string {
@@ -129,6 +129,115 @@ function parseImagePixelCap(value: string): number | undefined {
   );
 }
 
+interface BaseProviderPreset {
+  readonly id: string;
+  readonly label: string;
+  readonly protocol: CustomProtocol;
+  readonly baseUrl: string;
+  readonly defaultModel: string;
+}
+
+const BASE_PROVIDER_PRESETS: readonly BaseProviderPreset[] = [
+  {
+    id: 'anthropic',
+    label: 'Anthropic',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    defaultModel: 'claude-sonnet-5-5',
+  },
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    defaultModel: 'gpt-6.2-sol',
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.deepseek.com/anthropic',
+    defaultModel: 'deepseek-flash',
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi (Moonshot)',
+    protocol: 'openai',
+    baseUrl: 'https://api.moonshot.cn/v1',
+    defaultModel: 'kimi-k2.7-code',
+  },
+  {
+    id: 'kimi-code',
+    label: 'Kimi for Coding',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.kimi.com/coding',
+    defaultModel: 'k3-256k',
+  },
+  {
+    id: 'qwen',
+    label: 'Qwen (Alibaba)',
+    protocol: 'openai',
+    baseUrl: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+    defaultModel: 'qwen3.5-plus',
+  },
+  {
+    id: 'qwen-token-plan',
+    label: 'Qwen Token Plan',
+    protocol: 'anthropic',
+    baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/apps/anthropic',
+    defaultModel: 'qwen3.8-max',
+  },
+  {
+    id: 'zhipu',
+    label: 'Zhipu (BigModel)',
+    protocol: 'openai',
+    baseUrl: 'https://open.bigmodel.cn/api/paas/v4',
+    defaultModel: 'glm-5',
+  },
+  {
+    id: 'zhipu-coding',
+    label: 'Zhipu Coding Plan',
+    protocol: 'anthropic',
+    baseUrl: 'https://open.bigmodel.cn/api/anthropic',
+    defaultModel: 'glm-5.3',
+  },
+  {
+    id: 'zai-coding',
+    label: 'Z.ai Coding Plan',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.z.ai/api/anthropic',
+    defaultModel: 'glm-5.3',
+  },
+  {
+    id: 'minimax-coding',
+    label: 'MiniMax Coding',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.minimax.cn/anthropic',
+    defaultModel: 'MiniMax-M3.1-Flash',
+  },
+  {
+    id: 'mimo-coding',
+    label: 'MiMo Coding (Xiaomi)',
+    protocol: 'openai',
+    baseUrl: 'https://token-plan-cn.xiaomimimo.com/v1',
+    defaultModel: 'mimo-v2.6-pro',
+  },
+  {
+    id: 'mimo',
+    label: 'MiMo (Xiaomi)',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.xiaomimimo.com/anthropic',
+    defaultModel: 'mimo-v2.6-pro',
+  },
+  {
+    id: 'ark-coding',
+    label: 'Volcengine Ark Coding',
+    protocol: 'anthropic',
+    baseUrl: 'https://ark.cn-beijing.volces.com/api/coding',
+    defaultModel: 'glm-5.3',
+  },
+];
+
 const MODEL_PLACEHOLDERS: Record<
   CustomProtocol,
   { readonly defaultModel: string; readonly models: string }
@@ -150,6 +259,8 @@ const FIELD_IDS = {
   protocolHint: 'custom-provider-protocol-hint',
   baseUrl: 'custom-provider-base-url',
   baseUrlHint: 'custom-provider-base-url-hint',
+  baseProvider: 'custom-provider-base-provider',
+  baseProviderHint: 'custom-provider-base-provider-hint',
   skipBaseUrlValidation: 'custom-provider-skip-base-url-validation',
   skipBaseUrlValidationHint: 'custom-provider-skip-base-url-validation-hint',
   promptCacheAffinity: 'custom-provider-prompt-cache-affinity',
@@ -193,6 +304,7 @@ export function CustomProviderForm({
   const [protocol, setProtocol] = useState<CustomProtocol>(initialProtocol);
   const [credentialMode, setCredentialMode] = useState<CredentialMode>(initialCredentialMode);
   const [baseUrl, setBaseUrl] = useState(provider?.baseUrl ?? '');
+  const [baseProvider, setBaseProvider] = useState(provider?.baseProvider ?? '');
   const [skipBaseUrlValidation, setSkipBaseUrlValidation] = useState(
     provider?.skipBaseUrlValidation ?? false,
   );
@@ -263,10 +375,12 @@ export function CustomProviderForm({
         );
       }
       const reasoning = buildReasoning(reasoningNone, reasoningEfforts, reasoningDefault);
+      const trimmedBaseProvider = baseProvider.trim();
       const config = {
         displayName: displayName.trim(),
         protocol,
         baseUrl: baseUrl.trim(),
+        ...(trimmedBaseProvider.length > 0 ? { baseProvider: trimmedBaseProvider } : {}),
         skipBaseUrlValidation: skipBaseUrlValidation ? true : undefined,
         apiKeyEnv: effectiveApiKeyEnv,
         defaultModel: trimmedDefaultModel,
@@ -389,6 +503,29 @@ export function CustomProviderForm({
     if (!busy) onCancel();
   }
 
+  function handleBaseProviderChange(nextId: string): void {
+    const previousPreset = BASE_PROVIDER_PRESETS.find((preset) => preset.id === baseProvider);
+    const nextPreset = BASE_PROVIDER_PRESETS.find((preset) => preset.id === nextId);
+    setBaseProvider(nextId);
+    if (!nextPreset) return;
+    setProtocol(nextPreset.protocol);
+    if (baseUrl.trim().length === 0 || baseUrl.trim() === previousPreset?.baseUrl) {
+      setBaseUrl(nextPreset.baseUrl);
+    }
+    if (defaultModel.trim().length === 0 || defaultModel.trim() === previousPreset?.defaultModel) {
+      setDefaultModel(nextPreset.defaultModel);
+    }
+    setSkipBaseUrlValidation(false);
+  }
+
+  const baseProviderOptions =
+    baseProvider.length > 0 && !BASE_PROVIDER_PRESETS.some((preset) => preset.id === baseProvider)
+      ? [
+          ...BASE_PROVIDER_PRESETS,
+          { id: baseProvider, label: baseProvider, protocol, baseUrl, defaultModel },
+        ]
+      : BASE_PROVIDER_PRESETS;
+
   const hasExistingManagedKey = providerHasManagedKey(provider);
   const hasDraftKey = apiKey.trim().length > 0;
   const effectiveApiKeyEnv =
@@ -500,6 +637,29 @@ export function CustomProviderForm({
             disabled={formLocked}
             aria-describedby={FIELD_IDS.baseUrlHint}
           />
+        </Field>
+
+        <Field
+          label={t('customProvider.baseProvider.label')}
+          hint={t('customProvider.baseProvider.hint')}
+          inputId={FIELD_IDS.baseProvider}
+          hintId={FIELD_IDS.baseProviderHint}
+        >
+          <select
+            id={FIELD_IDS.baseProvider}
+            value={baseProvider}
+            onChange={(e) => handleBaseProviderChange(e.target.value)}
+            className={inputClass}
+            disabled={formLocked}
+            aria-describedby={FIELD_IDS.baseProviderHint}
+          >
+            <option value="">{t('customProvider.baseProvider.none')}</option>
+            {baseProviderOptions.map((preset) => (
+              <option key={preset.id} value={preset.id}>
+                {preset.label} ({preset.id})
+              </option>
+            ))}
+          </select>
         </Field>
 
         <label

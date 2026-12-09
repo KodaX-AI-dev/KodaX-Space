@@ -67,6 +67,7 @@ export interface KodaxConfigCustomProvider {
   readonly displayName: string;
   readonly protocol: SdkCustomProviderConfig['protocol'];
   readonly baseUrl: string;
+  readonly baseProvider?: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
   readonly defaultModel: string;
@@ -82,6 +83,7 @@ export interface KodaxConfigCustomProviderUpdate {
   readonly displayName: string;
   readonly protocol: 'anthropic' | 'openai';
   readonly baseUrl: string;
+  readonly baseProvider?: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
   readonly defaultModel: string;
@@ -96,6 +98,7 @@ export interface SpaceCustomProviderForSdk {
   readonly id: string;
   readonly protocol: SdkCustomProviderConfig['protocol'];
   readonly baseUrl: string;
+  readonly baseProvider?: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
   readonly defaultModel: string;
@@ -560,6 +563,7 @@ function normalizeKodaxConfigCustomProvider(
   if (!urlCheck.ok || !urlCheck.normalizedUrl) return null;
 
   const models = normalizeModelList(raw.models);
+  const baseProvider = normalizeBaseProvider(raw.baseProvider);
   const promptCacheAffinity = raw.promptCacheAffinity === true ? true : undefined;
   const imageInput = raw.imageInput === true ? true : undefined;
   const contextWindow = normalizeCustomProviderContextWindow(raw.contextWindow);
@@ -570,6 +574,7 @@ function normalizeKodaxConfigCustomProvider(
     displayName: name,
     protocol,
     baseUrl: urlCheck.normalizedUrl,
+    ...(baseProvider ? { baseProvider } : {}),
     skipBaseUrlValidation: true,
     apiKeyEnv,
     defaultModel: model,
@@ -645,6 +650,10 @@ function spaceCustomProviderToSdk(provider: SpaceCustomProviderForSdk): SdkCusto
     apiKeyEnv: provider.apiKeyEnv,
     model: provider.defaultModel,
   };
+  const baseProvider = normalizeBaseProvider(provider.baseProvider);
+  if (baseProvider !== undefined) {
+    config.baseProvider = baseProvider;
+  }
   if (provider.imagePixelCap !== undefined) {
     // The SDK reads the cap per model descriptor, so the default model is listed too.
     const cap = provider.imagePixelCap;
@@ -996,6 +1005,7 @@ const CUSTOM_PROVIDER_MODELED_KEYS: ReadonlySet<string> = new Set([
   'name',
   'protocol',
   'baseUrl',
+  'baseProvider',
   'apiKeyEnv',
   'model',
   'models',
@@ -1077,6 +1087,7 @@ function customProviderUpdateToSdk(
     id: providerId,
     protocol: update.protocol,
     baseUrl: update.baseUrl,
+    ...(update.baseProvider !== undefined ? { baseProvider: update.baseProvider } : {}),
     skipBaseUrlValidation: update.skipBaseUrlValidation,
     apiKeyEnv: update.apiKeyEnv,
     defaultModel: update.defaultModel,
@@ -1121,4 +1132,10 @@ function isNonEmptyString(v: unknown): v is string {
 
 function isSafeProviderId(v: string): boolean {
   return /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/.test(v);
+}
+
+function normalizeBaseProvider(v: unknown): string | undefined {
+  if (typeof v !== 'string') return undefined;
+  const trimmed = v.trim();
+  return trimmed.length > 0 && isSafeProviderId(trimmed) ? trimmed : undefined;
 }

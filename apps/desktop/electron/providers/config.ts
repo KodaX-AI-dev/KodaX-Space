@@ -62,6 +62,7 @@ const customProviderSchema = z.object({
   displayName: z.string().min(1).max(128),
   protocol: z.enum(['anthropic', 'openai']),
   baseUrl: z.string().min(1).max(512),
+  baseProvider: z.string().min(1).max(64).optional(),
   skipBaseUrlValidation: z.boolean().optional(),
   apiKeyEnv: z.string().min(1).max(128),
   defaultModel: z.string().min(1).max(128),

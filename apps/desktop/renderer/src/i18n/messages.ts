@@ -2436,6 +2436,10 @@ export const messages = {
     'customProvider.baseUrl.label': 'Base URL',
     'customProvider.baseUrl.hint':
       'HTTPS only unless URL safety checks are skipped. Example: https://openrouter.ai/api/v1',
+    'customProvider.baseProvider.label': 'Inherit built-in provider',
+    'customProvider.baseProvider.none': 'None (plain custom endpoint)',
+    'customProvider.baseProvider.hint':
+      'Optional. For a second API key on an official endpoint, inherit its model list, limits, reasoning, prompt-cache capabilities, and cost rates. Applies only when protocol and official Base URL match.',
     'customProvider.skipBaseUrlValidation.title': 'Skip URL safety checks',
     'customProvider.skipBaseUrlValidation.description':
       'Use only for trusted internal gateways. Space will pass this URL directly to the SDK.',
@@ -5571,6 +5575,10 @@ export const messages = {
     'customProvider.protocol.anthropic': 'Anthropic 兼容',
     'customProvider.baseUrl.label': 'Base URL',
     'customProvider.baseUrl.hint': '默认仅支持 HTTPS；跳过 URL 安全校验后可使用内网地址。',
+    'customProvider.baseProvider.label': '继承内置服务商',
+    'customProvider.baseProvider.none': '不继承（普通自定义端点）',
+    'customProvider.baseProvider.hint':
+      '可选。为官方端点配置第二个 API Key 时，可继承该内置服务商的模型列表、上下限、推理设置、缓存能力和费率。仅在协议和官方 Base URL 匹配时生效。',
     'customProvider.skipBaseUrlValidation.title': '跳过 URL 安全校验',
     'customProvider.skipBaseUrlValidation.description':
       '仅用于可信内网网关。Space 会直接把该地址交给 SDK 测试和使用。',

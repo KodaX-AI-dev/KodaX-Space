@@ -960,3 +960,85 @@ test('clearing a shared image pixel cap removes it but leaves per-model CLI caps
   const perModel = [{ id: 'glm-v', imagePixelCap: 6_100_000 }, 'glm-v-alt'];
   assert.deepEqual(await updateGlmModels(perModel), perModel);
 });
+
+test('loadKodaxCustomProviders and registerKodaxCustomProviders preserve baseProvider', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  mockUserConfig(
+    {
+      customProviders: [
+        {
+          name: 'anthropic-team',
+          protocol: 'anthropic',
+          baseUrl: 'https://api.anthropic.com',
+          baseProvider: 'anthropic',
+          apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+          model: 'claude-sonnet-5-5',
+        },
+      ],
+    },
+    { registerCalls: calls },
+  );
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.equal(loaded[0]?.baseProvider, 'anthropic');
+
+  await registerKodaxCustomProviders([
+    {
+      id: 'custom_0123456789abcdef',
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      baseProvider: 'openai',
+      apiKeyEnv: 'OPENAI_SECOND_API_KEY',
+      defaultModel: 'gpt-6.2-sol',
+    },
+  ]);
+
+  assert.equal(
+    (calls[0]?.customProviders?.[0] as { baseProvider?: unknown })?.baseProvider,
+    'anthropic',
+  );
+  assert.equal(
+    (calls[0]?.customProviders?.[1] as { baseProvider?: unknown })?.baseProvider,
+    'openai',
+  );
+});
+
+test('updateKodaxConfigCustomProvider sets and clears baseProvider cleanly', async () => {
+  const config: Record<string, unknown> = {
+    customProviders: [
+      {
+        name: 'anthropic-team',
+        protocol: 'anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+        model: 'claude-sonnet-5-5',
+      },
+    ],
+  };
+  mockUserConfig(config);
+
+  await updateKodaxConfigCustomProvider('anthropic-team', {
+    displayName: 'anthropic-team',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    baseProvider: 'anthropic',
+    apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+    defaultModel: 'claude-sonnet-5-5',
+  });
+  assert.equal(
+    (config.customProviders as Array<{ baseProvider?: unknown }>)[0]?.baseProvider,
+    'anthropic',
+  );
+
+  await updateKodaxConfigCustomProvider('anthropic-team', {
+    displayName: 'anthropic-team',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+    defaultModel: 'claude-sonnet-5-5',
+  });
+  assert.equal(
+    'baseProvider' in ((config.customProviders as Array<Record<string, unknown>>)[0] ?? {}),
+    false,
+  );
+});

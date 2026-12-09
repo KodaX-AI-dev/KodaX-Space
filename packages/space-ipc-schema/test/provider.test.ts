@@ -191,3 +191,54 @@ test('provider custom inputs reject non-boolean image-input values', () => {
 
   assert.equal(result.success, false);
 });
+
+test('provider custom inputs and list carry optional baseProvider and inheritedModels', () => {
+  const addResult = providerAddCustomChannel.input.safeParse({
+    ...BASE_INPUT,
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    baseProvider: 'anthropic',
+  });
+  const updateResult = providerUpdateCustomChannel.input.safeParse({
+    ...BASE_INPUT,
+    providerId: 'custom_0123456789abcdef',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    baseProvider: 'anthropic',
+  });
+  const listResult = providerListChannel.output.safeParse({
+    providers: [
+      {
+        id: 'custom_0123456789abcdef',
+        displayName: 'Anthropic Team Key',
+        protocol: 'anthropic',
+        apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+        defaultModel: 'claude-sonnet-5-5',
+        models: ['claude-sonnet-5-5', 'claude-opus-5-5'],
+        inheritedModels: true,
+        baseProvider: 'anthropic',
+        configured: true,
+        configuredSource: 'file',
+        isDefault: false,
+        isCustom: true,
+        baseUrl: 'https://api.anthropic.com',
+      },
+    ],
+    defaultProviderId: null,
+    keychainBackend: 'file',
+  });
+
+  assert.equal(addResult.success, true);
+  assert.equal(addResult.success ? addResult.data.baseProvider : undefined, 'anthropic');
+  assert.equal(updateResult.success, true);
+  assert.equal(updateResult.success ? updateResult.data.baseProvider : undefined, 'anthropic');
+  assert.equal(listResult.success, true);
+  assert.equal(
+    listResult.success ? listResult.data.providers[0]?.baseProvider : undefined,
+    'anthropic',
+  );
+  assert.equal(
+    listResult.success ? listResult.data.providers[0]?.inheritedModels : undefined,
+    true,
+  );
+});
