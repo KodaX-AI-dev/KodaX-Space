@@ -32,7 +32,7 @@
 
 ### 下载安装包
 
-正式版为 [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47)，即 0.1.47 线的首个正式发布，精确依赖正式版 KodaX `0.7.97`；发布门见[发布记录](docs/releases/v0.1.47-release-readiness.md)。上一个正式版为 [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46)。
+正式版为 [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47)，即 0.1.47 线的首个正式发布，精确依赖正式版 KodaX `0.7.97`；发布门见[发布记录](docs/releases/v0.1.47-release-readiness.md)，发布结果与资产校验见[发布验证](docs/releases/v0.1.47-release-verification.md)。上一个正式版为 [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46)。
 
 | 平台    | 安装包                                                                            |
 | ------- | --------------------------------------------------------------------------------- |

@@ -32,7 +32,7 @@
 
 ### Download a release
 
-Stable release: [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47), the first stable release of the 0.1.47 line, on stable KodaX `0.7.97`; its gates are recorded in the [release record](docs/releases/v0.1.47-release-readiness.md). The previous stable release is [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46).
+Stable release: [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47), the first stable release of the 0.1.47 line, on stable KodaX `0.7.97`; its gates are recorded in the [release record](docs/releases/v0.1.47-release-readiness.md) and its publication in the [verification record](docs/releases/v0.1.47-release-verification.md). The previous stable release is [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46).
 
 | Platform | Package                                                                                   |
 | -------- | ----------------------------------------------------------------------------------------- |
