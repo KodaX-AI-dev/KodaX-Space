@@ -12,15 +12,41 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
-## [Unreleased]
+---
+
+## [0.1.47] - 2026-12-10
+
+The first stable release of the 0.1.47 line, pinning the published stable KodaX `0.7.97`. Every capability contract and fix of the rc.1 to rc.11 candidates ships unchanged; this section lists what changed after rc.11. For the whole line since v0.1.46, compare [`v0.1.46...v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.1.46...v0.1.47).
+
+### Added
+
+- Custom providers can inherit a built-in provider. The Custom Provider form has an optional "Inherit built-in provider" field with a preset for each official endpoint that fills in its protocol, Base URL and default model. Set it for a second API key on an official endpoint and the provider inherits that built-in provider's model list, context and output limits, reasoning settings, prompt-cache capabilities, cost rates and wire details, when the protocol and the normalized Base URL are the official ones; with another endpoint it stays a plain custom provider. The field is carried by Space's IPC schema, the local provider config store, the SDK config sync and `provider.list`, which resolves the inherited model list for a provider that sets no list of its own and marks it `inheritedModels`, so opening the form leaves that list blank and saving does not freeze it.
 
 ### Changed
 
-- Space adopts KodaX `0.7.97` stable (finalizing the `0.7.97` line beyond `rc.11`):
-  - Custom providers now support the optional `baseProvider` field in Space's IPC schema, local config store, SDK config sync, `provider.list` (resolving inherited official model lists without freezing explicit overrides on edit), and the Custom Provider form (with official endpoint presets). Setting `baseProvider` on a second API key for an official endpoint inherits that built-in provider's model list, context/output limits, reasoning settings, prompt-cache capabilities, cost rates, and wire details when protocol and normalized Base URL match.
-  - Built-in catalog protocol for `mimo-coding` aligns with SDK truth (`openai` compatible).
-  - Inherits KodaX `0.7.97` stable fixes and hardening: Session-view retry/recovery/rate-limit/auto-compact notices stay ordered ahead of thinking and assistant output across live streaming, mid-stream `replace` retries, commit, and reload; stable Session tool lists and cached-prefix reuse for compaction; Windows shell execution hardening (`-EncodedCommand` + fail-closed `cmd.exe`), deterministic L1 loop circuit-breaker, `RUNAWAY_STREAM` repetitive-stream abort, CRLF `edit` trailing line-break fix, default reasoning inheritance on always-thinking models, partial multi-question `ask_user` acceptance, model-level vision checks (`read` refusing images on text-only models), top-level KodaX state-directory matching, sandbox credential isolation (`auth.json`, `mcp-tokens/`, `mcp-clients/`), Skill symlink escape rejection, lazy extension loading on redundant `daemon serve`, and parallel per-Session MCP startup rebuilds.
-  - In-app `space_manual` (`custom-providers`, `permissions`, `troubleshooting`) and `docs/USER_MANUAL.zh-CN.md` updated for `baseProvider`, top-level state directory & sandbox credential isolation, and `RUNAWAY_STREAM`.
+- Space uses KodaX `0.7.97` stable, which finalizes the `0.7.97` line beyond rc.11 and keeps every rc.11 client contract. It brings the fixes and hardening backported after rc.11:
+  - Session-view retry, recovery, rate-limit and auto-compact notices stay ordered ahead of thinking and assistant output across live streaming, mid-stream `replace` retries, commit, and reload. Space's transcript projection is pinned to that order by a test.
+  - Stable Session tool lists and cached-prefix reuse for compaction.
+  - Windows shell execution hardening (`-EncodedCommand` and a fail-closed `cmd.exe`), a deterministic L1 loop circuit-breaker, and the `RUNAWAY_STREAM` repetitive-stream abort.
+  - A CRLF `edit` trailing line-break fix, default reasoning inheritance on always-thinking models, and partial multi-question `ask_user` acceptance.
+  - Model-level vision checks: `read` refuses local images on a text-only model.
+  - Top-level KodaX state-directory matching, and sandbox credential isolation for `auth.json`, `mcp-tokens/` and `mcp-clients/`.
+  - Skill symlink escape rejection, lazy extension loading on a redundant `daemon serve`, and parallel per-Session MCP startup rebuilds.
+- The built-in `mimo-coding` provider speaks the OpenAI-compatible protocol, as the SDK catalog says.
+
+### Documentation and qualification
+
+- Align the baseline docs (READMEs, PRD, HLD, DD, doc index, feature list, version design, usage guide, user manual, known issues, capability ledger, builtin skill note) with this release: a custom provider can inherit a built-in provider, and the stable SDK's state-directory rule, sandbox credential isolation, loop circuit breaker and `RUNAWAY_STREAM`. The in-app `space_manual` `custom-providers`, `permissions` and `troubleshooting` topics and the user manual describe these rules; the SDK's own `kodax_manual` is never overwritten. The version design gets a section for SDK 0.7.97.
+- This is the first stable release of the 0.1.47 line. Space v0.1.47 with KodaX 0.7.97 becomes the latest stable pair and replaces v0.1.46 / KodaX 0.7.96; Windows and Linux installations on the stable channel receive it through the in-app update, and macOS still updates by manual DMG download. Issue 371 history first-read latency, Issue 254 (history paging duplicates during a Run, deferred to the next major version), Issue 256 and Issue 259 (below), on-machine acceptance of the Linux packages on Anolis OS 8.10 (x64 and arm64) and external account/customer-OS acceptance remain explicit limitations, not silently closed items. Issue 263 awaits confirmation on the reporting machines, Issue 264 on the customer's AppImage machine, and the customer-machine confirmations pending for Issues 257, 258 and 260 are still pending. KodaX 0.7.97 lists three open items that ship with this release (SDK Issues 480–482), described under Known issues; Space's tests do not exercise them against a live model. Qualification is tracked in the [0.1.47 readiness record](docs/releases/v0.1.47-release-readiness.md).
+
+### Known issues
+
+- The loop circuit breaker blocks the fifth identical tool call and the fifth round of an alternating cycle, and ends the model loop when one tool has failed eight times in a row or when three interventions in a row bring no progress. A Run it ends shows as normally finished with its last reply; the reason is in the Runner result only, so the transcript carries no notice naming the blocker (SDK Issue 480). Read the last tool results and continue with a different approach.
+- A tool outside the SDK's built-in list never resets the circuit breaker's counter, whatever it changes. This includes the tools Space adds on top of the SDK tool set and tools an extension provides (SDK Issue 481). `KODAX_STALL_DETECT=0` in the environment of the Host process turns the detector off, warnings included.
+- Automatic compaction sends its summary instruction only through the provider's ephemeral suffix, which a provider class registered at runtime may not lower onto the wire (SDK Issue 482). Space registers its custom providers through the SDK's own protocol implementations and registers no provider class of its own.
+- On Windows, where `%LOCALAPPDATA%\KodaXNativeArtifactsV3` cannot be created, the Coder service starts, but text-tool writes fail with `[native_artifact_provision_access_denied]` until security software allows that folder or its permissions are repaired (Issue 257 follow-up). The Win10 machines that reported the rc.10 startup failure have not yet confirmed this line.
+- On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
+- On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
 
 ## [0.1.47-rc.11] - 2026-12-07
 
