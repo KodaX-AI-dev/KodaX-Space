@@ -10,7 +10,11 @@ import {
   runKodaX,
   runManagedTask,
 } from '@kodax-ai/kodax/coding';
-import { KodaXBaseProvider, registerModelProvider } from '@kodax-ai/kodax/llm';
+import {
+  KodaXBaseProvider,
+  normalizeCapabilityProfile,
+  registerModelProvider,
+} from '@kodax-ai/kodax/llm';
 import { validateImageBytes } from '@kodax-ai/kodax/media';
 
 const providerName = 'space-image-contract-fixture';
@@ -66,7 +70,18 @@ function registerImageProvider(imagePath, route, expected, onDelivery) {
   class Provider extends KodaXBaseProvider {
     name = providerName;
     supportsThinking = false;
-    config = { apiKeyEnv: keyName, model: 'fixture', supportsThinking: false };
+    config = {
+      apiKeyEnv: keyName,
+      model: 'fixture',
+      supportsThinking: false,
+      // KodaX 0.7.97: `read` admits local images only when the active model declares image input.
+      capabilityProfile: normalizeCapabilityProfile({
+        transport: 'native-api',
+        conversationSemantics: 'full-history',
+        mcpSupport: 'none',
+        multimodalSupport: 'image-input',
+      }),
+    };
     async stream(messages) {
       const result = messages
         .flatMap((message) => (Array.isArray(message.content) ? message.content : []))

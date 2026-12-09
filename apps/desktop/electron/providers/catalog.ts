@@ -131,7 +131,7 @@ const SPACE_OVERRIDES: Record<string, SpaceOverride> = {
   },
   'mimo-coding': {
     displayName: 'MiMo Coding (Xiaomi)',
-    protocol: 'anthropic',
+    protocol: 'openai',
     fallbackApiKeyEnv: 'MIMO_CODING_API_KEY',
     fallbackDefaultModel: 'mimo-v2.6-pro',
   },

@@ -12,6 +12,16 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
+## [Unreleased]
+
+### Changed
+
+- Space adopts KodaX `0.7.97` stable (finalizing the `0.7.97` line beyond `rc.11`):
+  - Custom providers now support the optional `baseProvider` field in Space's IPC schema, local config store, SDK config sync, `provider.list` (resolving inherited official model lists without freezing explicit overrides on edit), and the Custom Provider form (with official endpoint presets). Setting `baseProvider` on a second API key for an official endpoint inherits that built-in provider's model list, context/output limits, reasoning settings, prompt-cache capabilities, cost rates, and wire details when protocol and normalized Base URL match.
+  - Built-in catalog protocol for `mimo-coding` aligns with SDK truth (`openai` compatible).
+  - Inherits KodaX `0.7.97` stable fixes and hardening: Session-view retry/recovery/rate-limit/auto-compact notices stay ordered ahead of thinking and assistant output across live streaming, mid-stream `replace` retries, commit, and reload; stable Session tool lists and cached-prefix reuse for compaction; Windows shell execution hardening (`-EncodedCommand` + fail-closed `cmd.exe`), deterministic L1 loop circuit-breaker, `RUNAWAY_STREAM` repetitive-stream abort, CRLF `edit` trailing line-break fix, default reasoning inheritance on always-thinking models, partial multi-question `ask_user` acceptance, model-level vision checks (`read` refusing images on text-only models), top-level KodaX state-directory matching, sandbox credential isolation (`auth.json`, `mcp-tokens/`, `mcp-clients/`), Skill symlink escape rejection, lazy extension loading on redundant `daemon serve`, and parallel per-Session MCP startup rebuilds.
+  - In-app `space_manual` (`custom-providers`, `permissions`, `troubleshooting`) and `docs/USER_MANUAL.zh-CN.md` updated for `baseProvider`, top-level state directory & sandbox credential isolation, and `RUNAWAY_STREAM`.
+
 ## [0.1.47-rc.11] - 2026-12-07
 
 ### Changed
