@@ -51,10 +51,10 @@ export class HostLeaseBook {
       const answer = this.#credentials.get(request.leaseId);
       return answer === undefined ? undefined : answer(request);
     });
-    client.answerToolCalls(async (call) => {
+    client.answerToolCalls(async (call, context) => {
       const answer = this.#tools.get(call.leaseId);
       if (answer === undefined) throw new Error('Space lends no tool under this lease.');
-      return answer(call);
+      return answer(call, context);
     });
     let connections = 0;
     client.onConnectionChange((state) => {

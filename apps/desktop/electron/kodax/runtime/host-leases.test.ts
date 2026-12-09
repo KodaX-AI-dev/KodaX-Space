@@ -55,8 +55,10 @@ function leaseHost() {
     held,
     ask: (request: Partial<HostCredentialRequest>) =>
       credentialAnswer!({ kind: 'credential', callId: 'c', ...request } as HostCredentialRequest),
-    callTool: (call: Partial<HostToolCall>) =>
-      toolAnswer!({ kind: 'host_tool', callId: 'c', ...call } as HostToolCall),
+    callTool: (
+      call: Partial<HostToolCall>,
+      signal: AbortSignal = new AbortController().signal,
+    ) => toolAnswer!({ kind: 'host_tool', callId: 'c', ...call } as HostToolCall, { signal }),
     connect: () => connection!({ state: 'connected' } as HostConnectionState),
   };
 }
@@ -75,11 +77,21 @@ test('a lease is registered once under its request id and answers only its own r
   assert.equal(await host.ask({ leaseId: first, provider: 'anthropic' }), 'key:anthropic');
   assert.equal(await host.ask({ leaseId: 'other', provider: 'anthropic' }), undefined);
 
-  const tools = await book.hostTools('space-tools', [], async (call) => ({
-    content: `ran ${call.tool}`,
-  }));
-  assert.deepEqual(await host.callTool({ leaseId: tools, tool: 'x' }), { content: 'ran x' });
-  await assert.rejects(host.callTool({ leaseId: first, tool: 'x' }), /no tool under this lease/);
+  const seenSignals: AbortSignal[] = [];
+  const tools = await book.hostTools('space-tools', [], async (call, context) => {
+    seenSignals.push(context.signal);
+    return { content: `ran ${call.tool}` };
+  });
+  const abortController = new AbortController();
+  assert.deepEqual(
+    await host.callTool({ leaseId: tools, tool: 'x' }, abortController.signal),
+    { content: 'ran x' },
+  );
+  assert.equal(seenSignals[0], abortController.signal);
+  await assert.rejects(
+    async () => host.callTool({ leaseId: first, tool: 'x' }),
+    /no tool under this lease/,
+  );
 });
 
 test('a reconnect resumes held leases and registers again the ones the Host lost', async () => {

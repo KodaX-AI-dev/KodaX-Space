@@ -11,15 +11,16 @@ import{BottomBar}from'./BottomBar.tsx';import{ConversationStreamV2}from'./Conver
 import{LeftSidebar}from'./LeftSidebar.tsx';
 import{I18nProvider}from'../i18n/I18nProvider.tsx';import{useAppStore}from'../store/appStore.ts';
 import{restoreNewestSessionHistory}from'./sessionHistoryPaging.ts';
-window.calls=[];window.mode='coding';window.revision=1;
+window.calls=[];window.mode='coding';window.toolMode='script';window.revision=1;
 const saved={sessionId:'saved',projectRoot:'/project',provider:'anthropic',surface:'code',reasoningMode:'auto',permissionMode:'accept-edits',agentMode:'ama',createdAt:1,lastActivityAt:1,msgCount:2};
 window.kodaxSpace={platform:'win32',on:()=>()=>{},invoke:async(channel,input)=>{
 window.calls.push({channel,input});
 if(channel==='settings.get')return{ok:true,data:{languageMode:'en-US',effectiveLocale:'en-US'}};
 if(channel==='settings.setRuntimeDefaults')return{ok:true,data:{runtimeDefaults:input.runtimeDefaults}};
 if(channel==='session.create')return{ok:true,data:{sessionId:'draft',createdAt:Date.now(),reasoningMode:'auto',permissionMode:'accept-edits',agentMode:'ama'}};
-if(channel==='session.workMode')return{ok:true,data:{supported:true,locked:false,workMode:window.mode,revision:window.revision}};
-if(channel==='session.setWorkMode'){window.mode=input.workMode;window.revision++;setTimeout(()=>useAppStore.setState({liveProjectionBySession:{draft:{sessionId:'draft',cursor:{runtimeId:'host',seq:window.revision},todos:[],interactions:[],queuedRuns:[],settings:{revision:window.revision,value:{workMode:window.mode}}}}}),0);return{ok:true,data:{supported:true,locked:false,workMode:window.mode,revision:window.revision}};}
+if(channel==='session.workMode')return{ok:true,data:{supported:true,locked:false,workMode:window.mode,toolMode:window.toolMode,revision:String(window.revision)}};
+if(channel==='session.setWorkMode'){window.mode=input.workMode;window.revision++;setTimeout(()=>useAppStore.setState({liveProjectionBySession:{draft:{sessionId:'draft',cursor:{runtimeId:'host',seq:window.revision},todos:[],interactions:[],queuedRuns:[],settings:{revision:window.revision,value:{workMode:window.mode,toolMode:window.toolMode}}}}}),0);return{ok:true,data:{supported:true,locked:false,workMode:window.mode,toolMode:window.toolMode,revision:String(window.revision)}};}
+if(channel==='session.setToolMode'){window.toolMode=input.toolMode;window.revision++;setTimeout(()=>useAppStore.setState({liveProjectionBySession:{draft:{sessionId:'draft',cursor:{runtimeId:'host',seq:window.revision},todos:[],interactions:[],queuedRuns:[],settings:{revision:window.revision,value:{workMode:window.mode,toolMode:window.toolMode}}}}}),0);return{ok:true,data:{supported:true,locked:false,workMode:window.mode,toolMode:window.toolMode,revision:String(window.revision)}};}
 if(channel==='session.list')return{ok:true,data:{sessions:[saved]}};
 if(channel==='session.history')return{ok:true,data:{sessionId:input.sessionId,requestId:input.requestId,items:[],productItems:[],page:{outcome:'ready',revision:'r',sourceRevision:'r',hasMore:false,hasNewer:false,windowMode:'replace'}}};
 if(channel==='session.setTitle')return{ok:true,data:{}};
@@ -91,7 +92,7 @@ test(
     await page.addScriptTag({ content: bundle.outputFiles[0].text });
     const dashboard = page.getByRole('button', { name: 'Overview', exact: true });
     await dashboard.waitFor();
-    for (const mode of ['Agent', 'Script (experimental)', 'Coding']) {
+    for (const mode of ['Agent', 'Coding']) {
       await page.getByRole('radio', { name: mode, exact: true }).click();
       await page
         .waitForFunction((value) => {
@@ -117,6 +118,15 @@ test(
         0,
       );
     }
+    // Toggling orthogonal Script mode on a new draft also preserves the dashboard.
+    await page.getByTestId('tool-mode-toggle').click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="tool-mode-toggle"]')?.getAttribute('aria-pressed') ===
+        'false',
+    );
+    await page.evaluate('window.settle()');
+    assert.equal(await dashboard.count(), 1, 'toolMode toggle must keep usage statistics visible');
     assert.equal(
       await page.evaluate("window.calls.filter(c=>c.channel==='session.create').length"),
       1,

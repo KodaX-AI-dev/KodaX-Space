@@ -46,13 +46,16 @@ test('registry: empty .kodax/skills under tmp project (no project-level skill re
   assert.equal(projectSkills.length, 0, 'no project-source skills when .kodax/skills is empty');
 });
 
-test('registry: discovers and loads the published SDK visual-review builtin', async () => {
+test('registry: discovers and loads the published SDK visual-review and visual-craft builtins', async () => {
   const reg = await getSkillRegistry(tmpProjectRoot);
   assert.ok(reg.listUserInvocable().some((skill) => skill.name === 'visual-review'));
+  assert.ok(reg.listUserInvocable().some((skill) => skill.name === 'visual-craft'));
   const skill = await reg.loadFull('visual-review');
   assert.ok(skill);
   assert.match(skill.content, /unverified/i);
   assert.match(skill.content, /render/i);
+  const craft = await reg.loadFull('visual-craft');
+  assert.ok(craft);
 });
 
 test('registry: discovers project-level skill from .kodax/skills/<name>/SKILL.md', async () => {

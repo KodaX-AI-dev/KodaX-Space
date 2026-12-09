@@ -305,8 +305,10 @@ export const sessionProductItemSchema = z
       .max(16 * 1024 * 1024)
       .optional(),
     timestamp: z.number().finite().optional(),
+    endedAt: z.number().finite().optional(),
     sourceRunId: z.string().max(4096).optional(),
     icon: z.string().max(128).optional(),
+    noticeCode: z.string().max(64).optional(),
     attachments: z
       .array(
         z.object({
@@ -421,7 +423,8 @@ const sessionWorkModeStateSchema = z.object({
   locked: z.boolean(),
   /** The Host's opaque settings revision; it has no order. */
   revision: z.string().min(1),
-  workMode: z.enum(['agent', 'coding', 'script']),
+  workMode: z.enum(['agent', 'coding']),
+  toolMode: z.enum(['direct', 'script']),
 });
 export const sessionWorkModeChannel = {
   name: 'session.workMode',
@@ -434,7 +437,17 @@ export const sessionSetWorkModeChannel = {
   direction: 'invoke',
   input: z.object({
     sessionId: z.string().min(1),
-    workMode: z.enum(['agent', 'coding', 'script']),
+    workMode: z.enum(['agent', 'coding']),
+    expectedRevision: z.string().min(1),
+  }),
+  output: sessionWorkModeStateSchema,
+} as const;
+export const sessionSetToolModeChannel = {
+  name: 'session.setToolMode',
+  direction: 'invoke',
+  input: z.object({
+    sessionId: z.string().min(1),
+    toolMode: z.enum(['direct', 'script']),
     expectedRevision: z.string().min(1),
   }),
   output: sessionWorkModeStateSchema,

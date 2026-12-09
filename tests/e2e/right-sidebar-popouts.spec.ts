@@ -5,10 +5,10 @@ import { promises as fs } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
-import { useContractProvider } from './sdk-contract-fixture.js';
+import { useContractProvider as attachContractProvider } from './sdk-contract-fixture.js';
 import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
 
-type ContractPlans = NonNullable<Parameters<typeof useContractProvider>[1]>;
+type ContractPlans = NonNullable<Parameters<typeof attachContractProvider>[1]>;
 
 const execFileAsync = promisify(execFile);
 
@@ -102,12 +102,12 @@ async function launchSeededSpace(
 ): Promise<{
   space: SpaceInstance;
   projectDir: string;
-  provider: Awaited<ReturnType<typeof useContractProvider>>;
+  provider: Awaited<ReturnType<typeof attachContractProvider>>;
 }> {
   const projectDir = await createGitProject(testId);
   const space = await launchSpace(testId);
   // The seeded draft Session keeps the provider that is default when it is created.
-  const provider = await useContractProvider(space, plans);
+  const provider = await attachContractProvider(space, plans);
   await space.seedProject(projectDir);
   await space.page.evaluate(() => {
     localStorage.setItem('kodax-space.smartPopoutEnabled', '0');

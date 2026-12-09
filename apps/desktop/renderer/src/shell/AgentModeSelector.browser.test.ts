@@ -11,7 +11,7 @@ import {createRoot} from 'react-dom/client';
 import {AgentModeSelector} from './AgentModeSelector.tsx';
 import {useAppStore} from '../store/appStore.ts';
 import {I18nProvider} from '../i18n/I18nProvider.tsx';
-window.calls=[];window.fail=false;window.defer=false;window.locked=false;window.savedDefaults={};window.modes={};
+window.calls=[];window.fail=false;window.defer=false;window.locked=false;window.savedDefaults={};window.modes={};window.toolModes={};
 window.kodaxSpace={invoke:async(channel,args)=>{
   window.calls.push({channel,args});
   if(channel==='settings.get')return {ok:true,data:{languageMode:'en-US',effectiveLocale:'en-US'}};
@@ -22,14 +22,23 @@ window.kodaxSpace={invoke:async(channel,args)=>{
   }
   if(channel==='session.workMode'){
     const workMode=window.modes[args.sessionId]??'coding';
+    const toolMode=window.toolModes[args.sessionId]??'script';
     if(window.holdRead)await new Promise(resolve=>window.releaseRead=resolve);
-    return {ok:true,data:{locked:window.locked,workMode,revision:'r4'}};
+    return {ok:true,data:{locked:window.locked,workMode,toolMode,revision:'r4'}};
   }
   if(channel==='session.setWorkMode'){
     if(window.defer)await new Promise(resolve=>window.finish=resolve);
     if(window.fail)return {ok:false,error:{message:'Version conflict'}};
     window.modes[args.sessionId]=args.workMode;
-    return {ok:true,data:{locked:false,workMode:args.workMode,revision:'r5'}};
+    const toolMode=window.toolModes[args.sessionId]??'script';
+    return {ok:true,data:{locked:false,workMode:args.workMode,toolMode,revision:'r5'}};
+  }
+  if(channel==='session.setToolMode'){
+    if(window.defer)await new Promise(resolve=>window.finish=resolve);
+    if(window.fail)return {ok:false,error:{message:'Version conflict'}};
+    window.toolModes[args.sessionId]=args.toolMode;
+    const workMode=window.modes[args.sessionId]??'coding';
+    return {ok:true,data:{locked:window.locked,workMode,toolMode:args.toolMode,revision:'r6'}};
   }
   throw Error(channel);
 }};
@@ -102,7 +111,7 @@ test(
       0,
     );
     await page.evaluate('window.fail=true;window.defer=true;');
-    await picker.getByRole('radio', { name: 'Script (experimental)', exact: true }).click();
+    await picker.getByRole('radio', { name: 'Agent', exact: true }).click();
     await page.waitForFunction('window.finish');
     assert.equal(await page.getByRole('button', { name: 'Send' }).isDisabled(), true);
     await page.evaluate('window.finish();');
@@ -120,7 +129,7 @@ test(
       await page.evaluate(
         "window.calls.filter(c=>c.channel==='session.setWorkMode').map(c=>c.args)",
       ),
-      [{ sessionId: 'different', workMode: 'script', expectedRevision: 'r4' }],
+      [{ sessionId: 'different', workMode: 'agent', expectedRevision: 'r4' }],
     );
     await page.evaluate('window.fail=false;window.defer=false;');
     await picker.getByRole('radio', { name: 'Coding', exact: true }).press('Home');
@@ -138,6 +147,15 @@ test(
       (await page.getByTestId('work-mode-current').getAttribute('title')) ?? '',
       /new session/i,
     );
+    // Orthogonal Script toggle remains available even when work mode is locked.
+    const scriptToggle = page.getByTestId('tool-mode-toggle');
+    assert.equal(await scriptToggle.getAttribute('aria-pressed'), 'true');
+    await scriptToggle.click();
+    await page.waitForFunction(
+      () =>
+        document.querySelector('[data-testid="tool-mode-toggle"]')?.getAttribute('aria-pressed') ===
+        'false',
+    );
     assert.deepEqual(errors, []);
   },
 );
@@ -150,7 +168,7 @@ test(
     await page.evaluate("window.navigate('started');");
     await picker.getByRole('radio', { name: 'Coding', exact: true }).waitFor();
     await page.evaluate('window.fail=true;window.holdRead=true;');
-    await picker.getByRole('radio', { name: 'Script (experimental)', exact: true }).click();
+    await picker.getByRole('radio', { name: 'Agent', exact: true }).click();
     await page.waitForFunction('window.releaseRead');
     await page.evaluate('window.fail=false;window.holdRead=false;');
     await picker.getByRole('radio', { name: 'Agent', exact: true }).click();
@@ -191,14 +209,12 @@ test(
       'true',
     );
     await page.evaluate("window.navigate('other');window.failDefaults=true;");
-    await picker.getByRole('radio', { name: 'Script (experimental)', exact: true }).click();
+    await picker.getByRole('radio', { name: 'Agent', exact: true }).click();
     await page.waitForFunction(
       "window.calls.filter(c=>c.channel==='settings.setRuntimeDefaults').length===2 && !document.querySelector('[role=radio]').disabled",
     );
     assert.equal(
-      await picker
-        .getByRole('radio', { name: 'Script (experimental)', exact: true })
-        .getAttribute('aria-checked'),
+      await picker.getByRole('radio', { name: 'Agent', exact: true }).getAttribute('aria-checked'),
       'true',
     );
     await page.evaluate('window.navigate(null);');
@@ -208,7 +224,7 @@ test(
     );
     await page.evaluate("window.failDefaults=false;window.navigate('another');");
     for (const [label, mode] of [
-      ['Script (experimental)', 'script'],
+      ['Agent', 'agent'],
       ['Coding', 'coding'],
     ]) {
       if (mode === 'coding') {

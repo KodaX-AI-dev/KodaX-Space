@@ -7,6 +7,7 @@ export interface SessionRunContext {
   surface: Surface;
   projectRoot: string;
   toolCallId?: string;
+  abortSignal?: AbortSignal;
   /** SDK task-engine surface; distinct from Space's code/partner product surface. */
   taskSurface?: 'cli' | 'repl' | 'plan';
   /** Space session permission mode; authoritative for Plan-mode action policy. */
@@ -16,7 +17,9 @@ export interface SessionRunContext {
 export type SdkToolExecutionContextLike = Pick<
   KodaXToolExecutionContext,
   'sessionId' | 'toolCallId' | 'taskSurface' | 'executionCwd' | 'gitRoot' | 'agentProfile'
->;
+> & {
+  readonly abortSignal?: AbortSignal;
+};
 
 const storage = new AsyncLocalStorage<SessionRunContext>();
 

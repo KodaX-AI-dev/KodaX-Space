@@ -46,7 +46,8 @@ const SETTINGS_FILE = path.join(SPACE_DATA_DIR, 'settings.json');
 const MAX_SETTINGS_MIGRATION_BYTES = 1024 * 1024;
 
 const runtimeDefaultFieldSchemas = {
-  workMode: z.enum(['agent', 'coding', 'script']).optional(),
+  workMode: z.enum(['agent', 'coding']).optional(),
+  toolMode: z.enum(['direct', 'script']).optional(),
   permissionMode: z.enum(['plan', 'accept-edits', 'auto', 'full-access']).optional(),
   /** Legacy input accepted only so normalizeRawSettings can remove it. */
   autoModeEngine: z.enum(['llm', 'rules']).optional(),
@@ -180,9 +181,20 @@ function cleanRuntimeDefaults(defaults: unknown): SpaceRuntimeDefaultsT {
   const raw = defaults as Record<string, unknown>;
   const cleaned: SpaceRuntimeDefaultsT = {};
 
-  if (raw.workMode !== undefined) {
+  if (raw.workMode === 'script') {
+    // FEATURE_330 (ADR-101): legacy workMode 'script' migrates lazily to coding + toolMode 'script'.
+    cleaned.workMode = 'coding';
+    cleaned.toolMode = 'script';
+  } else if (raw.workMode !== undefined) {
     const parsed = runtimeDefaultFieldSchemas.workMode.safeParse(raw.workMode);
     if (parsed.success) cleaned.workMode = parsed.data;
+  }
+
+  if (raw.toolMode === 'code_mode' || raw.toolMode === 'code_mode_only') {
+    cleaned.toolMode = 'script';
+  } else if (raw.toolMode !== undefined) {
+    const parsed = runtimeDefaultFieldSchemas.toolMode.safeParse(raw.toolMode);
+    if (parsed.success) cleaned.toolMode = parsed.data;
   }
 
   if (raw.permissionMode !== undefined) {

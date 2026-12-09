@@ -166,7 +166,60 @@ function useWorkModeControl(sessionId: string | null, props: WorkModeControlProp
       props.onBusyChange(false);
     }
   }
-  return { state, connection, busy, change };
+  async function changeToolMode(
+    toolMode: ChannelInput<'session.setToolMode'>['toolMode'],
+  ): Promise<void> {
+    if (pending.current || props.disabled || !window.kodaxSpace) return;
+    const origin = useAppStore.getState();
+    pending.current = true;
+    setBusy(true);
+    props.onBusyChange(true);
+    try {
+      const target = sessionId ?? (await props.ensureSession());
+      if (!target) return;
+      const stillSelected = () => {
+        const latest = useAppStore.getState();
+        return (
+          latest.currentSessionId === target &&
+          latest.currentProjectPath === origin.currentProjectPath &&
+          latest.runtimeConnection.runtimeId === origin.runtimeConnection.runtimeId &&
+          useSurfaceStore.getState().currentSurface === 'code'
+        );
+      };
+      if (!stillSelected()) return;
+      const current =
+        state ??
+        (await window.kodaxSpace.invoke('session.workMode', { sessionId: target }).then((reply) => {
+          if (!reply.ok) throw new Error(reply.error.message);
+          return reply.data;
+        }));
+      if (!stillSelected() || !current) return;
+      const result = await window.kodaxSpace!.invoke('session.setToolMode', {
+        sessionId: target,
+        toolMode,
+        expectedRevision: current.revision,
+      });
+      if (!result.ok) {
+        pushToast(result.error.message, 'warning');
+        setRefresh((value) => value + 1);
+      } else if (stillSelected()) {
+        setState(result.data);
+        const saved = await window.kodaxSpace.invoke('settings.setRuntimeDefaults', {
+          runtimeDefaults: { toolMode: result.data.toolMode },
+        });
+        if (!saved.ok) throw new Error(saved.error.message);
+        useAppStore.getState().setRuntimeDefaults(saved.data.runtimeDefaults);
+      }
+    } catch (error) {
+      pushToast(String(error), 'warning');
+      setRefresh((value) => value + 1);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+      props.onBusyChange(false);
+    }
+  }
+  return { state, connection, busy, change, changeToolMode };
 }
 
 function WorkModeSelector({
@@ -177,24 +230,50 @@ function WorkModeSelector({
   const active = useIsStreaming();
   const project = useAppStore((s) => s.currentProjectPath);
   const defaultWorkMode = useAppStore((s) => s.runtimeDefaults.workMode ?? 'coding');
-  const { state, connection, busy, change } = useWorkModeControl(sessionId, props);
+  const defaultToolMode = useAppStore((s) => s.runtimeDefaults.toolMode ?? 'script');
+  const { state, connection, busy, change, changeToolMode } = useWorkModeControl(sessionId, props);
   const unavailable = !project || (!!sessionId && !state) || connection !== 'ready';
+  const effectiveToolMode = state?.toolMode ?? (sessionId === null ? defaultToolMode : undefined);
+  const scriptEnabled = effectiveToolMode === 'script';
+  const scriptButton = (
+    <button
+      type="button"
+      data-testid="tool-mode-toggle"
+      className="tool-mode-toggle"
+      aria-label={t('toolMode.label')}
+      aria-pressed={scriptEnabled}
+      disabled={unavailable || active || busy || props.disabled || effectiveToolMode === undefined}
+      title={
+        busy
+          ? t('toolMode.saving')
+          : active
+            ? t('toolMode.wait')
+            : scriptEnabled
+              ? t('toolMode.scriptOn')
+              : t('toolMode.scriptOff')
+      }
+      onClick={() => void changeToolMode(scriptEnabled ? 'direct' : 'script')}
+    >
+      <SquareTerminal size={14} aria-hidden />
+      <span>{t('workMode.script')}</span>
+    </button>
+  );
   if (state?.locked) {
-    const mode = WORK_MODES.find((mode) => mode.value === state.workMode)!;
+    const mode = WORK_MODES.find((item) => item.value === state.workMode) ?? WORK_MODES[1];
     const Icon = mode.icon;
     return (
-      <span
-        data-testid="work-mode-current"
-        className="work-mode-current"
-        title={t('workMode.locked')}
-      >
-        <Icon size={14} aria-hidden />
-        <span>{mode.label}</span>
-        {mode.value === 'script' && (
-          <span className="work-mode-experimental">{t('workMode.experimental')}</span>
-        )}
-        <LockKeyhole size={11} aria-hidden />
-      </span>
+      <div className="work-mode-control">
+        <span
+          data-testid="work-mode-current"
+          className="work-mode-current"
+          title={t('workMode.locked')}
+        >
+          <Icon size={14} aria-hidden />
+          <span>{mode.label}</span>
+          <LockKeyhole size={11} aria-hidden />
+        </span>
+        {scriptButton}
+      </div>
     );
   }
   return (
@@ -207,6 +286,7 @@ function WorkModeSelector({
         }
         onChange={(value) => void change(value)}
       />
+      {scriptButton}
       <span className="sr-only" role="status">
         {busy || props.disabled ? t('workMode.saving') : ''}
       </span>
@@ -217,7 +297,6 @@ function WorkModeSelector({
 const WORK_MODES = [
   { value: 'agent', label: 'Agent', icon: Sparkles },
   { value: 'coding', label: 'Coding', icon: Code2 },
-  { value: 'script', label: 'Script', icon: SquareTerminal },
 ] as const;
 type WorkMode = (typeof WORK_MODES)[number]['value'];
 
@@ -251,7 +330,7 @@ function WorkModeSegments({
           role="radio"
           aria-checked={value === mode}
           disabled={disabled}
-          aria-label={mode === 'script' ? t('workMode.script') : label}
+          aria-label={label}
           tabIndex={selected === index || (selected < 0 && index === 0) ? 0 : -1}
           onClick={() => {
             if (value !== mode) onChange(mode);
@@ -265,8 +344,13 @@ function WorkModeSegments({
                   : 0;
             if (!offset && event.key !== 'Home' && event.key !== 'End') return;
             event.preventDefault();
+            const count = WORK_MODES.length;
             const next =
-              event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (index + offset + 3) % 3;
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? count - 1
+                  : (index + offset + count) % count;
             const buttons =
               event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button');
             buttons?.[next]?.focus();
@@ -275,11 +359,6 @@ function WorkModeSegments({
         >
           <Icon size={14} aria-hidden />
           <span>{label}</span>
-          {mode === 'script' && (
-            <span className="work-mode-experimental" aria-hidden>
-              {t('workMode.experimental')}
-            </span>
-          )}
         </button>
       ))}
     </div>

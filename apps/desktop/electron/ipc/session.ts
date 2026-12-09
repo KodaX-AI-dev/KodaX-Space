@@ -513,9 +513,9 @@ export async function createSessionForIpc(
         agentMode: input.agentMode,
       },
     });
-    const defaultWorkMode =
+    const savedRuntimeDefaults =
       input.surface !== 'partner' && !input.ephemeral
-        ? (await settingsStore.load()).runtimeDefaults?.workMode
+        ? (await settingsStore.load()).runtimeDefaults
         : undefined;
     const allocatedSessionId = await runtimeHostAdapter.createSession(
       {
@@ -523,7 +523,8 @@ export async function createSessionForIpc(
         surface: input.surface ?? 'code',
         ephemeral: input.ephemeral ?? false,
       },
-      defaultWorkMode,
+      savedRuntimeDefaults?.workMode,
+      savedRuntimeDefaults?.toolMode,
     );
     const { sessionId, createdAt } = kodaxHost.createSession({
       sessionId: allocatedSessionId,
@@ -1272,6 +1273,10 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
 
   registerChannel('session.setWorkMode', (input) =>
     runWithCoderAdmission(options, () => runtimeHostAdapter.updateWorkMode(input)),
+  );
+
+  registerChannel('session.setToolMode', (input) =>
+    runWithCoderAdmission(options, () => runtimeHostAdapter.updateToolMode(input)),
   );
 
   // session.setAgentMode — 切 KodaX agent 形态 (AMA / SA)。

@@ -766,9 +766,8 @@ async function handleHostGoal(ctx: SlashHandlerContext): Promise<SlashHandlerRes
 export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'work-mode',
-    description:
-      'Read work mode or select Agent, Coding or experimental Script before the first run',
-    argsHint: '[agent|coding|script]',
+    description: 'Read work mode or select Agent or Coding before the first run',
+    argsHint: '[agent|coding]',
     source: 'builtin',
     handler: async ({ sessionId, args }) => {
       const session = kodaxHost.get(sessionId);
@@ -776,23 +775,77 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
         return { ok: false, message: 'Work modes require a Coder Host session.' };
       const mode = args[0];
       if (args.length > 1 || (mode !== undefined && !['agent', 'coding', 'script'].includes(mode)))
-        return { ok: false, message: 'Usage: /work-mode [agent|coding|script]' };
+        return { ok: false, message: 'Usage: /work-mode [agent|coding]' };
       const current = await runtimeHostAdapter.readWorkMode(sessionId);
-      if (mode !== undefined && current.locked && mode !== current.workMode)
+      // Compatibility alias (FEATURE_330 / ADR-101): `/work-mode script` maps to Coding + Script tool mode.
+      const requestedWorkMode = mode === 'script' ? 'coding' : mode;
+      if (requestedWorkMode !== undefined && current.locked && requestedWorkMode !== current.workMode)
         return {
           ok: false,
           message:
             'Work mode is fixed for this conversation. Start a new session to choose another mode.',
         };
+      let selected = current;
+      if (requestedWorkMode === 'agent' || requestedWorkMode === 'coding') {
+        if (requestedWorkMode !== current.workMode) {
+          selected = await runtimeHostAdapter.updateWorkMode({
+            sessionId,
+            workMode: requestedWorkMode,
+            expectedRevision: selected.revision,
+          });
+        }
+        if (mode === 'script' && selected.toolMode !== 'script') {
+          selected = await runtimeHostAdapter.updateToolMode({
+            sessionId,
+            toolMode: 'script',
+            expectedRevision: selected.revision,
+          });
+        }
+      }
+      return {
+        ok: true,
+        echo: true,
+        message: `Work mode: ${selected.workMode} (tool mode: ${selected.toolMode})`,
+      };
+    },
+  },
+  {
+    name: 'script',
+    description: 'Show or toggle orthogonal Script tool orchestration mode (on = script, off = direct)',
+    argsHint: '[on|off]',
+    source: 'builtin',
+    handler: async ({ sessionId, args }) => {
+      const session = kodaxHost.get(sessionId);
+      if (!session) return { ok: false, message: `session not found: ${sessionId}` };
+      const raw = args[0]?.toLowerCase();
+      if (
+        args.length > 1 ||
+        (raw !== undefined && !['on', 'off', 'script', 'direct'].includes(raw))
+      ) {
+        return { ok: false, message: 'Usage: /script [on|off]' };
+      }
+      const current = await runtimeHostAdapter.readWorkMode(sessionId);
+      if (raw === undefined) {
+        return {
+          ok: true,
+          echo: true,
+          message: `Tool mode: ${current.toolMode} (${current.toolMode === 'script' ? 'Script on' : 'Direct'})`,
+        };
+      }
+      const toolMode = raw === 'on' || raw === 'script' ? 'script' : 'direct';
       const selected =
-        mode === 'agent' || mode === 'coding' || mode === 'script'
-          ? await runtimeHostAdapter.updateWorkMode({
+        toolMode === current.toolMode
+          ? current
+          : await runtimeHostAdapter.updateToolMode({
               sessionId,
-              workMode: mode,
+              toolMode,
               expectedRevision: current.revision,
-            })
-          : current;
-      return { ok: true, echo: true, message: `Work mode: ${selected.workMode}` };
+            });
+      return {
+        ok: true,
+        echo: true,
+        message: `Tool mode: ${selected.toolMode} (${selected.toolMode === 'script' ? 'Script on' : 'Direct'})`,
+      };
     },
   },
   {

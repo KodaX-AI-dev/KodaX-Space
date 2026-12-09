@@ -355,3 +355,181 @@ registerToolResultRenderer('write_partner_workspace_file', ({ result }) =>
 registerToolResultRenderer('run_partner_helper', ({ result }) =>
   renderPartnerDeliveryToolResult(result),
 );
+
+// ---- script_exec (FEATURE_330 Phase 2 collapsible cell card) ----
+
+interface ScriptExecCallSummary {
+  readonly id?: string;
+  readonly name: string;
+  readonly chars?: number;
+  readonly isError?: boolean;
+  readonly input?: string;
+  readonly preview?: string;
+}
+
+interface ParsedScriptExecResult {
+  readonly status?: string;
+  readonly calls: readonly ScriptExecCallSummary[];
+  readonly output?: string;
+  readonly error?: string;
+  readonly settledCallsNote?: string;
+}
+
+function parseScriptExecResult(raw: string): ParsedScriptExecResult | null {
+  const trimmed = raw.trim();
+  if (!trimmed.startsWith('{')) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+  const record = parsed as Record<string, unknown>;
+  const hasKnownKey =
+    'calls' in record ||
+    'status' in record ||
+    'settledCallsNote' in record ||
+    'output' in record ||
+    'error' in record;
+  if (!hasKnownKey) return null;
+  const rawCalls = Array.isArray(record.calls) ? record.calls : [];
+  const calls: ScriptExecCallSummary[] = rawCalls
+    .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object')
+    .map((entry) => ({
+      ...(typeof entry.id === 'string' ? { id: entry.id } : {}),
+      name: typeof entry.name === 'string' ? entry.name : 'tool',
+      ...(typeof entry.chars === 'number' ? { chars: entry.chars } : {}),
+      ...(entry.isError === true ? { isError: true } : {}),
+      ...(typeof entry.input === 'string' ? { input: entry.input } : {}),
+      ...(typeof entry.preview === 'string' ? { preview: entry.preview } : {}),
+    }));
+  return {
+    ...(typeof record.status === 'string' ? { status: record.status } : {}),
+    calls,
+    ...(typeof record.output === 'string'
+      ? { output: record.output }
+      : record.output !== undefined
+        ? { output: JSON.stringify(record.output, null, 2) }
+        : {}),
+    ...(typeof record.error === 'string' ? { error: record.error } : {}),
+    ...(typeof record.settledCallsNote === 'string'
+      ? { settledCallsNote: record.settledCallsNote }
+      : {}),
+  };
+}
+
+function ScriptExecInputCard({ code }: { readonly code: string }): JSX.Element {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useRowDisclosure('script-exec-code', false);
+  const lineCount = code.split('\n').length;
+  return (
+    <section className="space-y-1.5" data-testid="script-exec-input">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-fg-muted">
+          {t('tool.scriptCodeLines', { count: lineCount })}
+        </span>
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          className="text-[11px] text-info/80 hover:text-info"
+        >
+          {expanded ? t('tool.scriptHideCode') : t('tool.scriptShowCode')}
+        </button>
+      </div>
+      {expanded && (
+        <pre className="text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto rounded border border-border-default bg-surface-2/50 p-2 text-fg-secondary">
+          {code}
+        </pre>
+      )}
+    </section>
+  );
+}
+
+function ScriptExecResultCard({ data }: { readonly data: ParsedScriptExecResult }): JSX.Element {
+  const { t } = useI18n();
+  const toolCounts = new Map<string, number>();
+  for (const call of data.calls) {
+    toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
+  }
+  const errorCount = data.calls.filter((call) => call.isError).length;
+  return (
+    <section className="space-y-1.5" data-testid="script-exec-result">
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+        <span className="text-fg-muted">
+          {data.calls.length > 0
+            ? t('tool.scriptCallsSummary', { count: data.calls.length })
+            : t('tool.scriptNoCalls')}
+        </span>
+        {data.status && (
+          <span
+            className={`rounded px-1.5 py-0.5 text-[10px] uppercase ${
+              data.status === 'ok' || data.status === 'completed'
+                ? 'bg-ok/15 text-ok'
+                : 'bg-danger/15 text-danger'
+            }`}
+          >
+            {data.status}
+          </span>
+        )}
+        {errorCount > 0 && (
+          <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] text-danger">
+            {errorCount} err
+          </span>
+        )}
+        {[...toolCounts.entries()].map(([name, count]) => (
+          <span
+            key={name}
+            className="rounded border border-border-default bg-surface-2/60 px-1.5 py-0.5 font-mono text-[10px] text-fg-secondary"
+          >
+            {name}
+            {count > 1 ? ` ×${count}` : ''}
+          </span>
+        ))}
+      </div>
+      {data.settledCallsNote && (
+        <div className="rounded border border-warn/40 bg-warn/10 px-2 py-1 text-[11px] text-warn">
+          {data.settledCallsNote || t('tool.scriptSettledNote')}
+        </div>
+      )}
+      {data.calls.some((call) => call.input || call.preview) && (
+        <div className="space-y-1">
+          {data.calls
+            .filter((call) => call.input || call.preview)
+            .map((call, idx) => (
+              <div
+                key={call.id ?? `${call.name}-${idx}`}
+                className="rounded border border-border-default bg-surface-2/40 px-2 py-1 text-[11px] font-mono text-fg-secondary"
+              >
+                <div className="text-fg-primary">{call.name}</div>
+                {call.input && <div className="truncate text-fg-muted">{call.input}</div>}
+                {call.preview && <div className="truncate text-fg-secondary">{call.preview}</div>}
+              </div>
+            ))}
+        </div>
+      )}
+      {data.error && (
+        <pre className="text-xs whitespace-pre-wrap break-all max-h-48 overflow-auto text-danger">
+          {data.error}
+        </pre>
+      )}
+      {data.output && (
+        <pre className="text-xs whitespace-pre-wrap break-all max-h-64 overflow-auto text-ok">
+          {data.output}
+        </pre>
+      )}
+    </section>
+  );
+}
+
+registerToolInputRenderer('script_exec', ({ input }) => {
+  const code = pickString(input, 'code');
+  if (code === null) return null;
+  return <ScriptExecInputCard code={code} />;
+});
+
+registerToolResultRenderer('script_exec', ({ result }) => {
+  const parsed = parseScriptExecResult(result);
+  if (!parsed) return null;
+  return <ScriptExecResultCard data={parsed} />;
+});

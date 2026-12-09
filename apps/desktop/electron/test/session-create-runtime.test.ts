@@ -106,7 +106,7 @@ test('session.create uses daemon allocation for both real surfaces without trust
   assert.equal(partner.ok, true);
   if (partner.ok) assert.equal(partner.data.sessionId, 's_daemon_allocated');
   assert.equal(created.length, 2, 'Both product surfaces allocate through the shared Host');
-  for (const workMode of ['agent', 'script', 'coding'] as const) {
+  for (const workMode of ['agent', 'coding'] as const) {
     t.mock.method(settingsStore, 'load', async () => ({ runtimeDefaults: { workMode } }));
     const next = (await invoke({}, { ...input, ephemeral: false })) as IpcResult<
       ChannelOutput<'session.create'>

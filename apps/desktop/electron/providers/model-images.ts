@@ -27,9 +27,9 @@ export async function modelRejectsImageInput(
   model?: string,
 ): Promise<boolean> {
   if (!artifacts?.some((artifact) => artifact.kind === 'image')) return false;
-  if ((await readModelImageSupport(providerId, model)) === 'none') return true;
   // Mock routing never reaches the selected provider, so its SDK capability does not apply.
   if (providerId === 'mock' || process.env.KODAX_FORCE_MOCK === '1') return false;
+  if ((await readModelImageSupport(providerId, model)) === 'none') return true;
   const { getModelInputCapabilities } = await import('@kodax-ai/kodax/media');
   const { image } = getModelInputCapabilities({
     provider: providerId,

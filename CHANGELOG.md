@@ -12,6 +12,29 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 > v0.1.7 内容 (F011/F023/F024/F026/F038) 跟 v0.1.8 一起发。GitHub Releases 顶部仍是 v0.1.5，
 > 0.1.7 这条 section 留作历史记录、git log 引用入口。
 
+## [Unreleased]
+
+### Added
+
+- **F154 — LLM Wiki Knowledge Base** (Coder and Partner): local pure-Markdown wikis (`raw/`, `wiki/`, `index.md`, `log.md`, `schema.md`, `.wiki/`) with 4 templates (`general`, `project`, `research`, `dossier`), existing-folder / Obsidian onboarding, per-project multi-wiki mounts with per-mount read-only lock (`readOnlyRoots`) and provider allowlists, out-of-project Markdown viewer with `[[wikilink]]` navigation, isolated binary extraction shadows (`.wiki/extracted/`), rotating `temporary: true` maintenance sessions with optional post-batch Organize, two-layer Lint (deterministic + LLM semantic check & selective fix), per-run snapshot Diff with one-click Undo, and lossless `partner-kb.json` migration.
+- **Orthogonal Script tool orchestration mode (`toolMode: 'script' | 'direct'`)** aligned with KodaX `FEATURE_330` (ADR-101, Host Protocol v2 revision 7): `workMode` is narrowed to `agent` / `coding` (with lazy migration for saved `workMode: 'script'`), an orthogonal **Script** toggle beside the work-mode picker and `/script [on|off]` slash command switch `toolMode` at any idle boundary even after work mode is locked (defaulting to `'script'`), and `script_exec` calls render as collapsible cards showing tool call summaries, errors, and `settledCallsNote`.
+- An approval for a file tool shows the change it would make: the added and removed lines, with a note when the Runtime cut a large change short. It replaces the raw edit input in the approval dialog.
+- A send that a Session refuses because its recovery stalled for more than 10 minutes says so and tells you to restart the Host, instead of the message for a recovery still in progress.
+
+### Changed
+
+- Space now builds against `KodaX-next-dev` `0.7.97` (`cb81ff241`, v0.7.97 stable + v0.8.0 Host Protocol v2 revision 7 / `FEATURE_327`–`FEATURE_339`): `HostToolHandler` threads `lease.cancel` `AbortSignal` and `toolCallId` correlation, Space Control UI tools are declared `scriptCallable: false`, transcript projection preserves thinking `endedAt` and `notice.code`, packaged smoke verifies `dist/script-cell.js` and `dist/script-worker.cjs`, and built-in SDK skill discovery covers `visual-craft` alongside `visual-review`. A run stopped at the Host's time limit reports `time_limit`, and Runtime integration health can list the served Host's own `host.json`.
+- Memory shows the notes KodaX keeps (KodaX FEATURE_308) and reads them over the v2 Host protocol. The Memory panel has two tabs: notes waiting for your confirmation, and all notes with their description, why, check, body and read count. Approve and forget act on the revision you saw. `/memory` takes `list`, `candidates`, `show`, `approve`, `forget`, `open` and `help`; an id present in both scopes is written `project:<id>` or `user:<id>`. To add or change a note, tell the agent in the conversation.
+- Space stops the Host with `kodax host stop` and treats the renamed `stopped` result as "no Host running". The manual names `kodax host stop`.
+- `/clear` starts a new conversation and leaves the cleared one in Recents, as the KodaX CLI does. The conversation comes from the Host's history, which cannot be wiped. The command palette's Clear conversation action is gone.
+- Saved conversations are listed even when no provider is configured. Starting a conversation without one says so and points to Settings.
+
+### Removed
+
+- The Learned Skills section of the Task Dock, `/learn`, `/skill pending`, `/skills pending|ledger`, `/workflow pending` and `SPACE_DISABLE_LEARNING_MUTATIONS`. KodaX no longer learns Skills on its own (KodaX ADR-085); a session's lessons are saved as memory notes. A learned Skill you approved becomes an ordinary user Skill once, when the Host starts.
+- The Mock provider. Every conversation runs on the KodaX Host with a configured provider.
+- The Memory Inbox, Refs, Governance and Hints tabs, `/memory inbox|pending|reject|curate`, and the `memory.readRef`, `memory.curate`, `memory.pack` and proposal IPC. KodaX replaced that memory control plane with notes.
+
 ## [0.1.47-rc.11] - 2026-12-07
 
 ### Changed
@@ -144,25 +167,6 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 - On macOS, opening the transcript search before a newly opened Session has scrolled to its newest messages, then closing it, can return the transcript to the top instead of the newest messages; "Return to newest messages" brings it back (Issue 256). The fix is not part of this release.
 - On Windows, switching a Provider to the environment source can fail with "OAuth credential storage failed" when the machine is heavily loaded; the card reports it and the action can be retried (Issue 259). The SDK's file credential store does not say which step failed, and the fix is not part of this release.
-
-### Added
-
-- An approval for a file tool shows the change it would make: the added and removed lines, with a note when the Runtime cut a large change short. It replaces the raw edit input in the approval dialog.
-- A send that a Session refuses because its recovery stalled for more than 10 minutes says so and tells you to restart the Host, instead of the message for a recovery still in progress.
-
-### Changed
-
-- Space now builds against KodaX-next-dev (`0.7.97-rc.6` plus unreleased changes). A run stopped at the Host's time limit reports `time_limit`, and Runtime integration health can list the served Host's own `host.json`.
-- Memory shows the notes KodaX keeps (KodaX FEATURE_308) and reads them over the v2 Host protocol. The Memory panel has two tabs: notes waiting for your confirmation, and all notes with their description, why, check, body and read count. Approve and forget act on the revision you saw. `/memory` takes `list`, `candidates`, `show`, `approve`, `forget`, `open` and `help`; an id present in both scopes is written `project:<id>` or `user:<id>`. To add or change a note, tell the agent in the conversation.
-- Space stops the Host with `kodax host stop` and treats the renamed `stopped` result as "no Host running". The manual names `kodax host stop`.
-- `/clear` starts a new conversation and leaves the cleared one in Recents, as the KodaX CLI does. The conversation comes from the Host's history, which cannot be wiped. The command palette's Clear conversation action is gone.
-- Saved conversations are listed even when no provider is configured. Starting a conversation without one says so and points to Settings.
-
-### Removed
-
-- The Learned Skills section of the Task Dock, `/learn`, `/skill pending`, `/skills pending|ledger`, `/workflow pending` and `SPACE_DISABLE_LEARNING_MUTATIONS`. KodaX no longer learns Skills on its own (KodaX ADR-085); a session's lessons are saved as memory notes. A learned Skill you approved becomes an ordinary user Skill once, when the Host starts.
-- The Mock provider. Every conversation runs on the KodaX Host with a configured provider.
-- The Memory Inbox, Refs, Governance and Hints tabs, `/memory inbox|pending|reject|curate`, and the `memory.readRef`, `memory.curate`, `memory.pack` and proposal IPC. KodaX replaced that memory control plane with notes.
 
 ## [0.1.47-rc.5] - 2026-11-29
 

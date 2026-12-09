@@ -80,7 +80,11 @@ import type {
   SessionProductView,
   SessionProductItem,
 } from '@kodax-space/space-ipc-schema';
-import { readSessionWorkMode, setSessionWorkMode } from './runtime/work-mode.js';
+import {
+  readSessionWorkMode,
+  setSessionToolMode,
+  setSessionWorkMode,
+} from './runtime/work-mode.js';
 import { projectProductItems } from './runtime/product-view.js';
 import { ensureSpaceBuiltinSkillsOnHost } from '../skill/space-builtins.js';
 import type { HostBlobReader } from './runtime/host-image.js';
@@ -432,11 +436,13 @@ function translateExternalAgentSpawnError(agentId: string, error: unknown): Erro
 }
 
 type SessionWorkMode = ChannelInput<'session.setWorkMode'>['workMode'];
+type SessionToolMode = ChannelInput<'session.setToolMode'>['toolMode'];
 
 interface UnsentDraft {
   readonly runtimeId: string;
   readonly request: HostCallParams<'session.create'>;
   readonly workMode?: SessionWorkMode;
+  readonly toolMode?: SessionToolMode;
 }
 
 function isRuntimeSnapshotConflict(error: unknown): boolean {
@@ -2632,6 +2638,7 @@ export class RuntimeHostAdapter {
   async createSession(
     input: Omit<RuntimeSessionIdentity, 'sessionId'>,
     defaultWorkMode?: SessionWorkMode,
+    defaultToolMode?: SessionToolMode,
   ): Promise<string> {
     const client = await this.requireClient();
     const request: HostCallParams<'session.create'> = {
@@ -2643,23 +2650,26 @@ export class RuntimeHostAdapter {
       tag: input.ephemeral ? SPACE_EPHEMERAL_SESSION_TAG : input.surface,
     };
     const workMode = input.surface === 'partner' ? 'agent' : defaultWorkMode;
-    const sessionId = await this.createHostSession(client, input, request, workMode);
+    const toolMode = input.surface === 'partner' ? undefined : defaultToolMode;
+    const sessionId = await this.createHostSession(client, input, request, workMode, toolMode);
     if (!input.ephemeral)
       this.unsentDrafts.set(sessionId, {
         runtimeId: client.handshake.host.id,
         request,
         ...(workMode !== undefined ? { workMode } : {}),
+        ...(toolMode !== undefined ? { toolMode } : {}),
       });
     this.scheduleProfileRefresh(this.currentProfileCursor());
     return sessionId;
   }
 
-  /** Sends `session.create` and gives the new Session its work mode. */
+  /** Sends `session.create` and gives the new Session its initial work/tool mode. */
   private async createHostSession(
     client: KodaXHostClient<'local'>,
     input: Omit<RuntimeSessionIdentity, 'sessionId'>,
     request: HostCallParams<'session.create'>,
     workMode: SessionWorkMode | undefined,
+    toolMode: SessionToolMode | undefined,
     expectedId?: string,
   ): Promise<string> {
     const { session } = await client.call('session.create', request);
@@ -2673,12 +2683,15 @@ export class RuntimeHostAdapter {
     }
     this.sessionSurfaces.set(session.id, input.surface);
     this.sessionProjectRoots.set(session.id, input.projectRoot);
-    if (workMode !== undefined) {
+    if (workMode !== undefined || toolMode !== undefined) {
       const { revision } = await client.call('session.settings.get', { sessionId: session.id });
       await client.call('session.settings.update', {
         requestId: randomUUID(),
         sessionId: session.id,
-        patch: { workMode },
+        patch: {
+          ...(workMode !== undefined ? { workMode } : {}),
+          ...(toolMode !== undefined ? { toolMode } : {}),
+        },
         ifRevision: revision,
       });
     }
@@ -2736,7 +2749,14 @@ export class RuntimeHostAdapter {
         ),
         { code: 'session_not_found' },
       );
-    await this.createHostSession(client, input, draft.request, draft.workMode, input.sessionId);
+    await this.createHostSession(
+      client,
+      input,
+      draft.request,
+      draft.workMode,
+      draft.toolMode,
+      input.sessionId,
+    );
     this.unsentDrafts.set(input.sessionId, { ...draft, runtimeId: client.handshake.host.id });
     this.scheduleProfileRefresh(this.currentProfileCursor());
     return true;
@@ -3324,6 +3344,30 @@ export class RuntimeHostAdapter {
       runtimeId: client.handshake.host.id,
       reason: 'settings_changed',
       message: 'Session work mode changed; refresh the Host settings.',
+    });
+    return result;
+  }
+
+  async updateToolMode(input: ChannelInput<'session.setToolMode'>) {
+    const client = await this.requireClient();
+    await this.assertHostSession(client, input.sessionId);
+    const result = await setSessionToolMode(
+      client,
+      input.sessionId,
+      input.toolMode,
+      input.expectedRevision,
+    );
+    if (this.client !== client)
+      throw new Error('Host changed while setting tool mode; refresh the Session.');
+    const draft = this.unsentDrafts.get(input.sessionId);
+    if (draft) this.unsentDrafts.set(input.sessionId, { ...draft, toolMode: input.toolMode });
+    if (!this.observations.has(input.sessionId))
+      this.projectionController.removeSessionLive(input.sessionId);
+    this.push('session.liveInvalidated', {
+      sessionId: input.sessionId,
+      runtimeId: client.handshake.host.id,
+      reason: 'settings_changed',
+      message: 'Session tool mode changed; refresh the Host settings.',
     });
     return result;
   }

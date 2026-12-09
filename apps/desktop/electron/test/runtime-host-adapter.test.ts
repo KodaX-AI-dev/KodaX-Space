@@ -1376,7 +1376,7 @@ test('work-mode changes invalidate idle UI only after a successful Host CAS', as
   await assert.rejects(
     adapter.updateWorkMode({
       sessionId: id,
-      workMode: 'script',
+      workMode: 'coding',
       expectedRevision: before.revision,
     }),
     { kodaxCode: 'conflict' },
@@ -1854,10 +1854,13 @@ test('Space creates Coder drafts when the SDK advertises draft admission', async
   try {
     const id = await adapter.createSession(
       { projectRoot: 'C:\\repo', surface: 'code', ephemeral: false },
-      'script',
+      'coding',
+      'direct',
     );
     assert.equal(draft, true);
-    assert.equal((await fake.runtime.sessions.getSettingsVersioned(id)).value.workMode, 'script');
+    const createdSettings = (await fake.runtime.sessions.getSettingsVersioned(id)).value;
+    assert.equal(createdSettings.workMode, 'coding');
+    assert.equal(createdSettings.toolMode, 'direct');
   } finally {
     await adapter.close();
   }
@@ -7365,7 +7368,8 @@ test('a draft the Host lost before its first input is made again under its id an
     await adapter.initialize();
     const sessionId = await adapter.createSession(
       { projectRoot: 'C:\\repo', surface: 'code', ephemeral: false },
-      'script',
+      'agent',
+      'direct',
     );
     first.disconnect();
     await waitForTest(() => adapter.snapshot().state === 'uninitialized');
@@ -7381,10 +7385,9 @@ test('a draft the Host lost before its first input is made again under its id an
     const [resent] = second.calls.created as Array<Readonly<Record<string, unknown>>>;
     assert.equal(resent?.requestId, sent?.requestId, 'the same request gives the same id');
     assert.equal(resent?.draft, true);
-    assert.equal(
-      (await second.runtime.sessions.getSettingsVersioned(sessionId)).value.workMode,
-      'script',
-    );
+    const replayedSettings = (await second.runtime.sessions.getSettingsVersioned(sessionId)).value;
+    assert.equal(replayedSettings.workMode, 'agent');
+    assert.equal(replayedSettings.toolMode, 'direct');
     assert.equal(await adapter.ensureSession(identity), false);
   } finally {
     await adapter.close();

@@ -333,7 +333,8 @@ const runtimeTerminalFactSchema = z.object({
 
 const effectiveTaskConfigSchema = z.object({
   agentMode: z.enum(['sa', 'ama', 'amaw']),
-  workMode: z.enum(['agent', 'coding', 'script']),
+  workMode: z.enum(['agent', 'coding']),
+  toolMode: z.enum(['direct', 'script']).optional(),
   toolScope: z.array(z.string().max(512)).max(4096),
   modelToolScope: z.array(z.string().max(512)).max(4096).optional(),
   agentProfile: z
@@ -358,7 +359,8 @@ export const spaceRuntimeRunProjectionSchema = z
      *  lets the renderer deterministically claim a lost-ACK optimistic user message. */
     originOperationId: idSchema.optional(),
     phase: spaceRuntimeRunPhaseSchema,
-    workMode: z.enum(['agent', 'coding', 'script']).optional(),
+    workMode: z.enum(['agent', 'coding']).optional(),
+    toolMode: z.enum(['direct', 'script']).optional(),
     effectiveConfig: effectiveTaskConfigSchema.optional(),
     contextRecovery: z
       .object({
@@ -862,7 +864,8 @@ export const spaceRuntimeSessionSettingsSchema = z
         permissionMode: z.enum(['plan', 'accept-edits', 'auto', 'full-access']).optional(),
         executionCwd: z.string().min(1).max(4096).optional(),
         agentMode: z.enum(['ama', 'sa']).optional(),
-        workMode: z.enum(['agent', 'coding', 'script']).optional(),
+        workMode: z.enum(['agent', 'coding']).optional(),
+        toolMode: z.enum(['direct', 'script']).optional(),
         autoModeClassifierModel: z.string().min(1).max(128).optional(),
         compactionTriggerPercent: z.number().min(15).max(90).optional(),
         compactionTriggerTokens: z.number().int().positive().max(10_000_000).optional(),

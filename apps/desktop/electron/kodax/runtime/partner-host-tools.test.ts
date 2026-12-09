@@ -148,12 +148,32 @@ test('read-only connector tools keep Plan eligibility and use the Partner run co
     },
   ]);
   assert.equal(lease.tools.find((tool) => tool.name === 'connector_read')?.sideEffect, 'none');
-  const answer = await lease.answer({
-    callId: 'call',
-    tool: 'connector_read',
-    sessionId: 's',
-    runId: 'r',
-    input: {},
-  } as Parameters<typeof lease.answer>[0]);
+  const controller = new AbortController();
+  const answer = await lease.answer(
+    {
+      callId: 'call',
+      toolCallId: 'tc_correlated_1',
+      tool: 'connector_read',
+      sessionId: 's',
+      runId: 'r',
+      input: {},
+    } as Parameters<typeof lease.answer>[0],
+    { signal: controller.signal },
+  );
   assert.equal((answer as { content: string }).content, 'read-ok');
+
+  // FEATURE_337: aborted lease.cancel signal stops the host tool cleanly with isError: true
+  const aborted = new AbortController();
+  aborted.abort();
+  const cancelled = await lease.answer(
+    {
+      callId: 'call-cancelled',
+      tool: 'connector_read',
+      sessionId: 's',
+      runId: 'r',
+      input: {},
+    } as Parameters<typeof lease.answer>[0],
+    { signal: aborted.signal },
+  );
+  assert.equal((cancelled as { isError?: boolean }).isError, true);
 });

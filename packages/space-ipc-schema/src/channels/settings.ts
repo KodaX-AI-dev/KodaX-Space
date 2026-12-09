@@ -30,7 +30,8 @@ export type WindowCloseBehaviorT = z.infer<typeof windowCloseBehaviorSchema>;
 
 const spaceRuntimeDefaultsSchema = z
   .object({
-    workMode: z.enum(['agent', 'coding', 'script']).optional(),
+    workMode: z.enum(['agent', 'coding']).optional(),
+    toolMode: z.enum(['direct', 'script']).optional(),
     permissionMode: permissionModeSchema.optional(),
     reasoningMode: reasoningModeSchema.optional(),
     agentMode: agentModeSchema.optional(),

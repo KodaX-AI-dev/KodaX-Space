@@ -1,4 +1,9 @@
-import type { HostCallParams, HostToolHandler, KodaXHostClient } from '@kodax-ai/kodax/client';
+import type {
+  HostCallParams,
+  HostToolCallContext,
+  HostToolHandler,
+  KodaXHostClient,
+} from '@kodax-ai/kodax/client';
 
 import {
   CREATE_ARTIFACT_TOOL,
@@ -25,6 +30,12 @@ export type SpaceToolDefinition = {
   readonly description: string;
   readonly sideEffect: 'readonly' | 'reads-network' | 'mutates-state';
   readonly planModeAllowed?: boolean;
+  /** ADR-101 (FEATURE_330): set false for UI/window-driving tools that must not run in script cells. */
+  readonly scriptCallable?: boolean;
+  /** ADR-105 (FEATURE_334): defer schema from Turn 1 until requested via tool_search. */
+  readonly deferLoading?: boolean;
+  /** ADR-107 (FEATURE_337): optional per-tool host-tool lease timeout ceiling in milliseconds. */
+  readonly timeoutMs?: number;
   readonly input_schema: Readonly<Record<string, unknown>>;
 };
 
@@ -51,6 +62,11 @@ function descriptor(definition: SpaceToolDefinition): SpaceHostToolDescriptor {
       (definition.sideEffect === 'reads-network' && definition.planModeAllowed === true)
         ? 'none'
         : 'non_idempotent',
+    ...(definition.scriptCallable !== undefined
+      ? { scriptCallable: definition.scriptCallable }
+      : {}),
+    ...(definition.deferLoading !== undefined ? { deferLoading: definition.deferLoading } : {}),
+    ...(definition.timeoutMs !== undefined ? { timeoutMs: definition.timeoutMs } : {}),
   };
 }
 
@@ -70,7 +86,11 @@ export function spaceHostToolDescriptors(): readonly SpaceHostToolDescriptor[] {
     },
   ];
   if (isSpaceControlToolExposureEnabled()) {
-    definitions.push(SPACE_CONTROL_INSPECT_TOOL, SPACE_CONTROL_APPLY_TOOL);
+    definitions.push(
+      // ADR-101: Space Control drives desktop window/UI state and must remain directly callable.
+      { ...SPACE_CONTROL_INSPECT_TOOL, scriptCallable: false },
+      { ...SPACE_CONTROL_APPLY_TOOL, scriptCallable: false },
+    );
   }
   return definitions.map(descriptor);
 }
@@ -118,6 +138,7 @@ function buildHandlers(): Readonly<Record<string, SpaceToolHandler>> {
 
 interface SpaceToolCall {
   readonly callId: string;
+  readonly toolCallId?: string;
   readonly sessionId: string;
   readonly runId: string;
   readonly input: Record<string, unknown>;
@@ -138,9 +159,14 @@ function toolImplementations(
 async function runSpaceTool(
   implementation: SpaceToolHandler,
   call: SpaceToolCall,
+  callContext: HostToolCallContext | undefined,
   host: HostSessionReader,
   runSessionId: (runId: string) => Promise<string>,
-): Promise<{ content: string }> {
+): Promise<{ content: string; isError?: boolean }> {
+  const signal = callContext?.signal;
+  if (signal?.aborted) {
+    return { content: 'Error: Space host tool call was cancelled.', isError: true };
+  }
   const client = await host();
   const { sessionId } = call;
   const [{ session }, runSession, { settings }] = await Promise.all([
@@ -148,22 +174,29 @@ async function runSpaceTool(
     runSessionId(call.runId),
     client.call('session.settings.get', { sessionId }),
   ]);
+  if (signal?.aborted) {
+    return { content: 'Error: Space host tool call was cancelled.', isError: true };
+  }
   if (runSession !== sessionId) {
-    return { content: 'Error: Space host tool is not authorized for this run.' };
+    return { content: 'Error: Space host tool is not authorized for this run.', isError: true };
   }
   const projectRoot = session.workspaceRoot ?? session.gitRoot;
-  if (!projectRoot) return { content: 'Error: Coder session has no trusted project root.' };
+  if (!projectRoot) {
+    return { content: 'Error: Coder session has no trusted project root.', isError: true };
+  }
   const surface =
     session.surface === 'partner' || session.profileId === 'kodax-space.partner'
       ? 'partner'
       : 'code';
+  const correlatedToolCallId = call.toolCallId ?? call.callId;
   const context = {
     sessionId,
-    toolCallId: call.callId,
+    toolCallId: correlatedToolCallId,
     taskSurface: settings.permissionMode === 'plan' ? ('plan' as const) : ('repl' as const),
     executionCwd: session.executionCwd ?? projectRoot,
     gitRoot: session.gitRoot ?? projectRoot,
     agentProfile: { surface },
+    ...(signal ? { abortSignal: signal } : {}),
   } as SdkToolExecutionContextLike;
   return withSessionRunContext(
     {
@@ -171,7 +204,8 @@ async function runSpaceTool(
       projectRoot,
       surface,
       permissionMode: settings.permissionMode,
-      toolCallId: call.callId,
+      toolCallId: correlatedToolCallId,
+      ...(signal ? { abortSignal: signal } : {}),
       taskSurface: context.taskSurface,
     },
     async () => ({ content: await implementation({ ...call.input }, context) }),
@@ -180,8 +214,8 @@ async function runSpaceTool(
 
 /** One result per call id, so a call sent again is not run twice. */
 function onceByCall() {
-  const results = new Map<string, Promise<{ content: string }>>();
-  return (callId: string, run: () => Promise<{ content: string }>) => {
+  const results = new Map<string, Promise<{ content: string; isError?: boolean }>>();
+  return (callId: string, run: () => Promise<{ content: string; isError?: boolean }>) => {
     const existing = results.get(callId);
     if (existing) return existing;
     const pending = run();
@@ -203,10 +237,12 @@ export function spaceHostToolLease(
     (await (await host()).call('run.get', { runId })).run.sessionId;
   return {
     tools: [...spaceHostToolDescriptors(), ...extra.map(descriptor)],
-    answer: async (call) => {
+    answer: async (call, callContext) => {
       const implementation = implementations[call.tool];
       if (!implementation) throw new Error(`Space lends no tool named ${call.tool}.`);
-      return once(call.callId, () => runSpaceTool(implementation, call, host, runSessionId));
+      return once(call.callId, () =>
+        runSpaceTool(implementation, call, callContext, host, runSessionId),
+      );
     },
   };
 }

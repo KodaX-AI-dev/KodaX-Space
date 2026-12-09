@@ -282,18 +282,27 @@ test('setRuntimeDefaults merges and persists runtime defaults', async () => {
   assert.deepEqual(reloaded.runtimeDefaults, merged.runtimeDefaults);
 });
 
-test('work mode defaults survive a settings reload and unrelated default changes', async () => {
+test('work mode and orthogonal toolMode defaults survive reload and migrate legacy workMode=script', async () => {
   const store = new SettingsStore(settingsFile, tmpDir);
-  await store.setRuntimeDefaults({ workMode: 'agent', reasoningMode: 'high' });
+  await store.setRuntimeDefaults({ workMode: 'agent', toolMode: 'direct', reasoningMode: 'high' });
   const reloaded = new SettingsStore(settingsFile, tmpDir);
   assert.equal((await reloaded.load()).runtimeDefaults.workMode, 'agent');
+  assert.equal((await reloaded.load()).runtimeDefaults.toolMode, 'direct');
   const changed = await reloaded.setRuntimeDefaults({ permissionMode: 'auto' });
   assert.equal(changed.runtimeDefaults.workMode, 'agent');
-  await reloaded.setRuntimeDefaults({ workMode: 'script' });
-  assert.equal(
-    (await new SettingsStore(settingsFile, tmpDir).load()).runtimeDefaults.workMode,
-    'script',
-  );
+  assert.equal(changed.runtimeDefaults.toolMode, 'direct');
+  await reloaded.setRuntimeDefaults({ workMode: 'coding', toolMode: 'script' });
+  const after = await new SettingsStore(settingsFile, tmpDir).load();
+  assert.equal(after.runtimeDefaults.workMode, 'coding');
+  assert.equal(after.runtimeDefaults.toolMode, 'script');
+
+  // Legacy persisted workMode: 'script' lazily migrates to coding + toolMode: 'script'.
+  const raw = JSON.parse(await fs.readFile(settingsFile, 'utf8')) as Record<string, unknown>;
+  raw.runtimeDefaults = { workMode: 'script' };
+  await fs.writeFile(settingsFile, JSON.stringify(raw, null, 2), 'utf8');
+  const migrated = await new SettingsStore(settingsFile, tmpDir).load();
+  assert.equal(migrated.runtimeDefaults.workMode, 'coding');
+  assert.equal(migrated.runtimeDefaults.toolMode, 'script');
 });
 
 test('load preserves valid runtime default fields when one field is invalid', async () => {

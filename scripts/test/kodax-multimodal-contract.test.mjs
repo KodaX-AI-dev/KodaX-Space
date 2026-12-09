@@ -67,6 +67,10 @@ function registerImageProvider(imagePath, route, expected, onDelivery) {
     name = providerName;
     supportsThinking = false;
     config = { apiKeyEnv: keyName, model: 'fixture', supportsThinking: false };
+    // KodaX v0.7.97: `read` admits an image only when the active model declares image input.
+    getCapabilityProfile(model) {
+      return { ...super.getCapabilityProfile(model), multimodalSupport: 'image-input' };
+    }
     async stream(messages) {
       const result = messages
         .flatMap((message) => (Array.isArray(message.content) ? message.content : []))

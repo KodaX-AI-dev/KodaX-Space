@@ -877,6 +877,8 @@ async function checkAsarContents(asarPath) {
     ...KODAX_PUBLIC_FACADE_FILES.map((file) => `/node_modules/@kodax-ai/kodax/dist/${file}`),
     '/node_modules/@kodax-ai/kodax/dist/constructed-handler-worker.js',
     '/node_modules/@kodax-ai/kodax/dist/semantic-worker.js',
+    '/node_modules/@kodax-ai/kodax/dist/script-cell.js',
+    '/node_modules/@kodax-ai/kodax/dist/script-worker.cjs',
     // Windows tray "quit completely" and stale-daemon recovery launch this
     // trusted CLI entry in Electron's Node mode after releasing Space's client.
     '/node_modules/@kodax-ai/kodax/dist/kodax_cli.js',

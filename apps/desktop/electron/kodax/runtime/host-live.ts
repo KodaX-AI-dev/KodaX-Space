@@ -71,6 +71,7 @@ const SETTING_KEYS = [
   'effort',
   'permissionMode',
   'workMode',
+  'toolMode',
   'autoModeClassifierModel',
 ] as const;
 const GENERIC_END_REASONS: Readonly<Record<string, string>> = {

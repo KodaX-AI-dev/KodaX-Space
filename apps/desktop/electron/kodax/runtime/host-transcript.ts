@@ -58,8 +58,13 @@ export function toProductItem(item: HostViewItem): ProductItemFields {
     textOffset: item.textTotal !== undefined ? item.textTotal - item.text.length : undefined,
     totalTextLength: item.textTotal,
     timestamp: item.at,
+    endedAt:
+      item.type === 'thinking' && 'endedAt' in item && typeof item.endedAt === 'number'
+        ? item.endedAt
+        : undefined,
     sourceRunId: item.runId,
     icon: item.notice ? NOTICE_ICONS[item.notice.kind] : undefined,
+    noticeCode: item.notice?.code,
     attachments:
       images.length > 0
         ? images.map(({ path, mediaType }) => defined({ kind: 'image' as const, path, mediaType }))

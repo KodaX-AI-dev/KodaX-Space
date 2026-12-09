@@ -161,9 +161,9 @@ const SPACE_OVERRIDES: Record<string, SpaceOverride> = {
     displayName: 'Codex CLI (OpenAI)',
     protocol: 'codex-cli',
     // CLI bridge：启动后由 loadCliBridgeModels 换成 SDK 列表（本地 CLI 配置的默认在首位）
-    defaultModelFallback: 'gpt-6.2-astra',
+    defaultModelFallback: 'gpt-6.2-sol',
     fallbackApiKeyEnv: 'OPENAI_API_KEY',
-    fallbackDefaultModel: 'gpt-6.2-astra',
+    fallbackDefaultModel: 'gpt-6.2-sol',
   },
 };
 
