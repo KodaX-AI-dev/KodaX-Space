@@ -112,7 +112,6 @@ const KODAX_PUBLIC_FACADE_FILES = [
   'sdk-agent.js',
   'sdk-coding.js',
   'sdk-client.js',
-  'sdk-experimental-memory.js',
   'sdk-llm.js',
   'sdk-mcp.js',
   'sdk-media.js',

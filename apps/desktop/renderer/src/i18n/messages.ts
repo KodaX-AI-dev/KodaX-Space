@@ -1024,7 +1024,6 @@ export const messages = {
     'diagnostics.waiting': 'Awaiting check',
     'diagnostics.legacy': 'Compatibility mode',
     'diagnostics.runtime': 'Runtime Host Adapter',
-    'diagnostics.memory': 'Memory capabilities',
     'diagnostics.sandbox': 'Command sandbox',
     'diagnostics.trace': 'Repository trace',
     'diagnostics.repo': 'Repository inspection',
@@ -1046,10 +1045,6 @@ export const messages = {
     'diagnostics.runtime.failed':
       'Runtime is unavailable. Coder is blocked; Partner retains its separate execution path. See technical details for the reported reason.',
     'diagnostics.runtime.closed': 'Runtime is closed and cannot accept new Coder runs.',
-    'diagnostics.memory.available':
-      'The SDK memory contract is verified. Runtime manages recall and governed persistence; desktop memory management is only partially available.',
-    'diagnostics.memory.waiting':
-      'The memory contract check has not completed. Existing memory governance remains available.',
     'diagnostics.sandbox.ready':
       'Command containment passed the readiness check. This does not imply complete desktop native-resource isolation.',
     'diagnostics.sandbox.setup':
@@ -4603,7 +4598,6 @@ export const messages = {
     'diagnostics.waiting': '等待检查',
     'diagnostics.legacy': '兼容模式',
     'diagnostics.runtime': 'Coder 运行时',
-    'diagnostics.memory': '记忆能力',
     'diagnostics.sandbox': '命令沙箱',
     'diagnostics.trace': '仓库追踪',
     'diagnostics.repo': '仓库状态检查',
@@ -4621,9 +4615,6 @@ export const messages = {
     'diagnostics.runtime.failed':
       '运行时不可用，Coder 已阻止执行；Partner 保留独立执行路径。具体原因见技术详情。',
     'diagnostics.runtime.closed': '运行时已关闭，暂不接受新的 Coder 任务。',
-    'diagnostics.memory.available':
-      'SDK 记忆契约已验证。运行时管理召回与受治理的持久化；桌面记忆管理仍为部分支持。',
-    'diagnostics.memory.waiting': '记忆契约检查尚未完成，现有记忆治理仍可使用。',
     'diagnostics.sandbox.ready': '命令级隔离已通过可用性检查；这不代表整个桌面原生资源已完全隔离。',
     'diagnostics.sandbox.setup':
       '需要显式设置。请在运行时设置中查看并确认操作；查看诊断不会启动设置。',

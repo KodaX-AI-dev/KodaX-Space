@@ -68,7 +68,7 @@ test('Chinese diagnostics explains current capability limits and preserves techn
     await page.getByRole('button', { name: '简体中文', exact: true }).click();
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: '运行时诊断', exact: true }).click();
-    await expect(page.getByText('记忆能力', { exact: true })).toBeVisible();
+    await expect(page.getByText('命令沙箱', { exact: true })).toBeVisible();
     const panel = page.getByRole('region', { name: '运行时诊断', exact: true });
     await expect(panel).toContainText('部分支持');
     await expect(panel).not.toContainText('Space v0.1.42');
@@ -134,7 +134,7 @@ async function inspectEnglishDiagnostics(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'English', exact: true }).click();
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Runtime diagnostics', exact: true }).click();
-  await expect(page.getByText('Memory capabilities', { exact: true })).toBeVisible();
+  await expect(page.getByText('Command sandbox', { exact: true })).toBeVisible();
   await captureDiagnostics(page, 'en-light');
 }
 
