@@ -400,25 +400,40 @@ async function verifyHashPinnedNativeFile(root, entry, label) {
     typeof entry.sha256 !== 'string' ||
     !/^[a-f0-9]{64}$/.test(entry.sha256)
   ) {
-    fail(`KodaX native manifest has an invalid ${label} entry`);
+    throw new Error(`KodaX native manifest has an invalid ${label} entry`);
   }
   const filePath = path.join(root, entry.file);
   let content;
   try {
     content = await fs.readFile(filePath);
   } catch (error) {
-    fail(
+    throw new Error(
       `KodaX native artifact missing outside asar: ${filePath} ` +
         `(${error instanceof Error ? error.message : String(error)})`,
     );
   }
   const digest = createHash('sha256').update(content).digest('hex');
   if (digest !== entry.sha256) {
-    fail(`KodaX native artifact hash mismatch: ${filePath}`);
+    throw new Error(`KodaX native artifact hash mismatch: ${filePath}`);
   }
 }
 
-async function verifyPackagedKodaxNativeArtifacts(unpackedDir) {
+export async function verifyPackagedAsrtRunner(asrtDirectory, manifest) {
+  const runner = manifest.asrtRunner;
+  if (runner?.file !== 'srt-win.exe') throw new Error('KodaX Windows ASRT runner is missing');
+  const { version } = JSON.parse(
+    await fs.readFile(path.join(asrtDirectory, 'package.json'), 'utf8'),
+  );
+  if (typeof version !== 'string' || version !== runner.version)
+    throw new Error('KodaX Windows ASRT runner version mismatch');
+  await verifyHashPinnedNativeFile(
+    path.join(asrtDirectory, 'vendor', 'srt-win', manifest.arch),
+    runner,
+    'Windows ASRT',
+  );
+}
+
+async function verifyPackagedKodaxNativeArtifacts(unpackedDir, physicalAsrt) {
   for (const [directory, platform, arch, textTransactionFile] of KODAX_NATIVE_TARGETS) {
     const nativeRoot = path.join(
       unpackedDir,
@@ -450,8 +465,7 @@ async function verifyPackagedKodaxNativeArtifacts(unpackedDir) {
         fail('KodaX Windows native sandbox entry is missing');
       }
       await verifyHashPinnedNativeFile(nativeRoot, manifest.shellSandbox, `${directory} sandbox`);
-      if (manifest.asrtRunner?.file !== 'srt-win.exe') fail('KodaX Windows ASRT runner is missing');
-      await verifyHashPinnedNativeFile(nativeRoot, manifest.asrtRunner, `${directory} ASRT`);
+      await verifyPackagedAsrtRunner(physicalAsrt, manifest);
     }
     if (!Array.isArray(manifest.legal) || manifest.legal.length === 0) {
       fail(`KodaX native legal entries are missing: ${directory}`);
@@ -1006,7 +1020,8 @@ async function checkAsarContents(asarPath) {
   const unpackedFiles = (await pathExists(unpackedDir))
     ? (await listFilesRecursive(unpackedDir)).map((f) => f.replace(/\\/g, '/'))
     : [];
-  await verifyPackagedKodaxNativeArtifacts(unpackedDir);
+  const physicalAsrt = path.join(resourceNodeModulesDir, '@anthropic-ai/sandbox-runtime');
+  await verifyPackagedKodaxNativeArtifacts(unpackedDir, physicalAsrt);
   // Builtin Skill scripts run under a real `node`, which cannot read app.asar.
   for (const sourceFile of await listFilesRecursive(kodaxBuiltinSourceDir)) {
     const relative = path.relative(kodaxBuiltinSourceDir, sourceFile).replace(/\\/g, '/');
@@ -1084,7 +1099,6 @@ async function checkAsarContents(asarPath) {
     rootDir,
     'node_modules/@kodax-ai/kodax/node_modules/@anthropic-ai/sandbox-runtime',
   );
-  const physicalAsrt = path.join(resourceNodeModulesDir, '@anthropic-ai/sandbox-runtime');
   if (
     !readFileSync(path.join(physicalAsrt, asrtProbeRelative)).equals(
       readFileSync(path.join(sdkAsrt, asrtProbeRelative)),
