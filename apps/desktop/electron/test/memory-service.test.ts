@@ -1,3 +1,8 @@
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { noteStoresFor, resolveNotePlace } from '@kodax-ai/kodax/coding';
+import { RuntimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { MemoryNotesService, type MemoryNotesHost } from '../memory/memory-service.js';
@@ -66,4 +71,64 @@ test('approve and forget are Host commands guarded by the reviewed revision', as
 test('Partner sessions and unknown sessions do not reach Coder memory', async () => {
   await assert.rejects(harness('partner').service.list({ sessionId: 's1' }), /Coder surface/);
   await assert.rejects(harness().service.list({ sessionId: 'gone' }), /session not found/);
+});
+
+test('the installed Host serves the Coder project note through approval and forgetting', async () => {
+  const homeDir = await mkdtemp(path.join(os.tmpdir(), 'space-memory-host-'));
+  const configHome = path.join(homeDir, '.kodax');
+  const projectRoot = path.join(homeDir, 'project');
+  const adapter = new RuntimeHostAdapter({ runtimeHomeDir: homeDir, profileRoot: configHome });
+  try {
+    await mkdir(projectRoot);
+    const notes = noteStoresFor(
+      resolveNotePlace({ provider: '', context: { configHome } }, projectRoot),
+    );
+    await notes.project.write({
+      id: 'build-cmd',
+      type: 'project',
+      status: 'candidate',
+      source: 'inferred',
+      description: 'Build before e2e',
+      body: 'Run npm run build:smoke.',
+    });
+    await adapter.initialize();
+    const sessionId = await adapter.createSession({
+      projectRoot,
+      surface: 'code',
+      ephemeral: false,
+    });
+    const service = new MemoryNotesService({
+      hostClient: () => adapter.hostClient(),
+      resolveSession: async (id) => {
+        const host = await adapter.hostClient();
+        const { session } = await host.call('session.get', { sessionId: id });
+        assert.equal(session.surface, 'space-desktop');
+        assert.ok(session.workspaceRoot);
+        return { sessionId: session.id, projectRoot: session.workspaceRoot, surface: 'code' };
+      },
+    });
+    const request = { sessionId, scope: 'project', id: 'build-cmd' } as const;
+    const { notes: candidates } = await service.list({ sessionId });
+    assert.deepEqual(
+      candidates.map(({ id, status }) => [id, status]),
+      [['build-cmd', 'candidate']],
+    );
+    const { note: candidate } = await service.get(request);
+    assert.equal(candidate.body.trim(), 'Run npm run build:smoke.');
+    const { note: approved } = await service.approve({
+      ...request,
+      ifRevision: candidate.revision,
+    });
+    assert.equal(approved.status, 'active');
+    assert.equal(approved.source, 'user');
+    await service.forget({ ...request, ifRevision: approved.revision });
+    assert.deepEqual(await service.list({ sessionId }), { notes: [] });
+  } finally {
+    try {
+      if (adapter.hasReadyRuntime()) assert.equal(await adapter.stopDaemonForCompleteExit(), true);
+    } finally {
+      await adapter.close();
+      await rm(homeDir, { recursive: true, force: true, maxRetries: 5 });
+    }
+  }
 });

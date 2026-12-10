@@ -3,12 +3,9 @@ import test from 'node:test';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import {
-  createKodaXRuntime,
-  getKodaXRuntimeOwnerState,
-  waitForRuntimeDaemonShutdown,
-} from '@kodax-ai/kodax/runtime';
-import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
+import { randomUUID } from 'node:crypto';
+import { createKodaXHost } from '@kodax-ai/kodax/runtime';
+import type { KodaXHostClient } from '@kodax-ai/kodax/client';
 import { projectLiveView } from '../kodax/runtime/host-live.js';
 import type { HostView } from '../kodax/runtime/host-transcript.js';
 import {
@@ -20,62 +17,44 @@ import { buildTaskDockRunView } from '../../renderer/src/shell/taskDockProjectio
 import { composerRunControls } from '../../renderer/src/shell/composerInvoke.js';
 
 /** What Space shows for a Session, read the way the adapter reads it: the v2 view and its last Run. */
-async function readLiveProjection(root: string, runtimeId: string, sessionId: string) {
-  const client = await ensureKodaXHostClient({
-    client: {
-      name: 'kodax-space',
-      version: '0.0.0-test',
-      instanceId: 'space-cleanup-recovery-test',
-      instanceSecret: 'space-cleanup-recovery-test-secret-0123456789',
+async function readLiveProjection(client: KodaXHostClient<'local'>, sessionId: string) {
+  const runtimeId = client.handshake.host.id;
+  let view: HostView | undefined;
+  const observation = await client.observeSession(sessionId, {
+    onView: (next) => {
+      view = next;
     },
-    homeDir: root,
+    onClosed: () => undefined,
   });
-  try {
-    assert.equal(client.handshake.host.id, runtimeId);
-    let view: HostView | undefined;
-    const observation = await client.observeSession(sessionId, {
-      onView: (next) => {
-        view = next;
-      },
-      onClosed: () => undefined,
-    });
-    await observation.close();
-    assert.ok(view, 'the first view arrives before the observation opens');
-    const lastRunId = view.session.lastRun?.id;
-    const runs = new Map(
-      lastRunId === undefined
-        ? []
-        : [[lastRunId, (await client.call('run.get', { runId: lastRunId })).run]],
-    );
-    const live = projectLiveView({ sessionId, view, runs, queue: [], settingsRevision: 1 });
-    return {
-      sessionId,
-      projectionRevision: 1,
-      cursor: { runtimeId, seq: 1, sessionId },
-      transcriptRevision: 'test',
-      ...live,
-    };
-  } finally {
-    client.close();
-    await client.closed;
-  }
+  await observation.close();
+  assert.ok(view, 'the first view arrives before the observation opens');
+  const lastRunId = view.session.lastRun?.id;
+  const runs = new Map(
+    lastRunId === undefined
+      ? []
+      : [[lastRunId, (await client.call('run.get', { runId: lastRunId })).run]],
+  );
+  const live = projectLiveView({ sessionId, view, runs, queue: [], settingsRevision: 1 });
+  return {
+    sessionId,
+    projectionRevision: 1,
+    cursor: { runtimeId, seq: 1, sessionId },
+    transcriptRevision: 'test',
+    ...live,
+  };
 }
 
-async function shutdownOwner(
-  runtime: Awaited<ReturnType<typeof createKodaXRuntime>>,
-  root: string,
-): Promise<void> {
-  const state = await getKodaXRuntimeOwnerState({ homeDir: root });
-  assert.ok(state.owner);
-  assert.equal(state.owner.runtimeId, runtime.identity.runtimeId, 'never stop a replacement Host');
-  await runtime.daemon.shutdown();
-  await runtime.close();
-  const verified = await waitForRuntimeDaemonShutdown({
-    configHome: path.join(root, '.kodax'),
-    owner: state.owner,
-    timeoutMs: 15000,
+async function readFixture(client: KodaXHostClient<'local'>, sessionId: string, file: string) {
+  const { run } = await client.call('run.startTool', {
+    requestId: randomUUID(),
+    sessionId,
+    text: 'Read fixture',
+    tool: 'read',
+    input: { path: file },
   });
-  assert.equal(verified.status, 'succeeded');
+  const { run: settled } = await client.call('run.wait', { runId: run.id });
+  assert.equal(settled.outcome?.status, 'completed', JSON.stringify(settled));
+  return run.id;
 }
 
 test(
@@ -83,36 +62,30 @@ test(
   { timeout: 30_000 },
   async () => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'space-cleanup-recovery-'));
-    const oldHome = process.env.KODAX_HOME;
-    process.env.KODAX_HOME = path.join(root, '.kodax');
-    const options = {
-      mode: 'daemon' as const,
-      homeDir: root,
-
-      defaultProvider: 'unconfigured-provider',
+    const options = { home: path.join(root, '.kodax'), defaultProvider: 'anthropic' };
+    const clientOptions = {
+      client: { name: 'space-cleanup-recovery', version: 'test', instanceId: 'fixture' },
     };
-    let runtime: Awaited<ReturnType<typeof createKodaXRuntime>> | undefined;
+    let host = await createKodaXHost(options);
     try {
-      runtime = await createKodaXRuntime(options);
-      const session = await runtime.sessions.create({ projectPath: root });
-      await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+      let client = await host.connect(clientOptions);
+      const { session } = await client.call('session.create', {
+        requestId: randomUUID(),
+        projectRoot: root,
+      });
+      await client.call('session.settings.update', {
+        requestId: randomUUID(),
+        sessionId: session.id,
+        patch: { permissionMode: 'full-access' },
+      });
       const file = path.join(root, 'fixture.txt');
       await writeFile(file, 'safe recovery fixture');
-      const run = await runtime.runs.start({
-        sessionId: session.id,
-        prompt: 'read fixture',
-        options: {
-          lsp: false,
-          toolInvocation: { name: 'read', input: { path: file } },
-        },
-      });
-      assert.equal((await run.result).phase, 'completed');
-      await shutdownOwner(runtime, root);
-      runtime = undefined;
+      const runId = await readFixture(client, session.id, file);
+      await host.close();
       const statusFile = path.join(
         root,
         '.kodax/runtime/profiles/default/runs',
-        run.runId,
+        runId,
         'status.json',
       );
       const persisted = JSON.parse(await readFile(statusFile, 'utf8')) as {
@@ -131,15 +104,16 @@ test(
       };
       persisted._runtime.shellCleanups = [
         {
-          runtimeRunId: run.runId,
+          runtimeRunId: runId,
           pid: 12345,
           registrationId: '11111111-1111-4111-8111-111111111111',
         },
       ];
       await writeFile(statusFile, JSON.stringify(persisted));
       for (let restart = 0; restart < 2; restart++) {
-        runtime = await createKodaXRuntime(options);
-        const projection = await readLiveProjection(root, runtime.identity.runtimeId, session.id);
+        host = await createKodaXHost(options);
+        client = await host.connect(clientOptions);
+        const projection = await readLiveProjection(client, session.id);
         assert.equal(projection.activeRun, undefined);
         assert.equal(projection.lastTerminalRun?.phase, 'interrupted');
         const activity = selectActivitySnapshot(projection, false);
@@ -165,23 +139,12 @@ test(
           todos: [{ id: 'old', content: 'Old unfinished plan', status: 'in_progress' }],
         });
         assert.equal(dock.mode, 'idle');
-        await shutdownOwner(runtime, root);
-        runtime = undefined;
+        await host.close();
       }
-      runtime = await createKodaXRuntime(options);
-      const next = await runtime.runs.start({
-        sessionId: session.id,
-        prompt: 'continue',
-        options: {
-          lsp: false,
-          toolInvocation: { name: 'read', input: { path: file } },
-        },
-      });
-      assert.equal((await next.result).phase, 'completed');
+      host = await createKodaXHost(options);
+      await readFixture(await host.connect(clientOptions), session.id, file);
     } finally {
-      if (runtime) await shutdownOwner(runtime, root);
-      if (oldHome === undefined) delete process.env.KODAX_HOME;
-      else process.env.KODAX_HOME = oldHome;
+      await host.close();
       await rm(root, { recursive: true, force: true, maxRetries: 3 });
     }
   },

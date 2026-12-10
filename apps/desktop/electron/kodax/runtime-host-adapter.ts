@@ -977,7 +977,6 @@ async function createPublishedHostClient(
   options: SpaceHostClientConnectOptions,
 ): Promise<KodaXHostClient<'local'>> {
   const sdk = await import('@kodax-ai/kodax/client');
-  assertSpaceRuntimeSdkRequiredCapabilities(sdk);
   if (!options.autoStart) {
     const owner = await publishedRuntimeOwnerControl.getState({
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
@@ -1030,63 +1029,6 @@ async function createPublishedHostClient(
     throw error;
   } finally {
     if (onAbort) signal.removeEventListener('abort', onAbort);
-  }
-}
-
-export function assertSpaceRuntimeSdkRequiredCapabilities(sdk: {
-  readonly KODAX_RUNTIME_SDK_CAPABILITIES?: {
-    readonly actorSettlementConvergence?: number;
-    readonly conversationHistory?: number;
-    readonly crashOutcomeModel?: number;
-    readonly daemonOrphanExit?: number;
-    readonly daemonShutdownVerification?: number;
-    readonly effectiveConfig?: number;
-    readonly liveOutputSegments?: number;
-    readonly managedRunDurability?: number;
-    readonly productClient?: number;
-    readonly productInputRecovery?: number;
-    readonly productExecutionModeConstraint?: number;
-    readonly productHistoryLocation?: number;
-    readonly productHistoryTurnResolution?: number;
-    readonly sessionDrafts?: number;
-    readonly runtimeEventCoalescing?: number;
-    readonly runtimeAutoModeGuardrail?: number;
-    readonly sandboxRuntime?: number;
-
-    readonly sharedSessionSettings?: number;
-  };
-}): void {
-  const capabilities = sdk.KODAX_RUNTIME_SDK_CAPABILITIES;
-  const missing = [
-    ...(capabilities?.actorSettlementConvergence === 3 ? [] : ['actorSettlementConvergence v3']),
-    ...(capabilities?.conversationHistory === 2 ? [] : ['conversationHistory v2']),
-    ...(capabilities?.crashOutcomeModel === 2 ? [] : ['crashOutcomeModel v2']),
-    ...(capabilities?.daemonOrphanExit === 1 ? [] : ['daemonOrphanExit v1']),
-    ...(capabilities?.daemonShutdownVerification === 1 ? [] : ['daemonShutdownVerification v1']),
-    ...(capabilities?.effectiveConfig === 1 ? [] : ['effectiveConfig v1']),
-    ...(capabilities?.liveOutputSegments === 1 ? [] : ['liveOutputSegments v1']),
-    ...(capabilities?.managedRunDurability === 1 ? [] : ['managedRunDurability v1']),
-    ...(capabilities?.productClient === 1 ? [] : ['productClient v1']),
-    ...(capabilities?.productInputRecovery === 1 ? [] : ['productInputRecovery v1']),
-    ...(capabilities?.productExecutionModeConstraint === 1
-      ? []
-      : ['productExecutionModeConstraint v1']),
-    ...((capabilities?.productHistoryLocation ?? 0) >= 2 ? [] : ['productHistoryLocation v2']),
-    ...((capabilities?.productHistoryTurnResolution ?? 0) >= 2
-      ? []
-      : ['productHistoryTurnResolution v2']),
-    ...(capabilities?.sessionDrafts === 1 ? [] : ['sessionDrafts v1']),
-    ...(capabilities?.runtimeEventCoalescing === 1 ? [] : ['runtimeEventCoalescing v1']),
-    ...((capabilities?.runtimeAutoModeGuardrail ?? 0) >= 6 ? [] : ['runtimeAutoModeGuardrail v6']),
-    ...((capabilities?.sandboxRuntime ?? 0) >= 11 ? [] : ['sandboxRuntime v11']),
-
-    ...((capabilities?.sharedSessionSettings ?? 0) >= 2 ? [] : ['sharedSessionSettings v2']),
-  ];
-  if (missing.length > 0) {
-    throw new Error(
-      `The installed KodaX SDK does not support ${missing.join(' and ')}. ` +
-        'Install a compatible Registry package before starting Coder.',
-    );
   }
 }
 

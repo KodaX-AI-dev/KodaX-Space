@@ -102,7 +102,7 @@ test('the actual SDK system prompt contains the selected expert and the original
   t.after(registerModelProvider('space-expert-test', () => new RecordingProvider()));
   const sdk = await import('@kodax-ai/kodax/coding');
   t.after(async () => {
-    await sdk.awaitLatestCodingMemoryReviewDrain(2_000);
+    await sdk.awaitNoteWork(2_000);
     await fs.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   });
   await sdk.runManagedTask(
