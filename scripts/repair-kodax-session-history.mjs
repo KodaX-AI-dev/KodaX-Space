@@ -6,7 +6,6 @@ import process from 'node:process';
 import { isDeepStrictEqual } from 'node:util';
 
 import { createSessionManager, exportSessionBundle } from '@kodax-ai/kodax/session';
-import { createKodaXRuntime } from '@kodax-ai/kodax/runtime';
 
 import {
   activeLineage,
@@ -19,6 +18,7 @@ import {
 
 function usage() {
   return [
+    'Historical repair for KodaX 0.7.82 session storage only.',
     'Usage:',
     '  node scripts/repair-kodax-session-history.mjs <session-id>',
     '  node scripts/repair-kodax-session-history.mjs <session-id> --apply [--target-id <id>]',
@@ -187,6 +187,8 @@ async function collectRuntimeEntryIds(runtime, observation, sessionId) {
 }
 
 async function validateStableRuntimeReads(sessionsDir, sessionId, rounds) {
+  // Only KodaX 0.7.82 reaches this historical validator after the version check.
+  const { createKodaXRuntime } = await import('@kodax-ai/kodax/runtime');
   const runtime = await createKodaXRuntime({
     mode: 'embedded',
     isolation: 'inline',
