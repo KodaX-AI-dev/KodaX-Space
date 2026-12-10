@@ -40,21 +40,21 @@ const HISTORY_PROBE_PROGRAM = `
   const id = process.env.SPACE_HISTORY_PROBE_SESSION;
   async function read() {
     try {
-      const p = await client.sessions.readHistory(id,{limit:150});
-      return {ok:true,revision:p.revision,sourceRevision:p.sourceRevision,itemCount:p.items.length};
-    } catch(e) { return {ok:false,code:e.code,message:e.message}; }
+      const p = await client.call('history.read', {sessionId:id, limit:150});
+      return {ok:true,revision:p.revision,itemCount:p.items.length};
+    } catch(e) { return {ok:false,code:e.kodaxCode,message:e.message}; }
   }
     const before = await read();
     const refreshes = [];
     for (let i = 0; i < 3; i++) {
       let load;
-      try { await client.sessions.load(id); load = 'loaded'; } catch(e) {load = {code:e.code,message:e.message};}
+      try { await client.call('session.get', {sessionId:id}); load = 'loaded'; } catch(e) {load = {code:e.kodaxCode,message:e.message};}
       const after = await read();
       refreshes.push({load,after});
       if (after.ok) break;
     }
-    const observation = await client.sessions.observeView(id,()=>{});
-    observation.close();
+    const observation = await client.observeSession(id,{onView() {}});
+    await observation.close();
     process.stdout.write(JSON.stringify({before,refreshes,afterObservation:await read()}));
 `;
 
@@ -852,7 +852,7 @@ export async function readPublicSpaceExit(space: SpaceInstance) {
     import { createHash } from 'node:crypto';
     import path from 'node:path';
     const root = process.argv[1];
-    const identity = JSON.parse(await readFile(path.join(root, 'space/runtime-client-identity.json'), 'utf8')).exitRecovery;
+    const identity = JSON.parse(await readFile(path.join(root, 'space/host-client-identity.json'), 'utf8')).exitRecovery;
     if (!identity) throw new Error('Space did not preserve its accepted exit identity.');
     const { createFileProviderCredentialStore } = await import('@kodax-ai/kodax/llm');
     const credentials = createFileProviderCredentialStore(path.join(root, 'auth.json'));

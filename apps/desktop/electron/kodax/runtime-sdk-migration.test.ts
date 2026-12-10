@@ -6,21 +6,13 @@ import { createServer } from 'node:http';
 import path from 'node:path';
 import os from 'node:os';
 import type { KodaXHostClient } from '@kodax-ai/kodax/client';
-import {
-  RuntimeHostAdapter,
-  assertSpaceRuntimeSdkRequiredCapabilities,
-} from './runtime-host-adapter.js';
+import { RuntimeHostAdapter } from './runtime-host-adapter.js';
 import type { HostView } from './runtime/host-transcript.js';
 import { readHostImage } from './runtime/host-image.js';
 import { RuntimeClientIdentityStore } from './runtime/runtime-client-identity.js';
 import { settleRuntimeClientExit } from './runtime/runtime-client-exit.js';
 import { RuntimeInputAuthorizationStore } from './runtime/runtime-input-authorization-store.js';
 import { getKodaxDir } from './data-paths.js';
-
-test('Space accepts the installed unified SDK capability contract', async () => {
-  const sdk = await import('@kodax-ai/kodax/client');
-  assert.doesNotThrow(() => assertSpaceRuntimeSdkRequiredCapabilities(sdk));
-});
 
 for (const revokeQueuedLease of [false, true])
   test(

@@ -1,56 +1,108 @@
 import assert from 'node:assert/strict';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { createKodaXRuntime, createProviderCredentialAuthorizer, getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
-import { createCustomProvider } from '@kodax-ai/kodax/llm';
+import { ensureKodaXHostClient } from '@kodax-ai/kodax/client';
+import { getKodaXRuntimeOwnerState, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
 
 const owned = new WeakMap();
-export async function createOwnedTestRuntime({ sharedDaemonHost: _retired, ...options }) {
-  void _retired;
-  assert.ok(path.isAbsolute(options.homeDir), 'owned fixtures require an explicit isolated home');
-  const runtime = await createKodaXRuntime({ ...options, mode: 'daemon' });
-  owned.set(runtime, { homeDir: options.homeDir });
-  return runtime;
-}
-export function bindOwnedTestProvider(runtime, connection) {
-  const record = owned.get(runtime); assert.ok(record);
-  record.authority = createProviderCredentialAuthorizer({ sources: [{ kind: 'environment', provider: connection.name,
-    profile: runtime.identity.profile, apiKeyEnv: connection.apiKeyEnv, connectionFingerprint: createCustomProvider(connection).getCredentialConnectionFingerprint() }] });
-}
-export async function startOwnedTestRun(runtime, input) {
-  const record = owned.get(runtime); assert.ok(record);
-  const authorization = await record.authority?.authorizeExecution({ kind: 'input', input: {
-    sessionId: input.sessionId, inputId: randomUUID(), text: input.prompt ?? 'Fixture operation' } }, { identity: runtime.identity, credentials: runtime.credentials });
-  return runtime.runs.start({ ...input, ...(authorization?.credential ? { credential: authorization.credential } : {}) });
-}
-export async function stopOwnedTestRuntime(runtime) {
-  if (!runtime) return;
-  const record = owned.get(runtime); assert.ok(record, 'never stop an unowned shared Host');
-  const state = await getKodaXRuntimeOwnerState({ homeDir: record.homeDir });
-  assert.equal(state.owner?.runtimeId, runtime.identity.runtimeId, 'never stop a replacement Host');
-  await record.authority?.close();
-  await runtime.daemon.shutdown();
-  await runtime.close();
-  const verified = await waitForRuntimeDaemonShutdown({ configHome: path.join(record.homeDir, '.kodax'), owner: state.owner, timeoutMs: 15000 });
-  assert.equal(verified.status, 'succeeded');
-  owned.delete(runtime);
+export async function createOwnedHost({ homeDir, userInputTimeoutMs }) {
+  assert.ok(path.isAbsolute(homeDir), 'owned fixtures require an explicit isolated home');
+  assert.equal(
+    getKodaXRuntimeOwnerState({ homeDir }).ownerStatus,
+    'unowned',
+    'fixture home already has a Host',
+  );
+  const client = await ensureKodaXHostClient({
+    homeDir,
+    userInputTimeoutMs,
+    exitWhenIdle: true,
+    client: { name: 'space-release', version: 'fixture' },
+  });
+  const { owner } = getKodaXRuntimeOwnerState({ homeDir });
+  assert.equal(owner?.runtimeId, client.handshake.host.id);
+  owned.set(client, { homeDir, owner });
+  return client;
 }
 
-/** Only synthetic historical-state fixtures have no executable work to settle. */
-export async function killOwnedSyntheticHostFixture(runtime) {
-  const record = owned.get(runtime); assert.ok(record);
-  assert.ok(path.basename(record.homeDir).startsWith('space-admission-'));
-  const state = await getKodaXRuntimeOwnerState({ homeDir: record.homeDir });
-  assert.equal(state.owner?.runtimeId, runtime.identity.runtimeId);
-  assert.notEqual(state.owner.pid, process.pid);
-  await runtime.close();
-  process.kill(state.owner.pid, 'SIGKILL');
-  const deadline = Date.now() + 5000;
-  while (true) {
-    try { process.kill(state.owner.pid, 0); }
-    catch (error) { if (error.code === 'ESRCH') break; throw error; }
-    assert.ok(Date.now() < deadline, 'synthetic fixture owner did not exit');
-    await new Promise(resolve => setTimeout(resolve, 20));
+export function command(client, method, params = {}) {
+  return client.call(method, { requestId: randomUUID(), ...params });
+}
+
+export async function createSession(client, projectRoot, patch) {
+  const { session } = await command(client, 'session.create', {
+    projectRoot,
+    title: 'Release fixture',
+  });
+  await command(client, 'session.settings.update', {
+    sessionId: session.id,
+    patch: { provider: 'anthropic', ...patch },
+  });
+  return session;
+}
+
+export async function startTool(client, sessionId, tool, input, leases) {
+  const { run } = await command(client, 'run.startTool', {
+    sessionId,
+    tool,
+    input,
+    text: 'Offline fixture operation',
+    leases,
+  });
+  return run;
+}
+
+export async function waitForRun(client, runId) {
+  const { run } = await client.call('run.wait', { runId, timeoutMs: 30000 });
+  return run;
+}
+
+export async function fixtureCredential(client, provider) {
+  client.answerLeaseRequests(async () => 'offline-fixture');
+  const { lease } = await command(client, 'lease.register', {
+    kind: 'credential',
+    providers: [provider],
+  });
+  return { credential: lease.id };
+}
+
+export async function stopOwnedHost(client, { syntheticCrash = false } = {}) {
+  if (!client) return;
+  const record = owned.get(client);
+  assert.ok(record, 'never stop an unowned Host');
+  const { homeDir, owner } = record;
+  const state = getKodaXRuntimeOwnerState({ homeDir });
+  assert.equal(state.owner?.runtimeId, owner.runtimeId, 'never stop a replacement Host');
+  assert.equal(state.owner.pid, owner.pid);
+  if (syntheticCrash) {
+    assert.ok(path.basename(homeDir).startsWith('space-admission-'));
+    assert.notEqual(owner.pid, process.pid);
+    client.close();
+    process.kill(owner.pid, 'SIGKILL');
+    await client.closed;
+    const deadline = Date.now() + 10000;
+    while (true) {
+      try {
+        process.kill(owner.pid, 0);
+      } catch (error) {
+        if (error.code === 'ESRCH') break;
+        throw error;
+      }
+      assert.ok(Date.now() < deadline, 'synthetic Host did not exit');
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+  } else {
+    try {
+      await command(client, 'host.stop');
+    } finally {
+      client.close();
+      await client.closed;
+    }
+    const verified = await waitForRuntimeDaemonShutdown({
+      configHome: path.join(homeDir, '.kodax'),
+      owner,
+      timeoutMs: 15000,
+    });
+    assert.equal(verified.status, 'succeeded', JSON.stringify(verified));
   }
-  owned.delete(runtime);
+  owned.delete(client);
 }

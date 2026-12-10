@@ -408,88 +408,84 @@ for (const registeredInHost of [false, true]) {
     await new Promise<void>((resolve) => wire.listen(0, '127.0.0.1', resolve));
     const address = wire.address();
     assert.ok(address && typeof address === 'object');
-    const { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } =
-      await import('@kodax-ai/kodax/runtime');
-    const runtime = await ensureKodaXRuntime({ homeDir: temporaryRoot, defaultProvider: 'openai' });
-    const owner = (await runtime.daemon.inspect()).owner;
+    const { ensureKodaXHostClient } = await import('@kodax-ai/kodax/client');
+    const { settleRuntimeClientExit } = await import('../kodax/runtime/runtime-client-exit.js');
+    const configHome = path.join(temporaryRoot, '.kodax');
+    const clientInfo = {
+      name: 'space-builtins',
+      version: 'test',
+      instanceId: 'space-builtins',
+      instanceSecret: 'space-builtins-test-secret-0123456789',
+    };
+    const host = await ensureKodaXHostClient({ homeDir: temporaryRoot, client: clientInfo });
     try {
       if (registeredInHost) {
         fs.writeFileSync(
           path.join(temporaryRoot, 'space-builtins.mjs'),
           'export default api => api.registerSkillPath("./builtin-skills");',
         );
-        const { ensureKodaXHostClient } = await import('@kodax-ai/kodax/client');
-        const host = await ensureKodaXHostClient({
-          homeDir: temporaryRoot,
-          client: { name: 'space-builtins-register', version: '0.0.0-test' },
-        });
-        try {
-          await ensureSpaceBuiltinSkillsOnHost(host, path.join(temporaryRoot, '.kodax'));
-        } finally {
-          host.close();
-          await host.closed;
-        }
+        await ensureSpaceBuiltinSkillsOnHost(host, configHome);
       }
-      await runtime.catalog.upsertCustomProvider({
-        name: 'space-skill-fixture',
-        protocol: 'openai',
-        model: 'fixture',
-        apiKeyEnv: keyName,
-        baseUrl: `http://127.0.0.1:${address.port}/v1`,
-      });
-      const session = await runtime.sessions.create({
-        projectPath: temporaryRoot,
-        gitRoot: temporaryRoot,
-      });
-      const run = await runtime.runs.start({
-        sessionId: session.id,
-        prompt: 'Use the fixture Skill.',
-        options: {
-          provider: 'space-skill-fixture',
-          modelOverride: 'fixture',
-          agentMode: 'ama',
-          lsp: false,
-          context: {
-            gitRoot: temporaryRoot,
-            executionCwd: temporaryRoot,
-            repoIntelligenceMode: 'off',
-            skillInvocation: {
-              name: 'space-test-skill',
-              path: path.join(builtinRoot, 'space-test-skill', 'SKILL.md'),
-              expandedContent: 'Fixture Skill body.',
-              runtimePolicy: { enforceAtRuntime: true },
-            },
-          },
+      const provider = 'space-skill-fixture';
+      await host.call('provider.custom.upsert', {
+        requestId: 'provider',
+        provider: {
+          name: provider,
+          protocol: 'openai',
+          model: 'fixture',
+          apiKeyEnv: keyName,
+          baseUrl: `http://127.0.0.1:${address.port}/v1`,
         },
       });
-      const result = await run.result;
+      const { session } = await host.call('session.create', {
+        requestId: 'session',
+        projectRoot: temporaryRoot,
+        policy: { defaultSkill: { name: 'space-test-skill' } },
+      });
+      await host.call('session.settings.update', {
+        requestId: 'settings',
+        sessionId: session.id,
+        patch: { provider },
+      });
+      host.answerLeaseRequests(async () => 'offline-fixture');
+      const { lease } = await host.call('lease.register', {
+        requestId: 'fixture-key',
+        kind: 'credential',
+        providers: [provider],
+      });
+      const submitted = host.call('input.submit', {
+        requestId: 'fixture-input',
+        sessionId: session.id,
+        text: 'Use the fixture Skill.',
+        leases: { credential: lease.id },
+      });
       if (registeredInHost) {
-        assert.equal(result.phase, 'completed', JSON.stringify(result));
+        const { input } = await submitted;
+        assert.ok(input.runId);
+        const { run } = await host.call('run.wait', { runId: input.runId });
+        assert.equal(run.outcome?.status, 'completed', JSON.stringify(run));
         assert.ok(requests > 0);
       } else {
-        assert.equal(result.phase, 'failed');
+        await assert.rejects(submitted, {
+          kodaxCode: 'not_found',
+          reason: 'default_skill_unavailable',
+        });
         assert.equal(requests, 0);
-        assert.equal(result.failureDetail?.failureKind, 'local_execution');
-        assert.equal(result.failureDetail?.stage, 'skill_load');
-        assert.equal(result.failureDetail?.providerErrorCode, 'skill_not_found');
-        assert.equal(result.failureDetail?.skillName, 'space-test-skill');
-        assert.doesNotMatch(result.failureDetail?.safeMessage ?? '', /Provider|[A-Z]:\\/);
       }
     } finally {
       try {
-        await runtime.daemon.shutdown();
+        const settled = await settleRuntimeClientExit({
+          configHome,
+          homeDir: temporaryRoot,
+          client: host,
+          clientInfo,
+          shutdownHost: true,
+        });
+        assert.equal(settled.receipt?.host.state, 'succeeded', JSON.stringify(settled));
       } finally {
-        await runtime.close();
+        host.close();
+        await host.closed;
       }
-      assert.equal(
-        (
-          await waitForRuntimeDaemonShutdown({
-            configHome: path.join(temporaryRoot, '.kodax'),
-            owner,
-          })
-        ).status,
-        'succeeded',
-      );
     }
   });
 }

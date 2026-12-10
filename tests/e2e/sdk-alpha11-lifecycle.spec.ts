@@ -346,21 +346,21 @@ test('Script respects Plan denial and Stop retains partial effects without repla
       `
       const sessionId=process.env.SPACE_HISTORY_SESSION;
       async function read() {
-        try {const history=await client.sessions.readHistory(sessionId);return {ok:true,items:history.items.map(item=>({id:item.id,text:item.text,tool:item.tool?.name}))};}
-        catch(error){if(error.code !== 'resync_required')throw error;return {ok:false,code:error.code,message:error.message};}
+        try {const history=await client.call('history.read', { sessionId });return {ok:true,items:history.items.map(item=>({id:item.id,text:item.text,tool:item.tool?.name}))};}
+        catch(error){if(error.kodaxCode !== 'resync_required')throw error;return {ok:false,code:error.kodaxCode,message:error.message};}
       }
         const before=await read();
-        const observation=await client.sessions.observeView(sessionId,()=>{});observation.close();
+        const observation=await client.observeSession(sessionId,{onView() {}});await observation.close();
         const after=[];for(let i=0;i<3;i++){after.push(await read());await new Promise(resolve=>setTimeout(resolve,100));}
-        await client.sessions.load(sessionId);const refreshed=await read();
-        const next=await client.sessions.observeView(sessionId,()=>{});next.close();const afterObservation=await read();
-        process.stdout.write(JSON.stringify({host:client.identity,before,after,refreshed,afterObservation}));
+        await client.call('session.get', { sessionId });const refreshed=await read();
+        const next=await client.observeSession(sessionId,{onView() {}});await next.close();const afterObservation=await read();
+        process.stdout.write(JSON.stringify({host:client.handshake.host,before,after,refreshed,afterObservation}));
     `,
       { SPACE_HISTORY_SESSION: sessionId },
       30_000,
     );
     const direct = JSON.parse(probe.stdout) as {
-      host: { runtimeId: string; version: string };
+      host: { id: string; version: string };
       before: { ok: boolean };
       after: { ok: boolean; code?: string }[];
       refreshed: { ok: boolean };
@@ -374,7 +374,7 @@ test('Script respects Plan denial and Stop retains partial effects without repla
       body: JSON.stringify(direct),
       contentType: 'application/json',
     });
-    expect(direct.host.runtimeId).toBe(restarted.runtimeId);
+    expect(direct.host.id).toBe(restarted.runtimeId);
     expect(direct.before.ok).toBe(true);
     expect(direct.refreshed.ok).toBe(true);
     for (const result of [...direct.after, direct.afterObservation]) expect(result.ok).toBe(true);

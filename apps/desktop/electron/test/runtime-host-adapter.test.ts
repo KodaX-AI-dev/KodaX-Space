@@ -4,8 +4,9 @@ import path from 'node:path';
 import test, { afterEach, beforeEach } from 'node:test';
 
 import type {
-  ConnectKodaXRuntimeOptions,
-  KodaXDaemonRuntime,
+  KodaXRuntime,
+  RuntimeDaemonManagementService,
+  RuntimeDaemonRunService,
   RuntimeConnectionState,
   RuntimeDaemonManagementState,
   RuntimeIntegrationHealth,
@@ -32,7 +33,7 @@ import { isCoderOwnerRecoveryRestartRequired } from '../kodax/coder-owner-recove
 import {
   RuntimeHostAdapter as ProductionRuntimeHostAdapter,
   type RuntimeHostAdapterOptions,
-  assertSpaceRuntimeSdkRequiredCapabilities,
+  type SpaceHostClientConnectOptions,
   withDarwinRuntimeDaemonTmpdir,
 } from '../kodax/runtime-host-adapter.js';
 import { kodaxHost } from '../kodax/host.js';
@@ -54,8 +55,21 @@ import {
 } from '../kodax/runtime/runtime-projection-controller.js';
 import { encodeRuntimeActorTaskId } from '../kodax/runtime/runtime-agent-projection.js';
 
+// The in-memory doubles back the v2 client fixture using the SDK's service types.
+type FixtureRuntime = Omit<KodaXRuntime, 'runs'> & {
+  readonly runs: RuntimeDaemonRunService;
+  readonly daemon: RuntimeDaemonManagementService;
+};
+type FixtureConnectOptions = {
+  readonly autoStart: boolean;
+  readonly clientInfo: SpaceHostClientConnectOptions['client'];
+  readonly daemonLifecycle?: 'interactive';
+  readonly daemonStartupSignal?: AbortSignal;
+  readonly homeDir?: string;
+  readonly onStartupProgress?: SpaceHostClientConnectOptions['onStartupProgress'];
+};
 type V1BridgeParams = Readonly<Record<string, unknown>>;
-type V1Sessions = KodaXDaemonRuntime['sessions'];
+type V1Sessions = FixtureRuntime['sessions'];
 type HostView = HostSessionView<'local'>;
 
 function definedFields<T extends Record<string, unknown>>(value: T): T {
@@ -156,9 +170,9 @@ async function observeV1View(
 type HostAnswer = (params: V1BridgeParams) => unknown;
 
 /** v2 answers one test gives its fake Runtime; the v1 bridge answers every other method. */
-const hostAnswers = new WeakMap<KodaXDaemonRuntime, Readonly<Record<string, HostAnswer>>>();
+const hostAnswers = new WeakMap<FixtureRuntime, Readonly<Record<string, HostAnswer>>>();
 
-function answerHost(runtime: KodaXDaemonRuntime, answers: Readonly<Record<string, HostAnswer>>) {
+function answerHost(runtime: FixtureRuntime, answers: Readonly<Record<string, HostAnswer>>) {
   hostAnswers.set(runtime, { ...hostAnswers.get(runtime), ...answers });
 }
 
@@ -183,7 +197,7 @@ function emptyClientView(sessionId: string): ClientSessionView {
  * host-rpc does, so a test that only fakes v1 still drives the v2 Session calls.
  */
 function v1SessionBridge(
-  current: () => KodaXDaemonRuntime,
+  current: () => FixtureRuntime,
 ): Readonly<Record<string, (params: V1BridgeParams) => Promise<unknown>>> {
   const sessions = () => current().sessions;
   const sessionId = (params: V1BridgeParams) => params.sessionId as string;
@@ -327,7 +341,7 @@ function v1SessionBridge(
         inputId: requestId as string,
         ...(localAttachments ? { inputArtifacts: localAttachments } : {}),
         authorization: v2Authorization(leases),
-      } as Parameters<KodaXDaemonRuntime['runs']['acceptInput']>[0]);
+      } as Parameters<FixtureRuntime['runs']['acceptInput']>[0]);
       return {
         input: {
           id: accepted.inputId,
@@ -364,7 +378,7 @@ function v1SessionBridge(
         prompt: text as string,
         options: { toolInvocation: { name: tool as string, input } },
         authorization: v2Authorization(leases),
-      } as Parameters<KodaXDaemonRuntime['runs']['start']>[0]);
+      } as Parameters<FixtureRuntime['runs']['start']>[0]);
       return {
         run: {
           id: handle.runId,
@@ -746,7 +760,7 @@ function v1SessionBridge(
         ...(provider !== undefined ? { provider: provider as string } : {}),
         ...(model !== undefined ? { model: model as string } : {}),
         authorization: v2Authorization(leases),
-      } as Parameters<KodaXDaemonRuntime['workflows']['start']>[0]);
+      } as Parameters<FixtureRuntime['workflows']['start']>[0]);
       if (result.kind === 'declined') {
         throw Object.assign(new Error(result.reason), {
           kodaxCode: 'invalid_params',
@@ -910,7 +924,7 @@ function v1ExitToHostExit(receipt: ClientExitReceipt) {
   };
 }
 
-async function v1ToHostDocument(runtime: KodaXDaemonRuntime) {
+async function v1ToHostDocument(runtime: FixtureRuntime) {
   const toMs = (value: string | number | undefined): number | undefined => {
     if (typeof value === 'number' && Number.isFinite(value)) return value;
     if (typeof value !== 'string') return undefined;
@@ -1146,7 +1160,7 @@ function v2Run(status: RuntimeRunStatus) {
 }
 
 /** A v2 client double over {@link v1SessionBridge}, attached to whichever fake Runtime is current. */
-function v1BridgeHostClient(current: () => KodaXDaemonRuntime): KodaXHostClient<'local'> {
+function v1BridgeHostClient(current: () => FixtureRuntime): KodaXHostClient<'local'> {
   const bridge = v1SessionBridge(current);
   let activeHostObserver:
     | {
@@ -1274,11 +1288,8 @@ function v1BridgeHostClient(current: () => KodaXDaemonRuntime): KodaXHostClient<
 
 type TestRuntimeHostAdapterOptions = RuntimeHostAdapterOptions & {
   readonly runtimeFactory?: (
-    options: ConnectKodaXRuntimeOptions & {
-      readonly autoStart?: boolean;
-      readonly daemonLifecycle?: 'managed' | 'interactive';
-    },
-  ) => Promise<KodaXDaemonRuntime>;
+    options: FixtureConnectOptions,
+  ) => Promise<FixtureRuntime>;
 };
 
 /** The production adapter; a fake Runtime without its own v2 double gets the v1 bridge. */
@@ -1676,7 +1687,7 @@ for (const invalidate of [false, true])
         ...(inputId === 'settled-queue' ? { runId: 'already-started' } : {}),
       };
     };
-    const accepted: Parameters<KodaXDaemonRuntime['runs']['acceptInput']>[0][] = [];
+    const accepted: Parameters<FixtureRuntime['runs']['acceptInput']>[0][] = [];
     fake.runtime.runs.acceptInput = async (input) => {
       accepted.push(input);
       return { sessionId, inputId: input.inputId, state: 'queued' };
@@ -1827,7 +1838,7 @@ for (const failAudit of [false, true])
       assert.match(tools.id, /^partner-host-tools-/);
       assert.ok(tools.tools?.some((tool) => tool.name === 'write_partner_deliverable'));
       assert.ok(tools.tools?.some((tool) => tool.name === 'create_artifact'));
-      const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
+      const started = fake.calls.started[0] as Parameters<FixtureRuntime['runs']['start']>[0];
       assert.deepEqual(started.authorization?.hostTools, { leaseId: tools.id });
       fake.pending.get(run.runId)?.resolve({ runId: run.runId, sessionId, phase: 'completed' });
       await run.result;
@@ -1864,18 +1875,6 @@ test('Space creates Coder drafts when the SDK advertises draft admission', async
   } finally {
     await adapter.close();
   }
-});
-
-test('Space rejects an SDK without draft admission before starting a Host', async () => {
-  const sdk = await import('@kodax-ai/kodax/runtime');
-  const { sessionDrafts: _drafts, ...capabilities } = sdk.KODAX_RUNTIME_SDK_CAPABILITIES;
-  assert.throws(
-    () =>
-      assertSpaceRuntimeSdkRequiredCapabilities({
-        KODAX_RUNTIME_SDK_CAPABILITIES: capabilities,
-      }),
-    /sessionDrafts v1/,
-  );
 });
 
 test('SDK product snapshots replace live items, recover invalidation, and commit before observation retirement', async () => {
@@ -2273,6 +2272,7 @@ for (const missingMethod of [
   'host.get',
   'host.preflight',
   'session.cancel',
+  'session.create',
   'input.submit',
   'client.exit.request',
 ] as const) {
@@ -2389,125 +2389,6 @@ function installPersistedSessionLookup(
 beforeEach(() => {
   installPersistedSessionLookup();
   v2Policies.length = 0;
-});
-
-test('required SDK capabilities are checked before daemon auto-start', () => {
-  assert.doesNotThrow(() =>
-    assertSpaceRuntimeSdkRequiredCapabilities({
-      KODAX_RUNTIME_SDK_CAPABILITIES: {
-        actorSettlementConvergence: 3,
-        conversationHistory: 2,
-        crashOutcomeModel: 2,
-        daemonOrphanExit: 1,
-        daemonShutdownVerification: 1,
-        effectiveConfig: 1,
-        liveOutputSegments: 1,
-        managedRunDurability: 1,
-        productClient: 1,
-        productInputRecovery: 1,
-        productExecutionModeConstraint: 1,
-        productHistoryLocation: 2,
-        productHistoryTurnResolution: 2,
-        sessionDrafts: 1,
-        runtimeEventCoalescing: 1,
-        runtimeAutoModeGuardrail: 6,
-        sandboxRuntime: 11,
-        sharedSessionSettings: 2,
-      },
-    }),
-  );
-  assert.throws(
-    () =>
-      assertSpaceRuntimeSdkRequiredCapabilities({
-        KODAX_RUNTIME_SDK_CAPABILITIES: {
-          actorSettlementConvergence: 3,
-          conversationHistory: 2,
-          crashOutcomeModel: 2,
-          daemonOrphanExit: 1,
-          daemonShutdownVerification: 1,
-          effectiveConfig: 1,
-          liveOutputSegments: 1,
-          managedRunDurability: 1,
-          productClient: 1,
-          productInputRecovery: 1,
-          productExecutionModeConstraint: 1,
-          productHistoryLocation: 1,
-          productHistoryTurnResolution: 1,
-          sessionDrafts: 1,
-          runtimeEventCoalescing: 1,
-          runtimeAutoModeGuardrail: 6,
-          sandboxRuntime: 11,
-          sharedSessionSettings: 2,
-        },
-      }),
-    /productHistoryLocation v2 and productHistoryTurnResolution v2/,
-  );
-  assert.throws(
-    () =>
-      assertSpaceRuntimeSdkRequiredCapabilities({
-        KODAX_RUNTIME_SDK_CAPABILITIES: {
-          actorSettlementConvergence: 2,
-          conversationHistory: 2,
-          crashOutcomeModel: 2,
-          daemonOrphanExit: 1,
-          daemonShutdownVerification: 1,
-          effectiveConfig: 1,
-          liveOutputSegments: 1,
-          managedRunDurability: 1,
-          productClient: 1,
-          runtimeEventCoalescing: 1,
-          runtimeAutoModeGuardrail: 6,
-          sandboxRuntime: 11,
-          sharedSessionSettings: 2,
-        },
-      }),
-    /installed KodaX SDK.*actorSettlementConvergence v3/i,
-  );
-  assert.throws(
-    () =>
-      assertSpaceRuntimeSdkRequiredCapabilities({
-        KODAX_RUNTIME_SDK_CAPABILITIES: {
-          actorSettlementConvergence: 3,
-          conversationHistory: 1,
-          crashOutcomeModel: 2,
-          daemonOrphanExit: 1,
-          daemonShutdownVerification: 1,
-          effectiveConfig: 1,
-          liveOutputSegments: 1,
-          managedRunDurability: 1,
-          productClient: 1,
-          runtimeEventCoalescing: 1,
-          runtimeAutoModeGuardrail: 6,
-          sandboxRuntime: 11,
-          sharedSessionSettings: 2,
-        },
-      }),
-    /installed KodaX SDK.*conversationHistory v2/i,
-  );
-  assert.throws(
-    () =>
-      assertSpaceRuntimeSdkRequiredCapabilities({
-        KODAX_RUNTIME_SDK_CAPABILITIES: {
-          actorSettlementConvergence: 3,
-          conversationHistory: 2,
-          crashOutcomeModel: 2,
-          daemonOrphanExit: 1,
-          daemonShutdownVerification: 1,
-          effectiveConfig: 1,
-          liveOutputSegments: 1,
-          managedRunDurability: 1,
-          productClient: 1,
-          runtimeAutoModeGuardrail: 6,
-          sandboxRuntime: 11,
-          sharedSessionSettings: 2,
-        },
-      }),
-    /installed KodaX SDK.*runtimeEventCoalescing v1/i,
-  );
-  assert.throws(
-    () => assertSpaceRuntimeSdkRequiredCapabilities({}),
-    /installed KodaX SDK.*actorSettlementConvergence v3.*conversationHistory v2.*crashOutcomeModel v2.*daemonOrphanExit v1.*daemonShutdownVerification v1.*effectiveConfig v1.*liveOutputSegments v1.*managedRunDurability v1.*productClient v1.*runtimeEventCoalescing v1.*runtimeAutoModeGuardrail v6.*sandboxRuntime v11.*sharedSessionSettings v2/i,
-  );
 });
 
 async function waitForTest(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
@@ -2641,9 +2522,9 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
   const viewWatchers = new Map<
     string,
     {
-      readonly listener: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[1];
+      readonly listener: Parameters<FixtureRuntime['sessions']['observeView']>[1];
       readonly onStatus?: NonNullable<
-        Parameters<KodaXDaemonRuntime['sessions']['observeView']>[2]
+        Parameters<FixtureRuntime['sessions']['observeView']>[2]
       >['onStatus'];
     }
   >();
@@ -2828,8 +2709,8 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
     sessions: {
       async observeView(
         sessionId: string,
-        listener: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[1],
-        options?: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[2],
+        listener: Parameters<FixtureRuntime['sessions']['observeView']>[1],
+        options?: Parameters<FixtureRuntime['sessions']['observeView']>[2],
       ) {
         calls.observed.push(sessionId);
         if (!sessions.has(sessionId)) throw new Error(`Session not found: ${sessionId}`);
@@ -2977,7 +2858,7 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
         calls.inputReads += 1;
         return null;
       },
-      async acceptInput(input: Parameters<KodaXDaemonRuntime['runs']['acceptInput']>[0]) {
+      async acceptInput(input: Parameters<FixtureRuntime['runs']['acceptInput']>[0]) {
         if (input.delivery !== 'immediate') {
           calls.submitted.push(input);
           return { state: 'queued' as const, sessionId: input.sessionId, inputId: input.inputId };
@@ -3338,7 +3219,7 @@ function createFakeRuntime(runtimeId = 'rt_test', workModeLocked?: boolean) {
       calls.close += 1;
       resolveActorWaiters();
     },
-  } as unknown as KodaXDaemonRuntime;
+  } as unknown as FixtureRuntime;
   return {
     runtime,
     calls,
@@ -3699,16 +3580,7 @@ test('adapter close retries a Runtime whose first close attempt fails', async ()
 
 test('runtime selection attaches one Coder daemon with stable identity and required contracts', async () => {
   const fake = createFakeRuntime();
-  const options: Array<
-    Omit<ConnectKodaXRuntimeOptions, 'requirements'> & {
-      readonly daemonOrphanExitMs?: number;
-      readonly requirements?: NonNullable<ConnectKodaXRuntimeOptions['requirements']> & {
-        readonly daemonOrphanExit?: 1;
-        readonly runtimeEventCoalescing?: 1;
-        readonly sessionEventJournal?: 1;
-      };
-    }
-  > = [];
+  const options: FixtureConnectOptions[] = [];
   const profileRoot = path.resolve('C:\\isolated-profile');
   const adapter = new RuntimeHostAdapter({
     profileRoot,
@@ -3777,7 +3649,7 @@ test('local startup progress reaches IPC without granting Session readiness', as
   const fake = createFakeRuntime();
   const controller = createPendingSdkRuntimeProjection(100);
   const updates: unknown[] = [];
-  let report: ConnectKodaXRuntimeOptions['onStartupProgress'];
+  let report: FixtureConnectOptions['onStartupProgress'];
   const adapter = new RuntimeHostAdapter({
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
@@ -3828,7 +3700,7 @@ test('closing Space cancels SDK startup instead of waiting for its readiness dea
     profileRoot: path.resolve('C:/isolated-profile'),
     identityStore: testIdentityStore,
     runtimeFactory: async (options) =>
-      new Promise<KodaXDaemonRuntime>((_resolve, reject) => {
+      new Promise<FixtureRuntime>((_resolve, reject) => {
         rejectConnect = reject;
         options.daemonStartupSignal?.addEventListener(
           'abort',
@@ -3865,7 +3737,7 @@ test('complete exit cancels pending startup, and cancelling exit permits a fresh
     runtimeFactory: async (options) => {
       if (++attempts > 1) return fake.runtime;
       startupEntered = true;
-      return new Promise<KodaXDaemonRuntime>((_resolve, reject) => {
+      return new Promise<FixtureRuntime>((_resolve, reject) => {
         options.daemonStartupSignal?.addEventListener(
           'abort',
           () => reject(options.daemonStartupSignal!.reason),
@@ -3933,7 +3805,7 @@ test('closing during startup clears the pending display and ignores late launche
   const entered = new Promise<void>((resolve) => {
     started = resolve;
   });
-  let report: ConnectKodaXRuntimeOptions['onStartupProgress'];
+  let report: FixtureConnectOptions['onStartupProgress'];
   const adapter = new RuntimeHostAdapter({
     profileRoot: path.resolve('C:\\isolated-profile'),
     identityStore: testIdentityStore,
@@ -3963,7 +3835,7 @@ test('closing during startup clears the pending display and ignores late launche
 test('failed startup clears progress and fences callbacks from an earlier attempt', async () => {
   const fake = createFakeRuntime();
   const controller = createPendingSdkRuntimeProjection(100);
-  let retired: ConnectKodaXRuntimeOptions['onStartupProgress'];
+  let retired: FixtureConnectOptions['onStartupProgress'];
   let attempt = 0;
   const adapter = new RuntimeHostAdapter({
     profileRoot: path.resolve('C:\\isolated-profile'),
@@ -5040,7 +4912,7 @@ test('closing during a pending reconnect cannot republish recovery after the Hos
     runtimeFactory: async (options) => {
       if (++attempts === 1) return first.runtime;
       await options.onStartupProgress?.({ stage: 'connecting' });
-      return new Promise<KodaXDaemonRuntime>((_resolve, reject) => {
+      return new Promise<FixtureRuntime>((_resolve, reject) => {
         rejectConnect = reject;
       });
     },
@@ -5420,7 +5292,7 @@ test('a settled exit does not re-await the SDK transport close singleflight', as
       fake.calls.close += 1;
       return new Promise<void>(() => undefined);
     },
-  } as KodaXDaemonRuntime;
+  } as FixtureRuntime;
   const adapter = new RuntimeHostAdapter({
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: async () => hungRuntime,
@@ -5914,7 +5786,7 @@ test('daemon connection lifecycle invalidates Runtime authority without waiting 
 
 test('runtime selection accepts an explicit CLI-style base home without moving Space data', async () => {
   const fake = createFakeRuntime();
-  const options: ConnectKodaXRuntimeOptions[] = [];
+  const options: FixtureConnectOptions[] = [];
   const profileRoot = path.resolve('C:\\isolated-profile', '.kodax');
   const runtimeHomeDir = path.resolve('C:\\isolated-profile');
   const adapter = new RuntimeHostAdapter({
@@ -7585,7 +7457,7 @@ test('same-session starts are delegated to daemon ordering instead of rejected l
 
 test('close racing initialization closes the late Runtime exactly once', async () => {
   const fake = createFakeRuntime();
-  let releaseFactory: ((runtime: KodaXDaemonRuntime) => void) | undefined;
+  let releaseFactory: ((runtime: FixtureRuntime) => void) | undefined;
   let signalFactoryStarted: (() => void) | undefined;
   const factoryStarted = new Promise<void>((resolve) => {
     signalFactoryStarted = resolve;
@@ -7593,7 +7465,7 @@ test('close racing initialization closes the late Runtime exactly once', async (
   const adapter = new RuntimeHostAdapter({
     profileRoot: path.resolve('C:\\isolated-profile'),
     runtimeFactory: () =>
-      new Promise<KodaXDaemonRuntime>((resolve) => {
+      new Promise<FixtureRuntime>((resolve) => {
         releaseFactory = resolve;
         signalFactoryStarted?.();
       }),
@@ -7808,7 +7680,7 @@ test('the latest view settings decide which settings patch changes nothing', asy
     revision: 7,
     value: { provider: 'anthropic', ...autoModeSettings },
   });
-  let publish: Parameters<KodaXDaemonRuntime['sessions']['observeView']>[1] | undefined;
+  let publish: Parameters<FixtureRuntime['sessions']['observeView']>[1] | undefined;
   const observeView = fake.runtime.sessions.observeView.bind(fake.runtime.sessions);
   fake.runtime.sessions.observeView = async (id, listener, ...rest) => {
     publish = listener;
@@ -8154,7 +8026,7 @@ test('Space-started runs receive scoped credential and host-tool leases', async 
     options: { provider: 'anthropic' },
   });
   assert.deepEqual(fake.calls.loaded, []);
-  const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
+  const started = fake.calls.started[0] as Parameters<FixtureRuntime['runs']['start']>[0];
   const credential = lastV2Lease('credential');
   const tools = lastV2Lease('host_tool');
   assert.match(credential.id, /^space-credential-/);
@@ -8579,7 +8451,7 @@ test('true external env credentials are still bound exactly for a shared Runtime
   });
 
   const leaseId = lastV2Lease('credential').id;
-  const started = fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0];
+  const started = fake.calls.started[0] as Parameters<FixtureRuntime['runs']['start']>[0];
   assert.deepEqual(started.authorization?.credential, {
     leaseId,
     mode: 'scoped',
@@ -8663,7 +8535,7 @@ test('after-turn submission uses the provider from the SDK effective Session set
 
   assert.deepEqual(lastV2Lease('credential').providers, ['openai']);
   const submitted = fake.calls.submitted[0] as Parameters<
-    KodaXDaemonRuntime['runs']['acceptInput']
+    FixtureRuntime['runs']['acceptInput']
   >[0];
   assert.match(submitted.inputId, /^space-input-/);
   assert.equal(submitted.delivery, 'after_turn');
@@ -8704,7 +8576,7 @@ test('interrupt submission reuses the active run bindings and returns the factua
     prompt: 'hello',
   });
   const originalAuthorization = (
-    fake.calls.started[0] as Parameters<KodaXDaemonRuntime['runs']['start']>[0]
+    fake.calls.started[0] as Parameters<FixtureRuntime['runs']['start']>[0]
   ).authorization;
   fake.runtime.runs.acceptInput = async (input) => {
     fake.calls.submitted.push(input);
@@ -8737,7 +8609,7 @@ test('interrupt submission reuses the active run bindings and returns the factua
     afterRunId: active.runId,
   });
   const submitted = fake.calls.submitted[0] as Parameters<
-    KodaXDaemonRuntime['runs']['acceptInput']
+    FixtureRuntime['runs']['acceptInput']
   >[0];
   assert.equal(submitted.targetRunId, active.runId);
   assert.equal(submitted.delivery, 'steer');
@@ -8801,7 +8673,7 @@ test('a cold steer borrows the Session leases without crossing persisted history
 
   assert.equal(persistedReads, 0);
   const submitted = fake.calls.submitted[0] as Parameters<
-    KodaXDaemonRuntime['runs']['acceptInput']
+    FixtureRuntime['runs']['acceptInput']
   >[0];
   assert.equal(submitted.delivery, 'steer');
   assert.equal(submitted.targetRunId, runId);
@@ -8924,7 +8796,7 @@ test('Runtime event coalescing capability is projected from the connected host',
   });
   const capabilities = (
     adapter as unknown as {
-      spaceCapabilities(runtime: KodaXDaemonRuntime): readonly {
+      spaceCapabilities(runtime: FixtureRuntime): readonly {
         id: string;
         version: number;
         available: boolean;
@@ -8967,7 +8839,7 @@ test('Runtime exact-history capabilities expose conversation, compaction, paging
   });
   const capabilities = (
     adapter as unknown as {
-      spaceCapabilities(runtime: KodaXDaemonRuntime): readonly {
+      spaceCapabilities(runtime: FixtureRuntime): readonly {
         id: string;
         version: number;
         available: boolean;
@@ -10568,7 +10440,7 @@ test('Runtime permission grants keep their opaque v2 revision for listing and re
 });
 
 function answerInteractions(
-  runtime: KodaXDaemonRuntime,
+  runtime: FixtureRuntime,
   items: readonly Readonly<Record<string, unknown>>[],
   status = 'answered',
 ): V1BridgeParams[] {

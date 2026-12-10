@@ -18,12 +18,6 @@
 // 命中 "import" 条件正常工作。probe 改为 async — main.ts 在 app.whenReady().then 内调，
 // 已是 async 上下文。
 
-export type ExperimentalMemorySdkCapability =
-  | { readonly status: 'unprobed' }
-  | { readonly status: 'available'; readonly policyVersion: string };
-
-let experimentalMemoryCapability: ExperimentalMemorySdkCapability = { status: 'unprobed' };
-
 export type SandboxSdkCapability =
   | { readonly status: 'unprobed' }
   | {
@@ -47,55 +41,8 @@ export type SandboxSdkCapability =
 let sandboxCapability: SandboxSdkCapability = { status: 'unprobed' };
 let sandboxDoctorGeneration = 0;
 
-export function getExperimentalMemorySdkCapability(): ExperimentalMemorySdkCapability {
-  return { ...experimentalMemoryCapability };
-}
-
 export function getSandboxSdkCapability(): SandboxSdkCapability {
   return { ...sandboxCapability };
-}
-
-export function inspectExperimentalMemoryModule(moduleValue: unknown): {
-  readonly policyVersion: string;
-} {
-  if (typeof moduleValue !== 'object' || moduleValue === null) {
-    throw new Error('module namespace is not an object');
-  }
-  const moduleRecord = moduleValue as Record<string, unknown>;
-  const failures: string[] = [];
-  if (typeof moduleRecord.createMemoryAgent !== 'function') {
-    failures.push(
-      `createMemoryAgent expected function, got ${typeof moduleRecord.createMemoryAgent}`,
-    );
-  }
-  if (typeof moduleRecord.createMemoryControlPlane !== 'function') {
-    failures.push(
-      `createMemoryControlPlane expected function, got ${typeof moduleRecord.createMemoryControlPlane}`,
-    );
-  }
-  const policyVersion = moduleRecord.MEMORY_POLICY_VERSION;
-  if (
-    typeof policyVersion !== 'string' ||
-    !/^f[1-9]\d*-v(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/.test(
-      policyVersion,
-    )
-  ) {
-    failures.push('MEMORY_POLICY_VERSION expected an f<feature>-v<semver>.<revision> string');
-  }
-  if (failures.length > 0) {
-    throw new Error(failures.join('; '));
-  }
-  return { policyVersion: policyVersion as string };
-}
-
-export async function probeExperimentalMemorySdk(): Promise<ExperimentalMemorySdkCapability> {
-  const moduleValue: unknown = await import('@kodax-ai/kodax/experimental-memory');
-  const inspected = inspectExperimentalMemoryModule(moduleValue);
-  experimentalMemoryCapability = {
-    status: 'available',
-    policyVersion: inspected.policyVersion,
-  };
-  return getExperimentalMemorySdkCapability();
 }
 
 export function inspectSandboxModule(
@@ -366,14 +313,6 @@ export async function probeKodaxSdk(): Promise<void> {
     }
   }
 
-  // The feature identifier is owned by KodaX and may advance independently of Space.
-  // Missing exports, load errors, or a malformed public surface remain startup contract
-  // failures; capability is negotiated from the exported shape rather than a hard-coded ID.
-  try {
-    await probeExperimentalMemorySdk();
-  } catch (error) {
-    failures.push(error instanceof Error ? error.message : String(error));
-  }
   try {
     await probeSandboxSdk();
   } catch (error) {

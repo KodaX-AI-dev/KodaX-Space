@@ -97,7 +97,6 @@ const sharedOptions = {
     '@kodax-ai/kodax/client',
     '@kodax-ai/kodax/sandbox',
     '@kodax-ai/kodax/a2a',
-    '@kodax-ai/kodax/experimental-memory',
     // ./media is dynamically imported by ipc/{session,clipboard}.ts — the base '@kodax-ai/kodax'
     // external does NOT cover subpaths in esbuild, so it must be listed or the packaged main.js
     // would try to bundle this ESM-only subpath (ERR_PACKAGE_PATH_NOT_EXPORTED at runtime).

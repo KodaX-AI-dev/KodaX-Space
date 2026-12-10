@@ -1,12 +1,16 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
-import { createRequire } from 'node:module';
 import { mkdir, mkdtemp, realpath, readFile, writeFile, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
-import { ensureKodaXRuntime } from '@kodax-ai/kodax/runtime';
+import {
+  createOwnedHost,
+  stopOwnedHost,
+  createSession,
+  startTool,
+  command,
+  waitForRun,
+} from './owned-runtime-fixture.mjs';
 
 const repository = fileURLToPath(new URL('../../', import.meta.url));
 
@@ -20,46 +24,15 @@ async function fixture(t) {
   const root = await realpath(await mkdtemp(path.join(scratch, 'space-daemon-control-')));
   const workspace = path.join(root, 'workspace');
   await mkdir(workspace);
-  const packageRoot = path.dirname(
-    createRequire(import.meta.url).resolve('@kodax-ai/kodax/package.json'),
-  );
-  const runtime = await ensureKodaXRuntime({
-    homeDir: path.join(root, 'home'),
-    defaultProvider: 'anthropic',
-    daemonOrphanExitMs: 30000,
-  });
+  const runtime = await createOwnedHost({ homeDir: path.join(root, 'home') });
   t.after(async () => {
-    await runtime.close();
-    await promisify(execFile)(
-      process.execPath,
-      [
-        path.join(packageRoot, 'dist/kodax_cli.js'),
-        'host',
-        'stop',
-        '--home',
-        path.join(root, 'home'),
-        '--timeout-ms',
-        '10000',
-        '--force',
-        '--json',
-      ],
-      { windowsHide: true, timeout: 20000 },
-    );
+    await stopOwnedHost(runtime);
     assert.equal(path.dirname(root), await realpath(scratch));
     assert.ok(path.basename(root).startsWith('space-daemon-control-'));
     await rm(root, { recursive: true, force: true, maxRetries: 3 });
   });
-  assert.equal(runtime.capabilities.sessionCancellation?.version, 1);
-  assert.equal(runtime.capabilities.sessionCancellation?.durableFrontier, true);
-  assert.equal(runtime.capabilities.toolInvocation?.version, 1);
-  const session = await runtime.sessions.create({ projectPath: workspace });
-  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-  const start = (toolInvocation) =>
-    runtime.runs.start({
-      sessionId: session.id,
-      prompt: 'Explicit offline acceptance',
-      options: { lsp: false, toolInvocation },
-    });
+  const session = await createSession(runtime, workspace, { permissionMode: 'full-access' });
+  const start = ({ name, input }) => startTool(runtime, session.id, name, input);
   return { runtime, workspace, sessionId: session.id, start };
 }
 
@@ -86,8 +59,8 @@ test(
       name: 'write',
       input: { path: firstFile, content: 'explicit tool completed' },
     });
-    const firstResult = await first.result;
-    assert.equal(firstResult.phase, 'completed', firstResult.result?.lastText);
+    const firstResult = await waitForRun(runtime, first.id);
+    assert.equal(firstResult.outcome?.status, 'completed', JSON.stringify(firstResult));
     assert.equal(await readFile(firstFile, 'utf8'), 'explicit tool completed');
 
     const gateScript = path.join(workspace, 'gate.cjs');
@@ -103,44 +76,32 @@ test(
     const marker = path.join(workspace, 'active.txt');
     const active = await launchGate(marker, 30000);
     await waitForFile(marker);
-    const forbidden = path.join(workspace, 'queued-must-not-run.txt');
-    const queued = await start({
-      name: 'write',
-      input: { path: forbidden, content: 'must not exist' },
+    const { input: queued } = await command(runtime, 'input.submit', {
+      sessionId,
+      text: 'This queued input must never start.',
+      delivery: 'after_turn',
     });
-    const request = { sessionId, expectedRunId: active.runId, requestId: 'accepted-frontier' };
-    const stopped = await runtime.sessions.cancel(request);
-    assert.deepEqual(
-      new Set(stopped.receipts.map((item) => item.runId)),
-      new Set([active.runId, queued.runId]),
-    );
-    const outcomes = await Promise.all([active.result, queued.result]);
-    assert.ok(
-      outcomes.every((outcome) => ['interrupted', 'cancelled'].includes(outcome.phase)),
-      JSON.stringify(
-        outcomes.map((outcome) => ({ phase: outcome.phase, lastText: outcome.result?.lastText })),
-      ),
-    );
-    await assert.rejects(readFile(forbidden), { code: 'ENOENT' });
+    assert.equal(queued.state, 'queued');
+    const request = { sessionId, ifRunId: active.id, requestId: 'accepted-frontier' };
+    await command(runtime, 'session.cancel', request);
+    assert.equal((await waitForRun(runtime, active.id)).outcome?.status, 'interrupted');
+    const { input } = await runtime.call('input.get', { sessionId, inputId: queued.id });
+    assert.equal(input.state, 'queued');
+    assert.equal(input.runId, undefined);
+    await command(runtime, 'input.withdraw', { sessionId, inputId: input.id });
 
     const successorMarker = path.join(workspace, 'successor.txt');
     const successor = await launchGate(successorMarker, 2000);
     await waitForFile(successorMarker);
-    const replay = await runtime.sessions.cancel(request);
-    assert.equal(replay.frontier, stopped.frontier);
-    assert.equal(
-      replay.receipts.some((item) => item.runId === successor.runId),
-      false,
-    );
+    await command(runtime, 'session.cancel', request);
     await assert.rejects(
-      runtime.sessions.cancel({ ...request, requestId: 'never-accepted' }),
+      command(runtime, 'session.cancel', { ...request, requestId: 'never-accepted' }),
       (error) => {
-        assert.equal(error.code, 'conflict');
-        assert.equal(error.data?.denialSource, 'stale_run');
-        assert.equal(error.data?.retryable, false);
+        assert.equal(error.kodaxCode, 'conflict');
+        assert.equal(error.retryable, false);
         return true;
       },
     );
-    assert.equal((await successor.result).phase, 'completed');
+    assert.equal((await waitForRun(runtime, successor.id)).outcome?.status, 'completed');
   },
 );

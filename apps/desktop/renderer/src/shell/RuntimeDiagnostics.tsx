@@ -19,7 +19,6 @@ interface RuntimeDiagnosticsProps {
 
 const CAPABILITY_COPY: Readonly<Record<string, readonly [MessageKey, MessageKey]>> = {
   'runtime.hostAdapter': ['diagnostics.runtime', 'diagnostics.runtime.waiting'],
-  'memory.agent.experimental': ['diagnostics.memory', 'diagnostics.memory.waiting'],
   'sandbox.command': ['diagnostics.sandbox', 'diagnostics.sandbox.waiting'],
   'repointel.trace': ['diagnostics.trace', 'diagnostics.trace.detail'],
   'repointel.status': ['diagnostics.repo', 'diagnostics.repo.detail'],
@@ -38,7 +37,6 @@ const STATE_COPY: Readonly<Record<string, MessageKey>> = {
   'runtime.hostAdapter:legacy': 'diagnostics.runtime.legacy',
   'runtime.hostAdapter:failed': 'diagnostics.runtime.failed',
   'runtime.hostAdapter:closed': 'diagnostics.runtime.closed',
-  'memory.agent.experimental:available': 'diagnostics.memory.available',
   'sandbox.command:ready': 'diagnostics.sandbox.ready',
   'sandbox.command:setup-required': 'diagnostics.sandbox.setup',
   'sandbox.command:unavailable': 'diagnostics.sandbox.unavailable',

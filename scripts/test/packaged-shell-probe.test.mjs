@@ -23,12 +23,9 @@ test('packaged shell proof preserves the native policy identity', () => {
   assert.equal(
     getPackagedShellProbeBackend([
       {
-        observation: {
-          version: 1,
-          state: 'applied',
-          policyId: 'kodax-workspace-shell-v1',
-          backend: 'windows-restricted-user',
-        },
+        state: 'applied',
+        policyId: 'kodax-workspace-shell-v1',
+        backend: 'windows-restricted-user',
       },
     ]),
     'windows-restricted-user',
@@ -46,12 +43,9 @@ for (const reason of [
     assert.equal(
       getPackagedShellProbeBackend([
         {
-          observation: {
-            version: 1,
-            state: 'fallback',
-            reason,
-            execution: 'normal_permission_policy',
-          },
+          state: 'fallback',
+          reason,
+          execution: 'normal_permission_policy',
         },
       ]),
       'normal-permission-policy',
@@ -60,19 +54,13 @@ for (const reason of [
 }
 
 for (const observation of [
-  { version: 1, state: 'applied', policyId: 'foreign-policy', backend: 'windows-restricted-user' },
-  { version: 1, state: 'fallback', reason: 'unknown', execution: 'normal_permission_policy' },
-  { version: 1, state: 'fallback', reason: 'backend_failed', execution: 'unchecked' },
-  {
-    version: 2,
-    state: 'fallback',
-    reason: 'backend_failed',
-    execution: 'normal_permission_policy',
-  },
-  { version: 1, state: 'not_selected' },
+  { state: 'applied', policyId: 'foreign-policy', backend: 'windows-restricted-user' },
+  { state: 'fallback', reason: 'unknown', execution: 'normal_permission_policy' },
+  { state: 'fallback', reason: 'backend_failed', execution: 'unchecked' },
+  { state: 'not_selected' },
 ]) {
   test(`packaged shell proof rejects unsupported execution evidence ${JSON.stringify(observation)}`, () => {
-    assert.equal(getPackagedShellProbeBackend([{ observation }]), undefined);
+    assert.equal(getPackagedShellProbeBackend([observation]), undefined);
   });
 }
 
@@ -80,20 +68,14 @@ test('packaged shell proof reports the final fallback instead of an earlier nati
   assert.equal(
     getPackagedShellProbeBackend([
       {
-        observation: {
-          version: 1,
-          state: 'applied',
-          policyId: 'kodax-workspace-shell-v1',
-          backend: 'windows-restricted-user',
-        },
+        state: 'applied',
+        policyId: 'kodax-workspace-shell-v1',
+        backend: 'windows-restricted-user',
       },
       {
-        observation: {
-          version: 1,
-          state: 'fallback',
-          reason: 'backend_failed',
-          execution: 'normal_permission_policy',
-        },
+        state: 'fallback',
+        reason: 'backend_failed',
+        execution: 'normal_permission_policy',
       },
     ]),
     'normal-permission-policy',

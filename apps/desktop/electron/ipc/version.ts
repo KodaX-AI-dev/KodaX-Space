@@ -9,11 +9,7 @@ import { registerChannel } from './register.js';
 import type { SpaceCapability, SpaceVersionOutput } from '@kodax-space/space-ipc-schema';
 import { isRepoIntelEntitled } from '../kodax/repo-intel-gate.js';
 import { runtimeHostAdapter, type RuntimeHostSnapshot } from '../kodax/runtime-host-adapter.js';
-import {
-  getExperimentalMemorySdkCapability,
-  getSandboxSdkCapability,
-  type ExperimentalMemorySdkCapability,
-} from '../kodax/kodax-sdk-probe.js';
+import { getSandboxSdkCapability } from '../kodax/kodax-sdk-probe.js';
 import { sandboxCommandCapability } from '../kodax/sandbox-capability-row.js';
 
 export { sandboxCommandCapability } from '../kodax/sandbox-capability-row.js';
@@ -57,38 +53,12 @@ function runtimeHostCapability(snapshot: RuntimeHostSnapshot): SpaceCapability {
   };
 }
 
-export function experimentalMemoryCapability(
-  capability: ExperimentalMemorySdkCapability,
-): SpaceCapability {
-  if (capability.status === 'available') {
-    return {
-      id: 'memory.agent.experimental',
-      label: 'KodaX Memory Agent',
-      status: 'partial',
-      state: capability.status,
-      detail:
-        `The required KodaX experimental-memory contract is available with policy ${capability.policyVersion}. ` +
-        'Runtime manages scoped recall and governed outcome persistence. Desktop memory management remains partially implemented; the policy identifier is not the SDK package version.',
-      since: '0.1.31',
-    };
-  }
-  return {
-    id: 'memory.agent.experimental',
-    label: 'KodaX Memory Agent',
-    status: 'partial',
-    state: capability.status,
-    detail:
-      'The required memory contract has not been probed yet. Existing memory governance remains available; a missing required SDK contract blocks startup.',
-  };
-}
-
 function buildCapabilityLedger(
   entitled: boolean,
   runtimeSnapshot: RuntimeHostSnapshot,
 ): SpaceCapability[] {
   return [
     runtimeHostCapability(runtimeSnapshot),
-    experimentalMemoryCapability(getExperimentalMemorySdkCapability()),
     sandboxCommandCapability(getSandboxSdkCapability()),
     {
       id: 'repointel.status',

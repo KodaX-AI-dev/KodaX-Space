@@ -3,12 +3,9 @@ export function createPackagedShellProbeToolInput(command, platform = process.pl
   return platform === 'win32' ? { command, timeout: 180 } : { command };
 }
 
-export function getPackagedShellProbeBackend(updates) {
-  const observation = updates
-    .map((update) => update?.observation)
-    .filter(Boolean)
-    .at(-1);
-  if (observation?.version !== 1) return undefined;
+export function getPackagedShellProbeBackend(observations) {
+  const observation = observations.at(-1);
+  if (!observation) return undefined;
   if (
     observation.state === 'applied' &&
     observation.policyId === 'kodax-workspace-shell-v1' &&

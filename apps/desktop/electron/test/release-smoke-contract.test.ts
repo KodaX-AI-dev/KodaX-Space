@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import test from 'node:test';
@@ -7,28 +7,25 @@ import { fileURLToPath } from 'node:url';
 
 import { build } from 'esbuild';
 
-test('packaged dependency smoke requires the 0.7.97 unified contract set', async () => {
-  const source = await readFile(
-    new URL('../../../../scripts/smoke-pack.mjs', import.meta.url),
-    'utf8',
+test('release smoke accepts the installed v2 Host inventory and rejects missing Host sidecars', async () => {
+  const smoke = await import(new URL('../../../../scripts/smoke-pack.mjs', import.meta.url).href);
+  const sdk = new URL('../../../../node_modules/@kodax-ai/kodax/', import.meta.url);
+  const files = new Set(
+    (await readdir(sdk, { recursive: true })).map((file) => file.replaceAll('\\', '/')),
   );
-
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.daemonOrphanExit\s*!==\s*1/);
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.actorSettlementConvergence\s*!==\s*3/);
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.daemonShutdownVerification\s*!==\s*1/);
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.productClient\s*!==\s*1/);
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.conversationHistory\s*!==\s*2/);
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.crashOutcomeModel\s*!==\s*2/);
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.sandboxRuntime\s*!==\s*11/);
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.runtimeAutoModeGuardrail\s*!==\s*6/);
-  assert.match(source, /KODAX_RUNTIME_SDK_CAPABILITIES\?\.sharedSessionSettings\s*!==\s*2/);
-  assert.match(source, /daemonSandboxRuntime\.version\s*!==\s*11/);
-  assert.match(source, /result\.daemonSandboxRuntime\s*!==\s*11/);
-  assert.match(source, /result\.sandboxVersion\s*!==\s*11/);
-  assert.match(source, /kodax-windows-sandbox\.exe/);
-  assert.match(source, /kodax-windows-text-transaction\.node/);
-  assert.match(source, /kodax-text-transaction\.node/);
-  assert.match(source, /native artifact hash mismatch/);
+  assert.doesNotThrow(() => smoke.verifyKodaxPackageFiles(files));
+  for (const name of [
+    'dist/host-rpc-protocol.js',
+    'dist/windows-native-scripts.json',
+    'dist/sdk-browser.js',
+  ]) {
+    files.delete(name);
+    assert.throws(
+      () => smoke.verifyKodaxPackageFiles(files),
+      (error: Error) => error.message.includes(name),
+    );
+    files.add(name);
+  }
 });
 
 test('electron-builder keeps the complete KodaX native authority on the physical filesystem', async () => {

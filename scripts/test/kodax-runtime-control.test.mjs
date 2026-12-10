@@ -3,7 +3,14 @@ import { mkdtemp, mkdir, realpath, writeFile, readFile, rm } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
-import { createOwnedTestRuntime, stopOwnedTestRuntime } from './owned-runtime-fixture.mjs';
+import {
+  createOwnedHost,
+  stopOwnedHost,
+  createSession,
+  startTool,
+  waitForRun,
+  command,
+} from './owned-runtime-fixture.mjs';
 
 const gateExtension = `import fs from 'node:fs';
 import {fileURLToPath} from 'node:url';
@@ -32,10 +39,11 @@ async function waitForGate(workspace) {
       if (marker === 'entered') return;
       // The other process can expose the newly created file before writing its bytes.
       assert.equal(marker, '', 'unexpected fixture gate marker');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
     }
-    catch (error) { if (error.code !== 'ENOENT') throw error; }
     assert.ok(Date.now() < deadline, 'actual Host did not enter fixture tool');
-    await new Promise(resolve => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 20));
   }
 }
 
@@ -55,62 +63,48 @@ async function fixture(t, extensionSource) {
       JSON.stringify({ extensions: [extension] }),
     );
   }
-  const runtime = await createOwnedTestRuntime({
+  const runtime = await createOwnedHost({
     homeDir: path.join(root, 'home'),
-    sessionsDir: path.join(root, 'sessions'),
-    defaultProvider: 'anthropic',
   });
   t.after(async () => {
-    if (extensionSource === gateExtension) await writeFile(path.join(workspace, 'release'), 'release');
-    await stopOwnedTestRuntime(runtime);
+    if (extensionSource === gateExtension)
+      await writeFile(path.join(workspace, 'release'), 'release');
+    await stopOwnedHost(runtime);
     assert.equal(path.dirname(root), await realpath(os.tmpdir()));
     assert.ok(path.basename(root).startsWith('space-sdk-control-'));
     await rm(temp, { recursive: true, force: true, maxRetries: 3 });
   });
-  const session = await runtime.sessions.create({ projectPath: workspace });
-  await runtime.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
+  const session = await createSession(runtime, workspace, { permissionMode: 'full-access' });
   return { runtime, sessionId: session.id, workspace };
 }
 
 test(
-  'published owner cancels its queue frontier; replay does not cancel a later Run',
+  'published Stop preserves queued input and replay leaves a later Run running',
   // Same budget as the other published-Host suites: a stall on the Windows runner once ran out
   // of the former 20 s, and a hang is still reported, only later.
   { timeout: 60_000 },
   async (t) => {
     const { runtime, sessionId, workspace } = await fixture(t, gateExtension);
-    assert.equal(runtime.capabilities.sessionCancellation.version, 1);
-    assert.equal(runtime.capabilities.toolInvocation.version, 1);
-    const start = (toolInvocation) =>
-      runtime.runs.start({
-        sessionId,
-        prompt: 'Offline tool operation',
-        options: { lsp: false, toolInvocation },
-      });
+    const start = ({ name, input }) => startTool(runtime, sessionId, name, input);
     const active = await start({ name: 'space_control_gate', input: {} });
     await waitForGate(workspace);
-    const forbidden = path.join(workspace, 'queued-must-not-run.txt');
-    const queued = await start({
-      name: 'write',
-      input: { path: forbidden, content: 'must not exist' },
+    const { input: queued } = await command(runtime, 'input.submit', {
+      sessionId,
+      text: 'This queued input must never start.',
+      delivery: 'after_turn',
     });
-    const request = { sessionId, expectedRunId: active.runId, requestId: 'stop-fixture' };
-    const stopped = await runtime.sessions.cancel(request);
-    assert.deepEqual(
-      new Set(stopped.receipts.map((item) => item.runId)),
-      new Set([active.runId, queued.runId]),
-    );
-    await Promise.all([active.result, queued.result]);
-    await assert.rejects(readFile(forbidden), { code: 'ENOENT' });
+    assert.equal(queued.state, 'queued');
+    const request = { sessionId, ifRunId: active.id, requestId: 'stop-fixture' };
+    await command(runtime, 'session.cancel', request);
+    assert.equal((await waitForRun(runtime, active.id)).outcome?.status, 'interrupted');
+    const { input } = await runtime.call('input.get', { sessionId, inputId: queued.id });
+    assert.equal(input.state, 'queued');
+    assert.equal(input.runId, undefined);
+    await command(runtime, 'input.withdraw', { sessionId, inputId: input.id });
     const later = path.join(workspace, 'later.txt');
     const next = await start({ name: 'write', input: { path: later, content: 'survives' } });
-    const replay = await runtime.sessions.cancel(request);
-    assert.equal(replay.frontier, stopped.frontier);
-    assert.equal(
-      replay.receipts.some((item) => item.runId === next.runId),
-      false,
-    );
-    assert.equal((await next.result).phase, 'completed');
+    await command(runtime, 'session.cancel', request);
+    assert.equal((await waitForRun(runtime, next.id)).outcome?.status, 'completed');
     assert.equal(await readFile(later, 'utf8'), 'survives');
   },
 );
@@ -130,17 +124,12 @@ test('published managed extension command receives its Run scope and joins neste
   }`,
   );
   const target = path.join(workspace, 'effect.txt');
-  const run = await runtime.runs.start({
-    sessionId,
-    prompt: '/space-inspect effect.txt',
-    options: {
-      lsp: false,
-      toolInvocation: { name: 'extension_command__space-inspect', input: { args: [target] } },
-    },
+  const run = await startTool(runtime, sessionId, 'extension_command__space-inspect', {
+    args: [target],
   });
-  const result = await run.result;
-  assert.equal(result.phase, 'completed', result.result?.lastText);
-  assert.equal(await readFile(target, 'utf8'), `${sessionId}:${run.runId}`);
+  const result = await waitForRun(runtime, run.id);
+  assert.equal(result.outcome?.status, 'completed', JSON.stringify(result));
+  assert.equal(await readFile(target, 'utf8'), `${sessionId}:${run.id}`);
 });
 
 test(
@@ -148,37 +137,23 @@ test(
   { timeout: 60_000 },
   async (t) => {
     const { runtime, sessionId, workspace } = await fixture(t, gateExtension);
-    const first = await runtime.runs.start({
-      sessionId,
-      prompt: 'offline first',
-      options: {
-        lsp: false,
-        toolInvocation: {
-          name: 'write',
-          input: { path: path.join(workspace, 'first.txt'), content: 'done' },
-        },
-      },
+    const first = await startTool(runtime, sessionId, 'write', {
+      path: path.join(workspace, 'first.txt'),
+      content: 'done',
     });
-    assert.equal((await first.result).phase, 'completed');
-    const next = await runtime.runs.start({
-      sessionId,
-      prompt: 'offline successor',
-      options: {
-        lsp: false,
-        toolInvocation: { name: 'space_control_gate', input: {} },
-      },
-    });
+    assert.equal((await waitForRun(runtime, first.id)).outcome?.status, 'completed');
+    const next = await startTool(runtime, sessionId, 'space_control_gate', {});
     await waitForGate(workspace);
     await assert.rejects(
-      runtime.sessions.cancel({
+      command(runtime, 'session.cancel', {
         sessionId,
-        expectedRunId: first.runId,
+        ifRunId: first.id,
         requestId: 'never-accepted-before',
       }),
-      { code: 'conflict', data: { denialSource: 'stale_run', retryable: false, operation: 'sessions.cancel' } },
+      { kodaxCode: 'conflict', retryable: false },
     );
     await writeFile(path.join(workspace, 'release'), 'release');
-    assert.equal((await next.result).phase, 'completed');
+    assert.equal((await waitForRun(runtime, next.id)).outcome?.status, 'completed');
     await assert.rejects(readFile(path.join(workspace, 'aborted')), { code: 'ENOENT' });
   },
 );
