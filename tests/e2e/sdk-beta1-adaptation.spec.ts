@@ -88,13 +88,14 @@ test('Partner uses its selected expert default in Agent mode and retains shell t
     const modeAttempt = await runIsolatedSdkProbe(
       space,
       `
-        const current = await client.sessions.getSettingsVersioned(process.env.SPACE_E2E_MODE_SESSION);
+        const sessionId = process.env.SPACE_E2E_MODE_SESSION;
+        const current = await client.call('session.settings.get', {sessionId});
         try {
-          await client.sessions.updateSettingsVersioned(process.env.SPACE_E2E_MODE_SESSION,{workMode:'coding'},{expectedRevision:current.revision});
+          await client.call('session.settings.update', {sessionId, requestId:crypto.randomUUID(), patch:{workMode:'coding'}, ifRevision:current.revision});
           throw Error('An admitted Partner mode was changed');
-        } catch(error) { if(error.code!=='conflict')throw error; }
-        const after=await client.sessions.getSettingsVersioned(process.env.SPACE_E2E_MODE_SESSION);
-        process.stdout.write(JSON.stringify({beforeLocked:current.workModeLocked,afterLocked:after.workModeLocked,workMode:after.value.workMode}));
+        } catch(error) { if(error.kodaxCode!=='conflict')throw error; }
+        const after=await client.call('session.settings.get', {sessionId});
+        process.stdout.write(JSON.stringify({beforeLocked:current.workModeLocked,afterLocked:after.workModeLocked,workMode:after.settings.workMode}));
     `,
       { SPACE_E2E_MODE_SESSION: id },
       15_000,
@@ -395,30 +396,19 @@ test('blocked queued input is visible and taking it back preserves text beyond t
         body: JSON.stringify({ before, main, ids }),
         contentType: 'application/json',
       });
-      const sdk = await promisify(execFile)(
-        process.execPath,
-        [
-          '--input-type=module',
-          '-e',
-          `
-        const {connectKodaXRuntime}=await import('@kodax-ai/kodax/runtime');const path=await import('node:path');
-        const runtime=await connectKodaXRuntime({sessionsDir:path.join(process.env.KODAX_HOME,'sessions')});
-        let view;let subscription;
-        try{const sessionId=process.env.QUEUE_SESSION;subscription=await runtime.sessions.observeView(sessionId,value=>view=structuredClone(value));
-          const inputs=await Promise.all(JSON.parse(process.env.QUEUE_IDS).map(id=>runtime.runs.getInput(sessionId,id)));
-          process.stdout.write(JSON.stringify({view,inputs}));
-        }finally{subscription?.close();await runtime.close();}`,
-        ],
-        {
-          windowsHide: true,
-          timeout: 20000,
-          env: {
-            ...process.env,
-            KODAX_HOME: space.testDataDir,
-            QUEUE_SESSION: id,
-            QUEUE_IDS: JSON.stringify(ids),
-          },
-        },
+      const sdk = await runIsolatedSdkProbe(
+        space,
+        `
+        const sessionId = process.env.QUEUE_SESSION;
+        let view;
+        const observation = await client.observeSession(sessionId, { onView: (snapshot) => { view = snapshot; } });
+        try {
+          const inputs = await Promise.all(JSON.parse(process.env.QUEUE_IDS).map(inputId => client.call('input.get', { sessionId, inputId })));
+          process.stdout.write(JSON.stringify({view, inputs}));
+        } finally { await observation.close(); }
+      `,
+        { QUEUE_SESSION: id, QUEUE_IDS: JSON.stringify(ids) },
+        20_000,
       );
       await test.info().attach('queue-reload-independent.json', {
         body: sdk.stdout,

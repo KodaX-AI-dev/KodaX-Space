@@ -16,12 +16,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
-import { resolvePackagedLifecycleHome } from './packaged-lifecycle-home.mjs';
-import {
-  createPackagedShellProbeToolInput,
-  getPackagedShellProbeBackend,
-} from './packaged-shell-probe.mjs';
+import { createHash } from 'node:crypto';
 import { verifyArtifactSdkPackage } from './kodax-artifact-package.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -112,6 +107,7 @@ const KODAX_PUBLIC_FACADE_FILES = [
   'sdk-agent.js',
   'sdk-coding.js',
   'sdk-client.js',
+  'sdk-browser.js',
   'sdk-llm.js',
   'sdk-mcp.js',
   'sdk-media.js',
@@ -125,6 +121,31 @@ const KODAX_PUBLIC_FACADE_FILES = [
   'artifacts/dist/runtime.js',
   'artifacts/dist/kodax.js',
 ];
+export function verifyKodaxPackageFiles(files) {
+  const required = [
+    ...KODAX_PUBLIC_FACADE_FILES.map((file) => `dist/${file}`),
+    'dist/constructed-handler-worker.js',
+    'dist/semantic-worker.js',
+    'dist/script-cell.js',
+    'dist/script-worker.cjs',
+    'dist/kodax_cli.js',
+    'dist/host-rpc-protocol.js',
+    'dist/client-history.js',
+    'dist/history-turn.js',
+    'dist/provider-capabilities.json',
+    'dist/manual-topics.json',
+    'dist/static-text.json',
+    'dist/generated-config-templates.json',
+    'dist/windows-native-scripts.json',
+    'dist/windows-effect-job-programs.json',
+    'dist/sandbox-network-broker.js',
+    'scripts/kodax-bin.cjs',
+  ];
+  for (const file of required) {
+    if (!files.has(file)) throw new Error(`Packaged KodaX dependency missing: ${file}`);
+  }
+}
+
 const KODAX_NATIVE_TARGETS = [
   ['darwin-arm64', 'darwin', 'arm64', 'kodax-text-transaction.node'],
   ['darwin-x64', 'darwin', 'x64', 'kodax-text-transaction.node'],
@@ -429,6 +450,8 @@ async function verifyPackagedKodaxNativeArtifacts(unpackedDir) {
         fail('KodaX Windows native sandbox entry is missing');
       }
       await verifyHashPinnedNativeFile(nativeRoot, manifest.shellSandbox, `${directory} sandbox`);
+      if (manifest.asrtRunner?.file !== 'srt-win.exe') fail('KodaX Windows ASRT runner is missing');
+      await verifyHashPinnedNativeFile(nativeRoot, manifest.asrtRunner, `${directory} ASRT`);
     }
     if (!Array.isArray(manifest.legal) || manifest.legal.length === 0) {
       fail(`KodaX native legal entries are missing: ${directory}`);
@@ -768,19 +791,6 @@ async function checkAsarContents(asarPath) {
     );
   }
   ok(`app.asar contains exact @kodax-ai/kodax@${KODAX_VERSION}`);
-  if (packagedKodax.kodaxRuntimeContracts?.actorSettlementConvergence !== 3) {
-    fail('packaged KodaX metadata does not advertise actorSettlementConvergence v3');
-  }
-  ok('packaged KodaX metadata advertises actorSettlementConvergence v3');
-  if (packagedKodax.kodaxRuntimeContracts?.integrationConfigResilience !== 1) {
-    fail('packaged KodaX metadata does not advertise integrationConfigResilience v1');
-  }
-  ok('packaged KodaX metadata advertises integrationConfigResilience v1');
-  if (packagedKodax.kodaxRuntimeContracts?.daemonShutdownVerification !== 1) {
-    fail('packaged KodaX metadata does not advertise daemonShutdownVerification v1');
-  }
-  ok('packaged KodaX metadata advertises daemonShutdownVerification v1');
-
   let packagedRendererHtml;
   try {
     packagedRendererHtml = asar
@@ -868,30 +878,15 @@ async function checkAsarContents(asarPath) {
     ok(`asar contains ${req}`);
   }
 
-  // KodaX's public Runtime facade uses Worker sidecars. The SDK
-  // resolves these files relative to its installed dist directory, so an
-  // installer that prunes any one of them can pass compilation and fail only
-  // when Runtime or a constructed handler first starts.
-  const kodaxRuntimeRequired = [
-    ...KODAX_PUBLIC_FACADE_FILES.map((file) => `/node_modules/@kodax-ai/kodax/dist/${file}`),
-    '/node_modules/@kodax-ai/kodax/dist/constructed-handler-worker.js',
-    '/node_modules/@kodax-ai/kodax/dist/semantic-worker.js',
-    '/node_modules/@kodax-ai/kodax/dist/script-cell.js',
-    '/node_modules/@kodax-ai/kodax/dist/script-worker.cjs',
-    // Windows tray "quit completely" and stale-daemon recovery launch this
-    // trusted CLI entry in Electron's Node mode after releasing Space's client.
-    '/node_modules/@kodax-ai/kodax/dist/kodax_cli.js',
-    '/node_modules/@kodax-ai/kodax/dist/provider-capabilities.json',
-    '/node_modules/@kodax-ai/kodax/dist/runtime-daemon-schema.json',
-    '/node_modules/@kodax-ai/kodax/dist/windows-effect-job-programs.json',
-    '/node_modules/@kodax-ai/kodax/scripts/kodax-bin.cjs',
-  ];
-  for (const req of kodaxRuntimeRequired) {
-    if (!normalized.some((f) => f === req || f.endsWith(req))) {
-      fail(`KodaX ${KODAX_VERSION} Runtime dependency missing from asar: ${req}`);
-    }
-    ok(`asar contains ${req}`);
-  }
+  const sdkPrefix = '/node_modules/@kodax-ai/kodax/';
+  verifyKodaxPackageFiles(
+    new Set(
+      normalized
+        .filter((file) => file.startsWith(sdkPrefix))
+        .map((file) => file.slice(sdkPrefix.length)),
+    ),
+  );
+  ok('asar contains the KodaX public SDK, v2 Host and runtime sidecars');
 
   // Builtin skills are loaded from Markdown at runtime. The main files glob
   // intentionally removes package documentation, so verify the dedicated
@@ -1300,800 +1295,31 @@ try {
     ok('both packaged esbuild entry points execute and transform TypeScript');
 }
 
-async function checkKodaxWorkersExecuteFromAsar(asarPath) {
-  const runtimeModuleUrl = pathToFileURL(
-    path.join(asarPath, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-runtime.js'),
-  ).href;
-  const codingModuleUrl = pathToFileURL(
-    path.join(asarPath, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-coding.js'),
-  ).href;
-  const mediaModuleUrl = pathToFileURL(
-    path.join(asarPath, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-media.js'),
-  ).href;
-  const sandboxModuleUrl = pathToFileURL(
-    path.join(asarPath, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-sandbox.js'),
-  ).href;
-  const publicFacadeUrls = KODAX_PUBLIC_FACADE_FILES.map(
-    (file) =>
-      pathToFileURL(path.join(asarPath, 'node_modules', '@kodax-ai', 'kodax', 'dist', file)).href,
-  );
+async function checkPackagedKodaxHost(asarPath) {
   const marker = 'KODAX_ASAR_WORKER_PROBE=';
-  const probeSource = `
-import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
-import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import {
-  ensureKodaXRuntime,
-  waitForRuntimeDaemonShutdown,
-  KODAX_RUNTIME_SDK_CAPABILITIES,
-} from ${JSON.stringify(runtimeModuleUrl)};
-import { randomUUID } from 'node:crypto';
-import { readKodaXClientExits } from ${JSON.stringify(pathToFileURL(path.join(asarPath, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'sdk-client.js')).href)};
-import { loadHandler } from ${JSON.stringify(codingModuleUrl)};
-import { validateImageBytes } from ${JSON.stringify(mediaModuleUrl)};
-import {
-  KODAX_ASRT_VERSION,
-  doctorKodaXSandbox,
-  getKodaXSandboxCapability,
-  runKodaXSandboxed,
-  setupKodaXSandbox,
-} from ${JSON.stringify(sandboxModuleUrl)};
-
-if (process.platform === 'win32') {
-  for (const name of Object.keys(process.env)) {
-    if (name.toLowerCase() === 'psmodulepath') delete process.env[name];
-  }
-}
-const resolvePackagedLifecycleHome = ${resolvePackagedLifecycleHome.toString()};
-const createPackagedShellProbeToolInput = ${createPackagedShellProbeToolInput.toString()};
-const getPackagedShellProbeBackend = ${getPackagedShellProbeBackend.toString()};
-const isolatedHome = await resolvePackagedLifecycleHome({
-  platform: process.platform,
-  configuredKodaXHome: process.env.KODAX_HOME?.trim(),
-  tmpdir,
-  mkdtemp,
-  realpath,
-  join: path.join,
-  dirname: path.dirname,
-  resolve: path.resolve,
-});
-if (isolatedHome.tmpdir !== undefined) process.env.TMPDIR = isolatedHome.tmpdir;
-process.env.KODAX_HOME = isolatedHome.kodaxHome;
-const ownsHomeDir = isolatedHome.ownsHomeDir;
-const homeDir = isolatedHome.homeDir;
-let runtime;
-let daemonRuntime;
-let daemonClientInfo;
-let providerServer;
-// One Host serves each data root (ADR-075). The lifecycle probe stops and restarts its
-// Host while the worker Host stays attached, so it owns a separate root.
-const lifecycleHomeDir = path.join(homeDir, 'lifecycle');
-const lifecycleConfigHome = path.join(lifecycleHomeDir, '.kodax');
-await mkdir(lifecycleHomeDir, { recursive: true });
-const workerClientInfo = { name: 'kodax-space-pack-smoke', version: ${JSON.stringify(SPACE_VERSION)}, instanceId: randomUUID(), instanceSecret: randomUUID() + randomUUID() };
-const providerName = 'space-pack-shell-probe';
-const providerModel = 'space-pack-shell-model';
-const providerKeyEnv = 'KODAX_SPACE_PACK_SHELL_PROBE_KEY';
-let pendingDaemonShellMarker = '';
-function writeProviderChunk(response, chunk) {
-  response.write('data: ' + JSON.stringify(chunk) + '\\n\\n');
-}
-async function startProviderServer() {
-  providerServer = createServer((request, response) => {
-    const chunks = [];
-    request.on('data', (chunk) => chunks.push(chunk));
-    request.on('end', () => {
-      const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-      const hasToolResult = Array.isArray(body.messages) && body.messages.some(
-        (message) => message?.role === 'tool',
-      );
-      response.writeHead(200, {
-        'content-type': 'text/event-stream',
-        'cache-control': 'no-cache',
-        connection: 'close',
-      });
-      const base = {
-        id: 'chatcmpl-space-pack-shell',
-        object: 'chat.completion.chunk',
-        created: Math.floor(Date.now() / 1000),
-        model: providerModel,
-      };
-      if (hasToolResult) {
-        writeProviderChunk(response, {
-          ...base,
-          choices: [{ index: 0, delta: { content: 'done' }, finish_reason: null }],
-        });
-        writeProviderChunk(response, {
-          ...base,
-          choices: [{ index: 0, delta: {}, finish_reason: 'stop' }],
-        });
-      } else {
-        const command = process.platform === 'win32'
-          ? "if ($env:ELECTRON_RUN_AS_NODE) { exit 41 }; [Console]::Out.Write('" + pendingDaemonShellMarker + "')"
-          : 'if [ -n "$ELECTRON_RUN_AS_NODE" ]; then exit 41; fi; printf "' + pendingDaemonShellMarker + '"';
-        writeProviderChunk(response, {
-          ...base,
-          choices: [{
-            index: 0,
-            delta: {
-              role: 'assistant',
-              tool_calls: [{
-                index: 0,
-                id: 'call-space-pack-shell',
-                type: 'function',
-                function: {
-                  name: 'bash',
-                  arguments: JSON.stringify(createPackagedShellProbeToolInput(command)),
-                },
-              }],
-            },
-            finish_reason: null,
-          }],
-        });
-        writeProviderChunk(response, {
-          ...base,
-          choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }],
-        });
-      }
-      response.end('data: [DONE]\\n\\n');
-    });
-  });
-  await new Promise((resolve, reject) => {
-    providerServer.once('error', reject);
-    providerServer.listen({ host: '127.0.0.1', port: 0 }, resolve);
-  });
-  const address = providerServer.address();
-  if (address === null || typeof address === 'string') {
-    throw new Error('packaged shell probe provider did not bind a loopback port');
-  }
-  process.env[providerKeyEnv] = 'space-pack-shell-probe-key';
-  return 'http://127.0.0.1:' + address.port + '/v1';
-}
-async function closeProviderServer() {
-  if (!providerServer) return;
-  providerServer.closeAllConnections?.();
-  await new Promise((resolve) => providerServer.close(resolve));
-  providerServer = undefined;
-  delete process.env[providerKeyEnv];
-}
-function shellExecutionContract() {
-  return {
-    version: 1,
-    shell: process.platform === 'win32'
-      ? {
-          kind: 'powershell',
-          executable: path.join(
-            process.env.SystemRoot ?? path.join(path.parse(process.execPath).root, 'Windows'),
-            'System32',
-            'WindowsPowerShell',
-            'v1.0',
-            'powershell.exe',
-          ),
-          profile: 'none',
-        }
-      : { kind: 'bash', executable: '/bin/bash', profile: 'none' },
-    environment: {
-      inherit: 'filtered',
-      ...(process.platform === 'win32' ? { windowsPath: 'registry' } : {}),
-    },
-    cache: { ttlMs: 30_000, refreshToken: 'space-pack-shell-probe' },
-    probeTimeoutMs: 60_000,
-  };
-}
-async function configureProbeProvider(runtime, providerBaseUrl) {
-  await runtime.catalog.upsertCustomProvider({
-    name: providerName,
-    protocol: 'openai',
-    baseUrl: providerBaseUrl,
-    apiKeyEnv: providerKeyEnv,
-    model: providerModel,
-    reasoning: 'none',
-  });
-}
-async function runDaemonShellProbe(runtime, marker) {
-  pendingDaemonShellMarker = marker;
-  // Scope the probe workspace to a dedicated directory that is disjoint from
-  // the Runtime home so no derived read policy targets the SDK's protected
-  // native text state (darwin refuses such policies).
-  const daemonProbeWorkDir = path.join(homeDir, 'daemon-probe-work');
-  await mkdir(daemonProbeWorkDir, { recursive: true });
-  const session = await runtime.sessions.create({
-    title: 'Packaged daemon Shell probe',
-    projectPath: daemonProbeWorkDir,
-    surface: 'space-desktop',
-    tag: 'code',
-  });
-  const contract = shellExecutionContract();
-  await runtime.sessions.updateSettings(session.id, {
-    provider: providerName,
-    model: providerModel,
-    permissionMode: 'accept-edits',
-    executionCwd: daemonProbeWorkDir,
-    shellExecution: contract,
-    agentMode: 'sa',
-  });
-  const events = [];
-  const permissionFailures = [];
-  const subscription = runtime.events.subscribe({ sessionId: session.id }, (event) => {
-    events.push(event);
-    if (event.type === 'permission.requested' && typeof event.payload?.id === 'string') {
-      runtime.permissions.respond(
-        event.payload.id,
-        { type: 'allow_once' },
-        { runId: event.runId },
-      ).catch((error) => permissionFailures.push(error));
-    }
-  });
-  await subscription.ready;
-  try {
-    const handle = await runtime.runs.start({
-      sessionId: session.id,
-      prompt: 'Execute the exact marker command once, then finish.',
-      options: {
-        provider: providerName,
-        model: providerModel,
-        agentMode: 'sa',
-        maxIter: 2,
-        context: {
-          gitRoot: daemonProbeWorkDir,
-          executionCwd: daemonProbeWorkDir,
-          shellExecution: contract,
-        },
-      },
-    });
-    const completed = await handle.result;
-    if (permissionFailures.length > 0) throw permissionFailures[0];
-    const sandboxUpdates = events
-      .filter((event) => event.type === 'tool.sandbox')
-      .map((event) => event.payload?.update);
-    const shellBackend = getPackagedShellProbeBackend(sandboxUpdates);
-    const finishedToolContent = events
-      .filter(
-        (event) => event.type === 'tool.finished' && event.payload?.result?.name === 'bash',
-      )
-      .map((event) => event.payload.result.content)
-      .join('\\n');
-    const markerSeen = finishedToolContent.includes(marker);
-    const exitedCleanly = finishedToolContent.includes('Exit: 0');
-    const inheritedElectronEnv = finishedToolContent.includes('Exit: 41');
-    const toolReportedError = finishedToolContent.includes('[Error]');
-    if (
-      completed.phase !== 'completed' ||
-      shellBackend === undefined ||
-      !markerSeen ||
-      !exitedCleanly ||
-      inheritedElectronEnv ||
-      toolReportedError
-    ) {
-      throw new Error(
-        'packaged daemon Shell probe failed: ' +
-          JSON.stringify({
-            transcript: JSON.stringify({ completed, events }).slice(-2_000),
-            phase: completed.phase,
-            shellBackend,
-            sandboxUpdates,
-            finishedToolContent,
-            markerSeen,
-            exitedCleanly,
-            inheritedElectronEnv,
-            toolReportedError,
-          }),
-      );
-    }
-    return shellBackend;
-  } finally {
-    subscription.close();
-  }
-}
-function daemonRequirements() {
-  return {
-    daemonManagement: 1,
-    daemonOrphanExit: 1,
-    actorSettlementConvergence: 3,
-    crashOutcomeModel: 2,
-    managedRunDurability: 1,
-    runtimeEventCoalescing: 1,
-    sharedSessionSettings: 2,
-    sandboxRuntime: 11,
-    productClient: 1,
-    productHistoryBoundaries: 1,
-    productHistoryLocation: 2,
-    productHistoryTurnResolution: 2,
-    productExitControl: 1,
-    ...(process.platform === 'win32' ? { daemonShutdownVerification: 1 } : {}),
-    integrationConfigResilience: 1,
-    runtimeAutoModeGuardrail: 6,
-  };
-}
-function createDaemonProbeRuntime(clientName) {
-  daemonClientInfo = { name: clientName, version: ${JSON.stringify(SPACE_VERSION)}, instanceId: randomUUID(), instanceSecret: randomUUID() + randomUUID() };
-  return ensureKodaXRuntime({
-    homeDir: lifecycleHomeDir,
-    sessionsDir: path.join(homeDir, 'daemon-sessions'),
-    daemonOrphanExitMs: 1_000,
-    requirements: daemonRequirements(),
-    clientInfo: daemonClientInfo,
-  });
-}
-async function settleProbeClientExit({
-  runtime,
-  clientInfo = daemonClientInfo,
-  homeDir: probeHomeDir = homeDir,
-  configHome = process.env.KODAX_HOME,
-}) {
-  const requestId = randomUUID();
-  const identity = runtime.identity;
-  let receipt = await runtime.lifecycle.requestExit({ requestId, shutdownHost: true });
-  const deadline = Date.now() + 20_000;
-  while (Date.now() < deadline) {
-    if (receipt.cleanup.state === 'succeeded' && receipt.host.state === 'succeeded') {
-      if (receipt.runtimeId !== identity.runtimeId || receipt.host.owner?.runtimeId !== identity.runtimeId || receipt.host.replacementRunning === true)
-        throw new Error('Packaged SDK exit owner changed or a replacement is running.');
-      const stopped = await waitForRuntimeDaemonShutdown({ configHome,
-        owner: receipt.host.owner, timeoutMs: 20_000 });
-      if (stopped.status !== 'succeeded') throw new Error('Packaged Host shutdown unverified: ' + JSON.stringify(stopped));
-      await runtime.close();
-      return { status: 'clean', receipt };
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    try {
-      receipt = await runtime.lifecycle.readExit(requestId) ?? receipt;
-    } catch (error) {
-      const offline = (await readKodaXClientExits({ homeDir: probeHomeDir, clientInfo })).find((item) => item.requestId === requestId);
-      if (!offline) throw error;
-      receipt = offline;
-    }
-  }
-  throw new Error('Packaged SDK exit is not verified: ' + JSON.stringify(receipt));
-}
-try {
-  await Promise.all(${JSON.stringify(publicFacadeUrls)}.map((moduleUrl) => import(moduleUrl)));
-  // Exercise the lazy decoder Worker and its WASM from the actual archive.
-  // An unavailable decoder returns unverified, which must fail this release probe.
-  const validImage = await validateImageBytes(Buffer.from(
-    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
-    'base64',
-  ));
-  const corruptImage = await validateImageBytes(Buffer.from(
-    'ffd8ffe000104a46494600010100000100010000ffe10008457869660000ffd9', 'hex',
-  ));
-  if (validImage.status !== 'valid' || validImage.mediaType !== 'image/png' || corruptImage.status !== 'invalid') {
-    throw new Error('packaged image decoder failed: ' + JSON.stringify({ validImage, corruptImage }));
-  }
-  const sandboxCapability = getKodaXSandboxCapability();
-  if (
-    sandboxCapability.version !== 11 ||
-    sandboxCapability.asrtVersion !== KODAX_ASRT_VERSION ||
-    sandboxCapability.unavailableBehavior !== 'structured-no-execution' ||
-    sandboxCapability.ordinaryCallsTriggerSetup !== false ||
-    sandboxCapability.permissionFallback !== 'normal-permission-policy' ||
-    sandboxCapability.trustedTextAuthority !== 'host-transaction' ||
-    sandboxCapability.windowsShellAuthority !== 'native-token-job-v2' ||
-    sandboxCapability.commandLifetimeFilesystemLease !== false
-  ) {
-    throw new Error(
-      'packaged sandbox facade is not fail-closed: ' + JSON.stringify(sandboxCapability),
-    );
-  }
-  const sandboxDoctor = process.platform === 'win32' && ownsHomeDir
-    ? await setupKodaXSandbox()
-    : await doctorKodaXSandbox({ refresh: true });
-  const sandboxPathFailure = sandboxDoctor.diagnostics.find((diagnostic) =>
-    /(?:(?:ENOENT|EACCES|EPERM).*(?:srt-win|apply-seccomp)|(?:srt-win|apply-seccomp).*(?:ENOENT|EACCES|EPERM)|app\\.asar.*(?:srt-win|apply-seccomp|vendor)|(?:srt-win|apply-seccomp|vendor).*app\\.asar)/i.test(
-      diagnostic,
-    ),
-  );
-  if (sandboxPathFailure) {
-    throw new Error(
-      'packaged sandbox runtime resolved a non-physical helper path: ' + sandboxPathFailure,
-    );
-  }
-  if (process.platform === 'win32' && !sandboxDoctor.ready) {
-    throw new Error(
-      'packaged Windows sandbox is not ready: ' + JSON.stringify(sandboxDoctor.diagnostics),
-    );
-  }
-  let directSandboxProbe;
-  if (sandboxDoctor.ready) {
-    const sandboxMarker = 'KODAX_ASAR_SANDBOX_PROBE=ok';
-    // Scope the explicit policy to a dedicated work directory that is disjoint
-    // from the Runtime home: a read policy targeting the home itself also
-    // targets the SDK's protected native text state, which darwin refuses.
-    const sandboxProbeWorkDir = path.join(homeDir, 'sandbox-probe-work');
-    await mkdir(sandboxProbeWorkDir, { recursive: true });
-    const command =
-      process.platform === 'win32'
-        ? path.join(
-            process.env.SystemRoot ?? path.join(path.parse(process.execPath).root, 'Windows'),
-            'System32',
-            'WindowsPowerShell',
-            'v1.0',
-            'powershell.exe',
-          )
-        : '/bin/sh';
-    const args =
-      process.platform === 'win32'
-        ? ['-NoProfile', '-NonInteractive', '-Command', "[Console]::Out.Write('" + sandboxMarker + "')"]
-        : ['-c', 'printf ' + sandboxMarker];
-    directSandboxProbe = await runKodaXSandboxed({
-      command,
-      args,
-      cwd: sandboxProbeWorkDir,
-      filesystem: { allowRead: [sandboxProbeWorkDir], allowWrite: [sandboxProbeWorkDir] },
-      network: { mode: 'deny' },
-      inheritEnvironment: true,
-      timeoutMs: 30_000,
-    });
-    if (
-      directSandboxProbe.status !== 'completed' ||
-      directSandboxProbe.exitCode !== 0 ||
-      directSandboxProbe.sandboxed !== true ||
-      directSandboxProbe.stdout !== sandboxMarker ||
-      directSandboxProbe.stderr !== ''
-    ) {
-      throw new Error(
-        'packaged sandbox command probe failed: ' + JSON.stringify(directSandboxProbe),
-      );
-    }
-  }
-  runtime = await ensureKodaXRuntime({
-    homeDir,
-    daemonOrphanExitMs: 1_000,
-    sessionsDir: path.join(homeDir, 'sessions'),
-    clientInfo: workerClientInfo,
-  });
-  const created = await runtime.sessions.create({
-    title: 'Packaged Runtime compatibility probe',
-    projectPath: process.cwd(),
-    surface: 'space-desktop',
-  });
-  const loaded = await runtime.sessions.load(created.id);
-  const handler = await loadHandler(
-    { name: 'pack-worker-check', version: '1.0.0', cwd: homeDir },
-    {
-      kind: 'script',
-      language: 'javascript',
-      code: "import { isMainThread } from 'node:worker_threads'; export async function handler() { return String(isMainThread); }",
-    },
-    { tools: [] },
-    { timeoutMs: 5_000 },
-  );
-  const handlerResult = await handler({}, {
-    backups: new Map(),
-    executionCwd: homeDir,
-  });
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.daemonOrphanExit !== 1) {
-    throw new Error('packaged SDK does not advertise daemonOrphanExit v1 before auto-start');
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.actorSettlementConvergence !== 3) {
-    throw new Error(
-      'packaged SDK does not advertise actorSettlementConvergence v3 before auto-start',
-    );
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.daemonShutdownVerification !== 1) {
-    throw new Error(
-      'packaged SDK does not advertise daemonShutdownVerification v1 before auto-start',
-    );
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.productClient !== 1) {
-    throw new Error('packaged SDK does not advertise productClient v1 before auto-start');
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.conversationHistory !== 2) {
-    throw new Error('packaged SDK does not advertise conversationHistory v2 before auto-start');
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.crashOutcomeModel !== 2) {
-    throw new Error('packaged SDK does not advertise crashOutcomeModel v2 before auto-start');
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.sandboxRuntime !== 11) {
-    throw new Error('packaged SDK does not advertise sandboxRuntime v11 before auto-start');
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.runtimeAutoModeGuardrail !== 6) {
-    throw new Error(
-      'packaged SDK does not advertise runtimeAutoModeGuardrail v6 before auto-start',
-    );
-  }
-  if (KODAX_RUNTIME_SDK_CAPABILITIES?.sharedSessionSettings !== 2) {
-    throw new Error('packaged SDK does not advertise sharedSessionSettings v2 before auto-start');
-  }
-  // Ordinary Bash must also execute through the SDK permission fallback when
-  // doctor is unavailable; a direct sandbox probe is the only readiness-gated path.
-  const providerBaseUrl = await startProviderServer();
-  daemonRuntime = await createDaemonProbeRuntime('kodax-space-pack-lifecycle-smoke');
-  const cancellation = daemonRuntime.capabilities?.sessionCancellation;
-  if (cancellation?.version !== 1 || cancellation.durableFrontier !== true) {
-    throw new Error('packaged daemon does not support sessionCancellation v1 durableFrontier');
-  }
-  if (daemonRuntime.capabilities?.toolInvocation?.version !== 1) {
-    throw new Error('packaged daemon does not support toolInvocation v1');
-  }
-  const lifecycle = daemonRuntime.capabilities?.runLifecycleControl;
-  if (
-    lifecycle?.version !== 1 ||
-    lifecycle?.structuredStopReceipt !== true ||
-    lifecycle?.protocolCancellation !== true ||
-    lifecycle?.responseAcknowledgement !== true
-  ) {
-    throw new Error(
-      'packaged daemon does not support runLifecycleControl v1: ' +
-        JSON.stringify(daemonRuntime.capabilities?.runLifecycleControl),
-    );
-  }
-  const daemonOrphanExit = daemonRuntime.capabilities?.daemonOrphanExit;
-  if (
-    typeof daemonOrphanExit !== 'object' ||
-    daemonOrphanExit === null ||
-    daemonOrphanExit.version !== 1
-  ) {
-    throw new Error(
-      'packaged daemon did not negotiate daemonOrphanExit v1: ' +
-        JSON.stringify(daemonOrphanExit),
-    );
-  }
-  if (process.platform === 'win32') {
-    const shutdownVerification = daemonRuntime.capabilities?.daemonShutdownVerification;
-    if (
-      typeof shutdownVerification !== 'object' ||
-      shutdownVerification === null ||
-      shutdownVerification.version !== 1
-    ) {
-      throw new Error(
-        'packaged daemon did not negotiate daemonShutdownVerification v1: ' +
-          JSON.stringify(shutdownVerification),
-      );
-    }
-  }
-  const productHistory = daemonRuntime.capabilities?.productHistoryBoundaries;
-  if (productHistory?.version !== 1 || daemonRuntime.capabilities?.productExitControl?.version !== 1)
-    throw new Error('packaged daemon did not negotiate public history and exit contracts');
-  if (
-    daemonRuntime.capabilities?.productHistoryLocation?.version !== 2 ||
-    daemonRuntime.capabilities?.productHistoryTurnResolution?.version !== 2
-  )
-    throw new Error('packaged daemon did not negotiate history contract v2');
-  const daemonSandboxRuntime = daemonRuntime.capabilities?.sandboxRuntime;
-  if (
-    typeof daemonSandboxRuntime !== 'object' ||
-    daemonSandboxRuntime === null ||
-    daemonSandboxRuntime.version !== 11
-  ) {
-    throw new Error(
-      'packaged daemon did not negotiate sandboxRuntime v11: ' +
-        JSON.stringify(daemonSandboxRuntime),
-    );
-  }
-  const journalSession = await daemonRuntime.sessions.create({
-    title: 'Packaged Session current-view probe',
-    projectPath: homeDir,
-    surface: 'space-desktop',
-    tag: 'code',
-  });
-  const journalObservation = await daemonRuntime.sessions.observe(journalSession.id, () => {});
-  const journalCursor = { sessionId: journalObservation.snapshot.session.id, seq: journalObservation.snapshot.seq };
-  journalObservation.close();
-  if (
-    journalCursor.sessionId !== journalSession.id ||
-    !Number.isSafeInteger(journalCursor.seq) ||
-    journalCursor.seq < 0
-  ) {
-    throw new Error(
-      'packaged daemon returned an invalid Session cursor: ' + JSON.stringify(journalCursor),
-    );
-  }
-  await configureProbeProvider(daemonRuntime, providerBaseUrl);
-  const firstDaemonShellBackend = await runDaemonShellProbe(
-    daemonRuntime,
-    'KODAX_DAEMON_SHELL_PROBE_1=ok',
-  );
-  const management = await daemonRuntime.daemon.inspect();
-  if (
-    management.integrations?.state !== 'healthy' ||
-    management.integrations.domains.length !== 3
-  ) {
-    throw new Error(
-      'packaged daemon did not expose healthy integration state: ' +
-        JSON.stringify(management.integrations),
-    );
-  }
-  if (!management.preflight.canStop) {
-    throw new Error(
-      'packaged lifecycle probe daemon is not safely stoppable: ' +
-        management.preflight.blockers.join(','),
-    );
-  }
-  const firstExitSettlement = await settleProbeClientExit({
-    homeDir: lifecycleHomeDir,
-    configHome: lifecycleConfigHome,
-    runtime: daemonRuntime,
-  });
-  if (firstExitSettlement.status !== 'clean') {
-    throw new Error(
-      'packaged lifecycle probe did not exit cleanly: ' +
-        JSON.stringify(firstExitSettlement),
-    );
-  }
-  daemonRuntime = undefined;
-  let restartedRuntimeExitSettlement;
-  daemonRuntime = await createDaemonProbeRuntime('kodax-space-pack-restart-smoke');
-  await configureProbeProvider(daemonRuntime, providerBaseUrl);
-  const restartedDaemonShellBackend = await runDaemonShellProbe(
-    daemonRuntime,
-    'KODAX_DAEMON_SHELL_PROBE_2=ok',
-  );
-  const restartedManagement = await daemonRuntime.daemon.inspect();
-  if (!restartedManagement.preflight.canStop) {
-    throw new Error(
-      'restarted packaged lifecycle probe daemon is not safely stoppable: ' +
-        restartedManagement.preflight.blockers.join(','),
-    );
-  }
-  const restartedExitSettlement = await settleProbeClientExit({
-    homeDir: lifecycleHomeDir,
-    configHome: lifecycleConfigHome,
-    runtime: daemonRuntime,
-  });
-  if (restartedExitSettlement.status !== 'clean') {
-    throw new Error(
-      'restarted packaged lifecycle probe did not exit cleanly: ' +
-        JSON.stringify(restartedExitSettlement),
-    );
-  }
-  restartedRuntimeExitSettlement = restartedExitSettlement.status;
-  daemonRuntime = undefined;
-  const result = {
-    version: runtime.identity.version,
-    mode: runtime.identity.mode,
-    isolation: runtime.identity.isolation,
-    workerThreadId: runtime.identity.workerThreadId,
-    sessionRoundTrip: loaded.id === created.id,
-    constructedHandlerIsMainThread: handlerResult,
-    daemonOrphanExit: daemonOrphanExit.version,
-    daemonSandboxRuntime: daemonSandboxRuntime.version,
-    productHistoryBoundaries: productHistory.version,
-    sessionCursorValid: true,
-    integrationHealth: management.integrations.state,
-    runtimeExitSettlement: firstExitSettlement.status,
-    restartedRuntimeExitSettlement,
-    sandboxVersion: sandboxCapability.version,
-    sandboxUnavailableBehavior: sandboxCapability.unavailableBehavior,
-    sandboxPermissionFallback: sandboxCapability.permissionFallback,
-    sandboxDoctorReady: sandboxDoctor.ready,
-    sandboxDoctorDiagnostics: sandboxDoctor.diagnostics.length,
-    sandboxCommandExecuted: directSandboxProbe?.status === 'completed',
-    firstDaemonShellBackend,
-    restartedDaemonShellBackend,
-  };
-  if (
-    result.version !== ${JSON.stringify(KODAX_VERSION)} ||
-    result.mode !== 'daemon' ||
-    result.isolation !== 'process' ||
-    !result.sessionRoundTrip ||
-    result.constructedHandlerIsMainThread !== 'false' ||
-    result.daemonOrphanExit !== 1 ||
-    result.daemonSandboxRuntime !== 11 ||
-    result.productHistoryBoundaries !== 1 ||
-    !result.sessionCursorValid ||
-    result.integrationHealth !== 'healthy' ||
-    result.runtimeExitSettlement !== 'clean' ||
-    result.restartedRuntimeExitSettlement !== 'clean' ||
-    result.sandboxVersion !== 11 ||
-    result.sandboxUnavailableBehavior !== 'structured-no-execution' ||
-    result.sandboxPermissionFallback !== 'normal-permission-policy' ||
-    (result.sandboxDoctorReady && !result.sandboxCommandExecuted) ||
-    ![sandboxCapability.backend, 'normal-permission-policy'].includes(result.firstDaemonShellBackend) ||
-    ![sandboxCapability.backend, 'normal-permission-policy'].includes(result.restartedDaemonShellBackend)
-  ) {
-    throw new Error('unexpected packaged Worker result: ' + JSON.stringify(result));
-  }
-  await settleProbeClientExit({ runtime, clientInfo: workerClientInfo });
-  runtime = undefined;
-  await closeProviderServer();
-  await rm(ownsHomeDir ? homeDir : lifecycleHomeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  await new Promise((resolve) => {
-    process.stdout.write(${JSON.stringify(marker)} + JSON.stringify(result), resolve);
-  });
-  // loadHandler intentionally keeps its Worker cached for reuse. This probe is
-  // a disposable process, so terminate it after the result has been flushed.
-  process.exit(0);
-} catch (error) {
-  let daemonBootstrapTail = '';
-  try {
-    const bootstrapLog = await readFile(
-      path.join(
-        lifecycleConfigHome,
-        'runtime',
-        'daemon',
-        'default',
-        'bootstrap.log',
-      ),
-      'utf8',
-    );
-    daemonBootstrapTail = bootstrapLog
-      .slice(-8_000)
-      .replace(/(bearer\\s+)[^\\s"']+/gi, '$1[REDACTED]')
-      .replace(
-        /((?:api[_-]?key|authorization|token|secret|password)\\s*[:=]\\s*)[^\\s"']+/gi,
-        '$1[REDACTED]',
-      );
-  } catch {
-    daemonBootstrapTail = '';
-  }
-  if (daemonRuntime) {
-    try {
-      const cleanupSettlement = await settleProbeClientExit({
-        homeDir: lifecycleHomeDir,
-        configHome: lifecycleConfigHome,
-        runtime: daemonRuntime,
-      });
-      if (cleanupSettlement.status === 'blocked') {
-        console.error(
-          'KODAX_PACK_SMOKE_SETTLEMENT_CLEANUP_BLOCKED=' +
-            JSON.stringify(cleanupSettlement),
-        );
-      }
-    } catch (cleanupError) {
-      console.error(
-        'KODAX_PACK_SMOKE_SETTLEMENT_CLEANUP_FAILED=' +
-          (cleanupError instanceof Error ? cleanupError.stack : String(cleanupError)),
-      );
-    }
-    try {
-      await daemonRuntime.close();
-    } catch (closeError) {
-      console.error(
-        'KODAX_PACK_SMOKE_RUNTIME_CLOSE_FAILED=' +
-          (closeError instanceof Error ? closeError.stack : String(closeError)),
-      );
-    }
-    daemonRuntime = undefined;
-  }
-  if (runtime) {
-    try { await settleProbeClientExit({ runtime, clientInfo: workerClientInfo }); }
-    catch (cleanupError) { console.error('KODAX_PACK_SMOKE_WORKER_CLEANUP_FAILED=' + String(cleanupError)); }
-    try { await runtime.close(); }
-    catch (closeError) { console.error('KODAX_PACK_SMOKE_WORKER_CLOSE_FAILED=' + String(closeError)); }
-  }
-  await closeProviderServer().catch(() => undefined);
-  if (ownsHomeDir) console.error('KODAX_PACK_SMOKE_HOME_RETAINED=' + homeDir);
-  if (daemonBootstrapTail) {
-    console.error('KODAX_DAEMON_BOOTSTRAP_TAIL\\n' + daemonBootstrapTail);
-  }
-  console.error(error instanceof Error ? error.stack : String(error));
-  process.exit(1);
-}
-`;
-
-  // A real module entry avoids leaking --input-type=module into SDK eval Workers.
-  const probePath = path.join(outDir, `.kodax-worker-probe-${randomUUID()}.mjs`);
-  await fs.writeFile(probePath, probeSource, { flag: 'wx' });
+  const probePath = path.join(__dirname, 'packaged-host-probe.mjs');
+  const sdkDist = path.join(asarPath, 'node_modules', '@kodax-ai', 'kodax', 'dist');
   const runProbe = () =>
-    spawnSync(electronBin(), [probePath], {
-      cwd: rootDir,
-      encoding: 'utf8',
-      stdio: ['pipe', 'pipe', 'pipe'],
-      timeout: 1_100_000,
-      windowsHide: true,
-      env: {
-        ...process.env,
-        ELECTRON_RUN_AS_NODE: '1',
+    spawnSync(
+      electronBin(),
+      [probePath, sdkDist, KODAX_VERSION, SPACE_VERSION, ...KODAX_PUBLIC_FACADE_FILES],
+      {
+        cwd: rootDir,
+        encoding: 'utf8',
+        timeout: 1_100_000,
+        windowsHide: true,
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
       },
-    });
-  let result;
-  try {
+    );
+  let result = runProbe();
+  // The Windows owner-state rename can briefly race a closing handle. A fresh
+  // fixture still has to pass both generations and verify their exact exits.
+  if (
+    process.platform === 'win32' &&
+    result.status !== 0 &&
+    /(?:EPERM.*rename|rename.*EPERM)/i.test(`${result.stderr}\n${result.stdout}`)
+  ) {
     result = runProbe();
-    const probeOutput = `${result.stderr || ''}\n${result.stdout || ''}`;
-    if (
-      process.platform === 'win32' &&
-      result.status !== 0 &&
-      /(?:EPERM.*rename|rename.*EPERM)/i.test(probeOutput)
-    ) {
-      // Windows file-handle release can race the daemon's atomic owner-state
-      // rename when the packaged probe exits. Retry the disposable smoke probe;
-      // this does not alter Runtime behavior or weaken the ownership contract.
-      result = runProbe();
-    }
-  } finally {
-    await fs.rm(probePath, { force: true });
   }
   if (result.error) {
     fail(`packaged KodaX Worker probe could not start: ${result.error.message}`);
@@ -2109,7 +1335,9 @@ try {
     path.join(outDir, 'kodax-runtime-smoke.json'),
     `${JSON.stringify(proof, null, 2)}\n`,
   );
-  ok(`KodaX ${KODAX_VERSION} Runtime and constructed-handler Workers execute from packaged asar`);
+  ok(
+    `KodaX ${KODAX_VERSION} packaged workers, note operations, shell and exact Host exit verified across restart`,
+  );
 }
 
 async function main() {
@@ -2131,7 +1359,7 @@ async function main() {
     verifyPackagedUpdater({ asarPath });
     ok('packaged updater dependency loads with its CommonJS autoUpdater export');
     checkPackagedSqliteExecutesFromAsar(asarPath);
-    await checkKodaxWorkersExecuteFromAsar(asarPath);
+    await checkPackagedKodaxHost(asarPath);
   }
   console.log('\n[smoke-pack] all checks passed');
 }
