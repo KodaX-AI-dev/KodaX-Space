@@ -852,7 +852,7 @@ export async function readPublicSpaceExit(space: SpaceInstance) {
     import { createHash } from 'node:crypto';
     import path from 'node:path';
     const root = process.argv[1];
-    const identity = JSON.parse(await readFile(path.join(root, 'space/runtime-client-identity.json'), 'utf8')).exitRecovery;
+    const identity = JSON.parse(await readFile(path.join(root, 'space/host-client-identity.json'), 'utf8')).exitRecovery;
     if (!identity) throw new Error('Space did not preserve its accepted exit identity.');
     const { createFileProviderCredentialStore } = await import('@kodax-ai/kodax/llm');
     const credentials = createFileProviderCredentialStore(path.join(root, 'auth.json'));
