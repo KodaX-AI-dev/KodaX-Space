@@ -117,6 +117,8 @@ const providerInfoSchema = z.object({
   ]),
   defaultModel: z.string().min(1).max(128),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
+  /** True when `models` was inherited from a verified `baseProvider` rather than set explicitly. */
+  inheritedModels: z.boolean().optional(),
   configured: z.boolean(),
   configuredSource: z.enum([
     'none',
@@ -138,6 +140,7 @@ const providerInfoSchema = z.object({
   baseUrl: z.string().min(1).max(512).optional(),
   skipBaseUrlValidation: z.boolean().optional(),
   api: customProviderApiSchema.optional(),
+  /** Optional official built-in provider id to inherit models, limits, reasoning, cache, and cost rates from. */
   baseProvider: customProviderBaseProviderSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),

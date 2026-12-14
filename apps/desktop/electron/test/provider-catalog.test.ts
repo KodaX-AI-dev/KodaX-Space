@@ -171,6 +171,41 @@ test('KodaX 0.7.96-beta.6 deepseek catalog moves to the official Anthropic-compa
   assert.equal(deepseek.protocol, 'anthropic');
 });
 
+test('KodaX 0.7.97 mimo-coding catalog aligns with the OpenAI-compatible wire and baseProvider inheritance works', async () => {
+  const mimoCoding = getBuiltin('mimo-coding');
+  assert.ok(mimoCoding);
+  assert.equal(mimoCoding.protocol, 'openai');
+
+  const { registerCustomProviders, getCustomProviderModels, getProviderModels } =
+    await import('@kodax-ai/kodax/llm');
+  try {
+    registerCustomProviders([
+      {
+        name: 'anthropic-second-key',
+        protocol: 'anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        baseProvider: 'anthropic',
+        apiKeyEnv: 'ANTHROPIC_SECOND_API_KEY',
+        model: 'claude-sonnet-5-5',
+      },
+      {
+        name: 'anthropic-non-official',
+        protocol: 'anthropic',
+        baseUrl: 'https://proxy.example.com/anthropic',
+        baseProvider: 'anthropic',
+        apiKeyEnv: 'ANTHROPIC_PROXY_API_KEY',
+        model: 'claude-sonnet-5-5',
+      },
+    ]);
+    const officialModels = getProviderModels('anthropic');
+    const inherited = getCustomProviderModels('anthropic-second-key');
+    assert.ok(inherited && officialModels.every((m) => inherited.includes(m)));
+    assert.deepEqual(getCustomProviderModels('anthropic-non-official'), ['claude-sonnet-5-5']);
+  } finally {
+    registerCustomProviders([]);
+  }
+});
+
 test('zhipu-coding disaster fallback tracks the KodaX 0.7.89 GLM-5.3 default', () => {
   const provider = buildFallbackProviders().find((item) => item.id === 'zhipu-coding');
   assert.ok(provider);

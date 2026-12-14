@@ -27,3 +27,29 @@ test('editing a custom provider pre-fills its image pixel cap', () => {
   );
   assert.match(html, /id="custom-provider-image-pixel-cap"[^>]*value="6100000"/);
 });
+
+test('editing a custom provider with baseProvider pre-fills baseProvider and keeps inherited models blank', () => {
+  const alias: ProviderInfo = {
+    id: 'anthropic-team',
+    displayName: 'anthropic-team',
+    apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+    protocol: 'anthropic',
+    defaultModel: 'claude-sonnet-5-5',
+    models: ['claude-sonnet-5-5', 'claude-opus-5-5'],
+    inheritedModels: true,
+    baseProvider: 'anthropic',
+    configured: true,
+    configuredSource: 'file',
+    isDefault: false,
+    isCustom: true,
+    baseUrl: 'https://api.anthropic.com',
+  };
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <CustomProviderForm provider={alias} onCancel={() => {}} />
+    </I18nProvider>,
+  );
+  assert.match(html, /id="custom-provider-base-provider"/);
+  assert.match(html, /<option value="anthropic" selected=""/);
+  assert.match(html, /id="custom-provider-models"[^>]*value=""/);
+});

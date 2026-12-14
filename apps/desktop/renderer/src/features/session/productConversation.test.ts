@@ -326,3 +326,52 @@ test('a local notice issued before a queued send stays above that queued bubble'
     ['user-1', 'command', 'queued'],
   );
 });
+
+test('SDK retry and recovery notices keep their order ahead of thinking and assistant output', () => {
+  const projected = projectProductConversation([
+    { id: 'user-1', type: 'user', inputId: 'in-1', text: '你好', timestamp: 10 },
+    {
+      id: 'retry-1',
+      type: 'info',
+      icon: '⏳',
+      text: 'Provider request timed out · retrying 1/4 in 2s',
+      timestamp: 12,
+    },
+    {
+      id: 'retry-2',
+      type: 'info',
+      icon: '⏳',
+      text: 'Stream unstable, switching to non-streaming mode',
+      timestamp: 14,
+    },
+    {
+      id: 'think-1',
+      type: 'thinking',
+      outputState: 'committed',
+      text: '思考中...',
+      timestamp: 18,
+    },
+    {
+      id: 'answer-1',
+      type: 'assistant',
+      outputState: 'committed',
+      text: '你好！已就位。',
+      timestamp: 20,
+    },
+  ]);
+
+  assert.deepEqual(
+    projected.messages.map((message) => [
+      message.id,
+      message.kind,
+      message.kind === 'system_notice' ? message.icon : undefined,
+    ]),
+    [
+      ['user-1', 'user', undefined],
+      ['retry-1', 'system_notice', '⏳'],
+      ['retry-2', 'system_notice', '⏳'],
+      ['think-1', 'assistant_text', undefined],
+      ['answer-1', 'assistant_text', undefined],
+    ],
+  );
+});

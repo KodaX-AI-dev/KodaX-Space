@@ -53,7 +53,7 @@ function providerHasManagedKey(provider: ProviderInfo | undefined): boolean {
 }
 
 function providerModelsCsv(provider: ProviderInfo | undefined): string {
-  return (provider?.models ?? []).join(', ');
+  return provider?.inheritedModels ? '' : (provider?.models ?? []).join(', ');
 }
 
 function suggestedApiKeyEnv(displayName: string): string {
