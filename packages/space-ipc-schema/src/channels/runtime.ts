@@ -13,7 +13,7 @@ import {
 } from './permission.js';
 
 const MAX_ID = 128;
-const MAX_REASON = 512;
+export const MAX_RUNTIME_REASON = 512;
 const MAX_RUNTIME_FAILURE_MESSAGE = 1_024;
 const MAX_RUNTIME_RETRY_AFTER_MS = 24 * 60 * 60 * 1_000;
 const MAX_DRAFT = 256 * 1024;
@@ -58,14 +58,14 @@ export const spaceRuntimeCapabilitySchema = z
     id: z.string().min(1).max(128),
     version: z.number().int().positive().max(10_000),
     available: z.boolean(),
-    reason: z.string().min(1).max(MAX_REASON).optional(),
+    reason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
   })
   .strict();
 
 const spaceRuntimeIntegrationDiagnosticSchema = z
   .object({
     code: z.enum(['invalid-config', 'activation-failed', 'watcher-degraded']),
-    message: z.string().min(1).max(MAX_REASON),
+    message: z.string().min(1).max(MAX_RUNTIME_REASON),
     time: timestampSchema,
   })
   .strict();
@@ -132,7 +132,7 @@ export const spaceCoderConnectionProjectionSchema = z
     stale: z.boolean(),
     runtimeId: idSchema.optional(),
     profile: z.string().min(1).max(256).optional(),
-    reason: z.string().min(1).max(MAX_REASON).optional(),
+    reason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
     capabilities: z.array(spaceRuntimeCapabilitySchema).max(128),
     integrations: spaceRuntimeIntegrationHealthSchema.optional(),
     /** Local startup observation; never evidence that Session subscriptions are ready. */
@@ -334,7 +334,7 @@ const runtimeTerminalFactSchema = z.object({
     'unknown',
   ]),
   signal: z.enum(['complete', 'blocked', 'decide']).optional(),
-  signalReason: z.string().min(1).max(MAX_REASON).optional(),
+  signalReason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
   effectOutcome: z.enum(['none', 'known', 'unknown']),
   failureKind: spaceRuntimeRunFailureKindSchema.optional(),
 });
@@ -383,7 +383,7 @@ export const spaceRuntimeRunProjectionSchema = z
     startedAt: timestampSchema.optional(),
     completedAt: timestampSchema.optional(),
     queuePosition: z.number().int().positive().max(MAX_QUEUE_ITEMS).optional(),
-    terminalReason: z.string().min(1).max(MAX_REASON).optional(),
+    terminalReason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
     terminal: runtimeTerminalFactSchema.optional(),
     failureKind: spaceRuntimeRunFailureKindSchema.optional(),
     failureDetail: spaceRuntimeFailureDetailSchema.optional(),
@@ -397,7 +397,7 @@ export const spaceRuntimeRunProjectionSchema = z
           'actor_settlement_not_persisted',
           'run_settlement_not_persisted',
         ]),
-        message: z.string().min(1).max(MAX_REASON),
+        message: z.string().min(1).max(MAX_RUNTIME_REASON),
         retryable: z.boolean(),
       })
       .strict()
@@ -415,7 +415,7 @@ export const spaceRuntimeRunProjectionSchema = z
         requestedAt: timestampSchema,
         state: z.enum(['unknown', 'confirmed']),
         outcome: z.enum(['unknown', 'cancelled', 'interrupted', 'completed', 'failed']),
-        reason: z.string().min(1).max(MAX_REASON),
+        reason: z.string().min(1).max(MAX_RUNTIME_REASON),
         resolvedAt: timestampSchema.optional(),
       })
       .strict()
@@ -1228,7 +1228,7 @@ export const spaceSessionLiveInvalidatedSchema = z
       'runtime_changed',
       'transport_disconnected',
     ]),
-    message: z.string().min(1).max(MAX_REASON),
+    message: z.string().min(1).max(MAX_RUNTIME_REASON),
   })
   .strict();
 

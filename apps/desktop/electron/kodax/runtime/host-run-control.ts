@@ -3,7 +3,7 @@
  * v2 `session.cancel` answers `{}`; the Run read after it says how far the Stop got.
  */
 import type { HostCallResult } from '@kodax-ai/kodax/client';
-import type { SpaceRuntimeRunStopReceiptT } from '@kodax-space/space-ipc-schema';
+import { MAX_RUNTIME_REASON, type SpaceRuntimeRunStopReceiptT } from '@kodax-space/space-ipc-schema';
 import { redactDiagnosticText } from '../../diagnostics/redaction.js';
 
 export type HostRun = HostCallResult<'run.get', 'local'>['run'];
@@ -11,7 +11,7 @@ export type HostRun = HostCallResult<'run.get', 'local'>['run'];
 /** Host messages and tool-supplied endRun reasons are free text. */
 export function hostRunReason(text: string | undefined): string | undefined {
   const reason = text?.trim();
-  return reason ? redactDiagnosticText(reason).slice(0, 512) : undefined;
+  return reason ? redactDiagnosticText(reason).slice(0, MAX_RUNTIME_REASON) : undefined;
 }
 
 export interface HostRunResult {

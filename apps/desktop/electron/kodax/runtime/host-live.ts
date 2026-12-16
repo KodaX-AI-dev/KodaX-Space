@@ -6,6 +6,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import {
   type AgentChildLiveT,
+  MAX_RUNTIME_REASON,
   spaceRuntimeRunPhaseSchema,
   spaceRuntimeRunProjectionSchema,
   spaceRuntimeSessionSettingsSchema,
@@ -190,7 +191,7 @@ function lastTerminalRun(facts: LiveFacts): RunProjection | undefined {
       hostRunReason(outcome?.message) ??
       signalReason ??
       GENERIC_END_REASONS[kind]
-    )?.slice(0, 512),
+    )?.slice(0, MAX_RUNTIME_REASON),
   });
 }
 

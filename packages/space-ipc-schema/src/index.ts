@@ -67,6 +67,7 @@ export {
 } from './channels/sandbox.js';
 
 export {
+  MAX_RUNTIME_REASON,
   runtimeProfileSnapshotChannel,
   runtimeRetryStartupChannel,
   runtimeExtensionHealthChannel,
