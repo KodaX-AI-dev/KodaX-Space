@@ -240,7 +240,12 @@ function useSettleReceipt({ draft, setDraft, clear }: SessionDraft) {
   }, [operationId]);
 
   return useCallback(
-    (key: string, id: string, receipt: ChannelOutput<'space.extensions.sendSkill'>) => {
+    (
+      key: string,
+      id: string,
+      receipt: ChannelOutput<'space.extensions.sendSkill'>,
+      checkedBeforeReady = false,
+    ) => {
       settleSavedDraft(key, id, receipt);
       if (active.current === id && receipt.state === 'accepted') {
         clear();
@@ -254,7 +259,7 @@ function useSettleReceipt({ draft, setDraft, clear }: SessionDraft) {
         return {
           ...current,
           operationId: receipt.state === 'unknown' ? id : undefined,
-          sending: false,
+          sending: checkedBeforeReady && receipt.state === 'unknown' ? current.sending : false,
           checking: false,
           binding: undefined,
         };
@@ -276,8 +281,8 @@ function useSkillReceipt(session: SessionDraft) {
       ...scope,
       operationId,
     }).catch(() => ({ state: 'unknown' as const }));
-    settle(draft.key, operationId, receipt);
-  }, [draft, scope, operationId, setDraft, settle]);
+    settle(draft.key, operationId, receipt, !ready);
+  }, [draft, scope, operationId, setDraft, settle, ready]);
   useEffect(() => {
     // Reserve the restored draft's single automatic read for a connected Host.
     if (ready && operationId && draft?.sending === undefined) void check();

@@ -1,8 +1,14 @@
 import { expect, test } from '@playwright/test';
+import type { SpaceCoderConnectionProjectionT } from '@kodax-space/space-ipc-schema';
 import path from 'node:path';
 import { closeElectronBounded, launchSpace, type SpaceInstance } from './fixtures.js';
 import { stopOwnedTestDaemon } from './fixture-daemon-cleanup.js';
-import { enableFinance, seedSkillSessions, writeFinanceArchive } from './skill-binding-fixture.js';
+import {
+  enableFinance,
+  launchSkillSpace,
+  seedSkillSessions,
+  writeFinanceArchive,
+} from './skill-binding-fixture.js';
 import { prepareProfile, runs, watchSkillSocket } from './skill-sdk-fixture.js';
 import {
   createLocalSdkProvider,
@@ -14,12 +20,13 @@ import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 async function openFinance(space: SpaceInstance, url: string) {
   const { page, testDataDir } = space;
   await registerFixtureProvider(page, url);
-  const [sessionId] = await seedSkillSessions(space);
+  const [sessionId, south] = await seedSkillSessions(space);
   const file = path.join(testDataDir, 'finance.space-extension');
   await writeFinanceArchive(file, '1.0.0', 'org.example.finance');
   await enableFinance(page, file);
   await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${sessionId}"]`).click();
   return {
+    south,
     scope: {
       sessionId: sessionId!,
       surface: 'code' as const,
@@ -181,6 +188,74 @@ test('F156: a deleted session still has its original Skill receipt after Host re
   }
 });
 
+async function pushConnection(
+  { page, app }: SpaceInstance,
+  changes: Partial<SpaceCoderConnectionProjectionT>,
+) {
+  const connection = await page.evaluate(async () => {
+    const snapshot = await window.kodaxSpace!.invoke('runtime.profileSnapshot', undefined);
+    if (!snapshot.ok) throw new Error(snapshot.error.message);
+    return snapshot.data.connection;
+  });
+  await app.evaluate(
+    ({ BrowserWindow }, current) => {
+      const win = BrowserWindow.getAllWindows().find((w) =>
+        w.webContents.getURL().startsWith('app://space/'),
+      )!;
+      win.webContents.send('runtime.connectionChanged', { ...current, changedAt: Date.now() });
+    },
+    { ...connection, ...changes },
+  );
+}
+
+test('F156: checking a restored receipt while stale preserves one automatic read on reconnect', async () => {
+  test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'Controlling submit requires development Electron.');
+  test.setTimeout(75_000);
+  const space = await launchSkillSpace(`skill-early-check-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { app, page } = space;
+    const { scope, south, button } = await openFinance(space, provider.url);
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.click();
+    const send = page.getByRole('button', { name: 'Send to Skill' });
+    await expect(send).toBeEnabled();
+    // Fail the submission before it reaches the Host. Both real input.get reads stay unknown.
+    await space.setScenario({ state: 'offline' });
+    await send.click();
+    const check = page.getByRole('button', { name: 'Check receipt' });
+    await expect(check).toBeEnabled();
+    const id = await app.evaluate(() => globalThis.skillScenario.submitted[0]!.requestId);
+    await space.setScenario({ state: 'ready' });
+    await page.locator(`[data-session-id="${south}"][data-testid="sidebar-session-row"]`).click();
+    await expect(check).toBeHidden();
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await watchSkillSocket(app, scope.sessionId);
+    const reads = () => app.evaluate(() => globalThis.skillWire.reads);
+    await pushConnection(space, { stale: true });
+    await expect(button).toHaveAttribute('title', /Cannot check Skill/);
+    await page
+      .locator(`[data-session-id="${scope.sessionId}"][data-testid="sidebar-session-row"]`)
+      .click();
+    await check.click();
+    await expect.poll(reads).toEqual([id]);
+    await expect(check).toBeEnabled();
+    await pushConnection(space, { stale: false });
+    await expect.poll(reads).toEqual([id, id]);
+    await expect(check).toBeEnabled();
+    await pushConnection(space, { stale: true });
+    await expect(button).toHaveAttribute('title', /Cannot check Skill/);
+    await pushConnection(space, { stale: false });
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    expect(await reads()).toEqual([id, id]);
+    expect(await app.evaluate(() => globalThis.skillScenario.submitted)).toHaveLength(1);
+    expect(provider.requests).toHaveLength(0);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
 test('F156: refreshing integration health on the same connection preserves a verified draft', async () => {
   test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'A verified draft requires development Electron.');
   const space = await launchSpace(`skill-health-${Date.now()}`, { prepareProfile });
@@ -194,22 +269,8 @@ test('F156: refreshing integration health on the same connection preserves a ver
     const text = page.getByRole('textbox', { name: 'Skill parameters' });
     await text.fill('still editing');
     await expect(send).toBeEnabled();
-    const connection = await page.evaluate(async () => {
-      const snapshot = await window.kodaxSpace!.invoke('runtime.profileSnapshot', undefined);
-      if (!snapshot.ok) throw new Error(snapshot.error.message);
-      return snapshot.data.connection;
-    });
     await watchSkillSocket(app, scope.sessionId);
-    await app.evaluate(({ BrowserWindow }, current) => {
-      const win = BrowserWindow.getAllWindows().find((w) =>
-        w.webContents.getURL().startsWith('app://space/'),
-      )!;
-      win.webContents.send('runtime.connectionChanged', {
-        ...current,
-        changedAt: Date.now(),
-        integrations: { state: 'healthy', domains: [] },
-      });
-    }, connection);
+    await pushConnection(space, { integrations: { state: 'healthy', domains: [] } });
     await expect.poll(() => app.evaluate(() => globalThis.skillWire.resolves)).toBeGreaterThan(0);
     await expect(button).toHaveAttribute('title', /Verified Skill/);
     await expect(text).toHaveValue('still editing');
