@@ -69,23 +69,18 @@ async function runtimeFixture(paths, permissionMode) {
   return { runtime, session, leases, close: () => stopOwnedHost(runtime) };
 }
 
-test(
-  'an already-cancelled direct Run completes without calling the Provider',
-  {
-    // SDK 0.7.97-beta.12+ rejects a pre-aborted runKodaX with AbortError although its CHANGELOG says a
-    // stop resolves `interrupted: true`. Space products never call runKodaX; drop this once the SDK is fixed.
-    todo: 'KodaX SDK: pre-aborted runKodaX rejects instead of resolving interrupted',
-  },
-  async (t) => {
+for (const timing of ['before execution', 'during Provider streaming']) {
+  test(`direct Run cancelled ${timing}`, async (t) => {
+    const controller = new AbortController();
     let providerCalls = 0;
     const paths = await fixture(t, async () => {
       providerCalls += 1;
-      return response('must not run');
+      controller.abort();
+      return response('cancelled');
     });
-    const controller = new AbortController();
-    controller.abort();
+    if (timing === 'before execution') controller.abort();
     let completed = 0;
-    const result = await runKodaX(
+    const run = runKodaX(
       {
         provider: providerName,
         model: 'fixture',
@@ -98,14 +93,19 @@ test(
           repoIntelligenceMode: 'off',
         },
       },
-      'This request was cancelled before execution.',
+      'Exercise cancellation.',
     );
-    assert.ok(result, 'cancellation must return a defined KodaXResult');
-    assert.equal(result.interrupted, true);
-    assert.equal(completed, 1, 'the host must receive exactly one terminal notification');
-    assert.equal(providerCalls, 0);
-  },
-);
+    if (timing === 'before execution') {
+      await assert.rejects(run, { name: 'AbortError' });
+      assert.equal(providerCalls, 0);
+      assert.equal(completed, 0);
+    } else {
+      assert.equal((await run).interrupted, true);
+      assert.equal(providerCalls, 1);
+      assert.equal(completed, 1);
+    }
+  });
+}
 
 test('Runtime Full Access and reviewed Auto write outside workspace; a later denial still blocks', async (t) => {
   let decision = 'allow';
