@@ -128,7 +128,16 @@ async function writeReleaseDependencyFixture(root, versions = {}) {
   let integrity = versions.integrity;
   await mkdir(path.join(root, 'apps', 'desktop'), { recursive: true });
   await mkdir(path.join(root, 'node_modules', '@kodax-ai', 'kodax'), { recursive: true });
-  const packageJson = JSON.stringify({ name: '@kodax-ai/kodax', version: installedVersion });
+  const packageJson = JSON.stringify({
+    name: '@kodax-ai/kodax',
+    version: installedVersion,
+    private: versions.private,
+  });
+  const nativeFiles = versions.hostOnly
+    ? KODAX_NATIVE_PACKAGE_FILES.filter(
+        (file) => !file.startsWith('dist/native/') || file.startsWith(`dist/native/${host}/`),
+      )
+    : KODAX_NATIVE_PACKAGE_FILES;
   const runtimeBytes = 'export const runtimeContract = 1;\n';
   const tarballName = `kodax-ai-kodax-${lockPackageVersion}.tgz`;
   const tarballPath = path.join(root, 'fixtures', tarballName);
@@ -136,7 +145,7 @@ async function writeReleaseDependencyFixture(root, versions = {}) {
   await mkdir(path.join(tarRoot, 'package'), { recursive: true });
   await writeFile(path.join(tarRoot, 'package', 'package.json'), packageJson, 'utf8');
   await writeFile(path.join(tarRoot, 'package', 'runtime.js'), runtimeBytes, 'utf8');
-  for (const relative of KODAX_NATIVE_PACKAGE_FILES) {
+  for (const relative of nativeFiles) {
     if (relative === versions.omitNativeFile) continue;
     const target = path.join(tarRoot, 'package', ...relative.split('/'));
     await mkdir(path.dirname(target), { recursive: true });
@@ -187,7 +196,7 @@ async function writeReleaseDependencyFixture(root, versions = {}) {
     runtimeBytes,
     'utf8',
   );
-  for (const relative of KODAX_NATIVE_PACKAGE_FILES) {
+  for (const relative of nativeFiles) {
     if (relative === versions.omitNativeFile) continue;
     const target = path.join(root, 'node_modules', '@kodax-ai', 'kodax', ...relative.split('/'));
     await mkdir(path.dirname(target), { recursive: true });
@@ -195,6 +204,91 @@ async function writeReleaseDependencyFixture(root, versions = {}) {
   }
   return { tarballPath };
 }
+
+const host = `${process.platform}-${process.arch}`;
+const localHostBuild = { allowLocalTarball: true, targets: [host] };
+
+test('only an explicit private local build can use the host-only SDK on its one matching target', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'space-kodax-host-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const sdk = path.join(root, 'node_modules/@kodax-ai/kodax');
+  await writeReleaseDependencyFixture(root, { localTarball: true, private: true, hostOnly: true });
+  const result = await assertKodaxReleaseDependencyState(root, sdk, localHostBuild);
+  assert.equal(result.hostNativeTarget, host);
+  await assert.rejects(assertKodaxReleaseDependencyState(root, sdk), /refusing local/i);
+  const otherPlatform = process.platform === 'linux' ? 'darwin' : 'linux';
+  const otherArch = process.arch === 'arm64' ? 'x64' : 'arm64';
+  for (const targets of [
+    [],
+    [`${otherPlatform}-${process.arch}`],
+    [`${process.platform}-${otherArch}`],
+    [host, `${process.platform}-${otherArch}`],
+  ]) {
+    await assert.rejects(
+      assertKodaxReleaseDependencyState(root, sdk, { allowLocalTarball: true, targets }),
+      /missing native artifact/i,
+    );
+  }
+  await writeFile(path.join(sdk, 'runtime.js'), 'drift');
+  await assert.rejects(
+    assertKodaxReleaseDependencyState(root, sdk, localHostBuild),
+    /content mismatch/i,
+  );
+});
+
+test('the local flag cannot exempt public, Registry, or incomplete universal SDK bundles', async (t) => {
+  for (const scenario of [
+    { localTarball: true, private: false, hostOnly: true },
+    { localTarball: false, private: true, hostOnly: true },
+    { localTarball: true, private: true, omitNativeFile: 'dist/native/darwin-x64/manifest.json' },
+  ]) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'space-kodax-strict-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const { tarballPath } = await writeReleaseDependencyFixture(root, scenario);
+    await assert.rejects(
+      assertKodaxReleaseDependencyState(root, path.join(root, 'node_modules/@kodax-ai/kodax'), {
+        ...localHostBuild,
+        readRegistryTarball: () => readFile(tarballPath),
+      }),
+      /missing native artifact/i,
+    );
+  }
+});
+
+test('private host SDKs still require every native and Windows runtime file', async (t) => {
+  const native = `dist/native/${host}`;
+  const required = [
+    'dist/windows-native-scripts.json',
+    'dist/windows-effect-job-programs.json',
+    `${native}/manifest.json`,
+    `${native}/LICENSE-APACHE.txt`,
+    ...(process.platform === 'win32'
+      ? [
+          `${native}/NOTICE-windows-sandbox.txt`,
+          `${native}/kodax-windows-text-transaction.node`,
+          `${native}/kodax-windows-sandbox.exe`,
+        ]
+      : [`${native}/kodax-text-transaction.node`]),
+  ];
+  for (const omitNativeFile of required) {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'space-kodax-required-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    await writeReleaseDependencyFixture(root, {
+      localTarball: true,
+      private: true,
+      hostOnly: true,
+      omitNativeFile,
+    });
+    await assert.rejects(
+      assertKodaxReleaseDependencyState(
+        root,
+        path.join(root, 'node_modules/@kodax-ai/kodax'),
+        localHostBuild,
+      ),
+      { message: `[pack] Locked KodaX tarball is missing native artifact ${omitNativeFile}.` },
+    );
+  }
+});
 
 test('release dependency gate accepts one exact Registry version everywhere', async (t) => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'space-kodax-dependency-gate-'));
@@ -267,6 +361,7 @@ test('release dependency gate accepts an explicitly allowed integrity-pinned loc
   );
   assert.equal(result.version, '0.7.80');
   assert.equal(result.source, 'local-tarball');
+  assert.equal(result.hostNativeTarget, undefined);
   assert.match(result.resolved, /^file:/);
 });
 

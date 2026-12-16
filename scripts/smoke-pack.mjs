@@ -18,6 +18,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { verifyArtifactSdkPackage } from './kodax-artifact-package.mjs';
+import { assertKodaxReleaseDependencyState } from './kodax-runtime-release-gate.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(__dirname, '..');
@@ -433,8 +434,9 @@ export async function verifyPackagedAsrtRunner(asrtDirectory, manifest) {
   );
 }
 
-async function verifyPackagedKodaxNativeArtifacts(unpackedDir, physicalAsrt) {
+async function verifyPackagedKodaxNativeArtifacts(unpackedDir, physicalAsrt, hostNativeTarget) {
   for (const [directory, platform, arch, textTransactionFile] of KODAX_NATIVE_TARGETS) {
+    if (hostNativeTarget && directory !== hostNativeTarget) continue;
     const nativeRoot = path.join(
       unpackedDir,
       'node_modules',
@@ -713,7 +715,7 @@ async function findAsarPaths() {
   return asarPaths;
 }
 
-async function checkAsarContents(asarPath) {
+async function checkAsarContents(asarPath, hostNativeTarget) {
   ok(`app.asar located at ${asarPath}`);
 
   const sourceBootIcon = await fs.readFile(path.join(rootDir, 'resources', 'icon.png'));
@@ -805,6 +807,9 @@ async function checkAsarContents(asarPath) {
     );
   }
   ok(`app.asar contains exact @kodax-ai/kodax@${KODAX_VERSION}`);
+  if (hostNativeTarget && packagedKodax.private !== true) {
+    fail('Host-only packaged KodaX must be a private local test SDK');
+  }
   let packagedRendererHtml;
   try {
     packagedRendererHtml = asar
@@ -1021,7 +1026,7 @@ async function checkAsarContents(asarPath) {
     ? (await listFilesRecursive(unpackedDir)).map((f) => f.replace(/\\/g, '/'))
     : [];
   const physicalAsrt = path.join(resourceNodeModulesDir, '@anthropic-ai/sandbox-runtime');
-  await verifyPackagedKodaxNativeArtifacts(unpackedDir, physicalAsrt);
+  await verifyPackagedKodaxNativeArtifacts(unpackedDir, physicalAsrt, hostNativeTarget);
   // Builtin Skill scripts run under a real `node`, which cannot read app.asar.
   for (const sourceFile of await listFilesRecursive(kodaxBuiltinSourceDir)) {
     const relative = path.relative(kodaxBuiltinSourceDir, sourceFile).replace(/\\/g, '/');
@@ -1355,16 +1360,31 @@ async function checkPackagedKodaxHost(asarPath) {
 }
 
 async function main() {
-  const installers = await findInstaller();
+  const asarPaths = await findAsarPaths();
+  let localSdk;
+  if (
+    process.argv.includes('--allow-local-kodax') &&
+    packageLock.packages['node_modules/@kodax-ai/kodax']?.resolved?.startsWith('file:')
+  ) {
+    localSdk = await assertKodaxReleaseDependencyState(
+      rootDir,
+      path.join(rootDir, 'node_modules/@kodax-ai/kodax'),
+      {
+        allowLocalTarball: true,
+        targets: await Promise.all(asarPaths.map(packagedFeishuCliTarget)),
+      },
+    );
+  }
+  const installers = localSdk && process.argv.includes('--dir') ? [] : await findInstaller();
   for (const installer of installers) {
     await checkSize(installer);
   }
   await checkWindowsExecutableIcons(installers);
-  for (const asarPath of await findAsarPaths()) {
+  for (const asarPath of asarPaths) {
     await verifyPackagedPartnerLibrary({ asarPath });
     ok('packaged Partner library matches the built archive');
     await checkPackagedFeishuCliResources(asarPath);
-    await checkAsarContents(asarPath);
+    await checkAsarContents(asarPath, localSdk?.hostNativeTarget);
     await verifyArtifactSdkPackage({
       sdkDirectory: path.join(`${asarPath}.unpacked`, 'node_modules', '@kodax-ai', 'kodax'),
       probeRoot: path.dirname(asarPath),

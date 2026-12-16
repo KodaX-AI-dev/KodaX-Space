@@ -91,6 +91,7 @@ async function verifyReleaseSdk(allowLocalTarball) {
   );
   const dependency = await assertKodaxReleaseDependencyState(SPACE_ROOT, SDK_DIR, {
     allowLocalTarball,
+    targets: feishuCliBuildPlan.targets,
   });
   const sourceLabel = dependency.source === 'registry' ? 'Registry' : 'local test tarball';
   console.log(
@@ -99,8 +100,13 @@ async function verifyReleaseSdk(allowLocalTarball) {
   return dependency;
 }
 
-function runProductSmokes() {
-  run('node', ['scripts/smoke-pack.mjs'], 'packaged dependency smoke');
+function runProductSmokes(dependency) {
+  const args = ['scripts/smoke-pack.mjs'];
+  if (dependency.source === 'local-tarball') {
+    args.push(LOCAL_TARBALL_FLAG);
+    if (passthrough.includes('--dir')) args.push('--dir');
+  }
+  run('node', args, 'packaged dependency smoke');
   if (process.platform === 'win32') {
     run('node', ['e2e/boot-smoke-packaged.mjs'], 'packaged Windows boot smoke');
     run('node', ['e2e/complete-exit-packaged.mjs'], 'packaged Windows complete-exit smoke');
@@ -150,7 +156,7 @@ function runElectronBuilder() {
 }
 
 if (!link.linked) {
-  await verifyReleaseSdk(allowLocalTarball);
+  const dependency = await verifyReleaseSdk(allowLocalTarball);
   // 干净状态：直接打包（CI / 已 unlink 的 release checkout）
   run(
     'node',
@@ -158,7 +164,7 @@ if (!link.linked) {
     'ensure better-sqlite3 electron ABI',
   );
   runElectronBuilder();
-  runProductSmokes();
+  runProductSmokes(dependency);
   assertManifestUnchanged(manifestSnapshot, 'pack');
   process.exit(0);
 }
@@ -180,7 +186,7 @@ try {
     NODE_ENV: 'development',
   });
   assertManifestUnchanged(manifestSnapshot, 'npm ci (locked SDK)');
-  await verifyReleaseSdk(allowLocalTarball);
+  const dependency = await verifyReleaseSdk(allowLocalTarball);
   run(
     'node',
     ['scripts/ensure-sqlite-native.mjs', 'electron'],
@@ -189,7 +195,7 @@ try {
   runElectronBuilder();
   // Run against the exact locked install before finally restoring the local
   // development staging package.
-  runProductSmokes();
+  runProductSmokes(dependency);
   assertManifestUnchanged(manifestSnapshot, 'pack');
 } finally {
   try {
