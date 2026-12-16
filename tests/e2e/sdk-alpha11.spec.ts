@@ -1,9 +1,9 @@
 import { expect, test } from '@playwright/test';
-import { mkdir, writeFile, readFile, rename } from 'node:fs/promises';
+import { mkdir, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { createSessionManager } from '@kodax-ai/kodax/session';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
-import { connectKodaXRuntime } from '@kodax-ai/kodax/runtime';
+import { callSdkPeer } from './sdk-peer.js';
+import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { randomUUID } from 'node:crypto';
 import {
   createLocalSdkProvider,
@@ -179,7 +179,6 @@ test('alpha.11 restored structured reports and original tool content survive rel
 test('work modes use Host CAS before the first Run and remain fixed afterwards', async () => {
   const provider = await createLocalSdkProvider();
   const { space } = await launchRealSdkSpace(`alpha11-mode-${Date.now()}`, provider.url);
-  let peer: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
   try {
     const picker = space.page.getByTestId('work-mode-selector');
     const agentChoice = picker.getByRole('radio', { name: 'Agent', exact: true });
@@ -196,64 +195,55 @@ test('work modes use Host CAS before the first Run and remain fixed afterwards',
         return reply.ok ? reply.data.workMode : 'failed';
       })
       .toBe('agent');
-    const daemon = path.join(space.testDataDir, 'runtime/daemon/default');
-    const descriptor = JSON.parse(await readFile(path.join(daemon, 'daemon.json'), 'utf8')) as {
-      endpoint: string;
-    };
-    peer = await connectKodaXClient({
-      endpoint: descriptor.endpoint,
-      token: (await readFile(path.join(daemon, 'daemon.token'), 'utf8')).trim(),
-      clientInfo: {
-        name: 'Space alpha11 acceptance',
-        instanceId: randomUUID(),
-        instanceSecret: randomUUID(),
-      },
-    });
-    const before = await peer.sessions.getSettingsVersioned(sessionId);
-    const observer = await connectKodaXRuntime({
-      endpoint: descriptor.endpoint,
-      daemonToken: (await readFile(path.join(daemon, 'daemon.token'), 'utf8')).trim(),
-    });
-    try {
-      await recordJson('actual-host-capabilities.json', {
-        identity: observer.identity,
-        capabilities: observer.capabilities,
-      });
-      expect(observer.capabilities?.sharedSessionSettings).toMatchObject({
-        keys: expect.arrayContaining(['workMode']),
-      });
-    } finally {
-      await observer.close();
-    }
-    await peer.sessions.updateSettingsVersioned(
-      sessionId,
-      { workMode: 'coding' },
-      { expectedRevision: before.revision },
+    const readSettings = () => callSdkPeer(space, 'session.settings.get', { sessionId });
+    const before = await readSettings();
+    expect(before.settings.workMode).toBe('agent');
+    expect(before.workModeLocked).toBe(false);
+    const { stdout } = await runIsolatedSdkProbe(
+      space,
+      `process.stdout.write(JSON.stringify({ identity: client.handshake.host, methods: client.handshake.methods }));`,
+      {},
+      15_000,
     );
+    const capabilities = JSON.parse(stdout);
+    await recordJson('actual-host-capabilities.json', capabilities);
+    expect(capabilities.methods).toEqual(
+      expect.arrayContaining(['session.settings.get', 'session.settings.update']),
+    );
+    await callSdkPeer(space, 'session.settings.update', {
+      sessionId,
+      requestId: randomUUID(),
+      patch: { workMode: 'coding' },
+      ifRevision: before.revision,
+    });
     const stale = await space.page.evaluate(
       (args) => window.kodaxSpace!.invoke('session.setWorkMode', args),
       { sessionId, workMode: 'agent' as const, expectedRevision: before.revision },
     );
     expect(stale.ok).toBe(false);
-    expect((await peer.sessions.getSettings(sessionId)).workMode).toBe('coding');
+    expect((await readSettings()).settings.workMode).toBe('coding');
     await expect(picker.getByRole('radio', { name: 'Coding', exact: true })).toBeChecked();
-    await picker.getByRole('radio', { name: 'Script (experimental)', exact: true }).click();
-    await expect
-      .poll(async () => (await peer!.sessions.getSettings(sessionId)).workMode)
-      .toBe('script');
-    await picker.getByRole('radio', { name: 'Coding', exact: true }).click();
-    await expect
-      .poll(async () => (await peer!.sessions.getSettings(sessionId)).workMode)
-      .toBe('coding');
-    const selected = await peer.sessions.getSettingsVersioned(sessionId);
-    for (const key of ['provider', 'model', 'permissionMode', 'agentMode'] as const) {
-      expect(selected.value[key]).toEqual(before.value[key]);
+    // v2 keeps Script independent of the work mode, which must stay Coding.
+    const toggle = space.page.getByTestId('tool-mode-toggle');
+    for (const mode of [
+      before.settings.toolMode === 'script' ? 'direct' : 'script',
+      before.settings.toolMode,
+    ]) {
+      await toggle.click();
+      await expect
+        .poll(async () => (await readSettings()).settings)
+        .toMatchObject({ workMode: 'coding', toolMode: mode });
+    }
+    const selected = await readSettings();
+    for (const key of ['provider', 'model', 'permissionMode', 'toolMode'] as const) {
+      expect(selected.settings[key]).toEqual(before.settings[key]);
     }
     await sendSdkPrompt(space, 'HOLD_QUEUE');
     await expect.poll(() => provider.requests, { timeout: 20_000 }).toContain('HOLD_QUEUE');
     await expect(space.page.getByTestId('work-mode-current')).toContainText('Coding');
     await expect(picker).toHaveCount(0);
-    const active = await peer.sessions.getSettingsVersioned(sessionId);
+    const active = await readSettings();
+    expect(active.workModeLocked).toBe(true);
     const blocked = await space.page.evaluate(
       (args) => window.kodaxSpace!.invoke('session.setWorkMode', args),
       { sessionId, workMode: 'agent' as const, expectedRevision: active.revision },
@@ -269,17 +259,23 @@ test('work modes use Host CAS before the first Run and remain fixed afterwards',
     await expect(space.page.getByTestId('work-mode-current')).toContainText('Coding', {
       timeout: 30_000,
     });
-    await expect(peer.sessions.updateSettings(sessionId, { workMode: 'agent' })).rejects.toThrow(
-      /fixed|first run/i,
+    await runIsolatedSdkProbe(
+      space,
+      `await assert.rejects(client.call('session.settings.update', {
+        sessionId: process.env.SDK_SESSION, requestId: crypto.randomUUID(), patch: {workMode:'agent'}
+      }), {kodaxCode:'conflict'});`,
+      { SDK_SESSION: sessionId },
+      15_000,
     );
-    const after = await peer.sessions.getSettingsVersioned(sessionId);
-    for (const key of ['provider', 'model', 'permissionMode', 'agentMode'] as const) {
-      expect(after.value[key]).toEqual(active.value[key]);
+    const after = await readSettings();
+    expect(after.workModeLocked).toBe(true);
+    expect(after.settings.workMode).toBe('coding');
+    for (const key of ['provider', 'model', 'permissionMode', 'toolMode'] as const) {
+      expect(after.settings[key]).toEqual(active.settings[key]);
     }
     await recordJson('host-work-mode.json', { before, after });
     expect(provider.errors).toEqual([]);
   } finally {
-    await peer?.disconnect();
     await provider.close();
     await space.close();
   }

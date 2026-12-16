@@ -1,11 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { setTimeout as delay } from 'node:timers/promises';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
-import { createArtifactSdk } from '@kodax-ai/kodax/artifacts';
-import { createKodaXArtifactPort } from '@kodax-ai/kodax/artifacts/client';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { callSdkPeer } from './sdk-peer.js';
+import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { saveGeneratedWorkflow } from '@kodax-ai/kodax/coding';
 import path from 'node:path';
 import {
@@ -20,33 +16,12 @@ import {
 
 test.setTimeout(150_000);
 
-const execFileAsync = promisify(execFile);
-const CREATE_NOTE_SCRIPT = `
-import { createRequestId, ensureKodaXHostClient } from '@kodax-ai/kodax/client';
-const host = await ensureKodaXHostClient({ client: { name: 'Space migration E2E', version: '0.0.0' } });
-try {
-  await host.call('memory.create', {
-    requestId: createRequestId(),
-    projectRoot: process.env.NOTE_PROJECT_ROOT,
-    scope: 'project',
-    id: 'migration-owner',
-    type: 'project',
-    description: 'Only the shared Host owns this Memory.',
-    body: 'Space reads notes through the shared Host.',
-  });
-} finally {
-  host.close();
-  await host.closed.catch(() => undefined);
-}
-`;
-
 test('Workflow execution and Memory management share the actual Host with another client', async () => {
   const provider = await createLocalSdkProvider();
   const { space, projectRoot } = await launchRealSdkSpace(
     `sdk-host-domains-${Date.now()}`,
     provider.url,
   );
-  let peer: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
   try {
     await sendSdkPrompt(space, 'HOST_DOMAINS_SETUP');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
@@ -55,19 +30,6 @@ test('Workflow execution and Memory management share the actual Host with anothe
     );
     const sessionId = await currentSdkSession(space);
     await waitSdkIdle(space, sessionId);
-    const daemonDir = path.join(space.testDataDir, 'runtime/daemon/default');
-    const descriptor = JSON.parse(await readFile(path.join(daemonDir, 'daemon.json'), 'utf8')) as {
-      endpoint: string;
-    };
-    peer = await connectKodaXClient({
-      endpoint: descriptor.endpoint,
-      clientInfo: {
-        name: 'Space migration E2E',
-        instanceId: crypto.randomUUID(),
-        instanceSecret: crypto.randomUUID(),
-      },
-      token: (await readFile(path.join(daemonDir, 'daemon.token'), 'utf8')).trim(),
-    });
     const saved = await saveGeneratedWorkflow({
       dir: path.join(projectRoot, '.kodax', 'workflows'),
       name: 'host-migration',
@@ -90,8 +52,14 @@ test('Workflow execution and Memory management share the actual Host with anothe
     if (!started.ok || !('runId' in started.data) || !started.data.runId)
       throw new Error(JSON.stringify(started));
     const runId = started.data.runId;
-    await expect.poll(async () => (await peer!.workflows.get(runId))?.status).toBe('completed');
-    expect((await peer.workflows.list({ runId }))[0]?.runId).toBe(runId);
+    await expect
+      .poll(
+        async () =>
+          (await callSdkPeer(space, 'workflow.get', { sessionId, workflowId: runId })).workflow
+            .status,
+      )
+      .toBe('completed');
+    expect((await callSdkPeer(space, 'workflow.list', { sessionId })).items[0]?.id).toBe(runId);
     const rerun = await space.page.evaluate(
       (input) => window.kodaxSpace!.invoke('workflow.rerun', input),
       { sessionId, runId },
@@ -110,11 +78,14 @@ test('Workflow execution and Memory management share the actual Host with anothe
         { timeout: 30_000 },
       )
       .toBe(1);
-    // Another client writes a Memory note through the same Host. The SDK fixes
-    // its home at import, so it runs in a process whose KODAX_HOME is Space's.
-    await execFileAsync(process.execPath, ['--input-type=module', '-e', CREATE_NOTE_SCRIPT], {
-      env: { ...process.env, KODAX_HOME: space.testDataDir, NOTE_PROJECT_ROOT: projectRoot },
-      timeout: 60_000,
+    await callSdkPeer(space, 'memory.create', {
+      requestId: crypto.randomUUID(),
+      projectRoot,
+      scope: 'project',
+      id: 'migration-owner',
+      type: 'project',
+      description: 'Only the shared Host owns this Memory.',
+      body: 'Space reads notes through the shared Host.',
     });
     const listed = await space.page.evaluate(
       (id) => window.kodaxSpace!.invoke('memory.list', { sessionId: id }),
@@ -130,41 +101,36 @@ test('Workflow execution and Memory management share the actual Host with anothe
       window.kodaxSpace!.invoke('mcp.servers', undefined),
     );
     expect(mcp.ok && mcp.data.canStop).toBe(false);
-    const catalog = await peer.catalog.extensions();
-    expect(
-      catalog.diagnostics.tools.filter((tool) => tool.name.startsWith('artifact_')),
-    ).toHaveLength(9);
+    const catalog = await callSdkPeer(space, 'tool.list', { sessionId });
+    expect(catalog.items.filter((tool) => tool.name.startsWith('artifact_'))).toHaveLength(9);
     const png = Buffer.from(
       'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
       'base64',
     );
     await writeFile(path.join(projectRoot, 'migration-artifact.png'), png);
     const requestsBeforeArtifact = provider.requests.length;
-    const artifact = createArtifactSdk(createKodaXArtifactPort(peer, sessionId));
-    // The worker protocol consumes its request file once; a loaded runner can
-    // race the first attempt's file lifecycle. Render is idempotent, so retry
-    // the whole operation instead of failing the shared-Host coverage.
-    let rendered: Awaited<ReturnType<typeof artifact.render>>;
-    for (let attempt = 1; ; attempt++) {
-      rendered = await artifact.render({ path: 'migration-artifact.png' });
-      if (rendered.status === 'ready' || attempt >= 3) break;
-    }
-    expect(rendered.status).toBe('ready');
-    if (rendered.status !== 'ready') throw new Error(JSON.stringify(rendered));
-    const evidence = await artifact.readEvidence({
-      source: rendered.evidence.source,
-      raster: rendered.evidence.evidence[0],
-    });
-    expect(evidence.status).toBe('ready');
-    if (evidence.status !== 'ready') throw new Error(JSON.stringify(evidence));
-    expect(Buffer.from(evidence.image.dataBase64, 'base64')).toEqual(png);
+    const { stdout } = await runIsolatedSdkProbe(
+      space,
+      `const { createArtifactSdk } = await import('@kodax-ai/kodax/artifacts');
+       const { createKodaXArtifactHostPort } = await import('@kodax-ai/kodax/artifacts/client');
+       const artifact = createArtifactSdk(createKodaXArtifactHostPort(client, process.env.SDK_SESSION));
+       let rendered;
+       for (let attempt = 1; attempt <= 3; attempt++) {
+         rendered = await artifact.render({path:'migration-artifact.png'});
+         if (rendered.status === 'ready') break;
+       }
+       assert.equal(rendered.status, 'ready', JSON.stringify(rendered));
+       const evidence = await artifact.readEvidence({
+         source: rendered.evidence.source, raster: rendered.evidence.evidence[0],
+       });
+       assert.equal(evidence.status, 'ready', JSON.stringify(evidence));
+       process.stdout.write(evidence.image.dataBase64);`,
+      { SDK_SESSION: sessionId },
+      60_000,
+    );
+    expect(Buffer.from(stdout, 'base64')).toEqual(png);
     expect(provider.requests.length).toBe(requestsBeforeArtifact);
   } finally {
-    // A half-dead daemon socket can leave disconnect() pending forever; bounding it
-    // keeps cleanup moving so the isolated daemon's inherited launch pipes cannot
-    // hold the worker open (the observed Worker teardown timeout after a failed
-    // attempt on loaded Windows runners).
-    await Promise.race([peer?.disconnect() ?? Promise.resolve(), delay(10_000)]);
     await provider.close();
     await space.close();
   }

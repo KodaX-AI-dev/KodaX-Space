@@ -3,18 +3,14 @@ import { mkdir, readFile, writeFile, copyFile, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
 import { sendSdkPrompt, readSdkHistory } from './sdk-provider-fixture.js';
-import {
-  connectKodaXClient,
-  type ClientSessionView,
-  type ClientImageAttachmentContent,
-} from '@kodax-ai/kodax/client';
+import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 
 test.setTimeout(540_000);
 const enabled = process.env.SPACE_LIVE_VISUAL_REVIEW_E2E === '1';
@@ -202,72 +198,45 @@ async function captureTranscriptImages(space: SpaceInstance, sessionId: string) 
   return JSON.parse(stdout) as { toolId: string; path: string; mediaType?: string }[];
 }
 
-async function connectVisualEvidenceReader(space: SpaceInstance) {
-  const daemonDir = path.join(space.testDataDir, 'runtime/daemon/default');
-  const descriptor = JSON.parse(await readFile(path.join(daemonDir, 'daemon.json'), 'utf8')) as {
-    endpoint: string;
-  };
-  return connectKodaXClient({
-    endpoint: descriptor.endpoint,
-    token: (await readFile(path.join(daemonDir, 'daemon.token'), 'utf8')).trim(),
-    clientInfo: {
-      name: 'Space visual evidence reader',
-      instanceId: randomUUID(),
-      instanceSecret: randomUUID(),
-    },
-  });
-}
-
 async function captureHostImage(
   space: SpaceInstance,
   sessionId: string,
   imagePath: string,
   expectedImageSha256: string,
 ) {
-  const client = await connectVisualEvidenceReader(space);
-  try {
-    let view: ClientSessionView | undefined;
-    const observation = await client.sessions.observe(sessionId, (current) => {
-      view = current;
-    });
-    observation.close();
-    const item = view?.items.findLast(
-      (candidate) =>
-        candidate.type === 'tool' &&
-        candidate.attachments?.some((attachment) => attachment.path === imagePath),
-    );
-    expect(item, 'Host current view must retain the actual tool PNG').toBeDefined();
-    if (!item) throw new Error('Current Host image item is unavailable.');
-    const attachmentIndex = item.attachments!.findIndex(
-      (attachment) => attachment.path === imagePath,
-    );
-    const content = await client.sessions.readItem(sessionId, item.id, {
-      part: 'attachment',
-      attachmentIndex,
-      expectedImageSha256,
-    });
-    expect(content?.image).toBeDefined();
-    const image = content!.image!;
-    assertHostImageBytes(image, expectedImageSha256);
-    return {
-      toolId: item.tool?.callId,
-      path: imagePath,
-      sha256: image.sha256,
-      width: image.width,
-      height: image.height,
-      bytes: image.totalLength,
-    };
-  } finally {
-    await client.disconnect();
-  }
-}
-
-function assertHostImageBytes(image: ClientImageAttachmentContent, expectedImageSha256: string) {
-  const bytes = Buffer.from(image.dataBase64, 'base64');
-  expect(image.offset).toBe(0);
-  expect(image.nextOffset).toBeUndefined();
-  expect(bytes.length).toBe(image.totalLength);
-  expect(createHash('sha256').update(bytes).digest('hex')).toBe(expectedImageSha256);
+  const { stdout } = await runIsolatedSdkProbe(
+    space,
+    `const { createHash } = await import('node:crypto');
+     const sessionId = process.env.SDK_SESSION;
+     const imagePath = process.env.SDK_IMAGE;
+     let view;
+     const observation = await client.observeSession(sessionId, {onView(current) { view = current; }});
+     await observation.close();
+     const item = view.items.findLast(candidate => candidate.type === 'tool' &&
+       candidate.attachments?.some(attachment => attachment.path === imagePath));
+     assert.ok(item, 'Host current view must retain the actual tool PNG');
+     const attachment = item.attachments.find(a => a.path === imagePath);
+     const image = await client.call('blob.read', {sessionId, blobId: attachment.blobId});
+     assert.equal(image.nextCursor, undefined);
+     const bytes = Buffer.from(image.data, 'base64');
+     assert.equal(bytes.length, image.byteLength);
+     assert.equal(image.sha256, process.env.SDK_SHA256);
+     assert.equal(createHash('sha256').update(bytes).digest('hex'), image.sha256);
+     process.stdout.write(JSON.stringify({
+       toolId: item.tool.callId, path: imagePath, sha256: image.sha256,
+       width: attachment.width, height: attachment.height, bytes: image.byteLength
+     }));`,
+    { SDK_SESSION: sessionId, SDK_IMAGE: imagePath, SDK_SHA256: expectedImageSha256 },
+    15_000,
+  );
+  return JSON.parse(stdout) as {
+    toolId: string;
+    path: string;
+    sha256: string;
+    width: number;
+    height: number;
+    bytes: number;
+  };
 }
 
 async function waitForTerminal(space: SpaceInstance, sessionId: string) {

@@ -1,7 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
+import { callSdkPeer } from './sdk-peer.js';
 import path from 'node:path';
 import {
   createLocalSdkProvider,
@@ -53,7 +53,6 @@ test('SDK error output retains Provider actions and diagnostics without a second
 test('older SDK history cursors survive the next Run and a mismatched revision requests resync without touching the view', async () => {
   const provider = await createLocalSdkProvider();
   const { space } = await launchRealSdkSpace(`sdk-product-cursor-${Date.now()}`, provider.url);
-  let peer: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
   try {
     await sendSdkPrompt(space, 'CURSOR_FIRST');
     const sessionId = await currentSdkSession(space);
@@ -61,20 +60,7 @@ test('older SDK history cursors survive the next Run and a mismatched revision r
       'SDK_REPLY:CURSOR_FIRST',
     );
     await waitSdkIdle(space, sessionId);
-    const daemonDir = path.join(space.testDataDir, 'runtime/daemon/default');
-    const descriptor = JSON.parse(await readFile(path.join(daemonDir, 'daemon.json'), 'utf8')) as {
-      endpoint: string;
-    };
-    peer = await connectKodaXClient({
-      endpoint: descriptor.endpoint,
-      token: (await readFile(path.join(daemonDir, 'daemon.token'), 'utf8')).trim(),
-      clientInfo: {
-        name: 'Space history E2E',
-        instanceId: randomUUID(),
-        instanceSecret: randomUUID(),
-      },
-    });
-    const history = await peer.sessions.readHistory(sessionId, { limit: 1 });
+    const history = await callSdkPeer(space, 'history.read', { sessionId, limit: 1 });
     expect(history.nextCursor).toBeDefined();
     await sendSdkPrompt(space, 'CURSOR_SECOND');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
@@ -109,7 +95,6 @@ test('older SDK history cursors survive the next Run and a mismatched revision r
     );
     expect(provider.errors).toEqual([]);
   } finally {
-    await peer?.disconnect();
     await provider.close();
     await space.close();
   }
