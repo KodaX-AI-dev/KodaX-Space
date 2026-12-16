@@ -25,6 +25,7 @@ import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
 import { useContractProvider } from './sdk-contract-fixture.js';
+import { useDirectTools, waitForToolReply } from './contract-tool-steps.js';
 
 const DESTRUCTIVE_LABEL_RE =
   /delete|remove|清空|删除|移除|退出|shutdown|reset|factory|uninstall|quit|close window|minimi|maximi|restore down/i;
@@ -154,15 +155,14 @@ async function sweepRegion(
 }
 
 const SEED_PROMPT = '请检查 README 和工作区配置，汇总需要调整的界面细节。';
+const SWEEP_COMMANDS = ['echo sweep output 0', 'echo sweep output 2'];
 
 /** Three tool calls, then a reasoned Chinese summary: a settled tool group to sweep. */
 const richSessionPlans = {
   [SEED_PROMPT]: [
-    ...[0, 1, 2].map((i) =>
-      i % 2
-        ? { name: 'read', input: { path: 'README.md' } }
-        : { name: 'bash', input: { command: `echo sweep output ${i}` } },
-    ),
+    { name: 'bash', input: { command: SWEEP_COMMANDS[0] } },
+    { name: 'read', input: { path: 'README.md' } },
+    { name: 'bash', input: { command: SWEEP_COMMANDS[1] } },
     {
       thinking: '检查项目结构、交互入口和显示状态。'.repeat(20),
       text: '### 工作区检查结果\n\n项目的运行状态和会话数据均已保留。本次调整集中在阅读层级和交互组件。\n\n- **导航**：项目、会话和辅助信息采用不同的字号与间距。\n- **设置**：设置分类接替项目导航，返回后恢复文件搜索和原工作面。\n- **组件**：菜单、工具记录和输入控件统一，状态信息按需突出。\n\n上下文占用与 token 统计沿用原有实现；长正文和工具记录使用实色表面，避免滚动时采样背景。',
@@ -176,7 +176,7 @@ async function seedRichSession(space: SpaceInstance): Promise<void> {
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(SEED_PROMPT);
   await textarea.press('Enter');
-  await expect(page.getByText('工作区检查结果')).toBeVisible({ timeout: 30_000 });
+  await waitForToolReply(page, page.getByText('工作区检查结果'), SWEEP_COMMANDS);
   await expect(page.getByTestId('process-receipt-tool_cluster').first()).toBeVisible({
     timeout: 8_000,
   });
@@ -201,7 +201,9 @@ test('UI button sweep keeps the shell reliable across every region', async () =>
     const { page } = space;
     await page.setViewportSize({ width: 1600, height: 900 });
     await space.seedProject(projectDir);
+    await useDirectTools(page);
     await seedRichSession(space);
+    expect(provider.requests.at(-1)?.results.join('\n')).toContain('# ui sweep');
 
     // Region 1: titlebar (app menu, sidebar toggles, theme, notifications…).
     await sweepRegion(page, 'titlebar', page.locator('.app-titlebar'));
