@@ -2,6 +2,7 @@ import { useEffect, useRef } from 'react';
 import { useAppStore } from '../../store/appStore.js';
 import { newlyEndedRuns } from '../../store/runtimeProjectionState.js';
 import {
+  completionStartedAt,
   formatElapsed,
   shouldNotifyForCompletion,
   type CompletionFocusSnapshot,
@@ -26,11 +27,16 @@ export function useSessionCompleteNotification(): void {
     return useAppStore.subscribe((state, previousState) => {
       if (state.runtimeProfile === previousState.runtimeProfile) return;
       for (const run of newlyEndedRuns(previousState.runtimeProfile, state.runtimeProfile)) {
-        if (run.startedAt === undefined) continue;
+        const startedAt = completionStartedAt(
+          run,
+          state.runtimeProfile?.connection.runtimeId,
+          state.liveProjectionBySession[run.sessionId],
+        );
+        if (startedAt === undefined) continue;
         void maybeNotify({
           sessionId: run.sessionId,
           outcome: run.phase === 'completed' ? 'complete' : 'error',
-          startedAt: run.startedAt,
+          startedAt,
           sessions: state.sessions,
           nativeEnabled: nativeEnabledRef.current,
         });

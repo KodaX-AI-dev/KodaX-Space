@@ -1,4 +1,22 @@
+import type {
+  SpaceRuntimeRunProjectionT,
+  SpaceSessionLiveProjectionT,
+} from '@kodax-space/space-ipc-schema';
+
 const LONG_TASK_THRESHOLD_MS = 60_000;
+
+/** v2 session.list omits start times. Its completion can arrive before or after the live update. */
+export function completionStartedAt(
+  run: SpaceRuntimeRunProjectionT,
+  runtimeId: string | undefined,
+  live: Pick<SpaceSessionLiveProjectionT, 'cursor' | 'activeRun' | 'lastTerminalRun'> | undefined,
+): number | undefined {
+  if (run.startedAt !== undefined) return run.startedAt;
+  if (!live || live.cursor.runtimeId !== runtimeId) return undefined;
+  return [live.lastTerminalRun, live.activeRun].find(
+    (candidate) => candidate?.sessionId === run.sessionId && candidate.runId === run.runId,
+  )?.startedAt;
+}
 
 export interface CompletionFocusSnapshot {
   readonly hidden: boolean;

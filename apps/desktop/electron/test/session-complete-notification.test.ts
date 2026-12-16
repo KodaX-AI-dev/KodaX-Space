@@ -3,10 +3,31 @@ import test from 'node:test';
 
 import type { SpaceRuntimeProfileProjectionT } from '@kodax-space/space-ipc-schema';
 import {
+  completionStartedAt,
   formatElapsed,
   shouldNotifyForCompletion,
 } from '../../renderer/src/features/notifications/sessionCompleteNotificationModel.js';
 import { newlyEndedRuns } from '../../renderer/src/store/runtimeProjectionState.js';
+
+test('completion recovers v2 run timing on either side of the live terminal update', () => {
+  const run = { sessionId: 's', runId: 'r', phase: 'completed' } as const;
+  const activeRun = { ...run, phase: 'running', startedAt: 100 } as const;
+  const live = { cursor: { runtimeId: 'rt', seq: 1 }, activeRun };
+  assert.equal(completionStartedAt(run, 'rt', live), 100);
+  assert.equal(
+    completionStartedAt(run, 'rt', {
+      ...live,
+      activeRun: { ...activeRun, runId: 'next', startedAt: 200 },
+      lastTerminalRun: { ...run, startedAt: 100 },
+    }),
+    100,
+  );
+  assert.equal(completionStartedAt({ ...run, startedAt: 50 }, 'rt', live), 50);
+  assert.equal(completionStartedAt(run, 'rt', undefined), undefined);
+  assert.equal(completionStartedAt(run, 'other', live), undefined);
+  assert.equal(completionStartedAt({ ...run, sessionId: 'other' }, 'rt', live), undefined);
+  assert.equal(completionStartedAt({ ...run, runId: 'other' }, 'rt', live), undefined);
+});
 
 test('session completion notification waits for long tasks', () => {
   assert.equal(
