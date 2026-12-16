@@ -42,8 +42,9 @@ function useSkillScope(snapshot: ExtensionCatalogSnapshot, refreshId: number) {
   const busy = useAppStore((s) =>
     sessionId ? sessionLiveProjectionHasActivity(s.liveProjectionBySession[sessionId]) : false,
   );
-  // Catalog refreshes need new checks. Only an actual scope change ends the editor's ownership.
-  const { runtimeId, state, stale, changedAt } = connection;
+  // Integration health also advances changedAt. Refresh the check below without
+  // discarding the draft unless the session, policy or connection authority changes.
+  const { runtimeId, state, stale } = connection;
   const context = useMemo(
     () =>
       sessionId && projectRoot
@@ -54,10 +55,9 @@ function useSkillScope(snapshot: ExtensionCatalogSnapshot, refreshId: number) {
             runtimeId,
             state,
             stale,
-            changedAt,
           }
         : null,
-    [sessionId, projectRoot, surface, runtimeId, state, stale, changedAt, permission, busy],
+    [sessionId, projectRoot, surface, runtimeId, state, stale, permission, busy],
   );
   // A fresh object on every transition also distinguishes A → B → A and disable → re-enable.
   return useMemo(() => {

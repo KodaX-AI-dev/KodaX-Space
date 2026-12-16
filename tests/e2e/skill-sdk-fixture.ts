@@ -39,6 +39,7 @@ declare global {
   var dropSkillReply: () => void;
   var skillWire: {
     submits: number;
+    resolves: number;
     reads: string[];
     disconnected?: boolean;
     lost?: { runId: string; id: string };
@@ -55,7 +56,7 @@ export async function watchSkillSocket(
   await app.evaluate(
     (_, { session, during }) => {
       const { Socket } = process.getBuiltinModule('net');
-      const wire: typeof globalThis.skillWire = { submits: 0, reads: [] };
+      const wire: typeof globalThis.skillWire = { submits: 0, resolves: 0, reads: [] };
       globalThis.skillWire = wire;
       function intercept(socket: import('node:net').Socket, requestId: unknown) {
         const { StringDecoder } = process.getBuiltinModule('string_decoder');
@@ -100,6 +101,7 @@ export async function watchSkillSocket(
         ) {
           const request = JSON.parse(chunk);
           if (request.method === 'input.get') wire.reads.push(request.params.inputId);
+          if (request.method === 'skill.resolve') wire.resolves++;
           if (during === 'check' && !wire.disconnected && request.method === 'skill.resolve') {
             wire.disconnected = true;
             this.destroy();

@@ -120,6 +120,47 @@ test('F156: real Host and Space restart recover the original Skill receipt witho
   }
 });
 
+test('F156: refreshing integration health on the same connection preserves a verified draft', async () => {
+  test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'A verified draft requires development Electron.');
+  const space = await launchSpace(`skill-health-${Date.now()}`, { prepareProfile });
+  const provider = await createLocalSdkProvider();
+  try {
+    const { app, page } = space;
+    const { scope, button } = await openFinance(space, provider.url);
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.click();
+    const send = page.getByRole('button', { name: 'Send to Skill' });
+    const text = page.getByRole('textbox', { name: 'Skill parameters' });
+    await text.fill('still editing');
+    await expect(send).toBeEnabled();
+    const connection = await page.evaluate(async () => {
+      const snapshot = await window.kodaxSpace!.invoke('runtime.profileSnapshot', undefined);
+      if (!snapshot.ok) throw new Error(snapshot.error.message);
+      return snapshot.data.connection;
+    });
+    await watchSkillSocket(app, scope.sessionId);
+    await app.evaluate(({ BrowserWindow }, current) => {
+      const win = BrowserWindow.getAllWindows().find((w) =>
+        w.webContents.getURL().startsWith('app://space/'),
+      )!;
+      win.webContents.send('runtime.connectionChanged', {
+        ...current,
+        changedAt: Date.now(),
+        integrations: { state: 'healthy', domains: [] },
+      });
+    }, connection);
+    await expect.poll(() => app.evaluate(() => globalThis.skillWire.resolves)).toBeGreaterThan(0);
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await expect(text).toHaveValue('still editing');
+    await expect(send).toBeEnabled();
+    expect(await app.evaluate(() => globalThis.skillWire.submits)).toBe(0);
+    expect(provider.requests).toHaveLength(0);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
 test('F156: packaged Space keeps a resolvable Skill unsupported and its template usable', async () => {
   test.skip(
     !process.env.SPACE_E2E_EXECUTABLE,
