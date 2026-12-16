@@ -659,6 +659,56 @@ export const spaceExtensionsUiCatalogChannel = {
   output: z.object({ entries: z.array(spaceExtensionUiCatalogEntrySchema).max(64) }).strict(),
 } as const;
 
+const skillStatus = z.discriminatedUnion('state', [
+  z
+    .object({
+      state: z.literal('ready'),
+      target: skillTargetSchema,
+      expiresAt: z.number().int().positive(),
+    })
+    .strict(),
+  z
+    .object({
+      state: z.enum([
+        'needs-context',
+        'unsupported',
+        'missing',
+        'ambiguous',
+        'unverified',
+        'blocked',
+        'unavailable',
+      ]),
+    })
+    .strict(),
+]);
+
+export const spaceExtensionsSkillStatusChannel = {
+  name: 'space.extensions.skillStatus',
+  direction: 'invoke',
+  input: z
+    .object({
+      sessionId: z.string().min(1).max(128),
+      projectRoot: z.string().min(1).max(4096),
+      surface: z.enum(['code', 'partner']),
+    })
+    .strict(),
+  output: z
+    .object({
+      bindings: z
+        .array(
+          z
+            .object({
+              installationId: z.string().uuid(),
+              commandId: spaceExtensionLocalIdSchema,
+              status: skillStatus,
+            })
+            .strict(),
+        )
+        .max(64 * 32),
+    })
+    .strict(),
+} as const;
+
 export const spaceExtensionsChangedChannel = {
   name: 'space.extensions.changed',
   direction: 'push',

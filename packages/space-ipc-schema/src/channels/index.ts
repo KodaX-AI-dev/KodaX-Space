@@ -27,6 +27,7 @@ import {
   spaceExtensionsUninstallChannel,
   spaceExtensionsViewChannel,
   spaceExtensionsUiCatalogChannel,
+  spaceExtensionsSkillStatusChannel,
   spaceExtensionsChangedChannel,
 } from './space-extension.js';
 import {
@@ -339,6 +340,7 @@ const extensionInvokeChannels = {
   [spaceExtensionsUninstallChannel.name]: spaceExtensionsUninstallChannel,
   [spaceExtensionsViewChannel.name]: spaceExtensionsViewChannel,
   [spaceExtensionsUiCatalogChannel.name]: spaceExtensionsUiCatalogChannel,
+  [spaceExtensionsSkillStatusChannel.name]: spaceExtensionsSkillStatusChannel,
   [spaceExtensionsCatalogChannel.name]: spaceExtensionsCatalogChannel,
   [spaceExtensionsResolveExpertChannel.name]: spaceExtensionsResolveExpertChannel,
   [spaceExtensionsExpertSaveChannel.name]: spaceExtensionsExpertSaveChannel,

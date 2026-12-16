@@ -34,6 +34,7 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { pushToast } from '../../store/toastStore.js';
+import { useSkillStatus } from './SkillStatusProvider.js';
 import {
   computeVisibleQuickActionCount,
   DEFAULT_MAX_VISIBLE_QUICK_ACTIONS,
@@ -87,19 +88,26 @@ function QuickActionButton({
 }): JSX.Element {
   const { t } = useI18n();
   const skill = action.action.type === 'composer.prepareSkill';
-  const detail = skill ? t('extensions.skillUnsupported') : action.description ?? action.title;
+  const skills = useSkillStatus();
+  const detail = skill ? skills.detail(action) : (action.description ?? action.title);
+  const ready = skill && skills.status(action).state === 'ready';
   return (
     <button
       type="button"
       disabled={disabled}
       title={`${detail} (${action.extensionName})`}
+      aria-description={skill ? detail : undefined}
       data-testid={`extension-quick-action-${action.qualifiedId}`}
       onClick={() => onTrigger(action)}
       className={`inline-flex h-7 ${skill ? 'max-w-[240px]' : 'max-w-[140px]'} shrink-0 items-center gap-1.5 rounded-full border border-border-default bg-surface/80 px-2.5 text-xs text-fg-primary transition-colors hover:bg-hover-bg disabled:opacity-50`}
     >
       <ActionIcon icon={action.icon} />
       <span className="truncate">{action.title}</span>
-      {skill && <span className="text-[10px] text-fg-muted">{t('extensions.skillUnavailable')}</span>}
+      {skill && (
+        <span className="text-[10px] text-fg-muted">
+          {t(ready ? 'extensions.skillReady' : 'extensions.skillUnavailable')}
+        </span>
+      )}
     </button>
   );
 }
@@ -113,7 +121,7 @@ function OverflowMenuItem({
   readonly subtitle?: string;
   readonly onTrigger: (action: ProjectedQuickAction) => void;
 }): JSX.Element {
-  const { t } = useI18n();
+  const skills = useSkillStatus();
   return (
     <button
       type="button"
@@ -127,7 +135,7 @@ function OverflowMenuItem({
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium text-fg-primary">{action.title}</span>
         {action.action.type === 'composer.prepareSkill' && (
-          <span className="block text-[10px] text-fg-muted">{t('extensions.skillUnsupported')}</span>
+          <span className="block break-all text-[10px] text-fg-muted">{skills.detail(action)}</span>
         )}
         {subtitle && <span className="block truncate text-[10px] text-fg-muted">{subtitle}</span>}
       </span>
@@ -289,6 +297,7 @@ export function ExtensionQuickActionsBar({
 }: ExtensionQuickActionsBarProps): JSX.Element | null {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
+  const skills = useSkillStatus();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
 
@@ -318,7 +327,7 @@ export function ExtensionQuickActionsBar({
     setMenuOpen(false);
     if (disabled) return;
     if (command.action.type === 'composer.prepareSkill') {
-      pushToast(t('extensions.skillUnsupported'), 'warning', 3500);
+      pushToast(skills.detail(command), 'warning', 3500);
       return;
     }
     triggerQuickAction(command, onInsertTemplate);
@@ -349,7 +358,10 @@ export function ExtensionQuickActionsBar({
             aria-haspopup="menu"
             aria-expanded={menuOpen}
             data-testid="extension-quick-actions-more"
-            onClick={() => setMenuOpen((prev) => !prev)}
+            onClick={() => {
+              if (!menuOpen) skills.refresh();
+              setMenuOpen((prev) => !prev);
+            }}
             className="inline-flex h-7 shrink-0 items-center gap-1 rounded-full border border-border-default bg-surface/80 px-2.5 text-xs text-fg-muted transition-colors hover:bg-hover-bg hover:text-fg-primary disabled:opacity-50"
           >
             {compact && <Sparkles className="h-3.5 w-3.5 shrink-0 text-accent-ink" aria-hidden />}

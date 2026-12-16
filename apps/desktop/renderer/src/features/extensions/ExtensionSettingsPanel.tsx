@@ -6,6 +6,8 @@ import type {
   SpaceExtensionT,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { useSkillStatus } from './SkillStatusProvider.js';
+import { useAppStore } from '../../store/appStore.js';
 import { requestConfirm } from '../../store/confirmStore.js';
 import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
 import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
@@ -249,6 +251,11 @@ function ExtensionListItem({
 }): JSX.Element {
   const { t } = useI18n();
   const badge = statusBadgeLabel(extension, t);
+  const skills = useSkillStatus();
+  const project = useAppStore((state) =>
+    state.currentSessionId ? state.currentProjectPath : null,
+  );
+  const { installationId } = extension;
   const toggleBlocked =
     extension.status === 'incompatible' || (extension.status === 'invalid' && !extension.enabled);
   return (
@@ -275,9 +282,29 @@ function ExtensionListItem({
             <div className="mt-2 break-all text-xs text-fg-secondary">
               <p>{t('extensions.skillNotice')}</p>
               {extension.skillBindings.map((binding) => (
-                <p key={binding.commandIds[0]} className="font-mono">{skillLabel(binding)}</p>
+                <div key={binding.commandIds[0]}>
+                  <p className="font-mono">{skillLabel(binding)}</p>
+                  {extension.status === 'active' &&
+                    installationId &&
+                    binding.commandIds.map((commandId) => (
+                      <p key={commandId}>
+                        {commandId} · {skills.detail({ installationId, commandId })}
+                      </p>
+                    ))}
+                </div>
               ))}
-              <p>{t('extensions.skillUnsupported')}</p>
+              {extension.status === 'active' && (
+                <div className="mt-1">
+                  {project && <p>{t('extensions.skillScope', { project })}</p>}
+                  <button
+                    type="button"
+                    className="text-accent-ink hover:underline"
+                    onClick={skills.refresh}
+                  >
+                    {t('extensions.skillRefresh')}
+                  </button>
+                </div>
+              )}
             </div>
           )}
           {extension.statusReason && (

@@ -903,6 +903,7 @@ export {
   spaceExtensionsUninstallChannel,
   spaceExtensionsViewChannel,
   spaceExtensionsUiCatalogChannel,
+  spaceExtensionsSkillStatusChannel,
   spaceExtensionsChangedChannel,
   type SpaceExtensionHostCapabilityT,
   type SpaceExtensionCommandIconT,

@@ -196,7 +196,7 @@ export interface BuildExtensionPaletteCommandsOptions {
   readonly surface: Surface;
   readonly isStillActive: (installationId: string, installedAt: number) => boolean;
   readonly onInsertTemplate: (text: string) => void;
-  readonly skillUnavailable: string;
+  readonly skillDetail: (command: ProjectedQuickAction) => string;
   readonly onUnavailable: (reason?: string) => void;
   readonly close: () => void;
 }
@@ -217,7 +217,7 @@ export function buildExtensionPaletteCommands(
       if (!cmd || !matchesSurface(contrib.surfaces, options.surface)) continue;
       const { qualifiedId } = cmd;
       const skill = cmd.action.type === 'composer.prepareSkill';
-      const detail = skill ? options.skillUnavailable : cmd.description;
+      const detail = skill ? options.skillDetail(cmd) : cmd.description;
       const hint = detail ? `${entry.extensionName} · ${detail}` : entry.extensionName;
       items.push({
         id: `extension:${qualifiedId}`,
@@ -230,7 +230,7 @@ export function buildExtensionPaletteCommands(
           options.close();
           if (!options.isStillActive(entry.installationId, entry.installedAt))
             return options.onUnavailable();
-          if (skill) return options.onUnavailable(options.skillUnavailable);
+          if (skill) return options.onUnavailable(detail);
           if (!triggerQuickAction(cmd, options.onInsertTemplate)) options.onUnavailable();
         },
       });

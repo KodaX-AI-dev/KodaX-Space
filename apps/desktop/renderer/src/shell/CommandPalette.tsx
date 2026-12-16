@@ -27,6 +27,7 @@ import { requestInsert, requestInsertDraftTemplate } from './inputBridge.js';
 import { pushToast } from '../store/toastStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { useOptionalSpaceExtensions } from '../features/extensions/SpaceExtensionsProvider.js';
+import { useSkillStatus } from '../features/extensions/SkillStatusProvider.js';
 import { buildExtensionPaletteCommands } from '../features/extensions/extensionQuickActions.js';
 import {
   gatherCommands,
@@ -75,6 +76,10 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const surface = useSurfaceStore((state) => state.currentSurface);
   const spaceExtensions = useOptionalSpaceExtensions();
+  const { detail: skillDetail, refresh: refreshSkills } = useSkillStatus();
+  useEffect(() => {
+    if (open) refreshSkills();
+  }, [open, refreshSkills]);
   const [query, setQuery] = useState('');
   const [baseItems, setBaseItems] = useState<readonly CommandItem[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
@@ -157,12 +162,12 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
         );
       },
       onInsertTemplate: (text) => emitInsertTemplate(text, t('commandPalette.insertNotReady')),
-      skillUnavailable: t('extensions.skillUnsupported'),
+      skillDetail,
       onUnavailable: (reason) =>
         pushToast(reason ?? t('extensions.quickActionUnavailable'), 'warning', 3500),
       close: onClose,
     });
-  }, [open, extensionUiCatalog, surface, onClose, t]);
+  }, [open, extensionUiCatalog, surface, onClose, t, skillDetail]);
 
   const items = useMemo(
     () => (extensionItems.length === 0 ? baseItems : [...baseItems, ...extensionItems]),

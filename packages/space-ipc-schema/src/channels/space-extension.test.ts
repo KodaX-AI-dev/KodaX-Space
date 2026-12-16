@@ -4,8 +4,26 @@ import {
   spaceExtensionManifestSchema,
   spaceExtensionSchema,
   spaceExtensionsUiCatalogChannel,
+  spaceExtensionsSkillStatusChannel,
   spaceExtensionsInspectChannel,
 } from './space-extension.js';
+
+test('skill status accepts only session scope, never target overrides or Host secrets', () => {
+  const { input, output } = spaceExtensionsSkillStatusChannel;
+  const scope = { sessionId: 'one', projectRoot: '/repo', surface: 'code' };
+  const target = { kind: 'skill', key: 'expense-query', provider: 'org.finance' };
+  const row = { installationId: 'aa9ce04d-8853-4d7c-974c-65f9f29bd717', commandId: 'expense' };
+  assert.deepEqual(input.parse(scope), scope);
+  for (const extra of [{ target }, { evidence: 'forged' }, { policy: 'allow' }])
+    assert.equal(input.safeParse({ ...scope, ...extra }).success, false);
+  const accepts = (status: unknown) => output.safeParse({ bindings: [{ ...row, status }] }).success;
+  const ready = { state: 'ready', target, expiresAt: 5000 };
+  assert.ok(accepts(ready));
+  assert.ok(accepts({ state: 'blocked' }));
+  assert.equal(accepts({ state: 'ready' }), false);
+  assert.equal(accepts({ ...ready, evidence: 'secret' }), false);
+  assert.equal(accepts({ state: 'blocked', target }), false);
+});
 
 test('a standalone Partner UI package declares only the supported host contract', () => {
   const manifest = spaceExtensionManifestSchema.parse({

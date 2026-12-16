@@ -1,0 +1,142 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useState,
+  type ReactNode,
+} from 'react';
+import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
+import { useAppStore } from '../../store/appStore.js';
+import { useSurfaceStore } from '../../store/surface.js';
+import {
+  runtimeConnectionHasFreshLiveAuthority,
+  sessionLiveProjectionHasActivity,
+} from '../../store/runtimeProjectionState.js';
+import { useI18n } from '../../i18n/I18nProvider.js';
+import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
+
+type Scope = ChannelInput<'space.extensions.skillStatus'>;
+type Response = ChannelOutput<'space.extensions.skillStatus'>;
+type Status = Response['bindings'][number]['status'] | { state: 'checking' };
+type Command = { installationId: string; commandId: string };
+type Check = (scope: Scope) => Promise<Response>;
+
+const SkillStatus = createContext({
+  status: (_command: Command): Status => ({ state: 'unsupported' }),
+  refresh: (): void => undefined,
+});
+
+function useSkillScope(snapshot: ExtensionCatalogSnapshot, refreshId: number) {
+  const sessionId = useAppStore((s) => s.currentSessionId);
+  const projectRoot = useAppStore((s) => s.currentProjectPath);
+  const surface = useSurfaceStore((s) => s.currentSurface);
+  const connection = useAppStore((s) => s.runtimeConnection);
+  const permission = useAppStore(
+    (s) => s.sessions.find((session) => session.sessionId === sessionId)?.permissionMode,
+  );
+  const busy = useAppStore((s) =>
+    sessionId ? sessionLiveProjectionHasActivity(s.liveProjectionBySession[sessionId]) : false,
+  );
+  // A fresh object on every transition also distinguishes A → B → A and disable → re-enable.
+  return useMemo(() => {
+    if (!sessionId || !projectRoot) return null;
+    const needed = snapshot.uiCatalog.some((entry) =>
+      entry.commands.some((command) => command.action.type === 'composer.prepareSkill'),
+    );
+    return {
+      input: { sessionId, projectRoot, surface },
+      needed,
+      connection,
+      busy,
+      permission,
+      refreshId,
+    };
+  }, [sessionId, projectRoot, surface, connection, permission, busy, snapshot, refreshId]);
+}
+
+function useBindings(scope: ReturnType<typeof useSkillScope>, check: Check, loading: boolean) {
+  const [result, setResult] = useState<{ scope: typeof scope; bindings: Response['bindings'] }>();
+  useEffect(() => {
+    if (!scope?.needed || !runtimeConnectionHasFreshLiveAuthority(scope.connection) || loading)
+      return;
+    let current = true;
+    void check(scope.input).then(
+      ({ bindings }) => {
+        if (!current) return;
+        setResult({ scope, bindings });
+      },
+      () => {
+        if (current) setResult({ scope, bindings: [] });
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [check, scope, loading]);
+  useEffect(() => {
+    if (!result || scope !== result.scope) return;
+    const deadlines = result.bindings.flatMap(({ status }) =>
+      status.state === 'ready' ? [status.expiresAt] : [],
+    );
+    if (!deadlines.length) return;
+    const expiry = setTimeout(
+      () => {
+        const bindings = result.bindings.filter(
+          ({ status }) => status.state !== 'ready' || status.expiresAt > Date.now(),
+        );
+        setResult((current) => (current === result ? { scope, bindings } : current));
+      },
+      Math.max(0, Math.min(...deadlines) - Date.now()),
+    );
+    return () => clearTimeout(expiry);
+  }, [result, scope]);
+  return result;
+}
+
+export function SkillStatusProvider({
+  snapshot,
+  check,
+  children,
+}: {
+  snapshot: ExtensionCatalogSnapshot;
+  check: Check;
+  children: ReactNode;
+}) {
+  const [refreshId, refresh] = useReducer((n) => n + 1, 0);
+  const scope = useSkillScope(snapshot, refreshId);
+  const result = useBindings(scope, check, snapshot.loading);
+  const status = ({ installationId, commandId }: Command): Status => {
+    if (!scope) return { state: 'needs-context' };
+    if (
+      !scope.needed ||
+      snapshot.error ||
+      !runtimeConnectionHasFreshLiveAuthority(scope.connection)
+    )
+      return { state: 'unavailable' };
+    if (scope !== result?.scope) return { state: 'checking' };
+    const found = result.bindings.find(
+      (binding) => binding.installationId === installationId && binding.commandId === commandId,
+    )?.status;
+    if (found?.state === 'ready' && scope.busy) return { state: 'blocked' };
+    return found ?? { state: 'unavailable' };
+  };
+  return <SkillStatus.Provider value={{ status, refresh }}>{children}</SkillStatus.Provider>;
+}
+
+export function useSkillStatus() {
+  const { status, refresh } = useContext(SkillStatus);
+  const { t } = useI18n();
+  const detail = (command: Command): string => {
+    const value = status(command);
+    if (value.state === 'ready')
+      return t('extensions.skill.ready', {
+        provider: value.target.provider,
+        key: value.target.key,
+      });
+    if (value.state === 'unsupported') return t('extensions.skillUnsupported');
+    return t(`extensions.skill.${value.state}`);
+  };
+  return { status, detail, refresh };
+}

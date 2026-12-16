@@ -5,11 +5,14 @@ import { isSpaceExtensionFrameUrl } from '../window/space-extension-frame.js';
 import { isRendererTarget, pushToRenderer } from './push.js';
 import { registerChannelWithEvent } from './register.js';
 import { getPartnerConnectorService } from '../partner-connectors/runtime.js';
+import { getSkillHost, type SkillHost } from '../kodax/skill-host.js';
+import { readSkillStatus } from '../space-extensions/skill-status.js';
 
 export { getSpaceExtensionStore } from '../space-extensions/runtime.js';
 
 export interface SpaceExtensionIpcDeps {
   readonly store?: SpaceExtensionStore;
+  readonly skillHost?: SkillHost;
   readonly deactivateConnector?: <T>(
     extensionId: string | undefined,
     operation: () => Promise<T>,
@@ -74,6 +77,11 @@ export function registerSpaceExtensionChannels(
   register('space.extensions.uiCatalog', async (_input, event) => {
     assertSpaceExtensionSender(event);
     return { entries: await store().listUiCatalog() };
+  });
+
+  register('space.extensions.skillStatus', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    return readSkillStatus(store(), input, deps.skillHost ?? getSkillHost());
   });
 
   register('space.extensions.inspect', async (input, event) => {

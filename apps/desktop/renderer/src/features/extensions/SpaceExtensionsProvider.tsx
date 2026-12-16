@@ -9,6 +9,7 @@ import {
 import type { ChannelInput, ChannelOutput, InvokeChannelName } from '@kodax-space/space-ipc-schema';
 import { invokeWithTimeout } from '../../lib/ipcInvokeWithTimeout.js';
 import { translateMessage } from '../../i18n/I18nProvider.js';
+import { SkillStatusProvider } from './SkillStatusProvider.js';
 import {
   createExtensionCatalog,
   type ExtensionCatalog,
@@ -63,11 +64,18 @@ function desktopApi(): ExtensionCatalogApi {
   };
 }
 
+function checkSkills(scope: ChannelInput<'space.extensions.skillStatus'>) {
+  return invokeExtensionHost('space.extensions.skillStatus', scope);
+}
+
 function CatalogRoot({ children }: { readonly children: ReactNode }): JSX.Element {
   const [catalog] = useState(() => createExtensionCatalog(desktopApi()));
+  const snapshot = useSyncExternalStore(catalog.subscribe, catalog.getSnapshot, catalog.getSnapshot);
   useEffect(() => catalog.connect(), [catalog]);
   return (
-    <ExtensionCatalogContext.Provider value={catalog}>{children}</ExtensionCatalogContext.Provider>
+    <ExtensionCatalogContext.Provider value={catalog}>
+      <SkillStatusProvider snapshot={snapshot} check={checkSkills}>{children}</SkillStatusProvider>
+    </ExtensionCatalogContext.Provider>
   );
 }
 

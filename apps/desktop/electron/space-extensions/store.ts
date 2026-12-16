@@ -267,6 +267,13 @@ function declaredSkills(manifest?: SpaceExtensionManifestT): Pick<SpaceExtension
 
 /** Owns only immutable extension bundles and their activation registries, never user documents. */
 export class SpaceExtensionStore {
+  private uiRevision = 0;
+
+  /** Invalidates ongoing read-only checks even if disable and re-enable restore the same catalog. */
+  get uiCatalogRevision(): number {
+    return this.uiRevision;
+  }
+
   private readonly rootDir: string;
   private readonly hooks: SpaceExtensionStoreHooks;
 
@@ -1034,6 +1041,7 @@ export class SpaceExtensionStore {
       bytes,
       'Space Extension v2 registry changed while saving',
     );
+    this.uiRevision += 1;
   }
 
   private async removePackage(installationId: string): Promise<void> {

@@ -3,61 +3,17 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import JSZip from 'jszip';
 import { launchSpace } from './fixtures.js';
+import {
+  enableFinance,
+  launchSkillSpace,
+  seedSkillSessions,
+  writeFinanceArchive,
+} from './skill-binding-fixture.js';
+import { createLocalSdkProvider, registerFixtureProvider } from './sdk-provider-fixture.js';
 import { buildDeclarativeExtension } from '../../scripts/build-declarative-extension.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
-
-async function writeFinanceArchive(
-  filePath: string,
-  version: string,
-  provider: string,
-  extra = false,
-) {
-  const manifest = {
-    formatVersion: 1,
-    hostApiVersion: 6,
-    id: 'org.example.finance-actions',
-    name: '财务助手',
-    version,
-    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceSkillDraftV1'],
-    commands: [
-      {
-        id: 'checklist',
-        title: '填入报销清单模板',
-        action: { type: 'composer.insertText', text: '请整理报销所需材料。' },
-      },
-      {
-        id: 'expense',
-        title: '用报销助手查询',
-        action: {
-          type: 'composer.prepareSkill',
-          target: { kind: 'skill', provider, key: 'expense-query' },
-          text: '查询本月报销进度',
-        },
-      },
-    ],
-    contributes: {
-      composerQuickActions: [{ command: 'expense' }],
-      composerMenus: [{ id: 'finance', title: '财务', commands: ['checklist', 'expense'] }],
-      commandPalette: [{ command: 'expense' }],
-    },
-  };
-  if (extra) {
-    manifest.commands.push({
-      id: 'annual',
-      title: '全年报销进度',
-      action: {
-        type: 'composer.prepareSkill',
-        target: { kind: 'skill', provider, key: 'expense-query' },
-        text: '查询全年报销进度',
-      },
-    });
-  }
-  const zip = new JSZip().file('manifest.json', JSON.stringify(manifest));
-  await fs.writeFile(filePath, await zip.generateAsync({ type: 'nodebuffer' }));
-}
 
 test('F156: review finance Skill changes, cancel, reject a changed archive and replace disabled', async () => {
   test.setTimeout(90_000);
@@ -123,25 +79,16 @@ test('F156: unsupported finance bindings explain why while local templates still
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-f156-offline-'));
   const filePath = path.join(dir, 'finance.space-extension');
   const space = await launchSpace(`space-f156-offline-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
   try {
     const { page } = space;
     await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
-    await page.evaluate(async (archive) => {
-      const install = await window.kodaxSpace!.invoke('space.extensions.install', {
-        filePath: archive,
-      });
-      if (!install.ok || !('extension' in install.data)) throw new Error('Install failed');
-      const enabled = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
-        extensionId: install.data.extension.id,
-        enabled: true,
-      });
-      if (!enabled.ok) throw new Error(enabled.error.message);
-    }, filePath);
+    await enableFinance(page, filePath);
     const composer = page.getByTestId('composer-input');
     await composer.fill('已有草稿');
     const bar = page.getByTestId('extension-quick-actions-bar');
     await bar.getByRole('button', { name: /用报销助手查询.*Skill/ }).click({ timeout: 5000 });
-    await expect(page.getByText(/cannot verify the exact Skill/)).toBeVisible();
+    await expect(page.getByText(/Select a session to check this Skill/)).toBeVisible();
     await expect(composer).toHaveText('已有草稿');
     await bar.getByTestId('extension-quick-actions-more').click();
     await expect(page.getByRole('menuitem', { name: /用报销助手查询.*Skill/ })).toBeVisible();
@@ -150,16 +97,118 @@ test('F156: unsupported finance bindings explain why while local templates still
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
     const palette = page.getByRole('dialog');
     await palette.getByRole('textbox').fill('org.example.finance-actions:expense');
-    await expect(palette).toContainText(/cannot verify the exact Skill/);
+    await expect(palette).toContainText(/Select a session to check this Skill/);
     await page.keyboard.press('Enter');
     await expect(palette).toHaveCount(0);
     await expect(composer).toHaveText(/已有草稿\s+请整理报销所需材料。$/, { useInnerText: true });
     const sessions = await page.evaluate(() => window.kodaxSpace!.invoke('session.list', {}));
     if (!sessions.ok) throw new Error(sessions.error.message);
     expect(sessions.data.sessions).toHaveLength(0);
+    // The normal Electron bundle must stay unsupported even with a real managed session.
+    await registerFixtureProvider(page, provider.url);
+    const [north] = await seedSkillSessions(space);
+    await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${north}"]`).click();
+    const skill = bar.getByRole('button', { name: /用报销助手查询.*Skill/ });
+    await expect(skill).toHaveAttribute('title', /cannot verify the exact Skill/);
+    await skill.click();
+    await expect(page.getByText(/cannot verify the exact Skill/)).toBeVisible();
+    await bar.getByTestId('extension-quick-actions-more').click();
+    await page.getByRole('menuitem', { name: /填入报销清单模板/ }).click();
+    await expect(composer).toContainText('请整理报销所需材料。');
+    expect(provider.requests).toHaveLength(0);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('F156: late project checks, private failures and recovery stay scoped across all Skill entries', async () => {
+  test.setTimeout(100_000);
+  const space = await launchSkillSpace(`skill-status-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { page, app, setScenario } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [north, south, partner] = await seedSkillSessions(space);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    const session = (id: string) =>
+      page.locator(`[data-testid="sidebar-session-row"][data-session-id="${id}"]`);
+    const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
+    const more = page.getByTestId('extension-quick-actions-more');
+    const menu = page.getByRole('menu');
+    const showPalette = async () => {
+      await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
+      const palette = page.getByRole('dialog');
+      await palette.getByRole('textbox').fill('org.example.finance-actions:expense');
+      return palette;
+    };
+    await setScenario({ held: north });
+    await session(north!).click();
+    await expect(button).toHaveAttribute('title', /Checking Skill/);
+    await expect
+      .poll(() => app.evaluate(() => globalThis.skillScenario.pending))
+      .toBeGreaterThan(0);
+    await setScenario({ state: 'not_found' });
+    await session(south!).click();
+    await expect(button).toHaveAttribute('title', /Skill not found/);
+    await app.evaluate(() => {
+      globalThis.skillScenario.release?.();
+    });
+    await expect.poll(() => app.evaluate(() => globalThis.skillScenario.pending)).toBe(0);
+    await expect(button).toHaveAttribute('title', /Skill not found/);
+    for (const [state, reason] of [
+      ['ambiguous', /Multiple matching Skills/],
+      ['unverified', /Skill source is unverified/],
+      ['policy_blocked', /Skill is restricted/],
+      ['ready', /Verified Skill.*org.example.finance.*expense-query/],
+      ['offline', /Cannot check Skill/],
+    ] as const) {
+      await setScenario({ state });
+      await more.click();
+      await expect(menu).toContainText(reason);
+      await expect(button).toHaveAttribute('title', reason);
+      await expect(menu).not.toContainText(/private|secret/);
+      await page.keyboard.press('Escape');
+      const palette = await showPalette();
+      await expect(palette).toContainText(reason);
+      await page.keyboard.press('Escape');
+    }
+    await more.click();
+    await menu.getByRole('menuitem', { name: /填入报销清单模板/ }).click();
+    await expect(page.getByTestId('composer-input')).toHaveText('请整理报销所需材料。');
+    await page.getByTestId('settings-button').click();
+    const settings = page.getByTestId('settings-workspace');
+    await settings.getByRole('tab', { name: 'Extensions & components' }).click();
+    const item = settings.getByTestId('extension-item').filter({ hasText: '财务助手' });
+    await expect(item).toContainText(/Cannot check Skill/);
+    await setScenario({ state: 'ready', ttl: 900 });
+    await item.getByRole('button', { name: 'Refresh Skill status' }).click();
+    await expect(item).toContainText(/Verified Skill.*org.example.finance.*expense-query/);
+    await expect(item).toContainText(/Cannot check Skill/);
+    await setScenario({ ttl: 60_000 });
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: 'Partner', exact: true }).click();
+    await session(partner!).click();
+    await more.click();
+    await expect(menu).toContainText(/Verified Skill/);
+    await page.keyboard.press('Escape');
+    await expect(await showPalette()).toContainText(/Verified Skill/);
+    const queries = await app.evaluate(() => globalThis.skillScenario.requests);
+    expect(provider.requests).toHaveLength(0);
+    expect(new Set(queries.map((q) => q.sessionId))).toEqual(new Set([north, south, partner]));
+    for (const query of queries)
+      expect(query.target).toEqual({
+        kind: 'skill',
+        origin: 'extension',
+        provider: 'org.example.finance',
+        key: 'expense-query',
+      });
+  } finally {
+    await provider.close();
+    await space.close();
   }
 });
 
