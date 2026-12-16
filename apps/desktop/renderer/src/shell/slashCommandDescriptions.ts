@@ -11,6 +11,7 @@ const SLASH_COMMAND_DESCRIPTION_KEYS: Readonly<Record<string, MessageKey>> = {
   thinking: 'slash.command.thinking.desc',
   clear: 'slash.command.clear.desc',
   'work-mode': 'help.setWorkMode',
+  script: 'slash.command.script.desc',
   workflow: 'slash.command.workflow.desc',
   new: 'slash.command.new.desc',
   copy: 'slash.command.copy.desc',

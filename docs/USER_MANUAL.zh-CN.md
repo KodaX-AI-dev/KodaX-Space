@@ -6,6 +6,8 @@
 
 > 本文描述 Space `0.1.47` 正式版（0.1.47 线的首个正式发布，当前最新的正式版）的 Registry SDK `0.7.97` 适配，见 [0.1.47 发布记录](releases/v0.1.47-release-readiness.md)、[beta.9 接入记录](releases/kodax-beta9-space-adaptation.md)、[beta.8 接入记录](releases/kodax-beta8-space-adaptation.md)、[beta.7 接入记录](releases/kodax-beta7-space-adaptation.md)、[beta.4 接入记录](releases/kodax-beta4-space-adaptation.md) 与 [beta.3 验收](releases/kodax-beta3-space-adaptation.md)。SDK 0.7.97：为官方端点配置第二个 API Key 时，可在自定义 Provider 表单里选择“继承内置服务商”，自动填入该端点的协议、Base URL 与默认模型，模型选择器直接提供内置服务商的模型列表（连同上下文与输出上限、推理设置、缓存能力与费率），不必逐个手填；协议或 Base URL 与官方地址不一致时按普通自定义端点处理，自己填写的字段始终优先。内置 MiMo Coding 改用 OpenAI 兼容协议。重试、恢复、限流与自动压缩的提示稳定显示在对应回复的思考与正文之前；模型输出陷入重复时以 `RUNAWAY_STREAM` 中止而不自动重试；模型反复发起相同的工具调用时循环断路器会介入（第 3 次相同调用警告、第 5 次拦截；同一工具连续失败 8 次或连续三次干预仍无进展即结束本轮运行），被它结束的运行看起来像正常完成，不会说明拦截原因；纯文本模型下读图工具拒绝读取本地图片；写入 KodaX 自身状态的保护只匹配数据目录顶层的目录名，项目里同名的子目录不受影响；命令沙箱中的命令读不到 `auth.json` 与 MCP 的令牌、客户端凭据；Windows 上的 PowerShell 命令以编码方式传递，`cmd.exe` 的多行命令在启动前被拒绝（以前会被静默截断）。SDK rc.11：Windows 上启动本地 Coder 服务时直接运行安装目录里的 `kodax-windows-sandbox.exe`，不再向 `%LOCALAPPDATA%` 复制宿主副本，只有开启命令沙箱才准备受保护副本；原生安全组件或缓存失败不会自动重试，启动横幅按具体原因（安装目录缺少文件、写入缓存被拒、缓存路径不支持、文件写完后消失）给出恢复步骤，命令沙箱 setup 的卡片用同样口径说明原因；经 junction 迁移到其他磁盘的配置目录可以正常启动；Windows 更新前需先退出所有运行中的 KodaX。慢机器上首次启动不再把全新配置误判为旧版本升级。SDK rc.10：完全访问只在删除重要文件夹前询问，并直接写入 `extensions/`、`integrations/`；MiniMax Coding 新增 MiniMax-M4，目录不再列出 MiniMax-M3 / M2.7；`config.json` 中设置的 Auto 审查模型生效；很短的 API Key 不再把一条流式回复拆成逐 token 的多条消息。rc.9：设置 → 技能在用户目录和项目目录下各有“打开文件夹”“从文件夹安装…”“从 ZIP 安装…”，“打开文件夹”在目录不存在时先创建再打开，安装选择框从“下载”目录开始；轮换后的生产签发 key 签发的企业 license 可以导入，已有 license 继续有效。rc.8：当前所选模型不支持图片输入时，附加上图片后输入框会立即提示（不禁用发送）；向纯文本模型发送图片会被干净拒绝，草稿与图片恢复到输入框且不留下未发送气泡；未送达的中断消息和已撤回的带图排队消息按发送时间留在原位，本地命令提示（如 `/status`）留在之后排队消息的上方。rc.7：完全访问在无法撤销的命令前先询问，写入 KodaX 自身状态需逐次确认；A2A 服务无法启动时不再卡住助手启动；按用户安装的 Windows 沙箱不再在 setup 完成后仍显示“需要设置”；在文件管理器里复制文件后可以粘贴到 composer 作为文件引用；安装包文件名写明系统与 CPU；Linux AppImage 启动慢时不再停在“需要处理”的启动画面。rc.6：已归档的项目和任务集中到设置的“已归档”页，侧栏底部常驻“已归档”入口；运行中的 Run 标记放在左侧时间线的末端。rc.5 / rc.6：同一会话连续两次被同一 Provider 和模型以相同的内容错误拒绝时，错误条说明原因很可能在会话历史里并提供“在新会话中继续”；边长超过 8000 像素的图片在请求中自动缩放；AMA 工作预算按模型轮次计（默认 500 轮，450 轮时询问，每次批准再加 500 轮），不再在第 50 轮附近询问；长 Run 结束后不再在每个会话反复闪“正在准备会话”。随发：“成果”视图列出本会话运行期间变化的文件，对话左侧时间线用每行自己的图标代替彩色圆点，自定义 Provider 可选填“图片像素上限”，文件查看器工具栏对项目文件提供“用系统默认应用打开”和“在文件管理器中显示”，Linux 新增 arm64 的 AppImage 与 deb。rc.3 / rc.4 让 server 声明为只读的 MCP 工具在 Plan 和“接受编辑”下直接执行，MCP 调用可以取消；Windows 沙箱 setup 在独立进程中运行、整个过程只弹一次 UAC，启动后的卡片显示进度和失败原因；Windows 沙箱辅助程序不再经 PowerShell 写入，被安全软件拦截时启动横幅会给出提示；安装 ffmpeg 后 Artifact 工具可以审阅视频。文件查看器对无法显示的文件提供“用系统默认应用打开”，Linux 包可在 glibc 2.28 系统上运行。rc.2 默认只启用基于 git 的仓库智能工具，语义索引需显式开启（许可证有效时 composer 上方的芯片显示 “Git”）；切换模型后不再把上一个模型的思考写进回复；对话中的压缩与模型切换显示为时间线标记。rc.1 在 beta.13 之上收敛工具卡显示：扩展内部嵌套工具调用不再单独生成工具卡，任务结束不再残留“正在运行”的卡片，重开旧会话移除残留；模型目录刷新（Claude Fable 5.2、GPT-6.x、Qwen3.8、GLM-5.3-highspeed、MiMo v2.6），灾备默认模型随之对齐。beta.13 把每次 Stop 一致收敛到最终结果：结算未持久化的 Run 以 `actor_settlement_not_persisted` 结束并在失败详情里显示 Provider 原文，Session 在后台自愈期间拒发新消息（composer 提示“会话恢复中”）；集成健康每 2 秒走 Host 轻量查询；新会话 ID 改用 UUIDv7，未命名会话以末 8 位标注。已发布 Space `v0.1.47-rc.9` 使用 SDK rc.7 构建。旧截图用于定位，以实际界面为准。
 
+> 标注“开发版”的条目适用于当前开发分支，正式版请以所安装版本的 `/help` 为准。
+
 > Coder 默认 Coding，可独立选择 Agent / 实验性 Script；Partner 使用共享 Host 的 Agent 模式并保留正常 shell/write/子 Agent 能力。Provider/稳定客户端凭据默认使用权限受限的 auth.json，不依赖 Keychain。
 
 共享 Coder 当前聊天与历史浏览分开；新建但未发送的会话不会留下新空记录；侧栏按真实消息时间排序。当前版本恢复 SDK 提供的用户图片、长正文、工具与 Artifact 记录，结果检查使用工具证据和 visual-review，旧的 /verifier-log 已移除。Windows 首次迁移如需 Sandbox Setup，应在 Settings → Runtime 显式执行；普通启动和工具调用不会隐式提权。旧会话文件与凭据不会因本轮文档或版本同步被删除。
@@ -457,7 +459,9 @@ Coder 输入框底部的“工作模式”控制本会话向模型提供的工�
 
 新会话发送第一条消息前可通过滑动分段选择模式。选择会创建一个尚未发送的 Host 草稿并保存设置，保存期间不能发送任务；选择成功后，第一条输入使用该模式。首轮请求被接纳后，选择器收起为只读模式标签；空闲、重启和清理历史都不会解锁，需要其他模式时请新建会话。其他客户端同时修改设置时会提示冲突；旧 Host 缺少锁定状态时会提示升级。尚未发送的草稿不会伪装成已保存对话。
 
-也可输入 `/work-mode` 查询，或在首轮前使用 `/work-mode agent`、`/work-mode coding`、`/work-mode script` 选择。命令与分段选择器使用同一 Host 设置，不会让模型代为切换。工作模式、Provider/Model、权限模式和 AMA 各自独立：选择 Agent 不等于禁止写文件，具体执行仍由权限模式决定。Partner 默认 Agent，不提供此选择器。
+正式版也可输入 `/work-mode` 查询，或在首轮前使用 `/work-mode agent`、`/work-mode coding`、`/work-mode script` 选择。工作模式、Provider/Model、权限模式和 AMA 各自独立。选择 Agent 后能否写文件仍由权限模式决定。Partner 默认 Agent，不提供此选择器。
+
+**开发版**的工作模式只有 Agent 和 Coding。Script 是独立的工具模式，工作模式锁定后仍可在会话空闲时用 `/script on` 或 `/script off` 开关，用 `/script` 查询。旧命令 `/work-mode script` 等同于选择 Coding 并开启 Script。
 
 ### 工具原文与任务报告
 
@@ -508,7 +512,15 @@ Workflow 只在显式 Workflow 强信号、`/workflow`、命名 Workflow 或 SDK
 - 主 transcript 与 root live draft 只显示 root 的正文、thinking、工具和 Todo。Child 活动保留在 Agents/Workflow 专用面；子正文不应看起来像父 Agent 的回复。
 - `get_goal`、`create_goal`、`update_goal` 保持完整常驻工具契约。Goal 必须由用户显式请求创建；完成仍需证据验证，blocked 仍要求连续三轮同类 blocker。
 
-`/goal <目标> [--tokens N]` 使用共享 Host 保存目标（会话至少已有一条对话记录，空会话须先发送消息）；`/goal status` 显示 Host 的实际状态和累计用量，重启后保留。可用 `pause`、`resume`、`clear` 管理目标，完成与阻塞由 Host 管理。普通问题没有客户端等待时限；Quick Ask 也会等待真实执行终态，关闭窗口只停止界面观察。`/model default` 清除当前会话的模型覆盖，恢复会话后继续由 Host 解析默认模型。
+`/goal <目标> [--tokens N]` 使用共享 Host 保存目标。正式版需要先发送一条消息。`/goal status` 显示 Host 的实际状态和累计用量，重启后保留。可用 `/goal pause`、`/goal resume`、`/goal clear` 管理目标，完成与阻塞由 Host 判定。
+
+**开发版**可在首条消息前创建目标。打开项目并配置好 Provider 后即可使用以下命令。
+
+- `/goal update <新目标>` 原地修改目标，保留累计用量。
+- `/goal update --tokens N` 设置总预算，也可在修改目标时一并指定。用 `/goal update --tokens none` 取消预算上限。
+- 预算耗尽后，用 `/goal resume --tokens N` 提高总预算并恢复。N 是正整数，必须大于已用量。例如已用 1000，设为 1500 后还可用 500。
+
+普通问题没有客户端等待时限；Quick Ask 也会等待真实执行终态，关闭窗口只停止界面观察。`/model default` 清除当前会话的模型覆盖，恢复会话后继续由 Host 解析默认模型。
 
 ## 10. 会话历史、Fork、Rewind 与 Compact
 
@@ -759,7 +771,9 @@ Settings → Runtime → External Agents 同时展示 Space Reference Agent 与 
 | `/mode`                                     | 查看或切换权限模式            |
 | `/provider`、`/model`                       | 切换 Provider/Model           |
 | `/reasoning`、`/thinking`                   | 调整 Effort/Thinking          |
-| `/agent-mode`                               | 查看或使用 AMA                |
+| `/work-mode`                                | 查看或在首轮前选择工作模式    |
+| `/script`（开发版）                         | 查看或切换 Script 工具模式    |
+| `/goal`                                     | 查看和管理会话目标与预算      |
 | `/workflow`                                 | 启动或查看 Workflow           |
 | `/compact`                                  | 立即压缩当前持久会话上下文    |
 | `/tree`、`/history`                         | 查看 lineage 或用户消息历史   |

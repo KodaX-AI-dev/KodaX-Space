@@ -10,15 +10,11 @@ export interface SlashCompletionReplacement {
 }
 
 const SLASH_ARG_ALIASES: Readonly<Record<string, string>> = {
-  a: 'auto',
-  am: 'agent-mode',
   ctx: 'status',
   del: 'delete',
   ext: 'extensions',
   h: 'help',
-  hist: 'history',
   info: 'status',
-  ls: 'sessions',
   m: 'model',
   reason: 'reasoning',
   recovery: 'recover',
@@ -32,45 +28,28 @@ const SLASH_ARG_ALIASES: Readonly<Record<string, string>> = {
 
 const DYNAMIC_ARG_COMPLETION_COMMANDS = new Set([
   'delete',
-  'fork',
+  'fallback',
   'help',
   'load',
   'model',
   'provider',
-  'rewind',
-  'tree',
 ]);
 
 const STATIC_ARG_OPTIONS: Readonly<Record<string, readonly string[]>> = {
-  'agent-mode': ['ama'],
-  auto: ['auto'],
   extensions: ['status', 'refresh', 'sdk'],
-  fallback: ['status', 'off'],
-  goal: ['status', 'pause', 'resume', 'complete', 'blocked', 'clear', 'help', '--tokens'],
+  goal: ['status', 'pause', 'resume', 'clear', 'help', '--tokens'],
   mcp: ['status', 'refresh'],
   memory: ['list', 'candidates', 'show', 'approve', 'forget', 'open', 'help'],
   mode: ['plan', 'accept-edits', 'auto', 'full-access'],
   paste: ['list', 'show', 'help'],
   reasoning: ['off', 'auto', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
   recover: ['seed', 'prompt', 'candidate', 'help'],
-  repointel: ['status', 'mode', 'trace', 'warm', 'endpoint', 'bin'],
-  review: ['--lean', '--workflow', 'base', 'sha', 'help'],
+  repointel: ['status', 'warm'],
+  script: ['on', 'off'],
   'stall-log': ['on', 'off'],
   status: ['workspace', 'worktree', 'runtime', 'peers'],
   thinking: ['on', 'off', 'auto', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
-};
-
-const NESTED_STATIC_ARG_OPTIONS: Readonly<
-  Record<string, Readonly<Record<string, readonly string[]>>>
-> = {
-  extensions: {
-    sdk: ['load'],
-  },
-  repointel: {
-    bin: ['default'],
-    endpoint: ['default'],
-    mode: ['auto', 'off', 'oss', 'premium-shared', 'premium-native'],
-  },
+  'work-mode': ['agent', 'coding'],
 };
 
 export function findCommandSlashIndex(beforeCursor: string): number {
@@ -120,59 +99,35 @@ export function replaceActiveSlashCompletion(
   };
 }
 
-function commandNameOf(query: string): string | null {
-  const match = query.trimStart().match(/^\/([^\s]+)/);
-  const raw = match?.[1]?.toLowerCase();
-  if (!raw) return null;
-  return SLASH_ARG_ALIASES[raw] ?? raw;
-}
-
-function shouldOpenStaticArgCompletion(query: string): boolean {
-  const trimmedQuery = query.trimStart();
-  const match = trimmedQuery.match(/^\/([^\s]+)(?:\s+(.*))?$/);
-  if (!match || match[2] === undefined) return false;
-
-  const command = commandNameOf(trimmedQuery);
-  if (!command) return false;
-
-  const rest = match[2] ?? '';
-  const spans = scanArgSpans(rest);
-  const endsWithSpace = /\s$/.test(trimmedQuery);
+/** The composer and the menu use the same argument position, aliases and choices. */
+export function slashArgCompletion(query: string) {
+  const match = query.trimStart().match(/^\/([^\s:]+)\s+(.*)$/);
+  const rawCommand = match?.[1];
+  if (!rawCommand) return null;
+  const lower = rawCommand.toLowerCase();
+  const command = Object.hasOwn(SLASH_ARG_ALIASES, lower) ? SLASH_ARG_ALIASES[lower] : lower;
+  if (!command) return null;
+  const spans = scanArgSpans(match?.[2] ?? '');
+  const endsWithSpace = /\s$/.test(query);
   const first = spans[0]?.value.toLowerCase();
   const prefix = endsWithSpace ? '' : (spans.at(-1)?.value.toLowerCase() ?? '');
   const argIndex = endsWithSpace ? spans.length : Math.max(0, spans.length - 1);
 
-  const nested = first ? NESTED_STATIC_ARG_OPTIONS[command]?.[first] : undefined;
-  if (nested && spans.length === 1 && !endsWithSpace) {
-    return STATIC_ARG_OPTIONS[command]?.includes(first) ?? false;
+  if (DYNAMIC_ARG_COMPLETION_COMMANDS.has(command)) {
+    // Help topics are optional. Offer them only after the user starts typing.
+    if (argIndex !== 0 || (command === 'help' && !spans.length)) return null;
+    return { command, rawCommand, prefix, options: [] };
   }
-  if (nested && argIndex >= 1) {
-    return (
-      argIndex === 1 &&
-      (prefix === '' || nested.some((option) => option.startsWith(prefix) && option !== prefix))
-    );
-  }
-  if (endsWithSpace && spans.length > 0) return false;
 
-  const options = STATIC_ARG_OPTIONS[command];
-  if (!options) return false;
-  return prefix === '' || options.some((option) => option.startsWith(prefix) && option !== prefix);
-}
-
-function shouldOpenDynamicArgCompletion(query: string): boolean {
-  const command = commandNameOf(query);
-  if (!command || !DYNAMIC_ARG_COMPLETION_COMMANDS.has(command)) return false;
-  const match = query.trimStart().match(/^\/[^\s]+\s+(.*)$/);
-  if (!match) return false;
-  const spans = scanArgSpans(match[1] ?? '');
-  const endsWithSpace = /\s$/.test(query);
-  const argIndex = endsWithSpace ? spans.length : Math.max(0, spans.length - 1);
-  const first = spans[0]?.value.toLowerCase();
-  if (command === 'tree' && (first === 'label' || first === 'unlabel')) {
-    return argIndex <= 1;
-  }
-  // Help's topic is optional. Suggest it only when the user starts typing one.
-  return argIndex === 0 && (command !== 'help' || spans.length > 0);
+  if (!Object.hasOwn(STATIC_ARG_OPTIONS, command)) return null;
+  const sdk = command === 'extensions' && first === 'sdk';
+  if (argIndex > 1 || (argIndex === 1 && !sdk)) return null;
+  const options = argIndex === 0 ? STATIC_ARG_OPTIONS[command] : ['load'];
+  if (!options) return null;
+  const hasNext = sdk && argIndex === 0;
+  if (!hasNext && !options.some((option) => option.startsWith(prefix) && option !== prefix))
+    return null;
+  return { command, rawCommand, prefix, options };
 }
 
 export function shouldOpenWorkflowSlashCompletion(query: string): boolean {
@@ -188,34 +143,9 @@ export function shouldOpenWorkflowSlashCompletion(query: string): boolean {
   if (!first) return true;
 
   if (spans.length === 1 && !endsWithSpace) return true;
-  if (first === 'create' || first === 'help' || first === 'list' || first === 'ls') return false;
-
-  if (first === 'revise') {
-    const targetIndex = spans[1]?.value === '--replace' ? 2 : 1;
-    const target = spans[targetIndex];
-    if (!target) return true;
-    return !endsWithSpace && spans.length === targetIndex + 1;
-  }
-
-  if (first === 'rename' || first === 'rerun') {
-    const target = spans[1];
-    if (!target) return true;
-    return !endsWithSpace && spans.length === 2;
-  }
-
-  if (first === 'save') {
-    const runId = spans[1];
-    if (!runId) return true;
-    return !endsWithSpace && spans.length === 2;
-  }
-
   const valueOwner = endsWithSpace ? spans.at(-1)?.value : spans.at(-2)?.value;
   if (first === 'runs' && valueOwner === '--limit') return false;
-  if (first === 'prune' && ['--keep', '--older-than'].includes(valueOwner ?? '')) {
-    return false;
-  }
-
-  return new Set(['runs', 'show', 'pause', 'resume', 'stop', 'delete', 'prune']).has(first);
+  return ['runs', 'show', 'pause', 'resume', 'stop'].includes(first);
 }
 
 export function shouldOpenSlashCompletion(query: string): boolean {
@@ -223,16 +153,15 @@ export function shouldOpenSlashCompletion(query: string): boolean {
   if (!trimmedQuery.startsWith('/')) return false;
   if (!/\s/.test(trimmedQuery)) return true;
   if (shouldOpenWorkflowSlashCompletion(trimmedQuery)) return true;
-  if (shouldOpenStaticArgCompletion(trimmedQuery)) return true;
-  return shouldOpenDynamicArgCompletion(trimmedQuery);
+  return slashArgCompletion(trimmedQuery) !== null;
 }
 
-function scanArgSpans(rest: string): Array<{ value: string; end: number }> {
-  const result: Array<{ value: string; end: number }> = [];
+export function scanArgSpans(rest: string): Array<{ value: string; start: number }> {
+  const result: Array<{ value: string; start: number }> = [];
   const re = /"([^"]*)"|(\S+)/g;
   let m: RegExpExecArray | null;
   while ((m = re.exec(rest)) !== null) {
-    result.push({ value: m[1] ?? m[2] ?? '', end: re.lastIndex });
+    result.push({ value: m[1] ?? m[2] ?? '', start: m.index });
   }
   return result;
 }

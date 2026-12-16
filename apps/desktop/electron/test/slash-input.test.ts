@@ -56,7 +56,6 @@ test('shouldOpenSlashCompletion opens command, subcommand, and selected arg comp
   assert.equal(shouldOpenSlashCompletion('/workflow re'), true);
   assert.equal(shouldOpenSlashCompletion('/extensions sdk l'), true);
   assert.equal(shouldOpenSlashCompletion('/workflow runs --lim'), true);
-  assert.equal(shouldOpenSlashCompletion('/workflow prune --dry'), true);
 });
 
 test('shouldOpenSlashCompletion stays quiet for unsupported freeform arguments', () => {
@@ -68,6 +67,7 @@ test('shouldOpenSlashCompletion stays quiet for unsupported freeform arguments',
   assert.equal(shouldOpenSlashCompletion('/workflow create build app'), false);
   assert.equal(shouldOpenSlashCompletion('/workflow runs --limit '), false);
   assert.equal(shouldOpenSlashCompletion('/workflow runs --limit 5'), false);
+  assert.equal(shouldOpenSlashCompletion('/workflow prune --dry'), false);
   assert.equal(shouldOpenSlashCompletion('/workflow prune --keep '), false);
   assert.equal(shouldOpenSlashCompletion('/workflow prune --older-than '), false);
   assert.equal(shouldOpenSlashCompletion('/unknown arg'), false);

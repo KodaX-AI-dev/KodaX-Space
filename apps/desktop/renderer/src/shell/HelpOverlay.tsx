@@ -64,6 +64,8 @@ const GROUPS: readonly ShortcutGroup[] = [
       { keys: ['/help'], labelKey: 'help.listCommands' },
       { keys: ['/mode'], labelKey: 'help.setPermissionMode' },
       { keys: ['/work-mode'], labelKey: 'help.setWorkMode' },
+      { keys: ['/script'], labelKey: 'slash.command.script.desc' },
+      { keys: ['/goal'], labelKey: 'slash.command.goal.desc' },
       { keys: ['/provider'], labelKey: 'help.switchProvider' },
       { keys: ['/model'], labelKey: 'help.switchModel' },
       { keys: ['/reasoning'], labelKey: 'help.setReasoningDepth' },

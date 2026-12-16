@@ -100,6 +100,8 @@ test(
     await page.evaluate(() => window.dispatchEvent(new Event('kodax-space.open-help')));
     await page.getByText('/work-mode', { exact: true }).waitFor();
     assert.match(await page.locator('body').innerText(), /Choose Agent or Coding before/);
+    assert.match(await page.locator('body').innerText(), /Check or switch Script tool mode/);
+    assert.match(await page.locator('body').innerText(), /Manage the session goal and token budget/);
     await page.keyboard.press('Escape');
     for (const mode of ['Agent', 'Coding']) {
       await page.getByRole('radio', { name: mode, exact: true }).click();

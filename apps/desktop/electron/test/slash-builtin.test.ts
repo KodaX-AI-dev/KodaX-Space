@@ -88,6 +88,16 @@ test('/help describes the supported turn selector and token-only cost report', a
   assert.match(cost.message ?? '', /token usage \(no monetary estimate\)/);
 });
 
+test('/help lists only actionable repo, review and lineage options', async () => {
+  const repo = await runCmd('help', 'help-only', ['ri']);
+  assert.match(repo.message ?? '', /\/repointel \[status\|warm\]/);
+  for (const command of ['review', 'tree']) {
+    const usage = await runCmd('help', 'help-only', [command]);
+    assert.equal(usage.ok, true);
+    assert.doesNotMatch(usage.message ?? '', /--workflow|sha <hash>|entry-id|label/);
+  }
+});
+
 function effectiveRuntimeConfig(
   values: Readonly<Record<string, unknown>>,
   source: 'runtime_override' | 'environment' | 'persisted' | 'unset' = 'persisted',

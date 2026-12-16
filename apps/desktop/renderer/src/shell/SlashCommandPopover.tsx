@@ -18,6 +18,7 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { safeSkillSlashText, skillSlashInsertText } from './skillSlash.js';
+import { scanArgSpans, slashArgCompletion } from './slashInput.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import type { MessageKey } from '../i18n/messages.js';
 import { slashCommandDescription, type Translate } from './slashCommandDescriptions.js';
@@ -95,22 +96,12 @@ const WORKFLOW_SUBCOMMANDS: ReadonlyArray<{
   },
 ];
 
-function scanWorkflowSpans(rest: string): Array<{ value: string; start: number; end: number }> {
-  const result: Array<{ value: string; start: number; end: number }> = [];
-  const re = /"([^"]*)"|(\S+)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(rest)) !== null) {
-    result.push({ value: m[1] ?? m[2] ?? '', start: m.index, end: re.lastIndex });
-  }
-  return result;
-}
-
 function applyWorkflowCompletion(query: string, replacement: string): string {
   const q = query.trimStart();
   const after = q.replace(/^\/workflow\b/i, '').replace(/^\s*/, '');
   if (!after) return `/workflow ${replacement} `;
   if (/\s$/.test(q)) return `${q}${replacement} `;
-  const spans = scanWorkflowSpans(after);
+  const spans = scanArgSpans(after);
   const last = spans.at(-1);
   if (!last) return `/workflow ${replacement} `;
   return `/workflow ${after.slice(0, last.start)}${replacement} `;
@@ -124,7 +115,7 @@ function applySlashArgCompletion(query: string, replacement: string): string {
   const after = q.slice(command.length + 1).replace(/^\s*/, '');
   if (!after) return `/${command} ${replacement} `;
   if (/\s$/.test(q)) return `${q}${replacement} `;
-  const spans = scanWorkflowSpans(after);
+  const spans = scanArgSpans(after);
   const last = spans.at(-1);
   if (!last) return `/${command} ${replacement} `;
   return `/${command} ${after.slice(0, last.start)}${replacement} `;
@@ -161,7 +152,7 @@ function buildWorkflowSuggestions(
 ): readonly SlashPickerItem[] {
   const q = query.trimStart();
   const after = q.replace(/^\/workflow\b/i, '').replace(/^\s*/, '');
-  const spans = scanWorkflowSpans(after);
+  const spans = scanArgSpans(after);
   const endsWithSpace = /\s$/.test(q);
   const prefix = endsWithSpace ? '' : (spans.at(-1)?.value ?? '').toLowerCase();
   const first = spans[0]?.value.toLowerCase();
@@ -220,36 +211,6 @@ function buildWorkflowSuggestions(
     default:
       return [];
   }
-}
-
-const SLASH_ARG_ALIASES: Readonly<Record<string, string>> = {
-  a: 'auto',
-  am: 'agent-mode',
-  bye: 'exit',
-  ctx: 'status',
-  del: 'delete',
-  ext: 'extensions',
-  h: 'help',
-  hist: 'history',
-  info: 'status',
-  list: 'sessions',
-  ls: 'sessions',
-  m: 'model',
-  q: 'exit',
-  quit: 'exit',
-  reason: 'reasoning',
-  recovery: 'recover',
-  resume: 'load',
-  ri: 'repointel',
-  rm: 'delete',
-  t: 'thinking',
-  think: 'thinking',
-  '?': 'help',
-};
-
-function canonicalSlashArgCommand(command: string): string {
-  const lower = command.toLowerCase();
-  return SLASH_ARG_ALIASES[lower] ?? lower;
 }
 
 function slashArgSuggestion(
@@ -370,64 +331,16 @@ function buildSlashArgSuggestions(
   commands: readonly SlashCommandMeta[],
   t: Translate,
 ): readonly SlashPickerItem[] {
-  const q = query.trimStart();
-  const match = q.match(/^\/([^\s]+)(?:\s+(.*))?$/);
-  if (!match || match[2] === undefined) return [];
-  const rawCommand = match[1] ?? '';
-  if (rawCommand.includes(':')) return [];
-  const command = canonicalSlashArgCommand(rawCommand);
-  const rest = match[2] ?? '';
-  const spans = scanWorkflowSpans(rest);
-  const endsWithSpace = /\s$/.test(q);
-  const prefix = endsWithSpace ? '' : (spans.at(-1)?.value ?? '').toLowerCase();
-  const first = spans[0]?.value.toLowerCase();
-  const argIndex = endsWithSpace ? spans.length : Math.max(0, spans.length - 1);
-  const opt = (label: string, description: string, argsHint?: string): SlashPickerItem =>
-    slashArgSuggestion(query, label, description, argsHint);
-
-  const staticOptions = (labels: readonly string[]): SlashPickerItem[] =>
-    labels.map((label) =>
-      opt(label, t('slash.arg.optionForCommand', { command: rawCommand, option: label })),
-    );
+  const active = slashArgCompletion(query);
+  if (!active) return [];
+  const { command, rawCommand, prefix, options } = active;
+  const opt = (label: string, description: string): SlashPickerItem =>
+    slashArgSuggestion(query, label, description);
 
   let suggestions: readonly SlashPickerItem[];
   switch (command) {
     case 'help':
       suggestions = commandHelpSuggestions(query, commands, t);
-      break;
-    case 'mode':
-      suggestions = staticOptions(['plan', 'accept-edits', 'auto', 'full-access']);
-      break;
-    case 'auto':
-      suggestions = staticOptions(['auto']);
-      break;
-    case 'agent-mode':
-      suggestions = staticOptions(['ama']);
-      break;
-    case 'reasoning':
-      suggestions = staticOptions([
-        'off',
-        'auto',
-        'minimal',
-        'low',
-        'medium',
-        'high',
-        'xhigh',
-        'max',
-      ]);
-      break;
-    case 'thinking':
-      suggestions = staticOptions([
-        'on',
-        'off',
-        'auto',
-        'minimal',
-        'low',
-        'medium',
-        'high',
-        'xhigh',
-        'max',
-      ]);
       break;
     case 'provider':
       suggestions = providerSuggestions(query, providers, true, t);
@@ -439,12 +352,6 @@ function buildSlashArgSuggestions(
         ...providerSuggestions(query, providers, true, t),
       ];
       break;
-    case 'status':
-      suggestions = staticOptions(['workspace', 'worktree', 'runtime', 'peers']);
-      break;
-    case 'mcp':
-      suggestions = staticOptions(['status', 'refresh']);
-      break;
     case 'fallback':
       suggestions = [
         opt('status', t('slash.arg.fallback.status')),
@@ -452,88 +359,14 @@ function buildSlashArgSuggestions(
         ...providerSuggestions(query, providers, false, t),
       ];
       break;
-    case 'stall-log':
-      suggestions = staticOptions(['on', 'off']);
-      break;
-    case 'goal':
-      suggestions = staticOptions([
-        'status',
-        'pause',
-        'resume',
-        'complete',
-        'blocked',
-        'clear',
-        'help',
-        '--tokens',
-      ]);
-      break;
-    case 'paste':
-      suggestions = staticOptions(['list', 'show', 'help']);
-      break;
-    case 'memory':
-      suggestions = staticOptions([
-        'list',
-        'candidates',
-        'show',
-        'approve',
-        'forget',
-        'open',
-        'help',
-      ]);
-      break;
-    case 'review':
-      suggestions = [
-        opt('--lean', t('slash.arg.review.lean')),
-        opt('--workflow', t('slash.arg.review.workflow')),
-        opt('base', t('slash.arg.review.base')),
-        opt('sha', t('slash.arg.review.sha'), '<hash>'),
-        opt('help', t('slash.arg.review.help')),
-      ];
-      break;
-    case 'repointel':
-      if (first === 'mode' && argIndex >= 1) {
-        suggestions = staticOptions(['auto', 'off', 'oss', 'premium-shared', 'premium-native']);
-      } else if ((first === 'endpoint' || first === 'bin') && argIndex >= 1) {
-        suggestions = staticOptions(['default']);
-      } else {
-        suggestions = staticOptions(['status', 'mode', 'trace', 'warm', 'endpoint', 'bin']);
-      }
-      break;
-    case 'tree':
-      if ((first === 'label' || first === 'unlabel') && argIndex >= 1) {
-        suggestions = sessionSuggestions(query, sessions, t);
-      } else {
-        suggestions = [
-          opt('label', t('slash.arg.tree.label')),
-          opt('unlabel', t('slash.arg.tree.unlabel')),
-          ...sessionSuggestions(query, sessions, t),
-        ];
-      }
-      break;
     case 'load':
     case 'delete':
-    case 'fork':
-    case 'rewind':
       suggestions = sessionSuggestions(query, sessions, t);
       break;
-    case 'extensions':
-      if (first === 'sdk' && argIndex >= 1) {
-        suggestions = staticOptions(['load']);
-      } else {
-        suggestions = staticOptions(['status', 'refresh', 'sdk']);
-      }
-      break;
-    case 'recover':
-      suggestions = staticOptions(['seed', 'prompt', 'candidate', 'help']);
-      break;
-    case 'sessions':
-    case 'save':
-    case 'reload':
-    case 'exit':
-      suggestions = [];
-      break;
     default:
-      suggestions = [];
+      suggestions = options.map((label) =>
+        opt(label, t('slash.arg.optionForCommand', { command: rawCommand, option: label })),
+      );
   }
   return filterSlashArgItems(suggestions, prefix);
 }

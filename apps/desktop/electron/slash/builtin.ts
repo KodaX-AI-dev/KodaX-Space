@@ -1519,7 +1519,6 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'tree',
     description: 'Show current session fork lineage tree',
-    argsHint: '[entry-id|label] | label <entry-id|label> <name> | unlabel <entry-id|label>',
     source: 'builtin',
     handler: async (ctx) => {
       if (!kodaxHost.get(ctx.sessionId)) {
@@ -1579,7 +1578,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     name: 'repointel',
     aliases: ['ri'],
     description: 'Inspect KodaX repo-intelligence status and prewarm',
-    argsHint: '[status|mode|warm|endpoint|bin]',
+    argsHint: '[status|warm]',
     source: 'builtin',
     handler: async (ctx) => {
       const session = kodaxHost.get(ctx.sessionId);
@@ -1612,7 +1611,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
       if (detailMode === 'mode' || detailMode === 'endpoint' || detailMode === 'bin') {
         return {
           ok: true,
-          message: `[repointel] ${detailMode} is read-only in Space v0.1.22; manage it through KodaX config until a stable SDK setter exists.`,
+          message: `[repointel] ${detailMode} is read-only in Space. Manage it through KodaX config.`,
           echo: true,
         };
       }
@@ -1671,7 +1670,6 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'review',
     description: 'Insert a review template + current uncommitted diff for LLM review',
-    argsHint: '[--workflow] [base | sha <hash>]',
     source: 'builtin',
     handler: async () => {
       // renderer 端拉 git diff (project.gitDiff IPC) → 拼模板 → 塞入输入框
@@ -1837,7 +1835,7 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
     name: 'extensions',
     aliases: ['ext'],
     description: 'Show configured MCP/plugin extensions',
-    argsHint: '[sdk [load]|status]',
+    argsHint: '[status|refresh|sdk [load]]',
     source: 'builtin',
     handler: async (ctx) => {
       if (!kodaxHost.get(ctx.sessionId)) {

@@ -124,6 +124,15 @@ test('the manual describes current composer, permission and ask_user behavior', 
   assert.match(own('skills'), /allowed-tools 字段会被忽略/);
 });
 
+test('Space help separates Script from work mode and explains Host goal budgets', () => {
+  const modes = own('agent-modes');
+  assert.match(modes, /\/script on/);
+  assert.doesNotMatch(modes, /agent\|coding\|script/);
+  const goals = resolve('/goal').content;
+  assert.match(goals, /\/goal update --tokens none/);
+  assert.match(goals, /\/goal resume --tokens N/);
+});
+
 test('the extension manual separates templates, gated Skill confirmation and receipt recovery', () => {
   const extensions = resolve('Skill 绑定').content;
   assert.match(extensions, /v5.*模板.*插入/);

@@ -10,9 +10,13 @@ import React from 'react';import{createRoot}from'react-dom/client';
 import{BottomBar}from'./BottomBar.tsx';import{I18nProvider}from'../i18n/I18nProvider.tsx';
 import{useAppStore}from'../store/appStore.ts';
 window.executed=[];
+window.sends=0;
 const commands=[
  {name:'help',aliases:['h'],description:'Help',argsHint:'[command]',source:'builtin'},
- {name:'agent-mode',description:'Agent mode',source:'builtin'},
+ {name:'work-mode',description:'Work mode',source:'builtin'},
+ {name:'script',description:'Script',source:'builtin'},
+ {name:'goal',description:'Goal',source:'builtin'},
+ {name:'repointel',aliases:['ri'],description:'Repo intelligence',source:'builtin'},
  {name:'compact',description:'Compact',argsHint:'[instructions]',source:'builtin'},
  {name:'mode',description:'Mode',source:'builtin'},
  {name:'model',description:'Model',source:'builtin'},
@@ -20,18 +24,22 @@ const commands=[
  {name:'extensions',description:'Extensions',source:'builtin'},
 ];
 window.kodaxSpace={platform:'win32',on:()=>()=>{},invoke:async(channel,input)=>{
+ if(channel==='session.create')return{ok:true,data:{sessionId:'draft',createdAt:Date.now(),reasoningMode:'auto',permissionMode:'accept-edits',agentMode:'ama'}};
+ if(channel==='session.send')window.sends++;
  if(channel==='slash.discover'){
   if(window.discoveryMode==='hold')await new Promise(resolve=>window.releaseCommands=resolve);
   if(window.discoveryMode==='fail')return{ok:false,error:{message:'Discovery failed'}};
   return{ok:true,data:{commands}};
  }
  if(channel==='skill.discover')return{ok:true,data:{skills:[{name:'example-skill',path:'/skills/example',description:'Example skill'}]}};
- if(channel==='slash.exec'){window.executed.push({name:input.name,args:input.args});return{ok:true,data:{ok:true}};}
+ if(channel==='slash.exec'){window.target=input.sessionId;window.executed.push({name:input.name,args:input.args});return{ok:true,data:{ok:true}};}
  if(channel==='project.fileSearch'){window.fileSearchInput=input;return{ok:true,data:{paths:['src/components/','src/components.ts'],truncated:false}};}
  return{ok:false,error:{message:'Not used in this scenario'}};
 }};
 useAppStore.setState({currentProjectPath:'/project',currentSessionId:'s',
  sessions:[{sessionId:'s',title:'Test',surface:'code',projectRoot:'/project'}]});
+window.newDraft=()=>useAppStore.setState({currentSessionId:null,
+ providers:[{id:'anthropic',displayName:'Anthropic',configured:true,models:[]}],defaultProviderId:'anthropic'});
 createRoot(document.getElementById('root')).render(<I18nProvider><BottomBar/></I18nProvider>);
 `;
 
@@ -122,19 +130,68 @@ test(
     await page.keyboard.press('Enter');
     await page.waitForFunction('window.executed.length === 1');
     assert.deepEqual(await page.evaluate('window.executed'), [{ name: 'help', args: [] }]);
-    await editor.fill('/help ag');
-    await page.getByRole('option', { name: /agent-mode/ }).waitFor();
+    await editor.fill('/help wor');
+    await page.getByRole('option', { name: /work-mode/ }).waitFor();
     await page.keyboard.press('Tab');
     await settle(page);
-    assert.equal(await editor.textContent(), '/help agent-mode ');
+    assert.equal(await editor.textContent(), '/help work-mode ');
     assert.equal(await page.getByRole('listbox').count(), 0);
     await page.keyboard.press('Enter');
     await page.waitForFunction('window.executed.length === 2');
     assert.deepEqual(await page.evaluate('window.executed[1]'), {
       name: 'help',
-      args: ['agent-mode'],
+      args: ['work-mode'],
     });
     assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'work mode, Script and repo intelligence offer only supported choices',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor } = await openComposer(t);
+    for (const [query, labels] of [
+      ['/work-mode ', ['agent', 'coding']],
+      ['/script ', ['on', 'off']],
+      ['/ri ', ['status', 'warm']],
+    ] as const) {
+      await editor.fill(query);
+      await page.getByRole('option', { name: new RegExp('^' + labels[0]) }).waitFor();
+      assert.equal(await page.getByRole('option').count(), labels.length);
+      for (const label of labels)
+        assert.equal(await page.getByRole('option', { name: new RegExp('^' + label) }).count(), 1);
+    }
+  },
+);
+
+test(
+  'a goal entered before the first message creates a draft without sending a prompt',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor, errors } = await openComposer(t);
+    await page.evaluate('window.newDraft()');
+    await settle(page);
+    await editor.fill('/goal ship tests');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction('window.executed.length === 1');
+    assert.deepEqual(await page.evaluate('[window.target, window.sends, window.executed[0]]'), [
+      'draft',
+      0,
+      { name: 'goal', args: ['ship', 'tests'] },
+    ]);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'goal completion leaves completion and blocking to the Host',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor } = await openComposer(t);
+    await editor.fill('/goal ');
+    await page.getByRole('option', { name: /^status/ }).waitFor();
+    assert.equal(await page.getByRole('option', { name: /^(complete|blocked)/ }).count(), 0);
   },
 );
 
