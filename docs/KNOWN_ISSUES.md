@@ -1,6 +1,6 @@
 # Known Issues
 
-Last Updated: 2026-12-10
+Last Updated: 2026-12-16
 
 > 2026-12-10: Space 0.1.47, the first stable release of the 0.1.47 line, pins Registry SDK `0.7.97` and becomes the latest stable pair with it; v0.1.46 / KodaX 0.7.96 is historical. KodaX 0.7.97 lists three open items that ship with it, and none of the three was run against a live model in Space. SDK Issue 480: a Run that the loop circuit breaker ends (one tool has failed eight times in a row, or three interventions in a row bring no progress) completes with no status reason a client can show, so in Space it looks like a normal finish with the last reply; read the last tool results and continue with a different approach. SDK Issue 481: a tool outside the SDK's built-in list — including the tools Space adds on top of the SDK tool set and tools an extension provides — never resets the circuit breaker's counter, so an agent that repeats one such action reaches the block on the fifth identical call; `KODAX_STALL_DETECT=0` in the environment of the Host process turns the detector off, warnings included. SDK Issue 482: automatic compaction sends its summary instruction only through the provider's ephemeral suffix, which a provider class registered at runtime may not lower onto the wire; Space registers its custom providers through the SDK's own protocol implementations and registers no provider class of its own. Carried unchanged from rc.11: Issue 256 (macOS transcript search return) and Issue 259 (Windows environment-source credential switch under load) are not fixed; where `%LOCALAPPDATA%\KodaXNativeArtifactsV3` cannot be created the Host starts but text-tool writes fail with `[native_artifact_provision_access_denied]` (Issue 257 follow-up); and the customer-machine confirmations pending for Issues 257, 258, 260, 263 and 264 are still pending. No tracked issue in the index is opened or closed by this release.
 
@@ -75,6 +75,7 @@ Last Updated: 2026-12-10
 | 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                       | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result                                                      | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                    | 2026-11-28 |
 | 263 | High     | Fixed in 0.1.47-rc.7 (KodaX 0.7.97-rc.7; reporter machines pending)                                          | Windows sandbox stays "Setup required" and every Setup asks for UAC again, although `kodax sandbox doctor` reports ready                                                                    | KodaX launch probe in the Host's working folder (SDK Issue 456); reported on 0.1.47-rc.6, per-user install | 2026-11-30 |
 | 264 | High     | Fixed in source (0.1.47-rc.7); customer confirmed the switch on rc.6                                         | Linux: a slow AppImage start stays on the startup screen ("needs attention") because the boot overlay hides the Shell it waits for                                                          | Boot overlay `WebContentsView` (v0.1.34); reported on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64 AppImage | 2026-12-01 |
+| 265 | High     | Open                                                                                                         | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Observed on Space 0.1.47 development with KodaX 0.8.0-alpha.1                                              | 2026-12-16 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3175,16 +3176,16 @@ written; security software ... likely quarantined it`, reason `native_artifact_r
 
 ## Summary
 
-- Total: 38
+- Total: 42
 - Open: 2
 - Ready: 5
 - In Progress: 12
-- Resolved, awaiting release or verification: 17
-- Other (partially fixed / under investigation): 2
-- High: 19
-- Medium: 17
+- Resolved or fixed: 20
+- Other (partially fixed / under investigation / deferred): 3
+- High: 22
+- Medium: 18
 - Low: 2
-- Next ready to resolve: 222
+- Next ready to resolve: 213
 - Archived (resolved and delivered): see [ISSUES_ARCHIVED.md](ISSUES_ARCHIVED.md)
 
 ## Issue 260 — The composer can stop accepting typing and deletion
@@ -3357,3 +3358,32 @@ attempt(s)`. The renderer's JS runs (`[runtime.profileSnapshot] bootstrap failed
   - Tests added: `apps/desktop/electron/test/rendering-guards.test.ts`.
 - **Workaround**: start the AppImage with `--disable-backgrounding-occluded-windows`, or run the
   extracted AppImage.
+
+## Issue 265 — A queued input with a lease can reach the model under a stale default Skill
+
+**High · Open · 2026-12-16**. First observed on Windows with Space 0.1.47 development and
+`@kodax-ai/kodax@0.8.0-alpha.1`. The first affected SDK release is unknown.
+
+The v2 Host reference for `session.policy.update` says a queued input uses the default Skill
+in force at Run start. If that Skill is missing, the input must stay queued with
+`default_skill_unavailable` and the provider must receive no part of the queued text.
+
+Run the [SDK comparison](../tests/upstream/sdk-queue-policy.spec.ts) after building Space
+with `npm run build:smoke`. Use `npx playwright test -c tests/upstream sdk-queue-policy.spec.ts --workers=1`.
+This separate upstream check uses a loopback provider. It holds the first turn, submits
+an after-turn input, changes the default to a missing Skill, verifies the policy by reading
+it back, then releases the turn. Only the input's `leases.hostTools` field varies.
+
+- Without a lease the Host blocks the input as expected.
+- With a lease the test fails. `input.get` reports `submitted` and the provider receives
+  `QUEUE_MUST_NOT_SEND`.
+
+In KodaX `329b89513`, `packages/host/src/runtime-daemon/host-operations.ts` omits the
+execution refresh for inputs with their own leases. The Host should refresh the default
+Skill at dequeue while preserving the input's lease ownership. Moving Space's per-input
+leases to Session policy would grant them to other callers.
+
+The [Space queue regression](../tests/e2e/sdk-beta1-adaptation.spec.ts) covers removal of
+the actual Skill file, full text recovery after reload, and refusal of new requests after
+an extension is disabled. Disabling a Space extension does not revoke a policy already
+submitted to the Host under the [v2 migration decision](design/space-sdk-v2-host-migration.md).

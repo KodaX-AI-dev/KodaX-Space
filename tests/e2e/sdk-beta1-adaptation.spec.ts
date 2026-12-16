@@ -1,3 +1,6 @@
+import { unlink } from 'node:fs/promises';
+import path from 'node:path';
+import { writeSkill } from './skill-sdk-fixture.js';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { expect, test } from '@playwright/test';
 import type { ChannelOutput, PushPayload } from '@kodax-space/space-ipc-schema';
@@ -113,6 +116,26 @@ test('Partner uses its selected expert default in Agent mode and retains shell t
     await waitSdkIdle(space, id);
     await expect(space.page.getByTestId('partner-work-mode')).toHaveText('Agent');
     expect(provider.requests.some((text) => text.includes('BETA1_DEFAULT_EXPERT'))).toBe(true);
+    // A disabled Space extension must not authorize a new submission.
+    const refused = await space.page.evaluate(async (sessionId) => {
+      const disabled = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
+        extensionId: 'kodax.partner-library',
+        enabled: false,
+      });
+      if (!disabled.ok) throw new Error(disabled.error.message);
+      return window.kodaxSpace!.invoke('session.send', {
+        sessionId,
+        prompt: 'BETA1_DISABLED_EXPERT',
+      });
+    }, id);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: {
+        code: 'HANDLER_ERROR',
+        message: '[session.send] handler threw: Space Extension is disabled',
+      },
+    });
+    expect(provider.requests.some((text) => text.includes('BETA1_DISABLED_EXPERT'))).toBe(false);
   } catch (error) {
     await recordPartnerFailure(space, provider).catch((diagnosticError: unknown) => {
       console.error('[partner-e2e] failure evidence unavailable:', diagnosticError);
@@ -301,18 +324,27 @@ for (const foreground of [false, true]) {
 
 test('blocked queued input is visible and taking it back preserves text beyond the Host preview', async () => {
   const provider = await createLocalSdkProvider();
-  const { space } = await launchRealSdkSpace(`beta1-blocked-${Date.now()}`, provider.url);
+  const { space } = await launchRealSdkSpace(`beta1-blocked-${Date.now()}`, provider.url, (home) =>
+    writeSkill(path.join(home, 'skills'), 'QUEUE_EXPERT'),
+  );
   try {
     await space.page.getByRole('button', { name: 'Partner', exact: true }).click();
     await sendSdkPrompt(space, 'HOLD_QUEUE');
     await expect.poll(() => provider.requests).toContain('HOLD_QUEUE');
     const id = await currentSdkSession(space);
     const selected = await space.page.evaluate(async (sessionId) => {
-      const catalog = await window.kodaxSpace!.invoke('space.extensions.catalog', {
+      const saved = await window.kodaxSpace!.invoke('space.extensions.expert.save', {
         extensionId: 'kodax.partner-library',
+        values: {
+          name: 'Expense guide',
+          prompt: 'Check expense reports.',
+          description: '',
+          starterTasks: [],
+          skillRef: 'expense-query',
+        },
       });
-      if (!catalog.ok) throw new Error(catalog.error.message);
-      const expert = catalog.data.experts.find((item) => item.id === 'writing-mentor')!;
+      if (!saved.ok) throw new Error(saved.error.message);
+      const { expert } = saved.data;
       return window.kodaxSpace!.invoke('session.partnerExpert.set', {
         sessionId,
         expert: {
@@ -335,7 +367,8 @@ test('blocked queued input is visible and taking it back preserves text beyond t
     await composer.fill(original);
     await composer.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
     await expect(space.page.getByTestId('queued-user-message-bubble')).toBeVisible();
-    // Disable the expert only once the Host holds the input in its queue.
+    // v2 dropped the v1 expert resolver. Disabling a Space extension cannot revoke
+    // a submitted policy. The Host checks the default Skill itself at dequeue.
     await expect
       .poll(() =>
         space.page.evaluate(() =>
@@ -348,18 +381,12 @@ test('blocked queued input is visible and taking it back preserves text beyond t
         ),
       )
       .toBe(true);
-    const disabled = await space.page.evaluate(() =>
-      window.kodaxSpace!.invoke('space.extensions.setEnabled', {
-        extensionId: 'kodax.partner-library',
-        enabled: false,
-      }),
-    );
-    expect(disabled.ok).toBe(true);
+    await unlink(path.join(space.testDataDir, 'skills', 'expense-query', 'SKILL.md'));
     provider.release('HOLD_QUEUE');
     const takeBack = space.page.getByRole('button', { name: 'Take back message', exact: true });
     await expect(takeBack).toBeVisible({ timeout: 30_000 });
     await expect(space.page.getByTestId('queued-user-message-bubble')).toContainText(
-      'execution_binding_rejected',
+      'default_skill_unavailable',
     );
     const before = await space.page.evaluate(
       () =>
@@ -424,8 +451,7 @@ test('blocked queued input is visible and taking it back preserves text beyond t
     await expect(takeBack).toHaveCount(0);
     // The full text, not the Host preview, goes back to the composer and the bubble leaves.
     await expect(space.page.getByTestId('queued-user-message-bubble')).toHaveCount(0);
-    await expect(composer).toContainText('_END');
-    await expect(composer).toContainText('BETA1_BLOCKED_');
+    await expect(composer).toHaveText(original);
     expect(provider.requests.some((text) => text.includes('BETA1_BLOCKED_'))).toBe(false);
   } finally {
     provider.release('HOLD_QUEUE');
