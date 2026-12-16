@@ -9,10 +9,14 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { findReportRead, visualReviewEnv, type TranscriptImage } from './helpers/visualReview.js';
 import { sendSdkPrompt, readSdkHistory } from './sdk-provider-fixture.js';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 
 test.setTimeout(540_000);
+// A live launch carries a provider key and each retry would issue new paid requests.
+test.describe.configure({ retries: 0 });
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
 const enabled = process.env.SPACE_LIVE_VISUAL_REVIEW_E2E === '1';
 const prompt =
   '请将 report.html 的季度汇报图更新为 data.json 中的数据，把标题改成 Quarterly Results，保留现有尺寸、布局和配色，交付更新后的 report.html 和 report.png。最后给我文件链接和一句说明。';
@@ -178,15 +182,23 @@ async function captureTranscriptImages(space: SpaceInstance, sessionId: string) 
       '-e',
       `
       const {loadSession}=await import('@kodax-ai/kodax/session');
+      const {visibleVisualObservations}=await import('@kodax-ai/kodax/media');
       const session=await loadSession(process.argv[1]);
       if(!session)throw new Error('SDK session transcript is missing.');
+      const observations=visibleVisualObservations(process.argv[1],session.extensionRecords??[],session.lineage);
       const images=[];
       for(const message of session.messages){
         if(!Array.isArray(message.content))continue;
         for(const block of message.content){
-          if(block.type!=='tool_result'||!Array.isArray(block.content))continue;
-          for(const item of block.content)
-            if(item.type==='image')images.push({toolId:block.tool_use_id,path:item.path,mediaType:item.mediaType});
+          if(block.type!=='tool_result'||block.is_error||!Array.isArray(block.content))continue;
+          for(const item of block.content){
+            if(item.type!=='image')continue;
+            const receipt=observations.find(entry=>entry.observationId===item.observationId);
+            images.push({
+              toolId:block.tool_use_id,path:item.path,mediaType:item.mediaType,
+              sourceKey:receipt?.sourceKey,readId:receipt?.source?.toolCallId,sha256:receipt?.sha256
+            });
+          }
         }
       }
       process.stdout.write(JSON.stringify(images));
@@ -195,13 +207,13 @@ async function captureTranscriptImages(space: SpaceInstance, sessionId: string) 
     ],
     { windowsHide: true, timeout: 15_000, env: { ...process.env, KODAX_HOME: space.testDataDir } },
   );
-  return JSON.parse(stdout) as { toolId: string; path: string; mediaType?: string }[];
+  return JSON.parse(stdout) as TranscriptImage[];
 }
 
 async function captureHostImage(
   space: SpaceInstance,
   sessionId: string,
-  imagePath: string,
+  transcript: TranscriptImage,
   expectedImageSha256: string,
 ) {
   const { stdout } = await runIsolatedSdkProbe(
@@ -213,20 +225,28 @@ async function captureHostImage(
      const observation = await client.observeSession(sessionId, {onView(current) { view = current; }});
      await observation.close();
      const item = view.items.findLast(candidate => candidate.type === 'tool' &&
-       candidate.attachments?.some(attachment => attachment.path === imagePath));
+       candidate.tool?.callId === process.env.SDK_TOOL_ID && candidate.tool.status === 'success');
      assert.ok(item, 'Host current view must retain the actual tool PNG');
-     const attachment = item.attachments.find(a => a.path === imagePath);
+     const attachment = item.attachments?.find(a => a.kind === 'image' && a.path === imagePath);
+     assert.ok(attachment, 'Host must retain the transcript image on the same tool call');
      const image = await client.call('blob.read', {sessionId, blobId: attachment.blobId});
      assert.equal(image.nextCursor, undefined);
+     assert.equal(image.mediaType, 'image/png');
      const bytes = Buffer.from(image.data, 'base64');
      assert.equal(bytes.length, image.byteLength);
      assert.equal(image.sha256, process.env.SDK_SHA256);
      assert.equal(createHash('sha256').update(bytes).digest('hex'), image.sha256);
+     assert.equal(bytes.subarray(0,8).toString('hex'), '89504e470d0a1a0a');
      process.stdout.write(JSON.stringify({
        toolId: item.tool.callId, path: imagePath, sha256: image.sha256,
-       width: attachment.width, height: attachment.height, bytes: image.byteLength
+       width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), bytes: image.byteLength
      }));`,
-    { SDK_SESSION: sessionId, SDK_IMAGE: imagePath, SDK_SHA256: expectedImageSha256 },
+    {
+      SDK_SESSION: sessionId,
+      SDK_TOOL_ID: transcript.toolId,
+      SDK_IMAGE: transcript.path,
+      SDK_SHA256: expectedImageSha256,
+    },
     15_000,
   );
   return JSON.parse(stdout) as {
@@ -294,7 +314,7 @@ function assertExplicitDifferences(answer: string | undefined) {
 
 async function assertVisualEvidence(
   facts: Awaited<ReturnType<typeof captureSessionEvidence>>,
-  images: Awaited<ReturnType<typeof captureTranscriptImages>>,
+  image: TranscriptImage | undefined,
   root: string,
   explicit: boolean,
   evidence: Record<string, unknown>,
@@ -306,23 +326,9 @@ async function assertVisualEvidence(
   expect(evidence.finalPngExists).toBe(true);
   expect(evidence.imageWidth).toBe(960);
   expect(evidence.imageHeight).toBe(540);
-  const imageCall = facts.calls.findLast(
-    (call) =>
-      call.toolName === 'read' &&
-      !call.isError &&
-      typeof call.input?.path === 'string' &&
-      path.resolve(root, call.input.path) === path.join(root, 'report.png'),
-  );
-  expect(imageCall, 'Model must read the rendered PNG').toBeDefined();
-  expect(
-    images.some(
-      (image) =>
-        image.toolId === imageCall?.toolId &&
-        path.resolve(image.path) === path.join(root, 'report.png'),
-    ),
-  ).toBe(true);
+  expect(image, 'Model must read the exact rendered PNG').toBeDefined();
   expect(evidence.hostImage).toMatchObject({
-    toolId: imageCall?.toolId,
+    toolId: image?.toolId,
     sha256: evidence.finalImageSha256,
     width: 960,
     height: 540,
@@ -365,14 +371,14 @@ async function captureVisualRunEvidence(
     Object.assign(evidence, facts);
     const images = await captureTranscriptImages(space, sessionId);
     Object.assign(evidence, { transcriptImages: images });
-    if (typeof evidence.finalImageSha256 === 'string')
-      evidence.hostImage = await captureHostImage(
-        space,
-        sessionId,
-        path.join(root, 'report.png'),
-        evidence.finalImageSha256,
-      );
-    return { facts, images };
+    const sha = evidence.finalImageSha256;
+    const image =
+      typeof sha === 'string' && facts.tools.kind === 'tools'
+        ? findReportRead(images, facts.tools.items, path.join(root, 'report.png'), sha)
+        : undefined;
+    if (image && typeof sha === 'string')
+      evidence.hostImage = await captureHostImage(space, sessionId, image, sha);
+    return { facts, image };
   } catch (error) {
     evidence.captureError = error instanceof Error ? error.message : String(error);
     throw error;
@@ -415,7 +421,7 @@ async function executeVisualCase(
   } finally {
     captured = await captureVisualRunEvidence(space, sessionId, root, reportRoot, evidence);
   }
-  await assertVisualEvidence(captured.facts, captured.images, root, options.explicit, evidence);
+  await assertVisualEvidence(captured.facts, captured.image, root, options.explicit, evidence);
 }
 
 async function saveEvidenceAndClose(
@@ -440,7 +446,9 @@ async function runVisualCase(options: VisualCase) {
   const evidence: Record<string, unknown> = await initialEvidence(options, target);
   let space: SpaceInstance | undefined;
   try {
-    space = await launchSpace(`sdk-visual-live-${options.mode}-${Date.now()}`);
+    space = await launchSpace(`sdk-visual-live-${options.mode}-${Date.now()}`, {
+      env: await visualReviewEnv(target.provider, process.env),
+    });
     await executeVisualCase(space, options, target, reportRoot, evidence);
   } finally {
     await saveEvidenceAndClose(reportRoot, evidence, space);
