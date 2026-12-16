@@ -604,7 +604,7 @@ export async function registerFixtureProvider(page: Page, baseUrl: string, fullA
         (provider) => provider.id === id,
       )?.credentialState;
       if (!credentialState) throw new Error('Fixture provider credential revision is unavailable');
-      const results = [
+      const results: IpcResult<unknown>[] = [
         await window.kodaxSpace!.invoke('provider.setKey', {
           providerId: id,
           apiKey: 'space-e2e-fixture',
@@ -667,7 +667,7 @@ export async function welcomeDraftSdkSession(space: SpaceInstance) {
   let sessionIds: string[] = [];
   await expect
     .poll(async () => {
-      const reply = await space.page.evaluate(() => window.kodaxSpace!.invoke('session.list'));
+      const reply = await space.page.evaluate(() => window.kodaxSpace!.invoke('session.list', {}));
       sessionIds = reply.ok ? reply.data.sessions.map((session) => session.sessionId) : [];
       return sessionIds.length;
     })
@@ -758,22 +758,17 @@ export async function readSdkHistory(space: SpaceInstance, sessionId: string) {
   const history = { ...raw, items: raw.productItems };
   const items = await Promise.all(
     history.items.map(async (item) => {
-      const read = async (part: 'text' | 'input', offset: number) => {
+      const read = async (part: 'text' | 'input', cursor?: string) => {
         const result = await space.page.evaluate(
           (args) => window.kodaxSpace!.invoke('session.productItem', args),
-          { sessionId, itemId: item.id, source: 'history' as const, part, offset },
+          { sessionId, itemId: item.id, part, ...(cursor ? { cursor } : {}) },
         );
         if (!result.ok) throw new Error(result.error.message);
         return result.data;
       };
-      const text = await readProductItemText(
-        item,
-        (offset) => read('text', offset),
-        'text',
-        'history',
-      );
+      const text = await readProductItemText(item, (cursor) => read('text', cursor));
       const inputText = item.tool
-        ? await readProductItemText(item, (offset) => read('input', offset), 'input', 'history')
+        ? await readProductItemText(item, (cursor) => read('input', cursor), 'input')
         : undefined;
       return { ...item, text, ...(item.tool ? { tool: { ...item.tool, inputText } } : {}) };
     }),

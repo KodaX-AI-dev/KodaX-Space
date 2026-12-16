@@ -55,7 +55,9 @@ export async function seedSkillSessions(space: SpaceInstance, secondSouth = fals
   const roots = ['North', 'South'].map((name) => path.join(space.testDataDir, name));
   for (const root of roots) await fs.mkdir(root);
   const ids = await space.page.evaluate(async ({ roots: [north, south], secondSouth }) => {
-    const providers = await window.kodaxSpace.invoke('provider.list', undefined);
+    const bridge = window.kodaxSpace;
+    if (!bridge) throw new Error('Missing Space bridge');
+    const providers = await bridge.invoke('provider.list', undefined);
     if (!providers.ok || !providers.data.defaultProviderId)
       throw new Error('Missing default provider');
     const provider = providers.data.defaultProviderId;
@@ -66,16 +68,16 @@ export async function seedSkillSessions(space: SpaceInstance, secondSouth = fals
       [north, 'Partner North', 'partner'],
       ...(secondSouth ? ([[south, 'South 2', 'code']] as const) : []),
     ] as const) {
-      const added = await window.kodaxSpace.invoke('project.recent.add', { path: projectRoot });
+      const added = await bridge.invoke('project.recent.add', { path: projectRoot });
       if (!added.ok) throw new Error(added.error.message);
-      const created = await window.kodaxSpace.invoke('session.create', {
+      const created = await bridge.invoke('session.create', {
         projectRoot,
         provider,
         surface,
       });
       if (!created.ok) throw new Error(created.error.message);
       const { sessionId } = created.data;
-      const named = await window.kodaxSpace.invoke('session.setTitle', { sessionId, title });
+      const named = await bridge.invoke('session.setTitle', { sessionId, title });
       if (!named.ok) throw new Error(named.error.message);
       ids.push(sessionId);
     }
