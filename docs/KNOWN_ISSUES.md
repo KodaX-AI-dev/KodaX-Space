@@ -75,7 +75,7 @@ Last Updated: 2026-12-16
 | 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                       | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result                                                      | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                    | 2026-11-28 |
 | 263 | High     | Fixed in 0.1.47-rc.7 (KodaX 0.7.97-rc.7; reporter machines pending)                                          | Windows sandbox stays "Setup required" and every Setup asks for UAC again, although `kodax sandbox doctor` reports ready                                                                    | KodaX launch probe in the Host's working folder (SDK Issue 456); reported on 0.1.47-rc.6, per-user install | 2026-11-30 |
 | 264 | High     | Fixed in source (0.1.47-rc.7); customer confirmed the switch on rc.6                                         | Linux: a slow AppImage start stays on the startup screen ("needs attention") because the boot overlay hides the Shell it waits for                                                          | Boot overlay `WebContentsView` (v0.1.34); reported on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64 AppImage | 2026-12-01 |
-| 265 | High     | Fixed locally, unreleased                                                                                    | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Space 0.1.47 dev, local KodaX 0.8.0-alpha.1 (f84e1cc4)                                                    | 2026-12-16 |
+| 265 | High     | Fixed locally, unreleased                                                                                    | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Space 0.1.47 dev, local KodaX 0.8.0-alpha.1 (cdb615f9)                                                    | 2026-12-16 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3368,11 +3368,10 @@ The v2 Host reference for `session.policy.update` says a queued input uses the d
 in force at Run start. If that Skill is missing, the input must stay queued with
 `default_skill_unavailable` and the provider must receive no part of the queued text.
 
-Run the [SDK comparison](../tests/upstream/sdk-queue-policy.spec.ts) after building Space
-with `npm run build:smoke`. Use `npx playwright test -c tests/upstream sdk-queue-policy.spec.ts --workers=1`.
-This separate upstream check uses a loopback provider. It holds the first turn, submits
-an after-turn input, changes the default to a missing Skill, verifies the policy by reading
-it back, then releases the turn.
+Build Space with `npm run build:smoke`, then run `npx playwright test -c tests/upstream --workers=1`.
+The [single-input comparison](../tests/upstream/sdk-queue-policy.spec.ts) uses a loopback
+provider. It holds the first turn, submits an after-turn input, changes the default to a
+missing Skill, verifies the policy by reading it back, then releases the turn.
 
 **Historical failure.** With KodaX `329b89513`, the unleased input stayed queued, but
 the private tool case became `submitted` and the provider received `QUEUE_MUST_NOT_SEND`.
@@ -3380,14 +3379,22 @@ The old probe disconnected the lease owner before dequeue. It demonstrated deliv
 after disconnection, but did not isolate the case of a live lease. The isolated candidate
 patch passed the original two checks. Space kept the leases private to each input.
 
-**Local verification.** With the [main development archive](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)
-(`f84e1cc4`), the old probe got `execution_binding_unavailable` instead of its expected
-`default_skill_unavailable`. Only the first turn reached the provider. The new comparison
-(`f51d063a`) passed 4/4 on Windows x64. No lease, a live tool lease and a live credential
-lease all yielded `default_skill_unavailable`. Disconnecting the tool owner yielded
-`execution_binding_unavailable`. All four inputs stayed queued and could be withdrawn
-with their original text. Only `HOLD_QUEUE` reached the provider. Both archives report
-revision 9 with no separate queue-fix flag. Repeat this check on the published SDK.
+**Partial fix in `f84e1cc4`.** All four single-input cases passed. No lease, a live tool
+lease and a live credential lease yielded `default_skill_unavailable`. Disconnecting the
+tool owner yielded `execution_binding_unavailable`. All four inputs stayed queued and
+could be withdrawn. Only `HOLD_QUEUE` reached the provider.
+
+The [batch regression](../tests/upstream/sdk-queue-lease-batch.spec.ts) checks a separate
+admission error. Two queued inputs share a private lease. After revocation and registration
+under the same ID, only the first input is resubmitted. On `f84e1cc4`, the second input
+incorrectly became `submitted` for both tools and credentials. The checks stopped at that
+state change, so delivery of the second input to the provider was unconfirmed.
+
+**Local verification.** The [pinned Windows x64 snapshot](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)
+(`cdb615f9`) passed all four single-input and both batch checks. In each batch the second
+input remained queued with `execution_binding_unavailable` and could be withdrawn intact.
+Only `HOLD_QUEUE` and `ALLOW_FIRST` reached the provider. Revision 9 has no separate
+queue-fix flag. Rerun all six cases against the published SDK.
 
 The [Space queue regression](../tests/e2e/sdk-beta1-adaptation.spec.ts) covers removal of
 the actual Skill file, full text recovery after reload, and refusal of new requests after

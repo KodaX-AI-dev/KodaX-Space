@@ -170,19 +170,38 @@ $lcov
 
 <a id="main-sdk"></a>
 
-### KodaX main 工作树复测（2026-12-16，归档 `f84e1cc4`）
+### KodaX main 工作树复测（2026-12-16）
 
-Space `4b09c9cd` 在根依赖及锁文件中指定 `../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz`，来源为 KodaX main `b27940968` 加当时未提交的改动。**仅检出该提交无法重建本次归档**。Windows x64 根目录及隔离副本中安装的 SDK 各有 1,174/1,174 个文件与归档一致，无额外文件。测试副本包含 Space 原有工作树改动。复测前执行下列命令，SHA-256 应为 `f84e1cc47a73ee8d72202828370710410b998eee40d3317220168a64644bd73b`。
+#### 当前开发快照 `cdb615f9`
 
-```powershell
-Get-FileHash ../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz -Algorithm SHA256
-```
+按指定的 `../KodaX` main 工作树多次打包，同名 `0.8.0-alpha.1` 均报告 `kodax/2` rev 9，队列行为却有差异。Space `af2c3edb` 将根目录、桌面应用及锁文件统一指向 `artifacts/kodax-sdk/<SHA-256>/kodax-ai-kodax-0.8.0-alpha.1.tgz`。本次取自 KodaX `47902bfb5` 加当时未提交的改动，单凭提交号无法还原。
 
-**同名归档更换** 后续复跑 `npm test` 时，相邻目录同名文件已变为 `e5ed33ba9d9a9437cf8f24ac9911ef9f20155404adb2783252965cbbc62b4471`，与原锁文件的完整性校验不符，依赖一致性测试失败。以下结果只适用于 `f84e1cc4`。更换归档须重新安装、核对握手并复测。
+- 归档 SHA-256 为 `cdb615f97896bfc0179acefce16036056c138b7f0c036f6d64b158f0da4b39b5`。
+- 开发目录与 Windows x64 解包版的 Host 构建指纹均为 `39b3f6b66de432f0605934d9557d8b01c54c1dcf219e64947b79c4dc604d42c7`。
 
-#### Space 退役与重构核对
+**依赖恢复** Git 忽略根目录的 `artifacts/`。按[本地 SDK 快照开发](../USAGE.md#本地-sdk-快照开发)先运行 `node scripts/prepare-local-kodax.mjs`，成功后运行 `npm ci` 和 `npm run build:packages`。脚本仅在快照缺失时读取相邻仓库的同名包，同时核对 SHA-256 与锁文件 SHA-512。若上游已换包且无本地快照，须另行找回原始 tgz。
 
-以下按 Space `a57eeb26..5eaa2b8d` 核对 Coder、Partner 及共享 Host。以本次 main 归档为准，早期 `KodaX-next-dev` 扫描与下文首轮结果仅作历史对照。
+在 `7696e5ed` 干净源码副本恢复快照并执行 `npm ci --offline --ignore-scripts --no-audit --no-fund`。该副本和本机根目录各有 1,174/1,174 个 SDK 文件与归档逐字节一致，无额外文件。新副本直接运行发布测试会缺少 IPC 构建产物。先运行 `npm run build:packages` 再运行 `npm run test:release`，179 项通过、7 项跳过。
+
+**工作区验证** 下列结果包含 Space 原有未提交改动。单独检出上述提交，探针及兼容测试仍引用 SDK 已移除的 `migrateA2ALegacyTaskOwners`。Goal 命令、数值进度、开发链接与打包检查也包含工作区改动，集成后须从干净副本复验。
+
+- **Node 与构建** 根目录 `npm test` 共 4,574 项，4,554 项通过、20 项跳过，零失败、取消或 TODO。发布检查 179 项通过、7 项跳过，桌面应用 3,998 项通过、13 项跳过，IPC schema 377 项通过。`466a91a4` 加工作区改动的 `typecheck`、`lint`、`build:smoke` 均通过。
+- **Playwright 定向复测去重后 53/53**，零跳过、零重试。未打包 39 项，包括 SDK 与生命周期 11 项（含旧 rev 8 对照）、模式切换与扩展 UI 17 项、完全访问与 SDK 适配及共享 Host 11 项。另有 Windows 解包版 8 项（SDK 7 项及 F156 门禁 1 项）、[#265 队列对照](../KNOWN_ISSUES.md#issue-265--a-queued-input-with-a-lease-can-reach-the-model-under-a-stale-default-skill) 6 项。Windows 解包冒烟及冷启动通过。未重跑全部 267 项。
+- **队列** 普通队列 4/4，替换工具和凭证租约后的合批对照 2/2。只重交第一条，第二条仍排队，可撤回原文，未送达模型。初稿在首条 Run 标识可见前就检查结果，两项过早失败。`466a91a4` 等待首条 Run 和第二条阻断收据均可见后重跑六项，计数只取最终一轮。
+
+**发布门禁** 本地单平台包仅供 Windows x64 测试。正式发布须改锁 Registry 包，复跑普通队列与合批对照、跨平台打包及 T8 验收。精确 Skill 仍限未打包、空闲即时执行，打包版保持 `unsupported`。
+
+#### 中间归档 `e5ed33ba`（历史）
+
+相邻目录的同名文件变为 `e5ed33ba9d9a9437cf8f24ac9911ef9f20155404adb2783252965cbbc62b4471` 后，原锁文件完整性检查失败。隔离副本按新摘要重装，普通队列 4/4，临时合批对照在源码及 Windows 解包版各 2/2。该批结果单独保留，不计入当前快照。
+
+#### 早期归档 `f84e1cc4`（历史）
+
+Space `4b09c9cd` 直接依赖 `../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz`，来自 KodaX main `b27940968` 加当时未提交的改动，SHA-256 为 `f84e1cc47a73ee8d72202828370710410b998eee40d3317220168a64644bd73b`。以下退役核对及主套回归仅适用于该批次。
+
+##### Space 退役与重构核对
+
+以下按 Space `a57eeb26..5eaa2b8d` 核对 Coder、Partner 及共享 Host。该批使用 `f84e1cc4`，早期 `KodaX-next-dev` 扫描与下文首轮结果仅作历史对照。
 
 | 范围 | 已改及保留的兼容行为 |
 | --- | --- |
@@ -192,11 +211,11 @@ Get-FileHash ../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz -Algorithm SHA256
 | 展示与历史 | `script_exec`、`script_wait` 展示返回值、输出、失败和进行中调用，未知格式和 `script_read` 保留原文。区分熔断、收尾、时间及 Token 到限，保留任务信号，未知终态码仍保留阶段和影响。后续 Run 开始后，只给匹配的已有通知补上最近一次确认的终态，未回填全部历史。 |
 | SDK 与扩展 | 测试按同包契约核对本地 owner 握手和可用方法，未扩大既有 Host 的启动要求。区分调用前取消与运行中中断。精确 Skill 仅限未打包的 Space，要求会话空闲、Host 满足协议和方法条件。重查收据和发布限制见下。 |
 
-**集成注意** 测试包含未提交改动。开发手册中的 `/goal update`、清除预算和 `/goal resume --tokens N` 依赖工作区的 Host 适配、命令处理、帮助、补全与测试。仅检出上述 Space 提交不具备这组完整功能，且探针和兼容测试仍引用 SDK 已移除的 `migrateA2ALegacyTaskOwners`。移除这两处引用、数值进度、开发链接与打包文件检查也含工作区改动，需在集成后从干净副本复验。
+**集成注意** 该批也包含工作区改动。开发手册中的 `/goal update`、清除预算和 `/goal resume --tokens N` 依赖未提交的 Host 适配、命令处理、帮助、补全与测试。
 
 **未覆盖的产品能力** 本轮未新增通用 Run 暂停与恢复、人工接管、后台任务停止与计划管理、工具图文回传，亦未全面补齐会话、用量和策略字段展示。停止当前轮不保证后台工作结束。尚无跨平台正式包或全部协议夹具的验收结论。
 
-#### main 归档回归
+##### 主套回归（仅 `f84e1cc4`）
 
 **Playwright 主套共 267 项，分批去重后 265 项通过，2 项未运行。** 首轮双分片 255 项直接通过、1 项权限切换重试通过、2 项旧 Host 失败、9 项跳过。修复后关闭重试，旧 Host 专项 5/5，权限及关联场景 18/18（含 Partner 未读角标对照）。另启用性能基线 5 项、合成会话回放 1 项及 Windows 打包门禁 1 项，均通过。两项真实模型视觉测试未获本轮授权，未重跑。各批次构建不同，未在最终构建重跑全部 267 项。上游 #265 独立计数。
 
@@ -205,7 +224,7 @@ Get-FileHash ../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz -Algorithm SHA256
 | Node 与构建 | `f71a27ae` 的 `npm test` 共 4,561 项，4,541 项通过、20 项因环境跳过，零失败、取消或 TODO。类型检查、lint 和 `build:smoke` 通过。`d97c0f10` 后发布检查复跑 180 项，173 项通过、7 项跳过，替换首轮同组后合计 4,544 项通过、20 项跳过。后续 Wiki、权限及终态等专项 268/268，未计入全量。 |
 | [共享 Host](../../tests/e2e/shared-host-history-recovery.spec.ts) | `45e710da` 复测 5/5。遇到仍存活的旧版 Host 时显示不兼容，保留空闲或忙碌的原进程。原进程退出后重试启动并恢复历史。 |
 | B 的真实 SDK 与生命周期 | SDK 8/8（rev 9 七项、旧 rev 8 一项），未打包生命周期 3/3。新增删除普通会话后重启 Space 和 daemon 的用例。原作用域按原标识查到相同 runId，正文恢复被拒，重启后零提交，全程一次本机模型请求。 |
-| [#265 普通队列](../KNOWN_ISSUES.md#issue-265--a-queued-input-with-a-lease-can-reach-the-model-under-a-stale-default-skill) | 独立 4/4。无租约、有效工具租约、有效凭证租约均因默认 Skill 不可用而保留排队。旧夹具提前断开租约所有者，出现 `execution_binding_unavailable`，现单列为第 4 项。四项均可撤回，排队正文未到模型。两份 rev 9 归档无独立握手标志，发布包须复跑。 |
+| [#265 队列对照](../KNOWN_ISSUES.md#issue-265--a-queued-input-with-a-lease-can-reach-the-model-under-a-stale-default-skill) | 普通队列 4/4。无租约及有效工具、凭证租约均因默认 Skill 不可用而保留排队。断开租约所有者后，单条输入报 `execution_binding_unavailable`。四项均可撤回，排队正文未到模型。后补的合批对照 0/2，同 ID 换租约后仅重交首条，第二条也误入 `submitted`。此处未证实第二条到达模型。 |
 | Windows x64 解包版 | 打包相关 Node 测试 31/31，C 的门禁 1/1，独立 Client 可解析，Space 仍为 `unsupported`，模板可用，零执行。解包冒烟和冷启动通过，另有 `complete-exit-packaged` 的 SDK 用例 7/7 通过。仅显式本地测试允许匹配本机单一目标的私有归档。跨平台目标和正式发布均拒绝该归档。 |
 | [视觉取证](../../tests/e2e/helpers/visualReview.test.ts) | 离线辅助测试 8/8。分别检查 Skill 调用及返回的内置正文、成功读取成品与 PNG 字节、对应 Run 的请求发出记录。请求统计不能证明实际载荷含图片或 Skill 正文。自动任务和显式对照两项真实模型用例本次未运行，历史三次失败仍保留。 |
 
