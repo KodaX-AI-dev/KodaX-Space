@@ -84,10 +84,6 @@ async function restartWithSkillWatch(space: SpaceInstance, testId: string, sessi
 }
 
 test('F156: real Host and Space restart recover the original Skill receipt without resubmission', async () => {
-  test.skip(
-    !!process.env.SPACE_E2E_EXECUTABLE,
-    'Submitting a Skill requires development Electron.',
-  );
   test.setTimeout(90_000);
   const testId = `skill-restart-${Date.now()}`;
   let space = await launchSpace(testId, { prepareProfile });
@@ -130,19 +126,17 @@ test('F156: real Host and Space restart recover the original Skill receipt witho
 });
 
 async function waitForRuntimeReady(space: SpaceInstance) {
-  await expect.poll(() =>
-    space.page.evaluate(async () => {
-      const snapshot = await window.kodaxSpace!.invoke('runtime.profileSnapshot', undefined);
-      return snapshot.ok && snapshot.data.connection.state === 'ready';
-    }),
-  ).toBe(true);
+  await expect
+    .poll(() =>
+      space.page.evaluate(async () => {
+        const snapshot = await window.kodaxSpace!.invoke('runtime.profileSnapshot', undefined);
+        return snapshot.ok && snapshot.data.connection.state === 'ready';
+      }),
+    )
+    .toBe(true);
 }
 
 test('F156: a deleted session still has its original Skill receipt after Host restart', async () => {
-  test.skip(
-    !!process.env.SPACE_E2E_EXECUTABLE,
-    'Submitting a Skill requires development Electron.',
-  );
   test.setTimeout(90_000);
   const testId = `skill-deleted-${Date.now()}`;
   let space = await launchSpace(testId, { prepareProfile });
@@ -209,7 +203,10 @@ async function pushConnection(
 }
 
 test('F156: checking a restored receipt while stale preserves one automatic read on reconnect', async () => {
-  test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'Controlling submit requires development Electron.');
+  test.skip(
+    !!process.env.SPACE_E2E_EXECUTABLE,
+    'Controlling submit requires development Electron.',
+  );
   test.setTimeout(75_000);
   const space = await launchSkillSpace(`skill-early-check-${Date.now()}`);
   const provider = await createLocalSdkProvider();
@@ -294,7 +291,6 @@ test('F156: a health refresh during a verified Skill click preserves the first c
 });
 
 test('F156: refreshing integration health on the same connection preserves a verified draft', async () => {
-  test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'A verified draft requires development Electron.');
   const space = await launchSpace(`skill-health-${Date.now()}`, { prepareProfile });
   const provider = await createLocalSdkProvider();
   try {
@@ -320,7 +316,7 @@ test('F156: refreshing integration health on the same connection preserves a ver
   }
 });
 
-test('F156: packaged Space keeps a resolvable Skill unsupported and its template usable', async () => {
+test('F156: packaged Space prepares a verified Skill without executing and keeps templates usable', async () => {
   test.skip(
     !process.env.SPACE_E2E_EXECUTABLE,
     'Set SPACE_E2E_EXECUTABLE to a packaged Space build.',
@@ -357,10 +353,13 @@ test('F156: packaged Space keeps a resolvable Skill unsupported and its template
       if (!draft.ok) throw new Error(draft.error.message);
       return { status: binding.status.state, draft: draft.data.state };
     }, scope);
-    expect(result).toEqual({ status: 'unsupported', draft: 'unsupported' });
-    await expect(button).toHaveAttribute('title', /cannot verify the exact Skill/);
-    await button.click();
-    await expect(page.getByRole('textbox', { name: 'Skill parameters' })).toBeHidden();
+    expect(result).toEqual({ status: 'ready', draft: 'ready' });
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.and(page.getByTitle(/Verified Skill/)).click();
+    const params = page.getByRole('textbox', { name: 'Skill parameters' });
+    await expect(params).toBeVisible();
+    await page.getByRole('button', { name: 'Cancel Skill' }).click();
+    await expect(params).toBeHidden();
     await page.getByTestId('extension-quick-actions-more').click();
     await page.getByRole('menuitem', { name: /填入报销清单模板/ }).click();
     await expect(page.getByTestId('composer-input')).toContainText('请整理报销所需材料。');

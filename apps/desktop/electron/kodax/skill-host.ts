@@ -1,6 +1,5 @@
 import type { SpaceExtensionCommandActionT } from '@kodax-space/space-ipc-schema';
 import type { KodaXHostClient, HostCallParams } from '@kodax-ai/kodax/client';
-import electron from 'electron';
 import { runtimeHostAdapter } from './runtime-host-adapter.js';
 import { SkillRejected } from './skill-admission.js';
 
@@ -35,9 +34,8 @@ export interface SkillHost {
   ): Promise<unknown>;
 }
 
-// Development builds only, pending publication of the verified SDK.
+// Admission and receipt recovery depend on the current Host link in every build.
 function readySkillClient(purpose: 'admission' | 'receipt') {
-  if (electron.app?.isPackaged !== false) return;
   const client = runtimeHostAdapter.readyClient();
   if (!client) return;
   const { handshake } = client;

@@ -22,7 +22,7 @@ require.cache[electronModule.id] = electronModule;
 electronModule.loaded = true;
 type Invoke = (event: IpcMainInvokeEvent, input: unknown) => Promise<IpcResult<unknown>>;
 const ipc = new Map<string, Invoke>();
-const app = { isPackaged: false };
+const app = { isPackaged: true };
 electronModule.exports = {
   app,
   ipcMain: { handle: (name: string, handler: Invoke) => ipc.set(name, handler) },
@@ -185,39 +185,42 @@ test('only the scoped session can inspect active, applicable commands and see ve
     })),
   );
   assert.deepEqual(requests, [{ sessionId, target: exact }]);
-  // Exercise the production gate and IPC envelopes without injecting a SkillHost.
+  // A packaged client must use the verified Host, including receipt-only draining.
   registerSpaceExtensionChannels(undefined, { store });
-  await t.test('draining IPC blocks preparation and sending an existing draft', async (t) => {
-    const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
-    const operationId = crypto.randomUUID();
-    const { client, state, calls } = receiptClient(sessionId, operationId);
-    t.mock.method(runtimeHostAdapter, 'readyClient', () => client);
-    const prepare = ipc.get('space.extensions.prepareSkill')!;
-    const input = {
-      ...scope,
-      installationId: installed.extension.installationId,
-      commandId: 'one',
-    };
-    const prepared = await prepare(event, input);
-    assert.ok(prepared.ok);
-    const draft = spaceExtensionsPrepareSkillChannel.output.parse(prepared.data);
-    assert.equal(draft.state, 'ready');
-    calls.length = 0;
-    state.draining = true;
-    assert.deepEqual(await prepare(event, input), { ok: true, data: { state: 'unsupported' } });
-    const send = ipc.get('space.extensions.sendSkill')!;
-    const request = {
-      ...scope,
-      operationId,
-      draftId: draft.draftId,
-      text: 'query',
-    };
-    assert.deepEqual(await send(event, request), {
-      ok: true,
-      data: { state: 'rejected', reason: 'unsupported' },
-    });
-    assert.deepEqual(calls, []);
-  });
+  await t.test(
+    'packaged IPC prepares with a supported Host and blocks new work while draining',
+    async (t) => {
+      const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+      const operationId = crypto.randomUUID();
+      const { client, state, calls } = receiptClient(sessionId, operationId);
+      t.mock.method(runtimeHostAdapter, 'readyClient', () => client);
+      const prepare = ipc.get('space.extensions.prepareSkill')!;
+      const input = {
+        ...scope,
+        installationId: installed.extension.installationId,
+        commandId: 'one',
+      };
+      const prepared = await prepare(event, input);
+      assert.ok(prepared.ok);
+      const draft = spaceExtensionsPrepareSkillChannel.output.parse(prepared.data);
+      assert.equal(draft.state, 'ready');
+      calls.length = 0;
+      state.draining = true;
+      assert.deepEqual(await prepare(event, input), { ok: true, data: { state: 'unsupported' } });
+      const send = ipc.get('space.extensions.sendSkill')!;
+      const request = {
+        ...scope,
+        operationId,
+        draftId: draft.draftId,
+        text: 'query',
+      };
+      assert.deepEqual(await send(event, request), {
+        ok: true,
+        data: { state: 'rejected', reason: 'unsupported' },
+      });
+      assert.deepEqual(calls, []);
+    },
+  );
   await t.test(
     'draining IPC confirms only a locally pending Skill on the verified connection',
     async (t) => {
@@ -231,9 +234,6 @@ test('only the scoped session can inspect active, applicable commands and see ve
       t.mock.method(runtimeHostAdapter, 'readyClient', () => client);
       const check = () => recover(event, query);
       const unresolved = { ok: true, data: unknown };
-      app.isPackaged = true;
-      assert.deepEqual(await check(), unresolved);
-      app.isPackaged = false;
       client.handshake.revision = 8;
       assert.deepEqual(await check(), unresolved);
       client.handshake.revision = 9;

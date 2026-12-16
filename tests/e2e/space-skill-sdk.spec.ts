@@ -12,8 +12,6 @@ import {
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { prepareProfile, runs, watchSkillSocket, writeSkill } from './skill-sdk-fixture.js';
 
-test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'Exact Skill admission is development-only.');
-
 async function withSkill(
   verify: (context: {
     space: SpaceInstance;
@@ -70,6 +68,10 @@ async function withSkill(
 }
 
 test('F156: real rev 8 Host keeps the template usable without admitting a Skill', async () => {
+  test.skip(
+    !!process.env.SPACE_E2E_EXECUTABLE,
+    'The rev 8 control loads a separate SDK directory.',
+  );
   const sdk = process.env.SPACE_E2E_REV8_SDK;
   test.skip(!sdk, 'Set SPACE_E2E_REV8_SDK to the unpacked rev 8 SDK package directory.');
   const root = fileURLToPath(new URL('../../', import.meta.url));

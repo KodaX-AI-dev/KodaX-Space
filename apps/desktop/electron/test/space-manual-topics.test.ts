@@ -136,7 +136,8 @@ test('Space help separates Script from work mode and explains Host goal budgets'
 test('the extension manual separates templates, gated Skill confirmation and receipt recovery', () => {
   const extensions = resolve('Skill 绑定').content;
   assert.match(extensions, /v5.*模板.*插入/);
-  assert.match(extensions, /候选 v6.*打包版.*不开放/);
+  assert.match(extensions, /v6.*运行时.*核实.*同包模板仍可用/);
+  assert.doesNotMatch(extensions, /仅限未打包|打包版不开放/);
   assert.match(extensions, /已核实 Skill.*发送给 Skill/);
   assert.match(extensions, /重新核对 Skill/);
   assert.match(extensions, /核实收据.*勿重复提交/);
