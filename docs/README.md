@@ -67,7 +67,7 @@ Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍�
 
 ## 当前有效文档
 
-扩展架构可从 [Space UI 扩展总体设计](design/space-ui-extensions.md) 进入。
+扩展架构可从 [Space UI 扩展总体设计](design/space-ui-extensions.md) 进入。后续提案见 [两类扩展的能力绑定与组合交付](design/space-capability-binding.md) 和 [交给 KodaX 的独立设计任务](design/kodax-runtime-capabilities-handoff.md)。F156 尚未实现。
 
 | 文档                                                 | 性质                             | 更新规则                                                                 |
 | ---------------------------------------------------- | -------------------------------- | ------------------------------------------------------------------------ |

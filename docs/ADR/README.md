@@ -17,6 +17,7 @@
 | [ADR-011](ADR-011-settings-data-root.md)                 | 数据位置由 Settings 指针决定，切换经 Host 停止重启，复制原位进行                           | Accepted                        |
 | [ADR-012](ADR-012-partner-is-a-session-policy-preset.md) | Partner 是同一引擎上的会话策略预设，能力对 Coder 与 Partner 通用                           | Accepted                        |
 | [ADR-013](ADR-013-space-ui-extensions.md)                | KodaX Space UI Extensions：三层边界、Command 中心模型、声明式优先与三方控制权              | Accepted                        |
+| [ADR-014](ADR-014-space-capability-binding.md)           | 由 Space 通过公开能力引用连接界面扩展与运行时扩展，依赖保持单向                           | Proposed                        |
 
 ## 写 ADR 的约束
 

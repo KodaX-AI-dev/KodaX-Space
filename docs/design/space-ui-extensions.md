@@ -3,6 +3,7 @@
 > Status: Drafted (Architecture Baseline)
 > Date: 2026-12-15
 > Architecture Decision: [ADR-013](../ADR/ADR-013-space-ui-extensions.md)
+> 2026-12-16 · [ADR-014 提案](../ADR/ADR-014-space-capability-binding.md) 与 [能力绑定和组合交付设计](space-capability-binding.md) 补充运行时边界。绑定部分以该提案为准，F155 规范保持原义。
 > First Delivery Milestone: [F155 (`v0.2.7`)](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions)
 > Scope: 完整定义 KodaX Space 界面扩展体系的长期架构、治理规则、安全/兼容/数据边界与演进路径。**总体架构一次性想透，但只冻结当前里程碑所需的规范性契约，不为尚未经真实需求验证的未来字段过早定死。**
 
@@ -63,6 +64,8 @@
 ---
 
 ## 2. 三级界面扩展能力模型（L-Arch）
+
+界面复杂度和执行能力是两个独立维度。一级按钮也可以准备精确 Skill 草稿，三级视图不会因此获得更多执行权限。界面分级只描述输入和呈现方式，实际调用遵循[能力绑定设计](space-capability-binding.md)。
 
 围绕 `Command`（做什么）+ `Contribution`（从哪触发）+ `View`（复杂工作台），将界面扩展按复杂度自然划分为三级，共享同一套 `.space-extension` 包外壳与生命周期：
 
@@ -136,6 +139,7 @@ Trigger Source (输入框按钮 / 更多菜单 / 命令面板 / 右键菜单 / �
 | Action 类型 | 阶段 | 行为语义 | 权限与确认边界 |
 | --- | --- | --- | --- |
 | `composer.insertText` | **L-Norm (F155)** | 向输入框插入可编辑纯文本提示词模板 | 模板禁止以 `/` 或 `!` 开头；当输入框已有 `/` 命令草稿时阻止普通模板插入并明确提示；绝不自动发送；不静默覆盖选区 |
+| `composer.prepareSkill` | L-Cand (F156) | 准备有独立目标标识的可编辑参数，用户发送时由 Runtime 核对预期实现并准入 | 只引用不安装。来源、作用域或资格无法验证时不可执行，不回退到按名输入 |
 | `form.open` | L-Cand (Level 2) | 打开 Space 原生渲染的声明式参数表单，提交后合成草稿或进入下一步受控动作 | 表单校验由宿主执行；提交默认落草稿，高风险动作需显式确认 |
 | `view.open` | L-Cand (Level 3) | 在主区 / 右侧抽屉 / 弹窗打开该扩展的隔离沙箱视图 | 严格绑定归属 `extensionId`；子帧仅能通过受控 Bridge 通信 |
 | `session.applyPreset` | L-Cand (Level 2) | 套用已审核的专家/会话策略预设（复用 [ADR-012](../ADR/ADR-012-partner-is-a-session-policy-preset.md)） | 不放宽工具权限或绕过权限模式 |
@@ -155,6 +159,7 @@ manifest.json
 ├── ui?                        : v1–v4 必须声明 ui；v5（F155）禁止声明 ui、experts、connectors；v6+ 按未来对应协议决定
 ├── experts[] / connectors[]   : 既有 Partner 声明，向后兼容
 ├── commands[]                 : 命令定义（L-Norm: F155 引入）
+│   └── action.target?         : (L-Cand) F156 直接在命令动作内声明运行时目标，区别于包级 Space 特性
 ├── contributes                : 入口贡献（L-Norm: composerQuickActions / composerMenus / commandPalette；L-Cand: toolbar / contextMenus / sidebar / keybindings）
 ├── forms[]?                   : (L-Cand) Level 2 原生声明式表单定义
 └── views[]?                   : (L-Cand) Level 3 通用沙箱视图入口声明
@@ -265,6 +270,7 @@ manifest.json
 | **Session Policy Preset（会话策略预设）** | 提供引擎侧角色提示词、默认 Skill、默认权限与工具租约绑定（[ADR-012](../ADR/ADR-012-partner-is-a-session-policy-preset.md)） | Partner 办公预设、财务分析专家预设 |
 | **Experience Profile（体验组合，L-Cand）** | 面向交付的组合声明：把一组推荐扩展包 + 默认会话策略预设 + 推荐快捷入口布局打包为一套可安装/可预置的客户体验方案 | “默认极简体验”、“企业办公体验”、“金融行业体验” |
 
+- **标识和所有权独立**。仅 Space 命令使用 `<extensionId>:<commandId>`。运行时目标、会话预设和体验方案各有标识。上层方案可引用多个独立组件，分别管理版本、确认、启停和卸载，详见[组合交付设计](space-capability-binding.md)。
 - **与现有 Partner 能力整合**：`kodax.partner-library`（F146）继续正常运作；`PartnerCapabilityBar` 与通用快捷操作栏和平共存；Coder 与 Partner 共享本体系，不再按 Surface 复制两套扩展基础设施。
 
 ---
@@ -300,6 +306,12 @@ manifest.json
   4. 用户点击“生成周报” → 宿主校验扩展仍启用 → 安全插入可编辑草稿（不破坏已有草稿与选区、不自动发送）；
   5. 用户禁用 → 所有按钮与命令面板项即时消失，草稿与历史完好；若回退客户端到 `v0.1.47`，既有 `kodax.partner-library` 仍从 `registry.json` 正常加载。
 
+### 场景 B：带原生表单与 Skill/MCP 依赖的企业业务扩展（Level 2 — 候选演进验证）
+
+- **F156 的起点**。财务助手声明一个报销 Skill 目标和一个本地清单模板。见[候选清单](space-capability-binding.md)。从快捷栏、菜单或命令面板准备同一命令时，Space 显示实际来源与可编辑参数。Skill 不可验证时仅该命令不可用。
+- **后续表单**。用户在原生表单选月份，提交后仍复用同一命令和发送确认。表单另行协商，不属于 F156 的 v6 草案。
+- **执行与依赖**。Runtime 在准入时校验目标，Skill 内部使用 MCP 仍受当时权限和连接状态约束。成功启动 Skill 不能证明业务查询成功。
+
 ### 场景 C：带侧栏入口与隔离工作台的企业运营台（Level 3 — 候选演进验证）
 
 - **假设包**：`com.acme.ops-workbench`（`hostApiVersion: 7`，声明 `requiredHostCapabilities: ["spaceUiViewsV1", "spaceExtensionPrivateDataV1"]`）。
@@ -316,5 +328,6 @@ manifest.json
 | 里程碑 | 对应 Feature | 解锁能力（严格为总设计子集） | 明确延后 |
 | --- | --- | --- | --- |
 | **M1（当前规划）** | [F155 (`v0.2.7`)](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions) | `hostApiVersion: 5` **限定为纯声明式快捷操作包**（仅 `manifest.json`，不含 `ui`/`experts`/`connectors`）；`registry-v2.json` 双轨存储、逐条容错与跨表冲突隔离；无副作用预检 + TOCTOU 替换确认 + 生命周期不中断无关 Partner 连接器；统一容量模型；`commands`（`composer.insertText`，禁 `/`、`!` 开头及已有 Slash 草稿保护）+ `composerQuickActions` / `composerMenus` / `commandPalette`；M1 默认单行 4 按钮 + `更多 ▾` + `status === 'active'` 统一门控；`Office Essentials` & `Developer Essentials` 样板包 | 不重启 `F102`；M1 不支持 v5 混合包（`ui`+`experts`+`commands`）；不做 Skill 绑定、表单、右键/工具栏/侧栏、通用沙箱视图、用户自定义布局、私有数据 API |
+| **M1.5（能力绑定提案）** | [F156 (`v0.2.12`)](../features/v0.2.12.md#feature_156-space-extension-capability-binding) | 复用 M1 入口，精确 Skill 草稿、命令级可用性和发送复核 | 公开 Runtime 不能保证目标一致时延后，不用名称或文本模拟 |
 | **M2（按真实客户需求立项）** | 待立项 | 结构化 `visibleWhen` 条件、选区与资源绑定、更多入口、Level 2 原生表单、用户布局偏好及预览安装 | 满足 3+ 真实内部消费者门禁后再评估 F102 |
 | **M3（企业工作台阶段）** | 待立项 | 通用沙箱视图容器（主区 / 右侧抽屉）与分级 Bridge；插件私有数据 API；Experience Profile 企业组合预置；发布者数字签名与托管策略 | — |

@@ -2,6 +2,7 @@
 
 - **Status**: Accepted
 - **Date**: 2026-12-15
+- **后续提案** [ADR-014](ADR-014-space-capability-binding.md) 讨论运行时绑定和两类扩展的独立交付，保留本决策与 F155 的原有范围。
 - **Companion**: [ADR-003](ADR-003-kodax-integration-in-process.md)（in-process 复用内核）、[ADR-012](ADR-012-partner-is-a-session-policy-preset.md)（Partner 是同一引擎上的会话策略预设）、[总体架构与协议设计](../design/space-ui-extensions.md)、[F155 第一期里程碑设计](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions)
 
 ## Context
