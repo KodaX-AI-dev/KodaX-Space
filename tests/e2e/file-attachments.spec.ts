@@ -120,6 +120,9 @@ test('sent image renders in the user bubble and opens in Task Dock', async () =>
 
     const thumbnail = page.getByTestId('user-image-thumbnail');
     await expect(thumbnail).toBeVisible({ timeout: 10_000 });
+    // The optimistic bubble can already have a session URL. Wait for the Host label
+    // because Task Dock captures the bubble's label at click time.
+    await expect(thumbnail).toHaveAccessibleName('Open Image 1');
     await expect(thumbnail.locator('img')).toHaveAttribute(
       'src',
       /^app:\/\/space\/session-attachment\/[A-Za-z0-9_-]+\?variant=thumbnail$/,
@@ -128,7 +131,6 @@ test('sent image renders in the user bubble and opens in Task Dock', async () =>
 
     const fileViewer = page.getByTestId('file-viewer');
     await expect(fileViewer).toBeVisible({ timeout: 10_000 });
-    // The Host Product view keeps the image, not the picked file name; the viewer reuses the bubble label.
     await expect(fileViewer).toContainText('Image 1');
     await expect(fileViewer.locator('img')).toHaveAttribute(
       'src',
