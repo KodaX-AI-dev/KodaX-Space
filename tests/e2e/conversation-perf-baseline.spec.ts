@@ -243,6 +243,25 @@ async function clickTimerMs(page: Page): Promise<number> {
   );
 }
 
+/** Advance through the virtualized transcript until the target mounts or we reach the end. */
+async function scrollToTarget(page: Page, selector: string): Promise<void> {
+  await page.waitForFunction(
+    ({ selector, scroller }) => {
+      const target = document.querySelector(selector);
+      if (target) {
+        target.scrollIntoView({ block: 'end' });
+        return true;
+      }
+      const element = document.querySelector(scroller)!;
+      if (element.scrollTop + element.clientHeight >= element.scrollHeight - 1) return true;
+      element.scrollTop += element.clientHeight * 0.75;
+      return false;
+    },
+    { selector, scroller: SCROLLER },
+    { timeout: PAGE_WAIT_MS },
+  );
+}
+
 /** One page toward `direction`, or null when `edgeMarker` is already at that edge. */
 async function pageStep(
   page: Page,
@@ -251,16 +270,22 @@ async function pageStep(
 ): Promise<PageStep | null> {
   const scroller = page.locator(SCROLLER);
   const seq = await lastSeq(page);
-  await scroller.evaluate((element, direction) => {
-    element.scrollTop = direction === 'older' ? 0 : element.scrollHeight;
-  }, direction);
+  // Search retains the newest page. Approaching the gap from above triggers the next read.
+  if (direction === 'newer') await scrollToTarget(page, '[data-testid="transcript-gap"]');
+  else {
+    await scroller.evaluate((element) => {
+      element.scrollTop = 0;
+    });
+    await settle(page, 3);
+  }
   // Checked at the edge: transcript windowing mounts only the rows near the viewport.
-  await settle(page, 3);
   if (await edgeRowsInclude(page, edgeMarker, direction === 'older' ? 'first' : 'last'))
     return null;
   const before = await anchorTop(page);
-  await scroller.hover();
-  await page.mouse.wheel(0, direction === 'older' ? -120 : 120);
+  if (direction === 'older') {
+    await scroller.hover();
+    await page.mouse.wheel(0, -120);
+  }
   const split = await waitForLoad(page, seq, direction);
   await settle(page);
   const after = before.id ? await anchorTop(page, before.id) : null;
@@ -379,6 +404,9 @@ async function locateOldest(
 
 /** Giant-turn costs: lazy body to its end marker, and frame cost of bringing the tool round in. */
 async function giantTimings(page: Page, giantAt: number) {
+  const bodyQuery = `button[aria-label="PERF_Q_${giantAt} giant-body"]`;
+  await scrollToTarget(page, bodyQuery);
+  await page.locator(bodyQuery).click();
   return page.locator(SCROLLER).evaluate(
     async (scroller, { giantAt }) => {
       const rows = () => [...scroller.querySelectorAll('[data-msg-id]')];
@@ -394,22 +422,27 @@ async function giantTimings(page: Page, giantAt: number) {
         }
         return { ms: Math.round((performance.now() - started) * 10) / 10, done: until(), deltas };
       };
-      const body = find(`PERF_A_${giantAt}`);
-      body?.scrollIntoView({ block: 'start' });
+      // A suffix-only preview already carries the end marker. Wait for both ends of the row.
+      const body = () => find(`PERF_A_${giantAt}`);
       const bodyRun = await frameRun(
-        () => body?.textContent?.includes('PERF_GIANT_BODY_END') ?? false,
+        () => body()?.textContent?.includes('PERF_GIANT_BODY_END') ?? false,
         30_000,
       );
-      const toolQuestion = find(`PERF_Q_${giantAt + 1} giant-tool`);
-      toolQuestion?.scrollIntoView({ block: 'start' });
+      const bodyChars = body()?.textContent?.length ?? 0;
+      // Jump past the giant body to mount the next turn, which is initially off screen.
+      const toolMarker = `PERF_Q_${giantAt + 1} giant-tool`;
+      const jump = document.querySelector<HTMLButtonElement>(`button[aria-label="${toolMarker}"]`);
+      if (!jump) throw new Error('Missing jump point for the giant tool turn');
+      jump.click();
       let frames = 0;
       const toolRun = await frameRun(() => ++frames > 30, 30_000);
+      const toolQuestion = find(toolMarker);
       const all = rows();
       const from = toolQuestion ? all.indexOf(toolQuestion) : -1;
       const to = all.findIndex((row) => row.textContent?.includes('PERF_GIANT_TOOL_END'));
       return {
-        bodyChars: body?.textContent?.length ?? 0,
-        bodyFound: Boolean(body),
+        bodyChars,
+        bodyFound: bodyChars > 0,
         bodyToEndMarkerMs: bodyRun.ms,
         bodyEndMarkerRendered: bodyRun.done,
         bodyMaxFrameMs: Math.round(Math.max(0, ...bodyRun.deltas)),
@@ -763,6 +796,11 @@ async function runCorpus(corpus: PerfCorpusSpec) {
     await cdp.detach();
     expect(pageErrors).toEqual([]);
     expect(provider.requests).toEqual([]);
+    expect(rawAppendSteps.length).toBeGreaterThan(0);
+    if (corpus.giantBodyChars) {
+      expect(older.giant?.bodyEndMarkerRendered).toBe(true);
+      expect(older.giant?.toolFound).toBe(true);
+    }
     const mounted = [...rawPrependSteps, ...rawAppendSteps, older.atMax].map((step) => step.rows);
     expect(Math.max(...mounted)).toBeLessThanOrEqual(MAX_MOUNTED_ROWS);
   } finally {
