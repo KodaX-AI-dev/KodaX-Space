@@ -5,6 +5,7 @@ import path from 'node:path';
 import test from 'node:test';
 import type { HostCallParams, HostCallResult } from '@kodax-ai/kodax/client';
 import { initWiki } from './init.js';
+import { assertWikiInput, type WikiInput } from './wiki-input-test-fixture.js';
 import { readWikiManifest, writeWikiPolicy, readWikiPolicy } from './manifest.js';
 import { listWikiSnapshots, undoWikiSnapshot } from './snapshots.js';
 import { readWikiLog } from './pages.js';
@@ -30,7 +31,7 @@ interface RecordedSession {
     readOnlyRoots?: readonly string[];
   };
   settingsRevision: number;
-  readonly submittedInputs: Array<HostCallParams<'input.submit'> & { text: string }>;
+  readonly submittedInputs: WikiInput[];
 }
 
 class FakeMaintenanceHostClient implements WikiMaintenanceHostClient {
@@ -131,8 +132,8 @@ class FakeMaintenanceHostClient implements WikiMaintenanceHostClient {
       const submit = params as HostCallParams<'input.submit'>;
       const session = this.sessions.get(submit.sessionId);
       if (!session) throw new Error(`Unknown session: ${submit.sessionId}`);
-      assert.ok(submit.text && submit.text.trim(), 'Wiki maintenance requires a text prompt');
-      session.submittedInputs.push({ ...submit, text: submit.text });
+      assertWikiInput(submit);
+      session.submittedInputs.push(submit);
       const runId = `run-${session.id}-${session.submittedInputs.length}`;
       return {
         input: {

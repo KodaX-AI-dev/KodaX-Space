@@ -92,6 +92,7 @@ test('only the scoped session can inspect active, applicable commands and see ve
     release = resolve;
   });
   let result: unknown = ready;
+  let connection = {};
   const handlers = new Map<
     string,
     (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>
@@ -102,6 +103,9 @@ test('only the scoped session can inspect active, applicable commands and see ve
     {
       store,
       skillHost: {
+        get connection() {
+          return connection;
+        },
         submit: async () => assert.fail('no admission'),
         resolve: async (request) => {
           requests.push(request);
@@ -275,6 +279,27 @@ test('only the scoped session can inspect active, applicable commands and see ve
       );
     },
   );
+  await t.test('reconnecting to the same Host invalidates unexpired evidence', async () => {
+    const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+    const input = {
+      ...scope,
+      installationId: installed.extension.installationId,
+      commandId: 'one',
+    };
+    const prepare = handlers.get(spaceExtensionsPrepareSkillChannel.name)!;
+    const send = handlers.get(spaceExtensionsSendSkillChannel.name)!;
+    const draft = spaceExtensionsPrepareSkillChannel.output.parse(await prepare(input, event));
+    assert.equal(draft.state, 'ready');
+    connection = {};
+    const query = { ...scope, operationId: crypto.randomUUID() };
+    const refused = { state: 'rejected', reason: 'stale' };
+    assert.deepEqual(
+      await send({ ...query, draftId: draft.draftId, text: 'audit' }, event),
+      refused,
+    );
+    connection = {};
+    assert.deepEqual(await handlers.get('space.extensions.recoverSkill')!(query, event), refused);
+  });
   await t.test('switching sessions or primary windows revokes the original draft', async () => {
     const other = kodaxHost.createSession({ projectRoot, provider: 'test', model: 'test' });
     const window = Object.assign(new EventEmitter(), {

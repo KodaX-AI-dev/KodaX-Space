@@ -265,15 +265,19 @@ test('F156: prepare and edit a verified Skill without executing from any entry',
     await expect(composer).toHaveText('');
     await page.getByRole('button', { name: 'Partner', exact: true }).click();
     await session(partner!).click();
+    await expect(page.getByTestId('conversation-stream')).toHaveAttribute(
+      'data-session-id',
+      partner!,
+    );
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
     const palette = page.getByRole('dialog');
-    await palette.getByRole('textbox').fill('org.example.finance-actions:expense');
+    const query = palette.getByRole('textbox');
+    await query.pressSequentially('org.example.finance-actions:expense');
     await expect(palette).toContainText(/Verified Skill/);
-    await palette
-      .getByRole('textbox')
-      .dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    await query.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
     await expect(palette).toBeVisible();
-    await page.keyboard.press('Enter');
+    await query.press('Enter');
     await expect(args).toHaveValue('查询本月报销进度');
     await page.getByRole('button', { name: 'Keep text only' }).click();
     await expect(composer).toHaveText('查询本月报销进度');

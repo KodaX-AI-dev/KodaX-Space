@@ -15,6 +15,7 @@ import {
   type WikiMaintenanceHostClient,
 } from '../wiki/index.js';
 import { WikiRegistryStore } from '../wiki/registry-store.js';
+import { assertWikiInput } from '../wiki/wiki-input-test-fixture.js';
 import { WikiSessionSyncCoordinator } from '../wiki/session-sync.js';
 import { createWikiHandlers, type WikiSaveSessionTarget } from './wiki.js';
 
@@ -89,7 +90,7 @@ async function withWikiIpcHarness(
       }
       if (method === 'input.submit') {
         const p = params as HostCallParams<'input.submit'>;
-        assert.ok(p.text && p.text.trim(), 'Wiki maintenance requires a text prompt');
+        assertWikiInput(p);
         const runId = `run-${p.sessionId}`;
         fakeInputByRun.set(runId, { sessionId: p.sessionId, text: p.text });
         return {

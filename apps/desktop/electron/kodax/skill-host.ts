@@ -19,6 +19,8 @@ export interface SkillHandoff {
 }
 
 export interface SkillHost {
+  /** Opaque identity of this link, even when the daemon stays the same. */
+  readonly connection: object;
   resolve(input: { sessionId: string; target: ExactTarget }): Promise<unknown>;
   submit(
     client: KodaXHostClient<'local'>,
@@ -33,11 +35,7 @@ export interface SkillHost {
   ): Promise<unknown>;
 }
 
-// Development builds only, pending publication and a receipt retention contract.
-export function getSkillHost(): SkillHost | undefined {
-  if (electron.app?.isPackaged !== false) return;
-  const client = runtimeHostAdapter.readyClient();
-  if (!client) return;
+function supportsExactSkills(client: KodaXHostClient<'local'>) {
   const { handshake } = client;
   const methods = new Set(handshake.methods);
   if (
@@ -48,13 +46,21 @@ export function getSkillHost(): SkillHost | undefined {
     !methods.has('input.submit') ||
     !methods.has('input.get')
   )
-    return;
+    return false;
   let ready = false;
   const stop = client.onConnectionChange((next) => {
     ready = next.state === 'connected' && !next.draining;
   });
   stop();
-  if (!ready) return;
+  return ready;
+}
+
+// Development builds only, pending publication and a receipt retention contract.
+export function getSkillHost(): SkillHost | undefined {
+  if (electron.app?.isPackaged !== false) return;
+  const client = runtimeHostAdapter.readyClient();
+  if (!client || !supportsExactSkills(client)) return;
+  const { handshake } = client;
 
   // onConnectionChange reports synchronously, including the initial state.
   // Cancel before the SDK's automatic replay on the next link. Only input.get
@@ -75,6 +81,7 @@ export function getSkillHost(): SkillHost | undefined {
   }
 
   return {
+    connection: handshake,
     resolve(input) {
       return onCurrentLink((signal) => client.call('skill.resolve', input, { signal }));
     },

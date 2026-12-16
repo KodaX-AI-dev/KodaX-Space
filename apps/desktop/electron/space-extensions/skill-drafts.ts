@@ -26,7 +26,9 @@ type Draft = {
   input: Prepare;
   digest: string;
   permission?: string;
-  resolution: Extract<Awaited<ReturnType<typeof resolveSkill>>, { state: 'ready' }>;
+  resolution: Extract<Awaited<ReturnType<typeof resolveSkill>>, { state: 'ready' }> & {
+    connection: SkillHost['connection'];
+  };
   release: () => void;
 };
 
@@ -108,6 +110,8 @@ export async function prepareSkill(
     (c) => c.id === input.commandId,
   );
   if (!command) return { state: 'unavailable' };
+  if (!host) return { state: 'unsupported' };
+  const { connection } = host;
   const { activation } = entry;
   const result = await resolveSkill(host, session.sessionId, command.action.target);
   if (result.state !== 'ready') return result;
@@ -123,9 +127,10 @@ export async function prepareSkill(
   )
     return { state: 'unavailable' };
   if (session.isRunning()) return { state: 'blocked' };
+  const resolution = { ...result, connection };
   return {
     state: 'ready',
-    draftId: remember(current.drafts, input, entry.digest, permission, result, activation),
+    draftId: remember(current.drafts, input, entry.digest, permission, resolution, activation),
     unsavedSession,
     target: result.target,
     expiresAt: result.expiresAt,
@@ -157,6 +162,7 @@ export async function sendSkill(
       if (denied) return reserve('denied');
       if (session.isRunning()) return reserve('busy');
       if (!host) return reserve('unsupported');
+      if (host.connection !== draft.resolution.connection) return reserve('stale');
       const reserved = await reserve();
       if (reserved.state === 'rejected') return reserved;
       const receipt = await admitSkill(host, input, draft.resolution, managed, permission);

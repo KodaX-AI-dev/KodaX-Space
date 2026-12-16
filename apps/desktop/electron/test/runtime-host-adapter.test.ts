@@ -7318,6 +7318,31 @@ test('session recovery uses the Run index and support diagnostics without a dura
   assert.equal(await adapter.findActiveRunId('s_recovery'), undefined);
 });
 
+test('exact Skill admission respects inherited permissions after clearing an override', async (t) => {
+  const updates: unknown[] = [];
+  const host = createFakeHostClient({
+    'session.settings.get': () => ({
+      settings: {},
+      effective: { permissionMode: 'accept-edits' },
+      revision: '2',
+      workModeLocked: false,
+    }),
+    'session.settings.update': (params) => {
+      updates.push((params as { patch: unknown }).patch);
+      return {};
+    },
+  });
+  const adapter = createV2Adapter(createFakeRuntime(), host.factory);
+  t.after(() => adapter.close());
+  await assert.rejects(
+    adapter.prepareSkillSettings('north', { permissionMode: 'full-access' }),
+    { reason: 'denied' },
+  );
+  assert.deepEqual(updates, []);
+  await adapter.prepareSkillSettings('north', { permissionMode: 'accept-edits', model: 'local' });
+  assert.deepEqual(updates, [{ model: 'local' }]);
+});
+
 test('recover an exact Skill only from a matching submitted input, never by re-submission', async (t) => {
   let input: unknown;
   const host = createFakeHostClient({
@@ -7377,6 +7402,7 @@ test('only a matching submitted exact Skill receipt identifies an admitted Run',
         skill,
         current: () => receipt.state !== 'expired',
         host: {
+          connection: {},
           resolve: async () => assert.fail('must not refresh the confirmation'),
           submit: async (_client, { leases, ...request }) => {
             assert.ok(leases.credential && leases.hostTools);
@@ -7440,6 +7466,7 @@ test('exact Skill admission distinguishes Host refusals from uncertain outcomes'
           evidence: 'proof',
         },
         host: {
+          connection: {},
           resolve: async () => assert.fail('must not refresh the confirmation'),
           submit: async () => {
             throw failure;

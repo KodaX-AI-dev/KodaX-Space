@@ -37,6 +37,7 @@ test('exact Skill admission fails definitively if the runtime cannot prepare lea
   await assert.rejects(
     session.sendSkill('expense', 'request', {
       host: {
+        connection: {},
         resolve: async () => assert.fail('must not resolve again'),
         submit: async () => assert.fail('must not submit without leases'),
       },

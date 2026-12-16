@@ -3054,10 +3054,14 @@ export class RuntimeHostAdapter {
    * or Wiki policy on a provider write, or overwrite a concurrent settings edit. */
   async prepareSkillSettings(sessionId: string, patch: HostSettingsPatch) {
     const client = await this.requireClient();
-    const { settings, revision } = await client.call('session.settings.get', { sessionId });
-    if (settings.permissionMode !== undefined && settings.permissionMode !== patch.permissionMode)
+    const { settings, effective, revision } = await client.call('session.settings.get', {
+      sessionId,
+    });
+    // A cleared override inherits the Host's defaults. Never pin the cached mode back onto it.
+    const { permissionMode, ...updates } = patch;
+    if (!permissionMode || effective?.permissionMode !== permissionMode)
       throw new SkillRejected('denied');
-    const changed = changedSettings(settings, patch);
+    const changed = changedSettings(settings, updates);
     if (!changed) return;
     await client.call('session.settings.update', {
       requestId: randomUUID(),
