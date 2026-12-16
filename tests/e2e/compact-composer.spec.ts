@@ -9,7 +9,7 @@
 //
 // 测试机制：SPACE_TEST_COMPACT_DELAY_MS 让 main 的 requestCompact 挂起指定毫秒，
 // 提供确定性的"压缩进行中"窗口。spinner 用例走真实 Host 压缩：先有一轮对话，Host 调模型
-// 生成摘要，期间 Host view 的 activity.compacting 驱动量规 spinner。
+// 生成摘要，期间手动压缩的量规 spinner 应持续显示。
 
 import { test, expect } from '@playwright/test';
 import path from 'node:path';
@@ -18,6 +18,7 @@ import os from 'node:os';
 import { launchSpace } from './fixtures.js';
 import { useContractProvider } from './sdk-contract-fixture.js';
 import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
+import { useDirectTools } from './contract-tool-steps.js';
 
 const COMPACT_HOLD_MS = '6000';
 const SEED_PROMPT = 'seed a conversation worth compacting';
@@ -99,6 +100,7 @@ test('S-compact-spinner: compacting spinner stays centered in the context gauge'
   );
   try {
     await space.seedProject(projectDir);
+    await useDirectTools(space.page);
 
     const textarea = space.page.getByTestId('composer-input');
     await expect(textarea).toBeEnabled({ timeout: 10_000 });
@@ -118,6 +120,14 @@ test('S-compact-spinner: compacting spinner stays centered in the context gauge'
 
     const gauge = space.page.getByTestId('context-window-indicator');
     const spinner = gauge.locator('svg');
+    await expect
+      .poll(() =>
+        provider.requests.some(
+          ({ prompt }) =>
+            prompt.startsWith('CRITICAL COMPACTION MODE:') || prompt.startsWith('<conversation>'),
+        ),
+      )
+      .toBe(true);
     await expect(spinner).toBeVisible({ timeout: 10_000 });
 
     // 回归断言：spinner 必须与量规按钮同心。修复前 display:block 覆盖 flex 居中，

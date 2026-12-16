@@ -27,7 +27,11 @@ window.kodaxSpace={platform:'win32',on:()=>()=>{},getPathForFile:(file)=>window.
  }
  if(channel==='skill.discover')return{ok:true,data:{skills:[{name:'example-skill',path:'/skills/example',description:'Example skill'}]}};
  if(channel==='session.send'){window.sent.push(input.prompt);return{ok:true,data:{accepted:true}};}
- if(channel==='slash.exec'){window.executed.push({name:input.name,args:input.args});return{ok:true,data:{ok:true}};}
+ if(channel==='slash.exec'){
+  window.executed.push({name:input.name,args:input.args});
+  if(input.name==='compact')return new Promise(resolve=>window.failCompact=()=>resolve({ok:false,error:{message:'Compaction failed'}}));
+  return{ok:true,data:{ok:true}};
+ }
  if(channel==='clipboard.saveImage')return{ok:true,data:{path:'/tmp/pasted.png',mediaType:input.mediaType,bytes:4}};
  if(channel==='provider.modelContextWindow')return{ok:true,data:{contextWindow:200000,source:'provider',compactionTriggerPercent:75,...(window.imageSupport?{multimodalSupport:window.imageSupport}:{})}};
  return{ok:false,error:{message:'Not used in this scenario'}};
@@ -126,6 +130,26 @@ test(
     });
     await page.waitForFunction('window.sent.length === 1');
     assert.deepEqual(await page.evaluate('window.sent'), ['pasted question']);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'manual compaction marks only its own context gauge busy and clears it on failure',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor, errors } = await openComposer(t);
+    const gauge = page.getByTestId('context-window-indicator').locator('[aria-busy="true"]');
+    await editor.fill('/compact');
+    await page.getByLabel('Send message').click();
+    await page.waitForFunction('typeof window.failCompact === "function"');
+    await gauge.waitFor();
+    await page.evaluate("window.store.setState({currentSessionId:'other'})");
+    await gauge.waitFor({ state: 'detached' });
+    await page.evaluate("window.store.setState({currentSessionId:'s'})");
+    await gauge.waitFor();
+    await page.evaluate('window.failCompact()');
+    await gauge.waitFor({ state: 'detached' });
     assert.deepEqual(errors, []);
   },
 );

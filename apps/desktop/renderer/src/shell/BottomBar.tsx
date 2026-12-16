@@ -634,7 +634,8 @@ export function BottomBar(): JSX.Element {
   const creatingSessionRef = useRef<{ scope: string; promise: Promise<string | null> } | undefined>(
     undefined,
   );
-  const [busySlashName, setBusySlashName] = useState<string | null>(null);
+  // Manual /compact can run without a Host activity update. Keep it scoped to its session.
+  const [compactSessionId, setCompactSessionId] = useState<string | null>(null);
   const [isAttaching, setIsAttaching] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
@@ -1402,7 +1403,7 @@ export function BottomBar(): JSX.Element {
     const immediateEcho = optimisticWorkflow || name === 'compact';
     const commandEcho = slashEchoText(name, args);
     setBusy(true);
-    setBusySlashName(name);
+    setCompactSessionId(name === 'compact' ? sessionId : null);
     setErr(null);
     try {
       if (immediateEcho) {
@@ -1468,7 +1469,7 @@ export function BottomBar(): JSX.Element {
       }
       return false;
     } finally {
-      setBusySlashName(null);
+      setCompactSessionId(null);
       setBusy(false);
     }
   }
@@ -2744,7 +2745,7 @@ export function BottomBar(): JSX.Element {
     }
   }
 
-  const compactingSlash = busy && busySlashName === 'compact';
+  const compactingSlash = busy && compactSessionId !== null;
   const runControls = composerRunControls(isStreaming, compactingSlash, currentRuntimePhase);
   const composerReadOnly = busy && !compactingSlash;
   const oversizedVideo = pendingVideos.find(
@@ -3223,7 +3224,9 @@ export function BottomBar(): JSX.Element {
               ].join(' ')}
             >
               <ContextWindowIndicator
-                compacting={isCompacting}
+                compacting={
+                  isCompacting || (compactingSlash && compactSessionId === currentSessionId)
+                }
                 attentionOnly={currentSurface === 'partner'}
               />
               <ModelEffortSelector />
