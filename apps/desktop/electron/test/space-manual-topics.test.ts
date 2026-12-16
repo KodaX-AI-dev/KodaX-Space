@@ -124,6 +124,16 @@ test('the manual describes current composer, permission and ask_user behavior', 
   assert.match(own('skills'), /allowed-tools 字段会被忽略/);
 });
 
+test('the extension manual separates templates, gated Skill confirmation and receipt recovery', () => {
+  const extensions = resolve('Skill 绑定').content;
+  assert.match(extensions, /v5.*模板.*插入/);
+  assert.match(extensions, /候选 v6.*打包版.*不开放/);
+  assert.match(extensions, /已核实 Skill.*发送给 Skill/);
+  assert.match(extensions, /重新核对 Skill/);
+  assert.match(extensions, /核实收据.*勿重复提交/);
+  assert.match(extensions, /已受理.*原会话.*进度/);
+});
+
 test('the manual describes the Full access ask, the Auto reviewer model and MiniMax models', () => {
   assert.match(own('permissions'), /Full access 下删除重要文件夹/);
   assert.match(own('permissions'), /Full access 下这两个目录直接写入/);
