@@ -659,28 +659,27 @@ export const spaceExtensionsUiCatalogChannel = {
   output: z.object({ entries: z.array(spaceExtensionUiCatalogEntrySchema).max(64) }).strict(),
 } as const;
 
-const skillStatus = z.discriminatedUnion('state', [
-  z
-    .object({
-      state: z.literal('ready'),
-      target: skillTargetSchema,
-      expiresAt: z.number().int().positive(),
-    })
-    .strict(),
-  z
-    .object({
-      state: z.enum([
-        'needs-context',
-        'unsupported',
-        'missing',
-        'ambiguous',
-        'unverified',
-        'blocked',
-        'unavailable',
-      ]),
-    })
-    .strict(),
-]);
+const readySkill = z
+  .object({
+    state: z.literal('ready'),
+    target: skillTargetSchema,
+    expiresAt: z.number().int().positive(),
+  })
+  .strict();
+const unavailableSkill = z
+  .object({
+    state: z.enum([
+      'needs-context',
+      'unsupported',
+      'missing',
+      'ambiguous',
+      'unverified',
+      'blocked',
+      'unavailable',
+    ]),
+  })
+  .strict();
+const skillStatus = z.discriminatedUnion('state', [readySkill, unavailableSkill]);
 
 export const spaceExtensionsSkillStatusChannel = {
   name: 'space.extensions.skillStatus',
@@ -707,6 +706,31 @@ export const spaceExtensionsSkillStatusChannel = {
         .max(64 * 32),
     })
     .strict(),
+} as const;
+
+export const spaceExtensionsPrepareSkillChannel = {
+  name: 'space.extensions.prepareSkill',
+  direction: 'invoke',
+  input: spaceExtensionsSkillStatusChannel.input.extend({
+    installationId: z.string().uuid(),
+    commandId: spaceExtensionLocalIdSchema,
+  }),
+  output: z.discriminatedUnion('state', [
+    readySkill.extend({
+      draftId: z.string().uuid(),
+      extensionId: spaceExtensionIdSchema,
+      extensionName: z.string().min(1).max(80),
+      text: boundedTextSchema,
+    }),
+    unavailableSkill,
+  ]),
+} as const;
+
+export const spaceExtensionsDiscardSkillChannel = {
+  name: 'space.extensions.discardSkill',
+  direction: 'invoke',
+  input: spaceExtensionsSkillStatusChannel.input.extend({ draftId: z.string().uuid() }),
+  output: z.object({ discarded: z.boolean() }).strict(),
 } as const;
 
 export const spaceExtensionsChangedChannel = {

@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict';
+import { EventEmitter } from 'node:events';
 import { test } from 'node:test';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import JSZip from 'jszip';
 import type { IpcMainInvokeEvent, WebContents } from 'electron';
-import { spaceExtensionsSkillStatusChannel } from '@kodax-space/space-ipc-schema';
+import {
+  spaceExtensionsSkillStatusChannel,
+  spaceExtensionsPrepareSkillChannel,
+  spaceExtensionsDiscardSkillChannel,
+} from '@kodax-space/space-ipc-schema';
 import { kodaxHost } from '../kodax/host.js';
 import { SpaceExtensionStore } from '../space-extensions/store.js';
 import { registerSpaceExtensionChannels } from './space-extensions.js';
@@ -27,11 +32,11 @@ test('only the scoped session can inspect active, applicable commands and see ve
   const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'space-status-'));
   const { sessionId } = kodaxHost.createSession({ projectRoot, provider: 'test', model: 'test' });
   const scope = { projectRoot, sessionId, surface: 'code' };
-  const sender = {
+  const sender = Object.assign(new EventEmitter(), {
     id: 752,
     mainFrame: { url: 'app://space/index.html' },
     isDestroyed: () => false,
-  } as WebContents;
+  }) as WebContents;
   setRendererTarget(() => sender);
   t.after(async () => {
     setRendererTarget(() => null);
@@ -122,6 +127,59 @@ test('only the scoped session can inspect active, applicable commands and see ve
     })),
   );
   assert.deepEqual(requests, [{ sessionId, target: exact }]);
+  await t.test(
+    'preparation checks the frame and installed declaration, then releases a private reference',
+    async () => {
+      const input = {
+        ...scope,
+        installationId: installed.extension.installationId,
+        commandId: 'one',
+      };
+      const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+      const prepare = handlers.get(spaceExtensionsPrepareSkillChannel.name);
+      const discard = handlers.get(spaceExtensionsDiscardSkillChannel.name);
+      assert.ok(prepare && discard);
+      for (const extra of [
+        { target },
+        { evidence: 'forged' },
+        { text: '/review' },
+        { policy: 'allow' },
+      ])
+        assert.equal(
+          spaceExtensionsPrepareSkillChannel.input.safeParse({ ...input, ...extra }).success,
+          false,
+        );
+      await assert.rejects(prepare(input, { ...event, senderFrame: null }), /main frame/);
+      await assert.rejects(prepare({ ...input, surface: 'partner' }, event), /scope/);
+      for (const patch of [{ installationId: crypto.randomUUID() }, { commandId: 'other' }]) {
+        assert.deepEqual(await prepare({ ...input, ...patch }, event), { state: 'unavailable' });
+      }
+      result = { ...ready, state: 'policy_blocked' };
+      assert.deepEqual(await prepare(input, event), { state: 'blocked' });
+      result = ready;
+      const output = spaceExtensionsPrepareSkillChannel.output.parse(await prepare(input, event));
+      assert.equal(output.state, 'ready');
+      const { draftId } = output;
+      assert.equal(typeof draftId, 'string');
+      assert.deepEqual(output, {
+        state: 'ready',
+        draftId,
+        target,
+        expiresAt,
+        text: 'query',
+        extensionId: id,
+        extensionName: 'Finance',
+      });
+      assert.deepEqual(requests, Array(3).fill({ sessionId, target: exact }));
+      await assert.rejects(
+        discard({ ...scope, draftId }, { ...event, senderFrame: null }),
+        /main frame/,
+      );
+      assert.deepEqual(await discard({ ...scope, draftId }, event), { discarded: true });
+      assert.deepEqual(await discard({ ...scope, draftId }, event), { discarded: false });
+      sender.emit('destroyed');
+    },
+  );
   for (const [response, state] of [
     [{ ...ready, state: 'not_found' }, 'missing'],
     [{ ...ready, state: 'ambiguous' }, 'ambiguous'],

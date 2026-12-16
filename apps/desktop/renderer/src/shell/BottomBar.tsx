@@ -121,6 +121,7 @@ import {
   useHasPartnerCapabilityGroups,
 } from '../features/extensions/PartnerCapabilityBar.js';
 import { ExtensionQuickActionsBar } from '../features/extensions/ExtensionQuickActionsBar.js';
+import { SkillDraftEditor, useSkillDraft } from '../features/extensions/SkillDraftEditor.js';
 import { applyDraftTemplateInsertion } from '../features/extensions/extensionQuickActions.js';
 import { useOptionalSpaceExtensions } from '../features/extensions/SpaceExtensionsProvider.js';
 import { PartnerExpertMenuContent } from '../features/extensions/PartnerExpertMenuContent.js';
@@ -701,6 +702,25 @@ export function BottomBar(): JSX.Element {
     pendingVideosRef.current.length > 0 ||
     pendingFileRefsRef.current.length > 0;
 
+  const pendingRestore = useAppStore((s) =>
+    currentSessionId ? s.composerRestoreBySession[currentSessionId] : undefined,
+  );
+  const composing = useRef(false);
+  const skill = useSkillDraft(
+    () =>
+      busy ||
+      workModeBusyRef.current ||
+      isStreaming ||
+      composing.current ||
+      partnerExpertBusy ||
+      pendingRestore !== undefined ||
+      attachmentGateRef.current!.isPending() ||
+      composerDraftIsOccupied() ||
+      !!textareaRef.current?.value ||
+      (currentSurface === 'partner' && readPartnerPendingSources(currentProjectPath).length > 0),
+  );
+  const skillActive = !!skill.draft;
+
   function focusComposerSoon(): void {
     const focusNow = (): void => textareaRef.current?.focus({ preventScroll: true });
     focusNow();
@@ -738,6 +758,7 @@ export function BottomBar(): JSX.Element {
   /** Insert text into the textarea at the current caret or selection. */
   const insertAtCaret = useCallback(
     (text: string): void => {
+      if (skillActive) return;
       const ta = textareaRef.current;
       if (!ta) {
         setPrompt((p) => p + text);
@@ -763,7 +784,7 @@ export function BottomBar(): JSX.Element {
         }
       });
     },
-    [setPrompt],
+    [setPrompt, skillActive],
   );
 
   useEffect(() => {
@@ -787,6 +808,7 @@ export function BottomBar(): JSX.Element {
 
   useEffect(() => {
     const onPrefill = (e: Event): void => {
+      if (skillActive) return;
       const detail = (e as CustomEvent<{ text?: string; submit?: boolean; queueMode?: QueueMode }>)
         .detail;
       if (typeof detail?.text !== 'string') return;
@@ -806,14 +828,11 @@ export function BottomBar(): JSX.Element {
     };
     window.addEventListener('kodax-space.compose-prefill', onPrefill);
     return () => window.removeEventListener('kodax-space.compose-prefill', onPrefill);
-  }, [setPrompt]);
+  }, [setPrompt, skillActive]);
 
   // A queued input taken back returns here; it waits in the store while another session is open.
-  const pendingRestore = useAppStore((s) =>
-    currentSessionId ? s.composerRestoreBySession[currentSessionId] : undefined,
-  );
   useEffect(() => {
-    if (!currentSessionId || pendingRestore === undefined) return;
+    if (skillActive || !currentSessionId || pendingRestore === undefined) return;
     const restored = useAppStore.getState().consumeComposerRestore(currentSessionId);
     if (restored === undefined) return;
     const next = mergeRestoredDraft(promptRef.current, restored);
@@ -826,7 +845,7 @@ export function BottomBar(): JSX.Element {
       ta.setSelectionRange(next.length, next.length);
       setCaret(next.length);
     });
-  }, [currentSessionId, pendingRestore, promptRef, setPrompt]);
+  }, [currentSessionId, pendingRestore, promptRef, setPrompt, skillActive]);
 
   const spaceExtensions = useOptionalSpaceExtensions();
   const hasPartnerCapabilities = useHasPartnerCapabilityGroups();
@@ -834,6 +853,7 @@ export function BottomBar(): JSX.Element {
   /** Non-destructive draft template insertion: blocks active slash drafts and preserves selection. */
   const insertDraftTemplate = useCallback(
     (text: string): void => {
+      if (skillActive) return;
       const ta = textareaRef.current;
       const currentValue = ta ? ta.value : draftRef.current;
       const start = ta?.selectionStart ?? currentValue.length;
@@ -852,7 +872,7 @@ export function BottomBar(): JSX.Element {
         live.setSelectionRange(clamped, clamped);
       });
     },
-    [setPrompt, t],
+    [setPrompt, t, skillActive],
   );
 
   useEffect(() => {
@@ -1135,6 +1155,8 @@ export function BottomBar(): JSX.Element {
   }
 
   function startAttachmentOperation(operation: () => Promise<void>): void {
+    if (skillActive) return;
+    skill.invalidate();
     const release = attachmentGateRef.current!.begin();
     let pending: Promise<void>;
     try {
@@ -2176,7 +2198,8 @@ export function BottomBar(): JSX.Element {
     promptOverride?: string,
   ): Promise<void> {
     if (!window.kodaxSpace) return;
-    if (busy || workModeBusyRef.current || attachmentGateRef.current!.isPending()) return;
+    if (skillActive || busy || workModeBusyRef.current || attachmentGateRef.current!.isPending()) return;
+    skill.invalidate();
     if (partnerExpertBusy) {
       setErr(t('extensions.expertSaving'));
       return;
@@ -2808,7 +2831,27 @@ export function BottomBar(): JSX.Element {
         </div>
       ) : null}
 
-      <div className="relative">
+      {skill.draft && (
+        <SkillDraftEditor
+          draft={skill.draft}
+          onClose={(keep) => {
+            skill.close();
+            if (keep !== undefined) setPrompt((current) => mergeRestoredDraft(current, keep));
+            focusComposerSoon();
+          }}
+        />
+      )}
+      <div
+        className="relative"
+        hidden={skillActive}
+        onCompositionStartCapture={() => {
+          composing.current = true;
+          skill.invalidate();
+        }}
+        onCompositionEndCapture={() => {
+          composing.current = false;
+        }}
+      >
         {mascotMode === 'legacy' && (
           <KodaXDogMascot
             className="pointer-events-none absolute -top-[27px] right-3 z-10 h-7 w-[35px] opacity-90 drop-shadow-[0_4px_6px_rgb(0_0_0_/_0.10)]"
@@ -2977,6 +3020,7 @@ export function BottomBar(): JSX.Element {
               }}
               value={prompt}
               onChange={(value) => {
+                skill.invalidate();
                 setPrompt(value);
                 maybePrewarmRepoIntel(value, currentProjectPath);
               }}

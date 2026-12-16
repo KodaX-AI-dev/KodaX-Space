@@ -33,7 +33,6 @@ import type {
   Surface,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
-import { pushToast } from '../../store/toastStore.js';
 import { useSkillStatus } from './SkillStatusProvider.js';
 import {
   computeVisibleQuickActionCount,
@@ -327,7 +326,7 @@ export function ExtensionQuickActionsBar({
     setMenuOpen(false);
     if (disabled) return;
     if (command.action.type === 'composer.prepareSkill') {
-      pushToast(skills.detail(command), 'warning', 3500);
+      skills.prepare(command);
       return;
     }
     triggerQuickAction(command, onInsertTemplate);

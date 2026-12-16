@@ -197,6 +197,7 @@ export interface BuildExtensionPaletteCommandsOptions {
   readonly isStillActive: (installationId: string, installedAt: number) => boolean;
   readonly onInsertTemplate: (text: string) => void;
   readonly skillDetail: (command: ProjectedQuickAction) => string;
+  readonly onPrepareSkill: (command: ProjectedQuickAction) => void;
   readonly onUnavailable: (reason?: string) => void;
   readonly close: () => void;
 }
@@ -230,7 +231,7 @@ export function buildExtensionPaletteCommands(
           options.close();
           if (!options.isStillActive(entry.installationId, entry.installedAt))
             return options.onUnavailable();
-          if (skill) return options.onUnavailable(detail);
+          if (skill) return options.onPrepareSkill(cmd);
           if (!triggerQuickAction(cmd, options.onInsertTemplate)) options.onUnavailable();
         },
       });

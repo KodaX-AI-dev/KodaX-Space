@@ -28,6 +28,8 @@ import {
   spaceExtensionsViewChannel,
   spaceExtensionsUiCatalogChannel,
   spaceExtensionsSkillStatusChannel,
+  spaceExtensionsPrepareSkillChannel,
+  spaceExtensionsDiscardSkillChannel,
   spaceExtensionsChangedChannel,
 } from './space-extension.js';
 import {
@@ -341,6 +343,8 @@ const extensionInvokeChannels = {
   [spaceExtensionsViewChannel.name]: spaceExtensionsViewChannel,
   [spaceExtensionsUiCatalogChannel.name]: spaceExtensionsUiCatalogChannel,
   [spaceExtensionsSkillStatusChannel.name]: spaceExtensionsSkillStatusChannel,
+  [spaceExtensionsPrepareSkillChannel.name]: spaceExtensionsPrepareSkillChannel,
+  [spaceExtensionsDiscardSkillChannel.name]: spaceExtensionsDiscardSkillChannel,
   [spaceExtensionsCatalogChannel.name]: spaceExtensionsCatalogChannel,
   [spaceExtensionsResolveExpertChannel.name]: spaceExtensionsResolveExpertChannel,
   [spaceExtensionsExpertSaveChannel.name]: spaceExtensionsExpertSaveChannel,

@@ -212,6 +212,150 @@ test('F156: late project checks, private failures and recovery stay scoped acros
   }
 });
 
+test('F156: prepare and edit a verified Skill without executing from any entry', async () => {
+  test.setTimeout(90_000);
+  const space = await launchSkillSpace(`skill-draft-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { page } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [north, , partner] = await seedSkillSessions(space);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    const session = (id: string) =>
+      page.locator(`[data-testid="sidebar-session-row"][data-session-id="${id}"]`);
+    await session(north!).click();
+    const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.click();
+    const args = page.getByRole('textbox', { name: 'Skill parameters' });
+    await expect(args).toHaveValue('查询本月报销进度');
+    await expect(page.getByText(/Entry.*财务助手.*org.example.finance-actions/)).toBeVisible();
+    await expect(
+      page.getByText(/Verified Skill.*org.example.finance.*expense-query/),
+    ).toBeVisible();
+    const edited = '/review\n!echo expense-query';
+    await args.fill(edited);
+    await args.press('Enter');
+    await args.press('Control+Enter');
+    await expect(args).toHaveValue(edited);
+    await page.getByRole('button', { name: 'Cancel Skill' }).click();
+    await expect(args).toHaveValue(edited);
+    await page.getByRole('button', { name: 'Keep text only' }).click();
+    const composer = page.getByTestId('composer-input');
+    await expect(composer).toHaveText(/review.*!echo expense-query/s);
+    await composer.fill('');
+    await page.getByTestId('extension-quick-actions-more').click();
+    const menu = page.getByRole('menu');
+    await expect(menu).toContainText(/Verified Skill/);
+    await menu.getByRole('menuitem', { name: /用报销助手查询/ }).click();
+    await expect(args).toHaveValue('查询本月报销进度');
+    await page.getByRole('button', { name: 'Cancel Skill' }).click();
+    await expect(composer).toHaveText('');
+    await page.getByRole('button', { name: 'Partner', exact: true }).click();
+    await session(partner!).click();
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
+    const palette = page.getByRole('dialog');
+    await palette.getByRole('textbox').fill('org.example.finance-actions:expense');
+    await expect(palette).toContainText(/Verified Skill/);
+    await palette
+      .getByRole('textbox')
+      .dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    await expect(palette).toBeVisible();
+    await page.keyboard.press('Enter');
+    await expect(args).toHaveValue('查询本月报销进度');
+    await page.getByRole('button', { name: 'Keep text only' }).click();
+    await expect(composer).toHaveText('查询本月报销进度');
+    expect(provider.requests).toHaveLength(0);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
+test('F156: protect existing content, new edits and IME input from late Skill preparation', async () => {
+  test.setTimeout(90_000);
+  const space = await launchSkillSpace(`skill-edit-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { page, app, setScenario } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [north, south] = await seedSkillSessions(space);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${north}"]`).click();
+    const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    const composer = page.getByTestId('composer-input');
+    await composer.fill('important draft');
+    await composer.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+    await button.click();
+    await expect(page.getByText(/Finish or clear the current draft/).first()).toBeVisible();
+    await expect(composer).toHaveText('important draft');
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('important draft');
+    await composer.fill('/review ');
+    await composer.press('Escape');
+    await button.click();
+    await expect(composer).toHaveText('/review');
+    await composer.fill('');
+    const attachment = path.join(space.testDataDir, 'keep-me.txt');
+    await fs.writeFile(attachment, 'draft');
+    await page.getByTestId('file-attachment-input').setInputFiles(attachment);
+    const remove = page.getByRole('button', { name: 'Remove keep-me.txt' });
+    await expect(remove).toBeVisible();
+    await button.click();
+    await expect(remove).toBeVisible();
+    await remove.click();
+    await setScenario({ held: north });
+    const held = () => app.evaluate(() => globalThis.skillScenario.pending);
+    await button.click();
+    await expect.poll(held).toBeGreaterThan(0);
+    await composer.fill('typed during preparation');
+    await app.evaluate(() => globalThis.skillScenario.release?.());
+    await expect.poll(held).toBe(0);
+    await expect(composer).toBeVisible();
+    await expect(composer).toHaveText('typed during preparation');
+    await composer.fill('');
+    await button.click();
+    await expect.poll(held).toBeGreaterThan(0);
+    await composer.fill('typed then cleared');
+    await composer.fill('');
+    await app.evaluate(() => globalThis.skillScenario.release?.());
+    await expect.poll(held).toBe(0);
+    await expect(composer).toBeVisible();
+    await button.click();
+    await expect.poll(held).toBeGreaterThan(0);
+    await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${south}"]`).click();
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await app.evaluate(() => globalThis.skillScenario.release?.());
+    await expect.poll(held).toBe(0);
+    await expect(composer).toBeVisible();
+    await setScenario({ held: undefined });
+    await button.click();
+    const args = page.getByRole('textbox', { name: 'Skill parameters' });
+    await expect(args).toHaveValue('查询本月报销进度');
+    await args.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    await page.evaluate(() =>
+      window.dispatchEvent(
+        new CustomEvent('kodax-space.compose-prefill', {
+          detail: { text: 'implicit retry', submit: true },
+        }),
+      ),
+    );
+    await page.getByTestId('extension-quick-actions-more').click();
+    await page.getByRole('menuitem', { name: /填入报销清单模板/ }).click();
+    await expect(args).toHaveValue('查询本月报销进度');
+    await page.getByRole('button', { name: 'Cancel Skill' }).click();
+    await expect(composer).toHaveText('');
+    expect(provider.requests).toHaveLength(0);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
 test('F155: pure declarative quick-action extensions transform Space dynamically across Scenarios A-D and cleanly restore default UI', async () => {
   test.setTimeout(90_000);
   const archiveDir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-f155-e2e-archives-'));

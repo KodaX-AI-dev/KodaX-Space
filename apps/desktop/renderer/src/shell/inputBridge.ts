@@ -13,6 +13,21 @@
 //     is mounted; caller decides whether that's a soft error to toast.
 
 type InsertReceiver = (text: string) => void;
+type SkillReceiver = (installationId: string, commandId: string) => void;
+let skillReceiver: SkillReceiver | null = null;
+
+export function registerSkillReceiver(fn: SkillReceiver): () => void {
+  skillReceiver = fn;
+  return () => {
+    if (skillReceiver === fn) skillReceiver = null;
+  };
+}
+
+export function requestSkillDraft(installationId: string, commandId: string): boolean {
+  if (!skillReceiver) return false;
+  skillReceiver(installationId, commandId);
+  return true;
+}
 
 let receiver: InsertReceiver | null = null;
 let draftTemplateReceiver: InsertReceiver | null = null;

@@ -15,6 +15,8 @@ import {
   sessionLiveProjectionHasActivity,
 } from '../../store/runtimeProjectionState.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { requestSkillDraft } from '../../shell/inputBridge.js';
+import { pushToast } from '../../store/toastStore.js';
 import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
 
 type Scope = ChannelInput<'space.extensions.skillStatus'>;
@@ -24,6 +26,7 @@ type Command = { installationId: string; commandId: string };
 type Check = (scope: Scope) => Promise<Response>;
 
 const SkillStatus = createContext({
+  scope: null as Scope | null,
   status: (_command: Command): Status => ({ state: 'unsupported' }),
   refresh: (): void => undefined,
 });
@@ -122,11 +125,15 @@ export function SkillStatusProvider({
     if (found?.state === 'ready' && scope.busy) return { state: 'blocked' };
     return found ?? { state: 'unavailable' };
   };
-  return <SkillStatus.Provider value={{ status, refresh }}>{children}</SkillStatus.Provider>;
+  return (
+    <SkillStatus.Provider value={{ status, refresh, scope: scope?.input ?? null }}>
+      {children}
+    </SkillStatus.Provider>
+  );
 }
 
 export function useSkillStatus() {
-  const { status, refresh } = useContext(SkillStatus);
+  const { status, refresh, scope } = useContext(SkillStatus);
   const { t } = useI18n();
   const detail = (command: Command): string => {
     const value = status(command);
@@ -138,5 +145,10 @@ export function useSkillStatus() {
     if (value.state === 'unsupported') return t('extensions.skillUnsupported');
     return t(`extensions.skill.${value.state}`);
   };
-  return { status, detail, refresh };
+  const prepare = (command: Command) => {
+    if (status(command).state !== 'ready') return pushToast(detail(command), 'warning', 3500);
+    if (!requestSkillDraft(command.installationId, command.commandId))
+      pushToast(t('commandPalette.insertNotReady'), 'warning');
+  };
+  return { status, detail, refresh, prepare, scope };
 }

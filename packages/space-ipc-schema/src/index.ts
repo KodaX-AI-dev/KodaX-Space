@@ -904,6 +904,8 @@ export {
   spaceExtensionsViewChannel,
   spaceExtensionsUiCatalogChannel,
   spaceExtensionsSkillStatusChannel,
+  spaceExtensionsPrepareSkillChannel,
+  spaceExtensionsDiscardSkillChannel,
   spaceExtensionsChangedChannel,
   type SpaceExtensionHostCapabilityT,
   type SpaceExtensionCommandIconT,

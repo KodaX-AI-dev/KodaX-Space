@@ -76,7 +76,7 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const surface = useSurfaceStore((state) => state.currentSurface);
   const spaceExtensions = useOptionalSpaceExtensions();
-  const { detail: skillDetail, refresh: refreshSkills } = useSkillStatus();
+  const { detail: skillDetail, refresh: refreshSkills, prepare: onPrepareSkill } = useSkillStatus();
   useEffect(() => {
     if (open) refreshSkills();
   }, [open, refreshSkills]);
@@ -163,11 +163,12 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
       },
       onInsertTemplate: (text) => emitInsertTemplate(text, t('commandPalette.insertNotReady')),
       skillDetail,
+      onPrepareSkill,
       onUnavailable: (reason) =>
         pushToast(reason ?? t('extensions.quickActionUnavailable'), 'warning', 3500),
       close: onClose,
     });
-  }, [open, extensionUiCatalog, surface, onClose, t, skillDetail]);
+  }, [open, extensionUiCatalog, surface, onClose, t, skillDetail, onPrepareSkill]);
 
   const items = useMemo(
     () => (extensionItems.length === 0 ? baseItems : [...baseItems, ...extensionItems]),
@@ -221,6 +222,7 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
   if (!open) return null;
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();

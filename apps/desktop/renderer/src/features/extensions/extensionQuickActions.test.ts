@@ -161,6 +161,7 @@ test('only declared text templates appear in the bar, menus and palette of a mix
     isStillActive: () => true,
     onInsertTemplate: (text) => inserted.push(text),
     skillDetail: () => 'Unsupported',
+    onPrepareSkill: () => assert.fail('unexpected preparation'),
     onUnavailable: () => assert.fail('weekly is available'),
     close: () => undefined,
   });
@@ -269,6 +270,7 @@ test('a template that changes action type before the palette pick cannot insert 
     isStillActive: () => true,
     onInsertTemplate: () => assert.fail('unexpected insertion'),
     skillDetail: () => 'Unsupported',
+    onPrepareSkill: () => assert.fail('unexpected preparation'),
     onUnavailable: () => {
       unavailable = true;
     },
@@ -292,6 +294,7 @@ test('buildExtensionPaletteCommands re-checks live active state on pick and bloc
       active && installationId === officeEntry.installationId && installedAt === officeEntry.installedAt,
     onInsertTemplate: (text) => inserted.push(text),
     skillDetail: () => 'Unsupported',
+    onPrepareSkill: () => assert.fail('unexpected preparation'),
     onUnavailable: () => {
       unavailableCount += 1;
     },
