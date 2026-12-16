@@ -91,3 +91,7 @@ const host: SkillHost = {
 export function getSkillHost(): SkillHost {
   return host;
 }
+
+export function canReadSkillReceipt() {
+  return true;
+}

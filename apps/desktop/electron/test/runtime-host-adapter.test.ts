@@ -7386,6 +7386,7 @@ test('recover an exact Skill only from a matching submitted input, never by re-s
   const adapter = createV2Adapter(createFakeRuntime(), host.factory);
   t.after(() => adapter.close());
   const recover = () => adapter.recoverSkillRun('north', 'expense');
+  await adapter.initialize();
   const valid = { id: 'expense', state: 'submitted', runId: 'run' };
   for (input of [
     undefined,
@@ -8421,6 +8422,33 @@ test('a draining Host rejects new runs, queued inputs and workflows but still co
   } finally {
     await adapter.close();
   }
+});
+
+test('draining during Workflow lookup blocks resume but permits reads, pause and stop', async (t) => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_1');
+  const controls: string[] = [];
+  answerHost(fake.runtime, {
+    'session.list': () => ({ items: [{ id: 's_1' }] }),
+    'workflow.list': () => {
+      connectV2Clients('rt_test', true);
+      return { items: [{ id: 'wf_1' }] };
+    },
+    'workflow.get': () => ({ workflow: runningWorkflow('wf_1') }),
+    'workflow.resume': () => controls.push('resume'),
+    'workflow.pause': () => controls.push('pause'),
+    'workflow.stop': () => controls.push('stop'),
+  });
+  const adapter = runWaitAdapter(fake);
+  t.after(() => adapter.close());
+  await assert.rejects(adapter.controlWorkflow('resume', 'wf_1'), {
+    name: 'SendNotAdmittedError',
+    message: /draining/i,
+  });
+  assert.equal((await adapter.getWorkflow('wf_1'))?.runId, 'wf_1');
+  assert.equal(await adapter.controlWorkflow('pause', 'wf_1'), true);
+  assert.equal(await adapter.controlWorkflow('stop', 'wf_1'), true);
+  assert.deepEqual(controls, ['pause', 'stop']);
 });
 
 for (const change of ['draining', 'replaced'] as const) {
@@ -11240,10 +11268,11 @@ test('v2 workflow reads, controls, result, runDir, and view.workflows events use
   }
 });
 
-test('Runtime external Agent mutations validate session Actor/Turn ownership before control', async () => {
+test('external Agent controls verify ownership and allow only cancellation while draining', async (t) => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
   const operations: string[] = [];
+  let drainOnLookup = false;
   const detail = {
     actor: {
       path: '/external/reviewer',
@@ -11267,6 +11296,7 @@ test('Runtime external Agent mutations validate session Actor/Turn ownership bef
   Object.assign(fake.runtime.agents as unknown as Record<string, unknown>, {
     detail: async () => {
       operations.push('detail');
+      if (drainOnLookup) connectV2Clients('rt_test', true);
       return detail;
     },
     output: async () => {
@@ -11289,9 +11319,18 @@ test('Runtime external Agent mutations validate session Actor/Turn ownership bef
     actorPath: '/external/reviewer',
     turnId: 'turn_1',
   });
+  t.after(() => adapter.close());
 
   await adapter.sendRuntimeActorTaskInput('s_1', taskId, 'Continue');
   assert.deepEqual(operations, ['detail', 'send', 'detail', 'output']);
+  operations.length = 0;
+
+  drainOnLookup = true;
+  await assert.rejects(adapter.sendRuntimeActorTaskInput('s_1', taskId, 'More'), {
+    name: 'SendNotAdmittedError',
+    message: /draining/i,
+  });
+  assert.deepEqual(operations, ['detail']);
   operations.length = 0;
 
   await adapter.cancelRuntimeActorTask('s_1', taskId, 'User requested');
@@ -11307,7 +11346,6 @@ test('Runtime external Agent mutations validate session Actor/Turn ownership bef
     /does not belong to the selected session/,
   );
   assert.deepEqual(operations, ['detail']);
-  await adapter.close();
 });
 
 test('startup timing retains the original aggregate for redacted export after every failed attempt', async () => {

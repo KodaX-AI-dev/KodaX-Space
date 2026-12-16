@@ -108,7 +108,7 @@ export function registerSpaceExtensionChannels(
 
   register('space.extensions.recoverSkill', async (input, event) => {
     assertSpaceExtensionSender(event);
-    return recoverSkill(deps.skillHost ?? getSkillHost(), input);
+    return recoverSkill(input);
   });
 
   register('space.extensions.discardSkill', async (input, event) => {

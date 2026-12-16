@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { createRequire, Module } from 'node:module';
 import { test } from 'node:test';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
@@ -12,12 +13,27 @@ import {
   spaceExtensionsDiscardSkillChannel,
   spaceExtensionsSendSkillChannel,
   invokeChannels,
+  type IpcResult,
 } from '@kodax-space/space-ipc-schema';
-import { kodaxHost } from '../kodax/host.js';
-import { setSessionStoreImpl } from '../kodax/session-store.js';
-import { SpaceExtensionStore } from '../space-extensions/store.js';
-import { registerSpaceExtensionChannels } from './space-extensions.js';
-import { setRendererTarget } from './push.js';
+
+const require = createRequire(import.meta.url);
+const electronModule = new Module(require.resolve('electron'));
+require.cache[electronModule.id] = electronModule;
+electronModule.loaded = true;
+type Invoke = (event: IpcMainInvokeEvent, input: unknown) => Promise<IpcResult<unknown>>;
+const ipc = new Map<string, Invoke>();
+const app = { isPackaged: false };
+electronModule.exports = {
+  app,
+  ipcMain: { handle: (name: string, handler: Invoke) => ipc.set(name, handler) },
+};
+const { kodaxHost } = await import('../kodax/host.js');
+const { runtimeHostAdapter } = await import('../kodax/runtime-host-adapter.js');
+const { reserveSkillOperation } = await import('../kodax/skill-receipts.js');
+const { setSessionStoreImpl } = await import('../kodax/session-store.js');
+const { SpaceExtensionStore } = await import('../space-extensions/store.js');
+const { registerSpaceExtensionChannels } = await import('./space-extensions.js');
+const { setRendererTarget } = await import('./push.js');
 
 const target = { kind: 'skill', provider: 'org.finance', key: 'Expense-query' };
 const exact = { ...target, origin: 'extension' };
@@ -30,6 +46,29 @@ const resolved = {
   path: 'private',
 };
 const ready = { state: 'ready', scope: 'session', resolved, evidence: 'secret', expiresAt };
+
+function receiptClient(sessionId: string, id: string) {
+  const calls: unknown[] = [];
+  const handshake = {
+    protocol: 'kodax/2',
+    revision: 9,
+    methods: ['skill.resolve', 'input.submit', 'input.get'],
+  };
+  const state = { state: 'connected', draining: false, handshake };
+  const client = {
+    handshake,
+    onConnectionChange(listener: (next: typeof state) => void) {
+      listener(state);
+      return () => {};
+    },
+    async call(method: string, params: unknown) {
+      calls.push({ method, params });
+      if (method === 'skill.resolve') return ready;
+      return { input: { id, sessionId, state: 'submitted', runId: 'run_1' } };
+    },
+  };
+  return { client, state, calls };
+}
 
 test('only the scoped session can inspect active, applicable commands and see verified sources', async (t) => {
   const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'space-status-'));
@@ -146,6 +185,81 @@ test('only the scoped session can inspect active, applicable commands and see ve
     })),
   );
   assert.deepEqual(requests, [{ sessionId, target: exact }]);
+  // Exercise the production gate and IPC envelopes without injecting a SkillHost.
+  registerSpaceExtensionChannels(undefined, { store });
+  await t.test('draining IPC blocks preparation and sending an existing draft', async (t) => {
+    const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+    const operationId = crypto.randomUUID();
+    const { client, state, calls } = receiptClient(sessionId, operationId);
+    t.mock.method(runtimeHostAdapter, 'readyClient', () => client);
+    const prepare = ipc.get('space.extensions.prepareSkill')!;
+    const input = {
+      ...scope,
+      installationId: installed.extension.installationId,
+      commandId: 'one',
+    };
+    const prepared = await prepare(event, input);
+    assert.ok(prepared.ok);
+    const draft = spaceExtensionsPrepareSkillChannel.output.parse(prepared.data);
+    assert.equal(draft.state, 'ready');
+    calls.length = 0;
+    state.draining = true;
+    assert.deepEqual(await prepare(event, input), { ok: true, data: { state: 'unsupported' } });
+    const send = ipc.get('space.extensions.sendSkill')!;
+    const request = {
+      ...scope,
+      operationId,
+      draftId: draft.draftId,
+      text: 'query',
+    };
+    assert.deepEqual(await send(event, request), {
+      ok: true,
+      data: { state: 'rejected', reason: 'unsupported' },
+    });
+    assert.deepEqual(calls, []);
+  });
+  await t.test(
+    'draining IPC confirms only a locally pending Skill on the verified connection',
+    async (t) => {
+      const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+      const query = { ...scope, surface: 'code' as const, operationId: crypto.randomUUID() };
+      const unknown = { state: 'unknown' };
+      assert.deepEqual(await reserveSkillOperation(query, 'pending'), unknown);
+      const recover = ipc.get('space.extensions.recoverSkill')!;
+      const { client, state, calls } = receiptClient(sessionId, query.operationId);
+      state.draining = true;
+      t.mock.method(runtimeHostAdapter, 'readyClient', () => client);
+      const check = () => recover(event, query);
+      const unresolved = { ok: true, data: unknown };
+      app.isPackaged = true;
+      assert.deepEqual(await check(), unresolved);
+      app.isPackaged = false;
+      client.handshake.revision = 8;
+      assert.deepEqual(await check(), unresolved);
+      client.handshake.revision = 9;
+      client.handshake.methods.pop();
+      assert.deepEqual(await check(), unresolved);
+      client.handshake.methods.push('input.get');
+      state.handshake = { ...client.handshake };
+      assert.deepEqual(await check(), unresolved);
+      state.handshake = client.handshake;
+      state.state = 'reconnecting';
+      assert.deepEqual(await check(), unresolved);
+      state.state = 'connected';
+      assert.deepEqual(
+        await recover(event, { ...query, operationId: crypto.randomUUID() }),
+        unresolved,
+      );
+      assert.equal((await recover(event, { ...query, surface: 'partner' })).ok, false);
+      assert.deepEqual(calls, []);
+      const accepted = { ok: true, data: { state: 'accepted', runId: 'run_1' } };
+      assert.deepEqual(await check(), accepted);
+      assert.deepEqual(await check(), accepted);
+      assert.deepEqual(calls, [
+        { method: 'input.get', params: { sessionId, inputId: query.operationId } },
+      ]);
+    },
+  );
   await t.test(
     'recovery checks the original scope and never probes arbitrary Host inputs',
     async () => {

@@ -35,7 +35,11 @@ export interface SkillHost {
   ): Promise<unknown>;
 }
 
-function supportsExactSkills(client: KodaXHostClient<'local'>) {
+// Development builds only, pending publication of the verified SDK.
+function readySkillClient(purpose: 'admission' | 'receipt') {
+  if (electron.app?.isPackaged !== false) return;
+  const client = runtimeHostAdapter.readyClient();
+  if (!client) return;
   const { handshake } = client;
   const methods = new Set(handshake.methods);
   if (
@@ -46,20 +50,25 @@ function supportsExactSkills(client: KodaXHostClient<'local'>) {
     !methods.has('input.submit') ||
     !methods.has('input.get')
   )
-    return false;
+    return;
   let ready = false;
   const stop = client.onConnectionChange((next) => {
-    ready = next.state === 'connected' && !next.draining;
+    ready =
+      next.state === 'connected' &&
+      next.handshake === handshake &&
+      (purpose === 'receipt' || !next.draining);
   });
   stop();
-  return ready;
+  return ready ? client : undefined;
 }
 
-// Development builds only, pending publication of the verified SDK.
+export function canReadSkillReceipt() {
+  return !!readySkillClient('receipt');
+}
+
 export function getSkillHost(): SkillHost | undefined {
-  if (electron.app?.isPackaged !== false) return;
-  const client = runtimeHostAdapter.readyClient();
-  if (!client || !supportsExactSkills(client)) return;
+  const client = readySkillClient('admission');
+  if (!client) return;
   const { handshake } = client;
 
   // onConnectionChange reports synchronously, including the initial state.

@@ -11,7 +11,7 @@ import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { ensureProviderKeyInjected } from '../providers/credentials.js';
 import type { WebContents } from 'electron';
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
-import type { SkillHost } from '../kodax/skill-host.js';
+import { canReadSkillReceipt, type SkillHost } from '../kodax/skill-host.js';
 import { kodaxHost } from '../kodax/host.js';
 import { loadPersistedSessionFresh } from '../kodax/session-store.js';
 import { getSessionRuntimeStore } from '../kodax/session-runtime-store.js';
@@ -216,12 +216,11 @@ async function readScopedOperation(input: ChannelInput<'space.extensions.recover
 }
 
 export async function recoverSkill(
-  host: SkillHost | undefined,
   input: ChannelInput<'space.extensions.recoverSkill'>,
 ): Promise<Receipt> {
   const saved = await readScopedOperation(input);
   if (!saved) return { state: 'unknown' };
-  if (!host || saved.receipt.state !== 'unknown') return saved.receipt;
+  if (saved.receipt.state !== 'unknown' || !canReadSkillReceipt()) return saved.receipt;
   const runId = await runtimeHostAdapter
     .recoverSkillRun(input.sessionId, input.operationId)
     .catch(() => undefined); // A missing or inaccessible receipt never proves rejection.

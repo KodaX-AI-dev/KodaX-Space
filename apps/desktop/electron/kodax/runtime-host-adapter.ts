@@ -5044,9 +5044,11 @@ export class RuntimeHostAdapter {
   }
 
   async recoverSkillRun(sessionId: string, inputId: string) {
-    const client = await this.requireClient();
+    const client = this.readyClient();
+    if (!client || this.rollbackInProgress) return undefined;
+    const { handshake } = client;
     const input = await this.hostInputFact(client, sessionId, inputId);
-    if (client !== this.client) return undefined;
+    if (client !== this.readyClient() || handshake !== client.handshake) return undefined;
     return confirmedSkillRun({ input }, sessionId, inputId);
   }
 
@@ -5817,8 +5819,10 @@ export class RuntimeHostAdapter {
           : action === 'resume'
             ? ('workflow.resume' as const)
             : ('workflow.stop' as const);
+      const requestId = await createHostRequestId();
+      if (action === 'resume') this.assertCanStartWork(client);
       await client.call(method, {
-        requestId: await createHostRequestId(),
+        requestId,
         sessionId: ownerSessionId,
         workflowId: runId,
       });
@@ -6520,8 +6524,10 @@ export class RuntimeHostAdapter {
     content: string,
   ): Promise<ExternalAgentTaskT> {
     const { client, identity } = await this.runtimeActorTaskContext(sessionId, taskId);
+    const requestId = await createHostRequestId();
+    this.assertCanStartWork(client);
     await client.call('actor.send', {
-      requestId: await createHostRequestId(),
+      requestId,
       sessionId,
       actorPath: identity.actorPath,
       text: content,
