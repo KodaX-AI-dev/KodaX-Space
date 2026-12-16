@@ -31,7 +31,7 @@ interface WireRequest {
   tools?: { function?: { name?: string } }[];
 }
 export interface ContractOptions {
-  /** Answers the SDK's compaction summary request (no tools, a `<conversation>` transcript prompt). */
+  /** Answers both standalone and cache-preserving SDK summary requests. */
   readonly summary?: ReplyAction;
 }
 interface FixtureState extends ContractOptions {
@@ -40,11 +40,26 @@ interface FixtureState extends ContractOptions {
   steps: Map<string, number>;
 }
 
+function contractPrompt(messages: WireRequest['messages'], state: FixtureState): string {
+  const last = messages.findLastIndex((message) => message.role === 'user');
+  const prompt = String(messages[last]?.content ?? '');
+  // The SDK appends one-off reflection instructions as user messages after a tool.
+  // Only resume an unfinished plan. A fixture explicitly keyed by this input always wins.
+  if (messages[last - 1]?.role !== 'tool' || Object.hasOwn(state.plans, prompt)) return prompt;
+  const reflection =
+    /^\[Evidence Fact: [^\n]+\]\nVerify primary sources before concluding:/.test(prompt) ||
+    /^\[Change Fact: [^\n]+\]\nInspect the full change before finishing:/.test(prompt);
+  if (!reflection) return prompt;
+  const prior = messages.slice(0, last).findLast((message) => message.role === 'user');
+  const original = String(prior?.content ?? '');
+  const step = state.steps.get(original);
+  const plan = state.plans[original] ?? state.plans[childObjective(original)];
+  return step !== undefined && plan?.[step] ? original : prompt;
+}
+
 function nextAction(wire: WireRequest, state: FixtureState) {
   const tools = (wire.tools ?? []).map((tool) => tool.function?.name ?? '');
-  const prompt = String(
-    wire.messages.findLast((message) => message.role === 'user')?.content ?? '',
-  );
+  const prompt = contractPrompt(wire.messages, state);
   const index = state.steps.get(prompt) ?? 0;
   let action: PlanStep | undefined;
   if (tools.includes('emit_sidecar_verdict'))
@@ -67,7 +82,11 @@ function nextAction(wire: WireRequest, state: FixtureState) {
       .map((message) => String(message.content));
     state.requests.push({ prompt, model: wire.model, tools, results });
     state.steps.set(prompt, index + 1);
-    const summary = tools.length === 0 && prompt.startsWith('<conversation>');
+    const summary =
+      (tools.length === 0 && prompt.startsWith('<conversation>')) ||
+      prompt.startsWith(
+        'CRITICAL COMPACTION MODE: Respond with TEXT ONLY. Do NOT call any tools.\n\nSummarize ',
+      );
     action =
       (state.plans[prompt] ?? state.plans[childObjective(prompt)])?.[index] ??
       (summary ? state.summary : undefined);

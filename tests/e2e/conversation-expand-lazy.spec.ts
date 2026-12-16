@@ -4,6 +4,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
 import { useContractProvider } from './sdk-contract-fixture.js';
+import { useDirectTools, waitForToolReply } from './contract-tool-steps.js';
 
 interface SessionListEnvelope {
   ok: boolean;
@@ -103,8 +104,14 @@ test('conversation expansion lazy-mounts hidden tool details and defers Monaco d
     const { page } = space;
     await page.setViewportSize({ width: 1600, height: 900 });
     await space.seedProject(projectDir);
+    await useDirectTools(page);
 
     await createSession(space, PROMPT);
+    await waitForToolReply(
+      page,
+      page.getByText('Expand lazy audit done.', { exact: true }),
+      [0, 2, 4].map((index) => `echo inspect ${index}`),
+    );
     // Target the cluster by its tool-name summary (tool names are not localized), then wait
     // until no chip is live so the click lands on the settled grouping.
     const lazyCluster = page

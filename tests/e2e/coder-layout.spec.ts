@@ -9,6 +9,7 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { launchSpace } from './fixtures.js';
 import { useContractProvider } from './sdk-contract-fixture.js';
+import { waitForToolReply } from './contract-tool-steps.js';
 
 interface Rect {
   x: number;
@@ -53,6 +54,9 @@ async function sendPrompt(page: Page, prompt: string): Promise<void> {
     timeout: 10_000,
   });
   await expect(stream.getByText(/Ran 1 command/).first()).toBeVisible({ timeout: 20_000 });
+  await waitForToolReply(page, stream.getByText('Layout audit reply.', { exact: true }), [
+    'echo coder-layout',
+  ]);
 }
 
 async function snapshot(page: Page): Promise<{
@@ -236,6 +240,9 @@ test('Coder preserves a usable workspace as persisted sidebars meet narrower scr
     await expectUsableCoderLayout(page);
 
     await sendPrompt(page, LAYOUT_PROMPT);
+    expect(provider.requests.at(-1)?.results).toEqual([
+      expect.stringMatching(/^Command: echo coder-layout\r?\nExit: 0\r?\ncoder-layout/),
+    ]);
     await saveScreenshot(page, '03-coder-medium-after-send');
     await expectUsableCoderLayout(page, { requireStream: true });
     await expect(page.getByTestId('session-token-total')).toHaveText('240');

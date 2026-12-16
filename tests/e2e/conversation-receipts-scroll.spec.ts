@@ -5,6 +5,7 @@ import os from 'node:os';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
 import { useContractProvider } from './sdk-contract-fixture.js';
 import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
+import { useDirectTools, waitForToolReply } from './contract-tool-steps.js';
 
 interface RectSnapshot {
   x: number;
@@ -48,13 +49,18 @@ async function createProject(testId: string): Promise<string> {
 }
 
 /** Send one prompt through the real Host and wait until its Run settles on `reply`. */
-async function runTurn(space: SpaceInstance, prompt: string, reply: string): Promise<void> {
+async function runTurn(
+  space: SpaceInstance,
+  prompt: string,
+  reply: string,
+  commands: readonly string[],
+): Promise<void> {
   const textarea = space.page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
   await textarea.fill(prompt);
   await textarea.press('Enter');
   const stream = space.page.getByTestId('conversation-stream');
-  await expect(stream.getByText(reply).first()).toBeVisible({ timeout: 30_000 });
+  await waitForToolReply(space.page, stream.getByText(reply).first(), commands);
   await waitSdkIdle(space, await currentSdkSession(space));
 }
 
@@ -67,6 +73,7 @@ function fillerParagraphs(label: string, count: number): string {
 
 const RECEIPT_PROMPT = 'seed conversation receipt layout audit';
 const RECEIPT_REPLY = 'Receipt layout filler after 1.';
+const RECEIPT_COMMANDS = [1, 2, 3].map((index) => `echo inspect receipt layout ${index}`);
 
 /** Three commands, then a thinking reply; the Normal view folds that thinking into the group. */
 function receiptPlan() {
@@ -74,10 +81,7 @@ function receiptPlan() {
     'Preserve the compact receipt row while keeping thinking token count readable. '.repeat(8);
   return {
     [RECEIPT_PROMPT]: [
-      ...[1, 2, 3].map((index) => ({
-        name: 'bash',
-        input: { command: `echo inspect receipt layout ${index}` },
-      })),
+      ...RECEIPT_COMMANDS.map((command) => ({ name: 'bash', input: { command } })),
       { thinking, text: fillerParagraphs('Receipt layout filler after', 40) },
     ],
   };
@@ -203,7 +207,7 @@ test('conversation receipt strip stays top-anchored on expand and preserves scro
     await page.setViewportSize({ width: 1600, height: 900 });
     await space.seedProject(projectDir);
 
-    await runTurn(space, RECEIPT_PROMPT, RECEIPT_REPLY);
+    await runTurn(space, RECEIPT_PROMPT, RECEIPT_REPLY, RECEIPT_COMMANDS);
 
     if ((await page.getByTestId('right-sidebar').count()) === 0) {
       await page.getByLabel('Show right sidebar').click();
@@ -302,6 +306,7 @@ test('conversation receipt strip stays top-anchored on expand and preserves scro
 });
 
 const SCROLLBACK_TURNS = 6;
+const SCROLLBACK_COMMANDS = ['echo fixture complete 1', 'echo fixture complete 2'];
 const HELD_PROMPT = 'keep this Run active while scrolling back';
 
 function scrollbackReply(turn: number): string {
@@ -322,7 +327,7 @@ function scrollbackPlan() {
     Array.from({ length: SCROLLBACK_TURNS }, (_, turn) => [
       `Question ${turn * 5}`,
       [
-        ...[1, 2].map(() => ({ name: 'bash', input: { command: 'echo fixture complete' } })),
+        ...SCROLLBACK_COMMANDS.map((command) => ({ name: 'bash', input: { command } })),
         { text: scrollbackReply(turn) },
       ],
     ]).concat([[HELD_PROMPT, [{ text: 'Held reply.', delayMs: 120_000 }]]]),
@@ -332,7 +337,12 @@ function scrollbackPlan() {
 /** Turns arrive one at a time, which exercises remembered row sizes; bulk restore conceals this. */
 async function streamScrollbackTurns(space: SpaceInstance): Promise<void> {
   for (let turn = 0; turn < SCROLLBACK_TURNS; turn++)
-    await runTurn(space, `Question ${turn * 5}`, `Scrollback block ${turn * 5}`);
+    await runTurn(
+      space,
+      `Question ${turn * 5}`,
+      `Scrollback block ${turn * 5}`,
+      SCROLLBACK_COMMANDS,
+    );
 }
 
 async function expectStableReadingWhileScrollingBack(page: Page): Promise<void> {
@@ -420,6 +430,7 @@ for (const scenario of [
 }
 
 const WIDTH_PROMPT = 'seed receipt width audit';
+const WIDTH_COMMAND = 'echo receipt-width-check';
 
 /** Seven calls (an eighth would add a plan reminder to the prompt) across five tool families. */
 function wideClusterPlan() {
@@ -434,7 +445,7 @@ function wideClusterPlan() {
         new_string: 'receiptWidth = 2',
       },
     ],
-    ['bash', { command: 'echo receipt-width-check' }],
+    ['bash', { command: WIDTH_COMMAND }],
     ['skill', { skill: 'receipt-width-skill' }],
     ['todo_list', {}],
     ['kodax_manual', {}],
@@ -462,7 +473,8 @@ test('a settled tool group shows every tally instead of clipping them', async ()
     const { page } = space;
     await page.setViewportSize({ width: 1600, height: 900 });
     await space.seedProject(projectDir);
-    await runTurn(space, WIDTH_PROMPT, 'Wide tool group settled.');
+    await useDirectTools(page);
+    await runTurn(space, WIDTH_PROMPT, 'Wide tool group settled.', [WIDTH_COMMAND]);
     const receipt = page.getByTestId('process-receipt-tool_cluster').last();
     await expect(receipt.getByTestId('tool-cluster-tallies')).toBeVisible({ timeout: 10_000 });
     await expect(receipt.locator('[data-family]')).toHaveCount(5);
