@@ -80,7 +80,11 @@ export type WikiMaintenanceLeaseIssuer = (
   client: WikiMaintenanceHostClient,
   sessionId: string,
   provider?: string,
-) => Promise<{ readonly credential?: string; readonly hostTools?: string }>;
+) => Promise<{
+  readonly credential?: string;
+  readonly hostTools?: string;
+  readonly assertCanSubmit?: () => void;
+}>;
 
 export class WikiProviderDisallowedError extends Error {
   readonly code = 'WIKI_PROVIDER_DISALLOWED';
@@ -762,12 +766,18 @@ export async function runMaintenanceTask(
     const effectiveProvider = input.provider ?? currentSettings.settings.provider;
     await assertWikiProviderAllowed(input.wiki, effectiveProvider);
 
-    const leases = await input.issueLeases(input.client, session.id, effectiveProvider);
+    const { assertCanSubmit, ...leases } = await input.issueLeases(
+      input.client,
+      session.id,
+      effectiveProvider,
+    );
     const captureSnapshot =
       input.captureSnapshot !== undefined ? input.captureSnapshot : !isReadOnly;
     const snapshotHandle =
       input.existingSnapshotHandle ?? (captureSnapshot ? await beginWikiSnapshot(resolvedRoot) : null);
 
+    // Snapshot I/O can outlive the Host that issued the leases.
+    assertCanSubmit?.();
     const { input: accepted } = await input.client.call('input.submit', {
       requestId: randomUUID(),
       sessionId: session.id,

@@ -239,8 +239,8 @@ export function createWikiHandlers(deps: WikiHandlerDeps): WikiHandlers {
     const getClient = deps.getMaintenanceClient ?? (() => runtimeHostAdapter.hostClient());
     const issueLeases: WikiMaintenanceLeaseIssuer =
       deps.issueMaintenanceLeases ??
-      ((_client, sessionId, resolvedProvider) =>
-        runtimeHostAdapter.issueRunLeasesForSession(sessionId, resolvedProvider));
+      ((client, sessionId, resolvedProvider) =>
+        runtimeHostAdapter.issueRunLeasesForSession(client, sessionId, resolvedProvider));
     const pushProgress =
       deps.pushProgress ??
       ((payload: WikiMaintenanceProgressT) => pushToRenderer('wiki.maintenance.progress', payload));

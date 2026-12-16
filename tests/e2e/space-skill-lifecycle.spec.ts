@@ -67,6 +67,15 @@ async function loseReceipt(space: SpaceInstance, sessionId: string, requests: st
   return wire.lost!;
 }
 
+async function restartWithSkillWatch(space: SpaceInstance, testId: string, sessionId: string) {
+  await closeElectronBounded(space.app, space.testDataDir);
+  await stopOwnedTestDaemon(space.testDataDir);
+  return launchSpace(testId, {
+    reuseProfile: true,
+    onLaunched: (app) => watchSkillSocket(app, sessionId),
+  });
+}
+
 test('F156: real Host and Space restart recover the original Skill receipt without resubmission', async () => {
   test.skip(
     !!process.env.SPACE_E2E_EXECUTABLE,
@@ -84,12 +93,7 @@ test('F156: real Host and Space restart recover the original Skill receipt witho
     await button.click();
     const { id, runId } = await loseReceipt(space, sessionId, provider.requests);
 
-    await closeElectronBounded(space.app, space.testDataDir);
-    await stopOwnedTestDaemon(space.testDataDir);
-    space = await launchSpace(testId, {
-      reuseProfile: true,
-      onLaunched: (app) => watchSkillSocket(app, sessionId),
-    });
+    space = await restartWithSkillWatch(space, testId, sessionId);
     const { page } = space;
     await page
       .locator(`[data-testid="sidebar-session-row"][data-session-id="${sessionId}"]`)
@@ -120,6 +124,15 @@ test('F156: real Host and Space restart recover the original Skill receipt witho
   }
 });
 
+async function waitForRuntimeReady(space: SpaceInstance) {
+  await expect.poll(() =>
+    space.page.evaluate(async () => {
+      const snapshot = await window.kodaxSpace!.invoke('runtime.profileSnapshot', undefined);
+      return snapshot.ok && snapshot.data.connection.state === 'ready';
+    }),
+  ).toBe(true);
+}
+
 test('F156: a deleted session still has its original Skill receipt after Host restart', async () => {
   test.skip(
     !!process.env.SPACE_E2E_EXECUTABLE,
@@ -129,11 +142,6 @@ test('F156: a deleted session still has its original Skill receipt after Host re
   const testId = `skill-deleted-${Date.now()}`;
   let space = await launchSpace(testId, { prepareProfile });
   const provider = await createLocalSdkProvider();
-  const ready = () =>
-    space.page.evaluate(async () => {
-      const snapshot = await window.kodaxSpace!.invoke('runtime.profileSnapshot', undefined);
-      return snapshot.ok && snapshot.data.connection.state === 'ready';
-    });
   try {
     const { scope, button } = await openFinance(space, provider.url);
     const { sessionId } = scope;
@@ -141,20 +149,15 @@ test('F156: a deleted session still has its original Skill receipt after Host re
     await expect(button).toHaveAttribute('title', /Verified Skill/);
     await button.click();
     const { id, runId } = await loseReceipt(space, sessionId, provider.requests);
-    await expect.poll(ready).toBe(true);
+    await waitForRuntimeReady(space);
     const removed = await space.page.evaluate(
       (sessionId) => window.kodaxSpace!.invoke('session.delete', { sessionId }),
       sessionId,
     );
     expect(removed).toMatchObject({ ok: true, data: { deleted: true } });
     expect(await space.app.evaluate(() => globalThis.skillWire.submits)).toBe(1);
-    await closeElectronBounded(space.app, space.testDataDir);
-    await stopOwnedTestDaemon(space.testDataDir);
-    space = await launchSpace(testId, {
-      reuseProfile: true,
-      onLaunched: (app) => watchSkillSocket(app, sessionId),
-    });
-    await expect.poll(ready).toBe(true);
+    space = await restartWithSkillWatch(space, testId, sessionId);
+    await waitForRuntimeReady(space);
     const restarted = await hostIdentity(space, { sessionId, id, runId });
     expect(restarted.runtimeId).not.toBe(original.runtimeId);
     const result = await space.page.evaluate(

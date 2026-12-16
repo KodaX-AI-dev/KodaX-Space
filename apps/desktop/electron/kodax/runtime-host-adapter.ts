@@ -194,6 +194,7 @@ import {
   type PendingWikiRunSnapshot,
   type WikiSessionSyncCoordinator,
 } from '../wiki/session-sync.js';
+import type { WikiMaintenanceHostClient } from '../wiki/maintenance-runner.js';
 import type { PreparedWikiSessionMounts } from '../wiki/types.js';
 
 export type RuntimeHostState = 'uninitialized' | 'initializing' | 'ready' | 'failed' | 'closed';
@@ -5859,14 +5860,21 @@ export class RuntimeHostAdapter {
 
   /** Issues v2 scoped credential and host-tool leases for a temporary maintenance session. */
   async issueRunLeasesForSession(
+    sessionClient: WikiMaintenanceHostClient,
     sessionId: string,
     provider?: string,
-  ): Promise<{ readonly credential: string; readonly hostTools: string }> {
+  ) {
     const client = await this.hostClient();
-    this.assertCanStartWork(client);
+    if (client !== sessionClient) throw notAdmitted('Host changed before issuing leases.');
+    const hostId = this.productRuntimeId;
+    const assertCanSubmit = () => {
+      this.assertCanStartWork(client);
+      if (this.productRuntimeId !== hostId) throw notAdmitted('Host changed during maintenance.');
+    };
+    assertCanSubmit();
     const leases = await this.hostRunLeases(client, sessionId, provider);
-    this.assertCanStartWork(client);
-    return runLeases(leases);
+    assertCanSubmit();
+    return { ...runLeases(leases), assertCanSubmit };
   }
 
   private hostLeases(client: KodaXHostClient<'local'>): HostLeaseBook {

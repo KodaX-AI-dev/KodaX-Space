@@ -8321,7 +8321,7 @@ function runWaitAdapter(fake: ReturnType<typeof createFakeRuntime>) {
   });
 }
 
-test('a draining Host rejects new runs, queued inputs and workflows but still confirms prior input', async () => {
+function drainingHostFixture() {
   const fake = createFakeRuntime('rt_draining');
   const sessionId = 's_1';
   fake.sessions.add(sessionId);
@@ -8345,6 +8345,11 @@ test('a draining Host rejects new runs, queued inputs and workflows but still co
     input: [{ type: 'text' as const, text: 'next' }],
     inputId: 'queued',
   };
+  return { adapter, sessionId, queued, submitted };
+}
+
+test('a draining Host rejects new runs, queued inputs and workflows but still confirms prior input', async () => {
+  const { adapter, sessionId, queued, submitted } = drainingHostFixture();
   try {
     await adapter.initialize();
     connectV2Clients('rt_draining', true);
@@ -8375,7 +8380,10 @@ test('a draining Host rejects new runs, queued inputs and workflows but still co
       adapter.startRuntimeActorTask({ sessionId, agentId: 'review', objective: 'x', readOnly: true }),
       /draining/i,
     );
-    await assert.rejects(adapter.issueRunLeasesForSession(sessionId, 'anthropic'), /draining/i);
+    await assert.rejects(
+      adapter.issueRunLeasesForSession(await adapter.hostClient(), sessionId, 'anthropic'),
+      /draining/i,
+    );
     connectV2Clients('rt_draining');
     assert.equal((await adapter.submitInput(queued)).accepted, true);
     assert.deepEqual(submitted, ['queued']);
@@ -8383,6 +8391,53 @@ test('a draining Host rejects new runs, queued inputs and workflows but still co
     await adapter.close();
   }
 });
+
+for (const change of ['draining', 'replaced'] as const) {
+  test(`Wiki maintenance refuses input if the Host is ${change} during snapshot capture`, async () => {
+    const fs = await import('node:fs/promises');
+    const os = await import('node:os');
+    const { runMaintenanceTask } = await import('../wiki/maintenance-runner.js');
+    const { listWikiSnapshots } = await import('../wiki/snapshots.js');
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-wiki-admission-'));
+    const fake = createFakeRuntime('rt_wiki');
+    const adapter = runWaitAdapter(fake);
+    let submits = 0;
+    answerHost(fake.runtime, {
+      'input.submit': () => {
+        submits++;
+        throw new Error('Unexpected Wiki submission');
+      },
+    });
+    try {
+      const client = await adapter.hostClient();
+      const task = runMaintenanceTask({
+        wiki: { id: 'wiki', name: 'Wiki', rootDir },
+        kind: 'organize',
+        prompt: 'Organize pages',
+        summary: 'Organize',
+        client,
+        issueLeases: async (owner, sessionId, provider) => {
+          const leases = await adapter.issueRunLeasesForSession(owner, sessionId, provider);
+          // Let snapshot I/O start after the leases have already been returned.
+          setImmediate(() => {
+            if (change === 'draining') connectV2Clients('rt_wiki', true);
+            else connectV2Clients('replacement');
+          });
+          return leases;
+        },
+      });
+      await assert.rejects(task, {
+        name: 'SendNotAdmittedError',
+        message: change === 'draining' ? /draining/i : /Host changed/i,
+      });
+      assert.equal(submits, 0);
+      assert.deepEqual(await listWikiSnapshots(rootDir), []);
+    } finally {
+      await adapter.close();
+      await fs.rm(rootDir, { recursive: true, force: true });
+    }
+  });
+}
 
 test('draining during lease registration refuses input before submit and permits a later retry', async () => {
   const fake = createFakeRuntime('rt_drain_during_policy');
@@ -10916,7 +10971,25 @@ test('v2 session observation invalidation recovers workflow snapshot without rep
   }
 });
 
-test('cold Workflow lookup pages past 50 sessions, stops on the owner and reuses it for control', async () => {
+function runningWorkflow(id: unknown) {
+  return {
+    id,
+    name: 'review',
+    status: 'running',
+    startedAt: Date.now(),
+    items: [],
+    counts: { pending: 0, running: 1, completed: 0, failed: 0, cancelled: 0, skipped: 0 },
+    progress: {
+      spawnedAgents: 1,
+      finishedAgents: 0,
+      activeAgents: 1,
+      failedAgents: 0,
+      stoppedAgents: 0,
+    },
+  };
+}
+
+function pagedWorkflowFixture() {
   const fake = createFakeRuntime();
   const firstPage = Array.from({ length: 50 }, (_, i) => ({ id: `s_${i + 1}` }));
   const pages: unknown[] = [];
@@ -10949,33 +11022,23 @@ test('cold Workflow lookup pages past 50 sessions, stops on the owner and reuses
     },
     'workflow.get': ({ workflowId }) => {
       details.push(workflowId);
-      const workflow = {
-        id: workflowId,
-        name: 'review',
-        status: 'running',
-        startedAt: Date.now(),
-        items: [],
-        counts: { pending: 0, running: 1, completed: 0, failed: 0, cancelled: 0, skipped: 0 },
-        progress: {
-          spawnedAgents: 1,
-          finishedAgents: 0,
-          activeAgents: 1,
-          failedAgents: 0,
-          stoppedAgents: 0,
-        },
-      };
-      return { workflow };
+      return { workflow: runningWorkflow(workflowId) };
     },
     'workflow.pause': ({ sessionId }) => {
       paused.push(sessionId);
       return {};
     },
   });
+  return { fake, pages, scanned, paused, details, repeatedPages: () => repeatedWorkflowPages };
+}
+
+test('cold Workflow lookup pages past 50 sessions, stops on the owner and reuses it for control', async () => {
+  const { fake, pages, scanned, paused, details, repeatedPages } = pagedWorkflowFixture();
   const adapter = runWaitAdapter(fake);
   try {
     assert.equal((await adapter.getWorkflow('wf_51'))?.projectRoot, 'C:\\repo');
     assert.ok(!pages.includes('oldest'));
-    assert.equal(repeatedWorkflowPages, 0, 'do not fetch more workflows once the owner is known');
+    assert.equal(repeatedPages(), 0, 'do not fetch more workflows once the owner is known');
     assert.equal(scanned.length, 51);
     assert.equal(new Set(scanned).size, 51);
     pages.length = 0;
@@ -10989,7 +11052,7 @@ test('cold Workflow lookup pages past 50 sessions, stops on the owner and reuses
   try {
     details.length = 0;
     assert.deepEqual((await cold.listWorkflows()).map((run) => run.runId), ['wf_51']);
-    assert.equal(repeatedWorkflowPages, 1);
+    assert.equal(repeatedPages(), 1);
     assert.deepEqual(details, ['wf_51']);
     assert.ok(pages.includes('oldest'));
   } finally {

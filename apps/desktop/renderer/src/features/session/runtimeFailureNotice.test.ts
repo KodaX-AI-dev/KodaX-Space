@@ -230,6 +230,42 @@ test('runtime projections do not duplicate a terminal failure already present in
   assert.equal(appendRuntimeFailureNotices(messages, activeUnknownLive(), undefined), messages);
 });
 
+test('a successor preserves terminal metadata only on the matching historical SDK error', () => {
+  const live = activeUnknownLive();
+  const terminal = {
+    revision: 0,
+    kind: 'failed',
+    code: 'stall_circuit_breaker',
+    effectOutcome: 'known',
+  } as const;
+  const lastTerminalRun = {
+    runId: 'old',
+    sessionId: live.sessionId,
+    phase: terminal.kind,
+    terminal,
+    failureDetail,
+    retriable: true,
+  };
+  const next = {
+    ...live,
+    activeRun: { runId: 'new', sessionId: live.sessionId, phase: 'running' as const },
+    lastTerminalRun,
+  };
+  const prior: ConversationMessage = {
+    kind: 'system_notice',
+    id: 'sdk-error',
+    variant: 'error',
+    text: 'Host error',
+    runtimeRunId: 'old',
+  };
+  const other = { ...prior, id: 'other', runtimeRunId: 'different' };
+  assert.deepEqual(decorateProductFailureNotices([prior, other], next, undefined), [
+    { ...prior, terminal },
+    other,
+  ]);
+  assert.deepEqual(decorateProductFailureNotices([other], next, undefined), [other]);
+});
+
 test('a current healthy active run does not resurface stale terminal or profile failures', () => {
   const live: SpaceSessionLiveProjectionT = {
     ...activeUnknownLive(),
