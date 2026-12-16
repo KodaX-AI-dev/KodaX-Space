@@ -642,14 +642,13 @@ test('F156: review unknown receipts after two empty sessions disappear without r
     const filePath = path.join(space.testDataDir, 'finance.space-extension');
     await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
     await enableFinance(page, filePath);
+    await space.setScenario({ disconnectOnSubmit: true });
     for (const [id, text] of [[south, 'first'], [second, 'second']] as const) {
-      await space.setScenario({ state: 'ready' });
       await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${id}"]`).click();
       const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
       await expect(button).toHaveAttribute('title', /Verified Skill/);
       await button.click();
       await page.getByRole('textbox', { name: 'Skill parameters' }).fill(text);
-      await space.setScenario({ state: 'offline' });
       await page.getByRole('button', { name: 'Send to Skill' }).click();
       await expect(page.getByText(/Acceptance unknown/)).toBeVisible();
     }

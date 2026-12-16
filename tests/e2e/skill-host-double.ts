@@ -9,6 +9,7 @@ export interface SkillScenario {
   requests: Parameters<SkillHost['resolve']>[0][];
   holdRun?: boolean;
   holdSubmit?: boolean;
+  disconnectOnSubmit?: boolean;
   loseReceipt?: boolean;
   runId?: string;
   rejection?: 'stale' | 'denied' | 'busy';
@@ -32,7 +33,8 @@ const host: SkillHost = {
   connection: {},
   async submit(client, { leases, ...request }) {
     scenario.submitted.push(request);
-    if (scenario.state === 'offline') throw new Error('fixture disconnected during submit');
+    if (scenario.state === 'offline' || scenario.disconnectOnSubmit)
+      throw new Error('fixture disconnected during submit');
     if (scenario.holdSubmit)
       await new Promise<void>((resolve) => {
         scenario.release = resolve;

@@ -220,13 +220,19 @@ test('F156: checking a restored receipt while stale preserves one automatic read
     await button.click();
     const send = page.getByRole('button', { name: 'Send to Skill' });
     await expect(send).toBeEnabled();
-    // Fail the submission before it reaches the Host. Both real input.get reads stay unknown.
-    await space.setScenario({ state: 'offline' });
+    // A health refresh must still resolve the Skill before the submit-only disconnect.
+    await space.setScenario({ disconnectOnSubmit: true, requests: [] });
+    await pushConnection(space, {});
+    await expect
+      .poll(() => app.evaluate(() => globalThis.skillScenario.requests.length))
+      .toBeGreaterThan(0);
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await expect(send).toBeEnabled();
     await send.click();
     const check = page.getByRole('button', { name: 'Check receipt' });
     await expect(check).toBeEnabled();
     const id = await app.evaluate(() => globalThis.skillScenario.submitted[0]!.requestId);
-    await space.setScenario({ state: 'ready' });
+    await space.setScenario({ disconnectOnSubmit: false });
     await page.locator(`[data-session-id="${south}"][data-testid="sidebar-session-row"]`).click();
     await expect(check).toBeHidden();
     await expect(button).toHaveAttribute('title', /Verified Skill/);
