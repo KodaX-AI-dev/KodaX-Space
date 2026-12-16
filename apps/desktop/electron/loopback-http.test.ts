@@ -3,6 +3,23 @@ import { createServer } from 'node:http';
 import { test } from 'node:test';
 import { listenFetchableLoopback } from './loopback-http.js';
 
+test('readiness can rebind past five consecutive Fetch-blocked ports', async (t) => {
+  const server = createServer();
+  let bindings = 0;
+  server.on('listening', () => bindings++);
+  t.mock.method(globalThis, 'fetch', async () => {
+    if (bindings <= 5) throw new TypeError('fetch failed', { cause: new Error('bad port') });
+    return new Response();
+  });
+  try {
+    const address = await listenFetchableLoopback(server, AbortSignal.timeout(2_000));
+    assert.equal(bindings, 6);
+    assert.deepEqual(address, server.address());
+  } finally {
+    if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
 test('an already cancelled loopback startup never opens a listener', async () => {
   const server = createServer();
   const failure = new Error('cancelled before startup');
