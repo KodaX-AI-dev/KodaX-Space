@@ -55,7 +55,7 @@ function supportsExactSkills(client: KodaXHostClient<'local'>) {
   return ready;
 }
 
-// Development builds only, pending publication and a receipt retention contract.
+// Development builds only, pending publication of the verified SDK.
 export function getSkillHost(): SkillHost | undefined {
   if (electron.app?.isPackaged !== false) return;
   const client = runtimeHostAdapter.readyClient();

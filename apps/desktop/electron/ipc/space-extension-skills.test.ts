@@ -35,9 +35,13 @@ test('only the scoped session can inspect active, applicable commands and see ve
   const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'space-status-'));
   const { sessionId } = kodaxHost.createSession({ projectRoot, provider: 'test', model: 'test' });
   const scope = { projectRoot, sessionId, surface: 'code' };
+  let readFailure = false;
   setSessionStoreImpl({
     listSessions: async () => [],
-    loadSession: async () => null,
+    loadSession: async () => {
+      if (readFailure) throw new Error('Session storage unreadable');
+      return null;
+    },
     deleteSession: async () => ({ ok: true }),
     watchSessions: () => ({ close() {} }),
   });
@@ -436,6 +440,33 @@ test('only the scoped session can inspect active, applicable commands and see ve
       assert.deepEqual(await recover(query, event), refusal);
       await assert.rejects(recover({ ...query, surface: 'partner' }, event));
       await assert.rejects(recover({ ...query, projectRoot: os.tmpdir() }, event));
+      await assert.rejects(send(request, event), /scope/);
+    },
+  );
+  await t.test(
+    'after session removal only the original receipt survives, never text or send',
+    async () => {
+      const { sessionId } = kodaxHost.createSession({
+        projectRoot,
+        provider: 'test',
+        model: 'test',
+      });
+      const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+      const query = { ...scope, sessionId, operationId: crypto.randomUUID() };
+      const request = { ...query, draftId: crypto.randomUUID(), text: 'expired' };
+      const send = handlers.get('space.extensions.sendSkill')!;
+      const recover = handlers.get('space.extensions.recoverSkill')!;
+      const refusal = { state: 'rejected', reason: 'stale' };
+      assert.deepEqual(await send(request, event), refusal);
+      await kodaxHost.disposeAll();
+      readFailure = true;
+      await assert.rejects(recover(query, event), /unreadable/);
+      readFailure = false;
+      const text = handlers.get('space.extensions.recoverSkillText')!;
+      assert.deepEqual(await text({ sessionId }, event), { allowed: false });
+      assert.deepEqual(await recover(query, event), refusal);
+      await assert.rejects(recover({ ...query, surface: 'partner' }, event));
+      await assert.rejects(recover({ ...query, operationId: crypto.randomUUID() }, event));
       await assert.rejects(send(request, event), /scope/);
     },
   );

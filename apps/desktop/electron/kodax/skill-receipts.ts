@@ -24,6 +24,8 @@ const record = z
   .or(z.literal('chat'));
 const conflict = 'Operation reused for a different request';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
+// One local Host store per KODAX_HOME. Keep its fences there across daemon
+// restarts and Session deletion. Host Run receipts have no fixed expiry.
 const file = (id: string) => path.join(getSpaceDataDir(), 'skill-receipts', digest(id));
 
 export function skillFingerprint(

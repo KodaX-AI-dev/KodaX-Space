@@ -20,12 +20,15 @@ type Scope = ChannelInput<'space.extensions.skillStatus'>;
 type Binding = ChannelOutput<'space.extensions.skillStatus'>['bindings'][number];
 type Status = Binding['status'];
 
+export class MissingSkillSession extends Error {}
+
 // Opening saved history need not instantiate a managed session. Inspect its original scope
 // without resuming it or bringing up the runtime for a catalog check.
 async function savedScope(sessionId: string) {
   if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return;
   const saved = await loadPersistedSessionFresh(sessionId);
-  if (!saved || isEphemeralSessionTag(saved.tag) || saved.runtimeInfo?.surface === 'acp') return;
+  if (saved === null) throw new MissingSkillSession('Skill session scope unavailable');
+  if (isEphemeralSessionTag(saved.tag) || saved.runtimeInfo?.surface === 'acp') return;
   const projectRoot = saved.runtimeInfo?.workspaceRoot ?? saved.gitRoot;
   if (!projectRoot) return;
   const settings = await getSessionRuntimeStore().read(sessionId);

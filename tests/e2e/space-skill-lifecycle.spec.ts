@@ -120,6 +120,66 @@ test('F156: real Host and Space restart recover the original Skill receipt witho
   }
 });
 
+test('F156: a deleted session still has its original Skill receipt after Host restart', async () => {
+  test.skip(
+    !!process.env.SPACE_E2E_EXECUTABLE,
+    'Submitting a Skill requires development Electron.',
+  );
+  test.setTimeout(90_000);
+  const testId = `skill-deleted-${Date.now()}`;
+  let space = await launchSpace(testId, { prepareProfile });
+  const provider = await createLocalSdkProvider();
+  const ready = () =>
+    space.page.evaluate(async () => {
+      const snapshot = await window.kodaxSpace!.invoke('runtime.profileSnapshot', undefined);
+      return snapshot.ok && snapshot.data.connection.state === 'ready';
+    });
+  try {
+    const { scope, button } = await openFinance(space, provider.url);
+    const { sessionId } = scope;
+    const original = await hostIdentity(space);
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.click();
+    const { id, runId } = await loseReceipt(space, sessionId, provider.requests);
+    await expect.poll(ready).toBe(true);
+    const removed = await space.page.evaluate(
+      (sessionId) => window.kodaxSpace!.invoke('session.delete', { sessionId }),
+      sessionId,
+    );
+    expect(removed).toMatchObject({ ok: true, data: { deleted: true } });
+    expect(await space.app.evaluate(() => globalThis.skillWire.submits)).toBe(1);
+    await closeElectronBounded(space.app, space.testDataDir);
+    await stopOwnedTestDaemon(space.testDataDir);
+    space = await launchSpace(testId, {
+      reuseProfile: true,
+      onLaunched: (app) => watchSkillSocket(app, sessionId),
+    });
+    await expect.poll(ready).toBe(true);
+    const restarted = await hostIdentity(space, { sessionId, id, runId });
+    expect(restarted.runtimeId).not.toBe(original.runtimeId);
+    const result = await space.page.evaluate(
+      async (query) => {
+        const api = window.kodaxSpace!;
+        const text = await api.invoke('space.extensions.recoverSkillText', {
+          sessionId: query.sessionId,
+        });
+        const receipt = await api.invoke('space.extensions.recoverSkill', query);
+        return { text, receipt };
+      },
+      { ...scope, operationId: id },
+    );
+    expect(result.text).toMatchObject({ ok: true, data: { allowed: false } });
+    expect(result.receipt).toMatchObject({ ok: true, data: { state: 'accepted', runId } });
+    const wire = await space.app.evaluate(() => globalThis.skillWire);
+    expect(wire.reads).toContain(id);
+    expect(wire.submits).toBe(0);
+    expect(provider.requests).toHaveLength(1);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
 test('F156: refreshing integration health on the same connection preserves a verified draft', async () => {
   test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'A verified draft requires development Electron.');
   const space = await launchSpace(`skill-health-${Date.now()}`, { prepareProfile });

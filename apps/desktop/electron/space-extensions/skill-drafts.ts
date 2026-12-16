@@ -16,7 +16,12 @@ import { kodaxHost } from '../kodax/host.js';
 import { loadPersistedSessionFresh } from '../kodax/session-store.js';
 import { getSessionRuntimeStore } from '../kodax/session-runtime-store.js';
 import { sessionFlagStore } from '../projects/session-flag-store.js';
-import { requireSkillSession, resolveSkill, visibleSkillCommands } from './skill-status.js';
+import {
+  MissingSkillSession,
+  requireSkillSession,
+  resolveSkill,
+  visibleSkillCommands,
+} from './skill-status.js';
 import type { SpaceExtensionStore } from './store.js';
 
 type Prepare = ChannelInput<'space.extensions.prepareSkill'>;
@@ -196,9 +201,13 @@ async function readScopedOperation(input: ChannelInput<'space.extensions.recover
   try {
     await requireSkillSession(input);
   } catch (error) {
-    // An empty session can disappear at exit. Its metadata and the saved scope hash
-    // must both match before we can look up this one receipt. Never resume or send.
-    if (!(await recoverSkillText(input.sessionId)).allowed) throw error;
+    // A receipt outlives a deleted Session and its Space metadata. Only its saved
+    // owner may query it. A read error or a different live scope never qualifies.
+    if (
+      !(error instanceof MissingSkillSession) ||
+      (await sessionFlagStore.list())[input.sessionId]?.archivedAt
+    )
+      throw error;
     const saved = await skillOperation(input);
     if (!saved) throw error;
     return saved;
@@ -215,7 +224,7 @@ export async function recoverSkill(
   if (!host || saved.receipt.state !== 'unknown') return saved.receipt;
   const runId = await runtimeHostAdapter
     .recoverSkillRun(input.sessionId, input.operationId)
-    .catch(() => undefined); // An expired or unreachable receipt is never proof of rejection.
+    .catch(() => undefined); // A missing or inaccessible receipt never proves rejection.
   if (!runId) return { state: 'unknown' };
   await readScopedOperation(input);
   return saveSkillReceipt(input, saved.fingerprint, { state: 'accepted', runId });

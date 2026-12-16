@@ -19,9 +19,11 @@ const refusals = [
   ['conflict', 'skill_ambiguous', 'stale'],
   ['conflict', 'session_busy', 'busy'],
   ['conflict', 'request_id_reused', 'denied'],
-  ['forbidden', 'skill_policy_blocked', 'denied'],
+  ['unauthorized', undefined, 'denied'],
+  ['forbidden', undefined, 'denied'],
   ['invalid_state', 'skill_unsupported_in_scope', 'denied'],
-  ['invalid_params', 'exact_skill_unsupported', 'unsupported'],
+  ['invalid_params', undefined, 'unsupported'],
+  ['method_not_found', undefined, 'unsupported'],
   ['unavailable', 'skill_registry_unavailable', 'unavailable'],
 ] as const;
 
