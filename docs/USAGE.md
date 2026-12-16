@@ -67,6 +67,21 @@ Space 管理的 daemon 必须返回 `daemonOrphanExit:1`，并继续要求
 使用 `kodax-ai-kodax-<version>.tgz` 命名、随 checkout 提供，并由 lockfile SRI 锁定内容。
 普通 `npm run build` 和正式发布入口始终拒绝本地 tgz。
 
+### 本地 SDK 快照开发
+
+当根依赖指向 `file:artifacts/kodax-sdk/…` 时，跳过上面的 `npm install`。在 Space 根目录准备快照，成功后再安装依赖。
+
+```bash
+node scripts/prepare-local-kodax.mjs
+npm ci
+```
+
+脚本先校验本地快照，仅在缺失时读取同级 KodaX 主仓的 `../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz`。
+快照目录名必须匹配完整 SHA-256，文件还须通过 lockfile 的 SHA-512 校验。`artifacts/` 不随 Git 分发。
+若主仓已换包且本地无可用快照，将归档的原始 tgz 复制到 Space 根 `package.json` 中
+`@kodax-ai/kodax` 的 `file:` 相对路径（如有损坏的缓存，先移走该缓存），重新执行以上两步。校验失败时停止安装，不要用
+`npm install --force` 或重复安装掩盖同版本换包。
+
 ## 2. 启动方式
 
 ### 2.1 开发模式
