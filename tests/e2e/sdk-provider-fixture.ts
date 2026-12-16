@@ -210,21 +210,23 @@ export async function createLocalSdkProvider() {
       parsed.messages.at(-1)?.role !== 'tool'
     ) {
       const checkpoint = prompt.startsWith('FOLLOWUP_CHECKPOINT');
+      const tool = checkpoint ? 'write_partner_workspace_file' : 'create_file_proposal';
+      const input = checkpoint
+        ? { relativePath: 'reviewed.md', content: 'CHECKPOINT_REPLACEMENT' }
+        : {
+            targetPath: prompt === 'FOLLOWUP_PROPOSE_APPLY' ? 'reviewed.md' : 'rejected.md',
+            content: 'REVIEWED_CONTENT',
+          };
       reply(response, '', [
         {
           index: 0,
           id: `followup-${prompt}`,
           type: 'function',
           function: {
-            name: checkpoint ? 'write_partner_workspace_file' : 'create_file_proposal',
-            arguments: JSON.stringify(
-              checkpoint
-                ? { relativePath: 'reviewed.md', content: 'CHECKPOINT_REPLACEMENT' }
-                : {
-                    targetPath: prompt === 'FOLLOWUP_PROPOSE_APPLY' ? 'reviewed.md' : 'rejected.md',
-                    content: 'REVIEWED_CONTENT',
-                  },
-            ),
+            name: 'script_exec',
+            arguments: JSON.stringify({
+              code: `return await tools.${tool}(${JSON.stringify(input)});`,
+            }),
           },
         },
       ]);
