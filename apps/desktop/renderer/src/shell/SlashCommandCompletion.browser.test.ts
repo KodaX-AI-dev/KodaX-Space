@@ -196,6 +196,26 @@ test(
 );
 
 test(
+  'goal update can be selected before typing a new budget',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor } = await openComposer(t);
+    await editor.fill('/goal up');
+    await page.getByRole('option', { name: /^update/ }).waitFor();
+    await page.keyboard.press('Tab');
+    await settle(page);
+    assert.equal(await editor.textContent(), '/goal update ');
+    await page.keyboard.type('--tokens none');
+    await page.keyboard.press('Enter');
+    await page.waitForFunction('window.executed.length === 1');
+    assert.deepEqual(await page.evaluate('window.executed[0]'), {
+      name: 'goal',
+      args: ['update', '--tokens', 'none'],
+    });
+  },
+);
+
+test(
   'an empty suggestion list lets Enter submit the user text for normal command validation',
   { skip: !browserAvailable },
   async (t) => {

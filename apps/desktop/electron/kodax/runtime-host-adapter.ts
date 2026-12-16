@@ -624,6 +624,16 @@ function hostInputLeasesOf(
 /** A change to a Session's v2 settings. It has no `agentMode`, `reasoningMode`, `thinking` or `executionCwd`. */
 export type HostSettingsPatch = HostCallParams<'session.settings.update'>['patch'];
 
+export type SessionGoalCommand =
+  | { readonly action: 'read' | 'pause' | 'clear' }
+  | { readonly action: 'resume'; readonly tokenBudget?: number }
+  | { readonly action: 'create'; readonly objective: string; readonly tokenBudget?: number }
+  | {
+      readonly action: 'update';
+      readonly objective?: string;
+      readonly tokenBudget?: number | null;
+    };
+
 /** The part of a patch that changes the settings: `null` clears one, and an absent one is clear. */
 function changedSettings(
   current: Readonly<Record<string, unknown>>,
@@ -3289,12 +3299,7 @@ export class RuntimeHostAdapter {
     return { outcome: 'ready', page: { ...page, items } };
   }
 
-  async sessionGoal(
-    sessionId: string,
-    command:
-      | { readonly action: 'read' | 'pause' | 'resume' | 'clear' }
-      | { readonly action: 'create'; readonly objective: string; readonly tokenBudget?: number },
-  ) {
+  async sessionGoal(sessionId: string, command: SessionGoalCommand) {
     const { kodaxHost } = await import('./host.js');
     const local = kodaxHost.get(sessionId);
     if (local)
@@ -3322,8 +3327,25 @@ export class RuntimeHostAdapter {
             ...(command.tokenBudget !== undefined ? { tokenBudget: command.tokenBudget } : {}),
           })
         ).goal;
-      default:
-        return (await client.call(`session.goal.${command.action}`, { requestId, sessionId })).goal;
+      case 'update':
+        return (
+          await client.call('session.goal.update', {
+            requestId,
+            sessionId,
+            ...(command.objective !== undefined ? { objective: command.objective } : {}),
+            ...(command.tokenBudget !== undefined ? { tokenBudget: command.tokenBudget } : {}),
+          })
+        ).goal;
+      case 'resume':
+        return (
+          await client.call('session.goal.resume', {
+            requestId,
+            sessionId,
+            ...(command.tokenBudget !== undefined ? { tokenBudget: command.tokenBudget } : {}),
+          })
+        ).goal;
+      case 'pause':
+        return (await client.call('session.goal.pause', { requestId, sessionId })).goal;
     }
   }
 

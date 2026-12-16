@@ -37,7 +37,7 @@ const DYNAMIC_ARG_COMPLETION_COMMANDS = new Set([
 
 const STATIC_ARG_OPTIONS: Readonly<Record<string, readonly string[]>> = {
   extensions: ['status', 'refresh', 'sdk'],
-  goal: ['status', 'pause', 'resume', 'clear', 'help', '--tokens'],
+  goal: ['status', 'update', 'pause', 'resume', 'clear', 'help', '--tokens'],
   mcp: ['status', 'refresh'],
   memory: ['list', 'candidates', 'show', 'approve', 'forget', 'open', 'help'],
   mode: ['plan', 'accept-edits', 'auto', 'full-access'],

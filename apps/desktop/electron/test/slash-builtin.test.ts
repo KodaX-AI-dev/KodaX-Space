@@ -98,6 +98,12 @@ test('/help lists only actionable repo, review and lineage options', async () =>
   }
 });
 
+test('/help goal explains changing and clearing a budget and resuming with a new one', async () => {
+  const usage = await runCmd('help', 'help-only', ['goal']);
+  assert.match(usage.message ?? '', /update .*--tokens N\|none/);
+  assert.match(usage.message ?? '', /resume \[--tokens N\]/);
+});
+
 function effectiveRuntimeConfig(
   values: Readonly<Record<string, unknown>>,
   source: 'runtime_override' | 'environment' | 'persisted' | 'unset' = 'persisted',
@@ -819,6 +825,60 @@ test('/goal status reads the Host objective and measured usage instead of a proc
   assert.equal(status.ok, true);
   assert.match(status.message ?? '', /Persisted Host goal/);
   assert.match(status.message ?? '', /Tokens used: 73/);
+});
+
+test('/goal update revises the active goal in place and clears tokenBudget with --tokens none', async (t) => {
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:\\tmp\\proj',
+    provider: 'anthropic',
+  });
+  const goal = t.mock.method(runtimeHostAdapter, 'sessionGoal', async () => ({
+    version: 1 as const,
+    id: 'host-goal',
+    objective: 'refined objective',
+    status: 'paused' as const,
+    tokenBudget: null,
+    tokensUsed: 73,
+    timeUsedSeconds: 2,
+    blockerTurnCount: 0,
+    lastBlockerKind: null,
+    createdAt: 1,
+    updatedAt: 3,
+  }));
+  const updated = await runCmd('goal', sessionId, [
+    'update',
+    'refined',
+    'objective',
+    '--tokens',
+    'none',
+  ]);
+  assert.equal(updated.ok, true);
+  assert.match(updated.message ?? '', /refined objective/);
+  assert.match(updated.message ?? '', /Token budget: none/);
+  assert.deepEqual(goal.mock.calls[0]?.arguments, [
+    sessionId,
+    { action: 'update', objective: 'refined objective', tokenBudget: null },
+  ]);
+
+  const missing = await runCmd('goal', sessionId, ['update']);
+  assert.equal(missing.ok, false);
+  assert.match(missing.message ?? '', /objective or --tokens is required/);
+});
+
+test('/goal resume accepts a new budget and rejects objective changes and budget removal', async (t) => {
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: 'C:\\tmp\\proj',
+    provider: 'anthropic',
+  });
+  const goal = t.mock.method(runtimeHostAdapter, 'sessionGoal', async () => null);
+  assert.equal((await runCmd('goal', sessionId, ['resume', '--tokens=100'])).ok, true);
+  assert.equal((await runCmd('goal', sessionId, ['resume', 'new objective'])).ok, false);
+  assert.equal((await runCmd('goal', sessionId, ['resume', '--tokens', 'none'])).ok, false);
+  assert.equal(goal.mock.callCount(), 1);
+  assert.deepEqual(goal.mock.calls[0]?.arguments, [
+    sessionId,
+    { action: 'resume', tokenBudget: 100 },
+  ]);
 });
 
 test('/model default clears the override instead of pinning the current provider default', async () => {

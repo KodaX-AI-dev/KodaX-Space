@@ -37,7 +37,7 @@ import { providerConfigStore } from '../providers/config.js';
 import { listSlashCommands } from './registry.js';
 import { getBuiltin } from '../providers/catalog.js';
 import { memoryNotesService } from '../memory/memory-service.js';
-import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
+import { runtimeHostAdapter, type SessionGoalCommand } from '../kodax/runtime-host-adapter.js';
 
 const PERMISSION_MODES: readonly PermissionMode[] = ['plan', 'accept-edits', 'auto', 'full-access'];
 const AGENT_MODES: readonly AgentMode[] = ['ama'];
@@ -671,37 +671,52 @@ function shellAction(action: string): { ok: true; message: string; echo: false }
   return { ok: true, message: `__action__:${action}`, echo: false };
 }
 
-function parseGoalCreateArgs(args: readonly string[]):
-  | {
-      readonly objective: string;
-      readonly tokenBudget: number | null;
-    }
-  | { readonly error: string } {
-  let tokenBudget: number | null = null;
+function parseGoalCommand(
+  args: readonly string[],
+): SessionGoalCommand | { readonly error: string } {
+  const action = args[0]?.toLowerCase();
+  if (!action || action === 'status') return { action: 'read' };
+  if (action === 'pause' || action === 'clear') return { action };
+
+  let tokenBudget: number | null | undefined;
   const objectiveParts: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
+  const start = action === 'update' || action === 'resume' ? 1 : 0;
+  for (let index = start; index < args.length; index += 1) {
     const arg = args[index];
-    if (arg === '--tokens') {
-      const raw = args[index + 1];
-      const parsed = raw ? Number(raw) : NaN;
-      if (!Number.isInteger(parsed) || parsed <= 0)
-        return { error: '--tokens requires a positive integer' };
-      tokenBudget = parsed;
-      index += 1;
-      continue;
-    }
-    if (arg?.startsWith('--tokens=')) {
-      const parsed = Number(arg.slice('--tokens='.length));
-      if (!Number.isInteger(parsed) || parsed <= 0)
-        return { error: '--tokens requires a positive integer' };
-      tokenBudget = parsed;
+    if (arg === '--tokens' || arg?.startsWith('--tokens=')) {
+      const raw = arg === '--tokens' ? args[++index] : arg.slice('--tokens='.length);
+      if (action === 'update' && raw?.toLowerCase() === 'none') {
+        tokenBudget = null;
+        continue;
+      }
+      tokenBudget = Number(raw);
+      if (!Number.isInteger(tokenBudget) || tokenBudget <= 0) {
+        const suffix = action === 'update' ? ' or none' : '';
+        return { error: `--tokens requires a positive integer${suffix}` };
+      }
       continue;
     }
     if (arg?.startsWith('--')) return { error: `unknown flag: ${arg}` };
     if (arg) objectiveParts.push(arg);
   }
+
   const objective = objectiveParts.join(' ').trim();
-  return objective ? { objective, tokenBudget } : { error: 'objective is required' };
+  if (action === 'update') {
+    if (!objective && tokenBudget === undefined)
+      return { error: 'objective or --tokens is required' };
+    return {
+      action,
+      ...(objective ? { objective } : {}),
+      ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+    };
+  }
+  const budget = typeof tokenBudget === 'number' ? { tokenBudget } : {};
+  if (action === 'resume') {
+    if (objective) return { error: 'Use /goal update to revise the objective before resuming.' };
+    return { action, ...budget };
+  }
+  if (!objective) return { error: 'objective is required' };
+  return { action: 'create', objective, ...budget };
 }
 
 function formatGoalStatus(
@@ -726,9 +741,10 @@ function goalHelp(): string {
   return [
     'Usage:',
     '  /goal <objective> [--tokens N]',
+    '  /goal update [<objective>] [--tokens N|none]',
     '  /goal status',
     '  /goal pause',
-    '  /goal resume',
+    '  /goal resume [--tokens N]',
     '  /goal clear',
     '  /goal help',
   ].join('\n');
@@ -743,24 +759,11 @@ async function handleHostGoal(ctx: SlashHandlerContext): Promise<SlashHandlerRes
       ok: false,
       message: 'The Host manages goal completion and blocking. Use /goal pause to suspend it.',
     };
-  if (action === 'clear') {
-    await runtimeHostAdapter.sessionGoal(ctx.sessionId, { action: 'clear' });
-    return { ok: true, echo: true, message: 'Goal cleared.' };
-  }
-  if (!action || action === 'status' || action === 'pause' || action === 'resume') {
-    const goal = await runtimeHostAdapter.sessionGoal(ctx.sessionId, {
-      action: action === 'pause' || action === 'resume' ? action : 'read',
-    });
-    return { ok: true, echo: true, message: formatGoalStatus(goal) };
-  }
-  const parsed = parseGoalCreateArgs(ctx.args);
-  if ('error' in parsed) return { ok: false, message: `${goalHelp()}\n${parsed.error}` };
-  const goal = await runtimeHostAdapter.sessionGoal(ctx.sessionId, {
-    action: 'create',
-    objective: parsed.objective,
-    ...(parsed.tokenBudget === null ? {} : { tokenBudget: parsed.tokenBudget }),
-  });
-  return { ok: true, echo: true, message: formatGoalStatus(goal) };
+  const command = parseGoalCommand(ctx.args);
+  if ('error' in command) return { ok: false, message: `${goalHelp()}\n${command.error}` };
+  const goal = await runtimeHostAdapter.sessionGoal(ctx.sessionId, command);
+  const message = command.action === 'clear' ? 'Goal cleared.' : formatGoalStatus(goal);
+  return { ok: true, echo: true, message };
 }
 
 export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
@@ -1768,7 +1771,8 @@ export const BUILTIN_SLASH_COMMANDS: readonly SlashCommandDef[] = [
   {
     name: 'goal',
     description: 'Manage the Host-persisted goal and measured usage for this session',
-    argsHint: '[status|pause|resume|clear|help|<objective> [--tokens N]]',
+    argsHint:
+      '[status | update [<objective>] [--tokens N|none] | pause | resume [--tokens N] | clear | help | <objective> [--tokens N]]',
     source: 'builtin',
     handler: async (ctx) => {
       if (!kodaxHost.get(ctx.sessionId)) {

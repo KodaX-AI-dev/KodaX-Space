@@ -4273,12 +4273,20 @@ test('Session commands reach the v2 Host with fresh request ids and the read set
   });
   const settings = (revision: string) => ({ settings: {}, revision, workModeLocked: false });
   const goal = { objective: 'Ship it', status: 'active', tokensUsed: 0 };
+  const updatedGoal = {
+    objective: 'Ship v0.8',
+    status: 'paused',
+    tokenBudget: null,
+    tokensUsed: 0,
+  };
   const host = createFakeHostClient({
     'session.get': (params) => ({ ...session((params as { sessionId: string }).sessionId) }),
     'session.create': () => session('s_v2'),
     'session.settings.get': () => settings('7'),
     'session.settings.update': () => settings('8'),
     'session.goal.create': () => ({ goal }),
+    'session.goal.update': () => ({ goal: updatedGoal }),
+    'session.goal.resume': () => ({ goal: { ...updatedGoal, status: 'active', tokenBudget: 100 } }),
     'session.goal.get': () => ({}),
     'session.goal.clear': () => ({}),
     'session.recover': () => session('s_v2_recovered'),
@@ -4296,12 +4304,33 @@ test('Session commands reach the v2 Host with fresh request ids and the read set
       await adapter.sessionGoal(sessionId, { action: 'create', objective: 'Ship it' }),
       goal,
     );
+    assert.deepEqual(
+      await adapter.sessionGoal(sessionId, {
+        action: 'update',
+        objective: 'Ship v0.8',
+        tokenBudget: null,
+      }),
+      updatedGoal,
+    );
+    const resumed = await adapter.sessionGoal(sessionId, { action: 'resume', tokenBudget: 100 });
+    assert.equal(resumed?.status, 'active');
     assert.equal(await adapter.sessionGoal(sessionId, { action: 'read' }), null);
     assert.equal(await adapter.sessionGoal(sessionId, { action: 'clear' }), null);
     assert.equal((await adapter.recoverSession(sessionId)).id, 's_v2_recovered');
     assert.equal(await adapter.deleteSession(sessionId), 'deleted');
 
     const call = (method: string) => host.calls.find((item) => item.method === method)?.params;
+    assert.deepEqual(call('session.goal.update'), {
+      requestId: (call('session.goal.update') as { requestId: string }).requestId,
+      sessionId,
+      objective: 'Ship v0.8',
+      tokenBudget: null,
+    });
+    assert.deepEqual(call('session.goal.resume'), {
+      requestId: (call('session.goal.resume') as { requestId: string }).requestId,
+      sessionId,
+      tokenBudget: 100,
+    });
     assert.deepEqual(call('session.settings.update'), {
       requestId: (call('session.settings.update') as { requestId: string }).requestId,
       sessionId: 's_v2',
@@ -4309,10 +4338,12 @@ test('Session commands reach the v2 Host with fresh request ids and the read set
       ifRevision: '7',
     });
     const commands = host.calls.filter(({ method }) =>
-      /^session\.(create|settings\.update|goal\.(create|clear)|recover|delete)$/.test(method),
+      /^session\.(create|settings\.update|goal\.(create|update|resume|clear)|recover|delete)$/.test(
+        method,
+      ),
     );
     const requestIds = commands.map(({ params }) => (params as { requestId: string }).requestId);
-    assert.equal(commands.length, 6);
+    assert.equal(commands.length, 8);
     assert.ok(requestIds.every((id) => /^[A-Za-z0-9_-]{1,128}$/.test(id)));
     assert.equal(new Set(requestIds).size, requestIds.length);
     assert.equal(fake.calls.created.length, 0, 'no v1 Session command remains on these paths');
