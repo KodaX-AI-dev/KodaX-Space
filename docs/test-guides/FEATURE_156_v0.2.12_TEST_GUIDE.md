@@ -6,11 +6,11 @@
 
 [设计与故事 1–14](../features/v0.2.12.md#feature_156-space-extension-capability-binding) 要求用户能在 Coder 和 Partner 核对真实来源，再将文字交给指定 Skill。模板只填入文字。受理后可在原会话查看运行结果，丢失应答时只能查原请求。操作名称见[中文手册](../USER_MANUAL.zh-CN.md)和应用内 `space_manual` 的 `extensions` 主题。
 
-**F156 仍为 InProgress，T8 未完成。** 本地开发归档仅供预检。生产打包版的绑定状态和准备请求均须返回 `unsupported`。发布仍需公开 Client 及明确的收据保留与清理契约。
+**F156 仍为 InProgress，T8 未完成。** 本地开发归档仅供预检。生产打包版的绑定状态和准备请求均须返回 `unsupported`。发布仍需公开 Client，复核收据契约并确定存储更换与本地记录清理策略。
 
 ## 测试环境
 
-- Windows x64，Electron 42.5.0，Space 0.1.47 开发构建。从仓库根目录运行。归档、安装路径及 SHA-256 见[研发预检](../features/v0.2.12.md#feature_156-space-extension-capability-binding)。SDK 的 rev 8 和 rev 9 都标为 `0.8.0-alpha.1`，以实际握手区分。
+- Windows x64，Electron 42.5.0，Space 0.1.47 开发构建。从仓库根目录运行。新归档路径及 SHA-256 见[本次复测](#main-sdk)，旧归档见[首轮研发预检](../features/v0.2.12.md#feature_156-space-extension-capability-binding)。多份归档同为 `0.8.0-alpha.1`，须同时核对归档摘要和握手。
 - 夹具使用隔离的测试配置和本机模型服务，无需真实业务账号或远程模型密钥。财务助手入口来自 `org.example.finance-actions`，应选中 `org.example.finance / expense-query`。模型输入、独立 Client 读取的 Run 和收据共同证明执行结果。
 - [界面用例](../../tests/e2e/space-ui-extensions.spec.ts)（UI）包含可控异常和旧模板。仅[真实 SDK](../../tests/e2e/space-skill-sdk.spec.ts)（SDK）与[生命周期](../../tests/e2e/space-skill-lifecycle.spec.ts)（生命周期）用于核实真实 Host。测试中人为扣留响应或触发健康刷新，Host 仍处理真实请求。
 
@@ -31,7 +31,7 @@ node --import tsx --test apps/desktop/electron/test/space-manual-topics.test.ts 
 ```powershell
 Remove-Item Env:SPACE_E2E_EXECUTABLE -ErrorAction SilentlyContinue
 npm run e2e:run -- tests/e2e/space-ui-extensions.spec.ts tests/e2e/space-skill-sdk.spec.ts tests/e2e/space-skill-lifecycle.spec.ts --grep-invert packaged --workers=1 --global-timeout=600000 --reporter=list
-npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g restart --repeat-each=3 --workers=1 --global-timeout=180000 --reporter=list
+npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g "real Host and Space restart" --repeat-each=3 --workers=1 --global-timeout=180000 --reporter=list
 ```
 
 ### C. 仅本地验证打包门禁
@@ -39,10 +39,11 @@ npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g restart --repeat-e
 在上述独立 Windows 副本使用已匹配 Electron ABI 的依赖和同一份构建产物。先核对锁文件及本地归档。只生成未签名的解包目录，保留 `electron-builder.yml` 与 `afterPack`，不创建安装器、不发布。每条命令成功后再继续，使用独立 PowerShell 会话避免影响 B。
 
 ```powershell
-node --input-type=module -e "import {assertKodaxReleaseDependencyState as check} from './scripts/kodax-runtime-release-gate.mjs'; await check(process.cwd(), 'node_modules/@kodax-ai/kodax', {allowLocalTarball:true})"
+node --input-type=module -e "import {resolveFeishuCliBuildPlan as plan} from './scripts/feishu-cli-build-plan.mjs'; import {assertKodaxReleaseDependencyState as check} from './scripts/kodax-runtime-release-gate.mjs'; await check(process.cwd(), 'node_modules/@kodax-ai/kodax', {allowLocalTarball:true, targets:plan(['--win','--x64','--dir']).targets})"
 $env:KODAX_BUILD_TARGET_PLATFORM = 'win32'
 $env:npm_config_offline = 'true'
-node node_modules/electron-builder/cli.js --win --dir --publish never --config.npmRebuild=false --config.electronDist=node_modules/electron/dist --config.directories.output=out-fixed
+$env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
+node node_modules/electron-builder/cli.js --win --x64 --dir --publish never --config.npmRebuild=false --config.electronDist=node_modules/electron/dist --config.directories.output=out-fixed
 $env:SPACE_E2E_EXECUTABLE = (Resolve-Path './out-fixed/win-unpacked/KodaX Space.exe').Path
 npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g packaged --workers=1 --global-timeout=180000 --reporter=list
 ```
@@ -159,15 +160,38 @@ $lcov
 | TC-05 · 10–12 | 高 | 负向测试 | B，SDK `rejects edited`、`clearing a permission`，UI `revoke a prepared`、`reject changed` | 准备后改实现，重新核对后收紧策略。另测权限清空、会话变忙、禁用再启用、替换、过期和卸载。 | 旧确认失效，文字保留。无排队、普通消息或同名回退。清空后生效权限仍为 `accept-edits`，零执行。 |
 | TC-06 · 7、11、13 | 高 | 安全测试 | A、B，UI `release the installation lock` | 伪造目标或跨窗口复用草稿。另在受理时重复原请求并卸载，再改正文、操作标识或调用类型重放。 | 越权及篡改请求被拒。卸载可完成，已交接请求只执行一次，相同请求返回原收据。 |
 | TC-07 · 10、13 | 中 | 性能测试 | B，生命周期 `integration health`，SDK `reconnecting to the same` | 编辑 `still editing`，只更新同连接的集成信息和时间戳。对照真实断链后重连同一 Host。 | 刷新仍触发只读解析，文字和发送按钮保留，无额外提交。真重连拒绝旧引用，重新核对并确认后仅一次提交。 |
-| TC-08 · 13–14 | 高 | 性能测试 | B，生命周期 `restart`，SDK `survives disconnect` | 扣住受理应答，等模型收到请求且会话空闲后断开。完整重启测试连续运行三次。另测只断开连接。 | 每次完整重启均在单测 90 秒上限内完成，daemon PID、runtimeId 都变化。`input.get` 找回原 runId。两类恢复均不重发。超时上限仅用于检测卡住。 |
+| TC-08 · 13–14 | 高 | 性能测试 | B，生命周期 `restart`，SDK `survives disconnect` | 扣住受理应答，等模型收到请求且会话空闲后断开。完整重启测试连续运行三次。另测只断开连接，以及受理后删除会话再重启（`a deleted session`）。 | 每次完整重启均在单测 90 秒上限内完成，daemon PID、runtimeId 都变化。`input.get` 找回原 runId。会话已删除时原作用域仍能查回收据，不能恢复正文。三种情况均不重发。超时上限仅用于检测卡住。 |
 | TC-09 · 10、13–14 | 高 | 负向测试 | B，UI `freeze on timeout`、`review unknown`、`restore edits`、`track the result` | 模拟收据缺失、迟到和原会话消失，输入新稿。另测恢复未发送的编辑、查看结果和停止运行。 | 未知时仅可查证，迟到应答不清新稿。未发送文字回原会话重新核对。已受理的任务在原会话跟踪和停止。 |
 | TC-10 · 4、发布门禁 | 高 | 兼容性 | B 的 SDK `real rev 8` 和 C 的 `packaged` | 核对 rev 8 缺少解析能力。再在真实打包版确认同一 daemon 能解析目标，检查状态、准备、点击绑定和插入同包模板。 | 两组都显示不支持，无参数框，模板可插入，零执行。打包版 `app.isPackaged` 为真，两个 IPC 均返回 `unsupported`。 |
 
 ## 实际结果与测试总结
 
-各批次有重叠，用例数不相加。10 组场景未做人工签收。
+各批次有重叠，用例数不相加。以下场景未做人工签收。
 
-### F156 专项
+<a id="main-sdk"></a>
+
+### KodaX main 工作树复测（2026-12-16）
+
+Space `4b09c9cd` 在根依赖及锁文件中指定 `../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz`，来源为 KodaX main `b27940968` 加当时未提交的改动。**仅检出该提交无法重建本次归档**。Windows x64 根目录及隔离副本中安装的 SDK 各有 1,174/1,174 个文件与归档一致，无额外文件。测试副本包含 Space 原有工作树改动。复测前执行下列命令，SHA-256 应为 `f84e1cc47a73ee8d72202828370710410b998eee40d3317220168a64644bd73b`。
+
+```powershell
+Get-FileHash ../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz -Algorithm SHA256
+```
+
+| 范围 | 实测结果与限制 |
+| --- | --- |
+| Node 与类型检查 | 在 `f71a27ae` 的副本上，`npm test` 共 4,561 项，4,541 项通过、20 项因环境跳过，零失败、取消或 TODO。类型检查通过。后续 `d97c0f10` 的打包专项单列，不累加。 |
+| [共享 Host](../../tests/e2e/shared-host-history-recovery.spec.ts) | `45e710da` 复测 5/5。遇到仍存活的旧版 Host 时显示不兼容，保留空闲或忙碌的原进程。原进程退出后重试启动并恢复历史。 |
+| B 的真实 SDK 与生命周期 | SDK 8/8（rev 9 七项、旧 rev 8 一项），未打包生命周期 3/3。新增删除普通会话后重启 Space 和 daemon 的用例。原作用域按原标识查到相同 runId，正文恢复被拒，重启后零提交，全程一次本机模型请求。 |
+| [#265 普通队列](../KNOWN_ISSUES.md#issue-265--a-queued-input-with-a-lease-can-reach-the-model-under-a-stale-default-skill) | 独立 4/4。无租约、有效工具租约、有效凭证租约均因默认 Skill 不可用而保留排队。旧夹具提前断开租约所有者，出现 `execution_binding_unavailable`，现单列为第 4 项。四项均可撤回，排队正文未到模型。两份 rev 9 归档无独立握手标志，发布包须复跑。 |
+| Windows x64 解包版 | 打包相关 Node 测试 31/31，C 的门禁 1/1，独立 Client 可解析，Space 仍为 `unsupported`，模板可用，零执行。解包冒烟和冷启动通过，另有 `complete-exit-packaged` 的 SDK 用例 7/7 通过。仅显式本地测试允许匹配本机单一目标的私有归档。跨平台目标和正式发布均拒绝该归档。 |
+| [视觉取证](../../tests/e2e/helpers/visualReview.test.ts) | 离线辅助测试 8/8。分别检查 Skill 调用及返回的内置正文、成功读取成品与 PNG 字节、对应 Run 的请求发出记录。请求统计不能证明实际载荷含图片或 Skill 正文。自动任务和显式对照两项真实模型用例本次未运行，历史三次失败仍保留。 |
+
+**上游依据** 见相邻 KodaX 工作树的 `public_docs/sdk/host-protocol-spec.zh-CN.md`「精确 Skill 的收据与防重」「带私有租约的排队输入」及 `host-client.zh-CN.md`「核对视觉交付」。
+
+**收据边界** 同一 Host 存储内，`input.get` 使用原 sessionId 和作为 inputId 的原 requestId。收据依赖 Run 记录，无固定期限。Space 按 `KODAX_HOME` 保存操作记录，尚无公开的稳定 `storageId` 可识别同路径存储替换。恢复旧备份或丢失 Run 记录后，重投相同 ID 也可能重复执行。查无记录、无权查询、超时或断线都保留未知状态，只重查。受理与业务完成分开核实。
+
+### 首轮 F156 专项（历史归档）
 
 | 批次 | 实际结果 | 结论 |
 | --- | --- | --- |
@@ -191,9 +215,11 @@ $lcov
 
 **尚不能确认达到 80% 的验收要求。** 总体函数覆盖率及 Renderer 三项均低于 80%。只看扩展目录、扩展 IPC 与清单、`kodax/skill-*.ts` 共 16 个文件，行、分支、函数分别为 78.79%、85.25%、67.44%。Node 未采集 Electron 和 Chromium 内的执行，报告缺少 `main.ts`、纯类型的 `session-adapter.ts`、`CommandPalette.tsx` 和 `ConfirmDialog.tsx`。B、C 单列行为验收结果。
 
-### 全仓回归与独立对照
+**Chromium 补测（历史归档 `329b89513`）** B 的未打包用例 25/25，采集 29 份页面记录。加强两例后，额外插桩运行有一例等待初始参数框超时，复跑两例均通过，以两例新记录替换原记录。按源码映射汇总 `renderer/src/features/extensions/` 下 7 个文件，行 567/633、分支 474/588、函数 189/216。该范围不含共享界面，V8 映射结果与 Node LCOV 不相加，整体达标仍未证实。
 
-**当前 Playwright 清单共 94 个文件、261 项。** 按需运行的真实模型视觉验收从 3 项合并为 2 项（自动任务、显式对照），其余 259 项中新增 1 项无需模型的 Electron 旧设置兼容回归。用 `node node_modules/@playwright/test/cli.js test --list --reporter=list` 核对收集清单，本轮未重跑全套。
+### 历史全仓回归与独立对照
+
+**当时 Playwright 清单共 94 个文件、261 项。** 按需运行的真实模型视觉验收从 3 项合并为 2 项（自动任务、显式对照），其余 259 项中新增 1 项无需模型的 Electron 旧设置兼容回归。用 `node node_modules/@playwright/test/cli.js test --list --reporter=list` 核对收集清单，该批未重跑全套。
 
 **下表记录截至 `fbc3c90f` 的分批结果。** 当时 Playwright 共收集 261 项，去重后 258 项通过，三次真实模型视觉运行均失败。首轮分片、重建复测和单独启用的场景原有 260 项，其中 257 项通过。`fbc3c90f` 增加 1 项 PNG 分块校验，原有场景复跑不重复计数。上游 #265 独立计数。
 
@@ -205,7 +231,7 @@ $lcov
 | Playwright 重建复测 | 含新增 2 项视觉取证测试。28 项通过、3 项真实视觉跳过，零重试。按用例覆盖首轮结果后，源码测试共 250 项通过、10 项跳过。 |
 | Playwright 单独启用 | 5 项性能基线、1 项合成会话回放和上表 1 项打包门禁通过。另 3 项真实视觉结果见下。 |
 | 凭据隔离与 PNG 分块校验复测 | [视觉取证辅助测试](../../tests/e2e/helpers/visualReview.test.ts) 3/3、SDK 8/8、未打包生命周期 2/2 通过。新增用例核对 Host 各分块解码后的完整 PNG 与最终文件的 SHA-256。 |
-| [上游 #265 队列对照](../../tests/upstream/sdk-queue-policy.spec.ts) | 独立于主套。排队后将默认 Skill 改为不可用，无租约时正确阻止提交，带请求私有工具租约时仍送达模型。原开发归档 1 项通过、1 项失败。隔离候选补丁 2/2 通过，未合入或发布。 |
+| [上游 #265 队列对照](../../tests/upstream/sdk-queue-policy.spec.ts) | 独立于主套。排队后将默认 Skill 改为不可用，无租约时正确阻止提交，带请求私有工具租约时仍送达模型。原开发归档 1 项通过、1 项失败。当时隔离候选补丁 2/2 通过，未合入或发布。新归档见[本次复测](#main-sdk)。 |
 | [真实模型视觉验收](../../tests/e2e/sdk-visual-review-live.spec.ts) | 三次均失败。同一自动任务运行两次，均未调用视觉 Skill。显式对照运行一次，已调用 Skill，6 个数值均正确，原图未变，但缺少 Host 字节核验。 |
 
 Playwright 首轮失败涉及旧构建的并行工具顺序和隔离环境的 Skill 钩子。`fbefeb4d` 使工具按 Host 顺序显示。隔离环境仅恢复 `SHELL` 即可让钩子对照通过。附件标题曾需重试，`5277e942` 改为等待 Host 标题就绪再打开预览。

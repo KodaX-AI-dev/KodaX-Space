@@ -1,5 +1,15 @@
 # KodaX Capability Ledger
 
+## 2026-12-16 · KodaX main 开发包（未发布）
+
+Space `4b09c9cd` 锁定 KodaX main `b27940968` 加工作树改动的本地 `0.8.0-alpha.1`（`kodax/2` rev 9）。[归档摘要、复测与限制](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)。仅 Windows x64 本机测试接受该私有单平台包，正式发布仍要求 Registry 包。
+
+- **会话与命令** 新建会话由 Host 选择默认 Agent，忽略旧 SA 偏好。派生会话按 AMA 展示，历史原记录保留。补全与帮助分开描述 Agent、Coding 工作模式和 Script 工具模式，移除失效参数提示，保留兼容处理。
+- **执行与恢复** `run_waiting` 超时继续查原 Run，draining 时禁止新提交，保留查证与停止。Workflow 归属按会话分页查找。展示停滞原因、预算终止以及 `script_exec` 和 `script_wait` 的进度与结果，旧输出仍可读。
+- **Skill** [#265](KNOWN_ISSUES.md#issue-265--a-queued-input-with-a-lease-can-reach-the-model-under-a-stale-default-skill) 普通队列 4/4，握手无法单独识别此修复。F156 在同一存储内删除普通会话并重启后仍可查原收据，未知不重发。收据无固定期限，尚无稳定的公开存储标识。T8 仍待公开包复核和本地记录清理策略，打包版绑定保持 `unsupported`。
+
+## 历史开发与发布记录
+
 > 2026-12-16 · [F156 · T8 研发预检与复测步骤](features/v0.2.12.md#feature_156-space-extension-capability-binding)（InProgress，未发布）。Space `8e9918ac` / `ae00dc19` 接入上游 `329b8951351c` 的本地 `0.8.0-alpha.1` 归档。仅未打包的 Electron 在 Client 已连接且未 draining、`kodax/2` rev ≥ 9 并公布 `skill.resolve`、`input.submit` 和 `input.get` 时启用精确 Skill 绑定。实测 rev 9 选中指定来源，Coder 与 Partner 均拒绝实现替换和权限收紧后的提交，断线后查回原收据且未重发。同版本号的旧 rev 8 缺少 `skill.resolve`，零执行。打包版保持 `unsupported`，待公开 Client 发布、确认收据保留与清理策略并完成[上游契约验证](design/kodax-runtime-capabilities-handoff.md)。F155 仍无 SDK 依赖。
 
 > 2026-12-16 · [F156 验收指南](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md)。本地 rev 9 在 Space 和 daemon 完整重启后按原 `operationId` 找回同一 Run，3/3 无重投。`f93bd856` 保留同一连接仅刷新集成健康时的草稿，真实重连仍撤销旧确认，专项 6/6。Windows 解包版实测同一 daemon 返回 `ready`、`verified`、`explicit=true`，Space 状态与准备均为 `unsupported`，模板可用，零 Run、零模型请求。T8 仍待公开 Client 和收据保留、清理策略确认。

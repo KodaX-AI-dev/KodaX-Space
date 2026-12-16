@@ -75,7 +75,7 @@ Last Updated: 2026-12-16
 | 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                       | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result                                                      | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                    | 2026-11-28 |
 | 263 | High     | Fixed in 0.1.47-rc.7 (KodaX 0.7.97-rc.7; reporter machines pending)                                          | Windows sandbox stays "Setup required" and every Setup asks for UAC again, although `kodax sandbox doctor` reports ready                                                                    | KodaX launch probe in the Host's working folder (SDK Issue 456); reported on 0.1.47-rc.6, per-user install | 2026-11-30 |
 | 264 | High     | Fixed in source (0.1.47-rc.7); customer confirmed the switch on rc.6                                         | Linux: a slow AppImage start stays on the startup screen ("needs attention") because the boot overlay hides the Shell it waits for                                                          | Boot overlay `WebContentsView` (v0.1.34); reported on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64 AppImage | 2026-12-01 |
-| 265 | High     | Open                                                                                                         | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Observed on Space 0.1.47 development with KodaX 0.8.0-alpha.1                                              | 2026-12-16 |
+| 265 | High     | Fixed locally, unreleased                                                                                    | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Space 0.1.47 dev, local KodaX 0.8.0-alpha.1 (f84e1cc4)                                                    | 2026-12-16 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3361,7 +3361,7 @@ attempt(s)`. The renderer's JS runs (`[runtime.profileSnapshot] bootstrap failed
 
 ## Issue 265 — A queued input with a lease can reach the model under a stale default Skill
 
-**High · Open · 2026-12-16**. First observed on Windows with Space 0.1.47 development and
+**High · Fixed locally, unreleased · 2026-12-16**. First observed on Windows with Space 0.1.47 development and
 `@kodax-ai/kodax@0.8.0-alpha.1`. The first affected SDK release is unknown.
 
 The v2 Host reference for `session.policy.update` says a queued input uses the default Skill
@@ -3372,16 +3372,22 @@ Run the [SDK comparison](../tests/upstream/sdk-queue-policy.spec.ts) after build
 with `npm run build:smoke`. Use `npx playwright test -c tests/upstream sdk-queue-policy.spec.ts --workers=1`.
 This separate upstream check uses a loopback provider. It holds the first turn, submits
 an after-turn input, changes the default to a missing Skill, verifies the policy by reading
-it back, then releases the turn. Only the input's `leases.hostTools` field varies.
+it back, then releases the turn.
 
-- Without a lease the Host blocks the input as expected.
-- With a lease the test fails. `input.get` reports `submitted` and the provider receives
-  `QUEUE_MUST_NOT_SEND`.
+**Historical failure.** With KodaX `329b89513`, the unleased input stayed queued, but
+the private tool case became `submitted` and the provider received `QUEUE_MUST_NOT_SEND`.
+The old probe disconnected the lease owner before dequeue. It demonstrated delivery
+after disconnection, but did not isolate the case of a live lease. The isolated candidate
+patch passed the original two checks. Space kept the leases private to each input.
 
-In KodaX `329b89513`, `packages/host/src/runtime-daemon/host-operations.ts` omits the
-execution refresh for inputs with their own leases. The Host should refresh the default
-Skill at dequeue while preserving the input's lease ownership. Moving Space's per-input
-leases to Session policy would grant them to other callers.
+**Local verification.** With the [main development archive](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)
+(`f84e1cc4`), the old probe got `execution_binding_unavailable` instead of its expected
+`default_skill_unavailable`. Only the first turn reached the provider. The new comparison
+(`f51d063a`) passed 4/4 on Windows x64. No lease, a live tool lease and a live credential
+lease all yielded `default_skill_unavailable`. Disconnecting the tool owner yielded
+`execution_binding_unavailable`. All four inputs stayed queued and could be withdrawn
+with their original text. Only `HOLD_QUEUE` reached the provider. Both archives report
+revision 9 with no separate queue-fix flag. Repeat this check on the published SDK.
 
 The [Space queue regression](../tests/e2e/sdk-beta1-adaptation.spec.ts) covers removal of
 the actual Skill file, full text recovery after reload, and refusal of new requests after
