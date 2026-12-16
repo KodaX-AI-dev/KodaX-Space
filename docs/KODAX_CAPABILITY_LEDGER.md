@@ -2,12 +2,12 @@
 
 ## 2026-12-16 · KodaX main 开发包（未发布）
 
-Space `47d231a0` 锁定 KodaX main 干净提交 `d9deef7fea3f` 的本地开发包 `aa29a231`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9）。[完整摘要、安装与分批验证](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)。F156 T8 仍未完成，打包版绑定保持 `unsupported`。Registry 切换尚未获批，发布前须在公开包上复核。
+Space `47d231a0` 锁定 KodaX main 干净提交 `d9deef7fea3f` 的本地开发包 `aa29a231`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9）。[完整摘要、安装与分批验证](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)。F156 T8 已接通打包版，[Windows x64 真实 Host 11/11](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#packaged-host)。按当前连接的协议、方法和准入判断可用性。旧 Host 继续降级，正式发布验收待配套 SDK 复核。
 
 - **收据** `6e6fcdff` 在排空时禁止新工作，允许已核实连接查询原作用域的待核实操作。`52c3d0e8` 真实重启 3/3。恢复后若提前手动查询仍未知，连接就绪时仍自动查一次。只有匹配的 `submitted` 和有效 `runId` 证明受理。未知只查证，不重投。
-- **Host 对照** `52c3d0e8` 的 rev 8 旧 Host 与 Windows x64 打包版均保留模板，拒绝绑定，零执行。`47d231a0` 的 #265 普通队列 4/4、替换租约后合批 2/2。精确 Skill 仍限未打包、空闲即时执行。
+- **历史对照，接通前** `52c3d0e8` 的 rev 8 旧 Host 与 Windows x64 打包版均保留模板，拒绝绑定，零执行。`47d231a0` 的 #265 普通队列 4/4、替换租约后合批 2/2。当时精确 Skill 仅在未打包客户端可用。接通后仍要求空闲会话即时执行。
 - **状态刷新** `51310e35` 在同一连接健康刷新时保留仍有效的入口，准备时重新核对目标。断线重连仍须重新确认。
-- **[保留与更换](features/v0.2.12.md#收据保留与存储更换)** Host 收据依赖 Run，无固定期限。Space 不自动清理本地防重记录。新存储使用独立 `KODAX_HOME`，保留原目录。缺少公开稳定的存储标识，无法识别同路径替换或回滚。Run 记录丢失后重投可能重复执行且 `runId` 仍相同。
+- **[保留与更换](features/v0.2.0.md#收据保留与存储更换)** Host 收据依赖 Run，无固定期限。Space 不自动清理本地防重记录。新存储使用独立 `KODAX_HOME`，保留原目录。缺少公开稳定的存储标识，无法识别同路径替换或回滚。Run 记录丢失后重投可能重复执行且 `runId` 仍相同。
 
 ## 历史开发与发布记录
 
@@ -21,7 +21,7 @@ Space `af2c3edb`、`7696e5ed` 按摘要锁定并校验本地快照 `cdb615f9`，
 
 ### 更早的开发与发布记录
 
-> 2026-12-16 · [F156 · T8 研发预检与复测步骤](features/v0.2.12.md#feature_156-space-extension-capability-binding)（InProgress，未发布）。Space `8e9918ac` / `ae00dc19` 接入上游 `329b8951351c` 的本地 `0.8.0-alpha.1` 归档。仅未打包的 Electron 在 Client 已连接且未 draining、`kodax/2` rev ≥ 9 并公布 `skill.resolve`、`input.submit` 和 `input.get` 时启用精确 Skill 绑定。实测 rev 9 选中指定来源，Coder 与 Partner 均拒绝实现替换和权限收紧后的提交，断线后查回原收据且未重发。同版本号的旧 rev 8 缺少 `skill.resolve`，零执行。打包版保持 `unsupported`，待公开 Client 发布、确认收据保留与清理策略并完成[上游契约验证](design/kodax-runtime-capabilities-handoff.md)。F155 仍无 SDK 依赖。
+> 2026-12-16 · [F156 · T8 研发预检与复测步骤](features/v0.2.0.md#feature_156-space-extension-capability-binding)（InProgress，未发布）。Space `8e9918ac` / `ae00dc19` 接入上游 `329b8951351c` 的本地 `0.8.0-alpha.1` 归档。仅未打包的 Electron 在 Client 已连接且未 draining、`kodax/2` rev ≥ 9 并公布 `skill.resolve`、`input.submit` 和 `input.get` 时启用精确 Skill 绑定。实测 rev 9 选中指定来源，Coder 与 Partner 均拒绝实现替换和权限收紧后的提交，断线后查回原收据且未重发。同版本号的旧 rev 8 缺少 `skill.resolve`，零执行。打包版保持 `unsupported`，待公开 Client 发布、确认收据保留与清理策略并完成[上游契约验证](design/kodax-runtime-capabilities-handoff.md)。F155 仍无 SDK 依赖。
 
 > 2026-12-16 · [F156 验收指南](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md)。本地 rev 9 在 Space 和 daemon 完整重启后按原 `operationId` 找回同一 Run，3/3 无重投。`f93bd856` 保留同一连接仅刷新集成健康时的草稿，真实重连仍撤销旧确认，专项 6/6。Windows 解包版实测同一 daemon 返回 `ready`、`verified`、`explicit=true`，Space 状态与准备均为 `unsupported`，模板可用，零 Run、零模型请求。T8 仍待公开 Client 和收据保留、清理策略确认。
 

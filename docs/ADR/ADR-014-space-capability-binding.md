@@ -2,7 +2,7 @@
 
 - **状态** Proposed
 - **日期** 2026-12-16
-- **关联** [ADR-012](ADR-012-partner-is-a-session-policy-preset.md)、[ADR-013](ADR-013-space-ui-extensions.md)、[完整设计](../design/space-capability-binding.md)、[F156](../features/v0.2.12.md#feature_156-space-extension-capability-binding)
+- **关联** [ADR-012](ADR-012-partner-is-a-session-policy-preset.md)、[ADR-013](ADR-013-space-ui-extensions.md)、[完整设计](../design/space-capability-binding.md)、[F156](../features/v0.2.0.md#feature_156-space-extension-capability-binding)
 
 ## 背景
 

@@ -26,6 +26,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ### Changed
 
+- Packaged Space now uses the connected Host to verify and submit explicitly selected Skills. Older Hosts keep text templates available. [Windows x64 verification](docs/test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#packaged-host) used a local SDK build.
 - The Windows x64 development build uses the [local KodaX `0.8.0-alpha.1` snapshot](docs/test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk) (`aa29a231`, Host `kodax/2` revision 9). SDK compatibility tests check the protocol contract and conformance fixtures. Package smoke checks include the search worker, script workers and protocol JSON files. The development link exposes the protocol JSON exports.
 - Use `/goal update [<objective>] [--tokens N|none]` to revise a goal or remove its budget while keeping measured usage. Use `/goal resume [--tokens N]` to raise the budget when resuming. Tool progress now shows counts alongside any status text.
 - Built-in SDK skill discovery covers `visual-craft` alongside `visual-review`, `HostToolHandler` threads `lease.cancel` `AbortSignal` and `toolCallId` correlation, Space Control UI tools are declared `scriptCallable: false`, and transcript projection preserves thinking `endedAt` and `notice.code`. A run stopped at the Host's time limit reports `time_limit`, and Runtime integration health can list the served Host's own `host.json`.

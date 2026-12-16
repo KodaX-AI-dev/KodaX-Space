@@ -2,6 +2,16 @@
 
 设计：[F155](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions) | 总体架构：[space-ui-extensions.md](../design/space-ui-extensions.md) | 架构决策：[ADR-013](../ADR/ADR-013-space-ui-extensions.md)
 
+## 2026-12-16 定向回归
+
+F155 在 `3f65aba4` 合入当前分支，计划随 [Space `v0.2.0`](../features/v0.2.0.md) 发布。指南文件名保留原规划版本。
+
+在 `60b7b21b` 工作区复跑 [Electron 用例](../../tests/e2e/space-ui-extensions.spec.ts#L998)，2/2 首次通过。覆盖双样板包动态加载与恢复默认界面，以及 520、380、260 px 三档长标题布局。此次未重跑全仓测试或正式安装包验收。
+
+```powershell
+node node_modules/@playwright/test/cli.js test tests/e2e/space-ui-extensions.spec.ts --grep "F155:" --workers=1 --retries=0 --reporter=list
+```
+
 ## 前置条件
 
 - 使用隔离测试数据根（设置 → 常规 → 数据位置，或启动环境变量 `KODAX_HOME=<临时目录>`），避免影响日常真实配置与已安装扩展。

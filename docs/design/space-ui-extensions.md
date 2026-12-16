@@ -3,8 +3,9 @@
 > Status: Drafted (Architecture Baseline)
 > Date: 2026-12-15
 > Architecture Decision: [ADR-013](../ADR/ADR-013-space-ui-extensions.md)
+> 2026-12-16 · [ADR-015 提案](../ADR/ADR-015-space-home-composition.md) 和[首页、应用菜单与界面组合设计](space-ui-composition.md)补充界面所有权、位置地图、首页选择与失败恢复。[F157](../features/v0.2.0.md#feature_157-space-home-and-menu-contributions) 是 v7 候选设计，尚未实现。
 > 2026-12-16 · [ADR-014 提案](../ADR/ADR-014-space-capability-binding.md) 与 [能力绑定和组合交付设计](space-capability-binding.md) 补充运行时边界。绑定部分以该提案为准，F155 规范保持原义。
-> First Delivery Milestone: [F155 (`v0.2.7`)](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions)
+> First Delivery Milestone: [F155（已实现，计划随 `v0.2.0` 发布）](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions)
 > Scope: 完整定义 KodaX Space 界面扩展体系的长期架构、治理规则、安全/兼容/数据边界与演进路径。**总体架构一次性想透，但只冻结当前里程碑所需的规范性契约，不为尚未经真实需求验证的未来字段过早定死。**
 
 ---
@@ -16,7 +17,7 @@
 | 等级 | 含义 | 本设计涵盖内容 |
 | --- | --- | --- |
 | **L-Arch（长期架构决定，已冻结）** | 跨多个版本不可破坏的系统边界与不变量 | SDK / Space / Extension 三层边界；“默认极简、用户可选丰富体验”产品原则；`Command + Contribution + View` 核心模型；声明式优先 + 沙箱补充；插件/宿主/用户三方控制权；Context 可见性与数据访问分离；生命周期操作仅影响所属/依赖资源；扩展 ID 命名空间与发布者信任分离（未验签不自动继承历史私有数据）；注册表跨表唯一性与容错降级原则；`status === 'active'` 统一可用性判定；四层数据边界；安全关键面不可篡改 |
-| **L-Norm（当前版本规范契约，F155 生效）** | 下一个交付里程碑必须精确实现并测试的协议 | `hostApiVersion: 5` 纯声明式快捷操作包（不开放混合包）、`spaceUiQuickActionsV1`、`registry-v2.json` 双轨存储与跨表冲突隔离、统一容量上限、`composer.insertText` 与 Slash 草稿边界、TOCTOU 安全的同 ID 替换确认、`composerQuickActions` / `composerMenus` / `commandPalette`、选区保护、M1 默认单行 4 按钮 + `更多 ▾` 布局、动态失效规则 |
+| **L-Norm（当前版本规范契约，F155 生效）** | F155 已实现并测试的协议 | `hostApiVersion: 5` 纯声明式快捷操作包（不开放混合包）、`spaceUiQuickActionsV1`、`registry-v2.json` 双轨存储与跨表冲突隔离、统一容量上限、`composer.insertText` 与 Slash 草稿边界、TOCTOU 安全的同 ID 替换确认、`composerQuickActions` / `composerMenus` / `commandPalette`、选区保护、M1 默认单行 4 按钮 + `更多 ▾` 布局、动态失效规则 |
 | **L-Cand（未来候选协议，仅验证可演进性）** | 用示例证明架构接得住，但在真实需求立项前不冻结具体字段 | 全部未来菜单槽位枚举、声明式表单控件集（Level 2）、通用沙箱 Bridge 全量 API（Level 3）、`visibleWhen` 完整谓词集、用户布局偏好文件格式、企业签名与 Experience Profile 打包格式、是否重启 `F102` 通用注册表 |
 
 **核心定位**：`F155` 是本架构的第一个消费者和验证里程碑，**它只实现总设计的严格子集，绝不反过来限制或定义整个架构的能力上限**。
@@ -188,9 +189,9 @@ manifest.json
 1. **面向已发布旧客户端的向后回退安全（双轨注册表）**：
    - `registry.json`（v1）：**只存 `hostApiVersion <= 4` 的包**（如现有 `kodax.partner-library`），格式与旧版 100% 一致；
    - `registry-v2.json`（v2）：**承载所有 `hostApiVersion >= 5` 的新扩展包**（仅存轻量索引元数据 + `manifestSha256` + `firstInstalledAt`）；
-   - **明确且诚实的回退承诺**：当用户从 `v0.2.7+` 回退到已发布的 `v0.1.47` 时，**所有仍保持在 `hostApiVersion <= 4` 的既有扩展（如当前 v4 `kodax.partner-library`）**仍从 `registry.json` 正常加载与使用；`registry-v2.json` 被旧客户端安全忽略，v5+ 包休眠且不丢数据。但任何已经显式升级到 `v5+` 的扩展本身将不再受旧版 `v0.1.47` 支持（升级确认中会明示）。
+   - **明确且诚实的回退承诺**：当用户从 `v0.2.0+` 回退到已发布的 `v0.1.47` 时，**所有仍保持在 `hostApiVersion <= 4` 的既有扩展（如当前 v4 `kodax.partner-library`）**仍从 `registry.json` 正常加载与使用；`registry-v2.json` 被旧客户端安全忽略，v5+ 包休眠且不丢数据。但任何已经显式升级到 `v5+` 的扩展本身将不再受旧版 `v0.1.47` 支持（升级确认中会明示）。
 2. **面向未来新版本的前向容错与统一可用性语义（L-Arch）**：
-   - `v0.2.7+` 读取 `registry-v2.json` 时按条目（per-entry）独立解析，严格区分**用户意愿**（`enabled: boolean`）与**宿主实际可用状态**（`status`）：
+   - `v0.2.0+` 读取 `registry-v2.json` 时按条目（per-entry）独立解析，严格区分**用户意愿**（`enabled: boolean`）与**宿主实际可用状态**（`status`）：
      - `active`：`enabled === true`、协议受支持、无跨表冲突且磁盘完整性校验通过；
      - `disabled`：用户手动停用（`enabled === false`）且无冲突/兼容阻断；
      - `incompatible`：需要更高 `hostApiVersion` 或未知 `requiredHostCapabilities`——保留在列表并展示“需要更新 KodaX Space”，不影响其他扩展加载；
@@ -204,6 +205,8 @@ manifest.json
 ---
 
 ## 6. 宿主布局治理与三方控制权（L-Arch）
+
+**布局所有权提案**。三级能力模型描述扩展如何运行。布局治理另区分多来源增量贡献、用户单选和宿主独占。首页布局由用户按 Surface 单选，卡片和应用菜单允许叠加，真实输入框与安全面始终由宿主控制。详见[界面地图](space-ui-composition.md#3-界面地图)和[偏好与恢复](space-ui-composition.md#7-偏好与失败恢复)。这项提案保留已有三级编号及旧包契约。
 
 为避免“装 5 个插件出现 30 个按钮”导致界面失控，确立不可违背的三方权责：
 
@@ -325,9 +328,12 @@ manifest.json
 
 ## 11. 里程碑演进映射（从总设计到克制落地）
 
+下表描述能力依赖。Space `v0.2.0` 与 KodaX `0.8.0` 同期交付 F157，随版包含 F155 所需基础。F156 精确发送另行验收。其余 M2 和 M3 均未分配版本。
+
 | 里程碑 | 对应 Feature | 解锁能力（严格为总设计子集） | 明确延后 |
 | --- | --- | --- | --- |
-| **M1（当前规划）** | [F155 (`v0.2.7`)](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions) | `hostApiVersion: 5` **限定为纯声明式快捷操作包**（仅 `manifest.json`，不含 `ui`/`experts`/`connectors`）；`registry-v2.json` 双轨存储、逐条容错与跨表冲突隔离；无副作用预检 + TOCTOU 替换确认 + 生命周期不中断无关 Partner 连接器；统一容量模型；`commands`（`composer.insertText`，禁 `/`、`!` 开头及已有 Slash 草稿保护）+ `composerQuickActions` / `composerMenus` / `commandPalette`；M1 默认单行 4 按钮 + `更多 ▾` + `status === 'active'` 统一门控；`Office Essentials` & `Developer Essentials` 样板包 | 不重启 `F102`；M1 不支持 v5 混合包（`ui`+`experts`+`commands`）；不做 Skill 绑定、表单、右键/工具栏/侧栏、通用沙箱视图、用户自定义布局、私有数据 API |
-| **M1.5（能力绑定提案）** | [F156 (`v0.2.12`)](../features/v0.2.12.md#feature_156-space-extension-capability-binding) | 复用 M1 入口，精确 Skill 草稿、命令级可用性和发送复核 | 公开 Runtime 不能保证目标一致时延后，不用名称或文本模拟 |
-| **M2（按真实客户需求立项）** | 待立项 | 结构化 `visibleWhen` 条件、选区与资源绑定、更多入口、Level 2 原生表单、用户布局偏好及预览安装 | 满足 3+ 真实内部消费者门禁后再评估 F102 |
+| **M1（开发完成）** | [F155（已实现，计划随 `v0.2.0` 发布）](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions) | `hostApiVersion: 5` **限定为纯声明式快捷操作包**（仅 `manifest.json`，不含 `ui`/`experts`/`connectors`）；`registry-v2.json` 双轨存储、逐条容错与跨表冲突隔离；无副作用预检 + TOCTOU 替换确认 + 生命周期不中断无关 Partner 连接器；统一容量模型；`commands`（`composer.insertText`，禁 `/`、`!` 开头及已有 Slash 草稿保护）+ `composerQuickActions` / `composerMenus` / `commandPalette`；M1 默认单行 4 按钮 + `更多 ▾` + `status === 'active'` 统一门控；`Office Essentials` & `Developer Essentials` 样板包 | 不重启 `F102`；M1 不支持 v5 混合包（`ui`+`experts`+`commands`）；不做 Skill 绑定、表单、右键/工具栏/侧栏、通用沙箱视图、用户自定义布局、私有数据 API |
+| **M1.5（T1–T7 完成，T8 进行中）** | [F156 (`v0.2.0`)](../features/v0.2.0.md#feature_156-space-extension-capability-binding) | 复用 M1 入口，精确 Skill 草稿、命令级可用性和发送复核 | 公开 Runtime 不能保证目标一致时延后，不用名称或文本模拟 |
+| **首页与菜单（Planned）** | [F157 (`v0.2.0`)](../features/v0.2.0.md#feature_157-space-home-and-menu-contributions) | 新会话首页方案、主视觉、命令卡片、应用菜单、预览与布局偏好。保留 F156 的执行限制 | 数据卡、通用表单和任意脚本均不在 v7 范围 |
+| **M2 其余能力（候选）** | 待立项 | 结构化 `visibleWhen` 条件、选区与资源绑定、工具栏、侧栏、右键菜单、快捷键、Level 2 原生表单 | 满足 3+ 真实内部消费者门禁后再评估 F102 |
 | **M3（企业工作台阶段）** | 待立项 | 通用沙箱视图容器（主区 / 右侧抽屉）与分级 Bridge；插件私有数据 API；Experience Profile 企业组合预置；发布者数字签名与托管策略 | — |

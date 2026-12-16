@@ -1,16 +1,24 @@
 # F156 指定 Skill 快捷操作验收指南
 
-**规划版本** v0.2.12 · **测试日期** 2026-12-16 · **测试人员** 自动化执行，未记录人工签收
+**规划版本** v0.2.0（保留原指南文件名） · **测试日期** 2026-12-16 · **测试人员** 自动化执行，未记录人工签收
 
 ## 功能概述
 
-[设计与故事 1–14](../features/v0.2.12.md#feature_156-space-extension-capability-binding) 要求用户能在 Coder 和 Partner 核对真实来源，再将文字交给指定 Skill。模板只填入文字。受理后可在原会话查看运行结果，丢失应答时只能查原请求。操作名称见[中文手册](../USER_MANUAL.zh-CN.md)和应用内 `space_manual` 的 `extensions` 主题。
+[设计与故事 1–14](../features/v0.2.0.md#feature_156-space-extension-capability-binding) 要求用户能在 Coder 和 Partner 核对真实来源，再将文字交给指定 Skill。模板只填入文字。受理后可在原会话查看运行结果，丢失应答时只能查原请求。操作名称见[中文手册](../USER_MANUAL.zh-CN.md)和应用内 `space_manual` 的 `extensions` 主题。
 
-**F156 仍为 InProgress，T8 未完成。** 本地开发归档仅供预检。生产打包版的绑定状态和准备请求均须返回 `unsupported`。尚未获准切换 Registry 包，发布前须在公开 Client 上复核[收据保留与存储更换](../features/v0.2.12.md#收据保留与存储更换)及其余契约。
+**F156 已完成 T1–T7。T8 已接通打包版，正式发布验收待复核。** 两种构建使用相同的 Host 能力与状态检查。当前 Windows x64 实测使用本地 `0.8.0-alpha.1`，正式交付时用配套 SDK 重验 [T8](../features/v0.2.0.md#feature_156-space-extension-capability-binding) 与[收据策略](../features/v0.2.0.md#收据保留与存储更换)。
+
+## 2026-12-16 排期调整时的定向复测
+
+Space `60b7b21b` 工作区使用已安装的本地 KodaX `0.8.0-alpha.1`，在未打包的 Electron 上运行[真实 Host 用例](../../tests/e2e/space-skill-sdk.spec.ts)。7/7 首次通过，覆盖权限恢复、Coder 与 Partner 分别精确执行一次、内容或策略变化后拒绝、重连后重新确认、丢失回执后查证且不重发。使用隔离测试配置和本地模型服务。本轮未复跑 rev 8 对照、打包客户端或全仓测试。
+
+```powershell
+node node_modules/@playwright/test/cli.js test tests/e2e/space-skill-sdk.spec.ts --grep-invert "real rev 8" --workers=1 --retries=0 --reporter=list
+```
 
 ## 测试环境
 
-- Windows x64，Electron 42.5.0，Space 0.1.47 开发构建。从仓库根目录运行。新归档路径及 SHA-256 见[本次复测](#main-sdk)，旧归档见[首轮研发预检](../features/v0.2.12.md#feature_156-space-extension-capability-binding)。多份归档同为 `0.8.0-alpha.1`，须同时核对归档摘要和握手。
+- Windows x64，Electron 42.5.0，Space 0.1.47 开发构建。从仓库根目录运行。新归档路径及 SHA-256 见[本次复测](#main-sdk)，旧归档见[首轮研发预检](../features/v0.2.0.md#feature_156-space-extension-capability-binding)。多份归档同为 `0.8.0-alpha.1`，须同时核对归档摘要和握手。
 - 夹具使用隔离的测试配置和本机模型服务，无需真实业务账号或远程模型密钥。财务助手入口来自 `org.example.finance-actions`，应选中 `org.example.finance / expense-query`。模型输入、独立 Client 读取的 Run 和收据共同证明执行结果。
 - [界面用例](../../tests/e2e/space-ui-extensions.spec.ts)（UI）包含可控异常和旧模板。仅[真实 SDK](../../tests/e2e/space-skill-sdk.spec.ts)（SDK）与[生命周期](../../tests/e2e/space-skill-lifecycle.spec.ts)（生命周期）用于核实真实 Host。测试中人为扣留响应或触发健康刷新，Host 仍处理真实请求。
 
@@ -35,7 +43,7 @@ npm run e2e:run -- tests/e2e/space-ui-extensions.spec.ts tests/e2e/space-skill-s
 npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g "real Host and Space restart" --repeat-each=3 --workers=1 --global-timeout=180000 --reporter=list
 ```
 
-### C. 仅本地验证打包门禁
+### C. Windows x64 打包版真实 Host 验收
 
 在上述独立 Windows 副本使用同一份构建产物。离线时按 [Feishu CLI 锁文件](../../resources/partner-connectors/feishu-cli.lock.json)预置 `.managed-components/feishu-cli/<version>/win32-x64/lark-cli.zip`，核对大小和 SHA-256。只生成未签名的解包目录，保留 `electron-builder.yml` 与 `afterPack`，不创建安装器、不发布。每条命令成功后再继续，使用独立 PowerShell 会话避免影响 B。
 
@@ -48,7 +56,7 @@ $env:npm_config_offline = 'true'
 $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 node node_modules/electron-builder/cli.js --win --x64 --dir --publish never --config.npmRebuild=false --config.electronDist=node_modules/electron/dist --config.directories.output=out-fixed
 $env:SPACE_E2E_EXECUTABLE = (Resolve-Path './out-fixed/win-unpacked/KodaX Space.exe').Path
-npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g packaged --workers=1 --global-timeout=180000 --reporter=list
+node node_modules/@playwright/test/cli.js test tests/e2e/space-skill-sdk.spec.ts tests/e2e/space-skill-lifecycle.spec.ts --workers=1 --retries=0 --reporter=list --grep-invert "real rev 8|checking a restored receipt while stale|health refresh during"
 ```
 
 ### D. 冻结 v5 读者与 Node 覆盖率
@@ -165,11 +173,23 @@ $lcov
 | TC-07 · 10、13 | 中 | 性能测试 | B，生命周期 `health refresh`、`integration health`，SDK `reconnecting to the same` | 按下已核实入口后触发同连接健康刷新，暂扣解析结果，松开鼠标后释放。另在编辑 `still editing` 时刷新。对照真实断链后重连同一 Host。 | 首次点击打开参数框，零模型请求。编辑中刷新保留文字和发送按钮，无额外提交。真重连拒绝旧引用，重新核对并确认后仅一次提交。 |
 | TC-08 · 13–14 | 高 | 性能测试 | B，生命周期 `restart`，SDK `survives disconnect` | 扣住受理应答，等模型收到请求且会话空闲后断开。连续三次完整重启，打开原会话，不点击「Check receipt」。另测只断开连接，以及受理后删除会话再重启（`a deleted session`）。 | 每次完整重启均在单测 90 秒上限内完成，daemon PID、runtimeId 都变化。连接就绪后 Space 自动按原操作标识调用一次 `input.get`，找回原 runId。会话已删除时原作用域仍能查回收据，不能恢复正文。三种情况均不重发。超时上限仅用于检测卡住。 |
 | TC-09 · 10、13–14 | 高 | 负向测试 | B，UI `freeze on timeout`、`review unknown`、`restore edits`、`track the result` | 模拟收据缺失、迟到和原会话消失，输入新稿。另测恢复未发送的编辑、查看结果和停止运行。 | 未知时仅可查证，迟到应答不清新稿。未发送文字回原会话重新核对。已受理的任务在原会话跟踪和停止。 |
-| TC-10 · 4、发布门禁 | 高 | 兼容性 | B 的 SDK `real rev 8` 和 C 的 `packaged` | 核对 rev 8 缺少解析能力。再在真实打包版确认同一 daemon 能解析目标，检查状态、准备、点击绑定和插入同包模板。 | 两组都显示不支持，无参数框，模板可插入，零执行。打包版 `app.isPackaged` 为真，两个 IPC 均返回 `unsupported`。 |
+| TC-10 · 4、发布门禁 | 高 | 兼容性 | B 的 `real rev 8` 和 C 的 `packaged` | 在旧 Host 上检查绑定和模板。在打包版上核实 `app.isPackaged`、同一 daemon 的解析、状态、准备、打开并取消参数框、使用模板。 | rev 8 拒绝绑定。受支持的打包版状态和准备均为 `ready`，参数可编辑。两组模板可用，取消后零执行。实际发送和拒绝分别由 C 的真实 Host 用例覆盖。 |
 | TC-11 · 13–14 | 高 | 收据查证 | A 的 `draining IPC`、`recover an exact Skill`、`after session removal` | 在排空期间准备、发送旧草稿，查询已保留的待核实操作。对照陌生标识、不同作用域、会话已删除和收据不匹配。 | 禁止准备和发送。仅原作用域的待核实操作可向已核实连接发出 `input.get`。查无结论时不提交，已确认的结果可复用，删除会话后不恢复正文。 |
 | TC-12 · 13–14 | 高 | 收据查证 | B，生命周期 `checking a restored receipt` | 刷新连接后确认目标仍已核实、发送可用，仅在提交时模拟断线。切回原会话，在连接状态过期时手动查证，再模拟两次恢复连接。 | 手动查证仍未知，第一次恢复连接自动查一次，第二次不再自动查。共两次 `input.get`，均查原操作，无重投。 |
 
 ## 实际结果与测试总结
+
+<a id="packaged-host"></a>
+
+### 2026-12-16 打包版接通复测
+
+Space `60b7b21b` 加本轮工作区修改。用 [KodaX main 本地归档](#main-sdk) 打成 Windows x64 未签名目录版，`app.asar` SHA-256 为 `657f9225611dd37492f8d047024d993dc35b53402373d684705fff06ecbbbcfb`。运行 C，执行目录改用 `out/f156-host-verify`。旧版对照和需替身的两个竞态走 B。
+
+- 先用打包环境的 IPC 测试复现准备返回 `unsupported` 和排空时无法核实已有收据。类型检查、lint、`build:smoke`、本地 SDK 摘要校验和打包通过。两份调整的 E2E 文件另用 ES2023 严格类型检查通过。安装目录与包内 Host 协议文件均为 `kodax/2` rev 9，SHA-256 均为 `3961fced985a86c072d44ed2ade75fc498e44c7813cf326afbaaab7d70762e2e`。
+- **打包版 11/11，零重试。** 核实真实打包状态及准备后取消零执行。Coder 与 Partner 各只执行一次指定来源，保留字面参数，均拒绝内容被替换或权限收紧的目标。清除权限覆盖不恢复旧授权，健康刷新保留草稿，重连要求重新确认。丢回执、完整重启、删除会话后重启均查回原收据，无重投。
+- **未打包 28/28，零重试。** 运行 B 的三份文件，含真实 rev 8 对照、两端绑定、收据竞态和 F155 原模板。旧 Host 拒绝精确发送，模板可编辑。
+- **Node 专项** 扩展安装与 IPC、Skill 准入和帮助共 106 项通过，5 项按平台条件跳过（2 项文件符号链接、3 项 POSIX 目录权限）。仅统计 `skill-host.ts` 的行覆盖率 92.00%、分支 83.33%、函数 90.00%，不代表 F156 全部模块。
+- 本节更新旧的打包禁用结论。下方按提交保留的 `unsupported` 结果只描述当时的构建。当前验证未使用正式发布 SDK，不替代最终发行验收。
 
 各批次有重叠，用例数不相加。以下场景未做人工签收。
 

@@ -1,8 +1,8 @@
 # Space 扩展如何使用 KodaX 运行时能力
 
-2026-12-16 · 设计提案 · [ADR-014](../ADR/ADR-014-space-capability-binding.md) · [F156 交付范围](../features/v0.2.12.md#feature_156-space-extension-capability-binding) · [上游独立交接稿](kodax-runtime-capabilities-handoff.md)
+2026-12-16 · 设计提案 · [ADR-014](../ADR/ADR-014-space-capability-binding.md) · [F156 交付范围](../features/v0.2.0.md#feature_156-space-extension-capability-binding) · [上游独立交接稿](kodax-runtime-capabilities-handoff.md)
 
-与 [UI 扩展总体设计](space-ui-extensions.md) 配套。本文规定 Space 应怎样连接体验与执行。F155 仍按 [v5 规范](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions) 工作。下面的 v6 示例和 IPC 均为提案，不能用于当前安装。
+与 [UI 扩展总体设计](space-ui-extensions.md) 配套。本文规定 Space 应怎样连接体验与执行。F155 仍按 [v5 规范](../features/v0.2.7.md#feature_155-space-declarative-quick-action-extensions) 工作。v6 安装及精确绑定已在开发版、打包版接通。本文示例仅说明设计，实际契约见 [F156](../features/v0.2.0.md#feature_156-space-extension-capability-binding)。[打包版联调已通过](../test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#packaged-host)，T8 待配套正式构建复验。
 
 ## 1. 用户最终得到什么
 
