@@ -12,6 +12,7 @@ export interface SkillHandoff {
   host: SkillHost;
   skill: { target: ExactTarget; evidence: string };
   current: () => boolean;
+  onSubmit?: () => void;
 }
 
 export interface SkillHost {

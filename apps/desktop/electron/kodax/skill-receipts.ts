@@ -26,6 +26,13 @@ const conflict = 'Operation reused for a different request';
 const digest = (value: string) => createHash('sha256').update(value).digest('hex');
 const file = (id: string) => path.join(getSpaceDataDir(), 'skill-receipts', digest(id));
 
+export function skillFingerprint(
+  senderId: number,
+  input: ChannelInput<'space.extensions.sendSkill'>,
+) {
+  return 'skill:' + digest(JSON.stringify([senderId, input]));
+}
+
 function owner({ sessionId, surface, projectRoot, operationId }: Query) {
   const root = canonProjectRoot(projectRoot, process.platform === 'win32');
   return digest(JSON.stringify([sessionId, surface, root, operationId]));
@@ -71,12 +78,18 @@ export async function skillOperation(query: Query, fingerprint?: string) {
 }
 
 // Reserve before the first possible Host call. Keep the binding and its evidence in memory only.
-export async function reserveSkillOperation(query: Query, fingerprint: string) {
-  await reserve(query.operationId, {
-    owner: owner(query),
-    fingerprint,
-    receipt: { state: 'unknown' },
-  });
+export async function reserveSkillOperation(
+  query: Query,
+  fingerprint: string,
+  reason?: Extract<Receipt, { state: 'rejected' }>['reason'],
+): Promise<Receipt> {
+  const receipt: Receipt = reason ? { state: 'rejected', reason } : { state: 'unknown' };
+  try {
+    await reserve(query.operationId, { owner: owner(query), fingerprint, receipt });
+    return receipt;
+  } catch {
+    return { state: 'rejected', reason: 'unavailable' };
+  }
 }
 
 export async function saveSkillReceipt(query: Query, fingerprint: string, receipt: Receipt) {

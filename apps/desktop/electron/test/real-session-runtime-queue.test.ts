@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { RealKodaXSession } from '../kodax/real-session.js';
+import { SendNotAdmittedError } from '../kodax/send-admission.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 
 async function waitForTest(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
@@ -12,6 +13,42 @@ async function waitForTest(predicate: () => boolean, timeoutMs = 1_000): Promise
     await new Promise<void>((resolve) => setImmediate(resolve));
   }
 }
+
+test('exact Skill admission fails definitively if the runtime cannot prepare leases before submit', async (t) => {
+  t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
+  t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'activeRunId', () => undefined);
+  t.mock.method(runtimeHostAdapter, 'findActiveRunId', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'updateSessionSettings', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'startManagedRun', async () => {
+    throw new Error('Lease unavailable');
+  });
+  const session = new RealKodaXSession({
+    sessionId: 'session_lease_unavailable',
+    projectRoot: process.cwd(),
+    provider: 'fixture',
+    reasoningMode: 'auto',
+    permissionMode: 'accept-edits',
+    surface: 'code',
+    requestPermission: async () => 'allow_once',
+  });
+  t.after(() => session.dispose({ abortRuntimeRun: false }));
+  await assert.rejects(
+    session.sendSkill('expense', 'request', {
+      host: {
+        resolve: async () => assert.fail('must not resolve again'),
+        submit: async () => assert.fail('must not submit without leases'),
+      },
+      current: () => true,
+      skill: {
+        target: { kind: 'skill', origin: 'extension', provider: 'finance', key: 'expense' },
+        evidence: 'proof',
+      },
+    }),
+    SendNotAdmittedError,
+  );
+});
 
 test('an explicit Skill is rejected factually while any run is active', async (t) => {
   t.mock.method(runtimeHostAdapter, 'resolveToolInvocation', async () => undefined);

@@ -13,6 +13,7 @@ export async function submitExactSkill(
   input: Omit<Parameters<SkillHost['submit']>[1], 'skill'>,
 ) {
   if (!handoff.current()) throw new SkillRejected('stale');
+  handoff.onSubmit?.();
   const receipt = await handoff.host.submit(client, { ...input, skill: handoff.skill });
   const refusal = z
     .object({

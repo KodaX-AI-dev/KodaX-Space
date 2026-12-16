@@ -51,10 +51,10 @@ export async function launchSkillSpace(testId: string) {
   }
 }
 
-export async function seedSkillSessions(space: SpaceInstance) {
+export async function seedSkillSessions(space: SpaceInstance, secondSouth = false) {
   const roots = ['North', 'South'].map((name) => path.join(space.testDataDir, name));
   for (const root of roots) await fs.mkdir(root);
-  const ids = await space.page.evaluate(async ([north, south]) => {
+  const ids = await space.page.evaluate(async ({ roots: [north, south], secondSouth }) => {
     const providers = await window.kodaxSpace.invoke('provider.list', undefined);
     if (!providers.ok || !providers.data.defaultProviderId)
       throw new Error('Missing default provider');
@@ -64,6 +64,7 @@ export async function seedSkillSessions(space: SpaceInstance) {
       [north, 'North', 'code'],
       [south, 'South', 'code'],
       [north, 'Partner North', 'partner'],
+      ...(secondSouth ? ([[south, 'South 2', 'code']] as const) : []),
     ] as const) {
       const added = await window.kodaxSpace.invoke('project.recent.add', { path: projectRoot });
       if (!added.ok) throw new Error(added.error.message);
@@ -83,7 +84,7 @@ export async function seedSkillSessions(space: SpaceInstance) {
       JSON.stringify({ [north]: true, [south]: true }),
     );
     return ids;
-  }, roots);
+  }, { roots, secondSouth });
   await space.seedProject(roots[0]!);
   return ids;
 }

@@ -198,7 +198,7 @@ export interface BuildExtensionPaletteCommandsOptions {
   readonly onInsertTemplate: (text: string) => void;
   readonly skillDetail: (command: ProjectedQuickAction) => string;
   readonly onPrepareSkill: (command: ProjectedQuickAction) => void;
-  readonly onUnavailable: (reason?: string) => void;
+  readonly onUnavailable: () => void;
   readonly close: () => void;
 }
 

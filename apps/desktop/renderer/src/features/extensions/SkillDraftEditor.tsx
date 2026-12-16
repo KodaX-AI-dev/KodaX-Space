@@ -89,16 +89,25 @@ function readDraft(key: string): Editor | undefined {
   return undefined;
 }
 
-async function findUnsentDraft(prefix: string) {
-  for (const key of Object.keys(localStorage)) {
-    if (!key.startsWith(prefix) || !readDraft(key)?.unsavedSession) continue;
+type Recovery = { key: string; pending: boolean; name: string };
+
+async function findRecoverableDrafts(prefix: string) {
+  const drafts: Recovery[] = [];
+  for (const key of Object.keys(localStorage).sort()) {
+    if (!key.startsWith(prefix)) continue;
+    const draft = readDraft(key);
+    if (!draft?.unsavedSession) continue;
     const sessionId = key.slice(prefix.length);
-    const { allowed } = await invokeExtensionHost('space.extensions.recoverSkillText', {
-      sessionId,
-    });
-    if (allowed) return key;
+    try {
+      const { allowed } = await invokeExtensionHost('space.extensions.recoverSkillText', {
+        sessionId,
+      });
+      if (allowed) drafts.push({ key, pending: !!draft.operationId, name: draft.extensionName });
+    } catch {
+      pushToast(translateMessage('extensions.skill.storage'), 'warning');
+    }
   }
-  return undefined;
+  return drafts;
 }
 
 function useDraftKey(sessionId: string | undefined) {
@@ -106,16 +115,17 @@ function useDraftKey(sessionId: string | undefined) {
   const surface = useSurfaceStore((state) => state.currentSurface);
   const project = root && canonProjectRoot(root, window.kodaxSpace?.platform === 'win32');
   const prefix = project && 'kodax-space.skillDraft.' + JSON.stringify([surface, project]) + '.';
-  const [recovery, setRecovery] = useState<string>();
+  const [recovery, setRecovery] = useState<Recovery[]>([]);
   const [selected, select] = useState<string>();
+  const clear = useCallback(() => select(undefined), []);
   const key =
     prefix && (sessionId ? prefix + sessionId : selected?.startsWith(prefix) ? selected : null);
-  useLayoutEffect(() => () => select(undefined), [sessionId, prefix]);
+  useLayoutEffect(() => clear, [sessionId, prefix, clear]);
   useEffect(() => {
-    setRecovery(undefined);
+    setRecovery([]);
     if (!prefix || key) return;
     let current = true;
-    void findUnsentDraft(prefix).then(
+    void findRecoverableDrafts(prefix).then(
       (result) => {
         if (current) setRecovery(result);
       },
@@ -125,9 +135,14 @@ function useDraftKey(sessionId: string | undefined) {
       current = false;
     };
   }, [prefix, key]);
-  const recover =
-    !key && prefix && recovery?.startsWith(prefix) ? () => select(recovery) : undefined;
-  return { key, recover, clear: () => select(undefined) };
+  const recover = recovery
+    .filter((item) => !key && prefix && item.key.startsWith(prefix))
+    .map((item) => ({ ...item, open: () => select(item.key) }));
+  const originalScope =
+    !sessionId && key && prefix && root
+      ? { sessionId: key.slice(prefix.length), projectRoot: root, surface }
+      : null;
+  return { key, recover, originalScope, clear };
 }
 
 function saveDraft(draft: Editor) {
@@ -145,7 +160,7 @@ function saveDraft(draft: Editor) {
 }
 
 function useSessionDraft(scope: ChannelInput<'space.extensions.skillStatus'> | null) {
-  const { key, recover, clear } = useDraftKey(scope?.sessionId);
+  const { key, recover, clear, originalScope } = useDraftKey(scope?.sessionId);
   const [current, setDraft] = useState<Editor>();
   const draft = current?.key === key ? current : undefined;
   useLayoutEffect(() => {
@@ -157,14 +172,14 @@ function useSessionDraft(scope: ChannelInput<'space.extensions.skillStatus'> | n
   }, [draft]);
   const close = () => {
     try {
-      if (key) localStorage.removeItem(key);
+      if (key && !draft?.operationId) localStorage.removeItem(key);
     } catch {
       pushToast(translateMessage('extensions.skill.storage'), 'warning');
     }
     setDraft(undefined);
     clear();
   };
-  return { key, draft, setDraft, close, recover };
+  return { key, draft, setDraft, close, recover, clear, receiptScope: scope ?? originalScope };
 }
 
 function useBindingExpiry(
@@ -211,11 +226,9 @@ function settleSavedDraft(
   }
 }
 
-function useSkillReceipt(
-  draft: Editor | undefined,
-  setDraft: ReturnType<typeof useSessionDraft>['setDraft'],
-  scope: ChannelInput<'space.extensions.skillStatus'> | null,
-) {
+type SessionDraft = ReturnType<typeof useSessionDraft>;
+
+function useSettleReceipt({ draft, setDraft, clear }: SessionDraft) {
   const active = useRef<string | undefined>(undefined);
   const operationId = draft?.operationId;
   useLayoutEffect(() => {
@@ -225,10 +238,11 @@ function useSkillReceipt(
     };
   }, [operationId]);
 
-  const settle = useCallback(
+  return useCallback(
     (key: string, id: string, receipt: ChannelOutput<'space.extensions.sendSkill'>) => {
       settleSavedDraft(key, id, receipt);
       if (active.current === id && receipt.state === 'accepted') {
+        clear();
         pushToast(translateMessage('extensions.skill.accepted'), 'success');
       } else if (active.current === id && receipt.state === 'rejected') {
         pushToast(translateMessage(`extensions.skill.rejected.${receipt.reason}`), 'warning');
@@ -245,9 +259,14 @@ function useSkillReceipt(
         };
       });
     },
-    [setDraft],
+    [setDraft, clear],
   );
+}
 
+function useSkillReceipt(session: SessionDraft) {
+  const { draft, setDraft, receiptScope: scope } = session;
+  const operationId = draft?.operationId;
+  const settle = useSettleReceipt(session);
   const check = useCallback(async () => {
     if (!scope || !draft || !operationId || draft.checking || draft.sending) return;
     setDraft((current) => (current === draft ? { ...current, checking: true } : current));
@@ -264,13 +283,11 @@ function useSkillReceipt(
   return { check, settle };
 }
 
-export function useSkillDraft(occupied: () => boolean) {
+function useSkillPreparation(occupied: () => boolean, session: SessionDraft) {
+  const { key, draft, setDraft } = session;
   const { scope, refresh } = useSkillStatus();
   const catalog = useOptionalSpaceExtensions();
-  const { key, draft, setDraft, close, recover } = useSessionDraft(scope);
-  const { check, settle } = useSkillReceipt(draft, setDraft, scope);
   const pending = useRef<Draft['input'] | null>(null);
-  const submitting = useRef<string | undefined>(undefined);
   const invalidate = () => {
     pending.current = null;
   };
@@ -310,6 +327,16 @@ export function useSkillDraft(occupied: () => boolean) {
       void prepare(entry.installationId, draft.commandId, true);
     } else pushToast(translateMessage('extensions.skill.unavailable'), 'warning');
   };
+  return { invalidate, recheck };
+}
+
+export function useSkillDraft(occupied: () => boolean) {
+  const { scope } = useSkillStatus();
+  const session = useSessionDraft(scope);
+  const { draft, setDraft, recover } = session;
+  const { check, settle } = useSkillReceipt(session);
+  const { invalidate, recheck } = useSkillPreparation(occupied, session);
+  const submitting = useRef<string | undefined>(undefined);
   const update = (patch: Partial<Editor>) => {
     invalidate();
     setDraft((current) => current && { ...current, ...patch });
@@ -339,44 +366,116 @@ export function useSkillDraft(occupied: () => boolean) {
     if (submitting.current === draftId) submitting.current = undefined;
     settle(draft.key, operationId, receipt);
   };
-  return {
-    send,
-    check,
-    draft,
-    close: () => {
-      invalidate();
-      close();
-    },
-    invalidate,
-    recheck,
-    update,
-    recover,
+  const close = () => {
+    invalidate();
+    session.close();
   };
+  return { send, check, draft, invalidate, recheck, update, recover, close };
 }
 
-// Keep parameters out of the chat editor, its history and all Slash/token transforms.
-export function SkillDraftEditor({
-  draft,
-  send,
-  check,
-  update,
-  recheck,
-  onClose,
-}: {
+type EditorProps = {
   draft: Editor;
   send: () => void;
   check: () => void;
   update: (patch: Partial<Editor>) => void;
   recheck: () => void;
   onClose: (keep?: string) => void;
-}) {
+};
+
+function SkillParameters({
+  draft,
+  update,
+  send,
+  composing,
+}: Pick<EditorProps, 'draft' | 'update' | 'send'> & { composing: { current: boolean } }) {
+  const { t } = useI18n();
+  return (
+    <textarea
+      autoFocus
+      aria-label={t('extensions.skill.parameters')}
+      className="w-full resize-y bg-transparent text-sm text-fg-primary"
+      rows={3}
+      readOnly={!!draft.operationId}
+      onCompositionStart={() => {
+        composing.current = true;
+      }}
+      onCompositionEnd={() => {
+        composing.current = false;
+      }}
+      value={draft.text}
+      onChange={(event) => update({ text: event.target.value })}
+      onKeyDown={(event) => {
+        if (
+          event.key !== 'Enter' ||
+          composing.current ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229
+        )
+          return;
+        if (!event.shiftKey) event.preventDefault();
+        if (
+          event.isTrusted &&
+          !event.shiftKey &&
+          !event.ctrlKey &&
+          !event.metaKey &&
+          !event.altKey &&
+          !event.repeat
+        )
+          send();
+      }}
+    />
+  );
+}
+
+function DraftActions({ draft, send, update, recheck, onClose }: EditorProps) {
   const { t } = useI18n();
   const { text, cancelled, binding } = draft;
-  const composing = useRef(false);
   const exit = (keep: boolean) => {
     if (!keep && !cancelled && text && text !== binding?.text)
       update({ cancelled: true, binding: undefined });
     else onClose(keep ? text : undefined);
+  };
+  return (
+    <div className="flex flex-wrap items-center gap-3 text-xs">
+      {!binding && !cancelled && (
+        <button type="button" className="underline" onClick={recheck}>
+          {t('extensions.skill.recheck')}
+        </button>
+      )}
+      <button type="button" className="ml-auto underline" onClick={() => exit(false)}>
+        {t(cancelled ? 'extensions.skill.discard' : 'extensions.skill.cancel')}
+      </button>
+      <button
+        type="button"
+        className="rounded-lg border border-border-default px-2 py-1"
+        onClick={() => exit(true)}
+      >
+        {t('extensions.skill.keep')}
+      </button>
+      {binding && (
+        <button
+          type="button"
+          disabled={!validText(text)}
+          className="rounded-lg bg-fg-primary text-surface-1 px-3 py-1 disabled:opacity-50"
+          onClick={(event) => {
+            if (event.isTrusted) send();
+          }}
+        >
+          {t('extensions.skill.send')}
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Keep parameters out of the chat editor, its history and all Slash/token transforms.
+export function SkillDraftEditor(props: EditorProps) {
+  const { draft, check, send, update } = props;
+  const { binding, cancelled } = draft;
+  const { t } = useI18n();
+  const composing = useRef(false);
+  const submit = () => {
+    if (!composing.current) send();
   };
   return (
     <div className="composer-surface rounded-xl border border-border-default bg-surface-2 px-4 py-3 space-y-2">
@@ -395,41 +494,8 @@ export function SkillDraftEditor({
                 })
               : t('extensions.skill.stale')}
       </div>
-      <textarea
-        autoFocus
-        aria-label={t('extensions.skill.parameters')}
-        className="w-full resize-y bg-transparent text-sm text-fg-primary"
-        rows={3}
-        readOnly={!!draft.operationId}
-        onCompositionStart={() => {
-          composing.current = true;
-        }}
-        onCompositionEnd={() => {
-          composing.current = false;
-        }}
-        value={text}
-        onChange={(event) => update({ text: event.target.value })}
-        onKeyDown={(event) => {
-          if (
-            event.key !== 'Enter' ||
-            composing.current ||
-            event.nativeEvent.isComposing ||
-            event.keyCode === 229
-          )
-            return;
-          if (!event.shiftKey) event.preventDefault();
-          if (
-            event.isTrusted &&
-            !event.shiftKey &&
-            !event.ctrlKey &&
-            !event.metaKey &&
-            !event.altKey &&
-            !event.repeat
-          )
-            send();
-        }}
-      />
-      {draft.operationId && !draft.sending && !cancelled && (
+      <SkillParameters draft={draft} update={update} send={submit} composing={composing} />
+      {draft.operationId && !draft.sending && (
         <button
           type="button"
           className="text-xs underline"
@@ -439,37 +505,12 @@ export function SkillDraftEditor({
           {t('extensions.skill.receipt')}
         </button>
       )}
-      {!draft.operationId && (
-        <div className="flex flex-wrap items-center gap-3 text-xs">
-          {!binding && !cancelled && (
-            <button type="button" className="underline" onClick={recheck}>
-              {t('extensions.skill.recheck')}
-            </button>
-          )}
-          <button type="button" className="ml-auto underline" onClick={() => exit(false)}>
-            {t(cancelled ? 'extensions.skill.discard' : 'extensions.skill.cancel')}
-          </button>
-          <button
-            type="button"
-            className="rounded-lg border border-border-default px-2 py-1"
-            onClick={() => exit(true)}
-          >
-            {t('extensions.skill.keep')}
-          </button>
-          {binding && (
-            <button
-              type="button"
-              disabled={!validText(text)}
-              className="rounded-lg bg-fg-primary text-surface-1 px-3 py-1 disabled:opacity-50"
-              onClick={(event) => {
-                if (event.isTrusted && !composing.current) send();
-              }}
-            >
-              {t('extensions.skill.send')}
-            </button>
-          )}
-        </div>
+      {draft.operationId && cancelled && (
+        <button type="button" className="ml-3 text-xs underline" onClick={() => props.onClose()}>
+          {t('extensions.skill.closeReview')}
+        </button>
       )}
+      {!draft.operationId && <DraftActions {...props} send={submit} />}
     </div>
   );
 }

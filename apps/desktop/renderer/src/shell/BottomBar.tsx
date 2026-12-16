@@ -2831,10 +2831,15 @@ export function BottomBar(): JSX.Element {
         </div>
       ) : null}
 
-      {skill.recover && (
-        <button type="button" className="text-xs underline" onClick={skill.recover}>
-          {t('extensions.skill.recover')}
-        </button>
+      {skill.recover.length > 0 && (
+        <div className="flex max-h-24 flex-wrap gap-2 overflow-y-auto">
+          {skill.recover.map((item, index) => (
+            <button key={item.key} type="button" className="text-xs underline" onClick={item.open}>
+              {t(item.pending ? 'extensions.skill.reviewPending' : 'extensions.skill.recover')}
+              {skill.recover.length > 1 && ` · ${item.name} (${index + 1})`}
+            </button>
+          ))}
+        </div>
       )}
       {skill.draft && (
         <SkillDraftEditor

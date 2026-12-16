@@ -1,9 +1,10 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { runIdempotentSessionSend, SendNotAdmittedError } from '../kodax/send-admission.js';
 import { SkillRejected } from '../kodax/skill-admission.js';
 import {
   reserveSkillOperation,
   saveSkillReceipt,
+  skillFingerprint,
   skillOperation,
 } from '../kodax/skill-receipts.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
@@ -19,6 +20,7 @@ import { requireSkillSession, resolveSkill, visibleSkillCommands } from './skill
 import type { SpaceExtensionStore } from './store.js';
 
 type Prepare = ChannelInput<'space.extensions.prepareSkill'>;
+type Scope = ChannelInput<'space.extensions.skillStatus'>;
 type Prepared = ChannelOutput<'space.extensions.prepareSkill'>;
 type Draft = {
   input: Prepare;
@@ -32,7 +34,7 @@ type Draft = {
 let owner:
   | {
       sender: WebContents;
-      scope: ChannelInput<'space.extensions.skillStatus'>;
+      scope: Scope;
       session: ReturnType<typeof kodaxHost.get>;
       permission?: string;
       drafts: Map<string, Draft>;
@@ -40,19 +42,18 @@ let owner:
     }
   | undefined;
 
-export function observeSkillScope(
-  sender: WebContents,
-  scope: ChannelInput<'space.extensions.skillStatus'>,
-) {
+function sameScope(a: Scope, b: Scope) {
+  return a.sessionId === b.sessionId && a.surface === b.surface && a.projectRoot === b.projectRoot;
+}
+
+export function observeSkillScope(sender: WebContents, scope: Scope) {
   const session = kodaxHost.get(scope.sessionId);
   const permission = session?.permissionMode;
   if (
     owner?.sender === sender &&
     owner.session === session &&
     owner.permission === permission &&
-    owner.scope.sessionId === scope.sessionId &&
-    owner.scope.surface === scope.surface &&
-    owner.scope.projectRoot === scope.projectRoot
+    sameScope(owner.scope, scope)
   )
     return owner;
   owner?.clear();
@@ -144,26 +145,20 @@ export async function sendSkill(
   input: Send,
 ): Promise<Receipt> {
   const { managed, session, permission } = await requireSkillSession(input);
-  const fingerprint =
-    'skill:' +
-    createHash('sha256')
-      .update(JSON.stringify([sender.id, input]))
-      .digest('hex');
+  const fingerprint = skillFingerprint(sender.id, input);
   const saved = await skillOperation(input, fingerprint);
   if (saved && saved.receipt.state !== 'unknown') return saved.receipt;
   const register = (draft?: Draft, denied = false) =>
     runIdempotentSessionSend<Receipt>(input.operationId, fingerprint, async () => {
       if (saved) return saved.receipt;
-      if (!draft) return { state: 'rejected', reason: 'stale' };
+      const reserve = reserveSkillOperation.bind(null, input, fingerprint);
+      if (!draft) return reserve('stale');
       draft.release();
-      if (denied) return { state: 'rejected', reason: 'denied' };
-      if (session.isRunning()) return { state: 'rejected', reason: 'busy' };
-      if (!host) return { state: 'rejected', reason: 'unsupported' };
-      try {
-        await reserveSkillOperation(input, fingerprint);
-      } catch {
-        return { state: 'rejected', reason: 'unavailable' };
-      }
+      if (denied) return reserve('denied');
+      if (session.isRunning()) return reserve('busy');
+      if (!host) return reserve('unsupported');
+      const reserved = await reserve();
+      if (reserved.state === 'rejected') return reserved;
       const receipt = await admitSkill(host, input, draft.resolution, managed, permission);
       return saveSkillReceipt(input, fingerprint, receipt);
     });
@@ -180,9 +175,7 @@ export async function sendSkill(
       draft.resolution.expiresAt > Date.now() &&
       current.session === managed &&
       kodaxHost.get(input.sessionId) === managed &&
-      draft.input.sessionId === input.sessionId &&
-      draft.input.surface === input.surface &&
-      draft.input.projectRoot === input.projectRoot &&
+      sameScope(draft.input, input) &&
       visibleSkillCommands(active.manifest, input.surface).some(
         (c) => c.id === draft.input.commandId,
       );
@@ -193,19 +186,32 @@ export async function sendSkill(
   return result;
 }
 
+async function readScopedOperation(input: ChannelInput<'space.extensions.recoverSkill'>) {
+  try {
+    await requireSkillSession(input);
+  } catch (error) {
+    // An empty session can disappear at exit. Its metadata and the saved scope hash
+    // must both match before we can look up this one receipt. Never resume or send.
+    if (!(await recoverSkillText(input.sessionId)).allowed) throw error;
+    const saved = await skillOperation(input);
+    if (!saved) throw error;
+    return saved;
+  }
+  return skillOperation(input);
+}
+
 export async function recoverSkill(
   host: SkillHost | undefined,
   input: ChannelInput<'space.extensions.recoverSkill'>,
 ): Promise<Receipt> {
-  await requireSkillSession(input);
-  const saved = await skillOperation(input);
+  const saved = await readScopedOperation(input);
   if (!saved) return { state: 'unknown' };
   if (!host || saved.receipt.state !== 'unknown') return saved.receipt;
   const runId = await runtimeHostAdapter
     .recoverSkillRun(input.sessionId, input.operationId)
     .catch(() => undefined); // An expired or unreachable receipt is never proof of rejection.
   if (!runId) return { state: 'unknown' };
-  await requireSkillSession(input);
+  await readScopedOperation(input);
   return saveSkillReceipt(input, saved.fingerprint, { state: 'accepted', runId });
 }
 
@@ -267,14 +273,7 @@ export function discardSkill(
 ) {
   const owned = owner?.sender === sender ? owner.drafts : undefined;
   const draft = owned?.get(input.draftId);
-  if (
-    !owned ||
-    !draft ||
-    draft.input.sessionId !== input.sessionId ||
-    draft.input.surface !== input.surface ||
-    draft.input.projectRoot !== input.projectRoot
-  )
-    return { discarded: false };
+  if (!draft || !sameScope(draft.input, input)) return { discarded: false };
   draft.release();
   return { discarded: draft.resolution.expiresAt > Date.now() };
 }

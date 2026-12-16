@@ -164,8 +164,7 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
       onInsertTemplate: (text) => emitInsertTemplate(text, t('commandPalette.insertNotReady')),
       skillDetail,
       onPrepareSkill,
-      onUnavailable: (reason) =>
-        pushToast(reason ?? t('extensions.quickActionUnavailable'), 'warning', 3500),
+      onUnavailable: () => pushToast(t('extensions.quickActionUnavailable'), 'warning', 3500),
       close: onClose,
     });
   }, [open, extensionUiCatalog, surface, onClose, t, skillDetail, onPrepareSkill]);

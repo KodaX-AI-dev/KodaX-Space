@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -581,6 +581,76 @@ test('F156: freeze on timeout and keep later edits through missing and late rece
   }
 });
 
+async function reviewPendingRequests(page: Page) {
+  const review = page.getByRole('button', { name: 'Review pending Skill request' });
+  const args = page.getByRole('textbox', { name: 'Skill parameters' });
+  const texts: string[] = [];
+  for (const index of [0, 1]) {
+    await expect(review).toHaveCount(2);
+    await review.nth(index).click();
+    await expect(args).not.toBeEditable();
+    await page.getByRole('button', { name: 'Check receipt' }).click();
+    await args.press('Enter');
+    texts.push(await args.inputValue());
+    await expect(
+      page.getByRole('button', { name: /Send to Skill|Recheck Skill|Keep text only/ }),
+    ).toHaveCount(0);
+    await page.getByRole('button', { name: 'Close review', exact: true }).click();
+    await expect(args).toBeHidden();
+  }
+  expect(texts.sort()).toEqual(['first', 'second']);
+  await expect(review).toHaveCount(2);
+}
+
+test('F156: review unknown receipts after two empty sessions disappear without resending', async () => {
+  test.setTimeout(90_000);
+  const space = await launchSkillSpace(`skill-transient-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    let { page } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [, south, , second] = await seedSkillSessions(space, true);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    for (const [id, text] of [[south, 'first'], [second, 'second']] as const) {
+      await space.setScenario({ state: 'ready' });
+      await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${id}"]`).click();
+      const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
+      await expect(button).toHaveAttribute('title', /Verified Skill/);
+      await button.click();
+      await page.getByRole('textbox', { name: 'Skill parameters' }).fill(text);
+      await space.setScenario({ state: 'offline' });
+      await page.getByRole('button', { name: 'Send to Skill' }).click();
+      await expect(page.getByText(/Acceptance unknown/)).toBeVisible();
+    }
+    const { submitted } = await space.app.evaluate(() => globalThis.skillScenario);
+    expect(submitted.map((request) => request.sessionId)).toEqual([south, second]);
+    page = await space.restart();
+    await page.getByText('South', { exact: true }).first().hover();
+    await page.getByRole('button', { name: 'New session in this project: South' }).click();
+    await reviewPendingRequests(page);
+    const query = {
+      projectRoot: path.join(space.testDataDir, 'South'),
+      surface: 'code' as const,
+      sessionId: south!,
+      operationId: submitted[0]!.requestId,
+    };
+    const check = (input = query) =>
+      page.evaluate(
+        (params) => window.kodaxSpace.invoke('space.extensions.recoverSkill', params),
+        input,
+      );
+    expect(await check()).toMatchObject({ ok: true, data: { state: 'unknown' } });
+    expect((await check({ ...query, projectRoot: space.testDataDir })).ok).toBe(false);
+    expect((await check({ ...query, sessionId: second! })).ok).toBe(false);
+    expect(provider.requests).toEqual([]);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
 test('F156: restore edits only in their original session and recheck after restart', async () => {
   test.setTimeout(100_000);
   const space = await launchSkillSpace(`skill-restore-${Date.now()}`);
@@ -772,12 +842,13 @@ test('F156: revoke a prepared Skill on disable, replacement, expiry and removal'
     await expect(recheck).toBeVisible();
     await toggle(true);
     await expect(button).toHaveAttribute('title', /Verified Skill.*org.example.new/);
-    await setScenario({ ttl: 1200 });
+    // Leave a full assertion window for the verified source before the Host evidence expires.
+    await setScenario({ ttl: 12_000 });
     await recheck.click();
     const next = page.getByText(/Verified Skill.*org.example.new.*expense-query/);
     await expect(next).toBeVisible();
     await expect(args).toHaveValue('keep my changes');
-    await expect(recheck).toBeVisible();
+    await expect(recheck).toBeVisible({ timeout: 20_000 });
     await setScenario({ ttl: 60_000 });
     await recheck.click();
     await expect(next).toBeVisible();

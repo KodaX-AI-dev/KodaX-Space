@@ -31,6 +31,7 @@ const scenario = (globalThis.skillScenario = {
 const host: SkillHost = {
   async submit(client, { leases, ...request }) {
     scenario.submitted.push(request);
+    if (scenario.state === 'offline') throw new Error('fixture disconnected during submit');
     if (scenario.holdSubmit)
       await new Promise<void>((resolve) => {
         scenario.release = resolve;

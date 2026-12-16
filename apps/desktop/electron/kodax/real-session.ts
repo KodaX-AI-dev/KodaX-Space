@@ -608,6 +608,9 @@ export class RealKodaXSession implements ManagedSession {
         return;
       }
       admission.phase = 'starting';
+      const markSubmitted = () => {
+        startCalled = true;
+      };
       const startInput = {
         sessionId: sid,
         input: this.buildRuntimeInput(
@@ -615,7 +618,7 @@ export class RealKodaXSession implements ManagedSession {
           artifacts,
         ),
         mode: 'managed_task' as const,
-        handoff,
+        handoff: handoff && { ...handoff, onSubmit: markSubmitted },
         options,
         ...(operationId !== undefined ? { inputId: operationId } : {}),
       };
@@ -628,7 +631,8 @@ export class RealKodaXSession implements ManagedSession {
           });
         }
         try {
-          startCalled = true;
+          // An exact Skill still needs leases and policy checks before it can reach submit.
+          if (!handoff) markSubmitted();
           handle = await runtimeHostAdapter.startManagedRun(startInput);
           break;
         } catch (error) {
