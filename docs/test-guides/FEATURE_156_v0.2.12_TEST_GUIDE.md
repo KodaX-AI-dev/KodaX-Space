@@ -6,7 +6,7 @@
 
 [设计与故事 1–14](../features/v0.2.12.md#feature_156-space-extension-capability-binding) 要求用户能在 Coder 和 Partner 核对真实来源，再将文字交给指定 Skill。模板只填入文字。受理后可在原会话查看运行结果，丢失应答时只能查原请求。操作名称见[中文手册](../USER_MANUAL.zh-CN.md)和应用内 `space_manual` 的 `extensions` 主题。
 
-**F156 仍为 InProgress，T8 未完成。** 本地开发归档仅供预检。生产打包版的绑定状态和准备请求均须返回 `unsupported`。发布仍需公开 Client，复核收据契约并确定存储更换与本地记录清理策略。
+**F156 仍为 InProgress，T8 未完成。** 本地开发归档仅供预检。生产打包版的绑定状态和准备请求均须返回 `unsupported`。尚未获准切换 Registry 包，发布前须在公开 Client 上复核[收据保留与存储更换](../features/v0.2.12.md#收据保留与存储更换)及其余契约。
 
 ## 测试环境
 
@@ -21,7 +21,8 @@
 在已安装锁定依赖且工作区包就绪的副本执行，不切换原生模块版本。
 
 ```powershell
-node --import tsx --test apps/desktop/electron/test/space-manual-topics.test.ts packages/space-ipc-schema/src/channels/space-extension.test.ts apps/desktop/electron/ipc/space-extensions.test.ts apps/desktop/electron/ipc/space-extension-skills.test.ts apps/desktop/electron/space-extensions/store-v2.test.ts
+node --import ./scripts/test/isolated-credential-profile.mjs --import tsx --test --test-force-exit apps/desktop/electron/test/space-manual-topics.test.ts packages/space-ipc-schema/src/channels/space-extension.test.ts apps/desktop/electron/ipc/space-extensions.test.ts apps/desktop/electron/ipc/space-extension-skills.test.ts apps/desktop/electron/space-extensions/store-v2.test.ts
+node --import ./scripts/test/isolated-credential-profile.mjs --import tsx --test --test-force-exit --test-name-pattern='exact Skill|draining' apps/desktop/electron/test/runtime-host-adapter.test.ts
 ```
 
 ### B. 未打包 Electron
@@ -163,6 +164,7 @@ $lcov
 | TC-08 · 13–14 | 高 | 性能测试 | B，生命周期 `restart`，SDK `survives disconnect` | 扣住受理应答，等模型收到请求且会话空闲后断开。完整重启测试连续运行三次。另测只断开连接，以及受理后删除会话再重启（`a deleted session`）。 | 每次完整重启均在单测 90 秒上限内完成，daemon PID、runtimeId 都变化。`input.get` 找回原 runId。会话已删除时原作用域仍能查回收据，不能恢复正文。三种情况均不重发。超时上限仅用于检测卡住。 |
 | TC-09 · 10、13–14 | 高 | 负向测试 | B，UI `freeze on timeout`、`review unknown`、`restore edits`、`track the result` | 模拟收据缺失、迟到和原会话消失，输入新稿。另测恢复未发送的编辑、查看结果和停止运行。 | 未知时仅可查证，迟到应答不清新稿。未发送文字回原会话重新核对。已受理的任务在原会话跟踪和停止。 |
 | TC-10 · 4、发布门禁 | 高 | 兼容性 | B 的 SDK `real rev 8` 和 C 的 `packaged` | 核对 rev 8 缺少解析能力。再在真实打包版确认同一 daemon 能解析目标，检查状态、准备、点击绑定和插入同包模板。 | 两组都显示不支持，无参数框，模板可插入，零执行。打包版 `app.isPackaged` 为真，两个 IPC 均返回 `unsupported`。 |
+| TC-11 · 13–14 | 高 | 收据查证 | A 的 `draining IPC`、`recover an exact Skill`、`after session removal` | 在排空期间准备、发送旧草稿，查询已保留的待核实操作。对照陌生标识、不同作用域、会话已删除和收据不匹配。 | 禁止准备和发送。仅原作用域的待核实操作可向已核实连接发出 `input.get`。查无结论时不提交，已确认的结果可复用，删除会话后不恢复正文。 |
 
 ## 实际结果与测试总结
 
@@ -172,7 +174,15 @@ $lcov
 
 ### KodaX main 工作树复测（2026-12-16）
 
-#### 当前开发快照 `cdb615f9`
+#### 当前开发快照 `aa29a231`
+
+Space `47d231a0` 使用 `../KodaX` main 干净提交 `d9deef7fea3f1dcc0e57b940229139377523c52b` 的本地 `0.8.0-alpha.1`，包内契约为 `kodax/2` rev 9。归档路径为 `artifacts/kodax-sdk/aa29a231b0b1e8a4fd4e5de1d836fbb3e0bb540535309d69d44bbc4a4c0a9d79/kodax-ai-kodax-0.8.0-alpha.1.tgz`，父目录名为完整 SHA-256。
+
+- **安装核对** 在独立副本按[本地 SDK 快照开发](../USAGE.md#本地-sdk-快照开发)运行 `node scripts/prepare-local-kodax.mjs`、`npm ci`、`npm run build:packages`。同版本号换包时，本次根目录 `npm install --offline --ignore-scripts` 更新了隐藏锁文件，却留下 9 个内容不符、3 个缺失和 3 个过时文件。从隔离的离线 `npm ci` 副本替换 SDK 后，1,174 个归档文件、932 个嵌套依赖文件及隐藏锁文件全部匹配。
+- **本地定向检查** `47d231a0` 加本次应用内帮助与测试改动，A 两组分别 55/55 和 9/9，含 `6e6fcdff` 排空期间查证与拒绝新工作。类型检查与两份改动 TS 文件的 ESLint 通过。A 使用受控的 Host 响应，真实重启和执行次数另按 B 核实。
+- **证据边界** TC-08、TC-09、TC-11 覆盖同一存储内的查证路径。它们未验证同路径更换存储、回滚或永久保留。不得为复测清理用户数据。本地防重记录不自动清理，新存储使用独立 `KODAX_HOME`，原记录留在原存储。Space 无法识别同路径替换，旧备份可能缺少后续收据。丢失 Run 记录后，两次执行可能使用同一 `runId`。核对提交和模型请求次数，不能只数不同的 Run 标识。未知结果仅查证，禁止重投。
+
+#### 历史开发快照 `cdb615f9`
 
 按指定的 `../KodaX` main 工作树多次打包，同名 `0.8.0-alpha.1` 均报告 `kodax/2` rev 9，队列行为却有差异。Space `af2c3edb` 将根目录、桌面应用及锁文件统一指向 `artifacts/kodax-sdk/<SHA-256>/kodax-ai-kodax-0.8.0-alpha.1.tgz`。本次取自 KodaX `47902bfb5` 加当时未提交的改动，单凭提交号无法还原。
 

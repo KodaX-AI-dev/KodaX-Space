@@ -748,6 +748,10 @@ Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动
 | 受理结果待核实 | **勿重复提交**。重连或重启后，回原会话点“核实收据”（Check receipt）。如有“查看待核实的 Skill 请求”，可从这里打开。仍无法确认时保留待核实状态。 |
 | Skill 已受理 | 在原会话查看进度、停止运行或查看最终结果。受理只确认请求已被接收。禁用或卸载扩展不会取消已经交接的运行。 |
 
+**更换数据目录前，先核实待处理的请求。** Space 在本地保留防止重复提交的记录。删除会话后这些记录仍保留，没有自动清理期限。请勿单独删除或迁移它们。更换存储时请使用新的 `KODAX_HOME`，保留原目录供查证。
+
+如果在同一路径替换了数据或恢复了旧备份，Space 无法识别这次变更。收据可能缺失或只反映备份时的状态。**查不到收据也不要重发**，即使运行标识相同，也可能执行了多次。请回到原存储查证，并核对实际产物或业务记录。无法确认时，保留待核实状态。
+
 ### External Agents
 
 Settings → Runtime → External Agents 同时展示 Space Reference Agent 与 Runtime 配置的 External Agent。Reference 项可创建、编辑、启停和删除；Runtime 项由 daemon 的版本化配置持有，Space 只做发现、预检和任务操作。Coder 对 Runtime 项使用统一 Actor/Turn 路径，Task Dock 可查看事件、回复 `input-required`、取消或 reconcile；模型协调走 mailbox，UI 进度走 Actor telemetry，两者不混用。Reference 任务继续使用本地合规执行器。MCP Tasks 和 governed HTTP 仍不是通用产品承诺。

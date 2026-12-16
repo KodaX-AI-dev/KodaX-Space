@@ -141,6 +141,8 @@ test('the extension manual separates templates, gated Skill confirmation and rec
   assert.match(extensions, /重新核对 Skill/);
   assert.match(extensions, /核实收据.*勿重复提交/);
   assert.match(extensions, /已受理.*原会话.*进度/);
+  assert.match(extensions, /防重记录.*不自动清理/);
+  assert.match(extensions, /恢复旧备份.*无法识别.*勿重发/);
 });
 
 test('the manual describes the Full access ask, the Auto reviewer model and MiniMax models', () => {
