@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { z } from 'zod';
 import {
   canonProjectRoot,
@@ -72,6 +72,7 @@ type Editor = z.infer<typeof savedDraft> & {
   scope?: ChannelInput<'space.extensions.skillStatus'>;
   cancelled?: boolean;
   sending?: boolean;
+  checking?: boolean;
 };
 
 function validText(text: string) {
@@ -129,6 +130,20 @@ function useDraftKey(sessionId: string | undefined) {
   return { key, recover, clear: () => select(undefined) };
 }
 
+function saveDraft(draft: Editor) {
+  const { extensionId, extensionName, commandId, text, unsavedSession, operationId } = draft;
+  try {
+    localStorage.setItem(
+      draft.key,
+      JSON.stringify({ extensionId, extensionName, commandId, text, unsavedSession, operationId }),
+    );
+    return true;
+  } catch {
+    pushToast(translateMessage('extensions.skill.storage'), 'warning');
+    return false;
+  }
+}
+
 function useSessionDraft(scope: ChannelInput<'space.extensions.skillStatus'> | null) {
   const { key, recover, clear } = useDraftKey(scope?.sessionId);
   const [current, setDraft] = useState<Editor>();
@@ -138,23 +153,7 @@ function useSessionDraft(scope: ChannelInput<'space.extensions.skillStatus'> | n
     setDraft(saved ? { ...saved, cancelled: !scope?.sessionId } : undefined);
   }, [key, scope?.sessionId]);
   useLayoutEffect(() => {
-    if (!draft) return;
-    const { extensionId, extensionName, commandId, text, unsavedSession, operationId } = draft;
-    try {
-      localStorage.setItem(
-        draft.key,
-        JSON.stringify({
-          extensionId,
-          extensionName,
-          commandId,
-          text,
-          unsavedSession,
-          operationId,
-        }),
-      );
-    } catch {
-      pushToast(translateMessage('extensions.skill.storage'), 'warning');
-    }
+    if (draft) saveDraft(draft);
   }, [draft]);
   const close = () => {
     try {
@@ -212,10 +211,64 @@ function settleSavedDraft(
   }
 }
 
+function useSkillReceipt(
+  draft: Editor | undefined,
+  setDraft: ReturnType<typeof useSessionDraft>['setDraft'],
+  scope: ChannelInput<'space.extensions.skillStatus'> | null,
+) {
+  const active = useRef<string | undefined>(undefined);
+  const operationId = draft?.operationId;
+  useLayoutEffect(() => {
+    active.current = operationId;
+    return () => {
+      active.current = undefined;
+    };
+  }, [operationId]);
+
+  const settle = useCallback(
+    (key: string, id: string, receipt: ChannelOutput<'space.extensions.sendSkill'>) => {
+      settleSavedDraft(key, id, receipt);
+      if (active.current === id && receipt.state === 'accepted') {
+        pushToast(translateMessage('extensions.skill.accepted'), 'success');
+      } else if (active.current === id && receipt.state === 'rejected') {
+        pushToast(translateMessage(`extensions.skill.rejected.${receipt.reason}`), 'warning');
+      }
+      setDraft((current) => {
+        if (current?.key !== key || current.operationId !== id) return current;
+        if (receipt.state === 'accepted') return undefined;
+        return {
+          ...current,
+          operationId: receipt.state === 'unknown' ? id : undefined,
+          sending: false,
+          checking: false,
+          binding: undefined,
+        };
+      });
+    },
+    [setDraft],
+  );
+
+  const check = useCallback(async () => {
+    if (!scope || !draft || !operationId || draft.checking || draft.sending) return;
+    setDraft((current) => (current === draft ? { ...current, checking: true } : current));
+    const receipt = await invokeExtensionHost('space.extensions.recoverSkill', {
+      ...scope,
+      operationId,
+    }).catch(() => ({ state: 'unknown' as const }));
+    settle(draft.key, operationId, receipt);
+  }, [draft, scope, operationId, setDraft, settle]);
+  useEffect(() => {
+    // Only a restored operation lacks an in-memory send state. Never poll or resubmit.
+    if (operationId && draft?.sending === undefined) void check();
+  }, [operationId, draft?.sending, check]);
+  return { check, settle };
+}
+
 export function useSkillDraft(occupied: () => boolean) {
   const { scope, refresh } = useSkillStatus();
   const catalog = useOptionalSpaceExtensions();
   const { key, draft, setDraft, close, recover } = useSessionDraft(scope);
+  const { check, settle } = useSkillReceipt(draft, setDraft, scope);
   const pending = useRef<Draft['input'] | null>(null);
   const submitting = useRef<string | undefined>(undefined);
   const invalidate = () => {
@@ -273,8 +326,9 @@ export function useSkillDraft(occupied: () => boolean) {
     )
       return;
     const { draftId } = draft.binding;
-    submitting.current = draftId;
     const operationId = crypto.randomUUID();
+    if (!saveDraft({ ...draft, operationId })) return;
+    submitting.current = draftId;
     update({ sending: true, operationId });
     const receipt = await invokeExtensionHost('space.extensions.sendSkill', {
       ...scope,
@@ -283,25 +337,11 @@ export function useSkillDraft(occupied: () => boolean) {
       operationId,
     }).catch(() => ({ state: 'unknown' as const }));
     if (submitting.current === draftId) submitting.current = undefined;
-    if (receipt.state === 'accepted') {
-      pushToast(translateMessage('extensions.skill.accepted'), 'success');
-    } else if (receipt.state === 'rejected') {
-      pushToast(translateMessage(`extensions.skill.rejected.${receipt.reason}`), 'warning');
-    }
-    settleSavedDraft(draft.key, operationId, receipt);
-    setDraft((current) => {
-      if (current?.operationId !== operationId) return current;
-      if (receipt.state === 'accepted') return undefined;
-      return {
-        ...current,
-        operationId: receipt.state === 'unknown' ? operationId : undefined,
-        sending: false,
-        binding: undefined,
-      };
-    });
+    settle(draft.key, operationId, receipt);
   };
   return {
     send,
+    check,
     draft,
     close: () => {
       invalidate();
@@ -318,12 +358,14 @@ export function useSkillDraft(occupied: () => boolean) {
 export function SkillDraftEditor({
   draft,
   send,
+  check,
   update,
   recheck,
   onClose,
 }: {
   draft: Editor;
   send: () => void;
+  check: () => void;
   update: (patch: Partial<Editor>) => void;
   recheck: () => void;
   onClose: (keep?: string) => void;
@@ -387,6 +429,16 @@ export function SkillDraftEditor({
             send();
         }}
       />
+      {draft.operationId && !draft.sending && !cancelled && (
+        <button
+          type="button"
+          className="text-xs underline"
+          disabled={draft.checking}
+          onClick={check}
+        >
+          {t('extensions.skill.receipt')}
+        </button>
+      )}
       {!draft.operationId && (
         <div className="flex flex-wrap items-center gap-3 text-xs">
           {!binding && !cancelled && (

@@ -9,6 +9,8 @@ export interface SkillScenario {
   requests: Parameters<SkillHost['resolve']>[0][];
   holdRun?: boolean;
   holdSubmit?: boolean;
+  loseReceipt?: boolean;
+  runId?: string;
   rejection?: 'stale' | 'denied' | 'busy';
   submitted: Omit<Parameters<SkillHost['submit']>[1], 'leases'>[];
 }
@@ -36,13 +38,16 @@ const host: SkillHost = {
     if (scenario.rejection) return { state: 'rejected', reason: scenario.rejection };
     // A fixture-only Run marker exercises the real leases, projection and Stop on rev 8.
     // The original arguments and evidence never enter its free-text parser.
-    return client.call('input.submit', {
+    const receipt = await client.call('input.submit', {
       requestId: request.requestId,
       sessionId: request.sessionId,
       text: scenario.holdRun ? 'HOLD_CANCEL' : 'EXPENSE_RESULT',
       delivery: 'immediate',
       leases,
     });
+    scenario.runId = receipt.input.runId;
+    if (scenario.loseReceipt) throw new Error('fixture disconnected after acceptance');
+    return receipt;
   },
   async resolve(request) {
     scenario.requests.push(request);

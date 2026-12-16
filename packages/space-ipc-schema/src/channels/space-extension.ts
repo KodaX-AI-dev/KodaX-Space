@@ -754,6 +754,13 @@ export const spaceExtensionsSendSkillChannel = {
   ]),
 } as const;
 
+export const spaceExtensionsRecoverSkillChannel = {
+  name: 'space.extensions.recoverSkill',
+  direction: 'invoke',
+  input: spaceExtensionsSendSkillChannel.input.omit({ draftId: true, text: true }),
+  output: spaceExtensionsSendSkillChannel.output,
+} as const;
+
 export const spaceExtensionsRecoverSkillTextChannel = {
   name: 'space.extensions.recoverSkillText',
   direction: 'invoke',

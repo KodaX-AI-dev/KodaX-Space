@@ -13,7 +13,6 @@ import {
 import {
   createLocalSdkProvider,
   registerFixtureProvider,
-  sendSdkPrompt,
   waitSdkIdle,
 } from './sdk-provider-fixture.js';
 import { buildDeclarativeExtension } from '../../scripts/build-declarative-extension.mjs';
@@ -475,6 +474,113 @@ test('F156: release the installation lock during admission and replay only the o
   }
 });
 
+test('F156: recover a lost Skill receipt after restart and uninstall without another Run', async () => {
+  test.setTimeout(90_000);
+  const space = await launchSkillSpace(`skill-receipt-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    let { page } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [north, south] = await seedSkillSessions(space);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    const select = (id: string) =>
+      page.locator(`[data-testid="sidebar-session-row"][data-session-id="${id}"]`).click();
+    await select(north!);
+    const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.click();
+    await space.setScenario({ loseReceipt: true });
+    await page.getByRole('button', { name: 'Send to Skill' }).click();
+    await expect(page.getByText(/Acceptance unknown/)).toBeVisible();
+    await expect.poll(() => provider.requests).toEqual(['EXPENSE_RESULT']);
+    const { submitted, runId } = await space.app.evaluate(() => globalThis.skillScenario);
+    expect(submitted).toHaveLength(1);
+    expect(runId).toBeTruthy();
+    const query = {
+      sessionId: north!,
+      surface: 'code' as const,
+      projectRoot: path.join(space.testDataDir, 'North'),
+      operationId: submitted[0]!.requestId,
+    };
+    const check = (input = query) =>
+      page.evaluate(
+        (params) => window.kodaxSpace.invoke('space.extensions.recoverSkill', params),
+        input,
+      );
+    const wrongSession = {
+      ...query,
+      sessionId: south!,
+      projectRoot: path.join(space.testDataDir, 'South'),
+    };
+    expect((await check(wrongSession)).ok).toBe(false);
+    await page.evaluate(async () => {
+      const result = await window.kodaxSpace.invoke('space.extensions.uninstall', {
+        extensionId: 'org.example.finance-actions',
+      });
+      if (!result.ok) throw new Error(result.error.message);
+    });
+    await waitSdkIdle(space, north!);
+    page = await space.restart();
+    await select(north!);
+    await expect(page.getByText(/Skill accepted\. Follow the Run/).first()).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Skill parameters' })).toBeHidden();
+    expect(await check()).toMatchObject({ ok: true, data: { state: 'accepted', runId } });
+    const replay = await page.evaluate(
+      ({ sessionId, operationId }) =>
+        window.kodaxSpace.invoke('session.send', { sessionId, operationId, prompt: 'replay' }),
+      query,
+    );
+    expect(replay.ok).toBe(false);
+    expect(provider.requests).toEqual(['EXPENSE_RESULT']);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
+test('F156: freeze on timeout and keep later edits through missing and late receipts', async () => {
+  test.setTimeout(90_000);
+  const space = await launchSkillSpace(`skill-timeout-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { page, app } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [north] = await seedSkillSessions(space);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${north}"]`).click();
+    const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.click();
+    await space.setScenario({ holdSubmit: true });
+    const args = page.getByRole('textbox', { name: 'Skill parameters' });
+    await args.fill('original');
+    await args.press('Enter');
+    const check = page.getByRole('button', { name: 'Check receipt' });
+    await expect(check).toBeVisible({ timeout: 15_000 });
+    await check.click();
+    await expect(check).toBeEnabled();
+    await expect(args).toHaveValue('original');
+    await expect(args).not.toBeEditable();
+    await args.press('Enter');
+    await expect(page.getByRole('button', { name: /Send to Skill|Recheck Skill/ })).toHaveCount(0);
+    const composer = page.getByTestId('composer-input');
+    await composer.fill('my next message');
+    await app.evaluate(() => globalThis.skillScenario.release?.());
+    await expect.poll(() => provider.requests).toEqual(['EXPENSE_RESULT']);
+    await check.click();
+    await expect(args).toBeHidden();
+    await expect(composer).toHaveText('my next message');
+    expect(await app.evaluate(() => globalThis.skillScenario.submitted)).toHaveLength(1);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
 test('F156: restore edits only in their original session and recheck after restart', async () => {
   test.setTimeout(100_000);
   const space = await launchSkillSpace(`skill-restore-${Date.now()}`);
@@ -493,10 +599,16 @@ test('F156: restore edits only in their original session and recheck after resta
     const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
     // The SDK persists a normal session only after its first message.
     await select(north!);
-    await sendSdkPrompt(space, 'saved conversation');
-    await expect(page.getByTestId('conversation-stream')).toContainText(
-      'SDK_REPLY:saved conversation',
+    const chatId = crypto.randomUUID();
+    const ordinary = await page.evaluate(
+      (input) => window.kodaxSpace.invoke('session.send', input),
+      { sessionId: north!, operationId: chatId, prompt: 'ordinary request' },
     );
+    expect(ordinary).toMatchObject({ ok: true, data: { accepted: true } });
+    await expect(page.getByTestId('conversation-stream')).toContainText(
+      'SDK_REPLY:ordinary request',
+    );
+    await waitSdkIdle(space, north!);
     const priorRequests = [...provider.requests];
     for (const [id, text] of [
       [north!, '/review\n!north'],
@@ -544,6 +656,35 @@ test('F156: restore edits only in their original session and recheck after resta
     await expect(args()).toHaveValue('/review\n!north');
     await expect(recheck()).toBeVisible();
     await args().press('Enter');
+    const changedKind = await page.evaluate(
+      async (scope) => {
+        const { operationId, ...context } = scope;
+        const catalog = await window.kodaxSpace.invoke('space.extensions.uiCatalog', {});
+        if (!catalog.ok) throw new Error(catalog.error.message);
+        const installationId = catalog.data.entries.find(
+          (e) => e.extensionId === 'org.example.finance-actions',
+        )!.installationId;
+        const prepared = await window.kodaxSpace.invoke('space.extensions.prepareSkill', {
+          ...context,
+          installationId,
+          commandId: 'expense',
+        });
+        if (!prepared.ok || prepared.data.state !== 'ready') throw new Error('not ready');
+        return window.kodaxSpace.invoke('space.extensions.sendSkill', {
+          ...context,
+          operationId,
+          draftId: prepared.data.draftId,
+          text: 'different intent',
+        });
+      },
+      {
+        projectRoot: path.join(space.testDataDir, 'North'),
+        sessionId: north!,
+        surface: 'code' as const,
+        operationId: chatId,
+      },
+    );
+    expect(changedKind.ok).toBe(false);
     await expect(page.getByTestId('composer-input')).toBeHidden();
     await expect(page.getByRole('button', { name: /用报销助手查询.*Skill/ })).toHaveAttribute(
       'title',

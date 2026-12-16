@@ -11,6 +11,7 @@ import {
   spaceExtensionsPrepareSkillChannel,
   spaceExtensionsDiscardSkillChannel,
   spaceExtensionsSendSkillChannel,
+  invokeChannels,
 } from '@kodax-space/space-ipc-schema';
 import { kodaxHost } from '../kodax/host.js';
 import { setSessionStoreImpl } from '../kodax/session-store.js';
@@ -137,6 +138,23 @@ test('only the scoped session can inspect active, applicable commands and see ve
     })),
   );
   assert.deepEqual(requests, [{ sessionId, target: exact }]);
+  await t.test(
+    'recovery checks the original scope and never probes arbitrary Host inputs',
+    async () => {
+      const channel = 'space.extensions.recoverSkill';
+      const recover = handlers.get(channel);
+      assert.ok(recover);
+      const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+      const input = { ...scope, operationId: crypto.randomUUID() };
+      const schema = invokeChannels[channel].input;
+      assert.deepEqual(schema.parse(input), input);
+      for (const patch of [{ operationId: 'a/b' }, { runId: 'run' }, { text: 'replay' }])
+        assert.equal(schema.safeParse({ ...input, ...patch }).success, false);
+      await assert.rejects(recover(input, { ...event, senderFrame: null }), /main frame/);
+      await assert.rejects(recover({ ...input, surface: 'partner' }, event), /scope/);
+      assert.deepEqual(await recover(input, event), { state: 'unknown' });
+    },
+  );
   await t.test(
     'preparation checks the frame and installed declaration, then releases a private reference',
     async () => {

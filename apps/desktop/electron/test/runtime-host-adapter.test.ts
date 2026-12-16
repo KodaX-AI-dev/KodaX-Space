@@ -7318,6 +7318,33 @@ test('session recovery uses the Run index and support diagnostics without a dura
   assert.equal(await adapter.findActiveRunId('s_recovery'), undefined);
 });
 
+test('recover an exact Skill only from a matching submitted input, never by re-submission', async (t) => {
+  let input: unknown;
+  const host = createFakeHostClient({
+    'input.get': (params) => {
+      assert.deepEqual(params, { sessionId: 'north', inputId: 'expense' });
+      return { input };
+    },
+  });
+  const adapter = createV2Adapter(createFakeRuntime(), host.factory);
+  t.after(() => adapter.close());
+  const recover = () => adapter.recoverSkillRun('north', 'expense');
+  const valid = { id: 'expense', state: 'submitted', runId: 'run' };
+  for (input of [
+    undefined,
+    { ...valid, id: 'different' },
+    { ...valid, sessionId: 'south' },
+    { ...valid, state: 'expired' },
+    { ...valid, state: 'queued' },
+    { ...valid, runId: '  ' },
+  ]) {
+    assert.equal(await recover(), undefined);
+  }
+  input = valid;
+  assert.equal(await recover(), 'run');
+  assert.equal(host.calls.some(({ method }) => method === 'input.submit'), false);
+});
+
 test('only a matching submitted exact Skill receipt identifies an admitted Run', async (t) => {
   const fake = createFakeRuntime();
   const sessionId = 's_1';

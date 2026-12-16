@@ -101,6 +101,8 @@ import type {
   SessionMeta,
 } from '@kodax-space/space-ipc-schema';
 import { notAdmitted, runIdempotentSessionSend } from '../kodax/send-admission.js';
+import { checkChatOperation } from '../kodax/skill-receipts.js';
+import { getSkillHost } from '../kodax/skill-host.js';
 
 export { runIdempotentSessionSend };
 
@@ -841,6 +843,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
       const releaseModeSwitchAdmission = options.beginCoderAdmission?.() ?? (() => undefined);
       let admissionStarted = false;
       try {
+        if (input.operationId) await checkChatOperation(input.operationId, !!getSkillHost());
         let session = existingSession;
         if (!session) {
           // Lazy resume：sessionId 不在 in-flight，但磁盘上可能 persisted —— 重启 Space

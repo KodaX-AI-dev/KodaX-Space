@@ -1,6 +1,12 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { runIdempotentSessionSend, SendNotAdmittedError } from '../kodax/send-admission.js';
 import { SkillRejected } from '../kodax/skill-admission.js';
+import {
+  reserveSkillOperation,
+  saveSkillReceipt,
+  skillOperation,
+} from '../kodax/skill-receipts.js';
+import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { ensureProviderKeyInjected } from '../providers/credentials.js';
 import type { WebContents } from 'electron';
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
@@ -143,14 +149,23 @@ export async function sendSkill(
     createHash('sha256')
       .update(JSON.stringify([sender.id, input]))
       .digest('hex');
+  const saved = await skillOperation(input, fingerprint);
+  if (saved && saved.receipt.state !== 'unknown') return saved.receipt;
   const register = (draft?: Draft, denied = false) =>
     runIdempotentSessionSend<Receipt>(input.operationId, fingerprint, async () => {
+      if (saved) return saved.receipt;
       if (!draft) return { state: 'rejected', reason: 'stale' };
       draft.release();
       if (denied) return { state: 'rejected', reason: 'denied' };
       if (session.isRunning()) return { state: 'rejected', reason: 'busy' };
       if (!host) return { state: 'rejected', reason: 'unsupported' };
-      return admitSkill(host, input, draft.resolution, managed, permission);
+      try {
+        await reserveSkillOperation(input, fingerprint);
+      } catch {
+        return { state: 'rejected', reason: 'unavailable' };
+      }
+      const receipt = await admitSkill(host, input, draft.resolution, managed, permission);
+      return saveSkillReceipt(input, fingerprint, receipt);
     });
   const current = owner;
   const draft = current?.drafts.get(input.draftId);
@@ -176,6 +191,22 @@ export async function sendSkill(
     return { result: register(valid ? draft : undefined, denied) };
   });
   return result;
+}
+
+export async function recoverSkill(
+  host: SkillHost | undefined,
+  input: ChannelInput<'space.extensions.recoverSkill'>,
+): Promise<Receipt> {
+  await requireSkillSession(input);
+  const saved = await skillOperation(input);
+  if (!saved) return { state: 'unknown' };
+  if (!host || saved.receipt.state !== 'unknown') return saved.receipt;
+  const runId = await runtimeHostAdapter
+    .recoverSkillRun(input.sessionId, input.operationId)
+    .catch(() => undefined); // An expired or unreachable receipt is never proof of rejection.
+  if (!runId) return { state: 'unknown' };
+  await requireSkillSession(input);
+  return saveSkillReceipt(input, saved.fingerprint, { state: 'accepted', runId });
 }
 
 async function admitSkill(

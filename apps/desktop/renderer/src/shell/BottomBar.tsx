@@ -719,7 +719,7 @@ export function BottomBar(): JSX.Element {
       !!textareaRef.current?.value ||
       (currentSurface === 'partner' && readPartnerPendingSources(currentProjectPath).length > 0),
   );
-  const skillActive = !!skill.draft;
+  const skillActive = !!skill.draft && (!skill.draft.operationId || !!skill.draft.sending);
 
   function focusComposerSoon(): void {
     const focusNow = (): void => textareaRef.current?.focus({ preventScroll: true });
@@ -2840,6 +2840,7 @@ export function BottomBar(): JSX.Element {
         <SkillDraftEditor
           draft={skill.draft}
           send={skill.send}
+          check={skill.check}
           update={skill.update}
           recheck={skill.recheck}
           onClose={(keep) => {

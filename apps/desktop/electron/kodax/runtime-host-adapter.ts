@@ -1,6 +1,6 @@
 import { projectExtensionHealth } from './runtime/runtime-extension-health.js';
 import type { SkillHandoff } from './skill-host.js';
-import { submitExactSkill } from './skill-admission.js';
+import { confirmedSkillRun, submitExactSkill } from './skill-admission.js';
 import { repoIntelSessionFields } from './repo-intel-gate.js';
 import {
   captureProductInput,
@@ -4969,6 +4969,13 @@ export class RuntimeHostAdapter {
         );
       }
     }
+  }
+
+  async recoverSkillRun(sessionId: string, inputId: string) {
+    const client = await this.requireClient();
+    const input = await this.hostInputFact(client, sessionId, inputId);
+    if (client !== this.client) return undefined;
+    return confirmedSkillRun({ input }, sessionId, inputId);
   }
 
   /** What the Host knows of an accepted input; undefined when it knows none by that id. */

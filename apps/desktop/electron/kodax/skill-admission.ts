@@ -22,15 +22,21 @@ export async function submitExactSkill(
     .strict()
     .safeParse(receipt);
   if (refusal.success) throw new SkillRejected(refusal.data.reason);
+  const runId = confirmedSkillRun(receipt, input.sessionId, input.requestId);
+  if (!runId) throw new Error('Skill receipt unconfirmed');
+  return runId;
+}
+
+export function confirmedSkillRun(receipt: unknown, sessionId: string, inputId: string) {
   const confirmed = z
     .object({
       input: z.object({
-        id: z.literal(input.requestId),
+        id: z.literal(inputId),
+        sessionId: z.literal(sessionId).optional(),
         state: z.literal('submitted'),
         runId: z.string().max(128).regex(/^\S+$/),
       }),
     })
     .safeParse(receipt);
-  if (!confirmed.success) throw new Error('Skill receipt unconfirmed');
-  return confirmed.data.input.runId;
+  return confirmed.data?.input.runId;
 }

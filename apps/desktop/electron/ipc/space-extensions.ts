@@ -14,6 +14,7 @@ import {
   discardSkill,
   observeSkillScope,
   recoverSkillText,
+  recoverSkill,
 } from '../space-extensions/skill-drafts.js';
 
 export { getSpaceExtensionStore } from '../space-extensions/runtime.js';
@@ -103,6 +104,11 @@ export function registerSpaceExtensionChannels(
     return runWithCoderAdmission(deps, () =>
       sendSkill(store(), deps.skillHost ?? getSkillHost(), event.sender, input),
     );
+  });
+
+  register('space.extensions.recoverSkill', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    return recoverSkill(deps.skillHost ?? getSkillHost(), input);
   });
 
   register('space.extensions.discardSkill', async (input, event) => {
