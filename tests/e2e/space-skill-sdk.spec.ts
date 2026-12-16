@@ -10,39 +10,9 @@ import {
   waitSdkIdle,
 } from './sdk-provider-fixture.js';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
+import { prepareProfile, runs, watchSkillSocket, writeSkill } from './skill-sdk-fixture.js';
 
 test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'Exact Skill admission is development-only.');
-
-async function writeSkill(root: string, marker: string) {
-  const dir = path.join(root, 'expense-query');
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(
-    path.join(dir, 'SKILL.md'),
-    `---\nname: expense-query\ndescription: Expense query\n---\n${marker}[$ARGUMENTS]\n`,
-  );
-}
-
-async function prepareProfile(home: string) {
-  const root = path.join(home, 'finance-skills');
-  await writeSkill(root, 'FINANCE_EXACT');
-  await fs.mkdir(path.join(home, 'extensions'), { recursive: true });
-  await fs.writeFile(
-    path.join(home, 'extensions', 'finance.mjs'),
-    `export const id = 'org.example.finance';
-     export default function(api) { api.registerSkillPath(${JSON.stringify(root)}); }`,
-  );
-}
-
-async function runs(space: SpaceInstance, sessionId: string) {
-  const { stdout } = await runIsolatedSdkProbe(
-    space,
-    `const {items} = await client.call('run.list', { sessionId: process.env.SESSION });
-     process.stdout.write(JSON.stringify(items.map(({ id, inputId }) => ({ id, inputId }))));`,
-    { SESSION: sessionId },
-    15_000,
-  );
-  return JSON.parse(stdout) as { id: string; inputId: string }[];
-}
 
 async function withSkill(
   verify: (context: {
@@ -267,63 +237,6 @@ for (const surface of ['code', 'partner']) {
   });
 }
 
-declare global {
-  var skillWire: { submits: number; disconnected?: boolean; lost?: { runId: string; id: string } };
-}
-
-// Break a read-only check or drop the first accepted reply on the local JSON-RPC
-// socket. Count actual writes across reconnects, even if the Host deduplicates.
-async function disconnectSkillSocket(
-  space: SpaceInstance,
-  sessionId: string,
-  during: 'check' | 'receipt',
-) {
-  await space.app.evaluate(
-    (_, { session, during }) => {
-      const { Socket } = process.getBuiltinModule('net');
-      const wire = (globalThis.skillWire = { submits: 0 } as typeof globalThis.skillWire);
-      const write = Socket.prototype.write;
-      Socket.prototype.write = function (
-        this: import('node:net').Socket,
-        chunk: string | Uint8Array,
-        ...rest: unknown[]
-      ) {
-        if (
-          typeof chunk === 'string' &&
-          chunk.includes(session) &&
-          (chunk.includes('"input.submit"') || chunk.includes('"skill.resolve"'))
-        ) {
-          const request = JSON.parse(chunk);
-          if (during === 'check' && !wire.disconnected && request.method === 'skill.resolve') {
-            wire.disconnected = true;
-            this.destroy();
-            return false;
-          }
-          if (request.method === 'input.submit' && ++wire.submits === 1 && during === 'receipt') {
-            let buffer = '';
-            this.removeAllListeners('data');
-            this.on('data', (data: Buffer) => {
-              buffer += data.toString('utf8');
-              const lines = buffer.split('\n');
-              buffer = lines.pop()!;
-              for (const line of lines) {
-                const response = JSON.parse(line);
-                if (request.id === response.id && response.result?.input?.state === 'submitted') {
-                  const { id, runId } = response.result.input;
-                  wire.lost = { id, runId };
-                  this.destroy();
-                }
-              }
-            });
-          }
-        }
-        return Reflect.apply(write, this, [chunk, ...rest]);
-      };
-    },
-    { session: sessionId, during },
-  );
-}
-
 test('F156: reconnecting to the same real Host requires a fresh confirmation', async () => {
   await withSkill(async ({ space, provider, sessionId }) => {
     const { page, app } = space;
@@ -336,7 +249,7 @@ test('F156: reconnecting to the same real Host requires a fresh confirmation', a
       });
     const { runtimeId } = await readConnection();
     expect(runtimeId).toBeTruthy();
-    await disconnectSkillSocket(space, sessionId, 'check');
+    await watchSkillSocket(app, sessionId, 'check');
     const status = () =>
       page.evaluate(async (input) => {
         const result = await window.kodaxSpace!.invoke('space.extensions.skillStatus', input);
@@ -361,7 +274,7 @@ test('F156: reconnecting to the same real Host requires a fresh confirmation', a
 test('F156: real Host receipt survives disconnect without resending the submission', async () => {
   await withSkill(async ({ space, provider, sessionId }) => {
     const { page, app } = space;
-    await disconnectSkillSocket(space, sessionId, 'receipt');
+    await watchSkillSocket(app, sessionId, 'receipt');
     await page.getByRole('button', { name: 'Send to Skill' }).click();
     const wire = () => app.evaluate(() => globalThis.skillWire);
     await expect.poll(async () => (await wire()).lost).toBeTruthy();

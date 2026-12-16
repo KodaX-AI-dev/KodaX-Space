@@ -1,0 +1,173 @@
+import { expect, test } from '@playwright/test';
+import path from 'node:path';
+import { closeElectronBounded, launchSpace, type SpaceInstance } from './fixtures.js';
+import { stopOwnedTestDaemon } from './fixture-daemon-cleanup.js';
+import { enableFinance, seedSkillSessions, writeFinanceArchive } from './skill-binding-fixture.js';
+import { prepareProfile, runs, watchSkillSocket } from './skill-sdk-fixture.js';
+import {
+  createLocalSdkProvider,
+  registerFixtureProvider,
+  waitSdkIdle,
+} from './sdk-provider-fixture.js';
+import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
+
+async function openFinance(space: SpaceInstance, url: string) {
+  const { page, testDataDir } = space;
+  await registerFixtureProvider(page, url);
+  const [sessionId] = await seedSkillSessions(space);
+  const file = path.join(testDataDir, 'finance.space-extension');
+  await writeFinanceArchive(file, '1.0.0', 'org.example.finance');
+  await enableFinance(page, file);
+  await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${sessionId}"]`).click();
+  return {
+    scope: {
+      sessionId: sessionId!,
+      surface: 'code' as const,
+      projectRoot: path.join(testDataDir, 'North'),
+    },
+    button: page.getByRole('button', { name: /用报销助手查询.*Skill/ }),
+  };
+}
+
+async function hostIdentity(
+  space: SpaceInstance,
+  receipt?: { sessionId: string; id: string; runId: string },
+) {
+  const { stdout } = await runIsolatedSdkProbe(
+    space,
+    `assert.ok(client.handshake.revision >= 9);
+     assert.ok(client.handshake.methods.includes('skill.resolve'));
+     if (process.env.EXPECTED_SKILL_RECEIPT) {
+       const {sessionId, id, runId} = JSON.parse(process.env.EXPECTED_SKILL_RECEIPT);
+       const {input} = await client.call('input.get', { sessionId, inputId: id });
+       assert.equal(input.id, id);
+       assert.equal(input.state, 'submitted');
+       assert.equal(input.runId, runId);
+     }
+     process.stdout.write(JSON.stringify({pid: descriptor.pid, runtimeId: client.handshake.host.id}));`,
+    { EXPECTED_SKILL_RECEIPT: JSON.stringify(receipt) },
+    15_000,
+  );
+  return JSON.parse(stdout) as { pid: number; runtimeId: string };
+}
+
+async function loseReceipt(space: SpaceInstance, sessionId: string, requests: string[]) {
+  const { app, page } = space;
+  await watchSkillSocket(app, sessionId, 'hold');
+  await page.getByRole('button', { name: 'Send to Skill' }).click();
+  await expect.poll(() => app.evaluate(() => globalThis.skillWire.lost)).toBeTruthy();
+  await expect.poll(() => requests, { timeout: 15_000 }).toHaveLength(1);
+  await waitSdkIdle(space, sessionId);
+  await app.evaluate(() => {
+    globalThis.dropSkillReply();
+  });
+  await expect(page.getByText(/Acceptance unknown/)).toBeVisible();
+  const wire = await app.evaluate(() => globalThis.skillWire);
+  expect(wire.submits).toBe(1);
+  return wire.lost!;
+}
+
+test('F156: real Host and Space restart recover the original Skill receipt without resubmission', async () => {
+  test.skip(
+    !!process.env.SPACE_E2E_EXECUTABLE,
+    'Submitting a Skill requires development Electron.',
+  );
+  test.setTimeout(90_000);
+  const testId = `skill-restart-${Date.now()}`;
+  let space = await launchSpace(testId, { prepareProfile });
+  const provider = await createLocalSdkProvider();
+  try {
+    const { scope, button } = await openFinance(space, provider.url);
+    const { sessionId } = scope;
+    const original = await hostIdentity(space);
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.click();
+    const { id, runId } = await loseReceipt(space, sessionId, provider.requests);
+
+    await closeElectronBounded(space.app, space.testDataDir);
+    await stopOwnedTestDaemon(space.testDataDir);
+    space = await launchSpace(testId, {
+      reuseProfile: true,
+      onLaunched: (app) => watchSkillSocket(app, sessionId),
+    });
+    const { page } = space;
+    await page
+      .locator(`[data-testid="sidebar-session-row"][data-session-id="${sessionId}"]`)
+      .click();
+    await expect(page.getByRole('button', { name: /用报销助手查询.*Skill/ })).toHaveAttribute(
+      'title',
+      /Verified Skill/,
+    );
+    const restarted = await hostIdentity(space, { sessionId, id, runId });
+    expect(restarted.pid).not.toBe(original.pid);
+    expect(restarted.runtimeId).not.toBe(original.runtimeId);
+    // A restored draft may have checked before the replacement Host was ready.
+    const check = page.getByRole('button', { name: 'Check receipt' });
+    if (await check.isVisible()) await check.click();
+    await expect(page.getByRole('textbox', { name: 'Skill parameters' })).toBeHidden();
+    expect(await space.app.evaluate(() => globalThis.skillWire.reads)).toContain(id);
+    const receipt = await page.evaluate(
+      (input) => window.kodaxSpace!.invoke('space.extensions.recoverSkill', input),
+      { ...scope, operationId: id },
+    );
+    expect(receipt).toMatchObject({ ok: true, data: { state: 'accepted', runId } });
+    expect(await runs(space, sessionId)).toEqual([{ id: runId, inputId: id }]);
+    expect(await space.app.evaluate(() => globalThis.skillWire.submits)).toBe(0);
+    expect(provider.requests).toHaveLength(1);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
+test('F156: packaged Space keeps a resolvable Skill unsupported and its template usable', async () => {
+  test.skip(
+    !process.env.SPACE_E2E_EXECUTABLE,
+    'Set SPACE_E2E_EXECUTABLE to a packaged Space build.',
+  );
+  test.setTimeout(90_000);
+  const space = await launchSpace(`skill-packaged-${Date.now()}`, { prepareProfile });
+  const provider = await createLocalSdkProvider();
+  try {
+    const { page, app } = space;
+    expect(await app.evaluate(({ app }) => app.isPackaged)).toBe(true);
+    const { scope, button } = await openFinance(space, provider.url);
+    await runIsolatedSdkProbe(
+      space,
+      `assert.ok(client.handshake.revision >= 9);
+       const target = {kind: 'skill', origin: 'extension', provider: 'org.example.finance', key: 'expense-query'};
+       const result = await client.call('skill.resolve', {sessionId: process.env.SESSION, target});
+       assert.equal(result.state, 'ready');
+       assert.equal(result.resolved.provenance.verification, 'verified');
+       assert.equal(result.resolved.eligibility.explicit, true);`,
+      { SESSION: scope.sessionId },
+      15_000,
+    );
+    const result = await page.evaluate(async (scope) => {
+      const api = window.kodaxSpace!;
+      const status = await api.invoke('space.extensions.skillStatus', scope);
+      if (!status.ok) throw new Error(status.error.message);
+      const binding = status.data.bindings.find((row) => row.commandId === 'expense')!;
+      const { installationId, commandId } = binding;
+      const draft = await api.invoke('space.extensions.prepareSkill', {
+        ...scope,
+        installationId,
+        commandId,
+      });
+      if (!draft.ok) throw new Error(draft.error.message);
+      return { status: binding.status.state, draft: draft.data.state };
+    }, scope);
+    expect(result).toEqual({ status: 'unsupported', draft: 'unsupported' });
+    await expect(button).toHaveAttribute('title', /cannot verify the exact Skill/);
+    await button.click();
+    await expect(page.getByRole('textbox', { name: 'Skill parameters' })).toBeHidden();
+    await page.getByTestId('extension-quick-actions-more').click();
+    await page.getByRole('menuitem', { name: /填入报销清单模板/ }).click();
+    await expect(page.getByTestId('composer-input')).toContainText('请整理报销所需材料。');
+    expect(await runs(space, scope.sessionId)).toHaveLength(0);
+    expect(provider.requests).toHaveLength(0);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
