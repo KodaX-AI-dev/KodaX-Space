@@ -455,7 +455,8 @@ test('Partner supports normal composer use, slash clear, mode shortcut, and resu
       0,
     );
 
-    await switchSurface(page, 'Partner');
+    // The reply can finish after switching away, adding the unread badge to the tab name.
+    await page.getByRole('button', { name: /^Partner(?: 1 finished, unread)?$/ }).click();
     await expect(page.getByTestId('partner-workspace')).toBeVisible();
     await expect(
       page.getByTestId('sidebar-session-row').filter({ hasText: prompt }).first(),
