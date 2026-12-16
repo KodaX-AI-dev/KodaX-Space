@@ -256,6 +256,37 @@ test('F156: checking a restored receipt while stale preserves one automatic read
   }
 });
 
+test('F156: a health refresh during a verified Skill click preserves the first click', async () => {
+  test.skip(
+    !!process.env.SPACE_E2E_EXECUTABLE,
+    'Holding resolution requires development Electron.',
+  );
+  const space = await launchSkillSpace(`skill-health-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { app, page } = space;
+    const { scope, button } = await openFinance(space, provider.url);
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.hover();
+    await page.mouse.down();
+    await space.setScenario({ held: scope.sessionId });
+    await pushConnection(space, {});
+    await expect
+      .poll(() => app.evaluate(() => globalThis.skillScenario.pending))
+      .toBeGreaterThan(0);
+    await page.mouse.up();
+    await app.evaluate(() => {
+      delete globalThis.skillScenario.held;
+      globalThis.skillScenario.release?.();
+    });
+    await expect(page.getByRole('textbox', { name: 'Skill parameters' })).toBeVisible();
+    expect(provider.requests).toHaveLength(0);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
 test('F156: refreshing integration health on the same connection preserves a verified draft', async () => {
   test.skip(!!process.env.SPACE_E2E_EXECUTABLE, 'A verified draft requires development Electron.');
   const space = await launchSpace(`skill-health-${Date.now()}`, { prepareProfile });

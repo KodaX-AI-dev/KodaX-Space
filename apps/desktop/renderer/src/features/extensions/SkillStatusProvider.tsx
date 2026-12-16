@@ -42,8 +42,8 @@ function useSkillScope(snapshot: ExtensionCatalogSnapshot, refreshId: number) {
   const busy = useAppStore((s) =>
     sessionId ? sessionLiveProjectionHasActivity(s.liveProjectionBySession[sessionId]) : false,
   );
-  // Integration health also advances changedAt. Refresh the check below without
-  // discarding the draft unless the session, policy or connection authority changes.
+  // Health updates trigger another lookup but don't invalidate an unexpired result
+  // mid-click. Draft preparation still resolves the Skill again in the main process.
   const { runtimeId, state, stale } = connection;
   const context = useMemo(
     () =>
@@ -60,7 +60,7 @@ function useSkillScope(snapshot: ExtensionCatalogSnapshot, refreshId: number) {
     [sessionId, projectRoot, surface, runtimeId, state, stale, permission, busy],
   );
   // A fresh object on every transition also distinguishes A → B → A and disable → re-enable.
-  return useMemo(() => {
+  const scope = useMemo(() => {
     if (!context) return null;
     const needed = snapshot.uiCatalog.some((entry) =>
       entry.commands.some((command) => command.action.type === 'composer.prepareSkill'),
@@ -68,18 +68,21 @@ function useSkillScope(snapshot: ExtensionCatalogSnapshot, refreshId: number) {
     return {
       input: context.input,
       needed,
-      connection,
       busy: context.busy,
       refreshId,
     };
-  }, [context, connection, snapshot, refreshId]);
+  }, [context, snapshot, refreshId]);
+  return { scope, connection };
 }
 
-function useBindings(scope: ReturnType<typeof useSkillScope>, check: Check, loading: boolean) {
+function useBindings(
+  { scope, connection }: ReturnType<typeof useSkillScope>,
+  check: Check,
+  loading: boolean,
+) {
   const [result, setResult] = useState<{ scope: typeof scope; bindings: Response['bindings'] }>();
   useEffect(() => {
-    if (!scope?.needed || !runtimeConnectionHasFreshLiveAuthority(scope.connection) || loading)
-      return;
+    if (!scope?.needed || !runtimeConnectionHasFreshLiveAuthority(connection) || loading) return;
     let current = true;
     void check(scope.input).then(
       ({ bindings }) => {
@@ -93,7 +96,7 @@ function useBindings(scope: ReturnType<typeof useSkillScope>, check: Check, load
     return () => {
       current = false;
     };
-  }, [check, scope, loading]);
+  }, [check, scope, connection, loading]);
   useEffect(() => {
     if (!result || scope !== result.scope) return;
     const deadlines = result.bindings.flatMap(({ status }) =>
@@ -124,15 +127,12 @@ export function SkillStatusProvider({
   children: ReactNode;
 }) {
   const [refreshId, refresh] = useReducer((n) => n + 1, 0);
-  const scope = useSkillScope(snapshot, refreshId);
-  const result = useBindings(scope, check, snapshot.loading);
+  const current = useSkillScope(snapshot, refreshId);
+  const result = useBindings(current, check, snapshot.loading);
+  const { scope, connection } = current;
   const status = ({ installationId, commandId }: Command): Status => {
     if (!scope) return { state: 'needs-context' };
-    if (
-      !scope.needed ||
-      snapshot.error ||
-      !runtimeConnectionHasFreshLiveAuthority(scope.connection)
-    )
+    if (!scope.needed || snapshot.error || !runtimeConnectionHasFreshLiveAuthority(connection))
       return { state: 'unavailable' };
     if (scope !== result?.scope) return { state: 'checking' };
     const found = result.bindings.find(
