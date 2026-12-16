@@ -33,13 +33,11 @@ async function selectHistory(space: SpaceInstance, label: string) {
     .click();
 }
 
-async function expectBothHistories(space: SpaceInstance, firstTimeout = 35_000) {
+async function expectBothHistories(space: SpaceInstance) {
   for (const label of ['first', 'second']) {
     if (label === 'second') await selectHistory(space, label);
     const conversation = space.page.getByTestId('conversation-stream');
-    await expect(conversation).toContainText(`saved question ${label}`, {
-      timeout: label === 'first' ? firstTimeout : 35_000,
-    });
+    await expect(conversation).toContainText(`saved question ${label}`, { timeout: 35_000 });
     await expect(conversation).toContainText(`saved answer ${label}`, { timeout: 35_000 });
     await expect(space.page.getByTestId('history-runtime-unavailable')).toHaveCount(0);
   }
@@ -87,7 +85,7 @@ test.describe('incompatible alpha.6 Host', () => {
   });
 
   for (const holdClient of [false, true]) {
-    test(`protects the ${holdClient ? 'active' : 'idle'} owner and restores selected history after it exits`, async () => {
+    test(`protects the ${holdClient ? 'active' : 'idle'} owner and restores selected history on retry after it exits`, async () => {
       const provider = await createLocalSdkProvider();
       let owner: HistoryOwner | undefined;
       let space: SpaceInstance | undefined;
@@ -103,21 +101,24 @@ test.describe('incompatible alpha.6 Host', () => {
         await space.seedProject(path.join(space.testDataDir, 'workspace'));
         await selectHistory(space, 'first');
         if (holdClient) await expect.poll(() => provider.requests).toContain('HOLD_QUEUE');
-        // v2 cannot authenticate v1 preflight. Never replace even an idle, live v1 owner.
-        await expect(space.page.getByTestId('history-paging-status')).toContainText(
-          `refusing to start a competing owner. [state pid=${owner!.pid} `,
+        // The SDK refuses a live v1 owner with non-retryable host_too_old, even when idle.
+        await expect(space.page.getByTestId('history-runtime-unavailable')).toContainText(
+          'KodaX 0.7.97-alpha.6.issue222.4, which speaks only an older protocol',
           { timeout: 35_000 },
         );
+        const retry = space.page.getByRole('button', { name: 'Retry startup', exact: true });
+        await expect(retry).toBeEnabled();
         if (holdClient) {
           // Cross the first startup deadline while the original Run remains active.
           await new Promise((resolve) => setTimeout(resolve, 65_000));
         }
         expect(process.kill(owner!.pid, 0)).toBe(true);
-        expect((await readConnection(space)).state).not.toBe('ready');
+        expect((await readConnection(space)).state).toBe('incompatible');
         provider.release('HOLD_QUEUE');
         await owner!.release();
-        // After the protected Run, Space may already be on its 60 s or 120 s retry timer.
-        await expectBothHistories(space, holdClient ? 180_000 : 35_000);
+        await retry.click();
+        await expectBothHistories(space);
+        await expect(space.page.getByTestId('runtime-startup-failed')).toHaveCount(0);
         const connection = await readConnection(space);
         expect(connection).toMatchObject({ state: 'ready', profile: 'default' });
         expect(connection.runtimeId).not.toBe(owner!.runtimeId);
