@@ -160,6 +160,7 @@ test('only declared text templates appear in the bar, menus and palette of a mix
     surface: 'partner',
     isStillActive: () => true,
     onInsertTemplate: (text) => inserted.push(text),
+    skillUnavailable: 'Unsupported',
     onUnavailable: () => assert.fail('weekly is available'),
     close: () => undefined,
   });
@@ -267,6 +268,7 @@ test('a template that changes action type before the palette pick cannot insert 
     surface: 'code',
     isStillActive: () => true,
     onInsertTemplate: () => assert.fail('unexpected insertion'),
+    skillUnavailable: 'Unsupported',
     onUnavailable: () => {
       unavailable = true;
     },
@@ -289,6 +291,7 @@ test('buildExtensionPaletteCommands re-checks live active state on pick and bloc
     isStillActive: (installationId, installedAt) =>
       active && installationId === officeEntry.installationId && installedAt === officeEntry.installedAt,
     onInsertTemplate: (text) => inserted.push(text),
+    skillUnavailable: 'Unsupported',
     onUnavailable: () => {
       unavailableCount += 1;
     },

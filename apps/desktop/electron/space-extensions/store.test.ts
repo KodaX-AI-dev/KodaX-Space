@@ -297,7 +297,7 @@ const invalidPackages: readonly { name: string; options: ArchiveOptions; error: 
   },
   {
     name: 'incompatible host API',
-    options: { manifest: { hostApiVersion: 6 } },
+    options: { manifest: { hostApiVersion: 7 } },
     error: /hostApiVersion/i,
   },
   {

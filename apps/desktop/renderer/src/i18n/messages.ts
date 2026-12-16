@@ -362,6 +362,15 @@ export const messages = {
     'extensions.description':
       'Manage Space Extension packages. Enabling a package adds its plugin library to Partner; installation does not connect accounts or change Skills.',
     'extensions.install': 'Install package',
+    'extensions.installTitle': 'Install {name}?',
+    'extensions.skillNotice':
+      'Declared Skill providers are unverified. Installation grants no access. Sending would pass your text to the listed Skill.',
+    'extensions.skillAdded': 'Added Skill · {target}',
+    'extensions.skillChanged': 'Changed Skill · {before} → {target}',
+    'extensions.skillCommandsChanged': 'Updated commands for Skill · {target}',
+    'extensions.skillRemoved': 'Removed Skill · {target}',
+    'extensions.skillUnavailable': 'Skill unavailable',
+    'extensions.skillUnsupported': 'This runtime cannot verify the exact Skill. Use a compatible runtime.',
     'extensions.emptyTitle': 'No extensions installed',
     'extensions.emptyDetail':
       'Choose a Space Extension package to add a plugin library to Partner.',
@@ -3992,6 +4001,15 @@ export const messages = {
     'extensions.description':
       '管理 Space Extension 扩展包。启用后，Partner 会显示插件库入口；安装不会自动连接账号或更改 Skill。',
     'extensions.install': '安装扩展包',
+    'extensions.installTitle': '安装扩展 {name}？',
+    'extensions.skillNotice':
+      '以下 Skill 来源由扩展声明，尚未核实。安装不会授予权限。发送时，指定的 Skill 将收到你提交的文字。',
+    'extensions.skillAdded': '新增 Skill · {target}',
+    'extensions.skillChanged': '变更 Skill · {before} → {target}',
+    'extensions.skillCommandsChanged': '使用此 Skill 的命令有变 · {target}',
+    'extensions.skillRemoved': '移除 Skill · {target}',
+    'extensions.skillUnavailable': 'Skill 不可用',
+    'extensions.skillUnsupported': '当前运行时无法核实指定的 Skill，请使用兼容的运行时。',
     'extensions.emptyTitle': '尚未安装扩展',
     'extensions.emptyDetail': '选择一个 Space Extension 扩展包，为 Partner 添加插件库。',
     'extensions.enabled': '已启用',

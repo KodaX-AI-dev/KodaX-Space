@@ -157,7 +157,9 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
         );
       },
       onInsertTemplate: (text) => emitInsertTemplate(text, t('commandPalette.insertNotReady')),
-      onUnavailable: () => pushToast(t('extensions.quickActionUnavailable'), 'warning', 2500),
+      skillUnavailable: t('extensions.skillUnsupported'),
+      onUnavailable: (reason) =>
+        pushToast(reason ?? t('extensions.quickActionUnavailable'), 'warning', 3500),
       close: onClose,
     });
   }, [open, extensionUiCatalog, surface, onClose, t]);

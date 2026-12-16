@@ -31,7 +31,7 @@ import { assertOwnedDirectory, readRegularFile } from './files.js';
 const MAX_EXTENSIONS_TOTAL = 64;
 const MAX_LEGACY_REGISTRY_BYTES = 1024 * 1024;
 const MAX_V2_REGISTRY_BYTES = 256 * 1024;
-const MAX_SUPPORTED_HOST_API_VERSION = 5;
+const MAX_SUPPORTED_HOST_API_VERSION = 6;
 
 const legacyEntrySchema = z
   .object({
@@ -100,6 +100,7 @@ export interface SpaceExtensionStoreHooks {
 }
 
 export interface SpaceExtensionInstallOptions {
+  readonly expectedArchiveSha256?: string;
   readonly replaceConfirmation?: SpaceExtensionReplaceConfirmationT;
 }
 
@@ -249,6 +250,21 @@ function buildV2IndexEntry(
   };
 }
 
+function declaredSkills(manifest?: SpaceExtensionManifestT): Pick<SpaceExtensionT, 'skillBindings'> {
+  if (manifest?.hostApiVersion !== 6) return {};
+  const skillBindings: NonNullable<SpaceExtensionT['skillBindings']> = [];
+  for (const { id, action } of manifest.commands) {
+    if (action.type !== 'composer.prepareSkill') continue;
+    const { target } = action;
+    const group = skillBindings.find(
+      (item) => item.target.provider === target.provider && item.target.key === target.key,
+    );
+    if (group) group.commandIds.push(id);
+    else skillBindings.push({ target, commandIds: [id] });
+  }
+  return { skillBindings };
+}
+
 /** Owns only immutable extension bundles and their activation registries, never user documents. */
 export class SpaceExtensionStore {
   private readonly rootDir: string;
@@ -274,7 +290,7 @@ export class SpaceExtensionStore {
           (item): item is EvaluatedEntry & { readonly manifest: SpaceExtensionManifestT } =>
             item.statusCode === 'active' &&
             item.manifest !== undefined &&
-            item.manifest.hostApiVersion === 5,
+            (item.manifest.hostApiVersion === 5 || item.manifest.hostApiVersion === 6),
         )
         .sort(
           (a, b) =>
@@ -337,12 +353,14 @@ export class SpaceExtensionStore {
   /** Pure read-only preflight: validates archive & replace confirmation BEFORE external side effects. */
   prepareInstall(
     archivePath: string,
-    replaceConfirmation?: SpaceExtensionReplaceConfirmationT,
+    options: SpaceExtensionInstallOptions = {},
   ): Promise<SpaceExtensionInstallPlan> {
     return this.serialize(async () => {
       const bundle = await readSpaceExtensionArchive(archivePath);
       const evaluated = await this.evaluateAll();
       const existing = evaluated.filter((item) => item.summary.id === bundle.manifest.id);
+      this.verifyFreshInspection(bundle, options, existing.length);
+      const { replaceConfirmation } = options;
       if (existing.length === 1 && !replaceConfirmation) {
         return {
           kind: 'confirm-required',
@@ -365,6 +383,7 @@ export class SpaceExtensionStore {
       const bundle = await readSpaceExtensionArchive(archivePath);
       const evaluated = await this.evaluateAll();
       const existing = evaluated.filter((item) => item.summary.id === bundle.manifest.id);
+      this.verifyFreshInspection(bundle, options, existing.length);
       if (existing.length === 1 && !options?.replaceConfirmation) {
         return {
           replaceConfirmationRequired: true,
@@ -513,6 +532,7 @@ export class SpaceExtensionStore {
           existingSource: existing.summary.source,
           existingRegistry: existing.registry,
           existingInstalledAt: existing.summary.installedAt,
+          existingSkillBindings: existing.summary.skillBindings,
           incomingRegistry,
           crossRegistryMigration: existing.registry !== incomingRegistry,
           isDowngrade: compareSemver(bundle.manifest.version, existing.summary.version) < 0,
@@ -534,8 +554,23 @@ export class SpaceExtensionStore {
       expertCount: bundle.manifest.experts.length,
       connectorCount: bundle.manifest.connectors.length,
       requiredHostCapabilities: bundle.manifest.requiredHostCapabilities,
+      ...declaredSkills(bundle.manifest),
       ...(replace ? { replace } : {}),
     };
+  }
+
+  private verifyFreshInspection(
+    bundle: SpaceExtensionArchive,
+    options: SpaceExtensionInstallOptions | undefined,
+    existingCount: number,
+  ): void {
+    if (options?.expectedArchiveSha256 === undefined) return;
+    if (options.expectedArchiveSha256 !== bundle.archiveSha256) {
+      throw new Error('Extension archive changed during confirmation; inspect and confirm again');
+    }
+    if (existingCount > 0 || options.replaceConfirmation) {
+      throw new Error('Installed extension state changed during confirmation; inspect and confirm again');
+    }
   }
 
   private validateInstallPreconditions(
@@ -799,7 +834,7 @@ export class SpaceExtensionStore {
     if (entry.formatVersion !== 1 || entry.hostApiVersion > MAX_SUPPORTED_HOST_API_VERSION) {
       statusCode = 'incompatible';
       statusReason = `Requires KodaX Space host API v${entry.hostApiVersion}`;
-    } else if (entry.enabled) {
+    } else if (entry.enabled || entry.hostApiVersion === 6) {
       try {
         manifest = await this.readV2Manifest(entry);
       } catch (error) {
@@ -828,6 +863,7 @@ export class SpaceExtensionStore {
         installedAt: entry.installedAt,
         hasView: entry.hasView,
         commandCount: entry.commandCount,
+        ...declaredSkills(manifest),
         expertCount: entry.expertCount,
         connectorCount: entry.connectorCount,
       },

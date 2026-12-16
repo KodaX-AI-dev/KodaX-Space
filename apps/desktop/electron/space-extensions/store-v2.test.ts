@@ -212,7 +212,7 @@ test('v5 pure declarative extensions persist in registry-v2.json, expose uiCatal
   assert.deepEqual(await store.listUiCatalog(), []);
 });
 
-test('registry-v2.json isolates incompatible future v6 entries and tampered invalid entries without breaking healthy extensions', async (t) => {
+test('v2 isolates future and tampered entries while other packages can be added and removed', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
   const v5Good = await installConfirmed(
@@ -232,7 +232,7 @@ test('registry-v2.json isolates incompatible future v6 entries and tampered inva
     JSON.stringify({ hacked: true }),
   );
 
-  // Inject a future hostApiVersion: 6 record directly into registry-v2.json
+  // Inject a future hostApiVersion: 7 record directly into registry-v2.json
   const reg2Path = path.join(rootDir, 'registry-v2.json');
   const reg2 = JSON.parse(await fs.readFile(reg2Path, 'utf8')) as {
     version: 2;
@@ -242,9 +242,9 @@ test('registry-v2.json isolates incompatible future v6 entries and tampered inva
     installationId: '66666666-6666-4666-8666-666666666666',
     id: 'kodax.future-pack',
     formatVersion: 1,
-    hostApiVersion: 6,
+    hostApiVersion: 7,
     name: 'Future Pack',
-    description: 'Requires v6',
+    description: 'Requires v7',
     version: '2.0.0',
     enabled: true,
     source: 'user',
@@ -271,6 +271,15 @@ test('registry-v2.json isolates incompatible future v6 entries and tampered inva
     uiCatalog.map((e) => e.extensionId),
     ['kodax.good-pack'],
   );
+  const other = await installConfirmed(
+    store,
+    await makeV5Archive(directory, 'other.space-extension', { id: 'kodax.other-pack' }),
+  );
+  await store.uninstall(other.id, other.installationId);
+  const restarted = new SpaceExtensionStore(rootDir);
+  const remaining = await restarted.list();
+  assert.deepEqual(remaining.find((item) => item.id === 'kodax.future-pack'), byId.get('kodax.future-pack'));
+  assert.deepEqual(await restarted.listUiCatalog(), uiCatalog);
 });
 
 test('cross-registry same-ID conflict quarantines both entries and resolves cleanly when removing one by installationId', async (t) => {

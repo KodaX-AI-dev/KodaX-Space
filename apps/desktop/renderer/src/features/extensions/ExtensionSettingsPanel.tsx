@@ -7,7 +7,7 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { requestConfirm } from '../../store/confirmStore.js';
-import { useSpaceExtensions } from './SpaceExtensionsProvider.js';
+import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
 import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
 
 type Translator = ReturnType<typeof useI18n>['t'];
@@ -20,6 +20,47 @@ interface ExtensionSettingsContentProps {
   readonly onRefresh: () => void;
   readonly onSetEnabled: (extension: SpaceExtensionT) => void;
   readonly onUninstall: (extension: SpaceExtensionT) => void;
+}
+
+type SkillDeclaration = NonNullable<SpaceExtensionT['skillBindings']>[number];
+
+function skillLabel({ target, commandIds }: SkillDeclaration): string {
+  return `${target.provider} / ${target.key} (${commandIds.join(', ')})`;
+}
+
+function sameTarget(a: SkillDeclaration, b: SkillDeclaration): boolean {
+  return a.target.provider === b.target.provider && a.target.key === b.target.key;
+}
+
+function skillReview(inspection: SpaceExtensionArchiveInspectionT, t: Translator): string[] {
+  const previous = inspection.replace?.existingSkillBindings ?? [];
+  const next = inspection.skillBindings ?? [];
+  if (!previous.length && !next.length) return [];
+  const lines = [t('extensions.skillNotice')];
+  const removed = previous.filter((old) => !next.some((item) => sameTarget(item, old)));
+  for (const binding of next) {
+    const target = skillLabel(binding);
+    const retained = previous.find((item) => sameTarget(item, binding));
+    const sameCommands = (item: SkillDeclaration) =>
+      item.commandIds.length === binding.commandIds.length &&
+      item.commandIds.every((id) => binding.commandIds.includes(id));
+    if (retained) {
+      lines.push(
+        sameCommands(retained) ? target : t('extensions.skillCommandsChanged', { target }),
+      );
+      continue;
+    }
+    const index = removed.findIndex(sameCommands);
+    const before = index < 0 ? undefined : removed.splice(index, 1)[0];
+    lines.push(
+      before
+        ? t('extensions.skillChanged', { before: skillLabel(before), target })
+        : t('extensions.skillAdded', { target }),
+    );
+  }
+  for (const item of removed)
+    lines.push(t('extensions.skillRemoved', { target: skillLabel(item) }));
+  return lines;
 }
 
 function buildReplaceConfirmOptions(inspection: SpaceExtensionArchiveInspectionT, t: Translator) {
@@ -43,7 +84,7 @@ function buildReplaceConfirmOptions(inspection: SpaceExtensionArchiveInspectionT
   }
   return {
     title: t('extensions.replaceTitle', { name: inspection.name }),
-    message: details.join('\n'),
+    message: [...details, ...skillReview(inspection, t)].join('\n'),
     confirmLabel: t('extensions.replaceConfirm'),
     danger: replace.isDowngrade || replace.crossRegistryMigration,
   };
@@ -73,13 +114,26 @@ export function ExtensionSettingsPanel({
   }
 
   async function installWithConfirmation(): Promise<void> {
-    const first = await catalog.install();
-    if (!('replaceConfirmationRequired' in first) || !first.inspection.replace) return;
-    const { inspection } = first;
-    const replace = inspection.replace!;
+    const result = await invokeExtensionHost('space.extensions.inspect', {});
+    if ('cancelled' in result) return;
+    const { inspection } = result;
+    const { replace, filePath } = inspection;
+    if (!replace) {
+      if (
+        inspection.skillBindings &&
+        !(await requestConfirm({
+          title: t('extensions.installTitle', { name: inspection.name }),
+          message: skillReview(inspection, t).join('\n'),
+          confirmLabel: t('extensions.install'),
+        }))
+      )
+        return;
+      await catalog.install({ filePath, expectedArchiveSha256: inspection.archiveSha256 });
+      return;
+    }
     if (!(await requestConfirm(buildReplaceConfirmOptions(inspection, t)))) return;
     await catalog.install({
-      filePath: inspection.filePath,
+      filePath,
       replaceConfirmation: {
         expectedArchiveSha256: inspection.archiveSha256,
         expectedInstallationId: replace.existingInstallationId,
@@ -217,6 +271,15 @@ function ExtensionListItem({
           </div>
           <p className="mt-1 text-xs leading-5 text-fg-muted">{extension.description}</p>
           <p className="mt-2 break-all font-mono text-[10px] text-fg-muted">{extension.id}</p>
+          {extension.skillBindings && (
+            <div className="mt-2 break-all text-xs text-fg-secondary">
+              <p>{t('extensions.skillNotice')}</p>
+              {extension.skillBindings.map((binding) => (
+                <p key={binding.commandIds[0]} className="font-mono">{skillLabel(binding)}</p>
+              ))}
+              <p>{t('extensions.skillUnsupported')}</p>
+            </div>
+          )}
           {extension.statusReason && (
             <p className="mt-2 flex items-start gap-1.5 rounded-md border border-danger/25 bg-danger/5 px-2.5 py-1.5 text-[11px] text-danger">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />

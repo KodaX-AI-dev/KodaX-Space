@@ -33,6 +33,7 @@ import type {
   Surface,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { pushToast } from '../../store/toastStore.js';
 import {
   computeVisibleQuickActionCount,
   DEFAULT_MAX_VISIBLE_QUICK_ACTIONS,
@@ -84,21 +85,21 @@ function QuickActionButton({
   readonly disabled: boolean;
   readonly onTrigger: (action: ProjectedQuickAction) => void;
 }): JSX.Element {
+  const { t } = useI18n();
+  const skill = action.action.type === 'composer.prepareSkill';
+  const detail = skill ? t('extensions.skillUnsupported') : action.description ?? action.title;
   return (
     <button
       type="button"
       disabled={disabled}
-      title={
-        action.description
-          ? `${action.description} (${action.extensionName})`
-          : `${action.title} (${action.extensionName})`
-      }
+      title={`${detail} (${action.extensionName})`}
       data-testid={`extension-quick-action-${action.qualifiedId}`}
       onClick={() => onTrigger(action)}
-      className="inline-flex h-7 max-w-[140px] shrink-0 items-center gap-1.5 rounded-full border border-border-default bg-surface/80 px-2.5 text-xs text-fg-primary transition-colors hover:bg-hover-bg disabled:opacity-50"
+      className={`inline-flex h-7 ${skill ? 'max-w-[240px]' : 'max-w-[140px]'} shrink-0 items-center gap-1.5 rounded-full border border-border-default bg-surface/80 px-2.5 text-xs text-fg-primary transition-colors hover:bg-hover-bg disabled:opacity-50`}
     >
       <ActionIcon icon={action.icon} />
       <span className="truncate">{action.title}</span>
+      {skill && <span className="text-[10px] text-fg-muted">{t('extensions.skillUnavailable')}</span>}
     </button>
   );
 }
@@ -112,6 +113,7 @@ function OverflowMenuItem({
   readonly subtitle?: string;
   readonly onTrigger: (action: ProjectedQuickAction) => void;
 }): JSX.Element {
+  const { t } = useI18n();
   return (
     <button
       type="button"
@@ -124,6 +126,9 @@ function OverflowMenuItem({
       </span>
       <span className="min-w-0 flex-1">
         <span className="block truncate font-medium text-fg-primary">{action.title}</span>
+        {action.action.type === 'composer.prepareSkill' && (
+          <span className="block text-[10px] text-fg-muted">{t('extensions.skillUnsupported')}</span>
+        )}
         {subtitle && <span className="block truncate text-[10px] text-fg-muted">{subtitle}</span>}
       </span>
     </button>
@@ -311,7 +316,12 @@ export function ExtensionQuickActionsBar({
   const hasOverflowOrMenus = projection.overflowActions.length > 0 || projection.menus.length > 0;
   const triggerAction = (command: ProjectedQuickAction): void => {
     setMenuOpen(false);
-    if (!disabled) triggerQuickAction(command, onInsertTemplate);
+    if (disabled) return;
+    if (command.action.type === 'composer.prepareSkill') {
+      pushToast(t('extensions.skillUnsupported'), 'warning', 3500);
+      return;
+    }
+    triggerQuickAction(command, onInsertTemplate);
   };
 
   return (

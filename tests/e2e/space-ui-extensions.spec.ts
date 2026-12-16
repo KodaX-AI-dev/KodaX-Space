@@ -3,10 +3,165 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import JSZip from 'jszip';
 import { launchSpace } from './fixtures.js';
 import { buildDeclarativeExtension } from '../../scripts/build-declarative-extension.mjs';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+async function writeFinanceArchive(
+  filePath: string,
+  version: string,
+  provider: string,
+  extra = false,
+) {
+  const manifest = {
+    formatVersion: 1,
+    hostApiVersion: 6,
+    id: 'org.example.finance-actions',
+    name: '财务助手',
+    version,
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceSkillDraftV1'],
+    commands: [
+      {
+        id: 'checklist',
+        title: '填入报销清单模板',
+        action: { type: 'composer.insertText', text: '请整理报销所需材料。' },
+      },
+      {
+        id: 'expense',
+        title: '用报销助手查询',
+        action: {
+          type: 'composer.prepareSkill',
+          target: { kind: 'skill', provider, key: 'expense-query' },
+          text: '查询本月报销进度',
+        },
+      },
+    ],
+    contributes: {
+      composerQuickActions: [{ command: 'expense' }],
+      composerMenus: [{ id: 'finance', title: '财务', commands: ['checklist', 'expense'] }],
+      commandPalette: [{ command: 'expense' }],
+    },
+  };
+  if (extra) {
+    manifest.commands.push({
+      id: 'annual',
+      title: '全年报销进度',
+      action: {
+        type: 'composer.prepareSkill',
+        target: { kind: 'skill', provider, key: 'expense-query' },
+        text: '查询全年报销进度',
+      },
+    });
+  }
+  const zip = new JSZip().file('manifest.json', JSON.stringify(manifest));
+  await fs.writeFile(filePath, await zip.generateAsync({ type: 'nodebuffer' }));
+}
+
+test('F156: review finance Skill changes, cancel, reject a changed archive and replace disabled', async () => {
+  test.setTimeout(90_000);
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-f156-review-'));
+  const filePath = path.join(dir, 'finance.space-extension');
+  const space = await launchSpace(`space-f156-review-${Date.now()}`);
+  try {
+    const { page } = space;
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await space.app.evaluate(({ dialog }, picked) => {
+      dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [picked] });
+    }, filePath);
+    await page.getByTestId('settings-button').click();
+    const settings = page.getByTestId('settings-workspace');
+    await settings.getByRole('tab', { name: 'Extensions & components' }).click();
+    const install = settings.getByTestId('extension-install');
+    const item = settings.getByTestId('extension-item').filter({ hasText: '财务助手' });
+    const dialog = page.getByRole('dialog', { name: /财务助手/ });
+    await install.click();
+    await expect(dialog).toContainText('org.example.finance');
+    await expect(dialog).toContainText('expense-query');
+    await expect(dialog).toContainText(/unverified/i);
+    await expect(item).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Install package' }).click();
+    await expect(item).toContainText('org.example.finance');
+    const toggle = item.getByRole('switch');
+    await expect(toggle).not.toBeChecked();
+    await toggle.click();
+    await expect(toggle).toBeChecked();
+
+    await writeFinanceArchive(filePath, '2.0.0', 'org.example.updated');
+    await install.click();
+    await expect(dialog).toContainText(/Changed.*org.example.finance.*org.example.updated/s);
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+    await expect(toggle).toBeChecked();
+    await expect(item).toContainText('v1.0.0');
+    await install.click();
+    await expect(dialog).toContainText('org.example.updated');
+    await writeFinanceArchive(filePath, '2.0.0', 'org.example.different');
+    await dialog.getByRole('button', { name: 'Replace package' }).click();
+    await expect(settings.getByRole('alert')).toContainText(/archive changed/i);
+    await expect(toggle).toBeChecked();
+    await expect(item).toContainText('org.example.finance');
+    await install.click();
+    await expect(dialog).toContainText('org.example.different');
+    await dialog.getByRole('button', { name: 'Replace package' }).click();
+    await expect(item).toContainText('v2.0.0');
+    await expect(toggle).not.toBeChecked();
+    await expect(item).toContainText('org.example.different');
+    await writeFinanceArchive(filePath, '2.1.0', 'org.example.different', true);
+    await install.click();
+    await expect(dialog).toContainText('annual');
+    await expect(dialog).not.toContainText('Removed Skill');
+    await expect(dialog).not.toContainText('Added Skill');
+    await dialog.getByRole('button', { name: 'Cancel' }).click();
+  } finally {
+    await space.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('F156: unsupported finance bindings explain why while local templates still work', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-f156-offline-'));
+  const filePath = path.join(dir, 'finance.space-extension');
+  const space = await launchSpace(`space-f156-offline-${Date.now()}`);
+  try {
+    const { page } = space;
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await page.evaluate(async (archive) => {
+      const install = await window.kodaxSpace!.invoke('space.extensions.install', {
+        filePath: archive,
+      });
+      if (!install.ok || !('extension' in install.data)) throw new Error('Install failed');
+      const enabled = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
+        extensionId: install.data.extension.id,
+        enabled: true,
+      });
+      if (!enabled.ok) throw new Error(enabled.error.message);
+    }, filePath);
+    const composer = page.getByTestId('composer-input');
+    await composer.fill('已有草稿');
+    const bar = page.getByTestId('extension-quick-actions-bar');
+    await bar.getByRole('button', { name: /用报销助手查询.*Skill/ }).click({ timeout: 5000 });
+    await expect(page.getByText(/cannot verify the exact Skill/)).toBeVisible();
+    await expect(composer).toHaveText('已有草稿');
+    await bar.getByTestId('extension-quick-actions-more').click();
+    await expect(page.getByRole('menuitem', { name: /用报销助手查询.*Skill/ })).toBeVisible();
+    await page.getByRole('menuitem', { name: /填入报销清单模板/ }).click();
+    await expect(composer).toHaveText(/已有草稿\s+请整理报销所需材料。/, { useInnerText: true });
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
+    const palette = page.getByRole('dialog');
+    await palette.getByRole('textbox').fill('org.example.finance-actions:expense');
+    await expect(palette).toContainText(/cannot verify the exact Skill/);
+    await page.keyboard.press('Enter');
+    await expect(palette).toHaveCount(0);
+    await expect(composer).toHaveText(/已有草稿\s+请整理报销所需材料。$/, { useInnerText: true });
+    const sessions = await page.evaluate(() => window.kodaxSpace!.invoke('session.list', {}));
+    if (!sessions.ok) throw new Error(sessions.error.message);
+    expect(sessions.data.sessions).toHaveLength(0);
+  } finally {
+    await space.close();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
 
 test('F155: pure declarative quick-action extensions transform Space dynamically across Scenarios A-D and cleanly restore default UI', async () => {
   test.setTimeout(90_000);

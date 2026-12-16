@@ -494,6 +494,63 @@ test('v5 manifests reject duplicate command/menu IDs, duplicate refs, unknown re
   );
 });
 
+test('v6 accepts mixed actions only with both capabilities and an exact Skill target', () => {
+  const target = { kind: 'skill', provider: 'org.example.finance', key: 'Expense-query' };
+  const action = { type: 'composer.prepareSkill', target, text: '查询本月报销进度' };
+  const expense = { id: 'expense', title: '用报销助手查询', action };
+  const template = {
+    id: 'checklist',
+    title: '填入报销清单模板',
+    action: { type: 'composer.insertText', text: '请整理报销所需材料。' },
+  };
+  const manifest = {
+    formatVersion: 1,
+    hostApiVersion: 6,
+    id: 'org.example.finance-actions',
+    name: '财务助手',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceSkillDraftV1'],
+    commands: [template, expense],
+    contributes: { composerQuickActions: [{ command: 'expense' }] },
+  };
+  assert.deepEqual(spaceExtensionManifestSchema.parse(manifest).commands, manifest.commands);
+  const invalid = [
+    { requiredHostCapabilities: ['spaceUiQuickActionsV1'] },
+    { requiredHostCapabilities: ['spaceSkillDraftV1'] },
+    { commands: [template], contributes: {} },
+    { contributes: { commandPalette: [{ command: 'expense' }, { command: 'expense' }] } },
+    { contributes: { commandPalette: [{ command: 'missing' }] } },
+    { commands: [expense, expense] },
+    { ui: { entry: 'ui/index.html', sha256: 'a'.repeat(64) } },
+    { commands: [{ ...expense, action: { ...action, text: 'a'.repeat(2001) } }] },
+    { commands: [{ ...expense, action: { ...action, autoRun: true } }] },
+  ];
+  for (const fields of invalid) {
+    assert.equal(spaceExtensionManifestSchema.safeParse({ ...manifest, ...fields }).success, false);
+  }
+  for (const fields of [
+    { kind: 'tool' },
+    { provider: '' },
+    { provider: 'A' },
+    { provider: 'a'.repeat(129) },
+    { key: '' },
+    { key: 'space key' },
+    { key: 'bad\u0000' },
+    { key: 'a'.repeat(129) },
+    { url: 'https://example.com' },
+  ]) {
+    const commands = [{ ...expense, action: { ...action, target: { ...target, ...fields } } }];
+    assert.equal(spaceExtensionManifestSchema.safeParse({ ...manifest, commands }).success, false);
+  }
+  for (const fields of [
+    { commands: [expense], contributes: {} },
+    { requiredHostCapabilities: manifest.requiredHostCapabilities },
+    { description: undefined },
+  ]) {
+    assert.equal(spaceExtensionManifestSchema.safeParse(validV5Manifest(fields)).success, false);
+  }
+});
+
 test('spaceExtensionSchema carries installationId, status, source, hasView, commandCount, and firstInstalledAt', () => {
   const parsed = spaceExtensionSchema.parse({
     installationId: '11111111-1111-4111-8111-111111111111',

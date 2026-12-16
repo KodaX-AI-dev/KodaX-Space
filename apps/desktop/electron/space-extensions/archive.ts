@@ -140,17 +140,17 @@ export async function readSpaceExtensionArchive(
       ? (parsedRaw as { readonly hostApiVersion?: unknown }).hostApiVersion
       : undefined;
   const maxManifestBytes =
-    rawHostApiVersion === 5
+    rawHostApiVersion === 5 || rawHostApiVersion === 6
       ? SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5
       : SPACE_EXTENSION_MAX_MANIFEST_BYTES_V4;
   if (manifestBytes.length > maxManifestBytes) {
     throw new Error(`Space Extension manifest exceeds size limit ${maxManifestBytes} bytes`);
   }
   const manifest = spaceExtensionManifestSchema.parse(parsedRaw);
-  if (manifest.hostApiVersion === 5) {
+  if (manifest.hostApiVersion === 5 || manifest.hostApiVersion === 6) {
     if (entries.size !== 1 || !entries.has('manifest.json')) {
       throw new Error(
-        'Unexpected archive entry: host API v5 declarative extensions permit only manifest.json',
+        'Unexpected archive entry: declarative extensions permit only manifest.json',
       );
     }
     return { manifest, html: undefined, archiveSha256, manifestSha256 };

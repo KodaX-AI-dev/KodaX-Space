@@ -92,7 +92,8 @@ function projectCommands(
 ): ReadonlyMap<string, ProjectedQuickAction> {
   const commands = new Map<string, ProjectedQuickAction>();
   for (const command of entry.commands) {
-    if (!matchesSurface(command.surfaces, surface) || !isTextTemplate(command.action)) continue;
+    if (!matchesSurface(command.surfaces, surface)) continue;
+    if (!isTextTemplate(command.action) && command.action?.type !== 'composer.prepareSkill') continue;
     commands.set(command.id, toProjectedAction(entry, command));
   }
   return commands;
@@ -195,7 +196,8 @@ export interface BuildExtensionPaletteCommandsOptions {
   readonly surface: Surface;
   readonly isStillActive: (installationId: string, installedAt: number) => boolean;
   readonly onInsertTemplate: (text: string) => void;
-  readonly onUnavailable: () => void;
+  readonly skillUnavailable: string;
+  readonly onUnavailable: (reason?: string) => void;
   readonly close: () => void;
 }
 
@@ -214,23 +216,22 @@ export function buildExtensionPaletteCommands(
       const cmd = commandMap.get(contrib.command);
       if (!cmd || !matchesSurface(contrib.surfaces, options.surface)) continue;
       const { qualifiedId } = cmd;
-      const hint = cmd.description
-        ? `${entry.extensionName} · ${cmd.description}`
-        : entry.extensionName;
+      const skill = cmd.action.type === 'composer.prepareSkill';
+      const detail = skill ? options.skillUnavailable : cmd.description;
+      const hint = detail ? `${entry.extensionName} · ${detail}` : entry.extensionName;
       items.push({
         id: `extension:${qualifiedId}`,
         kind: 'extension',
         label: cmd.title,
         hint,
-        searchText: `${cmd.title} ${cmd.description ?? ''} ${entry.extensionName} ${qualifiedId}`.trim(),
+        searchText:
+          `${cmd.title} ${cmd.description ?? ''} ${entry.extensionName} ${qualifiedId}`.trim(),
         onPick: () => {
           options.close();
-          if (
-            !options.isStillActive(entry.installationId, entry.installedAt) ||
-            !triggerQuickAction(cmd, options.onInsertTemplate)
-          ) {
-            options.onUnavailable();
-          }
+          if (!options.isStillActive(entry.installationId, entry.installedAt))
+            return options.onUnavailable();
+          if (skill) return options.onUnavailable(options.skillUnavailable);
+          if (!triggerQuickAction(cmd, options.onInsertTemplate)) options.onUnavailable();
         },
       });
     }

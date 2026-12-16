@@ -89,12 +89,11 @@ export function registerSpaceExtensionChannels(
     if (!archive) return { cancelled: true };
     // Validate archive & replace confirmation BEFORE deactivating connectors, and run connector
     // deactivation OUTSIDE the store queue so active connector tasks calling getManifest cannot deadlock.
-    const plan = await store().prepareInstall(archive, input.replaceConfirmation);
+    const plan = await store().prepareInstall(archive, input);
     if (plan.kind === 'confirm-required') {
       return { replaceConfirmationRequired: true, inspection: plan.inspection };
     }
-    const commit = () =>
-      store().install(archive, { replaceConfirmation: input.replaceConfirmation });
+    const commit = () => store().install(archive, input);
     const result =
       plan.kind === 'replace-ready' && plan.existing.connectorCount > 0
         ? await deactivateConnector(plan.existing.id, commit)

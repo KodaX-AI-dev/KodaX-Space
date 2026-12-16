@@ -32,6 +32,7 @@ export const spaceExtensionHostCapabilitySchema = z.enum([
   'partnerNativeDocumentDeliveryV1',
   'partnerExpertWorkflowsV1',
   'spaceUiQuickActionsV1',
+  'spaceSkillDraftV1',
 ]);
 export type SpaceExtensionHostCapabilityT = z.infer<typeof spaceExtensionHostCapabilitySchema>;
 
@@ -66,24 +67,38 @@ export type SpaceExtensionCommandIconT = z.infer<typeof spaceExtensionCommandIco
 export const spaceExtensionSurfaceScopeSchema = z.array(z.enum(['code', 'partner'])).min(1).max(2);
 export type SpaceExtensionSurfaceScopeT = z.infer<typeof spaceExtensionSurfaceScopeSchema>;
 
-const safePromptTemplateSchema = z
+const boundedTextSchema = z
   .string()
   .min(1)
   .max(SPACE_EXTENSION_MAX_TEMPLATE_CHARS)
   .refine(
     (value) => utf8Encoder.encode(value).length <= SPACE_EXTENSION_MAX_TEMPLATE_UTF8_BYTES,
     'Prompt template exceeds 6 KiB UTF-8 byte limit',
-  )
-  .refine(
-    (value) => !/^[/!]/.test(value.trimStart()),
-    'composer.insertText templates cannot start with "/" or "!"',
   );
+
+const skillTargetSchema = z
+  .object({
+    kind: z.literal('skill'),
+    provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/),
+    key: z.string().min(1).max(128).regex(/^[^\s\p{Cc}\p{Cf}]+$/u),
+  })
+  .strict();
 
 export const spaceExtensionCommandActionSchema = z.discriminatedUnion('type', [
   z
     .object({
       type: z.literal('composer.insertText'),
-      text: safePromptTemplateSchema,
+      text: boundedTextSchema.refine(
+        (value) => !/^[/!]/.test(value.trimStart()),
+        'composer.insertText templates cannot start with "/" or "!"',
+      ),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('composer.prepareSkill'),
+      target: skillTargetSchema,
+      text: boundedTextSchema,
     })
     .strict(),
 ]);
@@ -136,19 +151,22 @@ export const spaceExtensionContributesSchema = z
   .strict();
 export type SpaceExtensionContributesT = z.infer<typeof spaceExtensionContributesSchema>;
 
+const hostApiVersionSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+  z.literal(6),
+]);
+
 export const spaceExtensionManifestSchema = z
   .object({
     formatVersion: z.literal(1),
-    hostApiVersion: z.union([
-      z.literal(1),
-      z.literal(2),
-      z.literal(3),
-      z.literal(4),
-      z.literal(5),
-    ]),
+    hostApiVersion: hostApiVersionSchema,
     id: spaceExtensionIdSchema,
     name: z.string().trim().min(1).max(80),
-    description: z.string().max(280),
+    description: z.string().max(280).optional(),
     version: z
       .string()
       .max(64)
@@ -170,46 +188,58 @@ export const spaceExtensionManifestSchema = z
   })
   .strict()
   .superRefine((manifest, ctx) => {
-    const isV5 = manifest.hostApiVersion === 5;
+    const isV6 = manifest.hostApiVersion === 6;
+    if (!isV6 && manifest.description === undefined) {
+      ctx.addIssue({ code: 'custom', message: 'Missing description', path: ['description'] });
+    }
+    const hasBinding = manifest.commands.some((cmd) => cmd.action.type === 'composer.prepareSkill');
+    const hasBindingCap = manifest.requiredHostCapabilities.includes('spaceSkillDraftV1');
+    if (hasBinding !== isV6 || hasBindingCap !== isV6) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Only host API v6 accepts and requires spaceSkillDraftV1 and a Skill binding',
+        path: ['commands'],
+      });
+    }
     const hasQuickActionsCap = manifest.requiredHostCapabilities.includes('spaceUiQuickActionsV1');
     const hasAnyContributes =
       manifest.contributes.composerQuickActions.length > 0 ||
       manifest.contributes.composerMenus.length > 0 ||
       manifest.contributes.commandPalette.length > 0;
 
-    if (isV5) {
+    if (manifest.hostApiVersion === 5 || isV6) {
       if (manifest.ui !== undefined) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Host API v5 declarative quick-action extensions must not declare ui',
+          message: 'Declarative quick-action extensions must not declare ui',
           path: ['ui'],
         });
       }
       if (manifest.experts.length > 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Host API v5 declarative quick-action extensions must not declare experts',
+          message: 'Declarative quick-action extensions must not declare experts',
           path: ['experts'],
         });
       }
       if (manifest.connectors.length > 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Host API v5 declarative quick-action extensions must not declare connectors',
+          message: 'Declarative quick-action extensions must not declare connectors',
           path: ['connectors'],
         });
       }
       if (manifest.commands.length === 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Host API v5 declarative quick-action extensions must declare at least one command',
+          message: 'Declarative quick-action extensions must declare at least one command',
           path: ['commands'],
         });
       }
       if (!hasQuickActionsCap) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Host API v5 declarative quick-action extensions require spaceUiQuickActionsV1',
+          message: 'Declarative quick-action extensions require spaceUiQuickActionsV1',
           path: ['requiredHostCapabilities'],
         });
       }
@@ -224,21 +254,21 @@ export const spaceExtensionManifestSchema = z
       if (manifest.commands.length > 0) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Declarative commands require host API version 5',
+          message: 'Declarative commands require host API version 5 or 6',
           path: ['commands'],
         });
       }
       if (hasAnyContributes) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'Declarative contributes require host API version 5',
+          message: 'Declarative contributes require host API version 5 or 6',
           path: ['contributes'],
         });
       }
       if (hasQuickActionsCap) {
         ctx.addIssue({
           code: z.ZodIssueCode.custom,
-          message: 'spaceUiQuickActionsV1 requires host API version 5',
+          message: 'spaceUiQuickActionsV1 requires host API version 5 or 6',
           path: ['requiredHostCapabilities'],
         });
       }
@@ -394,19 +424,20 @@ export const spaceExtensionManifestSchema = z
   .refine((manifest) => manifest.experts.every((expert) => !expert.id.startsWith('user.')), {
     message: 'The user. expert namespace is reserved for host-managed expert copies',
     path: ['experts'],
-  });
+  })
+  .transform((manifest) => ({ ...manifest, description: manifest.description ?? '' }));
 
 export type SpaceExtensionManifestT = z.infer<typeof spaceExtensionManifestSchema>;
 
 /**
  * Serializes a validated manifest using ONLY the fields permitted by its exact hostApiVersion:
  * - v1–v4 omits `commands` and `contributes` so shipped v0.1.47 strict schemas accept registry.json.
- * - v5 omits `ui`, `experts`, and `connectors` so declarative packages stay protocol-pure on disk.
+ * - v5 and v6 omit `ui`, `experts`, and `connectors` for declarative packages.
  */
 export function serializeExtensionManifest(
   manifest: SpaceExtensionManifestT,
 ): Record<string, unknown> {
-  if (manifest.hostApiVersion === 5) {
+  if (manifest.hostApiVersion === 5 || manifest.hostApiVersion === 6) {
     return {
       formatVersion: manifest.formatVersion,
       hostApiVersion: manifest.hostApiVersion,
@@ -447,6 +478,18 @@ export type SpaceExtensionSourceT = z.infer<typeof spaceExtensionSourceSchema>;
 export const spaceExtensionRegistryKindSchema = z.enum(['legacy-v1', 'v2']);
 export type SpaceExtensionRegistryKindT = z.infer<typeof spaceExtensionRegistryKindSchema>;
 
+const declaredSkillsSchema = z
+  .array(
+    z
+      .object({
+        target: skillTargetSchema,
+        commandIds: z.array(spaceExtensionLocalIdSchema).min(1).max(32),
+      })
+      .strict(),
+  )
+  .min(1)
+  .max(32);
+
 export const spaceExtensionSchema = z
   .object({
     installationId: z.string().uuid(),
@@ -462,6 +505,7 @@ export const spaceExtensionSchema = z
     installedAt: z.number().int().nonnegative(),
     hasView: z.boolean(),
     commandCount: z.number().int().min(0).max(32),
+    skillBindings: declaredSkillsSchema.optional(),
     expertCount: z.number().int().min(0).max(128),
     connectorCount: z.number().int().min(0).max(64),
   })
@@ -494,6 +538,7 @@ export const spaceExtensionInstallReplaceInfoSchema = z
     crossRegistryMigration: z.boolean(),
     isDowngrade: z.boolean(),
     addedCapabilities: z.array(spaceExtensionHostCapabilitySchema).max(16),
+    existingSkillBindings: declaredSkillsSchema.optional(),
   })
   .strict();
 export type SpaceExtensionInstallReplaceInfoT = z.infer<
@@ -508,15 +553,10 @@ export const spaceExtensionArchiveInspectionSchema = z
     name: z.string().min(1).max(80),
     description: z.string().max(280),
     version: z.string().min(1).max(64),
-    hostApiVersion: z.union([
-      z.literal(1),
-      z.literal(2),
-      z.literal(3),
-      z.literal(4),
-      z.literal(5),
-    ]),
+    hostApiVersion: hostApiVersionSchema,
     hasView: z.boolean(),
     commandCount: z.number().int().min(0).max(32),
+    skillBindings: declaredSkillsSchema.optional(),
     expertCount: z.number().int().min(0).max(128),
     connectorCount: z.number().int().min(0).max(64),
     requiredHostCapabilities: z.array(spaceExtensionHostCapabilitySchema).max(16),
@@ -570,6 +610,7 @@ export const spaceExtensionsInstallChannel = {
   input: z
     .object({
       filePath: z.string().min(1).max(4096).optional(),
+      expectedArchiveSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
       replaceConfirmation: spaceExtensionReplaceConfirmationSchema.optional(),
     })
     .strict(),

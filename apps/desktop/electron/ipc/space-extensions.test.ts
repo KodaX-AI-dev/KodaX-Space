@@ -6,6 +6,11 @@ import path from 'node:path';
 import test from 'node:test';
 import type { IpcMainInvokeEvent, WebContents, WebFrameMain } from 'electron';
 import JSZip from 'jszip';
+import {
+  spaceExtensionsInspectChannel,
+  spaceExtensionsInstallChannel,
+  spaceExtensionsUiCatalogChannel,
+} from '@kodax-space/space-ipc-schema';
 import { setRendererTarget } from './push.js';
 import {
   assertSpaceExtensionSender,
@@ -37,6 +42,99 @@ test('extension lifecycle authorizes only the primary application main frame', (
   );
   setRendererTarget(() => null);
   assert.throws(() => assertSpaceExtensionSender(event), /primary application/);
+});
+
+test('v6 inspection groups exact Skill declarations and preserves disabled replacement history', async (t) => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-skill-ipc-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const handlers = new Map<
+    string,
+    (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>
+  >();
+  registerSpaceExtensionChannels(
+    ((
+      channel: string,
+      handler: (input: unknown, event: IpcMainInvokeEvent) => Promise<unknown>,
+    ) => {
+      handlers.set(channel, handler);
+    }) as never,
+    {
+      store: new SpaceExtensionStore(path.join(dir, 'extensions')),
+      deactivateConnector: () => assert.fail('unrelated connector'),
+      publishChanged: async () => undefined,
+    },
+  );
+  const sender = {
+    id: 721,
+    mainFrame: { url: 'app://space/index.html' },
+    isDestroyed: () => false,
+  } as WebContents;
+  setRendererTarget(() => sender);
+  t.after(() => setRendererTarget(() => null));
+  const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+  const invoke = (channel: string, input: unknown) => handlers.get(channel)!(input, event);
+  const filePath = path.join(dir, 'finance.space-extension');
+  const id = 'org.example.finance-actions';
+  const target = { kind: 'skill', provider: 'org.example.finance', key: 'Expense-query' };
+  const manifest = {
+    formatVersion: 1,
+    hostApiVersion: 6,
+    id,
+    name: '财务助手',
+    description: '',
+    version: '1.0.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1', 'spaceSkillDraftV1'],
+    commands: ['month', 'year'].map((command) => ({
+      id: command,
+      title: command,
+      action: { type: 'composer.prepareSkill', target, text: command },
+    })),
+  };
+  const write = async (fields: Record<string, unknown>, extra = false) => {
+    const zip = new JSZip().file('manifest.json', JSON.stringify({ ...manifest, ...fields }));
+    if (extra) zip.file('ui/index.html', 'unexpected');
+    await fs.writeFile(filePath, await zip.generateAsync({ type: 'nodebuffer' }));
+  };
+  const inspect = async () =>
+    spaceExtensionsInspectChannel.output.parse(
+      await invoke('space.extensions.inspect', { filePath }),
+    );
+  await write({});
+  const bindings = [{ target, commandIds: ['month', 'year'] }];
+  const first = await inspect();
+  assert.ok('inspection' in first);
+  assert.deepEqual(first.inspection.skillBindings, bindings);
+  await write({ version: '1.0.1' });
+  await assert.rejects(
+    invoke('space.extensions.install', {
+      filePath,
+      expectedArchiveSha256: first.inspection.archiveSha256,
+    }),
+    /archive changed/i,
+  );
+  await write({});
+  const installed = spaceExtensionsInstallChannel.output.parse(
+    await invoke('space.extensions.install', { filePath }),
+  );
+  assert.ok('extension' in installed);
+  assert.equal(installed.extension.status, 'disabled');
+  assert.deepEqual(installed.extension.skillBindings, bindings);
+  await write({ version: '2.0.0', commands: [manifest.commands[0]] });
+  const replacement = await inspect();
+  assert.ok('inspection' in replacement);
+  assert.deepEqual(replacement.inspection.replace?.existingSkillBindings, bindings);
+  assert.deepEqual(await invoke('space.extensions.uiCatalog', {}), { entries: [] });
+  await invoke('space.extensions.setEnabled', { extensionId: id, enabled: true });
+  const catalog = spaceExtensionsUiCatalogChannel.output.parse(
+    await invoke('space.extensions.uiCatalog', {}),
+  );
+  assert.deepEqual(catalog.entries[0]?.commands, manifest.commands);
+  await write({ hostApiVersion: 5, requiredHostCapabilities: ['spaceUiQuickActionsV1'] });
+  await assert.rejects(inspect());
+  await write({ requiredHostCapabilities: ['spaceUiQuickActionsV1'] });
+  await assert.rejects(inspect());
+  await write({}, true);
+  await assert.rejects(inspect(), /Unexpected archive entry/);
 });
 
 test('pure declarative v5 lifecycle never deactivates unrelated Partner connectors and uiCatalog enforces main-frame sender', async (t) => {

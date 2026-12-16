@@ -12,6 +12,7 @@ export type ExtensionInstallResult =
 
 export interface ExtensionInstallParams {
   readonly filePath?: string;
+  readonly expectedArchiveSha256?: string;
   readonly replaceConfirmation?: SpaceExtensionReplaceConfirmationT;
 }
 
