@@ -3124,7 +3124,8 @@ export class RuntimeHostAdapter {
     const known = hasCurrentObservation ? observed.viewSettings : undefined;
     const providerSpecified = patch.provider !== undefined;
     const effectiveProvider = patch.provider === null ? undefined : patch.provider;
-    if (known && !changedSettings(known, patch)) {
+    // A rapid switch back to Plan can match the old view while the Host still grants Full access.
+    if (known && patch.permissionMode === undefined && !changedSettings(known, patch)) {
       if (providerSpecified) {
         await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
       }

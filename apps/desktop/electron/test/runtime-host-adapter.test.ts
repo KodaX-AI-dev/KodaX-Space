@@ -7935,6 +7935,27 @@ test('Space copies each v2 settings revision of a Session once, in order', async
   }
 });
 
+test('switching back to Plan reaches the Host before the view catches up', async () => {
+  const fake = createFakeRuntime();
+  const sessionId = 's_permission_switch_back';
+  fake.sessions.add(sessionId);
+  fake.settings.set(sessionId, { revision: 1, value: { permissionMode: 'plan' } });
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    await adapter.ensureObserved(sessionId);
+    await adapter.updateSessionSettings(sessionId, { permissionMode: 'full-access' });
+    assert.equal(fake.settings.get(sessionId)?.value.permissionMode, 'full-access');
+    await adapter.updateSessionSettings(sessionId, { permissionMode: 'plan' });
+    assert.equal(fake.settings.get(sessionId)?.value.permissionMode, 'plan');
+  } finally {
+    await adapter.close();
+  }
+});
+
 test('concurrent session settings updates serialize their revisioned CAS writes', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
