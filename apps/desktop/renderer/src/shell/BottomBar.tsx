@@ -2831,9 +2831,16 @@ export function BottomBar(): JSX.Element {
         </div>
       ) : null}
 
+      {skill.recover && (
+        <button type="button" className="text-xs underline" onClick={skill.recover}>
+          {t('extensions.skill.recover')}
+        </button>
+      )}
       {skill.draft && (
         <SkillDraftEditor
           draft={skill.draft}
+          update={skill.update}
+          recheck={skill.recheck}
           onClose={(keep) => {
             skill.close();
             if (keep !== undefined) setPrompt((current) => mergeRestoredDraft(current, keep));

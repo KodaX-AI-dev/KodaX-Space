@@ -12,6 +12,7 @@ import {
   spaceExtensionsDiscardSkillChannel,
 } from '@kodax-space/space-ipc-schema';
 import { kodaxHost } from '../kodax/host.js';
+import { setSessionStoreImpl } from '../kodax/session-store.js';
 import { SpaceExtensionStore } from '../space-extensions/store.js';
 import { registerSpaceExtensionChannels } from './space-extensions.js';
 import { setRendererTarget } from './push.js';
@@ -32,6 +33,12 @@ test('only the scoped session can inspect active, applicable commands and see ve
   const projectRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'space-status-'));
   const { sessionId } = kodaxHost.createSession({ projectRoot, provider: 'test', model: 'test' });
   const scope = { projectRoot, sessionId, surface: 'code' };
+  setSessionStoreImpl({
+    listSessions: async () => [],
+    loadSession: async () => null,
+    deleteSession: async () => ({ ok: true }),
+    watchSessions: () => ({ close() {} }),
+  });
   const sender = Object.assign(new EventEmitter(), {
     id: 752,
     mainFrame: { url: 'app://space/index.html' },
@@ -40,6 +47,7 @@ test('only the scoped session can inspect active, applicable commands and see ve
   setRendererTarget(() => sender);
   t.after(async () => {
     setRendererTarget(() => null);
+    setSessionStoreImpl(null);
     await kodaxHost.disposeAll();
     await fs.rm(projectRoot, { recursive: true, force: true });
   });
@@ -167,6 +175,7 @@ test('only the scoped session can inspect active, applicable commands and see ve
         target,
         expiresAt,
         text: 'query',
+        unsavedSession: true,
         extensionId: id,
         extensionName: 'Finance',
       });
@@ -177,9 +186,53 @@ test('only the scoped session can inspect active, applicable commands and see ve
       );
       assert.deepEqual(await discard({ ...scope, draftId }, event), { discarded: true });
       assert.deepEqual(await discard({ ...scope, draftId }, event), { discarded: false });
-      sender.emit('destroyed');
+      const draft = spaceExtensionsPrepareSkillChannel.output.parse(await prepare(input, event));
+      assert.equal(draft.state, 'ready');
+      await store.setEnabled(id, false);
+      await store.setEnabled(id, true);
+      assert.deepEqual(await discard({ ...scope, draftId: draft.draftId }, event), {
+        discarded: false,
+      });
     },
   );
+  await t.test('switching sessions or primary windows revokes the original draft', async () => {
+    const other = kodaxHost.createSession({ projectRoot, provider: 'test', model: 'test' });
+    const window = Object.assign(new EventEmitter(), {
+      id: 753,
+      mainFrame: { url: 'app://space/index.html' },
+      isDestroyed: () => false,
+    }) as WebContents;
+    const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+    const prepare = handlers.get(spaceExtensionsPrepareSkillChannel.name)!;
+    const discard = handlers.get(spaceExtensionsDiscardSkillChannel.name)!;
+    const input = {
+      ...scope,
+      installationId: installed.extension.installationId,
+      commandId: 'one',
+    };
+    const fresh = async () => {
+      const draft = spaceExtensionsPrepareSkillChannel.output.parse(await prepare(input, event));
+      assert.equal(draft.state, 'ready');
+      return { ...scope, draftId: draft.draftId };
+    };
+    const first = await fresh();
+    await check({ ...scope, sessionId: other.sessionId });
+    await check();
+    assert.deepEqual(await discard(first, event), { discarded: false });
+    const second = await fresh();
+    setRendererTarget(() => window);
+    const next = { sender: window, senderFrame: window.mainFrame } as IpcMainInvokeEvent;
+    assert.deepEqual(await discard(second, next), { discarded: false });
+    await handlers.get(spaceExtensionsSkillStatusChannel.name)!(scope, next);
+    setRendererTarget(() => sender);
+    assert.deepEqual(await discard(second, event), { discarded: false });
+    const third = await fresh();
+    sender.emit('did-navigate');
+    assert.deepEqual(await discard(third, event), { discarded: false });
+    const fourth = await fresh();
+    sender.emit('destroyed');
+    assert.deepEqual(await discard(fourth, event), { discarded: false });
+  });
   for (const [response, state] of [
     [{ ...ready, state: 'not_found' }, 'missing'],
     [{ ...ready, state: 'ambiguous' }, 'ambiguous'],
@@ -219,4 +272,48 @@ test('only the scoped session can inspect active, applicable commands and see ve
   await store.setEnabled(id, true);
   release(ready);
   assert.deepEqual(await pending, []);
+
+  await t.test(
+    'old references survive unrelated installs but not replacement or removal',
+    async () => {
+      result = ready;
+      const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+      const prepare = handlers.get(spaceExtensionsPrepareSkillChannel.name)!;
+      const discard = handlers.get(spaceExtensionsDiscardSkillChannel.name)!;
+      const fresh = async (installationId: string) => {
+        const input = { ...scope, installationId, commandId: 'one' };
+        const draft = spaceExtensionsPrepareSkillChannel.output.parse(await prepare(input, event));
+        assert.equal(draft.state, 'ready');
+        return { ...scope, draftId: draft.draftId };
+      };
+      const oldId = installed.extension.installationId!;
+      const original = await fresh(oldId);
+      const other = path.join(projectRoot, 'other.space-extension');
+      const manifest = await zip.file('manifest.json')!.async('string');
+      const unrelated = new JSZip().file(
+        'manifest.json',
+        manifest.replace(id, 'org.finance.other'),
+      );
+      await fs.writeFile(other, await unrelated.generateAsync({ type: 'nodebuffer' }));
+      await store.install(other);
+      assert.deepEqual(await discard(original, event), { discarded: true });
+      const replaced = await fresh(oldId);
+      const inspection = await store.inspectArchive(archive);
+      const updated = await store.install(archive, {
+        replaceConfirmation: {
+          expectedArchiveSha256: inspection.archiveSha256,
+          expectedInstallationId: oldId,
+          expectedInstalledAt: installed.extension.installedAt,
+          expectedVersion: '1.0.0',
+        },
+      });
+      assert.ok('extension' in updated);
+      await store.setEnabled(id, true);
+      assert.deepEqual(await discard(replaced, event), { discarded: false });
+      const removed = await fresh(updated.extension.installationId!);
+      await store.uninstall(id);
+      assert.deepEqual(await discard(removed, event), { discarded: false });
+      sender.emit('destroyed');
+    },
+  );
 });

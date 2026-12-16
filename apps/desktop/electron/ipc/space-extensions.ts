@@ -7,7 +7,12 @@ import { registerChannelWithEvent } from './register.js';
 import { getPartnerConnectorService } from '../partner-connectors/runtime.js';
 import { getSkillHost, type SkillHost } from '../kodax/skill-host.js';
 import { readSkillStatus } from '../space-extensions/skill-status.js';
-import { prepareSkill, discardSkill } from '../space-extensions/skill-drafts.js';
+import {
+  prepareSkill,
+  discardSkill,
+  observeSkillScope,
+  recoverSkillText,
+} from '../space-extensions/skill-drafts.js';
 
 export { getSpaceExtensionStore } from '../space-extensions/runtime.js';
 
@@ -82,6 +87,7 @@ export function registerSpaceExtensionChannels(
 
   register('space.extensions.skillStatus', async (input, event) => {
     assertSpaceExtensionSender(event);
+    observeSkillScope(event.sender, input);
     return readSkillStatus(store(), input, deps.skillHost ?? getSkillHost());
   });
 
@@ -93,6 +99,11 @@ export function registerSpaceExtensionChannels(
   register('space.extensions.discardSkill', async (input, event) => {
     assertSpaceExtensionSender(event);
     return discardSkill(event.sender, input);
+  });
+
+  register('space.extensions.recoverSkillText', async ({ sessionId }, event) => {
+    assertSpaceExtensionSender(event);
+    return recoverSkillText(sessionId);
   });
 
   register('space.extensions.inspect', async (input, event) => {

@@ -3,7 +3,7 @@ import { build } from 'esbuild';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { closeElectronBounded, launchSpace, type SpaceInstance } from './fixtures.js';
 import type { SkillScenario } from './skill-host-double.js';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
@@ -34,12 +34,17 @@ export async function launchSkillSpace(testId: string) {
         },
       ],
     });
-    const space = await launchSpace(testId, { appDirectory });
+    let space = await launchSpace(testId, { appDirectory });
+    const restart = async () => {
+      await closeElectronBounded(space.app, space.testDataDir);
+      space = await launchSpace(testId, { appDirectory, reuseProfile: true });
+      return space.page;
+    };
     const setScenario = (scenario: Partial<SkillScenario>) =>
       space.app.evaluate((_, value) => {
         Object.assign(globalThis.skillScenario, value);
       }, scenario);
-    return { ...space, setScenario, close: () => space.close().finally(remove) };
+    return { ...space, restart, setScenario, close: () => space.close().finally(remove) };
   } catch (error) {
     await remove();
     throw error;

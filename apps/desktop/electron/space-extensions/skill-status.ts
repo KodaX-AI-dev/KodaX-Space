@@ -6,6 +6,13 @@ import {
   type SpaceExtensionUiCatalogEntryT,
 } from '@kodax-space/space-ipc-schema';
 import { kodaxHost } from '../kodax/host.js';
+import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
+import { getSessionRuntimeStore } from '../kodax/session-runtime-store.js';
+import {
+  isEphemeralSessionTag,
+  loadPersistedSessionFresh,
+  sdkTagToSurface,
+} from '../kodax/session-store.js';
 import type { SkillHost, SkillTarget } from '../kodax/skill-host.js';
 import type { SpaceExtensionStore } from './store.js';
 
@@ -13,8 +20,28 @@ type Scope = ChannelInput<'space.extensions.skillStatus'>;
 type Binding = ChannelOutput<'space.extensions.skillStatus'>['bindings'][number];
 type Status = Binding['status'];
 
-export function requireSkillSession(scope: Scope) {
-  const session = kodaxHost.get(scope.sessionId);
+// Opening saved history need not instantiate a managed session. Inspect its original scope
+// without resuming it or bringing up the runtime for a catalog check.
+async function savedScope(sessionId: string) {
+  if (!/^[A-Za-z0-9_-]{1,128}$/.test(sessionId)) return;
+  const saved = await loadPersistedSessionFresh(sessionId);
+  if (!saved || isEphemeralSessionTag(saved.tag) || saved.runtimeInfo?.surface === 'acp') return;
+  const projectRoot = saved.runtimeInfo?.workspaceRoot ?? saved.gitRoot;
+  if (!projectRoot) return;
+  const settings = await getSessionRuntimeStore().read(sessionId);
+  return {
+    sessionId,
+    projectRoot,
+    surface: sdkTagToSurface(saved.tag),
+    ephemeral: false,
+    permissionMode: settings?.permissionMode,
+    isRunning: () => !!runtimeHostAdapter.activeRunId(sessionId),
+  };
+}
+
+export async function requireSkillSession(scope: Scope) {
+  const managed = kodaxHost.get(scope.sessionId);
+  const session = managed ?? (await savedScope(scope.sessionId));
   const windows = process.platform === 'win32';
   if (
     !session ||
@@ -24,7 +51,7 @@ export function requireSkillSession(scope: Scope) {
   ) {
     throw new Error('Skill session scope unavailable');
   }
-  return session;
+  return { session, managed, permission: session.permissionMode };
 }
 
 type Resolution =
@@ -122,8 +149,7 @@ export function visibleSkillCommands(
 }
 
 export async function readSkillStatus(store: SpaceExtensionStore, scope: Scope, host?: SkillHost) {
-  const session = requireSkillSession(scope);
-  const permission = session.permissionMode;
+  const { session, managed, permission } = await requireSkillSession(scope);
   const entries = await store.listUiCatalog();
   const revision = store.uiCatalogRevision;
   const checks = new Map<string, Promise<Status>>();
@@ -151,8 +177,9 @@ export async function readSkillStatus(store: SpaceExtensionStore, scope: Scope, 
     }
   }
   const results = await Promise.all(bindings);
+  const current = await requireSkillSession(scope);
   if (revision !== store.uiCatalogRevision) return { bindings: [] };
-  if (requireSkillSession(scope) !== session || permission !== session.permissionMode)
+  if (current.managed !== managed || current.permission !== permission)
     throw new Error('Skill session scope changed');
   for (const row of results) {
     if (row.status.state !== 'ready') continue;

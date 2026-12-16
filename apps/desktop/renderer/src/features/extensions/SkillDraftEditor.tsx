@@ -1,9 +1,16 @@
-import { useLayoutEffect, useRef, useState } from 'react';
-import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { z } from 'zod';
+import {
+  canonProjectRoot,
+  type ChannelInput,
+  type ChannelOutput,
+} from '@kodax-space/space-ipc-schema';
 import { useI18n, translateMessage } from '../../i18n/I18nProvider.js';
 import { registerSkillReceiver } from '../../shell/inputBridge.js';
 import { pushToast } from '../../store/toastStore.js';
-import { invokeExtensionHost } from './SpaceExtensionsProvider.js';
+import { useAppStore } from '../../store/appStore.js';
+import { useSurfaceStore } from '../../store/surface.js';
+import { invokeExtensionHost, useOptionalSpaceExtensions } from './SpaceExtensionsProvider.js';
 import { useSkillStatus } from './SkillStatusProvider.js';
 
 type Draft = Extract<ChannelOutput<'space.extensions.prepareSkill'>, { state: 'ready' }> & {
@@ -46,60 +53,210 @@ async function prepareDraft(input: Draft['input']): Promise<Draft | undefined> {
   }
 }
 
+// Persist only the text and enough information to find the original command.
+const savedDraft = z
+  .object({
+    extensionId: z.string(),
+    extensionName: z.string(),
+    commandId: z.string(),
+    text: z.string(),
+    unsavedSession: z.boolean(),
+  })
+  .strict();
+
+type Editor = z.infer<typeof savedDraft> & {
+  key: string;
+  binding?: Draft;
+  scope?: ChannelInput<'space.extensions.skillStatus'>;
+  cancelled?: boolean;
+};
+
+function readDraft(key: string): Editor | undefined {
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved) return { key, ...savedDraft.parse(JSON.parse(saved)) };
+  } catch {
+    pushToast(translateMessage('extensions.skill.storage'), 'warning');
+  }
+  return undefined;
+}
+
+async function findUnsentDraft(prefix: string) {
+  for (const key of Object.keys(localStorage)) {
+    if (!key.startsWith(prefix) || !readDraft(key)?.unsavedSession) continue;
+    const sessionId = key.slice(prefix.length);
+    const { allowed } = await invokeExtensionHost('space.extensions.recoverSkillText', {
+      sessionId,
+    });
+    if (allowed) return key;
+  }
+  return undefined;
+}
+
+function useDraftKey(sessionId: string | undefined) {
+  const root = useAppStore((state) => state.currentProjectPath);
+  const surface = useSurfaceStore((state) => state.currentSurface);
+  const project = root && canonProjectRoot(root, window.kodaxSpace?.platform === 'win32');
+  const prefix = project && 'kodax-space.skillDraft.' + JSON.stringify([surface, project]) + '.';
+  const [recovery, setRecovery] = useState<string>();
+  const [selected, select] = useState<string>();
+  const key =
+    prefix && (sessionId ? prefix + sessionId : selected?.startsWith(prefix) ? selected : null);
+  useLayoutEffect(() => () => select(undefined), [sessionId, prefix]);
+  useEffect(() => {
+    setRecovery(undefined);
+    if (!prefix || key) return;
+    let current = true;
+    void findUnsentDraft(prefix).then(
+      (result) => {
+        if (current) setRecovery(result);
+      },
+      () => pushToast(translateMessage('extensions.skill.storage'), 'warning'),
+    );
+    return () => {
+      current = false;
+    };
+  }, [prefix, key]);
+  const recover =
+    !key && prefix && recovery?.startsWith(prefix) ? () => select(recovery) : undefined;
+  return { key, recover, clear: () => select(undefined) };
+}
+
+function useSessionDraft(scope: ChannelInput<'space.extensions.skillStatus'> | null) {
+  const { key, recover, clear } = useDraftKey(scope?.sessionId);
+  const [current, setDraft] = useState<Editor>();
+  const draft = current?.key === key ? current : undefined;
+  useLayoutEffect(() => {
+    const saved = key && readDraft(key);
+    setDraft(saved ? { ...saved, cancelled: !scope?.sessionId } : undefined);
+  }, [key, scope?.sessionId]);
+  useLayoutEffect(() => {
+    if (!draft) return;
+    const { extensionId, extensionName, commandId, text, unsavedSession } = draft;
+    try {
+      localStorage.setItem(
+        draft.key,
+        JSON.stringify({ extensionId, extensionName, commandId, text, unsavedSession }),
+      );
+    } catch {
+      pushToast(translateMessage('extensions.skill.storage'), 'warning');
+    }
+  }, [draft]);
+  const close = () => {
+    try {
+      if (key) localStorage.removeItem(key);
+    } catch {
+      pushToast(translateMessage('extensions.skill.storage'), 'warning');
+    }
+    setDraft(undefined);
+    clear();
+  };
+  return { key, draft, setDraft, close, recover };
+}
+
+function useBindingExpiry(
+  draft: Editor | undefined,
+  setDraft: ReturnType<typeof useSessionDraft>['setDraft'],
+  installed: boolean,
+) {
+  const { scope, status } = useSkillStatus();
+  const binding = draft?.binding;
+  const state = binding && status(binding.input).state;
+  const stale = !installed || scope !== draft?.scope || (state !== 'ready' && state !== 'checking');
+  useLayoutEffect(() => {
+    if (!binding) return;
+    const expire = () =>
+      setDraft((current) =>
+        current?.binding === binding ? { ...current, binding: undefined } : current,
+      );
+    if (stale) return expire();
+    const timer = setTimeout(expire, Math.max(0, binding.expiresAt - Date.now()));
+    return () => clearTimeout(timer);
+  }, [binding, stale, setDraft]);
+  useLayoutEffect(() => {
+    if (!binding) return;
+    return () => discard(binding);
+  }, [binding]);
+}
+
 export function useSkillDraft(occupied: () => boolean) {
-  const { scope } = useSkillStatus();
-  const [draft, setDraft] = useState<Draft>();
+  const { scope, refresh } = useSkillStatus();
+  const catalog = useOptionalSpaceExtensions();
+  const { key, draft, setDraft, close, recover } = useSessionDraft(scope);
   const pending = useRef<Draft['input'] | null>(null);
-  const active =
-    scope &&
-    draft?.input.sessionId === scope.sessionId &&
-    draft.input.surface === scope.surface &&
-    draft.input.projectRoot === scope.projectRoot
-      ? draft
-      : undefined;
   const invalidate = () => {
     pending.current = null;
   };
-  // Scope identity also changes on A → B → A. An older request cannot own the new editor.
-  useLayoutEffect(() => invalidate, [scope]);
-  useLayoutEffect(
-    () =>
-      registerSkillReceiver(async (installationId, commandId) => {
-        if (!scope) return;
-        if (pending.current || active || occupied()) {
-          pushToast(translateMessage('extensions.skill.occupied'), 'warning');
-          return;
-        }
-        const input = { ...scope, installationId, commandId };
-        pending.current = input;
-        try {
-          const next = await prepareDraft(input);
-          if (!next) return;
-          if (pending.current !== input || occupied()) discard(next);
-          else setDraft(next);
-        } finally {
-          if (pending.current === input) pending.current = null;
-        }
-      }),
-    [scope, occupied, active],
-  );
-  return { draft: active, close: () => setDraft(undefined), invalidate };
+  useLayoutEffect(() => invalidate, [scope, catalog?.snapshot]);
+  const entry = catalog?.snapshot.uiCatalog.find((row) => row.extensionId === draft?.extensionId);
+  useBindingExpiry(draft, setDraft, entry?.installationId === draft?.binding?.input.installationId);
+  const prepare = async (installationId: string, commandId: string, recheck = false) => {
+    if (!scope || !key) return;
+    if (pending.current || (draft && !recheck) || occupied()) {
+      pushToast(translateMessage('extensions.skill.occupied'), 'warning');
+      return;
+    }
+    const input = { ...scope, installationId, commandId };
+    pending.current = input;
+    const binding = await prepareDraft(input);
+    if (pending.current !== input || occupied()) {
+      if (binding) discard(binding);
+    } else if (binding) {
+      const { extensionId, extensionName, text } = binding;
+      setDraft((current) => ({
+        key,
+        extensionId,
+        extensionName,
+        commandId,
+        binding,
+        scope,
+        unsavedSession: binding.unsavedSession,
+        text: current?.text ?? text,
+      }));
+    }
+    if (pending.current === input) invalidate();
+  };
+  useLayoutEffect(() => registerSkillReceiver(prepare));
+  const recheck = () => {
+    if (draft && entry) {
+      refresh();
+      void prepare(entry.installationId, draft.commandId, true);
+    } else pushToast(translateMessage('extensions.skill.unavailable'), 'warning');
+  };
+  const update = (patch: Partial<Editor>) => {
+    invalidate();
+    setDraft((current) => current && { ...current, ...patch });
+  };
+  return {
+    draft,
+    close: () => {
+      invalidate();
+      close();
+    },
+    invalidate,
+    recheck,
+    update,
+    recover,
+  };
 }
 
 // Keep parameters out of the chat editor, its history and all Slash/token transforms.
 export function SkillDraftEditor({
   draft,
+  update,
+  recheck,
   onClose,
 }: {
-  draft: Draft;
+  draft: Editor;
+  update: (patch: Partial<Editor>) => void;
+  recheck: () => void;
   onClose: (keep?: string) => void;
 }) {
   const { t } = useI18n();
-  const [text, setText] = useState(draft.text);
-  const [cancelled, setCancelled] = useState(false);
+  const { text, cancelled, binding } = draft;
   const exit = (keep: boolean) => {
-    if (!cancelled) discard(draft);
-    if (!keep && !cancelled && text && text !== draft.text) setCancelled(true);
+    if (!keep && !cancelled && text && text !== binding?.text)
+      update({ cancelled: true, binding: undefined });
     else onClose(keep ? text : undefined);
   };
   return (
@@ -110,7 +267,12 @@ export function SkillDraftEditor({
       <div role="status" className="text-xs text-fg-primary break-all">
         {cancelled
           ? t('extensions.skill.cancelled')
-          : t('extensions.skill.ready', { provider: draft.target.provider, key: draft.target.key })}
+          : binding
+            ? t('extensions.skill.ready', {
+                provider: binding.target.provider,
+                key: binding.target.key,
+              })
+            : t('extensions.skill.stale')}
       </div>
       <textarea
         autoFocus
@@ -118,7 +280,7 @@ export function SkillDraftEditor({
         className="w-full resize-y bg-transparent text-sm text-fg-primary"
         rows={3}
         value={text}
-        onChange={(event) => setText(event.target.value)}
+        onChange={(event) => update({ text: event.target.value })}
         onKeyDown={(event) => {
           if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.keyCode === 229)
             return;
@@ -126,7 +288,12 @@ export function SkillDraftEditor({
         }}
       />
       <div className="flex flex-wrap items-center gap-3 text-xs">
-        {!cancelled && <span className="text-fg-muted">{t('extensions.skill.pending')}</span>}
+        {!binding && !cancelled && (
+          <button type="button" className="underline" onClick={recheck}>
+            {t('extensions.skill.recheck')}
+          </button>
+        )}
+        {binding && <span className="text-fg-muted">{t('extensions.skill.pending')}</span>}
         <button type="button" className="ml-auto underline" onClick={() => exit(false)}>
           {t(cancelled ? 'extensions.skill.discard' : 'extensions.skill.cancel')}
         </button>

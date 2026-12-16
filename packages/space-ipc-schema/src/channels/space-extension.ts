@@ -718,6 +718,7 @@ export const spaceExtensionsPrepareSkillChannel = {
   output: z.discriminatedUnion('state', [
     readySkill.extend({
       draftId: z.string().uuid(),
+      unsavedSession: z.boolean(),
       extensionId: spaceExtensionIdSchema,
       extensionName: z.string().min(1).max(80),
       text: boundedTextSchema,
@@ -731,6 +732,13 @@ export const spaceExtensionsDiscardSkillChannel = {
   direction: 'invoke',
   input: spaceExtensionsSkillStatusChannel.input.extend({ draftId: z.string().uuid() }),
   output: z.object({ discarded: z.boolean() }).strict(),
+} as const;
+
+export const spaceExtensionsRecoverSkillTextChannel = {
+  name: 'space.extensions.recoverSkillText',
+  direction: 'invoke',
+  input: z.object({ sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict(),
+  output: z.object({ allowed: z.boolean() }).strict(),
 } as const;
 
 export const spaceExtensionsChangedChannel = {

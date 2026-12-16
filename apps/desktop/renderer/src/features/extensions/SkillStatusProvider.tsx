@@ -42,21 +42,37 @@ function useSkillScope(snapshot: ExtensionCatalogSnapshot, refreshId: number) {
   const busy = useAppStore((s) =>
     sessionId ? sessionLiveProjectionHasActivity(s.liveProjectionBySession[sessionId]) : false,
   );
+  // Catalog refreshes need new checks. Only an actual scope change ends the editor's ownership.
+  const { runtimeId, state, stale, changedAt } = connection;
+  const context = useMemo(
+    () =>
+      sessionId && projectRoot
+        ? {
+            input: { sessionId, projectRoot, surface },
+            permission,
+            busy,
+            runtimeId,
+            state,
+            stale,
+            changedAt,
+          }
+        : null,
+    [sessionId, projectRoot, surface, runtimeId, state, stale, changedAt, permission, busy],
+  );
   // A fresh object on every transition also distinguishes A → B → A and disable → re-enable.
   return useMemo(() => {
-    if (!sessionId || !projectRoot) return null;
+    if (!context) return null;
     const needed = snapshot.uiCatalog.some((entry) =>
       entry.commands.some((command) => command.action.type === 'composer.prepareSkill'),
     );
     return {
-      input: { sessionId, projectRoot, surface },
+      input: context.input,
       needed,
       connection,
-      busy,
-      permission,
+      busy: context.busy,
       refreshId,
     };
-  }, [sessionId, projectRoot, surface, connection, permission, busy, snapshot, refreshId]);
+  }, [context, connection, snapshot, refreshId]);
 }
 
 function useBindings(scope: ReturnType<typeof useSkillScope>, check: Check, loading: boolean) {

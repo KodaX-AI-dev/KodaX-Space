@@ -146,7 +146,7 @@ function launchedProcess(app: ElectronApplication): ChildProcess | undefined {
   }
 }
 
-async function closeElectronBounded(app: ElectronApplication, testDataDir: string): Promise<void> {
+export async function closeElectronBounded(app: ElectronApplication, testDataDir: string): Promise<void> {
   const child = launchedProcess(app);
   const closed = app.close().then(
     () => 'closed' as const,
@@ -241,6 +241,8 @@ export interface SpaceInstance {
 }
 
 export interface LaunchSpaceOptions {
+  /** Restart the same isolated profile after its previous Electron process exits. */
+  readonly reuseProfile?: boolean;
   /** Opt-in recording of the actual Electron renderer for visual acceptance. */
   readonly recordVideo?: { dir: string; size: { width: number; height: number } };
   /** Seed a real isolated storage owner before the desktop starts. */
@@ -281,12 +283,14 @@ export async function launchSpace(
   const tempRoot = process.platform === 'darwin' ? await fs.realpath(os.tmpdir()) : os.tmpdir();
   const testDataDir = path.join(tempRoot, `kodax-test-${testId}`);
   // 清掉可能上一次跑的同名残留 (testId 来自 spec 名 + timestamp，正常情况不冲突)
-  await cleanupRuntimeClientCredentialForTestProfile(testDataDir);
-  await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => {});
+  if (!opts?.reuseProfile) {
+    await cleanupRuntimeClientCredentialForTestProfile(testDataDir);
+    await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => {});
+  }
   const testWorkspaceDir = path.join(testDataDir, 'workspace');
   const testSpaceDir = path.join(testDataDir, 'space');
   await fs.mkdir(testSpaceDir, { recursive: true });
-  await fs.writeFile(
+  if (!opts?.reuseProfile) await fs.writeFile(
     path.join(testSpaceDir, 'settings.json'),
     JSON.stringify(
       {

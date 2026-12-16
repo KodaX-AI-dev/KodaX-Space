@@ -268,6 +268,19 @@ function declaredSkills(manifest?: SpaceExtensionManifestT): Pick<SpaceExtension
 /** Owns only immutable extension bundles and their activation registries, never user documents. */
 export class SpaceExtensionStore {
   private uiRevision = 0;
+  private readonly activations = new Map<string, AbortController>();
+
+  /** Only the affected installation loses its outstanding draft references. */
+  activationSignal(installationId: string): AbortSignal {
+    const current = this.activations.get(installationId) ?? new AbortController();
+    this.activations.set(installationId, current);
+    return current.signal;
+  }
+
+  private endActivation(installationId: string): void {
+    this.activations.get(installationId)?.abort();
+    this.activations.delete(installationId);
+  }
 
   /** Invalidates ongoing read-only checks even if disable and re-enable restore the same catalog. */
   get uiCatalogRevision(): number {
@@ -415,6 +428,7 @@ export class SpaceExtensionStore {
       const target = this.selectSingleEntry(await this.evaluateAll(), extensionId, installationId);
       if (enabled) await this.verifyTargetBeforeEnable(target);
       await this.persistEnabledFlag(target, enabled);
+      if (!enabled) this.endActivation(target.installationId);
       const refreshed = await this.evaluateAll();
       const result = refreshed.find((item) => item.installationId === target.installationId);
       if (!result) throw new Error('Space Extension is not installed');
@@ -438,6 +452,7 @@ export class SpaceExtensionStore {
       const target = matches[0]!;
       await this.assertPackageDirectory(target.installationId, true);
       await this.removeEntryFromRegistry(target);
+      this.endActivation(target.installationId);
       await this.cleanCommittedBundle(target.summary.id, target.installationId);
       return true;
     });
@@ -658,6 +673,7 @@ export class SpaceExtensionStore {
     let primaryCommitted = false;
     const markCommitted = (): void => {
       primaryCommitted = true;
+      if (displaced) this.endActivation(displaced.installationId);
     };
     const commitMeta = { ...options, firstInstalledAt, installedAt, displaced, markCommitted };
     try {
