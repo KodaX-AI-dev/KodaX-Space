@@ -32,7 +32,7 @@ import {
   type SlashCommandMeta,
 } from '@kodax-space/space-ipc-schema';
 import type { ConversationMessage, VideoAttachmentRef } from '../conversationMessage.js';
-import { isCancelledNotice } from '../sessionError.js';
+import { isCancelledNotice, terminalNoticeTitle, terminalNoticeTitles } from '../sessionError.js';
 import { useAppStore, type UserImageAttachment } from '../../../store/appStore.js';
 import { Markdown } from './Markdown.js';
 import { Caret } from '../../../components/Caret.js';
@@ -1228,6 +1228,8 @@ export function runtimeFailureRows(message: RuntimeFailureDetailsProps): Runtime
   add('message.runtimeFailure.runId', runtimeRunId);
   add('message.runtimeFailure.terminalKind', terminal?.kind);
   add('message.runtimeFailure.terminalCode', terminal?.code);
+  add('message.runtimeFailure.signal', terminal?.signal);
+  add('message.runtimeFailure.signalReason', terminal?.signalReason);
   add('message.runtimeFailure.terminalRevision', terminal?.revision);
   add('message.runtimeFailure.kind', failureDetail?.failureKind ?? failureKind);
   add('message.runtimeFailure.stage', failureDetail?.stage);
@@ -1319,7 +1321,11 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
 
   if (variant === 'info' && message.icon !== undefined && isSdkMarkerNotice(message.icon, text))
     return <SdkNoticeMarker icon={message.icon} text={text} />;
-  if (variant === 'info') return <InformationNotice text={text} sentAt={sentAt} />;
+  if (variant === 'info') {
+    const title = message.terminal && terminalNoticeTitles[message.terminal.code];
+    const body = title ? [t(title), text].filter(Boolean).join(' · ') : text;
+    return <InformationNotice text={body} sentAt={sentAt} />;
+  }
   if (variant === 'lineage' && lineageKind !== undefined) {
     const label =
       lineageKind === 'compaction'
@@ -1371,17 +1377,20 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
   const recovering = terminal?.code === 'actor_settlement_not_persisted';
   // A user Stop arrives through the error channel; it is an outcome, not a failure.
   const cancelled = !recovering && isCancelledNotice(message);
-  const neutral = recovering || cancelled;
+  const timeLimit = terminal?.code === 'time_limit';
+  const neutral = recovering || cancelled || timeLimit || terminal?.kind === 'completed';
   const body = recovering
     ? t('message.sessionRecovering')
     : cancelled
       ? t('message.runCancelled')
-      : text;
+      : timeLimit
+        ? ''
+        : text;
   const title = recovering
     ? 'message.sessionRecoveringTitle'
     : cancelled
       ? 'message.runCancelledTitle'
-      : 'message.errorTitle';
+      : terminalNoticeTitle(terminal);
   const actionDef = action && !recovering ? ACTION_BUTTONS[action] : undefined;
   // SDK rc.5: the same content rejection ended two Runs, so the history is the likely cause.
   const historyRejected = !neutral && message.failureDetail?.historyRejected === true;

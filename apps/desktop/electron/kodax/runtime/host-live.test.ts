@@ -200,7 +200,7 @@ test('a last Run read before its facts keeps how it ended; an unknown end is no 
   assert.equal(unknown.lastTerminalRun, undefined);
 });
 
-test('an outcome code Space does not know leaves out the terminal fact, not the Run', () => {
+test('an unknown Host code preserves effect uncertainty and a redacted task signal', () => {
   const live = projectLiveView(
     facts({
       view: view({
@@ -214,9 +214,10 @@ test('an outcome code Space does not know leaves out the terminal fact, not the 
             phase: 'interrupted',
             outcome: {
               status: 'interrupted',
-              effects: 'known',
+              effects: 'unknown',
               code: 'new_code',
-              message: 'Host ended',
+              signal: 'decide',
+              signalReason: 'Choose again. token=example-secret',
             },
           }),
         ],
@@ -227,7 +228,15 @@ test('an outcome code Space does not know leaves out the terminal fact, not the 
     runId: 'r0',
     sessionId: 's',
     phase: 'interrupted',
-    terminalReason: 'Host ended',
+    terminalReason: 'Choose again. token=[REDACTED]',
+    terminal: {
+      revision: 0,
+      kind: 'interrupted',
+      code: 'unknown',
+      effectOutcome: 'unknown',
+      signal: 'decide',
+      signalReason: 'Choose again. token=[REDACTED]',
+    },
   });
 });
 
@@ -544,9 +553,12 @@ test('paused and handoff waits do not falsely trigger contextRecovery (FEATURE_3
   }
 });
 
-test('RunBudget terminal codes token_limit and iteration_limit_wrapped_up project cleanly (FEATURE_337)', () => {
+test('Host limits, stalls and wrap-ups retain their distinct codes and phases', () => {
   for (const [status, code] of [
     ['interrupted', 'token_limit'],
+    ['interrupted', 'time_limit'],
+    ['failed', 'stall_circuit_breaker'],
+    ['completed', 'stall_wrapped_up'],
     ['completed', 'iteration_limit_wrapped_up'],
   ] as const) {
     const live = projectLiveView(

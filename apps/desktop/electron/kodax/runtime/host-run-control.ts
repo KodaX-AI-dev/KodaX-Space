@@ -4,8 +4,15 @@
  */
 import type { HostCallResult } from '@kodax-ai/kodax/client';
 import type { SpaceRuntimeRunStopReceiptT } from '@kodax-space/space-ipc-schema';
+import { redactDiagnosticText } from '../../diagnostics/redaction.js';
 
 export type HostRun = HostCallResult<'run.get', 'local'>['run'];
+
+/** Host messages and tool-supplied endRun reasons are free text. */
+export function hostRunReason(text: string | undefined): string | undefined {
+  const reason = text?.trim();
+  return reason ? redactDiagnosticText(reason).slice(0, 512) : undefined;
+}
 
 export interface HostRunResult {
   readonly runId: string;
@@ -76,7 +83,8 @@ export function projectHostStopReceipt(
 export function hostRunResult(run: HostRun): HostRunResult {
   const ended = { runId: run.id, sessionId: run.sessionId };
   if (run.outcome === undefined) return { ...ended, phase: 'unknown' };
-  const { status, message } = run.outcome;
+  const { status, signalReason } = run.outcome;
+  const message = hostRunReason(run.outcome.message) ?? hostRunReason(signalReason);
   return status === 'completed' || message === undefined
     ? { ...ended, phase: status }
     : { ...ended, phase: status, error: new Error(message) };

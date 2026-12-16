@@ -6,6 +6,7 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 
 import type { ConversationMessage } from './conversationMessage.js';
+import { terminalNoticeTitles } from './sessionError.js';
 import {
   runtimeConnectionHasFreshLiveAuthority,
   runtimeProfileSessionActivityOutranksLive,
@@ -42,14 +43,15 @@ function terminalEffectNotices(
   };
   if (existing?.kind === 'system_notice')
     return messages.map((message) => (message === existing ? attach(existing) : message));
-  if (run.terminal.effectOutcome !== 'unknown') return messages;
+  const unknownEffects = run.terminal.effectOutcome === 'unknown';
+  if (!unknownEffects && !terminalNoticeTitles[run.terminal.code]) return messages;
   return [
     ...messages,
     {
       kind: 'system_notice',
       id: `runtime_terminal_${run.runId}`,
-      variant: 'error',
-      text: run.terminalReason ?? '',
+      variant: run.terminal.kind === 'completed' && !unknownEffects ? 'info' : 'error',
+      text: run.terminalReason === run.terminal.code ? '' : (run.terminalReason ?? ''),
       runtimeRunId: run.runId,
       terminal: run.terminal,
     },

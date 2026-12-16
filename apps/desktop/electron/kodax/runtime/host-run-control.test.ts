@@ -93,6 +93,23 @@ test('a Run outcome reads as the result RealSession knows: its phase, and a fail
   assert.equal(hostRunResult(run({ phase: 'failed' })).phase, 'unknown');
 });
 
+test('a blocked Run without a message uses its bounded, redacted signal reason', () => {
+  const blocked = hostRunResult(
+    run({
+      phase: 'failed',
+      outcome: {
+        status: 'failed',
+        effects: 'known',
+        code: 'blocked',
+        signal: 'blocked',
+        signalReason: 'Blocked: Bearer example-token ' + 'x'.repeat(600),
+      },
+    }),
+  );
+  assert.match(blocked.error?.message ?? '', /^Blocked: Bearer \[REDACTED\]/);
+  assert.equal(blocked.error?.message.length, 512);
+});
+
 test('the Session view names its working Run: the oldest one neither queued nor ended', () => {
   assert.equal(
     activeViewRunId([

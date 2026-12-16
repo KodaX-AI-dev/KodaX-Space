@@ -47,6 +47,24 @@ test('same-id notice projection changes when structured Runtime diagnostics are 
   );
 });
 
+test('a later task signal or reason refreshes the same terminal notice', () => {
+  const terminal = {
+    revision: 0,
+    kind: 'failed',
+    code: 'blocked',
+    effectOutcome: 'known',
+  } as const;
+  for (const update of [{ signal: 'blocked' as const }, { signalReason: 'No access' }]) {
+    assert.equal(
+      runtimeFailureProjectionMatches(
+        { ...previous, terminal },
+        { ...previous, terminal: { ...terminal, ...update } },
+      ),
+      false,
+    );
+  }
+});
+
 test('equivalent cloned Runtime diagnostics retain a stable notice projection', () => {
   assert.equal(
     runtimeFailureProjectionMatches(previous, {

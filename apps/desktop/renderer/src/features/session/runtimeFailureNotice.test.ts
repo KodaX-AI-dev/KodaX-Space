@@ -96,6 +96,33 @@ test('active unknown run exposes structured settlement diagnostics without fabri
   ]);
 });
 
+test('live and restored Host limits and stalls produce one notice without a provider error', () => {
+  for (const [phase, code, variant] of [
+    ['failed', 'stall_circuit_breaker', 'error'],
+    ['failed', 'blocked', 'error'],
+    ['completed', 'stall_wrapped_up', 'info'],
+    ['completed', 'iteration_limit_wrapped_up', 'info'],
+    ['interrupted', 'time_limit', 'error'],
+    ['interrupted', 'token_limit', 'error'],
+  ] as const) {
+    const { sessionId } = activeUnknownLive();
+    const lastTerminalRun = {
+      runId: 'last',
+      sessionId,
+      phase,
+      terminal: { revision: 0, kind: phase, code, effectOutcome: 'known' as const },
+    };
+    const live = { ...activeUnknownLive(), activeRun: undefined, lastTerminalRun };
+    const notices = decorateProductFailureNotices([], live, undefined);
+    assert.equal(notices.length, 1, code);
+    const notice = notices[0];
+    assert.ok(notice?.kind === 'system_notice');
+    assert.equal(notice.variant, variant);
+    assert.equal(notice.terminal?.code, code);
+    assert.deepEqual(appendRuntimeFailureNotices(notices, live, undefined), notices);
+  }
+});
+
 test('unknown terminal effects remain visible even when no Provider failure exists', () => {
   const terminal = {
     revision: 3,

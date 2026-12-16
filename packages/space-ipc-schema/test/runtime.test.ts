@@ -216,15 +216,27 @@ test('run projection carries the SDK rc.5 history rejection only as true', () =>
   assert.equal(run(false).success, false);
 });
 
-test('run projection accepts the SDK time_limit terminal code', () => {
+test('run projections accept Host limit and stall outcomes with a bounded task signal', () => {
   const run = (code: string) =>
     spaceRuntimeRunProjectionSchema.safeParse({
       runId: 'run_time_limit',
       sessionId: 'session_time_limit',
       phase: 'interrupted',
-      terminal: { revision: 1, kind: 'interrupted', code, effectOutcome: 'unknown' },
+      terminal: {
+        revision: 1,
+        kind: 'interrupted',
+        code,
+        effectOutcome: 'unknown',
+        signal: 'blocked',
+        signalReason: 'No progress',
+      },
     });
-  assert.equal(run('time_limit').success, true);
+  for (const code of ['time_limit', 'stall_circuit_breaker', 'stall_wrapped_up', 'unknown']) {
+    const result = run(code);
+    assert.ok(result.success);
+    assert.equal(result.data.terminal?.signal, 'blocked');
+    assert.equal(result.data.terminal?.signalReason, 'No progress');
+  }
   assert.equal(run('made_up_code').success, false);
 });
 

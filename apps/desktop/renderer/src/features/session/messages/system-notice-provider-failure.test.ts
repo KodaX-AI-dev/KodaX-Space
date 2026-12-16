@@ -218,6 +218,59 @@ test('a failed Run shows the redacted Provider error text as a detail row', () =
   assert.match(markup, /model &quot;gpt-x&quot; does not exist\ncaused by: 404 Not Found/);
 });
 
+test('Host wrap-ups, blocked runs and budget stops have distinct labels', () => {
+  for (const [kind, code, label] of [
+    ['completed', 'stall_wrapped_up', /Wrapped up after progress stalled/],
+    ['completed', 'iteration_limit_wrapped_up', /Wrapped up at the turn limit/],
+    ['failed', 'stall_circuit_breaker', /Stopped because progress stalled/],
+    ['failed', 'blocked', /Run blocked/],
+    ['interrupted', 'time_limit', /Time limit reached/],
+    ['cancelled', 'time_limit', /Time limit reached/],
+    ['interrupted', 'token_limit', /Token limit reached/],
+  ] as const) {
+    const markup = renderNotice({
+      id: code,
+      variant: kind === 'completed' ? 'info' : 'error',
+      text: kind === 'cancelled' ? 'Runtime run was cancelled by the user.' : '',
+      ...(kind === 'cancelled' ? { failureKind: 'cancelled' as const } : {}),
+      terminal: { revision: 0, kind, code, effectOutcome: 'known' },
+    });
+    assert.match(markup, label);
+    assert.doesNotMatch(markup, /Run failed|You stopped this run|cancelled by the user/);
+  }
+});
+
+test('a newer Host can report completion while the effects are uncertain', () => {
+  const markup = renderNotice({
+    id: 'new-code',
+    variant: 'error',
+    text: '',
+    terminal: { revision: 0, kind: 'completed', code: 'unknown', effectOutcome: 'unknown' },
+  });
+  assert.match(markup, /Run complete/);
+  assert.match(markup, /Execution ended with unknown effects/);
+  assert.doesNotMatch(markup, /Run failed/);
+});
+
+test('a Host signal stays in Details alongside the original SDK notice', () => {
+  const markup = renderNotice({
+    id: 'blocked',
+    variant: 'error',
+    text: 'Access denied.',
+    terminal: {
+      revision: 0,
+      kind: 'failed',
+      code: 'blocked',
+      signal: 'decide',
+      signalReason: 'Choose a writable folder.',
+      effectOutcome: 'known',
+    },
+  });
+  assert.match(markup, /Access denied\./);
+  assert.match(markup, /decide/);
+  assert.match(markup, /Choose a writable folder\./);
+});
+
 test('a Stop whose Actor state was not saved reads as a recovering Session, not a model error', () => {
   const markup = renderNotice({
     id: 'recovering_notice',

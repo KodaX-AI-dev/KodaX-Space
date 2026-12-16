@@ -14,7 +14,7 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import { getDiagnosticsLogger } from '../../diagnostics/runtime.js';
 import { projectHostInteractions } from './coder-daemon-projection.js';
-import { activeViewRunId, type HostRun } from './host-run-control.js';
+import { activeViewRunId, hostRunReason, type HostRun } from './host-run-control.js';
 import type { HostView, ProductQueueItem } from './host-transcript.js';
 import {
   parseRuntimeFailureDetail,
@@ -54,7 +54,7 @@ export interface LiveFacts {
 
 const RUN_PHASES: ReadonlySet<string> = new Set(spaceRuntimeRunPhaseSchema.options);
 const TERMINAL = spaceRuntimeRunProjectionSchema.shape.terminal.unwrap();
-const TERMINAL_CODES: ReadonlySet<string> = new Set(TERMINAL.shape.code.options);
+const terminalCode = TERMINAL.shape.code.catch('unknown');
 const ENDED: ReadonlySet<string> = new Set(TERMINAL.shape.kind.options);
 const TODO_STATUSES: ReadonlySet<string> = new Set([
   'pending',
@@ -165,6 +165,7 @@ function lastTerminalRun(facts: LiveFacts): RunProjection | undefined {
   const kind = status as NonNullable<RunProjection['terminal']>['kind'];
   const completedAt = run?.endedAt ?? lastRun.endedAt;
   const failure = run ? failureProjection(run, completedAt) : {};
+  const signalReason = hostRunReason(outcome?.signalReason);
   return defined({
     runId: lastRun.id,
     sessionId: facts.sessionId,
@@ -173,19 +174,21 @@ function lastTerminalRun(facts: LiveFacts): RunProjection | undefined {
     startedAt: run?.startedAt,
     completedAt,
     terminal:
-      outcome && TERMINAL_CODES.has(outcome.code)
-        ? defined({
-            revision: 0,
-            kind,
-            code: outcome.code as NonNullable<RunProjection['terminal']>['code'],
-            effectOutcome: outcome.effects,
-            failureKind: failure.failureKind,
-          })
-        : undefined,
+      outcome &&
+      defined({
+        revision: 0,
+        kind,
+        code: terminalCode.parse(outcome.code),
+        effectOutcome: outcome.effects,
+        failureKind: failure.failureKind,
+        signal: outcome.signal,
+        signalReason,
+      }),
     ...failure,
     terminalReason: (
       failure.failureDetail?.safeMessage ??
-      outcome?.message ??
+      hostRunReason(outcome?.message) ??
+      signalReason ??
       GENERIC_END_REASONS[kind]
     )?.slice(0, 512),
   });
