@@ -100,15 +100,7 @@ import {
   type ComposerSendOperationSettlement,
   type TrackedStateAction,
 } from './composerInvoke.js';
-import {
-  bufferIndexForSelectorTurn,
-  canRewindSelectorTurn,
-  latestSelectorTurnIndex,
-  localNoticeCutoffSentAtForSelectorTurn,
-  messageForSelectorTurn,
-  previousSelectorTurnIndex,
-  selectorTurnIndexesByMessageId,
-} from '../features/session/turnIndex.js';
+import { selectorTurnIndexesByMessageId } from '../features/session/turnIndex.js';
 import {
   PARTNER_SOURCES_CHANGED_EVENT,
   clearPartnerPendingSources,
@@ -144,11 +136,7 @@ const SLASH_ARGS_MAX = 20;
 
 const EMPTY_INPUT_HISTORY: readonly string[] = [];
 
-import {
-  commandHistoryTurnSelector,
-  performHistoryTurnAction,
-  usesProductHistoryActions,
-} from '../lib/historyTurnAction.js';
+import { commandHistoryTurnSelector, performHistoryTurnAction } from '../lib/historyTurnAction.js';
 
 type QueueMode = 'interrupt' | 'after-turn';
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -1984,177 +1972,20 @@ export function BottomBar(): JSX.Element {
 
     if (action === 'fork-session' || action === 'rewind-session') {
       const session = state.sessions.find((candidate) => candidate.sessionId === sessionId);
-      if (session && usesProductHistoryActions(session)) {
-        const operation = action === 'fork-session' ? 'fork' : 'rewind';
-        const selector = commandHistoryTurnSelector(args, operation);
-        if (!selector) {
-          appendUserMessage(sessionId, t('session.turnInvalidIndex'));
-          return;
-        }
-        return performHistoryTurnAction(session, operation, selector, t);
-      }
-    }
-    if (action === 'fork-session') {
-      if (!window.kodaxSpace) {
-        appendUserMessage(sessionId, '[fork] IPC unavailable');
-        return;
-      }
-      const session = state.sessions.find((s) => s.sessionId === sessionId);
+      const operation = action === 'fork-session' ? 'fork' : 'rewind';
       if (!session) {
-        appendUserMessage(sessionId, '[fork] current session is not in the renderer list');
+        const message = window.kodaxSpace
+          ? 'current session is not in the renderer list'
+          : 'IPC unavailable';
+        appendUserMessage(sessionId, `[${operation}] ${message}`);
         return;
       }
-      if (args[0] && !/^\d+$/.test(args[0])) {
-        appendUserMessage(
-          sessionId,
-          '[fork] entry-id/label selection is not exposed in Space yet; forking current branch.',
-        );
-      }
-      const userMsgs = state.userMessagesBySession[sessionId] ?? [];
-      const latestTurnIndex = latestSelectorTurnIndex(userMsgs);
-      if (latestTurnIndex === undefined) {
-        appendUserMessage(sessionId, '[fork] no loaded user turn is available to fork');
+      const selector = commandHistoryTurnSelector(args, operation);
+      if (!selector) {
+        appendUserMessage(sessionId, t('session.turnInvalidIndex'));
         return;
       }
-      const requestedIdx = args[0] && /^\d+$/.test(args[0]) ? Number(args[0]) : undefined;
-      if (requestedIdx !== undefined && bufferIndexForSelectorTurn(userMsgs, requestedIdx) < 0) {
-        appendUserMessage(
-          sessionId,
-          `[fork] turn ${requestedIdx} is not available in the loaded history window`,
-        );
-        return;
-      }
-      const forkPointTurnIdx = requestedIdx ?? latestTurnIndex;
-      const forkPointMessage = messageForSelectorTurn(userMsgs, forkPointTurnIdx);
-      const historyBoundary = forkPointMessage?.historyBoundary;
-      if (historyBoundary === undefined) {
-        appendUserMessage(
-          sessionId,
-          '[fork] exact persisted history boundary is not available yet',
-        );
-        return;
-      }
-      const r = await invokeComposerIpc(
-        'session.fork',
-        { sessionId, forkPointTurnIdx, ...(historyBoundary ? { historyBoundary } : {}) },
-        { timeoutMs: null },
-      );
-      if (!r.ok || 'changed' in r.data) {
-        const message = r.ok ? t('session.turnChanged') : (r.error?.message ?? 'unknown');
-        appendUserMessage(sessionId, `[fork] failed: ${message}`);
-        return;
-      }
-      const childTitle =
-        session.title !== undefined
-          ? `${session.title.replace(/( \(fork\))+$/, '')} (fork)`
-          : undefined;
-      const childSession = {
-        ...session,
-        sessionId: r.data.newSessionId,
-        agentMode: 'ama' as const,
-        title: childTitle,
-        createdAt: r.data.createdAt,
-        lastActivityAt: r.data.createdAt,
-        parentSessionId: sessionId,
-        forkPointTurnIdx,
-      };
-      state.upsertSession(childSession);
-      state.forkSessionBuffers(sessionId, r.data.newSessionId, forkPointTurnIdx);
-      const latest = useAppStore.getState();
-      const latestSurface = useSurfaceStore.getState().currentSurface;
-      if (
-        shouldActivateSessionForCurrentScope(childSession, {
-          currentProjectPath: latest.currentProjectPath,
-          currentSurface: latestSurface,
-        })
-      ) {
-        state.setCurrentSession(r.data.newSessionId);
-      }
-      appendUserMessage(
-        sessionId,
-        `[fork] created ${r.data.newSessionId} from turn ${forkPointTurnIdx}`,
-      );
-      return;
-    }
-
-    if (action === 'rewind-session') {
-      if (!window.kodaxSpace) {
-        appendUserMessage(sessionId, '[rewind] IPC unavailable');
-        return;
-      }
-      const session = state.sessions.find((candidate) => candidate.sessionId === sessionId);
-      if (!session) {
-        appendUserMessage(sessionId, '[rewind] current session is not in the renderer list');
-        return;
-      }
-      const userMsgs = state.userMessagesBySession[sessionId] ?? [];
-      const latestTurnIndex = latestSelectorTurnIndex(userMsgs);
-      if (latestTurnIndex === undefined) {
-        appendUserMessage(sessionId, '[rewind] nothing to rewind; no turns yet');
-        return;
-      }
-      if (args[0] && !/^\d+$/.test(args[0])) {
-        appendUserMessage(
-          sessionId,
-          '[rewind] entry-id/label selection is not exposed in Space yet; rewinding one turn.',
-        );
-      }
-      const requestedIdx = args[0] && /^\d+$/.test(args[0]) ? Number(args[0]) : undefined;
-      const previousTurnIndex = previousSelectorTurnIndex(userMsgs);
-      if (requestedIdx === undefined && previousTurnIndex === undefined) {
-        appendUserMessage(sessionId, '[rewind] no earlier turn to rewind to');
-        return;
-      }
-      if (
-        requestedIdx !== undefined &&
-        (bufferIndexForSelectorTurn(userMsgs, requestedIdx) < 0 ||
-          !canRewindSelectorTurn(userMsgs, requestedIdx))
-      ) {
-        appendUserMessage(
-          sessionId,
-          `[rewind] turn ${requestedIdx} is not an earlier turn in the loaded history window`,
-        );
-        return;
-      }
-      const rewindPastTurnIdx = requestedIdx ?? previousTurnIndex!;
-      const rewindMessage = messageForSelectorTurn(userMsgs, rewindPastTurnIdx);
-      const historyBoundary = rewindMessage?.historyBoundary;
-      const localNoticeCutoffSentAt = localNoticeCutoffSentAtForSelectorTurn(
-        userMsgs,
-        rewindPastTurnIdx,
-      );
-      if (historyBoundary === undefined) {
-        appendUserMessage(
-          sessionId,
-          '[rewind] exact persisted history boundary is not available yet',
-        );
-        return;
-      }
-      const r = await invokeComposerIpc(
-        'session.rewind',
-        {
-          sessionId,
-          rewindPastTurnIdx,
-          ...(historyBoundary ? { historyBoundary } : {}),
-          ...(localNoticeCutoffSentAt !== undefined ? { localNoticeCutoffSentAt } : {}),
-        },
-        { timeoutMs: null },
-      );
-      if (!r.ok) {
-        appendUserMessage(sessionId, `[rewind] failed: ${r.error?.message ?? 'unknown'}`);
-        return;
-      }
-      if (!r.data.ok) {
-        appendUserMessage(sessionId, `[rewind] rejected: ${r.data.reason ?? 'unknown'}`);
-        return;
-      }
-      if (r.data.diskRewound === false) {
-        appendUserMessage(sessionId, '[rewind] rejected: disk history was not rewound');
-        return;
-      }
-      state.rewindSessionBuffers(sessionId, rewindPastTurnIdx);
-      appendUserMessage(sessionId, `[rewind] rewound to turn ${rewindPastTurnIdx}`);
-      return;
+      return performHistoryTurnAction(session, operation, selector, t);
     }
 
     if (action === 'list-skills') {

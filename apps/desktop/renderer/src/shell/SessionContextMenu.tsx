@@ -1,14 +1,11 @@
 import type { SessionMeta } from '@kodax-space/space-ipc-schema';
 import { confirmDeleteSession } from '../lib/deleteSession.js';
-import { performHistoryTurnAction, usesProductHistoryActions } from '../lib/historyTurnAction.js';
+import { performHistoryTurnAction } from '../lib/historyTurnAction.js';
 import { openDirectory } from '../lib/openPath.js';
-import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
 import { useAppStore } from '../store/appStore.js';
-import { useSurfaceStore } from '../store/surface.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { pushToast } from '../store/toastStore.js';
 import { toggleSessionFlagPersisted } from '../store/sessionFlagSync.js';
-import { latestSelectorTurnIndex, messageForSelectorTurn } from '../features/session/turnIndex.js';
 import { SidebarContextMenu, type SidebarContextMenuItem } from './SidebarContextMenu.js';
 import {
   ARCHIVED_SESSION_CONTEXT_MENU_GROUPS,
@@ -34,10 +31,6 @@ export function SessionContextMenu({
   const { t } = useI18n();
   const flags = useAppStore((state) => state.sessionFlags[session.sessionId]);
   const toggleFlag = useAppStore((state) => state.toggleSessionFlag);
-  const upsertSession = useAppStore((state) => state.upsertSession);
-  const forkBuffers = useAppStore((state) => state.forkSessionBuffers);
-  const setCurrentSession = useAppStore((state) => state.setCurrentSession);
-  const userMessages = useAppStore((state) => state.userMessagesBySession[session.sessionId]);
 
   async function copyText(value: string, successMessage: string): Promise<void> {
     try {
@@ -51,70 +44,7 @@ export function SessionContextMenu({
 
   async function onFork(): Promise<void> {
     onClose();
-    if (!window.kodaxSpace) return;
-    if (usesProductHistoryActions(session))
-      return performHistoryTurnAction(session, 'fork', { kind: 'latest' }, t);
-    const turnIndex = latestSelectorTurnIndex(userMessages ?? []);
-    if (turnIndex === undefined) {
-      pushToast(t('menu.session.noTurnsToFork'), 'info');
-      return;
-    }
-    const historyBoundary = messageForSelectorTurn(userMessages ?? [], turnIndex)?.historyBoundary;
-    if (historyBoundary === undefined) {
-      pushToast(t('session.historyBoundaryUnavailable'), 'warning');
-      return;
-    }
-    const result = await window.kodaxSpace.invoke('session.fork', {
-      sessionId: session.sessionId,
-      forkPointTurnIdx: turnIndex,
-      ...(historyBoundary ? { historyBoundary } : {}),
-    });
-    if (!result.ok || 'changed' in result.data) {
-      pushToast(
-        t('menu.session.forkFailed', {
-          message: result.ok
-            ? t('session.turnChanged')
-            : (result.error?.message ?? t('common.unknownError')),
-        }),
-        'error',
-      );
-      return;
-    }
-
-    const stub: SessionMeta = {
-      ...session,
-      sessionId: result.data.newSessionId,
-      agentMode: 'ama',
-      parentSessionId: session.sessionId,
-      forkPointTurnIdx: turnIndex,
-      title: session.title ? `${session.title} (fork)` : t('menu.session.forkedTitle'),
-      createdAt: result.data.createdAt,
-      lastActivityAt: result.data.createdAt,
-    };
-    upsertSession(stub);
-    forkBuffers(session.sessionId, result.data.newSessionId, turnIndex);
-
-    const latest = useAppStore.getState();
-    const latestSurface = useSurfaceStore.getState().currentSurface;
-    if (
-      shouldActivateSessionForCurrentScope(stub, {
-        currentProjectPath: latest.currentProjectPath,
-        currentSurface: latestSurface,
-      })
-    ) {
-      setCurrentSession(result.data.newSessionId);
-    }
-
-    const listResult = await window.kodaxSpace.invoke('session.list', {
-      projectRoot: session.projectRoot,
-      surface: session.surface,
-    });
-    if (listResult.ok) {
-      useAppStore.getState().replaceSessionsForScope(listResult.data.sessions, {
-        projectRoot: session.projectRoot,
-        surface: session.surface,
-      });
-    }
+    return performHistoryTurnAction(session, 'fork', { kind: 'latest' }, t);
   }
 
   async function onDelete(): Promise<void> {

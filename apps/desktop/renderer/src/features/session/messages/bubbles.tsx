@@ -812,12 +812,8 @@ export function AssistantBubble({
   thinking,
   thinkingEndedAt,
   sentAt,
-  turnIndex,
   completed,
-  canRewind,
   savedActions,
-  onForkTurn,
-  onRewindTurn,
   messageId,
   latest = false,
 }: {
@@ -825,12 +821,8 @@ export function AssistantBubble({
   thinking?: string;
   thinkingEndedAt?: number;
   sentAt?: number;
-  turnIndex?: number;
   completed?: boolean;
-  canRewind?: boolean;
   savedActions?: TurnFooterActions;
-  onForkTurn?: (turnIndex: number) => void;
-  onRewindTurn?: (turnIndex: number) => void;
   messageId?: string;
   /** The newest reply in the conversation keeps its actions visible without hover. */
   latest?: boolean;
@@ -845,14 +837,6 @@ export function AssistantBubble({
     thinkingDurationMs !== undefined
       ? `${t('transcript.view.thinking')} · ${(thinkingDurationMs / 1000).toFixed(1)}s`
       : t('transcript.view.thinking');
-  const turnActions =
-    completed === true && turnIndex !== undefined && (onForkTurn || onRewindTurn)
-      ? {
-          ...(onForkTurn ? { onFork: () => onForkTurn(turnIndex) } : {}),
-          ...(onRewindTurn ? { onRewind: () => onRewindTurn(turnIndex) } : {}),
-          rewindDisabled: canRewind === false,
-        }
-      : undefined;
   // 「对话即文档」—— assistant 不包 bubble，直接 markdown 进入文档流。
   // thinking 改成一行折叠摘要 (▸ Thinking)，跟外层 ToolCluster header 视觉一致。
   return (
@@ -906,7 +890,7 @@ export function AssistantBubble({
         <MessageFooter
           text={text}
           sentAt={sentAt}
-          turnActions={savedActions ?? turnActions}
+          turnActions={savedActions}
           showSaveToWiki={completed !== false}
           messageId={messageId}
           pinned={latest}

@@ -26,6 +26,7 @@ window.publish=()=>window.show([...items,answer]);
 window.group=()=>window.show([items[0],{...answer,id:'tool',type:'tool',tool:{name:'read',callId:'call',status:'success',inputText:'tail',totalInputLength:8}}]);
 window.toasts=()=>useToastStore.getState().toasts;
 window.select=id=>useAppStore.setState({currentSessionId:id});
+window.removeSession=()=>useAppStore.setState({sessions:[]});
 useAppStore.setState({currentSessionId:'s',currentProjectPath:'/project',sessions:[{sessionId:'s',title:'Legacy history',surface:'code',projectRoot:'/project',createdAt:1700000000000,lastActivityAt:1700000000000}]});
 createRoot(document.getElementById('root')).render(<I18nProvider><ConversationStreamV2/></I18nProvider>);
 window.settle=()=>new Promise(resolve=>{let frames=0;const tick=()=>++frames<6?requestAnimationFrame(tick):resolve();requestAnimationFrame(tick)});
@@ -106,6 +107,23 @@ async function openConversation(t: TestContext) {
   await page.evaluate('window.settle()');
   return { page, errors };
 }
+
+test(
+  'a saved reply loses its history actions when its session leaves the list',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const { page, errors } = await openConversation(t);
+    await page.evaluate(`window.show([{id:'q',type:'user',text:'Question'},
+      {id:'answer',type:'assistant',text:'Answer'}]);window.settle()`);
+    const reply = page.locator('[data-msg-id="answer"]');
+    const actions = reply.getByRole('button', { name: /branch|fork|rewind/i });
+    assert.equal(await actions.count(), 2);
+    await page.evaluate('window.removeSession();window.settle()');
+    assert.equal(await reply.getByRole('button', { name: 'Copy message' }).count(), 1);
+    assert.equal(await actions.count(), 0);
+    assert.deepEqual(errors, []);
+  },
+);
 
 test(
   'an icon-only message action names itself in a tooltip on hover',

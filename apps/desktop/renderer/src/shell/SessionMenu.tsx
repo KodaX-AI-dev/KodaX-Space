@@ -1,22 +1,4 @@
-// SessionMenu — alpha.1
-//
-// Claude Desktop session 名右侧 ▾ 下拉（截图 1）：
-//
-//   Open in        ›
-//   Pin            P    (alpha.1: 占位)
-//   Mark as unread U    (alpha.1: 占位)
-//   Rename         R    ✓ 已有
-//   Fork           F    ✓ FEATURE_033 (in-memory)
-//   Rewind         W    ✓ FEATURE_033 (in-memory)
-//   Move to group  ›    (alpha.1: 灰)
-//   Archive        A    (alpha.1: 占位)
-//   Delete         D    ✓ 已有
-//
-// 实装：Rename / Fork / Rewind / Delete。Fork/Rewind alpha.1 仅 in-memory（重启 desktop
-// 会丢）；KodaX SDK 0.7.42 出 forkSession()/rewindSession() 后接磁盘。
-
 import { useEffect, useState } from 'react';
-import type { SessionMeta } from '@kodax-space/space-ipc-schema';
 import {
   ExternalLink,
   Pin,
@@ -32,26 +14,13 @@ import {
   Trash2,
   type LucideIcon,
 } from 'lucide-react';
-import { useAppStore, type UserMessage } from '../store/appStore.js';
-import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
+import { useAppStore } from '../store/appStore.js';
 import { SessionLineagePanel } from '../features/session/SessionLineagePanel.js';
-import { useSurfaceStore } from '../store/surface.js';
 import { invokeWithTimeout } from '../lib/ipcInvokeWithTimeout.js';
 import { confirmDeleteSession } from '../lib/deleteSession.js';
-import { performHistoryTurnAction, usesProductHistoryActions } from '../lib/historyTurnAction.js';
-import { requestConfirm } from '../store/confirmStore.js';
-import { pushToast } from '../store/toastStore.js';
+import { performHistoryTurnAction } from '../lib/historyTurnAction.js';
 import { toggleSessionFlagPersisted } from '../store/sessionFlagSync.js';
 import { useI18n } from '../i18n/I18nProvider.js';
-import {
-  latestSelectorTurnIndex,
-  localNoticeCutoffSentAtForSelectorTurn,
-  messageForSelectorTurn,
-  previousSelectorTurnIndex,
-} from '../features/session/turnIndex.js';
-
-// 稳定空数组，防 selector `?? []` literal 每次新引用触发 zustand re-render loop (React #185)。
-const EMPTY_USER_MESSAGES: readonly UserMessage[] = [];
 
 interface SessionMenuProps {
   sessionId: string;
@@ -63,13 +32,6 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
   const sessions = useAppStore((s) => s.sessions);
   const upsertSession = useAppStore((s) => s.upsertSession);
   const setCurrentSession = useAppStore((s) => s.setCurrentSession);
-  const forkSessionBuffers = useAppStore((s) => s.forkSessionBuffers);
-  const rewindSessionBuffers = useAppStore((s) => s.rewindSessionBuffers);
-  const userMessages = useAppStore(
-    (s) => s.userMessagesBySession[sessionId] ?? EMPTY_USER_MESSAGES,
-  );
-  const latestTurnIndex = latestSelectorTurnIndex(userMessages);
-  const previousTurnIndex = previousSelectorTurnIndex(userMessages);
   const sessionFlags = useAppStore((s) => s.sessionFlags[sessionId]);
   // F149: archive first, then delete — delete only for archived tasks; archived tasks can't be pinned.
   const archived = sessionFlags?.archivedAt !== undefined;
@@ -119,7 +81,7 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [renaming, sessionId, latestTurnIndex, previousTurnIndex, archived]);
+  }, [renaming, sessionId, session, archived]);
 
   async function doRename(): Promise<void> {
     const trimmed = newTitle.trim();
@@ -146,163 +108,16 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
     if (outcome !== 'ignored') onClose();
   }
 
-  /**
-   * FEATURE_033 Fork: 从当前对话末尾 fork 出一条新 session。
-   * alpha.1 in-memory：events 全量复制到新 session id；重启 desktop 会丢。
-   * forkPointTurnIdx 取 userMessages.length - 1（即"到最后一条 user message 为止"）；
-   * 空对话 fork (没发过任何 prompt) 用 0。
-   */
   async function doFork(): Promise<void> {
     if (!window.kodaxSpace || !session) return;
-    if (usesProductHistoryActions(session)) {
-      onClose();
-      return performHistoryTurnAction(session, 'fork', { kind: 'latest' }, t);
-    }
-    if (latestTurnIndex === undefined) {
-      pushToast(t('menu.session.noTurnsToFork'), 'info');
-      onClose();
-      return;
-    }
-    const forkPointTurnIdx = latestTurnIndex;
-    const historyBoundary = messageForSelectorTurn(userMessages, forkPointTurnIdx)?.historyBoundary;
-    if (historyBoundary === undefined) {
-      pushToast(t('session.historyBoundaryUnavailable'), 'warning');
-      onClose();
-      return;
-    }
-    const r = await window.kodaxSpace.invoke('session.fork', {
-      sessionId,
-      forkPointTurnIdx,
-      ...(historyBoundary ? { historyBoundary } : {}),
-    });
-    if (!r.ok || 'changed' in r.data) {
-      pushToast(
-        t('menu.session.forkFailed', {
-          message: r.ok ? t('session.turnChanged') : (r.error?.message ?? t('common.unknownError')),
-        }),
-        'error',
-      );
-      onClose();
-      return;
-    }
-    const { newSessionId, createdAt } = r.data;
-    // 推一条新 meta 到 sessions list；ports parent metadata 从 main 来（这里手工 mirror，
-    // 避免再发一次 session.list；下次 sidebar 刷新会按 main 数据矫正）。
-    // title 与 main 端 stripForkSuffix 保持一致——连 fork N 次仍是 "X (fork)"。
-    const childTitle =
-      session.title !== undefined
-        ? `${session.title.replace(/( \(fork\))+$/, '')} (fork)`
-        : t('menu.session.forkedTitle');
-    const childSession: SessionMeta = {
-      sessionId: newSessionId,
-      projectRoot: session.projectRoot,
-      provider: session.provider,
-      reasoningMode: session.reasoningMode,
-      permissionMode: session.permissionMode,
-      agentMode: 'ama',
-      surface: session.surface, // F045: fork 继承 source 的工作面（与 main host.fork 一致）
-      title: childTitle,
-      createdAt,
-      lastActivityAt: createdAt,
-      parentSessionId: sessionId,
-      forkPointTurnIdx,
-    };
-    upsertSession(childSession);
-    // 复制 buffer 到新 session
-    forkSessionBuffers(sessionId, newSessionId, forkPointTurnIdx);
-    // 切到新 session（用户期望"fork 后立刻在新分支里干活"）
-    const latest = useAppStore.getState();
-    const latestSurface = useSurfaceStore.getState().currentSurface;
-    if (
-      shouldActivateSessionForCurrentScope(childSession, {
-        currentProjectPath: latest.currentProjectPath,
-        currentSurface: latestSurface,
-      })
-    ) {
-      setCurrentSession(newSessionId);
-    }
     onClose();
+    return performHistoryTurnAction(session, 'fork', { kind: 'latest' }, t);
   }
 
-  /**
-   * FEATURE_033 Rewind: 把当前 session 回退一个 turn（去掉最后一条 user message + 其后所有 events）。
-   * 没有可回退的 turn (userMessages.length === 0) → no-op。
-   */
   async function doRewind(): Promise<void> {
     if (!window.kodaxSpace || !session) return;
-    if (usesProductHistoryActions(session)) {
-      onClose();
-      return performHistoryTurnAction(session, 'rewind', { kind: 'previous' }, t);
-    }
-    if (previousTurnIndex === undefined) {
-      pushToast(t('menu.session.noEarlierTurn'), 'info');
-      onClose();
-      return;
-    }
-    const confirmed = await requestConfirm({
-      title: t('menu.session.rewindTitle'),
-      message: t('menu.session.rewindMessage'),
-      confirmLabel: t('menu.session.rewindOneTurn'),
-      danger: true,
-    });
-    if (!confirmed) {
-      onClose();
-      return;
-    }
-    // rewindPastTurnIdx = 保留前 N 条 user messages；要丢最后一条意味着保留 (length - 2) 索引位。
-    const rewindPastTurnIdx = previousTurnIndex;
-    const historyBoundary = messageForSelectorTurn(
-      userMessages,
-      rewindPastTurnIdx,
-    )?.historyBoundary;
-    const localNoticeCutoffSentAt = localNoticeCutoffSentAtForSelectorTurn(
-      userMessages,
-      rewindPastTurnIdx,
-    );
-    if (historyBoundary === undefined) {
-      pushToast(t('session.historyBoundaryUnavailable'), 'warning');
-      onClose();
-      return;
-    }
-    const r = await window.kodaxSpace.invoke('session.rewind', {
-      sessionId,
-      rewindPastTurnIdx,
-      ...(historyBoundary ? { historyBoundary } : {}),
-      ...(localNoticeCutoffSentAt !== undefined ? { localNoticeCutoffSentAt } : {}),
-    });
-    if (!r.ok) {
-      pushToast(
-        t('menu.session.rewindFailed', {
-          message: r.error?.message ?? t('common.unknownError'),
-        }),
-        'error',
-      );
-      onClose();
-      return;
-    }
-    if (!r.data.ok) {
-      pushToast(
-        t('menu.session.rewindRejected', {
-          message: r.data.reason ?? t('common.unknownError'),
-        }),
-        'error',
-      );
-      onClose();
-      return;
-    }
-    if (r.data.diskRewound === false) {
-      pushToast(
-        t('menu.session.rewindRejected', {
-          message: t('menu.session.rewindDiskNotRewound'),
-        }),
-        'error',
-      );
-      onClose();
-      return;
-    }
-    // IPC ok → 才动 local state（reviewer F033 MEDIUM-4: 失败时不要优化更新本地）
-    rewindSessionBuffers(sessionId, rewindPastTurnIdx);
     onClose();
+    return performHistoryTurnAction(session, 'rewind', { kind: 'previous' }, t);
   }
 
   if (renaming) {
@@ -395,24 +210,16 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
         label={t('menu.session.fork')}
         shortcut="F"
         onClick={() => void doFork()}
-        disabled={!usesProductHistoryActions(session) && latestTurnIndex === undefined}
-        hint={
-          !usesProductHistoryActions(session) && latestTurnIndex === undefined
-            ? t('menu.session.noTurnsToFork')
-            : undefined
-        }
+        disabled={!session}
+        hint={!session ? t('menu.session.noTurnsToFork') : undefined}
       />
       <MenuRow
         Icon={Undo2}
         label={t('menu.session.rewindOneTurn')}
         shortcut="W"
         onClick={() => void doRewind()}
-        disabled={!usesProductHistoryActions(session) && previousTurnIndex === undefined}
-        hint={
-          !usesProductHistoryActions(session) && previousTurnIndex === undefined
-            ? t('menu.session.noEarlierTurn')
-            : undefined
-        }
+        disabled={!session}
+        hint={!session ? t('menu.session.noEarlierTurn') : undefined}
       />
       <MenuRow
         Icon={Network}

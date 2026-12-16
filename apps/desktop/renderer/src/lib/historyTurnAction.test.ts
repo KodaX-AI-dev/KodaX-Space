@@ -1,11 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { useConfirmStore } from '../store/confirmStore.js';
-import {
-  commandHistoryTurnSelector,
-  performHistoryTurnAction,
-  usesProductHistoryActions,
-} from './historyTurnAction.js';
+import { commandHistoryTurnSelector, performHistoryTurnAction } from './historyTurnAction.js';
 import { useAppStore } from '../store/appStore.js';
 import type { HistoryTurnTarget, SessionMeta } from '@kodax-space/space-ipc-schema';
 import { useToastStore } from '../store/toastStore.js';
@@ -121,14 +117,6 @@ test('fork installs the SDK child without inheriting unrelated source counts or 
     if (saved) Object.defineProperty(globalThis, 'window', saved);
     else Reflect.deleteProperty(globalThis, 'window');
   }
-});
-
-test('Coder and Partner Runtime sessions use SDK turns; Mock keeps its scripted path', () => {
-  const session = (surface: SessionMeta['surface'], provider: string) =>
-    ({ sessionId: 's', surface, provider }) as SessionMeta;
-  assert.equal(usesProductHistoryActions(session('code', 'live')), true);
-  assert.equal(usesProductHistoryActions(session('partner', 'live')), true);
-  assert.equal(usesProductHistoryActions(undefined), false);
 });
 
 test('command turn selectors keep zero-based indices and reject ambiguous input', () => {

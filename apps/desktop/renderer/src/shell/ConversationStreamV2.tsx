@@ -28,8 +28,8 @@ import {
   type TouchEvent as ReactTouchEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
-import type { SessionMeta, SessionProductItem } from '@kodax-space/space-ipc-schema';
-import { performHistoryTurnAction, usesProductHistoryActions } from '../lib/historyTurnAction.js';
+import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
+import { performHistoryTurnAction } from '../lib/historyTurnAction.js';
 import {
   useAppStore,
   type LocalNoticeMessage,
@@ -63,11 +63,6 @@ import {
   runtimeFailureProfileHasCurrentAuthority,
 } from '../features/session/runtimeFailureNotice.js';
 import { runtimeFailureProjectionMatches } from '../features/session/runtimeFailureProjection.js';
-import {
-  canRewindSelectorTurn,
-  localNoticeCutoffSentAtForSelectorTurn,
-  selectorTurnIndexesByMessageId,
-} from '../features/session/turnIndex.js';
 import { TRANSCRIPT_FONT_CLASSES } from './transcriptTypography.js';
 import {
   FOCUS_ARTIFACT_EVENT,
@@ -139,9 +134,6 @@ import { Collapse } from '../components/Collapse.js';
 import { ScrollCapBox } from '../components/ScrollCapBox.js';
 import { ChevronDown, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
 import { ArtifactActionsMenu } from '../features/artifact/ArtifactActionsMenu.js';
-import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
-import { useSurfaceStore } from '../store/surface.js';
-import { requestConfirm } from '../store/confirmStore.js';
 import { pushToast } from '../store/toastStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import type { MessageKey } from '../i18n/messages.js';
@@ -955,7 +947,6 @@ export function ConversationStreamV2(): JSX.Element {
   const actionSession = useAppStore((s) =>
     s.sessions.find((session) => session.sessionId === s.currentSessionId),
   );
-  const usesSavedTurns = usesProductHistoryActions(actionSession);
   const productTranscript = useProductSessionTranscript(currentSessionId);
   const transcriptEpoch = productTranscript?.epoch;
   const bodyOwner = useMemo(
@@ -1018,7 +1009,6 @@ export function ConversationStreamV2(): JSX.Element {
       ),
     [productTranscript, legacyUserMessages, queuedUserMessages, localNotices, workflowNotices],
   );
-  const userMessages = productConversation.userMessages;
   // 用来判断 "is this session loading history?" — persisted session 在 SDK summary
   // 有 msgCount > 0,而 in-memory buffer 还是空的 → history.IPC 在 flight,显示骨架更友好
   const currentSessionMsgCount = useAppStore((s) => {
@@ -2422,138 +2412,6 @@ export function ConversationStreamV2(): JSX.Element {
     },
     [actionSession, t],
   );
-  const forkFromTurn = useCallback(
-    async (turnIndex: number): Promise<void> => {
-      if (!currentSessionId || !window.kodaxSpace) return;
-      const state = useAppStore.getState();
-      const session = state.sessions.find((s) => s.sessionId === currentSessionId);
-      if (!session) return;
-      const product = productTranscriptSnapshot(currentSessionId);
-      const userMsgs = product
-        ? projectProductConversation(product.items).userMessages
-        : (state.userMessagesBySession[currentSessionId] ?? []);
-      const selectorIndexes = selectorTurnIndexesByMessageId(userMsgs);
-      const selectedMessage = userMsgs.find(
-        (message) => selectorIndexes.get(message.id) === turnIndex,
-      );
-      const localNoticeCutoffSentAt = localNoticeCutoffSentAtForSelectorTurn(userMsgs, turnIndex);
-      if (selectedMessage?.historyBoundary === undefined) {
-        pushToast(t('session.historyBoundaryUnavailable'), 'warning');
-        return;
-      }
-      const forkPointTurnIdx = Math.max(0, turnIndex);
-      const r = await window.kodaxSpace.invoke('session.fork', {
-        sessionId: currentSessionId,
-        forkPointTurnIdx,
-        ...(selectedMessage?.historyBoundary !== undefined
-          ? { historyBoundary: selectedMessage.historyBoundary }
-          : {}),
-        ...(localNoticeCutoffSentAt !== undefined ? { localNoticeCutoffSentAt } : {}),
-      });
-      if (!r.ok || 'changed' in r.data) {
-        pushToast(
-          t('menu.session.forkFailed', {
-            message: r.ok
-              ? t('session.turnChanged')
-              : (r.error?.message ?? t('common.unknownError')),
-          }),
-          'error',
-        );
-        return;
-      }
-
-      const childTitle =
-        session.title !== undefined
-          ? `${session.title.replace(/( \(fork\))+$/, '')} (fork)`
-          : t('menu.session.forkedTitle');
-      const childSession: SessionMeta = {
-        sessionId: r.data.newSessionId,
-        projectRoot: session.projectRoot,
-        provider: session.provider,
-        reasoningMode: session.reasoningMode,
-        permissionMode: session.permissionMode,
-        agentMode: 'ama',
-        surface: session.surface,
-        title: childTitle,
-        createdAt: r.data.createdAt,
-        lastActivityAt: r.data.createdAt,
-        parentSessionId: currentSessionId,
-        forkPointTurnIdx,
-      };
-      state.upsertSession(childSession);
-      state.forkSessionBuffers(currentSessionId, r.data.newSessionId, forkPointTurnIdx);
-      const latest = useAppStore.getState();
-      const latestSurface = useSurfaceStore.getState().currentSurface;
-      if (
-        shouldActivateSessionForCurrentScope(childSession, {
-          currentProjectPath: latest.currentProjectPath,
-          currentSurface: latestSurface,
-        })
-      ) {
-        latest.setCurrentSession(r.data.newSessionId);
-      }
-    },
-    [currentSessionId, t],
-  );
-
-  const rewindToTurn = useCallback(
-    async (turnIndex: number): Promise<void> => {
-      if (!currentSessionId || !window.kodaxSpace) return;
-      const state = useAppStore.getState();
-      const session = state.sessions.find((candidate) => candidate.sessionId === currentSessionId);
-      if (!session) return;
-      const product = productTranscriptSnapshot(currentSessionId);
-      const userMsgs = product
-        ? projectProductConversation(product.items).userMessages
-        : (state.userMessagesBySession[currentSessionId] ?? []);
-      if (turnIndex < 0 || !canRewindSelectorTurn(userMsgs, turnIndex)) return;
-      const selectorIndexes = selectorTurnIndexesByMessageId(userMsgs);
-      const selectedMessage = userMsgs.find(
-        (message) => selectorIndexes.get(message.id) === turnIndex,
-      );
-      if (selectedMessage?.historyBoundary === undefined) {
-        pushToast(t('session.historyBoundaryUnavailable'), 'warning');
-        return;
-      }
-
-      const confirmed = await requestConfirm({
-        title: t('menu.session.rewindToTurnTitle'),
-        message: t('menu.session.rewindToTurnMessage', { turn: String(turnIndex + 1) }),
-        confirmLabel: t('menu.session.rewindToTurnConfirm'),
-        danger: true,
-      });
-      if (!confirmed) return;
-
-      const r = await window.kodaxSpace.invoke('session.rewind', {
-        sessionId: currentSessionId,
-        rewindPastTurnIdx: turnIndex,
-        ...(selectedMessage?.historyBoundary !== undefined
-          ? { historyBoundary: selectedMessage.historyBoundary }
-          : {}),
-      });
-      if (!r.ok) {
-        pushToast(
-          t('menu.session.rewindFailed', {
-            message: r.error?.message ?? t('common.unknownError'),
-          }),
-          'error',
-        );
-        return;
-      }
-      if (!r.data.ok || r.data.diskRewound === false) {
-        pushToast(
-          t('menu.session.rewindRejected', {
-            message: r.data.reason ?? 'disk history was not rewound',
-          }),
-          'error',
-        );
-        return;
-      }
-      state.rewindSessionBuffers(currentSessionId, turnIndex);
-    },
-    [currentSessionId, t],
-  );
-
   if (
     !currentSessionId ||
     (currentSessionId === welcomeDraftSessionId && displayMessages.length === 0 && !isStreaming)
@@ -2589,7 +2447,7 @@ export function ConversationStreamV2(): JSX.Element {
         );
     }
     const sdkItem =
-      usesSavedTurns &&
+      actionSession &&
       item.kind === 'message' &&
       (item.message.kind === 'user' || item.message.kind === 'assistant_text')
         ? productItemsById.get(item.message.sourceItemId ?? item.message.id)
@@ -2610,12 +2468,9 @@ export function ConversationStreamV2(): JSX.Element {
         thinkingForceExpand={thinkingForceExpand}
         currentMatchId={currentMatchId}
         matchSet={matchSet}
-        userMessages={userMessages}
         onToggle={toggleGroup}
-        onForkTurn={forkFromTurn}
-        onProductTurn={usesSavedTurns ? productTurnAction : undefined}
+        onProductTurn={productTurnAction}
         productItemId={sdkItem?.outputState === 'draft' ? undefined : sdkItem?.id}
-        onRewindTurn={rewindToTurn}
       />
     );
   };
@@ -3186,12 +3041,9 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   thinkingForceExpand,
   currentMatchId,
   matchSet,
-  userMessages,
   onToggle,
-  onForkTurn,
   onProductTurn,
   productItemId,
-  onRewindTurn,
 }: {
   readonly item: ConversationRenderItem;
   readonly index: number;
@@ -3207,12 +3059,9 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   readonly thinkingForceExpand: boolean;
   readonly currentMatchId: string | undefined;
   readonly matchSet: ReadonlySet<string>;
-  readonly userMessages: readonly UserMessage[];
   readonly onToggle: (id: string) => void;
-  readonly onForkTurn: (turnIndex: number) => Promise<void>;
-  readonly onProductTurn?: (reference: SavedItemReference, action: 'fork' | 'rewind') => void;
+  readonly onProductTurn: (reference: SavedItemReference, action: 'fork' | 'rewind') => void;
   readonly productItemId?: string;
-  readonly onRewindTurn: (turnIndex: number) => Promise<void>;
 }): JSX.Element {
   const animate = useRevealOnce(item.id, animateEntry);
   const feedPosition = { role: 'article', 'aria-posinset': index + 1, 'aria-setsize': feedSize };
@@ -3250,14 +3099,13 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
 
   const message = item.message;
   const reference = productItemId ? { itemId: productItemId } : undefined;
-  const savedActions =
-    onProductTurn && reference
-      ? {
-          savedTurn: true,
-          onFork: () => onProductTurn(reference, 'fork'),
-          onRewind: () => onProductTurn(reference, 'rewind'),
-        }
-      : undefined;
+  const savedActions = reference
+    ? {
+        savedTurn: true,
+        onFork: () => onProductTurn(reference, 'fork'),
+        onRewind: () => onProductTurn(reference, 'rewind'),
+      }
+    : undefined;
   const ringClass = searchRingClassFor(message.id, currentMatchId, matchSet);
   const railNode = messageRailNode(message);
   let inner: JSX.Element;
@@ -3286,18 +3134,10 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
           thinking={message.thinking}
           thinkingEndedAt={message.thinkingEndedAt}
           sentAt={message.sentAt}
-          turnIndex={message.turnIndex}
           completed={message.completed}
           savedActions={savedActions}
           messageId={message.id}
           latest={latestReply}
-          canRewind={
-            !onProductTurn && message.turnIndex !== undefined
-              ? canRewindSelectorTurn(userMessages, message.turnIndex)
-              : false
-          }
-          onForkTurn={onProductTurn ? undefined : (turnIndex) => void onForkTurn(turnIndex)}
-          onRewindTurn={onProductTurn ? undefined : (turnIndex) => void onRewindTurn(turnIndex)}
         />
       );
       break;

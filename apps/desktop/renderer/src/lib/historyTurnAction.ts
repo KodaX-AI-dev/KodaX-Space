@@ -36,11 +36,6 @@ const rewindFailureMessage: Readonly<Partial<Record<RewindFailure, MessageKey>>>
   write_unknown: 'session.turnWriteUnknown',
 };
 
-/** Every Session is a Host Session and acts on Host-resolved turns. */
-export function usesProductHistoryActions(session: SessionMeta | undefined): boolean {
-  return session !== undefined;
-}
-
 export function commandHistoryTurnSelector(
   args: readonly string[],
   action: 'fork' | 'rewind',
