@@ -147,6 +147,20 @@ test(
 );
 
 test(
+  'workflow completion keeps earlier arguments and replaces only the final flag',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor, errors } = await openComposer(t);
+    await editor.fill('/Workflow runs --li');
+    await page.getByRole('option', { name: /--limit/ }).waitFor();
+    await page.keyboard.press('Tab');
+    await settle(page);
+    assert.equal(await editor.textContent(), '/workflow runs --limit ');
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
   'work mode, Script and repo intelligence offer only supported choices',
   { skip: !browserAvailable },
   async (t) => {

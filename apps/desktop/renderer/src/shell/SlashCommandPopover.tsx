@@ -96,21 +96,10 @@ const WORKFLOW_SUBCOMMANDS: ReadonlyArray<{
   },
 ];
 
-function applyWorkflowCompletion(query: string, replacement: string): string {
-  const q = query.trimStart();
-  const after = q.replace(/^\/workflow\b/i, '').replace(/^\s*/, '');
-  if (!after) return `/workflow ${replacement} `;
-  if (/\s$/.test(q)) return `${q}${replacement} `;
-  const spans = scanArgSpans(after);
-  const last = spans.at(-1);
-  if (!last) return `/workflow ${replacement} `;
-  return `/workflow ${after.slice(0, last.start)}${replacement} `;
-}
-
 function applySlashArgCompletion(query: string, replacement: string): string {
   const q = query.trimStart();
-  const commandMatch = q.match(/^\/([^\s]+)/);
-  const command = commandMatch?.[1] ?? '';
+  const name = q.match(/^\/([^\s]+)/)?.[1] ?? '';
+  const command = name.toLowerCase() === 'workflow' ? 'workflow' : name;
   if (!command) return `/${replacement} `;
   const after = q.slice(command.length + 1).replace(/^\s*/, '');
   if (!after) return `/${command} ${replacement} `;
@@ -138,7 +127,7 @@ function workflowSuggestion(
   return {
     kind: 'workflow',
     label,
-    insertText: applyWorkflowCompletion(query, label),
+    insertText: applySlashArgCompletion(query, label),
     description,
     ...(argsHint ? { argsHint } : {}),
   };
