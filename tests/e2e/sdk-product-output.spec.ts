@@ -2,6 +2,7 @@ import { expect, test } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { callSdkPeer } from './sdk-peer.js';
+import { useDirectTools } from './contract-tool-steps.js';
 import path from 'node:path';
 import {
   createLocalSdkProvider,
@@ -135,6 +136,7 @@ test('SDK Artifact tools keep their inline result after reload', async () => {
   const provider = await createLocalSdkProvider();
   const { space } = await launchRealSdkSpace(`sdk-product-artifact-${Date.now()}`, provider.url);
   try {
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'SDK_ARTIFACT');
     const sessionId = await currentSdkSession(space);
     await waitSdkIdle(space, sessionId);

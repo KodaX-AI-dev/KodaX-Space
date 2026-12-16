@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { callSdkPeer } from './sdk-peer.js';
+import { useDirectTools } from './contract-tool-steps.js';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { saveGeneratedWorkflow } from '@kodax-ai/kodax/coding';
 import path from 'node:path';
@@ -158,12 +159,17 @@ test('Host builtins and complete finalized plans reach the real approval UI', as
     );
     const sessionId = await currentSdkSession(space);
     await waitSdkIdle(space, sessionId);
-    const mode = await space.page.evaluate(
-      (id) =>
-        window.kodaxSpace!.invoke('session.setPermissionMode', { sessionId: id, mode: 'plan' }),
-      sessionId,
-    );
-    expect(mode.ok).toBe(true);
+    const readPermissionMode = async () =>
+      (await callSdkPeer(space, 'session.settings.get', { sessionId })).effective?.permissionMode;
+    const enterPlanMode = async () => {
+      const mode = await space.page.evaluate(
+        (id) =>
+          window.kodaxSpace!.invoke('session.setPermissionMode', { sessionId: id, mode: 'plan' }),
+        sessionId,
+      );
+      expect(mode).toMatchObject({ ok: true, data: { ok: true } });
+      await expect.poll(readPermissionMode).toBe('plan');
+    };
     const currentRequestId = () =>
       space.page.evaluate(async (id) => {
         const snapshot = await window.kodaxSpace!.invoke('session.liveSnapshot', { sessionId: id });
@@ -174,6 +180,7 @@ test('Host builtins and complete finalized plans reach the real approval UI', as
         if (!request) throw new Error('Host did not supply the pending plan request');
         return request.reqId;
       }, sessionId);
+    await enterPlanMode();
     await sendSdkPrompt(space, 'SDK_PLAN');
     const plan = space.page.getByTestId('permission-finalized-plan');
     await expect(plan).toBeVisible({ timeout: 20_000 });
@@ -186,6 +193,7 @@ test('Host builtins and complete finalized plans reach the real approval UI', as
     await expect(plan).toHaveCount(0);
     await waitSdkIdle(space, sessionId);
     await expect(space.page.getByTestId('conversation-stream')).toContainText('SDK_REPLY:SDK_PLAN');
+    await expect.poll(readPermissionMode).toBe('accept-edits');
     const lateAnswer = () =>
       space.page.evaluate(async (reqId) => {
         return window.kodaxSpace!.invoke('permission.answer', {
@@ -199,14 +207,7 @@ test('Host builtins and complete finalized plans reach the real approval UI', as
       data: { accepted: false },
     });
     for (const decision of ['deny', 'stop'] as const) {
-      await space.page.evaluate(
-        (id) =>
-          window.kodaxSpace!.invoke('session.setPermissionMode', {
-            sessionId: id,
-            mode: 'plan',
-          }),
-        sessionId,
-      );
+      await enterPlanMode();
       await sendSdkPrompt(space, 'SDK_PLAN');
       await expect(plan).toBeVisible({ timeout: 20_000 });
       expect(await plan.locator('pre').textContent()).toBe(FINALIZED_E2E_PLAN);
@@ -231,6 +232,7 @@ test('Host builtins and complete finalized plans reach the real approval UI', as
       await expect(plan).toHaveCount(0);
       await waitSdkIdle(space, sessionId);
       expect(await lateAnswer()).toMatchObject({ ok: true, data: { accepted: false } });
+      expect(await readPermissionMode()).toBe('plan');
     }
     expect(provider.errors).toEqual([]);
   } finally {
@@ -254,6 +256,7 @@ test('Host tool image previews survive history reload without executing the tool
         'base64',
       ),
     );
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'SDK_TOOL_IMAGE');
     await expect(space.page.getByTestId('conversation-stream')).toContainText('SDK_REPLY:');
     const sessionId = await currentSdkSession(space);

@@ -30,7 +30,7 @@ async function recordJson(name: string, value: unknown) {
 async function seed(root: string) {
   const project = path.join(root, 'project');
   await mkdir(project, { recursive: true });
-  const outputPath = path.join(root, 'saved-tool.txt');
+  const outputPath = path.join(project, 'saved-tool.txt');
   await writeFile(outputPath, ORIGINAL);
   const manager = createSessionManager({
     sessionsDir: path.join(root, 'sessions'),
@@ -90,7 +90,11 @@ async function seed(root: string) {
 
 test('alpha.11 restored structured reports and original tool content survive reload through Space IPC', async () => {
   const provider = await createLocalSdkProvider();
-  const { space } = await launchRealSdkSpace(`alpha11-history-${Date.now()}`, provider.url, seed);
+  const { space, projectRoot } = await launchRealSdkSpace(
+    `alpha11-history-${Date.now()}`,
+    provider.url,
+    seed,
+  );
   try {
     await expect
       .poll(
@@ -148,7 +152,7 @@ test('alpha.11 restored structured reports and original tool content survive rel
     await stream.getByTestId('tool-call-card').getByRole('button').first().click();
     await stream.getByRole('button', { name: 'Read full original result', exact: true }).click();
     await expect(stream.getByTestId('tool-original-body')).toHaveText(ORIGINAL);
-    const originalPath = path.join(space.testDataDir, 'saved-tool.txt');
+    const originalPath = path.join(projectRoot, 'saved-tool.txt');
     await rename(originalPath, originalPath + '.held');
     await stream.getByRole('button', { name: 'Read full original result', exact: true }).click();
     await expect(stream.getByRole('alert')).toContainText('Could not read the original result.');
@@ -225,17 +229,20 @@ test('work modes use Host CAS before the first Run and remain fixed afterwards',
     await expect(picker.getByRole('radio', { name: 'Coding', exact: true })).toBeChecked();
     // v2 keeps Script independent of the work mode, which must stay Coding.
     const toggle = space.page.getByTestId('tool-mode-toggle');
-    for (const mode of [
-      before.settings.toolMode === 'script' ? 'direct' : 'script',
-      before.settings.toolMode,
-    ]) {
+    // A draft with no explicit toolMode uses Script until its first toggle.
+    const initialToolMode = before.settings.toolMode ?? 'script';
+    await expect(toggle).toHaveAttribute('aria-pressed', String(initialToolMode === 'script'));
+    for (const mode of [initialToolMode === 'script' ? 'direct' : 'script', initialToolMode]) {
       await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-pressed', String(mode === 'script'));
+      await expect(toggle).toBeEnabled();
       await expect
         .poll(async () => (await readSettings()).settings)
         .toMatchObject({ workMode: 'coding', toolMode: mode });
     }
     const selected = await readSettings();
-    for (const key of ['provider', 'model', 'permissionMode', 'toolMode'] as const) {
+    expect(selected.settings.toolMode).toBe(initialToolMode);
+    for (const key of ['provider', 'model', 'permissionMode'] as const) {
       expect(selected.settings[key]).toEqual(before.settings[key]);
     }
     await sendSdkPrompt(space, 'HOLD_QUEUE');
