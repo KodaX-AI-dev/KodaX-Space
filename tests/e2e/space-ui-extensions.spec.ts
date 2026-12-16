@@ -378,6 +378,27 @@ test('F156: reject changed implementation, policy or idle state at admission wit
     await args.fill('!audit\n/review');
     const recheck = page.getByRole('button', { name: 'Recheck Skill' });
     const send = page.getByRole('button', { name: 'Send to Skill' });
+    // If the operation cannot be saved for recovery, the Host must never receive it.
+    const restoreStorage = await page.evaluateHandle(() => {
+      const write = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (this === localStorage && value.includes('!audit'))
+          throw new DOMException('Storage full', 'QuotaExceededError');
+        write.call(this, key, value);
+      };
+      return () => {
+        Storage.prototype.setItem = write;
+      };
+    });
+    try {
+      await send.click();
+      await expect(page.getByText(/Cannot access the saved Skill draft/).first()).toBeVisible();
+      await expect(args).toHaveValue('!audit\n/review');
+      await expect(send).toBeEnabled();
+      expect(await app.evaluate(() => globalThis.skillScenario.submitted)).toHaveLength(0);
+    } finally {
+      await restoreStorage.evaluate((restore) => restore());
+    }
     for (const [rejection, message] of [
       ['stale', 'Skill changed or expired.'],
       ['denied', 'Skill denied.'],
@@ -700,6 +721,13 @@ test('F156: restore edits only in their original session and recheck after resta
     await select(north!);
     await expect(args()).toHaveValue('/review\n!north');
     await expect(recheck()).toBeVisible();
+    await space.setScenario({ state: 'policy_blocked' });
+    await recheck().click();
+    await expect(page.getByText(/Skill is restricted or the session is busy/)).toBeVisible();
+    await expect(args()).toHaveValue('/review\n!north');
+    await expect(page.getByRole('button', { name: 'Send to Skill' })).toHaveCount(0);
+    expect(await space.app.evaluate(() => globalThis.skillScenario.submitted)).toHaveLength(0);
+    await space.setScenario({ state: 'ready' });
     await recheck().click();
     await expect(
       page.getByText(/Verified Skill.*org.example.finance.*expense-query/),
