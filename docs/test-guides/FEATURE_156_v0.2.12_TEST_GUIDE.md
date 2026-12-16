@@ -170,7 +170,7 @@ $lcov
 
 <a id="main-sdk"></a>
 
-### KodaX main 工作树复测（2026-12-16）
+### KodaX main 工作树复测（2026-12-16，归档 `f84e1cc4`）
 
 Space `4b09c9cd` 在根依赖及锁文件中指定 `../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz`，来源为 KodaX main `b27940968` 加当时未提交的改动。**仅检出该提交无法重建本次归档**。Windows x64 根目录及隔离副本中安装的 SDK 各有 1,174/1,174 个文件与归档一致，无额外文件。测试副本包含 Space 原有工作树改动。复测前执行下列命令，SHA-256 应为 `f84e1cc47a73ee8d72202828370710410b998eee40d3317220168a64644bd73b`。
 
@@ -178,9 +178,31 @@ Space `4b09c9cd` 在根依赖及锁文件中指定 `../KodaX/kodax-ai-kodax-0.8.
 Get-FileHash ../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz -Algorithm SHA256
 ```
 
+**同名归档更换** 后续复跑 `npm test` 时，相邻目录同名文件已变为 `e5ed33ba9d9a9437cf8f24ac9911ef9f20155404adb2783252965cbbc62b4471`，与原锁文件的完整性校验不符，依赖一致性测试失败。以下结果只适用于 `f84e1cc4`。更换归档须重新安装、核对握手并复测。
+
+#### Space 退役与重构核对
+
+以下按 Space `a57eeb26..5eaa2b8d` 核对 Coder、Partner 及共享 Host。以本次 main 归档为准，早期 `KodaX-next-dev` 扫描与下文首轮结果仅作历史对照。
+
+| 范围 | 已改及保留的兼容行为 |
+| --- | --- |
+| 会话与模式 | 移除待建会话及测试中的旧 Agent 覆盖，创建、派生和恢复不再沿用 SA。旧 IPC 值仍可读，归一为 AMA，保留源会话历史。工作模式只推荐 Agent、Coding，Script 独立开关。旧 `/work-mode script` 仍映射为 Coding 加 Script。 |
+| 命令与帮助 | 输入框和菜单共用参数解析与候选，移除失效的 Workflow、Goal、RepoIntel 选项，清理 Review、Tree 未使用的参数及轮次选择中的会话 ID。保留只读兼容提示。 |
+| [Host 调用](../../apps/desktop/electron/kodax/runtime-host-adapter.ts) | `run_waiting` 超时继续跟踪原 Run。排空时拒绝新执行，仍可等待、查收据和取消。Wiki 维护在快照采集后再核对原 Client、Host 和排空状态。Workflow 先查已知归属，再分页、去重，列表仍限 500 项。显式切换权限时重读 Host 设置，有变化才按 `ifRevision` 更新，避免快速切回 Plan 时沿用完全访问。 |
+| 展示与历史 | `script_exec`、`script_wait` 展示返回值、输出、失败和进行中调用，未知格式和 `script_read` 保留原文。区分熔断、收尾、时间及 Token 到限，保留任务信号，未知终态码仍保留阶段和影响。后续 Run 开始后，只给匹配的已有通知补上最近一次确认的终态，未回填全部历史。 |
+| SDK 与扩展 | 测试按同包契约核对本地 owner 握手和可用方法，未扩大既有 Host 的启动要求。区分调用前取消与运行中中断。精确 Skill 仅限未打包的 Space，要求会话空闲、Host 满足协议和方法条件。重查收据和发布限制见下。 |
+
+**集成注意** 测试包含未提交改动。开发手册中的 `/goal update`、清除预算和 `/goal resume --tokens N` 依赖工作区的 Host 适配、命令处理、帮助、补全与测试。仅检出上述 Space 提交不具备这组完整功能，且探针和兼容测试仍引用 SDK 已移除的 `migrateA2ALegacyTaskOwners`。移除这两处引用、数值进度、开发链接与打包文件检查也含工作区改动，需在集成后从干净副本复验。
+
+**未覆盖的产品能力** 本轮未新增通用 Run 暂停与恢复、人工接管、后台任务停止与计划管理、工具图文回传，亦未全面补齐会话、用量和策略字段展示。停止当前轮不保证后台工作结束。尚无跨平台正式包或全部协议夹具的验收结论。
+
+#### main 归档回归
+
+**Playwright 主套共 267 项，分批去重后 265 项通过，2 项未运行。** 首轮双分片 255 项直接通过、1 项权限切换重试通过、2 项旧 Host 失败、9 项跳过。修复后关闭重试，旧 Host 专项 5/5，权限及关联场景 18/18（含 Partner 未读角标对照）。另启用性能基线 5 项、合成会话回放 1 项及 Windows 打包门禁 1 项，均通过。两项真实模型视觉测试未获本轮授权，未重跑。各批次构建不同，未在最终构建重跑全部 267 项。上游 #265 独立计数。
+
 | 范围 | 实测结果与限制 |
 | --- | --- |
-| Node 与类型检查 | 在 `f71a27ae` 的副本上，`npm test` 共 4,561 项，4,541 项通过、20 项因环境跳过，零失败、取消或 TODO。类型检查通过。后续 `d97c0f10` 的打包专项单列，不累加。 |
+| Node 与构建 | `f71a27ae` 的 `npm test` 共 4,561 项，4,541 项通过、20 项因环境跳过，零失败、取消或 TODO。类型检查、lint 和 `build:smoke` 通过。`d97c0f10` 后发布检查复跑 180 项，173 项通过、7 项跳过，替换首轮同组后合计 4,544 项通过、20 项跳过。后续 Wiki、权限及终态等专项 268/268，未计入全量。 |
 | [共享 Host](../../tests/e2e/shared-host-history-recovery.spec.ts) | `45e710da` 复测 5/5。遇到仍存活的旧版 Host 时显示不兼容，保留空闲或忙碌的原进程。原进程退出后重试启动并恢复历史。 |
 | B 的真实 SDK 与生命周期 | SDK 8/8（rev 9 七项、旧 rev 8 一项），未打包生命周期 3/3。新增删除普通会话后重启 Space 和 daemon 的用例。原作用域按原标识查到相同 runId，正文恢复被拒，重启后零提交，全程一次本机模型请求。 |
 | [#265 普通队列](../KNOWN_ISSUES.md#issue-265--a-queued-input-with-a-lease-can-reach-the-model-under-a-stale-default-skill) | 独立 4/4。无租约、有效工具租约、有效凭证租约均因默认 Skill 不可用而保留排队。旧夹具提前断开租约所有者，出现 `execution_binding_unavailable`，现单列为第 4 项。四项均可撤回，排队正文未到模型。两份 rev 9 归档无独立握手标志，发布包须复跑。 |
