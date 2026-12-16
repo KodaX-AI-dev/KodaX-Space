@@ -1,5 +1,8 @@
 import type { SpaceExtensionCommandActionT } from '@kodax-space/space-ipc-schema';
 import type { KodaXHostClient, HostCallParams } from '@kodax-ai/kodax/client';
+import electron from 'electron';
+import { runtimeHostAdapter } from './runtime-host-adapter.js';
+import { SkillRejected } from './skill-admission.js';
 
 export type SkillTarget = Extract<
   SpaceExtensionCommandActionT,
@@ -30,8 +33,54 @@ export interface SkillHost {
   ): Promise<unknown>;
 }
 
-// The published revision 8 client cannot prove exact invocation or recover its receipt.
-// Never connect, register built-ins or fall back to skill.list for a dependency check.
+// Development builds only, pending publication and a receipt retention contract.
 export function getSkillHost(): SkillHost | undefined {
-  return undefined;
+  if (electron.app?.isPackaged !== false) return;
+  const client = runtimeHostAdapter.readyClient();
+  if (!client) return;
+  const { handshake } = client;
+  const methods = new Set(handshake.methods);
+  if (
+    handshake.protocol !== 'kodax/2' ||
+    !Number.isInteger(handshake.revision) ||
+    handshake.revision < 9 ||
+    !methods.has('skill.resolve') ||
+    !methods.has('input.submit') ||
+    !methods.has('input.get')
+  )
+    return;
+  let ready = false;
+  const stop = client.onConnectionChange((next) => {
+    ready = next.state === 'connected' && !next.draining;
+  });
+  stop();
+  if (!ready) return;
+
+  // onConnectionChange reports synchronously, including the initial state.
+  // Cancel before the SDK's automatic replay on the next link. Only input.get
+  // may settle a submission whose reply was lost.
+  async function onCurrentLink(call: (signal: AbortSignal) => Promise<unknown>) {
+    if (!client || runtimeHostAdapter.readyClient() !== client) throw new SkillRejected('stale');
+    const attempt = new AbortController();
+    const unsubscribe = client.onConnectionChange((state) => {
+      if (state.state !== 'connected' || state.draining || state.handshake !== handshake)
+        attempt.abort();
+    });
+    try {
+      if (attempt.signal.aborted) throw new SkillRejected('stale');
+      return await call(attempt.signal);
+    } finally {
+      unsubscribe();
+    }
+  }
+
+  return {
+    resolve(input) {
+      return onCurrentLink((signal) => client.call('skill.resolve', input, { signal }));
+    },
+    async submit(current, input) {
+      if (current !== client) throw new SkillRejected('stale');
+      return onCurrentLink((signal) => current.call('input.submit', input, { signal }));
+    },
+  };
 }

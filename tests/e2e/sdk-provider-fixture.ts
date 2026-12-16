@@ -91,6 +91,7 @@ export async function createLocalSdkProvider() {
   const requests: string[] = [];
   // Isolated fixture assertions only; never persist system prompts in evidence files.
   const requestInstructions: string[] = [];
+  let lastMessages = '';
   const requestModels: string[] = [];
   const questionResults: unknown[] = [];
   const nestedToolResults: string[] = [];
@@ -154,6 +155,7 @@ export async function createLocalSdkProvider() {
       return;
     }
     requests.push(prompt);
+    lastMessages = JSON.stringify(parsed.messages);
     requestInstructions.push(
       parsed.messages
         .filter((message) => message.role === 'system' || message.role === 'developer')
@@ -174,7 +176,7 @@ export async function createLocalSdkProvider() {
       };
     }
     requestModels.push(parsed.model ?? '<missing>');
-    if (JSON.stringify(parsed.messages).includes('HOST_COMMAND_BODY')) preparedCommandRequests++;
+    if (lastMessages.includes('HOST_COMMAND_BODY')) preparedCommandRequests++;
     if (request.headers.authorization !== 'Bearer space-e2e-fixture')
       throw new Error('Main credential was not authorized');
     if (prompt === 'FAIL_PRODUCT') {
@@ -532,6 +534,9 @@ export async function createLocalSdkProvider() {
     },
     requestModels,
     requestInstructions,
+    get lastMessages() {
+      return lastMessages;
+    },
     get forkContext() {
       return forkContext;
     },

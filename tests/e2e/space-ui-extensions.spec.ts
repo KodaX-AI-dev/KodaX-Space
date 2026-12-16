@@ -79,7 +79,7 @@ test('F156: review finance Skill changes, cancel, reject a changed archive and r
   }
 });
 
-test('F156: unsupported finance bindings explain why while local templates still work', async () => {
+test('F156: unavailable finance bindings explain why while local templates still work', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-f156-offline-'));
   const filePath = path.join(dir, 'finance.space-extension');
   const space = await launchSpace(`space-f156-offline-${Date.now()}`);
@@ -108,14 +108,18 @@ test('F156: unsupported finance bindings explain why while local templates still
     const sessions = await page.evaluate(() => window.kodaxSpace!.invoke('session.list', {}));
     if (!sessions.ok) throw new Error(sessions.error.message);
     expect(sessions.data.sessions).toHaveLength(0);
-    // The normal Electron bundle must stay unsupported even with a real managed session.
+    // The development Host can check for the missing dependency. Packaged builds
+    // must keep reporting unsupported even with a real managed session.
     await registerFixtureProvider(page, provider.url);
     const [north] = await seedSkillSessions(space);
     await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${north}"]`).click();
     const skill = bar.getByRole('button', { name: /用报销助手查询.*Skill/ });
-    await expect(skill).toHaveAttribute('title', /cannot verify the exact Skill/);
+    const unavailable = await space.app.evaluate(({ app }) => app.isPackaged)
+      ? /cannot verify the exact Skill/
+      : /Skill not found or hidden|cannot verify the exact Skill/;
+    await expect(skill).toHaveAttribute('title', unavailable);
     await skill.click();
-    await expect(page.getByText(/cannot verify the exact Skill/)).toBeVisible();
+    await expect(page.getByText(unavailable)).toBeVisible();
     await bar.getByTestId('extension-quick-actions-more').click();
     await page.getByRole('menuitem', { name: /填入报销清单模板/ }).click();
     await expect(composer).toContainText('请整理报销所需材料。');

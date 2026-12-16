@@ -7406,6 +7406,52 @@ test('only a matching submitted exact Skill receipt identifies an admitted Run',
   }
 });
 
+test('exact Skill admission distinguishes Host refusals from uncertain outcomes', async (t) => {
+  const fake = createFakeRuntime();
+  const sessionId = 's_1';
+  fake.sessions.add(sessionId);
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  t.after(() => adapter.close());
+  for (const [code, reason, refusal] of [
+    ['resync_required', 'skill_registration_changed', 'stale'],
+    ['not_found', 'skill_not_found', 'stale'],
+    ['conflict', 'session_busy', 'busy'],
+    ['conflict', 'request_id_reused', 'denied'],
+    ['forbidden', 'skill_policy_blocked', 'denied'],
+    ['invalid_state', 'skill_unsupported_in_scope', 'denied'],
+    ['invalid_params', 'exact_skill_unsupported', 'unsupported'],
+    ['unavailable', 'skill_registry_unavailable', 'unavailable'],
+    ['unknown_outcome', 'connection_closed', undefined],
+    ['unavailable', 'skill_policy_blocked', undefined],
+  ] as const) {
+    const failure = hostError(code, reason);
+    const run = adapter.startManagedRun({
+      sessionId,
+      inputId: `expense-${code}-${reason}`,
+      prompt: '!audit',
+      handoff: {
+        current: () => true,
+        skill: {
+          target: { kind: 'skill', origin: 'extension', provider: 'finance', key: 'expense' },
+          evidence: 'proof',
+        },
+        host: {
+          resolve: async () => assert.fail('must not refresh the confirmation'),
+          submit: async () => {
+            throw failure;
+          },
+        },
+      },
+    });
+    await assert.rejects(run, refusal ? { reason: refusal } : (error: unknown) => error === failure);
+    assert.equal(adapter.activeRunId(sessionId), undefined);
+  }
+});
+
 test('managed run tracking aborts the active Runtime run and close is idempotent', async () => {
   installPersistedSessionLookup();
   const fake = createFakeRuntime();

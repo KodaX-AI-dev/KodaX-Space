@@ -1,6 +1,6 @@
 import { projectExtensionHealth } from './runtime/runtime-extension-health.js';
 import type { SkillHandoff } from './skill-host.js';
-import { confirmedSkillRun, submitExactSkill } from './skill-admission.js';
+import { confirmedSkillRun, SkillRejected, submitExactSkill } from './skill-admission.js';
 import { repoIntelSessionFields } from './repo-intel-gate.js';
 import {
   captureProductInput,
@@ -1481,6 +1481,11 @@ export class RuntimeHostAdapter {
 
   hasReadyRuntime(): boolean {
     return this.state === 'ready' && this.client !== null;
+  }
+
+  /** Catalog reads must never start or reconnect the Host. */
+  readyClient() {
+    return this.hasReadyRuntime() ? this.client : null;
   }
 
   subscribeRuntimeReady(observer: (revision: number) => void): () => void {
@@ -3045,6 +3050,23 @@ export class RuntimeHostAdapter {
     }
   }
 
+  /** Exact admission uses the existing policy. Never refresh the Partner preset
+   * or Wiki policy on a provider write, or overwrite a concurrent settings edit. */
+  async prepareSkillSettings(sessionId: string, patch: HostSettingsPatch) {
+    const client = await this.requireClient();
+    const { settings, revision } = await client.call('session.settings.get', { sessionId });
+    if (settings.permissionMode !== undefined && settings.permissionMode !== patch.permissionMode)
+      throw new SkillRejected('denied');
+    const changed = changedSettings(settings, patch);
+    if (!changed) return;
+    await client.call('session.settings.update', {
+      requestId: randomUUID(),
+      sessionId,
+      patch: changed,
+      ifRevision: revision,
+    });
+  }
+
   async updateSessionSettings(
     sessionId: string,
     patch: HostSettingsPatch,
@@ -4476,9 +4498,21 @@ export class RuntimeHostAdapter {
           readonly input: { sessionId: string; inputId: string; text: string };
         },
   ): Promise<string> {
-    await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
     const { sessionId, inputId } = request.input;
+    if (request.kind !== 'skill') await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
     const leases = runLeases(await this.hostInputLeases(client, sessionId, inputId));
+    if (request.kind === 'skill') {
+      // A policy replacement here could erase restrictions set after confirmation.
+      if (this.client !== client || this.state !== 'ready')
+        throw new Error('Skill connection changed');
+      return submitExactSkill(request.handoff, client, {
+        sessionId,
+        requestId: inputId,
+        text: request.input.text,
+        delivery: 'immediate',
+        leases,
+      });
+    }
     const { partner, prepared, projectRoot } = await this.applySessionPolicyAndWikis(
       client,
       sessionId,
@@ -4496,17 +4530,7 @@ export class RuntimeHostAdapter {
       });
     }
     let runId: string | undefined;
-    if (request.kind === 'skill') {
-      if (this.client !== client || this.state !== 'ready')
-        throw new Error('Skill connection changed');
-      runId = await submitExactSkill(request.handoff, client, {
-        sessionId,
-        requestId: inputId,
-        text: request.input.text,
-        delivery: 'immediate',
-        leases,
-      });
-    } else if (request.kind === 'tool') {
+    if (request.kind === 'tool') {
       const { run } = await client.call('run.startTool', {
         requestId: inputId,
         sessionId,

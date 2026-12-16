@@ -176,7 +176,9 @@ export class RealKodaXSession implements ManagedSession {
     return this.currentAbort !== null;
   }
 
-  private async syncRuntimeSessionSettings(): Promise<KodaXShellExecutionContract | undefined> {
+  private async syncRuntimeSessionSettings(
+    handoff?: SkillHandoff,
+  ): Promise<KodaXShellExecutionContract | undefined> {
     const { terminalShell } = await settingsStore.load();
     const shellExecution = await resolveKodaXShellExecutionContract(terminalShell, {
       cwd: this.projectRoot,
@@ -184,7 +186,7 @@ export class RealKodaXSession implements ManagedSession {
     const shellExecutionFingerprint = JSON.stringify(shellExecution ?? null);
     const shellExecutionChanged = this.shellExecutionFingerprint !== shellExecutionFingerprint;
     const dispatchedPermissionMode = this.permissionMode;
-    await runtimeHostAdapter.updateSessionSettings(this.sessionId, {
+    const patch = {
       provider: this.provider,
       model: this.model ?? null,
       // v2 settings know only `effort`: the Space reasoning choice maps onto it.
@@ -196,7 +198,9 @@ export class RealKodaXSession implements ManagedSession {
       // differs from the Host's settings.
       shellExecution: shellExecution ? { ...shellExecution } : null,
       ...(this.surface === 'partner' ? { workMode: 'agent' as const } : {}),
-    });
+    };
+    if (handoff) await runtimeHostAdapter.prepareSkillSettings(this.sessionId, patch);
+    else await runtimeHostAdapter.updateSessionSettings(this.sessionId, patch);
     // Runtime permissions are live settings: a mode selected while the daemon
     // was initializing or while the versioned update was in flight must govern
     // the next concrete tool call. The adapter serializes updates per session;
@@ -204,6 +208,7 @@ export class RealKodaXSession implements ManagedSession {
     // the run-admission path cannot finish by restoring a stale mode.
     const currentPermissionMode = this.permissionMode;
     if (currentPermissionMode !== dispatchedPermissionMode) {
+      if (handoff) throw new SkillRejected('denied');
       await runtimeHostAdapter.updateSessionSettings(this.sessionId, {
         permissionMode: currentPermissionMode,
       });
@@ -598,7 +603,7 @@ export class RealKodaXSession implements ManagedSession {
       // send() has already established the exact Runtime Session identity before it reports
       // acceptance. Repeating that history-grade load here races normal Session writers and can
       // turn an accepted prompt into a later topology error.
-      await this.syncRuntimeSessionSettings();
+      await this.syncRuntimeSessionSettings(handoff);
       await runtimeHostAdapter.ensureObserved(sid);
       const options: SpaceRuntimeRunOptions = {
         ...(toolInvocation ? { toolInvocation } : {}),

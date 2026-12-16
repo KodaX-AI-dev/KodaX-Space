@@ -20,7 +20,7 @@ test('exact Skill admission fails definitively if the runtime cannot prepare lea
   t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
   t.mock.method(runtimeHostAdapter, 'activeRunId', () => undefined);
   t.mock.method(runtimeHostAdapter, 'findActiveRunId', async () => undefined);
-  t.mock.method(runtimeHostAdapter, 'updateSessionSettings', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'prepareSkillSettings', async () => undefined);
   t.mock.method(runtimeHostAdapter, 'startManagedRun', async () => {
     throw new Error('Lease unavailable');
   });
