@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_PROMPT_BYTES } from './session.js';
 import { spaceExpertDefinitionSchema } from './partner-expert.js';
 import { spaceConnectorDefinitionSchema } from './partner-connector.js';
 
@@ -732,6 +733,25 @@ export const spaceExtensionsDiscardSkillChannel = {
   direction: 'invoke',
   input: spaceExtensionsSkillStatusChannel.input.extend({ draftId: z.string().uuid() }),
   output: z.object({ discarded: z.boolean() }).strict(),
+} as const;
+
+export const spaceExtensionsSendSkillChannel = {
+  name: 'space.extensions.sendSkill',
+  direction: 'invoke',
+  input: spaceExtensionsDiscardSkillChannel.input.extend({
+    operationId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+    text: z.string().max(MAX_PROMPT_BYTES).regex(/\S/),
+  }),
+  output: z.discriminatedUnion('state', [
+    z.object({ state: z.literal('accepted'), runId: z.string().max(128).regex(/^\S+$/) }).strict(),
+    z
+      .object({
+        state: z.literal('rejected'),
+        reason: z.enum(['stale', 'busy', 'denied', 'unsupported', 'unavailable']),
+      })
+      .strict(),
+    z.object({ state: z.literal('unknown') }).strict(),
+  ]),
 } as const;
 
 export const spaceExtensionsRecoverSkillTextChannel = {

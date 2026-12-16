@@ -330,6 +330,19 @@ export class SpaceExtensionStore {
     });
   }
 
+  /** Validate the installed bytes and register the handoff in the same lifecycle transaction. */
+  withSkillInstallation<T>(
+    installationId: string,
+    check: (active?: { manifest: SpaceExtensionManifestT; digest: string }) => T,
+  ): Promise<T> {
+    return this.serialize(async () => {
+      const entry = (await this.evaluateAll()).find((item) => item.installationId === installationId);
+      if (entry?.statusCode !== 'active' || !entry.v2Entry || entry.manifest?.hostApiVersion !== 6)
+        return check();
+      return check({ manifest: entry.manifest, digest: entry.v2Entry.manifestSha256 });
+    });
+  }
+
   /** Pure read-only archive inspection; never mutates registries, disk, or connectors. */
   inspectArchive(archivePath: string): Promise<SpaceExtensionArchiveInspectionT> {
     return this.serialize(async () => {

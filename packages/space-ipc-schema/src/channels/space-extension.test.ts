@@ -5,8 +5,40 @@ import {
   spaceExtensionSchema,
   spaceExtensionsUiCatalogChannel,
   spaceExtensionsSkillStatusChannel,
+  spaceExtensionsSendSkillChannel,
   spaceExtensionsInspectChannel,
 } from './space-extension.js';
+
+test('Skill send accepts only the original scope, draft, exact text and operation', () => {
+  const { input, output } = spaceExtensionsSendSkillChannel;
+  const request = {
+    sessionId: 'one',
+    surface: 'code',
+    projectRoot: '/repo',
+    draftId: crypto.randomUUID(),
+    operationId: 'one-2',
+    text: '/review\n!expense-query  ',
+  };
+  assert.deepEqual(input.parse(request), request);
+  for (const patch of [
+    { target: {} },
+    { evidence: 'proof' },
+    { leases: {} },
+    { prompt: 'more' },
+    { policy: {} },
+    { artifacts: [] },
+    { queueMode: 'interrupt' },
+    { draftId: '' },
+    { operationId: undefined },
+    { operationId: 'a/b' },
+    { text: ' \n' },
+    { text: 'x'.repeat(1_048_577) },
+  ])
+    assert.equal(input.safeParse({ ...request, ...patch }).success, false);
+  assert.ok(output.safeParse({ state: 'accepted', runId: 'run' }).success);
+  assert.equal(output.safeParse({ state: 'accepted' }).success, false);
+  assert.equal(output.safeParse({ state: 'unknown', evidence: 'proof' }).success, false);
+});
 
 test('skill status accepts only session scope, never target overrides or Host secrets', () => {
   const { input, output } = spaceExtensionsSkillStatusChannel;

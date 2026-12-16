@@ -7,6 +7,10 @@ export interface SkillScenario {
   pending: number;
   release?: () => void;
   requests: Parameters<SkillHost['resolve']>[0][];
+  holdRun?: boolean;
+  holdSubmit?: boolean;
+  rejection?: 'stale' | 'denied' | 'busy';
+  submitted: Omit<Parameters<SkillHost['submit']>[1], 'leases'>[];
 }
 
 declare global {
@@ -19,9 +23,27 @@ const scenario = (globalThis.skillScenario = {
   ttl: 60_000,
   pending: 0,
   requests: [],
+  submitted: [],
 } as SkillScenario);
 
 const host: SkillHost = {
+  async submit(client, { leases, ...request }) {
+    scenario.submitted.push(request);
+    if (scenario.holdSubmit)
+      await new Promise<void>((resolve) => {
+        scenario.release = resolve;
+      });
+    if (scenario.rejection) return { state: 'rejected', reason: scenario.rejection };
+    // A fixture-only Run marker exercises the real leases, projection and Stop on rev 8.
+    // The original arguments and evidence never enter its free-text parser.
+    return client.call('input.submit', {
+      requestId: request.requestId,
+      sessionId: request.sessionId,
+      text: scenario.holdRun ? 'HOLD_CANCEL' : 'EXPENSE_RESULT',
+      delivery: 'immediate',
+      leases,
+    });
+  },
   async resolve(request) {
     scenario.requests.push(request);
     const { state, held } = scenario;

@@ -78,6 +78,8 @@ import type {
 import { runtimeSettingEffort } from './reasoning-effort.js';
 import { runtimeHostAdapter } from './runtime-host-adapter.js';
 import { notAdmitted } from './send-admission.js';
+import type { SkillHandoff } from './skill-host.js';
+import { SkillRejected } from './skill-admission.js';
 
 type RuntimeAdmissionOutcome = 'admitted' | 'not_admitted';
 
@@ -272,6 +274,21 @@ export class RealKodaXSession implements ManagedSession {
     artifacts?: readonly InputArtifact[],
     options?: SendOptions,
   ): Promise<SendResult> {
+    return this.reserveAdmission(prompt, artifacts, options);
+  }
+
+  async sendSkill(text: string, operationId: string, handoff: SkillHandoff): Promise<SendResult> {
+    if (this.sendAdmissionAborts.size || this.isRunning())
+      return { accepted: false, reason: 'skill_requires_idle', queueMode: 'interrupt' };
+    return this.reserveAdmission(text, undefined, { operationId }, handoff);
+  }
+
+  private async reserveAdmission(
+    prompt: string,
+    artifacts?: readonly InputArtifact[],
+    options?: SendOptions,
+    handoff?: SkillHandoff,
+  ): Promise<SendResult> {
     const admissionAbort = new AbortController();
     this.sendAdmissionAborts.add(admissionAbort);
     const predecessor = this.sendAdmissionTail;
@@ -287,6 +304,7 @@ export class RealKodaXSession implements ManagedSession {
         artifacts,
         options,
         admissionAbort.signal,
+        handoff,
       );
     } finally {
       this.sendAdmissionAborts.delete(admissionAbort);
@@ -299,19 +317,17 @@ export class RealKodaXSession implements ManagedSession {
     artifacts?: readonly InputArtifact[],
     options?: SendOptions,
     admissionSignal?: AbortSignal,
+    handoff?: SkillHandoff,
   ): Promise<SendResult> {
     const queueMode = options?.queueMode ?? 'interrupt';
     if (admissionSignal?.aborted || this.disposed) {
       return { accepted: false, reason: 'cancelled_before_admission', queueMode };
     }
-    const toolInvocation = await runtimeHostAdapter.resolveToolInvocation(
-      prompt,
-      this.projectRoot,
-      this.sessionId,
-    );
-    const explicitSkillReference = toolInvocation
+    const toolInvocation = handoff
       ? undefined
-      : await this.resolveExplicitSkillReference(prompt);
+      : await runtimeHostAdapter.resolveToolInvocation(prompt, this.projectRoot, this.sessionId);
+    const explicitSkillReference =
+      handoff || toolInvocation ? undefined : await this.resolveExplicitSkillReference(prompt);
     if (admissionSignal?.aborted || this.disposed) {
       return { accepted: false, reason: 'cancelled_before_admission', queueMode };
     }
@@ -339,6 +355,7 @@ export class RealKodaXSession implements ManagedSession {
         return { accepted: false, reason: 'cancelled_before_admission', queueMode };
       }
       if (this.currentAbort || activeRunId) {
+        if (handoff) return { accepted: false, reason: 'skill_requires_idle', queueMode };
         if (!activeRunId) {
           throw notAdmitted(
             new Error('The Coder daemon is still accepting the current run; retry shortly.'),
@@ -421,6 +438,7 @@ export class RealKodaXSession implements ManagedSession {
       options?.promptOverlay,
       options?.operationId,
       toolInvocation,
+      handoff,
     );
     if ((await admission.promise) === 'not_admitted') {
       if (admission.rejectionReason !== undefined) {
@@ -459,6 +477,7 @@ export class RealKodaXSession implements ManagedSession {
     promptOverlay: string | undefined,
     operationId: string | undefined,
     toolInvocation: RuntimeToolInvocation | undefined,
+    handoff?: SkillHandoff,
   ): RuntimeAdmissionState {
     const abort = new AbortController();
     const admission = createRuntimeAdmissionState(abort);
@@ -473,6 +492,7 @@ export class RealKodaXSession implements ManagedSession {
       promptOverlay,
       operationId,
       toolInvocation,
+      handoff,
     ).finally(() => {
       if (this.currentAbort === abort) this.currentAbort = null;
       if (this.runtimeAdmission === admission) this.runtimeAdmission = null;
@@ -569,6 +589,7 @@ export class RealKodaXSession implements ManagedSession {
     promptOverlay?: string,
     operationId?: string,
     toolInvocation?: RuntimeToolInvocation,
+    handoff?: SkillHandoff,
   ): Promise<void> {
     const sid = this.sessionId;
     let startCalled = false;
@@ -594,6 +615,7 @@ export class RealKodaXSession implements ManagedSession {
           artifacts,
         ),
         mode: 'managed_task' as const,
+        handoff,
         options,
         ...(operationId !== undefined ? { inputId: operationId } : {}),
       };
@@ -612,6 +634,7 @@ export class RealKodaXSession implements ManagedSession {
         } catch (error) {
           const retryDelay = PRE_ADMISSION_DATA_CHANGED_RETRY_DELAYS_MS[boundaryRetry];
           if (
+            handoff ||
             retryDelay === undefined ||
             signal.aborted ||
             this.disposed ||
@@ -639,7 +662,16 @@ export class RealKodaXSession implements ManagedSession {
       // The Host owns the admitted Run's terminal state; the Product view shows it.
       await handle.result;
     } catch (error) {
-      this.recordRunFailure(admission, error, signal, startCalled);
+      if (!handoff) this.recordRunFailure(admission, error, signal, startCalled);
+      else if (admission.phase !== 'admitted') {
+        // A transport failure after submission has no safe free-text retry or diagnostic.
+        admission.failure =
+          error instanceof SkillRejected
+            ? error
+            : startCalled
+              ? new Error('Skill admission unconfirmed')
+              : notAdmitted(new Error('Skill admission unavailable'));
+      } else console.warn('[real-session] lost the admitted Skill Run result');
     } finally {
       this.settleRuntimeAdmission(admission, 'not_admitted');
     }

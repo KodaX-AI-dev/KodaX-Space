@@ -7318,6 +7318,67 @@ test('session recovery uses the Run index and support diagnostics without a dura
   assert.equal(await adapter.findActiveRunId('s_recovery'), undefined);
 });
 
+test('only a matching submitted exact Skill receipt identifies an admitted Run', async (t) => {
+  const fake = createFakeRuntime();
+  const sessionId = 's_1';
+  fake.sessions.add(sessionId);
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  t.after(() => adapter.close());
+  const skill = {
+    target: { kind: 'skill', origin: 'extension', provider: 'finance', key: 'expense' } as const,
+    evidence: 'proof',
+  };
+  for (const [index, receipt] of [
+    { runId: '  ' },
+    { id: 'different' },
+    { state: 'queued' },
+    { runId: undefined },
+    { state: 'denied' },
+    { state: 'expired' },
+  ].entries()) {
+    const inputId = `expense-${index}`;
+    const calls: unknown[] = [];
+    const run = adapter.startManagedRun({
+      sessionId,
+      inputId,
+      prompt: '/review\n!expense',
+      handoff: {
+        skill,
+        current: () => receipt.state !== 'expired',
+        host: {
+          resolve: async () => assert.fail('must not refresh the confirmation'),
+          submit: async (_client, { leases, ...request }) => {
+            assert.ok(leases.credential && leases.hostTools);
+            calls.push(request);
+            if (receipt.state === 'denied') return { state: 'rejected', reason: 'denied' };
+            return { input: { state: 'submitted', id: inputId, runId: 'run_1', ...receipt } };
+          },
+        },
+      },
+    });
+    await assert.rejects(run, /unconfirmed|not admitted/);
+    assert.deepEqual(
+      calls,
+      receipt.state === 'expired'
+        ? []
+        : [
+            {
+              requestId: inputId,
+              sessionId,
+              text: '/review\n!expense',
+              skill,
+              delivery: 'immediate',
+            },
+          ],
+    );
+    assert.equal(adapter.activeRunId(sessionId), undefined);
+  }
+});
+
 test('managed run tracking aborts the active Runtime run and close is idempotent', async () => {
   installPersistedSessionLookup();
   const fake = createFakeRuntime();

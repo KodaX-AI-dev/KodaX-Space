@@ -14,6 +14,7 @@ import {
   createLocalSdkProvider,
   registerFixtureProvider,
   sendSdkPrompt,
+  waitSdkIdle,
 } from './sdk-provider-fixture.js';
 import { buildDeclarativeExtension } from '../../scripts/build-declarative-extension.mjs';
 
@@ -241,7 +242,9 @@ test('F156: prepare and edit a verified Skill without executing from any entry',
     ).toBeVisible();
     const edited = '/review\n!echo expense-query';
     await args.fill(edited);
-    await args.press('Enter');
+    await args.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    await args.dispatchEvent('keydown', { key: 'Enter' });
+    await page.getByRole('button', { name: 'Send to Skill' }).dispatchEvent('click');
     await args.press('Control+Enter');
     await expect(args).toHaveValue(edited);
     await page.getByRole('button', { name: 'Cancel Skill' }).click();
@@ -272,6 +275,200 @@ test('F156: prepare and edit a verified Skill without executing from any entry',
     await page.getByRole('button', { name: 'Keep text only' }).click();
     await expect(composer).toHaveText('查询本月报销进度');
     expect(provider.requests).toHaveLength(0);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
+test('F156: confirm an exact Skill once on each surface, track the result and stop the original Run', async () => {
+  test.setTimeout(100_000);
+  const space = await launchSkillSpace(`skill-send-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { page, app } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [north, , partner] = await seedSkillSessions(space);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    const args = page.getByRole('textbox', { name: 'Skill parameters' });
+    const send = page.getByRole('button', { name: 'Send to Skill' });
+    const text = '/review\n!expense-query  ';
+    const submitted = () => app.evaluate(() => globalThis.skillScenario.submitted);
+    for (const id of [north!, partner!]) {
+      if (id === partner) {
+        await page.getByRole('button', { name: 'Partner', exact: true }).click();
+        await space.setScenario({ holdRun: true });
+      }
+      await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${id}"]`).click();
+      const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
+      await expect(button).toHaveAttribute('title', /Verified Skill/);
+      await button.click();
+      await args.fill('   ');
+      await expect(send).toBeDisabled();
+      await args.fill(text);
+      if (id === north) await send.dblclick();
+      else await args.press('Enter');
+      await expect(args).toBeHidden();
+      const calls = await submitted();
+      expect(calls).toHaveLength(id === north ? 1 : 2);
+      expect(calls.at(-1)).toEqual({
+        sessionId: id,
+        requestId: expect.any(String),
+        text,
+        delivery: 'immediate',
+        skill: {
+          target: {
+            origin: 'extension',
+            kind: 'skill',
+            provider: 'org.example.finance',
+            key: 'expense-query',
+          },
+          evidence: 'secret',
+        },
+      });
+      if (id === north) {
+        await expect(page.getByTestId('conversation-stream')).toContainText(
+          'SDK_REPLY:EXPENSE_RESULT',
+        );
+      } else {
+        await expect.poll(() => provider.requests).toContain('HOLD_CANCEL');
+        await page.evaluate(async () => {
+          const result = await window.kodaxSpace.invoke('space.extensions.setEnabled', {
+            extensionId: 'org.example.finance-actions',
+            enabled: false,
+          });
+          if (!result.ok) throw new Error(result.error.message);
+        });
+        await page.getByRole('button', { name: 'Stop generation', exact: true }).click();
+      }
+      await waitSdkIdle(space, id);
+    }
+    expect(provider.requests).toEqual(['EXPENSE_RESULT', 'HOLD_CANCEL']);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
+test('F156: reject changed implementation, policy or idle state at admission without fallback', async () => {
+  test.setTimeout(90_000);
+  const space = await launchSkillSpace(`skill-refusal-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { page, app } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [north] = await seedSkillSessions(space);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${north}"]`).click();
+    const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
+    await expect(button).toHaveAttribute('title', /Verified Skill/);
+    await button.click();
+    const args = page.getByRole('textbox', { name: 'Skill parameters' });
+    await args.fill('!audit\n/review');
+    const recheck = page.getByRole('button', { name: 'Recheck Skill' });
+    const send = page.getByRole('button', { name: 'Send to Skill' });
+    for (const [rejection, message] of [
+      ['stale', 'Skill changed or expired.'],
+      ['denied', 'Skill denied.'],
+      ['busy', 'Session busy.'],
+    ] as const) {
+      if (rejection !== 'stale') await recheck.click();
+      await expect(send).toBeEnabled();
+      await space.setScenario({ rejection });
+      await send.click();
+      await expect(page.getByText(message, { exact: false }).first()).toBeVisible();
+      await expect(recheck).toBeVisible();
+      await expect(args).toHaveValue('!audit\n/review');
+    }
+    expect(await app.evaluate(() => globalThis.skillScenario.submitted)).toHaveLength(3);
+    expect(provider.requests).toEqual([]);
+  } finally {
+    await provider.close();
+    await space.close();
+  }
+});
+
+test('F156: release the installation lock during admission and replay only the original receipt', async () => {
+  test.setTimeout(90_000);
+  const space = await launchSkillSpace(`skill-handoff-${Date.now()}`);
+  const provider = await createLocalSdkProvider();
+  try {
+    const { page, app } = space;
+    await registerFixtureProvider(page, provider.url);
+    const [north] = await seedSkillSessions(space);
+    const filePath = path.join(space.testDataDir, 'finance.space-extension');
+    await writeFinanceArchive(filePath, '1.0.0', 'org.example.finance');
+    await enableFinance(page, filePath);
+    await page.locator(`[data-testid="sidebar-session-row"][data-session-id="${north}"]`).click();
+    await expect(page.getByRole('button', { name: /用报销助手查询.*Skill/ })).toHaveAttribute(
+      'title',
+      /Verified Skill/,
+    );
+    const scope = {
+      projectRoot: path.join(space.testDataDir, 'North'),
+      sessionId: north!,
+      surface: 'code' as const,
+    };
+    const request = await page.evaluate(async (scope) => {
+      const api = window.kodaxSpace;
+      const catalog = await api.invoke('space.extensions.uiCatalog', {});
+      if (!catalog.ok) throw new Error(catalog.error.message);
+      const installationId = catalog.data.entries.find(
+        (row) => row.extensionId === 'org.example.finance-actions',
+      )!.installationId;
+      const draft = await api.invoke('space.extensions.prepareSkill', {
+        ...scope,
+        installationId,
+        commandId: 'expense',
+      });
+      if (!draft.ok || draft.data.state !== 'ready') throw new Error('Skill not ready');
+      return {
+        ...scope,
+        draftId: draft.data.draftId,
+        text: '!audit',
+        operationId: crypto.randomUUID(),
+      };
+    }, scope);
+    const send = (input = request) =>
+      page.evaluate(
+        (params) => window.kodaxSpace.invoke('space.extensions.sendSkill', params),
+        input,
+      );
+    await space.setScenario({ holdSubmit: true });
+    const first = send();
+    await expect.poll(() => app.evaluate(() => globalThis.skillScenario.submitted)).toHaveLength(1);
+    const duplicate = send();
+    await page.evaluate(async () => {
+      const result = await window.kodaxSpace.invoke('space.extensions.uninstall', {
+        extensionId: 'org.example.finance-actions',
+      });
+      if (!result.ok) throw new Error(result.error.message);
+    });
+    await app.evaluate(() => globalThis.skillScenario.release?.());
+    const receipt = await first;
+    expect(receipt).toMatchObject({
+      ok: true,
+      data: { state: 'accepted', runId: expect.any(String) },
+    });
+    expect(await duplicate).toEqual(receipt);
+    expect(await send()).toEqual(receipt);
+    expect((await send({ ...request, text: 'different' })).ok).toBe(false);
+    expect(await send({ ...request, operationId: crypto.randomUUID() })).toMatchObject({
+      data: { state: 'rejected' },
+    });
+    const chat = await page.evaluate(
+      ({ sessionId, operationId }) =>
+        window.kodaxSpace.invoke('session.send', { sessionId, operationId, prompt: 'replay' }),
+      request,
+    );
+    expect(chat.ok).toBe(false);
+    await expect(page.getByTestId('conversation-stream')).toContainText('SDK_REPLY:EXPENSE_RESULT');
+    expect(await app.evaluate(() => globalThis.skillScenario.submitted)).toHaveLength(1);
+    expect(provider.requests).toEqual(['EXPENSE_RESULT']);
   } finally {
     await provider.close();
     await space.close();

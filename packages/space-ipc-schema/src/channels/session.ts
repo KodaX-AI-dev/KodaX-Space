@@ -91,7 +91,7 @@ const providerIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/, 
 // MAX_TOOL_RESULT: 512 KB——tool_result.content 比 text_delta 大一档：
 //   `cat` 一个文件、`grep` 一片代码、http response body 都走这里。再大该工具
 //   应该 truncate（KodaX 内核已经做这个）；schema 层兜底拒绝异常巨大值。
-const MAX_PROMPT_BYTES = 1_048_576;
+export const MAX_PROMPT_BYTES = 1_048_576;
 const MAX_PARTNER_PROMPT_OVERLAY_BYTES = 131_072;
 const MAX_TEXT_CHUNK = 262_144;
 const MAX_TOOL_RESULT = 524_288;

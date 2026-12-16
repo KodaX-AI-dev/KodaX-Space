@@ -1,4 +1,6 @@
 import { projectExtensionHealth } from './runtime/runtime-extension-health.js';
+import type { SkillHandoff } from './skill-host.js';
+import { submitExactSkill } from './skill-admission.js';
 import { repoIntelSessionFields } from './repo-intel-gate.js';
 import {
   captureProductInput,
@@ -270,6 +272,7 @@ export interface SpaceRuntimeRunOptions {
 }
 
 export interface SpaceRuntimeStartRunInput {
+  readonly handoff?: SkillHandoff;
   readonly sessionId: string;
   readonly inputId?: string;
   readonly prompt?: string;
@@ -4418,7 +4421,13 @@ export class RuntimeHostAdapter {
       return [{ ...artifact, kind: type }];
     });
     const tool = input.options?.toolInvocation;
-    const request = tool
+    const request = input.handoff
+      ? {
+          kind: 'skill' as const,
+          handoff: input.handoff,
+          input: { sessionId: input.sessionId, inputId, text },
+        }
+      : tool
       ? {
           kind: 'tool' as const,
           input: {
@@ -4460,7 +4469,12 @@ export class RuntimeHostAdapter {
             rawInput: string;
           };
         }
-      | { readonly kind: 'input'; readonly input: ClientSubmitInput },
+      | { readonly kind: 'input'; readonly input: ClientSubmitInput }
+      | {
+          readonly kind: 'skill';
+          readonly handoff: SkillHandoff;
+          readonly input: { sessionId: string; inputId: string; text: string };
+        },
   ): Promise<string> {
     await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
     const { sessionId, inputId } = request.input;
@@ -4482,7 +4496,17 @@ export class RuntimeHostAdapter {
       });
     }
     let runId: string | undefined;
-    if (request.kind === 'tool') {
+    if (request.kind === 'skill') {
+      if (this.client !== client || this.state !== 'ready')
+        throw new Error('Skill connection changed');
+      runId = await submitExactSkill(request.handoff, client, {
+        sessionId,
+        requestId: inputId,
+        text: request.input.text,
+        delivery: 'immediate',
+        leases,
+      });
+    } else if (request.kind === 'tool') {
       const { run } = await client.call('run.startTool', {
         requestId: inputId,
         sessionId,

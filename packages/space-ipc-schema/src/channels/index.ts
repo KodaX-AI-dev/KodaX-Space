@@ -30,6 +30,7 @@ import {
   spaceExtensionsSkillStatusChannel,
   spaceExtensionsPrepareSkillChannel,
   spaceExtensionsDiscardSkillChannel,
+  spaceExtensionsSendSkillChannel,
   spaceExtensionsRecoverSkillTextChannel,
   spaceExtensionsChangedChannel,
 } from './space-extension.js';
@@ -346,6 +347,7 @@ const extensionInvokeChannels = {
   [spaceExtensionsSkillStatusChannel.name]: spaceExtensionsSkillStatusChannel,
   [spaceExtensionsPrepareSkillChannel.name]: spaceExtensionsPrepareSkillChannel,
   [spaceExtensionsDiscardSkillChannel.name]: spaceExtensionsDiscardSkillChannel,
+  [spaceExtensionsSendSkillChannel.name]: spaceExtensionsSendSkillChannel,
   [spaceExtensionsRecoverSkillTextChannel.name]: spaceExtensionsRecoverSkillTextChannel,
   [spaceExtensionsCatalogChannel.name]: spaceExtensionsCatalogChannel,
   [spaceExtensionsResolveExpertChannel.name]: spaceExtensionsResolveExpertChannel,

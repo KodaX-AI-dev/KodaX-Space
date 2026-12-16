@@ -1,4 +1,7 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { runIdempotentSessionSend, SendNotAdmittedError } from '../kodax/send-admission.js';
+import { SkillRejected } from '../kodax/skill-admission.js';
+import { ensureProviderKeyInjected } from '../providers/credentials.js';
 import type { WebContents } from 'electron';
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
 import type { SkillHost } from '../kodax/skill-host.js';
@@ -13,6 +16,8 @@ type Prepare = ChannelInput<'space.extensions.prepareSkill'>;
 type Prepared = ChannelOutput<'space.extensions.prepareSkill'>;
 type Draft = {
   input: Prepare;
+  digest: string;
+  permission?: string;
   resolution: Extract<Awaited<ReturnType<typeof resolveSkill>>, { state: 'ready' }>;
   release: () => void;
 };
@@ -61,6 +66,8 @@ export function observeSkillScope(
 function remember(
   owned: Map<string, Draft>,
   input: Prepare,
+  digest: string,
+  permission: string | undefined,
   resolution: Draft['resolution'],
   activation: AbortSignal,
 ) {
@@ -72,7 +79,7 @@ function remember(
   };
   const timer = setTimeout(release, resolution.expiresAt - Date.now());
   activation.addEventListener('abort', release);
-  owned.set(draftId, { input, resolution, release });
+  owned.set(draftId, { input, digest, permission, resolution, release });
   return draftId;
 }
 
@@ -85,12 +92,16 @@ export async function prepareSkill(
   const current = observeSkillScope(sender, input);
   const { session, managed, permission } = await requireSkillSession(input);
   if (session.isRunning()) return { state: 'blocked' };
-  const entries = await store.listUiCatalog();
-  const entry = entries.find((row) => row.installationId === input.installationId);
+  const entry = await store.withSkillInstallation(
+    input.installationId,
+    (active) => active && { ...active, activation: store.activationSignal(input.installationId) },
+  );
   if (!entry) return { state: 'unavailable' };
-  const command = visibleSkillCommands(entry, input.surface).find((c) => c.id === input.commandId);
+  const command = visibleSkillCommands(entry.manifest, input.surface).find(
+    (c) => c.id === input.commandId,
+  );
   if (!command) return { state: 'unavailable' };
-  const activation = store.activationSignal(entry.installationId);
+  const { activation } = entry;
   const result = await resolveSkill(host, session.sessionId, command.action.target);
   if (result.state !== 'ready') return result;
   const unsavedSession = !!managed && (await loadPersistedSessionFresh(input.sessionId)) === null;
@@ -107,14 +118,107 @@ export async function prepareSkill(
   if (session.isRunning()) return { state: 'blocked' };
   return {
     state: 'ready',
-    draftId: remember(current.drafts, input, result, activation),
+    draftId: remember(current.drafts, input, entry.digest, permission, result, activation),
     unsavedSession,
     target: result.target,
     expiresAt: result.expiresAt,
-    extensionId: entry.extensionId,
-    extensionName: entry.extensionName,
+    extensionId: entry.manifest.id,
+    extensionName: entry.manifest.name,
     text: command.action.text,
   };
+}
+
+type Send = ChannelInput<'space.extensions.sendSkill'>;
+type Receipt = ChannelOutput<'space.extensions.sendSkill'>;
+
+export async function sendSkill(
+  store: SpaceExtensionStore,
+  host: SkillHost | undefined,
+  sender: WebContents,
+  input: Send,
+): Promise<Receipt> {
+  const { managed, session, permission } = await requireSkillSession(input);
+  const fingerprint =
+    'skill:' +
+    createHash('sha256')
+      .update(JSON.stringify([sender.id, input]))
+      .digest('hex');
+  const register = (draft?: Draft, denied = false) =>
+    runIdempotentSessionSend<Receipt>(input.operationId, fingerprint, async () => {
+      if (!draft) return { state: 'rejected', reason: 'stale' };
+      draft.release();
+      if (denied) return { state: 'rejected', reason: 'denied' };
+      if (session.isRunning()) return { state: 'rejected', reason: 'busy' };
+      if (!host) return { state: 'rejected', reason: 'unsupported' };
+      return admitSkill(host, input, draft.resolution, managed, permission);
+    });
+  const current = owner;
+  const draft = current?.drafts.get(input.draftId);
+  if (!current || !draft) return register();
+  const { result } = await store.withSkillInstallation(draft.input.installationId, (active) => {
+    const valid =
+      active?.digest === draft.digest &&
+      current === owner &&
+      current.sender === sender &&
+      !sender.isDestroyed() &&
+      current.drafts.get(input.draftId) === draft &&
+      draft.resolution.expiresAt > Date.now() &&
+      current.session === managed &&
+      kodaxHost.get(input.sessionId) === managed &&
+      draft.input.sessionId === input.sessionId &&
+      draft.input.surface === input.surface &&
+      draft.input.projectRoot === input.projectRoot &&
+      visibleSkillCommands(active.manifest, input.surface).some(
+        (c) => c.id === draft.input.commandId,
+      );
+    // Never return the admission promise itself to the installation queue.
+    const denied = draft.permission !== permission || session.permissionMode !== permission;
+    return { result: register(valid ? draft : undefined, denied) };
+  });
+  return result;
+}
+
+async function admitSkill(
+  host: SkillHost,
+  input: Send,
+  resolution: Draft['resolution'],
+  expected: ReturnType<typeof kodaxHost.get>,
+  permission: string | undefined,
+): Promise<Receipt> {
+  let started = false;
+  try {
+    if (!expected) await kodaxHost.tryResume(input.sessionId);
+    const { managed } = await requireSkillSession(input);
+    if (expected && expected !== managed) return { state: 'rejected', reason: 'stale' };
+    if (!managed?.sendSkill) return { state: 'rejected', reason: 'unsupported' };
+    const allowed = permission ?? managed.permissionMode;
+    const current = () =>
+      kodaxHost.get(input.sessionId) === managed &&
+      managed.permissionMode === allowed &&
+      resolution.expiresAt > Date.now();
+    await ensureProviderKeyInjected(managed.provider);
+    if (!current()) return { state: 'rejected', reason: 'stale' };
+    const { target, evidence } = resolution;
+    const origin = target.provider === 'kodax.builtin' ? 'builtin' : 'extension';
+    started = true;
+    const result = await managed.sendSkill(input.text, input.operationId, {
+      host,
+      current,
+      skill: { target: { ...target, origin }, evidence },
+    });
+    if (!result.accepted)
+      return {
+        state: 'rejected',
+        reason: result.reason === 'skill_requires_idle' ? 'busy' : 'unavailable',
+      };
+    if (!result.runId || result.queued) return { state: 'unknown' };
+    return { state: 'accepted', runId: result.runId };
+  } catch (error) {
+    // Never propagate adapter diagnostics to the renderer.
+    if (error instanceof SkillRejected) return { state: 'rejected', reason: error.reason };
+    if (started && !(error instanceof SendNotAdmittedError)) return { state: 'unknown' };
+    return { state: 'rejected', reason: 'unavailable' };
+  }
 }
 
 // An empty session disappears at exit. An explicit deletion also removes its Space metadata.

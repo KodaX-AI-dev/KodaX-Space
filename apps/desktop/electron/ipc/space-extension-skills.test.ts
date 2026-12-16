@@ -10,6 +10,7 @@ import {
   spaceExtensionsSkillStatusChannel,
   spaceExtensionsPrepareSkillChannel,
   spaceExtensionsDiscardSkillChannel,
+  spaceExtensionsSendSkillChannel,
 } from '@kodax-space/space-ipc-schema';
 import { kodaxHost } from '../kodax/host.js';
 import { setSessionStoreImpl } from '../kodax/session-store.js';
@@ -100,6 +101,7 @@ test('only the scoped session can inspect active, applicable commands and see ve
     {
       store,
       skillHost: {
+        submit: async () => assert.fail('no admission'),
         resolve: async (request) => {
           requests.push(request);
           if (result === delayed) signalStart();
@@ -193,6 +195,61 @@ test('only the scoped session can inspect active, applicable commands and see ve
       assert.deepEqual(await discard({ ...scope, draftId: draft.draftId }, event), {
         discarded: false,
       });
+    },
+  );
+  await t.test(
+    'only the preparing frame and scope may send, and a disable wins before handoff',
+    async () => {
+      const prepare = handlers.get(spaceExtensionsPrepareSkillChannel.name)!;
+      const send = handlers.get(spaceExtensionsSendSkillChannel.name);
+      assert.ok(send);
+      const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
+      const input = {
+        ...scope,
+        installationId: installed.extension.installationId,
+        commandId: 'one',
+      };
+      const draft = spaceExtensionsPrepareSkillChannel.output.parse(await prepare(input, event));
+      assert.equal(draft.state, 'ready');
+      const request = {
+        ...scope,
+        draftId: draft.draftId,
+        text: '!audit',
+        operationId: crypto.randomUUID(),
+      };
+      await assert.rejects(send(request, { ...event, senderFrame: null }), /main frame/);
+      await assert.rejects(send({ ...request, surface: 'partner' }, event), /scope/);
+      const disable = store.setEnabled(id, false);
+      const rejected = { state: 'rejected', reason: 'stale' };
+      assert.deepEqual(await send(request, event), rejected);
+      await disable;
+      await store.setEnabled(id, true);
+      assert.deepEqual(await send(request, event), rejected);
+      assert.deepEqual(
+        await send({ ...request, operationId: crypto.randomUUID() }, event),
+        rejected,
+      );
+      await assert.rejects(send({ ...request, text: 'changed' }, event), /different request/);
+      const restricted = spaceExtensionsPrepareSkillChannel.output.parse(
+        await prepare(input, event),
+      );
+      assert.equal(restricted.state, 'ready');
+      assert.ok(kodaxHost.setPermissionMode(sessionId, 'plan'));
+      assert.deepEqual(
+        await send(
+          { ...request, operationId: crypto.randomUUID(), draftId: restricted.draftId },
+          event,
+        ),
+        { state: 'rejected', reason: 'denied' },
+      );
+      assert.ok(kodaxHost.setPermissionMode(sessionId, 'accept-edits'));
+      assert.deepEqual(
+        await send(
+          { ...request, operationId: crypto.randomUUID(), draftId: restricted.draftId },
+          event,
+        ),
+        rejected,
+      );
     },
   );
   await t.test('switching sessions or primary windows revokes the original draft', async () => {

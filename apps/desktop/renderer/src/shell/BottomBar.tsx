@@ -2839,6 +2839,7 @@ export function BottomBar(): JSX.Element {
       {skill.draft && (
         <SkillDraftEditor
           draft={skill.draft}
+          send={skill.send}
           update={skill.update}
           recheck={skill.recheck}
           onClose={(keep) => {

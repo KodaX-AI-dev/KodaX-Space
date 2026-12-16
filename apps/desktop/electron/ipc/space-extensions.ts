@@ -1,4 +1,5 @@
 import type { IpcMainInvokeEvent } from 'electron';
+import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
 import { getSpaceExtensionStore, getSpaceExpertCatalog } from '../space-extensions/runtime.js';
 import type { SpaceExtensionStore } from '../space-extensions/store.js';
 import { isSpaceExtensionFrameUrl } from '../window/space-extension-frame.js';
@@ -9,6 +10,7 @@ import { getSkillHost, type SkillHost } from '../kodax/skill-host.js';
 import { readSkillStatus } from '../space-extensions/skill-status.js';
 import {
   prepareSkill,
+  sendSkill,
   discardSkill,
   observeSkillScope,
   recoverSkillText,
@@ -16,7 +18,7 @@ import {
 
 export { getSpaceExtensionStore } from '../space-extensions/runtime.js';
 
-export interface SpaceExtensionIpcDeps {
+export interface SpaceExtensionIpcDeps extends CoderAdmissionOptions {
   readonly store?: SpaceExtensionStore;
   readonly skillHost?: SkillHost;
   readonly deactivateConnector?: <T>(
@@ -94,6 +96,13 @@ export function registerSpaceExtensionChannels(
   register('space.extensions.prepareSkill', async (input, event) => {
     assertSpaceExtensionSender(event);
     return prepareSkill(store(), deps.skillHost ?? getSkillHost(), event.sender, input);
+  });
+
+  register('space.extensions.sendSkill', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    return runWithCoderAdmission(deps, () =>
+      sendSkill(store(), deps.skillHost ?? getSkillHost(), event.sender, input),
+    );
   });
 
   register('space.extensions.discardSkill', async (input, event) => {

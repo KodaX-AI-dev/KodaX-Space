@@ -131,7 +131,7 @@ function verifySkill(
 }
 
 export function visibleSkillCommands(
-  entry: SpaceExtensionUiCatalogEntryT,
+  entry: Pick<SpaceExtensionUiCatalogEntryT, 'commands' | 'contributes'>,
   surface: Scope['surface'],
 ) {
   const { composerMenus, composerQuickActions, commandPalette } = entry.contributes;

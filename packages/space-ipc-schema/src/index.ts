@@ -906,6 +906,7 @@ export {
   spaceExtensionsSkillStatusChannel,
   spaceExtensionsPrepareSkillChannel,
   spaceExtensionsDiscardSkillChannel,
+  spaceExtensionsSendSkillChannel,
   spaceExtensionsRecoverSkillTextChannel,
   spaceExtensionsChangedChannel,
   type SpaceExtensionHostCapabilityT,

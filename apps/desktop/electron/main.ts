@@ -2668,7 +2668,9 @@ const startupPromise = app
       );
     }
     if (startupShutdownCoordinator.isShutdownRequested()) return;
-    registerSpaceExtensionChannels();
+    registerSpaceExtensionChannels(undefined, {
+      beginCoderAdmission: () => coderAdmissionGate.beginCoderAdmission(),
+    });
     registerPartnerConnectorChannels();
     // F011 内置终端 (xterm.js + node-pty) — terminal.create/write/resize/kill + output/exit push
     registerTerminalChannels();

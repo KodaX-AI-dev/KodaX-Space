@@ -3,6 +3,7 @@
 // Live Run state reaches the renderer through the Product view; a ManagedSession reports only
 // send admission (accepted / rejected / thrown failure).
 
+import type { SkillHandoff } from './skill-host.js';
 import type {
   AgentMode,
   InputArtifact,
@@ -195,6 +196,7 @@ export interface ManagedSession {
     artifacts?: readonly InputArtifact[],
     options?: SendOptions,
   ): Promise<SendResult>;
+  sendSkill?(text: string, operationId: string, handoff: SkillHandoff): Promise<SendResult>;
 
   /**
    * Interrupt the current send. Returns the SDK's authoritative Stop receipt
