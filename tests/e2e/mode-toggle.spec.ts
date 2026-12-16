@@ -13,6 +13,49 @@ import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { launchSpace } from './fixtures.js';
 
+test('legacy SA input resolves to the same Space session metadata as omitting agentMode', async () => {
+  const space = await launchSpace(`retired-agent-mode-${Date.now()}`);
+  try {
+    const root = path.join(space.testDataDir, 'project');
+    await fs.mkdir(root);
+    await space.seedProject(root);
+    // Exercise the old IPC payload in an isolated profile without sending a prompt.
+    const modes = await space.page.evaluate(async (projectRoot) => {
+      const create = async (legacy: { agentMode?: 'sa' }) => {
+        const defaults = await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
+          runtimeDefaults: { permissionMode: 'full-access', ...legacy },
+        });
+        if (!defaults.ok) throw new Error(defaults.error.message);
+        const created = await window.kodaxSpace!.invoke('session.create', {
+          projectRoot,
+          surface: 'code',
+          provider: 'openai',
+          reasoningMode: 'auto',
+          permissionMode: 'full-access',
+          ...legacy,
+        });
+        if (!created.ok) throw new Error(created.error.message);
+        const listed = await window.kodaxSpace!.invoke('session.list', {
+          projectRoot,
+          surface: 'code',
+        });
+        if (!listed.ok) throw new Error(listed.error.message);
+        const session = listed.data.sessions.find(
+          (item) => item.sessionId === created.data.sessionId,
+        );
+        return { created: created.data.agentMode, listed: session?.agentMode };
+      };
+      return { omitted: await create({}), legacy: await create({ agentMode: 'sa' }) };
+    }, root);
+    expect(modes).toEqual({
+      omitted: { created: 'ama', listed: 'ama' },
+      legacy: { created: 'ama', listed: 'ama' },
+    });
+  } finally {
+    await space.close();
+  }
+});
+
 test('S4: Shift+Tab cycles through all four permission profiles', async () => {
   const testId = `s4-${Date.now()}`;
   const projectDir = path.join(os.tmpdir(), `kodax-test-${testId}-project`);

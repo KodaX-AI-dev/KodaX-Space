@@ -65,14 +65,9 @@ Chromium and Playwright are installed. No package installation is needed.
   );
 }
 
-async function createVisualSession(
-  space: SpaceInstance,
-  root: string,
-  mode: 'ama' | 'sa',
-  target: ConfiguredModel,
-) {
+async function createVisualSession(space: SpaceInstance, root: string, target: ConfiguredModel) {
   return space.page.evaluate(
-    async ({ root, mode, target }) => {
+    async ({ root, target }) => {
       const catalog = await window.kodaxSpace!.invoke('provider.list', undefined);
       if (!catalog.ok) throw new Error(catalog.error.message);
       const provider = catalog.data.providers.find((item) => item.id === target.provider);
@@ -81,7 +76,7 @@ async function createVisualSession(
       if (!provider.models?.includes(target.model) && provider.defaultModel !== target.model)
         throw new Error('Configured model is missing from the Space provider catalog.');
       const defaults = await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
-        runtimeDefaults: { permissionMode: 'full-access', agentMode: mode },
+        runtimeDefaults: { permissionMode: 'full-access' },
       });
       if (!defaults.ok) throw new Error(defaults.error.message);
       const created = await window.kodaxSpace!.invoke('session.create', {
@@ -89,20 +84,23 @@ async function createVisualSession(
         surface: 'code',
         provider: target.provider,
         model: target.model,
-        agentMode: mode,
         reasoningMode: 'auto',
         permissionMode: 'full-access',
       });
       if (!created.ok) throw new Error(created.error.message);
-      return { sessionId: created.data.sessionId, provider };
+      const { sessionId } = created.data;
+      const listed = await window.kodaxSpace!.invoke('session.list', {
+        projectRoot: root,
+        surface: 'code',
+      });
+      if (!listed.ok) throw new Error(listed.error.message);
+      const session = listed.data.sessions.find((item) => item.sessionId === sessionId);
+      if (!session) throw new Error('The created Space session is missing.');
+      // This is Space metadata. It cannot identify how the SDK executes a Run.
+      return { sessionId, provider, spaceSessionAgentMode: session.agentMode };
     },
-    { root, mode, target },
+    { root, target },
   );
-}
-
-interface VisualCase {
-  mode: 'ama' | 'sa';
-  explicit: boolean;
 }
 
 interface ConfiguredModel {
@@ -138,13 +136,12 @@ async function waitForIsolatedAuth(home: string, provider: string) {
     .toBe(true);
 }
 
-async function initialEvidence({ mode, explicit }: VisualCase, target: ConfiguredModel) {
+async function initialEvidence(explicit: boolean, target: ConfiguredModel) {
   const sdk = JSON.parse(
     await readFile(createRequire(import.meta.url).resolve('@kodax-ai/kodax/package.json'), 'utf8'),
   ) as { version: string };
   return {
     sdk: sdk.version,
-    mode,
     ...target,
     transport: 'Space built-in provider; no custom provider or HTTP proxy',
     prompt: explicit
@@ -400,14 +397,14 @@ async function captureVisualRunEvidence(
 
 async function executeVisualCase(
   space: SpaceInstance,
-  options: VisualCase,
+  explicit: boolean,
   target: ConfiguredModel,
   reportRoot: string,
   evidence: Record<string, unknown>,
 ) {
   const root = path.join(space.testDataDir, 'project');
-  await seedVisualWorkspace(root, options.explicit);
-  if (options.explicit) {
+  await seedVisualWorkspace(root, explicit);
+  if (explicit) {
     await promisify(execFile)(process.execPath, ['render.mjs'], {
       cwd: root,
       windowsHide: true,
@@ -423,8 +420,13 @@ async function executeVisualCase(
     );
   }
   await space.seedProject(root);
-  const { sessionId, provider } = await createVisualSession(space, root, options.mode, target);
-  Object.assign(evidence, { sessionId, configuredProvider: provider });
+  const { sessionId, provider, spaceSessionAgentMode } = await createVisualSession(
+    space,
+    root,
+    target,
+  );
+  Object.assign(evidence, { sessionId, configuredProvider: provider, spaceSessionAgentMode });
+  expect(spaceSessionAgentMode).toBe('ama');
   await space.page.reload();
   await space.page
     .locator(`[data-testid="sidebar-session-row"][data-session-id="${sessionId}"]`)
@@ -438,7 +440,7 @@ async function executeVisualCase(
   } finally {
     captured = await captureVisualRunEvidence(space, sessionId, root, reportRoot, evidence);
   }
-  await assertVisualEvidence(captured.facts, captured.image, root, options.explicit, evidence);
+  await assertVisualEvidence(captured.facts, captured.image, root, explicit, evidence);
 }
 
 async function saveEvidenceAndClose(
@@ -453,38 +455,35 @@ async function saveEvidenceAndClose(
   }
 }
 
-async function runVisualCase(options: VisualCase) {
+async function runVisualCase(explicit: boolean) {
   const target = await configuredModel();
+  const scenario = explicit ? 'explicit' : 'automatic';
   const reportRoot = path.resolve(
     process.env.SPACE_VISUAL_E2E_REPORT_DIR ?? 'artifacts/visual-review-live',
-    options.explicit ? `${options.mode}-explicit` : options.mode,
+    scenario,
   );
   await mkdir(reportRoot, { recursive: true });
-  const evidence: Record<string, unknown> = await initialEvidence(options, target);
+  const evidence: Record<string, unknown> = await initialEvidence(explicit, target);
   let space: SpaceInstance | undefined;
   try {
-    space = await launchSpace(`sdk-visual-live-${options.mode}-${Date.now()}`, {
+    space = await launchSpace(`sdk-visual-live-${scenario}-${Date.now()}`, {
       prepareProfile: (home) => waitForIsolatedAuth(home, target.provider),
     });
-    await executeVisualCase(space, options, target, reportRoot, evidence);
+    await executeVisualCase(space, explicit, target, reportRoot, evidence);
   } finally {
     await saveEvidenceAndClose(reportRoot, evidence, space);
   }
 }
 
-for (const options of [
-  { mode: 'ama', explicit: false },
-  { mode: 'sa', explicit: false },
-  { mode: 'sa', explicit: true },
-] as const) {
-  const title = options.explicit
+for (const explicit of [false, true]) {
+  const title = explicit
     ? 'live explicit control inspects current pixels and reports data differences'
-    : `live ${options.mode} automatically reviews its rendered result without an explicit skill request`;
+    : 'live automatic review checks the rendered result without an explicit skill request';
   test(title, async () => {
     test.skip(
       optIn !== '1',
       'Set SPACE_LIVE_VISUAL_REVIEW_E2E=1 and authorize the selected model in each isolated CLI profile.',
     );
-    await runVisualCase(options);
+    await runVisualCase(explicit);
   });
 }
