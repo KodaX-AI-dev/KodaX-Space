@@ -54,6 +54,7 @@ test('file picker accepts images, documents, and unknown file types', async () =
     const addFiles = page.getByRole('button', { name: 'Add files or photos' });
     await expect(addFiles).toBeVisible();
     await input.evaluate((element) => {
+      if (!(element instanceof HTMLInputElement)) throw new Error('Expected a file input');
       element.click = () => element.setAttribute('data-picker-opened', 'true');
     });
     await addFiles.evaluate((button) => {
