@@ -311,7 +311,9 @@ export async function launchSpace(
   delete baseEnv.ELECTRON_RUN_AS_NODE;
   // The developer's shell credentials would make built-in providers live; specs pass keys via opts.env.
   for (const key of Object.keys(baseEnv)) {
-    if (/API_KEY|_KEY(_\d+)?$|_TOKEN$/i.test(key)) delete baseEnv[key];
+    // Removing GIT_CONFIG_KEY_n alone leaves Git unable to parse the inherited config.
+    const gitConfig = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/i.test(key);
+    if (gitConfig || /API_KEY|_KEY(_\d+)?$|_TOKEN$/i.test(key)) delete baseEnv[key];
   }
 
   let app: ElectronApplication;
