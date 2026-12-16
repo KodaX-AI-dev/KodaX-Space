@@ -58,11 +58,10 @@ async function withSkill(
       .locator(`[data-testid="sidebar-session-row"][data-session-id="${sessionId}"]`)
       .click();
     const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
-    await expect(button).toHaveAttribute(
-      'title',
-      appDirectory ? /cannot verify the exact Skill/ : /Verified Skill/,
-    );
-    await button.click();
+    const title = appDirectory ? /cannot verify the exact Skill/ : /Verified Skill/;
+    await expect(button).toHaveAttribute('title', title);
+    // A background health refresh can put the button back into Checking before the click.
+    await button.and(page.getByTitle(title)).click();
     await verify({ space, sessionId, provider });
   } finally {
     await provider.close();

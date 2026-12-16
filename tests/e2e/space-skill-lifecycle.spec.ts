@@ -105,11 +105,9 @@ test('F156: real Host and Space restart recover the original Skill receipt witho
     const restarted = await hostIdentity(space, { sessionId, id, runId });
     expect(restarted.pid).not.toBe(original.pid);
     expect(restarted.runtimeId).not.toBe(original.runtimeId);
-    // A restored draft may have checked before the replacement Host was ready.
-    const check = page.getByRole('button', { name: 'Check receipt' });
-    if (await check.isVisible()) await check.click();
+    // A restored draft checks the replacement Host without a manual retry.
+    await expect.poll(() => space.app.evaluate(() => globalThis.skillWire.reads)).toEqual([id]);
     await expect(page.getByRole('textbox', { name: 'Skill parameters' })).toBeHidden();
-    expect(await space.app.evaluate(() => globalThis.skillWire.reads)).toContain(id);
     const receipt = await page.evaluate(
       (input) => window.kodaxSpace!.invoke('space.extensions.recoverSkill', input),
       { ...scope, operationId: id },

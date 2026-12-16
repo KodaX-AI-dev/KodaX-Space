@@ -10,6 +10,7 @@ import { useI18n, translateMessage } from '../../i18n/I18nProvider.js';
 import { registerSkillReceiver } from '../../shell/inputBridge.js';
 import { pushToast } from '../../store/toastStore.js';
 import { useAppStore } from '../../store/appStore.js';
+import { runtimeConnectionHasFreshLiveAuthority } from '../../store/runtimeProjectionState.js';
 import { useSurfaceStore } from '../../store/surface.js';
 import { invokeExtensionHost, useOptionalSpaceExtensions } from './SpaceExtensionsProvider.js';
 import { useSkillStatus } from './SkillStatusProvider.js';
@@ -266,6 +267,7 @@ function useSettleReceipt({ draft, setDraft, clear }: SessionDraft) {
 function useSkillReceipt(session: SessionDraft) {
   const { draft, setDraft, receiptScope: scope } = session;
   const operationId = draft?.operationId;
+  const ready = useAppStore((s) => runtimeConnectionHasFreshLiveAuthority(s.runtimeConnection));
   const settle = useSettleReceipt(session);
   const check = useCallback(async () => {
     if (!scope || !draft || !operationId || draft.checking || draft.sending) return;
@@ -277,9 +279,9 @@ function useSkillReceipt(session: SessionDraft) {
     settle(draft.key, operationId, receipt);
   }, [draft, scope, operationId, setDraft, settle]);
   useEffect(() => {
-    // Only a restored operation lacks an in-memory send state. Never poll or resubmit.
-    if (operationId && draft?.sending === undefined) void check();
-  }, [operationId, draft?.sending, check]);
+    // Reserve the restored draft's single automatic read for a connected Host.
+    if (ready && operationId && draft?.sending === undefined) void check();
+  }, [ready, operationId, draft?.sending, check]);
   return { check, settle };
 }
 
