@@ -2224,6 +2224,7 @@ test('terminal Stop retries delegate acceptance to the owner and never retarget 
     assert.equal(replayed?.state, 'confirmed');
     assert.equal(replayed?.outcome, 'completed');
     assert.equal(calls, 1);
+    connectV2Clients(fake.runtime.identity.runtimeId, true);
     const repaired = await adapter.cancelSessionRuns(
       's_1',
       'old-run',
@@ -8283,9 +8284,9 @@ function projectedRunId(adapter: object, sessionId: string): string | undefined 
 }
 
 /** Tells every v2 client double that it reached a Host. */
-function connectV2Clients(hostId: string) {
+function connectV2Clients(hostId: string, draining?: true) {
   for (const listener of v2ConnectionListeners)
-    listener({ state: 'connected', handshake: { host: { id: hostId } } } as Parameters<
+    listener({ state: 'connected', handshake: { host: { id: hostId } }, draining } as Parameters<
       typeof listener
     >[0]);
 }
@@ -8299,6 +8300,105 @@ function runWaitAdapter(fake: ReturnType<typeof createFakeRuntime>) {
   });
 }
 
+test('a draining Host rejects new runs, queued inputs and workflows but still confirms prior input', async () => {
+  const fake = createFakeRuntime('rt_draining');
+  const sessionId = 's_1';
+  fake.sessions.add(sessionId);
+  const submitted: unknown[] = [];
+  answerHost(fake.runtime, {
+    'input.get': () => ({ input: { id: 'prior', sessionId, state: 'submitted', runId: 'run_1' } }),
+    'input.submit': ({ requestId }) => {
+      submitted.push(requestId);
+      return { input: { id: requestId, sessionId, state: 'queued' } };
+    },
+    'workflow.start': () => {
+      submitted.push('workflow');
+      return { workflowId: 'wf_1' };
+    },
+  });
+  const adapter = runWaitAdapter(fake);
+  const queued = {
+    sessionId,
+    afterRunId: 'run_1',
+    delivery: 'after_turn' as const,
+    input: [{ type: 'text' as const, text: 'next' }],
+    inputId: 'queued',
+  };
+  try {
+    await adapter.initialize();
+    connectV2Clients('rt_draining', true);
+    assert.equal(await adapter.recoverSkillRun(sessionId, 'prior'), 'run_1');
+    await assert.rejects(adapter.submitInput(queued), /draining/i);
+    await assert.rejects(adapter.startManagedRun({ sessionId, prompt: 'new' }), /draining/i);
+    await assert.rejects(
+      adapter.startWorkflow({
+        sessionId,
+        projectRoot: 'C:\\repo',
+        source: { kind: 'name', name: 'review' },
+      }),
+      /draining/i,
+    );
+    assert.deepEqual(submitted, []);
+    await assert.rejects(
+      adapter.executeProductCommand({
+        sessionId,
+        projectRoot: 'C:\\repo',
+        name: 'review',
+        args: [],
+        inputId: 'review',
+      }),
+      /draining/i,
+    );
+    await assert.rejects(adapter.compactSession({ sessionId }), /draining/i);
+    await assert.rejects(
+      adapter.startRuntimeActorTask({ sessionId, agentId: 'review', objective: 'x', readOnly: true }),
+      /draining/i,
+    );
+    await assert.rejects(adapter.issueRunLeasesForSession(sessionId, 'anthropic'), /draining/i);
+    connectV2Clients('rt_draining');
+    assert.equal((await adapter.submitInput(queued)).accepted, true);
+    assert.deepEqual(submitted, ['queued']);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('draining during lease registration refuses input before submit and permits a later retry', async () => {
+  const fake = createFakeRuntime('rt_drain_during_policy');
+  fake.sessions.add('s_1');
+  let drain = true;
+  const submitted: unknown[] = [];
+  answerHost(fake.runtime, {
+    'lease.register': ({ requestId, ...lease }) => {
+      if (drain) connectV2Clients('rt_drain_during_policy', true);
+      return { lease: { id: requestId, ...lease } };
+    },
+    'input.submit': ({ requestId }) => {
+      submitted.push(requestId);
+      return { input: { id: requestId, sessionId: 's_1', state: 'queued' } };
+    },
+  });
+  const adapter = runWaitAdapter(fake);
+  const submit = () =>
+    adapter.submitInput({
+      sessionId: 's_1',
+      afterRunId: 'run_1',
+      delivery: 'after_turn',
+      input: [{ type: 'text', text: 'retry' }],
+      inputId: 'retry_after_drain',
+    });
+  try {
+    await assert.rejects(submit(), { name: 'SendNotAdmittedError', message: /draining/i });
+    assert.deepEqual(submitted, []);
+    drain = false;
+    connectV2Clients('rt_drain_during_policy');
+    assert.equal((await submit()).accepted, true);
+    assert.deepEqual(submitted, ['retry_after_drain']);
+  } finally {
+    await adapter.close();
+  }
+});
+
 test('a Run wait the Host ends at its limit is asked again until the Run has an outcome', async () => {
   const fake = createFakeRuntime('rt_run_wait');
   const sessionId = 's_run_wait';
@@ -8308,6 +8408,7 @@ test('a Run wait the Host ends at its limit is asked again until the Run has an 
     'run.wait': (params) => {
       waits.push(params);
       if (waits.length === 1) throw hostError('timeout', 'run_in_progress');
+      if (waits.length <= 3) throw hostError('timeout', 'run_waiting');
       return {
         run: {
           id: params.runId,
@@ -8335,6 +8436,8 @@ test('a Run wait the Host ends at its limit is asked again until the Run has an 
     assert.equal(result.phase, 'failed');
     assert.equal(result.error?.message, 'Provider rejected this request.');
     assert.deepEqual(waits, [
+      { runId: handle.runId, timeoutMs: 60_000 },
+      { runId: handle.runId, timeoutMs: 60_000 },
       { runId: handle.runId, timeoutMs: 60_000 },
       { runId: handle.runId, timeoutMs: 60_000 },
     ]);
@@ -10792,6 +10895,87 @@ test('v2 session observation invalidation recovers workflow snapshot without rep
   }
 });
 
+test('cold Workflow lookup pages past 50 sessions, stops on the owner and reuses it for control', async () => {
+  const fake = createFakeRuntime();
+  const firstPage = Array.from({ length: 50 }, (_, i) => ({ id: `s_${i + 1}` }));
+  const pages: unknown[] = [];
+  const scanned: unknown[] = [];
+  const paused: unknown[] = [];
+  const details: unknown[] = [];
+  let repeatedWorkflowPages = 0;
+  answerHost(fake.runtime, {
+    'session.list': ({ cursor }) => {
+      pages.push(cursor);
+      if (cursor === undefined) return { items: firstPage, nextCursor: 'older' };
+      if (cursor === 'oldest') {
+        assert.equal(pages.filter((c) => c === 'oldest').length, 1);
+        return { items: [], nextCursor: 'oldest' };
+      }
+      assert.equal(cursor, 'older');
+      return {
+        items: [{ id: 's_50' }, { id: 's_51', workspaceRoot: 'C:\\repo' }],
+        nextCursor: 'oldest',
+      };
+    },
+    'workflow.list': ({ sessionId, cursor }) => {
+      if (cursor === undefined) scanned.push(sessionId);
+      if (sessionId !== 's_51') return { items: [] };
+      if (cursor !== undefined) {
+        repeatedWorkflowPages++;
+        assert.equal(repeatedWorkflowPages, 1, 'workflow cursor must not repeat');
+      }
+      return { items: [{ id: 'wf_51' }], nextCursor: 'more' };
+    },
+    'workflow.get': ({ workflowId }) => {
+      details.push(workflowId);
+      const workflow = {
+        id: workflowId,
+        name: 'review',
+        status: 'running',
+        startedAt: Date.now(),
+        items: [],
+        counts: { pending: 0, running: 1, completed: 0, failed: 0, cancelled: 0, skipped: 0 },
+        progress: {
+          spawnedAgents: 1,
+          finishedAgents: 0,
+          activeAgents: 1,
+          failedAgents: 0,
+          stoppedAgents: 0,
+        },
+      };
+      return { workflow };
+    },
+    'workflow.pause': ({ sessionId }) => {
+      paused.push(sessionId);
+      return {};
+    },
+  });
+  const adapter = runWaitAdapter(fake);
+  try {
+    assert.equal((await adapter.getWorkflow('wf_51'))?.projectRoot, 'C:\\repo');
+    assert.ok(!pages.includes('oldest'));
+    assert.equal(repeatedWorkflowPages, 0, 'do not fetch more workflows once the owner is known');
+    assert.equal(scanned.length, 51);
+    assert.equal(new Set(scanned).size, 51);
+    pages.length = 0;
+    assert.equal(await adapter.controlWorkflow('pause', 'wf_51'), true);
+    assert.deepEqual(paused, ['s_51']);
+    assert.equal(pages.length, 0);
+  } finally {
+    await adapter.close();
+  }
+  const cold = runWaitAdapter(fake);
+  try {
+    details.length = 0;
+    assert.deepEqual((await cold.listWorkflows()).map((run) => run.runId), ['wf_51']);
+    assert.equal(repeatedWorkflowPages, 1);
+    assert.deepEqual(details, ['wf_51']);
+    assert.ok(pages.includes('oldest'));
+  } finally {
+    await cold.close();
+  }
+});
+
 test('v2 workflow reads, controls, result, runDir, and view.workflows events use v2 Host RPCs', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('s_1');
@@ -11518,6 +11702,7 @@ test('queued after-turn Q8 wiki save run captures baseline on run start, emits w
   const pushedWikiChanges: Array<import('@kodax-space/space-ipc-schema').WikiChangesRecordedT> = [];
   let resolveRunWait: ((run: Record<string, unknown>) => void) | undefined;
   let queuedInputId = '';
+  let waitCount = 0;
 
   answerHost(fake.runtime, {
     'session.get': async () => ({
@@ -11553,11 +11738,13 @@ test('queued after-turn Q8 wiki save run captures baseline on run start, emits w
         provider: 'anthropic',
       },
     }),
-    'run.wait': async (params) =>
-      new Promise<{ run: Record<string, unknown> }>((resolve) => {
+    'run.wait': async (params) => {
+      assert.equal(params.runId, 'run_queued_q8');
+      if (++waitCount <= 2) throw hostError('timeout', 'run_waiting');
+      return new Promise<{ run: Record<string, unknown> }>((resolve) => {
         resolveRunWait = (run) => resolve({ run });
-        assert.equal(params.runId, 'run_queued_q8');
-      }),
+      });
+    },
   });
 
   const { wikiChangesRecordedSchema } = await import('@kodax-space/space-ipc-schema');
@@ -11607,6 +11794,7 @@ test('queued after-turn Q8 wiki save run captures baseline on run start, emits w
     });
     await adapter.readSessionLiveSnapshot('s_wiki_queue');
     assert.equal(wikiSync.hasQueuedRunIntents('s_wiki_queue'), false);
+    await waitForTest(() => waitCount === 3);
     assert.equal(wikiSync.hasActiveRunSnapshot('run_queued_q8'), true);
     assert.ok(resolveRunWait, 'queued run activation must begin waiting for run outcome');
 

@@ -2,6 +2,7 @@ import { projectExtensionHealth } from './runtime/runtime-extension-health.js';
 import type { SkillHandoff } from './skill-host.js';
 import { confirmedSkillRun, SkillRejected, submitExactSkill } from './skill-admission.js';
 import { repoIntelSessionFields } from './repo-intel-gate.js';
+import { notAdmitted } from './send-admission.js';
 import {
   captureProductInput,
   readPendingProductInput,
@@ -1348,6 +1349,7 @@ export class RuntimeHostAdapter {
     { cursor: number; version: number }
   >();
   private stopConnectionListener: (() => void) | undefined;
+  private hostDraining = false;
   /** Maps v2 workflow runId -> owning sessionId (learned from start, view.workflows, and list). */
   private readonly workflowSessionIds = new Map<string, string>();
   /** Cached Session ownership metadata for v2 workflow projections. */
@@ -1720,7 +1722,10 @@ export class RuntimeHostAdapter {
         let connectionClosedDuringInit: Error | undefined;
         let wasReconnecting = false;
         let inInitialConnectionCallback = true;
+        this.hostDraining = false;
         this.stopConnectionListener = client.onConnectionChange((next: HostConnectionState) => {
+          if (this.client !== client) return;
+          if (next.state === 'connected') this.hostDraining = next.draining === true;
           if (inInitialConnectionCallback) {
             if (next.state === 'closed') {
               connectionClosedDuringInit =
@@ -1728,7 +1733,6 @@ export class RuntimeHostAdapter {
             }
             return;
           }
-          if (this.client !== client) return;
           if (next.state === 'closed') {
             void this.handleConnectionLoss(
               client,
@@ -2047,6 +2051,12 @@ export class RuntimeHostAdapter {
     }
     if (this.client === null) throw new Error('Runtime host failed to initialize');
     return this.client;
+  }
+
+  /** Draining still permits receipt lookups, Run waits and cancellation on this link. */
+  private assertCanStartWork(client: KodaXHostClient<'local'>): void {
+    if (this.client !== client) throw notAdmitted('Host changed while preparing new work.');
+    if (this.hostDraining) throw notAdmitted('Host is draining. Retry after it reconnects.');
   }
 
   private spaceCapabilities(client: KodaXHostClient<'local'>) {
@@ -2795,6 +2805,7 @@ export class RuntimeHostAdapter {
     input: SpaceCompactSessionInput,
   ): Promise<HostCallResult<'session.compact', 'local'>> {
     const client = await this.requireClient();
+    this.assertCanStartWork(client);
     await this.assertHostSession(client, input.sessionId);
     await this.ensureObserved(input.sessionId);
     const commandObservation = this.observations.get(input.sessionId);
@@ -2816,6 +2827,7 @@ export class RuntimeHostAdapter {
           )
         : undefined;
       leased = credential !== undefined;
+      this.assertCanStartWork(client);
       const result = await client.call('session.compact', {
         requestId: randomUUID(),
         sessionId: input.sessionId,
@@ -4429,6 +4441,7 @@ export class RuntimeHostAdapter {
 
   private async admitManagedRun(input: SpaceRuntimeStartRunInput): Promise<SpaceRuntimeRunHandle> {
     const client = await this.requireClient();
+    this.assertCanStartWork(client);
     await this.ensureObserved(input.sessionId);
     const items =
       input.input === undefined ? [] : Array.isArray(input.input) ? input.input : [input.input];
@@ -4535,6 +4548,7 @@ export class RuntimeHostAdapter {
     }
     let runId: string | undefined;
     if (request.kind === 'tool') {
+      this.assertCanStartWork(client);
       const { run } = await client.call('run.startTool', {
         requestId: inputId,
         sessionId,
@@ -4549,6 +4563,7 @@ export class RuntimeHostAdapter {
       const prompt = partner
         ? await this.partnerInputPrompt(client, sessionId, request.input.text)
         : undefined;
+      this.assertCanStartWork(client);
       const { input: accepted } = await client.call('input.submit', {
         requestId: inputId,
         sessionId,
@@ -4742,8 +4757,13 @@ export class RuntimeHostAdapter {
           const reopened = await this.reopenedHostClient(closed);
           if (!wasPaused && reopened === client) throw error;
           client = reopened;
-        } else if (!replaced.signal.aborted && !isHostError(error, 'timeout', 'run_in_progress'))
+        } else if (
+          !replaced.signal.aborted &&
+          !isHostError(error, 'timeout', 'run_in_progress') &&
+          !isHostError(error, 'timeout', 'run_waiting')
+        ) {
           throw error;
+        }
       } finally {
         stopFollowing();
       }
@@ -5041,6 +5061,7 @@ export class RuntimeHostAdapter {
     input: SpaceRuntimeSubmitInput,
   ): Promise<SpaceRuntimeSubmitInputResult> {
     const client = await this.requireClient();
+    this.assertCanStartWork(client);
     await this.ensureObserved(input.sessionId);
     if (input.credential !== undefined || input.hostTools !== undefined) {
       throw new Error('Space input bindings are selected by trusted Main.');
@@ -5130,13 +5151,6 @@ export class RuntimeHostAdapter {
       if (fact.state !== 'queued' || fact.runId)
         return { state: fact.state, inputId, ...(fact.runId ? { runId: fact.runId } : {}) };
     }
-    const pending =
-      this.acceptedInputObservationDemands.get(sessionId) ?? new Map<string, string>();
-    pending.set(inputId, client.handshake.host.id);
-    this.acceptedInputObservationDemands.set(sessionId, pending);
-    const observed = this.observations.get(sessionId);
-    if (observed?.client === client)
-      this.markQueueRebindAttempt(observed, this.queueRebindKey(sessionId, inputId));
     let pendingSnapshot: PendingWikiRunSnapshot | null = null;
     let syncedProjectRoot: string | undefined;
     let syncedActiveProvider: string | undefined;
@@ -5156,6 +5170,14 @@ export class RuntimeHostAdapter {
       }
     }
     const attachments = localAttachments(input.inputArtifacts);
+    this.assertCanStartWork(client);
+    const pending =
+      this.acceptedInputObservationDemands.get(sessionId) ?? new Map<string, string>();
+    pending.set(inputId, client.handshake.host.id);
+    this.acceptedInputObservationDemands.set(sessionId, pending);
+    const observed = this.observations.get(sessionId);
+    if (observed?.client === client)
+      this.markQueueRebindAttempt(observed, this.queueRebindKey(sessionId, inputId));
     const { input: accepted } = await client.call('input.submit', {
       requestId: inputId,
       sessionId,
@@ -5311,8 +5333,9 @@ export class RuntimeHostAdapter {
     args: readonly string[];
     inputId: string;
   }): Promise<ClientCommandResult> {
-    await this.ensureExecutionSession(input.sessionId, input.projectRoot);
     const client = await this.requireClient();
+    this.assertCanStartWork(client);
+    await this.ensureExecutionSession(input.sessionId, input.projectRoot);
     await this.ensureObserved(input.sessionId);
     const command = {
       sessionId: input.sessionId,
@@ -5344,6 +5367,7 @@ export class RuntimeHostAdapter {
     const leases = runLeases(await this.hostInputLeases(client, sessionId, inputId));
     await this.applySessionPolicyAndWikis(client, sessionId);
     const common = { requestId: inputId, sessionId, args: [...args], leases };
+    this.assertCanStartWork(client);
     const answer =
       name === 'review'
         ? await client.call('review.start', common)
@@ -5385,17 +5409,20 @@ export class RuntimeHostAdapter {
     input: ClientWorkflowStartInput,
   ): Promise<{ runId: string } | { error: string }> {
     if (!input.sessionId) throw new Error('A Coder Session is required for workflow execution.');
-    await this.ensureExecutionSession(input.sessionId, input.projectRoot);
     const client = await this.requireClient();
+    this.assertCanStartWork(client);
+    await this.ensureExecutionSession(input.sessionId, input.projectRoot);
     await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
     await this.ensureObserved(input.sessionId);
     const leases = runLeases(await this.hostRunLeases(client, input.sessionId, input.provider));
     await this.applySessionPolicyAndWikis(client, input.sessionId, input.provider, input.projectRoot);
+    const requestId = await createHostRequestId();
+    this.assertCanStartWork(client);
     try {
       const started = await client.call(
         'workflow.start',
         buildHostWorkflowStartParams(input, {
-          requestId: await createHostRequestId(),
+          requestId,
           sessionId: input.sessionId,
           leases,
         }),
@@ -5605,8 +5632,10 @@ export class RuntimeHostAdapter {
   private async listSessionWorkflowIds(
     client: KodaXHostClient<'local'>,
     sessionId: string,
+    targetRunId?: string,
   ): Promise<string[]> {
-    const ids: string[] = [];
+    const ids = new Set<string>();
+    const cursors = new Set<string>();
     let cursor: string | undefined;
     try {
       do {
@@ -5617,29 +5646,50 @@ export class RuntimeHostAdapter {
         });
         for (const item of page.items) {
           this.workflowSessionIds.set(item.id, sessionId);
-          ids.push(item.id);
+          ids.add(item.id);
         }
         cursor = page.nextCursor;
-      } while (cursor !== undefined && ids.length < 500);
+        if (cursor === undefined || cursors.has(cursor)) break;
+        cursors.add(cursor);
+      } while (
+        targetRunId === undefined ? ids.size < 500 : !this.workflowSessionIds.has(targetRunId)
+      );
     } catch (error: unknown) {
       if (isHostError(error, 'not_found')) return [];
       throw error;
     }
-    return ids.slice(0, 500);
+    return [...ids].slice(0, 500);
   }
 
-  private async workflowCandidateSessionIds(client: KodaXHostClient<'local'>): Promise<string[]> {
-    const candidates = new Set<string>([
+  private async *workflowSessionBatches(
+    client: KodaXHostClient<'local'>,
+  ): AsyncGenerator<string[]> {
+    const seen = new Set<string>([
       ...this.observations.keys(),
       ...this.runtimeSessionIds,
       ...this.workflowSessionIds.values(),
     ]);
-    const listed = await client.call('session.list', { limit: 50 });
-    for (const session of listed.items) {
-      candidates.add(session.id);
-      this.recordSessionOwnership(session.id, session);
+    const cursors = new Set<string>();
+    const known = [...seen];
+    for (let i = 0; i < known.length; i += 8) yield known.slice(i, i + 8);
+    let cursor: string | undefined;
+    for (;;) {
+      const listed = await client.call('session.list', {
+        limit: 50,
+        ...(cursor !== undefined ? { cursor } : {}),
+      });
+      const candidates: string[] = [];
+      for (const session of listed.items) {
+        this.recordSessionOwnership(session.id, session);
+        if (seen.has(session.id)) continue;
+        candidates.push(session.id);
+        seen.add(session.id);
+      }
+      for (let i = 0; i < candidates.length; i += 8) yield candidates.slice(i, i + 8);
+      cursor = listed.nextCursor;
+      if (cursor === undefined || cursors.has(cursor)) return;
+      cursors.add(cursor);
     }
-    return [...candidates];
   }
 
   private async resolveWorkflowSessionId(
@@ -5659,13 +5709,8 @@ export class RuntimeHostAdapter {
         return sessionId;
       }
     }
-    const candidates = await this.workflowCandidateSessionIds(client);
-    for (let i = 0; i < candidates.length; i += 8) {
-      await Promise.all(
-        candidates
-          .slice(i, i + 8)
-          .map((candidate) => this.listSessionWorkflowIds(client, candidate)),
-      );
+    for await (const batch of this.workflowSessionBatches(client)) {
+      await Promise.all(batch.map((id) => this.listSessionWorkflowIds(client, id, runId)));
       const found = this.workflowSessionIds.get(runId);
       if (found !== undefined) return found;
     }
@@ -5683,13 +5728,12 @@ export class RuntimeHostAdapter {
 
   async listWorkflows(input?: { readonly sessionId?: string }): Promise<WorkflowRunT[]> {
     const client = await this.requireClient();
-    const sessionIds =
+    const batches =
       input?.sessionId !== undefined
-        ? [input.sessionId]
-        : await this.workflowCandidateSessionIds(client);
+        ? [[input.sessionId]]
+        : this.workflowSessionBatches(client);
     const byRunId = new Map<string, WorkflowRunT>();
-    for (let i = 0; i < sessionIds.length && byRunId.size < 500; i += 8) {
-      const batch = sessionIds.slice(i, i + 8);
+    for await (const batch of batches) {
       const batchResults = await Promise.all(
         batch.map(async (sessionId) => {
           const workflowIds = await this.listSessionWorkflowIds(client, sessionId);
@@ -5707,6 +5751,7 @@ export class RuntimeHostAdapter {
       for (const runs of batchResults) {
         for (const run of runs) byRunId.set(run.runId, run);
       }
+      if (byRunId.size >= 500) break;
     }
     return [...byRunId.values()]
       .sort((a, b) => Date.parse(b.startedAt) - Date.parse(a.startedAt))
@@ -5817,7 +5862,10 @@ export class RuntimeHostAdapter {
     provider?: string,
   ): Promise<{ readonly credential: string; readonly hostTools: string }> {
     const client = await this.hostClient();
-    return runLeases(await this.hostRunLeases(client, sessionId, provider));
+    this.assertCanStartWork(client);
+    const leases = await this.hostRunLeases(client, sessionId, provider);
+    this.assertCanStartWork(client);
+    return runLeases(leases);
   }
 
   private hostLeases(client: KodaXHostClient<'local'>): HostLeaseBook {
@@ -6343,12 +6391,15 @@ export class RuntimeHostAdapter {
     readonly expectedConfigurationRevision?: string;
   }): Promise<ExternalAgentTaskT> {
     const client = await this.requireClient();
+    this.assertCanStartWork(client);
     await this.assertHostSession(client, input.sessionId);
     const taskName = `external-${input.agentId.replace(/[^a-zA-Z0-9_-]+/g, '-').slice(0, 48)}`;
     let started: HostCallResult<'actor.spawn', 'local'>;
+    const requestId = await createHostRequestId();
+    this.assertCanStartWork(client);
     try {
       started = await client.call('actor.spawn', {
-        requestId: await createHostRequestId(),
+        requestId,
         sessionId: input.sessionId,
         taskName,
         objective: input.objective,

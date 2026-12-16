@@ -514,6 +514,36 @@ test('runWikiIngest supports cancellation via AbortSignal, calls run.stop, skips
   });
 });
 
+test('runMaintenanceTask keeps its temporary session and input until a waiting Run finishes', async () => {
+  await withHarness(async ({ wikiRoot }) => {
+    const waits: string[] = [];
+    const client = new FakeMaintenanceHostClient(async ({ runId }) => {
+      waits.push(runId);
+      if (waits.length <= 2) {
+        throw Object.assign(new Error('Still waiting'), {
+          kodaxCode: 'timeout',
+          reason: 'run_waiting',
+        });
+      }
+      await fs.writeFile(path.join(wikiRoot, 'wiki', 'Summary.md'), '# Summary');
+      return { status: 'completed', finalText: 'done' };
+    });
+    const result = await runMaintenanceTask({
+      wiki: { id: 'research', name: 'Research Wiki', rootDir: wikiRoot },
+      kind: 'organize',
+      summary: 'Organize',
+      prompt: 'Summarize wiki.',
+      provider: 'anthropic',
+      client,
+      issueLeases: async () => ({ credential: 'c', hostTools: 't' }),
+    });
+    assert.equal(result.finalText, 'done');
+    assert.deepEqual(waits, [result.runId, result.runId, result.runId]);
+    assert.equal(client.calls.filter(({ method }) => method === 'input.submit').length, 1);
+    assert.equal((await listWikiSnapshots(wikiRoot)).length, 1);
+  });
+});
+
 test('runMaintenanceTask is directly reusable for non-ingest maintenance tasks (e.g. T7 lint/fix)', async () => {
   await withHarness(async ({ wikiRoot }) => {
     const client = new FakeMaintenanceHostClient(async () => ({

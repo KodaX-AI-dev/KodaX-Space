@@ -77,7 +77,7 @@ import type {
 } from './session-adapter.js';
 import { runtimeSettingEffort } from './reasoning-effort.js';
 import { runtimeHostAdapter } from './runtime-host-adapter.js';
-import { notAdmitted } from './send-admission.js';
+import { notAdmitted, SendNotAdmittedError } from './send-admission.js';
 import type { SkillHandoff } from './skill-host.js';
 import { SkillRejected } from './skill-admission.js';
 
@@ -705,6 +705,8 @@ export class RealKodaXSession implements ManagedSession {
       admission.rejectionReason = 'unsupported_capability';
     } else if (signal.aborted || this.disposed) {
       return;
+    } else if (error instanceof SendNotAdmittedError) {
+      admission.failure = error;
     } else if (isSessionPreAdmissionDataChanged(error) || sessionRecoveringRejection(error)) {
       admission.rejectionReason = sessionRecoveringRejection(error) ?? 'session_data_changed';
     } else {

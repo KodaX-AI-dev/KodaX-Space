@@ -680,7 +680,10 @@ async function waitForMaintenanceRun(
           issueStop();
           return { status: 'cancelled' };
         }
-        if (isHostError(error, 'timeout', 'run_in_progress')) {
+        if (
+          isHostError(error, 'timeout', 'run_in_progress') ||
+          isHostError(error, 'timeout', 'run_waiting')
+        ) {
           continue;
         }
         throw error;

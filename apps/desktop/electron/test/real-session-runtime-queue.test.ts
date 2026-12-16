@@ -546,6 +546,32 @@ test('daemon Coder never retries an unclassified start failure', async (t) => {
   assert.equal(startAttempts, 1);
 });
 
+test('daemon Coder preserves a definite refusal before input.submit for draft retry', async (t) => {
+  t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
+  t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'activeRunId', () => undefined);
+  t.mock.method(runtimeHostAdapter, 'findActiveRunId', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'updateSessionSettings', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'startManagedRun', async () => {
+    throw new SendNotAdmittedError('Host is draining');
+  });
+  const session = new RealKodaXSession({
+    sessionId: 'session_draining',
+    projectRoot: process.cwd(),
+    provider: 'fixture',
+    reasoningMode: 'auto',
+    permissionMode: 'accept-edits',
+    surface: 'code',
+    requestPermission: async () => 'allow_once',
+  });
+  t.after(() => session.dispose({ abortRuntimeRun: false }));
+  await assert.rejects(session.send('keep this draft'), {
+    name: 'SendNotAdmittedError',
+    message: 'Host is draining',
+  });
+});
+
 test('daemon Coder cancellation during a boundary retry delay prevents another admission attempt', async (t) => {
   const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
   const patchedMethods = new Map<string, { readonly existed: boolean; readonly value: unknown }>();
