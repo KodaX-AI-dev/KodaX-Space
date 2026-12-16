@@ -4,6 +4,7 @@ import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
+import { saveGeneratedWorkflow } from '@kodax-ai/kodax/coding';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
 import { useContractProvider as attachContractProvider } from './sdk-contract-fixture.js';
 import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
@@ -48,29 +49,26 @@ const popoutPlans: ContractPlans = {
 
 /** A saved project Workflow with one checker Agent, started from the Workflow launcher. */
 async function writeSavedWorkflow(projectDir: string): Promise<void> {
-  const dir = path.join(projectDir, '.kodax', 'workflows');
-  await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(
-    path.join(dir, `${WORKFLOW_FILE}.workflow.json`),
-    JSON.stringify({
-      manifest: {
-        name: 'Right Sidebar Workflow',
-        description: 'Inspect the right sidebar.',
-        phases: ['Inspect right sidebar'],
-        readOnly: true,
-        maxAgents: 1,
-        maxConcurrency: 1,
-        patterns: ['fan-out-and-synthesize'],
-      },
-      source: [
-        'async function run(wf, args) {',
-        "  return wf.phase('Inspect right sidebar', () =>",
-        "    wf.runAgent({ name: 'Sidebar checker', prompt: 'Check the right sidebar.', readOnly: true }),",
-        '  );',
-        '}',
-      ].join('\n'),
-    }),
-  );
+  await saveGeneratedWorkflow({
+    dir: path.join(projectDir, '.kodax', 'workflows'),
+    name: WORKFLOW_FILE,
+    manifest: {
+      name: 'Right Sidebar Workflow',
+      description: 'Inspect the right sidebar.',
+      phases: ['Inspect right sidebar'],
+      readOnly: true,
+      maxAgents: 1,
+      maxConcurrency: 1,
+      patterns: ['fan-out-and-synthesize'],
+    },
+    source: [
+      'async function run(wf, args) {',
+      "  return wf.phase('Inspect right sidebar', () =>",
+      "    wf.runAgent({ name: 'Sidebar checker', prompt: 'Check the right sidebar.', readOnly: true }),",
+      '  );',
+      '}',
+    ].join('\n'),
+  });
 }
 
 async function startSavedWorkflow(page: Page, name: string): Promise<void> {

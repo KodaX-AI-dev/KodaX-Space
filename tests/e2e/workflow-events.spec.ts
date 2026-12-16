@@ -2,6 +2,7 @@ import { test, expect, type Page } from '@playwright/test';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
+import { saveGeneratedWorkflow } from '@kodax-ai/kodax/coding';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
 import { useContractProvider as attachContractProvider } from './sdk-contract-fixture.js';
 import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
@@ -38,22 +39,20 @@ function workflowPlans(seedPrompt: string, holdMs: number): ContractPlans {
 
 async function launchSeededSpace(testId: string, plans: ContractPlans) {
   const projectDir = path.join(os.tmpdir(), `kodax-test-${testId}-project`);
-  await fs.mkdir(path.join(projectDir, '.kodax', 'workflows'), { recursive: true });
-  await fs.writeFile(
-    path.join(projectDir, '.kodax', 'workflows', `${WORKFLOW_FILE}.workflow.json`),
-    JSON.stringify({
-      manifest: {
-        name: WORKFLOW_NAME,
-        description: 'Collect and review changes.',
-        phases: ['Collect changes', 'Review'],
-        readOnly: true,
-        maxAgents: 2,
-        maxConcurrency: 1,
-        patterns: ['fan-out-and-synthesize'],
-      },
-      source: WORKFLOW_SOURCE,
-    }),
-  );
+  await saveGeneratedWorkflow({
+    dir: path.join(projectDir, '.kodax', 'workflows'),
+    name: WORKFLOW_FILE,
+    manifest: {
+      name: WORKFLOW_NAME,
+      description: 'Collect and review changes.',
+      phases: ['Collect changes', 'Review'],
+      readOnly: true,
+      maxAgents: 2,
+      maxConcurrency: 1,
+      patterns: ['fan-out-and-synthesize'],
+    },
+    source: WORKFLOW_SOURCE,
+  });
   const space = await launchSpace(testId);
   // The seeded draft Session keeps the provider that is default when it is created.
   const provider = await attachContractProvider(space, plans);
