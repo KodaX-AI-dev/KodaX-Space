@@ -112,6 +112,8 @@ test('fork installs the SDK child without inheriting unrelated source counts or 
     const after = useAppStore.getState();
     const child = after.sessions.find((meta) => meta.sessionId === 'verified-child');
     assert.equal(child?.forkPointTurnIdx, 40);
+    assert.equal(child?.agentMode, 'ama');
+    assert.equal(session.agentMode, 'sa');
     assert.equal(child?.msgCount, undefined);
     assert.equal(after.userMessagesBySession['verified-child'], undefined);
   } finally {

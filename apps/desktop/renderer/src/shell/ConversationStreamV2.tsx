@@ -2472,7 +2472,7 @@ export function ConversationStreamV2(): JSX.Element {
         provider: session.provider,
         reasoningMode: session.reasoningMode,
         permissionMode: session.permissionMode,
-        agentMode: session.agentMode,
+        agentMode: 'ama',
         surface: session.surface,
         title: childTitle,
         createdAt: r.data.createdAt,

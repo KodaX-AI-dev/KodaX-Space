@@ -84,6 +84,7 @@ export function SessionContextMenu({
     const stub: SessionMeta = {
       ...session,
       sessionId: result.data.newSessionId,
+      agentMode: 'ama',
       parentSessionId: session.sessionId,
       forkPointTurnIdx: turnIndex,
       title: session.title ? `${session.title} (fork)` : t('menu.session.forkedTitle'),

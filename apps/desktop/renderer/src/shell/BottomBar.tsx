@@ -2051,6 +2051,7 @@ export function BottomBar(): JSX.Element {
       const childSession = {
         ...session,
         sessionId: r.data.newSessionId,
+        agentMode: 'ama' as const,
         title: childTitle,
         createdAt: r.data.createdAt,
         lastActivityAt: r.data.createdAt,

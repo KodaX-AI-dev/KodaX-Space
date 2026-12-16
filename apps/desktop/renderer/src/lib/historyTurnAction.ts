@@ -135,7 +135,7 @@ async function forkResolvedTurn(
     projectRoot: session.projectRoot,
     surface: session.surface,
     provider: session.provider,
-    agentMode: session.agentMode,
+    agentMode: 'ama',
     permissionMode: session.permissionMode,
     reasoningMode: session.reasoningMode,
     forkPointTurnIdx: target.turnIndex,
