@@ -33,7 +33,6 @@ export interface CreateSessionInput {
   readonly pendingProviderId: string | null;
   readonly pendingReasoningMode: SessionMeta['reasoningMode'] | null;
   readonly pendingPermissionMode?: SessionMeta['permissionMode'] | null;
-  readonly pendingAgentMode?: SessionMeta['agentMode'] | null;
   /** User's pending (next-session) model — persisted; validated against the resolved provider. */
   readonly pendingModel?: string | null;
 }
@@ -47,7 +46,6 @@ export interface CreateSessionResolved {
   readonly runtimeOverrides: {
     readonly reasoningMode?: SessionMeta['reasoningMode'];
     readonly permissionMode?: NonNullable<SessionMeta['permissionMode']>;
-    readonly agentMode?: NonNullable<SessionMeta['agentMode']>;
   };
   /**
    * Effective model to create the session with. Resolved from the SAME source the
@@ -78,7 +76,6 @@ export function resolveSessionCreateInputs(input: CreateSessionInput): CreateSes
     pendingProviderId,
     pendingReasoningMode,
     pendingPermissionMode,
-    pendingAgentMode,
   } = input;
 
   // 候选链：pending → Space default → KodaX default
@@ -112,14 +109,9 @@ export function resolveSessionCreateInputs(input: CreateSessionInput): CreateSes
     pendingPermissionMode,
     spaceRuntimeDefaults?.permissionMode,
   );
-  const explicitAgentMode = pendingRuntimeOverride(
-    pendingAgentMode === 'sa' ? 'ama' : pendingAgentMode,
-    spaceRuntimeDefaults?.agentMode === 'sa' ? 'ama' : spaceRuntimeDefaults?.agentMode,
-  );
   const runtimeOverrides = {
     ...(explicitReasoningMode !== undefined ? { reasoningMode: explicitReasoningMode } : {}),
     ...(explicitPermissionMode !== undefined ? { permissionMode: explicitPermissionMode } : {}),
-    ...(explicitAgentMode !== undefined ? { agentMode: explicitAgentMode } : {}),
   };
 
   // 解析生效 model（与 picker 同源），显式带上让 SDK 应用 per-model 能力。

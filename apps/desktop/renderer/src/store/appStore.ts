@@ -380,8 +380,6 @@ interface AppState {
   pendingProviderId: string | null;
   pendingReasoningMode: SessionMeta['reasoningMode'] | null;
   pendingPermissionMode: SessionMeta['permissionMode'] | null;
-  /** 兼容本地保存的旧设置，创建会话时统一使用 AMA。 */
-  pendingAgentMode: SessionMeta['agentMode'] | null;
   /** Pending model — 用户在右下角 picker 选的 model 名 (provider.models 之一)。
    *  无 session 时存这里；session 创建后通过 /model slash 命令应用到 KodaX 运行时。
    *  持久化到 localStorage，让用户偏好跨重启保留 (SDK 暂无 SessionMeta.model 字段，
@@ -624,7 +622,6 @@ interface AppState {
   setPendingProviderId(id: string | null): void;
   setPendingReasoningMode(mode: SessionMeta['reasoningMode'] | null): void;
   setPendingPermissionMode(mode: SessionMeta['permissionMode'] | null): void;
-  setPendingAgentMode(mode: SessionMeta['agentMode'] | null): void;
   setPendingModel(model: string | null): void;
   /** unread 标记 — 仅 renderer 内存。toggle 形 + 合并形 set 函数。*/
   toggleSessionFlag(sessionId: string, flag: SessionFlagName): void;
@@ -704,7 +701,6 @@ const LS_KEY_PROJECT = 'kodax-space.currentProjectPath';
 const LS_KEY_EXPANDED_PROJECTS = 'kodax-space.expandedProjects';
 const LS_KEY_PENDING_PERMISSION = 'kodax-space.pendingPermissionMode';
 const LS_KEY_PENDING_REASONING = 'kodax-space.pendingReasoningMode';
-const LS_KEY_PENDING_AGENT = 'kodax-space.pendingAgentMode';
 // pendingModel 是 provider-specific 字符串 (eg "anthropic/claude-opus-4-8")，
 // 不像 mode 是封闭 enum——用宽校验：非空 + 长度上限避免 LS 被改成异常长字符串。
 const LS_KEY_PENDING_MODEL = 'kodax-space.pendingModel';
@@ -720,7 +716,6 @@ const MASCOT_MODE_VALUES = ['legacy', 'sprite', 'off'] as const;
 
 // 持久化 pending* 模式时校验合法 enum 值，避免 LS 被改成非法值后崩 (typescript 编译期没法知道)
 const PERMISSION_MODE_VALUES = ['plan', 'accept-edits', 'auto', 'full-access'] as const;
-const AGENT_MODE_VALUES = ['ama', 'sa'] as const;
 
 function readPersistedTranscriptFontSize(): AppState['transcriptFontSize'] {
   const value = lsGet(LS_KEY_TRANSCRIPT_FONT_SIZE);
@@ -737,16 +732,6 @@ function readPersistedReasoningMode(): SessionMeta['reasoningMode'] | null {
   const v = lsGet(LS_KEY_PENDING_REASONING);
   const parsed = reasoningModeSchema.safeParse(v);
   return parsed.success ? parsed.data : null;
-}
-function readPersistedAgentMode(): SessionMeta['agentMode'] | null {
-  const v = lsGet(LS_KEY_PENDING_AGENT);
-  if (v === 'amaw' || v === 'ama-workflow') {
-    lsSet(LS_KEY_PENDING_AGENT, 'ama');
-    return 'ama';
-  }
-  return v !== null && (AGENT_MODE_VALUES as readonly string[]).includes(v)
-    ? (v as SessionMeta['agentMode'])
-    : null;
 }
 function readPersistedModel(): string | null {
   const v = lsGet(LS_KEY_PENDING_MODEL);
@@ -2090,7 +2075,6 @@ export const useAppStore = create<AppState>((set) => {
     // 用户在 Settings / picker 切的值落 localStorage；新 session 创建时如不显式给值就用这个。
     pendingReasoningMode: readPersistedReasoningMode(),
     pendingPermissionMode: readPersistedPermissionMode(),
-    pendingAgentMode: readPersistedAgentMode(),
     pendingModel: readPersistedModel(),
     sessionFlags: {},
     theme:
@@ -3700,10 +3684,6 @@ export const useAppStore = create<AppState>((set) => {
     setPendingPermissionMode: (mode) => {
       lsSet(LS_KEY_PENDING_PERMISSION, mode);
       set({ pendingPermissionMode: mode });
-    },
-    setPendingAgentMode: (mode) => {
-      lsSet(LS_KEY_PENDING_AGENT, mode);
-      set({ pendingAgentMode: mode });
     },
     setPendingModel: (model) => {
       set({ pendingModel: model });

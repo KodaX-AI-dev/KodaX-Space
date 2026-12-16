@@ -42,7 +42,6 @@ test('resolveSessionCreateInputs prefers configured pending provider over defaul
     pendingProviderId: 'pending-provider',
     pendingReasoningMode: 'quick',
     pendingPermissionMode: 'accept-edits',
-    pendingAgentMode: 'sa',
     pendingModel: 'pending-fast',
   });
 
@@ -54,7 +53,6 @@ test('resolveSessionCreateInputs prefers configured pending provider over defaul
   assert.deepEqual(out.runtimeOverrides, {
     reasoningMode: 'quick',
     permissionMode: 'accept-edits',
-    agentMode: 'ama',
   });
 });
 
@@ -76,7 +74,6 @@ test('resolveSessionCreateInputs skips unconfigured candidates for the first con
     pendingProviderId: 'pending-provider',
     pendingReasoningMode: null,
     pendingPermissionMode: null,
-    pendingAgentMode: null,
     pendingModel: 'kodax-default-model',
   });
 
@@ -122,7 +119,6 @@ test('resolveSessionCreateInputs does not turn hydrated Space defaults into expl
     pendingProviderId: null,
     pendingReasoningMode: 'quick',
     pendingPermissionMode: 'auto',
-    pendingAgentMode: 'sa',
     pendingModel: null,
   });
 
@@ -147,7 +143,6 @@ test('resolveSessionCreateInputs ignores stale pending model from another provid
     pendingProviderId: null,
     pendingReasoningMode: null,
     pendingPermissionMode: null,
-    pendingAgentMode: null,
     pendingModel: 'other-model',
   });
 
@@ -169,7 +164,6 @@ test('resolveSessionCreateInputs accepts KodaX full-access as a canonical defaul
     pendingProviderId: null,
     pendingReasoningMode: null,
     pendingPermissionMode: null,
-    pendingAgentMode: null,
     pendingModel: null,
   });
 

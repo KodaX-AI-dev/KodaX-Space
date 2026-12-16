@@ -53,7 +53,6 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
   const pendingProviderId = useAppStore((s) => s.pendingProviderId);
   const pendingModel = useAppStore((s) => s.pendingModel);
   const pendingReasoningMode = useAppStore((s) => s.pendingReasoningMode);
-  const pendingAgentMode = useAppStore((s) => s.pendingAgentMode);
   const upsertSession = useAppStore((s) => s.upsertSession);
   const setCurrentSession = useAppStore((s) => s.setCurrentSession);
 
@@ -173,7 +172,6 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
       pendingProviderId,
       pendingReasoningMode,
       pendingPermissionMode: 'plan',
-      pendingAgentMode,
       pendingModel,
     });
     if (resolved.provider === null) {

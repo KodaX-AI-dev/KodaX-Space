@@ -87,7 +87,6 @@ export default function App(): JSX.Element {
   const invalidateSessionLiveProjection = useAppStore((s) => s.invalidateSessionLiveProjection);
   const setPendingReasoningMode = useAppStore((s) => s.setPendingReasoningMode);
   const setPendingPermissionMode = useAppStore((s) => s.setPendingPermissionMode);
-  const setPendingAgentMode = useAppStore((s) => s.setPendingAgentMode);
   const upsertWorkflowRun = useAppStore((s) => s.upsertWorkflowRun);
   const seedWorkflowRuns = useAppStore((s) => s.seedWorkflowRuns);
   const appendWorkflowActivity = useAppStore((s) => s.appendWorkflowActivity);
@@ -697,9 +696,6 @@ export default function App(): JSX.Element {
         else if (state.pendingPermissionMode !== null)
           patch.permissionMode = state.pendingPermissionMode;
 
-        if (defaults.agentMode !== undefined) setPendingAgentMode(defaults.agentMode);
-        else if (state.pendingAgentMode !== null) patch.agentMode = state.pendingAgentMode;
-
         if (Object.keys(patch).length === 0) return;
         void bridge
           .invoke('settings.setRuntimeDefaults', { runtimeDefaults: patch })
@@ -709,7 +705,6 @@ export default function App(): JSX.Element {
             setRuntimeDefaults(next);
             if (next.reasoningMode !== undefined) setPendingReasoningMode(next.reasoningMode);
             if (next.permissionMode !== undefined) setPendingPermissionMode(next.permissionMode);
-            if (next.agentMode !== undefined) setPendingAgentMode(next.agentMode);
           })
           .catch(() => {});
       })
@@ -878,7 +873,6 @@ export default function App(): JSX.Element {
     invalidateSessionLiveProjection,
     setPendingReasoningMode,
     setPendingPermissionMode,
-    setPendingAgentMode,
     upsertWorkflowRun,
     seedWorkflowRuns,
     appendWorkflowActivity,

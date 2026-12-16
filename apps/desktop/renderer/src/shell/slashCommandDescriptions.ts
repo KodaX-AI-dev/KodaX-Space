@@ -10,7 +10,7 @@ const SLASH_COMMAND_DESCRIPTION_KEYS: Readonly<Record<string, MessageKey>> = {
   model: 'slash.command.model.desc',
   thinking: 'slash.command.thinking.desc',
   clear: 'slash.command.clear.desc',
-  'agent-mode': 'slash.command.agentMode.desc',
+  'work-mode': 'help.setWorkMode',
   workflow: 'slash.command.workflow.desc',
   new: 'slash.command.new.desc',
   copy: 'slash.command.copy.desc',
