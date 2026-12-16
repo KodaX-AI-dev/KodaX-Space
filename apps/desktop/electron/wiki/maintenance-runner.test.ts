@@ -30,7 +30,7 @@ interface RecordedSession {
     readOnlyRoots?: readonly string[];
   };
   settingsRevision: number;
-  readonly submittedInputs: Array<HostCallParams<'input.submit'>>;
+  readonly submittedInputs: Array<HostCallParams<'input.submit'> & { text: string }>;
 }
 
 class FakeMaintenanceHostClient implements WikiMaintenanceHostClient {
@@ -131,7 +131,8 @@ class FakeMaintenanceHostClient implements WikiMaintenanceHostClient {
       const submit = params as HostCallParams<'input.submit'>;
       const session = this.sessions.get(submit.sessionId);
       if (!session) throw new Error(`Unknown session: ${submit.sessionId}`);
-      session.submittedInputs.push(submit);
+      assert.ok(submit.text && submit.text.trim(), 'Wiki maintenance requires a text prompt');
+      session.submittedInputs.push({ ...submit, text: submit.text });
       const runId = `run-${session.id}-${session.submittedInputs.length}`;
       return {
         input: {

@@ -89,6 +89,7 @@ async function withWikiIpcHarness(
       }
       if (method === 'input.submit') {
         const p = params as HostCallParams<'input.submit'>;
+        assert.ok(p.text && p.text.trim(), 'Wiki maintenance requires a text prompt');
         const runId = `run-${p.sessionId}`;
         fakeInputByRun.set(runId, { sessionId: p.sessionId, text: p.text });
         return {
