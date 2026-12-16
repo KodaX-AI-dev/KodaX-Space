@@ -20,6 +20,10 @@ const pixel = Buffer.from(
   'base64',
 );
 
+function toolContext(executionCwd) {
+  return { executionCwd, backups: new Map() };
+}
+
 test('published SDK decoder accepts PNG and rejects a JPEG with headers but no frame', async (t) => {
   const broken = Buffer.from(
     'ffd8ffe000104a46494600010100000100010000ffe10008457869660000ffd9',
@@ -44,13 +48,13 @@ test('published SDK decoder accepts PNG and rejects a JPEG with headers but no f
   });
   const imagePath = path.join(root, 'header.jpg');
   await fs.writeFile(imagePath, broken);
-  const result = await executeTool('read', { path: imagePath }, { executionCwd: root });
-  assert.equal(typeof result, 'string');
+  const result = await executeTool('read', { path: imagePath }, toolContext(root));
+  assert.ok(typeof result === 'string');
   assert.match(result, /Image cannot be decoded.*Re-extract/);
   assert.deepEqual(await fs.readFile(imagePath), broken);
   // Replacing the same file must allow a subsequent read, with its actual MIME.
   await fs.writeFile(imagePath, pixel);
-  const repaired = await executeTool('read', { path: imagePath }, { executionCwd: root });
+  const repaired = await executeTool('read', { path: imagePath }, toolContext(root));
   assert.ok(Array.isArray(repaired));
   assert.deepEqual(
     repaired.find((block) => block.type === 'image'),
@@ -110,7 +114,6 @@ function imageOptions(root, expected, fail, onGuard) {
   return {
     provider: providerName,
     model: 'fixture',
-    agentMode: 'sa',
     maxIter: 3,
     lsp: false,
     guardrails: [
@@ -156,7 +159,7 @@ async function fixture(t, route = 'read', fail = false) {
   });
   process.env.KODAX_HOME = path.join(root, 'home');
   process.env[keyName] = 'offline-fixture';
-  const expected = await executeTool('read', { path: imagePath }, { executionCwd: root });
+  const expected = await executeTool('read', { path: imagePath }, toolContext(root));
   assert.ok(Array.isArray(expected));
   assert.deepEqual(
     expected.find((block) => block.type === 'image'),
@@ -198,9 +201,8 @@ async function childFixture(t, fail) {
   const session = new CodingActorSession({ sessionId: 'space-image-actor' });
   const control = session.attach(
     {
-      backups: new Map(),
+      ...toolContext(root),
       sessionId: 'space-image-actor',
-      executionCwd: root,
       parentAgentConfig: { provider: providerName, model: 'fixture', repoIntelligenceMode: 'off' },
       guardrails: options.guardrails,
     },
@@ -247,7 +249,7 @@ test('published SDK capacity guard preserves image blocks when spilling accompan
   const result = await applyToolResultGuardrail(
     'read',
     [{ type: 'text', text: 'long image evidence '.repeat(12_000) }, image],
-    { executionCwd: root },
+    toolContext(root),
     {
       forceSpill: true,
       maxInlineTokens: 1_000,

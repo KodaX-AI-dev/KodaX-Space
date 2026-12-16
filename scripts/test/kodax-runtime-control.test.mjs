@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, realpath, writeFile, readFile, rm } from 'node:fs/promi
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import contract from '@kodax-ai/kodax/protocol/contract.json' with { type: 'json' };
 import {
   createOwnedHost,
   stopOwnedHost,
@@ -77,6 +78,23 @@ async function fixture(t, extensionSource) {
   const session = await createSession(runtime, workspace, { permissionMode: 'full-access' });
   return { runtime, sessionId: session.id, workspace };
 }
+
+test('the installed SDK starts a local owner Host matching its published protocol', async (t) => {
+  const { runtime } = await fixture(t);
+  const { handshake } = runtime;
+  assert.equal(handshake.role, 'owner');
+  assert.equal(handshake.protocol, contract.protocol);
+  assert.equal(handshake.revision, contract.revision);
+
+  // Same-package release check only. A running Host from another install may offer less.
+  const { roles, roleRefusals } = contract.access;
+  const expected = Object.entries(contract.methods)
+    .filter(
+      ([name, spec]) => roles.owner.includes(spec.plane) && !roleRefusals.owner.includes(name),
+    )
+    .map(([name]) => name);
+  assert.deepEqual(new Set(handshake.methods), new Set(expected));
+});
 
 test(
   'published Stop preserves queued input and replay leaves a later Run running',

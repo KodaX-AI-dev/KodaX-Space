@@ -89,7 +89,6 @@ test(
       {
         provider: providerName,
         model: 'fixture',
-        agentMode: 'sa',
         lsp: false,
         abortSignal: controller.signal,
         events: { onComplete: () => completed++ },
@@ -223,7 +222,6 @@ test('direct SDK Full Access writes external targets and reports its actual mode
       {
         provider: providerName,
         model: 'fixture',
-        agentMode: 'sa',
         lsp: false,
         // KodaX next-dev runs in-process entries readonly unless a tool gate approves.
         events: { beforeToolExecute: allowAll },

@@ -615,7 +615,7 @@ export async function registerFixtureProvider(page: Page, baseUrl: string, fullA
       if (fullAccess)
         results.push(
           await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
-            runtimeDefaults: { permissionMode: 'full-access', agentMode: 'ama' },
+            runtimeDefaults: { permissionMode: 'full-access' },
           }),
         );
       for (const result of results) if (!result.ok) throw new Error(result.error.message);

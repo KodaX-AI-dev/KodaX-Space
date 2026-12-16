@@ -59,7 +59,6 @@ for (const persistedByHost of [false, true]) {
         {
           provider: providerName,
           model: 'fixture',
-          agentMode: 'ama',
           maxIter: 3,
           lsp: false,
           session: {
