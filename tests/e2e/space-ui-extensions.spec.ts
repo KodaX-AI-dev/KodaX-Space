@@ -342,7 +342,7 @@ test('F156: confirm an exact Skill once on each surface, track the result and st
       } else {
         await expect.poll(() => provider.requests).toContain('HOLD_CANCEL');
         await page.evaluate(async () => {
-          const result = await window.kodaxSpace.invoke('space.extensions.setEnabled', {
+          const result = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
             extensionId: 'org.example.finance-actions',
             enabled: false,
           });
@@ -442,7 +442,7 @@ test('F156: release the installation lock during admission and replay only the o
       surface: 'code' as const,
     };
     const request = await page.evaluate(async (scope) => {
-      const api = window.kodaxSpace;
+      const api = window.kodaxSpace!;
       const catalog = await api.invoke('space.extensions.uiCatalog', {});
       if (!catalog.ok) throw new Error(catalog.error.message);
       const installationId = catalog.data.entries.find(
@@ -463,7 +463,7 @@ test('F156: release the installation lock during admission and replay only the o
     }, scope);
     const send = (input = request) =>
       page.evaluate(
-        (params) => window.kodaxSpace.invoke('space.extensions.sendSkill', params),
+        (params) => window.kodaxSpace!.invoke('space.extensions.sendSkill', params),
         input,
       );
     await space.setScenario({ holdSubmit: true });
@@ -471,7 +471,7 @@ test('F156: release the installation lock during admission and replay only the o
     await expect.poll(() => app.evaluate(() => globalThis.skillScenario.submitted)).toHaveLength(1);
     const duplicate = send();
     await page.evaluate(async () => {
-      const result = await window.kodaxSpace.invoke('space.extensions.uninstall', {
+      const result = await window.kodaxSpace!.invoke('space.extensions.uninstall', {
         extensionId: 'org.example.finance-actions',
       });
       if (!result.ok) throw new Error(result.error.message);
@@ -490,7 +490,12 @@ test('F156: release the installation lock during admission and replay only the o
     });
     const chat = await page.evaluate(
       ({ sessionId, operationId }) =>
-        window.kodaxSpace.invoke('session.send', { sessionId, operationId, prompt: 'replay' }),
+        window.kodaxSpace!.invoke('session.send', {
+          sessionId,
+          operationId,
+          prompt: 'replay',
+          queueMode: 'interrupt',
+        }),
       request,
     );
     expect(chat.ok).toBe(false);
@@ -535,7 +540,7 @@ test('F156: recover a lost Skill receipt after restart and uninstall without ano
     };
     const check = (input = query) =>
       page.evaluate(
-        (params) => window.kodaxSpace.invoke('space.extensions.recoverSkill', params),
+        (params) => window.kodaxSpace!.invoke('space.extensions.recoverSkill', params),
         input,
       );
     const wrongSession = {
@@ -545,7 +550,7 @@ test('F156: recover a lost Skill receipt after restart and uninstall without ano
     };
     expect((await check(wrongSession)).ok).toBe(false);
     await page.evaluate(async () => {
-      const result = await window.kodaxSpace.invoke('space.extensions.uninstall', {
+      const result = await window.kodaxSpace!.invoke('space.extensions.uninstall', {
         extensionId: 'org.example.finance-actions',
       });
       if (!result.ok) throw new Error(result.error.message);
@@ -558,7 +563,12 @@ test('F156: recover a lost Skill receipt after restart and uninstall without ano
     expect(await check()).toMatchObject({ ok: true, data: { state: 'accepted', runId } });
     const replay = await page.evaluate(
       ({ sessionId, operationId }) =>
-        window.kodaxSpace.invoke('session.send', { sessionId, operationId, prompt: 'replay' }),
+        window.kodaxSpace!.invoke('session.send', {
+          sessionId,
+          operationId,
+          prompt: 'replay',
+          queueMode: 'interrupt',
+        }),
       query,
     );
     expect(replay.ok).toBe(false);
@@ -666,7 +676,7 @@ test('F156: review unknown receipts after two empty sessions disappear without r
     };
     const check = (input = query) =>
       page.evaluate(
-        (params) => window.kodaxSpace.invoke('space.extensions.recoverSkill', params),
+        (params) => window.kodaxSpace!.invoke('space.extensions.recoverSkill', params),
         input,
       );
     expect(await check()).toMatchObject({ ok: true, data: { state: 'unknown' } });
@@ -699,7 +709,7 @@ test('F156: restore edits only in their original session and recheck after resta
     await select(north!);
     const chatId = crypto.randomUUID();
     const ordinary = await page.evaluate(
-      (input) => window.kodaxSpace.invoke('session.send', input),
+      (input) => window.kodaxSpace!.invoke('session.send', { ...input, queueMode: 'interrupt' }),
       { sessionId: north!, operationId: chatId, prompt: 'ordinary request' },
     );
     expect(ordinary).toMatchObject({ ok: true, data: { accepted: true } });
@@ -735,7 +745,7 @@ test('F156: restore edits only in their original session and recheck after resta
     // This project has a saved conversation. The other one is an empty, transient session.
     const canRecover = async (sessionId: string) =>
       page.evaluate(async (sessionId) => {
-        const result = await window.kodaxSpace.invoke('space.extensions.recoverSkillText', {
+        const result = await window.kodaxSpace!.invoke('space.extensions.recoverSkillText', {
           sessionId,
         });
         if (!result.ok) throw new Error(result.error.message);
@@ -747,7 +757,7 @@ test('F156: restore edits only in their original session and recheck after resta
     const archive = async (archived: boolean) =>
       page.evaluate(
         async (input) => {
-          const result = await window.kodaxSpace.invoke('session.flags.set', input);
+          const result = await window.kodaxSpace!.invoke('session.flags.set', input);
           if (!result.ok) throw new Error(result.error.message);
         },
         { sessionId: south!, archived },
@@ -764,18 +774,18 @@ test('F156: restore edits only in their original session and recheck after resta
     const changedKind = await page.evaluate(
       async (scope) => {
         const { operationId, ...context } = scope;
-        const catalog = await window.kodaxSpace.invoke('space.extensions.uiCatalog', {});
+        const catalog = await window.kodaxSpace!.invoke('space.extensions.uiCatalog', {});
         if (!catalog.ok) throw new Error(catalog.error.message);
         const installationId = catalog.data.entries.find(
           (e) => e.extensionId === 'org.example.finance-actions',
         )!.installationId;
-        const prepared = await window.kodaxSpace.invoke('space.extensions.prepareSkill', {
+        const prepared = await window.kodaxSpace!.invoke('space.extensions.prepareSkill', {
           ...context,
           installationId,
           commandId: 'expense',
         });
         if (!prepared.ok || prepared.data.state !== 'ready') throw new Error('not ready');
-        return window.kodaxSpace.invoke('space.extensions.sendSkill', {
+        return window.kodaxSpace!.invoke('space.extensions.sendSkill', {
           ...context,
           operationId,
           draftId: prepared.data.draftId,
@@ -809,7 +819,7 @@ test('F156: restore edits only in their original session and recheck after resta
     await expect(page.getByTestId('composer-input')).toHaveText('south');
     await expect(recover).toHaveCount(0);
     const removed = await page.evaluate(
-      (sessionId) => window.kodaxSpace.invoke('session.delete', { sessionId }),
+      (sessionId) => window.kodaxSpace!.invoke('session.delete', { sessionId }),
       south!,
     );
     expect(removed.ok && removed.data.deleted).toBe(true);
@@ -844,7 +854,7 @@ test('F156: revoke a prepared Skill on disable, replacement, expiry and removal'
     const toggle = (enabled: boolean) =>
       page.evaluate(
         async (input) => {
-          const result = await window.kodaxSpace.invoke('space.extensions.setEnabled', input);
+          const result = await window.kodaxSpace!.invoke('space.extensions.setEnabled', input);
           if (!result.ok) throw new Error(result.error.message);
         },
         { extensionId, enabled },
@@ -859,11 +869,11 @@ test('F156: revoke a prepared Skill on disable, replacement, expiry and removal'
     await expect(verified).toBeVisible();
     await writeFinanceArchive(filePath, '2.0.0', 'org.example.new');
     await page.evaluate(async (filePath) => {
-      const preview = await window.kodaxSpace.invoke('space.extensions.inspect', { filePath });
+      const preview = await window.kodaxSpace!.invoke('space.extensions.inspect', { filePath });
       if (!preview.ok || !('inspection' in preview.data)) throw new Error('Inspection failed');
       const { replace, archiveSha256 } = preview.data.inspection;
       if (!replace) throw new Error('Expected replacement');
-      const result = await window.kodaxSpace.invoke('space.extensions.install', {
+      const result = await window.kodaxSpace!.invoke('space.extensions.install', {
         filePath,
         replaceConfirmation: {
           expectedArchiveSha256: archiveSha256,
@@ -888,7 +898,7 @@ test('F156: revoke a prepared Skill on disable, replacement, expiry and removal'
     await recheck.click();
     await expect(next).toBeVisible();
     await page.evaluate(
-      (extensionId) => window.kodaxSpace.invoke('space.extensions.uninstall', { extensionId }),
+      (extensionId) => window.kodaxSpace!.invoke('space.extensions.uninstall', { extensionId }),
       extensionId,
     );
     await expect(button).toHaveCount(0);
