@@ -27,7 +27,7 @@ node --import ./scripts/test/isolated-credential-profile.mjs --import tsx --test
 
 ### B. 未打包 Electron
 
-在独立副本按锁文件准备依赖并执行 `npm run build:smoke`。全量对照使用 `SPACE_E2E_REV8_SDK` 指向解包且依赖就绪的旧版 SDK 目录，目录含 `package.json`。缺少该变量时 rev 8 用例会跳过，不能计为通过。下列命令按顺序运行。`-g` 可用下表的英文标题片段筛选单项。
+在独立副本按锁文件准备依赖并执行 `npm run build:smoke`。将 `SPACE_E2E_REV8_SDK` 指向已解包、依赖就绪且含 `package.json` 的旧 SDK 目录。先核对 `dist/host-protocol.contract.json` 的 `revision` 为 8，本次对照文件的 SHA-256 为 `144eb3b2c6d65807487bc391b502b10599e066a3d60ed88f33a533bf26ce68a0`。实测旧目录 `previous` 已是 rev 9。用例还须核实实际握手，未设变量时跳过，不能计为通过。下列命令按顺序运行。`-g` 可用下表的英文标题片段筛选单项。
 
 ```powershell
 Remove-Item Env:SPACE_E2E_EXECUTABLE -ErrorAction SilentlyContinue
@@ -37,9 +37,11 @@ npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g "real Host and Spa
 
 ### C. 仅本地验证打包门禁
 
-在上述独立 Windows 副本使用已匹配 Electron ABI 的依赖和同一份构建产物。先核对锁文件及本地归档。只生成未签名的解包目录，保留 `electron-builder.yml` 与 `afterPack`，不创建安装器、不发布。每条命令成功后再继续，使用独立 PowerShell 会话避免影响 B。
+在上述独立 Windows 副本使用同一份构建产物。离线时按 [Feishu CLI 锁文件](../../resources/partner-connectors/feishu-cli.lock.json)预置 `.managed-components/feishu-cli/<version>/win32-x64/lark-cli.zip`，核对大小和 SHA-256。只生成未签名的解包目录，保留 `electron-builder.yml` 与 `afterPack`，不创建安装器、不发布。每条命令成功后再继续，使用独立 PowerShell 会话避免影响 B。
 
 ```powershell
+node scripts/ensure-sqlite-native.mjs electron
+node scripts/prepare-feishu-cli.mjs win32-x64
 node --input-type=module -e "import {resolveFeishuCliBuildPlan as plan} from './scripts/feishu-cli-build-plan.mjs'; import {assertKodaxReleaseDependencyState as check} from './scripts/kodax-runtime-release-gate.mjs'; await check(process.cwd(), 'node_modules/@kodax-ai/kodax', {allowLocalTarball:true, targets:plan(['--win','--x64','--dir']).targets})"
 $env:KODAX_BUILD_TARGET_PLATFORM = 'win32'
 $env:npm_config_offline = 'true'
@@ -161,7 +163,7 @@ $lcov
 | TC-05 · 10–12 | 高 | 负向测试 | B，SDK `rejects edited`、`clearing a permission`，UI `revoke a prepared`、`reject changed` | 准备后改实现，重新核对后收紧策略。另测权限清空、会话变忙、禁用再启用、替换、过期和卸载。 | 旧确认失效，文字保留。无排队、普通消息或同名回退。清空后生效权限仍为 `accept-edits`，零执行。 |
 | TC-06 · 7、11、13 | 高 | 安全测试 | A、B，UI `release the installation lock` | 伪造目标或跨窗口复用草稿。另在受理时重复原请求并卸载，再改正文、操作标识或调用类型重放。 | 越权及篡改请求被拒。卸载可完成，已交接请求只执行一次，相同请求返回原收据。 |
 | TC-07 · 10、13 | 中 | 性能测试 | B，生命周期 `integration health`，SDK `reconnecting to the same` | 编辑 `still editing`，只更新同连接的集成信息和时间戳。对照真实断链后重连同一 Host。 | 刷新仍触发只读解析，文字和发送按钮保留，无额外提交。真重连拒绝旧引用，重新核对并确认后仅一次提交。 |
-| TC-08 · 13–14 | 高 | 性能测试 | B，生命周期 `restart`，SDK `survives disconnect` | 扣住受理应答，等模型收到请求且会话空闲后断开。完整重启测试连续运行三次。另测只断开连接，以及受理后删除会话再重启（`a deleted session`）。 | 每次完整重启均在单测 90 秒上限内完成，daemon PID、runtimeId 都变化。`input.get` 找回原 runId。会话已删除时原作用域仍能查回收据，不能恢复正文。三种情况均不重发。超时上限仅用于检测卡住。 |
+| TC-08 · 13–14 | 高 | 性能测试 | B，生命周期 `restart`，SDK `survives disconnect` | 扣住受理应答，等模型收到请求且会话空闲后断开。连续三次完整重启，打开原会话，不点击「Check receipt」。另测只断开连接，以及受理后删除会话再重启（`a deleted session`）。 | 每次完整重启均在单测 90 秒上限内完成，daemon PID、runtimeId 都变化。连接就绪后 Space 自动按原操作标识调用一次 `input.get`，找回原 runId。会话已删除时原作用域仍能查回收据，不能恢复正文。三种情况均不重发。超时上限仅用于检测卡住。 |
 | TC-09 · 10、13–14 | 高 | 负向测试 | B，UI `freeze on timeout`、`review unknown`、`restore edits`、`track the result` | 模拟收据缺失、迟到和原会话消失，输入新稿。另测恢复未发送的编辑、查看结果和停止运行。 | 未知时仅可查证，迟到应答不清新稿。未发送文字回原会话重新核对。已受理的任务在原会话跟踪和停止。 |
 | TC-10 · 4、发布门禁 | 高 | 兼容性 | B 的 SDK `real rev 8` 和 C 的 `packaged` | 核对 rev 8 缺少解析能力。再在真实打包版确认同一 daemon 能解析目标，检查状态、准备、点击绑定和插入同包模板。 | 两组都显示不支持，无参数框，模板可插入，零执行。打包版 `app.isPackaged` 为真，两个 IPC 均返回 `unsupported`。 |
 | TC-11 · 13–14 | 高 | 收据查证 | A 的 `draining IPC`、`recover an exact Skill`、`after session removal` | 在排空期间准备、发送旧草稿，查询已保留的待核实操作。对照陌生标识、不同作用域、会话已删除和收据不匹配。 | 禁止准备和发送。仅原作用域的待核实操作可向已核实连接发出 `input.get`。查无结论时不提交，已确认的结果可复用，删除会话后不恢复正文。 |
@@ -181,6 +183,33 @@ Space `47d231a0` 使用 `../KodaX` main 干净提交 `d9deef7fea3f1dcc0e57b94022
 - **安装核对** 在独立副本按[本地 SDK 快照开发](../USAGE.md#本地-sdk-快照开发)运行 `node scripts/prepare-local-kodax.mjs`、`npm ci`、`npm run build:packages`。同版本号换包时，本次根目录 `npm install --offline --ignore-scripts` 更新了隐藏锁文件，却留下 9 个内容不符、3 个缺失和 3 个过时文件。从隔离的离线 `npm ci` 副本替换 SDK 后，1,174 个归档文件、932 个嵌套依赖文件及隐藏锁文件全部匹配。
 - **本地定向检查** `47d231a0` 加本次应用内帮助与测试改动，A 两组分别 55/55 和 9/9，含 `6e6fcdff` 排空期间查证与拒绝新工作。类型检查与两份改动 TS 文件的 ESLint 通过。A 使用受控的 Host 响应，真实重启和执行次数另按 B 核实。
 - **证据边界** TC-08、TC-09、TC-11 覆盖同一存储内的查证路径。它们未验证同路径更换存储、回滚或永久保留。不得为复测清理用户数据。本地防重记录不自动清理，新存储使用独立 `KODAX_HOME`，原记录留在原存储。Space 无法识别同路径替换，旧备份可能缺少后续收据。丢失 Run 记录后，两次执行可能使用同一 `runId`。核对提交和模型请求次数，不能只数不同的 Run 标识。未知结果仅查证，禁止重投。
+
+**T7 恢复复测** `c55b3801` 卸载扩展再重启后，两次未见受理提示。恢复草稿在 Host 就绪前用掉了唯一一次自动查询。`a9be6472` 等待有效连接后再查，保留手动查证。独立干净副本按 B 完整重启 3/3 通过，每次 Space 自动查原操作一次，找回同一 Run，重启后零提交，全程一次模型请求。
+
+**Playwright 分批去重后 266/267 通过**。按文件和用例标题取复测结果，多次重启只计一项。没有在单个提交跑完全部用例。
+
+| 批次 | 实测与复测 |
+| --- | --- |
+| `c55b3801` 非付费首轮 | 255 通过、7 跳过、3 失败。另启用性能 5 项、合成会话回放和打包门禁，全部通过，其中 Partner 10k 首次超时，单跑通过。D1 旧读者回退另测通过。 |
+| 三项失败 | 换回真实 rev 8 后旧 Host 对照通过，Partner 策略拒绝复测通过，卸载后重启仍失败。`a9be6472` 修复恢复时机，SDK 用例点击时也核对目标状态，三项复测均通过。 |
+| Windows x64 解包版 | `c55b3801` 冒烟先后遇到缺少飞书 CLI、继承的 Git 配置不符。按 C 补齐组件，在干净会话复测通过。`a9be6472` 重建后打包门禁 1/1、SDK 7/7、打包冒烟及冷启动通过。绑定状态和准备均为 `unsupported`，模板可用，零执行。 |
+| 非付费汇总 | 未插桩 265/265，取 `c55b3801` 的 253 项及 `a9be6472` 的 12 项。后者含三项复测、一次重启用例及解包版八项。下方 Chromium 专项与此重叠。 |
+| [真实模型视觉验收](../../tests/e2e/sdk-visual-review-live.spec.ts) | `47d231a0` 使用 `deepseek-flash`，两项各执行一次，无付费重试。**自动任务失败**，Run 已完成但未调用视觉 Skill。显式对照通过，原图未变，六个数值正确。两项均核过 Host 图片字节，未验证模型请求中的图片或 Skill 正文。 |
+
+上游 #265 单列，`47d231a0` 普通队列 4/4，工具和凭证租约替换后的合批对照 2/2。精确 Skill 仍只允许空闲即时执行。
+
+**全仓 Node 回归** `c55b3801` 首次 `npm test` 因 Windows 子进程退出码 `0xc0000142` 提前结束。完整复跑退出码 0，共 4,581 项，4,561 通过、20 跳过，零失败、取消或 TODO。发布检查 179/186，桌面应用 4,004/4,017，IPC schema 378/378。
+
+**构建与覆盖率** `a9be6472` 的 `typecheck`、`lint`、`build:smoke` 及 Renderer 定向测试 39/39 通过。B 的 Chromium 插桩首轮 26/26，31 个页面，零跳过、零重试。
+
+| 统计范围 | 行 | 分支 | 函数 |
+| --- | ---: | ---: | ---: |
+| Node D2，30 个候选文件载入 26 个，914 通过、5 跳过 | 84.07% | 82.62% | 69.39% |
+| Chromium，D2 的 11 个 Renderer 文件 | 49.07% | 41.98% | 64.52% |
+| 其中 7 个扩展文件 | 89.75% | 80.81% | 88.02% |
+| 11 个文件中 `ee6a407e^..a9be6472` 的变更部分 | 90.80% | 86.96% | 92.37% |
+
+Chromium 按 V8 执行范围和 Vite 源映射统计，变更只计新侧有映射的语句、分支和函数，可能漏掉启动早期执行。与 Node LCOV 分母不同，不能合并。**尚无全面达到 80% 的证据，T8 仍未完成。**
 
 #### 历史开发快照 `cdb615f9`
 

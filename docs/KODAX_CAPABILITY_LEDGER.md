@@ -2,9 +2,10 @@
 
 ## 2026-12-16 · KodaX main 开发包（未发布）
 
-Space `47d231a0` 锁定 KodaX main 干净提交 `d9deef7fea3f` 的本地开发包 `aa29a231`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9）。[完整摘要、安装与本批定向检查](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)。F156 T8 仍未完成，打包版绑定保持 `unsupported`。Registry 切换尚未获批，发布前须在公开包上复核。
+Space `47d231a0` 锁定 KodaX main 干净提交 `d9deef7fea3f` 的本地开发包 `aa29a231`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9）。[完整摘要、安装与分批验证](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)。F156 T8 仍未完成，打包版绑定保持 `unsupported`。Registry 切换尚未获批，发布前须在公开包上复核。
 
-- **收据** `6e6fcdff` 在排空时禁止新工作，允许已核实连接查询原作用域的待核实操作。只有匹配的 `submitted` 和有效 `runId` 证明受理。未知只查证，不重投。
+- **收据** `6e6fcdff` 在排空时禁止新工作，允许已核实连接查询原作用域的待核实操作。`a9be6472` 真实重启 3/3，恢复后等连接就绪再自动查一次。只有匹配的 `submitted` 和有效 `runId` 证明受理。未知只查证，不重投。
+- **Host 对照** `a9be6472` 的 rev 8 旧 Host 与 Windows x64 打包版均保留模板，拒绝绑定，零执行。`47d231a0` 的 #265 普通队列 4/4、替换租约后合批 2/2。精确 Skill 仍限未打包、空闲即时执行。
 - **[保留与更换](features/v0.2.12.md#收据保留与存储更换)** Host 收据依赖 Run，无固定期限。Space 不自动清理本地防重记录。新存储使用独立 `KODAX_HOME`，保留原目录。缺少公开稳定的存储标识，无法识别同路径替换或回滚。Run 记录丢失后重投可能重复执行且 `runId` 仍相同。
 
 ## 历史开发与发布记录
