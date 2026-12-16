@@ -3,6 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
 import { useContractProvider } from './sdk-contract-fixture.js';
+import { useDirectTools as selectDirectTools } from './contract-tool-steps.js';
 import {
   createLocalSdkProvider,
   currentSdkSession,
@@ -48,6 +49,7 @@ test('Chinese workspace, menus and settings form a coherent visual journey', asy
   try {
     await page.setViewportSize({ width: 1440, height: 960 });
     await seedVisualConversation(space);
+    expect(provider.requests.at(-1)?.results.join('\n')).toContain('A workspace for ideas');
     await selectChineseFullAppearance(page);
     await page.keyboard.press('Escape');
     await inspectComposerAndMenu(page);
@@ -181,6 +183,7 @@ async function seedVisualConversation(space: SpaceInstance): Promise<void> {
       '# KodaX Space\n\nA workspace for ideas, agents and projects.\n',
     );
     await space.seedProject(project);
+    if (prompt === SPACE_PROMPT) await selectDirectTools(page);
     const input = page.getByTestId('composer-input');
     await expect(input).toBeEnabled();
     await input.fill(prompt);
