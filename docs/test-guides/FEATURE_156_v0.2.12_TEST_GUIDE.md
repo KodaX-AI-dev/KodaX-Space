@@ -47,6 +47,105 @@ $env:SPACE_E2E_EXECUTABLE = (Resolve-Path './out-fixed/win-unpacked/KodaX Space.
 npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g packaged --workers=1 --global-timeout=180000 --reporter=list
 ```
 
+### D. 冻结 v5 读者与 Node 覆盖率
+
+在 A 的环境中使用 PowerShell 7 和 Node 22.23.1，Git 历史须包含 `ee6a407e` 及其父提交至 `8b081e19`。两项可分开运行。
+
+<details>
+<summary>D1 · 回退后增删模板，再用新版核对目录（TC-01）</summary>
+
+从 Git 读取旧版 Store 及其依赖的仓库源码，包含旧清单校验。使用[财务夹具](../../tests/e2e/skill-binding-fixture.ts)和两个 v5 样板。只操作新建的临时扩展目录，成功时输出 `PASS` 和保留的目录路径。
+
+```powershell
+@'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import fs from 'node:fs/promises'
+import { createRequire } from 'node:module'
+import os from 'node:os'
+import path from 'node:path'
+import { build } from 'esbuild'
+import JSZip from 'jszip'
+import { SpaceExtensionStore } from './apps/desktop/electron/space-extensions/store.ts'
+import { writeFinanceArchive } from './tests/e2e/skill-binding-fixture.ts'
+
+const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'f156-rollback-'))
+const root = path.join(dir, 'extensions')
+const oldFile = path.join(dir, 'v5.cjs')
+await build({
+  entryPoints: ['apps/desktop/electron/space-extensions/store.ts'],
+  bundle: true, platform: 'node', outfile: oldFile,
+  alias: { '@kodax-space/space-ipc-schema': './packages/space-ipc-schema/src/channels/space-extension.ts' },
+  plugins: [{ name: 'v5', setup(b) {
+    b.onLoad({ filter: /\.ts$/ }, ({ path: file }) => {
+      if (file.includes('node_modules')) return
+      const key = path.relative('.', file).split(path.sep).join('/')
+      return { loader: 'ts', contents: execFileSync('git', ['show', 'ee6a407e:' + key]) }
+    })
+  }}]
+})
+const { SpaceExtensionStore: Old } = createRequire(import.meta.url)(oldFile)
+const current = new SpaceExtensionStore(root)
+const finance = path.join(dir, 'finance.space-extension')
+await writeFinanceArchive(finance, '1.0.0', 'org.example.finance')
+await current.install(finance)
+await current.setEnabled('org.example.finance-actions', true)
+const [before] = await current.listUiCatalog()
+assert.equal(before.commands[1].action.type, 'composer.prepareSkill')
+
+const old = new Old(root)
+assert.equal((await old.list())[0].status, 'incompatible')
+assert.deepEqual(await old.listUiCatalog(), [])
+await assert.rejects(old.inspectArchive(finance))
+for (const name of ['office-essentials', 'developer-essentials']) {
+  const file = path.join(dir, name + '.space-extension')
+  const zip = new JSZip().file('manifest.json', await fs.readFile('extensions/' + name + '/manifest.json'))
+  await fs.writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }))
+  await old.install(file)
+}
+await old.setEnabled('kodax.office-essentials', true)
+await old.uninstall('kodax.developer-essentials')
+const [office] = await old.listUiCatalog()
+assert.equal(office.extensionId, 'kodax.office-essentials')
+const upgraded = new SpaceExtensionStore(root)
+assert.deepEqual(await upgraded.listUiCatalog(), [before, office])
+assert.equal((await upgraded.list()).length, 2)
+process.stdout.write('PASS ' + dir + '\n')
+'@ | node --import ./scripts/test/isolated-credential-profile.mjs --import tsx --input-type=module -
+```
+
+</details>
+
+<details>
+<summary>D2 · 对 T1–T8 涉及的源码执行扩展、会话和 IPC 回归</summary>
+
+取提交说明含 `(extensions)` 的提交改动过的 TS/TSX 文件，排除测试、Wiki 测试夹具和翻译表。用 `$source` 核对候选清单。按文件全文统计，包含共享模块的其他逻辑。终端显示汇总，LCOV 文件按 `SF` 路径列出实际计入的文件。
+
+```powershell
+$source = git log --format= --name-only 'ee6a407e^..8b081e19' --grep='(extensions)' -- apps/desktop packages |
+  Where-Object { $_ -match '\.tsx?$' -and $_ -notmatch '\.test\.ts$|wiki-input-test-fixture|/i18n/messages\.ts$' } | Sort-Object -Unique
+if (@($source).Count -ne 30) { throw 'Check F156 Git history' }
+$include = $source | ForEach-Object { "--test-coverage-include=**/$_" }
+$cases = @(
+  'packages/space-ipc-schema/src/channels/*.test.ts'
+  'apps/desktop/electron/ipc/{session*,space-extension*,partner-*-session}.test.ts'
+  'apps/desktop/electron/space-extensions/*.test.ts'
+  'apps/desktop/electron/kodax/{coder-admission,skill-*,runtime-command-send,runtime-sdk-migration,host-partner-*}.test.ts'
+  'apps/desktop/electron/test/{space-manual-topics,session-*,host,host-try-resume,coder-daemon-projection,explicit-skill-send-contract,real-session-*,runtime-host-adapter}.test.ts'
+  'apps/desktop/renderer/src/features/extensions/*.test.ts'
+  'apps/desktop/renderer/src/shell/{BottomBar*,ComposerEditor,newConversationEntrypoints}.test.ts'
+)
+$lcov = Join-Path $env:TEMP "f156-$([guid]::NewGuid()).lcov"
+node --test --test-timeout=90000 --test-force-exit --test-concurrency=2 `
+  --import ./scripts/test/isolated-credential-profile.mjs --import tsx --experimental-test-coverage `
+  --test-reporter=tap --test-reporter-destination=stdout --test-reporter=lcov "--test-reporter-destination=$lcov" `
+  @include @cases
+if ($LASTEXITCODE) { throw 'F156 tests failed' }
+$lcov
+```
+
+</details>
+
 ## 测试用例
 
 步骤由上述命令自动驱动。复核失败时记录用例、提交、平台、握手、首次结果、重跑结果及脱敏日志。零执行指该次操作没有创建 Run，也没有请求模型。
@@ -72,16 +171,29 @@ npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g packaged --workers
 
 | 批次 | 实际结果 | 结论 |
 | --- | --- | --- |
-| A 及旧版回退 | 51/51 通过。另以冻结的 `ee6a407e` v5 读者打开已启用 v6 的索引，旧版隔离 v6，增删 v5 后升级仍读到原绑定和新增模板。 | 通过。冻结读者使用本地独立脚本，未包含在 A 中。 |
+| A 及 D1 旧版回退 | A 通过 51/51。D1 独立通过。冻结的 `ee6a407e` v5 读者隔离已启用的 v6，拒绝重新预检。安装两个 v5 包，启用 Office、卸载 Developer，升级后原绑定和 Office 模板均完整保留。 | 覆盖 Store 回退。旧 Host 另见 TC-10。 |
 | `534e6696` 的 UI 与 SDK | 23/23 通过，含真实 rev 9 七项、rev 8 一项。 | 通过。该批未含生命周期文件。 |
 | `96aa59cf` 的完整重启 | 3/3 通过，合计 52.4 秒。跨重启每次一次 `input.submit`、一个 Run、一次模型请求。 | 通过。未覆盖任务运行中崩溃或长期保留。 |
 | `f93bd856` 的刷新修复 | 受控刷新先复现发送按钮消失。修复后刷新、重连、Partner 正反例、策略和安装失效专项 6/6 通过。 | 历史合跑 9/10，Partner 正向在收尾探测时丢失 Electron 上下文。 |
 | 全仓 Playwright 中的未打包用例 | UI 15/15、真实 SDK 8/8（rev 9 七项、rev 8 一项）、生命周期 2/2（完整重启、健康刷新）通过。 | 此前失败的 Partner 正向本次通过。 |
 | `b0c66492` 的 Windows 解包目录 | 构建、开发归档完整性校验、打包及门禁用例 1/1 均一次通过。`app.asar` SHA-256 为 `992a255e049959b4ae6fdc0e70dd5e392d8f05e32f7622ed4591ca6aa7ce0b72`。 | 绑定仍为 `unsupported`，模板可用，零执行。未签名、未发布。 |
 
+### D2 覆盖率
+
+在 `1565b3b2` 的独立源码副本运行，906 项中 901 项通过，5 项因 Windows 符号链接或 POSIX 目录权限跳过，0 项失败。Node 只采集实际加载的 26 个文件。按 LCOV 分组加总命中数和总数后计算比例。
+
+| 范围 | 文件数 | 行 | 分支 | 函数 |
+| --- | ---: | ---: | ---: | ---: |
+| 主进程 | 13 | 92.22% | 83.39% | 82.60% |
+| Renderer | 9 | 50.34% | 67.09% | 32.96% |
+| IPC schema | 4 | 99.33% | 98.59% | 94.29% |
+| 合计 | 26 | 83.11%（18,364/22,097） | 82.20%（2,803/3,410） | 68.58%（849/1,238） |
+
+**尚不能确认达到 80% 的验收要求。** 总体函数覆盖率及 Renderer 三项均低于 80%。只看扩展目录、扩展 IPC 与清单、`kodax/skill-*.ts` 共 16 个文件，行、分支、函数分别为 78.79%、85.25%、67.44%。Node 未采集 Electron 和 Chromium 内的执行，报告缺少 `main.ts`、纯类型的 `session-adapter.ts`、`CommandPalette.tsx` 和 `ConfirmDialog.tsx`。B、C 单列行为验收结果。
+
 ### 全仓回归与独立对照
 
-**Playwright 共 260 项，257 项通过，3 项真实模型视觉验收失败。** 按最终收集清单去重，合并了首轮分片、重建后的复测和单独启用的场景。上游 #265 独立计数。
+**Playwright 最新收集 94 个文件、261 项。分批结果去重后 258 项通过，3 项真实模型视觉验收仍为失败。** 首轮分片、重建复测和单独启用的场景原有 260 项，其中 257 项通过。`fbc3c90f` 增加 1 项 PNG 分块校验，原有场景复跑不重复计数。用 `node node_modules/@playwright/test/cli.js test --list --reporter=list` 核对收集清单。上游 #265 独立计数。
 
 | 批次 | 结果及范围 |
 | --- | --- |
@@ -90,11 +202,12 @@ npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g packaged --workers
 | Playwright 首轮分片 | 258 项中 245 项通过、1 项重试后通过、2 项失败、10 项跳过。跳过项为 5 项性能基线、1 项会话回放、3 项真实视觉和 1 项打包门禁。 |
 | Playwright 重建复测 | 含新增 2 项视觉取证测试。28 项通过、3 项真实视觉跳过，零重试。按用例覆盖首轮结果后，源码测试共 250 项通过、10 项跳过。 |
 | Playwright 单独启用 | 5 项性能基线、1 项合成会话回放和上表 1 项打包门禁通过。另 3 项真实视觉结果见下。 |
+| 凭据隔离与 PNG 分块校验复测 | [视觉取证辅助测试](../../tests/e2e/helpers/visualReview.test.ts) 3/3、SDK 8/8、未打包生命周期 2/2 通过。新增用例核对 Host 各分块解码后的完整 PNG 与最终文件的 SHA-256。 |
 | [上游 #265 队列对照](../../tests/upstream/sdk-queue-policy.spec.ts) | 独立于主套。排队后将默认 Skill 改为不可用，无租约时正确阻止提交，带请求私有工具租约时仍送达模型。原开发归档 1 项通过、1 项失败。隔离候选补丁 2/2 通过，未合入或发布。 |
 | [真实模型视觉验收](../../tests/e2e/sdk-visual-review-live.spec.ts) | 3 项均失败。自动 AMA、SA 均未调用视觉 Skill。显式对照已调用 Skill，6 个数值均正确，原图未变，但缺少 Host 字节核验。 |
 
 Playwright 首轮失败涉及旧构建的并行工具顺序和隔离环境的 Skill 钩子。`fbefeb4d` 使工具按 Host 顺序显示。隔离环境仅恢复 `SHELL` 即可让钩子对照通过。附件标题曾需重试，`5277e942` 改为等待 Host 标题就绪再打开预览。
 
-三次真实视觉运行均有 PNG 读取记录。旧取证逻辑未正确关联 SDK 的 SHA-256、原始路径与脚本返回的图片，测试环境销毁后无法补验 Host 保存的字节。修正后仅用本地模拟验证三种场景，3/3 通过。未再次发起付费请求，保留三项真实失败。
+三次真实视觉运行均有 PNG 读取记录。旧取证逻辑未正确关联 SDK 的 SHA-256、原始路径与脚本返回的图片，测试环境销毁后无法补验 Host 保存的字节。修正后仅用本地模拟验证三种场景，3/3 通过。即使显式启用真实视觉测试，夹具也不再转发 Shell 中的 API 密钥。内置 API 提供方改用每个用例独立的 CLI 授权配置，仅以合成凭据在本机验证。未再次发起付费请求，保留三项真实失败。
 
 发布前须在[公开契约](../design/kodax-runtime-capabilities-handoff.md)就绪后核实目标编码、来源、显式资格、错误映射、重放与收据策略，按[能力台账](../KODAX_CAPABILITY_LEDGER.md)登记新证据。上述开发批次不构成发布验收。
