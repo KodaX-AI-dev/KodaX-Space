@@ -93,6 +93,7 @@ export const MAX_PROMPT_BYTES = 1_048_576;
 const MAX_PARTNER_PROMPT_OVERLAY_BYTES = 131_072;
 const MAX_TEXT_CHUNK = 262_144;
 const MAX_TOOL_RESULT = 524_288;
+export const MAX_TOOL_PROGRESS = 65_536;
 
 // ---- Session metadata（list/create 返回） ----
 //
@@ -351,7 +352,7 @@ export const sessionProductItemSchema = z
           .optional(),
         /** The full tool output is saved and readable with `part: 'output'`. */
         outputSaved: z.literal(true).optional(),
-        progress: z.string().max(65536).optional(),
+        progress: z.string().max(MAX_TOOL_PROGRESS).optional(),
         startedAt: z.number().finite().optional(),
         endedAt: z.number().finite().optional(),
       })

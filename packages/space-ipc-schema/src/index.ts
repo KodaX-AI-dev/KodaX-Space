@@ -214,6 +214,7 @@ export {
   sessionProductChangedChannel,
   sessionProductItemChannel,
   sessionProductSearchChannel,
+  MAX_TOOL_PROGRESS,
   sessionProductItemSchema,
   sessionProductViewSchema,
   type SessionProductItem,

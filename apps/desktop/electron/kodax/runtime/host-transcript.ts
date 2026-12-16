@@ -5,6 +5,7 @@
  */
 import type { HostCallResult, HostSessionView } from '@kodax-ai/kodax/client';
 import {
+  MAX_TOOL_PROGRESS,
   sessionProductViewSchema,
   type SessionProductItem,
   type SessionProductView,
@@ -89,7 +90,10 @@ function formatToolProgress(tool: NonNullable<HostViewItem['tool']>): string | u
   if (progressValue === undefined) return progress;
   const count =
     progressTotal === undefined ? String(progressValue) : `${progressValue}/${progressTotal}`;
-  return progress ? `${progress} (${count})` : count;
+  if (!progress) return count;
+  const suffix = ` (${count})`;
+  const prefix = progress.slice(0, MAX_TOOL_PROGRESS - suffix.length);
+  return prefix.replace(/[\uD800-\uDBFF]$/, '') + suffix;
 }
 
 function toProductTool(tool: NonNullable<HostViewItem['tool']>, state: HostViewItem['state']) {

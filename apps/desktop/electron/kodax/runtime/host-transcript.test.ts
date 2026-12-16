@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { sessionProductItemSchema } from '@kodax-space/space-ipc-schema';
 import {
   imageBlobs,
   toProductActivity,
@@ -264,4 +265,27 @@ test('tool projection formats numeric progress alongside optional progress text'
     tool: { callId: 'c3', name: 'mcp_call', status: 'running', progress: '', progressValue: 0 },
   });
   assert.equal(starting.tool?.progress, '0');
+});
+
+test('maximum-length progress fits IPC with its count and no split emoji', () => {
+  const project = (progress: string) =>
+    sessionProductItemSchema.parse(
+      toProductItem({
+        id: 't',
+        type: 'tool',
+        state: 'live',
+        text: '',
+        tool: {
+          callId: 'c',
+          name: 'index',
+          status: 'running',
+          progress,
+          progressValue: 3,
+          progressTotal: 10,
+        },
+      }),
+    ).tool?.progress;
+  assert.equal(project('x'.repeat(65536)), 'x'.repeat(65529) + ' (3/10)');
+  const prefix = 'x'.repeat(65528);
+  assert.equal(project(prefix + '📂abcdef'), prefix + ' (3/10)');
 });
