@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { useDirectTools } from './contract-tool-steps.js';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { parseOwnedTestDaemonPid } from './fixture-daemon-cleanup.js';
 import {
@@ -65,6 +66,7 @@ test('published SDK tools, statistics and canonical history survive Renderer rel
     expect(catalogs.commands).not.toContain('verifier-log');
     expect(catalogs.commands).toContain('stall-log');
     await expect(space.page.getByTestId('runtime-startup-status')).toHaveCount(0);
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'SDK_TOOLS');
     try {
       await expect
@@ -73,6 +75,7 @@ test('published SDK tools, statistics and canonical history survive Renderer rel
         })
         .toBe('REAL_SDK_TOOL_EXECUTION');
     } catch {
+      expect(provider.lastMessages.includes('runs inside script_exec')).toBe(false);
       // Windows sandboxes stay fail-closed until the interactive Setup flow
       // repairs their ACL state, so fresh CI runners answer the real write
       // with structured no-execution. Linux CI and prepared Windows machines

@@ -101,7 +101,8 @@ test('goals are stored in the published Host and model default clears its overri
     });
     expect(settings.model).toBeUndefined();
     expect(settings.repoIntelligenceMode).toBe('off');
-    expect(settings.repoIntelligenceTrace).toBe(false);
+    // The repo-intel gate sets only the mode. The v2 Host omits unset trace overrides.
+    expect(settings.repoIntelligenceTrace).toBeUndefined();
     const auto = await space.page.evaluate(
       (sessionId) =>
         window.kodaxSpace!.invoke('session.setPermissionMode', { sessionId, mode: 'auto' }),
