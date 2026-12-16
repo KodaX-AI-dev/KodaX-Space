@@ -1,40 +1,7 @@
-import { spawn, execFile } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { promisify } from 'node:util';
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-
-const runFile = promisify(execFile);
-const require = createRequire(import.meta.url);
-const cli = path.join(
-  path.dirname(require.resolve('@kodax-ai/kodax/package.json')),
-  'dist/kodax_cli.js',
-);
-
-/**
- * beta.9 refuses `daemon stop` while any client is attached (KodaX Issue 410); a
- * just-closed client's connection can linger for a moment, so retry the typed
- * refusal a bounded number of times instead of failing the whole test's cleanup.
- */
-async function stopDaemonCli(root: string): Promise<void> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 5; attempt += 1) {
-    try {
-      await runFile(process.execPath, [cli, 'host', 'stop', '--timeout-ms', '5000', '--json'], {
-        env: { ...process.env, KODAX_HOME: root },
-        windowsHide: true,
-        timeout: 20_000,
-      });
-      return;
-    } catch (error) {
-      if (!String(error).includes('connected_clients')) throw error;
-      lastError = error;
-      await new Promise((resolve) => setTimeout(resolve, 1_000));
-    }
-  }
-  throw lastError;
-}
 
 export async function startConflictingHistoryHost(
   root: string,
@@ -46,11 +13,15 @@ export async function startConflictingHistoryHost(
 ) {
   const { providerUrl } = options;
   const source = `
+    import assert from 'node:assert/strict';
+    import { once } from 'node:events';
     import { promises as fs } from 'node:fs';
     import path from 'node:path';
-    const { createSessionManager } = await import(process.argv[3]);
-    const { ensureKodaXRuntime } = await import(process.argv[4]);
     const root = process.argv[1];
+    assert.equal(process.env.KODAX_HOME, root);
+    const { createSessionManager } = await import(process.argv[3]);
+    const sdk = await import(process.argv[4]);
+    assert.equal(sdk.getKodaXRuntimeOwnerState().ownerStatus, 'unowned');
     const project = path.join(root, 'workspace');
     await fs.mkdir(project, { recursive: true });
     const manager = createSessionManager({ sessionsDir: path.join(root, 'sessions') });
@@ -62,29 +33,65 @@ export async function startConflictingHistoryHost(
         { role: 'assistant', content: [{ type: 'text', text: 'saved answer ' + label }] },
       ],
     });
-    const runtime = await ensureKodaXRuntime({ sessionsDir: path.join(root, 'sessions'),
-      ...(process.argv[5] === 'persistent' ? { daemonLifecycle: 'persistent' } : {}) });
-    let run;
-    if (process.argv[2]) {
+    if (process.argv[5]) {
+      const { ensureKodaXHostClient } = await import(process.argv[5]);
+      const client = await ensureKodaXHostClient({
+        client: { name: 'Space E2E peer', version: 'fixture' },
+        exitWhenIdle: process.argv[6] !== 'persistent',
+      });
+      const { owner, profile } = sdk.getKodaXRuntimeOwnerState();
+      assert.equal(profile, 'default');
+      assert.equal(owner.runtimeId, client.handshake.host.id);
+      client.close();
+      await client.closed;
+      process.send({ pid: owner.pid, runtimeId: owner.runtimeId });
+    } else {
+      await holdLegacyOwner();
+    }
+    process.disconnect();
+
+    async function holdLegacyOwner() {
+      // Only the pinned alpha.6 fixture speaks v1. v2 cannot authenticate or stop it.
+      const options = { sessionsDir: path.join(root, 'sessions') };
+      const runtime = await sdk.ensureKodaXRuntime(options);
+      const run = process.argv[2] ? await startHeldRun(runtime) : undefined;
+      const { owner, preflight } = await runtime.daemon.inspect();
+      assert.equal(runtime.identity.profile, 'default');
+      assert.equal(preflight.blockers.includes('active_runs'), Boolean(run));
+      if (!run) await runtime.close();
+      process.send({ pid: owner.pid, runtimeId: owner.runtimeId });
+      const [message] = await once(process, 'message');
+      assert.equal(message, 'release');
+      if (run) {
+        const result = await run.result;
+        assert.equal(result.phase, 'completed', JSON.stringify(result));
+      }
+      const peer = run ? runtime : await sdk.connectKodaXRuntime(options);
+      try {
+        const current = await peer.daemon.inspect();
+        assert.equal(current.owner.runtimeId, owner.runtimeId);
+        assert.equal(current.owner.pid, owner.pid);
+        assert.equal(current.preflight.clientCount, 1);
+        assert.deepEqual(current.preflight.activeRuns, []);
+        assert.equal((await peer.daemon.shutdown()).accepted, true);
+      } finally {
+        await peer.close();
+      }
+      const stopped = await sdk.waitForRuntimeDaemonShutdown({
+        configHome: root, profile: 'default', owner, timeoutMs: 15000,
+      });
+      assert.equal(stopped.status, 'succeeded', JSON.stringify(stopped));
+    }
+
+    async function startHeldRun(runtime) {
       const session = await runtime.sessions.create({ projectPath: project });
       const lease = await runtime.credentials.registerScoped({ providers: ['issue222-local'] }, async () => 'space-e2e-fixture');
-      run = await runtime.runs.start({
+      return runtime.runs.start({
         sessionId: session.id, prompt: 'HOLD_QUEUE', mode: 'coding',
         options: { provider: 'issue222-local', model: 'space-e2e-model' },
         credential: { leaseId: lease.id, mode: 'scoped', providers: ['issue222-local'] },
       });
     }
-    const owner = (await runtime.daemon.inspect()).owner;
-    if (run) {
-      process.on('message', async message => {
-        if (message !== 'release') return;
-        const result = await run.result;
-        if (result.phase !== 'completed') throw new Error('Protected Run did not complete: ' + JSON.stringify(result));
-        await runtime.close(); process.disconnect();
-      });
-    } else { await runtime.close(); }
-    process.send({ ready: true, pid: owner.pid, runtimeId: runtime.identity.runtimeId });
-    if (!run) process.disconnect();
   `;
   if (providerUrl) {
     const { writeFile } = await import('node:fs/promises');
@@ -129,6 +136,7 @@ export async function startConflictingHistoryHost(
       providerUrl ?? '',
       modulePath('session'),
       modulePath('runtime'),
+      options.sdkDirectory ? '' : modulePath('client'),
       options.persistent ? 'persistent' : '',
     ],
     {
@@ -167,24 +175,13 @@ export async function startConflictingHistoryHost(
       resolve({ pid: message.pid, runtimeId: message.runtimeId });
     });
   }).finally(() => clearTimeout(timer));
-  const confirmExit = async () => {
-    const [code, signal] = await exited;
-    if (code !== 0)
-      throw new Error(`Protected shared Host client failed (${code ?? signal}): ${stderr}`);
-  };
   return {
     ...owner,
     async release() {
       if (child.connected) child.send('release');
-      await confirmExit();
-    },
-    async stop() {
-      if (child.connected) child.send('release');
-      try {
-        await confirmExit();
-      } finally {
-        await stopDaemonCli(root);
-      }
+      const [code, signal] = await exited;
+      if (code !== 0)
+        throw new Error(`Protected shared Host client failed (${code ?? signal}): ${stderr}`);
     },
   };
 }
