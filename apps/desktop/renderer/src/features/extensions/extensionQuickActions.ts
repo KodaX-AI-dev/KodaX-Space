@@ -35,7 +35,7 @@ export interface ProjectedQuickAction {
   readonly title: string;
   readonly description?: string;
   readonly icon?: SpaceExtensionCommandIconT;
-  readonly text: string;
+  readonly action: SpaceExtensionCommandT['action'];
 }
 
 export interface ProjectedQuickActionMenu {
@@ -78,8 +78,33 @@ function toProjectedAction(
     title: command.title,
     ...(command.description ? { description: command.description } : {}),
     ...(command.icon ? { icon: command.icon } : {}),
-    text: command.action.text,
+    action: command.action,
   };
+}
+
+function isTextTemplate(action: SpaceExtensionCommandT['action']): boolean {
+  return action?.type === 'composer.insertText' && typeof action.text === 'string';
+}
+
+function projectCommands(
+  entry: SpaceExtensionUiCatalogEntryT,
+  surface: Surface,
+): ReadonlyMap<string, ProjectedQuickAction> {
+  const commands = new Map<string, ProjectedQuickAction>();
+  for (const command of entry.commands) {
+    if (!matchesSurface(command.surfaces, surface) || !isTextTemplate(command.action)) continue;
+    commands.set(command.id, toProjectedAction(entry, command));
+  }
+  return commands;
+}
+
+export function triggerQuickAction(
+  command: ProjectedQuickAction,
+  onInsertTemplate: (text: string, command: ProjectedQuickAction) => void,
+): boolean {
+  if (!isTextTemplate(command.action)) return false;
+  onInsertTemplate(command.action.text, command);
+  return true;
 }
 
 export function projectQuickActions(
@@ -96,15 +121,11 @@ export function projectQuickActions(
   const menus: ProjectedQuickActionMenu[] = [];
 
   for (const entry of sorted) {
-    const commandMap = new Map(entry.commands.map((cmd) => [cmd.id, cmd]));
+    const commandMap = projectCommands(entry, surface);
 
     for (const contrib of entry.contributes.composerQuickActions) {
       const cmd = commandMap.get(contrib.command);
-      if (!cmd) continue;
-      if (!matchesSurface(cmd.surfaces, surface) || !matchesSurface(contrib.surfaces, surface)) {
-        continue;
-      }
-      allQuickActions.push(toProjectedAction(entry, cmd));
+      if (cmd && matchesSurface(contrib.surfaces, surface)) allQuickActions.push(cmd);
     }
 
     for (const menu of entry.contributes.composerMenus) {
@@ -112,8 +133,7 @@ export function projectQuickActions(
       const menuCommands: ProjectedQuickAction[] = [];
       for (const cmdId of menu.commands) {
         const cmd = commandMap.get(cmdId);
-        if (!cmd || !matchesSurface(cmd.surfaces, surface)) continue;
-        menuCommands.push(toProjectedAction(entry, cmd));
+        if (cmd) menuCommands.push(cmd);
       }
       if (menuCommands.length > 0) {
         menus.push({
@@ -189,17 +209,11 @@ export function buildExtensionPaletteCommands(
 
   const items: CommandItem[] = [];
   for (const entry of sorted) {
-    const commandMap = new Map(entry.commands.map((cmd) => [cmd.id, cmd]));
+    const commandMap = projectCommands(entry, options.surface);
     for (const contrib of entry.contributes.commandPalette) {
       const cmd = commandMap.get(contrib.command);
-      if (!cmd) continue;
-      if (
-        !matchesSurface(cmd.surfaces, options.surface) ||
-        !matchesSurface(contrib.surfaces, options.surface)
-      ) {
-        continue;
-      }
-      const qualifiedId = `${entry.extensionId}:${cmd.id}`;
+      if (!cmd || !matchesSurface(contrib.surfaces, options.surface)) continue;
+      const { qualifiedId } = cmd;
       const hint = cmd.description
         ? `${entry.extensionName} · ${cmd.description}`
         : entry.extensionName;
@@ -211,11 +225,12 @@ export function buildExtensionPaletteCommands(
         searchText: `${cmd.title} ${cmd.description ?? ''} ${entry.extensionName} ${qualifiedId}`.trim(),
         onPick: () => {
           options.close();
-          if (!options.isStillActive(entry.installationId, entry.installedAt)) {
+          if (
+            !options.isStillActive(entry.installationId, entry.installedAt) ||
+            !triggerQuickAction(cmd, options.onInsertTemplate)
+          ) {
             options.onUnavailable();
-            return;
           }
-          options.onInsertTemplate(cmd.action.text);
         },
       });
     }

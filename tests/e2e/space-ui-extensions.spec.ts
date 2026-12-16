@@ -71,6 +71,11 @@ test('F155: pure declarative quick-action extensions transform Space dynamically
     await expect(bar.getByTestId('extension-quick-actions-more')).toBeVisible();
     const hasOverflow = await bar.evaluate((el) => el.scrollWidth > el.clientWidth + 2);
     expect(hasOverflow).toBe(false);
+    const moreMenu = page.getByTestId('extension-quick-actions-menu');
+    await bar.getByTestId('extension-quick-actions-more').click();
+    await expect(moreMenu.getByRole('menuitem', { name: /翻译.*Office Essentials/ })).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(moreMenu).toHaveCount(0);
     if (origBounds) {
       await space.app.evaluate(({ BrowserWindow }, bounds) => {
         const win = BrowserWindow.getAllWindows()[0];
@@ -79,13 +84,15 @@ test('F155: pure declarative quick-action extensions transform Space dynamically
       await expect(bar.getByRole('button', { name: '翻译' })).toBeVisible();
     }
 
-    // Clicking inserts editable draft without sending; existing draft is preserved
+    // F156: a highlighted selection stays intact when inserting from the bar.
+    const selectAllKey = process.platform === 'darwin' ? 'Meta+A' : 'Control+A';
     await composer.fill('我的草稿前缀');
+    await composer.press(selectAllKey);
+    expect(await page.evaluate(() => window.getSelection()?.toString())).toBe('我的草稿前缀');
     await bar.getByRole('button', { name: '写文档' }).click();
     await expect(composer).toHaveText(/我的草稿前缀[\s\S]*请围绕【主题】/);
 
     // Active slash draft blocks ordinary template insertion without mutating the slash command
-    const selectAllKey = process.platform === 'darwin' ? 'Meta+A' : 'Control+A';
     await composer.click();
     await page.keyboard.press(selectAllKey);
     await page.keyboard.press('Backspace');
@@ -116,20 +123,36 @@ test('F155: pure declarative quick-action extensions transform Space dynamically
 
     // Open More menu -> shows both 办公助手 and 研发助手 groups
     await bar.getByTestId('extension-quick-actions-more').click();
-    const moreMenu = page.getByTestId('extension-quick-actions-menu');
     await expect(moreMenu).toBeVisible();
     await expect(moreMenu).toContainText('办公助手');
     await expect(moreMenu).toContainText('研发助手');
-    await page.keyboard.press('Escape');
+    await moreMenu.getByRole('menuitem', { name: /数据分析/ }).click();
     await expect(moreMenu).toHaveCount(0);
+    await expect(composer).toHaveText(/保留我选中的用户文字[\s\S]*请分析以下数据/);
 
     // Command Palette (Ctrl/Cmd+Shift+P) surfaces extension commands
-    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
+    const paletteKey = process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P';
+    await page.keyboard.press(paletteKey);
     const palette = page.getByRole('dialog');
     await expect(palette).toBeVisible();
     await expect(palette).toContainText('代码审查');
     await expect(palette).toContainText('生成周报');
-    await page.keyboard.press('Escape');
+    await palette.getByRole('textbox').fill('kodax.developer-essentials:code-review');
+    await expect(palette.getByRole('button')).toHaveCount(1);
+    await page.keyboard.press('Enter');
+    await expect(composer).toContainText('请审查当前改动或指定代码');
+
+    await page.getByRole('button', { name: 'Partner', exact: true }).click();
+    await expect(page.getByTestId('partner-workspace')).toBeVisible();
+    await composer.fill('Partner 草稿');
+    await page.getByTestId('extension-quick-actions-more').click();
+    await moreMenu.getByRole('menuitem', { name: /代码审查/ }).first().click();
+    await expect(composer).toHaveText(/Partner 草稿[\s\S]*请审查当前改动或指定代码/);
+    await page.getByRole('button', { name: 'Coder', exact: true }).click();
+    await expect(page.getByTestId('coder-workspace')).toBeVisible();
+    await composer.fill('保留我选中的用户文字');
+    await page.keyboard.press(paletteKey);
+    await expect(palette).toContainText('生成周报');
 
     // Scenario C: disable Office Essentials -> Developer Essentials leads primary 4 slots
     await page.evaluate(async ({ id, installationId }) => {
@@ -141,6 +164,9 @@ test('F155: pure declarative quick-action extensions transform Space dynamically
       if (!res.ok) throw new Error(res.error.message);
     }, officeInstalled);
 
+    await expect(palette).not.toContainText('生成周报');
+    await expect(palette).toContainText('代码审查');
+    await page.keyboard.press('Escape');
     await expect(bar.getByRole('button', { name: '代码审查' })).toBeVisible();
     await expect(bar.getByRole('button', { name: '生成测试' })).toBeVisible();
     await expect(bar.getByRole('button', { name: '解释代码' })).toBeVisible();
@@ -159,6 +185,9 @@ test('F155: pure declarative quick-action extensions transform Space dynamically
 
     await expect(page.getByTestId('extension-quick-actions-bar')).toHaveCount(0);
     await expect(composer).toHaveText('保留我选中的用户文字');
+    const sessions = await page.evaluate(() => window.kodaxSpace!.invoke('session.list', {}));
+    if (!sessions.ok) throw new Error(sessions.error.message);
+    expect(sessions.data.sessions).toHaveLength(0);
   } finally {
     await space.close();
     await fs.rm(archiveDir, { recursive: true, force: true });

@@ -37,6 +37,7 @@ import {
   computeVisibleQuickActionCount,
   DEFAULT_MAX_VISIBLE_QUICK_ACTIONS,
   projectQuickActions,
+  triggerQuickAction,
   type ProjectedQuickAction,
   type ProjectedQuickActionMenu,
 } from './extensionQuickActions.js';
@@ -308,9 +309,9 @@ export function ExtensionQuickActionsBar({
   if (!projection.hasAny) return null;
 
   const hasOverflowOrMenus = projection.overflowActions.length > 0 || projection.menus.length > 0;
-  const triggerAction = (action: ProjectedQuickAction): void => {
+  const triggerAction = (command: ProjectedQuickAction): void => {
     setMenuOpen(false);
-    onInsertTemplate(action.text, action);
+    if (!disabled) triggerQuickAction(command, onInsertTemplate);
   };
 
   return (

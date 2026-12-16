@@ -139,6 +139,35 @@ test('projectQuickActions enforces M1 default cap of 4 primary buttons, determin
   );
 });
 
+test('only declared text templates appear in the bar, menus and palette of a mixed catalog', () => {
+  const entry = structuredClone(officeEntry);
+  // Simulate an incompatible catalog response where other actions also carry text.
+  const [write, slides, data, translate] = entry.commands;
+  assert.ok(write && slides && data && translate);
+  Object.assign(write, { action: { type: 'composer.unknown', text: 'Never insert' } });
+  Object.assign(slides, { action: undefined });
+  Object.assign(data, { action: { text: 'Missing type' } });
+  Object.assign(translate, { action: { type: 'composer.insertText' } });
+
+  const projection = projectQuickActions([entry], 'partner');
+  assert.deepEqual(projection.primaryActions.map((item) => item.title), ['生成周报']);
+  assert.deepEqual(projection.overflowActions, []);
+  assert.deepEqual(projection.menus[0]?.commands.map((item) => item.title), ['生成周报']);
+
+  const inserted: string[] = [];
+  const palette = buildExtensionPaletteCommands({
+    uiCatalog: [entry],
+    surface: 'partner',
+    isStillActive: () => true,
+    onInsertTemplate: (text) => inserted.push(text),
+    onUnavailable: () => assert.fail('weekly is available'),
+    close: () => undefined,
+  });
+  assert.deepEqual(palette.map((item) => item.label), ['生成周报']);
+  void palette[0]?.onPick();
+  assert.deepEqual(inserted, ['请整理本周周报：\n']);
+});
+
 test('applyDraftTemplateInsertion protects active slash drafts and highlighted user selections', () => {
   // Active slash drafts are blocked without mutating draft
   assert.deepEqual(applyDraftTemplateInsertion('/review ', 8, 8, '请总结：'), {
@@ -226,6 +255,26 @@ test('ExtensionQuickActionsBar renders nothing when empty, 4 primary + More norm
   );
   assert.match(compactHtml, /data-testid="extension-quick-actions-compact"/);
   assert.doesNotMatch(compactHtml, /写文档/);
+});
+
+test('a template that changes action type before the palette pick cannot insert its text', () => {
+  const entry = structuredClone(devEntry);
+  const review = entry.commands[0];
+  assert.ok(review);
+  let unavailable = false;
+  const [item] = buildExtensionPaletteCommands({
+    uiCatalog: [entry],
+    surface: 'code',
+    isStillActive: () => true,
+    onInsertTemplate: () => assert.fail('unexpected insertion'),
+    onUnavailable: () => {
+      unavailable = true;
+    },
+    close: () => undefined,
+  });
+  Object.assign(review.action, { type: 'composer.unknown' });
+  void item?.onPick();
+  assert.equal(unavailable, true);
 });
 
 test('buildExtensionPaletteCommands re-checks live active state on pick and blocks stale disabled commands', () => {
