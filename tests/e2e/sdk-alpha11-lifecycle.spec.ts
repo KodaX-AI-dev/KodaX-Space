@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { createHash } from 'node:crypto';
 import { createSessionManager } from '@kodax-ai/kodax/session';
+import { useDirectTools } from './contract-tool-steps.js';
 import { createContractProvider, restartIsolatedHost } from './sdk-contract-fixture.js';
 import {
   launchRealSdkSpace,
@@ -187,6 +188,7 @@ test('model-loaded Skills apply trusted policy hooks model preference and refres
     expect(catalog.ok && catalog.data.skills.some((skill) => skill.name === 'contract-skill')).toBe(
       true,
     );
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'SKILL_MODEL');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
       'CONTRACT_DONE:SKILL_MODEL',
@@ -263,12 +265,11 @@ test('Script respects Plan denial and Stop retains partial effects without repla
     }));
     await writeFile(test.info().outputPath('executable.json'), JSON.stringify(executable, null, 2));
     if (process.env.SPACE_E2E_EXECUTABLE) expect(executable.packaged).toBe(true);
-    const picker = space.page.getByTestId('work-mode-selector');
-    const scriptChoice = picker.getByRole('radio', { name: 'Script (experimental)', exact: true });
-    await expect(scriptChoice).toBeEnabled({ timeout: 30_000 });
-    await scriptChoice.click();
-    await expect(scriptChoice).toBeChecked();
-    await expect(scriptChoice).toBeEnabled();
+    await useDirectTools(space.page);
+    const scriptToggle = space.page.getByTestId('tool-mode-toggle');
+    await scriptToggle.click();
+    await expect(scriptToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(scriptToggle).toBeEnabled();
     await sendSdkPrompt(space, 'SCRIPT_READ');
     const sessionId = await currentSdkSession(space);
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
@@ -427,6 +428,7 @@ test('MCP generates a retained original that Space reads after a real Host resta
     },
   );
   try {
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'MCP_ORIGINAL');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
       'CONTRACT_DONE:MCP_ORIGINAL',
