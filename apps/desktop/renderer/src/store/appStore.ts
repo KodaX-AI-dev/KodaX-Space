@@ -380,7 +380,7 @@ interface AppState {
   pendingProviderId: string | null;
   pendingReasoningMode: SessionMeta['reasoningMode'] | null;
   pendingPermissionMode: SessionMeta['permissionMode'] | null;
-  /** Pending agent mode (AMA / SA)。默认 'ama'；下次 session.create 时随入参传给 main。*/
+  /** 兼容本地保存的旧设置，创建会话时统一使用 AMA。 */
   pendingAgentMode: SessionMeta['agentMode'] | null;
   /** Pending model — 用户在右下角 picker 选的 model 名 (provider.models 之一)。
    *  无 session 时存这里；session 创建后通过 /model slash 命令应用到 KodaX 运行时。

@@ -121,7 +121,7 @@ export class RealKodaXSession implements ManagedSession {
   provider: string;
   reasoningMode: ReasoningMode;
   permissionMode: ManagedSession['permissionMode'];
-  /** AMA / SA agent mode. */
+  /** Space sessions use AMA. */
   agentMode: ManagedSession['agentMode'];
   /**
    * F045: 工作面归属（'code' = Coder / 'partner' = Partner）。session 创建时定死，

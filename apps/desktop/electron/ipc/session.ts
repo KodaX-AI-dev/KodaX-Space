@@ -1284,9 +1284,7 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     runWithCoderAdmission(options, () => runtimeHostAdapter.updateToolMode(input)),
   );
 
-  // session.setAgentMode — 切 KodaX agent 形态 (AMA / SA)。
-  // AMA = 多 agent 协作（KodaX 默认）；SA = 单 agent 降级路径，接口并发受限时使用。
-  // 切换不重启 in-flight session，下一条 prompt 走新形态。
+  // 兼容旧客户端的 session.setAgentMode 请求，Host 统一写入 'ama'。
   registerChannel('session.setAgentMode', (input) =>
     runWithCoderAdmission(options, async () => {
       const ok = await commitRuntimeMutationForIpc(input.sessionId, () =>

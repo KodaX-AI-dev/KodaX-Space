@@ -47,10 +47,8 @@ export type ReasoningMode = z.infer<typeof reasoningModeSchema>;
 export const permissionModeSchema = z.enum(['plan', 'accept-edits', 'auto', 'full-access']);
 export type PermissionMode = z.infer<typeof permissionModeSchema>;
 
-// KodaX agent 形态（0.7.72 起 AMAW 已并入 AMA）:
-//   - 'ama' = Adaptive Multi-Agent（仅显式 Workflow 强信号、显式命令和 SDK Workflow 入口）
-//   - 'sa'  = Single Agent (单 agent loop，资源 / 并发受限时的 fallback)
-// SDK 默认是 'ama'；Space 显式持有该字段，让用户能在 UI 主动切换 / 降级。
+// Space 统一使用 AMA（Adaptive Multi-Agent，0.7.72 起 AMAW 已并入 AMA）。
+// 协议保留 'sa' 以读取历史数据并兼容旧请求。
 export const agentModeSchema = z.enum(['ama', 'sa']);
 export type AgentMode = z.infer<typeof agentModeSchema>;
 
@@ -123,10 +121,7 @@ const sessionMetaSchema = z.object({
    * 的 host boundary 才请求确认。用户可显式选择 Auto[LLM] 或 Full Access。
    */
   permissionMode: permissionModeSchema.default('accept-edits'),
-  /**
-   * Agent 编排形态。默认 'ama'（多智能体协作，与 KodaX SDK 默认一致）。
-   * 'sa' 是 fallback 选择（接口并发受限、需要节省 token 时显式降级）。
-   */
+  /** 会话元数据可保留旧值，后续执行统一使用 AMA。 */
   agentMode: agentModeSchema.default('ama'),
   /**
    * F045: 工作面归属（Coder / Partner）。session 创建时定死，持久化为 SDK session tag。
@@ -181,7 +176,7 @@ export const sessionCreateChannel = {
     model: z.string().min(1).max(128).optional(),
     reasoningMode: reasoningModeSchema.optional(),
     permissionMode: permissionModeSchema.optional(),
-    /** 缺省 'ama'。SA 是接口并发受限的 fallback。*/
+    /** 兼容旧客户端传值，Space 创建会话时统一使用 AMA。 */
     agentMode: agentModeSchema.optional(),
     /** F045: 工作面。缺省 'code'。决定 session 的 tag（写盘）/ 工具集 / 列表归属。*/
     surface: surfaceSchema.optional(),
@@ -779,8 +774,7 @@ export const sessionSetPermissionModeChannel = {
 
 // ---- Invoke: session.setAgentMode ----
 //
-// 切 AMA / SA。Workflow 是否可调用由 KodaX 的强信号策略决定。
-// 切换不重启 session，下一条 prompt 应用新形态。
+// 兼容旧客户端。Space 将请求值统一为 'ama'，Workflow 仍由 KodaX 的强信号策略决定。
 export const sessionSetAgentModeChannel = {
   name: 'session.setAgentMode',
   direction: 'invoke',

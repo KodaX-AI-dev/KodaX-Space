@@ -118,7 +118,7 @@ export interface ManagedSession {
   reasoningMode: SessionCreateOptions['reasoningMode'];
   /** Canonical 'plan' | 'accept-edits' | 'auto' | 'full-access' profile. */
   permissionMode: PermissionMode;
-  /** AMA (默认 / 多 agent 协作) vs SA (单 agent，接口并发 fallback)。运行时可切。*/
+  /** Space 会话统一使用 AMA，类型保留旧值以兼容历史数据。 */
   agentMode: AgentMode;
   /**
    * F045: 工作面归属（'code' = Coder / 'partner' = Partner）。创建时定死、不可变，

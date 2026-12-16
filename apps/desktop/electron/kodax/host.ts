@@ -288,7 +288,7 @@ class KodaXHost {
     provider: string;
     reasoningMode?: import('@kodax-space/space-ipc-schema').ReasoningMode;
     permissionMode?: import('@kodax-space/space-ipc-schema').PermissionMode;
-    /** 缺省 'ama'。SA 是接口并发受限的 fallback；与 KodaX SDK 默认一致。*/
+    /** 保留旧调用参数，创建会话时统一使用 AMA。 */
     agentMode?: import('@kodax-space/space-ipc-schema').AgentMode;
     /** F045: 工作面（'code' = Coder / 'partner' = Partner）。缺省 'code'。持久化为 SDK session tag。*/
     surface?: import('@kodax-space/space-ipc-schema').Surface;
@@ -581,12 +581,7 @@ class KodaXHost {
    *   - 磁盘上有 → 重建 RealKodaXSession 用同一 sessionId（SDK 内部按 id 接续 lineage）
    *   - 都没有 → return false（caller 应当报 session not found）
    *
-   * Runtime defaults（provider / reasoningMode / permissionMode / agentMode）从：
-   *   - ~/.kodax/config.json (KodaX user defaults)
-   *   - provider 配置 store 的 defaultProviderId
-   * 拉。当前 SDK 持久化的 jsonl 不存这些 runtime field（只存 lineage + gitRoot），
-   * 重启后 resume 只能近似——provider/effort 用当前 defaults 而非历史值。
-   * 这是 v0.1.x trade-off；要精确还原，得 SDK 把 runtime 设置也落盘。
+   * 恢复时优先读取会话侧设置，缺失时使用当前默认值。agentMode 统一为 'ama'。
    */
   async tryResume(sessionId: string): Promise<boolean> {
     if (!SAFE_SESSION_ID_RE.test(sessionId)) return false;
@@ -1017,11 +1012,7 @@ class KodaXHost {
     return true;
   }
 
-  /**
-   * Space uses AMA; legacy SA requests converge on the supported mode.
-   * 立即赋值到 session.agentMode，下条 prompt 走新形态 (real-session 闭包 live-read)。
-   * 不重启 in-flight session — 当前 turn 仍以旧形态完成。幂等：相同值直接返回。
-   */
+  /** 兼容旧请求，现有会话的 agentMode 统一设为 'ama'。 */
   setAgentMode(sessionId: string, _agentMode: ManagedSession['agentMode']): boolean {
     const s = this.sessions.get(sessionId);
     if (!s) return false;
@@ -1131,8 +1122,7 @@ class KodaXHost {
         ...(src.model !== undefined ? { model: src.model } : {}),
         reasoningMode: src.reasoningMode,
         permissionMode: src.permissionMode,
-        // review MEDIUM-4: 之前漏传 agentMode → fork child 总被重置成默认 'ama'（即便 source 是
-        // 'sa'）。补上与其他运行时设置一致地继承 source。
+        // 即使源会话带有旧值，createSession 也会为子会话使用 AMA。
         agentMode: src.agentMode,
         // F045: fork child 继承 source 的工作面——Coder fork 仍是 Coder，Partner fork 仍是 Partner。
         surface: src.surface,

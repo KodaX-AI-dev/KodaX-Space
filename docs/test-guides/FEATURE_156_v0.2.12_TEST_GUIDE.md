@@ -193,7 +193,9 @@ $lcov
 
 ### 全仓回归与独立对照
 
-**Playwright 最新收集 94 个文件、261 项。分批结果去重后 258 项通过，3 项真实模型视觉验收仍为失败。** 首轮分片、重建复测和单独启用的场景原有 260 项，其中 257 项通过。`fbc3c90f` 增加 1 项 PNG 分块校验，原有场景复跑不重复计数。用 `node node_modules/@playwright/test/cli.js test --list --reporter=list` 核对收集清单。上游 #265 独立计数。
+**当前 Playwright 清单共 94 个文件、261 项。** 按需运行的真实模型视觉验收从 3 项合并为 2 项（自动任务、显式对照），其余 259 项中新增 1 项无需模型的 Electron 旧设置兼容回归。用 `node node_modules/@playwright/test/cli.js test --list --reporter=list` 核对收集清单，本轮未重跑全套。
+
+**下表记录截至 `fbc3c90f` 的分批结果。** 当时 Playwright 共收集 261 项，去重后 258 项通过，三次真实模型视觉运行均失败。首轮分片、重建复测和单独启用的场景原有 260 项，其中 257 项通过。`fbc3c90f` 增加 1 项 PNG 分块校验，原有场景复跑不重复计数。上游 #265 独立计数。
 
 | 批次 | 结果及范围 |
 | --- | --- |
@@ -204,10 +206,14 @@ $lcov
 | Playwright 单独启用 | 5 项性能基线、1 项合成会话回放和上表 1 项打包门禁通过。另 3 项真实视觉结果见下。 |
 | 凭据隔离与 PNG 分块校验复测 | [视觉取证辅助测试](../../tests/e2e/helpers/visualReview.test.ts) 3/3、SDK 8/8、未打包生命周期 2/2 通过。新增用例核对 Host 各分块解码后的完整 PNG 与最终文件的 SHA-256。 |
 | [上游 #265 队列对照](../../tests/upstream/sdk-queue-policy.spec.ts) | 独立于主套。排队后将默认 Skill 改为不可用，无租约时正确阻止提交，带请求私有工具租约时仍送达模型。原开发归档 1 项通过、1 项失败。隔离候选补丁 2/2 通过，未合入或发布。 |
-| [真实模型视觉验收](../../tests/e2e/sdk-visual-review-live.spec.ts) | 3 项均失败。自动 AMA、SA 均未调用视觉 Skill。显式对照已调用 Skill，6 个数值均正确，原图未变，但缺少 Host 字节核验。 |
+| [真实模型视觉验收](../../tests/e2e/sdk-visual-review-live.spec.ts) | 三次均失败。同一自动任务运行两次，均未调用视觉 Skill。显式对照运行一次，已调用 Skill，6 个数值均正确，原图未变，但缺少 Host 字节核验。 |
 
 Playwright 首轮失败涉及旧构建的并行工具顺序和隔离环境的 Skill 钩子。`fbefeb4d` 使工具按 Host 顺序显示。隔离环境仅恢复 `SHELL` 即可让钩子对照通过。附件标题曾需重试，`5277e942` 改为等待 Host 标题就绪再打开预览。
 
-三次真实视觉运行均有 PNG 读取记录。旧取证逻辑未正确关联 SDK 的 SHA-256、原始路径与脚本返回的图片，测试环境销毁后无法补验 Host 保存的字节。修正后仅用本地模拟验证三种场景，3/3 通过。即使显式启用真实视觉测试，夹具也不再转发 Shell 中的 API 密钥。内置 API 提供方改用每个用例独立的 CLI 授权配置，仅以合成凭据在本机验证。未再次发起付费请求，保留三项真实失败。
+旧脚本的 `mode` 标签来自测试入参，三份记录均缺少 `terminal.effectiveConfig.agentMode`。两次自动任务只能作为重复运行记录，不能据此推断历史 Run 的编排过程。
+
+Space 统一使用 [AMA](../USER_MANUAL.zh-CN.md#agent-mode)。[解析运行设置](../../apps/desktop/electron/kodax/runtime-defaults.ts)和[创建会话](../../apps/desktop/electron/kodax/host.ts)时均将旧设置归一为 `ama`。[Electron 兼容性对照](../../tests/e2e/mode-toggle.spec.ts)让 `settings.setRuntimeDefaults` 与 `session.create` 同时传入旧值 `sa` 或同时省略该字段。两组的创建结果和 `session.list` 中同一会话的 `agentMode` 均为 `ama`。新版视觉测试只保留自动任务和显式对照，`spaceSessionAgentMode` 只记录 Space 会话元数据。
+
+三次真实视觉运行均有 PNG 读取记录。旧取证逻辑未正确关联 SDK 的 SHA-256、原始路径与脚本返回的图片，测试环境销毁后无法补验 Host 保存的字节。修正后仅做本地模拟，3/3 通过。即使显式启用真实视觉测试，夹具也不再转发 Shell 中的 API 密钥。内置 API 提供方改用每个用例独立的 CLI 授权配置，仅以合成凭据在本机验证。未再次发起付费请求，保留三次真实运行的失败结果。
 
 发布前须在[公开契约](../design/kodax-runtime-capabilities-handoff.md)就绪后核实目标编码、来源、显式资格、错误映射、重放与收据策略，按[能力台账](../KODAX_CAPABILITY_LEDGER.md)登记新证据。上述开发批次不构成发布验收。
