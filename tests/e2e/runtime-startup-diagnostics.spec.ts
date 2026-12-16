@@ -46,7 +46,7 @@ test('slow real startup records its timing without the debug environment switch'
             ) &&
             events.some(
               ({ data }) =>
-                data?.stage === 'runtime_factory_connect' &&
+                data?.stage === 'host_client_connect' &&
                 (data.data?.launcherProgress?.length ?? 0) > 0,
             )
           );
