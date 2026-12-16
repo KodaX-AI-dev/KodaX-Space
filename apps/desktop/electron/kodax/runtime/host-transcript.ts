@@ -84,6 +84,14 @@ export function toProductItem(item: HostViewItem): ProductItemFields {
   });
 }
 
+function formatToolProgress(tool: NonNullable<HostViewItem['tool']>): string | undefined {
+  const { progress, progressValue, progressTotal } = tool;
+  if (progressValue === undefined) return progress;
+  const count =
+    progressTotal === undefined ? String(progressValue) : `${progressValue}/${progressTotal}`;
+  return progress ? `${progress} (${count})` : count;
+}
+
 function toProductTool(tool: NonNullable<HostViewItem['tool']>, state: HostViewItem['state']) {
   const status = TOOL_STATUSES.has(tool.status)
     ? (tool.status as ProductTool['status'])
@@ -97,7 +105,7 @@ function toProductTool(tool: NonNullable<HostViewItem['tool']>, state: HostViewI
     inputText: tool.inputText,
     totalInputLength: tool.inputTotal,
     outputSaved: tool.outputSaved ? (true as const) : undefined,
-    progress: tool.progress,
+    progress: formatToolProgress(tool),
     startedAt: tool.startedAt,
     endedAt: tool.endedAt,
   });

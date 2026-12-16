@@ -16,6 +16,9 @@ test('release smoke accepts the installed v2 Host inventory and rejects missing 
   assert.doesNotThrow(() => smoke.verifyKodaxPackageFiles(files));
   for (const name of [
     'dist/host-rpc-protocol.js',
+    'dist/host-protocol.contract.json',
+    'dist/host-protocol.conformance.json',
+    'dist/search-worker.cjs',
     'dist/windows-native-scripts.json',
     'dist/sdk-browser.js',
   ]) {

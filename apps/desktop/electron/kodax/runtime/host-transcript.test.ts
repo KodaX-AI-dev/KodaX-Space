@@ -223,3 +223,45 @@ test("activity carries the root Agent's context reading, never a worker's", () =
     undefined,
   );
 });
+
+test('tool projection formats numeric progress alongside optional progress text', () => {
+  const withBoth = toProductItem({
+    id: 't1',
+    type: 'tool',
+    state: 'live',
+    text: '',
+    tool: {
+      callId: 'c1',
+      name: 'mcp_call',
+      status: 'running',
+      progress: 'Indexing',
+      progressValue: 3,
+      progressTotal: 10,
+    },
+  });
+  assert.equal(withBoth.tool?.progress, 'Indexing (3/10)');
+
+  const numericOnly = toProductItem({
+    id: 't2',
+    type: 'tool',
+    state: 'live',
+    text: '',
+    tool: {
+      callId: 'c2',
+      name: 'mcp_call',
+      status: 'running',
+      progressValue: 4,
+      progressTotal: 5,
+    },
+  });
+  assert.equal(numericOnly.tool?.progress, '4/5');
+
+  const starting = toProductItem({
+    id: 't3',
+    type: 'tool',
+    state: 'live',
+    text: '',
+    tool: { callId: 'c3', name: 'mcp_call', status: 'running', progress: '', progressValue: 0 },
+  });
+  assert.equal(starting.tool?.progress, '0');
+});

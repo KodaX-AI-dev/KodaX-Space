@@ -642,6 +642,69 @@ test('installed KodaX version matches the exact Space dependency pin', () => {
   assert.equal(INSTALLED_KODAX_VERSION, EXPECTED_KODAX_VERSION);
 });
 
+test('installed KodaX ships the Host v2 rev 8+ contract and matching conformance fixtures', () => {
+  const contract = require('@kodax-ai/kodax/protocol/contract.json') as {
+    protocol?: string;
+    revision?: number;
+    methods?: Record<string, unknown>;
+  };
+  const conformance = require('@kodax-ai/kodax/protocol/conformance.json') as {
+    protocol?: string;
+    revision?: number;
+    codec?: unknown[];
+    viewSync?: unknown[];
+    wireSamples?: unknown[];
+  };
+  assert.equal(contract.protocol, 'kodax/2');
+  assert.ok(typeof contract.revision === 'number' && contract.revision >= 8);
+  assert.equal(conformance.protocol, 'kodax/2');
+  assert.equal(conformance.revision, contract.revision);
+  assert.ok(Array.isArray(conformance.codec) && conformance.codec.length > 0);
+  assert.ok(Array.isArray(conformance.viewSync) && conformance.viewSync.length > 0);
+  assert.ok(Array.isArray(conformance.wireSamples) && conformance.wireSamples.length > 0);
+});
+
+test('the installed Host contract declares the core methods used by Space', () => {
+  const contract = require('@kodax-ai/kodax/protocol/contract.json') as {
+    methods?: Record<string, unknown>;
+  };
+  const methods = contract.methods ?? {};
+  for (const method of [
+    'host.get',
+    'host.preflight',
+    'client.exit.request',
+    'client.exit.get',
+    'session.create',
+    'session.get',
+    'session.rename',
+    'session.settings.get',
+    'session.settings.update',
+    'session.mcpServers.update',
+    'session.goal.get',
+    'session.goal.create',
+    'session.goal.update',
+    'session.goal.pause',
+    'session.goal.resume',
+    'session.goal.clear',
+    'session.cancel',
+    'input.submit',
+    'run.get',
+    'run.wait',
+    'interaction.respond',
+    'lease.register',
+    'blob.begin',
+    'blob.write',
+    'blob.commit',
+    'blob.read',
+    'memory.list',
+    'memory.get',
+    'memory.approve',
+    'memory.forget',
+  ]) {
+    assert.ok(method in methods, `Host v2 contract missing Space-used method: ${method}`);
+  }
+});
+
 test('Space pins the same SDK in both manifests and verifies local candidate integrity', () => {
   const root = require('../../../../package.json') as { dependencies: Record<string, string> };
   const desktop = require('../../package.json') as { dependencies: Record<string, string> };
@@ -800,7 +863,6 @@ test('the installed v2 worker exposes Space history, control and external Agent 
     a2a.createBearerEnvA2AAuthentication,
     a2a.createOAuth2JwtA2AAuthentication,
     a2a.inspectA2AIntegration,
-    a2a.migrateA2ALegacyTaskOwners,
   ]) {
     assert.equal(typeof fn, 'function');
   }

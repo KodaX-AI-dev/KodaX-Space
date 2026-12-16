@@ -306,7 +306,6 @@ export async function probeKodaxSdk(): Promise<void> {
     ['createBearerEnvA2AAuthentication', a2aModule.createBearerEnvA2AAuthentication],
     ['createOAuth2JwtA2AAuthentication', a2aModule.createOAuth2JwtA2AAuthentication],
     ['inspectA2AIntegration', a2aModule.inspectA2AIntegration],
-    ['migrateA2ALegacyTaskOwners', a2aModule.migrateA2ALegacyTaskOwners],
   ] as const) {
     if (typeof value !== 'function') {
       failures.push(`@kodax-ai/kodax/a2a ${name}: expected function, got ${typeof value}`);

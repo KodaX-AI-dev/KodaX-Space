@@ -81,11 +81,10 @@ const stagingPkg = {
   main: kodaxPkg.main,
   types: kodaxPkg.types,
   bin: kodaxPkg.bin,
-  kodaxRuntimeContracts: kodaxPkg.kodaxRuntimeContracts,
   // exports: 直接 borrow KodaX 自己的 exports map（它已指向 ./dist/sdk-*.js，与本 staging 的
-  // dist 符号链接一致）。这样 KodaX 新增子路径（如 0.7.58 的 ./media）自动跟上，不再手 sync 漂移
+  // dist 符号链接一致）。这样 KodaX 新增子路径（如 0.7.58 的 ./media、0.8.0 的 ./protocol/*）自动跟上，不再手 sync 漂移
   // —— 缺 ./media 曾导致 dev-link 下 import('@kodax-ai/kodax/media') 抛 ERR_PACKAGE_PATH_NOT_EXPORTED。
-  // kodaxPkg.exports 缺失时回退到显式清单（含 ./runtime，与当前 KodaX Runtime 对齐）。
+  // kodaxPkg.exports 缺失时回退到显式清单（含 ./client 与 ./runtime，与当前 KodaX Host v2 对齐）。
   exports: kodaxPkg.exports ?? {
     '.': { types: './dist/index.d.ts', import: './dist/index.js' },
     './agent': { types: './dist/sdk-agent.d.ts', import: './dist/sdk-agent.js' },
@@ -96,9 +95,29 @@ const stagingPkg = {
     './skills': { types: './dist/sdk-skills.d.ts', import: './dist/sdk-skills.js' },
     './mcp': { types: './dist/sdk-mcp.d.ts', import: './dist/sdk-mcp.js' },
     './session': { types: './dist/sdk-session.d.ts', import: './dist/sdk-session.js' },
+    './client': { types: './dist/sdk-client.d.ts', import: './dist/sdk-client.js' },
+    './browser': { types: './dist/sdk-browser.d.ts', import: './dist/sdk-browser.js' },
     './runtime': { types: './dist/sdk-runtime.d.ts', import: './dist/sdk-runtime.js' },
     './sandbox': { types: './dist/sdk-sandbox.d.ts', import: './dist/sdk-sandbox.js' },
     './a2a': { types: './dist/sdk-a2a.d.ts', import: './dist/sdk-a2a.js' },
+    './artifacts': {
+      types: './dist/artifacts/dist/index.d.ts',
+      import: './dist/artifacts/dist/index.js',
+    },
+    './artifacts/client': {
+      types: './dist/artifacts/dist/client.d.ts',
+      import: './dist/artifacts/dist/client.js',
+    },
+    './artifacts/runtime': {
+      types: './dist/artifacts/dist/runtime.d.ts',
+      import: './dist/artifacts/dist/runtime.js',
+    },
+    './artifacts/kodax': {
+      types: './dist/artifacts/dist/kodax.d.ts',
+      import: './dist/artifacts/dist/kodax.js',
+    },
+    './protocol/contract.json': './dist/host-protocol.contract.json',
+    './protocol/conformance.json': './dist/host-protocol.conformance.json',
     './package.json': './package.json',
   },
   // 保留 dependencies — Node ESM resolution 需要它们存在以找子依赖
