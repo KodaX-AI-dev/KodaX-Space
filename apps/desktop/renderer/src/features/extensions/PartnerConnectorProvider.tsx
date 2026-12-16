@@ -16,6 +16,7 @@ import { useAppStore } from '../../store/appStore.js';
 import { useSurfaceStore } from '../../store/surface.js';
 import { NEW_CONVERSATION_EVENT } from '../../store/newConversation.js';
 import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
+import { isExtensionActive } from './extensionViewPolicy.js';
 import {
   createPartnerConnectorBinding,
   type PartnerConnectorBinding,
@@ -84,7 +85,7 @@ export function PartnerConnectorProvider({
     }
     const enabled = extensionCatalog
       .getSnapshot()
-      .extensions.filter((item) => item.enabled && item.connectorCount > 0);
+      .extensions.filter((item) => isExtensionActive(item) && item.connectorCount > 0);
     const identity = JSON.stringify(
       enabled.map((item) => [item.id, item.version, item.installedAt]),
     );
@@ -117,7 +118,7 @@ export function PartnerConnectorProvider({
       const currentIdentity = JSON.stringify(
         extensionCatalog
           .getSnapshot()
-          .extensions.filter((item) => item.enabled && item.connectorCount > 0)
+          .extensions.filter((item) => isExtensionActive(item) && item.connectorCount > 0)
           .map((item) => [item.id, item.version, item.installedAt]),
       );
       if (currentIdentity !== identity) return;
@@ -187,7 +188,7 @@ export function PartnerConnectorProvider({
     connectors: snapshot.state.connectors.map((item) =>
       !extensions.loading &&
       !extensions.extensions.some(
-        (extension) => extension.id === item.binding.extensionId && extension.enabled,
+        (extension) => extension.id === item.binding.extensionId && isExtensionActive(extension),
       )
         ? { ...item, available: false, unavailableReason: 'Extension disabled or uninstalled' }
         : item,

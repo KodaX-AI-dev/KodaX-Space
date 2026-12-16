@@ -3,6 +3,7 @@ import type { SpaceExpertDefinitionT } from '@kodax-space/space-ipc-schema';
 import presentation from '../../../../../../extensions/partner-library/expert-presentation.json';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { invokeExtensionHost, useSpaceExtensions } from '../extensions/SpaceExtensionsProvider.js';
+import { isExtensionActive } from '../extensions/extensionViewPolicy.js';
 import { usePartnerExpert } from '../extensions/PartnerExpertProvider.js';
 import { expertContextMatches } from '../extensions/partnerExpertBinding.js';
 
@@ -21,7 +22,9 @@ function useStarterCatalog() {
   const [catalog, setCatalog] = useState<readonly SpaceExpertDefinitionT[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const enabled = snapshot.extensions.some((entry) => entry.id === extensionId && entry.enabled);
+  const enabled = snapshot.extensions.some(
+    (entry) => entry.id === extensionId && isExtensionActive(entry),
+  );
   useEffect(() => {
     let current = true;
     setCatalog([]);

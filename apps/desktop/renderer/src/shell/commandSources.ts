@@ -18,7 +18,7 @@ import type { SupportedLocaleT } from '@kodax-space/space-ipc-schema';
 import { slashCommandDescription, type Translate } from './slashCommandDescriptions.js';
 import { setSpaceTheme } from '../space-control/semanticActions.js';
 
-export type CommandKind = 'action' | 'session' | 'file' | 'slash';
+export type CommandKind = 'action' | 'extension' | 'session' | 'file' | 'slash';
 
 export interface CommandItem {
   readonly id: string;

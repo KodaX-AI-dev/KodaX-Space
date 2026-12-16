@@ -21,10 +21,12 @@ import {
 } from './partner-connector-onboarding.js';
 import {
   spaceExtensionsListChannel,
+  spaceExtensionsInspectChannel,
   spaceExtensionsInstallChannel,
   spaceExtensionsSetEnabledChannel,
   spaceExtensionsUninstallChannel,
   spaceExtensionsViewChannel,
+  spaceExtensionsUiCatalogChannel,
   spaceExtensionsChangedChannel,
 } from './space-extension.js';
 import {
@@ -331,10 +333,12 @@ const extensionInvokeChannels = {
   [dataRootChooseChannel.name]: dataRootChooseChannel,
   [dataRootApplyChannel.name]: dataRootApplyChannel,
   [spaceExtensionsListChannel.name]: spaceExtensionsListChannel,
+  [spaceExtensionsInspectChannel.name]: spaceExtensionsInspectChannel,
   [spaceExtensionsInstallChannel.name]: spaceExtensionsInstallChannel,
   [spaceExtensionsSetEnabledChannel.name]: spaceExtensionsSetEnabledChannel,
   [spaceExtensionsUninstallChannel.name]: spaceExtensionsUninstallChannel,
   [spaceExtensionsViewChannel.name]: spaceExtensionsViewChannel,
+  [spaceExtensionsUiCatalogChannel.name]: spaceExtensionsUiCatalogChannel,
   [spaceExtensionsCatalogChannel.name]: spaceExtensionsCatalogChannel,
   [spaceExtensionsResolveExpertChannel.name]: spaceExtensionsResolveExpertChannel,
   [spaceExtensionsExpertSaveChannel.name]: spaceExtensionsExpertSaveChannel,

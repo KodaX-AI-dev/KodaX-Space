@@ -1,0 +1,103 @@
+{
+  "formatVersion": 1,
+  "hostApiVersion": 5,
+  "id": "kodax.developer-essentials",
+  "name": "Developer Essentials",
+  "description": "面向研发工程师的代码审查、单元测试生成、代码解释、报错分析、重构建议与提交说明快捷模板。",
+  "version": "0.1.0",
+  "requiredHostCapabilities": ["spaceUiQuickActionsV1"],
+  "commands": [
+    {
+      "id": "code-review",
+      "title": "代码审查",
+      "description": "从正确性、边界条件、安全性与可维护性审查改动",
+      "icon": "code",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请审查当前改动或指定代码，重点检查：1）逻辑与边界条件缺陷；2）安全/并发/资源泄漏风险；3）接口简洁性与可测试性；按严重程度分级列出改进建议：\n\n"
+      }
+    },
+    {
+      "id": "generate-tests",
+      "title": "生成测试",
+      "description": "为目标模块补充覆盖正常路径与边界异常的单元测试",
+      "icon": "test-tube",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请为目标模块设计并编写单元测试，覆盖正常路径、边界输入、错误恢复与竞态条件，遵循当前仓库测试规范：\n\n目标文件或行为：\n"
+      }
+    },
+    {
+      "id": "explain-code",
+      "title": "解释代码",
+      "description": "梳理关键调用链路、状态流转与设计取舍",
+      "icon": "book-open",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请清晰解释以下模块或代码的实现原理、核心数据流、依赖边界及需要注意的隐含假设：\n\n"
+      }
+    },
+    {
+      "id": "analyze-error",
+      "title": "分析报错",
+      "description": "定位根因、复现路径并给出最小修复方案",
+      "icon": "bug",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请结合堆栈和上下文定位以下报错的根因，区分表象与根因，给出最小验证步骤和修复方案：\n\n报错日志：\n"
+      }
+    },
+    {
+      "id": "refactor-advice",
+      "title": "重构建议",
+      "description": "识别过度耦合与坏味道并提出渐进式重构步骤",
+      "icon": "wrench",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请评估以下代码的模块边界与复杂度，提出保持外部行为不变、小步可验证的重构方案（避免过度抽象）：\n\n"
+      }
+    },
+    {
+      "id": "commit-message",
+      "title": "生成提交说明",
+      "description": "根据当前改动提炼清晰的 Commit Message 与变更摘要",
+      "icon": "git-commit",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请根据当前工作区改动，生成一条符合 Conventional Commits 规范的提交说明，概括变更动机、核心改动与验证结果。\n"
+      }
+    }
+  ],
+  "contributes": {
+    "composerQuickActions": [
+      { "command": "code-review" },
+      { "command": "generate-tests" },
+      { "command": "explain-code" },
+      { "command": "analyze-error" },
+      { "command": "refactor-advice" },
+      { "command": "commit-message" }
+    ],
+    "composerMenus": [
+      {
+        "id": "dev-assistant",
+        "title": "研发助手",
+        "commands": [
+          "code-review",
+          "generate-tests",
+          "explain-code",
+          "analyze-error",
+          "refactor-advice",
+          "commit-message"
+        ]
+      }
+    ],
+    "commandPalette": [
+      { "command": "code-review" },
+      { "command": "generate-tests" },
+      { "command": "explain-code" },
+      { "command": "analyze-error" },
+      { "command": "refactor-advice" },
+      { "command": "commit-message" }
+    ]
+  }
+}

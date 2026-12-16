@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { spaceExtensionManifestSchema } from './space-extension.js';
+import {
+  spaceExtensionManifestSchema,
+  spaceExtensionSchema,
+  spaceExtensionsUiCatalogChannel,
+  spaceExtensionsInspectChannel,
+} from './space-extension.js';
 
 test('a standalone Partner UI package declares only the supported host contract', () => {
   const manifest = spaceExtensionManifestSchema.parse({
@@ -225,4 +230,289 @@ test('expert workflows and retired presets require an explicit compatible host c
       false,
     );
   }
+});
+
+function validV5Manifest(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    formatVersion: 1,
+    hostApiVersion: 5,
+    id: 'kodax.office-essentials',
+    name: 'Office Essentials',
+    description: '办公快捷操作',
+    version: '0.1.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1'],
+    commands: [
+      {
+        id: 'weekly-report',
+        title: '生成周报',
+        description: '整理本周工作成果与下周计划',
+        icon: 'clipboard-list',
+        action: {
+          type: 'composer.insertText',
+          text: '请帮我整理本周周报：\n',
+        },
+      },
+      {
+        id: 'translate-en',
+        title: '翻译成英文',
+        icon: 'languages',
+        surfaces: ['code', 'partner'],
+        action: {
+          type: 'composer.insertText',
+          text: '请翻译成自然英文：\n',
+        },
+      },
+    ],
+    contributes: {
+      composerQuickActions: [{ command: 'weekly-report' }, { command: 'translate-en' }],
+      composerMenus: [
+        {
+          id: 'office-writing',
+          title: '办公助手',
+          commands: ['weekly-report', 'translate-en'],
+        },
+      ],
+      commandPalette: [{ command: 'weekly-report' }],
+    },
+    ...overrides,
+  };
+}
+
+test('host API v5 accepts pure declarative quick-action manifests without UI or Partner fields', () => {
+  const parsed = spaceExtensionManifestSchema.parse(validV5Manifest());
+  assert.equal(parsed.hostApiVersion, 5);
+  assert.equal(parsed.ui, undefined);
+  assert.equal(parsed.commands.length, 2);
+  assert.equal(parsed.contributes.composerQuickActions.length, 2);
+  assert.equal(parsed.contributes.composerMenus.length, 1);
+  assert.equal(parsed.contributes.commandPalette.length, 1);
+  assert.deepEqual(parsed.experts, []);
+  assert.deepEqual(parsed.connectors, []);
+});
+
+test('host API v5 forbids ui, experts, connectors, empty commands, and missing capability', () => {
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({ ui: { entry: 'ui/index.html', sha256: 'a'.repeat(64) } }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        experts: [{ id: 'mentor', revision: 1, name: '导师', description: '', prompt: '写文案' }],
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        connectors: [{ id: 'feishu-docs', adapter: 'feishu-cli', name: '飞书', description: '' }],
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        commands: [],
+        contributes: { composerQuickActions: [], composerMenus: [], commandPalette: [] },
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(validV5Manifest({ requiredHostCapabilities: [] }))
+      .success,
+    false,
+  );
+});
+
+test('legacy v1-v4 manifests reject commands, contributes, spaceUiQuickActionsV1, and missing ui', () => {
+  const baseV4 = {
+    formatVersion: 1,
+    hostApiVersion: 4,
+    id: 'partner-library',
+    name: 'Partner',
+    description: '',
+    version: '1.0.0',
+    ui: { entry: 'ui/index.html', sha256: 'a'.repeat(64) },
+  };
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse({
+      ...baseV4,
+      ui: undefined,
+    }).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse({
+      ...baseV4,
+      requiredHostCapabilities: ['spaceUiQuickActionsV1'],
+    }).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse({
+      ...baseV4,
+      commands: [
+        {
+          id: 'sum',
+          title: '总结',
+          action: { type: 'composer.insertText', text: '总结一下' },
+        },
+      ],
+    }).success,
+    false,
+  );
+});
+
+test('v5 manifests reject duplicate command/menu IDs, duplicate refs, unknown refs, bad icons, and slash/bang prefixes', () => {
+  const cmdA = {
+    id: 'dup',
+    title: 'A',
+    action: { type: 'composer.insertText', text: 'hello' },
+  };
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        commands: [cmdA, { ...cmdA, title: 'B' }],
+        contributes: { composerQuickActions: [{ command: 'dup' }] },
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        contributes: {
+          composerMenus: [
+            { id: 'same-menu', title: 'M1', commands: ['weekly-report'] },
+            { id: 'same-menu', title: 'M2', commands: ['translate-en'] },
+          ],
+        },
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        contributes: {
+          composerQuickActions: [{ command: 'weekly-report' }, { command: 'weekly-report' }],
+        },
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        contributes: {
+          composerMenus: [
+            { id: 'm1', title: 'M1', commands: ['weekly-report', 'weekly-report'] },
+          ],
+        },
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        contributes: { commandPalette: [{ command: 'missing-cmd' }] },
+      }),
+    ).success,
+    false,
+  );
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        commands: [
+          {
+            id: 'bad-icon',
+            title: 'Bad',
+            icon: '<svg></svg>',
+            action: { type: 'composer.insertText', text: 'ok' },
+          },
+        ],
+        contributes: {},
+      }),
+    ).success,
+    false,
+  );
+  for (const forbidden of ['/compact', '  /review now', '!rm -rf /', '\n!ls']) {
+    assert.equal(
+      spaceExtensionManifestSchema.safeParse(
+        validV5Manifest({
+          commands: [
+            {
+              id: 'bad-prefix',
+              title: 'Bad',
+              action: { type: 'composer.insertText', text: forbidden },
+            },
+          ],
+          contributes: {},
+        }),
+      ).success,
+      false,
+      `expected prefix rejection for ${JSON.stringify(forbidden)}`,
+    );
+  }
+  // > 2000 chars rejected
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        commands: [
+          {
+            id: 'too-long',
+            title: 'Long',
+            action: { type: 'composer.insertText', text: 'a'.repeat(2001) },
+          },
+        ],
+        contributes: {},
+      }),
+    ).success,
+    false,
+  );
+  // <= 2000 chars but > 6144 UTF-8 bytes (4-byte emoji × 1537 = 6148 bytes) rejected
+  assert.equal(
+    spaceExtensionManifestSchema.safeParse(
+      validV5Manifest({
+        commands: [
+          {
+            id: 'too-many-bytes',
+            title: 'Bytes',
+            action: { type: 'composer.insertText', text: '😀'.repeat(1537) },
+          },
+        ],
+        contributes: {},
+      }),
+    ).success,
+    false,
+  );
+});
+
+test('spaceExtensionSchema carries installationId, status, source, hasView, commandCount, and firstInstalledAt', () => {
+  const parsed = spaceExtensionSchema.parse({
+    installationId: '11111111-1111-4111-8111-111111111111',
+    id: 'kodax.office-essentials',
+    name: 'Office Essentials',
+    description: '办公快捷操作',
+    version: '0.1.0',
+    enabled: true,
+    status: 'active',
+    source: 'user',
+    firstInstalledAt: 1000,
+    installedAt: 2000,
+    hasView: false,
+    commandCount: 7,
+    expertCount: 0,
+    connectorCount: 0,
+  });
+  assert.equal(parsed.status, 'active');
+  assert.equal(parsed.installationId, '11111111-1111-4111-8111-111111111111');
+  assert.equal(spaceExtensionsUiCatalogChannel.name, 'space.extensions.uiCatalog');
+  assert.equal(spaceExtensionsInspectChannel.name, 'space.extensions.inspect');
 });

@@ -704,6 +704,22 @@ Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动
 - `AGENTS.md` 与 markdown agents 提供项目规则和角色，Agent picker 用 `@agent-name` 插入。
 - SDK beta.4 继续将 `~/.kodax/rules/*.md` 和 `<project>/.kodax/rules/*.md` 的 Markdown 片段注入 Host 提示词，规则请在编辑器中修改。Agents → Context 只加载 `AGENTS.md`，并按原路径编辑全局、项目根或 `<project>/.kodax/AGENTS.md`；创建入口不会覆盖已加载的项目根文件，其他来源没有内联写入权限。
 
+### Space UI 快捷操作扩展（`.space-extension`）
+
+KodaX Space 支持安装纯声明式的 UI 快捷操作扩展包（`hostApiVersion: 5`，仅含 `manifest.json`，不含 HTML/JS）：
+
+- **安装与管理**：在 **设置 → 能力 → 扩展与连接组件** 点击“安装扩展包”选择 `.space-extension` 文件，支持按单条记录启用、禁用或卸载；未安装任何扩展时 Space 保持默认极简界面。
+- **同 ID 替换确认与冲突隔离**：安装与已有扩展同 ID 的包前，Space 会展示当前已安装版本与待安装版本的摘要对比并要求确认后才替换；若因跨版本回退出现同 ID 冲突记录，两条记录均会被隔离为异常状态，可在设置中精确选择卸载其中一条。
+- **使用入口（Coder / Partner 共用）**：
+  - **输入框快捷操作栏**：位于输入框上方，默认最多平铺 4 个快捷操作按钮，其余条目与分组菜单自动收纳进 **更多 ▾**；窗口变窄或展开左右侧栏时，按钮数量会随容器宽度自动折叠避免横向溢出。
+  - **命令面板**：按 `Ctrl/Cmd+Shift+P` 打开命令面板，可直接搜索并触发已启用扩展贡献的命令（带“扩展”标记）。
+- **安全与草稿边界**：
+  - 所有快捷操作仅向输入框插入**可编辑的提示词草稿**，绝不自动发送消息，也不直接调用工具、修改权限或执行 Slash 命令。
+  - 插入时保留已有草稿；若输入框中存在选中文本，模板会插入到选区末尾而不覆盖已选文字。
+  - 当输入框当前为 `/` 开头的 Slash 命令草稿时，普通快捷模板会被拦截并提示，避免意外改变 Slash 命令语义。
+  - 禁用或卸载扩展后，快捷按钮与命令面板条目即时移除，当前输入框中的草稿与历史对话不受影响。
+  - 官方提供 `kodax.office-essentials`（办公效率包）与 `kodax.developer-essentials`（研发效率包）两套示例扩展源码（位于仓库 `extensions/`），可直接使用 `node scripts/build-declarative-extension.mjs <目录>` 打包。
+
 ### External Agents
 
 Settings → Runtime → External Agents 同时展示 Space Reference Agent 与 Runtime 配置的 External Agent。Reference 项可创建、编辑、启停和删除；Runtime 项由 daemon 的版本化配置持有，Space 只做发现、预检和任务操作。Coder 对 Runtime 项使用统一 Actor/Turn 路径，Task Dock 可查看事件、回复 `input-required`、取消或 reconcile；模型协调走 mailbox，UI 进度走 Actor telemetry，两者不混用。Reference 任务继续使用本地合规执行器。MCP Tasks 和 governed HTTP 仍不是通用产品承诺。

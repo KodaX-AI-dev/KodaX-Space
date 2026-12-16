@@ -19,6 +19,22 @@ const WRITING_MENTOR: SpaceExpertDefinitionT = {
   starterTasks: ['帮我梳理这篇文档的结构。'],
 };
 
+async function installOrReplace(store: SpaceExtensionStore, archivePath: string): Promise<void> {
+  const first = await store.install(archivePath);
+  if ('extension' in first) return;
+  const { inspection } = first;
+  assert.ok(inspection.replace);
+  const res = await store.install(archivePath, {
+    replaceConfirmation: {
+      expectedArchiveSha256: inspection.archiveSha256,
+      expectedInstallationId: inspection.replace.existingInstallationId,
+      expectedVersion: inspection.replace.existingVersion,
+      expectedInstalledAt: inspection.replace.existingInstalledAt,
+    },
+  });
+  assert.equal('extension' in res, true);
+}
+
 test('user copies preserve workflows for old editors, accept edits and can explicitly clear them', async (t) => {
   const { directory, store, catalog } = await fixture(t);
   const workflow = {
@@ -193,7 +209,7 @@ test('an extension upgrade never mutates an existing snapshot but rejects a stal
     revision: 2,
     prompt: 'The second revision has a new prompt.',
   };
-  await store.install(await buildArchive(directory, [revisedExpert], '0.3.0'));
+  await installOrReplace(store, await buildArchive(directory, [revisedExpert], '0.3.0'));
   await assert.rejects(catalog.requireAvailable(snapshot), /disabled/i);
   await store.setEnabled('test.library', true);
 
@@ -218,7 +234,7 @@ test('removing an expert, disabling its package, or uninstalling it makes its bi
   });
   await store.setEnabled('test.library', false);
   await assert.rejects(catalog.requireAvailable(snapshot), /disabled/i);
-  await store.install(await buildArchive(directory, [], '0.3.0'));
+  await installOrReplace(store, await buildArchive(directory, [], '0.3.0'));
   await store.setEnabled('test.library', true);
   await assert.rejects(catalog.requireAvailable(snapshot), /no longer available/i);
   assert.equal(snapshot.expert.prompt, WRITING_MENTOR.prompt);
@@ -676,7 +692,7 @@ test('disabled packages reject expert mutations and upgrades or reinstalls prese
   await assert.rejects(catalog.resolve(ref), /disabled/i);
   await assert.rejects(catalog.requireAvailable(snapshot), /disabled/i);
   assert.deepEqual(await fs.readFile(filePath), persisted);
-  await store.install(await buildArchive(directory, [], '0.3.0'));
+  await installOrReplace(store, await buildArchive(directory, [], '0.3.0'));
   await store.setEnabled('test.library', true);
   assert.deepEqual(await catalog.list('test.library'), [saved]);
   await catalog.requireAvailable(snapshot);
@@ -929,7 +945,8 @@ test('retired presets leave the new catalog while old snapshots and user copies 
       starterTasks: [],
     },
   });
-  await store.install(
+  await installOrReplace(
+    store,
     await buildArchive(directory, [{ ...WRITING_MENTOR, retired: true }], '0.3.0'),
   );
   await store.setEnabled('test.library', true);

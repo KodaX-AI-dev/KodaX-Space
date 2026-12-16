@@ -15,6 +15,7 @@
 type InsertReceiver = (text: string) => void;
 
 let receiver: InsertReceiver | null = null;
+let draftTemplateReceiver: InsertReceiver | null = null;
 
 /** BottomBar (or test harness) registers itself; returns an unregister fn. */
 export function registerInsertReceiver(fn: InsertReceiver): () => void {
@@ -36,9 +37,25 @@ export function registerInsertReceiver(fn: InsertReceiver): () => void {
   };
 }
 
+/** Registers the non-destructive template receiver (protects selections and active slash drafts). */
+export function registerDraftTemplateReceiver(fn: InsertReceiver): () => void {
+  draftTemplateReceiver = fn;
+  return () => {
+    if (draftTemplateReceiver === fn) draftTemplateReceiver = null;
+  };
+}
+
 /** Returns true if delivered; false if no receiver is currently mounted. */
 export function requestInsert(text: string): boolean {
   if (receiver === null) return false;
   receiver(text);
+  return true;
+}
+
+/** Delivers an extension quick-action template via the non-destructive composer receiver. */
+export function requestInsertDraftTemplate(text: string): boolean {
+  const target = draftTemplateReceiver ?? receiver;
+  if (target === null) return false;
+  target(text);
   return true;
 }

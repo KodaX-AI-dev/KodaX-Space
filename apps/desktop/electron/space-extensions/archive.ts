@@ -5,17 +5,20 @@ import yauzl from 'yauzl';
 import {
   spaceExtensionManifestSchema,
   SPACE_EXTENSION_MAX_HTML_BYTES,
+  SPACE_EXTENSION_MAX_MANIFEST_BYTES_V4,
+  SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5,
   type SpaceExtensionManifestT,
 } from '@kodax-space/space-ipc-schema';
 import { readRegularFile } from './files.js';
 
 const MAX_ARCHIVE_BYTES = 4 * 1024 * 1024;
-const MAX_MANIFEST_BYTES = 64 * 1024;
 const MAX_ARCHIVE_ENTRIES = 16;
 
 export interface SpaceExtensionArchive {
   readonly manifest: SpaceExtensionManifestT;
-  readonly html: string;
+  readonly html: string | undefined;
+  readonly archiveSha256: string;
+  readonly manifestSha256: string;
 }
 
 function openZip(bytes: Buffer): Promise<yauzl.ZipFile> {
@@ -38,7 +41,9 @@ function openEntry(zip: yauzl.ZipFile, entry: yauzl.Entry): Promise<Readable> {
 
 async function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry): Promise<Buffer> {
   if (!['manifest.json', 'ui/', 'ui/index.html'].includes(entry.fileName)) {
-    throw new Error('Unexpected archive entry: P1 permits only manifest.json and ui/index.html');
+    throw new Error(
+      'Unexpected archive entry: Space Extension permits only manifest.json (and ui/index.html for v1-v4)',
+    );
   }
   const fileType = (entry.externalFileAttributes >>> 16) & 0o170000;
   const expectedType = entry.fileName.endsWith('/') ? 0o040000 : 0o100000;
@@ -47,7 +52,7 @@ async function readEntry(zip: yauzl.ZipFile, entry: yauzl.Entry): Promise<Buffer
   }
   const limit =
     entry.fileName === 'manifest.json'
-      ? MAX_MANIFEST_BYTES
+      ? SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5
       : entry.fileName.endsWith('/')
         ? 0
         : SPACE_EXTENSION_MAX_HTML_BYTES;
@@ -95,6 +100,9 @@ function readEntries(zip: yauzl.ZipFile): Promise<Map<string, Buffer>> {
 }
 
 export function verifyExtensionHtml(manifest: SpaceExtensionManifestT, bytes: Buffer): string {
+  if (!manifest.ui) {
+    throw new Error('Space Extension does not declare a UI view');
+  }
   if (bytes.length > SPACE_EXTENSION_MAX_HTML_BYTES)
     throw new Error('Extension HTML exceeds size limit');
   if (createHash('sha256').update(bytes).digest('hex') !== manifest.ui.sha256) {
@@ -112,7 +120,9 @@ export async function readSpaceExtensionArchive(
   ) {
     throw new Error('Select an absolute .space-extension archive path');
   }
-  const zip = await openZip(await readRegularFile(archivePath, MAX_ARCHIVE_BYTES));
+  const archiveBytes = await readRegularFile(archivePath, MAX_ARCHIVE_BYTES);
+  const archiveSha256 = createHash('sha256').update(archiveBytes).digest('hex');
+  const zip = await openZip(archiveBytes);
   if (zip.entryCount > MAX_ARCHIVE_ENTRIES) {
     zip.close();
     throw new Error(`Space Extension archive entry count exceeds limit ${MAX_ARCHIVE_ENTRIES}`);
@@ -120,8 +130,40 @@ export async function readSpaceExtensionArchive(
   const entries = await readEntries(zip);
   const manifestBytes = entries.get('manifest.json');
   if (!manifestBytes) throw new Error('Space Extension manifest.json is missing');
-  const manifest = spaceExtensionManifestSchema.parse(JSON.parse(manifestBytes.toString('utf8')));
+  const manifestSha256 = createHash('sha256').update(manifestBytes).digest('hex');
+  const manifestText = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(
+    manifestBytes,
+  );
+  const parsedRaw: unknown = JSON.parse(manifestText);
+  const rawHostApiVersion =
+    parsedRaw !== null && typeof parsedRaw === 'object' && !Array.isArray(parsedRaw)
+      ? (parsedRaw as { readonly hostApiVersion?: unknown }).hostApiVersion
+      : undefined;
+  const maxManifestBytes =
+    rawHostApiVersion === 5
+      ? SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5
+      : SPACE_EXTENSION_MAX_MANIFEST_BYTES_V4;
+  if (manifestBytes.length > maxManifestBytes) {
+    throw new Error(`Space Extension manifest exceeds size limit ${maxManifestBytes} bytes`);
+  }
+  const manifest = spaceExtensionManifestSchema.parse(parsedRaw);
+  if (manifest.hostApiVersion === 5) {
+    if (entries.size !== 1 || !entries.has('manifest.json')) {
+      throw new Error(
+        'Unexpected archive entry: host API v5 declarative extensions permit only manifest.json',
+      );
+    }
+    return { manifest, html: undefined, archiveSha256, manifestSha256 };
+  }
+  if (!manifest.ui) {
+    throw new Error('Space Extension ui/index.html is missing');
+  }
   const htmlBytes = entries.get(manifest.ui.entry);
   if (!htmlBytes) throw new Error('Space Extension ui/index.html is missing');
-  return { manifest, html: verifyExtensionHtml(manifest, htmlBytes) };
+  return {
+    manifest,
+    html: verifyExtensionHtml(manifest, htmlBytes),
+    archiveSha256,
+    manifestSha256,
+  };
 }

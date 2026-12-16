@@ -16,6 +16,7 @@
 | [ADR-010](ADR-010-sdk-product-output.md)                 | 共享 Coder 聊天只消费 SDK 输出面；同一 epoch 内 view 与历史按 SDK ID 合并为一份 transcript | Accepted                        |
 | [ADR-011](ADR-011-settings-data-root.md)                 | 数据位置由 Settings 指针决定，切换经 Host 停止重启，复制原位进行                           | Accepted                        |
 | [ADR-012](ADR-012-partner-is-a-session-policy-preset.md) | Partner 是同一引擎上的会话策略预设，能力对 Coder 与 Partner 通用                           | Accepted                        |
+| [ADR-013](ADR-013-space-ui-extensions.md)                | KodaX Space UI Extensions：三层边界、Command 中心模型、声明式优先与三方控制权              | Accepted                        |
 
 ## 写 ADR 的约束
 

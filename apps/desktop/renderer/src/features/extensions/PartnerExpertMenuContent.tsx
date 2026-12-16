@@ -3,6 +3,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { requestPartnerExpertManagement, usePartnerExpert } from './PartnerExpertProvider.js';
 import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
+import { isExtensionActive } from './extensionViewPolicy.js';
 import {
   readPartnerExpertRecency,
   recordPartnerExpertUsage,
@@ -30,7 +31,7 @@ export function PartnerExpertMenuContent({
       return;
     }
     const sources = extensions.extensions.filter(
-      (extension) => extension.enabled && extension.expertCount,
+      (extension) => isExtensionActive(extension) && extension.expertCount,
     );
     let current = true;
     setLoading(true);

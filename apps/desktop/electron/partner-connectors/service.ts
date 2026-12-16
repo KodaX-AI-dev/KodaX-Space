@@ -249,7 +249,23 @@ export class PartnerConnectorService {
   >();
   private readonly accountEpochs = new Map<string, number>();
   private readonly connectorMutationTails = new Map<string, Promise<void>>();
-  private revocationEpoch = 0;
+  private globalRevocationEpoch = 0;
+  private readonly extensionRevocationEpochs = new Map<string, number>();
+
+  private revocationEpochFor(extensionId: string): number {
+    return this.globalRevocationEpoch + (this.extensionRevocationEpochs.get(extensionId) ?? 0);
+  }
+
+  private bumpRevocationEpoch(extensionId: string | undefined): void {
+    if (extensionId === undefined) {
+      this.globalRevocationEpoch++;
+    } else {
+      this.extensionRevocationEpochs.set(
+        extensionId,
+        (this.extensionRevocationEpochs.get(extensionId) ?? 0) + 1,
+      );
+    }
+  }
   constructor(
     root: string,
     private readonly deps: Dependencies,
@@ -443,12 +459,12 @@ export class PartnerConnectorService {
     },
     lease?: PartnerConnectorConnectionLease,
   ): Promise<PartnerConnectorConnectionT> {
-    const startedEpoch = this.revocationEpoch;
+    const startedEpoch = this.revocationEpochFor(input.extensionId);
     const policyRevision = this.deps.getPolicyRevision?.() ?? 0;
     const assertActive = () => {
       lease?.assertActive();
       if (
-        this.revocationEpoch !== startedEpoch ||
+        this.revocationEpochFor(input.extensionId) !== startedEpoch ||
         this.blocked.has('*') ||
         this.blocked.has(input.extensionId) ||
         (this.deps.getPolicyRevision?.() ?? 0) !== policyRevision
@@ -488,7 +504,10 @@ export class PartnerConnectorService {
             item.profile === input.profile,
         );
         const permissions = verified.permissions;
-        if (this.revocationEpoch !== startedEpoch || old?.revision !== started?.revision)
+        if (
+          this.revocationEpochFor(input.extensionId) !== startedEpoch ||
+          old?.revision !== started?.revision
+        )
           throw new Error('连接期间授权状态已改变，请重新验证');
         if (
           old?.connected &&
@@ -561,7 +580,7 @@ export class PartnerConnectorService {
     connectorId: string;
     connectionId: string;
   }): Promise<void> {
-    this.revocationEpoch++;
+    this.bumpRevocationEpoch(input.extensionId);
     const cancelledConnections = this.deps.revokeConnections?.(input.extensionId);
     this.accountEpochs.set(
       input.connectionId,
@@ -596,7 +615,7 @@ export class PartnerConnectorService {
         this.deps.changed?.({ extensionId: input.extensionId });
       } finally {
         // A connect that began while cleanup was in progress must fail before committing.
-        this.revocationEpoch++;
+        this.bumpRevocationEpoch(input.extensionId);
       }
     });
   }
@@ -630,7 +649,7 @@ export class PartnerConnectorService {
     const connector = this.deps.readConnectors?.[stored.adapter];
     if (!connector?.disconnect) throw new Error('连接组件无法安全清理本地凭据');
 
-    this.revocationEpoch++;
+    this.bumpRevocationEpoch(input.extensionId);
     try {
       const cancelledConnections = this.deps.revokeConnections?.(input.extensionId);
       this.accountEpochs.set(
@@ -680,7 +699,7 @@ export class PartnerConnectorService {
       this.deps.changed?.({ extensionId: input.extensionId });
     } finally {
       // Close the cleanup generation before a concurrently verified connect can commit.
-      this.revocationEpoch++;
+      this.bumpRevocationEpoch(input.extensionId);
     }
   }
   async resolveSelections(
@@ -2063,7 +2082,7 @@ export class PartnerConnectorService {
     });
   }
   async deactivate<T>(extensionId: string | undefined, operation: () => Promise<T>): Promise<T> {
-    this.revocationEpoch++;
+    this.bumpRevocationEpoch(extensionId);
     const key = extensionId ?? '*';
     this.blocked.set(key, (this.blocked.get(key) ?? 0) + 1);
     try {

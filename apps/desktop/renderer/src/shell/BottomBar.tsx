@@ -47,7 +47,10 @@ import {
   type InputHistoryDirection,
 } from './inputHistoryNavigation.js';
 import { parseLegacySkillToken, safeSkillSlashText } from './skillSlash.js';
-import { registerInsertReceiver } from './inputBridge.js';
+import {
+  registerDraftTemplateReceiver,
+  registerInsertReceiver,
+} from './inputBridge.js';
 import { resolveSessionCreateInputs } from './createSession.js';
 import {
   clipboardImageFiles,
@@ -113,7 +116,13 @@ import {
 } from '../features/partner/partnerWorkbench.js';
 import { usePartnerExpert } from '../features/extensions/PartnerExpertProvider.js';
 import { PartnerExpertChip } from '../features/extensions/PartnerExpertChip.js';
-import { PartnerCapabilityBar } from '../features/extensions/PartnerCapabilityBar.js';
+import {
+  PartnerCapabilityBar,
+  useHasPartnerCapabilityGroups,
+} from '../features/extensions/PartnerCapabilityBar.js';
+import { ExtensionQuickActionsBar } from '../features/extensions/ExtensionQuickActionsBar.js';
+import { applyDraftTemplateInsertion } from '../features/extensions/extensionQuickActions.js';
+import { useOptionalSpaceExtensions } from '../features/extensions/SpaceExtensionsProvider.js';
 import { PartnerExpertMenuContent } from '../features/extensions/PartnerExpertMenuContent.js';
 import type { PartnerExpertDraftCapture } from '../features/extensions/partnerExpertBinding.js';
 import { usePartnerConnectors } from '../features/extensions/PartnerConnectorProvider.js';
@@ -819,12 +828,45 @@ export function BottomBar(): JSX.Element {
     });
   }, [currentSessionId, pendingRestore, promptRef, setPrompt]);
 
+  const spaceExtensions = useOptionalSpaceExtensions();
+  const hasPartnerCapabilities = useHasPartnerCapabilityGroups();
+
+  /** Non-destructive draft template insertion: blocks active slash drafts and preserves selection. */
+  const insertDraftTemplate = useCallback(
+    (text: string): void => {
+      const ta = textareaRef.current;
+      const currentValue = ta ? ta.value : draftRef.current;
+      const start = ta?.selectionStart ?? currentValue.length;
+      const end = ta?.selectionEnd ?? currentValue.length;
+      const result = applyDraftTemplateInsertion(currentValue, start, end, text);
+      if (result.kind === 'blocked-slash') {
+        pushToast(t('extensions.quickActionsSlashBlocked'), 'warning', 2500);
+        return;
+      }
+      setPrompt(result.nextValue);
+      requestAnimationFrame(() => {
+        const live = textareaRef.current;
+        if (!live) return;
+        live.focus();
+        const clamped = Math.max(0, Math.min(result.caretPos, live.value.length));
+        live.setSelectionRange(clamped, clamped);
+      });
+    },
+    [setPrompt, t],
+  );
+
   useEffect(() => {
     return registerInsertReceiver((text) => {
       const safe = text.length > 4096 ? text.slice(0, 4096) : text;
       insertAtCaret(safe);
     });
   }, [insertAtCaret]);
+
+  useEffect(() => {
+    return registerDraftTemplateReceiver((text) => {
+      insertDraftTemplate(text);
+    });
+  }, [insertDraftTemplate]);
 
   async function ensureSession(): Promise<string | null> {
     const scope = `${currentSurface}:${currentProjectPath}:${useAppStore.getState().currentSessionId}`;
@@ -2751,7 +2793,20 @@ export function BottomBar(): JSX.Element {
 
       <AskUserDockBar />
 
-      {currentSurface === 'partner' && <PartnerCapabilityBar onInsertDraft={insertAtCaret} />}
+      {(currentSurface === 'partner' && hasPartnerCapabilities) ||
+      (spaceExtensions?.snapshot.uiCatalog.length ?? 0) > 0 ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {currentSurface === 'partner' && <PartnerCapabilityBar onInsertDraft={insertAtCaret} />}
+          {spaceExtensions && (
+            <ExtensionQuickActionsBar
+              uiCatalog={spaceExtensions.snapshot.uiCatalog}
+              surface={currentSurface}
+              compact={currentSurface === 'partner' && hasPartnerCapabilities}
+              onInsertTemplate={(text) => insertDraftTemplate(text)}
+            />
+          )}
+        </div>
+      ) : null}
 
       <div className="relative">
         {mascotMode === 'legacy' && (

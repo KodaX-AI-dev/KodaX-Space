@@ -58,12 +58,33 @@ async function archive(directory: string, options: ArchiveOptions = {}): Promise
   return archivePath;
 }
 
+async function installExt(
+  store: SpaceExtensionStore,
+  archivePath: string,
+): Promise<import('@kodax-space/space-ipc-schema').SpaceExtensionT> {
+  const first = await store.install(archivePath);
+  if ('extension' in first) return first.extension;
+  const { inspection } = first;
+  assert.ok(inspection.replace);
+  const confirmed = await store.install(archivePath, {
+    replaceConfirmation: {
+      expectedArchiveSha256: inspection.archiveSha256,
+      expectedInstallationId: inspection.replace.existingInstallationId,
+      expectedVersion: inspection.replace.existingVersion,
+      expectedInstalledAt: inspection.replace.existingInstalledAt,
+    },
+  });
+  assert.equal('extension' in confirmed, true);
+  return (confirmed as { extension: import('@kodax-space/space-ipc-schema').SpaceExtensionT })
+    .extension;
+}
+
 test('an independent archive installs disabled, enables its view, persists and uninstalls', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
   assert.deepEqual(await store.list(), []);
 
-  const installed = await store.install(await archive(directory));
+  const installed = await installExt(store, await archive(directory));
   assert.equal(installed.id, 'partner-library');
   assert.equal(installed.enabled, false);
   assert.equal(installed.expertCount, 0);
@@ -122,7 +143,7 @@ test('bundled provisioning preserves a manually installed package and serializes
   const { directory, rootDir } = await fixture(t);
   const file = await archive(directory);
   const store = new SpaceExtensionStore(rootDir);
-  const installed = await store.install(file);
+  const installed = await installExt(store, file);
   await store.provisionBundled(file, 'partner-library');
   assert.deepEqual(await store.list(), [installed]);
 
@@ -212,7 +233,7 @@ test('high compression-ratio ZIP payloads fail closed before decompression', asy
 test('views and enablement reject a replaced on-disk HTML symlink', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
-  const installed = await store.install(await archive(directory));
+  const installed = await installExt(store, await archive(directory));
   await store.setEnabled(installed.id, true);
   const [packageDirectory] = await fs.readdir(path.join(rootDir, 'packages'));
   assert.ok(packageDirectory);
@@ -239,7 +260,7 @@ test('views and enablement reject a replaced on-disk HTML symlink', async (t) =>
 test('a substituted package-directory symlink cannot read or delete files outside the store', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
-  const installed = await store.install(await archive(directory));
+  const installed = await installExt(store, await archive(directory));
   await store.setEnabled(installed.id, true);
   const ownedPackages = path.join(rootDir, 'packages');
   const outsidePackages = path.join(directory, 'outside-packages');
@@ -276,7 +297,7 @@ const invalidPackages: readonly { name: string; options: ArchiveOptions; error: 
   },
   {
     name: 'incompatible host API',
-    options: { manifest: { hostApiVersion: 5 } },
+    options: { manifest: { hostApiVersion: 6 } },
     error: /hostApiVersion/i,
   },
   {
@@ -333,7 +354,7 @@ for (const invalid of invalidPackages) {
 test('a rejected update leaves the old active package intact; a valid update resets activation', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
-  const original = await store.install(await archive(directory));
+  const original = await installExt(store, await archive(directory));
   const active = await store.setEnabled(original.id, true);
   await assert.rejects(
     store.install(
@@ -348,7 +369,8 @@ test('a rejected update leaves the old active package intact; a valid update res
   assert.equal((await store.getView(original.id)).html, HTML);
 
   const nextHtml = `${HTML}<p>Next version</p>`;
-  const updated = await store.install(
+  const updated = await installExt(
+    store,
     await archive(directory, {
       manifest: { version: '0.2.0' },
       html: nextHtml,
@@ -381,8 +403,8 @@ test('concurrent store instances serialize installations and activation without 
 test('uninstall removes only its bundle and retains user data and unrelated installations', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
-  const one = await store.install(await archive(directory));
-  const two = await store.install(await archive(directory, { manifest: { id: 'other-library' } }));
+  const one = await installExt(store, await archive(directory));
+  const two = await installExt(store, await archive(directory, { manifest: { id: 'other-library' } }));
   const retainedData = path.join(rootDir, 'conversation-history.json');
   const sharedSkill = path.join(directory, 'shared-skill.md');
   await fs.writeFile(retainedData, '{"history":"keep"}');
@@ -399,7 +421,7 @@ test('uninstall removes only its bundle and retains user data and unrelated inst
 test('tampered installed content fails at both view time and subsequent enablement', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
-  const installed = await store.install(await archive(directory));
+  const installed = await installExt(store, await archive(directory));
   await store.setEnabled(installed.id, true);
   const [packageDirectory] = await fs.readdir(path.join(rootDir, 'packages'));
   assert.ok(packageDirectory);
@@ -418,7 +440,7 @@ test('malformed and oversized archive files leave the queue available for a late
   await assert.rejects(store.install(file));
   await fs.writeFile(file, Buffer.alloc(4 * 1024 * 1024 + 1));
   await assert.rejects(store.install(file), /size limit/i);
-  assert.equal((await store.install(await archive(directory))).enabled, false);
+  assert.equal((await installExt(store, await archive(directory))).enabled, false);
 });
 
 test('a symlinked extension root is never used for installation or deletion', async (t) => {
@@ -446,7 +468,7 @@ test('valid UTF-8 HTML retains its byte-order mark so saved content keeps the ve
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
   const html = `\uFEFF${HTML}`;
-  const installed = await store.install(await archive(directory, { html }));
+  const installed = await installExt(store, await archive(directory, { html }));
   await store.setEnabled(installed.id, true);
   assert.equal((await store.getView(installed.id)).html, html);
 });
@@ -462,7 +484,7 @@ test('the independent build artifact installs and renders through the same publi
     path.join(directory, 'build'),
   ]);
   const store = new SpaceExtensionStore(rootDir);
-  const installed = await store.install(stdout.trim());
+  const installed = await installExt(store, stdout.trim());
   assert.equal(installed.id, 'kodax.partner-library');
   assert.equal(installed.enabled, false);
   await store.setEnabled(installed.id, true);
@@ -478,12 +500,12 @@ test('the independent build artifact installs and renders through the same publi
 test('reinstall and uninstall recover safely if a bundle directory was already removed', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
-  const installed = await store.install(await archive(directory));
+  const installed = await installExt(store, await archive(directory));
   const packageRoot = path.join(rootDir, 'packages');
   const [firstDirectory] = await fs.readdir(packageRoot);
   assert.ok(firstDirectory);
   await fs.rm(path.join(packageRoot, firstDirectory), { recursive: true });
-  const updated = await store.install(await archive(directory, { manifest: { version: '0.2.0' } }));
+  const updated = await installExt(store, await archive(directory, { manifest: { version: '0.2.0' } }));
   assert.equal(updated.version, '0.2.0');
   const [nextDirectory] = await fs.readdir(packageRoot);
   assert.ok(nextDirectory);
@@ -495,7 +517,7 @@ test('reinstall and uninstall recover safely if a bundle directory was already r
 test('an unsafe displaced bundle rejects an update before its registry entry changes', async (t) => {
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
-  const original = await store.install(await archive(directory));
+  const original = await installExt(store, await archive(directory));
   const packageRoot = path.join(rootDir, 'packages');
   const [packageDirectory] = await fs.readdir(packageRoot);
   assert.ok(packageDirectory);
@@ -505,7 +527,7 @@ test('an unsafe displaced bundle rejects an update before its registry entry cha
   await fs.symlink(outside, packagePath, process.platform === 'win32' ? 'junction' : 'dir');
 
   const update = await archive(directory, { manifest: { version: '0.2.0' } });
-  await assert.rejects(store.install(update), /directory|symlink/i);
+  await assert.rejects(installExt(store, update), /directory|symlink/i);
   assert.deepEqual(await store.list(), [original]);
   assert.deepEqual(await fs.readdir(packageRoot), [packageDirectory]);
   assert.equal(await fs.readFile(path.join(outside, 'ui/index.html'), 'utf8'), HTML);
@@ -528,7 +550,8 @@ test('a committed update stays successful and diagnoses a bundle it could not cl
   const observeWarning = (warning: Error) => warnings.push(warning);
   process.on('warning', observeWarning);
   try {
-    const updated = await store.install(
+    const updated = await installExt(
+      store,
       await archive(directory, { manifest: { version: '0.2.0' } }),
     );
     assert.equal(updated.version, '0.2.0');
@@ -551,7 +574,7 @@ test('a committed uninstall removes availability even when obsolete files need l
   }
   const { directory, rootDir } = await fixture(t);
   const store = new SpaceExtensionStore(rootDir);
-  const installed = await store.install(await archive(directory));
+  const installed = await installExt(store, await archive(directory));
   await store.setEnabled(installed.id, true);
   const packageRoot = path.join(rootDir, 'packages');
   const [packageDirectory] = await fs.readdir(packageRoot);

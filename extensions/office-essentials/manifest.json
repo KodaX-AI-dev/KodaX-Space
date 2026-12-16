@@ -1,0 +1,116 @@
+{
+  "formatVersion": 1,
+  "hostApiVersion": 5,
+  "id": "kodax.office-essentials",
+  "name": "Office Essentials",
+  "description": "面向日常办公的写作、演示、数据分析、翻译、邮件润色、会议纪要与周报快捷模板。",
+  "version": "0.1.0",
+  "requiredHostCapabilities": ["spaceUiQuickActionsV1"],
+  "commands": [
+    {
+      "id": "write-doc",
+      "title": "写文档",
+      "description": "起草结构清晰、面向明确读者的办公文档",
+      "icon": "file-text",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请围绕【主题】为【目标读者】起草一份结构清晰的文档。先列提纲再写正文，保留关键事实，未知信息请标明待确认：\n\n背景与要点：\n"
+      }
+    },
+    {
+      "id": "slides-outline",
+      "title": "做 PPT",
+      "description": "整理演示叙事结构、逐页标题与演讲要点",
+      "icon": "presentation",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请围绕【汇报主题】与【目标受众】整理一份演示文稿大纲，给出每一页的标题、核心观点、数据支撑建议及讲稿要点：\n\n原始素材：\n"
+      }
+    },
+    {
+      "id": "data-analysis",
+      "title": "数据分析",
+      "description": "检查数据口径、拆解指标趋势并给出可复核结论",
+      "icon": "bar-chart",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请分析以下数据并回答【核心问题】。先说明指标口径与数据质量检查，再输出关键趋势、异常原因与可执行建议：\n\n数据或文件说明：\n"
+      }
+    },
+    {
+      "id": "translate",
+      "title": "翻译",
+      "description": "中英互译并保持商务表达自然准确",
+      "icon": "languages",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请将以下内容翻译为自然、准确的【目标语言】，保留专业术语与原文语气：\n\n"
+      }
+    },
+    {
+      "id": "polish-email",
+      "title": "邮件润色",
+      "description": "优化邮件结构、措辞与明确行动要求",
+      "icon": "mail",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请帮我润色以下邮件，面向【收件人】，语气【专业礼貌/简洁直接】，突出主题、行动要求与截止时间：\n\n"
+      }
+    },
+    {
+      "id": "meeting-minutes",
+      "title": "会议纪要",
+      "description": "提炼决议事项、行动项、责任人与待决问题",
+      "icon": "list-checks",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请将以下会议记录整理为结构化会议纪要，清晰区分：1）已达成决议；2）行动项（事项/责任人/截止时间，未知标待确认）；3）待决分歧与风险：\n\n会议记录：\n"
+      }
+    },
+    {
+      "id": "weekly-report",
+      "title": "生成周报",
+      "description": "按本周成果、问题风险与下周计划汇总周报",
+      "icon": "clipboard-list",
+      "action": {
+        "type": "composer.insertText",
+        "text": "请根据本周工作内容整理一份周报，先给管理层结论摘要，再按「本周进展 / 风险与阻塞 / 下周计划」分段列出：\n\n本周原始记录：\n"
+      }
+    }
+  ],
+  "contributes": {
+    "composerQuickActions": [
+      { "command": "write-doc" },
+      { "command": "slides-outline" },
+      { "command": "data-analysis" },
+      { "command": "translate" },
+      { "command": "polish-email" },
+      { "command": "meeting-minutes" },
+      { "command": "weekly-report" }
+    ],
+    "composerMenus": [
+      {
+        "id": "office-assistant",
+        "title": "办公助手",
+        "commands": [
+          "write-doc",
+          "slides-outline",
+          "data-analysis",
+          "translate",
+          "polish-email",
+          "meeting-minutes",
+          "weekly-report"
+        ]
+      }
+    ],
+    "commandPalette": [
+      { "command": "write-doc" },
+      { "command": "slides-outline" },
+      { "command": "data-analysis" },
+      { "command": "translate" },
+      { "command": "polish-email" },
+      { "command": "meeting-minutes" },
+      { "command": "weekly-report" }
+    ]
+  }
+}

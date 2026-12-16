@@ -20,7 +20,7 @@ test('core extension settings retain an install action when no package is instal
       I18nProvider,
       null,
       createElement(ExtensionSettingsContent, {
-        snapshot: { extensions: [], loading: false, error: null },
+        snapshot: { extensions: [], uiCatalog: [], loading: false, error: null },
         busy: null,
         actionError: null,
         ...actions,
@@ -41,16 +41,40 @@ test('settings show installed identity and lifecycle controls while surfacing er
         snapshot: {
           extensions: [
             {
+              installationId: '11111111-1111-4111-8111-111111111111',
               id: 'partner-library',
               name: 'Installed package',
               description: 'From an archive',
               version: '1.0.0',
               enabled: false,
+              status: 'disabled',
+              source: 'user',
+              firstInstalledAt: 1,
               installedAt: 1,
+              hasView: true,
+              commandCount: 0,
+              expertCount: 0,
+              connectorCount: 0,
+            },
+            {
+              installationId: '22222222-2222-4222-8222-222222222222',
+              id: 'kodax.office-essentials',
+              name: 'Office Essentials',
+              description: 'Quick actions',
+              version: '0.1.0',
+              enabled: true,
+              status: 'invalid',
+              statusReason: 'Duplicate extension ID conflict across registries',
+              source: 'user',
+              firstInstalledAt: 2,
+              installedAt: 2,
+              hasView: false,
+              commandCount: 7,
               expertCount: 0,
               connectorCount: 0,
             },
           ],
+          uiCatalog: [],
           loading: false,
           error: null,
         },
@@ -66,6 +90,8 @@ test('settings show installed identity and lifecycle controls while surfacing er
   assert.match(html, /data-testid="extension-uninstall"/);
   assert.match(html, /role="alert"/);
   assert.match(html, /Failed to uninstall/);
+  assert.match(html, /Duplicate extension ID conflict across registries/);
+  assert.match(html, /data-installation-id="22222222-2222-4222-8222-222222222222"/);
 });
 
 test('package UI uses only the dedicated opaque sandbox frame, never srcDoc or same-origin', () => {

@@ -1,11 +1,22 @@
 import type { IpcMainInvokeEvent } from 'electron';
 import { getSpaceExtensionStore, getSpaceExpertCatalog } from '../space-extensions/runtime.js';
+import type { SpaceExtensionStore } from '../space-extensions/store.js';
 import { isSpaceExtensionFrameUrl } from '../window/space-extension-frame.js';
 import { isRendererTarget, pushToRenderer } from './push.js';
 import { registerChannelWithEvent } from './register.js';
 import { getPartnerConnectorService } from '../partner-connectors/runtime.js';
 
 export { getSpaceExtensionStore } from '../space-extensions/runtime.js';
+
+export interface SpaceExtensionIpcDeps {
+  readonly store?: SpaceExtensionStore;
+  readonly deactivateConnector?: <T>(
+    extensionId: string | undefined,
+    operation: () => Promise<T>,
+  ) => Promise<T>;
+  readonly publishChanged?: () => Promise<void>;
+  readonly chooseArchive?: () => Promise<string | undefined>;
+}
 
 export function assertSpaceExtensionSender(event: IpcMainInvokeEvent): void {
   if (
@@ -30,50 +41,109 @@ async function chooseExtensionArchive(): Promise<string | undefined> {
   return selected.canceled ? undefined : selected.filePaths[0];
 }
 
-async function publishExtensions(): Promise<void> {
-  pushToRenderer('space.extensions.changed', { extensions: await getSpaceExtensionStore().list() });
-}
-
 /** Only trusted host UI can manage packages; child frames have no lifecycle IPC. */
-export function registerSpaceExtensionChannels(register = registerChannelWithEvent): void {
-  registerExpertCatalogChannels(register);
+export function registerSpaceExtensionChannels(
+  register = registerChannelWithEvent,
+  deps: SpaceExtensionIpcDeps = {},
+): void {
+  const store = () => deps.store ?? getSpaceExtensionStore();
+  const deactivateConnector = <T>(
+    extensionId: string,
+    operation: () => Promise<T>,
+  ): Promise<T> =>
+    deps.deactivateConnector
+      ? deps.deactivateConnector(extensionId, operation)
+      : getPartnerConnectorService().deactivate(extensionId, operation);
+  const publishExtensions = async (): Promise<void> => {
+    if (deps.publishChanged) {
+      await deps.publishChanged();
+      return;
+    }
+    pushToRenderer('space.extensions.changed', { extensions: await store().list() });
+  };
+  const pickArchive = (): Promise<string | undefined> =>
+    deps.chooseArchive ? deps.chooseArchive() : chooseExtensionArchive();
+
+  registerExpertCatalogChannels(register, publishExtensions);
+
   register('space.extensions.list', async (_input, event) => {
     assertSpaceExtensionSender(event);
-    return { extensions: await getSpaceExtensionStore().list() };
+    return { extensions: await store().list() };
   });
+
+  register('space.extensions.uiCatalog', async (_input, event) => {
+    assertSpaceExtensionSender(event);
+    return { entries: await store().listUiCatalog() };
+  });
+
+  register('space.extensions.inspect', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    const archive = input.filePath ?? (await pickArchive());
+    if (!archive) return { cancelled: true };
+    return { inspection: await store().inspectArchive(archive) };
+  });
+
   register('space.extensions.install', async (input, event) => {
     assertSpaceExtensionSender(event);
-    const archive = input.filePath ?? (await chooseExtensionArchive());
+    const archive = input.filePath ?? (await pickArchive());
     if (!archive) return { cancelled: true };
-    const extension = await getPartnerConnectorService().deactivate(undefined, () =>
-      getSpaceExtensionStore().install(archive),
-    );
+    // Validate archive & replace confirmation BEFORE deactivating connectors, and run connector
+    // deactivation OUTSIDE the store queue so active connector tasks calling getManifest cannot deadlock.
+    const plan = await store().prepareInstall(archive, input.replaceConfirmation);
+    if (plan.kind === 'confirm-required') {
+      return { replaceConfirmationRequired: true, inspection: plan.inspection };
+    }
+    const commit = () =>
+      store().install(archive, { replaceConfirmation: input.replaceConfirmation });
+    const result =
+      plan.kind === 'replace-ready' && plan.existing.connectorCount > 0
+        ? await deactivateConnector(plan.existing.id, commit)
+        : await commit();
+    if ('replaceConfirmationRequired' in result) return result;
     await publishExtensions();
-    return { extension };
+    return result;
   });
+
   register('space.extensions.setEnabled', async (input, event) => {
     assertSpaceExtensionSender(event);
-    const extension = await getPartnerConnectorService().deactivate(input.extensionId, () =>
-      getSpaceExtensionStore().setEnabled(input.extensionId, input.enabled),
-    );
+    // Only disabling a connector-bearing extension requires revoking active connector operations.
+    const needsConnectorDeactivate =
+      !input.enabled && (await store().hasConnectors(input.extensionId, input.installationId));
+    const runToggle = () =>
+      store().setEnabled(input.extensionId, input.enabled, input.installationId);
+    const extension = needsConnectorDeactivate
+      ? await deactivateConnector(input.extensionId, runToggle)
+      : await runToggle();
     await publishExtensions();
     return { extension };
   });
+
   register('space.extensions.uninstall', async (input, event) => {
     assertSpaceExtensionSender(event);
-    await getPartnerConnectorService().deactivate(input.extensionId, () =>
-      getSpaceExtensionStore().uninstall(input.extensionId),
+    const needsConnectorDeactivate = await store().hasConnectors(
+      input.extensionId,
+      input.installationId,
     );
+    const runUninstall = () => store().uninstall(input.extensionId, input.installationId);
+    if (needsConnectorDeactivate) {
+      await deactivateConnector(input.extensionId, runUninstall);
+    } else {
+      await runUninstall();
+    }
     await publishExtensions();
     return { ok: true };
   });
+
   register('space.extensions.view', async (input, event) => {
     assertSpaceExtensionSender(event);
-    return getSpaceExtensionStore().getView(input.extensionId);
+    return store().getView(input.extensionId, input.installationId);
   });
 }
 
-function registerExpertCatalogChannels(register: typeof registerChannelWithEvent): void {
+function registerExpertCatalogChannels(
+  register: typeof registerChannelWithEvent,
+  publishExtensions: () => Promise<void>,
+): void {
   register('space.extensions.catalog', async (input, event) => {
     assertSpaceExtensionSender(event);
     return { experts: await getSpaceExpertCatalog().list(input.extensionId) };

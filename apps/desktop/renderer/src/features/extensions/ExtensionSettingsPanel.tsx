@@ -1,11 +1,16 @@
 import { ConnectorComponentsPanel } from './ConnectorComponentsPanel.js';
 import { useState } from 'react';
-import { Loader2, PackageOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
-import type { SpaceExtensionT } from '@kodax-space/space-ipc-schema';
+import { AlertTriangle, Loader2, PackageOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import type {
+  SpaceExtensionArchiveInspectionT,
+  SpaceExtensionT,
+} from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { requestConfirm } from '../../store/confirmStore.js';
 import { useSpaceExtensions } from './SpaceExtensionsProvider.js';
 import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
+
+type Translator = ReturnType<typeof useI18n>['t'];
 
 interface ExtensionSettingsContentProps {
   readonly snapshot: ExtensionCatalogSnapshot;
@@ -15,6 +20,33 @@ interface ExtensionSettingsContentProps {
   readonly onRefresh: () => void;
   readonly onSetEnabled: (extension: SpaceExtensionT) => void;
   readonly onUninstall: (extension: SpaceExtensionT) => void;
+}
+
+function buildReplaceConfirmOptions(inspection: SpaceExtensionArchiveInspectionT, t: Translator) {
+  const replace = inspection.replace!;
+  const details = [
+    t('extensions.replaceDetail', {
+      id: inspection.id,
+      currentVersion: replace.existingVersion,
+      currentSource: replace.existingSource,
+      nextVersion: inspection.version,
+    }),
+  ];
+  if (replace.isDowngrade) details.push(t('extensions.replaceDowngradeWarning'));
+  if (replace.crossRegistryMigration) details.push(t('extensions.replaceMigrationWarning'));
+  if (replace.addedCapabilities.length > 0) {
+    details.push(
+      t('extensions.replaceCapabilitiesWarning', {
+        capabilities: replace.addedCapabilities.join(', '),
+      }),
+    );
+  }
+  return {
+    title: t('extensions.replaceTitle', { name: inspection.name }),
+    message: details.join('\n'),
+    confirmLabel: t('extensions.replaceConfirm'),
+    danger: replace.isDowngrade || replace.crossRegistryMigration,
+  };
 }
 
 export function ExtensionSettingsPanel({
@@ -40,6 +72,23 @@ export function ExtensionSettingsPanel({
     }
   }
 
+  async function installWithConfirmation(): Promise<void> {
+    const first = await catalog.install();
+    if (!('replaceConfirmationRequired' in first) || !first.inspection.replace) return;
+    const { inspection } = first;
+    const replace = inspection.replace!;
+    if (!(await requestConfirm(buildReplaceConfirmOptions(inspection, t)))) return;
+    await catalog.install({
+      filePath: inspection.filePath,
+      replaceConfirmation: {
+        expectedArchiveSha256: inspection.archiveSha256,
+        expectedInstallationId: replace.existingInstallationId,
+        expectedVersion: replace.existingVersion,
+        expectedInstalledAt: replace.existingInstalledAt,
+      },
+    });
+  }
+
   async function uninstall(extension: SpaceExtensionT): Promise<void> {
     if (busy) return;
     const confirmed = await requestConfirm({
@@ -48,7 +97,11 @@ export function ExtensionSettingsPanel({
       confirmLabel: t('extensions.uninstall'),
       danger: true,
     });
-    if (confirmed) await run(extension.id, () => catalog.uninstall(extension.id));
+    if (confirmed) {
+      await run(extension.installationId, () =>
+        catalog.uninstall(extension.id, extension.installationId),
+      );
+    }
   }
 
   return (
@@ -57,15 +110,146 @@ export function ExtensionSettingsPanel({
         snapshot={snapshot}
         busy={busy}
         actionError={actionError}
-        onInstall={() => void run('install', catalog.install)}
+        onInstall={() => void run('install', installWithConfirmation)}
         onRefresh={() => void run('refresh', catalog.refresh)}
         onSetEnabled={(extension) =>
-          void run(extension.id, () => catalog.setEnabled(extension.id, !extension.enabled))
+          void run(extension.installationId, () =>
+            catalog.setEnabled(extension.id, !extension.enabled, extension.installationId),
+          )
         }
         onUninstall={(extension) => void uninstall(extension)}
       />
       <ConnectorComponentsPanel active={active} />
     </>
+  );
+}
+
+function statusBadgeLabel(extension: SpaceExtensionT, t: Translator): { text: string; tone: string } {
+  if (extension.status === 'incompatible') {
+    return { text: t('extensions.statusIncompatible'), tone: 'border-warn/40 bg-warn/10 text-warn' };
+  }
+  if (extension.status === 'invalid') {
+    return { text: t('extensions.statusInvalid'), tone: 'border-danger/40 bg-danger/10 text-danger' };
+  }
+  if (extension.status === 'active' || extension.enabled) {
+    return { text: t('extensions.enabled'), tone: 'border-ok/30 bg-ok/10 text-ok' };
+  }
+  return { text: t('extensions.disabled'), tone: 'border-border-default text-fg-muted' };
+}
+
+function ExtensionSettingsHeader({
+  loading,
+  busy,
+  onRefresh,
+  onInstall,
+}: {
+  readonly loading: boolean;
+  readonly busy: string | null;
+  readonly onRefresh: () => void;
+  readonly onInstall: () => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-3">
+      <p className="max-w-lg text-xs leading-5 text-fg-muted">{t('extensions.description')}</p>
+      <div className="flex shrink-0 items-center gap-2">
+        <button
+          type="button"
+          onClick={onRefresh}
+          disabled={busy !== null || loading}
+          className="flex h-8 w-8 items-center justify-center rounded-md border border-border-default hover:bg-hover-bg disabled:opacity-50"
+          title={t('common.refresh')}
+          aria-label={t('common.refresh')}
+        >
+          <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden />
+        </button>
+        <button
+          type="button"
+          data-testid="extension-install"
+          onClick={onInstall}
+          disabled={busy !== null}
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default bg-surface-3 px-3 text-xs font-medium hover:bg-hover-bg disabled:opacity-50"
+        >
+          {busy === 'install' ? (
+            <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+          ) : (
+            <Plus className="h-3.5 w-3.5" aria-hidden />
+          )}
+          {t('extensions.install')}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function ExtensionListItem({
+  extension,
+  busy,
+  onSetEnabled,
+  onUninstall,
+}: {
+  readonly extension: SpaceExtensionT;
+  readonly busy: string | null;
+  readonly onSetEnabled: (extension: SpaceExtensionT) => void;
+  readonly onUninstall: (extension: SpaceExtensionT) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const badge = statusBadgeLabel(extension, t);
+  const toggleBlocked =
+    extension.status === 'incompatible' || (extension.status === 'invalid' && !extension.enabled);
+  return (
+    <article
+      data-installation-id={extension.installationId}
+      className="rounded-xl border border-border-default bg-surface/70 p-4"
+      data-testid="extension-item"
+    >
+      <div className="flex items-start gap-3">
+        <PackageOpen className="mt-0.5 h-5 w-5 shrink-0 text-accent-ink" aria-hidden />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-sm font-medium">{extension.name}</h3>
+            <span className="text-[11px] text-fg-muted">v{extension.version}</span>
+            {extension.commandCount > 0 && (
+              <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-muted">
+                {t('extensions.commandCount', { count: extension.commandCount })}
+              </span>
+            )}
+          </div>
+          <p className="mt-1 text-xs leading-5 text-fg-muted">{extension.description}</p>
+          <p className="mt-2 break-all font-mono text-[10px] text-fg-muted">{extension.id}</p>
+          {extension.statusReason && (
+            <p className="mt-2 flex items-start gap-1.5 rounded-md border border-danger/25 bg-danger/5 px-2.5 py-1.5 text-[11px] text-danger">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span>{extension.statusReason}</span>
+            </p>
+          )}
+        </div>
+        <span className={`rounded border px-1.5 py-0.5 text-[10px] ${badge.tone}`}>{badge.text}</span>
+      </div>
+      <div className="mt-3 flex justify-end gap-2">
+        <button
+          type="button"
+          role="switch"
+          aria-checked={extension.enabled}
+          data-testid="extension-toggle"
+          onClick={() => onSetEnabled(extension)}
+          disabled={busy !== null || toggleBlocked}
+          className="h-7 rounded-md border border-border-default px-2.5 text-xs hover:bg-hover-bg disabled:opacity-50"
+        >
+          {extension.enabled ? t('extensions.disable') : t('extensions.enable')}
+        </button>
+        <button
+          type="button"
+          data-testid="extension-uninstall"
+          onClick={() => onUninstall(extension)}
+          disabled={busy !== null}
+          className="inline-flex h-7 items-center gap-1 rounded-md border border-border-default px-2.5 text-xs text-danger hover:bg-danger/10 disabled:opacity-50"
+        >
+          <Trash2 className="h-3 w-3" aria-hidden />
+          {t('extensions.uninstall')}
+        </button>
+      </div>
+    </article>
   );
 }
 
@@ -82,43 +266,14 @@ export function ExtensionSettingsContent({
   const error = actionError ?? snapshot.error;
   return (
     <div className="space-y-5 p-5" data-testid="extension-settings">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <p className="max-w-lg text-xs leading-5 text-fg-muted">{t('extensions.description')}</p>
-        <div className="flex shrink-0 items-center gap-2">
-          <button
-            type="button"
-            onClick={onRefresh}
-            disabled={busy !== null || snapshot.loading}
-            className="flex h-8 w-8 items-center justify-center rounded-md border border-border-default hover:bg-hover-bg disabled:opacity-50"
-            title={t('common.refresh')}
-            aria-label={t('common.refresh')}
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${snapshot.loading ? 'animate-spin' : ''}`}
-              aria-hidden
-            />
-          </button>
-          <button
-            type="button"
-            data-testid="extension-install"
-            onClick={onInstall}
-            disabled={busy !== null}
-            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default bg-surface-3 px-3 text-xs font-medium hover:bg-hover-bg disabled:opacity-50"
-          >
-            {busy === 'install' ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-            ) : (
-              <Plus className="h-3.5 w-3.5" aria-hidden />
-            )}
-            {t('extensions.install')}
-          </button>
-        </div>
-      </div>
+      <ExtensionSettingsHeader
+        loading={snapshot.loading}
+        busy={busy}
+        onRefresh={onRefresh}
+        onInstall={onInstall}
+      />
       {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-danger/30 bg-danger/5 p-3 text-xs text-danger"
-        >
+        <div role="alert" className="rounded-lg border border-danger/30 bg-danger/5 p-3 text-xs text-danger">
           {error}
         </div>
       )}
@@ -132,66 +287,23 @@ export function ExtensionSettingsContent({
           data-testid="extensions-empty"
           className="rounded-xl border border-dashed border-border-default px-6 py-12 text-center"
         >
-          <PackageOpen
-            className="mx-auto mb-3 h-8 w-8 text-fg-muted"
-            strokeWidth={1.5}
-            aria-hidden
-          />
+          <PackageOpen className="mx-auto mb-3 h-8 w-8 text-fg-muted" strokeWidth={1.5} aria-hidden />
           <h3 className="text-sm font-medium">{t('extensions.emptyTitle')}</h3>
           <p className="mt-2 text-xs leading-5 text-fg-muted">{t('extensions.emptyDetail')}</p>
         </div>
       ) : (
         <div className="space-y-3">
           {snapshot.extensions.map((extension) => (
-            <article
-              key={extension.id}
-              className="rounded-xl border border-border-default bg-surface/70 p-4"
-              data-testid="extension-item"
-            >
-              <div className="flex items-start gap-3">
-                <PackageOpen className="mt-0.5 h-5 w-5 shrink-0 text-accent-ink" aria-hidden />
-                <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-sm font-medium">{extension.name}</h3>
-                    <span className="text-[11px] text-fg-muted">v{extension.version}</span>
-                  </div>
-                  <p className="mt-1 text-xs leading-5 text-fg-muted">{extension.description}</p>
-                  <p className="mt-2 break-all font-mono text-[10px] text-fg-muted">
-                    {extension.id}
-                  </p>
-                </div>
-                <span className="rounded border border-border-default px-1.5 py-0.5 text-[10px] text-fg-muted">
-                  {t(extension.enabled ? 'extensions.enabled' : 'extensions.disabled')}
-                </span>
-              </div>
-              <div className="mt-3 flex justify-end gap-2">
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={extension.enabled}
-                  aria-label={t('extensions.toggle', { name: extension.name })}
-                  disabled={busy !== null}
-                  onClick={() => onSetEnabled(extension)}
-                  className="rounded-md border border-border-default px-3 py-1.5 text-xs hover:bg-hover-bg disabled:opacity-50"
-                >
-                  {t(extension.enabled ? 'extensions.disable' : 'extensions.enable')}
-                </button>
-                <button
-                  type="button"
-                  data-testid="extension-uninstall"
-                  disabled={busy !== null}
-                  onClick={() => onUninstall(extension)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-border-default px-3 py-1.5 text-xs text-fg-muted hover:bg-danger/10 hover:text-danger disabled:opacity-50"
-                >
-                  <Trash2 className="h-3.5 w-3.5" aria-hidden />
-                  {t('extensions.uninstall')}
-                </button>
-              </div>
-            </article>
+            <ExtensionListItem
+              key={extension.installationId}
+              extension={extension}
+              busy={busy}
+              onSetEnabled={onSetEnabled}
+              onUninstall={onUninstall}
+            />
           ))}
         </div>
       )}
-      <p className="text-[11px] leading-5 text-fg-muted">{t('extensions.trustNote')}</p>
     </div>
   );
 }

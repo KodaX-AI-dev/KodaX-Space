@@ -1,0 +1,276 @@
+import { expect, test } from '@playwright/test';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { launchSpace } from './fixtures.js';
+import { buildDeclarativeExtension } from '../../scripts/build-declarative-extension.mjs';
+
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+
+test('F155: pure declarative quick-action extensions transform Space dynamically across Scenarios A-D and cleanly restore default UI', async () => {
+  test.setTimeout(90_000);
+  const archiveDir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-f155-e2e-archives-'));
+  const office = await buildDeclarativeExtension({
+    sourceDir: path.join(repoRoot, 'extensions', 'office-essentials'),
+    outDir: archiveDir,
+  });
+  const dev = await buildDeclarativeExtension({
+    sourceDir: path.join(repoRoot, 'extensions', 'developer-essentials'),
+    outDir: archiveDir,
+  });
+
+  const space = await launchSpace(`space-ui-extensions-${Date.now()}`);
+  try {
+    const { page } = space;
+    const composer = page.getByTestId('composer-input');
+    await expect(composer).toBeVisible({ timeout: 20_000 });
+
+    // Scenario A: default Space is minimal (zero quick-action bar)
+    await expect(page.getByTestId('extension-quick-actions-bar')).toHaveCount(0);
+
+    // Scenario B: install & enable Office Essentials via trusted IPC (starts disabled!)
+    const officeInstalled = await page.evaluate(async (filePath) => {
+      const res = await window.kodaxSpace!.invoke('space.extensions.install', { filePath });
+      if (!res.ok || !('extension' in res.data)) {
+        throw new Error(res.ok ? 'unexpected install response' : res.error.message);
+      }
+      return res.data.extension;
+    }, office.archivePath);
+    expect(officeInstalled.enabled).toBe(false);
+    expect(officeInstalled.status).toBe('disabled');
+    await expect(page.getByTestId('extension-quick-actions-bar')).toHaveCount(0);
+
+    await page.evaluate(async ({ id, installationId }) => {
+      const res = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
+        extensionId: id,
+        installationId,
+        enabled: true,
+      });
+      if (!res.ok) throw new Error(res.error.message);
+    }, officeInstalled);
+
+    const bar = page.getByTestId('extension-quick-actions-bar');
+    await expect(bar).toBeVisible();
+    await expect(bar.getByRole('button', { name: '写文档' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: '做 PPT' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: '数据分析' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: '翻译' })).toBeVisible();
+    await expect(bar.getByTestId('extension-quick-actions-more')).toBeVisible();
+
+    // Narrow container dynamically collapses primary actions into the More menu without horizontal overflow
+    const origBounds = await space.app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0];
+      if (!win) return null;
+      const bounds = win.getBounds();
+      win.setMinimumSize(360, 500);
+      win.setSize(480, bounds.height);
+      return bounds;
+    });
+    await expect(bar.getByRole('button', { name: '翻译' })).toHaveCount(0);
+    await expect(bar.getByTestId('extension-quick-actions-more')).toBeVisible();
+    const hasOverflow = await bar.evaluate((el) => el.scrollWidth > el.clientWidth + 2);
+    expect(hasOverflow).toBe(false);
+    if (origBounds) {
+      await space.app.evaluate(({ BrowserWindow }, bounds) => {
+        const win = BrowserWindow.getAllWindows()[0];
+        win?.setBounds(bounds);
+      }, origBounds);
+      await expect(bar.getByRole('button', { name: '翻译' })).toBeVisible();
+    }
+
+    // Clicking inserts editable draft without sending; existing draft is preserved
+    await composer.fill('我的草稿前缀');
+    await bar.getByRole('button', { name: '写文档' }).click();
+    await expect(composer).toHaveText(/我的草稿前缀[\s\S]*请围绕【主题】/);
+
+    // Active slash draft blocks ordinary template insertion without mutating the slash command
+    const selectAllKey = process.platform === 'darwin' ? 'Meta+A' : 'Control+A';
+    await composer.click();
+    await page.keyboard.press(selectAllKey);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('/review ');
+    await page.keyboard.press('Escape'); // dismiss slash completion popover so quick actions bar is clickable
+    await bar.getByRole('button', { name: '翻译' }).click();
+    await expect(composer).toHaveText('/review ');
+
+    await composer.click();
+    await page.keyboard.press(selectAllKey);
+    await page.keyboard.press('Backspace');
+    await page.keyboard.type('保留我选中的用户文字');
+
+    // Scenario D: install & enable Developer Essentials alongside Office Essentials
+    const devInstalled = await page.evaluate(async (filePath) => {
+      const res = await window.kodaxSpace!.invoke('space.extensions.install', { filePath });
+      if (!res.ok || !('extension' in res.data)) {
+        throw new Error(res.ok ? 'unexpected install response' : res.error.message);
+      }
+      const en = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
+        extensionId: res.data.extension.id,
+        installationId: res.data.extension.installationId,
+        enabled: true,
+      });
+      if (!en.ok) throw new Error(en.error.message);
+      return en.data.extension;
+    }, dev.archivePath);
+
+    // Open More menu -> shows both 办公助手 and 研发助手 groups
+    await bar.getByTestId('extension-quick-actions-more').click();
+    const moreMenu = page.getByTestId('extension-quick-actions-menu');
+    await expect(moreMenu).toBeVisible();
+    await expect(moreMenu).toContainText('办公助手');
+    await expect(moreMenu).toContainText('研发助手');
+    await page.keyboard.press('Escape');
+    await expect(moreMenu).toHaveCount(0);
+
+    // Command Palette (Ctrl/Cmd+Shift+P) surfaces extension commands
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
+    const palette = page.getByRole('dialog');
+    await expect(palette).toBeVisible();
+    await expect(palette).toContainText('代码审查');
+    await expect(palette).toContainText('生成周报');
+    await page.keyboard.press('Escape');
+
+    // Scenario C: disable Office Essentials -> Developer Essentials leads primary 4 slots
+    await page.evaluate(async ({ id, installationId }) => {
+      const res = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
+        extensionId: id,
+        installationId,
+        enabled: false,
+      });
+      if (!res.ok) throw new Error(res.error.message);
+    }, officeInstalled);
+
+    await expect(bar.getByRole('button', { name: '代码审查' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: '生成测试' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: '解释代码' })).toBeVisible();
+    await expect(bar.getByRole('button', { name: '分析报错' })).toBeVisible();
+
+    // Disable & uninstall both -> default minimal Space restored and user draft retained!
+    await page.evaluate(async (targets) => {
+      for (const target of targets) {
+        const res = await window.kodaxSpace!.invoke('space.extensions.uninstall', {
+          extensionId: target.id,
+          installationId: target.installationId,
+        });
+        if (!res.ok) throw new Error(res.error.message);
+      }
+    }, [officeInstalled, devInstalled]);
+
+    await expect(page.getByTestId('extension-quick-actions-bar')).toHaveCount(0);
+    await expect(composer).toHaveText('保留我选中的用户文字');
+  } finally {
+    await space.close();
+    await fs.rm(archiveDir, { recursive: true, force: true });
+  }
+});
+
+test('F155: legal long-title commands fit without horizontal overflow at 520px, 380px, and 260px widths', async () => {
+  test.setTimeout(90_000);
+  const archiveDir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-f155-e2e-long-titles-'));
+  const srcDir = path.join(archiveDir, 'long-titles');
+  await fs.mkdir(srcDir, { recursive: true });
+  await fs.writeFile(
+    path.join(srcDir, 'manifest.json'),
+    JSON.stringify({
+      formatVersion: 1,
+      hostApiVersion: 5,
+      id: 'kodax.long-title-essentials',
+      name: 'Long Title Essentials',
+      description: 'Tests legal long command titles in narrow containers',
+      version: '0.1.0',
+      requiredHostCapabilities: ['spaceUiQuickActionsV1'],
+      commands: [
+        {
+          id: 'exec-summary',
+          title: 'Generate Executive Summary Doc',
+          icon: 'file-text',
+          action: { type: 'composer.insertText', text: 'Please generate an executive summary.' },
+        },
+        {
+          id: 'fin-perf',
+          title: 'Analyze Quarterly Financial Data',
+          icon: 'bar-chart',
+          action: { type: 'composer.insertText', text: 'Please analyze quarterly financials.' },
+        },
+        {
+          id: 'tech-translate',
+          title: 'Translate Technical Spec Report',
+          icon: 'languages',
+          action: { type: 'composer.insertText', text: 'Please translate this specification.' },
+        },
+        {
+          id: 'eng-status',
+          title: 'Prepare Weekly Status Document',
+          icon: 'clipboard-list',
+          action: { type: 'composer.insertText', text: 'Please prepare a weekly status report.' },
+        },
+        {
+          id: 'extra-audit',
+          title: 'Review Security Audit Checklist',
+          icon: 'shield-check',
+          action: { type: 'composer.insertText', text: 'Please review the security checklist.' },
+        },
+      ],
+      contributes: {
+        composerQuickActions: [
+          { command: 'exec-summary' },
+          { command: 'fin-perf' },
+          { command: 'tech-translate' },
+          { command: 'eng-status' },
+          { command: 'extra-audit' },
+        ],
+      },
+    }),
+  );
+  const built = await buildDeclarativeExtension({ sourceDir: srcDir, outDir: archiveDir });
+  const space = await launchSpace(`space-ui-ext-long-titles-${Date.now()}`);
+  try {
+    const { page } = space;
+    await expect(page.getByTestId('composer-input')).toBeVisible({ timeout: 20_000 });
+    await page.evaluate(async (filePath) => {
+      const ins = await window.kodaxSpace!.invoke('space.extensions.install', { filePath });
+      if (!ins.ok || !('extension' in ins.data)) {
+        throw new Error(ins.ok ? 'unexpected install response' : ins.error.message);
+      }
+      const en = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
+        extensionId: ins.data.extension.id,
+        installationId: ins.data.extension.installationId,
+        enabled: true,
+      });
+      if (!en.ok) throw new Error(en.error.message);
+    }, built.archivePath);
+
+    const bar = page.getByTestId('extension-quick-actions-bar');
+    await expect(bar).toBeVisible();
+
+    for (const targetWidth of [520, 380, 260]) {
+      await bar.evaluate((el, widthPx) => {
+        const parent = el.parentElement as HTMLElement | null;
+        if (parent) {
+          parent.style.width = `${widthPx}px`;
+          parent.style.maxWidth = `${widthPx}px`;
+        }
+      }, targetWidth);
+
+      await expect
+        .poll(async () => {
+          return bar.evaluate((el) => {
+            const row = el.firstElementChild as HTMLElement | null;
+            const measured = row ?? el;
+            return {
+              clientWidth: Math.round(measured.clientWidth),
+              scrollWidth: Math.round(measured.scrollWidth),
+              overflow: measured.scrollWidth > measured.clientWidth + 1,
+            };
+          });
+        })
+        .toMatchObject({ overflow: false });
+
+      await expect(bar.getByTestId('extension-quick-actions-more')).toBeVisible();
+    }
+  } finally {
+    await space.close();
+    await fs.rm(archiveDir, { recursive: true, force: true });
+  }
+});

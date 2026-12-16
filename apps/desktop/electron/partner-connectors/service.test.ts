@@ -1692,3 +1692,103 @@ test('late revocation discards a read before returning or publishing its persist
   );
   assert.equal((await f.service.records(f.context)).sources.length, 0);
 });
+
+test('deactivating extension A does not fail a concurrent connect for unrelated extension B, while deactivating B still blocks B', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'partner-connectors-isolation-test-'));
+  let releaseInspectB!: () => void;
+  let inspectBStarted!: () => void;
+  const inspectBReady = new Promise<void>((resolve) => {
+    inspectBStarted = resolve;
+  });
+  const inspectBGate = new Promise<void>((resolve) => {
+    releaseInspectB = resolve;
+  });
+
+  const cli: Pick<
+    FeishuCli,
+    'inspect' | 'listProfiles' | 'read' | 'create' | 'append' | 'createBase'
+  > = {
+    inspect: async (profile) => {
+      if (profile === 'profile-b') {
+        inspectBStarted();
+        await inspectBGate;
+      }
+      return {
+        installed: true,
+        version: '1.0.92',
+        identity: {
+          profile,
+          appId: `app_${profile}`,
+          openId: `ou_${profile}`,
+          label: `User ${profile}`,
+          scopes: ['docx:document:readonly'],
+        },
+      };
+    },
+    listProfiles: async () => [],
+    read: async () => ({ documentId: 'd', url: doc, title: 'T', revision: 1, content: '' }),
+    create: async () => ({ status: 'success', documentId: 'd', url: doc, revision: 1 }),
+    append: async () => ({ status: 'success', documentId: 'd', url: doc, revision: 2 }),
+    createBase: async () => ({
+      status: 'success',
+      baseToken: 'b',
+      tableId: 't',
+      url: 'https://www.feishu.cn/base/b',
+    }),
+  };
+
+  const service = new PartnerConnectorService(root, {
+    cli,
+    catalog: async () => [{ id: 'feishu', adapter: 'feishu-cli', name: '飞书文档', description: '' }],
+    checkPolicy: async () => undefined,
+  });
+  t.after(() => service.deactivate(undefined, () => rm(root, { recursive: true, force: true })));
+
+  // 1) B starts connecting while unrelated extension A is deactivated -> B MUST succeed.
+  const connectingB = service.connect({
+    extensionId: 'ext.b',
+    connectorId: 'feishu',
+    profile: 'profile-b',
+  });
+  await inspectBReady;
+  await service.deactivate('ext.a', async () => undefined);
+  releaseInspectB();
+  const connectedB = await connectingB;
+  assert.equal(connectedB.connected, true);
+  assert.equal(connectedB.extensionId, 'ext.b');
+
+  // 2) B starts a second connect while B itself is deactivated -> B MUST fail closed.
+  let releaseInspectB2!: () => void;
+  let inspectB2Started!: () => void;
+  const inspectB2Ready = new Promise<void>((resolve) => {
+    inspectB2Started = resolve;
+  });
+  const inspectB2Gate = new Promise<void>((resolve) => {
+    releaseInspectB2 = resolve;
+  });
+  cli.inspect = async (profile) => {
+    inspectB2Started();
+    await inspectB2Gate;
+    return {
+      installed: true,
+      version: '1.0.92',
+      identity: {
+        profile,
+        appId: 'app_b2',
+        openId: 'ou_b2',
+        label: 'User B2',
+        scopes: ['docx:document:readonly'],
+      },
+    };
+  };
+  const connectingB2 = service.connect({
+    extensionId: 'ext.b',
+    connectorId: 'feishu',
+    profile: 'profile-b2',
+  });
+  await inspectB2Ready;
+  const deactivatingB = service.deactivate('ext.b', async () => undefined);
+  releaseInspectB2();
+  await assert.rejects(connectingB2, /授权状态已改变|连接/);
+  await deactivatingB;
+});
