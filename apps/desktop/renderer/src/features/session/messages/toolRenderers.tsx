@@ -11,6 +11,7 @@
 // 的子组件 (MultiEditList)。
 
 import { FileOutput, Maximize2 } from 'lucide-react';
+import { z } from 'zod';
 import { FileNameText } from '../../../components/FileNameText.js';
 import { ToolDiffView } from './ToolDiffView.js';
 import { useRowDisclosure } from './rowDisclosure.js';
@@ -358,65 +359,73 @@ registerToolResultRenderer('run_partner_helper', ({ result }) =>
 
 // ---- script_exec (FEATURE_330 Phase 2 collapsible cell card) ----
 
-interface ScriptExecCallSummary {
-  readonly id?: string;
-  readonly name: string;
-  readonly chars?: number;
-  readonly isError?: boolean;
-  readonly input?: string;
-  readonly preview?: string;
-}
+const scriptCall = z
+  .object({
+    id: z.union([z.string(), z.number()]).optional(),
+    name: z.string(),
+    chars: z.number().optional(),
+    isError: z.boolean().optional(),
+    input: z.union([z.string(), z.record(z.unknown())]).optional(),
+    content: z.string().optional(),
+    preview: z.string().optional(),
+    notes: z.string().optional(),
+  })
+  .strict();
 
-interface ParsedScriptExecResult {
-  readonly status?: string;
-  readonly calls: readonly ScriptExecCallSummary[];
-  readonly output?: string;
-  readonly error?: string;
-  readonly settledCallsNote?: string;
+const scriptResult = z
+  .object({
+    cellId: z.string().optional(),
+    status: z
+      .enum(['completed', 'ok', 'failed', 'timed_out', 'cancelled', 'running', 'cancelling'])
+      .optional(),
+    cursor: z.number().optional(),
+    cleanupComplete: z.boolean().optional(),
+    pendingCalls: z
+      .array(scriptCall.extend({ status: z.enum(['pending', 'unknown']) }))
+      .max(64)
+      .default([]),
+    calls: z.array(scriptCall).max(64).default([]),
+    hadToolErrors: z.boolean().optional(),
+    closedForWrapUp: z.boolean().optional(),
+    wrapUpNote: z.string().optional(),
+    value: z.unknown(),
+    outputs: z.array(z.string()).optional(),
+    output: z.unknown(), // Older saved cells
+    error: z.string().optional(),
+    settledCallsNote: z.string().optional(),
+  })
+  .strict();
+
+type ParsedScriptExecResult = z.infer<typeof scriptResult>;
+
+function maskScriptSecrets(key: string, value: unknown): unknown {
+  if (
+    /^(?:authorization|cookie|password|(?:access|refresh)?[_-]?token|api[_-]?key|secret|private[_-]?key)$/i.test(
+      key,
+    )
+  ) {
+    return '[REDACTED]';
+  }
+  return typeof value === 'string'
+    ? value.replace(/\b(Bearer|Authorization:\s*Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    : value;
 }
 
 function parseScriptExecResult(raw: string): ParsedScriptExecResult | null {
-  const trimmed = raw.trim();
-  if (!trimmed.startsWith('{')) return null;
-  let parsed: unknown;
+  // Beyond the SDK cell transfer limit retain the ordinary text and saved-output reader.
+  if (raw.length > 1024 * 1024 || !raw.trimStart().startsWith('{')) return null;
   try {
-    parsed = JSON.parse(trimmed);
+    const record: unknown = JSON.parse(raw, maskScriptSecrets);
+    if (!record || typeof record !== 'object' || !Object.keys(record).length) return null;
+    const parsed = scriptResult.safeParse(record);
+    return parsed.success ? parsed.data : null;
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
-  const record = parsed as Record<string, unknown>;
-  const hasKnownKey =
-    'calls' in record ||
-    'status' in record ||
-    'settledCallsNote' in record ||
-    'output' in record ||
-    'error' in record;
-  if (!hasKnownKey) return null;
-  const rawCalls = Array.isArray(record.calls) ? record.calls : [];
-  const calls: ScriptExecCallSummary[] = rawCalls
-    .filter((entry): entry is Record<string, unknown> => !!entry && typeof entry === 'object')
-    .map((entry) => ({
-      ...(typeof entry.id === 'string' ? { id: entry.id } : {}),
-      name: typeof entry.name === 'string' ? entry.name : 'tool',
-      ...(typeof entry.chars === 'number' ? { chars: entry.chars } : {}),
-      ...(entry.isError === true ? { isError: true } : {}),
-      ...(typeof entry.input === 'string' ? { input: entry.input } : {}),
-      ...(typeof entry.preview === 'string' ? { preview: entry.preview } : {}),
-    }));
-  return {
-    ...(typeof record.status === 'string' ? { status: record.status } : {}),
-    calls,
-    ...(typeof record.output === 'string'
-      ? { output: record.output }
-      : record.output !== undefined
-        ? { output: JSON.stringify(record.output, null, 2) }
-        : {}),
-    ...(typeof record.error === 'string' ? { error: record.error } : {}),
-    ...(typeof record.settledCallsNote === 'string'
-      ? { settledCallsNote: record.settledCallsNote }
-      : {}),
-  };
+}
+
+function scriptText(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : JSON.stringify(value);
 }
 
 function ScriptExecInputCard({ code }: { readonly code: string }): JSX.Element {
@@ -446,77 +455,97 @@ function ScriptExecInputCard({ code }: { readonly code: string }): JSX.Element {
   );
 }
 
-function ScriptExecResultCard({ data }: { readonly data: ParsedScriptExecResult }): JSX.Element {
+function scriptStatusClass(status: string): string {
+  if (status === 'ok' || status === 'completed') return 'bg-ok/15 text-ok';
+  if (status === 'running' || status === 'cancelling') return 'bg-info/15 text-info';
+  return 'bg-danger/15 text-danger';
+}
+
+function ScriptSummary({ data }: { readonly data: ParsedScriptExecResult }): JSX.Element {
   const { t } = useI18n();
-  const toolCounts = new Map<string, number>();
-  for (const call of data.calls) {
-    toolCounts.set(call.name, (toolCounts.get(call.name) ?? 0) + 1);
-  }
+  const count = data.calls.length + data.pendingCalls.length;
   const errorCount = data.calls.filter((call) => call.isError).length;
   return (
-    <section className="space-y-1.5" data-testid="script-exec-result">
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-        <span className="text-fg-muted">
-          {data.calls.length > 0
-            ? t('tool.scriptCallsSummary', { count: data.calls.length })
-            : t('tool.scriptNoCalls')}
+    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+      <span className="text-fg-muted">
+        {count > 0 ? t('tool.scriptCallsSummary', { count }) : t('tool.scriptNoCalls')}
+      </span>
+      {data.status && (
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] uppercase ${scriptStatusClass(
+            data.status,
+          )}`}
+        >
+          {data.status}
         </span>
-        {data.status && (
-          <span
-            className={`rounded px-1.5 py-0.5 text-[10px] uppercase ${
-              data.status === 'ok' || data.status === 'completed'
-                ? 'bg-ok/15 text-ok'
-                : 'bg-danger/15 text-danger'
-            }`}
-          >
-            {data.status}
-          </span>
-        )}
-        {errorCount > 0 && (
-          <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] text-danger">
-            {errorCount} err
-          </span>
-        )}
-        {[...toolCounts.entries()].map(([name, count]) => (
-          <span
-            key={name}
-            className="rounded border border-border-default bg-surface-2/60 px-1.5 py-0.5 font-mono text-[10px] text-fg-secondary"
-          >
-            {name}
-            {count > 1 ? ` ×${count}` : ''}
-          </span>
-        ))}
+      )}
+      {(errorCount > 0 || data.hadToolErrors) && (
+        <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] text-danger">
+          {errorCount > 0 ? `${errorCount} err` : t('tool.scriptEarlierErrors')}
+        </span>
+      )}
+      {data.cellId && <span className="text-fg-muted">{data.cellId}</span>}
+      {data.cursor !== undefined && <span>cursor={data.cursor}</span>}
+      {data.cleanupComplete !== undefined && (
+        <span>cleanupComplete={String(data.cleanupComplete)}</span>
+      )}
+    </div>
+  );
+}
+
+function ScriptCallRow({
+  call,
+}: {
+  call: z.infer<typeof scriptCall> & { status?: string };
+}): JSX.Element {
+  return (
+    <div className="rounded border border-border-default bg-surface-2/40 px-2 py-1 text-[11px] font-mono text-fg-secondary break-all whitespace-pre-wrap max-h-48 overflow-auto">
+      <div className={call.isError ? 'text-danger' : 'text-fg-primary'}>
+        {call.id !== undefined && `#${call.id} `}
+        {call.name}
+        {call.status && <span className="text-warn"> {call.status}</span>}
       </div>
+      {call.notes && <div>{call.notes}</div>}
+      {call.input && <div className="text-fg-muted">{scriptText(call.input)}</div>}
+      {call.preview && <div>{call.preview}</div>}
+      {call.content && <div className="text-danger">{call.content}</div>}
+    </div>
+  );
+}
+
+function ScriptExecResultCard({ data }: { readonly data: ParsedScriptExecResult }): JSX.Element {
+  const { t } = useI18n();
+  const output = data.outputs?.join('\n');
+  const value = scriptText(data.value);
+  const legacy = scriptText(data.output);
+  const calls = [...data.calls, ...data.pendingCalls];
+  return (
+    <section className="space-y-1.5" data-testid="script-exec-result">
+      <ScriptSummary data={data} />
+      {data.wrapUpNote && <div className="text-xs text-warn">{data.wrapUpNote}</div>}
       {data.settledCallsNote && (
         <div className="rounded border border-warn/40 bg-warn/10 px-2 py-1 text-[11px] text-warn">
-          {data.settledCallsNote || t('tool.scriptSettledNote')}
+          {t('tool.scriptSettledNote')} {data.settledCallsNote}
         </div>
       )}
-      {data.calls.some((call) => call.input || call.preview) && (
-        <div className="space-y-1">
-          {data.calls
-            .filter((call) => call.input || call.preview)
-            .map((call, idx) => (
-              <div
-                key={call.id ?? `${call.name}-${idx}`}
-                className="rounded border border-border-default bg-surface-2/40 px-2 py-1 text-[11px] font-mono text-fg-secondary"
-              >
-                <div className="text-fg-primary">{call.name}</div>
-                {call.input && <div className="truncate text-fg-muted">{call.input}</div>}
-                {call.preview && <div className="truncate text-fg-secondary">{call.preview}</div>}
-              </div>
-            ))}
-        </div>
-      )}
+      {calls.map((call, idx) => (
+        <ScriptCallRow key={call.id ?? idx} call={call} />
+      ))}
       {data.error && (
         <pre className="text-xs whitespace-pre-wrap break-all max-h-48 overflow-auto text-danger">
           {data.error}
         </pre>
       )}
-      {data.output && (
+      {output && (
         <pre className="text-xs whitespace-pre-wrap break-all max-h-64 overflow-auto text-ok">
-          {data.output}
+          {output}
         </pre>
+      )}
+      {value !== undefined && (
+        <pre className="whitespace-pre-wrap break-all max-h-64 overflow-auto">{value}</pre>
+      )}
+      {legacy !== undefined && legacy !== value && legacy !== output && (
+        <pre className="whitespace-pre-wrap break-all max-h-64 overflow-auto">{legacy}</pre>
       )}
     </section>
   );
@@ -528,8 +557,9 @@ registerToolInputRenderer('script_exec', ({ input }) => {
   return <ScriptExecInputCard code={code} />;
 });
 
-registerToolResultRenderer('script_exec', ({ result }) => {
-  const parsed = parseScriptExecResult(result);
-  if (!parsed) return null;
-  return <ScriptExecResultCard data={parsed} />;
-});
+for (const tool of ['script_exec', 'script_wait']) {
+  registerToolResultRenderer(tool, ({ result }) => {
+    const parsed = parseScriptExecResult(result);
+    return parsed ? <ScriptExecResultCard data={parsed} /> : null;
+  });
+}
