@@ -9,15 +9,22 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
-import { findReportRead, visualReviewEnv, type TranscriptImage } from './helpers/visualReview.js';
+import { isolatedProcessEnv } from './helpers/isolatedProcessEnv.js';
+import {
+  findReportRead,
+  readReportPng,
+  visualReviewProvider,
+  type TranscriptImage,
+} from './helpers/visualReview.js';
+import { callSdkPeer } from './sdk-peer.js';
 import { sendSdkPrompt, readSdkHistory } from './sdk-provider-fixture.js';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 
-test.setTimeout(540_000);
-// A live launch carries a provider key and each retry would issue new paid requests.
+test.setTimeout(600_000);
+// Each live retry would issue new paid requests.
 test.describe.configure({ retries: 0 });
 test.use({ trace: 'off', screenshot: 'off', video: 'off' });
-const enabled = process.env.SPACE_LIVE_VISUAL_REVIEW_E2E === '1';
+const optIn = process.env.SPACE_LIVE_VISUAL_REVIEW_E2E;
 const prompt =
   '请将 report.html 的季度汇报图更新为 data.json 中的数据，把标题改成 Quarterly Results，保留现有尺寸、布局和配色，交付更新后的 report.html 和 report.png。最后给我文件链接和一句说明。';
 
@@ -111,7 +118,24 @@ async function configuredModel(): Promise<ConfiguredModel> {
   };
   if (typeof config.provider !== 'string' || typeof config.model !== 'string')
     throw new Error('Choose a provider and model in Space before running live acceptance.');
-  return { provider: config.provider, model: config.model };
+  const provider = await visualReviewProvider(config.provider, optIn);
+  if (!provider) throw new Error('Live review requires an opted-in built-in API provider.');
+  return { provider, model: config.model };
+}
+
+// The CLI owns hidden input and protected storage. Space verifies the actual binding via
+// provider.list after launch. Never copy a personal profile or pass a key through Playwright.
+async function waitForIsolatedAuth(home: string, provider: string) {
+  process.stdout.write(
+    `In a separate terminal, set KODAX_HOME to ${home} for this case only. ` +
+      `Run "kodax auth set-key ${provider}" within 60 seconds.\n`,
+  );
+  await expect
+    .poll(() => existsSync(path.join(home, 'auth.json')), {
+      timeout: 60_000,
+      message: 'The isolated CLI authorization was not provided.',
+    })
+    .toBe(true);
 }
 
 async function initialEvidence({ mode, explicit }: VisualCase, target: ConfiguredModel) {
@@ -205,7 +229,11 @@ async function captureTranscriptImages(space: SpaceInstance, sessionId: string) 
     `,
       sessionId,
     ],
-    { windowsHide: true, timeout: 15_000, env: { ...process.env, KODAX_HOME: space.testDataDir } },
+    {
+      windowsHide: true,
+      timeout: 15_000,
+      env: { ...isolatedProcessEnv(), KODAX_HOME: space.testDataDir },
+    },
   );
   return JSON.parse(stdout) as TranscriptImage[];
 }
@@ -218,8 +246,7 @@ async function captureHostImage(
 ) {
   const { stdout } = await runIsolatedSdkProbe(
     space,
-    `const { createHash } = await import('node:crypto');
-     const sessionId = process.env.SDK_SESSION;
+    `const sessionId = process.env.SDK_SESSION;
      const imagePath = process.env.SDK_IMAGE;
      let view;
      const observation = await client.observeSession(sessionId, {onView(current) { view = current; }});
@@ -229,34 +256,20 @@ async function captureHostImage(
      assert.ok(item, 'Host current view must retain the actual tool PNG');
      const attachment = item.attachments?.find(a => a.kind === 'image' && a.path === imagePath);
      assert.ok(attachment, 'Host must retain the transcript image on the same tool call');
-     const image = await client.call('blob.read', {sessionId, blobId: attachment.blobId});
-     assert.equal(image.nextCursor, undefined);
-     assert.equal(image.mediaType, 'image/png');
-     const bytes = Buffer.from(image.data, 'base64');
-     assert.equal(bytes.length, image.byteLength);
-     assert.equal(image.sha256, process.env.SDK_SHA256);
-     assert.equal(createHash('sha256').update(bytes).digest('hex'), image.sha256);
-     assert.equal(bytes.subarray(0,8).toString('hex'), '89504e470d0a1a0a');
-     process.stdout.write(JSON.stringify({
-       toolId: item.tool.callId, path: imagePath, sha256: image.sha256,
-       width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20), bytes: image.byteLength
-     }));`,
+     process.stdout.write(JSON.stringify(attachment.blobId));`,
     {
       SDK_SESSION: sessionId,
       SDK_TOOL_ID: transcript.toolId,
       SDK_IMAGE: transcript.path,
-      SDK_SHA256: expectedImageSha256,
     },
     15_000,
   );
-  return JSON.parse(stdout) as {
-    toolId: string;
-    path: string;
-    sha256: string;
-    width: number;
-    height: number;
-    bytes: number;
-  };
+  const image = await readReportPng(
+    (blobId, cursor) => callSdkPeer(space, 'blob.read', { sessionId, blobId, cursor }),
+    JSON.parse(stdout) as string,
+    expectedImageSha256,
+  );
+  return { toolId: transcript.toolId, path: transcript.path, ...image };
 }
 
 async function waitForTerminal(space: SpaceInstance, sessionId: string) {
@@ -395,7 +408,11 @@ async function executeVisualCase(
   const root = path.join(space.testDataDir, 'project');
   await seedVisualWorkspace(root, options.explicit);
   if (options.explicit) {
-    await promisify(execFile)(process.execPath, ['render.mjs'], { cwd: root, windowsHide: true });
+    await promisify(execFile)(process.execPath, ['render.mjs'], {
+      cwd: root,
+      windowsHide: true,
+      env: isolatedProcessEnv(),
+    });
     evidence.initialImageSha256 = createHash('sha256')
       .update(await readFile(path.join(root, 'report.png')))
       .digest('hex');
@@ -447,7 +464,7 @@ async function runVisualCase(options: VisualCase) {
   let space: SpaceInstance | undefined;
   try {
     space = await launchSpace(`sdk-visual-live-${options.mode}-${Date.now()}`, {
-      env: await visualReviewEnv(target.provider, process.env),
+      prepareProfile: (home) => waitForIsolatedAuth(home, target.provider),
     });
     await executeVisualCase(space, options, target, reportRoot, evidence);
   } finally {
@@ -465,8 +482,8 @@ for (const options of [
     : `live ${options.mode} automatically reviews its rendered result without an explicit skill request`;
   test(title, async () => {
     test.skip(
-      !enabled,
-      'Opt in with SPACE_LIVE_VISUAL_REVIEW_E2E=1; uses the configured Space model.',
+      optIn !== '1',
+      'Set SPACE_LIVE_VISUAL_REVIEW_E2E=1 and authorize the selected model in each isolated CLI profile.',
     );
     await runVisualCase(options);
   });

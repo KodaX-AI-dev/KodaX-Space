@@ -11,6 +11,7 @@ import { once } from 'node:events';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { forceCloseLaunch, stopOwnedTestDaemon } from './fixture-daemon-cleanup.js';
+import { isolatedProcessEnv } from './helpers/isolatedProcessEnv.js';
 import { captureWithEvidenceBudget } from '../../scripts/e2e-evidence-budget.mjs';
 import { cleanupRuntimeClientCredentialForTestProfile } from '../../scripts/runtime-test-credential-cleanup.mjs';
 
@@ -307,14 +308,7 @@ export async function launchSpace(
   // memory note: 用户 shell 有时 export ELECTRON_RUN_AS_NODE=1 让 electron.exe 退化成 Node
   // 跑。Node 不识别 Playwright 注入的 --remote-debugging-port=0 等 Chromium flag，
   // 启动期立刻报 "bad option" 失败。这里显式剥掉。
-  const baseEnv = { ...process.env } as Record<string, string | undefined>;
-  delete baseEnv.ELECTRON_RUN_AS_NODE;
-  // The developer's shell credentials would make built-in providers live; specs pass keys via opts.env.
-  for (const key of Object.keys(baseEnv)) {
-    // Removing GIT_CONFIG_KEY_n alone leaves Git unable to parse the inherited config.
-    const gitConfig = /^GIT_CONFIG_(COUNT|KEY_\d+|VALUE_\d+)$/i.test(key);
-    if (gitConfig || /API_KEY|_KEY(_\d+)?$|_TOKEN$/i.test(key)) delete baseEnv[key];
-  }
+  const baseEnv = isolatedProcessEnv();
 
   let app: ElectronApplication;
   const executablePath = opts?.executablePath ?? process.env.SPACE_E2E_EXECUTABLE;

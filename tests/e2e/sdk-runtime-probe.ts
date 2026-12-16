@@ -3,6 +3,7 @@ import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { SpaceInstance } from './fixtures.js';
+import { isolatedProcessEnv } from './helpers/isolatedProcessEnv.js';
 
 /** Use the installation that owns the fixture, including its ASAR when running packaged. */
 export async function runIsolatedSdkProbe(
@@ -56,7 +57,7 @@ export async function runIsolatedSdkProbe(
       windowsHide: true,
       timeout,
       env: {
-        ...process.env,
+        ...isolatedProcessEnv(),
         ...env,
         KODAX_HOME: space.testDataDir,
         ELECTRON_RUN_AS_NODE: '1',
