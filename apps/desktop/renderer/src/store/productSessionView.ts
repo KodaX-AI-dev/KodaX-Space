@@ -119,16 +119,13 @@ function unionById(
 function overlayView(
   items: readonly SessionProductItem[],
   view: SessionProductView,
-): SessionProductItem[] {
-  const current = new Map(view.items.map((item) => [item.id, item]));
-  const firstId = view.items[0]?.id;
-  let inView = false;
-  return items.flatMap((item) => {
-    inView ||= item.id === firstId;
-    const shown = current.get(item.id);
-    if (shown) return [shown];
-    return inView || item.outputState === 'draft' ? [] : [item];
-  });
+): SessionProductItem[] | undefined {
+  const current = new Set(view.items.map((item) => item.id));
+  const first = items.findIndex((item) => current.has(item.id));
+  if (first < 0) return undefined;
+  // Parallel tools can finish in a different order from the Host's settled view.
+  const older = items.slice(0, first).filter((item) => item.outputState !== 'draft');
+  return [...older, ...view.items];
 }
 
 function withoutDrafts(segment: TranscriptSegment): TranscriptSegment {
@@ -186,10 +183,8 @@ function viewSegments(
   view: SessionProductView,
 ): TranscriptSegment[] {
   const tail = segments.at(-1);
-  const joined = tail && unionById(tail.items, view.items);
-  if (tail && joined) {
-    return [...segments.slice(0, -1), { ...tail, items: overlayView(joined, view) }];
-  }
+  const items = tail && overlayView(tail.items, view);
+  if (tail && items) return [...segments.slice(0, -1), { ...tail, items }];
   const kept = segments.map((segment, index) =>
     index === segments.length - 1 ? withoutDrafts(segment) : segment,
   );
@@ -362,7 +357,8 @@ export function installProductHistoryPage(
       : placeOverlappingPage(segments, page, placement !== 'around', view !== undefined);
   if (!placed) return false;
   const tail = placed.at(-1);
-  if (view && tail) placed[placed.length - 1] = { ...tail, items: overlayView(tail.items, view) };
+  const items = view && tail && overlayView(tail.items, view);
+  if (tail && items) placed[placed.length - 1] = { ...tail, items };
   publish(sessionId, view, placed);
   return true;
 }

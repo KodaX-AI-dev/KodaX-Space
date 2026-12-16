@@ -62,6 +62,15 @@ test('a late frame cannot roll back the view and items with equal text stay dist
   assert.deepEqual(ids(), ['1', '2']);
 });
 
+test('a settled Host view reorders parallel tools before the answer and preserves older pages', () => {
+  resetProductSessionViews();
+  replaceProductSessionView(view(['question', 'read', 'grep', 'missing', 'bash'], 1));
+  installProductHistoryPage('s', page(['older', 'question'], 'cursor'), 'newest', 'e1');
+  replaceProductSessionView(view(['question', 'read', 'grep', 'bash', 'missing', 'answer'], 2));
+  assert.deepEqual(ids(), ['older', 'question', 'read', 'grep', 'bash', 'missing', 'answer']);
+  assert.equal(productTranscriptSnapshot('s')?.segments[0]?.olderCursor, 'cursor');
+});
+
 test('a new epoch rebuilds the transcript from the view and drops loaded pages', () => {
   resetProductSessionViews();
   assert.equal(replaceProductSessionView(view(['x'], 1)), false);
