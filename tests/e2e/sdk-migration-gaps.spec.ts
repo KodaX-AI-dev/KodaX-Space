@@ -45,6 +45,21 @@ test('Workflow execution and Memory management share the actual Host with anothe
       },
       source: 'async function run(wf, args) { return { synthesis: "HOST_WORKFLOW_COMPLETE" }; }',
     });
+    // A stale client cannot silently drop a requested Agent and start a native workflow.
+    const rejected = await space.page.evaluate(
+      (input) => window.kodaxSpace!.invoke('workflow.start', input),
+      {
+        sessionId,
+        source: 'saved' as const,
+        target: saved.path,
+        agentTarget: { agentId: 'stale-agent' },
+      },
+    );
+    expect(rejected).toMatchObject({
+      ok: true,
+      data: { error: expect.stringContaining('external Agent') },
+    });
+    expect((await callSdkPeer(space, 'workflow.list', { sessionId })).items).toHaveLength(0);
     const started = await space.page.evaluate(
       (input) => window.kodaxSpace!.invoke('workflow.start', input),
       { sessionId, source: 'saved' as const, target: saved.path },

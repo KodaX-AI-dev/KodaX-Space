@@ -40,7 +40,7 @@ async function loadFixture(
     format: 'esm',
     platform: 'node',
     outfile: output,
-    packages: 'external',
+    // Bundle the real IPC schema because this fixture runs outside the workspace.
     logLevel: 'silent',
     plugins: [
       {
@@ -198,4 +198,47 @@ test('bundle uninstall retains registration and files on removal conflict, I/O f
   assert.deepEqual(await uninstall(), { ok: true });
   assert.equal(fixture.state.removed, 1);
   await assert.rejects(stat(fixture.state.directory), { code: 'ENOENT' });
+});
+
+test('agent catalogs page after merging local and Host identities, including failed Markdown files', async (t) => {
+  const fixture = await loadFixture(t, 'agent', 'registerAgentChannels', {
+    './register.js': channelRegistration,
+    './push.js': 'export const isRendererTarget=()=>true;',
+    '../kodax/host.js': 'export const kodaxHost={};',
+    '../kodax/external-agent-gateway.js':
+      'export const externalAgentGateway={listRegistrations:async()=>[{agentId:"a1"},{agentId:"local"}],listDispatchable:async()=>[{descriptor:{agentId:"local"}}]};',
+    '../kodax/runtime-host-adapter.js':
+      'const rows=Array.from({length:256},(_,i)=>({agentId:"a"+i}));export const runtimeHostAdapter={listRuntimeAgentRegistrations:async()=>rows,listRuntimeDispatchableAgents:async()=>rows.map(descriptor=>({descriptor}))};',
+    '../kodax/coder-admission.js':
+      'export const runWithCoderAdmission=(_options,operation)=>operation();',
+    '@kodax-ai/kodax/coding':
+      'export const discoverMarkdownAgents=async()=>({agents:Array.from({length:257},(_,i)=>({name:"agent"+i,path:"path"+i,description:"item",source:"markdown:project"})),failed:[{path:"err",reason:"invalid"}]});',
+  });
+  for (const channel of [
+    'agent.external.registration.list',
+    'agent.external.dispatchable.list',
+    'agent.discover',
+  ]) {
+    const list = async (cursor?: string) =>
+      fixture.channels[channel]!(
+        { projectRoot: 'root', readOnly: true, cursor },
+        { sender: {} },
+      ) as Promise<{
+        nextCursor?: string;
+        registrations?: unknown[];
+        agents?: unknown[];
+        failed?: unknown[];
+      }>;
+    const first = await list();
+    assert.equal((first.registrations ?? first.agents)?.length, 256);
+    assert.ok(first.nextCursor);
+    const tail = await list(first.nextCursor);
+    assert.equal(tail.nextCursor, undefined);
+    if (channel === 'agent.discover') {
+      assert.equal(tail.agents?.length, 1);
+      assert.deepEqual(tail.failed, [{ path: 'err', reason: 'invalid' }]);
+    } else if (channel === 'agent.external.registration.list')
+      assert.deepEqual(tail.registrations, [{ agentId: 'local' }]);
+    else assert.deepEqual(tail.agents, [{ descriptor: { agentId: 'local' } }]);
+  }
 });

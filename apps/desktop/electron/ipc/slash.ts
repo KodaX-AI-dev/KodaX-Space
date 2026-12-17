@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 // 启动时 main.ts 调 registerSlashChannels()，注册表的填充 (registerSlash) 由
 // registerBuiltinSlashCommands 在同 init 阶段完成。
 
+import { catalogPage } from './catalog-page.js';
 import { registerChannel } from './register.js';
 import { getSlashHandler, listSlashCommands, registerSlash } from '../slash/registry.js';
 import { BUILTIN_SLASH_COMMANDS } from '../slash/builtin.js';
@@ -11,7 +12,11 @@ import { kodaxHost } from '../kodax/host.js';
 import { assertSessionSendScope } from './session.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
-import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
+import {
+  slashCommandTokenSchema,
+  type ChannelInput,
+  type ChannelOutput,
+} from '@kodax-space/space-ipc-schema';
 
 /**
  * 启动 main 时调一次：把所有 builtin 命令塞进 registry。
@@ -77,39 +82,48 @@ export async function executeSlashCommand(input: SlashExecInput): Promise<SlashE
     args: input.args,
   });
 }
+
+async function listHostCommands(projectRoot?: string) {
+  return (await runtimeHostAdapter.listRuntimeCommands(projectRoot))
+    .map((command) => ({
+      name: command.name,
+      ...(command.aliases
+        ? {
+            aliases: command.aliases
+              .filter((alias) => slashCommandTokenSchema.safeParse(alias).success)
+              .slice(0, 8),
+          }
+        : {}),
+      description: command.description.slice(0, 512),
+      ...(command.argumentHint || command.usage
+        ? { argsHint: (command.argumentHint ?? command.usage)!.slice(0, 2_048) }
+        : {}),
+      source: command.source === 'builtin' ? ('builtin' as const) : ('user' as const),
+    }))
+    .filter((command) => slashCommandTokenSchema.safeParse(command.name).success)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
+
 export function registerSlashChannels(options: CoderAdmissionOptions = {}): void {
-  // slash.discover — renderer 取最新命令列表 (builtin + 未来 user/.kodax/commands)
-  registerChannel('slash.discover', () =>
+  // Space commands retain priority over matching Host names and aliases.
+  registerChannel('slash.discover', (input) =>
     runWithCoderAdmission(options, async () => {
       const local = [...listSlashCommands()];
       try {
-        const runtime = (await runtimeHostAdapter.listRuntimeCommands())
-          .map((command) => ({
-            name: command.name,
-            ...(command.aliases ? { aliases: [...command.aliases].slice(0, 8) } : {}),
-            description: command.description.slice(0, 512),
-            ...(command.argumentHint || command.usage
-              ? { argsHint: (command.argumentHint ?? command.usage)!.slice(0, 2_048) }
-              : {}),
-            source: command.source === 'builtin' ? ('builtin' as const) : ('user' as const),
-          }))
-          .filter(
-            (command) =>
-              /^[a-z][a-z0-9-]{0,63}$/.test(command.name) &&
-              (command.aliases ?? []).every(
-                (alias) => alias === '?' || /^[a-z][a-z0-9-]*$/.test(alias),
-              ),
-          );
+        const runtime = await listHostCommands(input?.projectRoot);
         const localNames = new Set(
-          local.flatMap((command) => [command.name, ...(command.aliases ?? [])]),
-        );
-        return {
-          commands: [...local, ...runtime.filter((command) => !localNames.has(command.name))].slice(
-            0,
-            200,
+          local.flatMap((command) =>
+            [command.name, ...(command.aliases ?? [])].map((name) => name.toLowerCase()),
           ),
-        };
+        );
+        const { items, ...page } = catalogPage(
+          [...local, ...runtime.filter((command) => !localNames.has(command.name.toLowerCase()))],
+          200,
+          input?.cursor,
+        );
+        return { commands: items, ...page };
       } catch (error) {
+        if (input?.cursor) throw error;
         console.warn(
           '[slash.discover] Coder daemon catalog unavailable; using Space commands:',
           error instanceof Error ? error.message : error,

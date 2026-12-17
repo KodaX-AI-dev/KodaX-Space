@@ -1,3 +1,5 @@
+import { slashCommandTokenSchema } from '@kodax-space/space-ipc-schema';
+
 export interface RuntimeToolInvocation {
   readonly name: string;
   readonly input?: Readonly<Record<string, unknown>>;
@@ -13,8 +15,8 @@ export async function resolveRuntimeToolInvocation(
   if (prompt.startsWith('!') && prompt.slice(1).trim()) {
     return { name: 'bash', input: { command: prompt.slice(1).trim() } };
   }
-  const match = /^\/([a-z][a-z0-9-]*)(?:\s+([\s\S]*))?$/i.exec(prompt.trim());
-  if (!match) return undefined;
+  const match = /^\/(\S+)(?:\s+([\s\S]*))?$/i.exec(prompt.trim());
+  if (!match || !slashCommandTokenSchema.safeParse(match[1]).success) return undefined;
   const command = await resolveCommand(match[1]!);
   if (command?.source !== 'extension') return undefined;
   return {

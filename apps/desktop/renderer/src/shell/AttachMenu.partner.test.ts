@@ -17,10 +17,12 @@ import {I18nProvider} from '../i18n/I18nProvider.tsx';
 import {PartnerAttachMenu} from './PartnerAttachMenu.tsx';
 import {useAppStore} from '../store/appStore.ts';
 window.calls=[];
-window.kodaxSpace={platform:'darwin',on:()=>()=>{},invoke:async(channel)=>{
+window.switchProject=()=>useAppStore.getState().setCurrentProject('/new-project');
+window.kodaxSpace={platform:'darwin',on:()=>()=>{},invoke:async(channel,input)=>{
 window.calls.push(channel);
 if(channel==='skill.discover')return {ok:true,data:{skills:[{name:'document-processing',description:'Process documents',path:'/skills/document-processing/SKILL.md',source:'user'}]}};
-if(channel==='slash.discover')return {ok:true,data:{commands:[]}};
+if(channel==='slash.discover' && input.projectRoot==='/new-project') return {ok:true,data:{commands:[{name:'help',source:'builtin',description:'Help'},{name:'new_project',source:'user',description:'Updated'}]}};
+if(channel==='slash.discover')return {ok:true,data:{commands:[{name:'help',source:'builtin',description:'Help'},{name:'project.daily',source:'user',description:'Daily'}]}};
 if(channel==='mcp.discover')return {ok:true,data:{servers:[],errors:[]}};
 return {ok:false,error:{message:'Unexpected channel '+channel}};
 }};
@@ -115,6 +117,10 @@ test(
     await page.getByRole('button', { name: 'Open menu', exact: true }).click();
     await page.getByRole('button', { name: '斜杠命令', exact: true }).hover();
     await page.getByRole('button', { name: '添加文件或照片', exact: true }).waitFor();
+    await page.getByRole('button', { name: /project\.daily/ }).waitFor();
+    await page.evaluate('window.switchProject()');
+    await page.getByRole('button', { name: /new_project/ }).waitFor();
+    assert.equal(await page.getByRole('button', { name: /project\.daily/ }).count(), 0);
     await page.getByRole('button', { name: /\/help/ }).click();
     assert.equal(await page.locator('output').textContent(), '/help ');
 
@@ -122,6 +128,6 @@ test(
     await page.getByRole('button', { name: '技能', exact: true }).hover();
     await page.getByRole('button', { name: '添加文件或照片', exact: true }).waitFor();
     await page.getByRole('button', { name: /document-processing/ }).click();
-    assert.equal(await page.locator('output').textContent(), '/document-processing ');
+    assert.equal(await page.locator('output').textContent(), '/skill:document-processing ');
   },
 );

@@ -902,7 +902,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
     body: text(
       'Settings -> Capabilities -> External agents（外部 Agent）可创建、编辑、启停、删除和实时预检 Agent 注册。该页仅在共享 Host 就绪并报告外部 Agent 能力可用时出现。Reference Agent 是本地合规适配器，不访问网络、不直接写 Workspace。',
       '',
-      'Workflow Launcher 从当前可调度 Agent 列表中选择默认子 Agent；启动前 Space 会再次预检并固定所选配置。Workflow 源码显式声明的 target 优先。KodaX Worker 也通过同一 Agent 目录调度。',
+      'Workflow Launcher 按所选定义启动工作流。当前共享 Host 不支持为整条工作流指定外部 Agent。外部 Agent 仍可单独接收任务，派发前会核实可用状态。',
       '',
       'Task Dock 的 External tasks 分区单独显示每个外部任务的任务状态与取消状态、输出、事件时间线和 artifact/usage 摘要。可用操作：Send input（回答 input-required）、取消、Reconcile（状态为 unknown 时与远端对账）、Show audit。',
       '',
@@ -1202,7 +1202,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
     body: text(
       'Skill 的来源：用户目录、项目的 .kodax/skills 目录，以及 Space 安装包内经过审查的内置 Skill。会话中可用的 Skill 列表由共享 Host 提供。',
       '',
-      '调用：在 composer 输入 /，Skill 会与命令、Workflow 一起出现在补全列表中（每次打开时会刷新列表）；也可从附件菜单的 Skills 子菜单选择。名称冲突时用 /skill:<name> 指定。/skills 列出当前可用的 Skill。',
+      '调用：在 composer 输入 /，Skill 会与命令、Workflow 一起出现在补全列表中（每次打开时会刷新列表）；也可从附件菜单的 Skills 子菜单选择。在补全或加号菜单中选中 Skill 会自动保留 /skill:<name> 标记，避免误执行同名命令。手动输入也可用这个写法。/skills 统计当前项目菜单可见的 Skill，最多预览 40 项。Host 隐藏的 Skill 不列入菜单，显式调用仍由 Host 核对。',
       '',
       'Skill 的 allowed-tools 字段会被忽略：它不限制工具，也不预先授权；每次工具调用仍按当前权限模式、授权和沙箱决定。',
       '',

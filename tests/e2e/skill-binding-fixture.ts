@@ -27,9 +27,10 @@ export async function launchSkillSpace(testId: string) {
         {
           name: 'skill-host-contract',
           setup(builder) {
-            builder.onResolve({ filter: /\/kodax\/skill-host\.js$/ }, () => ({
-              path: path.join(root, 'tests/e2e/skill-host-double.ts'),
-            }));
+            const double = path.join(root, 'tests/e2e/skill-host-double.ts');
+            builder.onResolve({ filter: /\/kodax\/skill-host\.js$/ }, ({ importer }) =>
+              importer === double ? undefined : { path: double },
+            );
           },
         },
       ],

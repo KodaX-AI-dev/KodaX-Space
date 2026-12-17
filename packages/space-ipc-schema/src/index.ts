@@ -7,6 +7,7 @@
 //
 // FEATURE_001 时这里只有一个最小 versionChannel；FEATURE_002 起完整 envelope + registry。
 
+export {parseCatalogCursor,formatCatalogCursor} from './channels/catalog-cursor.js';
 export * from './channels/partner-connector.js';
 export * from './channels/statistics.js';
 export * from './channels/partner-connector-onboarding.js';
@@ -300,6 +301,7 @@ export {
 } from './channels/ask-user.js';
 
 export {
+  slashCommandTokenSchema,
   slashDiscoverChannel,
   slashExecChannel,
   type SlashCommandMeta,

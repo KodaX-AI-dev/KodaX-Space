@@ -9,6 +9,7 @@
 // `loadMarkdownAgentScope` per run and passes the resulting project-scoped
 // resolver through KodaXOptions.context.agentScope.
 
+import { catalogCursor } from './catalog-cursor.js';
 import { z } from 'zod';
 
 // Markdown agent 来源——严格 mirror SDK DiscoveredMarkdownAgent.source 联合。
@@ -48,9 +49,11 @@ export const agentDiscoverChannel = {
   name: 'agent.discover',
   direction: 'invoke',
   input: z.object({
+    cursor: catalogCursor,
     projectRoot: z.string().min(1).max(4096),
   }),
   output: z.object({
+    nextCursor: catalogCursor,
     /** Markdown agent metadata。256 上限对齐 skill.discover 同类 cap。*/
     agents: z.array(agentMetaSchema).max(256),
     /** 失败文件列表——给 picker 上展示 "1 agent failed to load" 警告用。 */
@@ -360,9 +363,13 @@ export const externalAgentRegistrationListChannel = {
   name: 'agent.external.registration.list',
   direction: 'invoke',
   input: z.object({
+    cursor: catalogCursor,
     sessionId: z.string().min(1).max(256).optional(),
   }),
-  output: z.object({ registrations: z.array(externalAgentRegistrationSummarySchema).max(256) }),
+  output: z.object({
+    nextCursor: catalogCursor,
+    registrations: z.array(externalAgentRegistrationSummarySchema).max(256),
+  }),
 } as const;
 
 export const externalAgentReferenceUpsertChannel = {
@@ -390,11 +397,15 @@ export const externalAgentDispatchableListChannel = {
   name: 'agent.external.dispatchable.list',
   direction: 'invoke',
   input: z.object({
+    cursor: catalogCursor,
     sessionId: z.string().min(1).max(256).optional(),
     projectRoot: z.string().min(1).max(4096).optional(),
     readOnly: z.boolean().default(true),
   }),
-  output: z.object({ agents: z.array(dispatchableAgentListingSchema).max(256) }),
+  output: z.object({
+    nextCursor: catalogCursor,
+    agents: z.array(dispatchableAgentListingSchema).max(256),
+  }),
 } as const;
 
 export const externalAgentPreflightChannel = {

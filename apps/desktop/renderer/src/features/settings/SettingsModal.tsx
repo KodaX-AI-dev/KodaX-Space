@@ -1,3 +1,4 @@
+import { readCatalog } from '../../shell/readCatalog.js';
 import { ExtensionHealth } from './ExtensionHealth.js';
 import { NativeCompletionNotificationSettings } from './NativeCompletionNotificationSettings.js';
 import {
@@ -2130,20 +2131,28 @@ function ExternalAgentsSection({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const refreshId = useRef(0);
+  const [dispatchFailed, setDispatchFailed] = useState(false);
   const refreshExternalAgents = useCallback(async (): Promise<void> => {
     if (!window.kodaxSpace) return;
     setError(null);
+    const request = ++refreshId.current;
+    setDispatchFailed(false);
+    setPreflightByAgent({});
+    setDispatchable([]);
+    setRegistrations([]);
     const [statusResult, registrationResult, dispatchableResult] = await Promise.all([
       window.kodaxSpace.invoke('agent.external.status', {}),
-      window.kodaxSpace.invoke('agent.external.registration.list', {
+      readCatalog('agent.external.registration.list', {
         ...(currentSessionId ? { sessionId: currentSessionId } : {}),
       }),
-      window.kodaxSpace.invoke('agent.external.dispatchable.list', {
+      readCatalog('agent.external.dispatchable.list', {
         ...(currentSessionId ? { sessionId: currentSessionId } : {}),
         ...(projectRoot ? { projectRoot } : {}),
         readOnly: true,
       }),
     ]);
+    if (request !== refreshId.current) return;
     if (!statusResult.ok) {
       setError(statusResult.error.message);
       return;
@@ -2155,8 +2164,8 @@ function ExternalAgentsSection({
       return;
     }
     setRegistrations(registrationResult.data.registrations);
-    setDispatchable(dispatchableResult.ok ? dispatchableResult.data.agents : []);
-    setPreflightByAgent({});
+    if (dispatchableResult.ok) setDispatchable(dispatchableResult.data.agents);
+    else setDispatchFailed(true);
   }, [currentSessionId, projectRoot]);
 
   useEffect(() => {
@@ -2348,6 +2357,11 @@ function ExternalAgentsSection({
       <div className="mt-3 rounded-lg border border-info/30 bg-info/8 px-3 py-2 text-[11px] leading-5 text-fg-secondary">
         {t('settings.externalAgents.boundary')}
       </div>
+      {dispatchFailed && (
+        <div role="alert" className="mt-3 text-xs text-warn">
+          {t('catalog.dispatchFailed')}
+        </div>
+      )}
       {(error ?? status?.error) && (
         <div className="mt-3 text-xs leading-5 text-danger">{error ?? status?.error}</div>
       )}
@@ -2363,7 +2377,7 @@ function ExternalAgentsSection({
       )}
 
       <div className="mt-3 space-y-2" data-testid="external-agent-registration-list">
-        {registrations.length === 0 && !editor ? (
+        {registrations.length === 0 && !editor && !error && !dispatchFailed && !!status ? (
           <div className="rounded-lg border border-dashed border-border-default px-3 py-4 text-center text-xs text-fg-muted">
             {t('settings.externalAgents.empty')}
           </div>

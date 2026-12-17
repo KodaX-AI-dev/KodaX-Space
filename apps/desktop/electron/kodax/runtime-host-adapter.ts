@@ -6368,17 +6368,15 @@ export class RuntimeHostAdapter {
           sessionId: input.sessionId,
           readOnly: input.readOnly,
         });
-        return items.map((item) => projectHostDispatchableAgent(item, checkedAt)).slice(0, 256);
+        return items.map((item) => projectHostDispatchableAgent(item, checkedAt));
       } catch (error) {
         if (!isHostError(error, 'not_found')) throw error;
       }
     }
     const { items } = await client.call('agent.registration.list');
-    return items
-      .map((registration) =>
-        projectHostRegistrationAsDispatchable(registration, input.readOnly, checkedAt),
-      )
-      .slice(0, 256);
+    return items.map((registration) =>
+      projectHostRegistrationAsDispatchable(registration, input.readOnly, checkedAt),
+    );
   }
 
   async preflightRuntimeAgent(input: {

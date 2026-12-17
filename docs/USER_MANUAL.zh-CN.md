@@ -650,6 +650,8 @@ Artifact 工具可以审阅 GIF、动态 WebP 和 MP4 / MOV / WebM 视频（按�
 
 ### Workflow
 
+工作流启动器按所选定义执行。当前共享 Host 不支持为整条工作流指定外部 Agent。外部 Agent 仍可独立接收任务，进度可在 Task Dock 的 External tasks 中查看。
+
 Workflow 是用户显式启动的单次多步骤功能。个人 workflow 与 SDK 一致，从 Agent home 读取（设置了 `KODAX_HOME` 时位于其中），不再列出 `~/.kodax/workflows`。使用 `/workflow create <需求>` 或选择已有定义启动；Task Dock 和 Workflow 执行面显示当前会话的进度，支持 pause/resume/stop。最终回复由执行 Host 保存进会话，结果中的交付物引用保留；断开窗口不等于停止。界面不再提供保存、修改、改名、删除、清理或重跑历史的管理操作，旧定义和历史结果保留。Host 负责终态持久化及安全收尾，Space 不直接清理其运行目录。
 
 ### Memory 笔记
@@ -708,7 +710,10 @@ Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动
 - 项目 Skill：`<project>/.kodax/skills/`
 - 安装：设置 → 技能，在对应目录下点“打开文件夹”（目录不存在时自动创建），把包含 `SKILL.md` 的技能文件夹复制进去即可，无需重启；也可点“从文件夹安装…”或“从 ZIP 安装…”（选择框从“下载”目录开始），由 Space 校验 `SKILL.md` 和名称后安装，拷错层级或名称不合法会直接报错。
 - Space builtin：安装包自带 `frontend-slides`、`feishu-office-suite`、partner-\* 与通用办公/写作类 Skill，应用启动时自动注册，无需复制到用户目录。
-- 在 `/` 补全中调用；重名时使用 `/skill:<name>`。
+- 在输入框键入 `/` 或打开加号菜单，Space 会重新读取当前项目的命令和 Skill。命令名可以包含点和下划线。切换项目后请从新列表选择。
+- 在列表中选中 Skill 会保留 `/skill:<name>` 标记，避免误执行同名命令。手动输入时也可用这个写法。需要锁定具体来源时，请使用绑定该 Skill 的扩展入口并核对来源。
+- 目录加载失败时，可以重新打开菜单重试。如果只有命令列表加载失败，仍可从加号菜单选用已加载的 Skill。消息中的 `/skill:org:review` 会保留完整名称。
+- `/skills` 显示菜单可见的总数并预览前 40 项。可在 `/` 后输入名称前缀搜索全部可见项。Host 隐藏的 Skill 不出现在菜单中，显式调用仍由 Host 核对。
 - 每个请求只能激活一个显式 Skill；包含多个已注册 Skill 引用时，Space 会在内容展开、Hook 和任务启动前拒绝，并保留原输入供用户修改。
 - 用户/项目 Skill 可按 KodaX 的发现优先级覆盖同名 builtin；覆盖只影响当前发现结果，不会改写安装包内文件。
 - builtin 表示 skill 本体随应用提供，不表示所有可选工具都被嵌入。部分 builtin 的扩展流程仍可能需要 Node/Python package、Playwright 浏览器、`ffmpeg`、POSIX-compatible shell 或 API 凭据；不使用这些流程时无需准备。

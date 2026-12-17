@@ -13,7 +13,7 @@ import {
   loadPersistedSessionFresh,
   sdkTagToSurface,
 } from '../kodax/session-store.js';
-import type { SkillHost, SkillTarget } from '../kodax/skill-host.js';
+import { isSkillHost, type SkillAccess, type SkillTarget } from '../kodax/skill-host.js';
 import type { SpaceExtensionStore } from './store.js';
 
 type Scope = ChannelInput<'space.extensions.skillStatus'>;
@@ -62,11 +62,11 @@ type Resolution =
   | (Extract<Status, { state: 'ready' }> & { evidence: string });
 
 export async function resolveSkill(
-  host: SkillHost | undefined,
+  host: SkillAccess,
   sessionId: string,
   target: SkillTarget,
 ): Promise<Resolution> {
-  if (!host) return { state: 'unsupported' };
+  if (!isSkillHost(host)) return { state: host };
   const origin = target.provider === 'kodax.builtin' ? 'builtin' : 'extension';
   let result: unknown;
   try {
@@ -151,7 +151,7 @@ export function visibleSkillCommands(
   );
 }
 
-export async function readSkillStatus(store: SpaceExtensionStore, scope: Scope, host?: SkillHost) {
+export async function readSkillStatus(store: SpaceExtensionStore, scope: Scope, host: SkillAccess) {
   const { session, managed, permission } = await requireSkillSession(scope);
   const entries = await store.listUiCatalog();
   const revision = store.uiCatalogRevision;

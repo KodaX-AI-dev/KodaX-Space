@@ -172,7 +172,7 @@ test('F156: late project checks, private failures and recovery stay scoped acros
       ['unverified', /Skill source is unverified/],
       ['policy_blocked', /Skill is restricted/],
       ['ready', /Verified Skill.*org.example.finance.*expense-query/],
-      ['offline', /Cannot check Skill/],
+      ['offline', /Skill check temporarily unavailable/],
     ] as const) {
       await setScenario({ state });
       await more.click();
@@ -191,11 +191,11 @@ test('F156: late project checks, private failures and recovery stay scoped acros
     const settings = page.getByTestId('settings-workspace');
     await settings.getByRole('tab', { name: 'Extensions & components' }).click();
     const item = settings.getByTestId('extension-item').filter({ hasText: '财务助手' });
-    await expect(item).toContainText(/Cannot check Skill/);
+    await expect(item).toContainText(/Skill check temporarily unavailable/);
     await setScenario({ state: 'ready', ttl: 900 });
     await item.getByRole('button', { name: 'Refresh Skill status' }).click();
     await expect(item).toContainText(/Verified Skill.*org.example.finance.*expense-query/);
-    await expect(item).toContainText(/Cannot check Skill/);
+    await expect(item).toContainText(/Skill check temporarily unavailable/);
     await setScenario({ ttl: 60_000 });
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: 'Partner', exact: true }).click();

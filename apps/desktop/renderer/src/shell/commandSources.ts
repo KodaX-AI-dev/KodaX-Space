@@ -11,6 +11,7 @@
 // 通用契约：每项 onPick() 触发后由 CommandPalette 关闭自身；onPick 自己 fire-and-forget
 // 副作用（store action / DOM event / IPC）。错误自己 catch（弹 toast 而非 throw 上去）。
 
+import { readCatalog } from './readCatalog.js';
 import { pushToast } from '../store/toastStore.js';
 import { useAppStore } from '../store/appStore.js';
 import { startNewConversation } from '../store/newConversation.js';
@@ -30,6 +31,7 @@ export interface CommandItem {
 }
 
 export interface CommandContext {
+  readonly onSlashUnavailable?: () => void;
   readonly projectPath: string | null;
   readonly sessionId: string | null;
   readonly surface: 'code' | 'partner';
@@ -151,8 +153,14 @@ async function fileCommands(ctx: CommandContext): Promise<readonly CommandItem[]
 /** Slash 候选 — 已注册 slash 命令清单 */
 async function slashCommands(ctx: CommandContext): Promise<readonly CommandItem[]> {
   if (!window.kodaxSpace) return [];
-  const r = await window.kodaxSpace.invoke('slash.discover', undefined);
-  if (!r.ok || !Array.isArray(r.data?.commands)) return [];
+  const r = await readCatalog(
+    'slash.discover',
+    ctx.projectPath ? { projectRoot: ctx.projectPath } : undefined,
+  );
+  if (!r.ok || !Array.isArray(r.data?.commands)) {
+    ctx.onSlashUnavailable?.();
+    return [];
+  }
   return r.data.commands.map((c) => {
     const description = slashCommandDescription(c, ctx.t);
     return {
@@ -177,7 +185,10 @@ export async function gatherCommands(ctx: CommandContext): Promise<readonly Comm
     const [sessions, files, slashes] = await Promise.all([
       sessionCommands(ctx).catch(() => []),
       fileCommands(ctx).catch(() => []),
-      slashCommands(ctx).catch(() => []),
+      slashCommands(ctx).catch(() => {
+        ctx.onSlashUnavailable?.();
+        return [];
+      }),
     ]);
     return [...actions, ...sessions, ...files, ...slashes];
   } catch {

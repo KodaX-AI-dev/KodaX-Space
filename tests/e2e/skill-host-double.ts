@@ -1,4 +1,5 @@
 import type { SkillHost } from '../../apps/desktop/electron/kodax/skill-host.js';
+export { isSkillHost } from '../../apps/desktop/electron/kodax/skill-host.js';
 
 export interface SkillScenario {
   state: string;

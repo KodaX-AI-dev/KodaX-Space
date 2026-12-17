@@ -2,25 +2,28 @@
 //
 // KodaX skill 体系（user-/project-/plugin-/builtin-level SKILL.md frontmatter 注册）。
 // Space wire：
-//   - skill.discover  → 列所有 enabled、可显式调用的 skill（meta only，不读 full body）
+//   - skill.discover  → 列所有允许显示在菜单中的 skill（meta only，不读 full body）
 //   - skill.invoke    → compatibility-only prompt preview for older callers. Production
 //                      execution uses one session.send carrying the raw slash text plus
 //                      a name/args intent; main resolves trusted policy and admits the Run.
 
+import { catalogCursor } from './catalog-cursor.js';
 import { z } from 'zod';
 
 // Skill 来源：跟 SDK SkillSource 严格对齐
 const skillSourceSchema = z.enum(['user', 'project', 'plugin', 'builtin', 'learned']);
 
+// Persisted references and the legacy invoke channel keep their original v1 limits.
+export const configuredSkillNameSchema = z.string().min(1).max(64).regex(/^[a-z0-9][a-z0-9._:-]*$/);
+
 // Skill 元数据（discover 输出）。description 上限同 slash command。
 export const skillMetaSchema = z.object({
+  // Keep the whole explicit reference. The Host inline parser stops before trailing punctuation.
   name: z
     .string()
-    .regex(/^[a-z0-9][a-z0-9._:-]{0,63}$/, {
-      message: 'skill name must be kebab-case (allow . : _ -)',
-    })
     .min(1)
-    .max(64),
+    .max(256)
+    .regex(/^[a-z0-9](?:[a-z0-9._:-]*[a-z0-9_])?$/),
   description: z.string().max(512),
   /** 参数提示，如 '<filename>'。可空。*/
   argumentHint: z.string().max(128).optional(),
@@ -38,16 +41,14 @@ export const skillDiscoverChannel = {
   name: 'skill.discover',
   direction: 'invoke',
   input: z.object({
+    cursor: catalogCursor,
     projectRoot: z.string().min(1).max(4096),
-    /**
-     * v0.1.10: 强制重 scan 磁盘 (清 main 端 wrapper cache, 让 SDK 创新 SkillRegistry +
-     * 跑 discover())。用户跑 skill-creator 生成新 skill 后, renderer 第一次刷可见。
-     * 默认 false 走 60s TTL cache 避免高频 popover 重复扫盘。
-     */
+    /** Also invalidate Space's compatibility registry on the first page. Menu rows come from skill.list. */
     forceReload: z.boolean().optional(),
   }),
   output: z.object({
-    /** 最多 256 个 skill / project root—— 防 path traversal 误注册大量产物。*/
+    /** 每页最多 256 项。 */
+    nextCursor: catalogCursor,
     skills: z.array(skillMetaSchema).max(256),
   }),
 } as const;
@@ -68,11 +69,7 @@ export const skillInvokeChannel = {
   direction: 'invoke',
   input: z.object({
     sessionId: z.string().min(1),
-    skillName: z
-      .string()
-      .regex(/^[a-z0-9][a-z0-9._:-]{0,63}$/)
-      .min(1)
-      .max(64),
+    skillName: configuredSkillNameSchema,
     args: z.array(z.string().max(2048)).max(20),
   }),
   output: z.object({

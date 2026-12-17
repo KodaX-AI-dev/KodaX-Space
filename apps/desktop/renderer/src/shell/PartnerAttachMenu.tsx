@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useId, useState, type ReactNode } from 'react';
 import {
   FolderPlus,
   Paperclip,
@@ -8,13 +8,12 @@ import {
   UserRound,
   type LucideIcon,
 } from 'lucide-react';
-import type { SkillMeta, SlashCommandMeta } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { Caret } from '../components/Caret.js';
 import { useI18n } from '../i18n/I18nProvider.js';
-import type { MessageKey } from '../i18n/messages.js';
+import { useAttachCatalog } from './useAttachCatalog.js';
 import type { ComposerToken } from './ComposerTokenNode.js';
-import { safeSkillSlashText, skillSlashInsertText } from './skillSlash.js';
+import { safeSkillSlashText, skillInsertToken } from './skillSlash.js';
 
 interface PartnerAttachMenuProps {
   readonly open: boolean;
@@ -25,13 +24,6 @@ interface PartnerAttachMenuProps {
   readonly partnerConnectorContent: ReactNode;
   readonly partnerExpertContent: ReactNode;
 }
-
-const SLASH_COMMANDS: readonly { cmd: string; descKey: MessageKey }[] = [
-  { cmd: '/help', descKey: 'attach.slash.help' },
-  { cmd: '/clear', descKey: 'attach.slash.clear' },
-  { cmd: '/mode', descKey: 'attach.slash.mode' },
-  { cmd: '/model', descKey: 'attach.slash.model' },
-];
 
 type Flyout = 'slash' | 'connectors' | 'skills' | 'experts' | null;
 
@@ -48,11 +40,16 @@ export function PartnerAttachMenu({
   const { t } = useI18n();
   const currentProjectPath = useAppStore((state) => state.currentProjectPath);
   const [flyout, setFlyout] = useState<Flyout>(null);
-  const [skills, setSkills] = useState<readonly SkillMeta[] | null>(null);
-  const [slashCommands, setSlashCommands] = useState<readonly SlashCommandMeta[]>([]);
-  const [skillError, setSkillError] = useState<string | null>(null);
-  const skillsRequest = useRef<Promise<void> | null>(null);
-  const skillsRevision = useRef(0);
+  const {
+    skills,
+    slashCommands,
+    entries,
+    error: catalogError,
+    loading,
+  } = useAttachCatalog(
+    open && (flyout === 'skills' || flyout === 'slash') ? flyout : null,
+    currentProjectPath,
+  );
   const menuId = useId();
   const slashButtonId = `${menuId}-slash-trigger`;
   const slashFlyoutId = `${menuId}-slash-flyout`;
@@ -65,12 +62,7 @@ export function PartnerAttachMenu({
 
   useEffect(() => {
     if (!open) {
-      skillsRevision.current += 1;
       setFlyout(null);
-      setSkills(null);
-      setSlashCommands([]);
-      setSkillError(null);
-      skillsRequest.current = null;
       return;
     }
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -82,44 +74,8 @@ export function PartnerAttachMenu({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [flyout, onClose, open]);
 
-  useEffect(() => {
-    skillsRevision.current += 1;
-    skillsRequest.current = null;
-    setSkills(null);
-    setSlashCommands([]);
-    setSkillError(null);
-  }, [currentProjectPath]);
-
   if (!open) return null;
-
-  const openSkills = (): void => {
-    setFlyout('skills');
-    if (skillsRequest.current || skills !== null || skillError) return;
-    if (!currentProjectPath) {
-      setSkillError(t('attach.openProjectForSkills'));
-      return;
-    }
-    if (!window.kodaxSpace) {
-      setSkillError(t('attach.loadSkillsFailed'));
-      return;
-    }
-    setSkillError(null);
-    const revision = ++skillsRevision.current;
-    const request = Promise.all([
-      window.kodaxSpace.invoke('skill.discover', { projectRoot: currentProjectPath }),
-      window.kodaxSpace.invoke('slash.discover', undefined),
-    ])
-      .then(([skillsResult, commandsResult]) => {
-        if (revision !== skillsRevision.current) return;
-        setSlashCommands(commandsResult.ok ? commandsResult.data.commands : []);
-        if (skillsResult.ok) setSkills(skillsResult.data.skills);
-        else setSkillError(skillsResult.error?.message ?? t('attach.loadSkillsFailed'));
-      })
-      .finally(() => {
-        if (skillsRequest.current === request) skillsRequest.current = null;
-      });
-    skillsRequest.current = request;
-  };
+  const openSkills = () => setFlyout('skills');
 
   return (
     <div
@@ -194,7 +150,13 @@ export function PartnerAttachMenu({
           testId="partner-slash-flyout"
           onBack={() => setFlyout(null)}
         >
-          {SLASH_COMMANDS.map((command) => (
+          {loading && <p>{t('attach.loading')}</p>}
+          {catalogError && (
+            <p role="alert" className="text-warn">
+              {catalogError}
+            </p>
+          )}
+          {entries.map((command) => (
             <button
               key={command.cmd}
               type="button"
@@ -209,7 +171,7 @@ export function PartnerAttachMenu({
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover-bg"
             >
               <code className="font-mono text-ok">{command.cmd}</code>
-              <span className="truncate text-fg-muted">{t(command.descKey)}</span>
+              <span className="truncate text-fg-muted">{command.description}</span>
             </button>
           ))}
         </PartnerFlyout>
@@ -235,8 +197,12 @@ export function PartnerAttachMenu({
           testId="partner-skills-flyout"
           onBack={() => setFlyout(null)}
         >
-          {skillError && <p className="px-3 py-2 text-xs text-warn">{skillError}</p>}
-          {skills === null && !skillError && (
+          {catalogError && (
+            <p role="alert" className="px-3 py-2 text-xs text-warn">
+              {catalogError}
+            </p>
+          )}
+          {skills === null && !catalogError && (
             <p role="status" className="px-3 py-2 text-xs text-fg-muted">
               {t('attach.loading')}
             </p>
@@ -250,12 +216,8 @@ export function PartnerAttachMenu({
               type="button"
               title={`${skill.path} (${skill.source})`}
               onClick={() => {
-                onInsertText(skillSlashInsertText(skill.name, slashCommands), {
-                  kind: 'skill',
-                  label: safeSkillSlashText(skill.name, slashCommands),
-                  value: safeSkillSlashText(skill.name, slashCommands),
-                  detail: skill.path,
-                });
+                const token = skillInsertToken(skill, slashCommands);
+                onInsertText(token.value + ' ', token);
                 onClose();
               }}
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover-bg"

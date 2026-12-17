@@ -1,7 +1,7 @@
 import type { SkillMeta } from '@kodax-space/space-ipc-schema';
 import { toolCallInput, type ProductToolCall } from '../session/productTools.js';
 
-const SKILL_REFERENCE = /\/(?:skill:)?([a-z0-9][a-z0-9._:-]{0,63})(?=$|\s|["'，。；、])/giu;
+import { inlineSlashReferences, type SlashCommandNameLike } from '../../shell/skillSlash.js';
 const EMPTY_SKILLS: readonly SkillMeta[] = [];
 /** The tools that run a Skill by name. */
 export const PARTNER_SKILL_TOOLS: ReadonlySet<string> = new Set(['skill', 'skill.invoke']);
@@ -32,6 +32,7 @@ function addInstalledSkill(result: string[], installed: ReadonlySet<string>, val
 
 export function collectPartnerTaskSkillNames(input: {
   readonly skills: readonly SkillMeta[];
+  readonly commands?: readonly SlashCommandNameLike[] | null;
   readonly messageTexts: readonly string[];
   readonly toolCalls: readonly ProductToolCall[];
   readonly expertSkillName?: string;
@@ -41,8 +42,12 @@ export function collectPartnerTaskSkillNames(input: {
   addInstalledSkill(result, installed, input.expertSkillName);
 
   for (const text of input.messageTexts) {
-    for (const match of text.matchAll(SKILL_REFERENCE)) {
-      addInstalledSkill(result, installed, match[1]);
+    for (const ref of inlineSlashReferences(
+      text,
+      input.commands === undefined ? [] : input.commands,
+      true,
+    )) {
+      if (ref.kind === 'skill') addInstalledSkill(result, installed, ref.name);
     }
   }
 

@@ -66,3 +66,48 @@ test('hides a previous project skill catalog as soon as the task scope changes',
     [],
   );
 });
+
+test('Partner recognizes full names and explicit picks without treating paths, links or commands as Skills', () => {
+  const names = [
+    'a'.repeat(65),
+    'b'.repeat(256),
+    'org:review',
+    'deploy.prod',
+    'short',
+    'false',
+    'review',
+  ];
+  const catalog = names.map((name) => ({ ...skills[0]!, name }));
+  const input = {
+    skills: catalog,
+    toolCalls: [],
+    commands: [{ name: 'deploy.prod', aliases: ['short'] }],
+    messageTexts: [
+      '/skill:' + names[0] + ', next /skill:' + names[1] + '.',
+      '/skill:org:review! /deploy.prod /short /review，',
+      'https://host/false and /dir/false or /skill:false/child',
+    ],
+  };
+  assert.deepEqual(collectPartnerTaskSkillNames(input), [
+    names[0],
+    names[1],
+    'org:review',
+    'review',
+  ]);
+  assert.deepEqual(
+    collectPartnerTaskSkillNames({ ...input, messageTexts: ['/skill:deploy.prod'] }),
+    ['deploy.prod'],
+  );
+  assert.deepEqual(
+    collectPartnerTaskSkillNames({ ...input, messageTexts: ['/skill:' + names[1] + 'c'] }),
+    [],
+  );
+  assert.deepEqual(
+    collectPartnerTaskSkillNames({
+      ...input,
+      commands: null,
+      messageTexts: ['/review /skill:org:review'],
+    }),
+    ['org:review'],
+  );
+});

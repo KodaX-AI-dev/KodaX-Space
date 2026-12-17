@@ -5,6 +5,7 @@
 // alpha.1 起展示 KodaX MCP 声明；0.1.33 跟随 SDK 改读 integrations/mcp.json。
 // 完整版（启停/日志/工具目录）在 v0.1.7 F039 接 SDK 后做（与 F038 同模式）。
 
+import { catalogCursor } from './catalog-cursor.js';
 import { z } from 'zod';
 
 // MCP transport 类型：stdio (本地子进程) / http (sse/streamable HTTP)
@@ -49,9 +50,11 @@ export const mcpDiscoverChannel = {
   name: 'mcp.discover',
   direction: 'invoke',
   input: z.object({
+    cursor: catalogCursor,
     projectRoot: z.string().min(1).max(4096),
   }),
   output: z.object({
+    nextCursor: catalogCursor,
     servers: z.array(mcpServerMetaSchema).max(128),
     /** 解析过程中跳过的错误（损坏 JSON / shape 不对的 server 条目），UI 给用户提示 */
     errors: z
@@ -111,8 +114,9 @@ const mcpServerStatusSchema = z.object({
 export const mcpServersChannel = {
   name: 'mcp.servers',
   direction: 'invoke',
-  input: mcpManagerScopeInputSchema.optional(),
+  input: mcpManagerScopeInputSchema.extend({ cursor: catalogCursor }).optional(),
   output: z.object({
+    nextCursor: catalogCursor,
     servers: z.array(mcpServerStatusSchema).max(128),
     canStop: z.boolean().optional(),
   }),
@@ -169,6 +173,7 @@ const mcpToolDescriptorSchema = z.object({
 });
 
 const mcpToolsInputSchema = mcpServerLifecycleInputSchema.extend({
+  cursor: catalogCursor,
   /** true forces a catalog refresh instead of using cached tool descriptors. */
   forceRefresh: z.boolean().optional(),
 });
@@ -178,6 +183,7 @@ export const mcpToolsChannel = {
   direction: 'invoke',
   input: mcpToolsInputSchema,
   output: z.object({
+    nextCursor: catalogCursor,
     tools: z.array(mcpToolDescriptorSchema).max(1024),
     cachedAt: z.string().max(64).optional(),
   }),
@@ -192,7 +198,7 @@ export const mcpReloadChannel = {
   output: z.object({
     ok: z.boolean(),
     /** Reload 后服务器数 (用 listServers 数过)。0 = integration 里没有 server 或全 disabled */
-    serverCount: z.number().int().nonnegative().max(128),
+    serverCount: z.number().int().nonnegative(),
   }),
 } as const;
 

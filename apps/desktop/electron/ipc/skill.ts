@@ -5,6 +5,7 @@
 
 import { app, BrowserWindow, dialog, shell, type OpenDialogOptions } from 'electron';
 import { skillMetaSchema } from '@kodax-space/space-ipc-schema';
+import { catalogPage } from './catalog-page.js';
 import { registerChannel } from './register.js';
 import { kodaxHost } from '../kodax/host.js';
 import {
@@ -65,22 +66,24 @@ async function allowedSkillProjectRoot(input: {
 
 export function registerSkillChannels(): void {
   // skill.discover
-  // 列出所有可显式调用的 enabled Skill。KodaX 0.7.94 起
-  // disableModelInvocation 只影响模型发现/模型 skill tool，不影响用户 /skill。
-  // 输入 projectRoot —— 不依赖 live SDK session：用户从 Recents 恢复历史会话时
-  // UI 有 sessionId 但 kodaxHost 没对应 session；discover 是只读操作不需要 live session。
+  // Host userInvocable controls menu visibility. Explicit invocation has its own admission.
   registerChannel('skill.discover', async (input) => {
     // v0.1.10: forceReload=true 时清掉 wrapper cache, 让下次 getSkillRegistry new 一个
     // SkillRegistry instance + 触发 SDK discover() 重 scan 磁盘。
     // 用户 dogfood 报: skill-creator 生成新 skill 后必须重启 Space 才能 / 补全, 因为
     // wrapper cache TTL 60s + SDK 单 instance 不 re-scan。
-    if (input.forceReload) {
+    if (input.forceReload && !input.cursor) {
       invalidateSkillCache(input.projectRoot);
     }
     const skills = keepValidSkillMetas(
-      (await runtimeHostAdapter.listRuntimeSkills(input.projectRoot)).map(toSkillMeta),
-    ).slice(0, 256);
-    return { skills };
+      (await runtimeHostAdapter.listRuntimeSkills(input.projectRoot))
+        .filter((skill) => skill.userInvocable !== false)
+        .map(toSkillMeta),
+    );
+    // Normalize display order before computing the continuation digest.
+    skills.sort((a, b) => a.name.localeCompare(b.name) || a.path.localeCompare(b.path));
+    const { items, ...page } = catalogPage(skills, 256, input.cursor);
+    return { skills: items, ...page };
   });
 
   registerChannel('skill.install', async (input) => {

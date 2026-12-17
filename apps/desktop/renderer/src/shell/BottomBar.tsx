@@ -1,6 +1,7 @@
 // BottomBar - F011-revised
 // Composer footer: chips, textarea, attachments, mode controls, and send/stop.
 
+import { readCatalog } from './readCatalog.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ArrowUp, FileText, Film, Folder, Plus, X } from 'lucide-react';
 import {
@@ -1781,7 +1782,7 @@ export function BottomBar(): JSX.Element {
       }
       const lines = ['[reload] refreshed:'];
       if (currentProjectPath) {
-        const skills = await invokeComposerIpc('skill.discover', {
+        const skills = await readCatalog('skill.discover', {
           projectRoot: currentProjectPath,
           forceReload: true,
         });
@@ -1852,7 +1853,7 @@ export function BottomBar(): JSX.Element {
           return;
         }
       }
-      const r = await invokeComposerIpc(
+      const r = await readCatalog(
         'mcp.servers',
         currentProjectPath ? { projectRoot: currentProjectPath } : undefined,
       );
@@ -1994,11 +1995,11 @@ export function BottomBar(): JSX.Element {
         return;
       }
       const [skillsResult, commandsResult] = await Promise.all([
-        invokeComposerIpc('skill.discover', {
+        readCatalog('skill.discover', {
           projectRoot: currentProjectPath,
           forceReload: true,
         }),
-        invokeComposerIpc('slash.discover', undefined),
+        readCatalog('slash.discover', { projectRoot: currentProjectPath }),
       ]);
       if (!skillsResult.ok) {
         appendUserMessage(
@@ -2007,8 +2008,9 @@ export function BottomBar(): JSX.Element {
         );
         return;
       }
-      const commands = commandsResult.ok ? commandsResult.data.commands : [];
+      const commands = commandsResult.ok ? commandsResult.data.commands : null;
       const lines = [`[skills] ${skillsResult.data.skills.length} skill(s):`];
+      if (!commands) lines.push(t('catalog.slashFailed'));
       if (skillsResult.data.skills.length === 0) lines.push('  none found');
       for (const skill of skillsResult.data.skills.slice(0, 40)) {
         const hint = skill.argumentHint ? ` ${skill.argumentHint}` : '';
@@ -2392,12 +2394,18 @@ export function BottomBar(): JSX.Element {
         : { text: insertText, caret: insertText.length };
     setDismissedSlash(null);
     if ((item.kind === 'slash' || item.kind === 'skill') && textareaRef.current) {
-      textareaRef.current.insertToken(activeSlash?.start ?? 0, activeSlash?.end ?? prompt.length, {
-        kind: item.kind === 'skill' ? 'skill' : 'command',
-        label: item.kind === 'skill' ? item.displayName : `/${item.meta.name}`,
-        value: insertText.trimEnd(),
-        detail: item.kind === 'skill' ? item.meta.path : item.meta.description,
-      });
+      textareaRef.current.insertToken(
+        activeSlash?.start ?? 0,
+        activeSlash?.end ?? prompt.length,
+        item.kind === 'skill'
+          ? item.token
+          : {
+              kind: 'command',
+              label: `/${item.meta.name}`,
+              value: insertText.trimEnd(),
+              detail: item.meta.description,
+            },
+      );
       return;
     }
     setPrompt(replacement.text);

@@ -6,6 +6,7 @@
 // 数据: 每次打开弹层时调一次 agent.discover IPC (no cache; 频次低,~每次打开一次)。
 // picker 只负责插入显式 @agent 引用；发送时 RealKodaXSession 会按当前项目加载 scoped agents。
 
+import { readCatalog } from './readCatalog.js';
 import { useEffect, useRef, useState } from 'react';
 import { Bot } from 'lucide-react';
 import type { AgentMeta } from '@kodax-space/space-ipc-schema';
@@ -27,6 +28,7 @@ export function AgentPicker({ insertAtCaret }: Props): JSX.Element | null {
   const projectRoot = useAppStore((s) => s.currentProjectPath);
   const [open, setOpen] = useState(false);
   const [agents, setAgents] = useState<readonly AgentMeta[]>([]);
+  const [failed, setFailed] = useState(false);
   const [loading, setLoading] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
@@ -34,12 +36,14 @@ export function AgentPicker({ insertAtCaret }: Props): JSX.Element | null {
   useEffect(() => {
     if (!open || !projectRoot || !window.kodaxSpace) return;
     let cancelled = false;
+    setFailed(false);
+    setAgents([]);
     setLoading(true);
-    void window.kodaxSpace
-      .invoke('agent.discover', { projectRoot })
+    void readCatalog('agent.discover', { projectRoot })
       .then((r) => {
         if (cancelled) return;
         if (r.ok) setAgents(r.data.agents);
+        else setFailed(true);
       })
       .finally(() => {
         if (!cancelled) setLoading(false);
@@ -88,6 +92,10 @@ export function AgentPicker({ insertAtCaret }: Props): JSX.Element | null {
           </div>
           {loading ? (
             <div className="text-fg-muted italic px-1 py-2">{t('agentPicker.discovering')}</div>
+          ) : failed ? (
+            <div role="alert" className="text-warn px-1 py-2">
+              {t('catalog.agentsFailed')}
+            </div>
           ) : agents.length === 0 ? (
             <div className="text-fg-muted italic px-1 py-2">{t('agentPicker.empty')}</div>
           ) : (

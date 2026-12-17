@@ -11,7 +11,12 @@ import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { ensureProviderKeyInjected } from '../providers/credentials.js';
 import type { WebContents } from 'electron';
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
-import { canReadSkillReceipt, type SkillHost } from '../kodax/skill-host.js';
+import {
+  canReadSkillReceipt,
+  isSkillHost,
+  type SkillAccess,
+  type SkillHost,
+} from '../kodax/skill-host.js';
 import { kodaxHost } from '../kodax/host.js';
 import { loadPersistedSessionFresh } from '../kodax/session-store.js';
 import { getSessionRuntimeStore } from '../kodax/session-runtime-store.js';
@@ -99,7 +104,7 @@ function remember(
 
 export async function prepareSkill(
   store: SpaceExtensionStore,
-  host: SkillHost | undefined,
+  host: SkillAccess,
   sender: WebContents,
   input: Prepare,
 ): Promise<Prepared> {
@@ -115,7 +120,7 @@ export async function prepareSkill(
     (c) => c.id === input.commandId,
   );
   if (!command) return { state: 'unavailable' };
-  if (!host) return { state: 'unsupported' };
+  if (!isSkillHost(host)) return { state: host };
   const { connection } = host;
   const { activation } = entry;
   const result = await resolveSkill(host, session.sessionId, command.action.target);
@@ -150,7 +155,7 @@ type Receipt = ChannelOutput<'space.extensions.sendSkill'>;
 
 export async function sendSkill(
   store: SpaceExtensionStore,
-  host: SkillHost | undefined,
+  host: SkillAccess,
   sender: WebContents,
   input: Send,
 ): Promise<Receipt> {
@@ -166,7 +171,7 @@ export async function sendSkill(
       draft.release();
       if (denied) return reserve('denied');
       if (session.isRunning()) return reserve('busy');
-      if (!host) return reserve('unsupported');
+      if (!isSkillHost(host)) return reserve(host);
       if (host.connection !== draft.resolution.connection) return reserve('stale');
       const reserved = await reserve();
       if (reserved.state === 'rejected') return reserved;

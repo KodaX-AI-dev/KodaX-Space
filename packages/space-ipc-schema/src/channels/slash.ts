@@ -4,14 +4,14 @@
 // 搬到 desktop。底部输入框输入 `/` 触发补全 popover；选中后通过 IPC 调对应 handler。
 //
 // 设计：
-//   - main 端注册表 (slash-registry.ts) 启动期加载 builtin + 扫 ~/.kodax/commands/ user commands
-//   - slash.discover 列出所有；renderer 缓存填补全列表
+//   - slash.discover 合并 Space 内置命令和 Host 当前项目的 command.list，按页读取。
 //   - slash.exec 调 handler；返回结构化结果 + UI 提示文字 (类似 REPL terminal echo)
 //
 // 不复用 KodaX REPL `interactive/commands.ts` 的 BUILTIN_COMMANDS：那些 handler 直接操作
 // readline / Ink 状态，无法在 main 进程跑。Space 只镜像命令的"意图 → handler"映射，
 // handler 实现走 Space 自己的 host / store / settings 路径。
 
+import { catalogCursor } from './catalog-cursor.js';
 import { z } from 'zod';
 import { localNoticeMarkerSchema } from './session.js';
 
@@ -20,21 +20,15 @@ import { localNoticeMarkerSchema } from './session.js';
 // description / argsHint 用于补全 popover 显示，类似 REPL 的 /help 输出。
 // source 区分内置 (builtin) vs 用户级 (user; ~/.kodax/commands/*.md)。
 const slashCommandSourceSchema = z.enum(['builtin', 'user']);
-const slashCommandTokenSchema = z.union([
-  z.string().regex(/^[a-z][a-z0-9-]*$/, {
-    message: 'command name must be kebab-case',
-  }),
-  z.literal('?'),
-]);
+// Space uses whitespace for arguments and reserves /skill: for explicit picks.
+export const slashCommandTokenSchema = z
+  .string()
+  .min(1)
+  .max(256)
+  .regex(/^(?!skill:)[^\s/\\\p{Cc}\p{Cf}]+$/iu, 'invalid slash command token');
 
 const slashCommandMetaSchema = z.object({
-  name: z
-    .string()
-    .regex(/^[a-z][a-z0-9-]*$/, {
-      message: 'command name must be kebab-case',
-    })
-    .min(1)
-    .max(64),
+  name: slashCommandTokenSchema,
   aliases: z.array(slashCommandTokenSchema).max(8).optional(),
   description: z.string().max(512),
   /** 参数提示文字，如 '<plan|accept-edits|auto>'。可空表示无参。*/
@@ -48,8 +42,11 @@ const slashCommandMetaSchema = z.object({
 export const slashDiscoverChannel = {
   name: 'slash.discover',
   direction: 'invoke',
-  input: z.undefined().optional(),
+  input: z
+    .object({ projectRoot: z.string().min(1).max(4096).optional(), cursor: catalogCursor })
+    .optional(),
   output: z.object({
+    nextCursor: catalogCursor,
     commands: z.array(slashCommandMetaSchema).max(200),
   }),
 } as const;

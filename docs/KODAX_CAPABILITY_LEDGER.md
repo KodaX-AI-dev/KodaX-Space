@@ -1,5 +1,21 @@
 # KodaX Capability Ledger
 
+## v0.2.0 操作级契约
+
+| 用户操作 | 公开 Host 入口与范围 | Space 行为 |
+| --- | --- | --- |
+| 补全、加号菜单与命令面板 | `command.list({projectRoot})`，执行前按会话项目核对 | 当前项目重新发现，合并 Space 本地命令。接受点和下划线，保留 `skill:` 命名空间，命令面板只列命令。 |
+| 选择 Skill | `skill.list({projectRoot})`，以 `userInvocable` 决定菜单展示 | 排除明确隐藏项。完整保留名称并插入 `/skill:<name>`，不按同名命令路由。来源绑定单独走 F156。 |
+| 选择 Agent | SDK Markdown 发现、`agent.registration.list` 和 `actor.agents` | 项目文件保留解析失败的诊断。外部 Agent 先按标识合并 Host 和本地记录，再分页读取。派发前仍须核实最新状态。 |
+| 启动工作流 | 共享 Host 的 `workflow.start`，不支持为整条工作流指定外部 Agent | 启动器只展示支持的选项。收到旧客户端的 `agentTarget` 时拒绝启动，禁止静默改派。 |
+| 查看 MCP | 共享 Host 的服务配置、状态及指定服务工具目录 | 保留每次 IPC 的容量限制，按游标取全。续页不重复强制刷新工具，不虚构单服务停止。 |
+| 准备与提交绑定 | 同一已连接、未排空的 `kodax/2` rev ≥ 9 连接，同时公布 `skill.resolve`、`input.submit` 和 `input.get` | 断线、连接更换或排空时暂不可用。协议或方法不足时提示不支持。确认时重验会话、来源、权限及操作标识。 |
+| 核实待定收据 | 相同协议和连接核对，只要求 `input.get` | 允许排空时读取原作用域的已知操作。查不到继续保留待定状态，禁止自动补发。 |
+
+Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括普通会话需要的 `input.submit`。表中收据一行描述已经建好连接后的附加条件。它不承诺只有 `input.get` 的服务端可以启动整个 Space。Host 的方法列表不代表用户已获操作权限。安装、更新和工作流管理继续按各自的公开契约处理。
+
+目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
+
 ## 2026-12-16 · KodaX main 开发包（未发布）
 
 Space `47d231a0` 锁定 KodaX main 干净提交 `d9deef7fea3f` 的本地开发包 `aa29a231`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9）。[完整摘要、安装与分批验证](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)。F156 T8 已接通打包版，[Windows x64 真实 Host 11/11](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#packaged-host)。按当前连接的协议、方法和准入判断可用性。旧 Host 继续降级，正式发布验收待配套 SDK 复核。

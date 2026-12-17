@@ -1,6 +1,7 @@
 // Composer attachment and command menu. File selection is delegated to
 // BottomBar so picker, drag-drop, and paste share the same attachment pipeline.
 
+import { readCatalog } from './readCatalog.js';
 import { useEffect, useState, type ReactNode } from 'react';
 import {
   Paperclip,
@@ -12,13 +13,13 @@ import {
   ChevronLeft,
   type LucideIcon,
 } from 'lucide-react';
-import type { McpServerMeta, SkillMeta, SlashCommandMeta } from '@kodax-space/space-ipc-schema';
+import type { McpServerMeta } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { Caret } from '../components/Caret.js';
 import { useI18n } from '../i18n/I18nProvider.js';
-import type { MessageKey } from '../i18n/messages.js';
+import { useAttachCatalog } from './useAttachCatalog.js';
 import type { ComposerToken } from './ComposerTokenNode.js';
-import { safeSkillSlashText, skillSlashInsertText } from './skillSlash.js';
+import { safeSkillSlashText, skillInsertToken } from './skillSlash.js';
 
 interface AttachMenuProps {
   open: boolean;
@@ -32,13 +33,6 @@ interface AttachMenuProps {
   /** Opens directly into a low-frequency picker while preserving the shared discovery path. */
   initialSub?: 'root' | 'skills';
 }
-
-const SLASH_COMMANDS: readonly { cmd: string; descKey: MessageKey }[] = [
-  { cmd: '/help', descKey: 'attach.slash.help' },
-  { cmd: '/clear', descKey: 'attach.slash.clear' },
-  { cmd: '/mode', descKey: 'attach.slash.mode' },
-  { cmd: '/model', descKey: 'attach.slash.model' },
-];
 
 type SubMenu = 'root' | 'slash' | 'connectors' | 'skills';
 
@@ -56,17 +50,23 @@ export function AttachMenu({
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const [sub, setSub] = useState<SubMenu>('root');
   const [mcpServers, setMcpServers] = useState<readonly McpServerMeta[] | null>(null);
-  const [skills, setSkills] = useState<readonly SkillMeta[] | null>(null);
-  const [slashCommands, setSlashCommands] = useState<readonly SlashCommandMeta[]>([]);
-  const [discoverErr, setDiscoverErr] = useState<string | null>(null);
+  const {
+    skills,
+    slashCommands,
+    entries,
+    error: discoverErr,
+    loading,
+  } = useAttachCatalog(
+    open && (sub === 'skills' || sub === 'slash') ? sub : null,
+    currentProjectPath,
+  );
+  const [mcpError, setMcpError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open) {
       setSub('root');
       setMcpServers(null);
-      setSkills(null);
-      setSlashCommands([]);
-      setDiscoverErr(null);
+      setMcpError(null);
       return;
     }
     const onKey = (e: KeyboardEvent): void => {
@@ -80,32 +80,31 @@ export function AttachMenu({
   }, [initialSub, open, onClose, sub]);
 
   useEffect(() => {
-    if (!open || initialSub !== 'skills') return;
-    let alive = true;
-    setSub('skills');
-    setDiscoverErr(null);
+    if (open) setSub(initialSub);
+  }, [open, initialSub]);
+  useEffect(() => {
+    if (!open || sub !== 'connectors' || partnerConnectorContent) return;
+    let active = true;
+    setMcpServers(null);
+    setMcpError(null);
     if (!currentProjectPath) {
-      setDiscoverErr(t('attach.openProjectForSkills'));
+      setMcpError(t('attach.openProjectForMcp'));
       return;
     }
-    if (!window.kodaxSpace) {
-      setDiscoverErr(t('attach.loadSkillsFailed'));
-      return;
-    }
-    void Promise.all([
-      window.kodaxSpace.invoke('skill.discover', { projectRoot: currentProjectPath }),
-      window.kodaxSpace.invoke('slash.discover', undefined),
-    ]).then(([skillsResult, commandsResult]) => {
-      if (!alive) return;
-      setSlashCommands(commandsResult.ok ? commandsResult.data.commands : []);
-      if (skillsResult.ok) setSkills(skillsResult.data.skills);
-      else setDiscoverErr(skillsResult.error?.message ?? t('attach.loadSkillsFailed'));
+    void readCatalog('mcp.discover', { projectRoot: currentProjectPath }).then((result) => {
+      if (!active) return;
+      if (!result.ok) {
+        setMcpError(result.error.message);
+        return;
+      }
+      setMcpServers(result.data.servers);
+      if (result.data.errors.length)
+        setMcpError(t('attach.configErrors', { count: result.data.errors.length }));
     });
     return () => {
-      alive = false;
+      active = false;
     };
-  }, [currentProjectPath, initialSub, open, t]);
-
+  }, [open, sub, currentProjectPath, partnerConnectorContent, t]);
   if (!open) return null;
 
   function addFiles(): void {
@@ -118,55 +117,16 @@ export function AttachMenu({
     onClose();
   }
 
-  async function loadConnectors(): Promise<void> {
-    if (!window.kodaxSpace) return;
-    if (!currentProjectPath) {
-      setDiscoverErr(t('attach.openProjectForMcp'));
-      setSub('connectors');
-      return;
-    }
-    setSub('connectors');
-    setDiscoverErr(null);
-    const r = await window.kodaxSpace.invoke('mcp.discover', { projectRoot: currentProjectPath });
-    if (r.ok) {
-      setMcpServers(r.data.servers);
-      if (r.data.errors.length > 0) {
-        setDiscoverErr(t('attach.configErrors', { count: r.data.errors.length }));
-      }
-    } else {
-      setDiscoverErr(r.error?.message ?? t('attach.loadMcpFailed'));
-    }
-  }
-
-  async function loadSkills(): Promise<void> {
-    if (!currentProjectPath) {
-      setDiscoverErr(t('attach.openProjectForSkills'));
-      setSub('skills');
-      return;
-    }
-    if (!window.kodaxSpace) {
-      setDiscoverErr(t('attach.loadSkillsFailed'));
-      setSub('skills');
-      return;
-    }
-    setSub('skills');
-    setDiscoverErr(null);
-    const [skillsResult, commandsResult] = await Promise.all([
-      window.kodaxSpace.invoke('skill.discover', { projectRoot: currentProjectPath }),
-      window.kodaxSpace.invoke('slash.discover', undefined),
-    ]);
-    setSlashCommands(commandsResult.ok ? commandsResult.data.commands : []);
-    if (skillsResult.ok) {
-      setSkills(skillsResult.data.skills);
-    } else {
-      setDiscoverErr(skillsResult.error?.message ?? t('attach.loadSkillsFailed'));
-    }
-  }
-
   if (sub === 'slash') {
     return (
       <SubMenuFrame title={t('attach.slashCommands')} onBack={() => setSub('root')}>
-        {SLASH_COMMANDS.map((s) => (
+        {loading && <p>{t('attach.loading')}</p>}
+        {discoverErr && (
+          <p role="alert" className="text-warn">
+            {discoverErr}
+          </p>
+        )}
+        {entries.map((s) => (
           <button
             key={s.cmd}
             type="button"
@@ -177,7 +137,7 @@ export function AttachMenu({
             className="w-full text-left px-3 py-1.5 hover:bg-hover-bg flex items-center gap-2 text-xs"
           >
             <code className="text-ok font-mono">{s.cmd}</code>
-            <span className="text-fg-muted truncate">{t(s.descKey)}</span>
+            <span className="text-fg-muted truncate">{s.description}</span>
           </button>
         ))}
         <div className="border-t border-border-default mt-1 pt-1 px-3 py-1 text-[11px] text-fg-muted">
@@ -196,8 +156,8 @@ export function AttachMenu({
       );
     return (
       <SubMenuFrame title={t('attach.connectorsMcp')} onBack={() => setSub('root')}>
-        {discoverErr && <div className="px-3 py-1 text-[11px] text-warn">{discoverErr}</div>}
-        {mcpServers === null && !discoverErr && (
+        {mcpError && <div className="px-3 py-1 text-[11px] text-warn">{mcpError}</div>}
+        {mcpServers === null && !mcpError && (
           <div className="px-3 py-1 text-[11px] text-fg-muted">{t('attach.loading')}</div>
         )}
         {mcpServers !== null && mcpServers.length === 0 && (
@@ -224,7 +184,11 @@ export function AttachMenu({
         title={t('attach.skills')}
         onBack={initialSub === 'skills' ? onClose : () => setSub('root')}
       >
-        {discoverErr && <div className="px-3 py-1 text-[11px] text-warn">{discoverErr}</div>}
+        {discoverErr && (
+          <div role="alert" className="px-3 py-1 text-[11px] text-warn">
+            {discoverErr}
+          </div>
+        )}
         {skills === null && !discoverErr && (
           <div className="px-3 py-1 text-[11px] text-fg-muted">{t('attach.loading')}</div>
         )}
@@ -236,13 +200,8 @@ export function AttachMenu({
             key={`${sk.source}:${sk.name}`}
             type="button"
             onClick={() => {
-              // Insert a skill trigger, falling back to /skill:name for command-name conflicts.
-              onInsertText(skillSlashInsertText(sk.name, slashCommands), {
-                kind: 'skill',
-                label: safeSkillSlashText(sk.name, slashCommands),
-                value: safeSkillSlashText(sk.name, slashCommands),
-                detail: sk.path,
-              });
+              const token = skillInsertToken(sk, slashCommands);
+              onInsertText(token.value + ' ', token);
               onClose();
             }}
             className="w-full text-left px-3 py-1.5 hover:bg-hover-bg flex items-center gap-2 text-xs"
@@ -273,13 +232,13 @@ export function AttachMenu({
       <AttachRow
         Icon={Plug}
         label={t('attach.connectors')}
-        onClick={() => (partnerConnectorContent ? setSub('connectors') : void loadConnectors())}
+        onClick={() => setSub('connectors')}
         chevron
       />
       <AttachRow
         Icon={Puzzle}
         label={t('attach.skills')}
-        onClick={() => void loadSkills()}
+        onClick={() => setSub('skills')}
         chevron
       />
       {onOpenPartnerExperts && (

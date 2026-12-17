@@ -81,6 +81,7 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
     if (open) refreshSkills();
   }, [open, refreshSkills]);
   const [query, setQuery] = useState('');
+  const [slashFailed, setSlashFailed] = useState(false);
   const [baseItems, setBaseItems] = useState<readonly CommandItem[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const [loading, setLoading] = useState(false);
@@ -125,7 +126,12 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
     }
     let cancelled = false;
     setLoading(true);
+    setSlashFailed(false);
+    setBaseItems([]);
     const ctx: CommandContext = {
+      onSlashUnavailable: () => {
+        if (!cancelled) setSlashFailed(true);
+      },
       projectPath: currentProjectPath,
       sessionId: currentSessionId,
       surface,
@@ -156,8 +162,7 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
         const live = extensionsRef.current?.catalog.getSnapshot();
         return (
           live?.uiCatalog.some(
-            (entry) =>
-              entry.installationId === installationId && entry.installedAt === installedAt,
+            (entry) => entry.installationId === installationId && entry.installedAt === installedAt,
           ) ?? false
         );
       },
@@ -279,6 +284,11 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
             aria-label={t('commandPalette.queryAria')}
           />
         </div>
+        {slashFailed && (
+          <div role="alert" className="px-3 py-2 text-xs text-warn">
+            {t('catalog.slashFailed')}
+          </div>
+        )}
         <ul ref={listRef} className="overflow-y-auto flex-1 text-[13px]">
           {loading && filtered.length === 0 && (
             <li className="px-3 py-4 text-fg-muted text-center">{t('commandPalette.loading')}</li>

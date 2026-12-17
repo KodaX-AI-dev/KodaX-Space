@@ -188,7 +188,7 @@ test('only the scoped session can inspect active, applicable commands and see ve
   // A packaged client must use the verified Host, including receipt-only draining.
   registerSpaceExtensionChannels(undefined, { store });
   await t.test(
-    'packaged IPC prepares with a supported Host and blocks new work while draining',
+    'packaged IPC distinguishes missing capability from temporary loss and draining',
     async (t) => {
       const event = { sender, senderFrame: sender.mainFrame } as IpcMainInvokeEvent;
       const operationId = crypto.randomUUID();
@@ -200,13 +200,20 @@ test('only the scoped session can inspect active, applicable commands and see ve
         installationId: installed.extension.installationId,
         commandId: 'one',
       };
+      state.state = 'reconnecting';
+      assert.deepEqual(await prepare(event, input), { ok: true, data: { state: 'unavailable' } });
+      state.state = 'connected';
+      client.handshake.methods = ['input.get'];
+      assert.deepEqual(await prepare(event, input), { ok: true, data: { state: 'unsupported' } });
+      assert.deepEqual(calls, []);
+      client.handshake.methods = ['skill.resolve', 'input.submit', 'input.get'];
       const prepared = await prepare(event, input);
       assert.ok(prepared.ok);
       const draft = spaceExtensionsPrepareSkillChannel.output.parse(prepared.data);
       assert.equal(draft.state, 'ready');
       calls.length = 0;
       state.draining = true;
-      assert.deepEqual(await prepare(event, input), { ok: true, data: { state: 'unsupported' } });
+      assert.deepEqual(await prepare(event, input), { ok: true, data: { state: 'unavailable' } });
       const send = ipc.get('space.extensions.sendSkill')!;
       const request = {
         ...scope,
@@ -216,7 +223,7 @@ test('only the scoped session can inspect active, applicable commands and see ve
       };
       assert.deepEqual(await send(event, request), {
         ok: true,
-        data: { state: 'rejected', reason: 'unsupported' },
+        data: { state: 'rejected', reason: 'unavailable' },
       });
       assert.deepEqual(calls, []);
     },
@@ -239,7 +246,7 @@ test('only the scoped session can inspect active, applicable commands and see ve
       client.handshake.revision = 9;
       client.handshake.methods.pop();
       assert.deepEqual(await check(), unresolved);
-      client.handshake.methods.push('input.get');
+      client.handshake.methods = ['input.get'];
       state.handshake = { ...client.handshake };
       assert.deepEqual(await check(), unresolved);
       state.handshake = client.handshake;

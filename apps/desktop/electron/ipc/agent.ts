@@ -11,6 +11,7 @@
 // 必须用 `await import(...)` 动态拉——动态 import 即使在 CJS 上下文也走 ESM 解析规则。
 // 详见 scripts/build-main.mjs 的 external 注释。
 
+import { catalogPage } from './catalog-page.js';
 import { registerChannel, registerChannelWithEvent } from './register.js';
 import { isRendererTarget } from './push.js';
 import { externalAgentGateway } from '../kodax/external-agent-gateway.js';
@@ -82,7 +83,7 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     const { discoverMarkdownAgents } = await loadSdkCoding();
     const result = await discoverMarkdownAgents({ cwd: input.projectRoot });
 
-    const agents = [];
+    const agents: ChannelOutput<'agent.discover'>['agents'] = [];
     for (const a of result.agents) {
       // 越过 schema 上限的直接丢——picker UI 视角"有点 agent 拒载"远比整个列表炸好。
       if (!NAME_RE.test(a.name)) continue;
@@ -107,20 +108,22 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
           ? { model: a.model }
           : {}),
       });
-
-      if (agents.length >= 256) break; // schema 硬上限
     }
 
-    const failed = [];
+    const failed: ChannelOutput<'agent.discover'>['failed'] = [];
     for (const f of result.failed) {
       if (f.path.length > 4096) continue;
       // reason 超长截断，保留前 2048 个字符；调试足够。
       const reason = f.reason.length > 2048 ? `${f.reason.slice(0, 2045)}...` : f.reason;
       failed.push({ path: f.path, reason });
-      if (failed.length >= 256) break;
     }
 
-    return { agents, failed };
+    const { items, ...page } = catalogPage([...agents, ...failed], 256, input.cursor);
+    return {
+      agents: items.filter((row) => 'name' in row),
+      failed: items.filter((row) => 'reason' in row),
+      ...page,
+    };
   });
 
   registerChannelWithEvent('agent.actor.snapshot', (input, event) =>
@@ -167,12 +170,13 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
         input.sessionId ? { sessionId: input.sessionId } : undefined,
       );
       const runtimeIds = new Set(runtime.map((item) => item.agentId));
-      return {
-        registrations: [...runtime, ...local.filter((item) => !runtimeIds.has(item.agentId))].slice(
-          0,
-          256,
-        ),
-      };
+      const { items, ...page } = catalogPage(
+        [...runtime, ...local.filter((item) => !runtimeIds.has(item.agentId))],
+        256,
+        input.cursor,
+        (row) => row.agentId,
+      );
+      return { registrations: items, ...page };
     }),
   );
 
@@ -190,14 +194,19 @@ export function registerAgentChannels(options: CoderAdmissionOptions = {}): void
     runWithCoderAdmission(options, async () => {
       assertPrimaryRenderer(event);
       const local = await externalAgentGateway.listDispatchable(input);
-      const runtime = await runtimeHostAdapter.listRuntimeDispatchableAgents(input);
+      const runtime = await runtimeHostAdapter.listRuntimeDispatchableAgents({
+        sessionId: input.sessionId,
+        projectRoot: input.projectRoot,
+        readOnly: input.readOnly,
+      });
       const runtimeIds = new Set(runtime.map((item) => item.descriptor.agentId));
-      return {
-        agents: [
-          ...runtime,
-          ...local.filter((item) => !runtimeIds.has(item.descriptor.agentId)),
-        ].slice(0, 256),
-      };
+      const { items, ...page } = catalogPage(
+        [...runtime, ...local.filter((item) => !runtimeIds.has(item.descriptor.agentId))],
+        256,
+        input.cursor,
+        (row) => row.descriptor.agentId,
+      );
+      return { agents: items, ...page };
     }),
   );
 

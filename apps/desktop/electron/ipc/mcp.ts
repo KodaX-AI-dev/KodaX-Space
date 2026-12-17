@@ -8,6 +8,7 @@
 //   mcp.tools       拿 tool descriptors (lazy connect if needed)
 //   mcp.reload      用户改 config 后调, dispose 现有 Manager + 重建
 
+import { catalogPage } from './catalog-page.js';
 import { registerChannel } from './register.js';
 import { projectSdkServerEntry } from '../mcp/config-reader.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
@@ -30,9 +31,10 @@ function projectStatus(s: import('@kodax-ai/kodax/mcp').McpServerStatus): McpSer
   };
 }
 
-export async function readMcpServers() {
+export async function readMcpServers(cursor?: string) {
   const servers = await runtimeHostAdapter.listRuntimeMcpStatus();
-  return { servers: servers.slice(0, 128).map(projectStatus), canStop: false };
+  const { items, ...page } = catalogPage(servers, 128, cursor, (s) => s.serverId);
+  return { servers: items.map(projectStatus), canStop: false, ...page };
 }
 
 export async function stopMcpServer(): Promise<never> {
@@ -45,10 +47,16 @@ export async function readMcpTools(input: {
   readonly serverId: string;
   readonly projectRoot?: string;
   readonly forceRefresh?: boolean;
+  readonly cursor?: string;
 }) {
-  const list = await runtimeHostAdapter.listRuntimeMcpTools(input.serverId, input.forceRefresh);
+  const list = await runtimeHostAdapter.listRuntimeMcpTools(
+    input.serverId,
+    input.cursor ? false : input.forceRefresh,
+  );
+  const { items, ...page } = catalogPage(list.tools, 1024, input.cursor);
   return {
-    tools: list.tools.slice(0, 1024).map((tool) => ({
+    ...page,
+    tools: items.map((tool) => ({
       id: tool.id,
       name: tool.name,
       ...(tool.summary !== undefined ? { description: tool.summary } : {}),
@@ -58,25 +66,24 @@ export async function readMcpTools(input: {
 }
 
 export function registerMcpChannels(options: CoderAdmissionOptions = {}): void {
-  registerChannel('mcp.discover', () =>
+  registerChannel('mcp.discover', (input) =>
     runWithCoderAdmission(options, async () => {
       const config = await runtimeHostAdapter.listRuntimeMcpConfig();
-      return {
-        servers: Object.entries(config)
-          .slice(0, 128)
-          .flatMap(([name, value]) => {
-            const server = projectSdkServerEntry(
-              name,
-              value as unknown as Record<string, unknown>,
-              'global',
-            );
-            return server ? [server] : [];
-          }),
-        errors: [],
-      };
+      const servers = Object.entries(config).flatMap(([name, value]) => {
+        const server = projectSdkServerEntry(
+          name,
+          value as unknown as Record<string, unknown>,
+          'global',
+        );
+        return server ? [server] : [];
+      });
+      const { items, ...page } = catalogPage(servers, 128, input.cursor);
+      return { servers: items, ...page, errors: [] };
     }),
   );
-  registerChannel('mcp.servers', () => runWithCoderAdmission(options, () => readMcpServers()));
+  registerChannel('mcp.servers', (input) =>
+    runWithCoderAdmission(options, () => readMcpServers(input?.cursor)),
+  );
   registerChannel('mcp.stop', () => runWithCoderAdmission(options, () => stopMcpServer()));
   registerChannel('mcp.tools', (input) =>
     runWithCoderAdmission(options, () => readMcpTools(input)),
@@ -111,7 +118,7 @@ export function registerMcpChannels(options: CoderAdmissionOptions = {}): void {
       void input;
       return {
         ok: true,
-        serverCount: Math.min((await runtimeHostAdapter.reloadRuntimeMcp()).servers.length, 128),
+        serverCount: (await runtimeHostAdapter.reloadRuntimeMcp()).servers.length,
       };
     }),
   );

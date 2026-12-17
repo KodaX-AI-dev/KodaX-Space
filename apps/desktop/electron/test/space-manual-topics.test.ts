@@ -33,6 +33,13 @@ function own(id: string): string {
   return SPACE_MANUAL_TOPICS.find((topic) => topic.id === id)?.body.split(INHERITED)[0] ?? '';
 }
 
+test('Space manual distinguishes workflow launch from external task dispatch', () => {
+  const topic = own('external-agents');
+  assert.doesNotMatch(topic, /选择默认子 Agent/);
+  assert.match(topic, /不支持为整条工作流指定外部 Agent/);
+  assert.match(topic, /External tasks/);
+});
+
 test('Space manual topics have unique ids and resolvable nextTopics', () => {
   const ids = new Set(SPACE_MANUAL_TOPICS.map((topic) => topic.id));
   assert.equal(ids.size, SPACE_MANUAL_TOPICS.length, 'manual topic ids must be unique');

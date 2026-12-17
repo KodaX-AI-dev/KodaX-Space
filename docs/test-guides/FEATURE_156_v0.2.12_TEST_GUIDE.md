@@ -39,7 +39,7 @@ node --import ./scripts/test/isolated-credential-profile.mjs --import tsx --test
 
 ```powershell
 Remove-Item Env:SPACE_E2E_EXECUTABLE -ErrorAction SilentlyContinue
-npm run e2e:run -- tests/e2e/space-ui-extensions.spec.ts tests/e2e/space-skill-sdk.spec.ts tests/e2e/space-skill-lifecycle.spec.ts --grep-invert packaged --workers=1 --global-timeout=600000 --reporter=list
+npm run e2e:run -- tests/e2e/space-ui-extensions.spec.ts tests/e2e/space-skill-sdk.spec.ts tests/e2e/space-skill-lifecycle.spec.ts tests/e2e/sdk-catalog-alignment.spec.ts --grep-invert packaged --workers=1 --global-timeout=600000 --reporter=list
 npm run e2e:run -- tests/e2e/space-skill-lifecycle.spec.ts -g "real Host and Space restart" --repeat-each=3 --workers=1 --global-timeout=180000 --reporter=list
 ```
 
@@ -56,7 +56,7 @@ $env:npm_config_offline = 'true'
 $env:CSC_IDENTITY_AUTO_DISCOVERY = 'false'
 node node_modules/electron-builder/cli.js --win --x64 --dir --publish never --config.npmRebuild=false --config.electronDist=node_modules/electron/dist --config.directories.output=out-fixed
 $env:SPACE_E2E_EXECUTABLE = (Resolve-Path './out-fixed/win-unpacked/KodaX Space.exe').Path
-node node_modules/@playwright/test/cli.js test tests/e2e/space-skill-sdk.spec.ts tests/e2e/space-skill-lifecycle.spec.ts --workers=1 --retries=0 --reporter=list --grep-invert "real rev 8|checking a restored receipt while stale|health refresh during"
+node node_modules/@playwright/test/cli.js test tests/e2e/space-skill-sdk.spec.ts tests/e2e/space-skill-lifecycle.spec.ts tests/e2e/sdk-catalog-alignment.spec.ts --workers=1 --retries=0 --reporter=list --grep-invert "real rev 8|checking a restored receipt while stale|health refresh during"
 ```
 
 ### D. 冻结 v5 读者与 Node 覆盖率
@@ -177,7 +177,35 @@ $lcov
 | TC-11 · 13–14 | 高 | 收据查证 | A 的 `draining IPC`、`recover an exact Skill`、`after session removal` | 在排空期间准备、发送旧草稿，查询已保留的待核实操作。对照陌生标识、不同作用域、会话已删除和收据不匹配。 | 禁止准备和发送。仅原作用域的待核实操作可向已核实连接发出 `input.get`。查无结论时不提交，已确认的结果可复用，删除会话后不恢复正文。 |
 | TC-12 · 13–14 | 高 | 收据查证 | B，生命周期 `checking a restored receipt` | 刷新连接后确认目标仍已核实、发送可用，仅在提交时模拟断线。切回原会话，在连接状态过期时手动查证，再模拟两次恢复连接。 | 手动查证仍未知，第一次恢复连接自动查一次，第二次不再自动查。共两次 `input.get`，均查原操作，无重投。 |
 
+## v0.2.0 目录与能力契约回归
+
+1. 使用 [SDK 归档](#main-sdk) 和本地测试 Provider，在开发版与 Windows 打包版各运行一次 [目录端到端用例](../../tests/e2e/sdk-catalog-alignment.spec.ts)。同一项目存在同名命令和 Skill 时，选择 Skill 后检查 Provider 收到 Skill 正文且命令准备次数为零。再核对带点命令只执行一次、带下划线命令可发现、隐藏项不可见、新增命令重开即出现。
+2. 创建 261 个项目命令和 261 个项目 Skill。搜索末尾项，分别验证命令和 Skill 续页。通过 [列表读取测试](../../apps/desktop/renderer/src/shell/readCatalog.test.ts) 核对变化时只重读一次、无效游标和失败页不拼接、Markdown 诊断不丢失。
+3. 通过 [Skill IPC 测试](../../apps/desktop/electron/ipc/space-extension-skills.test.ts) 模拟连接变化。已连接的 rev 9 Host 只公布 `input.get` 时，核实同一作用域的已知待定操作。排空时新提交零调用。rev 8、错误作用域、连接不一致和缺少查询方法时不发起查询。
+4. 按上述 B、C 步骤复测绑定、断线、删除会话后重启、精确查证与防重。核对打包版使用当前 Space 产物，避免只测试源码 Electron。
+5. 用[目录故障界面测试](../../apps/desktop/renderer/src/shell/CatalogFailures.browser.test.ts)模拟重读仍失败。Agent 选择、MCP 配置与外部 Agent 派发状态须明确提示失败。命令面板保留本地操作，加号菜单仍可插入完整的 `/skill:org:review`。再用[补全测试](../../apps/desktop/renderer/src/shell/SlashCommandCompletion.browser.test.ts)核实 Skill 失败时仍能选择命令。
+6. 在[共享 Host 工作流测试](../../tests/e2e/sdk-migration-gaps.spec.ts)中，先以旧客户端参数提交 `agentTarget`，从另一客户端核对没有新增运行。去掉目标后正常启动，核对同一运行完成且只有一份报告。
+7. 核对 [Partner 任务](../../apps/desktop/renderer/src/features/partner/partnerTaskCollaboration.test.ts)和[消息气泡](../../apps/desktop/renderer/src/features/session/messages/userBubble.test.tsx)中的完整引用。覆盖 65、256 和超限名称、命令别名、命名空间、网址与路径，复制时保留原文。
+
 ## 实际结果与测试总结
+
+### 2026-12-16 目录失败、引用与工作流复审
+
+使用 [main 本地归档](#main-sdk)和本地测试 Provider。以下各组有重叠，分别统计。
+
+- 类型检查、E2E 严格类型检查、lint、`build:smoke`、Windows x64 目录打包通过。IPC Schema 378/378。桌面专项 763 项通过，6 项因 Windows 文件符号链接权限或 POSIX 环境要求跳过。下节所列五个核心文件行覆盖率合计 97.10%。
+- 开发版第一次运行 4/6，两个测试夹具构建失败。让测试替身复用正式的 `isSkillHost` 后，原组 6/6 通过。打包版真实 Host 15/15 通过，含旧工作流请求拒绝、重启查证、断线不重发与 Coder、Partner 精确提交。
+- 随后修正应用内帮助中旧启动器的默认子 Agent 说明，帮助测试 17/17 通过。
+- 最终未签名 Windows x64 目录版 `app.asar` SHA-256 为 `7b2e46597f5eea3a2312bd0accb6840e39daa6684eb8ea4e4108b6b56e008860`。按 C 的用例加上 `tests/e2e/sdk-migration-gaps.spec.ts:20` 与 `tests/e2e/sdk-unified-contract.spec.ts:51`，串行、零重试通过 16/16，含工具调用、统计、重载及分叉后的历史。该记录仅覆盖本地研发构建。
+
+### 2026-12-16 目录、路由和收据复测
+
+基于 Space `68769fde5f` 及本轮工作区改动。使用本地 KodaX main `d9deef7fea3f` 对应的 [SDK 归档](#main-sdk)，通过本地测试 Provider 驱动真实 Host。Windows x64 未签名目录版的 `app.asar` SHA-256 为 `a5cc36279eea089e1aa10fee56932ad1ec8e05a497ee3dfdcc69201bfcf14417`。本次只验研发构建。
+
+- 类型检查、lint、`build:smoke`、E2E 文件严格类型检查、SDK 本地归档校验及 Windows 打包通过。
+- IPC Schema 378/378，Host 生命周期与发布校验脚本 21/21。桌面专项 657 通过、6 项因 Windows 符号链接或 POSIX 行为跳过。新增目录读者用例另跑 3/3，包含仅剩诊断的最后一页。五个核心文件合计行覆盖率 97.84%，统计范围为 `catalog-page.ts`、`runtime-command.ts`、`skill-host.ts`、`readCatalog.ts` 和 `skillSlash.ts`。
+- 开发版分批覆盖 43 项。40 项首轮中 38 项通过，2 项匹配旧的临时不可用提示。更新断言后，与新增 3 项目录测试一起复测 5/5。开发版覆盖真实 rev 8 降级、操作归属与恢复。排空查证和仅剩查询方法的握手由 IPC 测试模拟。
+- 最终打包版首次运行 13/14。模拟丢回执时，Playwright 在 `loseReceipt` 轮询中报告 Electron 执行上下文已销毁。使用同一份产物单跑删除会话用例 3/3，随后按原顺序串行重跑完整 14 项，零重试通过 14/14。中断未复现，原因未确定。
 
 <a id="packaged-host"></a>
 

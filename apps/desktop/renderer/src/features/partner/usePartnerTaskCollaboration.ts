@@ -1,5 +1,11 @@
+import { useI18n } from '../../i18n/I18nProvider.js';
+import { readCatalog } from '../../shell/readCatalog.js';
 import { useEffect, useMemo, useState } from 'react';
-import type { PartnerExpertSnapshotT, SkillMeta } from '@kodax-space/space-ipc-schema';
+import type {
+  PartnerExpertSnapshotT,
+  SkillMeta,
+  SlashCommandMeta,
+} from '@kodax-space/space-ipc-schema';
 import { useAppStore, type UserMessage } from '../../store/appStore.js';
 import { usePartnerExpert } from '../extensions/PartnerExpertProvider.js';
 import { useProductToolCalls } from '../session/productTools.js';
@@ -13,6 +19,7 @@ import {
 const EMPTY_MESSAGES: readonly UserMessage[] = [];
 
 interface SkillDiscoveryState {
+  readonly commands?: readonly SlashCommandMeta[];
   readonly scopeKey: string;
   readonly skills: readonly SkillMeta[];
   readonly loading: boolean;
@@ -25,6 +32,7 @@ export function usePartnerTaskCollaboration(): {
   readonly loading: boolean;
   readonly error: string | null;
 } {
+  const { t } = useI18n();
   const projectRoot = useAppStore((state) => state.currentProjectPath);
   const sessionId = useAppStore((state) => state.currentSessionId);
   const messages = useAppStore((state) =>
@@ -56,12 +64,20 @@ export function usePartnerTaskCollaboration(): {
     }
     let alive = true;
     setDiscovery({ scopeKey, skills: [], loading: true, error: null });
-    void bridge
-      .invoke('skill.discover', { projectRoot })
-      .then((result) => {
+    void Promise.all([
+      readCatalog('skill.discover', { projectRoot }),
+      readCatalog('slash.discover', { projectRoot }),
+    ])
+      .then(([result, commands]) => {
         if (!alive) return;
         if (result.ok) {
-          setDiscovery({ scopeKey, skills: result.data.skills, loading: false, error: null });
+          setDiscovery({
+            scopeKey,
+            skills: result.data.skills,
+            loading: false,
+            commands: commands.ok ? commands.data.commands : undefined,
+            error: commands.ok ? null : t('catalog.slashFailed'),
+          });
         } else {
           setDiscovery({ scopeKey, skills: [], loading: false, error: result.error.message });
         }
@@ -78,11 +94,12 @@ export function usePartnerTaskCollaboration(): {
     return () => {
       alive = false;
     };
-  }, [projectRoot, scopeKey]);
+  }, [projectRoot, scopeKey, t]);
 
   const skills = useMemo(() => {
     const names = collectPartnerTaskSkillNames({
       skills: installedSkills,
+      commands: scopedDiscovery.commands ?? null,
       messageTexts: messages.map((message) => message.content),
       toolCalls,
       ...(expert?.expert.skillRef && expert.useSkill !== false
@@ -94,7 +111,7 @@ export function usePartnerTaskCollaboration(): {
       const skill = byName.get(name);
       return skill ? [skill] : [];
     });
-  }, [toolCalls, expert, installedSkills, messages]);
+  }, [toolCalls, expert, installedSkills, messages, scopedDiscovery.commands]);
 
   return {
     expert,

@@ -31,6 +31,7 @@ window.kodaxSpace={platform:'win32',on:()=>()=>{},invoke:async(channel,input)=>{
   if(window.discoveryMode==='fail')return{ok:false,error:{message:'Discovery failed'}};
   return{ok:true,data:{commands}};
  }
+ if(channel==='skill.discover' && window.discoveryMode==='skill-fail')return{ok:false,error:{message:'Skill service unavailable'}};
  if(channel==='skill.discover')return{ok:true,data:{skills:[{name:'example-skill',path:'/skills/example',description:'Example skill'}]}};
  if(channel==='slash.exec'){window.target=input.sessionId;window.executed.push({name:input.name,args:input.args});return{ok:true,data:{ok:true}};}
  if(channel==='project.fileSearch'){window.fileSearchInput=input;return{ok:true,data:{paths:['src/components/','src/components.ts'],truncated:false}};}
@@ -82,7 +83,10 @@ const bundle = browserAvailable
     })
   : undefined;
 
-async function openComposer(t: TestContext, discoveryMode: 'ready' | 'hold' | 'fail' = 'ready') {
+async function openComposer(
+  t: TestContext,
+  discoveryMode: 'ready' | 'hold' | 'fail' | 'skill-fail' = 'ready',
+) {
   const browser = await chromium.launch({ headless: true });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -392,5 +396,19 @@ test(
     assert.equal(await folder.textContent(), 'components');
     assert.equal(await folder.getAttribute('aria-label'), '@src/components/');
     assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'a failed Skill catalog still permits local command completion',
+  { skip: !browserAvailable },
+  async (t) => {
+    const { page, editor } = await openComposer(t, 'skill-fail');
+    await editor.fill('/hel');
+    await page.getByRole('option', { name: /help/ }).first().waitFor();
+    await page.getByRole('alert').filter({ hasText: /skill/i }).waitFor();
+    await page.keyboard.press('Tab');
+    assert.equal(await editor.locator('[data-composer-token="command"]').count(), 1);
+    assert.deepEqual(await page.evaluate('window.executed'), []);
   },
 );

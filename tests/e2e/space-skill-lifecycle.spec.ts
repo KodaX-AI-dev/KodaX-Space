@@ -236,7 +236,7 @@ test('F156: checking a restored receipt while stale preserves one automatic read
     await watchSkillSocket(app, scope.sessionId);
     const reads = () => app.evaluate(() => globalThis.skillWire.reads);
     await pushConnection(space, { stale: true });
-    await expect(button).toHaveAttribute('title', /Cannot check Skill/);
+    await expect(button).toHaveAttribute('title', /Skill check temporarily unavailable/);
     await page
       .locator(`[data-session-id="${scope.sessionId}"][data-testid="sidebar-session-row"]`)
       .click();
@@ -247,7 +247,7 @@ test('F156: checking a restored receipt while stale preserves one automatic read
     await expect.poll(reads).toEqual([id, id]);
     await expect(check).toBeEnabled();
     await pushConnection(space, { stale: true });
-    await expect(button).toHaveAttribute('title', /Cannot check Skill/);
+    await expect(button).toHaveAttribute('title', /Skill check temporarily unavailable/);
     await pushConnection(space, { stale: false });
     await expect(button).toHaveAttribute('title', /Verified Skill/);
     expect(await reads()).toEqual([id, id]);

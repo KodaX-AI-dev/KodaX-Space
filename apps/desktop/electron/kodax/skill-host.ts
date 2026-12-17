@@ -34,21 +34,19 @@ export interface SkillHost {
   ): Promise<unknown>;
 }
 
+export type SkillAccess = SkillHost | 'unavailable' | 'unsupported';
+
+export function isSkillHost(access: SkillAccess): access is SkillHost {
+  return typeof access !== 'string';
+}
+
 // Admission and receipt recovery depend on the current Host link in every build.
-function readySkillClient(purpose: 'admission' | 'receipt') {
+function readySkillClient(
+  purpose: 'admission' | 'receipt',
+): KodaXHostClient<'local'> | 'unavailable' | 'unsupported' {
   const client = runtimeHostAdapter.readyClient();
-  if (!client) return;
+  if (!client) return 'unavailable';
   const { handshake } = client;
-  const methods = new Set(handshake.methods);
-  if (
-    handshake.protocol !== 'kodax/2' ||
-    !Number.isInteger(handshake.revision) ||
-    handshake.revision < 9 ||
-    !methods.has('skill.resolve') ||
-    !methods.has('input.submit') ||
-    !methods.has('input.get')
-  )
-    return;
   let ready = false;
   const stop = client.onConnectionChange((next) => {
     ready =
@@ -57,23 +55,34 @@ function readySkillClient(purpose: 'admission' | 'receipt') {
       (purpose === 'receipt' || !next.draining);
   });
   stop();
-  return ready ? client : undefined;
+  if (!ready) return 'unavailable';
+  const methods = new Set(handshake.methods);
+  if (
+    handshake.protocol !== 'kodax/2' ||
+    !Number.isInteger(handshake.revision) ||
+    handshake.revision < 9 ||
+    !methods.has('input.get') ||
+    (purpose === 'admission' && (!methods.has('skill.resolve') || !methods.has('input.submit')))
+  )
+    return 'unsupported';
+  return client;
 }
 
 export function canReadSkillReceipt() {
-  return !!readySkillClient('receipt');
+  return typeof readySkillClient('receipt') !== 'string';
 }
 
-export function getSkillHost(): SkillHost | undefined {
-  const client = readySkillClient('admission');
-  if (!client) return;
+export function getSkillHost(): SkillAccess {
+  const access = readySkillClient('admission');
+  if (typeof access === 'string') return access;
+  const client = access;
   const { handshake } = client;
 
   // onConnectionChange reports synchronously, including the initial state.
   // Cancel before the SDK's automatic replay on the next link. Only input.get
   // may settle a submission whose reply was lost.
   async function onCurrentLink(call: (signal: AbortSignal) => Promise<unknown>) {
-    if (!client || runtimeHostAdapter.readyClient() !== client) throw new SkillRejected('stale');
+    if (runtimeHostAdapter.readyClient() !== client) throw new SkillRejected('stale');
     const attempt = new AbortController();
     const unsubscribe = client.onConnectionChange((state) => {
       if (state.state !== 'connected' || state.draining || state.handshake !== handshake)

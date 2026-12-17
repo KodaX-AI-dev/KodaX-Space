@@ -3,7 +3,7 @@ import test from 'node:test';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '../../../i18n/I18nProvider.js';
 import { AssistantBubble, LocalNoticeBubble, ToolCallCard, UserBubble } from './bubbles.js';
-import { loadCommandsOnce } from '../../../shell/SlashCommandPopover.js';
+import { loadSlashCommands } from '../../../shell/SlashCommandPopover.js';
 
 /** The provider follows the system languages; pin them so assertions never depend on the host OS. */
 function withSystemLanguages<T>(languages: readonly string[], render: () => T): T {
@@ -114,14 +114,19 @@ test('a tool that finished with an error result shows a failed badge, not done',
 test('history references read like composer tokens: no wire prefix, skills by catalog, file names', async () => {
   const invoke = async () => ({
     ok: true,
-    data: { commands: [{ name: 'compact', description: 'Compact' }] },
+    data: {
+      commands: [
+        { name: 'compact', description: 'Compact' },
+        { name: 'deploy.prod', description: 'Deploy' },
+      ],
+    },
   });
   Object.defineProperty(globalThis, 'window', {
-    value: { kodaxSpace: { invoke } },
+    value: { kodaxSpace: { invoke }, setTimeout, clearTimeout },
     configurable: true,
   });
   try {
-    await loadCommandsOnce();
+    await loadSlashCommands();
     const render = (content: string): string =>
       renderToStaticMarkup(
         <I18nProvider>
@@ -136,6 +141,12 @@ test('history references read like composer tokens: no wire prefix, skills by ca
     assert.match(shown(skillMarkup), /data-composer-token="skill"[^>]*>im-export</);
     assert.match(text(skillMarkup), /\/im-export now/);
     assert.match(shown(render('/compact')), /data-composer-token="command"[^>]*>compact</);
+    const prompt = '/deploy.prod now /skill:org:review, https://host/skill:other';
+    const marked = render(prompt);
+    assert.match(marked, /data-composer-token="command" title="\/deploy\.prod"/);
+    assert.match(marked, /data-composer-token="skill" title="\/skill:org:review"/);
+    assert.equal(marked.match(/data-composer-token=/g)?.length, 2);
+    assert.ok(text(marked).includes(prompt));
     const refsMarkup = render('see /skill:code-review and @src/README.md in @src/components/');
     assert.match(
       text(refsMarkup),

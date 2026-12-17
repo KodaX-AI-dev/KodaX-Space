@@ -47,8 +47,8 @@ import { parseFileReferences, type ParsedFileReference } from '../../../lib/file
 import { useI18n } from '../../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../../i18n/messages.js';
 import { dispatchOpenFileViewer } from '../../artifact/transientArtifact.js';
-import { commandReferenceLabel, hasSkillSlashConflict } from '../../../shell/skillSlash.js';
-import { loadCommandsOnce, peekSlashCommands } from '../../../shell/SlashCommandPopover.js';
+import { commandReferenceLabel, inlineSlashReferences } from '../../../shell/skillSlash.js';
+import { loadHistoryCommands, peekSlashCommands } from '../../../shell/SlashCommandPopover.js';
 // OC-21: side-effect import 让内置 tool renderers (write/edit/multi_edit) 注册到 registry
 import './toolRenderers.js';
 import { DisclosurePart, RowDisclosureOwner, useRowDisclosure } from './rowDisclosure.js';
@@ -308,31 +308,25 @@ function FileReferenceLink({ file }: { file: ParsedFileReference }): JSX.Element
 
 /** The command catalog tells a leading `/name` skill from a command; null until it has loaded. */
 function useSlashCommands(): readonly SlashCommandMeta[] | null {
-  const [commands, setCommands] = useState(peekSlashCommands);
+  const root = useAppStore((s) => s.currentProjectPath);
+  const [history, setHistory] = useState(() => ({ root, commands: peekSlashCommands(root) }));
+  const commands = history.root === root ? history.commands : peekSlashCommands(root);
   useEffect(() => {
     if (commands) return;
     let live = true;
-    loadCommandsOnce().then(
+    loadHistoryCommands(root).then(
       (loaded) => {
-        if (live && window.kodaxSpace) setCommands(loaded);
+        if (live && window.kodaxSpace) setHistory({ root, commands: loaded });
       },
       (error: unknown) => console.error('[slash.discover] history reference kind failed', error),
     );
     return () => {
       live = false;
     };
-  }, [commands]);
+  }, [commands, root]);
   return commands;
 }
 
-function referenceKind(
-  value: string,
-  commands: readonly SlashCommandMeta[] | null,
-): 'file' | 'folder' | 'skill' | 'command' {
-  if (value.startsWith('@')) return value.endsWith('/') ? 'folder' : 'file';
-  if (value.startsWith('/skill:')) return 'skill';
-  return commands && !hasSkillSlashConflict(value.slice(1), commands) ? 'skill' : 'command';
-}
 
 /** Shows only the label like a composer token, while the DOM keeps the sent text verbatim. */
 function WireReference({ value, label }: { value: string; label: string }): JSX.Element {
@@ -351,17 +345,22 @@ function WireReference({ value, label }: { value: string; label: string }): JSX.
 /** Read-only wire references shown like composer tokens; no editor or prompt expansion. */
 function InlineTextReferences({ text, leading }: { text: string; leading: boolean }): JSX.Element {
   const commands = useSlashCommands();
-  const pattern =
-    /(^|\s)(\/skill:[\w.-]+|@[^\s<>()[\]"'`,;!?，。；！？]+)|^\/[a-zA-Z][\w-]*(?=\s|$)/g;
+  const refs: { start: number; value: string; kind: 'skill' | 'command' | 'file' | 'folder' }[] =
+    inlineSlashReferences(text, commands).filter(
+      (ref) => leading || ref.value.toLowerCase().startsWith('/skill:'),
+    );
+  for (const match of text.matchAll(/(^|\s)(@[^\s<>()[\]"'\x60,;!?，。；！？]+)/g)) {
+    const value = match[2]!;
+    refs.push({
+      start: match.index + match[1]!.length,
+      value,
+      kind: value.endsWith('/') ? 'folder' : 'file',
+    });
+  }
   const nodes: React.ReactNode[] = [];
   let end = 0;
-  for (const match of text.matchAll(pattern)) {
-    const prefix = match[1] ?? '';
-    const value = match[2] ?? match[0];
-    const start = match.index + prefix.length;
-    if (!match[2] && !leading) continue;
+  for (const { start, value, kind } of refs.sort((a, b) => a.start - b.start)) {
     nodes.push(text.slice(end, start));
-    const kind = referenceKind(value, commands);
     nodes.push(
       <span
         key={start}
