@@ -158,6 +158,7 @@ test('the manual describes the Full access ask, the Auto reviewer model and Mini
   assert.match(own('permissions'), /Full access 下这两个目录直接写入/);
   assert.match(own('permissions'), /状态目录名只匹配 KodaX 数据目录顶层/);
   assert.match(own('permissions'), /mcp-tokens\/ 与 mcp-clients\//);
+  assert.match(own('permissions'), /notes\/、projects\/<key>\/notes\//);
   assert.match(own('permissions'), /autoMode\.classifierModel/);
   assert.match(own('providers'), /MiniMax-M4/);
   assert.match(
@@ -165,6 +166,7 @@ test('the manual describes the Full access ask, the Auto reviewer model and Mini
     /MiniMax-M3、MiniMax-M2\.7 和 MiniMax-M2\.7-highspeed 已不在目录中/,
   );
   assert.match(own('custom-providers'), /继承内置服务商（baseProvider/);
+  assert.match(own('custom-providers'), /模型能力预设（models\[\]\.capabilityPreset/);
   assert.match(own('troubleshooting'), /RUNAWAY_STREAM/);
   assert.match(own('troubleshooting'), /循环断路器在第 5 次相同调用.*没有单独的状态原因/);
   assert.match(own('troubleshooting'), /Space 额外提供的工具.*不会重置计数/);

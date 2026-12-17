@@ -11,6 +11,7 @@ export const terminalNoticeTitles: Partial<Record<Terminal['code'], MessageKey>>
   iteration_limit_wrapped_up: 'message.runtimeFailure.iterationWrapUp',
   time_limit: 'message.runtimeFailure.timeLimit',
   token_limit: 'message.runtimeFailure.tokenLimit',
+  output_limit: 'message.runtimeFailure.outputLimit',
 };
 
 export function terminalNoticeTitle(terminal: Terminal | undefined): MessageKey {
@@ -26,7 +27,9 @@ export function terminalNoticeTitle(terminal: Terminal | undefined): MessageKey 
 export function isCancelledNotice(
   message: Pick<SystemNoticeMessage, 'failureKind' | 'failureDetail' | 'terminal'>,
 ): boolean {
-  if (message.terminal?.code === 'time_limit') return false;
+  if (message.terminal?.code === 'time_limit' || message.terminal?.code === 'output_limit') {
+    return false;
+  }
   const failureKind =
     message.failureDetail?.failureKind ?? message.failureKind ?? message.terminal?.failureKind;
   return failureKind === 'cancelled' || message.terminal?.kind === 'cancelled';

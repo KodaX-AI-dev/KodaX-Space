@@ -227,6 +227,7 @@ test('Host wrap-ups, blocked runs and budget stops have distinct labels', () => 
     ['interrupted', 'time_limit', /Time limit reached/],
     ['cancelled', 'time_limit', /Time limit reached/],
     ['interrupted', 'token_limit', /Token limit reached/],
+    ['interrupted', 'output_limit', /Output limit reached/],
   ] as const) {
     const markup = renderNotice({
       id: code,
@@ -238,6 +239,26 @@ test('Host wrap-ups, blocked runs and budget stops have distinct labels', () => 
     assert.match(markup, label);
     assert.doesNotMatch(markup, /Run failed|You stopped this run|cancelled by the user/);
   }
+});
+
+test('output_limit notice replaces generic interruption text with partial-answer guidance and preserves noticeCode on info notices', () => {
+  const truncated = renderNotice({
+    id: 'output-limit-generic',
+    variant: 'error',
+    text: 'Runtime run interrupted',
+    terminal: { revision: 0, kind: 'interrupted', code: 'output_limit', effectOutcome: 'known' },
+  });
+  assert.match(truncated, /Output limit reached/);
+  assert.match(truncated, /partial answer above was preserved/i);
+  assert.doesNotMatch(truncated, /Runtime run interrupted/);
+
+  const continuing = renderNotice({
+    id: 'output-continuing',
+    variant: 'info',
+    noticeCode: 'output_limit_continuing',
+    text: 'Model output truncated; continuing automatically (1/3)',
+  });
+  assert.match(continuing, /data-notice-code="output_limit_continuing"/);
 });
 
 test('a newer Host can report completion while the effects are uncertain', () => {

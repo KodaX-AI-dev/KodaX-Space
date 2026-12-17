@@ -20,6 +20,7 @@ import {
   loadKodaxCustomProviders,
   loadKodaxRunConfig,
   loadKodaxUserDefaults,
+  normalizeSpaceCustomProviderForSdk,
   registerKodaxCustomProviders,
   removeKodaxConfigCustomProvider,
   setUserConfigImpl,
@@ -1118,4 +1119,90 @@ test('updateKodaxConfigCustomProvider sets and clears baseProvider cleanly', asy
     'baseProvider' in ((config.customProviders as Array<Record<string, unknown>>)[0] ?? {}),
     false,
   );
+});
+
+test('loadKodaxCustomProviders, registerKodaxCustomProviders, and updateKodaxConfigCustomProvider handle modelCapabilityPresets cleanly', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  const config: Record<string, unknown> = {
+    customProviders: [
+      {
+        name: 'glm-relay',
+        protocol: 'openai',
+        baseUrl: 'https://gateway.example.com/v1',
+        apiKeyEnv: 'GLM_RELAY_KEY',
+        model: 'relay-glm',
+        models: [
+          {
+            id: 'relay-glm',
+            wireModel: 'zai/glm-5.3',
+            capabilityPreset: { provider: 'zhipu', model: 'glm-5.3' },
+          },
+          'relay-plain',
+        ],
+      },
+    ],
+  };
+  mockUserConfig(config, { registerCalls: calls });
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.deepEqual(loaded[0]?.models, ['relay-glm', 'relay-plain']);
+  assert.deepEqual(loaded[0]?.modelCapabilityPresets, {
+    'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+  });
+
+  await registerKodaxCustomProviders([
+    {
+      id: 'custom_0123456789abcdef',
+      protocol: 'openai',
+      baseUrl: 'https://proxy.example.com/v1',
+      apiKeyEnv: 'PROXY_KEY',
+      defaultModel: 'relay-glm',
+      models: ['relay-glm', 'relay-plain'],
+      modelCapabilityPresets: {
+        'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+      },
+    },
+  ]);
+
+  const registeredSpace = calls[0]?.customProviders?.[1] as {
+    models?: unknown[];
+  };
+  assert.deepEqual(registeredSpace?.models, [
+    { id: 'relay-glm', capabilityPreset: { provider: 'zhipu', model: 'glm-5.3' } },
+    'relay-plain',
+  ]);
+
+  // Verify the real KodaX SDK accepts the serialized Space custom provider config and applies the preset.
+  const { createCustomProvider } = await import('@kodax-ai/kodax/llm');
+  const sdkProvider = createCustomProvider(
+    calls[0]?.customProviders?.[1] as Parameters<typeof createCustomProvider>[0],
+  );
+  assert.equal(sdkProvider.getEffectiveContextWindow('relay-glm'), 1_000_000);
+  assert.equal(sdkProvider.getEffectiveMaxOutputTokens('relay-glm'), 131_072);
+
+  // Clearing modelCapabilityPresets in Space strips capabilityPreset while preserving CLI-only wireModel.
+  await updateKodaxConfigCustomProvider('glm-relay', {
+    displayName: 'glm-relay',
+    protocol: 'openai',
+    baseUrl: 'https://gateway.example.com/v1',
+    apiKeyEnv: 'GLM_RELAY_KEY',
+    defaultModel: 'relay-glm',
+    models: ['relay-glm', 'relay-plain'],
+  });
+  const updatedModels = (config.customProviders as Array<{ models?: unknown[] }>)[0]?.models;
+  assert.deepEqual(updatedModels, [{ id: 'relay-glm', wireModel: 'zai/glm-5.3' }, 'relay-plain']);
+
+  // Responses API rejects modelCapabilityPresets during SDK normalization.
+  const rejected = normalizeSpaceCustomProviderForSdk({
+    id: 'custom_1111111111111111',
+    protocol: 'openai',
+    api: 'responses',
+    baseUrl: 'https://proxy.example.com/v1',
+    apiKeyEnv: 'PROXY_KEY',
+    defaultModel: 'relay-glm',
+    modelCapabilityPresets: {
+      'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+    },
+  });
+  assert.equal(rejected, null);
 });

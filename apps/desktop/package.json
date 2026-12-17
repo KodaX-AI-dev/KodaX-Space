@@ -13,7 +13,7 @@
   "dependencies": {
     "@fontsource-variable/geist": "^5.2.9",
     "@fontsource-variable/jetbrains-mono": "^5.2.8",
-    "@kodax-ai/kodax": "file:../../artifacts/kodax-sdk/aa29a231b0b1e8a4fd4e5de1d836fbb3e0bb540535309d69d44bbc4a4c0a9d79/kodax-ai-kodax-0.8.0-alpha.1.tgz",
+    "@kodax-ai/kodax": "file:../../artifacts/kodax-sdk/f7eb1c2e336547f50d3f24e78a4b4d5767b057342f6d45f9db6d64ed399e3f95/kodax-ai-kodax-0.8.0-alpha.1.tgz",
     "@kodax-space/space-ipc-schema": "*",
     "@kodax-space/space-ui-kit": "*",
     "@lexical/clipboard": "0.53.0",

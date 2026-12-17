@@ -198,6 +198,7 @@ export interface RunMaintenanceTaskResult {
   readonly sessionId: string;
   readonly runId: string;
   readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
+  readonly outcomeCode?: string;
   readonly finalText?: string;
   readonly error?: string;
   readonly usage?: WikiTokenUsage;
@@ -632,12 +633,26 @@ export function buildPostBatchOrganizePrompt(input: {
   ].join('\n');
 }
 
+const LIMIT_INTERRUPTION_CODES = new Set(['output_limit', 'time_limit', 'token_limit']);
+
+function isMaintenanceLimitInterruption(task: {
+  readonly status: RunMaintenanceTaskResult['status'];
+  readonly outcomeCode?: string;
+}): boolean {
+  return (
+    task.status === 'interrupted' &&
+    task.outcomeCode !== undefined &&
+    LIMIT_INTERRUPTION_CODES.has(task.outcomeCode)
+  );
+}
+
 async function waitForMaintenanceRun(
   client: WikiMaintenanceHostClient,
   runId: string,
   signal?: AbortSignal,
 ): Promise<{
   readonly status: RunMaintenanceTaskResult['status'];
+  readonly outcomeCode?: string;
   readonly finalText?: string;
   readonly error?: string;
   readonly usage?: WikiTokenUsage;
@@ -673,10 +688,17 @@ async function waitForMaintenanceRun(
               totalTokens: outcome.usage.totalTokens,
             }
           : undefined;
+        const fallbackError =
+          outcome?.message === undefined && outcome?.code === 'output_limit'
+            ? 'Model output limit reached before the response finished.'
+            : undefined;
         return {
           status: outcome?.status ?? 'unknown',
+          ...(outcome?.code !== undefined ? { outcomeCode: outcome.code } : {}),
           ...(outcome?.finalText !== undefined ? { finalText: outcome.finalText } : {}),
-          ...(outcome?.message !== undefined ? { error: outcome.message } : {}),
+          ...((outcome?.message ?? fallbackError) !== undefined
+            ? { error: outcome?.message ?? fallbackError }
+            : {}),
           ...(usage ? { usage } : {}),
         };
       } catch (error) {
@@ -818,6 +840,7 @@ export async function runMaintenanceTask(
       sessionId: session.id,
       runId,
       status: waited.status,
+      ...(waited.outcomeCode !== undefined ? { outcomeCode: waited.outcomeCode } : {}),
       ...(waited.finalText !== undefined ? { finalText: waited.finalText } : {}),
       ...(waited.error !== undefined ? { error: waited.error } : {}),
       ...(waited.usage ? { usage: waited.usage } : {}),
@@ -1021,7 +1044,11 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
       totalUsage = mergeUsage(totalUsage, task.usage);
       recordSnapshotMetrics(task.snapshot);
 
-      if (task.status === 'cancelled' || task.status === 'interrupted' || input.signal?.aborted) {
+      if (
+        task.status === 'cancelled' ||
+        (task.status === 'interrupted' && !isMaintenanceLimitInterruption(task)) ||
+        input.signal?.aborted
+      ) {
         cancelled = true;
         items.push({
           filePath,
@@ -1118,7 +1145,11 @@ export async function runWikiIngest(input: RunWikiIngestInput): Promise<RunWikiI
       totalUsage = mergeUsage(totalUsage, task.usage);
       recordSnapshotMetrics(task.snapshot);
 
-      if (task.status === 'cancelled' || task.status === 'interrupted' || input.signal?.aborted) {
+      if (
+        task.status === 'cancelled' ||
+        (task.status === 'interrupted' && !isMaintenanceLimitInterruption(task)) ||
+        input.signal?.aborted
+      ) {
         cancelled = true;
         organize = {
           status: 'cancelled',

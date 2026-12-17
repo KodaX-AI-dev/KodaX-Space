@@ -481,7 +481,7 @@ Coder 标题栏的“对话 / 成果”切换复用已有 Artifact 工作区；�
 
 ### Provider
 
-内置 Provider 和自定义 OpenAI-compatible/Anthropic-compatible Provider 都从“模型与服务商”管理。环境变量也可提供凭据；UI 会尽量说明凭据来源。自定义 Provider 的 Base URL、协议和模型名必须与服务端实际兼容；为官方端点配置第二个 API Key 时，可在表单中选择“继承内置服务商（`baseProvider`）”，协议和官方 Base URL 匹配时自动继承内置模型列表、上下限、推理设置、缓存能力和费率，显式填写的字段仍优先。如果端点模型确实支持视觉输入，可显式勾选“启用图片输入”；KodaX 会据此放行并转发图片 Artifact，但不会替你验证上游模型的真实视觉能力，纯文本模型不要启用。可选的“图片像素上限”决定图片发送前缩小到多少像素，对默认模型和模型列表都生效；留空使用 KodaX 默认（约 115 万像素），GLM 视觉模型可填 6100000。在 KodaX CLI 里为各模型分别设置的上限不会显示在这里，保存表单时也保持不变。
+内置 Provider 和自定义 OpenAI-compatible/Anthropic-compatible Provider 都从“模型与服务商”管理。环境变量也可提供凭据；UI 会尽量说明凭据来源。自定义 Provider 的 Base URL、协议和模型名必须与服务端实际兼容；为官方端点配置第二个 API Key 时，可在表单中选择“继承内置服务商（`baseProvider`）”，协议和官方 Base URL 匹配时自动继承内置模型列表、上下限、推理设置、缓存能力和费率，显式填写的字段仍优先。如果通过中转网关或自建代理访问兼容模型（非官方 Base URL），可在表单的“模型能力预设（`models[].capabilityPreset`）”里按模型选择协议匹配的内置 Provider 与模型预设，复用其上下文/输出上限、多模态支持和推理默认值，同时保持网关自己的地址、鉴权、费率与缓存设置独立（OpenAI Responses API 模式不支持该预设）。如果端点模型确实支持视觉输入，可显式勾选“启用图片输入”；KodaX 会据此放行并转发图片 Artifact，但不会替你验证上游模型的真实视觉能力，纯文本模型不要启用。可选的“图片像素上限”决定图片发送前缩小到多少像素，对默认模型和模型列表都生效；留空使用 KodaX 默认（约 115 万像素），GLM 视觉模型可填 6100000。在 KodaX CLI 里为各模型分别设置的上限不会显示在这里，保存表单时也保持不变。
 
 v0.1.46-alpha.10 起，KodaX 目录中的 DeepSeek 默认模型为 `deepseek-flash`（DeepSeek-V4.1-Flash，1M 上下文、384000 最大输出、原生图片输入，走官方 Anthropic 兼容端点），`deepseek-v4-pro` 保持纯文本可选；`zhipu`、`zhipu-coding`、`zai-coding` 三条路由上仍提供多模态 `glm-5.3-flash`。GLM Flash 的目录元数据为 1M 上下文、131072 最大输出且不能关闭思考。除 DeepSeek 的默认模型更名外，已有默认模型不因此改变。
 

@@ -97,6 +97,8 @@ export type ConversationMessage =
       transcriptGap?: TranscriptGap;
       /** SDK display-item glyph (✨ compaction, ⏳ wait, ⚠ warning…); picks the info presentation. */
       icon?: string;
+      /** Structured Host notice code (e.g. output_limit_continuing, output_limit_exhausted, rate_limit). */
+      noticeCode?: string;
       /** iteration: "iter 1/30 · 1280 tokens"; error: 错误文本；sidecar: verifier 可读消息；
        *  lineage: fork/rewind branch_summary 或 compaction 的历史提示条（v0.1.x）。
        *  v0.1.x: 'complete' variant 已废弃——assistant bubble footer 自带 "Xd ago"，

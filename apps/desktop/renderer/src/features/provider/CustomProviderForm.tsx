@@ -17,6 +17,7 @@ import {
   CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX,
   CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN,
   type CustomProviderApi,
+  type CustomProviderModelCapabilityPresets,
   type CustomProviderReasoning,
   type ProviderInfo,
 } from '@kodax-space/space-ipc-schema';
@@ -197,6 +198,8 @@ const FIELD_IDS = {
   imagePixelCapHint: 'custom-provider-image-pixel-cap-hint',
   models: 'custom-provider-models',
   modelsHint: 'custom-provider-models-hint',
+  capabilityPresetsLabel: 'custom-provider-capability-presets-label',
+  capabilityPresetsHint: 'custom-provider-capability-presets-hint',
   reasoningHint: 'custom-provider-reasoning-hint',
   reasoningEfforts: 'custom-provider-reasoning-efforts',
   reasoningDefault: 'custom-provider-reasoning-default',
@@ -249,6 +252,9 @@ export function CustomProviderForm({
     provider?.imagePixelCap !== undefined ? String(provider.imagePixelCap) : '',
   );
   const [modelsCsv, setModelsCsv] = useState(initialModelsCsv);
+  const [modelCapabilityPresets, setModelCapabilityPresets] = useState<
+    Record<string, { readonly provider: string; readonly model: string }>
+  >(() => ({ ...(provider?.modelCapabilityPresets ?? {}) }));
   const [reasoningNone, setReasoningNone] = useState(provider?.reasoning === 'none');
   const [reasoningEfforts, setReasoningEfforts] = useState(
     reasoningEffortsCsv(provider?.reasoning),
@@ -316,6 +322,12 @@ export function CustomProviderForm({
       const effectiveApi: CustomProviderApi | undefined =
         protocol === 'openai' && api === 'responses' ? 'responses' : undefined;
       const effectiveVideoInput = videoInput && !videoInputBlocked;
+      const effectiveModelCapabilityPresets = buildEffectiveModelCapabilityPresets(
+        declaredModels,
+        modelCapabilityPresets,
+        presetProviderChoices,
+        presetsBlockedByResponses,
+      );
       const config = {
         displayName: displayName.trim(),
         protocol,
@@ -326,6 +338,9 @@ export function CustomProviderForm({
         apiKeyEnv: effectiveApiKeyEnv,
         defaultModel: trimmedDefaultModel,
         models,
+        ...(effectiveModelCapabilityPresets !== undefined
+          ? { modelCapabilityPresets: effectiveModelCapabilityPresets }
+          : {}),
         promptCacheAffinity: promptCacheAffinity ? true : undefined,
         imageInput: imageInput ? true : undefined,
         videoInput: effectiveVideoInput ? true : undefined,
@@ -463,18 +478,36 @@ export function CustomProviderForm({
   const maxVideoBytesValid =
     maxVideoBytes.trim().length === 0 || parseMaxVideoBytes(maxVideoBytes) !== undefined;
   const videoBlockedByResponses = protocol === 'openai' && api === 'responses';
+  const presetsBlockedByResponses = protocol === 'openai' && api === 'responses';
   const videoBlockedByOfficialAnthropic =
     protocol === 'anthropic' &&
     (baseProvider.trim() === 'anthropic' || isOfficialAnthropicBaseUrl(baseUrl));
   const videoInputBlocked = videoBlockedByResponses || videoBlockedByOfficialAnthropic;
+  const presetProviderChoices = useMemo(
+    () => providers.filter((item) => !item.isCustom && item.protocol === protocol),
+    [providers, protocol],
+  );
+  const declaredModels = useMemo(() => {
+    const trimmedDefault = defaultModel.trim();
+    const list: string[] = [];
+    const seen = new Set<string>();
+    const add = (value: string): void => {
+      if (value.length === 0 || seen.has(value)) return;
+      seen.add(value);
+      list.push(value);
+    };
+    add(trimmedDefault);
+    for (const part of modelsCsv.split(',')) add(part.trim());
+    return list;
+  }, [defaultModel, modelsCsv]);
   const baseProviderChoices = useMemo(() => {
-    const builtins = providers.filter((item) => !item.isCustom && item.protocol === protocol);
+    const builtins = presetProviderChoices;
     const trimmed = baseProvider.trim();
     if (trimmed.length > 0 && !builtins.some((item) => item.id === trimmed)) {
       return [...builtins, { id: trimmed, displayName: trimmed }];
     }
     return builtins;
-  }, [providers, protocol, baseProvider]);
+  }, [presetProviderChoices, baseProvider]);
   const valid =
     displayName.trim().length > 0 &&
     baseUrl.trim().length > 0 &&
@@ -902,6 +935,127 @@ export function CustomProviderForm({
           />
         </Field>
 
+        {declaredModels.length > 0 && (
+          <Field
+            label={t('customProvider.capabilityPresets.label')}
+            hint={
+              presetsBlockedByResponses
+                ? t('customProvider.capabilityPresets.unavailableResponses')
+                : t('customProvider.capabilityPresets.hint')
+            }
+            labelId={FIELD_IDS.capabilityPresetsLabel}
+            hintId={FIELD_IDS.capabilityPresetsHint}
+            className="lg:col-span-2"
+          >
+            {!presetsBlockedByResponses && (
+              <div className="space-y-2">
+                {declaredModels.map((modelId) => {
+                  const rawPreset = modelCapabilityPresets[modelId];
+                  const matchedBuiltin = rawPreset
+                    ? presetProviderChoices.find((item) => item.id === rawPreset.provider)
+                    : undefined;
+                  const fallbackPresetProvider =
+                    rawPreset && !matchedBuiltin && presetProviderChoices.length === 0
+                      ? {
+                          id: rawPreset.provider,
+                          displayName: rawPreset.provider,
+                          defaultModel: rawPreset.model,
+                          models: [rawPreset.model],
+                        }
+                      : undefined;
+                  const effectiveProvider = matchedBuiltin ?? fallbackPresetProvider;
+                  const rowProviderChoices = fallbackPresetProvider
+                    ? [...presetProviderChoices, fallbackPresetProvider]
+                    : presetProviderChoices;
+                  const presetProviderId = effectiveProvider ? effectiveProvider.id : '';
+                  const presetModelOptions = effectiveProvider
+                    ? (effectiveProvider.models?.length
+                        ? effectiveProvider.models
+                        : [effectiveProvider.defaultModel])
+                    : [];
+                  const presetModelId =
+                    effectiveProvider && rawPreset
+                      ? presetModelOptions.includes(rawPreset.model)
+                        ? rawPreset.model
+                        : (presetModelOptions[0] ?? effectiveProvider.defaultModel)
+                      : '';
+                  return (
+                    <div
+                      key={modelId}
+                      className="grid gap-2 rounded-lg border border-border-default bg-surface/70 p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] sm:items-center"
+                    >
+                      <span
+                        className="truncate font-mono text-xs text-fg-primary"
+                        title={modelId}
+                      >
+                        {modelId}
+                      </span>
+                      <select
+                        value={presetProviderId}
+                        onChange={(e) => {
+                          const nextProviderId = e.target.value;
+                          setModelCapabilityPresets((prev) => {
+                            const next = { ...prev };
+                            if (!nextProviderId) {
+                              delete next[modelId];
+                              return next;
+                            }
+                            const target = rowProviderChoices.find(
+                              (item) => item.id === nextProviderId,
+                            );
+                            if (!target) return prev;
+                            const nextModel = target.models?.[0] ?? target.defaultModel;
+                            next[modelId] = { provider: target.id, model: nextModel };
+                            return next;
+                          });
+                        }}
+                        className={inputClass}
+                        disabled={formLocked}
+                        aria-label={t('customProvider.capabilityPresets.providerAria', {
+                          model: modelId,
+                        })}
+                      >
+                        <option value="">{t('customProvider.capabilityPresets.none')}</option>
+                        {rowProviderChoices.map((item) => (
+                          <option key={item.id} value={item.id}>
+                            {item.displayName} ({item.id})
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        value={presetModelId}
+                        onChange={(e) => {
+                          const nextModel = e.target.value;
+                          if (!presetProviderId || !nextModel) return;
+                          setModelCapabilityPresets((prev) => ({
+                            ...prev,
+                            [modelId]: { provider: presetProviderId, model: nextModel },
+                          }));
+                        }}
+                        className={`${inputClass} font-mono`}
+                        disabled={formLocked || !effectiveProvider}
+                        aria-label={t('customProvider.capabilityPresets.modelAria', {
+                          model: modelId,
+                        })}
+                      >
+                        {!effectiveProvider ? (
+                          <option value="">—</option>
+                        ) : (
+                          presetModelOptions.map((optionModel) => (
+                            <option key={optionModel} value={optionModel}>
+                              {optionModel}
+                            </option>
+                          ))
+                        )}
+                      </select>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </Field>
+        )}
+
         <Field
           label={t('customProvider.reasoning.label')}
           hint={t('customProvider.reasoning.hint')}
@@ -1071,6 +1225,27 @@ export function CustomProviderForm({
       </div>
     </form>
   );
+}
+
+function buildEffectiveModelCapabilityPresets(
+  declaredModels: readonly string[],
+  presets: Readonly<Record<string, { readonly provider: string; readonly model: string }>>,
+  eligibleProviders: readonly ProviderInfo[],
+  blocked: boolean,
+): CustomProviderModelCapabilityPresets | undefined {
+  if (blocked) return undefined;
+  const providerById = new Map(eligibleProviders.map((item) => [item.id, item]));
+  const out: Record<string, { provider: string; model: string }> = {};
+  for (const modelId of declaredModels) {
+    const preset = presets[modelId];
+    if (!preset) continue;
+    const provider = providerById.get(preset.provider);
+    if (!provider) continue;
+    const models = provider.models?.length ? provider.models : [provider.defaultModel];
+    if (!models.includes(preset.model)) continue;
+    out[modelId] = { provider: preset.provider, model: preset.model };
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
 }
 
 function progressLabel(

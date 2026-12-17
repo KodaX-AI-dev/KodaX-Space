@@ -25,6 +25,7 @@ import {
 import {
   BUILTIN_PROVIDERS,
   isBuiltinId,
+  isCliBridge,
   getBuiltin,
   type BuiltinProvider,
 } from '../providers/catalog.js';
@@ -47,7 +48,11 @@ import { testProvider } from '../providers/test-connection.js';
 import { validateBaseUrl } from '../providers/url-guard.js';
 import { validateApiKeyEnv } from '../providers/env-guard.js';
 import { computeModelContextWindow } from '../providers/context-window.js';
-import type { ProviderInfo } from '@kodax-space/space-ipc-schema';
+import type {
+  CustomProviderApi,
+  CustomProviderModelCapabilityPresets,
+  ProviderInfo,
+} from '@kodax-space/space-ipc-schema';
 import type { CustomProviderProbe } from '../providers/test-connection.js';
 import { refreshDiagnosticRedactionOptions } from '../diagnostics/runtime.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
@@ -172,6 +177,39 @@ async function resolveInheritedCustomModels(
   }
 }
 
+export function validateCustomModelCapabilityPresets(
+  protocol: 'anthropic' | 'openai',
+  api: CustomProviderApi | undefined,
+  defaultModel: string,
+  models: readonly string[] | undefined,
+  presets: CustomProviderModelCapabilityPresets | undefined,
+): CustomProviderModelCapabilityPresets | undefined {
+  if (!presets) return undefined;
+  const entries = Object.entries(presets);
+  if (entries.length === 0) return undefined;
+  if (protocol === 'openai' && api === 'responses') {
+    throw new Error('modelCapabilityPresets is not supported with api="responses"');
+  }
+  const knownModels = new Set([defaultModel, ...(models ?? [])]);
+  const normalized: Record<string, { provider: string; model: string }> = {};
+  for (const [modelId, preset] of entries) {
+    if (!knownModels.has(modelId)) continue;
+    const builtin = getBuiltin(preset.provider);
+    if (!builtin || isCliBridge(builtin) || builtin.protocol !== protocol) {
+      throw new Error(
+        `modelCapabilityPresets["${modelId}"] requires a built-in provider with matching protocol (${protocol})`,
+      );
+    }
+    if (!builtin.models?.includes(preset.model)) {
+      throw new Error(
+        `modelCapabilityPresets["${modelId}"] references unknown model "${preset.model}" for built-in provider "${preset.provider}"`,
+      );
+    }
+    normalized[modelId] = { provider: preset.provider, model: preset.model };
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
 export function registerProviderChannels(): void {
   // provider.list
   registerChannel('provider.list', async () => {
@@ -235,6 +273,9 @@ export function registerProviderChannels(): void {
         skipBaseUrlValidation: c.skipBaseUrlValidation,
         ...(c.api !== undefined ? { api: c.api } : {}),
         ...(c.baseProvider !== undefined ? { baseProvider: c.baseProvider } : {}),
+        ...(c.modelCapabilityPresets !== undefined
+          ? { modelCapabilityPresets: c.modelCapabilityPresets }
+          : {}),
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
         ...(c.videoInput === true ? { videoInput: true } : {}),
@@ -341,6 +382,13 @@ export function registerProviderChannels(): void {
       }
       const envErr = validateApiKeyEnv(input.apiKeyEnv);
       if (envErr) throw new Error(envErr);
+      const modelCapabilityPresets = validateCustomModelCapabilityPresets(
+        input.protocol,
+        input.api,
+        input.defaultModel,
+        input.models,
+        input.modelCapabilityPresets,
+      );
 
       const id = await addSpaceCustomProvider({
         displayName: input.displayName,
@@ -352,6 +400,7 @@ export function registerProviderChannels(): void {
         apiKeyEnv: input.apiKeyEnv,
         defaultModel: input.defaultModel,
         models: input.models,
+        ...(modelCapabilityPresets !== undefined ? { modelCapabilityPresets } : {}),
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
         ...(input.videoInput === true ? { videoInput: true } : {}),
@@ -384,6 +433,13 @@ export function registerProviderChannels(): void {
       }
       const envErr = validateApiKeyEnv(input.apiKeyEnv);
       if (envErr) throw new Error(envErr);
+      const modelCapabilityPresets = validateCustomModelCapabilityPresets(
+        input.protocol,
+        input.api,
+        input.defaultModel,
+        input.models,
+        input.modelCapabilityPresets,
+      );
 
       const update = {
         displayName: input.displayName,
@@ -395,6 +451,7 @@ export function registerProviderChannels(): void {
         apiKeyEnv: input.apiKeyEnv,
         defaultModel: input.defaultModel,
         models: input.models,
+        ...(modelCapabilityPresets !== undefined ? { modelCapabilityPresets } : {}),
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
         ...(input.videoInput === true ? { videoInput: true } : {}),

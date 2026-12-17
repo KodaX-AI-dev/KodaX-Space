@@ -23,6 +23,7 @@ import {
   isBuiltinId,
   loadCliBridgeModels,
 } from '../providers/catalog.js';
+import { validateCustomModelCapabilityPresets } from '../ipc/provider.js';
 
 test('catalog includes at least 13 built-in providers (SDK can add more)', () => {
   assert.ok(BUILTIN_PROVIDERS.length >= 13);
@@ -285,6 +286,39 @@ test('isBuiltinId true for known, false for unknown / custom_ prefix', () => {
   assert.equal(isBuiltinId('anthropic'), true);
   assert.equal(isBuiltinId('made-up'), false);
   assert.equal(isBuiltinId('custom_abc12345'), false);
+});
+
+test('validateCustomModelCapabilityPresets accepts matching built-in presets and rejects mismatches', () => {
+  assert.deepEqual(
+    validateCustomModelCapabilityPresets('openai', 'chat-completions', 'relay-glm', ['relay-glm'], {
+      'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+      'unlisted-model': { provider: 'zhipu', model: 'glm-5.3' },
+    }),
+    {
+      'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+    },
+  );
+  assert.throws(
+    () =>
+      validateCustomModelCapabilityPresets('openai', 'responses', 'relay-glm', undefined, {
+        'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+      }),
+    /responses/,
+  );
+  assert.throws(
+    () =>
+      validateCustomModelCapabilityPresets('anthropic', undefined, 'relay-glm', undefined, {
+        'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+      }),
+    /matching protocol/,
+  );
+  assert.throws(
+    () =>
+      validateCustomModelCapabilityPresets('openai', undefined, 'relay-glm', undefined, {
+        'relay-glm': { provider: 'zhipu', model: 'nonexistent-model' },
+      }),
+    /unknown model/,
+  );
 });
 
 // Last: these replace the CLI bridge entries for the rest of this file.

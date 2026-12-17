@@ -321,6 +321,7 @@ const runtimeTerminalFactSchema = z.object({
     'interrupted',
     'time_limit',
     'token_limit',
+    'output_limit',
     'iteration_limit_wrapped_up',
     'stall_circuit_breaker',
     'stall_wrapped_up',

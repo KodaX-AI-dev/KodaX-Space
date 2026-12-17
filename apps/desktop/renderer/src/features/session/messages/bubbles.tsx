@@ -1266,7 +1266,8 @@ function RuntimeFailureTable({
 function InformationNotice({
   text,
   sentAt,
-}: Pick<SystemNoticeMessage, 'text' | 'sentAt'>): JSX.Element {
+  noticeCode,
+}: Pick<SystemNoticeMessage, 'text' | 'sentAt' | 'noticeCode'>): JSX.Element {
   const { t } = useI18n();
   const collapsed = text.length > 1000 || text.split('\n').length > 8;
   const [detailsOpen, setDetailsOpen] = useRowDisclosure(DisclosurePart.noticeDetails, false);
@@ -1278,6 +1279,7 @@ function InformationNotice({
       }`}
       data-testid="system-notice"
       data-notice-variant="info"
+      {...(noticeCode !== undefined ? { 'data-notice-code': noticeCode } : {})}
     >
       <div className="min-w-0 flex-1">
         {collapsed ? (
@@ -1307,7 +1309,7 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
   if (variant === 'info') {
     const title = message.terminal && terminalNoticeTitles[message.terminal.code];
     const body = title ? [t(title), text].filter(Boolean).join(' · ') : text;
-    return <InformationNotice text={body} sentAt={sentAt} />;
+    return <InformationNotice text={body} sentAt={sentAt} noticeCode={message.noticeCode} />;
   }
   if (variant === 'lineage' && lineageKind !== undefined) {
     const label =
@@ -1342,6 +1344,7 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
       className="conversation-notice notice-in group/notice flex items-center gap-3 rounded-xl border border-border-default px-4 py-2.5 text-left text-fg-secondary"
       data-testid="system-notice"
       data-notice-variant={variant}
+      {...(message.noticeCode !== undefined ? { 'data-notice-code': message.noticeCode } : {})}
     >
       <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">{displayText}</div>
       {variant === 'workflow' && <MessageFooter text={displayText} sentAt={sentAt} inline />}
@@ -1361,6 +1364,7 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
   // A user Stop arrives through the error channel; it is an outcome, not a failure.
   const cancelled = !recovering && isCancelledNotice(message);
   const timeLimit = terminal?.code === 'time_limit';
+  const outputLimit = terminal?.code === 'output_limit';
   const neutral = recovering || cancelled || timeLimit || terminal?.kind === 'completed';
   const body = recovering
     ? t('message.sessionRecovering')
@@ -1368,7 +1372,9 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
       ? t('message.runCancelled')
       : timeLimit
         ? ''
-        : text;
+        : outputLimit && (!text || text === 'Runtime run interrupted')
+          ? t('message.runtimeFailure.outputLimitBody')
+          : text;
   const title = recovering
     ? 'message.sessionRecoveringTitle'
     : cancelled

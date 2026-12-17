@@ -2415,6 +2415,14 @@ export const messages = {
     'customProvider.baseProvider.hint':
       'Optional. Inherit model limits, reasoning profiles, and request settings from a built-in provider (for example, using a second API key on an official endpoint).',
     'customProvider.baseProvider.none': 'None (standalone)',
+    'customProvider.capabilityPresets.label': 'Model capability presets (optional)',
+    'customProvider.capabilityPresets.hint':
+      'For custom relays/gateways, borrow a built-in model’s token limits, multimodal support, and reasoning defaults without inheriting official endpoint identity, credentials, pricing, or cache settings.',
+    'customProvider.capabilityPresets.unavailableResponses':
+      'Model capability presets require Chat Completions API and are unavailable with OpenAI Responses API.',
+    'customProvider.capabilityPresets.none': 'No preset',
+    'customProvider.capabilityPresets.providerAria': 'Capability preset built-in provider for {model}',
+    'customProvider.capabilityPresets.modelAria': 'Capability preset built-in model for {model}',
     'customProvider.videoInput.title': 'Enable native video input',
     'customProvider.videoInput.description':
       'Enable only when this endpoint accepts inline video payloads (OpenAI Chat Completions or Anthropic-compatible proxies). Not supported with OpenAI Responses API or official Anthropic endpoints.',
@@ -3043,6 +3051,9 @@ export const messages = {
     'message.runtimeFailure.iterationWrapUp': 'Wrapped up at the turn limit',
     'message.runtimeFailure.timeLimit': 'Time limit reached',
     'message.runtimeFailure.tokenLimit': 'Token limit reached',
+    'message.runtimeFailure.outputLimit': 'Output limit reached',
+    'message.runtimeFailure.outputLimitBody':
+      'Automatic continuation did not finish the response. Any partial answer above was preserved.',
     'message.runtimeFailure.terminalRevision': 'Fact revision',
     'message.runtimeFailure.effects.none': 'No effects were recorded.',
     'message.runtimeFailure.effects.known': 'Execution effects are known.',
@@ -5699,6 +5710,14 @@ export const messages = {
     'customProvider.baseProvider.hint':
       '可选。继承某个内置 Provider 的模型上限、推理档位与请求细节（例如给官方端点配置第二个 API Key 时）。',
     'customProvider.baseProvider.none': '不继承（独立配置）',
+    'customProvider.capabilityPresets.label': '模型能力预设（可选）',
+    'customProvider.capabilityPresets.hint':
+      '用于中转网关：为各模型复用某个内置模型的上下文/输出上限、多模态与推理默认值，不继承官方地址、凭据、费率或缓存设置。',
+    'customProvider.capabilityPresets.unavailableResponses':
+      '模型能力预设仅支持 Chat Completions API，OpenAI Responses API 模式不可用。',
+    'customProvider.capabilityPresets.none': '不使用预设',
+    'customProvider.capabilityPresets.providerAria': '模型 {model} 的能力预设内置 Provider',
+    'customProvider.capabilityPresets.modelAria': '模型 {model} 的能力预设内置模型',
     'customProvider.videoInput.title': '启用原生视频输入',
     'customProvider.videoInput.description':
       '仅在端点模型支持内联视频输入时启用（OpenAI Chat Completions 或兼容代理）。OpenAI Responses API 与 Anthropic 官方端点不支持原生视频。',
@@ -6300,6 +6319,8 @@ export const messages = {
     'message.runtimeFailure.iterationWrapUp': '达到轮次上限，已自动收尾',
     'message.runtimeFailure.timeLimit': '已达到运行时间上限',
     'message.runtimeFailure.tokenLimit': '已达到 Token 上限',
+    'message.runtimeFailure.outputLimit': '已达到输出长度上限',
+    'message.runtimeFailure.outputLimitBody': '自动续写未能完成完整答复，上方已保留部分内容。',
     'message.runtimeFailure.terminalRevision': '事实版本',
     'message.runtimeFailure.effects.none': '未记录执行副作用。',
     'message.runtimeFailure.effects.known': '执行副作用已知。',

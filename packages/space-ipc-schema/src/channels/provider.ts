@@ -57,6 +57,23 @@ export const customProviderBaseProviderSchema = z
   .max(64)
   .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, { message: 'baseProvider must be a built-in provider id' });
 
+export const customProviderModelCapabilityPresetSchema = z.object({
+  provider: customProviderBaseProviderSchema,
+  model: z.string().min(1).max(128),
+});
+export type CustomProviderModelCapabilityPreset = z.infer<
+  typeof customProviderModelCapabilityPresetSchema
+>;
+
+export const customProviderModelCapabilityPresetsSchema = z
+  .record(z.string().min(1).max(128), customProviderModelCapabilityPresetSchema)
+  .refine((value) => Object.keys(value).length <= 64, {
+    message: 'modelCapabilityPresets supports at most 64 models',
+  });
+export type CustomProviderModelCapabilityPresets = z.infer<
+  typeof customProviderModelCapabilityPresetsSchema
+>;
+
 export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN = 1;
 export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT = 20 * 1024 * 1024;
 export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX = 2_147_483_647;
@@ -142,6 +159,8 @@ const providerInfoSchema = z.object({
   api: customProviderApiSchema.optional(),
   /** Optional official built-in provider id to inherit models, limits, reasoning, cache, and cost rates from. */
   baseProvider: customProviderBaseProviderSchema.optional(),
+  /** Optional per-model built-in capability presets (custom relays/gateways; Chat Completions or Anthropic only). */
+  modelCapabilityPresets: customProviderModelCapabilityPresetsSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
   videoInput: z.boolean().optional(),
@@ -278,6 +297,7 @@ const customProviderConfigInputSchema = z.object({
     .regex(/^[A-Z_][A-Z0-9_]{0,127}$/, { message: 'apiKeyEnv must be uppercase snake_case' }),
   defaultModel: z.string().min(1).max(128),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
+  modelCapabilityPresets: customProviderModelCapabilityPresetsSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
   videoInput: z.boolean().optional(),
@@ -303,6 +323,7 @@ function validateCustomProviderInput(
     readonly baseUrl: string;
     readonly skipBaseUrlValidation?: boolean;
     readonly videoInput?: boolean;
+    readonly modelCapabilityPresets?: CustomProviderModelCapabilityPresets;
   },
   ctx: z.RefinementCtx,
 ): void {
@@ -318,6 +339,18 @@ function validateCustomProviderInput(
       code: z.ZodIssueCode.custom,
       path: ['api'],
       message: 'api is only valid for protocol="openai"',
+    });
+  }
+  if (
+    value.protocol === 'openai' &&
+    value.api === 'responses' &&
+    value.modelCapabilityPresets !== undefined &&
+    Object.keys(value.modelCapabilityPresets).length > 0
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['modelCapabilityPresets'],
+      message: 'modelCapabilityPresets is not supported with api="responses"',
     });
   }
   if (value.videoInput === true) {

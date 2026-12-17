@@ -557,6 +557,7 @@ test('Host limits, stalls and wrap-ups retain their distinct codes and phases', 
   for (const [status, code] of [
     ['interrupted', 'token_limit'],
     ['interrupted', 'time_limit'],
+    ['interrupted', 'output_limit'],
     ['failed', 'stall_circuit_breaker'],
     ['completed', 'stall_wrapped_up'],
     ['completed', 'iteration_limit_wrapped_up'],

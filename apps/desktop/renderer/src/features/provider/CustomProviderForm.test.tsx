@@ -53,3 +53,33 @@ test('editing a custom provider with baseProvider pre-fills baseProvider and kee
   assert.match(html, /<option value="anthropic" selected=""/);
   assert.match(html, /id="custom-provider-models"[^>]*value=""/);
 });
+
+test('editing a custom relay pre-fills modelCapabilityPresets and disables presets on Responses API', () => {
+  const relay: ProviderInfo = {
+    ...glm,
+    id: 'glm-relay',
+    displayName: 'glm-relay',
+    defaultModel: 'relay-glm',
+    models: ['relay-glm', 'relay-plain'],
+    modelCapabilityPresets: {
+      'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+    },
+  };
+  const html = renderToStaticMarkup(
+    <I18nProvider>
+      <CustomProviderForm provider={relay} onCancel={() => {}} />
+    </I18nProvider>,
+  );
+  assert.match(html, /id="custom-provider-capability-presets-label"/);
+  assert.match(html, /relay-glm/);
+  assert.match(html, /<option value="zhipu" selected=""/);
+  assert.match(html, /<option value="glm-5\.3" selected=""/);
+
+  const responsesHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <CustomProviderForm provider={{ ...relay, api: 'responses' }} onCancel={() => {}} />
+    </I18nProvider>,
+  );
+  assert.match(responsesHtml, /id="custom-provider-capability-presets-hint"/);
+  assert.doesNotMatch(responsesHtml, /<option value="zhipu" selected=""/);
+});

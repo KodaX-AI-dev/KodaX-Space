@@ -47,7 +47,8 @@ class FakeMaintenanceHostClient implements WikiMaintenanceHostClient {
       readonly text: string;
       readonly signal?: AbortSignal;
     }) => Promise<{
-      readonly status?: 'completed' | 'failed' | 'cancelled';
+      readonly status?: 'completed' | 'failed' | 'cancelled' | 'interrupted';
+      readonly code?: string;
       readonly message?: string;
       readonly finalText?: string;
       readonly usage?: { inputTokens: number; outputTokens: number; totalTokens: number };
@@ -171,7 +172,7 @@ class FakeMaintenanceHostClient implements WikiMaintenanceHostClient {
           outcome: {
             status,
             effects: 'known',
-            code: status === 'completed' ? 'ok' : status,
+            code: outcome.code ?? (status === 'completed' ? 'ok' : status),
             ...(outcome.message ? { message: outcome.message } : {}),
             ...(outcome.finalText ? { finalText: outcome.finalText } : {}),
             ...(outcome.usage ? { usage: outcome.usage } : {}),
@@ -567,6 +568,56 @@ test('runMaintenanceTask is directly reusable for non-ingest maintenance tasks (
     assert.equal(taskResult.finalText, '{"issues":[]}');
     assert.equal(taskResult.snapshot, undefined);
     assert.deepEqual(taskResult.usage, { inputTokens: 120, outputTokens: 30, totalTokens: 150 });
+  });
+});
+
+test('runMaintenanceTask and runWikiIngest treat output_limit interruption as a failure with preserved partial finalText, not user cancellation', async () => {
+  await withHarness(async ({ kodaxHome, wikiRoot, docsDir }) => {
+    const firstDoc = path.join(docsDir, 'first.md');
+    const secondDoc = path.join(docsDir, 'second.md');
+    await fs.writeFile(firstDoc, '# First\n\nContent A.\n', 'utf8');
+    await fs.writeFile(secondDoc, '# Second\n\nContent B.\n', 'utf8');
+
+    let calls = 0;
+    const client = new FakeMaintenanceHostClient(async () => {
+      calls += 1;
+      if (calls === 1) {
+        return {
+          status: 'interrupted',
+          code: 'output_limit',
+          finalText: 'Partial answer before truncation',
+        };
+      }
+      return { status: 'completed', finalText: 'Second succeeded' };
+    });
+
+    const single = await runMaintenanceTask({
+      wiki: { id: 'research', name: 'Research Wiki', rootDir: wikiRoot },
+      kind: 'lint',
+      summary: 'Lint',
+      prompt: 'Inspect.',
+      provider: 'anthropic',
+      captureSnapshot: false,
+      client,
+      issueLeases: async () => ({ credential: 'c', hostTools: 't' }),
+    });
+    assert.equal(single.status, 'interrupted');
+    assert.equal(single.outcomeCode, 'output_limit');
+    assert.equal(single.finalText, 'Partial answer before truncation');
+    assert.match(single.error ?? '', /output limit/i);
+
+    calls = 0;
+    const ingest = await runWikiIngest({
+      wiki: { id: 'research', name: 'Research Wiki', rootDir: wikiRoot },
+      filePaths: [firstDoc, secondDoc],
+      provider: 'anthropic',
+      kodaxHome,
+      client,
+      issueLeases: async () => ({ credential: 'c', hostTools: 't' }),
+    });
+    assert.equal(ingest.items[0]?.status, 'failed');
+    assert.match(ingest.items[0]?.error ?? '', /output limit/i);
+    assert.equal(ingest.items[1]?.status, 'completed');
   });
 });
 

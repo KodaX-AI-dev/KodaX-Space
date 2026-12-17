@@ -16,7 +16,17 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
-## 2026-12-16 · KodaX main 开发包（未发布）
+## 2026-12-17 · KodaX main 开发包（未发布）
+
+当前工作树锁定 KodaX main 干净提交 `da5cc4ee9fb28` 的本地开发包 `f7eb1c2e`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9，仅含 Windows x64 原生组件，正式发布仍要求 Registry 包）。相对上一快照 `aa29a231`（`d9deef7fea3f`），本次合入并完成 Space 侧全链路适配：
+
+- **中转网关模型能力预设（`models[].capabilityPreset`）** KodaX `fede9ba78` 支持在自定义中转网关的每个模型上引用协议和 API 匹配的内置模型预设（复用上下文与输出上限、`max_tokens` 字段、图片像素上限、多模态支持和推理默认值，不继承官方端点身份、凭据、费率、缓存与推理回放）。Space 在 IPC schema（`modelCapabilityPresets`，拒绝 `api: 'responses'`）、`ProviderConfigStore`、`user-config`（读写序列化与编辑合并清除，保留 CLI 专有字段如 `wireModel`）、`ipc/provider`（按内置目录校验协议与模型存在）、`test-connection` 兜底与 `CustomProviderForm`（逐模型选择器及 Responses API 禁用提示）全链路接入，同步更新 `space_manual` 与中文用户手册。
+- **输出上限自动续写与截断终态（`output_limit` / `output_limit_continuing` / `output_limit_exhausted`）** KodaX `d3c930a7d` 对被 `max_tokens`/`length` 截断的回复（含纯思考截断）最多自动续写三次，共用同一条 assistant 项；通知码拆分为 `output_limit_continuing` 与 `output_limit_exhausted`；三次续写耗尽后以 `status: 'interrupted'`、`code: 'output_limit'` 结束并在 `finalText` 中保留已拼接的部分正文。Space 在 `space-ipc-schema`（`runtimeTerminalFactSchema` 新增 `'output_limit'`）、`host-live`、`host-transcript`、`productConversation`（透传 `noticeCode` 至 `data-notice-code`）、`sessionError` / `bubbles.tsx` / 中英文文案（展示明确的输出上限标题与已保留部分内容说明，不再误显示通用中断或用户取消）以及 Wiki 维护执行器（`maintenance-runner.ts` 保留 `outcomeCode`、`finalText` 与明确错误，不把 `output_limit` / `time_limit` / `token_limit` 误判为用户取消整批任务）全链路适配。
+- **沙箱笔记目录写保护与提问选项归一化** KodaX `d639be3d7` 在工作区命令沙箱中增加 `notes/` 与 `projects/<key>/notes/` 写屏蔽，Space 的 `space_manual` 权限说明随之对齐（同时继续自动继承 SDK `manual-topics.json`）；KodaX `da5cc4ee9` 修复 `ask_user_question` 选项标签归一化（避免 `[object Object]`），Space 端交互投影保持兼容。
+
+## 历史开发与发布记录
+
+### 2026-12-16 · KodaX main 开发包 `aa29a231`（未发布）
 
 Space `47d231a0` 锁定 KodaX main 干净提交 `d9deef7fea3f` 的本地开发包 `aa29a231`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9）。[完整摘要、安装与分批验证](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#main-sdk)。F156 T8 已接通打包版，[Windows x64 真实 Host 11/11](test-guides/FEATURE_156_v0.2.12_TEST_GUIDE.md#packaged-host)。按当前连接的协议、方法和准入判断可用性。旧 Host 继续降级，正式发布验收待配套 SDK 复核。
 
@@ -24,8 +34,6 @@ Space `47d231a0` 锁定 KodaX main 干净提交 `d9deef7fea3f` 的本地开发�
 - **历史对照，接通前** `52c3d0e8` 的 rev 8 旧 Host 与 Windows x64 打包版均保留模板，拒绝绑定，零执行。`47d231a0` 的 #265 普通队列 4/4、替换租约后合批 2/2。当时精确 Skill 仅在未打包客户端可用。接通后仍要求空闲会话即时执行。
 - **状态刷新** `51310e35` 在同一连接健康刷新时保留仍有效的入口，准备时重新核对目标。断线重连仍须重新确认。
 - **[保留与更换](features/v0.2.0.md#收据保留与存储更换)** Host 收据依赖 Run，无固定期限。Space 不自动清理本地防重记录。新存储使用独立 `KODAX_HOME`，保留原目录。缺少公开稳定的存储标识，无法识别同路径替换或回滚。Run 记录丢失后重投可能重复执行且 `runId` 仍相同。
-
-## 历史开发与发布记录
 
 ### 2026-12-16 · 历史快照 `cdb615f9`
 

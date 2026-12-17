@@ -231,7 +231,14 @@ test('run projections accept Host limit and stall outcomes with a bounded task s
         signalReason: 'No progress',
       },
     });
-  for (const code of ['time_limit', 'stall_circuit_breaker', 'stall_wrapped_up', 'unknown']) {
+  for (const code of [
+    'time_limit',
+    'token_limit',
+    'output_limit',
+    'stall_circuit_breaker',
+    'stall_wrapped_up',
+    'unknown',
+  ]) {
     const result = run(code);
     assert.ok(result.success);
     assert.equal(result.data.terminal?.signal, 'blocked');

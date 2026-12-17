@@ -74,6 +74,16 @@ test('notices draw the v1 glyph by kind, including compaction', () => {
     toProductItem(settled({ id: 'r', type: 'info', notice: { kind: 'retry' } })).icon,
     '⏳',
   );
+  const continuingNotice = toProductItem(
+    settled({ id: 'o1', type: 'info', notice: { kind: 'retry', code: 'output_limit_continuing' } }),
+  );
+  assert.equal(continuingNotice.icon, '⏳');
+  assert.equal(continuingNotice.noticeCode, 'output_limit_continuing');
+  const exhaustedNotice = toProductItem(
+    settled({ id: 'o2', type: 'info', notice: { kind: 'retry', code: 'output_limit_exhausted' } }),
+  );
+  assert.equal(exhaustedNotice.icon, '⏳');
+  assert.equal(exhaustedNotice.noticeCode, 'output_limit_exhausted');
   const outputNotice = toProductItem(
     settled({ id: 'o', type: 'info', notice: { kind: 'output', code: 'output_limit' } }),
   );

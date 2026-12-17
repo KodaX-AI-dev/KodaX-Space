@@ -104,6 +104,7 @@ test('live and restored Host limits and stalls produce one notice without a prov
     ['completed', 'iteration_limit_wrapped_up', 'info'],
     ['interrupted', 'time_limit', 'error'],
     ['interrupted', 'token_limit', 'error'],
+    ['interrupted', 'output_limit', 'error'],
   ] as const) {
     const { sessionId } = activeUnknownLive();
     const lastTerminalRun = {

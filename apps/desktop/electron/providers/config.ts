@@ -25,6 +25,7 @@ import {
   customProviderBaseProviderSchema,
   customProviderImagePixelCapSchema,
   customProviderMaxVideoBytesSchema,
+  customProviderModelCapabilityPresetsSchema,
   customProviderReasoningSchema,
 } from '@kodax-space/space-ipc-schema';
 import { isBuiltinId } from './catalog.js';
@@ -71,6 +72,7 @@ const customProviderSchema = z.object({
   apiKeyEnv: z.string().min(1).max(128),
   defaultModel: z.string().min(1).max(128),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
+  modelCapabilityPresets: customProviderModelCapabilityPresetsSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
   videoInput: z.boolean().optional(),

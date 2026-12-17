@@ -70,6 +70,29 @@ test('provider.addCustom rejects videoInput with api=responses or official Anthr
   assert.equal(anthropicBaseResult.success, false);
 });
 
+test('provider.addCustom accepts modelCapabilityPresets on Chat Completions and Anthropic', () => {
+  const parsed = providerAddCustomChannel.input.parse({
+    ...baseCustomInput,
+    defaultModel: 'relay-glm',
+    models: ['relay-glm', 'relay-plain'],
+    modelCapabilityPresets: {
+      'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+    },
+  });
+  assert.deepEqual(parsed.modelCapabilityPresets, {
+    'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+  });
+
+  const rejected = providerAddCustomChannel.input.safeParse({
+    ...baseCustomInput,
+    api: 'responses',
+    modelCapabilityPresets: {
+      'gpt-6.2-sol': { provider: 'openai', model: 'gpt-6.2-sol' },
+    },
+  });
+  assert.equal(rejected.success, false);
+});
+
 test('provider.modelContextWindow carries videoInput and maxVideoBytes', () => {
   const parsed = providerModelContextWindowChannel.output.parse({
     contextWindow: 256_000,

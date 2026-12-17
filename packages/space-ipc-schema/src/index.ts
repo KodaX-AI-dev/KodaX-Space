@@ -424,6 +424,8 @@ export {
   customProviderImagePixelCapSchema,
   customProviderApiSchema,
   customProviderBaseProviderSchema,
+  customProviderModelCapabilityPresetSchema,
+  customProviderModelCapabilityPresetsSchema,
   CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN,
   CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT,
   CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX,
@@ -431,6 +433,8 @@ export {
   type ProviderInfo,
   type ProviderProtocol,
   type CustomProviderApi,
+  type CustomProviderModelCapabilityPreset,
+  type CustomProviderModelCapabilityPresets,
   type CustomProviderReasoning,
 } from './channels/provider.js';
 

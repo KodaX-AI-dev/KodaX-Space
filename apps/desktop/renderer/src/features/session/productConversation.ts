@@ -180,6 +180,7 @@ function displayItem(
     ...body,
     variant: item.type === 'error' ? 'error' : item.type === 'sidecar' ? 'sidecar' : 'info',
     ...(item.icon !== undefined ? { icon: item.icon } : {}),
+    ...(item.noticeCode !== undefined ? { noticeCode: item.noticeCode } : {}),
     text: item.text,
     sentAt: item.timestamp,
     ...(item.type === 'error' ? { runtimeRunId: item.sourceRunId } : {}),
