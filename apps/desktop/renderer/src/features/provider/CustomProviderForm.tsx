@@ -524,7 +524,10 @@ export function CustomProviderForm({
     <form
       onSubmit={(e) => void handleSubmit(e)}
       onKeyDown={handleKeyDown}
-      className="rounded-lg border border-border-default bg-surface-2 p-4 shadow-sm"
+      className={[
+        'rounded-lg border bg-surface-2 p-4 shadow-sm',
+        isEditing ? 'border-info/45' : 'border-border-default',
+      ].join(' ')}
     >
       <div className="mb-4 flex items-start gap-3">
         <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent/35 bg-accent/15 text-accent-ink">
@@ -969,9 +972,9 @@ export function CustomProviderForm({
                     : presetProviderChoices;
                   const presetProviderId = effectiveProvider ? effectiveProvider.id : '';
                   const presetModelOptions = effectiveProvider
-                    ? (effectiveProvider.models?.length
-                        ? effectiveProvider.models
-                        : [effectiveProvider.defaultModel])
+                    ? effectiveProvider.models?.length
+                      ? effectiveProvider.models
+                      : [effectiveProvider.defaultModel]
                     : [];
                   const presetModelId =
                     effectiveProvider && rawPreset
@@ -984,10 +987,7 @@ export function CustomProviderForm({
                       key={modelId}
                       className="grid gap-2 rounded-lg border border-border-default bg-surface/70 p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] sm:items-center"
                     >
-                      <span
-                        className="truncate font-mono text-xs text-fg-primary"
-                        title={modelId}
-                      >
+                      <span className="truncate font-mono text-xs text-fg-primary" title={modelId}>
                         {modelId}
                       </span>
                       <select

@@ -247,13 +247,16 @@ export function ProviderCard({
 
   return (
     <article
+      data-provider-editing={externallyEditing ? 'true' : undefined}
       className={[
         'flex min-h-[220px] flex-col rounded-lg border bg-surface-2 p-4',
-        provider.isDefault
-          ? 'border-ok/55 shadow-[0_0_0_1px_rgb(var(--ok)/0.12)]'
-          : provider.configured
-            ? 'border-border-strong'
-            : 'border-border-default',
+        externallyEditing
+          ? 'border-info/60 shadow-[0_0_0_1px_rgb(var(--info)/0.2)]'
+          : provider.isDefault
+            ? 'border-ok/55 shadow-[0_0_0_1px_rgb(var(--ok)/0.12)]'
+            : provider.configured
+              ? 'border-border-strong'
+              : 'border-border-default',
       ].join(' ')}
     >
       <div className="flex items-start gap-3">
@@ -299,7 +302,9 @@ export function ProviderCard({
         </p>
       )}
       <dl className="mt-4 grid gap-2 rounded-lg border border-border-default bg-surface px-3 py-3 text-xs">
-        {provider.apiKeyEnv && <MetaRow label={t('provider.meta.env')} value={provider.apiKeyEnv} />}
+        {provider.apiKeyEnv && (
+          <MetaRow label={t('provider.meta.env')} value={provider.apiKeyEnv} />
+        )}
         <MetaRow
           label={t('provider.meta.key')}
           value={
