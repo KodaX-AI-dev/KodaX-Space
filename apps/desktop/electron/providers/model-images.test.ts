@@ -70,3 +70,44 @@ test('video capability lookup and pre-admission guard match built-in and custom 
   assert.equal(customSupport.maxVideoBytes, 12 * 1024 * 1024);
   assert.equal(await modelRejectsVideoInput(video, 'custom-video-fixture', 'video-v1'), false);
 });
+
+test('custom relay capabilityPreset resolves per-model image support against KodaX 0.8.0-alpha.2', async (t) => {
+  const image = [{ kind: 'image' as const, path: '/tmp/a.png', mediaType: 'image/png' }];
+  const sdk = await import('@kodax-ai/kodax/llm');
+  sdk.registerCustomProviders([
+    {
+      name: 'custom-relay-openai-preset-fixture',
+      protocol: 'openai',
+      baseUrl: 'https://relay-openai-fixture.invalid/v1',
+      model: 'relay-vision',
+      apiKeyEnv: 'SPACE_RELAY_OPENAI_PRESET_KEY',
+      reasoning: 'none',
+      models: [
+        { id: 'relay-vision', capabilityPreset: { provider: 'openai', model: 'gpt-6.2-sol' } },
+        'relay-plain',
+      ],
+    },
+    {
+      name: 'custom-relay-anthropic-preset-fixture',
+      protocol: 'anthropic',
+      baseUrl: 'https://relay-anthropic-fixture.invalid/anthropic',
+      model: 'relay-claude',
+      apiKeyEnv: 'SPACE_RELAY_ANTHROPIC_PRESET_KEY',
+      models: [
+        { id: 'relay-claude', capabilityPreset: { provider: 'anthropic', model: 'claude-sonnet-5-5' } },
+        { id: 'relay-deepseek', capabilityPreset: { provider: 'deepseek', model: 'deepseek-v4-pro' } },
+      ],
+    },
+  ]);
+  t.after(() => sdk.registerCustomProviders([]));
+
+  assert.equal(await readModelImageSupport('custom-relay-openai-preset-fixture', 'relay-vision'), 'image-input');
+  assert.equal(await modelRejectsImageInput(image, 'custom-relay-openai-preset-fixture', 'relay-vision'), false);
+  assert.equal(await readModelImageSupport('custom-relay-openai-preset-fixture', 'relay-plain'), 'none');
+  assert.equal(await modelRejectsImageInput(image, 'custom-relay-openai-preset-fixture', 'relay-plain'), true);
+
+  assert.equal(await readModelImageSupport('custom-relay-anthropic-preset-fixture', 'relay-claude'), 'image-input');
+  assert.equal(await modelRejectsImageInput(image, 'custom-relay-anthropic-preset-fixture', 'relay-claude'), false);
+  assert.equal(await readModelImageSupport('custom-relay-anthropic-preset-fixture', 'relay-deepseek'), 'none');
+  assert.equal(await modelRejectsImageInput(image, 'custom-relay-anthropic-preset-fixture', 'relay-deepseek'), true);
+});

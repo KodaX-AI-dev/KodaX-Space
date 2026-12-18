@@ -85,15 +85,24 @@ export function toProductItem(item: HostViewItem): ProductItemFields {
   });
 }
 
-function formatToolProgress(tool: NonNullable<HostViewItem['tool']>): string | undefined {
+export function formatToolProgress(
+  tool: NonNullable<HostViewItem['tool']>,
+  maxLength = MAX_TOOL_PROGRESS,
+): string | undefined {
   const { progress, progressValue, progressTotal } = tool;
-  if (progressValue === undefined) return progress;
+  if (progressValue === undefined) {
+    if (progress === undefined) return undefined;
+    return progress.length <= maxLength
+      ? progress
+      : progress.slice(0, maxLength).replace(/[\uD800-\uDBFF]$/, '');
+  }
   const count =
     progressTotal === undefined ? String(progressValue) : `${progressValue}/${progressTotal}`;
-  if (!progress) return count;
+  if (!progress) return count.slice(0, maxLength);
   const suffix = ` (${count})`;
-  const prefix = progress.slice(0, MAX_TOOL_PROGRESS - suffix.length);
-  return prefix.replace(/[\uD800-\uDBFF]$/, '') + suffix;
+  const prefixBudget = Math.max(0, maxLength - suffix.length);
+  const prefix = progress.slice(0, prefixBudget).replace(/[\uD800-\uDBFF]$/, '');
+  return (prefix + suffix).slice(0, maxLength);
 }
 
 function toProductTool(tool: NonNullable<HostViewItem['tool']>, state: HostViewItem['state']) {

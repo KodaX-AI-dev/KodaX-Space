@@ -89,6 +89,7 @@ import {
 } from '../features/session/productTools.js';
 import type { TaskDockRunViewModel } from './taskDockProjection.js';
 import { useTaskDockRunView } from './useTaskDockRunView.js';
+import { BackgroundTasksSection } from './BackgroundTasksSection.js';
 import { RightSidebarFrame, type RightSidebarWidthMode } from './RightSidebarFrame.js';
 import {
   buildExternalAgentTasksView,
@@ -291,6 +292,7 @@ export function RightSidebar({
         // Overview: stacked task sections with local scrolling.
         <div className="flex-1 min-h-0 overflow-y-auto">
           <RunSection focusRequest={effectiveFocusRequest} />
+          <BackgroundTasksSection focusRequest={effectiveFocusRequest} />
           <PlanSection focusRequest={effectiveFocusRequest} />
           <AgentSection focusRequest={effectiveFocusRequest} />
           <ExternalAgentTasksSection />

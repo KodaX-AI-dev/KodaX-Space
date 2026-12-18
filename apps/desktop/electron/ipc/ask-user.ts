@@ -13,12 +13,15 @@ export function registerAskUserChannels(): void {
     if (runtimeHostAdapter.hasPendingUserInput(input.reqId)) {
       const ok = await runtimeHostAdapter.respondUserInput(
         input.reqId,
-        'cancelled' in input
-          ? { cancelled: true, reason: input.reason }
-          : { value: 'value' in input ? input.value : input.verdict },
+        'handoff' in input
+          ? { handoff: input.handoff }
+          : 'cancelled' in input
+            ? { cancelled: true, reason: input.reason }
+            : { value: 'value' in input ? input.value : input.verdict },
       );
       return { ok };
     }
+    if ('handoff' in input) return { ok: false };
     const ok = askUserBroker.resolve(input.reqId, input);
     return { ok };
   });

@@ -167,9 +167,10 @@ test('the manual describes the Full access ask, the Auto reviewer model and Mini
   );
   assert.match(own('custom-providers'), /继承内置服务商（baseProvider/);
   assert.match(own('custom-providers'), /模型能力预设（models\[\]\.capabilityPreset/);
+  assert.match(own('custom-providers'), /即使连接级推理设为 none/);
   assert.match(own('troubleshooting'), /RUNAWAY_STREAM/);
-  assert.match(own('troubleshooting'), /循环断路器在第 5 次相同调用.*没有单独的状态原因/);
-  assert.match(own('troubleshooting'), /Space 额外提供的工具.*不会重置计数/);
+  assert.match(own('troubleshooting'), /输出长度上限（output_limit）.*自动续写最多三次/);
+  assert.match(own('troubleshooting'), /stall_circuit_breaker \/ stall_wrapped_up/);
 });
 
 test('the manual describes RepoIntel auto as git tools with an opt-in semantic index', () => {

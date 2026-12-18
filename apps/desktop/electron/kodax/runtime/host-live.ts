@@ -16,7 +16,7 @@ import {
 import { getDiagnosticsLogger } from '../../diagnostics/runtime.js';
 import { projectHostInteractions } from './coder-daemon-projection.js';
 import { activeViewRunId, hostRunReason, type HostRun } from './host-run-control.js';
-import type { HostView, ProductQueueItem } from './host-transcript.js';
+import { formatToolProgress, type HostView, type ProductQueueItem } from './host-transcript.js';
 import {
   parseRuntimeFailureDetail,
   runtimeFailurePresentation,
@@ -39,6 +39,8 @@ export type LiveBody = Pick<
   | 'settings'
   | 'queuedInputs'
   | 'interactions'
+  | 'backgroundShells'
+  | 'wake'
 >;
 export type InputRecovery = 'restoring' | 'ready' | 'unavailable' | 'blocked';
 
@@ -85,12 +87,38 @@ function defined<T extends Record<string, unknown>>(value: T): T {
   return Object.fromEntries(Object.entries(value).filter(([, item]) => item !== undefined)) as T;
 }
 
+const WAITING_KINDS: ReadonlySet<string> = new Set(['context', 'paused', 'handoff']);
+const BACKGROUND_SHELL_STATUSES: ReadonlySet<string> = new Set([
+  'running',
+  'done',
+  'failed',
+  'stopped',
+]);
+
+function projectWaiting(
+  waiting: HostView['runs'][number]['waiting'] | undefined,
+): RunProjection['waiting'] {
+  if (!waiting) return undefined;
+  const kind = WAITING_KINDS.has(waiting.kind)
+    ? (waiting.kind as NonNullable<RunProjection['waiting']>['kind'])
+    : ('unknown' as const);
+  return defined({
+    kind,
+    since: waiting.since,
+    reason: waiting.reason ? waiting.reason.slice(0, MAX_RUNTIME_REASON) : undefined,
+    detail: waiting.detail ? waiting.detail.slice(0, MAX_RUNTIME_REASON) : undefined,
+    interactionId: waiting.interactionId,
+    requiredTokens: waiting.requiredTokens,
+    availableTokens: waiting.availableTokens,
+  });
+}
+
 function activeRun(facts: LiveFacts): RunProjection | undefined {
   const runId = activeViewRunId(facts.view.runs);
   const viewRun = facts.view.runs.find((item) => item.id === runId);
   if (runId === undefined || viewRun === undefined) return undefined;
   const run = facts.runs.get(runId);
-  const waiting = viewRun.waiting;
+  const waiting = viewRun.waiting ?? run?.waiting;
   return defined({
     runId,
     sessionId: facts.sessionId,
@@ -105,6 +133,7 @@ function activeRun(facts: LiveFacts): RunProjection | undefined {
             availableTokens: waiting.availableTokens,
           })
         : undefined,
+    waiting: projectWaiting(waiting),
     stop: run?.stop && {
       requestedAt: run.stop.requestedAt ?? 0,
       state: run.stop.confirmed ? ('confirmed' as const) : ('unknown' as const),
@@ -247,7 +276,7 @@ function activeTools(view: HostView): Live['activeTools'] {
             toolCallId: tool.callId,
             name: tool.name.slice(0, 128),
             startedAt: tool.startedAt ?? at ?? 0,
-            progress: tool.progress?.slice(0, 1024),
+            progress: formatToolProgress(tool, 1024),
           }),
         ]
       : [],
@@ -286,6 +315,41 @@ function interactions(view: HostView, sessionId: string): Live['interactions'] {
   return projectHostInteractions(view.interactions, sessionId, view.session.executionCwd);
 }
 
+function backgroundShells(view: HostView): Live['backgroundShells'] {
+  const list = view.backgroundShells;
+  if (!list || list.length === 0) return undefined;
+  return list.slice(0, 256).map((shell) => {
+    const status =
+      shell.status && BACKGROUND_SHELL_STATUSES.has(shell.status)
+        ? (shell.status as NonNullable<Live['backgroundShells']>[number]['status'])
+        : ('running' as const);
+    return defined({
+      id: shell.id.slice(0, 128),
+      command: shell.command.slice(0, 4096),
+      startedAt: shell.startedAt,
+      status,
+      exitCode: shell.exitCode,
+      endedAt: shell.endedAt,
+      monitor: shell.monitor === true ? (true as const) : undefined,
+      outputFile: shell.outputFile ? shell.outputFile.slice(0, 4096) : undefined,
+    });
+  });
+}
+
+function wakeState(view: HostView): Live['wake'] {
+  const wake = view.wake;
+  if (!wake || (wake.pending === 0 && !wake.held)) return undefined;
+  return defined({
+    pending: Math.max(0, Math.trunc(wake.pending)),
+    held: wake.held
+      ? defined({
+          reason: wake.held.reason.slice(0, 128),
+          waitingFor: wake.held.waitingFor ? wake.held.waitingFor.slice(0, 256) : undefined,
+        })
+      : undefined,
+  });
+}
+
 export function projectLiveView(facts: LiveFacts): LiveBody {
   const run = activeRun(facts);
   const activity = activityProjection(facts);
@@ -301,6 +365,8 @@ export function projectLiveView(facts: LiveFacts): LiveBody {
     settings: settings(facts),
     queuedInputs: queuedInputs(facts),
     interactions: interactions(facts.view, facts.sessionId),
+    backgroundShells: backgroundShells(facts.view),
+    wake: wakeState(facts.view),
   });
 }
 
@@ -350,6 +416,16 @@ export function liveViewChanges(previous: LiveBody, next: LiveBody): LiveChange[
   if (!same('queuedInputs')) changes.push({ domain: 'queue', queuedInputs: next.queuedInputs });
   if (!same('interactions'))
     changes.push({ domain: 'interaction', interactions: next.interactions });
+  if (
+    !isDeepStrictEqual(previous.backgroundShells, next.backgroundShells) ||
+    !isDeepStrictEqual(previous.wake, next.wake)
+  ) {
+    changes.push({
+      domain: 'background',
+      backgroundShells: next.backgroundShells ?? [],
+      wake: next.wake ?? null,
+    });
+  }
   return changes;
 }
 

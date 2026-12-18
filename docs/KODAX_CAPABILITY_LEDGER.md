@@ -16,15 +16,26 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
-## 2026-12-17 · KodaX main 开发包（未发布）
+## 2026-12-18 · Registry SDK `0.8.0-alpha.2`
 
-当前工作树锁定 KodaX main 干净提交 `da5cc4ee9fb28` 的本地开发包 `f7eb1c2e`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9，仅含 Windows x64 原生组件，正式发布仍要求 Registry 包）。相对上一快照 `aa29a231`（`d9deef7fea3f`），本次合入并完成 Space 侧全链路适配：
+当前工作树锁定 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.2`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.2.tgz`，`sha512-1IocoG/wexmHQ1KRpmwl8iwdgEB58eyZkcrePEW3u6NVAIqU4R/6Jp77az0fbnHCUUtCJ+dfy4sfYXxJe3ha1Q==`，Host 契约 `kodax/2` rev 9，含 5 平台全量原生组件；取代 `2026-12-17` Windows 单平台本地开发包 `f7eb1c2e`）。相对 `f7eb1c2e` 及 `v0.8.0-alpha.2` 正式发布内容，本次补齐并核实 Space 侧缺口：
+
+- **依赖与契约门禁收口**：根与桌面 `package.json` 及 `package-lock.json` 切换为 Registry 精确版本 `0.8.0-alpha.2`；`kodax-runtime-compat.test.ts` 升级校验 `0.8.0-alpha.2` Registry 解析地址、`kodax/2` revision ≥ 9 以及 Space 实际直调的 rev 9 与目录方法（新增 `skill.resolve`、`skill.list`、`command.list`、`input.get`、`agent.registration.list`、`actor.agents`、`workflow.start/list/get`、`mcp.server.list/reload`、`mcp.tool.list/refresh`、`session.list/recover`、`history.read`、`item.read`、`extension.list`）。
+- **实时工具数值进度与诊断加固**：`host-live.ts` 的 `activeTools` 复用 `host-transcript.ts` 的 `formatToolProgress(tool, 1024)`，使仅含 `progressValue`/`progressTotal` 或带计数的运行中工具在实时活动投影中与消息卡口径一致且截断不劈裂 UTF-16 代理对；`runtime-host-adapter.ts` 启动失败与断连清理关闭 Host 客户端时记录脱敏告警，不再静默吞错。
+- **中转预设视觉回归与手册对齐**：补齐 `model-images.test.ts` 对真实 `0.8.0-alpha.2` `models[].capabilityPreset`（OpenAI / Anthropic 中转视觉与纯文本模型）的回归覆盖；`space_manual`（`custom-providers`、`troubleshooting`）与中文用户手册同步 `capabilityPreset` 优先级（连接级 `reasoning: 'none'` 下仍应用预设推理默认值、显式上限优先）、`output_limit` 自动续写与保留部分正文说明，以及结构化循环断路器终态（`stall_circuit_breaker` / `stall_wrapped_up`，移除旧 0.7.97 无状态原因表述）。
+- **Run 暂停/恢复与人工接管（G01）全链路补齐**：`space-ipc-schema` 扩展 `activeRun.waiting`、`askUser` 的 `handoff` 请求/回执以及 `session.pauseRun` / `session.resumeRun`；`coder-daemon-projection`、`host-interactions`、`host-live` 与 `RuntimeHostAdapter` 完整接通 `run.pause`、`run.resume` 与 `interaction.respond({ kind: 'handoff' })`；Composer 提供中性「暂停」/ 琥珀金「继续运行」按钮与暂停横幅，对话流内渲染琥珀色「人工接管 · Handoff」卡片与召回条。
+- **后台命令与定时唤醒管理（G02）全链路补齐**：`space-ipc-schema` 与 `host-live` 新增 `background` 实时投影域（`backgroundShells` / `wake`）与 `session.stopBackground`、`session.listSchedules`、`session.deleteSchedule`；右侧 Task Dock 新增「后台与定时」分区（无后台活动时自动隐藏），展示 `wake` 挂起原因、运行中后台命令（`monitor` 标记、只读日志查看、单停/全部停止）、超 3 条默认折叠的已结束命令，以及定时任务列表与二次确认撤销；Composer 上方同步提供后台活动轻提示条与直达入口，停止本轮不误杀后台任务。
+- **留作按需规划项**：Host 出借工具跨进程返回图片 / `endRun` / `reviewFacts`（G08）当前无 Space 自有借出工具消费方，按 YAGNI 原则待实际工具需要时再接入。
+
+## 历史开发与发布记录
+
+### 2026-12-17 · KodaX main 开发包 `f7eb1c2e`（已由 Registry `0.8.0-alpha.2` 取代）
+
+该历史快照锁定 KodaX main 干净提交 `da5cc4ee9fb28` 的本地开发包 `f7eb1c2e`（`0.8.0-alpha.1`，包内契约 `kodax/2` rev 9，仅含 Windows x64 原生组件）。相对上一快照 `aa29a231`（`d9deef7fea3f`），完成以下 Space 侧全链路适配：
 
 - **中转网关模型能力预设（`models[].capabilityPreset`）** KodaX `fede9ba78` 支持在自定义中转网关的每个模型上引用协议和 API 匹配的内置模型预设（复用上下文与输出上限、`max_tokens` 字段、图片像素上限、多模态支持和推理默认值，不继承官方端点身份、凭据、费率、缓存与推理回放）。Space 在 IPC schema（`modelCapabilityPresets`，拒绝 `api: 'responses'`）、`ProviderConfigStore`、`user-config`（读写序列化与编辑合并清除，保留 CLI 专有字段如 `wireModel`）、`ipc/provider`（按内置目录校验协议与模型存在）、`test-connection` 兜底与 `CustomProviderForm`（逐模型选择器及 Responses API 禁用提示）全链路接入，同步更新 `space_manual` 与中文用户手册。
 - **输出上限自动续写与截断终态（`output_limit` / `output_limit_continuing` / `output_limit_exhausted`）** KodaX `d3c930a7d` 对被 `max_tokens`/`length` 截断的回复（含纯思考截断）最多自动续写三次，共用同一条 assistant 项；通知码拆分为 `output_limit_continuing` 与 `output_limit_exhausted`；三次续写耗尽后以 `status: 'interrupted'`、`code: 'output_limit'` 结束并在 `finalText` 中保留已拼接的部分正文。Space 在 `space-ipc-schema`（`runtimeTerminalFactSchema` 新增 `'output_limit'`）、`host-live`、`host-transcript`、`productConversation`（透传 `noticeCode` 至 `data-notice-code`）、`sessionError` / `bubbles.tsx` / 中英文文案（展示明确的输出上限标题与已保留部分内容说明，不再误显示通用中断或用户取消）以及 Wiki 维护执行器（`maintenance-runner.ts` 保留 `outcomeCode`、`finalText` 与明确错误，不把 `output_limit` / `time_limit` / `token_limit` 误判为用户取消整批任务）全链路适配。
 - **沙箱笔记目录写保护与提问选项归一化** KodaX `d639be3d7` 在工作区命令沙箱中增加 `notes/` 与 `projects/<key>/notes/` 写屏蔽，Space 的 `space_manual` 权限说明随之对齐（同时继续自动继承 SDK `manual-topics.json`）；KodaX `da5cc4ee9` 修复 `ask_user_question` 选项标签归一化（避免 `[object Object]`），Space 端交互投影保持兼容。
-
-## 历史开发与发布记录
 
 ### 2026-12-16 · KodaX main 开发包 `aa29a231`（未发布）
 

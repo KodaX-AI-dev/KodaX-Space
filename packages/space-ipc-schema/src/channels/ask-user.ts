@@ -147,11 +147,28 @@ const multiQuestionRequestSchema = z.object({
   questions: z.array(multiQuestionItemSchema).min(1).max(20),
 });
 
+const handoffRequestSchema = z.object({
+  kind: z.literal('handoff'),
+  reqId: reqIdSchema,
+  sessionId: sessionIdSchema,
+  reason: z.string().min(1).max(2048),
+  instructions: z.string().max(16384).optional(),
+  category: z.string().min(1).max(128).optional(),
+  target: z.string().min(1).max(2048).optional(),
+  createdAt: z.number().int().nonnegative().optional(),
+  expiresAt: z.number().int().nonnegative().optional(),
+});
+
 // ---- Push: askUser.request ---- (main -> renderer)
 export const askUserRequestChannel = {
   name: 'askUser.request',
   direction: 'push',
-  payload: z.union([guardrailRequestSchema, questionRequestSchema, multiQuestionRequestSchema]),
+  payload: z.union([
+    guardrailRequestSchema,
+    questionRequestSchema,
+    multiQuestionRequestSchema,
+    handoffRequestSchema,
+  ]),
 } as const;
 
 const guardrailReplySchema = z.object({
@@ -170,11 +187,31 @@ const cancelReplySchema = z.object({
   reason: z.enum(['skipped', 'non_interactive']).optional(),
 });
 
+const handoffLocalAttachmentSchema = z.object({
+  kind: z.enum(['image', 'file', 'video']),
+  path: z.string().min(1).max(4096),
+  mediaType: z.string().min(1).max(128).optional(),
+  name: z.string().min(1).max(256).optional(),
+  source: z.enum(['user-inline', 'clipboard', 'drag-drop', 'file-picker']).optional(),
+  description: z.string().max(1024).optional(),
+});
+
+const handoffReplyPayloadSchema = z.object({
+  status: z.enum(['completed', 'cancelled', 'failed']),
+  note: z.string().max(16384).optional(),
+  localAttachments: z.array(handoffLocalAttachmentSchema).min(1).max(32).optional(),
+});
+
+const handoffReplySchema = z.object({
+  reqId: reqIdSchema,
+  handoff: handoffReplyPayloadSchema,
+});
+
 // ---- Invoke: askUser.reply ---- (renderer -> main)
 export const askUserReplyChannel = {
   name: 'askUser.reply',
   direction: 'invoke',
-  input: z.union([guardrailReplySchema, valueReplySchema, cancelReplySchema]),
+  input: z.union([guardrailReplySchema, valueReplySchema, cancelReplySchema, handoffReplySchema]),
   output: z.object({
     ok: z.boolean(),
   }),
@@ -197,5 +234,8 @@ export type AskUserToolCall = z.infer<typeof askUserToolCallSchema>;
 export type AskUserQuestionOption = z.infer<typeof askUserQuestionOptionSchema>;
 export type AskUserQuestionAnswer = z.infer<typeof askUserQuestionAnswerSchema>;
 export type AskUserReplyValue = z.infer<typeof askUserReplyValueSchema>;
+export type AskUserHandoffRequest = z.infer<typeof handoffRequestSchema>;
+export type AskUserHandoffLocalAttachment = z.infer<typeof handoffLocalAttachmentSchema>;
+export type AskUserHandoffReply = z.infer<typeof handoffReplyPayloadSchema>;
 export type AskUserReplyInput = z.infer<typeof askUserReplyChannel.input>;
 export type AskUserRequestPayload = z.infer<typeof askUserRequestChannel.payload>;

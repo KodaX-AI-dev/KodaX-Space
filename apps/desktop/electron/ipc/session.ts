@@ -999,6 +999,25 @@ export function registerSessionChannels(options: SessionChannelsOptions = {}): v
     return kodaxHost.cancel(input.sessionId, input.runId, input.requestId, input.retry);
   });
 
+  // G01: session.pauseRun / session.resumeRun
+  registerChannel('session.pauseRun', async (input) => {
+    return runtimeHostAdapter.pauseRun(input.sessionId, input.runId, input.reason);
+  });
+  registerChannel('session.resumeRun', async (input) => {
+    return runtimeHostAdapter.resumeRun(input.sessionId, input.runId);
+  });
+
+  // G02: session.stopBackground / session.listSchedules / session.deleteSchedule
+  registerChannel('session.stopBackground', async (input) => {
+    return runtimeHostAdapter.stopBackground(input.sessionId, input.shellId);
+  });
+  registerChannel('session.listSchedules', async (input) => {
+    return runtimeHostAdapter.listSchedules(input.sessionId);
+  });
+  registerChannel('session.deleteSchedule', async (input) => {
+    return runtimeHostAdapter.deleteSchedule(input.sessionId, input.scheduleId);
+  });
+
   // session.list
   // 可选 projectRoot 过滤——左抽屉切项目时只拉本项目下的 session。
   // 按 lastActivityAt 倒序，最近活动的在最前。

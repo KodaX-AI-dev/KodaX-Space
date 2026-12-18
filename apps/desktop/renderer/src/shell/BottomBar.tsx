@@ -69,6 +69,10 @@ import { ExecutionFactsIndicator } from './ExecutionFactsIndicator.js';
 import { AgentModeSelector, PartnerWorkModeIndicator } from './AgentModeSelector.js';
 // Retired StashNotice; file changes now live in RightSidebar.ChangesSection.
 import { AskUserDockBar } from '../features/ask-user/AskUserInline.js';
+import {
+  ComposerPauseResumeButton,
+  ComposerRunLifecycleBar,
+} from './ComposerRunLifecycleBar.js';
 import { NotificationsSurface } from './NotificationsSurface.js';
 import { ComposerNotice } from './ComposerNotice.js';
 import { pushToast } from '../store/toastStore.js';
@@ -2655,6 +2659,8 @@ export function BottomBar(): JSX.Element {
 
       <AskUserDockBar />
 
+      <ComposerRunLifecycleBar />
+
       {(currentSurface === 'partner' && hasPartnerCapabilities) ||
       (spaceExtensions?.snapshot.uiCatalog.length ?? 0) > 0 ? (
         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
@@ -3082,6 +3088,13 @@ export function BottomBar(): JSX.Element {
                     {t('bottom.retryPendingStop')}
                   </button>
                 ))}
+              {runControls.showStop && runtimeActiveRun && (
+                <ComposerPauseResumeButton
+                  sessionId={currentSessionId}
+                  runId={runtimeActiveRun.runId}
+                  waitingKind={runtimeActiveRun.waiting?.kind}
+                />
+              )}
               {runControls.showStop && (
                 <button
                   key={`${currentSessionId ?? 'no-session'}:${

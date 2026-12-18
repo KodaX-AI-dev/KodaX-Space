@@ -1,6 +1,6 @@
 export interface AskUserInteractionIdentity {
   readonly requestId: string | null;
-  readonly kind: 'guardrail' | 'input' | 'select';
+  readonly kind: 'guardrail' | 'input' | 'select' | 'handoff';
   readonly multiQuestionIndex: number;
   readonly question: unknown;
 }

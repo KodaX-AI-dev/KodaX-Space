@@ -183,6 +183,7 @@ function attentionLabel(
 function sectionLabel(section: TaskDockSectionId, t: Translate): string {
   const key: Record<TaskDockSectionId, MessageKey> = {
     run: 'taskDock.section.run',
+    background: 'right.background',
     plan: 'taskDock.section.plan',
     workflow: 'taskDock.section.workflow',
     agents: 'taskDock.section.agents',

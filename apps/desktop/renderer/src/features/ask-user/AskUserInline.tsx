@@ -21,13 +21,14 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import type {
+  AskUserHandoffReply,
   AskUserQuestionAnswer,
   AskUserReplyValue,
   AskUserRequestPayload,
   AskUserVerdict,
 } from '@kodax-space/space-ipc-schema';
 import { ASK_USER_BACK_SIGNAL, ASK_USER_CUSTOM_INPUT_SIGNAL } from '@kodax-space/space-ipc-schema';
-import { CircleHelp } from 'lucide-react';
+import { ArrowLeftRight, CircleHelp } from 'lucide-react';
 import { useAppStore } from '../../store/appStore.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { buildAskUserInteractionKey } from './ask-user-state.js';
@@ -37,17 +38,20 @@ import {
   allowsCustomInput,
   customInputLabel,
   isGuardrail,
+  isHandoff,
   isQuestion,
   isOptionalSelection,
   selectionError,
   selectionHint,
   truncate,
+  type HandoffPayload,
   type MultiQuestionPayload,
   type QuestionPayload,
   type QuestionSelectionAnswer,
 } from './askUserQuestionRules.js';
 import { resolveAskUserCardKey, resolveAskUserTextInputKey } from './askUserKeyboard.js';
 import { AskUserGuardrailContent } from './AskUserGuardrailContent.js';
+import { AskUserHandoffContent } from './AskUserHandoffContent.js';
 import { AskUserQuestionContent, type SelectableOption } from './AskUserQuestionContent.js';
 
 /** 停靠条「查看」事件的窗口事件名（与 BottomBar 的 'kodax-space.focus-textarea' 同款模式）。 */
@@ -80,6 +84,7 @@ function AskUserInlineCard({
   const initializedInteractionKeyRef = useRef<string | null>(null);
 
   const guardrail = isGuardrail(request) ? request : null;
+  const handoff: HandoffPayload | null = isHandoff(request) ? request : null;
   const multi: MultiQuestionPayload | null = request.kind === 'multi' ? request : null;
   const question = useMemo<QuestionPayload | null>(() => {
     if (isQuestion(request)) return request;
@@ -93,7 +98,7 @@ function AskUserInlineCard({
         }
       : null;
   }, [request, multi, multiQuestionIndex]);
-  const kind = question ? question.kind : 'guardrail';
+  const kind = handoff ? 'handoff' : question ? question.kind : 'guardrail';
   const interactionKey = buildAskUserInteractionKey({
     requestId: request.reqId,
     kind,
@@ -150,7 +155,11 @@ function AskUserInlineCard({
 
   const reply = useCallback(
     async (
-      payload: { verdict: AskUserVerdict } | { value: AskUserReplyValue } | { cancelled: true },
+      payload:
+        | { verdict: AskUserVerdict }
+        | { value: AskUserReplyValue }
+        | { handoff: AskUserHandoffReply }
+        | { cancelled: true },
     ): Promise<void> => {
       if (busy) return;
       if (!window.kodaxSpace) {
@@ -312,7 +321,7 @@ function AskUserInlineCard({
   //    防止 Esc/Enter 双触发不可逆动作（cancel/allow/提交）；
   // ④ 处理后 preventDefault + stopImmediatePropagation 独占，阻断后续 window 监听。
   useEffect(() => {
-    if (!isHead) return;
+    if (!isHead || kind === 'handoff') return;
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.repeat) return;
       if (event.metaKey || event.ctrlKey || event.altKey) return;
@@ -370,17 +379,21 @@ function AskUserInlineCard({
   ]);
 
   const hasDangerSignal = guardrail?.signals?.some((s) => s.severity === 'danger') ?? false;
-  const borderClass = guardrail
-    ? hasDangerSignal
-      ? 'border-l-danger'
-      : 'border-l-warn'
-    : 'border-l-info';
+  const borderClass = handoff
+    ? 'border-l-warn'
+    : guardrail
+      ? hasDangerSignal
+        ? 'border-l-danger'
+        : 'border-l-warn'
+      : 'border-l-info';
   const title =
-    kind === 'guardrail'
-      ? t('askUser.title.guardrail')
-      : kind === 'input'
-        ? t('askUser.title.input')
-        : t('askUser.title.select');
+    kind === 'handoff'
+      ? t('askUser.handoff.badge')
+      : kind === 'guardrail'
+        ? t('askUser.title.guardrail')
+        : kind === 'input'
+          ? t('askUser.title.input')
+          : t('askUser.title.select');
   const customSelected = selectedValues.has(ASK_USER_CUSTOM_INPUT_SIGNAL);
   const customSubmitBlocked = customSelected && customInputValue.trim().length === 0;
   const questionSubmitDisabled =
@@ -419,7 +432,15 @@ function AskUserInlineCard({
         )}
       </div>
 
-      {guardrail ? (
+      {handoff ? (
+        <AskUserHandoffContent
+          handoff={handoff}
+          busy={busy}
+          error={err}
+          errorId={errorId}
+          onReply={(handoffReply) => void reply({ handoff: handoffReply })}
+        />
+      ) : guardrail ? (
         <AskUserGuardrailContent
           guardrail={guardrail}
           busy={busy}
@@ -533,8 +554,10 @@ export function AskUserDockBar(): JSX.Element | null {
   const requests = useMemo(() => interactionsForSession(queue, sessionId), [queue, sessionId]);
   if (requests.length === 0) return null;
   const head = requests[0]!;
-  const summary =
-    'toolCall' in head
+  const headIsHandoff = isHandoff(head);
+  const summary = headIsHandoff
+    ? t('askUser.dock.awaitingHandoff', { reason: truncate(head.reason, 80) })
+    : 'toolCall' in head
       ? t('askUser.dock.awaitingGuardrail', { tool: head.toolCall.toolName })
       : t('askUser.dock.awaitingQuestion', {
           question: truncate(
@@ -542,13 +565,27 @@ export function AskUserDockBar(): JSX.Element | null {
             80,
           ),
         });
+  const toneBorder = headIsHandoff ? 'border-warn/40 bg-warn/10' : 'border-info/30 bg-info/5';
+  const toneBadge = headIsHandoff
+    ? 'border-warn/40 bg-surface text-warn'
+    : 'border-info/40 bg-info/10 text-info';
+  const toneButton = headIsHandoff
+    ? 'border-warn/40 bg-surface text-warn hover:bg-warn/10'
+    : 'border-info/40 text-info hover:bg-info/10';
   return (
     <div
       data-testid="ask-user-dock-bar"
-      className="flex items-center gap-2 rounded-lg border border-info/30 bg-info/5 px-2.5 py-1.5 text-xs text-fg-secondary"
+      data-ask-user-dock-kind={headIsHandoff ? 'handoff' : 'ask-user'}
+      className={`flex items-center gap-2 rounded-lg border px-2.5 py-1.5 text-xs text-fg-secondary ${toneBorder}`}
     >
-      <CircleHelp className="h-3.5 w-3.5 flex-shrink-0 text-info" aria-hidden />
-      <span className="min-w-[16px] rounded-full border border-info/40 bg-info/10 px-1 text-center font-mono font-semibold text-info">
+      {headIsHandoff ? (
+        <ArrowLeftRight className="h-3.5 w-3.5 flex-shrink-0 text-warn" aria-hidden />
+      ) : (
+        <CircleHelp className="h-3.5 w-3.5 flex-shrink-0 text-info" aria-hidden />
+      )}
+      <span
+        className={`min-w-[16px] rounded-full border px-1 text-center font-mono font-semibold ${toneBadge}`}
+      >
         {requests.length}
       </span>
       {/* role=status 只包摘要文本：live region 每次队列变化重读时不应把「查看」按钮一起读出 */}
@@ -558,7 +595,7 @@ export function AskUserDockBar(): JSX.Element | null {
       <button
         type="button"
         onClick={() => window.dispatchEvent(new CustomEvent(FOCUS_ASK_USER_EVENT))}
-        className="rounded border border-info/40 px-2 py-0.5 text-info transition-colors hover:bg-info/10"
+        className={`rounded border px-2 py-0.5 transition-colors ${toneButton}`}
       >
         {t('askUser.dock.view')}
       </button>

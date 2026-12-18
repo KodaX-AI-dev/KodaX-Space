@@ -379,6 +379,18 @@ export const spaceRuntimeRunProjectionSchema = z
       })
       .strict()
       .optional(),
+    waiting: z
+      .object({
+        kind: z.enum(['context', 'paused', 'handoff', 'unknown']),
+        since: timestampSchema.optional(),
+        reason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
+        detail: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
+        interactionId: idSchema.optional(),
+        requiredTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+        availableTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      })
+      .strict()
+      .optional(),
     activeSubtaskCount: z.number().int().nonnegative().optional(),
     queuedAt: timestampSchema.optional(),
     startedAt: timestampSchema.optional(),
@@ -632,10 +644,22 @@ const runtimeAskUserMultiSchema = z.object({
   sessionId: idSchema,
   questions: z.array(runtimeAskUserMultiQuestionSchema).min(1).max(20),
 });
+const runtimeAskUserHandoffSchema = z.object({
+  kind: z.literal('handoff'),
+  reqId: idSchema,
+  sessionId: idSchema,
+  reason: z.string().min(1).max(2048),
+  instructions: z.string().max(16384).optional(),
+  category: z.string().min(1).max(128).optional(),
+  target: z.string().min(1).max(2048).optional(),
+  createdAt: timestampSchema.optional(),
+  expiresAt: timestampSchema.optional(),
+});
 const runtimeAskUserRequestSchema = z.union([
   runtimeAskUserGuardrailSchema,
   runtimeAskUserQuestionSchema,
   runtimeAskUserMultiSchema,
+  runtimeAskUserHandoffSchema,
 ]);
 
 export const spaceRuntimeInteractionSchema = z.discriminatedUnion('kind', [
@@ -950,6 +974,32 @@ export const spaceRuntimeSidecarMessageSchema = z
   })
   .strict();
 
+export const spaceRuntimeBackgroundShellSchema = z
+  .object({
+    id: idSchema,
+    command: z.string().min(1).max(4096),
+    startedAt: timestampSchema,
+    status: z.enum(['running', 'done', 'failed', 'stopped']),
+    exitCode: z.number().int().optional(),
+    endedAt: timestampSchema.optional(),
+    monitor: z.literal(true).optional(),
+    outputFile: z.string().min(1).max(4096).optional(),
+  })
+  .strict();
+
+export const spaceRuntimeWakeStateSchema = z
+  .object({
+    pending: z.number().int().nonnegative(),
+    held: z
+      .object({
+        reason: z.string().min(1).max(128),
+        waitingFor: z.string().min(1).max(256).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
 const runIterationSchema = agentIterationProgressSchema.extend({ runId: idSchema });
 
 export const spaceSessionLiveProjectionSchema = z
@@ -975,6 +1025,8 @@ export const spaceSessionLiveProjectionSchema = z
     queuedInputs: z.array(spaceRuntimeQueuedInputSchema).max(MAX_QUEUE_ITEMS),
     sidecarMessages: z.array(spaceRuntimeSidecarMessageSchema).max(MAX_SIDECAR_MESSAGES).optional(),
     interactions: z.array(spaceRuntimeInteractionSchema).max(MAX_INTERACTIONS),
+    backgroundShells: z.array(spaceRuntimeBackgroundShellSchema).max(256).optional(),
+    wake: spaceRuntimeWakeStateSchema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -1076,6 +1128,13 @@ const compactionChangeSchema = z
     compacting: z.boolean(),
   })
   .strict();
+const backgroundChangeSchema = z
+  .object({
+    domain: z.literal('background'),
+    backgroundShells: z.array(spaceRuntimeBackgroundShellSchema).max(256),
+    wake: spaceRuntimeWakeStateSchema.nullable(),
+  })
+  .strict();
 
 export const spaceSessionLiveDomainChangeSchema = z.discriminatedUnion('domain', [
   runChangeSchema,
@@ -1089,6 +1148,7 @@ export const spaceSessionLiveDomainChangeSchema = z.discriminatedUnion('domain',
   interactionChangeSchema,
   sidecarChangeSchema,
   compactionChangeSchema,
+  backgroundChangeSchema,
 ]);
 
 export const spaceSessionLiveChangedSchema = z
@@ -1256,6 +1316,8 @@ export type SpaceRuntimeInteractionT = z.infer<typeof spaceRuntimeInteractionSch
 export type SpaceRuntimeIntegrationHealthT = z.infer<typeof spaceRuntimeIntegrationHealthSchema>;
 export type SpaceRuntimeProfileProjectionT = z.infer<typeof spaceRuntimeProfileProjectionSchema>;
 export type SpaceRuntimeToolSandboxT = z.infer<typeof spaceRuntimeToolSandboxSchema>;
+export type SpaceRuntimeBackgroundShellT = z.infer<typeof spaceRuntimeBackgroundShellSchema>;
+export type SpaceRuntimeWakeStateT = z.infer<typeof spaceRuntimeWakeStateSchema>;
 export type SpaceRuntimeSidecarMessageT = z.infer<typeof spaceRuntimeSidecarMessageSchema>;
 export type SpaceSessionLiveProjectionT = z.infer<typeof spaceSessionLiveProjectionSchema>;
 export type SpaceRuntimeSessionSettingsT = z.infer<typeof spaceRuntimeSessionSettingsSchema>;

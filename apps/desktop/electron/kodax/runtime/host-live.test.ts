@@ -84,6 +84,7 @@ test('the working Run joins the view with what run.get says about it', () => {
     phase: 'waiting_permission',
     startedAt: 100,
     contextRecovery: { waitingSince: 5, requiredTokens: 10, availableTokens: 3 },
+    waiting: { kind: 'context', since: 5, requiredTokens: 10, availableTokens: 3 },
     stop: { requestedAt: 150, state: 'unknown', outcome: 'unknown', reason: 'Stop requested.' },
   });
   assert.deepEqual(live.iteration, { runId: 'r1', current: 2, max: 9 });
@@ -583,4 +584,162 @@ test('Host limits, stalls and wrap-ups retain their distinct codes and phases', 
     assert.equal(live.lastTerminalRun?.terminal?.code, code);
     assert.equal(live.lastTerminalRun?.terminal?.kind, status);
   }
+});
+
+test('activeTools projects numeric progress counts alongside or without text within 1024 chars', () => {
+  const longPrefix = `${'a'.repeat(1016)}\uD83D\uDE00`;
+  const live = projectLiveView(
+    facts({
+      view: view({
+        items: [
+          {
+            id: 't1',
+            type: 'tool',
+            state: 'live',
+            text: '',
+            at: 100,
+            tool: {
+              callId: 'c1',
+              name: 'mcp_call',
+              status: 'running',
+              progressValue: 2,
+              progressTotal: 9,
+            },
+          },
+          {
+            id: 't2',
+            type: 'tool',
+            state: 'live',
+            text: '',
+            at: 101,
+            tool: {
+              callId: 'c2',
+              name: 'mcp_call',
+              status: 'running',
+              progress: 'Indexing',
+              progressValue: 3,
+              progressTotal: 10,
+            },
+          },
+          {
+            id: 't3',
+            type: 'tool',
+            state: 'live',
+            text: '',
+            at: 102,
+            tool: {
+              callId: 'c3',
+              name: 'mcp_call',
+              status: 'running',
+              progress: longPrefix,
+              progressValue: 4,
+              progressTotal: 10,
+            },
+          },
+        ] as HostView['items'],
+      }),
+    }),
+  );
+  assert.deepEqual(
+    live.activeTools.map((tool) => ({ callId: tool.toolCallId, progress: tool.progress })),
+    [
+      { callId: 'c1', progress: '2/9' },
+      { callId: 'c2', progress: 'Indexing (3/10)' },
+      { callId: 'c3', progress: `${'a'.repeat(1016)} (4/10)` },
+    ],
+  );
+  for (const tool of live.activeTools) {
+    assert.ok((tool.progress?.length ?? 0) <= 1024);
+  }
+});
+
+test('G01 waiting/handoff and G02 backgroundShells/wake project and diff into background changes', () => {
+  const before = projectLiveView(
+    facts({
+      view: view({
+        runs: [
+          {
+            id: 'r_h',
+            phase: 'waiting_user_input',
+            provider: 'anthropic',
+            waiting: {
+              kind: 'handoff',
+              since: 1200,
+              reason: 'Complete SSO login',
+              interactionId: 'int_h1',
+            },
+          },
+        ],
+        interactions: [
+          {
+            id: 'int_h1',
+            sessionId: 's',
+            runId: 'r_h',
+            createdAt: 1200,
+            kind: 'handoff',
+            request: {
+              reason: 'Complete SSO login',
+              instructions: 'Open staging and sign in.',
+              category: 'auth',
+              target: 'https://staging.example.com/oauth',
+            },
+          },
+        ] as HostView['interactions'],
+        backgroundShells: [
+          {
+            id: 'sh_1',
+            command: 'npm run dev',
+            startedAt: 1000,
+            status: 'running',
+            monitor: true,
+            outputFile: 'C:\\tmp\\sh_1.log',
+          },
+        ],
+        wake: {
+          pending: 2,
+          held: { reason: 'awaiting_user', waitingFor: 'int_h1' },
+        },
+      }),
+    }),
+  );
+
+  assert.deepEqual(before.activeRun?.waiting, {
+    kind: 'handoff',
+    since: 1200,
+    reason: 'Complete SSO login',
+    interactionId: 'int_h1',
+  });
+  assert.equal(before.interactions.length, 1);
+  assert.equal(before.interactions[0]?.kind, 'ask-user');
+  assert.equal(before.interactions[0]?.request.kind, 'handoff');
+  assert.equal(before.backgroundShells?.length, 1);
+  assert.equal(before.backgroundShells?.[0]?.monitor, true);
+  assert.deepEqual(before.wake, {
+    pending: 2,
+    held: { reason: 'awaiting_user', waitingFor: 'int_h1' },
+  });
+
+  const after = projectLiveView(
+    facts({
+      view: view({
+        runs: [
+          {
+            id: 'r_h',
+            phase: 'recovering',
+            provider: 'anthropic',
+            waiting: { kind: 'paused', since: 1300, reason: 'User paused' },
+          },
+        ],
+        backgroundShells: [],
+      }),
+    }),
+  );
+  const changes = liveViewChanges(before, after);
+  assert.ok(changes.some((change) => change.domain === 'background'));
+  const bgChange = changes.find((change) => change.domain === 'background');
+  assert.deepEqual(bgChange, {
+    domain: 'background',
+    backgroundShells: [],
+    wake: null,
+  });
 });

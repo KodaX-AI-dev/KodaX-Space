@@ -1876,7 +1876,11 @@ export class RuntimeHostAdapter {
           this.hostObservation?.close();
           this.hostObservation = undefined;
           this.hostDocument = undefined;
-          await closeHostClientInstance(client).catch(() => undefined);
+          await closeHostClientInstance(client).catch((closeError: unknown) => {
+            console.warn(
+              `[runtime] failed to close aborted Host client during initialization: ${sanitizeDiagnosticError(closeError)}`,
+            );
+          });
           if (this.client === client) {
             this.client = null;
             this.hostIdentity = undefined;
@@ -2004,7 +2008,11 @@ export class RuntimeHostAdapter {
     this.localCompactionCallsBySession.clear();
     if (!initializationInProgress) this.initializePromise = null;
     this.state = reconnectable ? 'uninitialized' : 'failed';
-    await closeHostClientInstance(attached).catch(() => undefined);
+    await closeHostClientInstance(attached).catch((closeError: unknown) => {
+      console.warn(
+        `[runtime] failed to close disconnected Host client: ${sanitizeDiagnosticError(closeError)}`,
+      );
+    });
     if (this.rollbackInProgress) {
       this.enterClosedState();
       return;
@@ -4941,6 +4949,89 @@ export class RuntimeHostAdapter {
     }
     this.scheduleProfileRefresh(this.currentProfileCursor());
     return stop;
+  }
+
+  /** G01: Request an atomic-boundary pause on a running Run (`run.pause`). */
+  async pauseRun(
+    sessionId: string,
+    runId: string,
+    reason?: string,
+  ): Promise<{ readonly ok: boolean; readonly phase?: string }> {
+    const client = await this.requireClient();
+    const { run } = await client.call('run.pause', {
+      requestId: randomUUID(),
+      runId,
+      ...(reason ? { reason } : {}),
+    });
+    if (run.sessionId !== sessionId) {
+      throw new Error('The Host returned a Run of a different Session identity.');
+    }
+    this.refreshObservedRun(sessionId, runId);
+    return { ok: true, phase: run.phase };
+  }
+
+  /** G01: Resume a paused Run (`run.resume`). */
+  async resumeRun(
+    sessionId: string,
+    runId: string,
+  ): Promise<{ readonly ok: boolean; readonly phase?: string }> {
+    const client = await this.requireClient();
+    this.assertCanStartWork(client);
+    const { run } = await client.call('run.resume', {
+      requestId: randomUUID(),
+      runId,
+    });
+    if (run.sessionId !== sessionId) {
+      throw new Error('The Host returned a Run of a different Session identity.');
+    }
+    this.refreshObservedRun(sessionId, runId);
+    return { ok: true, phase: run.phase };
+  }
+
+  /** G02: Stop one background shell or all background shells for a Session. */
+  async stopBackground(sessionId: string, shellId?: string): Promise<{ readonly stopped: number }> {
+    const client = await this.requireClient();
+    const result = await client.call('session.background.stop', {
+      requestId: randomUUID(),
+      sessionId,
+      ...(shellId !== undefined ? { shellId } : {}),
+    });
+    return { stopped: result.stopped };
+  }
+
+  /** G02: List Host-owned schedules for a Session. */
+  async listSchedules(sessionId: string): Promise<{
+    readonly items: {
+      readonly id: string;
+      readonly prompt: string;
+      readonly cron?: string;
+      readonly next: number;
+    }[];
+  }> {
+    const client = await this.requireClient();
+    const result = await client.call('schedule.list', { sessionId });
+    return {
+      items: result.items.slice(0, 256).map((item) => ({
+        id: item.id,
+        prompt: item.prompt,
+        ...(item.cron !== undefined ? { cron: item.cron } : {}),
+        next: item.next,
+      })),
+    };
+  }
+
+  /** G02: Delete a Host-owned schedule for a Session. */
+  async deleteSchedule(
+    sessionId: string,
+    scheduleId: string,
+  ): Promise<{ readonly deleted: boolean }> {
+    const client = await this.requireClient();
+    const result = await client.call('schedule.delete', {
+      requestId: randomUUID(),
+      sessionId,
+      scheduleId,
+    });
+    return { deleted: result.deleted };
   }
 
   /** `preserveHost`: peers keep the Host, so only this client's exit is requested. */

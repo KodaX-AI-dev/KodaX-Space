@@ -560,6 +560,40 @@ function questionInteraction(
   };
 }
 
+function handoffInteraction(
+  interaction: Extract<HostInteraction, { readonly kind: 'handoff' }>,
+): SpaceRuntimeInteractionT | null {
+  const payload = record(interaction.request);
+  const reason = text(payload?.reason, 2_048);
+  if (!reason) return null;
+  const instructions = text(payload?.instructions, 16_384);
+  const category = text(payload?.category, 128);
+  const target = text(payload?.target, 2_048);
+  const createdAt = timestamp(interaction.createdAt);
+  const expiresAt =
+    typeof interaction.expiresAt === 'number' && Number.isFinite(interaction.expiresAt)
+      ? timestamp(interaction.expiresAt)
+      : undefined;
+  return {
+    source: 'coder-runtime',
+    kind: 'ask-user',
+    runId: interaction.runId,
+    createdAt,
+    state: 'pending',
+    request: {
+      kind: 'handoff',
+      reqId: interaction.id,
+      sessionId: interaction.sessionId,
+      reason,
+      ...(instructions ? { instructions } : {}),
+      ...(category ? { category } : {}),
+      ...(target ? { target } : {}),
+      createdAt,
+      ...(expiresAt !== undefined ? { expiresAt } : {}),
+    },
+  };
+}
+
 export function projectHostInteractions(
   interactions: readonly HostInteraction[],
   sessionId?: string,
@@ -570,6 +604,11 @@ export function projectHostInteractions(
     if (sessionId !== undefined && item.sessionId !== sessionId) continue;
     if (item.kind === 'permission') {
       projected.push(permissionInteraction(item, executionCwd));
+      continue;
+    }
+    if (item.kind === 'handoff') {
+      const converted = handoffInteraction(item);
+      if (converted !== null) projected.push(converted);
       continue;
     }
     if (

@@ -586,6 +586,13 @@ function applyDomainChange(
       return { ...base, interactions: update.change.interactions };
     case 'compaction':
       return { ...base, compacting: update.change.compacting ? true : undefined };
+    case 'background':
+      return {
+        ...base,
+        backgroundShells:
+          update.change.backgroundShells.length > 0 ? update.change.backgroundShells : undefined,
+        wake: update.change.wake ?? undefined,
+      };
   }
 }
 

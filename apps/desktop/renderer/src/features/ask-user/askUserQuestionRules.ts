@@ -12,6 +12,7 @@ export type Translate = (key: MessageKey, vars?: Record<string, string | number>
 export type GuardrailPayload = Extract<AskUserRequestPayload, { toolCall: unknown }>;
 export type QuestionPayload = Extract<AskUserRequestPayload, { question: string }>;
 export type MultiQuestionPayload = Extract<AskUserRequestPayload, { kind: 'multi' }>;
+export type HandoffPayload = Extract<AskUserRequestPayload, { kind: 'handoff' }>;
 export type QuestionSelectionAnswer = string | { kind: 'customInput'; value: string };
 
 export function truncate(s: string, max: number): string {
@@ -25,6 +26,10 @@ export function isGuardrail(payload: AskUserRequestPayload): payload is Guardrai
 
 export function isQuestion(payload: AskUserRequestPayload): payload is QuestionPayload {
   return 'question' in payload;
+}
+
+export function isHandoff(payload: AskUserRequestPayload): payload is HandoffPayload {
+  return 'kind' in payload && payload.kind === 'handoff';
 }
 
 /** A multi-select is optional when the model explicitly sets min_selections:0. */

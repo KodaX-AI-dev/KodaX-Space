@@ -3,11 +3,13 @@
  * interaction id, so Space answers what it already shows by that id.
  */
 import type { HostCallParams, HostCallResult } from '@kodax-ai/kodax/client';
+import type { AskUserHandoffReply } from '@kodax-space/space-ipc-schema';
 
 export type HostPendingInteraction = HostCallResult<'interaction.list', 'local'>['items'][number];
 type HostResponse = HostCallParams<'interaction.respond'>['response'];
 type HostAnswer = Extract<HostResponse, { kind: 'question' }>['answer'];
 type HostAnswers = Extract<HostResponse, { kind: 'question_multi' }>['answers'];
+type HostHandoffResponse = Extract<HostResponse, { kind: 'handoff' }>;
 
 export type SpacePermissionDecision = 'allow_once' | 'allow_always' | 'deny';
 
@@ -15,6 +17,7 @@ export interface SpaceQuestionReply {
   readonly cancelled?: true;
   readonly reason?: 'skipped' | 'non_interactive';
   readonly value?: unknown;
+  readonly handoff?: AskUserHandoffReply;
 }
 
 /** Undefined when the interaction is no permission, or `allow_always` has no persistent grant to give. */
@@ -33,11 +36,34 @@ export function permissionResponse(
     : { kind: 'permission', decision: { type: 'allow_always', suggestionId: persistent.id } };
 }
 
-/** Undefined when the interaction is no question. The Host checks the answer's shape. */
+/** Undefined when the interaction is no question/handoff. The Host checks the answer's shape. */
 export function questionResponse(
   interaction: HostPendingInteraction,
   reply: SpaceQuestionReply,
 ): HostResponse | undefined {
+  if (interaction.kind === 'handoff') {
+    if (!reply.handoff) return undefined;
+    const response: HostHandoffResponse = {
+      kind: 'handoff',
+      status: reply.handoff.status,
+      ...(reply.handoff.note !== undefined && reply.handoff.note.length > 0
+        ? { note: reply.handoff.note }
+        : {}),
+      ...(reply.handoff.localAttachments !== undefined && reply.handoff.localAttachments.length > 0
+        ? {
+            localAttachments: reply.handoff.localAttachments.map((item) => ({
+              kind: item.kind,
+              path: item.path,
+              ...(item.mediaType !== undefined ? { mediaType: item.mediaType } : {}),
+              ...(item.name !== undefined ? { name: item.name } : {}),
+              ...(item.source !== undefined ? { source: item.source } : {}),
+              ...(item.description !== undefined ? { description: item.description } : {}),
+            })),
+          }
+        : {}),
+    };
+    return response;
+  }
   if (
     interaction.kind !== 'question' &&
     interaction.kind !== 'question_input' &&

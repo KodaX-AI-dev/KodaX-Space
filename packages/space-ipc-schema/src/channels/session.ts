@@ -651,6 +651,94 @@ export const sessionCancelChannel = {
     .strict(),
 } as const;
 
+// ---- Invoke: session.pauseRun ---- (G01: FEATURE_326 atomic-boundary pause)
+export const sessionPauseRunChannel = {
+  name: 'session.pauseRun',
+  direction: 'invoke',
+  input: z.object({
+    sessionId: z.string().min(1),
+    runId: z.string().min(1).max(256),
+    reason: z.string().max(1024).optional(),
+  }),
+  output: z
+    .object({
+      ok: z.boolean(),
+      phase: z.string().min(1).max(64).optional(),
+    })
+    .strict(),
+} as const;
+
+// ---- Invoke: session.resumeRun ---- (G01: FEATURE_326 resume paused run)
+export const sessionResumeRunChannel = {
+  name: 'session.resumeRun',
+  direction: 'invoke',
+  input: z.object({
+    sessionId: z.string().min(1),
+    runId: z.string().min(1).max(256),
+  }),
+  output: z
+    .object({
+      ok: z.boolean(),
+      phase: z.string().min(1).max(64).optional(),
+    })
+    .strict(),
+} as const;
+
+// ---- Invoke: session.stopBackground ---- (G02: stop one or all background shells)
+export const sessionStopBackgroundChannel = {
+  name: 'session.stopBackground',
+  direction: 'invoke',
+  input: z.object({
+    sessionId: z.string().min(1),
+    shellId: z.string().min(1).max(64).optional(),
+  }),
+  output: z
+    .object({
+      stopped: z.number().int().nonnegative(),
+    })
+    .strict(),
+} as const;
+
+export const sessionScheduleItemSchema = z
+  .object({
+    id: z.string().min(1).max(64),
+    prompt: z.string().min(1).max(10_000),
+    cron: z.string().min(1).max(256).optional(),
+    next: z.number().int(),
+  })
+  .strict();
+
+export type SessionScheduleItemT = z.infer<typeof sessionScheduleItemSchema>;
+
+// ---- Invoke: session.listSchedules ---- (G02: list Host session schedules)
+export const sessionListSchedulesChannel = {
+  name: 'session.listSchedules',
+  direction: 'invoke',
+  input: z.object({
+    sessionId: z.string().min(1),
+  }),
+  output: z
+    .object({
+      items: z.array(sessionScheduleItemSchema).max(256),
+    })
+    .strict(),
+} as const;
+
+// ---- Invoke: session.deleteSchedule ---- (G02: revoke a Host session schedule)
+export const sessionDeleteScheduleChannel = {
+  name: 'session.deleteSchedule',
+  direction: 'invoke',
+  input: z.object({
+    sessionId: z.string().min(1),
+    scheduleId: z.string().min(1).max(64),
+  }),
+  output: z
+    .object({
+      deleted: z.boolean(),
+    })
+    .strict(),
+} as const;
+
 // ---- Invoke: session.list ----
 //
 // 可选 projectRoot 过滤——左抽屉切换项目时拉本项目下的 session。

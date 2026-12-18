@@ -80,6 +80,25 @@ test('a question is answered by its own kind, and a skip keeps only non_interact
     request: { reason: 'Complete CAPTCHA in browser' },
   };
   assert.equal(questionResponse(handoff, { value: 'done' }), undefined);
+  assert.deepEqual(
+    questionResponse(handoff, {
+      handoff: {
+        status: 'completed',
+        note: 'Verified SSO login',
+        localAttachments: [{ kind: 'image', path: 'C:\\tmp\\shot.png', name: 'shot.png' }],
+      },
+    }),
+    {
+      kind: 'handoff',
+      status: 'completed',
+      note: 'Verified SSO login',
+      localAttachments: [{ kind: 'image', path: 'C:\\tmp\\shot.png', name: 'shot.png' }],
+    },
+  );
+  assert.deepEqual(questionResponse(handoff, { handoff: { status: 'cancelled' } }), {
+    kind: 'handoff',
+    status: 'cancelled',
+  });
 });
 
 test('only an answer that settled the interaction counts as accepted', () => {

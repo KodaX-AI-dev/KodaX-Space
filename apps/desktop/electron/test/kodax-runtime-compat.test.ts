@@ -642,7 +642,7 @@ test('installed KodaX version matches the exact Space dependency pin', () => {
   assert.equal(INSTALLED_KODAX_VERSION, EXPECTED_KODAX_VERSION);
 });
 
-test('installed KodaX ships the Host v2 rev 8+ contract and matching conformance fixtures', () => {
+test('installed KodaX ships the Host v2 rev 9+ contract and matching conformance fixtures', () => {
   const contract = require('@kodax-ai/kodax/protocol/contract.json') as {
     protocol?: string;
     revision?: number;
@@ -656,7 +656,7 @@ test('installed KodaX ships the Host v2 rev 8+ contract and matching conformance
     wireSamples?: unknown[];
   };
   assert.equal(contract.protocol, 'kodax/2');
-  assert.ok(typeof contract.revision === 'number' && contract.revision >= 8);
+  assert.ok(typeof contract.revision === 'number' && contract.revision >= 9);
   assert.equal(conformance.protocol, 'kodax/2');
   assert.equal(conformance.revision, contract.revision);
   assert.ok(Array.isArray(conformance.codec) && conformance.codec.length > 0);
@@ -676,7 +676,9 @@ test('the installed Host contract declares the core methods used by Space', () =
     'client.exit.get',
     'session.create',
     'session.get',
+    'session.list',
     'session.rename',
+    'session.recover',
     'session.settings.get',
     'session.settings.update',
     'session.mcpServers.update',
@@ -687,11 +689,32 @@ test('the installed Host contract declares the core methods used by Space', () =
     'session.goal.resume',
     'session.goal.clear',
     'session.cancel',
+    'session.background.stop',
+    'schedule.list',
+    'schedule.delete',
+    'history.read',
+    'item.read',
     'input.submit',
+    'input.get',
     'run.get',
     'run.wait',
+    'run.pause',
+    'run.resume',
     'interaction.respond',
     'lease.register',
+    'command.list',
+    'skill.list',
+    'skill.resolve',
+    'agent.registration.list',
+    'actor.agents',
+    'workflow.start',
+    'workflow.list',
+    'workflow.get',
+    'mcp.server.list',
+    'mcp.server.reload',
+    'mcp.tool.list',
+    'mcp.tool.refresh',
+    'extension.list',
     'blob.begin',
     'blob.write',
     'blob.commit',
@@ -705,13 +728,13 @@ test('the installed Host contract declares the core methods used by Space', () =
   }
 });
 
-test('Space pins the same SDK in both manifests and verifies local candidate integrity', () => {
+test('Space pins the same SDK in both manifests and verifies Registry or local candidate integrity', () => {
   const root = require('../../../../package.json') as { dependencies: Record<string, string> };
   const desktop = require('../../package.json') as { dependencies: Record<string, string> };
   const lock = require('../../../../package-lock.json') as {
     packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
   };
-  const expected = '0.8.0-alpha.1';
+  const expected = '0.8.0-alpha.2';
   const rootPin = root.dependencies['@kodax-ai/kodax']!;
   const desktopPin = desktop.dependencies['@kodax-ai/kodax']!;
   assert.equal(INSTALLED_KODAX_VERSION, expected);

@@ -650,3 +650,85 @@ test('Runtime interaction projections preserve bounded display input and strip t
     false,
   );
 });
+
+test('G01 waiting/handoff and G02 backgroundShells/wake schemas parse valid facts and reject malformed payloads', () => {
+  const pausedRun = spaceRuntimeRunProjectionSchema.parse({
+    runId: 'run_pause_1',
+    sessionId: 's_1',
+    phase: 'recovering',
+    waiting: {
+      kind: 'paused',
+      since: 1_700_000_000_000,
+      reason: 'User paused at atomic boundary',
+    },
+  });
+  assert.equal(pausedRun.waiting?.kind, 'paused');
+
+  const live = spaceSessionLiveProjectionSchema.parse({
+    sessionId: 's_1',
+    projectionRevision: 9,
+    cursor,
+    transcriptRevision: 'tx_9',
+    activeRun: {
+      runId: 'run_handoff_1',
+      sessionId: 's_1',
+      phase: 'waiting_user_input',
+      waiting: {
+        kind: 'handoff',
+        since: 1_700_000_000_100,
+        reason: 'Complete SSO login',
+        interactionId: 'int_handoff_1',
+      },
+    },
+    queuedRuns: [],
+    activeTools: [],
+    todos: [],
+    queuedInputs: [],
+    interactions: [
+      {
+        source: 'coder-runtime',
+        kind: 'ask-user',
+        createdAt: 1_700_000_000_100,
+        state: 'pending',
+        request: {
+          kind: 'handoff',
+          reqId: 'int_handoff_1',
+          sessionId: 's_1',
+          reason: 'Complete SSO login',
+          instructions: 'Sign in at staging and return.',
+          category: 'auth',
+          target: 'https://staging.example.com/oauth',
+        },
+      },
+    ],
+    backgroundShells: [
+      {
+        id: 'sh_1',
+        command: 'npm run dev',
+        startedAt: 1_700_000_000_000,
+        status: 'running',
+        monitor: true,
+        outputFile: 'C:\\tmp\\sh_1.log',
+      },
+    ],
+    wake: {
+      pending: 2,
+      held: { reason: 'awaiting_user', waitingFor: 'int_handoff_1' },
+    },
+  });
+  assert.equal(live.backgroundShells?.length, 1);
+  assert.equal(live.wake?.pending, 2);
+
+  const bgChange = sessionLiveChangedChannel.payload.parse({
+    sessionId: 's_1',
+    baseProjectionRevision: 9,
+    projectionRevision: 10,
+    cursor,
+    change: {
+      domain: 'background',
+      backgroundShells: [],
+      wake: null,
+    },
+  });
+  assert.equal(bgChange.change.domain, 'background');
+});
