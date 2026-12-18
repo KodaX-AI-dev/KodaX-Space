@@ -185,6 +185,12 @@ test('WikiPanel renders empty state with create and register-folder actions', ()
   assert.match(html, /data-testid="wiki-panel"/);
   assert.match(html, /data-testid="wiki-create-open"/);
   assert.match(html, /data-testid="wiki-register-external"/);
+  assert.match(html, /data-testid="wiki-empty-launcher"/);
+  assert.match(html, /LLM Wiki/);
+  assert.match(html, /data-testid="wiki-template-card-general"/);
+  assert.match(html, /data-testid="wiki-template-card-project"/);
+  assert.match(html, /data-testid="wiki-template-card-research"/);
+  assert.match(html, /data-testid="wiki-template-card-dossier"/);
   assert.match(html, /No knowledge bases yet/);
 });
 
