@@ -54,12 +54,15 @@ import { useSessionStatusMap, type SessionStatus } from '../features/session/use
 import { SessionAwaitingIndicator } from '../features/session/SessionAwaitingIndicator.js';
 import { prioritizeAttentionItems } from '../features/session/sessionInteractionRouting.js';
 import {
+  collectAttentionSessions,
   sessionAttentionKind,
   summarizeAttention,
   summarizeSessionAttention,
   type SessionAttentionContext,
 } from '../features/session/sessionAttention.js';
 import { ProjectAttentionBadge } from './ProjectAttentionBadge.js';
+import { SidebarAttentionBar } from './SidebarAttentionBar.js';
+import { setSpaceSurface } from '../space-control/semanticActions.js';
 import { pushToast } from '../store/toastStore.js';
 import { toggleSessionFlagPersisted } from '../store/sessionFlagSync.js';
 import { savePinnedProjects, saveProjectOrder } from '../store/projectOrderSync.js';
@@ -109,6 +112,7 @@ export function LeftSidebar({
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const setCurrentSession = useAppStore((s) => s.setCurrentSession);
+  const acknowledgeSessionAttention = useAppStore((s) => s.acknowledgeSessionAttention);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   // F045: 当前工作面（Coder / Partner）。session 列表按 surface 分面——切 surface 重新拉。
   const currentSurface = useSurfaceStore((s) => s.currentSurface);
@@ -127,22 +131,26 @@ export function LeftSidebar({
   );
   const statusMap = useSessionStatusMap(listedSessionIds);
   const sessionFlags = useAppStore((s) => s.sessionFlags);
+  const attentionItems = useMemo(
+    () =>
+      collectAttentionSessions({
+        sessions,
+        projects,
+        sessionFlags,
+        welcomeDraftSessionId,
+        currentSessionId,
+        statusFor: (id) => statusMap[id] ?? 'idle',
+      }),
+    [sessions, projects, sessionFlags, welcomeDraftSessionId, currentSessionId, statusMap],
+  );
   const otherSurfaceAttention = useMemo(
     () =>
-      summarizeSessionAttention(
-        sessions
-          .filter(
-            (s) =>
-              (s.surface ?? 'code') !== currentSurface && s.sessionId !== welcomeDraftSessionId,
-          )
-          .map((s) => s.sessionId),
-        {
-          statusFor: (id) => statusMap[id] ?? 'idle',
-          isUnread: (id) => sessionFlags[id]?.unread === true,
-          currentSessionId,
-        },
+      summarizeAttention(
+        attentionItems
+          .filter((item) => (item.session.surface ?? 'code') !== currentSurface)
+          .map((item) => item.kind),
       ),
-    [sessions, currentSurface, welcomeDraftSessionId, statusMap, sessionFlags, currentSessionId],
+    [attentionItems, currentSurface],
   );
 
   const [sessionLoadStateByScope, setSessionLoadStateByScope] = useState<
@@ -288,6 +296,19 @@ export function LeftSidebar({
         )}
         {shellChrome.showFutureFeatures && <FutureFeaturesDisclosure />}
       </div>
+
+      <SidebarAttentionBar
+        items={attentionItems}
+        projects={projects}
+        currentSurface={currentSurface}
+        onOpenSession={(session) => {
+          const targetSurface = session.surface ?? 'code';
+          if (targetSurface !== currentSurface) setSpaceSurface(targetSurface);
+          onNavigate?.();
+          setCurrentSession(session.sessionId);
+        }}
+        onClearRead={acknowledgeSessionAttention}
+      />
 
       {/* F017 Running peers — 其他 KodaX 进程（CLI / 别的 Space 窗口）当前活动的 session。
           peers.length === 0 时整段隐藏不占空间。 */}

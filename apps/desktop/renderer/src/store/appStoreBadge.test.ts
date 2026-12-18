@@ -21,6 +21,7 @@ const session = (sessionId: string) => ({
 
 beforeEach(() => {
   useAppStore.setState({
+    projects: [{ path: 'C:\\project', name: 'project', addedAt: 1, lastUsedAt: 1 }],
     currentSessionId: 'visible',
     sessions: [
       'visible',
@@ -31,6 +32,9 @@ beforeEach(() => {
       'provider-aborted',
     ].map(session),
     sessionFlags: {},
+    errorSeenRunIdBySession: {},
+    errorSeenRunIdsBySession: {},
+    liveProjectionBySession: {},
     runtimeProfile: null,
   });
 });
@@ -94,4 +98,91 @@ test('opening a background Session clears its terminal-result attention state', 
 
   useAppStore.getState().setCurrentSession('completed');
   assert.equal(useAppStore.getState().sessionFlags.completed?.unread, undefined);
+});
+
+test('a failure in the visibly open Session stays acknowledged after switching away', () => {
+  hydrateProfile();
+  endRuns({ visible: { phase: 'failed' } });
+  const failedRunId = useAppStore.getState().runtimeProfile?.sessions[0]?.lastTerminalRun?.runId;
+  assert.ok(failedRunId);
+  assert.equal(useAppStore.getState().sessionFlags.visible?.unread, undefined);
+  assert.ok(useAppStore.getState().errorSeenRunIdsBySession.visible?.includes(failedRunId));
+
+  // Switching to another Session must not resurrect the already-viewed error.
+  useAppStore.getState().setCurrentSession('completed');
+  assert.ok(useAppStore.getState().errorSeenRunIdsBySession.visible?.includes(failedRunId));
+});
+
+test('a live failure arriving for the visibly open Session is acknowledged immediately', () => {
+  hydrateProfile();
+  useAppStore.getState().replaceSessionLiveProjection({
+    sessionId: 'visible',
+    projectionRevision: 1,
+    cursor: { runtimeId: 'rt', seq: 1 },
+    transcriptRevision: 'tx_1',
+    queuedRuns: [],
+    activeTools: [],
+    todos: [],
+    queuedInputs: [],
+    interactions: [],
+    lastTerminalRun: {
+      runId: 'live_fail_1',
+      sessionId: 'visible',
+      phase: 'failed',
+      completedAt: 2,
+    },
+  });
+  assert.ok(useAppStore.getState().errorSeenRunIdsBySession.visible?.includes('live_fail_1'));
+
+  useAppStore.getState().applySessionLiveProjectionChange({
+    sessionId: 'visible',
+    baseProjectionRevision: 1,
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt', seq: 2 },
+    change: {
+      domain: 'terminal',
+      lastTerminalRun: {
+        runId: 'live_fail_2',
+        sessionId: 'visible',
+        phase: 'interrupted',
+        completedAt: 3,
+      },
+    },
+  });
+  assert.ok(useAppStore.getState().errorSeenRunIdsBySession.visible?.includes('live_fail_2'));
+});
+
+test('newly ended Runs outside Space reachable Sessions never create ghost unread marks', () => {
+  useAppStore.setState({
+    sessions: [
+      ...useAppStore.getState().sessions,
+      { ...session('orphan-project'), projectRoot: 'C:\\unlisted-project' },
+    ],
+  });
+  hydrateProfile();
+  endRuns({
+    'external-cli-run': { phase: 'completed' },
+    'orphan-project': { phase: 'completed' },
+    completed: { phase: 'completed' },
+  });
+
+  const flags = useAppStore.getState().sessionFlags;
+  assert.equal(flags['external-cli-run']?.unread, undefined);
+  assert.equal(flags['orphan-project']?.unread, undefined);
+  assert.equal(flags.completed?.unread, true);
+});
+
+test('acknowledgeSessionAttention clears unread flags and unseen errors for targeted Sessions', () => {
+  hydrateProfile();
+  endRuns({ completed: { phase: 'completed' }, failed: { phase: 'failed' } });
+  const failedRunId = useAppStore
+    .getState()
+    .runtimeProfile?.sessions.find((s) => s.sessionId === 'failed')?.lastTerminalRun?.runId;
+  assert.ok(failedRunId);
+
+  useAppStore.getState().acknowledgeSessionAttention(['completed', 'failed']);
+  const state = useAppStore.getState();
+  assert.equal(state.sessionFlags.completed?.unread, undefined);
+  assert.equal(state.sessionFlags.failed?.unread, undefined);
+  assert.ok(state.errorSeenRunIdsBySession.failed?.includes(failedRunId));
 });

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import type { Project, SessionMeta } from '@kodax-space/space-ipc-schema';
 
 import {
+  collectAttentionSessions,
+  selectReachableSessions,
   sessionAttentionKind,
   summarizeAttention,
   summarizeSessionAttention,
@@ -58,4 +61,79 @@ test('a Session group summary uses the same rule for every Session it holds', ()
     top: 'awaiting',
     counts: { awaiting: 1, error: 1, done: 1 },
   });
+});
+
+function meta(sessionId: string, projectRoot: string, lastActivityAt: number): SessionMeta {
+  return {
+    sessionId,
+    projectRoot,
+    provider: 'mock',
+    reasoningMode: 'auto',
+    permissionMode: 'accept-edits',
+    agentMode: 'ama',
+    surface: 'code',
+    createdAt: 1,
+    lastActivityAt,
+  };
+}
+
+test('selectReachableSessions keeps known projects, pinned and current Sessions, excluding drafts and orphans', () => {
+  const projects: Project[] = [{ path: '/proj/a', name: 'A', addedAt: 1, lastUsedAt: 1 }];
+  const sessions = [
+    meta('known', '/proj/a', 10),
+    meta('draft', '/proj/a', 20),
+    meta('orphan', '/proj/unlisted', 30),
+    meta('pinned-orphan', '/proj/unlisted', 40),
+    meta('current-orphan', '/proj/unlisted', 50),
+  ];
+  const reachable = selectReachableSessions({
+    sessions,
+    projects,
+    sessionFlags: { 'pinned-orphan': { pinnedAt: 1 } },
+    welcomeDraftSessionId: 'draft',
+    currentSessionId: 'current-orphan',
+  });
+  assert.deepEqual(
+    reachable.map((s) => s.sessionId),
+    ['known', 'pinned-orphan', 'current-orphan'],
+  );
+});
+
+test('collectAttentionSessions orders by urgency (awaiting > error > done) then recency', () => {
+  const projects: Project[] = [{ path: '/proj/a', name: 'A', addedAt: 1, lastUsedAt: 1 }];
+  const sessions = [
+    meta('done-old', '/proj/a', 10),
+    meta('done-new', '/proj/a', 50),
+    meta('err', '/proj/a', 20),
+    meta('wait', '/proj/a', 5),
+    meta('running', '/proj/a', 99),
+    meta('orphan', '/proj/other', 100),
+  ];
+  const statuses: Record<string, 'idle' | 'running' | 'awaiting' | 'error'> = {
+    err: 'error',
+    wait: 'awaiting',
+    running: 'running',
+  };
+  const items = collectAttentionSessions({
+    sessions,
+    projects,
+    sessionFlags: {
+      'done-old': { unread: true },
+      'done-new': { unread: true },
+      running: { unread: true },
+      orphan: { unread: true },
+    },
+    welcomeDraftSessionId: null,
+    currentSessionId: null,
+    statusFor: (id) => statuses[id] ?? 'idle',
+  });
+  assert.deepEqual(
+    items.map((item) => [item.session.sessionId, item.kind]),
+    [
+      ['wait', 'awaiting'],
+      ['err', 'error'],
+      ['done-new', 'done'],
+      ['done-old', 'done'],
+    ],
+  );
 });

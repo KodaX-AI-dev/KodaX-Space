@@ -39,6 +39,7 @@ import {
   bufferIndexForSelectorTurn,
   localNoticeCutoffSentAtForSelectorTurn,
 } from '../features/session/turnIndex.js';
+import { selectReachableSessions } from '../features/session/sessionAttention.js';
 import { projectProductConversation } from '../features/session/productConversation.js';
 import {
   canonProjectRoot as canonProjectRootShared,
@@ -626,6 +627,8 @@ interface AppState {
   /** unread 标记 — 仅 renderer 内存。toggle 形 + 合并形 set 函数。*/
   toggleSessionFlag(sessionId: string, flag: SessionFlagName): void;
   setSessionFlag(sessionId: string, flag: SessionFlagName, value: boolean): void;
+  /** 确认指定会话的未读结果与已到达的失败/中断态，不触碰待确认交互。 */
+  acknowledgeSessionAttention(sessionIds: readonly string[]): void;
   /** F149: 用主进程的置顶 / 归档标记整体替换本地副本，保留 renderer 内的 unread。*/
   replacePersistedSessionFlags(flags: Readonly<Record<string, SessionFlagEntry>>): void;
   setTheme(theme: 'dark' | 'light' | 'system'): void;
@@ -853,20 +856,85 @@ function persistErrorSeenRunIds(seenBySession: Readonly<Record<string, readonly 
   );
 }
 
+interface SeenTerminalErrorPatch {
+  readonly errorSeenRunIdBySession?: Readonly<Record<string, string>>;
+  readonly errorSeenRunIdsBySession?: Readonly<Record<string, readonly string[]>>;
+  readonly persist: Readonly<Record<string, readonly string[]>> | null;
+}
+
+function acknowledgeSeenTerminalErrors(
+  state: AppState,
+  sessionIds: readonly string[],
+  projection?: {
+    readonly connection: SpaceCoderConnectionProjectionT;
+    readonly profile: SpaceRuntimeProfileProjectionT | null;
+    readonly liveBySession: Readonly<Record<string, SpaceSessionLiveProjectionT | undefined>>;
+  },
+): SeenTerminalErrorPatch {
+  const runtime = projection ?? {
+    connection: state.runtimeConnection,
+    profile: state.runtimeProfile,
+    liveBySession: state.liveProjectionBySession,
+  };
+  let nextSeenId = state.errorSeenRunIdBySession;
+  let nextSeenIds = state.errorSeenRunIdsBySession;
+  for (const sessionId of sessionIds) {
+    const liveRunId = runtime.liveBySession[sessionId]?.lastTerminalRun?.runId;
+    const terminalRunIds = runtimeTerminalEvidenceCandidates(runtime, sessionId).map(
+      (terminal) => terminal.runId,
+    );
+    if (liveRunId !== undefined) terminalRunIds.push(liveRunId);
+    if (liveRunId !== undefined && nextSeenId[sessionId] !== liveRunId) {
+      nextSeenId = { ...nextSeenId, [sessionId]: liveRunId };
+    }
+    if (terminalRunIds.length === 0) continue;
+    const existing = nextSeenIds[sessionId] ?? [];
+    const merged = [...existing, ...terminalRunIds]
+      .filter((runId, index, all) => all.indexOf(runId) === index)
+      .slice(-16);
+    if (
+      merged.length !== existing.length ||
+      merged.some((runId, index) => runId !== existing[index])
+    ) {
+      nextSeenIds = { ...nextSeenIds, [sessionId]: merged };
+    }
+  }
+  return {
+    ...(nextSeenId !== state.errorSeenRunIdBySession
+      ? { errorSeenRunIdBySession: nextSeenId }
+      : {}),
+    ...(nextSeenIds !== state.errorSeenRunIdsBySession
+      ? { errorSeenRunIdsBySession: nextSeenIds }
+      : {}),
+    persist: nextSeenIds !== state.errorSeenRunIdsBySession ? nextSeenIds : null,
+  };
+}
+
 function isSessionVisiblyOpen(state: AppState, sessionId: string): boolean {
   if (state.currentSessionId !== sessionId) return false;
   if (typeof document === 'undefined') return true;
   return !document.hidden && document.hasFocus();
 }
 
-/** A Run that newly ended leaves its Session unread unless the Session is on screen. */
+/** A Run that newly ended leaves its reachable Session unread unless the Session is on screen. */
 function markEndedRunsUnread(
   state: AppState,
   nextProfile: SpaceRuntimeProfileProjectionT | null,
 ): SessionFlagsById {
+  const ended = newlyEndedRuns(state.runtimeProfile, nextProfile);
+  if (ended.length === 0) return state.sessionFlags;
+  const reachableIds = new Set(
+    selectReachableSessions({
+      sessions: state.sessions,
+      projects: state.projects,
+      sessionFlags: state.sessionFlags,
+      welcomeDraftSessionId: state.welcomeDraftSessionId,
+      currentSessionId: state.currentSessionId,
+    }).map((session) => session.sessionId),
+  );
   let flags = state.sessionFlags;
-  for (const { sessionId } of newlyEndedRuns(state.runtimeProfile, nextProfile)) {
-    if (!isSessionVisiblyOpen(state, sessionId)) {
+  for (const { sessionId } of ended) {
+    if (reachableIds.has(sessionId) && !isSessionVisiblyOpen(state, sessionId)) {
       flags = setSessionFlagValue(flags, sessionId, 'unread', true);
     }
   }
@@ -2211,39 +2279,16 @@ export const useAppStore = create<AppState>((set) => {
         const readFlags = setSessionFlagValue(state.sessionFlags, sessionId, 'unread', false);
         const found = state.sessions.find((s) => s.sessionId === sessionId);
         // 查看即确认：记下当前 terminal runId，让已看过的 error 红点熄灭（新一轮失败会再亮）。
-        const seenRunId = state.liveProjectionBySession[sessionId]?.lastTerminalRun?.runId;
-        const terminalRunIds = runtimeTerminalEvidenceCandidates(
-          {
-            connection: state.runtimeConnection,
-            profile: state.runtimeProfile,
-            liveBySession: state.liveProjectionBySession,
-          },
-          sessionId,
-        ).map((terminal) => terminal.runId);
-        if (seenRunId !== undefined) terminalRunIds.push(seenRunId);
-        const seenRunIds = [...(state.errorSeenRunIdsBySession[sessionId] ?? []), ...terminalRunIds]
-          .filter((runId, index, all) => all.indexOf(runId) === index)
-          .slice(-16);
-        const errorSeenRunIdsBySession =
-          seenRunIds.length > 0
-            ? { ...state.errorSeenRunIdsBySession, [sessionId]: seenRunIds }
-            : state.errorSeenRunIdsBySession;
-        seenBySessionToPersist = errorSeenRunIdsBySession;
+        const seenPatch = acknowledgeSeenTerminalErrors(state, [sessionId]);
+        seenBySessionToPersist = seenPatch.persist;
         const patch = {
           ...draftPatch,
           ...(readFlags === state.sessionFlags ? {} : { sessionFlags: readFlags }),
-          ...(seenRunId
-            ? {
-                errorSeenRunIdBySession: {
-                  ...state.errorSeenRunIdBySession,
-                  [sessionId]: seenRunId,
-                },
-              }
+          ...(seenPatch.errorSeenRunIdBySession
+            ? { errorSeenRunIdBySession: seenPatch.errorSeenRunIdBySession }
             : {}),
-          ...(seenRunIds.length > 0
-            ? {
-                errorSeenRunIdsBySession,
-              }
+          ...(seenPatch.errorSeenRunIdsBySession
+            ? { errorSeenRunIdsBySession: seenPatch.errorSeenRunIdsBySession }
             : {}),
         };
         if (!found || !found.projectRoot) return { currentSessionId: sessionId, ...patch };
@@ -3273,7 +3318,8 @@ export const useAppStore = create<AppState>((set) => {
           },
         };
       }),
-    replaceRuntimeProfileProjection: (profile) =>
+    replaceRuntimeProfileProjection: (profile) => {
+      let seenBySessionToPersist: Readonly<Record<string, readonly string[]>> | null = null;
       set((state) => {
         const next = replaceRuntimeProfile(
           {
@@ -3316,9 +3362,24 @@ export const useAppStore = create<AppState>((set) => {
           }
         }
         const sessionFlags = markEndedRunsUnread(state, next.profile);
+        const seenPatch =
+          state.currentSessionId !== null && isSessionVisiblyOpen(state, state.currentSessionId)
+            ? acknowledgeSeenTerminalErrors(state, [state.currentSessionId], {
+                connection: next.connection,
+                profile: next.profile,
+                liveBySession: next.liveBySession,
+              })
+            : null;
+        seenBySessionToPersist = seenPatch?.persist ?? null;
         return {
           sessions: mergeRuntimeActivityIntoSessions(state.sessions, next.profile),
           ...(sessionFlags === state.sessionFlags ? {} : { sessionFlags }),
+          ...(seenPatch?.errorSeenRunIdBySession
+            ? { errorSeenRunIdBySession: seenPatch.errorSeenRunIdBySession }
+            : {}),
+          ...(seenPatch?.errorSeenRunIdsBySession
+            ? { errorSeenRunIdsBySession: seenPatch.errorSeenRunIdsBySession }
+            : {}),
           runtimeConnection: next.connection,
           runtimeProfile: next.profile,
           liveProjectionBySession: next.liveBySession,
@@ -3340,7 +3401,9 @@ export const useAppStore = create<AppState>((set) => {
           pendingSendBySession,
           pendingSendRuntimeBaselineBySession,
         };
-      }),
+      });
+      if (seenBySessionToPersist !== null) persistErrorSeenRunIds(seenBySessionToPersist);
+    },
     replaceSessionStatistics: (statistics) =>
       set((state) => {
         if (
@@ -3394,6 +3457,7 @@ export const useAppStore = create<AppState>((set) => {
       }),
     replaceSessionLiveProjection: (projection, options) => {
       let accepted = false;
+      let seenBySessionToPersist: Readonly<Record<string, readonly string[]>> | null = null;
       set((state) => {
         const currentProjection = state.liveProjectionBySession[projection.sessionId];
         const next = replaceSessionLiveProjectionState(
@@ -3484,10 +3548,26 @@ export const useAppStore = create<AppState>((set) => {
               interaction.kind === 'ask-user' && interaction.state === 'pending',
           )
           .map((interaction) => interaction.request);
+        const seenPatch =
+          storedProjection.lastTerminalRun !== undefined &&
+          isSessionVisiblyOpen(state, projection.sessionId)
+            ? acknowledgeSeenTerminalErrors(state, [projection.sessionId], {
+                connection: state.runtimeConnection,
+                profile: state.runtimeProfile,
+                liveBySession: liveProjectionBySession,
+              })
+            : null;
+        seenBySessionToPersist = seenPatch?.persist ?? null;
         return {
           sessions: mergeRuntimeSettingsIntoSessions(state.sessions, projection, currentProjection),
           liveProjectionBySession,
           runtimeSnapshotRequiredBySession: next.snapshotRequiredBySession,
+          ...(seenPatch?.errorSeenRunIdBySession
+            ? { errorSeenRunIdBySession: seenPatch.errorSeenRunIdBySession }
+            : {}),
+          ...(seenPatch?.errorSeenRunIdsBySession
+            ? { errorSeenRunIdsBySession: seenPatch.errorSeenRunIdsBySession }
+            : {}),
           ...(inputs.userMessages !== currentUsers
             ? {
                 userMessagesBySession: {
@@ -3513,10 +3593,12 @@ export const useAppStore = create<AppState>((set) => {
           ...pendingSendPatch,
         };
       });
+      if (seenBySessionToPersist !== null) persistErrorSeenRunIds(seenBySessionToPersist);
       return accepted;
     },
     applySessionLiveProjectionChange: (change) => {
       let status: ApplySessionLiveChangeStatus = 'ignored';
+      let seenBySessionToPersist: Readonly<Record<string, readonly string[]>> | null = null;
       set((state) => {
         const currentProjection = state.liveProjectionBySession[change.sessionId];
         const result = applySessionLiveChange(
@@ -3632,9 +3714,26 @@ export const useAppStore = create<AppState>((set) => {
                 },
               }
             : {};
+        const seenPatch =
+          result.status === 'applied' &&
+          projection?.lastTerminalRun !== undefined &&
+          isSessionVisiblyOpen(state, change.sessionId)
+            ? acknowledgeSeenTerminalErrors(state, [change.sessionId], {
+                connection: state.runtimeConnection,
+                profile: state.runtimeProfile,
+                liveBySession: liveProjectionBySession,
+              })
+            : null;
+        seenBySessionToPersist = seenPatch?.persist ?? null;
         return {
           liveProjectionBySession,
           runtimeSnapshotRequiredBySession: result.state.snapshotRequiredBySession,
+          ...(seenPatch?.errorSeenRunIdBySession
+            ? { errorSeenRunIdBySession: seenPatch.errorSeenRunIdBySession }
+            : {}),
+          ...(seenPatch?.errorSeenRunIdsBySession
+            ? { errorSeenRunIdsBySession: seenPatch.errorSeenRunIdsBySession }
+            : {}),
           ...(inputs.userMessages !== currentUsers
             ? {
                 userMessagesBySession: {
@@ -3649,6 +3748,7 @@ export const useAppStore = create<AppState>((set) => {
           ...pendingSendPatch,
         };
       });
+      if (seenBySessionToPersist !== null) persistErrorSeenRunIds(seenBySessionToPersist);
       return status;
     },
     invalidateSessionLiveProjection: (invalidation) =>
@@ -3843,6 +3943,35 @@ export const useAppStore = create<AppState>((set) => {
         if (sessionFlags === state.sessionFlags) return state;
         return { sessionFlags };
       }),
+    acknowledgeSessionAttention: (sessionIds) => {
+      if (sessionIds.length === 0) return;
+      let seenBySessionToPersist: Readonly<Record<string, readonly string[]>> | null = null;
+      set((state) => {
+        let sessionFlags = state.sessionFlags;
+        for (const sessionId of sessionIds) {
+          sessionFlags = setSessionFlagValue(sessionFlags, sessionId, 'unread', false);
+        }
+        const seenPatch = acknowledgeSeenTerminalErrors(state, sessionIds);
+        seenBySessionToPersist = seenPatch.persist;
+        if (
+          sessionFlags === state.sessionFlags &&
+          seenPatch.errorSeenRunIdBySession === undefined &&
+          seenPatch.errorSeenRunIdsBySession === undefined
+        ) {
+          return state;
+        }
+        return {
+          ...(sessionFlags !== state.sessionFlags ? { sessionFlags } : {}),
+          ...(seenPatch.errorSeenRunIdBySession
+            ? { errorSeenRunIdBySession: seenPatch.errorSeenRunIdBySession }
+            : {}),
+          ...(seenPatch.errorSeenRunIdsBySession
+            ? { errorSeenRunIdsBySession: seenPatch.errorSeenRunIdsBySession }
+            : {}),
+        };
+      });
+      if (seenBySessionToPersist !== null) persistErrorSeenRunIds(seenBySessionToPersist);
+    },
     replacePersistedSessionFlags: (flags) =>
       set((state) => {
         const sessionFlags: Record<

@@ -129,7 +129,7 @@ export default function App(): JSX.Element {
   const hasCurrentActorSnapshot = useAppStore((s) =>
     currentSessionId ? Boolean(s.agentActorSnapshotBySession[currentSessionId]) : false,
   );
-  const setSessionFlag = useAppStore((s) => s.setSessionFlag);
+  const acknowledgeSessionAttention = useAppStore((s) => s.acknowledgeSessionAttention);
   const unsubsRef = useRef<Array<() => void>>([]);
   const requestSessionLiveSnapshotRef = useRef<
     (sessionId: string, options?: LiveSnapshotRequestOptions) => void
@@ -1019,7 +1019,7 @@ export default function App(): JSX.Element {
     if (!currentSessionId) return;
     const markCurrentSessionRead = (): void => {
       if (document.hidden || !document.hasFocus()) return;
-      setSessionFlag(currentSessionId, 'unread', false);
+      acknowledgeSessionAttention([currentSessionId]);
     };
     markCurrentSessionRead();
     window.addEventListener('focus', markCurrentSessionRead);
@@ -1028,7 +1028,7 @@ export default function App(): JSX.Element {
       window.removeEventListener('focus', markCurrentSessionRead);
       document.removeEventListener('visibilitychange', markCurrentSessionRead);
     };
-  }, [currentSessionId, setSessionFlag]);
+  }, [currentSessionId, acknowledgeSessionAttention]);
 
   // F020 notification click → main 推 'notification.clicked' 带 sessionId；
   // 这里订阅 push 通道，切到对应 session 让用户回到正在跑的对话。

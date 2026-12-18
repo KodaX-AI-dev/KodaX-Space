@@ -22,7 +22,9 @@ function sessionMeta(sessionId: string): SessionMeta {
 function badgeState(patch: Partial<AppBadgeStoreState>): AppBadgeStoreState {
   return {
     ...useAppStore.getState(),
+    projects: [],
     sessions: [],
+    welcomeDraftSessionId: null,
     currentSessionId: null,
     sessionFlags: {},
     permissionQueue: [],
@@ -82,7 +84,12 @@ function fakeStore(initial: AppBadgeStoreState): {
 }
 
 test('badge subscription sends the initial count and only observable count changes', () => {
-  const { store, publish } = fakeStore(badgeState({ sessionFlags: { unread: { unread: true } } }));
+  const { store, publish } = fakeStore(
+    badgeState({
+      sessions: [sessionMeta('unread'), sessionMeta('question')],
+      sessionFlags: { unread: { unread: true } },
+    }),
+  );
   const counts: number[] = [];
   const unsubscribe = subscribeAppBadgeCount(store, (count) => counts.push(count));
   assert.deepEqual(counts, [1]);
@@ -101,8 +108,37 @@ test('badge subscription sends the initial count and only observable count chang
   assert.deepEqual(counts, [1, 2, 1, 0]);
 
   unsubscribe();
-  publish({ sessionFlags: { ignored: { unread: true } } });
+  publish({ sessionFlags: { unread: { unread: true } } });
   assert.deepEqual(counts, [1, 2, 1, 0]);
+});
+
+test('badge ignores ghost Sessions not reachable in the sidebar and running Sessions', () => {
+  const { store, publish } = fakeStore(
+    badgeState({
+      projects: [{ path: '/proj/x', name: 'x', addedAt: 1, lastUsedAt: 1 }],
+      sessions: [
+        sessionMeta('listed'),
+        { ...sessionMeta('orphan'), projectRoot: '/proj/other' },
+        sessionMeta('draft'),
+      ],
+      welcomeDraftSessionId: 'draft',
+      sessionFlags: {
+        ghost: { unread: true },
+        orphan: { unread: true },
+        draft: { unread: true },
+        listed: { unread: true },
+      },
+      permissionQueue: [{ sessionId: 'ghost' }] as unknown as AppBadgeStoreState['permissionQueue'],
+      askUserQueue: [{ sessionId: 'orphan' }] as unknown as AppBadgeStoreState['askUserQueue'],
+    }),
+  );
+  const counts: number[] = [];
+  subscribeAppBadgeCount(store, (count) => counts.push(count));
+  assert.deepEqual(counts, [1]);
+
+  // Once the listed Session starts running again, it is activity rather than attention.
+  publish({ pendingSendBySession: { listed: true } });
+  assert.deepEqual(counts, [1, 0]);
 });
 
 test('badge counts failed Sessions until the user opens them', () => {
@@ -139,12 +175,13 @@ test('an error in the Session being viewed does not stick on the badge', () => {
 });
 
 test('badge subscription clamps the count to the IPC contract maximum', () => {
+  const sessions = Array.from({ length: 10_001 }, (_, index) => sessionMeta(`session-${index}`));
   const sessionFlags = Object.fromEntries(
-    Array.from({ length: 10_001 }, (_, index) => [`session-${index}`, { unread: true }]),
+    sessions.map((session) => [session.sessionId, { unread: true }]),
   );
   const counts: number[] = [];
 
-  subscribeAppBadgeCount(fakeStore(badgeState({ sessionFlags })).store, (count) =>
+  subscribeAppBadgeCount(fakeStore(badgeState({ sessions, sessionFlags })).store, (count) =>
     counts.push(count),
   );
 
