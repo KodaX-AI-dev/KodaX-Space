@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState, type DragEvent, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent, type FormEvent } from 'react';
 import type {
+  Project,
   ProviderInfo,
   WikiChangesRecordedT,
   WikiIngestEstimateT,
@@ -146,8 +147,17 @@ export interface WikiPanelProps {
   readonly initialMaintenanceProgress?: WikiMaintenanceProgressT | null;
   readonly initialRecordedChanges?: WikiChangesRecordedT | null;
   readonly projectRootOverride?: string | null;
+  readonly projectsOverride?: readonly Project[];
   readonly providersOverride?: readonly ProviderInfo[];
   readonly activeProviderOverride?: string | null;
+}
+
+function projectDisplayName(projectPath: string, projects: readonly Project[]): string {
+  const matched = projects.find((item) => item.path === projectPath);
+  if (matched?.name?.trim()) return matched.name.trim();
+  const normalized = projectPath.replace(/[\\/]+$/, '');
+  const parts = normalized.split(/[\\/]/);
+  return parts[parts.length - 1] || projectPath;
 }
 
 export function WikiPanel({
@@ -158,15 +168,55 @@ export function WikiPanel({
   initialMaintenanceProgress = null,
   initialRecordedChanges = null,
   projectRootOverride,
+  projectsOverride,
   providersOverride,
   activeProviderOverride,
 }: WikiPanelProps = {}): JSX.Element {
   const { t } = useI18n();
   const storeProjectPath = useAppStore((s) => s.currentProjectPath);
+  const storeProjects = useAppStore((s) => s.projects);
   const storeProviders = useAppStore((s) => s.providers);
   const storeActiveProvider = useActiveSessionProvider();
   const currentProjectPath =
     projectRootOverride !== undefined ? projectRootOverride : storeProjectPath;
+  const allProjects = projectsOverride ?? storeProjects;
+  const selectableProjects = useMemo(() => {
+    const active = allProjects.filter((item) => !item.archived);
+    if (currentProjectPath && !active.some((item) => item.path === currentProjectPath)) {
+      return [
+        {
+          path: currentProjectPath,
+          name: projectDisplayName(currentProjectPath, allProjects),
+          addedAt: 0,
+          lastUsedAt: 0,
+        },
+        ...active,
+      ];
+    }
+    return active;
+  }, [allProjects, currentProjectPath]);
+  const [selectedProjectPath, setSelectedProjectPath] = useState<string | null>(
+    () => currentProjectPath ?? selectableProjects[0]?.path ?? null,
+  );
+  const prevCurrentProjectRef = useRef<string | null>(currentProjectPath);
+  useEffect(() => {
+    const currentChanged = prevCurrentProjectRef.current !== currentProjectPath;
+    prevCurrentProjectRef.current = currentProjectPath;
+    if (currentChanged && currentProjectPath) {
+      setSelectedProjectPath(currentProjectPath);
+      return;
+    }
+    if (
+      selectedProjectPath === null ||
+      !selectableProjects.some((item) => item.path === selectedProjectPath)
+    ) {
+      setSelectedProjectPath(currentProjectPath ?? selectableProjects[0]?.path ?? null);
+    }
+  }, [currentProjectPath, selectableProjects, selectedProjectPath]);
+  const targetProjectPath = selectedProjectPath ?? currentProjectPath;
+  const targetProjectName = targetProjectPath
+    ? projectDisplayName(targetProjectPath, selectableProjects)
+    : null;
   const providers = providersOverride ?? storeProviders;
   const activeProvider =
     activeProviderOverride !== undefined
@@ -255,9 +305,9 @@ export function WikiPanel({
     try {
       const [listRes, mountsRes] = await Promise.all([
         bridge.invoke('wiki.list', undefined),
-        currentProjectPath
+        targetProjectPath
           ? bridge.invoke('wiki.mounts.list', {
-              projectRoot: currentProjectPath,
+              projectRoot: targetProjectPath,
               ...(activeProvider ? { activeProvider } : {}),
             })
           : Promise.resolve(null),
@@ -282,7 +332,7 @@ export function WikiPanel({
     } finally {
       setLoading(false);
     }
-  }, [currentProjectPath, activeProvider, checkUpdatesForWikis]);
+  }, [targetProjectPath, activeProvider, checkUpdatesForWikis]);
 
   useEffect(() => {
     void refresh();
@@ -309,14 +359,14 @@ export function WikiPanel({
 
   async function saveMounts(nextMounts: readonly WikiProjectMountT[], targetId: string): Promise<void> {
     const bridge = window.kodaxSpace;
-    if (!bridge || !currentProjectPath) return;
+    if (!bridge || !targetProjectPath) return;
     const previous = mounts;
     setMounts(nextMounts);
     setBusyId(`mount:${targetId}`);
     setError(null);
     try {
       const res = await bridge.invoke('wiki.mounts.set', {
-        projectRoot: currentProjectPath,
+        projectRoot: targetProjectPath,
         mounts: [...nextMounts],
       });
       if (!res.ok) {
@@ -629,7 +679,7 @@ export function WikiPanel({
         <WikiReaderView
           wikis={wikis}
           activeWikiId={readerTarget.wikiId}
-          projectRoot={currentProjectPath}
+          projectRoot={targetProjectPath}
           {...(activeProvider ? { activeProvider } : {})}
           externalTarget={readerTarget}
           onBackToLibrary={() => setReaderTarget(null)}
@@ -668,10 +718,40 @@ export function WikiPanel({
               <span className="rounded-full border border-accent-border bg-accent-soft px-2 py-0.5 text-[10px] font-semibold text-accent-ink">
                 {t('wiki.llmWikiBadge')}
               </span>
-              {currentProjectPath && (
-                <span className="rounded-full border border-border-default bg-surface-2 px-2 py-0.5 text-[10px] font-medium text-fg-secondary">
-                  {t('wiki.mountedSummary', { count: mounts.length })}
-                </span>
+              {targetProjectPath && targetProjectName && (
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-border-default bg-surface-2 px-2 py-0.5 text-[11px] text-fg-secondary">
+                  <FolderOpen className="h-3 w-3 flex-shrink-0 text-fg-muted" strokeWidth={1.75} aria-hidden />
+                  {selectableProjects.length > 1 ? (
+                    <select
+                      data-testid="wiki-project-selector"
+                      aria-label={t('wiki.targetProjectAria')}
+                      value={targetProjectPath}
+                      onChange={(event) => setSelectedProjectPath(event.currentTarget.value)}
+                      className="max-w-[180px] cursor-pointer truncate bg-transparent pr-1 font-medium text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+                    >
+                      {selectableProjects.map((project) => (
+                        <option key={project.path} value={project.path}>
+                          {project.name}
+                          {project.path === currentProjectPath
+                            ? ` (${t('wiki.currentProjectSuffix')})`
+                            : ''}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <span
+                      data-testid="wiki-target-project-name"
+                      className="max-w-[180px] truncate font-medium text-fg-primary"
+                      title={targetProjectPath}
+                    >
+                      {targetProjectName}
+                    </span>
+                  )}
+                  <span className="text-fg-muted">·</span>
+                  <span className="text-[10px] text-fg-muted">
+                    {t('wiki.mountedCountShort', { count: mounts.length })}
+                  </span>
+                </div>
               )}
             </div>
             <div className="mt-0.5 truncate text-[11px] text-fg-muted">{t('wiki.subtitle')}</div>
@@ -726,7 +806,7 @@ export function WikiPanel({
         </div>
       </header>
 
-      {!currentProjectPath && (
+      {!targetProjectPath && (
         <div className="flex-shrink-0 border-b border-border-default bg-surface-2/80 px-5 py-2 text-[11px] text-fg-muted">
           {t('wiki.noProjectHint')}
         </div>
@@ -751,7 +831,7 @@ export function WikiPanel({
               key={createTemplate}
               t={t}
               initialTemplate={createTemplate}
-              currentProjectPath={currentProjectPath}
+              currentProjectPath={targetProjectPath}
               onClose={() => setCreateOpen(false)}
               onCreated={async (createdName) => {
                 setCreateOpen(false);
@@ -861,7 +941,8 @@ export function WikiPanel({
                 mount={mountById.get(wiki.id) ?? null}
                 evaluation={evaluationById.get(wiki.id) ?? null}
                 activeProvider={activeProvider}
-                canMount={Boolean(currentProjectPath)}
+                canMount={Boolean(targetProjectPath)}
+                targetProjectName={targetProjectName}
                 providers={providers}
                 editing={editingWikiId === wiki.id}
                 busyId={busyId}
@@ -1231,6 +1312,7 @@ function WikiCard({
   evaluation,
   activeProvider,
   canMount,
+  targetProjectName,
   providers,
   editing,
   busyId,
@@ -1256,6 +1338,7 @@ function WikiCard({
   readonly evaluation: WikiMountEvaluationT | null;
   readonly activeProvider?: string;
   readonly canMount: boolean;
+  readonly targetProjectName: string | null;
   readonly providers: readonly ProviderInfo[];
   readonly editing: boolean;
   readonly busyId: string | null;
@@ -1554,17 +1637,24 @@ function WikiCard({
 
       {canMount && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-default/70 pt-2">
-          <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] text-fg-secondary">
-            <input
-              type="checkbox"
-              data-testid={`wiki-mount-toggle-${wiki.id}`}
-              checked={mounted}
-              disabled={busyId === `mount:${wiki.id}` || (!mounted && !wiki.exists)}
-              onChange={onToggleMount}
-              className="rounded border-border-default"
-            />
-            <span>{t('wiki.mountLabel')}</span>
-          </label>
+          <div className="min-w-0 space-y-0.5">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-[11px] font-medium text-fg-primary">
+              <input
+                type="checkbox"
+                data-testid={`wiki-mount-toggle-${wiki.id}`}
+                checked={mounted}
+                disabled={busyId === `mount:${wiki.id}` || (!mounted && !wiki.exists)}
+                onChange={onToggleMount}
+                className="rounded border-border-default"
+              />
+              <span>
+                {targetProjectName
+                  ? t('wiki.mountToProject', { project: targetProjectName })
+                  : t('wiki.mountLabel')}
+              </span>
+            </label>
+            <div className="pl-5 text-[10px] text-fg-muted">{t('wiki.mountExplain')}</div>
+          </div>
 
           {mounted && (
             <div

@@ -201,6 +201,10 @@ test('WikiPanel renders wiki cards with template, mount readOnly toggle, provide
         initialWikis={sampleWikis}
         initialMounts={sampleMounts}
         projectRootOverride="/workspace/repo"
+        projectsOverride={[
+          { path: '/workspace/repo', name: 'repo', addedAt: 1, lastUsedAt: 2 },
+          { path: '/workspace/kbot', name: 'KBot', addedAt: 1, lastUsedAt: 1 },
+        ]}
         providersOverride={sampleProviders}
       />
     </I18nProvider>,
@@ -208,6 +212,9 @@ test('WikiPanel renders wiki cards with template, mount readOnly toggle, provide
 
   assert.match(html, /Research Notes/);
   assert.match(html, /Deal Dossier/);
+  assert.match(html, /data-testid="wiki-project-selector"/);
+  assert.match(html, /KBot/);
+  assert.match(html, /Mount to &quot;repo&quot;/);
   assert.match(html, /data-testid="wiki-mount-toggle-research-notes"/);
   assert.match(html, /data-testid="wiki-readonly-research-notes"/);
   assert.match(html, /data-testid="wiki-writable-research-notes"/);
