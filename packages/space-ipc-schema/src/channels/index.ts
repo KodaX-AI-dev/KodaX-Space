@@ -34,6 +34,10 @@ import {
   spaceExtensionsRecoverSkillChannel,
   spaceExtensionsRecoverSkillTextChannel,
   spaceExtensionsChangedChannel,
+  spaceExtensionsProposalListChannel,
+  spaceExtensionsProposalApplyChannel,
+  spaceExtensionsProposalDismissChannel,
+  spaceExtensionsProposalUpdatedChannel,
 } from './space-extension.js';
 import {
   spaceExtensionsCatalogChannel,
@@ -356,6 +360,9 @@ const extensionInvokeChannels = {
   [spaceExtensionsSendSkillChannel.name]: spaceExtensionsSendSkillChannel,
   [spaceExtensionsRecoverSkillChannel.name]: spaceExtensionsRecoverSkillChannel,
   [spaceExtensionsRecoverSkillTextChannel.name]: spaceExtensionsRecoverSkillTextChannel,
+  [spaceExtensionsProposalListChannel.name]: spaceExtensionsProposalListChannel,
+  [spaceExtensionsProposalApplyChannel.name]: spaceExtensionsProposalApplyChannel,
+  [spaceExtensionsProposalDismissChannel.name]: spaceExtensionsProposalDismissChannel,
   [spaceExtensionsCatalogChannel.name]: spaceExtensionsCatalogChannel,
   [spaceExtensionsResolveExpertChannel.name]: spaceExtensionsResolveExpertChannel,
   [spaceExtensionsExpertSaveChannel.name]: spaceExtensionsExpertSaveChannel,
@@ -623,6 +630,7 @@ export const pushChannels = {
   ...connectorOnboardingPushChannels,
   ...connectorPushChannels,
   [spaceExtensionsChangedChannel.name]: spaceExtensionsChangedChannel,
+  [spaceExtensionsProposalUpdatedChannel.name]: spaceExtensionsProposalUpdatedChannel,
   [sessionPartnerExpertChangedChannel.name]: sessionPartnerExpertChangedChannel,
   [runtimeConnectionChangedChannel.name]: runtimeConnectionChangedChannel,
   [runtimeProfileChangedChannel.name]: runtimeProfileChangedChannel,

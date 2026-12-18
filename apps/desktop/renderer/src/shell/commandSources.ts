@@ -18,6 +18,10 @@ import { startNewConversation } from '../store/newConversation.js';
 import type { SupportedLocaleT } from '@kodax-space/space-ipc-schema';
 import { slashCommandDescription, type Translate } from './slashCommandDescriptions.js';
 import { setSpaceTheme } from '../space-control/semanticActions.js';
+import {
+  buildCreateExtensionPrompt,
+  launchExtensionAuthoringFlow,
+} from '../features/extensions/extensionAuthoringPrompt.js';
 
 export type CommandKind = 'action' | 'extension' | 'session' | 'file' | 'slash';
 
@@ -77,6 +81,19 @@ function actionCommands(ctx: CommandContext): readonly CommandItem[] {
     onPick: () => {
       ctx.close();
       setSpaceTheme(nextTheme(store.theme));
+    },
+  });
+
+  items.push({
+    id: 'action:create-ui-extension',
+    kind: 'action',
+    label: ctx.t('command.action.createExtension'),
+    hint: ctx.t('command.action.createExtensionHint'),
+    searchText:
+      'extension plugin quick action button menu customize ai ui 插件 扩展 快捷按钮 菜单 自定义 界面',
+    onPick: () => {
+      ctx.close();
+      launchExtensionAuthoringFlow(buildCreateExtensionPrompt(ctx.t));
     },
   });
 

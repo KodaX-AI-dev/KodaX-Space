@@ -35,6 +35,10 @@ import type {
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useSkillStatus } from './SkillStatusProvider.js';
 import {
+  buildCreateExtensionPrompt,
+  launchExtensionAuthoringFlow,
+} from './extensionAuthoringPrompt.js';
+import {
   computeVisibleQuickActionCount,
   DEFAULT_MAX_VISIBLE_QUICK_ACTIONS,
   projectQuickActions,
@@ -70,11 +74,17 @@ const ICON_MAP: Record<SpaceExtensionCommandIconT, LucideIcon> = {
   zap: Zap,
 };
 
-function ActionIcon({ icon }: { readonly icon?: SpaceExtensionCommandIconT }): JSX.Element | null {
+export function ExtensionActionIcon({
+  icon,
+}: {
+  readonly icon?: SpaceExtensionCommandIconT;
+}): JSX.Element | null {
   if (!icon) return null;
   const Icon = ICON_MAP[icon];
   return <Icon className="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden />;
 }
+
+const ActionIcon = ExtensionActionIcon;
 
 function QuickActionButton({
   action,
@@ -175,11 +185,14 @@ function QuickActionsOverflowMenu({
   overflowActions,
   menus,
   onTrigger,
+  onCustomizeWithAi,
 }: {
   readonly overflowActions: readonly ProjectedQuickAction[];
   readonly menus: readonly ProjectedQuickActionMenu[];
   readonly onTrigger: (action: ProjectedQuickAction) => void;
+  readonly onCustomizeWithAi: () => void;
 }): JSX.Element {
+  const { t } = useI18n();
   return (
     <div
       role="menu"
@@ -210,6 +223,18 @@ function QuickActionsOverflowMenu({
           onTrigger={onTrigger}
         />
       ))}
+      <div className="mt-1 border-t border-border-default pt-1">
+        <button
+          type="button"
+          role="menuitem"
+          data-testid="extension-quick-actions-customize-ai"
+          onClick={onCustomizeWithAi}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-accent-ink hover:bg-accent/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent"
+        >
+          <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden />
+          <span className="truncate">{t('extensions.quickActionsCustomizeWithAi')}</span>
+        </button>
+      </div>
     </div>
   );
 }
@@ -374,6 +399,10 @@ export function ExtensionQuickActionsBar({
           overflowActions={projection.overflowActions}
           menus={projection.menus}
           onTrigger={triggerAction}
+          onCustomizeWithAi={() => {
+            setMenuOpen(false);
+            launchExtensionAuthoringFlow(buildCreateExtensionPrompt(t));
+          }}
         />
       )}
     </div>

@@ -104,3 +104,79 @@ test('package UI uses only the dedicated opaque sandbox frame, never srcDoc or s
   assert.doesNotMatch(html, /allow-same-origin|allow-popups|allow-forms|srcdoc=/i);
   assert.doesNotMatch(html, /From package/);
 });
+
+test('AI authoring buttons render Create with AI, onboarding banner when no declarative pack exists, and Edit with AI only on declarative extensions', () => {
+  const emptyHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionSettingsContent, {
+        snapshot: { extensions: [], uiCatalog: [], loading: false, error: null },
+        busy: null,
+        actionError: null,
+        ...actions,
+        onCreateWithAi: () => undefined,
+        onEditWithAi: () => undefined,
+      }),
+    ),
+  );
+  assert.match(emptyHtml, /data-testid="extension-create-with-ai"/);
+  assert.match(emptyHtml, /data-testid="extensions-ai-banner"/);
+
+  const mixedHtml = renderToStaticMarkup(
+    createElement(
+      I18nProvider,
+      null,
+      createElement(ExtensionSettingsContent, {
+        snapshot: {
+          extensions: [
+            {
+              installationId: '11111111-1111-4111-8111-111111111111',
+              id: 'kodax.partner-library',
+              name: 'Partner Library',
+              description: 'Sandbox view',
+              version: '0.4.0',
+              enabled: true,
+              status: 'active',
+              source: 'bundled',
+              firstInstalledAt: 1,
+              installedAt: 1,
+              hasView: true,
+              commandCount: 0,
+              expertCount: 1,
+              connectorCount: 1,
+            },
+            {
+              installationId: '22222222-2222-4222-8222-222222222222',
+              id: 'user.dev-shortcuts',
+              name: 'Dev Shortcuts',
+              description: 'Declarative buttons',
+              version: '0.1.0',
+              enabled: true,
+              status: 'active',
+              source: 'user',
+              firstInstalledAt: 2,
+              installedAt: 2,
+              hasView: false,
+              commandCount: 4,
+              expertCount: 0,
+              connectorCount: 0,
+            },
+          ],
+          uiCatalog: [],
+          loading: false,
+          error: null,
+        },
+        busy: null,
+        actionError: null,
+        ...actions,
+        onCreateWithAi: () => undefined,
+        onEditWithAi: () => undefined,
+      }),
+    ),
+  );
+  assert.match(mixedHtml, /data-testid="extension-create-with-ai"/);
+  assert.doesNotMatch(mixedHtml, /data-testid="extensions-ai-banner"/);
+  const editButtons = mixedHtml.match(/data-testid="extension-edit-with-ai"/g) ?? [];
+  assert.equal(editButtons.length, 1);
+});

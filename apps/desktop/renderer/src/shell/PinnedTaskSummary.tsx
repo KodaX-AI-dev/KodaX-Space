@@ -6,6 +6,8 @@ import {
   CheckSquare,
   CircleDot,
   GitCompare,
+  Loader2,
+  Terminal,
   Workflow,
 } from 'lucide-react';
 import type { TaskDockRunViewModel } from './taskDockProjection.js';
@@ -49,7 +51,15 @@ export function PinnedTaskSummary(): JSX.Element | null {
         data-testid="pinned-summary-primary"
       >
         <span className="flex h-4 w-4 items-center justify-center">
-          <CircleDot className={`h-3.5 w-3.5 ${summaryIconClass(view.severity)}`} strokeWidth={2} />
+          {view.primaryTarget === 'background' && view.severity === 'running' ? (
+            <Loader2
+              className="h-3.5 w-3.5 animate-spin text-run motion-reduce:animate-none"
+              strokeWidth={2}
+              aria-hidden
+            />
+          ) : (
+            <CircleDot className={`h-3.5 w-3.5 ${summaryIconClass(view.severity)}`} strokeWidth={2} />
+          )}
         </span>
         <ViewportTooltip content={summaryTitle(view)} className="flex min-w-0 items-baseline gap-2">
           <span className="min-w-0 truncate font-medium text-fg-primary">{view.headline}</span>
@@ -144,6 +154,8 @@ function sectionForMetric(key: TaskDockRunViewModel['metrics'][number]['key']): 
       return 'agents';
     case 'workflow':
       return 'workflow';
+    case 'background':
+      return 'background';
   }
 }
 
@@ -155,6 +167,8 @@ function iconForSection(section: TaskDockSectionId): JSX.Element {
       return <Bot className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />;
     case 'workflow':
       return <Workflow className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />;
+    case 'background':
+      return <Terminal className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />;
     case 'changes':
       return <GitCompare className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />;
     default:

@@ -149,3 +149,122 @@ test('a phase the live group cannot show brings the phase text back', (t) => {
     else Reflect.deleteProperty(globalThis, 'localStorage');
   }
 });
+
+test('spinner stays visible with RunMark and elapsed time while background shells run after a turn ends', (t) => {
+  const initial = useAppStore.getInitialState();
+  const original = { ...initial };
+  t.after(() => Object.assign(initial, original));
+  t.mock.timers.enable({ apis: ['Date'], now: 200_000 });
+  Object.assign(initial, {
+    currentSessionId: 'bg-only',
+    pendingSendBySession: {},
+    runtimeProfile: undefined,
+    runtimeConnection: {
+      state: 'ready',
+      runtimeId: 'rt',
+      changedAt: 0,
+      stale: false,
+      capabilities: [],
+    },
+    liveProjectionBySession: {
+      'bg-only': {
+        sessionId: 'bg-only',
+        projectionRevision: 1,
+        cursor: { runtimeId: 'rt', seq: 1 },
+        transcriptRevision: 't',
+        lastTerminalRun: { runId: 'run', phase: 'completed', completedAt: 150_000 },
+        queuedRuns: [],
+        activeTools: [],
+        todos: [],
+        queuedInputs: [],
+        interactions: [],
+        backgroundShells: [
+          {
+            id: 'sh_1',
+            command: 'git fetch --all',
+            startedAt: 170_000,
+            status: 'running',
+          },
+        ],
+      },
+    },
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(TestI18nProvider, null, createElement(ActivitySpinner)),
+  );
+  assert.match(html, /data-testid="run-mark"/);
+  assert.match(html, /30s/);
+  assert.match(html, /git fetch --all/);
+
+  const compactHtml = renderToStaticMarkup(
+    createElement(TestI18nProvider, null, createElement(ActivitySpinner, { compact: true })),
+  );
+  assert.match(compactHtml, /data-testid="activity-spinner-compact"/);
+  assert.match(compactHtml, /data-testid="run-mark"/);
+  assert.match(compactHtml, /30s/);
+
+  // Finished background shells do not keep the spinner alive.
+  Object.assign(initial.liveProjectionBySession['bg-only']!, {
+    backgroundShells: [
+      {
+        id: 'sh_1',
+        command: 'git fetch --all',
+        startedAt: 170_000,
+        endedAt: 190_000,
+        exitCode: 0,
+        status: 'done',
+      },
+    ],
+  });
+  const idleHtml = renderToStaticMarkup(
+    createElement(TestI18nProvider, null, createElement(ActivitySpinner)),
+  );
+  assert.equal(idleHtml, '');
+});
+
+test('spinner includes running background shell count alongside an active foreground Run', (t) => {
+  const initial = useAppStore.getInitialState();
+  const original = { ...initial };
+  t.after(() => Object.assign(initial, original));
+  Object.assign(initial, {
+    currentSessionId: 'fg-and-bg',
+    pendingSendBySession: {},
+    runtimeProfile: undefined,
+    runtimeConnection: {
+      state: 'ready',
+      runtimeId: 'rt',
+      changedAt: 0,
+      stale: false,
+      capabilities: [],
+    },
+    liveProjectionBySession: {
+      'fg-and-bg': {
+        sessionId: 'fg-and-bg',
+        projectionRevision: 1,
+        cursor: { runtimeId: 'rt', seq: 1 },
+        transcriptRevision: 't',
+        activeRun: { runId: 'run', sessionId: 'fg-and-bg', phase: 'running', startedAt: 10 },
+        queuedRuns: [],
+        activeTools: [],
+        todos: [],
+        queuedInputs: [],
+        interactions: [],
+        backgroundShells: [
+          {
+            id: 'sh_1',
+            command: 'npm run dev',
+            startedAt: 5,
+            status: 'running',
+          },
+        ],
+      },
+    },
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(TestI18nProvider, null, createElement(ActivitySpinner)),
+  );
+  assert.match(html, /data-testid="run-mark"/);
+  assert.match(html, /Background shells: 1|1 个后台命令/);
+});

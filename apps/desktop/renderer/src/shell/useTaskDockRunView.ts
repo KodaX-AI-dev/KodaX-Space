@@ -39,6 +39,12 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
   const managedStatus = useAppStore((s) =>
     currentSessionId ? s.liveProjectionBySession[currentSessionId]?.managedTask : undefined,
   );
+  const backgroundShells = useAppStore((s) =>
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.backgroundShells : undefined,
+  );
+  const wake = useAppStore((s) =>
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.wake : undefined,
+  );
   const actorSnapshot = useAppStore((s) =>
     currentSessionId ? s.agentActorSnapshotBySession[currentSessionId] : undefined,
   );
@@ -71,6 +77,8 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
         managedStatus,
         actorSnapshot,
         workflowRuns,
+        backgroundShells,
+        wake,
         turnToolCalls,
         hasPermissionRequest,
         hasAskUserRequest,
@@ -88,6 +96,8 @@ export function useTaskDockRunView(): UseTaskDockRunViewResult {
       managedStatus,
       actorSnapshot,
       workflowRuns,
+      backgroundShells,
+      wake,
       turnToolCalls,
       hasPermissionRequest,
       hasAskUserRequest,
@@ -121,6 +131,8 @@ function sameRunViewInput(a: BuildTaskDockRunInput, b: BuildTaskDockRunInput): b
     a.managedStatus === b.managedStatus &&
     a.actorSnapshot === b.actorSnapshot &&
     sameArrayItems(a.workflowRuns, b.workflowRuns) &&
+    sameArrayItems(a.backgroundShells, b.backgroundShells) &&
+    a.wake === b.wake &&
     a.turnToolCalls === b.turnToolCalls &&
     a.hasPermissionRequest === b.hasPermissionRequest &&
     a.hasAskUserRequest === b.hasAskUserRequest &&

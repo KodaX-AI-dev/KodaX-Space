@@ -236,3 +236,12 @@ test('the SDK sandbox topic is served as shipped, without a Space overlay', () =
   );
   assert.equal(resolve('sandbox').content.includes(MANUAL_REGISTRY.sandbox.body), true);
 });
+
+test('the manual teaches space_extension_propose authoring rules and icon allowlist', () => {
+  const authoring = own('space-ui-extensions');
+  assert.match(authoring, /space_extension_propose/);
+  assert.match(authoring, /hostApiVersion: 5/);
+  assert.match(authoring, /绝不会静默安装或自动启用/);
+  assert.match(authoring, /sparkles, file-text, languages/);
+  assert.match(own('self-manual'), /space_extension_propose/);
+});

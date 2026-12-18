@@ -1,6 +1,11 @@
 import type { IpcMainInvokeEvent } from 'electron';
 import { runWithCoderAdmission, type CoderAdmissionOptions } from '../kodax/coder-admission.js';
-import { getSpaceExtensionStore, getSpaceExpertCatalog } from '../space-extensions/runtime.js';
+import {
+  getSpaceExtensionProposalService,
+  getSpaceExtensionStore,
+  getSpaceExpertCatalog,
+} from '../space-extensions/runtime.js';
+import type { SpaceExtensionProposalService } from '../space-extensions/proposals.js';
 import type { SpaceExtensionStore } from '../space-extensions/store.js';
 import { isSpaceExtensionFrameUrl } from '../window/space-extension-frame.js';
 import { isRendererTarget, pushToRenderer } from './push.js';
@@ -21,6 +26,7 @@ export { getSpaceExtensionStore } from '../space-extensions/runtime.js';
 
 export interface SpaceExtensionIpcDeps extends CoderAdmissionOptions {
   readonly store?: SpaceExtensionStore;
+  readonly proposals?: SpaceExtensionProposalService;
   readonly skillHost?: SkillHost;
   readonly deactivateConnector?: <T>(
     extensionId: string | undefined,
@@ -181,6 +187,25 @@ export function registerSpaceExtensionChannels(
   register('space.extensions.view', async (input, event) => {
     assertSpaceExtensionSender(event);
     return store().getView(input.extensionId, input.installationId);
+  });
+
+  const proposals = () => deps.proposals ?? getSpaceExtensionProposalService();
+
+  register('space.extensions.proposal.list', async (_input, event) => {
+    assertSpaceExtensionSender(event);
+    return { proposals: proposals().list() };
+  });
+
+  register('space.extensions.proposal.apply', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    const result = await proposals().apply(input, { deactivateConnector });
+    await publishExtensions();
+    return result;
+  });
+
+  register('space.extensions.proposal.dismiss', async (input, event) => {
+    assertSpaceExtensionSender(event);
+    return { dismissed: await proposals().dismiss(input.proposalId) };
   });
 }
 

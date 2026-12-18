@@ -163,7 +163,9 @@ export function ComposerRunLifecycleBar(): JSX.Element | null {
         >
           <div className="flex min-w-0 items-center gap-2">
             <span
-              className={`h-2 w-2 shrink-0 rounded-full ${runningShells.length > 0 ? 'bg-run' : 'bg-warn'}`}
+              className={`h-2 w-2 shrink-0 rounded-full ${
+                runningShells.length > 0 ? 'bg-run animate-pulse motion-reduce:animate-none' : 'bg-warn'
+              }`}
               aria-hidden
             />
             <span className="truncate">{backgroundLabel}</span>

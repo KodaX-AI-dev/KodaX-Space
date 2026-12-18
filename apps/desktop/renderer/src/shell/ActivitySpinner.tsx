@@ -15,6 +15,7 @@ import { productStreamingProgress } from './productStreaming.js';
 
 import { useEffect, useState, type JSX as ReactJSX } from 'react';
 import type {
+  SpaceRuntimeBackgroundShellT,
   SpaceRuntimeProfileProjectionT,
   SpaceRuntimeRunPhaseT,
   SpaceRuntimeToolSandboxT,
@@ -28,6 +29,7 @@ import { childAgentRows } from './childAgentRows.js';
 import { RunMark } from './RunMark.js';
 import { CompactingMarker } from '../features/session/messages/TimelineMarker.js';
 import { ChildAgentLiveRows } from './ChildAgentLiveRows.js';
+import { requestTaskDockFocus } from './taskDockControl.js';
 import type { MessageKey } from '../i18n/messages.js';
 import { activityStatusKind, activityStatusText, formatTokens } from './activityStatus.js';
 
@@ -356,6 +358,18 @@ const SANDBOX_LABEL_KEYS: Readonly<Record<string, MessageKey>> = {
   'No sandbox': 'activity.noSandbox',
 };
 
+function selectRunningBackgroundShells(
+  projection: SpaceSessionLiveProjectionT | undefined,
+  runtimeConnectionAuthoritative: boolean,
+  currentRuntimeId: string | undefined,
+): readonly SpaceRuntimeBackgroundShellT[] {
+  if (!runtimeConnectionAuthoritative) return [];
+  if (currentRuntimeId !== undefined && projection?.cursor.runtimeId !== currentRuntimeId) {
+    return [];
+  }
+  return (projection?.backgroundShells ?? []).filter((shell) => shell.status === 'running');
+}
+
 /**
  * Run-level progress at the transcript end. While the transcript's live group shows the work
  * (`liveWorkVisible`), the spinner drops its work verb and keeps the Run mark, task label, elapsed
@@ -395,6 +409,11 @@ export function ActivitySpinner({
 
   const product = useProductSessionTranscript(currentSessionId)?.view;
   const childAgents = useChildAgentLive(currentSessionId);
+  const runningBackgroundShells = selectRunningBackgroundShells(
+    runtimeLive,
+    runtimeConnectionAuthoritative,
+    currentRuntimeId,
+  );
   const baseSnapshot = selectActivitySnapshot(
     runtimeLive,
     pending,
@@ -417,16 +436,68 @@ export function ActivitySpinner({
     ...productProgress,
     ...(baseKind === 'task' ? { status: baseSnapshot.status } : {}),
   };
+  const hasRunningBackground = runningBackgroundShells.length > 0;
+  const spinnerActive = snap.streaming || hasRunningBackground;
   // Elapsed display still ticks once per second; the Run mark animates outside React.
   const [, forceTick] = useState(0);
 
   useEffect(() => {
-    if (!snap.streaming) return undefined;
+    if (!spinnerActive) return undefined;
     const elapsedId = setInterval(() => forceTick((n) => (n + 1) % 1000), 1_000);
     return () => clearInterval(elapsedId);
-  }, [snap.streaming]);
+  }, [spinnerActive]);
 
-  if (!snap.streaming) return null;
+  if (!spinnerActive) return null;
+
+  const bgStr = hasRunningBackground
+    ? t('activity.backgroundShells', { count: String(runningBackgroundShells.length) })
+    : '';
+
+  if (!snap.streaming && hasRunningBackground) {
+    const earliestStartedAt = Math.min(...runningBackgroundShells.map((shell) => shell.startedAt));
+    const elapsedSec = Math.max(0, Math.round((Date.now() - earliestStartedAt) / 1000));
+    const elapsedStr = elapsedSec > 0 ? formatElapsed(elapsedSec) : '';
+    const bgLabel =
+      runningBackgroundShells.length === 1
+        ? t('activity.backgroundShellRunning')
+        : t('activity.backgroundShellsRunning', { count: runningBackgroundShells.length });
+    const commandPreview = runningBackgroundShells[0]!.command;
+    if (compact) {
+      return (
+        <span
+          className="inline-flex items-center gap-1.5 font-mono tabular-nums text-fg-muted"
+          data-testid="activity-spinner-compact"
+        >
+          <RunMark size={14} />
+          {[elapsedStr, bgStr].filter(Boolean).join(' · ')}
+        </span>
+      );
+    }
+    return (
+      <div className="relative">
+        <span aria-hidden className="rail-node rail-node--live" style={{ top: 2 }}>
+          <RunMark size={18} />
+        </span>
+        <span aria-hidden className="activity-rail-end" />
+        <div className="flex min-h-[22px] items-center gap-2 text-xs text-fg-muted font-mono pr-1 py-0.5 min-w-0">
+          <button
+            type="button"
+            onClick={() => requestTaskDockFocus('background')}
+            className="text-sweep text-fg-secondary hover:text-fg-primary shrink-0 text-left"
+          >
+            {bgLabel}
+          </button>
+          <code
+            className="min-w-0 max-w-[320px] truncate text-fg-muted"
+            title={commandPreview}
+          >
+            {commandPreview}
+          </code>
+          {elapsedStr && <span className="shrink-0 text-fg-muted">· {elapsedStr}</span>}
+        </div>
+      </div>
+    );
+  }
 
   // Pending snapshots are recomputed on every timer tick. Measure from the send action so the
   // elapsed label survives rerenders and Session switches, and a retry starts its own clock.
@@ -464,11 +535,11 @@ export function ActivitySpinner({
         data-testid="activity-spinner-compact"
       >
         <RunMark size={14} />
-        {[elapsedStr, childStr].filter(Boolean).join(' · ')}
+        {[elapsedStr, childStr, bgStr].filter(Boolean).join(' · ')}
       </span>
     );
   }
-  const tail = [elapsedStr, iterStr, tokenStr, childStr].filter(Boolean).join(' · ');
+  const tail = [elapsedStr, iterStr, tokenStr, childStr, bgStr].filter(Boolean).join(' · ');
   const children = childAgentRows(childAgents, Date.now());
   // Compaction is drawn where its marker will land, so running and settled read as one boundary.
   if (snap.compacting && !snap.contextCapacity) {
@@ -537,6 +608,7 @@ export interface ActivityState {
   readonly iteration?: ActivitySnapshot['iter'];
   readonly isStreaming: boolean;
   readonly isCompacting: boolean;
+  readonly runningBackgroundShellCount: number;
   readonly runtimeActiveRun: RuntimeProfileSession['activeRun'];
   readonly runtimePhase?: SpaceRuntimeRunPhaseT;
   readonly runtimeStopIdentity: RuntimeStopIdentity;
@@ -609,11 +681,17 @@ export function useActivityState(): ActivityState {
     runtimeConnectionAuthoritative,
   );
   const liveWork = selectLiveWork(snapshot, runtimeActiveRun);
+  const runningBackgroundShellCount = selectRunningBackgroundShells(
+    scoped.projection,
+    runtimeConnectionAuthoritative,
+    currentRuntimeId,
+  ).length;
   return {
     ...liveWork,
     iteration: snapshot.iter,
     isStreaming: snapshot.streaming,
     isCompacting: snapshot.streaming && snapshot.compacting === true,
+    runningBackgroundShellCount,
     runtimeActiveRun,
     runtimePhase: selectRuntimeDisplayPhase(
       runtimeActiveRun,

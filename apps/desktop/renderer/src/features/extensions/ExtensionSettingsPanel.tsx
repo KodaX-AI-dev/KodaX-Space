@@ -1,6 +1,6 @@
 import { ConnectorComponentsPanel } from './ConnectorComponentsPanel.js';
 import { useState } from 'react';
-import { AlertTriangle, Loader2, PackageOpen, Plus, RefreshCw, Trash2 } from 'lucide-react';
+import { AlertTriangle, Loader2, PackageOpen, Plus, RefreshCw, Sparkles, Trash2 } from 'lucide-react';
 import type {
   SpaceExtensionArchiveInspectionT,
   SpaceExtensionT,
@@ -11,6 +11,12 @@ import { useAppStore } from '../../store/appStore.js';
 import { requestConfirm } from '../../store/confirmStore.js';
 import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
 import type { ExtensionCatalogSnapshot } from './extensionCatalog.js';
+import {
+  buildCreateExtensionPrompt,
+  buildEditExtensionPrompt,
+  isDeclarativeEditableExtension,
+  launchExtensionAuthoringFlow,
+} from './extensionAuthoringPrompt.js';
 
 type Translator = ReturnType<typeof useI18n>['t'];
 
@@ -19,6 +25,8 @@ interface ExtensionSettingsContentProps {
   readonly busy: string | null;
   readonly actionError: string | null;
   readonly onInstall: () => void;
+  readonly onCreateWithAi?: () => void;
+  readonly onEditWithAi?: (extension: SpaceExtensionT) => void;
   readonly onRefresh: () => void;
   readonly onSetEnabled: (extension: SpaceExtensionT) => void;
   readonly onUninstall: (extension: SpaceExtensionT) => void;
@@ -94,8 +102,10 @@ function buildReplaceConfirmOptions(inspection: SpaceExtensionArchiveInspectionT
 
 export function ExtensionSettingsPanel({
   active = true,
+  onCloseSettings,
 }: {
   readonly active?: boolean;
+  readonly onCloseSettings?: () => void;
 }): JSX.Element {
   const { t } = useI18n();
   const { catalog, snapshot } = useSpaceExtensions();
@@ -167,6 +177,12 @@ export function ExtensionSettingsPanel({
         busy={busy}
         actionError={actionError}
         onInstall={() => void run('install', installWithConfirmation)}
+        onCreateWithAi={() =>
+          launchExtensionAuthoringFlow(buildCreateExtensionPrompt(t), { onCloseSettings })
+        }
+        onEditWithAi={(extension) =>
+          launchExtensionAuthoringFlow(buildEditExtensionPrompt(extension, t), { onCloseSettings })
+        }
         onRefresh={() => void run('refresh', catalog.refresh)}
         onSetEnabled={(extension) =>
           void run(extension.installationId, () =>
@@ -198,11 +214,13 @@ function ExtensionSettingsHeader({
   busy,
   onRefresh,
   onInstall,
+  onCreateWithAi,
 }: {
   readonly loading: boolean;
   readonly busy: string | null;
   readonly onRefresh: () => void;
   readonly onInstall: () => void;
+  readonly onCreateWithAi?: () => void;
 }): JSX.Element {
   const { t } = useI18n();
   return (
@@ -213,7 +231,7 @@ function ExtensionSettingsHeader({
           type="button"
           onClick={onRefresh}
           disabled={busy !== null || loading}
-          className="flex h-8 w-8 items-center justify-center rounded-md border border-border-default hover:bg-hover-bg disabled:opacity-50"
+          className="flex h-8 w-8 items-center justify-center rounded-md border border-border-default hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
           title={t('common.refresh')}
           aria-label={t('common.refresh')}
         >
@@ -224,7 +242,7 @@ function ExtensionSettingsHeader({
           data-testid="extension-install"
           onClick={onInstall}
           disabled={busy !== null}
-          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default bg-surface-3 px-3 text-xs font-medium hover:bg-hover-bg disabled:opacity-50"
+          className="inline-flex h-8 items-center gap-1.5 rounded-md border border-border-default bg-surface-3 px-3 text-xs font-medium hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
         >
           {busy === 'install' ? (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
@@ -233,6 +251,18 @@ function ExtensionSettingsHeader({
           )}
           {t('extensions.install')}
         </button>
+        {onCreateWithAi && (
+          <button
+            type="button"
+            data-testid="extension-create-with-ai"
+            onClick={onCreateWithAi}
+            disabled={busy !== null}
+            className="btn-accent inline-flex h-8 items-center gap-1.5 rounded-md px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden />
+            {t('extensions.createWithAi')}
+          </button>
+        )}
       </div>
     </div>
   );
@@ -241,11 +271,13 @@ function ExtensionSettingsHeader({
 function ExtensionListItem({
   extension,
   busy,
+  onEditWithAi,
   onSetEnabled,
   onUninstall,
 }: {
   readonly extension: SpaceExtensionT;
   readonly busy: string | null;
+  readonly onEditWithAi?: (extension: SpaceExtensionT) => void;
   readonly onSetEnabled: (extension: SpaceExtensionT) => void;
   readonly onUninstall: (extension: SpaceExtensionT) => void;
 }): JSX.Element {
@@ -317,6 +349,18 @@ function ExtensionListItem({
         <span className={`rounded border px-1.5 py-0.5 text-[10px] ${badge.tone}`}>{badge.text}</span>
       </div>
       <div className="mt-3 flex justify-end gap-2">
+        {onEditWithAi && isDeclarativeEditableExtension(extension) && (
+          <button
+            type="button"
+            data-testid="extension-edit-with-ai"
+            onClick={() => onEditWithAi(extension)}
+            disabled={busy !== null}
+            className="inline-flex h-7 items-center gap-1 rounded-md border border-border-default px-2.5 text-xs text-fg-primary hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent disabled:opacity-50"
+          >
+            <Sparkles className="h-3 w-3 text-accent-ink" aria-hidden />
+            {t('extensions.editWithAi')}
+          </button>
+        )}
         <button
           type="button"
           role="switch"
@@ -348,12 +392,15 @@ export function ExtensionSettingsContent({
   busy,
   actionError,
   onInstall,
+  onCreateWithAi,
+  onEditWithAi,
   onRefresh,
   onSetEnabled,
   onUninstall,
 }: ExtensionSettingsContentProps): JSX.Element {
   const { t } = useI18n();
   const error = actionError ?? snapshot.error;
+  const hasDeclarative = snapshot.extensions.some(isDeclarativeEditableExtension);
   return (
     <div className="space-y-5 p-5" data-testid="extension-settings">
       <ExtensionSettingsHeader
@@ -361,10 +408,35 @@ export function ExtensionSettingsContent({
         busy={busy}
         onRefresh={onRefresh}
         onInstall={onInstall}
+        onCreateWithAi={onCreateWithAi}
       />
       {error && (
         <div role="alert" className="rounded-lg border border-danger/30 bg-danger/5 p-3 text-xs text-danger">
           {error}
+        </div>
+      )}
+      {onCreateWithAi && !snapshot.loading && !hasDeclarative && (
+        <div
+          data-testid="extensions-ai-banner"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-accent/40 bg-accent/10 px-4 py-3.5"
+        >
+          <div className="min-w-0 flex-1">
+            <div className="text-xs font-semibold text-accent-ink">
+              {t('extensions.aiBannerTitle')}
+            </div>
+            <p className="mt-0.5 text-xs leading-5 text-fg-secondary">
+              {t('extensions.aiBannerDetail')}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onCreateWithAi}
+            disabled={busy !== null}
+            className="btn-accent inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md px-3 text-xs font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent focus-visible:ring-offset-1 disabled:opacity-50"
+          >
+            <Sparkles className="h-3.5 w-3.5" aria-hidden />
+            {t('extensions.aiBannerCta')}
+          </button>
         </div>
       )}
       {snapshot.loading && snapshot.extensions.length === 0 ? (
@@ -388,6 +460,7 @@ export function ExtensionSettingsContent({
               key={extension.installationId}
               extension={extension}
               busy={busy}
+              onEditWithAi={onEditWithAi}
               onSetEnabled={onSetEnabled}
               onUninstall={onUninstall}
             />

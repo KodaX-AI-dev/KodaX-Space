@@ -942,6 +942,7 @@ export function ConversationStreamV2(): JSX.Element {
   const { t } = useI18n();
   const activity = useActivityState();
   const isStreaming = activity.isStreaming;
+  const hasSpinnerActivity = isStreaming || activity.runningBackgroundShellCount > 0;
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const actionSession = useAppStore((s) =>
@@ -2637,7 +2638,7 @@ export function ConversationStreamV2(): JSX.Element {
               </RowDisclosureSession>
               {/* Run progress follows the work at the transcript end; scrolled away, the return
                 button carries it. */}
-              {isStreaming && (
+              {hasSpinnerActivity && (
                 <div className="pt-1" data-testid="activity-spinner-row">
                   <ActivitySpinner liveWorkVisible={liveWorkVisible} />
                 </div>
@@ -2801,7 +2802,7 @@ export function ConversationStreamV2(): JSX.Element {
             >
               <ChevronDown className="w-4 h-4" strokeWidth={2.5} aria-hidden />
               <span>{t('conversation.returnToNewest')}</span>
-              {isStreaming && <ActivitySpinner compact />}
+              {hasSpinnerActivity && <ActivitySpinner compact />}
             </button>
           </div>
         )}

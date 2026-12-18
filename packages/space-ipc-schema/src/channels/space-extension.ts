@@ -773,3 +773,54 @@ export const spaceExtensionsChangedChannel = {
   direction: 'push',
   payload: extensionsPayload,
 } as const;
+
+export const spaceExtensionProposalSchema = z
+  .object({
+    proposalId: z.string().uuid(),
+    sessionId: z.string().min(1).max(128),
+    createdAt: z.number().int().nonnegative(),
+    expiresAt: z.number().int().positive(),
+    summary: z.string().trim().max(280).optional(),
+    manifest: spaceExtensionManifestSchema,
+    inspection: spaceExtensionArchiveInspectionSchema,
+  })
+  .strict();
+export type SpaceExtensionProposalT = z.infer<typeof spaceExtensionProposalSchema>;
+
+const proposalsPayload = z
+  .object({ proposals: z.array(spaceExtensionProposalSchema).max(16) })
+  .strict();
+
+export const spaceExtensionsProposalListChannel = {
+  name: 'space.extensions.proposal.list',
+  direction: 'invoke',
+  input: z.object({}).strict(),
+  output: proposalsPayload,
+} as const;
+
+export const spaceExtensionsProposalApplyChannel = {
+  name: 'space.extensions.proposal.apply',
+  direction: 'invoke',
+  input: z
+    .object({
+      proposalId: z.string().uuid(),
+      enable: z.boolean(),
+      expectedArchiveSha256: z.string().regex(/^[a-f0-9]{64}$/),
+      replaceConfirmation: spaceExtensionReplaceConfirmationSchema.optional(),
+    })
+    .strict(),
+  output: z.object({ extension: spaceExtensionSchema }).strict(),
+} as const;
+
+export const spaceExtensionsProposalDismissChannel = {
+  name: 'space.extensions.proposal.dismiss',
+  direction: 'invoke',
+  input: z.object({ proposalId: z.string().uuid() }).strict(),
+  output: z.object({ dismissed: z.boolean() }).strict(),
+} as const;
+
+export const spaceExtensionsProposalUpdatedChannel = {
+  name: 'space.extensions.proposal.updated',
+  direction: 'push',
+  payload: proposalsPayload,
+} as const;

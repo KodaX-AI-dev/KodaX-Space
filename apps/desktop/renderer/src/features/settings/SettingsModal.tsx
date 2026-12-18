@@ -442,7 +442,7 @@ function SettingsModalContent({
             </SettingsPage>
             <SettingsPage id="extensions" active={tab} mounted={visited.has('extensions')}>
               <SpaceExtensionsProvider>
-                <ExtensionSettingsPanel active={tab === 'extensions'} />
+                <ExtensionSettingsPanel active={tab === 'extensions'} onCloseSettings={onClose} />
               </SpaceExtensionsProvider>
             </SettingsPage>
             <SettingsPage id="about" active={tab} mounted={visited.has('about')}>

@@ -932,6 +932,11 @@ export {
   spaceExtensionsRecoverSkillChannel,
   spaceExtensionsRecoverSkillTextChannel,
   spaceExtensionsChangedChannel,
+  spaceExtensionProposalSchema,
+  spaceExtensionsProposalListChannel,
+  spaceExtensionsProposalApplyChannel,
+  spaceExtensionsProposalDismissChannel,
+  spaceExtensionsProposalUpdatedChannel,
   type SpaceExtensionHostCapabilityT,
   type SpaceExtensionCommandIconT,
   type SpaceExtensionSurfaceScopeT,
@@ -949,6 +954,7 @@ export {
   type SpaceExtensionInstallReplaceInfoT,
   type SpaceExtensionArchiveInspectionT,
   type SpaceExtensionReplaceConfirmationT,
+  type SpaceExtensionProposalT,
 } from './channels/space-extension.js';
 export {
   spaceExpertTypeSchema,

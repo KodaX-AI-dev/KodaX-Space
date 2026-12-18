@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronRight, Clock, Square, Terminal, Trash2 } from 'lucide-react';
+import { ChevronRight, Clock, Loader2, Square, Terminal, Trash2 } from 'lucide-react';
 import type {
   SessionScheduleItemT,
   SpaceRuntimeBackgroundShellT,
@@ -38,6 +38,14 @@ function formatScheduleTime(epochMs: number): string {
   }
 }
 
+function formatShellElapsed(startedAt: number, nowMs: number): string {
+  const sec = Math.max(0, Math.round((nowMs - startedAt) / 1000));
+  if (sec < 60) return `${sec}s`;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m${s.toString().padStart(2, '0')}s`;
+}
+
 export function BackgroundTasksSection({
   focusRequest,
 }: {
@@ -62,6 +70,7 @@ export function BackgroundTasksSection({
   const [stoppingAll, setStoppingAll] = useState(false);
   const [confirmRevokeId, setConfirmRevokeId] = useState<string | null>(null);
   const [revokingId, setRevokingId] = useState<string | null>(null);
+  const [, forceTick] = useState(0);
   const sectionRef = useRef<HTMLElement | null>(null);
 
   const loadSchedules = useCallback(async (sessionId: string): Promise<void> => {
@@ -103,6 +112,12 @@ export function BackgroundTasksSection({
     () => shells.filter((shell) => shell.status !== 'running'),
     [shells],
   );
+
+  useEffect(() => {
+    if (runningShells.length === 0) return undefined;
+    const id = setInterval(() => forceTick((n) => (n + 1) % 1000), 1_000);
+    return () => clearInterval(id);
+  }, [runningShells.length]);
 
   const hasContent =
     shells.length > 0 ||
@@ -147,6 +162,7 @@ export function BackgroundTasksSection({
     }
   };
 
+  const nowMs = runningShells.length > 0 ? Date.now() : 0;
   const foldEndedByDefault = endedShells.length > FOLD_ENDED_THRESHOLD;
   const endedVisible = !foldEndedByDefault || showEnded;
 
@@ -164,8 +180,20 @@ export function BackgroundTasksSection({
           className="flex min-w-0 flex-1 items-center gap-1.5 text-left text-[13px] font-medium text-fg-primary hover:text-accent-ink"
         >
           <Caret open={open} className="text-fg-muted" />
+          {runningShells.length > 0 && (
+            <Loader2
+              className="h-3 w-3 shrink-0 animate-spin text-run motion-reduce:animate-none"
+              aria-hidden
+            />
+          )}
           <span className="truncate">{t('right.background')}</span>
-          <span className="rounded-full border border-border-default bg-surface-2 px-1.5 font-mono text-[11px] text-fg-secondary">
+          <span
+            className={`rounded-full border px-1.5 font-mono text-[11px] ${
+              runningShells.length > 0
+                ? 'border-run/40 bg-run/10 text-run'
+                : 'border-border-default bg-surface-2 text-fg-secondary'
+            }`}
+          >
             {totalActive}
           </span>
         </button>
@@ -219,11 +247,11 @@ export function BackgroundTasksSection({
                   <div
                     key={shell.id}
                     data-testid={`background-shell-${shell.id}`}
-                    className="space-y-1.5 rounded-md border border-border-default bg-surface-2/80 p-2"
+                    className="space-y-1.5 rounded-md border border-run/35 bg-run/5 p-2"
                   >
                     <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className="h-1.5 w-1.5 shrink-0 rounded-full bg-run"
+                      <Loader2
+                        className="h-3 w-3 shrink-0 animate-spin text-run motion-reduce:animate-none"
                         aria-hidden
                       />
                       <code
@@ -236,6 +264,9 @@ export function BackgroundTasksSection({
                     <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] text-fg-muted">
                       <div className="flex items-center gap-1.5">
                         <span className="font-mono">{shell.id}</span>
+                        <span className="font-mono tabular-nums text-fg-secondary">
+                          {formatShellElapsed(shell.startedAt, nowMs)}
+                        </span>
                         {shell.monitor && (
                           <span className="rounded border border-info/35 bg-info/10 px-1 text-info">
                             {t('right.backgroundMonitor')}

@@ -22,6 +22,10 @@ import {
   makeSpaceControlApplyHandler,
   makeSpaceControlInspectHandler,
 } from '../../space-control/tools.js';
+import {
+  SPACE_EXTENSION_PROPOSE_TOOL,
+  makeSpaceExtensionProposeHandler,
+} from '../../space-extensions/propose-tool.js';
 import { withSessionRunContext, type SdkToolExecutionContextLike } from '../session-run-context.js';
 import { buildSpaceManual } from '../space-manual-topics.js';
 
@@ -92,6 +96,7 @@ export function spaceHostToolDescriptors(): readonly SpaceHostToolDescriptor[] {
       { ...SPACE_CONTROL_APPLY_TOOL, scriptCallable: false },
     );
   }
+  definitions.push(SPACE_EXTENSION_PROPOSE_TOOL);
   return definitions.map(descriptor);
 }
 
@@ -133,6 +138,7 @@ function buildHandlers(): Readonly<Record<string, SpaceToolHandler>> {
     handlers[SPACE_CONTROL_INSPECT_TOOL.name] = makeSpaceControlInspectHandler();
     handlers[SPACE_CONTROL_APPLY_TOOL.name] = makeSpaceControlApplyHandler();
   }
+  handlers[SPACE_EXTENSION_PROPOSE_TOOL.name] = makeSpaceExtensionProposeHandler();
   return handlers;
 }
 

@@ -116,6 +116,7 @@ import {
   SpaceControlBroker,
   type TaskDockWidthPreset,
 } from '../space-control/SpaceControlBroker.js';
+import { SpaceExtensionProposalDialog } from '../features/extensions/SpaceExtensionProposalDialog.js';
 import { setSpaceLanguage, setSpaceTheme } from '../space-control/semanticActions.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { SPACE_VERSION_REFRESH_EVENT } from '../lib/versionEvents.js';
@@ -1832,6 +1833,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
         onOpenSettings={openSettingsAt}
         onSetTaskDockWidthMode={setTaskDockWidthPreset}
       />
+      <SpaceExtensionProposalDialog />
       <HelpOverlayController />
       <CommandPaletteController />
 
