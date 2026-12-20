@@ -9,6 +9,7 @@ const fixture = `
 import React, { useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { LeftSidebar } from '../../shell/LeftSidebar.tsx';
+import { BackgroundTasksSection } from '../../shell/BackgroundTasksSection.tsx';
 import { AutomationsWorkspace } from './AutomationsWorkspace.tsx';
 import { I18nProvider } from '../../i18n/I18nProvider.tsx';
 import { useAppStore } from '../../store/appStore.ts';
@@ -57,11 +58,21 @@ const openedSessions = [];
 const badgeCounts = [];
 const resolveActions = [];
 const dryRunCalls = [];
+const schedulesBySession = new Map();
+const deletedSchedules = [];
 
 window.__openedSessions = openedSessions;
 window.__badgeCounts = badgeCounts;
 window.__resolveActions = resolveActions;
 window.__dryRunCalls = dryRunCalls;
+window.__deletedSchedules = deletedSchedules;
+window.__setSessionSchedules = (sessionId, items) => {
+  schedulesBySession.set(sessionId, items);
+};
+window.__selectSession = (sessionId, surface) => {
+  if (surface) useSurfaceStore.getState().setSurface(surface);
+  useAppStore.getState().setCurrentSession(sessionId);
+};
 window.__emitAutomationChanged = (payload) => emit('automation.changed', payload);
 window.__setNeedsReview = (defId, reviewReason) => {
   definitions = definitions.map((d) =>
@@ -171,6 +182,18 @@ window.kodaxSpace = {
     if (channel === 'project.list') return { ok: true, data: { projects } };
     if (channel === 'session.list') return { ok: true, data: { sessions: [] } };
     if (channel === 'session.listRunning') return { ok: true, data: { peers: [] } };
+    if (channel === 'session.listSchedules') {
+      return { ok: true, data: { items: schedulesBySession.get(input?.sessionId) || [] } };
+    }
+    if (channel === 'session.deleteSchedule') {
+      deletedSchedules.push(input);
+      const cur = schedulesBySession.get(input?.sessionId) || [];
+      schedulesBySession.set(
+        input?.sessionId,
+        cur.filter((item) => item.id !== input?.scheduleId),
+      );
+      return { ok: true, data: { deleted: true } };
+    }
     if (channel === 'automation.list') {
       const filtered = definitions.filter((d) => {
         if (input?.surface && d.surface !== input.surface) return false;
@@ -436,7 +459,12 @@ function HarnessApp() {
               }}
             />
           ) : (
-            <div data-testid="main-conversation-pane">Conversation ({currentSurface})</div>
+            <div style={{ flex: 1, display: 'flex', minWidth: 0 }}>
+              <div style={{ flex: 1 }} data-testid="main-conversation-pane">Conversation ({currentSurface})</div>
+              <aside style={{ width: 280 }} data-testid="right-task-dock">
+                <BackgroundTasksSection focusRequest={{ section: null, seq: 0 }} />
+              </aside>
+            </div>
           )}
         </div>
       </div>
@@ -985,6 +1013,134 @@ test(
     const banner = page.getByTestId('automation-needs-review-banner');
     await banner.waitFor({ state: 'visible' });
     assert.match((await banner.textContent()) ?? '', /Liveness sentinel detected login HTML page/);
+    assert.deepEqual(pageErrors, []);
+  },
+);
+
+test(
+  'Dual-surface E2E: Coder/Partner switching, opening Partner automation session from run timeline switches surface & closes workspace, and G02 Task Dock schedules coexist independently',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const bundle = await bundleFixture();
+    const browser = await chromium.launch({ headless: true });
+    t.after(async () => {
+      await browser.close();
+    });
+
+    const page = await browser.newPage({ viewport: { width: 1240, height: 820 } });
+    page.setDefaultTimeout(5000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await page.route('https://automations.test/', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+    );
+    await page.goto('https://automations.test/');
+    await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+
+    // Seed an active Coder session with a G02 session-scoped schedule in the Task Dock
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        __setSessionSchedules: (
+          sid: string,
+          items: Array<{ id: string; prompt: string; cron?: string; next: number }>,
+        ) => void;
+        __selectSession: (sid: string, surface?: 'code' | 'partner') => void;
+      };
+      w.__setSessionSchedules('sess-coder-live', [
+        {
+          id: 'sched-g02-1',
+          prompt: 'Check ephemeral build timer in this conversation',
+          cron: '*/5 * * * *',
+          next: Date.parse('2026-12-21T10:05:00.000Z'),
+        },
+      ]);
+      w.__selectSession('sess-coder-live', 'code');
+    });
+
+    // Verify Task Dock G02 schedule & F097 distinction hint render on Coder surface
+    await page.getByTestId('task-dock-background-section').waitFor({ state: 'visible' });
+    await page.getByTestId('background-schedule-sched-g02-1').waitFor({ state: 'visible' });
+    await page.getByTestId('task-dock-g02-automations-hint').waitFor({ state: 'visible' });
+    assert.match(
+      (await page.getByTestId('main-conversation-pane').textContent()) ?? '',
+      /Conversation \(code\)/,
+    );
+
+    // Open F097 Automations workspace while on Coder surface, filter to Partner, and run Partner automation
+    await page.getByTestId('sidebar-automations-nav').click();
+    await page.getByTestId('automations-workspace').waitFor({ state: 'visible' });
+    await page.getByTestId('automation-g02-note').waitFor({ state: 'visible' });
+
+    await page.getByTestId('automation-filter-surface-partner').click();
+    const partnerCard = page.getByTestId('automation-card-auto-partner-1');
+    await partnerCard.waitFor({ state: 'visible' });
+    await partnerCard.click();
+
+    await page.getByTestId('automation-run-now-auto-partner-1').click();
+    await page.getByTestId('automation-run-timeline').waitFor({ state: 'visible' });
+    await page.evaluate(() => {
+      (
+        window as unknown as {
+          __setRunStatus: (defId: string, runId: string, status: string, summary: string) => void;
+        }
+      ).__setRunStatus('auto-partner-1', 'run-1', 'completed', 'Partner weekly brief ready.');
+    });
+    await page.waitForFunction(() =>
+      document.querySelector('[data-testid="automation-run-timeline"]')?.textContent?.includes(
+        'Partner weekly brief ready.',
+      ),
+    );
+
+    // Clicking Open Session on a Partner run closes Automations workspace AND switches surface from code -> partner
+    await page.getByTestId('automation-open-session-sess-1').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="automations-workspace"]') === null,
+    );
+    await page.getByTestId('main-conversation-pane').waitFor({ state: 'visible' });
+    assert.match(
+      (await page.getByTestId('main-conversation-pane').textContent()) ?? '',
+      /Conversation \(partner\)/,
+    );
+
+    const opened = await page.evaluate(
+      () =>
+        (
+          window as unknown as {
+            __openedSessions: Array<{ sessionId: string; surface: string; projectRoot: string }>;
+          }
+        ).__openedSessions,
+    );
+    assert.deepEqual(opened, [
+      { sessionId: 'sess-1', surface: 'partner', projectRoot: '/work/beta' },
+    ]);
+
+    // Switch back to Coder surface and restore sess-coder-live -> G02 schedule is intact & independently revocable
+    await page.getByRole('button', { name: 'Coder', exact: true }).click();
+    await page.evaluate(() => {
+      (window as unknown as { __selectSession: (sid: string) => void }).__selectSession(
+        'sess-coder-live',
+      );
+    });
+    await page.getByTestId('background-schedule-sched-g02-1').waitFor({ state: 'visible' });
+    await page.getByTestId('revoke-schedule-sched-g02-1').click();
+    await page.getByTestId('confirm-revoke-schedule-sched-g02-1').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="background-schedule-sched-g02-1"]') === null,
+    );
+
+    const deletedSchedules = await page.evaluate(
+      () =>
+        (window as unknown as { __deletedSchedules: Array<{ sessionId: string; scheduleId: string }> })
+          .__deletedSchedules,
+    );
+    assert.deepEqual(deletedSchedules, [
+      { sessionId: 'sess-coder-live', scheduleId: 'sched-g02-1' },
+    ]);
+
+    // Reopen F097 Automations workspace -> Partner automation remains completely unaffected by G02 revocation
+    await page.getByTestId('sidebar-automations-nav').click();
+    await page.getByTestId('automation-card-auto-partner-1').waitFor({ state: 'visible' });
     assert.deepEqual(pageErrors, []);
   },
 );

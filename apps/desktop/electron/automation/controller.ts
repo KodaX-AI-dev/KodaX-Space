@@ -1530,6 +1530,6 @@ export class AutomationController {
     this.scheduler.stop();
     this.trackerAbort.abort();
     await this.waitForIdle();
-    this.store.close();
+    this.store.checkpointAndClose();
   }
 }

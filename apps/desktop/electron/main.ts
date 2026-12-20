@@ -1562,6 +1562,7 @@ async function finishDataRootChange(change: DataRootChange): Promise<void> {
       const copied = await commitDataRootChange(change, {
         pointerFile: getDataRootPointerFile(),
         copyRoot: copyDataRootWithSdk,
+        beforeCopy: () => disposeAutomationController(),
         onProgress: (p) => progress?.update(p),
       });
       diagnosticsLogger?.info('startup', 'data_root_changed', undefined, {

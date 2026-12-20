@@ -1187,10 +1187,102 @@ export class AutomationStore {
     return rows.map((r) => r.id);
   }
 
+  checkpointAndClose(): void {
+    if (this.db === null) return;
+    const handle = this.db;
+    this.db = null;
+    try {
+      handle.pragma('wal_checkpoint(TRUNCATE)');
+    } finally {
+      handle.close();
+    }
+  }
+
   close(): void {
     if (this.db === null) return;
     const handle = this.db;
     this.db = null;
     handle.close();
+  }
+}
+
+export const SANITIZED_COPY_SUMMARY = 'Sanitized during data-root copy';
+
+function runSanitizeTransaction(db: BetterSqlite3.Database, nowIso: string): void {
+  db.transaction(() => {
+    db.prepare(
+      `UPDATE automation_definitions
+       SET state = 'paused',
+           enabled = 0,
+           next_fire_at = NULL,
+           last_run_status = CASE
+             WHEN last_run_status IN ('dispatched', 'waiting_interaction') THEN 'stopped'
+             ELSE last_run_status
+           END,
+           updated_at = ?
+       WHERE state = 'running'`,
+    ).run(nowIso);
+
+    db.prepare(
+      `UPDATE automation_definitions
+       SET last_run_status = 'stopped',
+           updated_at = ?
+       WHERE last_run_status IN ('dispatched', 'waiting_interaction')`,
+    ).run(nowIso);
+
+    db.prepare(
+      `UPDATE automation_runs
+       SET status = 'stopped',
+           summary = ?,
+           ended_at = COALESCE(ended_at, ?)
+       WHERE status IN ('dispatched', 'waiting_interaction')`,
+    ).run(SANITIZED_COPY_SUMMARY, nowIso);
+
+    db.prepare(
+      `UPDATE automation_trigger_state
+       SET pending_cursor_json = NULL,
+           pending_delta = NULL,
+           pending_delta_json = NULL,
+           pending_run_record_id = NULL,
+           debounce_until = NULL,
+           backoff_until = NULL,
+           updated_at = ?
+       WHERE pending_cursor_json IS NOT NULL
+          OR pending_delta IS NOT NULL
+          OR pending_delta_json IS NOT NULL
+          OR pending_run_record_id IS NOT NULL
+          OR debounce_until IS NOT NULL
+          OR backoff_until IS NOT NULL`,
+    ).run(nowIso);
+  })();
+}
+
+/**
+ * ADR-011 data-root copy hygiene: opens `<targetDataRoot>/space/automations.sqlite` only if
+ * present, atomically pauses any `running` definitions, stops in-flight runs, clears uncommitted
+ * 2PC pending trigger state / debounce / backoff timers while preserving definitions & committed
+ * cursors, checkpoints WAL, and closes the database handle cleanly.
+ */
+export function sanitizeCopiedAutomationDb(targetDataRoot: string): void {
+  const dbPath = path.join(targetDataRoot, 'space', 'automations.sqlite');
+  if (!fs.existsSync(dbPath)) return;
+
+  const db = new DatabaseConstructor(dbPath);
+  try {
+    db.pragma('busy_timeout = 5000');
+    db.pragma('foreign_keys = ON');
+    const hasTable = db
+      .prepare("SELECT 1 AS hit FROM sqlite_master WHERE type = 'table' AND name = 'automation_definitions'")
+      .get();
+    if (!hasTable) return;
+
+    runIdempotentMigrations(db);
+    runSanitizeTransaction(db, new Date().toISOString());
+  } finally {
+    try {
+      db.pragma('wal_checkpoint(TRUNCATE)');
+    } finally {
+      db.close();
+    }
   }
 }
