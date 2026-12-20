@@ -1,13 +1,19 @@
 import { useState, type FormEvent } from 'react';
 import type {
   AutomationDefinitionT,
+  AutomationMissedPolicyT,
+  AutomationOverlapPolicyT,
   AutomationSurfaceT,
   AutomationToolProfileT,
+  AutomationTriggerT,
   PermissionMode,
   Project,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { AutomationTriggersEditor } from './AutomationTriggersEditor.js';
 import {
+  MISSED_RUN_LABEL_KEY,
+  OVERLAP_LABEL_KEY,
   PERMISSION_MODE_LABEL_KEY,
   SURFACE_LABEL_KEY,
   TOOL_PROFILE_LABEL_KEY,
@@ -20,6 +26,9 @@ export interface AutomationFormValues {
   readonly surface: AutomationSurfaceT;
   readonly toolProfile: AutomationToolProfileT;
   readonly permissionMode: PermissionMode;
+  readonly missedRun: AutomationMissedPolicyT;
+  readonly overlap: AutomationOverlapPolicyT;
+  readonly triggers: readonly AutomationTriggerT[];
 }
 
 interface AutomationFormProps {
@@ -48,6 +57,8 @@ const PERMISSION_MODES: readonly PermissionMode[] = [
 ];
 
 const SURFACES: readonly AutomationSurfaceT[] = ['code', 'partner'];
+const MISSED_POLICIES: readonly AutomationMissedPolicyT[] = ['skip', 'run-once'];
+const OVERLAP_POLICIES: readonly AutomationOverlapPolicyT[] = ['skip', 'serialize'];
 
 export function AutomationForm({
   mode,
@@ -73,6 +84,9 @@ export function AutomationForm({
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
     initial?.permissionMode ?? 'accept-edits',
   );
+  const [missedRun, setMissedRun] = useState<AutomationMissedPolicyT>(initial?.missedRun ?? 'skip');
+  const [overlap, setOverlap] = useState<AutomationOverlapPolicyT>(initial?.overlap ?? 'skip');
+  const [triggers, setTriggers] = useState<readonly AutomationTriggerT[]>(initial?.triggers ?? []);
   const [validationError, setValidationError] = useState<string | null>(null);
 
   const projectOptions = projects.some((p) => p.path === projectRoot) || !projectRoot
@@ -85,6 +99,18 @@ export function AutomationForm({
       setValidationError(t('automations.form.validationRequired'));
       return;
     }
+    for (const trigger of triggers) {
+      if (trigger.kind === 'schedule' && trigger.cadence === 'weekly') {
+        if (!trigger.weekdays || trigger.weekdays.length === 0) {
+          setValidationError(t('automations.form.validationWeeklyDay'));
+          return;
+        }
+      }
+      if (trigger.kind === 'once' && Number.isNaN(Date.parse(trigger.at))) {
+        setValidationError(t('automations.form.validationOnceDate'));
+        return;
+      }
+    }
     setValidationError(null);
     void onSubmit({
       name: name.trim(),
@@ -93,6 +119,9 @@ export function AutomationForm({
       surface,
       toolProfile,
       permissionMode,
+      missedRun,
+      overlap,
+      triggers,
     });
   };
 
@@ -218,7 +247,45 @@ export function AutomationForm({
             ))}
           </select>
         </label>
+
+        <label className="flex flex-col gap-1.5 text-xs text-fg-secondary">
+          <span>{t('automations.form.missedRunLabel')}</span>
+          <select
+            data-testid="automation-input-missed-run"
+            value={missedRun}
+            onChange={(e) => setMissedRun(e.target.value as AutomationMissedPolicyT)}
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+          >
+            {MISSED_POLICIES.map((item) => (
+              <option key={item} value={item}>
+                {t(MISSED_RUN_LABEL_KEY[item])}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1.5 text-xs text-fg-secondary">
+          <span>{t('automations.form.overlapLabel')}</span>
+          <select
+            data-testid="automation-input-overlap"
+            value={overlap}
+            onChange={(e) => setOverlap(e.target.value as AutomationOverlapPolicyT)}
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+          >
+            {OVERLAP_POLICIES.map((item) => (
+              <option key={item} value={item}>
+                {t(OVERLAP_LABEL_KEY[item])}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
+
+      <AutomationTriggersEditor
+        definitionId={initial?.id}
+        triggers={triggers}
+        onChange={setTriggers}
+      />
 
       <div className="flex items-center justify-end gap-2 pt-1">
         <button

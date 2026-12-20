@@ -15,7 +15,11 @@ const hhmmSchema = z
 
 const weekdaySchema = z.number().int().min(0).max(6);
 
-const isoTimestampSchema = z.string().min(1).max(64);
+const isoTimestampSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .refine((value) => !Number.isNaN(Date.parse(value)), { message: 'invalid timestamp' });
 
 const httpUrlSchema = z
   .string()
@@ -175,15 +179,41 @@ const dataWatchTriggerSchema = z.object({
   liveness: dataWatchLivenessSchema.optional(),
 });
 
-export const automationTriggerSchema = z.discriminatedUnion('kind', [
-  scheduleTriggerSchema,
-  timerTriggerSchema,
-  onceTriggerSchema,
-  watchTriggerSchema,
-  feedTriggerSchema,
-  dataWatchTriggerSchema,
-]);
+export const automationTriggerSchema = z
+  .discriminatedUnion('kind', [
+    scheduleTriggerSchema,
+    timerTriggerSchema,
+    onceTriggerSchema,
+    watchTriggerSchema,
+    feedTriggerSchema,
+    dataWatchTriggerSchema,
+  ])
+  .superRefine((trigger, ctx) => {
+    if (trigger.kind === 'schedule' && trigger.cadence === 'weekly') {
+      if (!trigger.weekdays || trigger.weekdays.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['weekdays'],
+          message: 'weekly schedule requires at least one weekday',
+        });
+      }
+    }
+  });
 export type AutomationTriggerT = z.infer<typeof automationTriggerSchema>;
+
+function hasUniqueTriggerIds(triggers: readonly AutomationTriggerT[]): boolean {
+  const seen = new Set<string>();
+  for (const trigger of triggers) {
+    if (seen.has(trigger.id)) return false;
+    seen.add(trigger.id);
+  }
+  return true;
+}
+
+const automationTriggersArraySchema = z
+  .array(automationTriggerSchema)
+  .max(10)
+  .refine(hasUniqueTriggerIds, { message: 'trigger ids must be unique' });
 
 export const automationBudgetSchema = z.object({
   maxIter: z.number().int().min(1).max(200).optional(),
@@ -210,7 +240,7 @@ export const automationDefinitionSchema = z.object({
   missedRun: automationMissedPolicySchema,
   overlap: automationOverlapPolicySchema,
   budget: automationBudgetSchema.optional(),
-  triggers: z.array(automationTriggerSchema).max(10),
+  triggers: automationTriggersArraySchema,
   nextFireAt: isoTimestampSchema.optional(),
   lastRunAt: isoTimestampSchema.optional(),
   lastRunStatus: automationRunStatusSchema.optional(),
@@ -304,7 +334,7 @@ export const automationCreateChannel = {
     missedRun: automationMissedPolicySchema.default('skip'),
     overlap: automationOverlapPolicySchema.default('skip'),
     budget: automationBudgetSchema.optional(),
-    triggers: z.array(automationTriggerSchema).max(10).default([]),
+    triggers: automationTriggersArraySchema.default([]),
   }),
   output: z.object({
     automation: automationDefinitionSchema,
@@ -330,7 +360,7 @@ export const automationUpdateChannel = {
     missedRun: automationMissedPolicySchema.optional(),
     overlap: automationOverlapPolicySchema.optional(),
     budget: automationBudgetSchema.nullable().optional(),
-    triggers: z.array(automationTriggerSchema).max(10).optional(),
+    triggers: automationTriggersArraySchema.optional(),
   }),
   output: z.object({
     automation: automationDefinitionSchema,
@@ -389,6 +419,25 @@ export const automationListRunsChannel = {
   }),
 } as const;
 
+// ---- automation.previewSchedule ----
+export const automationPreviewScheduleChannel = {
+  name: 'automation.previewSchedule',
+  direction: 'invoke',
+  input: z.object({
+    triggers: z
+      .array(automationTriggerSchema)
+      .min(1)
+      .max(10)
+      .refine(hasUniqueTriggerIds, { message: 'trigger ids must be unique' }),
+    count: z.number().int().min(1).max(10).default(3),
+    definitionId: automationIdSchema.optional(),
+  }),
+  output: z.object({
+    nextRuns: z.array(z.number().int().nonnegative()).max(10),
+    summary: z.string().max(1000),
+  }),
+} as const;
+
 // ---- automation.changed (push) ----
 export const automationChangedChannel = {
   name: 'automation.changed',
@@ -405,6 +454,7 @@ export const automationInvokeChannels = {
   [automationSetEnabledChannel.name]: automationSetEnabledChannel,
   [automationRunNowChannel.name]: automationRunNowChannel,
   [automationListRunsChannel.name]: automationListRunsChannel,
+  [automationPreviewScheduleChannel.name]: automationPreviewScheduleChannel,
 } as const;
 
 export const automationPushChannels = {

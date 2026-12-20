@@ -9,12 +9,21 @@ import type {
   AutomationDefinitionT,
   AutomationRunRecordT,
   AutomationRunStatusT,
+  AutomationTriggerKindT,
   ChannelInput,
+  ChannelOutput,
 } from '@kodax-space/space-ipc-schema';
 import { isHostError } from '../kodax/runtime/host-catalog.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { validateProjectRoot } from '../ipc/validate.js';
+import { AutomationScheduler, type ScheduledDispatchTarget } from './scheduler.js';
 import { AutomationStore, type AutomationListFilter } from './store.js';
+import {
+  allTriggersConsumed,
+  previewNextRuns,
+  summarizeTriggers,
+  type TimeTriggerT,
+} from './time.js';
 import { resolveAutomationToolPolicy } from './tool-profiles.js';
 
 const DEFAULT_WAIT_TIMEOUT_MS = 15_000;
@@ -106,6 +115,10 @@ export type AutomationCreateInput = Omit<
 
 export type AutomationUpdateInput = ChannelInput<'automation.update'>;
 export type AutomationSetEnabledInput = ChannelInput<'automation.setEnabled'>;
+export type AutomationPreviewScheduleInput = Omit<
+  ChannelInput<'automation.previewSchedule'>,
+  'count'
+> & { readonly count?: number };
 
 function truncate(text: string | undefined, maxLen: number): string | undefined {
   if (!text) return undefined;
@@ -258,7 +271,9 @@ export class AutomationController {
   private readonly onChanged?: (event: AutomationChangedPayloadT) => void;
   private readonly assertProjectAccessible: (projectRoot: string) => Promise<string>;
   private readonly generateId: () => string;
+  private readonly scheduler: AutomationScheduler;
   private readonly activeTrackers = new Set<Promise<void>>();
+  private readonly activeRunDefinitions = new Set<string>();
   private readonly trackerAbort = new AbortController();
   private closed = false;
 
@@ -270,6 +285,46 @@ export class AutomationController {
     this.assertProjectAccessible =
       options.assertProjectAccessible ?? defaultAssertProjectAccessible;
     this.generateId = options.generateId ?? (() => randomUUID());
+    this.scheduler = new AutomationScheduler({
+      store: this.store,
+      clock: this.clock,
+      isRunning: (definitionId) => this.activeRunDefinitions.has(definitionId),
+      dispatchScheduled: (target) => this.dispatchScheduled(target),
+      recordSkippedRun: (def, trigger, slotMs, status, summary) =>
+        this.recordSkippedRun(def, trigger, slotMs, status, summary),
+      onDefinitionUpdated: (definitionId) =>
+        this.emit({ reason: 'updated', definitionId }),
+    });
+  }
+
+  start(): void {
+    if (this.closed) return;
+    this.scheduler.start();
+  }
+
+  stop(): void {
+    this.scheduler.stop();
+  }
+
+  async tick(): Promise<void> {
+    if (this.closed) return;
+    await this.scheduler.tick();
+  }
+
+  notifySystemResume(): void {
+    if (this.closed) return;
+    this.scheduler.notifySystemResume();
+  }
+
+  previewSchedule(
+    input: AutomationPreviewScheduleInput,
+  ): ChannelOutput<'automation.previewSchedule'> {
+    const now = this.clock.now();
+    const count = input.count ?? 3;
+    return {
+      nextRuns: previewNextRuns(input.triggers, now, count, input.definitionId),
+      summary: summarizeTriggers(input.triggers),
+    };
   }
 
   private nowIso(): string {
@@ -315,8 +370,13 @@ export class AutomationController {
       updatedAt: now,
     };
     this.store.insertDefinition(def);
-    this.emit({ reason: 'created', definitionId: def.id });
-    return def;
+    const nextFireAt = this.scheduler.syncTriggerDueTimes(def);
+    const persisted = nextFireAt !== undefined ? { ...def, nextFireAt } : def;
+    if (nextFireAt !== undefined) {
+      this.store.updateDefinition(persisted);
+    }
+    this.emit({ reason: 'created', definitionId: persisted.id });
+    return persisted;
   }
 
   async update(input: AutomationUpdateInput): Promise<AutomationDefinitionT> {
@@ -330,6 +390,11 @@ export class AutomationController {
       input.provider === null ? undefined : (input.provider ?? existing.provider);
     const nextModel = input.model === null ? undefined : (input.model ?? existing.model);
     const nextBudget = input.budget === null ? undefined : (input.budget ?? existing.budget);
+    const nextTriggers = input.triggers ?? existing.triggers;
+    const nextState =
+      existing.state === 'completed' && existing.enabled && !allTriggersConsumed(nextTriggers)
+        ? 'ready'
+        : existing.state;
 
     const updated: AutomationDefinitionT = {
       ...existing,
@@ -341,6 +406,7 @@ export class AutomationController {
           ? validateProjectRoot(input.projectRoot)
           : existing.projectRoot,
       surface: input.surface ?? existing.surface,
+      state: nextState,
       sessionMode: input.sessionMode ?? existing.sessionMode,
       toolProfile: input.toolProfile ?? existing.toolProfile,
       permissionMode: input.permissionMode ?? existing.permissionMode,
@@ -349,17 +415,28 @@ export class AutomationController {
       missedRun: input.missedRun ?? existing.missedRun,
       overlap: input.overlap ?? existing.overlap,
       budget: nextBudget,
-      triggers: input.triggers ?? existing.triggers,
+      triggers: nextTriggers,
       updatedAt: this.nowIso(),
     };
 
     const applied = this.store.updateDefinition(updated, input.expectedRevisionId);
     if (!applied) throw new AutomationConflictError(input.id);
-    this.emit({ reason: 'updated', definitionId: updated.id });
-    return updated;
+    const nextFireAt = this.scheduler.syncTriggerDueTimes(updated, {
+      preserveFrom: existing.triggers,
+    });
+    const finalized: AutomationDefinitionT = {
+      ...updated,
+      ...(nextFireAt !== undefined ? { nextFireAt } : { nextFireAt: undefined }),
+    };
+    if (finalized.nextFireAt !== updated.nextFireAt) {
+      this.store.updateDefinition(finalized);
+    }
+    this.emit({ reason: 'updated', definitionId: finalized.id });
+    return finalized;
   }
 
   async delete(id: string): Promise<boolean> {
+    this.scheduler.clearPendingSerialized(id);
     const deleted = this.store.deleteDefinition(id);
     if (deleted) {
       this.emit({ reason: 'deleted', definitionId: id });
@@ -374,6 +451,10 @@ export class AutomationController {
       throw new AutomationConflictError(input.id);
     }
 
+    if (!input.enabled) {
+      this.scheduler.clearPendingSerialized(input.id);
+    }
+
     const nextState = input.enabled
       ? existing.state === 'paused' || existing.state === 'completed'
         ? 'ready'
@@ -385,12 +466,21 @@ export class AutomationController {
       revisionId: `rev-${this.generateId()}`,
       enabled: input.enabled,
       state: nextState,
+      nextFireAt: undefined,
       updatedAt: this.nowIso(),
     };
     const applied = this.store.updateDefinition(updated, existing.revisionId);
     if (!applied) throw new AutomationConflictError(input.id);
-    this.emit({ reason: 'enabled_changed', definitionId: updated.id });
-    return updated;
+    const nextFireAt = this.scheduler.syncTriggerDueTimes(updated);
+    const finalized: AutomationDefinitionT = {
+      ...updated,
+      ...(nextFireAt !== undefined ? { nextFireAt } : { nextFireAt: undefined }),
+    };
+    if (finalized.nextFireAt !== updated.nextFireAt) {
+      this.store.updateDefinition(finalized);
+    }
+    this.emit({ reason: 'enabled_changed', definitionId: finalized.id });
+    return finalized;
   }
 
   async listRuns(definitionId: string, limit = 50): Promise<AutomationRunRecordT[]> {
@@ -403,10 +493,23 @@ export class AutomationController {
   ): Promise<{ readonly run: AutomationRunRecordT; readonly automation: AutomationDefinitionT }> {
     const existing = this.store.getDefinition(id);
     if (!existing) throw new AutomationNotFoundError(id);
-
-    const verifiedRoot = await this.assertProjectAccessible(existing.projectRoot);
     const triggerInstance = options?.triggerInstance ?? `manual-${this.clock.now()}`;
-    const requestId = `f097:${existing.id}:${existing.revisionId}:${triggerInstance}`;
+    return this.executeDispatch(existing, {
+      triggerKind: 'manual',
+      triggerInstance,
+    });
+  }
+
+  private async executeDispatch(
+    existing: AutomationDefinitionT,
+    meta: {
+      readonly triggerId?: string;
+      readonly triggerKind: AutomationTriggerKindT;
+      readonly triggerInstance: string;
+    },
+  ): Promise<{ readonly run: AutomationRunRecordT; readonly automation: AutomationDefinitionT }> {
+    const verifiedRoot = await this.assertProjectAccessible(existing.projectRoot);
+    const requestId = `f097:${existing.id}:${existing.revisionId}:${meta.triggerInstance}`;
 
     const duplicate = this.store.getRunByRequestId(requestId);
     if (duplicate) {
@@ -432,7 +535,8 @@ export class AutomationController {
       id: `run-${this.generateId()}`,
       definitionId: existing.id,
       revisionId: existing.revisionId,
-      triggerKind: 'manual',
+      ...(meta.triggerId ? { triggerId: meta.triggerId } : {}),
+      triggerKind: meta.triggerKind,
       requestId,
       status: 'dispatched',
       sessionId: dispatched.sessionId,
@@ -457,11 +561,107 @@ export class AutomationController {
     return { run: runRecord, automation: updatedDef };
   }
 
+  private async dispatchScheduled(target: ScheduledDispatchTarget): Promise<void> {
+    if (this.closed) return;
+    const existing = this.store.getDefinition(target.definitionId);
+    if (
+      !existing ||
+      !existing.enabled ||
+      existing.state === 'paused' ||
+      existing.state === 'needs_review'
+    ) {
+      return;
+    }
+    const triggerInstance = `${target.triggerId}-${target.slotMs}`;
+    try {
+      await this.executeDispatch(existing, {
+        triggerId: target.triggerId,
+        triggerKind: target.triggerKind,
+        triggerInstance,
+      });
+    } catch (err) {
+      if (this.closed) return;
+      const nowIso = this.nowIso();
+      const requestId = `f097:${existing.id}:${existing.revisionId}:${triggerInstance}:failed`;
+      if (!this.store.getRunByRequestId(requestId)) {
+        const failedRun: AutomationRunRecordT = {
+          id: `run-${this.generateId()}`,
+          definitionId: existing.id,
+          revisionId: existing.revisionId,
+          triggerId: target.triggerId,
+          triggerKind: target.triggerKind,
+          requestId,
+          status: 'failed',
+          errorClass: 'runtime',
+          errorMessage: truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS),
+          startedAt: nowIso,
+          endedAt: nowIso,
+        };
+        this.store.insertRun(failedRun);
+        const consumed = allTriggersConsumed(existing.triggers);
+        this.store.updateDefinition({
+          ...existing,
+          state: consumed ? 'completed' : existing.enabled ? 'ready' : 'paused',
+          enabled: consumed ? false : existing.enabled,
+          nextFireAt: consumed ? undefined : existing.nextFireAt,
+          lastRunAt: nowIso,
+          lastRunStatus: 'failed',
+          updatedAt: nowIso,
+        });
+        this.emit({ reason: 'run_updated', definitionId: existing.id, runId: failedRun.id });
+      }
+    }
+  }
+
+  private recordSkippedRun(
+    def: AutomationDefinitionT,
+    trigger: TimeTriggerT,
+    slotMs: number,
+    status: 'skipped_missed' | 'skipped_overlap',
+    summary: string,
+  ): void {
+    if (this.closed) return;
+    const suffix = status === 'skipped_missed' ? 'missed' : 'overlap';
+    const requestId = `f097:${def.id}:${def.revisionId}:${trigger.id}:${slotMs}:${suffix}`;
+    if (this.store.getRunByRequestId(requestId)) return;
+    const nowIso = this.nowIso();
+    const record: AutomationRunRecordT = {
+      id: `run-${this.generateId()}`,
+      definitionId: def.id,
+      revisionId: def.revisionId,
+      triggerId: trigger.id,
+      triggerKind: trigger.kind,
+      requestId,
+      status,
+      summary: truncate(summary, MAX_SUMMARY_CHARS),
+      startedAt: nowIso,
+      endedAt: nowIso,
+    };
+    this.store.insertRun(record);
+    const latest = this.store.getDefinition(def.id) ?? def;
+    this.store.updateDefinition({
+      ...latest,
+      lastRunAt: nowIso,
+      lastRunStatus: status,
+      updatedAt: nowIso,
+    });
+    this.emit({ reason: 'run_updated', definitionId: def.id, runId: record.id });
+  }
+
   private startRunTracker(initialRun: AutomationRunRecordT, hostRunId: string): void {
+    this.activeRunDefinitions.add(initialRun.definitionId);
     const promise = this.trackRunLifecycle(initialRun, hostRunId).finally(() => {
       this.activeTrackers.delete(promise);
     });
     this.activeTrackers.add(promise);
+  }
+
+  private async drainPendingSerialized(definitionId: string): Promise<void> {
+    this.activeRunDefinitions.delete(definitionId);
+    if (this.closed) return;
+    const pending = this.scheduler.consumePendingSerialized(definitionId);
+    if (!pending) return;
+    await this.dispatchScheduled(pending);
   }
 
   private async trackRunLifecycle(
@@ -469,58 +669,62 @@ export class AutomationController {
     hostRunId: string,
   ): Promise<void> {
     let current = initialRun;
-    while (!this.closed && !this.trackerAbort.signal.aborted) {
-      let obs: AutomationHostRunObservation;
-      try {
-        obs = await this.hostAdapter.waitForRunStep(hostRunId, {
-          timeoutMs: DEFAULT_WAIT_TIMEOUT_MS,
-          signal: this.trackerAbort.signal,
-        });
-      } catch (err) {
+    try {
+      while (!this.closed && !this.trackerAbort.signal.aborted) {
+        let obs: AutomationHostRunObservation;
+        try {
+          obs = await this.hostAdapter.waitForRunStep(hostRunId, {
+            timeoutMs: DEFAULT_WAIT_TIMEOUT_MS,
+            signal: this.trackerAbort.signal,
+          });
+        } catch (err) {
+          if (this.closed || this.trackerAbort.signal.aborted) return;
+          const endedAt = this.nowIso();
+          const failedRun: AutomationRunRecordT = {
+            ...current,
+            status: 'failed',
+            errorClass: 'runtime',
+            errorMessage: truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS),
+            endedAt,
+          };
+          this.persistRunTransition(failedRun, true);
+          return;
+        }
+
         if (this.closed || this.trackerAbort.signal.aborted) return;
-        const endedAt = this.nowIso();
-        const failedRun: AutomationRunRecordT = {
-          ...current,
-          status: 'failed',
-          errorClass: 'runtime',
-          errorMessage: truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS),
-          endedAt,
-        };
-        this.persistRunTransition(failedRun, true);
-        return;
-      }
 
-      if (this.closed || this.trackerAbort.signal.aborted) return;
+        if (obs.outcome) {
+          const endedAt = this.nowIso();
+          const finalStatus = mapOutcomeStatus(obs.outcome.status);
+          const terminalRun: AutomationRunRecordT = {
+            ...current,
+            status: finalStatus,
+            ...(obs.outcome.finalText
+              ? { summary: truncate(obs.outcome.finalText, MAX_SUMMARY_CHARS) }
+              : {}),
+            ...(finalStatus === 'failed'
+              ? {
+                  errorClass: 'runtime',
+                  errorMessage: truncate(obs.outcome.message ?? 'Run failed', MAX_ERROR_CHARS),
+                }
+              : {}),
+            ...(obs.outcome.totalTokens !== undefined ? { totalTokens: obs.outcome.totalTokens } : {}),
+            endedAt,
+          };
+          this.persistRunTransition(terminalRun, true);
+          return;
+        }
 
-      if (obs.outcome) {
-        const endedAt = this.nowIso();
-        const finalStatus = mapOutcomeStatus(obs.outcome.status);
-        const terminalRun: AutomationRunRecordT = {
-          ...current,
-          status: finalStatus,
-          ...(obs.outcome.finalText
-            ? { summary: truncate(obs.outcome.finalText, MAX_SUMMARY_CHARS) }
-            : {}),
-          ...(finalStatus === 'failed'
-            ? {
-                errorClass: 'runtime',
-                errorMessage: truncate(obs.outcome.message ?? 'Run failed', MAX_ERROR_CHARS),
-              }
-            : {}),
-          ...(obs.outcome.totalTokens !== undefined ? { totalTokens: obs.outcome.totalTokens } : {}),
-          endedAt,
-        };
-        this.persistRunTransition(terminalRun, true);
-        return;
+        const nextStatus: AutomationRunStatusT = WAITING_INTERACTION_PHASES.has(obs.phase)
+          ? 'waiting_interaction'
+          : 'dispatched';
+        if (nextStatus !== current.status) {
+          current = { ...current, status: nextStatus };
+          this.persistRunTransition(current, false);
+        }
       }
-
-      const nextStatus: AutomationRunStatusT = WAITING_INTERACTION_PHASES.has(obs.phase)
-        ? 'waiting_interaction'
-        : 'dispatched';
-      if (nextStatus !== current.status) {
-        current = { ...current, status: nextStatus };
-        this.persistRunTransition(current, false);
-      }
+    } finally {
+      await this.drainPendingSerialized(current.definitionId);
     }
   }
 
@@ -529,10 +733,19 @@ export class AutomationController {
     this.store.updateRun(run);
     const def = this.store.getDefinition(run.definitionId);
     if (def) {
-      const nextState = terminal ? (def.enabled ? 'ready' : 'paused') : def.state;
+      const consumed = allTriggersConsumed(def.triggers);
+      const nextState = terminal
+        ? consumed
+          ? 'completed'
+          : def.enabled
+            ? 'ready'
+            : 'paused'
+        : def.state;
       this.store.updateDefinition({
         ...def,
         state: nextState,
+        enabled: terminal && consumed ? false : def.enabled,
+        nextFireAt: terminal && consumed ? undefined : def.nextFireAt,
         lastRunStatus: run.status,
         ...(run.sessionId ? { lastRunSessionId: run.sessionId } : {}),
         updatedAt: this.nowIso(),
@@ -542,14 +755,17 @@ export class AutomationController {
   }
 
   async waitForIdle(): Promise<void> {
-    await Promise.allSettled([...this.activeTrackers]);
+    while (this.activeTrackers.size > 0) {
+      await Promise.allSettled([...this.activeTrackers]);
+    }
   }
 
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.scheduler.stop();
     this.trackerAbort.abort();
-    await Promise.allSettled([...this.activeTrackers]);
+    await this.waitForIdle();
     this.store.close();
   }
 }

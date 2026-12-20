@@ -139,6 +139,30 @@ interface RunRow {
   readonly ended_at: string | null;
 }
 
+interface TriggerStateRow {
+  readonly trigger_id: string;
+  readonly cursor_json: string | null;
+}
+
+function parseDueCursor(cursorJson: string | null): number | null {
+  if (!cursorJson) return null;
+  try {
+    const parsed: unknown = JSON.parse(cursorJson);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      'dueAtMs' in parsed &&
+      typeof (parsed as { dueAtMs: unknown }).dueAtMs === 'number' &&
+      Number.isFinite((parsed as { dueAtMs: number }).dueAtMs)
+    ) {
+      return (parsed as { dueAtMs: number }).dueAtMs;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
 export interface AutomationListFilter {
   readonly surface?: AutomationSurfaceT;
   readonly projectRoot?: string;
@@ -436,6 +460,50 @@ export class AutomationStore {
       )
       .all(definitionId, Math.max(1, Math.min(200, limit))) as RunRow[];
     return rows.map(rowToRunRecord);
+  }
+
+  getTriggerDueMap(definitionId: string): Map<string, number> {
+    const db = this.ensureReady();
+    const rows = db
+      .prepare('SELECT trigger_id, cursor_json FROM automation_trigger_state WHERE definition_id = ?')
+      .all(definitionId) as TriggerStateRow[];
+    const map = new Map<string, number>();
+    for (const row of rows) {
+      const dueAtMs = parseDueCursor(row.cursor_json);
+      if (dueAtMs !== null) map.set(row.trigger_id, dueAtMs);
+    }
+    return map;
+  }
+
+  upsertTriggerDue(
+    definitionId: string,
+    triggerId: string,
+    dueAtMs: number | null,
+    updatedAt: string,
+  ): void {
+    const db = this.ensureReady();
+    const cursorJson = dueAtMs !== null ? JSON.stringify({ dueAtMs }) : null;
+    db.prepare(
+      `INSERT INTO automation_trigger_state (
+        definition_id, trigger_id, cursor_json, updated_at
+      ) VALUES (?, ?, ?, ?)
+      ON CONFLICT(definition_id, trigger_id) DO UPDATE SET
+        cursor_json = excluded.cursor_json,
+        updated_at = excluded.updated_at`,
+    ).run(definitionId, triggerId, cursorJson, updatedAt);
+  }
+
+  deleteTriggerStatesExcept(definitionId: string, keepTriggerIds: readonly string[]): void {
+    const db = this.ensureReady();
+    if (keepTriggerIds.length === 0) {
+      db.prepare('DELETE FROM automation_trigger_state WHERE definition_id = ?').run(definitionId);
+      return;
+    }
+    const placeholders = keepTriggerIds.map(() => '?').join(', ');
+    db.prepare(
+      `DELETE FROM automation_trigger_state
+       WHERE definition_id = ? AND trigger_id NOT IN (${placeholders})`,
+    ).run(definitionId, ...keepTriggerIds);
   }
 
   close(): void {

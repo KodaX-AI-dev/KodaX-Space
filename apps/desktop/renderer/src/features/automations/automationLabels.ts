@@ -1,9 +1,12 @@
 import type {
+  AutomationMissedPolicyT,
+  AutomationOverlapPolicyT,
   AutomationRunStatusT,
   AutomationStateT,
   AutomationSurfaceT,
   AutomationToolProfileT,
   AutomationTriggerKindT,
+  AutomationTriggerT,
   PermissionMode,
 } from '@kodax-space/space-ipc-schema';
 import type { MessageKey } from '../../i18n/messages.js';
@@ -56,6 +59,26 @@ export const TRIGGER_KIND_LABEL_KEY: Readonly<Record<AutomationTriggerKindT, Mes
   data_watch: 'automations.triggerKind.data_watch',
 };
 
+export const MISSED_RUN_LABEL_KEY: Readonly<Record<AutomationMissedPolicyT, MessageKey>> = {
+  skip: 'automations.missedRun.skip',
+  'run-once': 'automations.missedRun.run-once',
+};
+
+export const OVERLAP_LABEL_KEY: Readonly<Record<AutomationOverlapPolicyT, MessageKey>> = {
+  skip: 'automations.overlap.skip',
+  serialize: 'automations.overlap.serialize',
+};
+
+export const WEEKDAY_LABEL_KEYS: readonly MessageKey[] = [
+  'automations.weekday.0',
+  'automations.weekday.1',
+  'automations.weekday.2',
+  'automations.weekday.3',
+  'automations.weekday.4',
+  'automations.weekday.5',
+  'automations.weekday.6',
+];
+
 export function stateBadgeClass(state: AutomationStateT): string {
   if (state === 'ready') return 'border-emerald-500/30 bg-emerald-500/10 text-emerald-400';
   if (state === 'running') return 'border-sky-500/30 bg-sky-500/10 text-sky-400';
@@ -90,4 +113,59 @@ export function formatShortTimestamp(iso: string): string {
   } catch {
     return iso;
   }
+}
+
+export function formatEpochTimestamp(epochMs: number): string {
+  try {
+    return new Date(epochMs).toLocaleString([], {
+      weekday: 'short',
+      month: 'short',
+      day: 'numeric',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+    });
+  } catch {
+    return String(epochMs);
+  }
+}
+
+function formatTimerInterval(seconds: number): string {
+  if (seconds % 86_400 === 0) return `${seconds / 86_400}d`;
+  if (seconds % 3_600 === 0) return `${seconds / 3_600}h`;
+  if (seconds % 60 === 0) return `${seconds / 60}m`;
+  return `${seconds}s`;
+}
+
+export function formatTriggersSummary(
+  triggers: readonly AutomationTriggerT[],
+  t: (key: MessageKey) => string,
+): string {
+  if (triggers.length === 0) return t('automations.detail.manualOnly');
+  return triggers
+    .map((trigger) => {
+      if (trigger.kind === 'schedule') {
+        const times = [...new Set(trigger.times)].sort().join(', ');
+        if (trigger.cadence === 'daily') return `${t('automations.form.cadence.daily')} ${times}`;
+        if (trigger.cadence === 'weekdays') {
+          return `${t('automations.form.cadence.weekdays')} ${times}`;
+        }
+        const days = (trigger.weekdays ?? [])
+          .slice()
+          .sort((a, b) => a - b)
+          .map((d) => t(WEEKDAY_LABEL_KEYS[d] ?? 'automations.weekday.0'))
+          .join('/');
+        return `${days} ${times}`;
+      }
+      if (trigger.kind === 'timer') {
+        const base = `${t('automations.triggerKind.timer')} ${formatTimerInterval(trigger.seconds)}`;
+        if (!trigger.window) return base;
+        return `${base} (${trigger.window.start}–${trigger.window.end})`;
+      }
+      if (trigger.kind === 'once') {
+        return `${t('automations.triggerKind.once')} ${formatShortTimestamp(trigger.at)}`;
+      }
+      return t(TRIGGER_KIND_LABEL_KEY[trigger.kind]);
+    })
+    .join(' · ');
 }

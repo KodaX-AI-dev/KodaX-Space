@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  CalendarClock,
   Info,
   Pencil,
   Play,
@@ -21,12 +22,16 @@ import { useSurfaceStore } from '../../store/surface.js';
 import { AutomationForm, type AutomationFormValues } from './AutomationForm.js';
 import { AutomationRunTimeline } from './AutomationRunTimeline.js';
 import {
+  MISSED_RUN_LABEL_KEY,
+  OVERLAP_LABEL_KEY,
   PERMISSION_MODE_LABEL_KEY,
   RUN_STATUS_LABEL_KEY,
   STATE_LABEL_KEY,
   SURFACE_LABEL_KEY,
   TOOL_PROFILE_LABEL_KEY,
   formatProjectLabel,
+  formatShortTimestamp,
+  formatTriggersSummary,
   runStatusBadgeClass,
   stateBadgeClass,
 } from './automationLabels.js';
@@ -142,12 +147,17 @@ export function AutomationsWorkspace({
     try {
       if (formState.mode === 'create') {
         const res = await bridge.invoke('automation.create', {
-          ...values,
+          name: values.name,
+          prompt: values.prompt,
+          projectRoot: values.projectRoot,
+          surface: values.surface,
+          toolProfile: values.toolProfile,
+          permissionMode: values.permissionMode,
           enabled: true,
           sessionMode: 'isolated',
-          missedRun: 'skip',
-          overlap: 'skip',
-          triggers: [],
+          missedRun: values.missedRun,
+          overlap: values.overlap,
+          triggers: [...values.triggers],
         });
         if (!res.ok) {
           setError(t('automations.error.actionFailed', { message: res.error.message }));
@@ -162,7 +172,15 @@ export function AutomationsWorkspace({
         const res = await bridge.invoke('automation.update', {
           id: target.id,
           expectedRevisionId: target.revisionId,
-          ...values,
+          name: values.name,
+          prompt: values.prompt,
+          projectRoot: values.projectRoot,
+          surface: values.surface,
+          toolProfile: values.toolProfile,
+          permissionMode: values.permissionMode,
+          missedRun: values.missedRun,
+          overlap: values.overlap,
+          triggers: [...values.triggers],
         });
         if (!res.ok) {
           setError(t('automations.error.actionFailed', { message: res.error.message }));
@@ -393,6 +411,23 @@ export function AutomationsWorkspace({
                     <span>{t(PERMISSION_MODE_LABEL_KEY[item.permissionMode])}</span>
                   </div>
 
+                  <div
+                    data-testid={`automation-card-triggers-${item.id}`}
+                    className="flex items-center gap-1.5 text-[11px] text-fg-secondary"
+                  >
+                    <CalendarClock className="h-3 w-3 flex-shrink-0 text-fg-muted" aria-hidden />
+                    <span className="truncate">{formatTriggersSummary(item.triggers, t)}</span>
+                  </div>
+
+                  {item.nextFireAt && (
+                    <div
+                      data-testid={`automation-card-next-run-${item.id}`}
+                      className="text-[11px] text-fg-muted"
+                    >
+                      {t('automations.detail.nextRun')}: {formatShortTimestamp(item.nextFireAt)}
+                    </div>
+                  )}
+
                   {item.lastRunStatus && (
                     <div className="flex items-center gap-1.5 text-[11px]">
                       <span className="text-fg-muted">{t('automations.detail.lastRun')}:</span>
@@ -521,6 +556,22 @@ export function AutomationsWorkspace({
                       </button>
                     )}
                   </div>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface px-3 py-2 text-xs text-fg-secondary">
+                  <CalendarClock className="h-3.5 w-3.5 flex-shrink-0 text-accent" aria-hidden />
+                  <span className="font-medium text-fg-primary">
+                    {formatTriggersSummary(selected.triggers, t)}
+                  </span>
+                  {selected.nextFireAt && (
+                    <span className="text-fg-muted">
+                      · {t('automations.detail.nextRun')}: {formatShortTimestamp(selected.nextFireAt)}
+                    </span>
+                  )}
+                  <span className="ml-auto text-[11px] text-fg-muted">
+                    {t(MISSED_RUN_LABEL_KEY[selected.missedRun])} ·{' '}
+                    {t(OVERLAP_LABEL_KEY[selected.overlap])}
+                  </span>
                 </div>
 
                 <div>

@@ -90,9 +90,24 @@ window.kodaxSpace = {
       });
       return { ok: true, data: { automations: filtered } };
     }
+    if (channel === 'automation.previewSchedule') {
+      const base = Date.parse('2026-12-21T09:00:00.000Z');
+      const count = input?.count ?? 3;
+      const nextRuns = Array.from({ length: count }, (_, idx) => base + idx * 3600_000);
+      const summary = (input?.triggers || [])
+        .map((tr) => {
+          if (tr.kind === 'schedule') return tr.cadence + ' @ ' + tr.times.join(', ');
+          if (tr.kind === 'timer') return 'every ' + tr.seconds + 's' + (tr.window ? ' (' + tr.window.start + '-' + tr.window.end + ')' : '');
+          if (tr.kind === 'once') return 'once @ ' + tr.at;
+          return tr.kind;
+        })
+        .join('; ');
+      return { ok: true, data: { nextRuns, summary } };
+    }
     if (channel === 'automation.create') {
       seq += 1;
       const now = '2026-12-20T10:00:00.000Z';
+      const triggers = input.triggers ?? [];
       const item = {
         id: 'auto-' + seq,
         revisionId: 'rev-' + seq,
@@ -105,9 +120,10 @@ window.kodaxSpace = {
         sessionMode: input.sessionMode ?? 'isolated',
         toolProfile: input.toolProfile ?? 'monitor_readonly',
         permissionMode: input.permissionMode ?? 'accept-edits',
-        missedRun: 'skip',
-        overlap: 'skip',
-        triggers: [],
+        missedRun: input.missedRun ?? 'skip',
+        overlap: input.overlap ?? 'skip',
+        triggers,
+        ...(triggers.length > 0 ? { nextFireAt: '2026-12-21T09:00:00.000Z' } : {}),
         quietHits: 0,
         firedHits: 0,
         createdAt: now,
@@ -125,6 +141,7 @@ window.kodaxSpace = {
         return { ok: false, error: { code: 'HANDLER_ERROR', message: 'Revision conflict' } };
       }
       seq += 1;
+      const nextTriggers = input.triggers ?? cur.triggers;
       const next = {
         ...cur,
         revisionId: 'rev-' + seq,
@@ -134,6 +151,10 @@ window.kodaxSpace = {
         surface: input.surface ?? cur.surface,
         toolProfile: input.toolProfile ?? cur.toolProfile,
         permissionMode: input.permissionMode ?? cur.permissionMode,
+        missedRun: input.missedRun ?? cur.missedRun,
+        overlap: input.overlap ?? cur.overlap,
+        triggers: nextTriggers,
+        ...(nextTriggers.length > 0 ? { nextFireAt: '2026-12-21T09:00:00.000Z' } : { nextFireAt: undefined }),
       };
       definitions = definitions.map((d) => (d.id === next.id ? next : d));
       emit('automation.changed', { reason: 'updated', definitionId: next.id });
@@ -407,6 +428,88 @@ test(
     await page.waitForFunction(
       () => document.querySelector('[data-testid="automation-card-auto-1"]') === null,
     );
+    assert.deepEqual(pageErrors, []);
+  },
+);
+
+test(
+  'Multi-trigger form supports adding/removing schedule + timer with window, live previewSchedule next 3 runs, policies, and card summary',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const bundle = await bundleFixture();
+    const browser = await chromium.launch({ headless: true });
+    t.after(async () => {
+      await browser.close();
+    });
+
+    const page = await browser.newPage({ viewport: { width: 1200, height: 820 } });
+    page.setDefaultTimeout(5000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await page.route('https://automations.test/', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+    );
+    await page.goto('https://automations.test/');
+    await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+
+    await page.getByTestId('sidebar-automations-nav').click();
+    await page.getByTestId('automations-workspace').waitFor({ state: 'visible' });
+    await page.getByTestId('automation-new-btn').click();
+
+    await page.getByTestId('automation-input-name').fill('Scheduled Multi-Rule Check');
+    await page.getByTestId('automation-input-prompt').fill('Inspect CI status and summarize.');
+
+    // Add schedule trigger with multi-time chips (default 09:00 + add 18:30)
+    await page.getByTestId('automation-add-trigger-schedule').click();
+    await page.getByTestId('automation-trigger-cadence-0').selectOption('weekdays');
+    await page.getByTestId('automation-trigger-time-input-0').fill('18:30');
+    await page.getByTestId('automation-trigger-add-time-0').click();
+
+    // Add timer trigger with active window 09:00-18:00
+    await page.getByTestId('automation-add-trigger-timer').click();
+    await page.getByTestId('automation-trigger-interval-value-1').fill('2');
+    await page.getByTestId('automation-trigger-interval-unit-1').selectOption('hours');
+    await page.getByTestId('automation-trigger-window-toggle-1').check();
+    await page.getByTestId('automation-trigger-window-start-1').fill('09:00');
+    await page.getByTestId('automation-trigger-window-end-1').fill('18:00');
+
+    // Add a third once trigger and then remove it to test removal
+    await page.getByTestId('automation-add-trigger-once').click();
+    await page.getByTestId('automation-trigger-row-2').waitFor({ state: 'visible' });
+    await page.getByTestId('automation-remove-trigger-2').click();
+    assert.equal(await page.getByTestId('automation-trigger-row-2').count(), 0);
+
+    // Configure missedRun and overlap policies
+    await page.getByTestId('automation-input-missed-run').selectOption('run-once');
+    await page.getByTestId('automation-input-overlap').selectOption('serialize');
+
+    // Verify live schedule preview displays summary and 3 upcoming run times
+    const previewBox = page.getByTestId('automation-schedule-preview');
+    await previewBox.waitFor({ state: 'visible' });
+    await page.waitForFunction(() => {
+      const text = document.querySelector('[data-testid="automation-preview-summary"]')?.textContent ?? '';
+      return text.includes('18:30') && text.includes('09:00-18:00');
+    });
+    assert.equal(await page.locator('[data-testid^="automation-preview-run-"]').count(), 3);
+
+    // Save and verify card displays trigger summary and next scheduled run time
+    await page.getByTestId('automation-form-submit').click();
+    const card = page.getByTestId('automation-card-auto-1');
+    await card.waitFor({ state: 'visible' });
+    const cardTriggers = page.getByTestId('automation-card-triggers-auto-1');
+    await cardTriggers.waitFor({ state: 'visible' });
+    assert.match((await cardTriggers.textContent()) ?? '', /09:00.*18:30|18:30/);
+    const cardNextRun = page.getByTestId('automation-card-next-run-auto-1');
+    await cardNextRun.waitFor({ state: 'visible' });
+    assert.ok(((await cardNextRun.textContent()) ?? '').trim().length > 0);
+
+    // Reopen Edit and confirm triggers & policies were preserved
+    await page.getByTestId('automation-edit-auto-1').click();
+    assert.equal(await page.getByTestId('automation-trigger-row-0').count(), 1);
+    assert.equal(await page.getByTestId('automation-trigger-row-1').count(), 1);
+    assert.equal(await page.getByTestId('automation-input-missed-run').inputValue(), 'run-once');
+    assert.equal(await page.getByTestId('automation-input-overlap').inputValue(), 'serialize');
     assert.deepEqual(pageErrors, []);
   },
 );

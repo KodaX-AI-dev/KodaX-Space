@@ -22,6 +22,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  powerMonitor,
   type IpcMainEvent,
   type MenuItemConstructorOptions,
   type NativeImage,
@@ -107,7 +108,9 @@ import { registerMemoryChannels } from './ipc/memory.js';
 import { registerWikiChannels } from './ipc/wiki.js';
 import {
   disposeAutomationController,
+  notifyAutomationSystemResume,
   registerAutomationChannels,
+  startAutomationScheduler,
 } from './ipc/automation.js';
 import { migratePartnerKbJson } from './wiki/partner-kb-migration.js';
 import { wikiRegistryStore } from './wiki/registry-store.js';
@@ -2691,6 +2694,14 @@ const startupPromise = app
     registerMemoryChannels();
     registerWikiChannels();
     registerAutomationChannels();
+    startAutomationScheduler();
+    const handleAutomationSystemResume = (): void => {
+      notifyAutomationSystemResume();
+    };
+    powerMonitor.on('resume', handleAutomationSystemResume);
+    _automationResumeCleanup = () => {
+      powerMonitor.off('resume', handleAutomationSystemResume);
+    };
     wikiRegistryStore.subscribeMountsChanged(({ projectRoot }) => {
       void runtimeHostAdapter.syncWikiMountsForProject(projectRoot).catch((error: unknown) => {
         console.warn(
@@ -2827,6 +2838,7 @@ app.on('window-all-closed', () => {
 // FileTracingProcessor 启用入口 — opt-in via env SPACE_TRACE_DIR (绝对路径)。
 // 设置后 SDK 把所有 span lifecycle 写到该目录的 JSONL。诊断诡异 bug 时启用。
 let _fileTracingShutdown: (() => Promise<void>) | null = null;
+let _automationResumeCleanup: (() => void) | null = null;
 async function startFileTracingIfEnabled(): Promise<void> {
   const traceDir = process.env.SPACE_TRACE_DIR;
   if (!traceDir || traceDir.length === 0) return;
@@ -2918,7 +2930,11 @@ app.on('before-quit', (event) => {
         console.warn('[main] connector authorization cleanup did not complete'),
       ),
       Promise.resolve()
-        .then(() => disposeAutomationController())
+        .then(() => {
+          _automationResumeCleanup?.();
+          _automationResumeCleanup = null;
+          return disposeAutomationController();
+        })
         .catch((err) =>
           console.warn('[main] automation shutdown:', err instanceof Error ? err.message : err),
         ),

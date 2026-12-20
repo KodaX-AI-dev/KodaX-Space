@@ -28,6 +28,9 @@ export interface AutomationHandlers {
   readonly listRuns: (
     input: ChannelInput<'automation.listRuns'>,
   ) => Promise<ChannelOutput<'automation.listRuns'>>;
+  readonly previewSchedule: (
+    input: ChannelInput<'automation.previewSchedule'>,
+  ) => Promise<ChannelOutput<'automation.previewSchedule'>>;
 }
 
 export function createAutomationHandlers(controller: AutomationController): AutomationHandlers {
@@ -54,6 +57,7 @@ export function createAutomationHandlers(controller: AutomationController): Auto
     listRuns: async (input) => ({
       runs: await controller.listRuns(input.definitionId, input.limit),
     }),
+    previewSchedule: async (input) => controller.previewSchedule(input),
   };
 }
 
@@ -82,6 +86,15 @@ export function registerAutomationChannels(
   registerChannel('automation.setEnabled', handlers.setEnabled);
   registerChannel('automation.runNow', handlers.runNow);
   registerChannel('automation.listRuns', handlers.listRuns);
+  registerChannel('automation.previewSchedule', handlers.previewSchedule);
+}
+
+export function startAutomationScheduler(): void {
+  getSharedAutomationController().start();
+}
+
+export function notifyAutomationSystemResume(): void {
+  sharedController?.notifySystemResume();
 }
 
 export async function disposeAutomationController(): Promise<void> {

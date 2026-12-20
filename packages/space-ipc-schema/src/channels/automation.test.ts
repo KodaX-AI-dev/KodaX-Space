@@ -10,6 +10,7 @@ import {
   automationGetChannel,
   automationListChannel,
   automationListRunsChannel,
+  automationPreviewScheduleChannel,
   automationRunNowChannel,
   automationRunRecordSchema,
   automationSetEnabledChannel,
@@ -29,6 +30,7 @@ test('automation invoke and push channels are registered in registries and allow
     ['automation.setEnabled', automationSetEnabledChannel],
     ['automation.runNow', automationRunNowChannel],
     ['automation.listRuns', automationListRunsChannel],
+    ['automation.previewSchedule', automationPreviewScheduleChannel],
   ] as const;
 
   for (const [name, channel] of expectedInvoke) {
@@ -195,4 +197,130 @@ test('automationDefinitionSchema and automationRunRecordSchema validate full rec
     startedAt: '2026-12-20T00:01:00.000Z',
   });
   assert.equal(run.success, true);
+});
+
+test('automationPreviewScheduleChannel validates triggers (1..10), count (1..10 default 3), and output shape', () => {
+  const valid = automationPreviewScheduleChannel.input.safeParse({
+    triggers: [
+      {
+        id: 't-1',
+        kind: 'schedule',
+        cadence: 'daily',
+        times: ['09:00', '18:00'],
+      },
+    ],
+  });
+  assert.equal(valid.success, true);
+  if (valid.success) {
+    assert.equal(valid.data.count, 3);
+  }
+
+  const outOfRangeCount = automationPreviewScheduleChannel.input.safeParse({
+    triggers: [{ id: 't-1', kind: 'schedule', cadence: 'daily', times: ['09:00'] }],
+    count: 11,
+  });
+  assert.equal(outOfRangeCount.success, false);
+
+  const zeroCount = automationPreviewScheduleChannel.input.safeParse({
+    triggers: [{ id: 't-1', kind: 'schedule', cadence: 'daily', times: ['09:00'] }],
+    count: 0,
+  });
+  assert.equal(zeroCount.success, false);
+
+  const emptyTriggers = automationPreviewScheduleChannel.input.safeParse({
+    triggers: [],
+  });
+  assert.equal(emptyTriggers.success, false);
+
+  const elevenTriggers = Array.from({ length: 11 }, (_, idx) => ({
+    id: `t-${idx}`,
+    kind: 'schedule' as const,
+    cadence: 'daily' as const,
+    times: ['09:00'],
+  }));
+  assert.equal(
+    automationPreviewScheduleChannel.input.safeParse({ triggers: elevenTriggers }).success,
+    false,
+  );
+
+  const validOut = automationPreviewScheduleChannel.output.safeParse({
+    nextRuns: [1_766_220_000_000, 1_766_252_400_000, 1_766_306_400_000],
+    summary: 'Daily at 09:00, 18:00',
+  });
+  assert.equal(validOut.success, true);
+});
+
+test('create and update reject >10 triggers, duplicate trigger ids, weekly without weekdays, and invalid timestamps', () => {
+  const elevenTriggers = Array.from({ length: 11 }, (_, idx) => ({
+    id: `t-${idx}`,
+    kind: 'schedule' as const,
+    cadence: 'daily' as const,
+    times: ['09:00'],
+  }));
+  assert.equal(
+    automationCreateChannel.input.safeParse({
+      name: 'Too Many',
+      prompt: 'Check',
+      projectRoot: '/workspace/demo',
+      surface: 'code',
+      triggers: elevenTriggers,
+    }).success,
+    false,
+  );
+  assert.equal(
+    automationUpdateChannel.input.safeParse({
+      id: 'auto-1',
+      expectedRevisionId: 'rev-1',
+      triggers: elevenTriggers,
+    }).success,
+    false,
+  );
+
+  // Duplicate trigger IDs rejected
+  assert.equal(
+    automationCreateChannel.input.safeParse({
+      name: 'Dup IDs',
+      prompt: 'Check',
+      projectRoot: '/workspace/demo',
+      surface: 'code',
+      triggers: [
+        { id: 'dup', kind: 'schedule', cadence: 'daily', times: ['09:00'] },
+        { id: 'dup', kind: 'timer', seconds: 300 },
+      ],
+    }).success,
+    false,
+  );
+
+  // Weekly schedule without weekdays rejected
+  assert.equal(
+    automationTriggerSchema.safeParse({
+      id: 't-weekly-bad',
+      kind: 'schedule',
+      cadence: 'weekly',
+      times: ['09:00'],
+    }).success,
+    false,
+  );
+
+  // Invalid ISO timestamp on once.at rejected
+  assert.equal(
+    automationTriggerSchema.safeParse({
+      id: 't-once-bad',
+      kind: 'once',
+      at: 'not-a-valid-date',
+    }).success,
+    false,
+  );
+
+  // Backward compatible manual-only empty triggers still allowed on create/update
+  assert.equal(
+    automationCreateChannel.input.safeParse({
+      name: 'Manual Only',
+      prompt: 'Run on demand',
+      projectRoot: '/workspace/demo',
+      surface: 'code',
+      triggers: [],
+    }).success,
+    true,
+  );
 });
