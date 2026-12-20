@@ -7,10 +7,13 @@ import {
   automationCreateChannel,
   automationDefinitionSchema,
   automationDeleteChannel,
+  automationDryRunTriggerChannel,
+  automationErrorKindSchema,
   automationGetChannel,
   automationListChannel,
   automationListRunsChannel,
   automationPreviewScheduleChannel,
+  automationResolveReviewChannel,
   automationRunNowChannel,
   automationRunRecordSchema,
   automationSetEnabledChannel,
@@ -32,6 +35,8 @@ test('automation invoke and push channels are registered in registries and allow
     ['automation.runNow', automationRunNowChannel],
     ['automation.listRuns', automationListRunsChannel],
     ['automation.previewSchedule', automationPreviewScheduleChannel],
+    ['automation.dryRunTrigger', automationDryRunTriggerChannel],
+    ['automation.resolveReview', automationResolveReviewChannel],
   ] as const;
 
   for (const [name, channel] of expectedInvoke) {
@@ -401,6 +406,88 @@ test('T3 schema validates continuityRuns bounds, run quiet/usage fields, stats p
     sessionFlagsChangedChannel.payload.safeParse({
       flags: { 'sess-q1': { archivedAt: 1700000000000 } },
       clearUnreadSessionIds: ['sess-q1'],
+    }).success,
+    true,
+  );
+});
+
+test('T4 schema validates dryRunTrigger, resolveReview, reviewReason, and AutomationErrorKind', () => {
+  for (const kind of ['transient', 'auth', 'policy', 'schema_drift', 'runtime'] as const) {
+    assert.equal(automationErrorKindSchema.safeParse(kind).success, true);
+  }
+
+  const dryRunIn = automationDryRunTriggerChannel.input.safeParse({
+    projectRoot: '/workspace/demo',
+    trigger: {
+      id: 'w-1',
+      kind: 'watch',
+      path: 'logs/app.log',
+      stream: 'file_tail',
+      debounceSeconds: 5,
+      cooldownSeconds: 30,
+    },
+    previousCursor: '{"v":1,"stream":"file_tail","inode":"1","dev":"1","byteOffset":0}',
+  });
+  assert.equal(dryRunIn.success, true);
+
+  const dryRunOut = automationDryRunTriggerChannel.output.safeParse({
+    matched: true,
+    zeroTokenQuiet: false,
+    summary: 'Detected 2 new lines',
+    deltaPreview: '<<<EXTERNAL_REFERENCE_DATA>>>\nline 1\n<<<END_EXTERNAL_REFERENCE_DATA>>>',
+    nextCursor: '{"v":1}',
+    errorKind: 'policy',
+    errorMessage: 'Sensitive path blocked',
+  });
+  assert.equal(dryRunOut.success, true);
+
+  assert.equal(
+    automationResolveReviewChannel.input.safeParse({
+      definitionId: 'auto-1',
+      action: 'commit_continue',
+    }).success,
+    true,
+  );
+  assert.equal(
+    automationResolveReviewChannel.input.safeParse({
+      definitionId: 'auto-1',
+      action: 'skip_resume',
+    }).success,
+    true,
+  );
+  assert.equal(
+    automationResolveReviewChannel.input.safeParse({
+      definitionId: 'auto-1',
+      action: 'invalid_action',
+    }).success,
+    false,
+  );
+
+  const defWithReview = automationDefinitionSchema.safeParse({
+    id: 'auto-1',
+    revisionId: 'rev-1',
+    name: 'Watch Monitor',
+    prompt: 'Inspect delta',
+    projectRoot: '/workspace/demo',
+    surface: 'code',
+    enabled: false,
+    state: 'needs_review',
+    sessionMode: 'isolated',
+    toolProfile: 'report_writer',
+    permissionMode: 'accept-edits',
+    missedRun: 'skip',
+    overlap: 'skip',
+    triggers: [],
+    quietHits: 0,
+    firedHits: 1,
+    reviewReason: 'Write-capable run interrupted after restart.',
+    createdAt: '2026-12-20T00:00:00.000Z',
+    updatedAt: '2026-12-20T00:00:00.000Z',
+  });
+  assert.equal(defWithReview.success, true);
+  assert.equal(
+    automationResolveReviewChannel.output.safeParse({
+      definition: defWithReview.success ? defWithReview.data : null,
     }).success,
     true,
   );

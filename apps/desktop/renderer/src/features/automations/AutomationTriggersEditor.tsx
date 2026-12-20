@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
-import { CalendarClock, Clock, Plus, Trash2 } from 'lucide-react';
-import type { AutomationTriggerT } from '@kodax-space/space-ipc-schema';
+import { CalendarClock, Clock, FlaskConical, Plus, Trash2 } from 'lucide-react';
+import type { AutomationTriggerT, ChannelOutput } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import {
   TRIGGER_KIND_LABEL_KEY,
@@ -11,6 +11,8 @@ import {
 type ScheduleTrigger = Extract<AutomationTriggerT, { kind: 'schedule' }>;
 type TimerTrigger = Extract<AutomationTriggerT, { kind: 'timer' }>;
 type OnceTrigger = Extract<AutomationTriggerT, { kind: 'once' }>;
+type WatchTrigger = Extract<AutomationTriggerT, { kind: 'watch' }>;
+type DryRunResult = ChannelOutput<'automation.dryRunTrigger'>;
 type IntervalUnit = 'seconds' | 'minutes' | 'hours';
 
 const MAX_TRIGGERS = 10;
@@ -60,6 +62,9 @@ function isPreviewable(triggers: readonly AutomationTriggerT[]): boolean {
       }
     }
     if (trigger.kind === 'once' && Number.isNaN(Date.parse(trigger.at))) {
+      return false;
+    }
+    if (trigger.kind === 'watch' && !trigger.path.trim()) {
       return false;
     }
     return true;
@@ -377,14 +382,197 @@ function OnceTriggerFields({
   );
 }
 
+function WatchTriggerFields({
+  index,
+  projectRoot,
+  trigger,
+  onChange,
+}: {
+  readonly index: number;
+  readonly projectRoot: string;
+  readonly trigger: WatchTrigger;
+  readonly onChange: (next: WatchTrigger) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const [testing, setTesting] = useState(false);
+  const [dryRunResult, setDryRunResult] = useState<DryRunResult | null>(null);
+  const [dryRunCursor, setDryRunCursor] = useState<string | undefined>(undefined);
+  const [dryRunError, setDryRunError] = useState<string | null>(null);
+
+  const resetDryRun = (): void => {
+    setDryRunResult(null);
+    setDryRunCursor(undefined);
+    setDryRunError(null);
+  };
+
+  const handleTestTrigger = async (): Promise<void> => {
+    const bridge = window.kodaxSpace;
+    if (!bridge || !projectRoot.trim() || !trigger.path.trim()) return;
+    setTesting(true);
+    setDryRunError(null);
+    try {
+      const res = await bridge.invoke('automation.dryRunTrigger', {
+        projectRoot: projectRoot.trim(),
+        trigger: { ...trigger, path: trigger.path.trim() },
+        ...(dryRunCursor ? { previousCursor: dryRunCursor } : {}),
+      });
+      if (!res.ok) {
+        setDryRunResult(null);
+        setDryRunError(res.error.message);
+        return;
+      }
+      setDryRunResult(res.data);
+      if (res.data.nextCursor) {
+        setDryRunCursor(res.data.nextCursor);
+      }
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const clampInt = (raw: string, max: number): number | undefined => {
+    if (raw.trim() === '') return undefined;
+    const parsed = Number(raw);
+    if (!Number.isFinite(parsed) || parsed < 0) return 0;
+    return Math.min(max, Math.round(parsed));
+  };
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      <div className="grid grid-cols-1 gap-2 sm:grid-cols-[1fr_auto]">
+        <label className="flex flex-col gap-1 text-xs text-fg-secondary">
+          <span>{t('automations.form.watchPathLabel')}</span>
+          <input
+            type="text"
+            data-testid={`automation-trigger-watch-path-${index}`}
+            value={trigger.path}
+            onChange={(e) => {
+              resetDryRun();
+              onChange({ ...trigger, path: e.target.value });
+            }}
+            placeholder={t('automations.form.watchPathPlaceholder')}
+            className="rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
+          />
+        </label>
+
+        <label className="flex flex-col gap-1 text-xs text-fg-secondary">
+          <span>{t('automations.form.watchStreamLabel')}</span>
+          <select
+            data-testid={`automation-trigger-watch-stream-${index}`}
+            value={trigger.stream ?? 'directory'}
+            onChange={(e) => {
+              resetDryRun();
+              onChange({
+                ...trigger,
+                stream: e.target.value as NonNullable<WatchTrigger['stream']>,
+              });
+            }}
+            className="rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
+          >
+            <option value="directory">{t('automations.form.watchStream.directory')}</option>
+            <option value="file_tail">{t('automations.form.watchStream.file_tail')}</option>
+          </select>
+        </label>
+      </div>
+
+      <div className="flex flex-wrap items-end justify-between gap-2">
+        <div className="flex flex-wrap items-center gap-3 text-xs text-fg-secondary">
+          <label className="flex items-center gap-1.5">
+            <span>{t('automations.form.debounceLabel')}</span>
+            <input
+              type="number"
+              min={0}
+              max={3600}
+              data-testid={`automation-trigger-watch-debounce-${index}`}
+              value={trigger.debounceSeconds ?? 0}
+              onChange={(e) =>
+                onChange({ ...trigger, debounceSeconds: clampInt(e.target.value, 3600) })
+              }
+              className="w-20 rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
+            />
+          </label>
+          <label className="flex items-center gap-1.5">
+            <span>{t('automations.form.cooldownLabel')}</span>
+            <input
+              type="number"
+              min={0}
+              max={86400}
+              data-testid={`automation-trigger-watch-cooldown-${index}`}
+              value={trigger.cooldownSeconds ?? 0}
+              onChange={(e) =>
+                onChange({ ...trigger, cooldownSeconds: clampInt(e.target.value, 86_400) })
+              }
+              className="w-20 rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
+            />
+          </label>
+        </div>
+
+        <button
+          type="button"
+          data-testid={`automation-trigger-test-${index}`}
+          disabled={testing || !projectRoot.trim() || !trigger.path.trim()}
+          onClick={() => void handleTestTrigger()}
+          className="inline-flex items-center gap-1 rounded border border-border-default bg-surface px-2.5 py-1 text-[11px] font-medium text-fg-primary hover:bg-hover-bg disabled:opacity-40"
+        >
+          <FlaskConical className="h-3 w-3 text-accent" aria-hidden />
+          {t(testing ? 'automations.form.testingTrigger' : 'automations.form.testTrigger')}
+        </button>
+      </div>
+
+      {(dryRunError || dryRunResult) && (
+        <div
+          data-testid={`automation-trigger-test-result-${index}`}
+          className={`flex flex-col gap-1.5 rounded-lg border p-2.5 text-[11px] ${
+            dryRunError || dryRunResult?.errorKind
+              ? 'border-red-500/30 bg-red-500/10 text-red-300'
+              : dryRunResult?.matched
+                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                : 'border-border-default bg-surface text-fg-secondary'
+          }`}
+        >
+          {dryRunError ? (
+            <span>{dryRunError}</span>
+          ) : dryRunResult ? (
+            <>
+              <div className="flex flex-wrap items-center gap-2 font-medium">
+                {dryRunResult.errorKind ? (
+                  <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] uppercase">
+                    {dryRunResult.errorKind}
+                  </span>
+                ) : (
+                  <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-primary">
+                    {t(
+                      dryRunResult.matched
+                        ? 'automations.form.testMatched'
+                        : 'automations.form.testQuiet',
+                    )}
+                  </span>
+                )}
+                <span>{dryRunResult.errorMessage ?? dryRunResult.summary}</span>
+              </div>
+              {dryRunResult.deltaPreview && (
+                <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded border border-border-default bg-surface p-2 font-mono text-[10px] text-fg-secondary">
+                  {dryRunResult.deltaPreview}
+                </pre>
+              )}
+            </>
+          ) : null}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export interface AutomationTriggersEditorProps {
   readonly definitionId?: string;
+  readonly projectRoot: string;
   readonly triggers: readonly AutomationTriggerT[];
   readonly onChange: (next: readonly AutomationTriggerT[]) => void;
 }
 
 export function AutomationTriggersEditor({
   definitionId,
+  projectRoot,
   triggers,
   onChange,
 }: AutomationTriggersEditorProps): JSX.Element {
@@ -492,6 +680,24 @@ export function AutomationTriggersEditor({
           >
             {t('automations.form.addOnce')}
           </button>
+          <button
+            type="button"
+            data-testid="automation-add-trigger-watch"
+            disabled={!canAdd}
+            onClick={() =>
+              appendTrigger({
+                id: makeTriggerId('watch'),
+                kind: 'watch',
+                path: '',
+                stream: 'directory',
+                debounceSeconds: 0,
+                cooldownSeconds: 0,
+              })
+            }
+            className="rounded border border-border-default px-2 py-1 text-[11px] text-fg-primary hover:bg-hover-bg disabled:opacity-40"
+          >
+            {t('automations.form.addWatch')}
+          </button>
         </div>
       </div>
 
@@ -537,6 +743,14 @@ export function AutomationTriggersEditor({
               {trigger.kind === 'once' && (
                 <OnceTriggerFields
                   index={index}
+                  trigger={trigger}
+                  onChange={(next) => updateTrigger(index, next)}
+                />
+              )}
+              {trigger.kind === 'watch' && (
+                <WatchTriggerFields
+                  index={index}
+                  projectRoot={projectRoot}
                   trigger={trigger}
                   onChange={(next) => updateTrigger(index, next)}
                 />

@@ -35,6 +35,7 @@ export interface AutomationSchedulerDeps {
     summary: string,
   ) => void;
   readonly onDefinitionUpdated: (definitionId: string) => void;
+  readonly evaluateWatchTriggers?: (def: AutomationDefinitionT) => Promise<void>;
 }
 
 interface DueTriggerCandidate {
@@ -119,12 +120,23 @@ export class AutomationScheduler {
     const keepIds = def.triggers.map((trigger) => trigger.id);
     this.deps.store.deleteTriggerStatesExcept(def.id, keepIds);
 
-    if (!def.enabled || def.state === 'paused' || def.state === 'completed') {
+    const prevById = new Map((options?.preserveFrom ?? []).map((trigger) => [trigger.id, trigger]));
+    for (const trigger of def.triggers) {
+      if (trigger.kind !== 'watch') continue;
+      const prev = prevById.get(trigger.id);
+      if (
+        prev &&
+        (prev.kind !== 'watch' || prev.path !== trigger.path || prev.stream !== trigger.stream)
+      ) {
+        this.deps.store.deleteTriggerState(def.id, trigger.id);
+      }
+    }
+
+    if (!def.enabled || def.state === 'paused' || def.state === 'completed' || def.state === 'needs_review') {
       return undefined;
     }
 
     const existingDue = this.deps.store.getTriggerDueMap(def.id);
-    const prevById = new Map((options?.preserveFrom ?? []).map((trigger) => [trigger.id, trigger]));
     const updatedDue = new Map<string, number>();
 
     for (const trigger of def.triggers) {
@@ -240,7 +252,6 @@ export class AutomationScheduler {
     const nowIso = new Date(now).toISOString();
     const dueMap = this.deps.store.getTriggerDueMap(initialDef.id);
     const candidates = this.collectDueCandidates(initialDef, now, dueMap, nowIso);
-    if (candidates.length === 0) return;
 
     let def = initialDef;
     let dispatchedSlotInTick: number | null = null;
@@ -280,6 +291,18 @@ export class AutomationScheduler {
       });
       const reloaded = this.deps.store.getDefinition(def.id);
       if (reloaded) def = reloaded;
+    }
+
+    if (
+      !this.stopped &&
+      dispatchedSlotInTick === null &&
+      this.deps.evaluateWatchTriggers &&
+      !this.deps.isRunning(def.id)
+    ) {
+      const fresh = this.deps.store.getDefinition(def.id) ?? def;
+      if (fresh.enabled && fresh.state === 'ready') {
+        await this.deps.evaluateWatchTriggers(fresh);
+      }
     }
   }
 

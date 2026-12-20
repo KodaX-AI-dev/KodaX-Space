@@ -7,6 +7,7 @@ import type {
   AutomationBudgetT,
   AutomationChangedPayloadT,
   AutomationDefinitionT,
+  AutomationResolveReviewActionT,
   AutomationRunRecordT,
   AutomationRunStatusT,
   AutomationTriggerKindT,
@@ -16,6 +17,18 @@ import type {
 import { isHostError } from '../kodax/runtime/host-catalog.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { validateProjectRoot } from '../ipc/validate.js';
+import {
+  commitTerminalRunTransition,
+  computeTransientBackoffMs,
+  isWriteCapableToolProfile,
+  recoverAutomationsOnBoot,
+  resolveAutomationReview,
+} from './checkpoint.js';
+import {
+  WatchProbeError,
+  probeWatchTrigger,
+  type WatchTriggerT,
+} from './file-streams.js';
 import { AUTOMATION_QUIET_SIGNAL_REASON } from './mark-quiet-tool.js';
 import { AutomationScheduler, type ScheduledDispatchTarget } from './scheduler.js';
 import { AutomationStore, type AutomationListFilter } from './store.js';
@@ -420,6 +433,7 @@ export class AutomationController {
         this.recordSkippedRun(def, trigger, slotMs, status, summary),
       onDefinitionUpdated: (definitionId) =>
         this.emit({ reason: 'updated', definitionId }),
+      evaluateWatchTriggers: (def) => this.evaluateWatchTriggers(def),
     });
   }
 
@@ -430,6 +444,91 @@ export class AutomationController {
 
   stop(): void {
     this.scheduler.stop();
+  }
+
+  recoverOnBoot(): string[] {
+    if (this.closed) return [];
+    const recoveredIds = recoverAutomationsOnBoot(this.store, this.nowIso());
+    for (const id of recoveredIds) {
+      const def = this.store.getDefinition(id);
+      if (def && def.enabled && def.state === 'ready') {
+        const nextFireAt = this.scheduler.syncTriggerDueTimes(def);
+        if (nextFireAt !== def.nextFireAt) {
+          this.store.updateDefinition({
+            ...def,
+            ...(nextFireAt !== undefined ? { nextFireAt } : { nextFireAt: undefined }),
+          });
+        }
+      }
+      this.emit({ reason: 'updated', definitionId: id });
+    }
+    return recoveredIds;
+  }
+
+  async resolveReview(
+    definitionId: string,
+    action: AutomationResolveReviewActionT,
+  ): Promise<AutomationDefinitionT> {
+    const existing = this.store.getDefinition(definitionId);
+    if (!existing) throw new AutomationNotFoundError(definitionId);
+    if (existing.state !== 'needs_review') {
+      throw new AutomationValidationError(
+        `Automation ${definitionId} is not awaiting review (current state: ${existing.state}).`,
+      );
+    }
+    const resolved = resolveAutomationReview(this.store, {
+      definition: existing,
+      action,
+      nextRevisionId: `rev-${this.generateId()}`,
+      nowIso: this.nowIso(),
+    });
+    const nextFireAt = this.scheduler.syncTriggerDueTimes(resolved);
+    if (nextFireAt !== resolved.nextFireAt) {
+      this.store.updateDefinition({
+        ...resolved,
+        ...(nextFireAt !== undefined ? { nextFireAt } : { nextFireAt: undefined }),
+      });
+    }
+    const hydrated = this.store.getDefinition(resolved.id) ?? resolved;
+    this.emit({ reason: 'updated', definitionId: hydrated.id });
+    return hydrated;
+  }
+
+  async dryRunTrigger(
+    input: ChannelInput<'automation.dryRunTrigger'>,
+  ): Promise<ChannelOutput<'automation.dryRunTrigger'>> {
+    if (input.trigger.kind !== 'watch') {
+      return {
+        matched: false,
+        zeroTokenQuiet: true,
+        summary: 'Dry-run probe is currently supported for watch triggers.',
+      };
+    }
+    try {
+      const result = await probeWatchTrigger({
+        projectRoot: input.projectRoot,
+        trigger: input.trigger,
+        previousCursor: input.previousCursor,
+      });
+      return {
+        matched: result.changed,
+        zeroTokenQuiet: result.zeroTokenQuiet,
+        summary: truncate(result.summary, MAX_SUMMARY_CHARS) ?? result.summary,
+        ...(result.delta ? { deltaPreview: result.delta } : {}),
+        nextCursor: result.nextCursor,
+      };
+    } catch (err) {
+      const errorKind = err instanceof WatchProbeError ? err.errorKind : 'runtime';
+      const rawMessage = err instanceof Error ? err.message : String(err);
+      const message = truncate(rawMessage, MAX_ERROR_CHARS) ?? 'Watch probe failed.';
+      return {
+        matched: false,
+        zeroTokenQuiet: false,
+        summary: truncate(message, MAX_SUMMARY_CHARS) ?? message,
+        errorKind,
+        errorMessage: message,
+      };
+    }
   }
 
   async tick(): Promise<void> {
@@ -638,6 +737,8 @@ export class AutomationController {
       readonly triggerId?: string;
       readonly triggerKind: AutomationTriggerKindT;
       readonly triggerInstance: string;
+      readonly triggerDelta?: string;
+      readonly bindPendingTriggerId?: string;
     },
   ): Promise<{ readonly run: AutomationRunRecordT; readonly automation: AutomationDefinitionT }> {
     const verifiedRoot = await this.assertProjectAccessible(existing.projectRoot);
@@ -658,6 +759,22 @@ export class AutomationController {
           )
         : undefined;
 
+    const contextEntries: AutomationPromptContextEntry[] = [];
+    if (continuityText) {
+      contextEntries.push({
+        key: 'f097-continuity',
+        kind: 'reference',
+        text: continuityText,
+      });
+    }
+    if (meta.triggerDelta) {
+      contextEntries.push({
+        key: 'f097-trigger-delta',
+        kind: 'reference',
+        text: meta.triggerDelta,
+      });
+    }
+
     const dispatched = await this.hostAdapter.dispatchRun({
       definition: dispatchDef,
       requestId,
@@ -669,19 +786,7 @@ export class AutomationController {
         allowBackgroundShell: toolPolicy.allowBackgroundShell,
         interactions: 'wait',
         ...(existing.budget ? { budget: existing.budget } : {}),
-        ...(continuityText
-          ? {
-              prompt: {
-                context: [
-                  {
-                    key: 'f097-continuity',
-                    kind: 'reference',
-                    text: continuityText,
-                  },
-                ],
-              },
-            }
-          : {}),
+        ...(contextEntries.length > 0 ? { prompt: { context: contextEntries } } : {}),
       },
     });
 
@@ -697,7 +802,6 @@ export class AutomationController {
       runId: dispatched.runId,
       startedAt,
     };
-    this.store.insertRun(runRecord);
 
     const updatedDef: AutomationDefinitionT = {
       ...existing,
@@ -711,12 +815,202 @@ export class AutomationController {
       firedHits: existing.firedHits + 1,
       updatedAt: startedAt,
     };
-    this.store.updateDefinition(updatedDef);
+
+    this.store.transaction(() => {
+      this.store.insertRun(runRecord);
+      if (meta.bindPendingTriggerId) {
+        this.store.bindTriggerPendingRun(
+          existing.id,
+          meta.bindPendingTriggerId,
+          runRecord.id,
+          startedAt,
+        );
+      }
+      this.store.updateDefinition(updatedDef);
+    });
+
     const hydrated = this.store.getDefinition(existing.id) ?? updatedDef;
     this.emit({ reason: 'run_updated', definitionId: existing.id, runId: runRecord.id });
 
     this.startRunTracker(runRecord, dispatched.runId);
     return { run: runRecord, automation: hydrated };
+  }
+
+  private async evaluateWatchTriggers(def: AutomationDefinitionT): Promise<void> {
+    const watchTriggers = def.triggers.filter(
+      (trigger): trigger is WatchTriggerT => trigger.kind === 'watch',
+    );
+    for (const trigger of watchTriggers) {
+      if (this.closed || this.activeRunDefinitions.has(def.id)) return;
+      const dispatched = await this.evaluateSingleWatchTrigger(def, trigger);
+      if (dispatched) return;
+      const latest = this.store.getDefinition(def.id);
+      if (!latest || !latest.enabled || latest.state !== 'ready') return;
+    }
+  }
+
+  private async evaluateSingleWatchTrigger(
+    def: AutomationDefinitionT,
+    trigger: WatchTriggerT,
+  ): Promise<boolean> {
+    const nowMs = this.clock.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const state = this.store.getTriggerState(def.id, trigger.id);
+
+    if (state?.cooldownUntil !== null && state?.cooldownUntil !== undefined && nowMs < state.cooldownUntil) {
+      return false;
+    }
+    if (state?.backoffUntil !== null && state?.backoffUntil !== undefined && nowMs < state.backoffUntil) {
+      return false;
+    }
+
+    let probeResult;
+    try {
+      probeResult = await probeWatchTrigger({
+        projectRoot: def.projectRoot,
+        trigger,
+        previousCursor: state?.cursorJson ?? undefined,
+      });
+    } catch (err) {
+      this.handleWatchProbeError(def, trigger, state?.consecutiveFailures ?? 0, err, nowMs, nowIso);
+      return false;
+    }
+
+    if (probeResult.baseline) {
+      this.store.saveTriggerBaseline(def.id, trigger.id, probeResult.nextCursor, nowIso);
+      return false;
+    }
+
+    if (!probeResult.changed) {
+      this.store.recordTriggerZeroTokenQuiet(
+        def.id,
+        trigger.id,
+        nowIso,
+        state?.pendingCursorJson !== null,
+      );
+      this.emit({ reason: 'updated', definitionId: def.id });
+      return false;
+    }
+
+    const debounceMs = (trigger.debounceSeconds ?? 0) * 1000;
+    const deltaText = probeResult.delta ?? '';
+    if (debounceMs > 0) {
+      if (state?.pendingCursorJson !== probeResult.nextCursor) {
+        this.store.stageTriggerPending(
+          def.id,
+          trigger.id,
+          probeResult.nextCursor,
+          deltaText,
+          nowMs + debounceMs,
+          nowIso,
+        );
+        return false;
+      }
+      if (state.debounceUntil !== null && nowMs < state.debounceUntil) {
+        this.store.touchTriggerChecked(def.id, trigger.id, nowIso);
+        return false;
+      }
+    } else {
+      this.store.stageTriggerPending(
+        def.id,
+        trigger.id,
+        probeResult.nextCursor,
+        deltaText,
+        null,
+        nowIso,
+      );
+    }
+
+    const dispatchDelta = state?.pendingCursorJson === probeResult.nextCursor
+      ? (state.pendingDelta ?? deltaText)
+      : deltaText;
+    await this.dispatchWatchTrigger(def, trigger, nowMs, dispatchDelta);
+    return true;
+  }
+
+  private handleWatchProbeError(
+    def: AutomationDefinitionT,
+    trigger: WatchTriggerT,
+    consecutiveFailures: number,
+    err: unknown,
+    nowMs: number,
+    nowIso: string,
+  ): void {
+    const errorKind = err instanceof WatchProbeError ? err.errorKind : 'runtime';
+    const rawMessage = err instanceof Error ? err.message : String(err);
+    const message = truncate(rawMessage, MAX_ERROR_CHARS) ?? 'Watch probe failed.';
+
+    if (errorKind === 'policy' || errorKind === 'auth') {
+      this.store.transaction(() => {
+        this.store.recordTriggerError(def.id, trigger.id, errorKind, message, nowIso, null);
+        const latest = this.store.getDefinition(def.id) ?? def;
+        this.store.updateDefinition({
+          ...latest,
+          state: 'needs_review',
+          enabled: false,
+          nextFireAt: undefined,
+          reviewReason: message,
+          updatedAt: nowIso,
+        });
+      });
+      this.emit({ reason: 'updated', definitionId: def.id });
+      return;
+    }
+
+    const backoffUntil = nowMs + computeTransientBackoffMs(consecutiveFailures);
+    this.store.recordTriggerError(def.id, trigger.id, errorKind, message, nowIso, backoffUntil);
+  }
+
+  private async dispatchWatchTrigger(
+    existing: AutomationDefinitionT,
+    trigger: WatchTriggerT,
+    nowMs: number,
+    delta: string,
+  ): Promise<void> {
+    if (this.closed) return;
+    const triggerInstance = `watch-${trigger.id}-${nowMs}`;
+    try {
+      await this.executeDispatch(existing, {
+        triggerId: trigger.id,
+        triggerKind: 'watch',
+        triggerInstance,
+        triggerDelta: delta,
+        bindPendingTriggerId: trigger.id,
+      });
+    } catch (err) {
+      if (this.closed) return;
+      const nowIso = this.nowIso();
+      if (!isWriteCapableToolProfile(existing.toolProfile)) {
+        this.store.rollbackAllTriggerPending(existing.id, nowIso);
+      }
+      const requestId = `f097:${existing.id}:${existing.revisionId}:${triggerInstance}:failed`;
+      if (!this.store.getRunByRequestId(requestId)) {
+        const failedRun: AutomationRunRecordT = {
+          id: `run-${this.generateId()}`,
+          definitionId: existing.id,
+          revisionId: existing.revisionId,
+          triggerId: trigger.id,
+          triggerKind: 'watch',
+          requestId,
+          status: 'failed',
+          errorClass: 'runtime',
+          errorMessage: truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS),
+          startedAt: nowIso,
+          endedAt: nowIso,
+        };
+        this.store.insertRun(failedRun);
+        this.store.updateDefinition({
+          ...existing,
+          state: existing.enabled ? 'ready' : 'paused',
+          lastRunAt: nowIso,
+          lastRunStatus: 'failed',
+          updatedAt: nowIso,
+        });
+        this.emit({ reason: 'run_updated', definitionId: existing.id, runId: failedRun.id });
+        const latestDef = this.store.getDefinition(existing.id) ?? existing;
+        await this.safeNotify({ kind: 'failed', definition: latestDef, run: failedRun });
+      }
+    }
   }
 
   private async dispatchScheduled(target: ScheduledDispatchTarget): Promise<void> {
@@ -953,29 +1247,27 @@ export class AutomationController {
     isQuiet: boolean,
   ): AutomationDefinitionT | null {
     if (this.closed) return null;
-    this.store.updateRun(run);
-    const def = this.store.getDefinition(run.definitionId);
-    let refreshed: AutomationDefinitionT | null = null;
-    if (def) {
-      const consumed = allTriggersConsumed(def.triggers);
-      const nextState = terminal
-        ? consumed
-          ? 'completed'
-          : def.enabled
-            ? 'ready'
-            : 'paused'
-        : def.state;
-      this.store.updateDefinition({
-        ...def,
-        state: nextState,
-        enabled: terminal && consumed ? false : def.enabled,
-        nextFireAt: terminal && consumed ? undefined : def.nextFireAt,
-        lastRunStatus: run.status,
-        ...(run.sessionId ? { lastRunSessionId: run.sessionId } : {}),
-        quietHits: isQuiet ? def.quietHits + 1 : def.quietHits,
-        updatedAt: this.nowIso(),
+    let refreshed: AutomationDefinitionT | null;
+    if (terminal) {
+      refreshed = commitTerminalRunTransition(this.store, {
+        run,
+        isQuiet,
+        nowMs: this.clock.now(),
+        nowIso: this.nowIso(),
       });
-      refreshed = this.store.getDefinition(run.definitionId);
+    } else {
+      this.store.updateRun(run);
+      const def = this.store.getDefinition(run.definitionId);
+      refreshed = null;
+      if (def) {
+        this.store.updateDefinition({
+          ...def,
+          lastRunStatus: run.status,
+          ...(run.sessionId ? { lastRunSessionId: run.sessionId } : {}),
+          updatedAt: this.nowIso(),
+        });
+        refreshed = this.store.getDefinition(run.definitionId);
+      }
     }
     this.emit({ reason: 'run_updated', definitionId: run.definitionId, runId: run.id });
     return refreshed;

@@ -82,6 +82,11 @@ export const automationErrorClassSchema = z.enum([
   'runtime',
 ]);
 export type AutomationErrorClassT = z.infer<typeof automationErrorClassSchema>;
+export const automationErrorKindSchema = automationErrorClassSchema;
+export type AutomationErrorKindT = AutomationErrorClassT;
+
+export const automationResolveReviewActionSchema = z.enum(['commit_continue', 'skip_resume']);
+export type AutomationResolveReviewActionT = z.infer<typeof automationResolveReviewActionSchema>;
 
 export const automationTriggerKindSchema = z.enum([
   'manual',
@@ -258,6 +263,7 @@ export const automationDefinitionSchema = z.object({
   firedHits: z.number().int().nonnegative(),
   stats: automationStatsSchema.optional(),
   blockedReason: z.string().max(512).optional(),
+  reviewReason: z.string().max(1024).optional(),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
 });
@@ -454,6 +460,39 @@ export const automationPreviewScheduleChannel = {
   }),
 } as const;
 
+// ---- automation.dryRunTrigger ----
+export const automationDryRunTriggerChannel = {
+  name: 'automation.dryRunTrigger',
+  direction: 'invoke',
+  input: z.object({
+    projectRoot: safePathSchema,
+    trigger: automationTriggerSchema,
+    previousCursor: z.string().max(131_072).optional(),
+  }),
+  output: z.object({
+    matched: z.boolean(),
+    zeroTokenQuiet: z.boolean(),
+    summary: z.string().max(1000),
+    deltaPreview: z.string().max(16_500).optional(),
+    nextCursor: z.string().max(131_072).optional(),
+    errorKind: automationErrorKindSchema.optional(),
+    errorMessage: z.string().max(1024).optional(),
+  }),
+} as const;
+
+// ---- automation.resolveReview ----
+export const automationResolveReviewChannel = {
+  name: 'automation.resolveReview',
+  direction: 'invoke',
+  input: z.object({
+    definitionId: automationIdSchema,
+    action: automationResolveReviewActionSchema,
+  }),
+  output: z.object({
+    definition: automationDefinitionSchema,
+  }),
+} as const;
+
 // ---- automation.changed (push) ----
 export const automationChangedChannel = {
   name: 'automation.changed',
@@ -471,6 +510,8 @@ export const automationInvokeChannels = {
   [automationRunNowChannel.name]: automationRunNowChannel,
   [automationListRunsChannel.name]: automationListRunsChannel,
   [automationPreviewScheduleChannel.name]: automationPreviewScheduleChannel,
+  [automationDryRunTriggerChannel.name]: automationDryRunTriggerChannel,
+  [automationResolveReviewChannel.name]: automationResolveReviewChannel,
 } as const;
 
 export const automationPushChannels = {

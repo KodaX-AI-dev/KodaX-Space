@@ -55,10 +55,28 @@ let definitions = [
 const runsByDef = new Map();
 const openedSessions = [];
 const badgeCounts = [];
+const resolveActions = [];
+const dryRunCalls = [];
 
 window.__openedSessions = openedSessions;
 window.__badgeCounts = badgeCounts;
+window.__resolveActions = resolveActions;
+window.__dryRunCalls = dryRunCalls;
 window.__emitAutomationChanged = (payload) => emit('automation.changed', payload);
+window.__setNeedsReview = (defId, reviewReason) => {
+  definitions = definitions.map((d) =>
+    d.id === defId ? { ...d, state: 'needs_review', enabled: false, reviewReason } : d,
+  );
+  emit('automation.changed', { reason: 'updated', definitionId: defId });
+};
+window.__setZeroTokenQuietHits = (defId, count) => {
+  definitions = definitions.map((d) => {
+    if (d.id !== defId) return d;
+    const prev = d.stats || { quietHits: d.quietHits, zeroTokenQuietHits: 0, firedHits: d.firedHits, totalTokens: 0 };
+    return { ...d, stats: { ...prev, zeroTokenQuietHits: count } };
+  });
+  emit('automation.changed', { reason: 'updated', definitionId: defId });
+};
 window.__recordQuietRun = (defId, sessionId, tokens, quietReason) => {
   seq += 1;
   const run = {
@@ -283,6 +301,47 @@ window.kodaxSpace = {
     }
     if (channel === 'automation.listRuns') {
       return { ok: true, data: { runs: runsByDef.get(input.definitionId) || [] } };
+    }
+    if (channel === 'automation.dryRunTrigger') {
+      dryRunCalls.push(input);
+      if (input.trigger.kind === 'watch' && input.trigger.path.includes('.env')) {
+        return {
+          ok: true,
+          data: {
+            matched: false,
+            zeroTokenQuiet: false,
+            summary: 'Sensitive file path is not allowed: .env',
+            errorKind: 'policy',
+            errorMessage: 'Sensitive file path is not allowed: .env',
+          },
+        };
+      }
+      return {
+        ok: true,
+        data: {
+          matched: true,
+          zeroTokenQuiet: false,
+          summary: 'Detected 128 new bytes in ' + input.trigger.path,
+          deltaPreview: '<<<EXTERNAL_REFERENCE_DATA>>>\\nERROR: build failed\\n<<<END_EXTERNAL_REFERENCE_DATA>>>',
+          nextCursor: '{"v":1,"stream":"file_tail","inode":"1","dev":"1","byteOffset":128}',
+        },
+      };
+    }
+    if (channel === 'automation.resolveReview') {
+      resolveActions.push(input);
+      const cur = definitions.find((d) => d.id === input.definitionId);
+      if (!cur) return { ok: false, error: { code: 'HANDLER_ERROR', message: 'Not found' } };
+      seq += 1;
+      const next = {
+        ...cur,
+        revisionId: 'rev-' + seq,
+        state: 'ready',
+        enabled: true,
+        reviewReason: undefined,
+      };
+      definitions = definitions.map((d) => (d.id === next.id ? next : d));
+      emit('automation.changed', { reason: 'updated', definitionId: next.id });
+      return { ok: true, data: { definition: next } };
     }
     return { ok: false, error: { code: 'HANDLER_ERROR', message: 'Unused channel: ' + channel } };
   },
@@ -680,6 +739,113 @@ test(
           .__openedSessions,
     );
     assert.equal(opened.at(-1)?.sessionId, 'sess-quiet-archived');
+    assert.deepEqual(pageErrors, []);
+  },
+);
+
+test(
+  'Watch trigger form, inline dryRunTrigger preview/policy error, zeroTokenQuietHits stats, and needs_review recovery buttons',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const bundle = await bundleFixture();
+    const browser = await chromium.launch({ headless: true });
+    t.after(async () => {
+      await browser.close();
+    });
+
+    const page = await browser.newPage({ viewport: { width: 1200, height: 840 } });
+    page.setDefaultTimeout(5000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await page.route('https://automations.test/', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+    );
+    await page.goto('https://automations.test/');
+    await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+
+    await page.getByTestId('sidebar-automations-nav').click();
+    await page.getByTestId('automations-workspace').waitFor({ state: 'visible' });
+    await page.getByTestId('automation-new-btn').click();
+
+    await page.getByTestId('automation-input-name').fill('Build Log Watcher');
+    await page.getByTestId('automation-input-prompt').fill('Summarize newly appended build errors.');
+    await page.getByTestId('automation-input-tool-profile').selectOption('report_writer');
+
+    // Add watch trigger and test sensitive path policy rejection via dryRunTrigger
+    await page.getByTestId('automation-add-trigger-watch').click();
+    await page.getByTestId('automation-trigger-watch-path-0').fill('.env');
+    await page.getByTestId('automation-trigger-watch-stream-0').selectOption('file_tail');
+    await page.getByTestId('automation-trigger-test-0').click();
+
+    const testResult = page.getByTestId('automation-trigger-test-result-0');
+    await testResult.waitFor({ state: 'visible' });
+    assert.match((await testResult.textContent()) ?? '', /policy/i);
+    assert.match((await testResult.textContent()) ?? '', /Sensitive file path/);
+
+    // Switch to valid log path, configure debounce & cooldown, re-test trigger
+    await page.getByTestId('automation-trigger-watch-path-0').fill('logs/build.log');
+    await page.getByTestId('automation-trigger-watch-debounce-0').fill('10');
+    await page.getByTestId('automation-trigger-watch-cooldown-0').fill('60');
+    await page.getByTestId('automation-trigger-test-0').click();
+    await testResult.waitFor({ state: 'visible' });
+    assert.match((await testResult.textContent()) ?? '', /ERROR: build failed/);
+
+    // Save and verify watch label + zeroTokenQuietHits stats display
+    await page.getByTestId('automation-form-submit').click();
+    const card = page.getByTestId('automation-card-auto-1');
+    await card.waitFor({ state: 'visible' });
+    assert.match((await page.getByTestId('automation-card-triggers-auto-1').textContent()) ?? '', /logs\/build\.log/);
+
+    await page.evaluate(() => {
+      (window as unknown as { __setZeroTokenQuietHits: (id: string, n: number) => void }).__setZeroTokenQuietHits(
+        'auto-1',
+        7,
+      );
+    });
+    const zeroTokenStat = page.getByTestId('automation-stat-zero-token');
+    await zeroTokenStat.waitFor({ state: 'visible' });
+    await page.waitForFunction(() =>
+      document.querySelector('[data-testid="automation-stat-zero-token"]')?.textContent?.includes('7'),
+    );
+
+    // Transition to needs_review and verify recovery banner & commit_continue button
+    await page.evaluate(() => {
+      (window as unknown as { __setNeedsReview: (id: string, reason: string) => void }).__setNeedsReview(
+        'auto-1',
+        'Write-capable run interrupted after unexpected restart.',
+      );
+    });
+    const banner = page.getByTestId('automation-needs-review-banner');
+    await banner.waitFor({ state: 'visible' });
+    assert.match((await banner.textContent()) ?? '', /Write-capable run interrupted/);
+    await page.getByTestId('automation-resolve-commit').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="automation-needs-review-banner"]') === null,
+    );
+
+    // Transition to needs_review again and verify skip_resume button
+    await page.evaluate(() => {
+      (window as unknown as { __setNeedsReview: (id: string, reason: string) => void }).__setNeedsReview(
+        'auto-1',
+        'Second interruption requiring review.',
+      );
+    });
+    await banner.waitFor({ state: 'visible' });
+    await page.getByTestId('automation-resolve-skip').click();
+    await page.waitForFunction(
+      () => document.querySelector('[data-testid="automation-needs-review-banner"]') === null,
+    );
+
+    const resolveActions = await page.evaluate(
+      () =>
+        (window as unknown as { __resolveActions: Array<{ definitionId: string; action: string }> })
+          .__resolveActions,
+    );
+    assert.deepEqual(resolveActions, [
+      { definitionId: 'auto-1', action: 'commit_continue' },
+      { definitionId: 'auto-1', action: 'skip_resume' },
+    ]);
     assert.deepEqual(pageErrors, []);
   },
 );

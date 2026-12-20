@@ -178,6 +178,13 @@ export function formatTriggersSummary(
       if (trigger.kind === 'once') {
         return `${t('automations.triggerKind.once')} ${formatShortTimestamp(trigger.at)}`;
       }
+      if (trigger.kind === 'watch') {
+        const streamLabel =
+          trigger.stream === 'file_tail'
+            ? t('automations.form.watchStream.file_tail')
+            : t('automations.form.watchStream.directory');
+        return `${t('automations.triggerKind.watch')} (${streamLabel}): ${trigger.path}`;
+      }
       return t(TRIGGER_KIND_LABEL_KEY[trigger.kind]);
     })
     .join(' · ');

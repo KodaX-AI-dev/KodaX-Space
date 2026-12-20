@@ -109,6 +109,7 @@ import { registerWikiChannels } from './ipc/wiki.js';
 import {
   disposeAutomationController,
   notifyAutomationSystemResume,
+  recoverAutomationOnBoot,
   registerAutomationChannels,
   startAutomationScheduler,
 } from './ipc/automation.js';
@@ -2694,6 +2695,7 @@ const startupPromise = app
     registerMemoryChannels();
     registerWikiChannels();
     registerAutomationChannels();
+    recoverAutomationOnBoot();
     startAutomationScheduler();
     const handleAutomationSystemResume = (): void => {
       notifyAutomationSystemResume();

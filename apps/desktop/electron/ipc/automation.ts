@@ -36,6 +36,12 @@ export interface AutomationHandlers {
   readonly previewSchedule: (
     input: ChannelInput<'automation.previewSchedule'>,
   ) => Promise<ChannelOutput<'automation.previewSchedule'>>;
+  readonly dryRunTrigger: (
+    input: ChannelInput<'automation.dryRunTrigger'>,
+  ) => Promise<ChannelOutput<'automation.dryRunTrigger'>>;
+  readonly resolveReview: (
+    input: ChannelInput<'automation.resolveReview'>,
+  ) => Promise<ChannelOutput<'automation.resolveReview'>>;
 }
 
 export function createAutomationHandlers(controller: AutomationController): AutomationHandlers {
@@ -63,6 +69,10 @@ export function createAutomationHandlers(controller: AutomationController): Auto
       runs: await controller.listRuns(input.definitionId, input.limit),
     }),
     previewSchedule: async (input) => controller.previewSchedule(input),
+    dryRunTrigger: async (input) => controller.dryRunTrigger(input),
+    resolveReview: async (input) => ({
+      definition: await controller.resolveReview(input.definitionId, input.action),
+    }),
   };
 }
 
@@ -126,6 +136,12 @@ export function registerAutomationChannels(
   registerChannel('automation.runNow', handlers.runNow);
   registerChannel('automation.listRuns', handlers.listRuns);
   registerChannel('automation.previewSchedule', handlers.previewSchedule);
+  registerChannel('automation.dryRunTrigger', handlers.dryRunTrigger);
+  registerChannel('automation.resolveReview', handlers.resolveReview);
+}
+
+export function recoverAutomationOnBoot(): void {
+  getSharedAutomationController().recoverOnBoot();
 }
 
 export function startAutomationScheduler(): void {

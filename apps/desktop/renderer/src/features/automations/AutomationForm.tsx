@@ -121,6 +121,10 @@ export function AutomationForm({
         setValidationError(t('automations.form.validationOnceDate'));
         return;
       }
+      if (trigger.kind === 'watch' && !trigger.path.trim()) {
+        setValidationError(t('automations.form.validationWatchPath'));
+        return;
+      }
     }
     setValidationError(null);
     void onSubmit({
@@ -330,6 +334,7 @@ export function AutomationForm({
 
       <AutomationTriggersEditor
         definitionId={initial?.id}
+        projectRoot={projectRoot}
         triggers={triggers}
         onChange={setTriggers}
       />

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   CalendarClock,
   Info,
   Pencil,
@@ -13,6 +14,7 @@ import {
 } from 'lucide-react';
 import type {
   AutomationDefinitionT,
+  AutomationResolveReviewActionT,
   AutomationRunRecordT,
   AutomationSurfaceT,
 } from '@kodax-space/space-ipc-schema';
@@ -251,6 +253,29 @@ export function AutomationsWorkspace({
       setConfirmDeleteId(null);
       if (selectedId === id) setSelectedId(null);
       await loadAutomations();
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const handleResolveReview = async (
+    item: AutomationDefinitionT,
+    action: AutomationResolveReviewActionT,
+  ): Promise<void> => {
+    const bridge = window.kodaxSpace;
+    if (!bridge) return;
+    setBusyId(item.id);
+    setError(null);
+    try {
+      const res = await bridge.invoke('automation.resolveReview', {
+        definitionId: item.id,
+        action,
+      });
+      if (!res.ok) {
+        setError(t('automations.error.actionFailed', { message: res.error.message }));
+        return;
+      }
+      await Promise.all([loadAutomations(), loadRuns(item.id)]);
     } finally {
       setBusyId(null);
     }
@@ -563,6 +588,49 @@ export function AutomationsWorkspace({
                   </div>
                 </div>
 
+                {selected.state === 'needs_review' && (
+                  <div
+                    data-testid="automation-needs-review-banner"
+                    role="alert"
+                    className="flex flex-col gap-2.5 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs text-amber-200"
+                  >
+                    <div className="flex items-start gap-2">
+                      <AlertTriangle
+                        className="mt-0.5 h-4 w-4 flex-shrink-0 text-amber-400"
+                        aria-hidden
+                      />
+                      <div className="flex flex-col gap-1">
+                        <span className="font-semibold text-amber-300">
+                          {t('automations.review.heading')}
+                        </span>
+                        <p className="text-amber-100/90">
+                          {selected.reviewReason ?? t('automations.review.defaultReason')}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2 pl-6">
+                      <button
+                        type="button"
+                        data-testid="automation-resolve-commit"
+                        disabled={busyId === selected.id}
+                        onClick={() => void handleResolveReview(selected, 'commit_continue')}
+                        className="rounded-lg bg-amber-500 px-3 py-1.5 text-xs font-medium text-neutral-950 hover:bg-amber-400 disabled:opacity-50"
+                      >
+                        {t('automations.review.commitContinue')}
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="automation-resolve-skip"
+                        disabled={busyId === selected.id}
+                        onClick={() => void handleResolveReview(selected, 'skip_resume')}
+                        className="rounded-lg border border-amber-400/50 bg-surface px-3 py-1.5 text-xs font-medium text-amber-200 hover:bg-amber-500/15 disabled:opacity-50"
+                      >
+                        {t('automations.review.skipResume')}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
                 <div className="flex flex-wrap items-center gap-2 rounded-lg border border-border-default bg-surface px-3 py-2 text-xs text-fg-secondary">
                   <CalendarClock className="h-3.5 w-3.5 flex-shrink-0 text-accent" aria-hidden />
                   <span className="font-medium text-fg-primary">
@@ -594,10 +662,13 @@ export function AutomationsWorkspace({
                       count: selected.stats?.quietHits ?? selected.quietHits,
                     })}
                   </span>
-                  {(selected.stats?.zeroTokenQuietHits ?? 0) > 0 && (
+                  {((selected.stats?.zeroTokenQuietHits ?? 0) > 0 ||
+                    selected.triggers.some(
+                      (tr) => tr.kind === 'watch' || tr.kind === 'feed' || tr.kind === 'data_watch',
+                    )) && (
                     <>
                       <span>·</span>
-                      <span>
+                      <span data-testid="automation-stat-zero-token">
                         {t('automations.detail.statsZeroToken', {
                           count: selected.stats?.zeroTokenQuietHits ?? 0,
                         })}

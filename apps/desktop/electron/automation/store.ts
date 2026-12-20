@@ -7,9 +7,11 @@ import type BetterSqlite3 from 'better-sqlite3';
 import {
   automationBudgetSchema,
   automationDefinitionSchema,
+  automationErrorKindSchema,
   automationRunRecordSchema,
   automationTriggerSchema,
   type AutomationDefinitionT,
+  type AutomationErrorKindT,
   type AutomationRunRecordT,
   type AutomationStateT,
   type AutomationSurfaceT,
@@ -45,6 +47,7 @@ CREATE TABLE IF NOT EXISTS automation_definitions (
   quiet_hits INTEGER NOT NULL DEFAULT 0,
   fired_hits INTEGER NOT NULL DEFAULT 0,
   blocked_reason TEXT,
+  review_reason TEXT,
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -79,11 +82,21 @@ CREATE TABLE IF NOT EXISTS automation_trigger_state (
   trigger_id TEXT NOT NULL,
   cursor_json TEXT,
   pending_cursor_json TEXT,
+  pending_delta TEXT,
   pending_delta_json TEXT,
   pending_run_record_id TEXT,
+  debounce_until INTEGER,
+  cooldown_until INTEGER,
   consecutive_failures INTEGER NOT NULL DEFAULT 0,
   next_retry_at TEXT,
   last_checked_at TEXT,
+  last_success_at TEXT,
+  last_fired_at TEXT,
+  quiet_hits INTEGER NOT NULL DEFAULT 0,
+  fired_hits INTEGER NOT NULL DEFAULT 0,
+  error_kind TEXT,
+  last_error TEXT,
+  backoff_until INTEGER,
   updated_at TEXT NOT NULL,
   PRIMARY KEY (definition_id, trigger_id)
 );
@@ -123,6 +136,7 @@ interface DefinitionRow {
   readonly quiet_hits: number;
   readonly fired_hits: number;
   readonly blocked_reason: string | null;
+  readonly review_reason: string | null;
   readonly created_at: string;
   readonly updated_at: string;
 }
@@ -152,6 +166,74 @@ interface RunRow {
 interface TriggerStateRow {
   readonly trigger_id: string;
   readonly cursor_json: string | null;
+}
+
+interface FullTriggerStateRow {
+  readonly definition_id: string;
+  readonly trigger_id: string;
+  readonly cursor_json: string | null;
+  readonly pending_cursor_json: string | null;
+  readonly pending_delta: string | null;
+  readonly pending_run_record_id: string | null;
+  readonly debounce_until: number | null;
+  readonly cooldown_until: number | null;
+  readonly consecutive_failures: number;
+  readonly last_checked_at: string | null;
+  readonly last_success_at: string | null;
+  readonly last_fired_at: string | null;
+  readonly quiet_hits: number;
+  readonly fired_hits: number;
+  readonly error_kind: string | null;
+  readonly last_error: string | null;
+  readonly backoff_until: number | null;
+  readonly updated_at: string;
+}
+
+export interface AutomationTriggerState {
+  readonly definitionId: string;
+  readonly triggerId: string;
+  readonly cursorJson: string | null;
+  readonly pendingCursorJson: string | null;
+  readonly pendingDelta: string | null;
+  readonly pendingRunRecordId: string | null;
+  readonly debounceUntil: number | null;
+  readonly cooldownUntil: number | null;
+  readonly consecutiveFailures: number;
+  readonly lastCheckedAt: string | null;
+  readonly lastSuccessAt: string | null;
+  readonly lastFiredAt: string | null;
+  readonly quietHits: number;
+  readonly firedHits: number;
+  readonly errorKind: AutomationErrorKindT | null;
+  readonly lastError: string | null;
+  readonly backoffUntil: number | null;
+  readonly updatedAt: string;
+}
+
+function rowToTriggerState(row: FullTriggerStateRow): AutomationTriggerState {
+  const parsedErrKind = row.error_kind
+    ? automationErrorKindSchema.safeParse(row.error_kind)
+    : null;
+  return {
+    definitionId: row.definition_id,
+    triggerId: row.trigger_id,
+    cursorJson: row.cursor_json,
+    pendingCursorJson: row.pending_cursor_json,
+    pendingDelta: row.pending_delta,
+    pendingRunRecordId: row.pending_run_record_id,
+    debounceUntil: row.debounce_until,
+    cooldownUntil: row.cooldown_until,
+    consecutiveFailures: row.consecutive_failures ?? 0,
+    lastCheckedAt: row.last_checked_at,
+    lastSuccessAt: row.last_success_at,
+    lastFiredAt: row.last_fired_at,
+    quietHits: row.quiet_hits ?? 0,
+    firedHits: row.fired_hits ?? 0,
+    errorKind: parsedErrKind?.success ? parsedErrKind.data : null,
+    lastError: row.last_error,
+    backoffUntil: row.backoff_until,
+    updatedAt: row.updated_at,
+  };
 }
 
 function parseDueCursor(cursorJson: string | null): number | null {
@@ -192,6 +274,11 @@ interface RunAggregateRow {
   readonly total_tokens: number | null;
 }
 
+interface TriggerQuietAggregateRow {
+  readonly definition_id: string;
+  readonly trigger_quiet_hits: number | null;
+}
+
 interface TableColumnRow {
   readonly name: string;
 }
@@ -214,6 +301,7 @@ function runIdempotentMigrations(db: BetterSqlite3.Database): void {
     ),
   );
   ensureColumn(db, 'automation_definitions', defCols, 'continuity_runs', 'INTEGER NOT NULL DEFAULT 3');
+  ensureColumn(db, 'automation_definitions', defCols, 'review_reason', 'TEXT');
 
   const runCols = new Set(
     (db.prepare('PRAGMA table_info(automation_runs)').all() as TableColumnRow[]).map((c) => c.name),
@@ -222,6 +310,22 @@ function runIdempotentMigrations(db: BetterSqlite3.Database): void {
   ensureColumn(db, 'automation_runs', runCols, 'quiet_reason', 'TEXT');
   ensureColumn(db, 'automation_runs', runCols, 'input_tokens', 'INTEGER');
   ensureColumn(db, 'automation_runs', runCols, 'output_tokens', 'INTEGER');
+
+  const trigCols = new Set(
+    (db.prepare('PRAGMA table_info(automation_trigger_state)').all() as TableColumnRow[]).map(
+      (c) => c.name,
+    ),
+  );
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'pending_delta', 'TEXT');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'debounce_until', 'INTEGER');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'cooldown_until', 'INTEGER');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'last_success_at', 'TEXT');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'last_fired_at', 'TEXT');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'quiet_hits', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'fired_hits', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'error_kind', 'TEXT');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'last_error', 'TEXT');
+  ensureColumn(db, 'automation_trigger_state', trigCols, 'backoff_until', 'INTEGER');
 }
 
 function rowToDefinition(row: DefinitionRow, aggregate?: RunAggregate): AutomationDefinitionT {
@@ -264,6 +368,7 @@ function rowToDefinition(row: DefinitionRow, aggregate?: RunAggregate): Automati
       totalTokens,
     },
     ...(row.blocked_reason ? { blockedReason: row.blocked_reason } : {}),
+    ...(row.review_reason ? { reviewReason: row.review_reason } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   });
@@ -321,6 +426,7 @@ function definitionToParams(def: AutomationDefinitionT): Record<string, unknown>
     quiet_hits: def.quietHits,
     fired_hits: def.firedHits,
     blocked_reason: def.blockedReason ?? null,
+    review_reason: def.reviewReason ?? null,
     created_at: def.createdAt,
     updated_at: def.updatedAt,
   };
@@ -353,7 +459,7 @@ export class AutomationStore {
   }
 
   private loadRunAggregates(db: BetterSqlite3.Database): Map<string, RunAggregate> {
-    const rows = db
+    const runRows = db
       .prepare(
         `SELECT
           definition_id,
@@ -364,17 +470,33 @@ export class AutomationStore {
       )
       .all() as RunAggregateRow[];
     const map = new Map<string, RunAggregate>();
-    for (const row of rows) {
+    for (const row of runRows) {
       map.set(row.definition_id, {
         zeroTokenQuietHits: row.zero_token_quiet_hits ?? 0,
         totalTokens: row.total_tokens ?? 0,
+      });
+    }
+    const trigRows = db
+      .prepare(
+        `SELECT
+          definition_id,
+          COALESCE(SUM(quiet_hits), 0) AS trigger_quiet_hits
+        FROM automation_trigger_state
+        GROUP BY definition_id`,
+      )
+      .all() as TriggerQuietAggregateRow[];
+    for (const row of trigRows) {
+      const existing = map.get(row.definition_id);
+      map.set(row.definition_id, {
+        zeroTokenQuietHits: (existing?.zeroTokenQuietHits ?? 0) + (row.trigger_quiet_hits ?? 0),
+        totalTokens: existing?.totalTokens ?? 0,
       });
     }
     return map;
   }
 
   private loadRunAggregateFor(db: BetterSqlite3.Database, definitionId: string): RunAggregate {
-    const row = db
+    const runRow = db
       .prepare(
         `SELECT
           definition_id,
@@ -384,10 +506,25 @@ export class AutomationStore {
         WHERE definition_id = ?`,
       )
       .get(definitionId) as RunAggregateRow | undefined;
+    const trigRow = db
+      .prepare(
+        `SELECT
+          definition_id,
+          COALESCE(SUM(quiet_hits), 0) AS trigger_quiet_hits
+        FROM automation_trigger_state
+        WHERE definition_id = ?`,
+      )
+      .get(definitionId) as TriggerQuietAggregateRow | undefined;
     return {
-      zeroTokenQuietHits: row?.zero_token_quiet_hits ?? 0,
-      totalTokens: row?.total_tokens ?? 0,
+      zeroTokenQuietHits:
+        (runRow?.zero_token_quiet_hits ?? 0) + (trigRow?.trigger_quiet_hits ?? 0),
+      totalTokens: runRow?.total_tokens ?? 0,
     };
+  }
+
+  transaction<T>(fn: () => T): T {
+    const db = this.ensureReady();
+    return db.transaction(fn)();
   }
 
   listDefinitions(filter?: AutomationListFilter): AutomationDefinitionT[] {
@@ -431,13 +568,13 @@ export class AutomationStore {
         session_mode, dedicated_session_id, continuity_runs, tool_profile, permission_mode,
         provider, model, missed_run, overlap, budget_json, triggers_json,
         next_fire_at, last_run_at, last_run_status, last_run_session_id,
-        quiet_hits, fired_hits, blocked_reason, created_at, updated_at
+        quiet_hits, fired_hits, blocked_reason, review_reason, created_at, updated_at
       ) VALUES (
         @id, @revision_id, @name, @prompt, @project_root, @surface, @enabled, @state,
         @session_mode, @dedicated_session_id, @continuity_runs, @tool_profile, @permission_mode,
         @provider, @model, @missed_run, @overlap, @budget_json, @triggers_json,
         @next_fire_at, @last_run_at, @last_run_status, @last_run_session_id,
-        @quiet_hits, @fired_hits, @blocked_reason, @created_at, @updated_at
+        @quiet_hits, @fired_hits, @blocked_reason, @review_reason, @created_at, @updated_at
       )`,
     ).run(definitionToParams(def));
   }
@@ -480,6 +617,7 @@ export class AutomationStore {
           quiet_hits = @quiet_hits,
           fired_hits = @fired_hits,
           blocked_reason = @blocked_reason,
+          review_reason = @review_reason,
           updated_at = @updated_at
         ${whereClause}`,
       )
@@ -645,6 +783,304 @@ export class AutomationStore {
       `DELETE FROM automation_trigger_state
        WHERE definition_id = ? AND trigger_id NOT IN (${placeholders})`,
     ).run(definitionId, ...keepTriggerIds);
+  }
+
+  deleteTriggerState(definitionId: string, triggerId: string): void {
+    const db = this.ensureReady();
+    db.prepare('DELETE FROM automation_trigger_state WHERE definition_id = ? AND trigger_id = ?').run(
+      definitionId,
+      triggerId,
+    );
+  }
+
+  getTriggerState(definitionId: string, triggerId: string): AutomationTriggerState | null {
+    const db = this.ensureReady();
+    const row = db
+      .prepare('SELECT * FROM automation_trigger_state WHERE definition_id = ? AND trigger_id = ?')
+      .get(definitionId, triggerId) as FullTriggerStateRow | undefined;
+    return row ? rowToTriggerState(row) : null;
+  }
+
+  listTriggerStates(definitionId: string): AutomationTriggerState[] {
+    const db = this.ensureReady();
+    const rows = db
+      .prepare('SELECT * FROM automation_trigger_state WHERE definition_id = ?')
+      .all(definitionId) as FullTriggerStateRow[];
+    return rows.map(rowToTriggerState);
+  }
+
+  saveTriggerBaseline(
+    definitionId: string,
+    triggerId: string,
+    cursorJson: string,
+    nowIso: string,
+  ): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `INSERT INTO automation_trigger_state (
+        definition_id, trigger_id, cursor_json, last_checked_at, last_success_at,
+        consecutive_failures, error_kind, last_error, backoff_until, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?)
+      ON CONFLICT(definition_id, trigger_id) DO UPDATE SET
+        cursor_json = excluded.cursor_json,
+        pending_cursor_json = NULL,
+        pending_delta = NULL,
+        pending_run_record_id = NULL,
+        debounce_until = NULL,
+        last_checked_at = excluded.last_checked_at,
+        last_success_at = excluded.last_success_at,
+        consecutive_failures = 0,
+        error_kind = NULL,
+        last_error = NULL,
+        backoff_until = NULL,
+        updated_at = excluded.updated_at`,
+    ).run(definitionId, triggerId, cursorJson, nowIso, nowIso, nowIso);
+  }
+
+  recordTriggerZeroTokenQuiet(
+    definitionId: string,
+    triggerId: string,
+    nowIso: string,
+    clearPending = false,
+  ): void {
+    const db = this.ensureReady();
+    const clearSql = clearPending
+      ? ', pending_cursor_json = NULL, pending_delta = NULL, debounce_until = NULL'
+      : '';
+    db.prepare(
+      `INSERT INTO automation_trigger_state (
+        definition_id, trigger_id, last_checked_at, last_success_at, quiet_hits, updated_at
+      ) VALUES (?, ?, ?, ?, 1, ?)
+      ON CONFLICT(definition_id, trigger_id) DO UPDATE SET
+        last_checked_at = excluded.last_checked_at,
+        last_success_at = excluded.last_success_at,
+        quiet_hits = quiet_hits + 1,
+        consecutive_failures = 0,
+        error_kind = NULL,
+        last_error = NULL,
+        backoff_until = NULL${clearSql},
+        updated_at = excluded.updated_at`,
+    ).run(definitionId, triggerId, nowIso, nowIso, nowIso);
+  }
+
+  stageTriggerPending(
+    definitionId: string,
+    triggerId: string,
+    pendingCursorJson: string,
+    pendingDelta: string,
+    debounceUntil: number | null,
+    nowIso: string,
+  ): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `INSERT INTO automation_trigger_state (
+        definition_id, trigger_id, pending_cursor_json, pending_delta, debounce_until,
+        last_checked_at, last_success_at, consecutive_failures, error_kind, last_error,
+        backoff_until, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?)
+      ON CONFLICT(definition_id, trigger_id) DO UPDATE SET
+        pending_cursor_json = excluded.pending_cursor_json,
+        pending_delta = excluded.pending_delta,
+        debounce_until = excluded.debounce_until,
+        last_checked_at = excluded.last_checked_at,
+        last_success_at = excluded.last_success_at,
+        consecutive_failures = 0,
+        error_kind = NULL,
+        last_error = NULL,
+        backoff_until = NULL,
+        updated_at = excluded.updated_at`,
+    ).run(
+      definitionId,
+      triggerId,
+      pendingCursorJson,
+      pendingDelta,
+      debounceUntil,
+      nowIso,
+      nowIso,
+      nowIso,
+    );
+  }
+
+  touchTriggerChecked(definitionId: string, triggerId: string, nowIso: string): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `UPDATE automation_trigger_state
+       SET last_checked_at = ?, last_success_at = ?, updated_at = ?
+       WHERE definition_id = ? AND trigger_id = ?`,
+    ).run(nowIso, nowIso, nowIso, definitionId, triggerId);
+  }
+
+  bindTriggerPendingRun(
+    definitionId: string,
+    triggerId: string,
+    runRecordId: string,
+    nowIso: string,
+  ): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `UPDATE automation_trigger_state
+       SET pending_run_record_id = ?, debounce_until = NULL, updated_at = ?
+       WHERE definition_id = ? AND trigger_id = ?`,
+    ).run(runRecordId, nowIso, definitionId, triggerId);
+  }
+
+  commitTriggerPendingForRun(
+    definitionId: string,
+    runRecordId: string,
+    nowIso: string,
+    cooldownUntilByTrigger: ReadonlyMap<string, number>,
+  ): number {
+    const db = this.ensureReady();
+    const pendingRows = db
+      .prepare(
+        `SELECT trigger_id FROM automation_trigger_state
+         WHERE definition_id = ? AND pending_run_record_id = ? AND pending_cursor_json IS NOT NULL`,
+      )
+      .all(definitionId, runRecordId) as Array<{ readonly trigger_id: string }>;
+    for (const row of pendingRows) {
+      const cooldownUntil = cooldownUntilByTrigger.get(row.trigger_id) ?? null;
+      db.prepare(
+        `UPDATE automation_trigger_state SET
+          cursor_json = pending_cursor_json,
+          pending_cursor_json = NULL,
+          pending_delta = NULL,
+          pending_run_record_id = NULL,
+          debounce_until = NULL,
+          cooldown_until = CASE
+            WHEN ? IS NOT NULL THEN MAX(COALESCE(cooldown_until, 0), ?)
+            ELSE cooldown_until
+          END,
+          last_fired_at = ?,
+          fired_hits = fired_hits + 1,
+          consecutive_failures = 0,
+          error_kind = NULL,
+          last_error = NULL,
+          backoff_until = NULL,
+          updated_at = ?
+         WHERE definition_id = ? AND trigger_id = ?`,
+      ).run(cooldownUntil, cooldownUntil, nowIso, nowIso, definitionId, row.trigger_id);
+    }
+    return pendingRows.length;
+  }
+
+  hasPendingCursorForRun(definitionId: string, runRecordId: string): boolean {
+    const db = this.ensureReady();
+    const row = db
+      .prepare(
+        `SELECT 1 AS hit FROM automation_trigger_state
+         WHERE definition_id = ? AND pending_run_record_id = ? AND pending_cursor_json IS NOT NULL
+         LIMIT 1`,
+      )
+      .get(definitionId, runRecordId);
+    return row !== undefined;
+  }
+
+  rollbackTriggerPendingForRun(definitionId: string, runRecordId: string, nowIso: string): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `UPDATE automation_trigger_state SET
+        pending_cursor_json = NULL,
+        pending_delta = NULL,
+        pending_run_record_id = NULL,
+        debounce_until = NULL,
+        updated_at = ?
+       WHERE definition_id = ? AND pending_run_record_id = ?`,
+    ).run(nowIso, definitionId, runRecordId);
+  }
+
+  rollbackAllTriggerPending(definitionId: string, nowIso: string): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `UPDATE automation_trigger_state SET
+        pending_cursor_json = NULL,
+        pending_delta = NULL,
+        pending_run_record_id = NULL,
+        debounce_until = NULL,
+        error_kind = NULL,
+        last_error = NULL,
+        backoff_until = NULL,
+        updated_at = ?
+       WHERE definition_id = ?`,
+    ).run(nowIso, definitionId);
+  }
+
+  commitAllTriggerPending(definitionId: string, nowIso: string): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `UPDATE automation_trigger_state SET
+        cursor_json = COALESCE(pending_cursor_json, cursor_json),
+        pending_cursor_json = NULL,
+        pending_delta = NULL,
+        pending_run_record_id = NULL,
+        debounce_until = NULL,
+        last_fired_at = CASE WHEN pending_cursor_json IS NOT NULL THEN ? ELSE last_fired_at END,
+        consecutive_failures = 0,
+        error_kind = NULL,
+        last_error = NULL,
+        backoff_until = NULL,
+        updated_at = ?
+       WHERE definition_id = ?`,
+    ).run(nowIso, nowIso, definitionId);
+  }
+
+  recordTriggerError(
+    definitionId: string,
+    triggerId: string,
+    errorKind: AutomationErrorKindT,
+    lastError: string,
+    nowIso: string,
+    backoffUntil: number | null,
+  ): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `INSERT INTO automation_trigger_state (
+        definition_id, trigger_id, consecutive_failures, last_checked_at,
+        error_kind, last_error, backoff_until, updated_at
+      ) VALUES (?, ?, 1, ?, ?, ?, ?, ?)
+      ON CONFLICT(definition_id, trigger_id) DO UPDATE SET
+        consecutive_failures = consecutive_failures + 1,
+        last_checked_at = excluded.last_checked_at,
+        error_kind = excluded.error_kind,
+        last_error = excluded.last_error,
+        backoff_until = excluded.backoff_until,
+        updated_at = excluded.updated_at`,
+    ).run(definitionId, triggerId, nowIso, errorKind, lastError, backoffUntil, nowIso);
+  }
+
+  listInFlightRuns(definitionId?: string): AutomationRunRecordT[] {
+    const db = this.ensureReady();
+    const rows = definitionId
+      ? (db
+          .prepare(
+            `SELECT * FROM automation_runs
+             WHERE definition_id = ? AND status IN ('dispatched', 'waiting_interaction')
+             ORDER BY started_at ASC`,
+          )
+          .all(definitionId) as RunRow[])
+      : (db
+          .prepare(
+            `SELECT * FROM automation_runs
+             WHERE status IN ('dispatched', 'waiting_interaction')
+             ORDER BY started_at ASC`,
+          )
+          .all() as RunRow[]);
+    return rows.map(rowToRunRecord);
+  }
+
+  listDefinitionIdsNeedingRecovery(): string[] {
+    const db = this.ensureReady();
+    const rows = db
+      .prepare(
+        `SELECT id FROM automation_definitions WHERE state = 'running'
+         UNION
+         SELECT DISTINCT definition_id AS id FROM automation_runs
+          WHERE status IN ('dispatched', 'waiting_interaction')
+         UNION
+         SELECT DISTINCT definition_id AS id FROM automation_trigger_state
+          WHERE pending_run_record_id IS NOT NULL`,
+      )
+      .all() as Array<{ readonly id: string }>;
+    return rows.map((r) => r.id);
   }
 
   close(): void {
