@@ -894,13 +894,13 @@ Space 严格遵守：
 
 | Lane      | Architectural change                                                                                                             |
 | --------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `v0.2.0`  | Replace the v1 daemon connection with the v2 Host protocol; one continuous transcript per Session (F152).                        |
+| `v0.2.0`  | Replace the v1 daemon connection with the v2 Host protocol; one continuous transcript per Session (F152); Space-owned `1:N` local automations & 0-Token triggered tasks over v2 dispatch (F097). |
 | `v0.2.2`  | Release gate on the v2 Host: version cohesion, Host identity in diagnostics, packaged smoke, channels and signing policy (F094). |
 | `v0.2.5`  | Complete locale gates, including main-process and connector strings (F076).                                                      |
 | `v0.2.6`  | LLM Wiki knowledge base for both surfaces, design-first (F154).                                                                  |
 | `v0.2.11` | Add isolated governed browser sessions bound through v2 Host Tool leases, with citable web snapshots.                            |
 | `v0.2.12` | Make connectors, experts, output files and evidence shared capabilities of both surfaces; delete Partner-only copies (F153).     |
-| `v0.2.14` | Add Space-owned scheduling over v2 dispatch and explicitly refreshable/versioned artifacts.                                      |
+| `v0.2.14` | Explicitly refreshable/versioned Partner artifacts (F110; scheduled refresh delegates to F097).                                  |
 | `v0.2.15` | One Space document Host Tool for DOCX/PDF/XLSX/PPTX bound to both surfaces (F137).                                               |
 | `v0.2.16` | Memory notes for both surfaces over v2 `memory.*` (F117); semantic motion (F139).                                                |
 | `v0.2.18` | Verified native PPTX on the F137 service for both surfaces (F129).                                                               |

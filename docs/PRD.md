@@ -134,7 +134,7 @@ KodaX Space **不取代** CLI/REPL。三者关系：
 | 集成终端（应用内 shell）                           | ✅                                                               | ✅ 多 tab                    | ✅ 已发布                                                                                   |
 | 文件面板（diff / PDF / docx 预览）                 | ✅                                                               | ✅ 富预览                    | ✅ diff、artifact 与 Office/PDF 预览已发布                                                  |
 | In-app browser plugin（agent 操控本地 dev server） | —                                                                | ✅                           | `v0.2.11` governed Electron browser（F050）；不用 MCP 代替 host policy                      |
-| Routines / Automations（定时 / 事件触发）          | ✅ 云                                                            | ✅ 复用 thread               | 不做云；`v0.2.14` 建立本地、可见、可审计 scheduler（F097）                                  |
+| Routines / Automations（定时 / 事件触发）          | ✅ 云                                                            | ✅ 复用 thread               | 不做云；`v0.2.0` 建立本地、可见、可审计的 `1:N` 定时与 0-Token 变化触发器（F097，参考 KBot 同底座设计，并与 Host G02 会话级定时互补） |
 | 远端 SSH session / devbox                          | ✅                                                               | ✅ alpha                     | 观察清单；没有版本承诺，先明确权限、所有权与恢复模型                                        |
 | Automatic Review Agent（高风险动作经审阅子 agent） | —                                                                | ✅                           | 观察清单；F130 已关闭，不创建第二套 Advisor primitive                                       |
 | 多 agent 并行可视化                                | 较新                                                             | ✅ 卖点                      | ✅ Subagent/Workflow/External Agent 投影已发布                                              |
@@ -612,7 +612,7 @@ File panel 内点击 git diff
 
 | Version lane     | Outcome                                                                  |
 | ---------------- | ------------------------------------------------------------------------ |
-| `v0.2.0`         | Space on the SDK v2 Host + continuous session transcript (F152)          |
+| `v0.2.0`         | Space on the SDK v2 Host + continuous session transcript (F152) + local automations & 0-Token triggered tasks (F097) |
 | `v0.2.1`         | v2 stabilization                                                         |
 | `v0.2.2`         | v2 release readiness, channels and signing policy (F094, absorbs F101)   |
 | `v0.2.3-v0.2.4`  | v2 stabilization reserve                                                 |
@@ -622,7 +622,7 @@ File panel 内点击 git diff
 | `v0.2.11`        | Governed browser and web evidence capture (F050)                         |
 | `v0.2.12`        | Shared capabilities for Coder and Partner (F153)                         |
 | `v0.2.13`        | Patch reserve                                                            |
-| `v0.2.14`        | Local automations + refreshable/versioned Partner artifacts (F097, F110) |
+| `v0.2.14`        | Refreshable/versioned Partner artifacts (F110; scheduled refresh via F097) |
 | `v0.2.15`        | Native DOCX/PDF/XLSX/PPTX Skills for Coder and Partner (F137)            |
 | `v0.2.16`        | Memory notes for Coder and Partner (F117) + semantic motion (F139)       |
 | `v0.2.18`        | Verified native presentations for Coder and Partner (F129)               |
