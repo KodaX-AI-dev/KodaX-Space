@@ -222,6 +222,14 @@ export const automationBudgetSchema = z.object({
 });
 export type AutomationBudgetT = z.infer<typeof automationBudgetSchema>;
 
+export const automationStatsSchema = z.object({
+  quietHits: z.number().int().nonnegative(),
+  zeroTokenQuietHits: z.number().int().nonnegative(),
+  firedHits: z.number().int().nonnegative(),
+  totalTokens: z.number().int().nonnegative(),
+});
+export type AutomationStatsT = z.infer<typeof automationStatsSchema>;
+
 export const automationDefinitionSchema = z.object({
   id: automationIdSchema,
   revisionId: z.string().min(1).max(128),
@@ -233,6 +241,7 @@ export const automationDefinitionSchema = z.object({
   state: automationStateSchema,
   sessionMode: automationSessionModeSchema,
   dedicatedSessionId: z.string().min(1).max(128).optional(),
+  continuityRuns: z.number().int().min(0).max(3).default(3),
   toolProfile: automationToolProfileSchema,
   permissionMode: permissionModeSchema,
   provider: z.string().trim().min(1).max(128).optional(),
@@ -247,6 +256,7 @@ export const automationDefinitionSchema = z.object({
   lastRunSessionId: z.string().min(1).max(128).optional(),
   quietHits: z.number().int().nonnegative(),
   firedHits: z.number().int().nonnegative(),
+  stats: automationStatsSchema.optional(),
   blockedReason: z.string().max(512).optional(),
   createdAt: isoTimestampSchema,
   updatedAt: isoTimestampSchema,
@@ -264,8 +274,12 @@ export const automationRunRecordSchema = z.object({
   sessionId: z.string().min(1).max(128).optional(),
   runId: z.string().min(1).max(128).optional(),
   summary: z.string().max(1000).optional(),
+  quiet: z.boolean().optional(),
+  quietReason: z.string().max(512).optional(),
   errorClass: automationErrorClassSchema.optional(),
   errorMessage: z.string().max(1024).optional(),
+  inputTokens: z.number().int().nonnegative().optional(),
+  outputTokens: z.number().int().nonnegative().optional(),
   totalTokens: z.number().int().nonnegative().optional(),
   startedAt: isoTimestampSchema,
   endedAt: isoTimestampSchema.optional(),
@@ -327,6 +341,7 @@ export const automationCreateChannel = {
     surface: automationSurfaceSchema,
     enabled: z.boolean().default(true),
     sessionMode: automationSessionModeSchema.default('isolated'),
+    continuityRuns: z.number().int().min(0).max(3).default(3),
     toolProfile: automationToolProfileSchema.default('monitor_readonly'),
     permissionMode: permissionModeSchema.default('accept-edits'),
     provider: z.string().trim().min(1).max(128).optional(),
@@ -353,6 +368,7 @@ export const automationUpdateChannel = {
     projectRoot: safePathSchema.optional(),
     surface: automationSurfaceSchema.optional(),
     sessionMode: automationSessionModeSchema.optional(),
+    continuityRuns: z.number().int().min(0).max(3).optional(),
     toolProfile: automationToolProfileSchema.optional(),
     permissionMode: permissionModeSchema.optional(),
     provider: z.string().trim().min(1).max(128).nullable().optional(),

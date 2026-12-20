@@ -55,6 +55,18 @@ export function AutomationRunTimeline({
                   >
                     {t(RUN_STATUS_LABEL_KEY[run.status])}
                   </span>
+                  {run.quiet && (
+                    <span
+                      data-testid={`automation-run-quiet-${run.id}`}
+                      className="rounded-full border border-border-default bg-surface-3 px-2 py-0.5 text-[11px] text-fg-secondary"
+                    >
+                      {t(
+                        automation.sessionMode === 'isolated'
+                          ? 'automations.detail.quietArchivedBadge'
+                          : 'automations.detail.quietBadge',
+                      )}
+                    </span>
+                  )}
                   <span className="text-[11px] text-fg-muted">
                     {t(TRIGGER_KIND_LABEL_KEY[run.triggerKind])}
                   </span>
@@ -84,6 +96,7 @@ export function AutomationRunTimeline({
               </div>
 
               {run.summary && <p className="text-xs text-fg-secondary">{run.summary}</p>}
+              {run.quietReason && <p className="text-xs text-fg-muted">{run.quietReason}</p>}
               {run.errorMessage && <p className="text-xs text-red-400">{run.errorMessage}</p>}
             </li>
           ))}

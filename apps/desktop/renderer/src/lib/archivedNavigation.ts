@@ -5,9 +5,14 @@ import { translateMessage } from '../i18n/I18nProvider.js';
 import { pushToast } from '../store/toastStore.js';
 
 export const OPEN_ARCHIVED_SETTINGS_EVENT = 'kodax-space.open-archived-settings';
+export const CLOSE_WORKSPACE_OVERLAYS_EVENT = 'kodax-space.close-workspace-overlays';
 
 export function openArchivedSettings(): void {
   window.dispatchEvent(new Event(OPEN_ARCHIVED_SETTINGS_EVENT));
+}
+
+export function closeWorkspaceOverlays(): void {
+  window.dispatchEvent(new Event(CLOSE_WORKSPACE_OVERLAYS_EVENT));
 }
 
 /** 归档成功提示，带「查看」直达已归档页。 */

@@ -2,6 +2,7 @@ import type {
   AutomationMissedPolicyT,
   AutomationOverlapPolicyT,
   AutomationRunStatusT,
+  AutomationSessionModeT,
   AutomationStateT,
   AutomationSurfaceT,
   AutomationToolProfileT,
@@ -68,6 +69,18 @@ export const OVERLAP_LABEL_KEY: Readonly<Record<AutomationOverlapPolicyT, Messag
   skip: 'automations.overlap.skip',
   serialize: 'automations.overlap.serialize',
 };
+
+export const SESSION_MODE_LABEL_KEY: Readonly<Record<AutomationSessionModeT, MessageKey>> = {
+  isolated: 'automations.sessionMode.isolated',
+  reuse_dedicated: 'automations.sessionMode.reuse_dedicated',
+};
+
+export const CONTINUITY_OPTION_LABEL_KEYS: readonly MessageKey[] = [
+  'automations.form.continuityOption.0',
+  'automations.form.continuityOption.1',
+  'automations.form.continuityOption.2',
+  'automations.form.continuityOption.3',
+];
 
 export const WEEKDAY_LABEL_KEYS: readonly MessageKey[] = [
   'automations.weekday.0',

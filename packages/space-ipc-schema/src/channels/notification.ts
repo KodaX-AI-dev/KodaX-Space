@@ -42,5 +42,7 @@ export const notificationClickedChannel = {
   payload: z.object({
     /** main 把 input.sessionId 原样回传；renderer setCurrentSession 即切到该 session */
     sessionId: z.string().min(1).max(128).optional(),
+    surface: z.enum(['code', 'partner']).optional(),
+    projectRoot: z.string().min(1).max(4096).optional(),
   }),
 } as const;

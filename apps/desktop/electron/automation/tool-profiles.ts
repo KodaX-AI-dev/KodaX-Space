@@ -47,6 +47,7 @@ const MONITOR_READONLY_TOOLS: readonly string[] = [
   'mcp_read_resource',
   'mcp_get_prompt',
   'space_manual',
+  'space_automation_mark_quiet',
 ];
 
 const REPORT_WRITER_EXTRA_TOOLS: readonly string[] = [

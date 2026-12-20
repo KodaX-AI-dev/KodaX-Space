@@ -16,6 +16,7 @@ import type {
 import { isHostError } from '../kodax/runtime/host-catalog.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 import { validateProjectRoot } from '../ipc/validate.js';
+import { AUTOMATION_QUIET_SIGNAL_REASON } from './mark-quiet-tool.js';
 import { AutomationScheduler, type ScheduledDispatchTarget } from './scheduler.js';
 import { AutomationStore, type AutomationListFilter } from './store.js';
 import {
@@ -28,6 +29,8 @@ import { resolveAutomationToolPolicy } from './tool-profiles.js';
 
 const DEFAULT_WAIT_TIMEOUT_MS = 15_000;
 const MAX_SUMMARY_CHARS = 1000;
+const MAX_QUIET_REASON_CHARS = 512;
+const MAX_CONTINUITY_CONTEXT_CHARS = 1000;
 const MAX_ERROR_CHARS = 1024;
 const WAITING_INTERACTION_PHASES = new Set(['waiting_permission', 'waiting_user_input']);
 
@@ -59,14 +62,24 @@ export interface AutomationClock {
   now(): number;
 }
 
+export interface AutomationPromptContextEntry {
+  readonly key: string;
+  readonly kind: 'rule' | 'reference';
+  readonly text: string;
+}
+
 export interface AutomationHostDispatchRequest {
   readonly definition: AutomationDefinitionT;
   readonly requestId: string;
+  readonly targetSessionId?: string;
   readonly policy: {
     readonly tools?: readonly string[];
     readonly allowBackgroundShell: boolean;
     readonly interactions: 'wait';
     readonly budget?: AutomationBudgetT;
+    readonly prompt?: {
+      readonly context: readonly AutomationPromptContextEntry[];
+    };
   };
 }
 
@@ -75,12 +88,20 @@ export interface AutomationHostDispatchResult {
   readonly runId: string;
 }
 
+export interface AutomationRunUsage {
+  readonly inputTokens?: number;
+  readonly outputTokens?: number;
+  readonly totalTokens?: number;
+}
+
 export interface AutomationHostRunObservation {
   readonly phase: string;
   readonly outcome?: {
     readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
     readonly finalText?: string;
     readonly message?: string;
+    readonly signalReason?: string;
+    readonly usage?: AutomationRunUsage;
     readonly totalTokens?: number;
   };
 }
@@ -93,23 +114,45 @@ export interface AutomationHostAdapter {
   ): Promise<AutomationHostRunObservation>;
 }
 
+export interface AutomationNotificationEvent {
+  readonly kind: 'completed' | 'waiting_interaction' | 'failed';
+  readonly definition: AutomationDefinitionT;
+  readonly run: AutomationRunRecordT;
+}
+
 export interface AutomationControllerOptions {
   readonly dbPath?: string;
   readonly hostAdapter?: AutomationHostAdapter;
   readonly clock?: AutomationClock;
   readonly onChanged?: (event: AutomationChangedPayloadT) => void;
+  readonly archiveSession?: (sessionId: string) => Promise<void>;
+  readonly notify?: (event: AutomationNotificationEvent) => void | Promise<void>;
   readonly assertProjectAccessible?: (projectRoot: string) => Promise<string>;
   readonly generateId?: () => string;
 }
 
 export type AutomationCreateInput = Omit<
   ChannelInput<'automation.create'>,
-  'enabled' | 'sessionMode' | 'toolProfile' | 'permissionMode' | 'missedRun' | 'overlap' | 'triggers'
+  | 'enabled'
+  | 'sessionMode'
+  | 'continuityRuns'
+  | 'toolProfile'
+  | 'permissionMode'
+  | 'missedRun'
+  | 'overlap'
+  | 'triggers'
 > &
   Partial<
     Pick<
       ChannelInput<'automation.create'>,
-      'enabled' | 'sessionMode' | 'toolProfile' | 'permissionMode' | 'missedRun' | 'overlap' | 'triggers'
+      | 'enabled'
+      | 'sessionMode'
+      | 'continuityRuns'
+      | 'toolProfile'
+      | 'permissionMode'
+      | 'missedRun'
+      | 'overlap'
+      | 'triggers'
     >
   >;
 
@@ -133,6 +176,67 @@ function mapOutcomeStatus(
   if (status === 'completed') return 'completed';
   if (status === 'cancelled' || status === 'interrupted') return 'stopped';
   return 'failed';
+}
+
+function parseQuietSignalReason(signalReason: string | undefined): {
+  readonly quiet: boolean;
+  readonly quietReason?: string;
+} {
+  if (!signalReason) return { quiet: false };
+  const trimmed = signalReason.trim();
+  if (trimmed === AUTOMATION_QUIET_SIGNAL_REASON || trimmed === 'quiet') {
+    return { quiet: true };
+  }
+  if (trimmed.startsWith(`${AUTOMATION_QUIET_SIGNAL_REASON}:`)) {
+    const detail = trimmed.slice(AUTOMATION_QUIET_SIGNAL_REASON.length + 1).trim();
+    return { quiet: true, ...(detail ? { quietReason: detail } : {}) };
+  }
+  return { quiet: false };
+}
+
+function buildContinuityContext(runs: readonly AutomationRunRecordT[]): string | undefined {
+  if (runs.length === 0) return undefined;
+  const chronological = [...runs].reverse();
+  const header =
+    'Previous completed runs of this automation (for continuity — avoid repeating unchanged findings):';
+  const parts: string[] = [header];
+  let used = header.length;
+  for (const run of chronological) {
+    const summary = run.summary?.trim();
+    if (!summary) continue;
+    const prefix = `\n- [${run.endedAt ?? run.startedAt}] `;
+    const remaining = MAX_CONTINUITY_CONTEXT_CHARS - used - prefix.length;
+    if (remaining <= 16) break;
+    const clipped =
+      summary.length <= remaining ? summary : `${summary.slice(0, remaining - 1)}…`;
+    parts.push(`${prefix}${clipped}`);
+    used += prefix.length + clipped.length;
+  }
+  return parts.length > 1 ? parts.join('') : undefined;
+}
+
+async function resolveSessionIdForDispatch(
+  client: Awaited<ReturnType<typeof runtimeHostAdapter.hostClient>>,
+  req: AutomationHostDispatchRequest,
+): Promise<string> {
+  const { definition } = req;
+  if (definition.sessionMode === 'reuse_dedicated' && req.targetSessionId) {
+    try {
+      await client.call('session.get', { sessionId: req.targetSessionId });
+      return req.targetSessionId;
+    } catch (err) {
+      if (!isHostError(err, 'not_found')) throw err;
+    }
+  }
+  const { session } = await client.call('session.create', {
+    requestId: `${req.requestId}:session`,
+    projectRoot: definition.projectRoot,
+    surface: definition.surface === 'partner' ? 'partner' : 'space-desktop',
+    ...(definition.surface === 'partner' ? { profileId: 'kodax-space.partner' } : {}),
+    tag: definition.surface,
+    title: definition.name,
+  });
+  return session.id;
 }
 
 async function defaultAssertProjectAccessible(rawProjectRoot: string): Promise<string> {
@@ -161,21 +265,14 @@ export function createProductionAutomationHostAdapter(): AutomationHostAdapter {
     async dispatchRun(req) {
       const client = await runtimeHostAdapter.hostClient();
       const { definition } = req;
-      const { session } = await client.call('session.create', {
-        requestId: `${req.requestId}:session`,
-        projectRoot: definition.projectRoot,
-        surface: definition.surface === 'partner' ? 'partner' : 'space-desktop',
-        ...(definition.surface === 'partner' ? { profileId: 'kodax-space.partner' } : {}),
-        tag: definition.surface,
-        title: definition.name,
-      });
+      const sessionId = await resolveSessionIdForDispatch(client, req);
 
       const currentSettings = await client.call('session.settings.get', {
-        sessionId: session.id,
+        sessionId,
       });
       await client.call('session.settings.update', {
         requestId: `${req.requestId}:settings`,
-        sessionId: session.id,
+        sessionId,
         ifRevision: currentSettings.revision,
         patch: {
           permissionMode: definition.permissionMode,
@@ -187,18 +284,21 @@ export function createProductionAutomationHostAdapter(): AutomationHostAdapter {
       const effectiveProvider = definition.provider ?? currentSettings.settings.provider;
       const { assertCanSubmit, ...leases } = await runtimeHostAdapter.issueRunLeasesForSession(
         client,
-        session.id,
+        sessionId,
         effectiveProvider,
       );
 
       await client.call('session.policy.update', {
         requestId: `${req.requestId}:policy`,
-        sessionId: session.id,
+        sessionId,
         policy: {
           ...(req.policy.tools ? { tools: [...req.policy.tools] } : {}),
           allowBackgroundShell: req.policy.allowBackgroundShell,
           interactions: 'wait',
           ...(req.policy.budget ? { budget: req.policy.budget } : {}),
+          ...(req.policy.prompt
+            ? { prompt: { context: [...req.policy.prompt.context] } }
+            : {}),
           ...(leases.credential || leases.hostTools ? { leases } : {}),
         },
       });
@@ -206,7 +306,7 @@ export function createProductionAutomationHostAdapter(): AutomationHostAdapter {
       assertCanSubmit?.();
       const { input: accepted } = await client.call('input.submit', {
         requestId: req.requestId,
-        sessionId: session.id,
+        sessionId,
         text: definition.prompt,
         delivery: 'immediate',
         ...(leases.credential || leases.hostTools ? { leases } : {}),
@@ -214,7 +314,7 @@ export function createProductionAutomationHostAdapter(): AutomationHostAdapter {
       if (!accepted.runId) {
         throw new Error('Host accepted automation input without returning a runId.');
       }
-      return { sessionId: session.id, runId: accepted.runId };
+      return { sessionId, runId: accepted.runId };
     },
 
     async waitForRunStep(runId, options) {
@@ -247,16 +347,38 @@ function toRunObservation(run: {
     readonly status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown';
     readonly finalText?: string;
     readonly message?: string;
-    readonly usage?: { readonly totalTokens?: number };
+    readonly signalReason?: string;
+    readonly usage?: {
+      readonly inputTokens?: number;
+      readonly outputTokens?: number;
+      readonly totalTokens?: number;
+    };
   };
 }): AutomationHostRunObservation {
   if (!run.outcome) return { phase: run.phase };
+  const usage = run.outcome.usage
+    ? {
+        ...(run.outcome.usage.inputTokens !== undefined
+          ? { inputTokens: run.outcome.usage.inputTokens }
+          : {}),
+        ...(run.outcome.usage.outputTokens !== undefined
+          ? { outputTokens: run.outcome.usage.outputTokens }
+          : {}),
+        ...(run.outcome.usage.totalTokens !== undefined
+          ? { totalTokens: run.outcome.usage.totalTokens }
+          : {}),
+      }
+    : undefined;
   return {
     phase: run.phase,
     outcome: {
       status: run.outcome.status,
       ...(run.outcome.finalText !== undefined ? { finalText: run.outcome.finalText } : {}),
       ...(run.outcome.message !== undefined ? { message: run.outcome.message } : {}),
+      ...(run.outcome.signalReason !== undefined
+        ? { signalReason: run.outcome.signalReason }
+        : {}),
+      ...(usage ? { usage } : {}),
       ...(run.outcome.usage?.totalTokens !== undefined
         ? { totalTokens: run.outcome.usage.totalTokens }
         : {}),
@@ -269,6 +391,8 @@ export class AutomationController {
   private readonly hostAdapter: AutomationHostAdapter;
   private readonly clock: AutomationClock;
   private readonly onChanged?: (event: AutomationChangedPayloadT) => void;
+  private readonly archiveSession?: (sessionId: string) => Promise<void>;
+  private readonly notify?: (event: AutomationNotificationEvent) => void | Promise<void>;
   private readonly assertProjectAccessible: (projectRoot: string) => Promise<string>;
   private readonly generateId: () => string;
   private readonly scheduler: AutomationScheduler;
@@ -282,6 +406,8 @@ export class AutomationController {
     this.hostAdapter = options.hostAdapter ?? createProductionAutomationHostAdapter();
     this.clock = options.clock ?? { now: () => Date.now() };
     this.onChanged = options.onChanged;
+    this.archiveSession = options.archiveSession;
+    this.notify = options.notify;
     this.assertProjectAccessible =
       options.assertProjectAccessible ?? defaultAssertProjectAccessible;
     this.generateId = options.generateId ?? (() => randomUUID());
@@ -356,6 +482,7 @@ export class AutomationController {
       enabled,
       state: enabled ? 'ready' : 'paused',
       sessionMode: input.sessionMode ?? 'isolated',
+      continuityRuns: input.continuityRuns ?? 3,
       toolProfile: input.toolProfile ?? 'monitor_readonly',
       permissionMode: input.permissionMode ?? 'accept-edits',
       ...(input.provider ? { provider: input.provider } : {}),
@@ -375,8 +502,9 @@ export class AutomationController {
     if (nextFireAt !== undefined) {
       this.store.updateDefinition(persisted);
     }
-    this.emit({ reason: 'created', definitionId: persisted.id });
-    return persisted;
+    const hydrated = this.store.getDefinition(persisted.id) ?? persisted;
+    this.emit({ reason: 'created', definitionId: hydrated.id });
+    return hydrated;
   }
 
   async update(input: AutomationUpdateInput): Promise<AutomationDefinitionT> {
@@ -396,6 +524,7 @@ export class AutomationController {
         ? 'ready'
         : existing.state;
 
+    const nextSessionMode = input.sessionMode ?? existing.sessionMode;
     const updated: AutomationDefinitionT = {
       ...existing,
       revisionId: `rev-${this.generateId()}`,
@@ -407,7 +536,10 @@ export class AutomationController {
           : existing.projectRoot,
       surface: input.surface ?? existing.surface,
       state: nextState,
-      sessionMode: input.sessionMode ?? existing.sessionMode,
+      sessionMode: nextSessionMode,
+      dedicatedSessionId:
+        nextSessionMode === 'isolated' ? undefined : existing.dedicatedSessionId,
+      continuityRuns: input.continuityRuns ?? existing.continuityRuns,
       toolProfile: input.toolProfile ?? existing.toolProfile,
       permissionMode: input.permissionMode ?? existing.permissionMode,
       provider: nextProvider,
@@ -519,15 +651,37 @@ export class AutomationController {
     const startedAt = this.nowIso();
     const toolPolicy = resolveAutomationToolPolicy(existing.toolProfile);
     const dispatchDef: AutomationDefinitionT = { ...existing, projectRoot: verifiedRoot };
+    const continuityText =
+      existing.sessionMode === 'isolated' && existing.continuityRuns > 0
+        ? buildContinuityContext(
+            this.store.listRecentContinuityRuns(existing.id, existing.continuityRuns),
+          )
+        : undefined;
 
     const dispatched = await this.hostAdapter.dispatchRun({
       definition: dispatchDef,
       requestId,
+      ...(existing.sessionMode === 'reuse_dedicated' && existing.dedicatedSessionId
+        ? { targetSessionId: existing.dedicatedSessionId }
+        : {}),
       policy: {
         ...(toolPolicy.tools ? { tools: toolPolicy.tools } : {}),
         allowBackgroundShell: toolPolicy.allowBackgroundShell,
         interactions: 'wait',
         ...(existing.budget ? { budget: existing.budget } : {}),
+        ...(continuityText
+          ? {
+              prompt: {
+                context: [
+                  {
+                    key: 'f097-continuity',
+                    kind: 'reference',
+                    text: continuityText,
+                  },
+                ],
+              },
+            }
+          : {}),
       },
     });
 
@@ -548,6 +702,9 @@ export class AutomationController {
     const updatedDef: AutomationDefinitionT = {
       ...existing,
       state: 'running',
+      ...(existing.sessionMode === 'reuse_dedicated'
+        ? { dedicatedSessionId: dispatched.sessionId }
+        : {}),
       lastRunAt: startedAt,
       lastRunStatus: 'dispatched',
       lastRunSessionId: dispatched.sessionId,
@@ -555,10 +712,11 @@ export class AutomationController {
       updatedAt: startedAt,
     };
     this.store.updateDefinition(updatedDef);
+    const hydrated = this.store.getDefinition(existing.id) ?? updatedDef;
     this.emit({ reason: 'run_updated', definitionId: existing.id, runId: runRecord.id });
 
     this.startRunTracker(runRecord, dispatched.runId);
-    return { run: runRecord, automation: updatedDef };
+    return { run: runRecord, automation: hydrated };
   }
 
   private async dispatchScheduled(target: ScheduledDispatchTarget): Promise<void> {
@@ -609,6 +767,8 @@ export class AutomationController {
           updatedAt: nowIso,
         });
         this.emit({ reason: 'run_updated', definitionId: existing.id, runId: failedRun.id });
+        const latestDef = this.store.getDefinition(existing.id) ?? existing;
+        await this.safeNotify({ kind: 'failed', definition: latestDef, run: failedRun });
       }
     }
   }
@@ -687,7 +847,10 @@ export class AutomationController {
             errorMessage: truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS),
             endedAt,
           };
-          this.persistRunTransition(failedRun, true);
+          const updatedDef = this.persistRunTransition(failedRun, true, false);
+          if (updatedDef) {
+            await this.safeNotify({ kind: 'failed', definition: updatedDef, run: failedRun });
+          }
           return;
         }
 
@@ -696,10 +859,26 @@ export class AutomationController {
         if (obs.outcome) {
           const endedAt = this.nowIso();
           const finalStatus = mapOutcomeStatus(obs.outcome.status);
+          const quietInfo =
+            finalStatus === 'completed'
+              ? parseQuietSignalReason(obs.outcome.signalReason)
+              : { quiet: false };
+          const inputTokens = obs.outcome.usage?.inputTokens;
+          const outputTokens = obs.outcome.usage?.outputTokens;
+          const totalTokens = obs.outcome.usage?.totalTokens ?? obs.outcome.totalTokens;
           const terminalRun: AutomationRunRecordT = {
             ...current,
             status: finalStatus,
-            ...(obs.outcome.finalText
+            ...(quietInfo.quiet ? { quiet: true } : {}),
+            ...(quietInfo.quiet && (quietInfo.quietReason || obs.outcome.finalText)
+              ? {
+                  quietReason: truncate(
+                    quietInfo.quietReason ?? obs.outcome.finalText,
+                    MAX_QUIET_REASON_CHARS,
+                  ),
+                }
+              : {}),
+            ...(!quietInfo.quiet && obs.outcome.finalText
               ? { summary: truncate(obs.outcome.finalText, MAX_SUMMARY_CHARS) }
               : {}),
             ...(finalStatus === 'failed'
@@ -708,10 +887,19 @@ export class AutomationController {
                   errorMessage: truncate(obs.outcome.message ?? 'Run failed', MAX_ERROR_CHARS),
                 }
               : {}),
-            ...(obs.outcome.totalTokens !== undefined ? { totalTokens: obs.outcome.totalTokens } : {}),
+            ...(inputTokens !== undefined ? { inputTokens } : {}),
+            ...(outputTokens !== undefined ? { outputTokens } : {}),
+            ...(totalTokens !== undefined ? { totalTokens } : {}),
             endedAt,
           };
-          this.persistRunTransition(terminalRun, true);
+          const updatedDef = this.persistRunTransition(terminalRun, true, quietInfo.quiet);
+          if (quietInfo.quiet) {
+            if (updatedDef?.sessionMode === 'isolated' && terminalRun.sessionId) {
+              await this.safeArchiveSession(terminalRun.sessionId);
+            }
+          } else if (updatedDef && (finalStatus === 'completed' || finalStatus === 'failed')) {
+            await this.safeNotify({ kind: finalStatus, definition: updatedDef, run: terminalRun });
+          }
           return;
         }
 
@@ -720,7 +908,14 @@ export class AutomationController {
           : 'dispatched';
         if (nextStatus !== current.status) {
           current = { ...current, status: nextStatus };
-          this.persistRunTransition(current, false);
+          const updatedDef = this.persistRunTransition(current, false, false);
+          if (nextStatus === 'waiting_interaction' && updatedDef) {
+            await this.safeNotify({
+              kind: 'waiting_interaction',
+              definition: updatedDef,
+              run: current,
+            });
+          }
         }
       }
     } finally {
@@ -728,10 +923,39 @@ export class AutomationController {
     }
   }
 
-  private persistRunTransition(run: AutomationRunRecordT, terminal: boolean): void {
-    if (this.closed) return;
+  private async safeArchiveSession(sessionId: string): Promise<void> {
+    if (!this.archiveSession) return;
+    try {
+      await this.archiveSession(sessionId);
+    } catch (err) {
+      console.warn(
+        '[AutomationController] failed to auto-archive quiet session:',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  private async safeNotify(event: AutomationNotificationEvent): Promise<void> {
+    if (!this.notify) return;
+    try {
+      await this.notify(event);
+    } catch (err) {
+      console.warn(
+        '[AutomationController] failed to dispatch automation notification:',
+        err instanceof Error ? err.message : String(err),
+      );
+    }
+  }
+
+  private persistRunTransition(
+    run: AutomationRunRecordT,
+    terminal: boolean,
+    isQuiet: boolean,
+  ): AutomationDefinitionT | null {
+    if (this.closed) return null;
     this.store.updateRun(run);
     const def = this.store.getDefinition(run.definitionId);
+    let refreshed: AutomationDefinitionT | null = null;
     if (def) {
       const consumed = allTriggersConsumed(def.triggers);
       const nextState = terminal
@@ -748,10 +972,13 @@ export class AutomationController {
         nextFireAt: terminal && consumed ? undefined : def.nextFireAt,
         lastRunStatus: run.status,
         ...(run.sessionId ? { lastRunSessionId: run.sessionId } : {}),
+        quietHits: isQuiet ? def.quietHits + 1 : def.quietHits,
         updatedAt: this.nowIso(),
       });
+      refreshed = this.store.getDefinition(run.definitionId);
     }
     this.emit({ reason: 'run_updated', definitionId: run.definitionId, runId: run.id });
+    return refreshed;
   }
 
   async waitForIdle(): Promise<void> {

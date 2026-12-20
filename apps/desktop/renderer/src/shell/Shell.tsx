@@ -49,7 +49,10 @@ import { PopoutOverlay } from './popouts/PopoutOverlay.js';
 import { FilesPanel } from './popouts/FilesPanel.js';
 import { PermissionModal } from '../features/permission/PermissionModal.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
-import { OPEN_ARCHIVED_SETTINGS_EVENT } from '../lib/archivedNavigation.js';
+import {
+  CLOSE_WORKSPACE_OVERLAYS_EVENT,
+  OPEN_ARCHIVED_SETTINGS_EVENT,
+} from '../lib/archivedNavigation.js';
 import { SandboxSetupCard } from '../features/settings/SandboxSetupCard.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { VisualQualityToggle } from './VisualQualityToggle.js';
@@ -1024,15 +1027,17 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     const openArchived = (): void => openSettingsAt('archived');
     window.addEventListener('kodax-space.open-provider-settings', openProviders);
     window.addEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
+    window.addEventListener(CLOSE_WORKSPACE_OVERLAYS_EVENT, navigateWorkspace);
     window.addEventListener(NEW_CONVERSATION_EVENT, closeSettings);
     window.addEventListener(NEW_CONVERSATION_EVENT, closeAutomations);
     return () => {
       window.removeEventListener('kodax-space.open-provider-settings', openProviders);
       window.removeEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
+      window.removeEventListener(CLOSE_WORKSPACE_OVERLAYS_EVENT, navigateWorkspace);
       window.removeEventListener(NEW_CONVERSATION_EVENT, closeSettings);
       window.removeEventListener(NEW_CONVERSATION_EVENT, closeAutomations);
     };
-  }, [closeAutomations, closeSettings, openSettingsAt]);
+  }, [closeAutomations, closeSettings, navigateWorkspace, openSettingsAt]);
 
   const showLeftSidebar = useCallback((): void => {
     if (fullscreenRead) setFullscreenRead(false);

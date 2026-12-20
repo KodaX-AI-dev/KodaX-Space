@@ -12,6 +12,8 @@ import { LeftSidebar } from '../../shell/LeftSidebar.tsx';
 import { AutomationsWorkspace } from './AutomationsWorkspace.tsx';
 import { I18nProvider } from '../../i18n/I18nProvider.tsx';
 import { useAppStore } from '../../store/appStore.ts';
+import { subscribeSessionFlagChanges } from '../../store/sessionFlagSync.ts';
+import { subscribeAppBadgeCount } from '../notifications/useAppBadgeCount.ts';
 import { useSurfaceStore } from '../../store/surface.ts';
 
 const projects = [
@@ -37,6 +39,7 @@ let definitions = [
     enabled: true,
     state: 'ready',
     sessionMode: 'isolated',
+    continuityRuns: 3,
     toolProfile: 'report_writer',
     permissionMode: 'accept-edits',
     missedRun: 'skip',
@@ -44,15 +47,83 @@ let definitions = [
     triggers: [],
     quietHits: 0,
     firedHits: 0,
+    stats: { quietHits: 0, zeroTokenQuietHits: 0, firedHits: 0, totalTokens: 0 },
     createdAt: '2026-12-20T09:00:00.000Z',
     updatedAt: '2026-12-20T09:00:00.000Z',
   },
 ];
 const runsByDef = new Map();
 const openedSessions = [];
+const badgeCounts = [];
 
 window.__openedSessions = openedSessions;
+window.__badgeCounts = badgeCounts;
 window.__emitAutomationChanged = (payload) => emit('automation.changed', payload);
+window.__recordQuietRun = (defId, sessionId, tokens, quietReason) => {
+  seq += 1;
+  const run = {
+    id: 'run-quiet-' + seq,
+    definitionId: defId,
+    revisionId: 'rev-q',
+    triggerKind: 'schedule',
+    requestId: 'f097:' + defId + ':rev-q:q-' + seq,
+    status: 'completed',
+    sessionId,
+    runId: 'host-quiet-' + seq,
+    quiet: true,
+    quietReason,
+    inputTokens: Math.floor(tokens * 0.7),
+    outputTokens: tokens - Math.floor(tokens * 0.7),
+    totalTokens: tokens,
+    startedAt: '2026-12-20T10:15:00.000Z',
+    endedAt: '2026-12-20T10:15:05.000Z',
+  };
+  runsByDef.set(defId, [run, ...(runsByDef.get(defId) || [])]);
+  definitions = definitions.map((d) => {
+    if (d.id !== defId) return d;
+    const prevStats = d.stats || { quietHits: d.quietHits, zeroTokenQuietHits: 0, firedHits: d.firedHits, totalTokens: 0 };
+    return {
+      ...d,
+      state: 'ready',
+      lastRunAt: run.startedAt,
+      lastRunStatus: 'completed',
+      lastRunSessionId: sessionId,
+      quietHits: d.quietHits + 1,
+      firedHits: d.firedHits + 1,
+      stats: {
+        quietHits: prevStats.quietHits + 1,
+        zeroTokenQuietHits: prevStats.zeroTokenQuietHits,
+        firedHits: prevStats.firedHits + 1,
+        totalTokens: prevStats.totalTokens + tokens,
+      },
+    };
+  });
+  // Add the isolated session to store & simulate main-process auto-archive push
+  const curSessions = useAppStore.getState().sessions;
+  useAppStore.setState({
+    sessions: [
+      ...curSessions,
+      {
+        sessionId,
+        projectRoot: '/work/alpha',
+        provider: 'mock',
+        reasoningMode: 'auto',
+        permissionMode: 'plan',
+        agentMode: 'ama',
+        surface: 'code',
+        title: 'Quiet Check',
+        createdAt: 1700000000000,
+        lastActivityAt: 1700000000000,
+      },
+    ],
+  });
+  emit('session.flags.changed', {
+    flags: { [sessionId]: { archivedAt: 1700000005000 } },
+    clearUnreadSessionIds: [sessionId],
+  });
+  emit('automation.changed', { reason: 'run_updated', definitionId: defId, runId: run.id });
+  return run.id;
+};
 window.__setRunStatus = (defId, runId, status, summary) => {
   const list = runsByDef.get(defId) || [];
   const next = list.map((r) => (r.id === runId ? { ...r, status, summary } : r));
@@ -118,6 +189,7 @@ window.kodaxSpace = {
         enabled: input.enabled ?? true,
         state: (input.enabled ?? true) ? 'ready' : 'paused',
         sessionMode: input.sessionMode ?? 'isolated',
+        continuityRuns: input.continuityRuns ?? 3,
         toolProfile: input.toolProfile ?? 'monitor_readonly',
         permissionMode: input.permissionMode ?? 'accept-edits',
         missedRun: input.missedRun ?? 'skip',
@@ -126,6 +198,7 @@ window.kodaxSpace = {
         ...(triggers.length > 0 ? { nextFireAt: '2026-12-21T09:00:00.000Z' } : {}),
         quietHits: 0,
         firedHits: 0,
+        stats: { quietHits: 0, zeroTokenQuietHits: 0, firedHits: 0, totalTokens: 0 },
         createdAt: now,
         updatedAt: now,
       };
@@ -149,6 +222,8 @@ window.kodaxSpace = {
         prompt: input.prompt ?? cur.prompt,
         projectRoot: input.projectRoot ?? cur.projectRoot,
         surface: input.surface ?? cur.surface,
+        sessionMode: input.sessionMode ?? cur.sessionMode,
+        continuityRuns: input.continuityRuns ?? cur.continuityRuns,
         toolProfile: input.toolProfile ?? cur.toolProfile,
         permissionMode: input.permissionMode ?? cur.permissionMode,
         missedRun: input.missedRun ?? cur.missedRun,
@@ -222,6 +297,8 @@ useAppStore.setState({
   sessionFlags: {},
 });
 useSurfaceStore.setState({ currentSurface: 'code' });
+subscribeSessionFlagChanges(window.kodaxSpace);
+subscribeAppBadgeCount(useAppStore, (count) => badgeCounts.push(count));
 
 function HarnessApp() {
   const [open, setOpen] = useState(false);
@@ -510,6 +587,99 @@ test(
     assert.equal(await page.getByTestId('automation-trigger-row-1').count(), 1);
     assert.equal(await page.getByTestId('automation-input-missed-run').inputValue(), 'run-once');
     assert.equal(await page.getByTestId('automation-input-overlap').inputValue(), 'serialize');
+    assert.deepEqual(pageErrors, []);
+  },
+);
+
+test(
+  'Session mode & continuityRuns controls, quiet run stats/badge/deep-link, and zero sidebar/F145 badge noise for auto-archived quiet sessions',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const bundle = await bundleFixture();
+    const browser = await chromium.launch({ headless: true });
+    t.after(async () => {
+      await browser.close();
+    });
+
+    const page = await browser.newPage({ viewport: { width: 1200, height: 820 } });
+    page.setDefaultTimeout(5000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await page.route('https://automations.test/', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+    );
+    await page.goto('https://automations.test/');
+    await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+
+    await page.getByTestId('sidebar-automations-nav').click();
+    await page.getByTestId('automations-workspace').waitFor({ state: 'visible' });
+    await page.getByTestId('automation-new-btn').click();
+
+    await page.getByTestId('automation-input-name').fill('Quiet Continuity Monitor');
+    await page.getByTestId('automation-input-prompt').fill('Check errors; mark quiet if clean.');
+
+    // Session mode defaults to isolated with continuityRuns visible (default 3)
+    const sessionModeSelect = page.getByTestId('automation-input-session-mode');
+    const continuitySelect = page.getByTestId('automation-input-continuity-runs');
+    assert.equal(await sessionModeSelect.inputValue(), 'isolated');
+    await continuitySelect.waitFor({ state: 'visible' });
+    assert.equal(await continuitySelect.inputValue(), '3');
+
+    // Switching to reuse_dedicated hides continuityRuns; switching back restores it
+    await sessionModeSelect.selectOption('reuse_dedicated');
+    assert.equal(await continuitySelect.count(), 0);
+    await sessionModeSelect.selectOption('isolated');
+    await continuitySelect.selectOption('2');
+
+    await page.getByTestId('automation-form-submit').click();
+    await page.getByTestId('automation-card-auto-1').waitFor({ state: 'visible' });
+
+    // Reopen edit and verify sessionMode + continuityRuns persisted
+    await page.getByTestId('automation-edit-auto-1').click();
+    assert.equal(await page.getByTestId('automation-input-session-mode').inputValue(), 'isolated');
+    assert.equal(await page.getByTestId('automation-input-continuity-runs').inputValue(), '2');
+    await page.getByTestId('automation-form-cancel').click();
+
+    // Record an LLM quiet auto-archived run and verify stats + quiet badge + zero badge noise
+    const quietRunId = await page.evaluate(() =>
+      (
+        window as unknown as {
+          __recordQuietRun: (defId: string, sid: string, tokens: number, reason: string) => string;
+        }
+      ).__recordQuietRun('auto-1', 'sess-quiet-archived', 240, 'All metrics within baseline'),
+    );
+
+    const statsBar = page.getByTestId('automation-detail-stats');
+    await statsBar.waitFor({ state: 'visible' });
+    await page.waitForFunction(() =>
+      document.querySelector('[data-testid="automation-detail-stats"]')?.textContent?.includes('240'),
+    );
+    const statsText = (await statsBar.textContent()) ?? '';
+    assert.match(statsText, /Fired:\s*1/);
+    assert.match(statsText, /Quiet:\s*1/);
+    assert.match(statsText, /Tokens:\s*240/);
+
+    const quietBadge = page.getByTestId(`automation-run-quiet-${quietRunId}`);
+    await quietBadge.waitFor({ state: 'visible' });
+    assert.match((await page.getByTestId(`automation-run-row-${quietRunId}`).textContent()) ?? '', /All metrics within baseline/);
+
+    // Verify F145 badge count stayed strictly 0 and archived quiet session is NOT in sidebar unread dots
+    const badgeCounts = await page.evaluate(
+      () => (window as unknown as { __badgeCounts: number[] }).__badgeCounts,
+    );
+    assert.deepEqual(badgeCounts, [0]);
+    assert.equal(await page.locator('[data-testid="sidebar-attention-bar"]').count(), 0);
+
+    // Quiet auto-archived run row is still clickable via Open Session deep-link
+    await page.getByTestId('automation-open-session-sess-quiet-archived').click();
+    await page.getByTestId('main-conversation-pane').waitFor({ state: 'visible' });
+    const opened = await page.evaluate(
+      () =>
+        (window as unknown as { __openedSessions: Array<{ sessionId: string; surface: string }> })
+          .__openedSessions,
+    );
+    assert.equal(opened.at(-1)?.sessionId, 'sess-quiet-archived');
     assert.deepEqual(pageErrors, []);
   },
 );

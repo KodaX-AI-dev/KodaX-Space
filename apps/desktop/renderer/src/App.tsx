@@ -17,7 +17,10 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from './store/appStore.js';
 import { migrateLegacyProjectOrder } from './store/projectOrderSync.js';
-import { loadSessionFlags } from './store/sessionFlagSync.js';
+import { loadSessionFlags, subscribeSessionFlagChanges } from './store/sessionFlagSync.js';
+import { useSurfaceStore } from './store/surface.js';
+import { setSpaceSurface } from './space-control/semanticActions.js';
+import { closeWorkspaceOverlays } from './lib/archivedNavigation.js';
 import { replaceChildAgentLive } from './store/childAgentLive.js';
 import { pushToast } from './store/toastStore.js';
 import { useI18n } from './i18n/I18nProvider.js';
@@ -1030,20 +1033,35 @@ export default function App(): JSX.Element {
     };
   }, [currentSessionId, acknowledgeSessionAttention]);
 
-  // F020 notification click → main 推 'notification.clicked' 带 sessionId；
-  // 这里订阅 push 通道，切到对应 session 让用户回到正在跑的对话。
+  // F097: subscribe to main-process session flag pushes (e.g. quiet auto-archive)
+  useEffect(() => {
+    if (!window.kodaxSpace) return;
+    return subscribeSessionFlagChanges(window.kodaxSpace);
+  }, []);
+
+  // F020 / F097 notification click → main 推 'notification.clicked' 带 sessionId（及可选 surface/projectRoot）；
+  // 关掉全覆盖 Automations / Settings 面板，必要时切换工作面与项目，再切到对应 session。
   //
   // v0.1.3.1 修复（F020-H2）：notification 在 OS 通知中心可能存留几分钟到数小时，
-  // 期间用户可能删了对应 session。点已删 session 会把 currentSessionId 写成一个不存在
-  // 的 id，后续 Shell / ConversationStreamV2 读取时会 null-deref。检查 sessionId 仍存在
-  // 才 setCurrentSession；否则静默丢弃（用户感知就是"点了通知没反应"，比白屏 crash 好）。
+  // 期间用户可能删了对应 session。仅当 session 仍存在（或带明确自动化目标）才切换。
   const setCurrentSessionForNotif = useAppStore((s) => s.setCurrentSession);
   useEffect(() => {
     if (!window.kodaxSpace) return;
     const unsub = window.kodaxSpace.on('notification.clicked', (payload) => {
       if (!payload.sessionId) return;
-      const exists = useAppStore.getState().sessions.some((s) => s.sessionId === payload.sessionId);
-      if (exists) setCurrentSessionForNotif(payload.sessionId);
+      const app = useAppStore.getState();
+      const matched = app.sessions.find((s) => s.sessionId === payload.sessionId);
+      if (!matched && !payload.surface) return;
+      const targetSurface = payload.surface ?? matched?.surface;
+      const targetProjectRoot = payload.projectRoot ?? matched?.projectRoot;
+      closeWorkspaceOverlays();
+      if (targetSurface && targetSurface !== useSurfaceStore.getState().currentSurface) {
+        setSpaceSurface(targetSurface);
+      }
+      if (targetProjectRoot && targetProjectRoot !== app.currentProjectPath) {
+        app.setCurrentProject(targetProjectRoot);
+      }
+      setCurrentSessionForNotif(payload.sessionId);
     });
     return () => unsub();
   }, [setCurrentSessionForNotif]);

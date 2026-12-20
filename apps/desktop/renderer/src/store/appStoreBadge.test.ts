@@ -186,3 +186,30 @@ test('acknowledgeSessionAttention clears unread flags and unseen errors for targ
   assert.equal(state.sessionFlags.failed?.unread, undefined);
   assert.ok(state.errorSeenRunIdsBySession.failed?.includes(failedRunId));
 });
+
+test('archived sessions (e.g. auto-archived quiet automation runs) are never marked unread when a Run ends', () => {
+  useAppStore.setState({
+    sessionFlags: {
+      completed: { archivedAt: 1700000000000 },
+    },
+  });
+  hydrateProfile();
+  endRuns({ completed: { phase: 'completed' } });
+
+  const flags = useAppStore.getState().sessionFlags;
+  assert.equal(flags.completed?.archivedAt, 1700000000000);
+  assert.equal(flags.completed?.unread, undefined);
+});
+
+test('replacePersistedSessionFlags clears transient unread when clearUnreadSessionIds is supplied', () => {
+  hydrateProfile();
+  endRuns({ completed: { phase: 'completed' } });
+  assert.equal(useAppStore.getState().sessionFlags.completed?.unread, true);
+
+  useAppStore
+    .getState()
+    .replacePersistedSessionFlags({ completed: { archivedAt: 1700000001000 } }, ['completed']);
+  const flags = useAppStore.getState().sessionFlags;
+  assert.equal(flags.completed?.archivedAt, 1700000001000);
+  assert.equal(flags.completed?.unread, undefined);
+});

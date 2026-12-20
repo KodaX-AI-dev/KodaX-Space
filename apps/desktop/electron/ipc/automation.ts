@@ -1,7 +1,12 @@
 // IPC handlers for F097 Local Automations.
 
 import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
-import { AutomationController } from '../automation/controller.js';
+import {
+  AutomationController,
+  type AutomationNotificationEvent,
+} from '../automation/controller.js';
+import { sessionFlagStore } from '../projects/session-flag-store.js';
+import { showNativeNotification } from './notification.js';
 import { pushToRenderer } from './push.js';
 import { registerChannel } from './register.js';
 
@@ -61,6 +66,21 @@ export function createAutomationHandlers(controller: AutomationController): Auto
   };
 }
 
+function truncateNotificationText(text: string, maxLen: number): string {
+  const trimmed = text.trim();
+  return trimmed.length <= maxLen ? trimmed : `${trimmed.slice(0, maxLen - 1)}…`;
+}
+
+function formatAutomationNotificationBody(event: AutomationNotificationEvent): string {
+  if (event.kind === 'waiting_interaction') {
+    return 'Action required: approval or input needed.';
+  }
+  if (event.kind === 'failed') {
+    return truncateNotificationText(event.run.errorMessage ?? 'Automation run failed.', 280);
+  }
+  return truncateNotificationText(event.run.summary ?? 'Automation run completed.', 280);
+}
+
 let sharedController: AutomationController | null = null;
 
 function getSharedAutomationController(): AutomationController {
@@ -68,6 +88,25 @@ function getSharedAutomationController(): AutomationController {
     sharedController = new AutomationController({
       onChanged: (payload) => {
         pushToRenderer('automation.changed', payload);
+      },
+      archiveSession: async (sessionId) => {
+        const flags = await sessionFlagStore.set(sessionId, { archived: true });
+        pushToRenderer('session.flags.changed', {
+          flags,
+          clearUnreadSessionIds: [sessionId],
+        });
+      },
+      notify: (event) => {
+        void showNativeNotification({
+          title: truncateNotificationText(event.definition.name, 80),
+          body: formatAutomationNotificationBody(event),
+          ...(event.run.sessionId ? { sessionId: event.run.sessionId } : {}),
+          surface: event.definition.surface,
+          projectRoot: event.definition.projectRoot,
+          silent: false,
+        }).catch(() => {
+          // Best-effort OS notification; automation lifecycle must continue regardless.
+        });
       },
     });
   }

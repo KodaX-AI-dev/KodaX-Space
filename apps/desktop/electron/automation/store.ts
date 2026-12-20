@@ -29,6 +29,7 @@ CREATE TABLE IF NOT EXISTS automation_definitions (
   state TEXT NOT NULL,
   session_mode TEXT NOT NULL,
   dedicated_session_id TEXT,
+  continuity_runs INTEGER NOT NULL DEFAULT 3,
   tool_profile TEXT NOT NULL,
   permission_mode TEXT NOT NULL,
   provider TEXT,
@@ -59,8 +60,12 @@ CREATE TABLE IF NOT EXISTS automation_runs (
   session_id TEXT,
   run_id TEXT,
   summary TEXT,
+  quiet INTEGER NOT NULL DEFAULT 0,
+  quiet_reason TEXT,
   error_class TEXT,
   error_message TEXT,
+  input_tokens INTEGER,
+  output_tokens INTEGER,
   total_tokens INTEGER,
   started_at TEXT NOT NULL,
   ended_at TEXT
@@ -102,6 +107,7 @@ interface DefinitionRow {
   readonly state: string;
   readonly session_mode: string;
   readonly dedicated_session_id: string | null;
+  readonly continuity_runs: number | null;
   readonly tool_profile: string;
   readonly permission_mode: string;
   readonly provider: string | null;
@@ -132,8 +138,12 @@ interface RunRow {
   readonly session_id: string | null;
   readonly run_id: string | null;
   readonly summary: string | null;
+  readonly quiet: number | null;
+  readonly quiet_reason: string | null;
   readonly error_class: string | null;
   readonly error_message: string | null;
+  readonly input_tokens: number | null;
+  readonly output_tokens: number | null;
   readonly total_tokens: number | null;
   readonly started_at: string;
   readonly ended_at: string | null;
@@ -171,11 +181,56 @@ export interface AutomationListFilter {
 
 const triggersArraySchema = z.array(automationTriggerSchema).max(10);
 
-function rowToDefinition(row: DefinitionRow): AutomationDefinitionT {
+interface RunAggregate {
+  readonly zeroTokenQuietHits: number;
+  readonly totalTokens: number;
+}
+
+interface RunAggregateRow {
+  readonly definition_id: string;
+  readonly zero_token_quiet_hits: number | null;
+  readonly total_tokens: number | null;
+}
+
+interface TableColumnRow {
+  readonly name: string;
+}
+
+function ensureColumn(
+  db: BetterSqlite3.Database,
+  table: string,
+  existingColumns: ReadonlySet<string>,
+  column: string,
+  definitionSql: string,
+): void {
+  if (existingColumns.has(column)) return;
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definitionSql}`);
+}
+
+function runIdempotentMigrations(db: BetterSqlite3.Database): void {
+  const defCols = new Set(
+    (db.prepare('PRAGMA table_info(automation_definitions)').all() as TableColumnRow[]).map(
+      (c) => c.name,
+    ),
+  );
+  ensureColumn(db, 'automation_definitions', defCols, 'continuity_runs', 'INTEGER NOT NULL DEFAULT 3');
+
+  const runCols = new Set(
+    (db.prepare('PRAGMA table_info(automation_runs)').all() as TableColumnRow[]).map((c) => c.name),
+  );
+  ensureColumn(db, 'automation_runs', runCols, 'quiet', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'automation_runs', runCols, 'quiet_reason', 'TEXT');
+  ensureColumn(db, 'automation_runs', runCols, 'input_tokens', 'INTEGER');
+  ensureColumn(db, 'automation_runs', runCols, 'output_tokens', 'INTEGER');
+}
+
+function rowToDefinition(row: DefinitionRow, aggregate?: RunAggregate): AutomationDefinitionT {
   const triggers = triggersArraySchema.parse(JSON.parse(row.triggers_json));
   const budget = row.budget_json
     ? automationBudgetSchema.parse(JSON.parse(row.budget_json))
     : undefined;
+  const zeroTokenQuietHits = aggregate?.zeroTokenQuietHits ?? 0;
+  const totalTokens = aggregate?.totalTokens ?? 0;
   return automationDefinitionSchema.parse({
     id: row.id,
     revisionId: row.revision_id,
@@ -187,6 +242,7 @@ function rowToDefinition(row: DefinitionRow): AutomationDefinitionT {
     state: row.state,
     sessionMode: row.session_mode,
     ...(row.dedicated_session_id ? { dedicatedSessionId: row.dedicated_session_id } : {}),
+    continuityRuns: row.continuity_runs ?? 3,
     toolProfile: row.tool_profile,
     permissionMode: row.permission_mode,
     ...(row.provider ? { provider: row.provider } : {}),
@@ -201,6 +257,12 @@ function rowToDefinition(row: DefinitionRow): AutomationDefinitionT {
     ...(row.last_run_session_id ? { lastRunSessionId: row.last_run_session_id } : {}),
     quietHits: row.quiet_hits,
     firedHits: row.fired_hits,
+    stats: {
+      quietHits: row.quiet_hits,
+      zeroTokenQuietHits,
+      firedHits: row.fired_hits,
+      totalTokens,
+    },
     ...(row.blocked_reason ? { blockedReason: row.blocked_reason } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -219,8 +281,12 @@ function rowToRunRecord(row: RunRow): AutomationRunRecordT {
     ...(row.session_id ? { sessionId: row.session_id } : {}),
     ...(row.run_id ? { runId: row.run_id } : {}),
     ...(row.summary ? { summary: row.summary } : {}),
+    ...(row.quiet === 1 ? { quiet: true } : {}),
+    ...(row.quiet_reason ? { quietReason: row.quiet_reason } : {}),
     ...(row.error_class ? { errorClass: row.error_class } : {}),
     ...(row.error_message ? { errorMessage: row.error_message } : {}),
+    ...(row.input_tokens !== null ? { inputTokens: row.input_tokens } : {}),
+    ...(row.output_tokens !== null ? { outputTokens: row.output_tokens } : {}),
     ...(row.total_tokens !== null ? { totalTokens: row.total_tokens } : {}),
     startedAt: row.started_at,
     ...(row.ended_at ? { endedAt: row.ended_at } : {}),
@@ -239,6 +305,7 @@ function definitionToParams(def: AutomationDefinitionT): Record<string, unknown>
     state: def.state,
     session_mode: def.sessionMode,
     dedicated_session_id: def.dedicatedSessionId ?? null,
+    continuity_runs: def.continuityRuns,
     tool_profile: def.toolProfile,
     permission_mode: def.permissionMode,
     provider: def.provider ?? null,
@@ -280,8 +347,47 @@ export class AutomationStore {
     db.pragma('busy_timeout = 5000');
     db.pragma('foreign_keys = ON');
     db.exec(DDL);
+    runIdempotentMigrations(db);
     this.db = db;
     return db;
+  }
+
+  private loadRunAggregates(db: BetterSqlite3.Database): Map<string, RunAggregate> {
+    const rows = db
+      .prepare(
+        `SELECT
+          definition_id,
+          SUM(CASE WHEN status = 'quiet_zero_token' THEN 1 ELSE 0 END) AS zero_token_quiet_hits,
+          COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS total_tokens
+        FROM automation_runs
+        GROUP BY definition_id`,
+      )
+      .all() as RunAggregateRow[];
+    const map = new Map<string, RunAggregate>();
+    for (const row of rows) {
+      map.set(row.definition_id, {
+        zeroTokenQuietHits: row.zero_token_quiet_hits ?? 0,
+        totalTokens: row.total_tokens ?? 0,
+      });
+    }
+    return map;
+  }
+
+  private loadRunAggregateFor(db: BetterSqlite3.Database, definitionId: string): RunAggregate {
+    const row = db
+      .prepare(
+        `SELECT
+          definition_id,
+          SUM(CASE WHEN status = 'quiet_zero_token' THEN 1 ELSE 0 END) AS zero_token_quiet_hits,
+          COALESCE(SUM(COALESCE(total_tokens, 0)), 0) AS total_tokens
+        FROM automation_runs
+        WHERE definition_id = ?`,
+      )
+      .get(definitionId) as RunAggregateRow | undefined;
+    return {
+      zeroTokenQuietHits: row?.zero_token_quiet_hits ?? 0,
+      totalTokens: row?.total_tokens ?? 0,
+    };
   }
 
   listDefinitions(filter?: AutomationListFilter): AutomationDefinitionT[] {
@@ -304,7 +410,8 @@ export class AutomationStore {
     const rows = db
       .prepare(`SELECT * FROM automation_definitions ${where} ORDER BY updated_at DESC, id ASC`)
       .all(params) as DefinitionRow[];
-    return rows.map(rowToDefinition);
+    const aggregates = this.loadRunAggregates(db);
+    return rows.map((row) => rowToDefinition(row, aggregates.get(row.id)));
   }
 
   getDefinition(id: string): AutomationDefinitionT | null {
@@ -312,7 +419,8 @@ export class AutomationStore {
     const row = db
       .prepare('SELECT * FROM automation_definitions WHERE id = ?')
       .get(id) as DefinitionRow | undefined;
-    return row ? rowToDefinition(row) : null;
+    if (!row) return null;
+    return rowToDefinition(row, this.loadRunAggregateFor(db, id));
   }
 
   insertDefinition(def: AutomationDefinitionT): void {
@@ -320,13 +428,13 @@ export class AutomationStore {
     db.prepare(
       `INSERT INTO automation_definitions (
         id, revision_id, name, prompt, project_root, surface, enabled, state,
-        session_mode, dedicated_session_id, tool_profile, permission_mode,
+        session_mode, dedicated_session_id, continuity_runs, tool_profile, permission_mode,
         provider, model, missed_run, overlap, budget_json, triggers_json,
         next_fire_at, last_run_at, last_run_status, last_run_session_id,
         quiet_hits, fired_hits, blocked_reason, created_at, updated_at
       ) VALUES (
         @id, @revision_id, @name, @prompt, @project_root, @surface, @enabled, @state,
-        @session_mode, @dedicated_session_id, @tool_profile, @permission_mode,
+        @session_mode, @dedicated_session_id, @continuity_runs, @tool_profile, @permission_mode,
         @provider, @model, @missed_run, @overlap, @budget_json, @triggers_json,
         @next_fire_at, @last_run_at, @last_run_status, @last_run_session_id,
         @quiet_hits, @fired_hits, @blocked_reason, @created_at, @updated_at
@@ -356,6 +464,7 @@ export class AutomationStore {
           state = @state,
           session_mode = @session_mode,
           dedicated_session_id = @dedicated_session_id,
+          continuity_runs = @continuity_runs,
           tool_profile = @tool_profile,
           permission_mode = @permission_mode,
           provider = @provider,
@@ -389,12 +498,14 @@ export class AutomationStore {
     db.prepare(
       `INSERT INTO automation_runs (
         id, definition_id, revision_id, trigger_id, trigger_kind, request_id,
-        status, session_id, run_id, summary, error_class, error_message,
-        total_tokens, started_at, ended_at
+        status, session_id, run_id, summary, quiet, quiet_reason,
+        error_class, error_message, input_tokens, output_tokens, total_tokens,
+        started_at, ended_at
       ) VALUES (
         @id, @definition_id, @revision_id, @trigger_id, @trigger_kind, @request_id,
-        @status, @session_id, @run_id, @summary, @error_class, @error_message,
-        @total_tokens, @started_at, @ended_at
+        @status, @session_id, @run_id, @summary, @quiet, @quiet_reason,
+        @error_class, @error_message, @input_tokens, @output_tokens, @total_tokens,
+        @started_at, @ended_at
       )`,
     ).run({
       id: run.id,
@@ -407,8 +518,12 @@ export class AutomationStore {
       session_id: run.sessionId ?? null,
       run_id: run.runId ?? null,
       summary: run.summary ?? null,
+      quiet: run.quiet ? 1 : 0,
+      quiet_reason: run.quietReason ?? null,
       error_class: run.errorClass ?? null,
       error_message: run.errorMessage ?? null,
+      input_tokens: run.inputTokens ?? null,
+      output_tokens: run.outputTokens ?? null,
       total_tokens: run.totalTokens ?? null,
       started_at: run.startedAt,
       ended_at: run.endedAt ?? null,
@@ -423,8 +538,12 @@ export class AutomationStore {
         session_id = @session_id,
         run_id = @run_id,
         summary = @summary,
+        quiet = @quiet,
+        quiet_reason = @quiet_reason,
         error_class = @error_class,
         error_message = @error_message,
+        input_tokens = @input_tokens,
+        output_tokens = @output_tokens,
         total_tokens = @total_tokens,
         ended_at = @ended_at
       WHERE id = @id`,
@@ -434,11 +553,33 @@ export class AutomationStore {
       session_id: run.sessionId ?? null,
       run_id: run.runId ?? null,
       summary: run.summary ?? null,
+      quiet: run.quiet ? 1 : 0,
+      quiet_reason: run.quietReason ?? null,
       error_class: run.errorClass ?? null,
       error_message: run.errorMessage ?? null,
+      input_tokens: run.inputTokens ?? null,
+      output_tokens: run.outputTokens ?? null,
       total_tokens: run.totalTokens ?? null,
       ended_at: run.endedAt ?? null,
     });
+  }
+
+  listRecentContinuityRuns(definitionId: string, limit: number): AutomationRunRecordT[] {
+    if (limit <= 0) return [];
+    const db = this.ensureReady();
+    const rows = db
+      .prepare(
+        `SELECT * FROM automation_runs
+         WHERE definition_id = ?
+           AND status = 'completed'
+           AND quiet = 0
+           AND summary IS NOT NULL
+           AND TRIM(summary) != ''
+         ORDER BY COALESCE(ended_at, started_at) DESC, rowid DESC
+         LIMIT ?`,
+      )
+      .all(definitionId, Math.max(1, Math.min(3, limit))) as RunRow[];
+    return rows.map(rowToRunRecord);
   }
 
   getRunByRequestId(requestId: string): AutomationRunRecordT | null {

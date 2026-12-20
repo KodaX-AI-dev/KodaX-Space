@@ -18,6 +18,16 @@ import { registerChannel } from './register.js';
 import { pushToRenderer } from './push.js';
 
 let getMainWindow: (() => BrowserWindow | null) | null = null;
+let defaultOnShown: () => void = () => {};
+
+export interface NativeNotificationRequest {
+  readonly title: string;
+  readonly body: string;
+  readonly sessionId?: string;
+  readonly surface?: 'code' | 'partner';
+  readonly projectRoot?: string;
+  readonly silent?: boolean;
+}
 
 /**
  * main.ts 在 createMainWindow 后调一次注入 window getter，
@@ -27,39 +37,47 @@ export function setNotificationWindowGetter(getter: () => BrowserWindow | null):
   getMainWindow = getter;
 }
 
-export function registerNotificationChannels(onShown: () => void = () => {}): void {
-  registerChannel('notification.show', async (input) => {
-    if (!Notification.isSupported()) {
-      // Linux 没装 libnotify / headless / etc. — UI 退化到 in-app NotificationsSurface
-      return { shown: false, reason: 'unsupported' as const };
-    }
-    let notif: Notification;
-    try {
-      notif = new Notification({
-        title: input.title,
-        body: input.body,
-        silent: input.silent ?? false,
-      });
-    } catch {
-      return { shown: false, reason: 'failed' as const };
-    }
-    notif.on('click', () => {
-      // 拉窗口前台 + 推 click event 让 renderer 切到对应 session
-      const win = getMainWindow?.();
-      if (win && !win.isDestroyed()) {
-        if (win.isMinimized()) win.restore();
-        win.show();
-        win.focus();
-      }
-      pushToRenderer('notification.clicked', {
-        ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
-      });
+export function showNativeNotification(
+  input: NativeNotificationRequest,
+  onShown: () => void = defaultOnShown,
+): Promise<ChannelOutput<'notification.show'>> {
+  if (!Notification.isSupported()) {
+    // Linux 没装 libnotify / headless / etc. — UI 退化到 in-app NotificationsSurface
+    return Promise.resolve({ shown: false, reason: 'unsupported' as const });
+  }
+  let notif: Notification;
+  try {
+    notif = new Notification({
+      title: input.title,
+      body: input.body,
+      silent: input.silent ?? false,
     });
-    return showNativeNotification(notif, onShown);
+  } catch {
+    return Promise.resolve({ shown: false, reason: 'failed' as const });
+  }
+  notif.on('click', () => {
+    // 拉窗口前台 + 推 click event 让 renderer 切到对应 session
+    const win = getMainWindow?.();
+    if (win && !win.isDestroyed()) {
+      if (win.isMinimized()) win.restore();
+      win.show();
+      win.focus();
+    }
+    pushToRenderer('notification.clicked', {
+      ...(input.sessionId !== undefined ? { sessionId: input.sessionId } : {}),
+      ...(input.surface !== undefined ? { surface: input.surface } : {}),
+      ...(input.projectRoot !== undefined ? { projectRoot: input.projectRoot } : {}),
+    });
   });
+  return deliverNativeNotification(notif, onShown);
 }
 
-function showNativeNotification(
+export function registerNotificationChannels(onShown: () => void = () => {}): void {
+  defaultOnShown = onShown;
+  registerChannel('notification.show', (input) => showNativeNotification(input, onShown));
+}
+
+function deliverNativeNotification(
   notification: Notification,
   onShown: () => void,
 ): Promise<ChannelOutput<'notification.show'>> {

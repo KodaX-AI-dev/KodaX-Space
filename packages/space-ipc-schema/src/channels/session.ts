@@ -805,6 +805,15 @@ export const sessionFlagsSetChannel = {
   output: z.object({ flags: sessionFlagMapSchema }),
 } as const;
 
+export const sessionFlagsChangedChannel = {
+  name: 'session.flags.changed',
+  direction: 'push',
+  payload: z.object({
+    flags: sessionFlagMapSchema,
+    clearUnreadSessionIds: z.array(z.string().min(1).max(128)).max(100).optional(),
+  }),
+} as const;
+
 // ---- F151: files a Session's Runs created or changed (Results view) ----
 export const sessionOutputFileSchema = z.object({
   /** Absolute path. */

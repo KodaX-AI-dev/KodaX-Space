@@ -206,6 +206,7 @@ export {
   sessionDeleteChannel,
   sessionFlagsListChannel,
   sessionFlagsSetChannel,
+  sessionFlagsChangedChannel,
   sessionOutputFilesListChannel,
   sessionOutputFilesChangedChannel,
   type SessionOutputFileT,

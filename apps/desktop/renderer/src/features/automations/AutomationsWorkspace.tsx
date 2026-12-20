@@ -26,6 +26,7 @@ import {
   OVERLAP_LABEL_KEY,
   PERMISSION_MODE_LABEL_KEY,
   RUN_STATUS_LABEL_KEY,
+  SESSION_MODE_LABEL_KEY,
   STATE_LABEL_KEY,
   SURFACE_LABEL_KEY,
   TOOL_PROFILE_LABEL_KEY,
@@ -154,7 +155,8 @@ export function AutomationsWorkspace({
           toolProfile: values.toolProfile,
           permissionMode: values.permissionMode,
           enabled: true,
-          sessionMode: 'isolated',
+          sessionMode: values.sessionMode,
+          continuityRuns: values.continuityRuns,
           missedRun: values.missedRun,
           overlap: values.overlap,
           triggers: [...values.triggers],
@@ -176,6 +178,8 @@ export function AutomationsWorkspace({
           prompt: values.prompt,
           projectRoot: values.projectRoot,
           surface: values.surface,
+          sessionMode: values.sessionMode,
+          continuityRuns: values.continuityRuns,
           toolProfile: values.toolProfile,
           permissionMode: values.permissionMode,
           missedRun: values.missedRun,
@@ -479,7 +483,8 @@ export function AutomationsWorkspace({
                     <p className="mt-1 text-xs text-fg-muted">
                       {t(SURFACE_LABEL_KEY[selected.surface])} · {selected.projectRoot} ·{' '}
                       {t(TOOL_PROFILE_LABEL_KEY[selected.toolProfile])} ·{' '}
-                      {t(PERMISSION_MODE_LABEL_KEY[selected.permissionMode])}
+                      {t(PERMISSION_MODE_LABEL_KEY[selected.permissionMode])} ·{' '}
+                      {t(SESSION_MODE_LABEL_KEY[selected.sessionMode])}
                     </p>
                   </div>
 
@@ -571,6 +576,39 @@ export function AutomationsWorkspace({
                   <span className="ml-auto text-[11px] text-fg-muted">
                     {t(MISSED_RUN_LABEL_KEY[selected.missedRun])} ·{' '}
                     {t(OVERLAP_LABEL_KEY[selected.overlap])}
+                  </span>
+                </div>
+
+                <div
+                  data-testid="automation-detail-stats"
+                  className="flex flex-wrap items-center gap-3 rounded-lg border border-border-default bg-surface px-3 py-2 text-[11px] text-fg-muted"
+                >
+                  <span>
+                    {t('automations.detail.statsFired', {
+                      count: selected.stats?.firedHits ?? selected.firedHits,
+                    })}
+                  </span>
+                  <span>·</span>
+                  <span>
+                    {t('automations.detail.statsQuiet', {
+                      count: selected.stats?.quietHits ?? selected.quietHits,
+                    })}
+                  </span>
+                  {(selected.stats?.zeroTokenQuietHits ?? 0) > 0 && (
+                    <>
+                      <span>·</span>
+                      <span>
+                        {t('automations.detail.statsZeroToken', {
+                          count: selected.stats?.zeroTokenQuietHits ?? 0,
+                        })}
+                      </span>
+                    </>
+                  )}
+                  <span>·</span>
+                  <span>
+                    {t('automations.detail.statsTokens', {
+                      count: selected.stats?.totalTokens ?? 0,
+                    })}
                   </span>
                 </div>
 

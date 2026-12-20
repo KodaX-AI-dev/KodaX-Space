@@ -3,6 +3,7 @@ import type {
   AutomationDefinitionT,
   AutomationMissedPolicyT,
   AutomationOverlapPolicyT,
+  AutomationSessionModeT,
   AutomationSurfaceT,
   AutomationToolProfileT,
   AutomationTriggerT,
@@ -12,9 +13,11 @@ import type {
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { AutomationTriggersEditor } from './AutomationTriggersEditor.js';
 import {
+  CONTINUITY_OPTION_LABEL_KEYS,
   MISSED_RUN_LABEL_KEY,
   OVERLAP_LABEL_KEY,
   PERMISSION_MODE_LABEL_KEY,
+  SESSION_MODE_LABEL_KEY,
   SURFACE_LABEL_KEY,
   TOOL_PROFILE_LABEL_KEY,
 } from './automationLabels.js';
@@ -24,6 +27,8 @@ export interface AutomationFormValues {
   readonly prompt: string;
   readonly projectRoot: string;
   readonly surface: AutomationSurfaceT;
+  readonly sessionMode: AutomationSessionModeT;
+  readonly continuityRuns: number;
   readonly toolProfile: AutomationToolProfileT;
   readonly permissionMode: PermissionMode;
   readonly missedRun: AutomationMissedPolicyT;
@@ -57,6 +62,8 @@ const PERMISSION_MODES: readonly PermissionMode[] = [
 ];
 
 const SURFACES: readonly AutomationSurfaceT[] = ['code', 'partner'];
+const SESSION_MODES: readonly AutomationSessionModeT[] = ['isolated', 'reuse_dedicated'];
+const CONTINUITY_COUNTS: readonly number[] = [0, 1, 2, 3];
 const MISSED_POLICIES: readonly AutomationMissedPolicyT[] = ['skip', 'run-once'];
 const OVERLAP_POLICIES: readonly AutomationOverlapPolicyT[] = ['skip', 'serialize'];
 
@@ -78,6 +85,10 @@ export function AutomationForm({
     initial?.projectRoot ?? defaultProjectRoot ?? projects[0]?.path ?? '',
   );
   const [surface, setSurface] = useState<AutomationSurfaceT>(initial?.surface ?? defaultSurface);
+  const [sessionMode, setSessionMode] = useState<AutomationSessionModeT>(
+    initial?.sessionMode ?? 'isolated',
+  );
+  const [continuityRuns, setContinuityRuns] = useState<number>(initial?.continuityRuns ?? 3);
   const [toolProfile, setToolProfile] = useState<AutomationToolProfileT>(
     initial?.toolProfile ?? 'monitor_readonly',
   );
@@ -117,6 +128,8 @@ export function AutomationForm({
       prompt: prompt.trim(),
       projectRoot: projectRoot.trim(),
       surface,
+      sessionMode,
+      continuityRuns,
       toolProfile,
       permissionMode,
       missedRun,
@@ -247,6 +260,40 @@ export function AutomationForm({
             ))}
           </select>
         </label>
+
+        <label className="flex flex-col gap-1.5 text-xs text-fg-secondary">
+          <span>{t('automations.form.sessionModeLabel')}</span>
+          <select
+            data-testid="automation-input-session-mode"
+            value={sessionMode}
+            onChange={(e) => setSessionMode(e.target.value as AutomationSessionModeT)}
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+          >
+            {SESSION_MODES.map((item) => (
+              <option key={item} value={item}>
+                {t(SESSION_MODE_LABEL_KEY[item])}
+              </option>
+            ))}
+          </select>
+        </label>
+
+        {sessionMode === 'isolated' && (
+          <label className="flex flex-col gap-1.5 text-xs text-fg-secondary">
+            <span>{t('automations.form.continuityRunsLabel')}</span>
+            <select
+              data-testid="automation-input-continuity-runs"
+              value={String(continuityRuns)}
+              onChange={(e) => setContinuityRuns(Number(e.target.value))}
+              className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+            >
+              {CONTINUITY_COUNTS.map((count) => (
+                <option key={count} value={String(count)}>
+                  {t(CONTINUITY_OPTION_LABEL_KEYS[count] ?? 'automations.form.continuityOption.3')}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
 
         <label className="flex flex-col gap-1.5 text-xs text-fg-secondary">
           <span>{t('automations.form.missedRunLabel')}</span>

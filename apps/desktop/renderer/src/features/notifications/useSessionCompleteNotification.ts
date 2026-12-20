@@ -27,6 +27,7 @@ export function useSessionCompleteNotification(): void {
     return useAppStore.subscribe((state, previousState) => {
       if (state.runtimeProfile === previousState.runtimeProfile) return;
       for (const run of newlyEndedRuns(previousState.runtimeProfile, state.runtimeProfile)) {
+        if (state.sessionFlags[run.sessionId]?.archivedAt !== undefined) continue;
         const startedAt = completionStartedAt(
           run,
           state.runtimeProfile?.connection.runtimeId,

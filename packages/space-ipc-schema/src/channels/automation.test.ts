@@ -18,6 +18,7 @@ import {
   automationUpdateChannel,
   invokeChannels,
   pushChannels,
+  sessionFlagsChangedChannel,
 } from '../index.js';
 
 test('automation invoke and push channels are registered in registries and allowlists', () => {
@@ -320,6 +321,86 @@ test('create and update reject >10 triggers, duplicate trigger ids, weekly witho
       projectRoot: '/workspace/demo',
       surface: 'code',
       triggers: [],
+    }).success,
+    true,
+  );
+});
+
+test('T3 schema validates continuityRuns bounds, run quiet/usage fields, stats projection, and session.flags.changed push channel', () => {
+  const createdDefault = automationCreateChannel.input.parse({
+    name: 'Continuity Default',
+    prompt: 'Check health',
+    projectRoot: '/workspace/demo',
+    surface: 'code',
+  });
+  assert.equal(createdDefault.continuityRuns, 3);
+
+  assert.equal(
+    automationCreateChannel.input.safeParse({
+      name: 'Invalid Continuity',
+      prompt: 'Check health',
+      projectRoot: '/workspace/demo',
+      surface: 'code',
+      continuityRuns: 4,
+    }).success,
+    false,
+  );
+  assert.equal(
+    automationUpdateChannel.input.safeParse({
+      id: 'auto-1',
+      expectedRevisionId: 'rev-1',
+      continuityRuns: -1,
+    }).success,
+    false,
+  );
+
+  const defWithStats = automationDefinitionSchema.safeParse({
+    id: 'auto-1',
+    revisionId: 'rev-1',
+    name: 'Monitor',
+    prompt: 'Check',
+    projectRoot: '/workspace/demo',
+    surface: 'code',
+    enabled: true,
+    state: 'ready',
+    sessionMode: 'isolated',
+    continuityRuns: 2,
+    toolProfile: 'monitor_readonly',
+    permissionMode: 'plan',
+    missedRun: 'skip',
+    overlap: 'skip',
+    triggers: [],
+    quietHits: 3,
+    firedHits: 5,
+    stats: { quietHits: 3, zeroTokenQuietHits: 1, firedHits: 5, totalTokens: 1200 },
+    createdAt: '2026-12-20T00:00:00.000Z',
+    updatedAt: '2026-12-20T00:00:00.000Z',
+  });
+  assert.equal(defWithStats.success, true);
+
+  const quietRun = automationRunRecordSchema.safeParse({
+    id: 'run-q1',
+    definitionId: 'auto-1',
+    revisionId: 'rev-1',
+    triggerKind: 'schedule',
+    requestId: 'f097:auto-1:rev-1:q1',
+    status: 'completed',
+    sessionId: 'sess-q1',
+    quiet: true,
+    quietReason: 'No regressions detected',
+    inputTokens: 100,
+    outputTokens: 20,
+    totalTokens: 120,
+    startedAt: '2026-12-20T01:00:00.000Z',
+    endedAt: '2026-12-20T01:00:03.000Z',
+  });
+  assert.equal(quietRun.success, true);
+
+  assert.equal(pushChannels['session.flags.changed'], sessionFlagsChangedChannel);
+  assert.equal(
+    sessionFlagsChangedChannel.payload.safeParse({
+      flags: { 'sess-q1': { archivedAt: 1700000000000 } },
+      clearUnreadSessionIds: ['sess-q1'],
     }).success,
     true,
   );

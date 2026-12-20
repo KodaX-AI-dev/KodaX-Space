@@ -630,7 +630,10 @@ interface AppState {
   /** 确认指定会话的未读结果与已到达的失败/中断态，不触碰待确认交互。 */
   acknowledgeSessionAttention(sessionIds: readonly string[]): void;
   /** F149: 用主进程的置顶 / 归档标记整体替换本地副本，保留 renderer 内的 unread。*/
-  replacePersistedSessionFlags(flags: Readonly<Record<string, SessionFlagEntry>>): void;
+  replacePersistedSessionFlags(
+    flags: Readonly<Record<string, SessionFlagEntry>>,
+    clearUnreadSessionIds?: readonly string[],
+  ): void;
   setTheme(theme: 'dark' | 'light' | 'system'): void;
   /** F060：切视觉质量档。立即应用 <html> class + 写 localStorage。*/
   setVisualQuality(q: VisualQuality): void;
@@ -934,7 +937,11 @@ function markEndedRunsUnread(
   );
   let flags = state.sessionFlags;
   for (const { sessionId } of ended) {
-    if (reachableIds.has(sessionId) && !isSessionVisiblyOpen(state, sessionId)) {
+    if (
+      reachableIds.has(sessionId) &&
+      !isSessionVisiblyOpen(state, sessionId) &&
+      state.sessionFlags[sessionId]?.archivedAt === undefined
+    ) {
       flags = setSessionFlagValue(flags, sessionId, 'unread', true);
     }
   }
@@ -3972,15 +3979,21 @@ export const useAppStore = create<AppState>((set) => {
       });
       if (seenBySessionToPersist !== null) persistErrorSeenRunIds(seenBySessionToPersist);
     },
-    replacePersistedSessionFlags: (flags) =>
+    replacePersistedSessionFlags: (flags, clearUnreadSessionIds) =>
       set((state) => {
+        const clearSet =
+          clearUnreadSessionIds && clearUnreadSessionIds.length > 0
+            ? new Set(clearUnreadSessionIds)
+            : null;
         const sessionFlags: Record<
           string,
           { pinnedAt?: number; archivedAt?: number; unread?: boolean }
         > = {};
         for (const [id, entry] of Object.entries(flags)) sessionFlags[id] = { ...entry };
         for (const [id, entry] of Object.entries(state.sessionFlags)) {
-          if (entry?.unread) sessionFlags[id] = { ...sessionFlags[id], unread: true };
+          if (entry?.unread && !clearSet?.has(id)) {
+            sessionFlags[id] = { ...sessionFlags[id], unread: true };
+          }
         }
         return { sessionFlags };
       }),

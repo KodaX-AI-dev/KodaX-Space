@@ -23,6 +23,10 @@ import {
   makeSpaceControlInspectHandler,
 } from '../../space-control/tools.js';
 import {
+  SPACE_AUTOMATION_MARK_QUIET_TOOL,
+  makeSpaceAutomationMarkQuietHandler,
+} from '../../automation/mark-quiet-tool.js';
+import {
   SPACE_EXTENSION_PROPOSE_TOOL,
   makeSpaceExtensionProposeHandler,
 } from '../../space-extensions/propose-tool.js';
@@ -46,10 +50,18 @@ export type SpaceToolDefinition = {
 /** Reaches the v2 Host for Session and Run reads. */
 export type HostSessionReader = () => Promise<Pick<KodaXHostClient<'local'>, 'call'>>;
 
+export interface SpaceToolStructuredResult {
+  readonly content: string;
+  readonly isError?: boolean;
+  readonly endRun?: { readonly reason?: string };
+}
+
+export type SpaceToolHandlerResult = string | SpaceToolStructuredResult;
+
 export type SpaceToolHandler = (
   input: Record<string, unknown>,
   context?: SdkToolExecutionContextLike,
-) => Promise<string>;
+) => Promise<SpaceToolHandlerResult>;
 
 export type SpaceHostToolDescriptor = Extract<
   HostCallParams<'lease.register'>,
@@ -96,7 +108,7 @@ export function spaceHostToolDescriptors(): readonly SpaceHostToolDescriptor[] {
       { ...SPACE_CONTROL_APPLY_TOOL, scriptCallable: false },
     );
   }
-  definitions.push(SPACE_EXTENSION_PROPOSE_TOOL);
+  definitions.push(SPACE_EXTENSION_PROPOSE_TOOL, SPACE_AUTOMATION_MARK_QUIET_TOOL);
   return definitions.map(descriptor);
 }
 
@@ -139,6 +151,7 @@ function buildHandlers(): Readonly<Record<string, SpaceToolHandler>> {
     handlers[SPACE_CONTROL_APPLY_TOOL.name] = makeSpaceControlApplyHandler();
   }
   handlers[SPACE_EXTENSION_PROPOSE_TOOL.name] = makeSpaceExtensionProposeHandler();
+  handlers[SPACE_AUTOMATION_MARK_QUIET_TOOL.name] = makeSpaceAutomationMarkQuietHandler();
   return handlers;
 }
 
@@ -168,7 +181,7 @@ async function runSpaceTool(
   callContext: HostToolCallContext | undefined,
   host: HostSessionReader,
   runSessionId: (runId: string) => Promise<string>,
-): Promise<{ content: string; isError?: boolean }> {
+): Promise<SpaceToolStructuredResult> {
   const signal = callContext?.signal;
   if (signal?.aborted) {
     return { content: 'Error: Space host tool call was cancelled.', isError: true };
@@ -214,14 +227,17 @@ async function runSpaceTool(
       ...(signal ? { abortSignal: signal } : {}),
       taskSurface: context.taskSurface,
     },
-    async () => ({ content: await implementation({ ...call.input }, context) }),
+    async () => {
+      const result = await implementation({ ...call.input }, context);
+      return typeof result === 'string' ? { content: result } : result;
+    },
   );
 }
 
 /** One result per call id, so a call sent again is not run twice. */
 function onceByCall() {
-  const results = new Map<string, Promise<{ content: string; isError?: boolean }>>();
-  return (callId: string, run: () => Promise<{ content: string; isError?: boolean }>) => {
+  const results = new Map<string, Promise<SpaceToolStructuredResult>>();
+  return (callId: string, run: () => Promise<SpaceToolStructuredResult>) => {
     const existing = results.get(callId);
     if (existing) return existing;
     const pending = run();
