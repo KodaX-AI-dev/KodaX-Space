@@ -413,6 +413,13 @@ export function BackgroundTasksSection({
               })}
             </div>
           )}
+
+          <p
+            data-testid="task-dock-g02-automations-hint"
+            className="text-[11px] leading-snug text-fg-muted"
+          >
+            {t('right.backgroundAutomationsHint')}
+          </p>
         </div>
       )}
     </section>

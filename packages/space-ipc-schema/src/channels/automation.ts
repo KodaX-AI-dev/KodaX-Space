@@ -592,11 +592,106 @@ export const automationResolveReviewChannel = {
   }),
 } as const;
 
+export const automationProposalActionSchema = z.enum(['create', 'update']);
+export type AutomationProposalActionT = z.infer<typeof automationProposalActionSchema>;
+
+const sha256HexSchema = z
+  .string()
+  .regex(/^[0-9a-f]{64}$/, { message: 'must be a lowercase 64-char SHA-256 hex digest' });
+
+export const automationProposalDraftSchema = z.object({
+  name: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(1).max(32_000),
+  triggers: automationTriggersArraySchema,
+  sessionMode: automationSessionModeSchema,
+  continuityRuns: z.number().int().min(0).max(3),
+  toolProfile: automationToolProfileSchema,
+  permissionMode: permissionModeSchema,
+  missedRun: automationMissedPolicySchema,
+  overlap: automationOverlapPolicySchema,
+  enabled: z.boolean(),
+  budget: automationBudgetSchema.optional(),
+});
+export type AutomationProposalDraftT = z.infer<typeof automationProposalDraftSchema>;
+
+export const automationProposalSchema = z.object({
+  proposalId: z.string().min(1).max(128),
+  proposalHash: sha256HexSchema,
+  action: automationProposalActionSchema,
+  targetDefinitionId: automationIdSchema.optional(),
+  expectedRevisionId: z.string().min(1).max(128).optional(),
+  sessionId: z.string().min(1).max(128),
+  surface: automationSurfaceSchema,
+  projectRoot: safePathSchema,
+  summary: z.string().max(280).optional(),
+  draft: automationProposalDraftSchema,
+  nextRuns: z.array(z.number().int().nonnegative()).max(3),
+  triggerSummary: z.string().max(1000),
+  localOrLanUrls: z.array(z.string().max(2048)).max(20),
+  createdAt: z.number().int().nonnegative(),
+  expiresAt: z.number().int().nonnegative(),
+});
+export type AutomationProposalT = z.infer<typeof automationProposalSchema>;
+
+const automationProposalsPayloadSchema = z
+  .object({
+    proposals: z.array(automationProposalSchema).max(32),
+  })
+  .strict();
+
+// ---- automation.proposal.list ----
+export const automationProposalListChannel = {
+  name: 'automation.proposal.list',
+  direction: 'invoke',
+  input: z.object({}).strict(),
+  output: automationProposalsPayloadSchema,
+} as const;
+
+// ---- automation.proposal.apply ----
+export const automationProposalApplyChannel = {
+  name: 'automation.proposal.apply',
+  direction: 'invoke',
+  input: z
+    .object({
+      proposalId: z.string().min(1).max(128),
+      proposalHash: sha256HexSchema,
+    })
+    .strict(),
+  output: z
+    .object({
+      definition: automationDefinitionSchema,
+    })
+    .strict(),
+} as const;
+
+// ---- automation.proposal.dismiss ----
+export const automationProposalDismissChannel = {
+  name: 'automation.proposal.dismiss',
+  direction: 'invoke',
+  input: z
+    .object({
+      proposalId: z.string().min(1).max(128),
+    })
+    .strict(),
+  output: z
+    .object({
+      dismissed: z.boolean(),
+    })
+    .strict(),
+} as const;
+
 // ---- automation.changed (push) ----
 export const automationChangedChannel = {
   name: 'automation.changed',
   direction: 'push',
   payload: automationChangedPayloadSchema,
+} as const;
+
+// ---- automation.proposal.updated (push) ----
+export const automationProposalUpdatedChannel = {
+  name: 'automation.proposal.updated',
+  direction: 'push',
+  payload: automationProposalsPayloadSchema,
 } as const;
 
 export const automationInvokeChannels = {
@@ -611,8 +706,12 @@ export const automationInvokeChannels = {
   [automationPreviewScheduleChannel.name]: automationPreviewScheduleChannel,
   [automationDryRunTriggerChannel.name]: automationDryRunTriggerChannel,
   [automationResolveReviewChannel.name]: automationResolveReviewChannel,
+  [automationProposalListChannel.name]: automationProposalListChannel,
+  [automationProposalApplyChannel.name]: automationProposalApplyChannel,
+  [automationProposalDismissChannel.name]: automationProposalDismissChannel,
 } as const;
 
 export const automationPushChannels = {
   [automationChangedChannel.name]: automationChangedChannel,
+  [automationProposalUpdatedChannel.name]: automationProposalUpdatedChannel,
 } as const;

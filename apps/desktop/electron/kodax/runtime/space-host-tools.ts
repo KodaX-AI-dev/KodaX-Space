@@ -27,6 +27,10 @@ import {
   makeSpaceAutomationMarkQuietHandler,
 } from '../../automation/mark-quiet-tool.js';
 import {
+  SPACE_AUTOMATION_PROPOSE_TOOL,
+  makeSpaceAutomationProposeHandler,
+} from '../../automation/propose-tool.js';
+import {
   SPACE_EXTENSION_PROPOSE_TOOL,
   makeSpaceExtensionProposeHandler,
 } from '../../space-extensions/propose-tool.js';
@@ -108,7 +112,11 @@ export function spaceHostToolDescriptors(): readonly SpaceHostToolDescriptor[] {
       { ...SPACE_CONTROL_APPLY_TOOL, scriptCallable: false },
     );
   }
-  definitions.push(SPACE_EXTENSION_PROPOSE_TOOL, SPACE_AUTOMATION_MARK_QUIET_TOOL);
+  definitions.push(
+    SPACE_EXTENSION_PROPOSE_TOOL,
+    SPACE_AUTOMATION_PROPOSE_TOOL,
+    SPACE_AUTOMATION_MARK_QUIET_TOOL,
+  );
   return definitions.map(descriptor);
 }
 
@@ -151,6 +159,7 @@ function buildHandlers(): Readonly<Record<string, SpaceToolHandler>> {
     handlers[SPACE_CONTROL_APPLY_TOOL.name] = makeSpaceControlApplyHandler();
   }
   handlers[SPACE_EXTENSION_PROPOSE_TOOL.name] = makeSpaceExtensionProposeHandler();
+  handlers[SPACE_AUTOMATION_PROPOSE_TOOL.name] = makeSpaceAutomationProposeHandler();
   handlers[SPACE_AUTOMATION_MARK_QUIET_TOOL.name] = makeSpaceAutomationMarkQuietHandler();
   return handlers;
 }

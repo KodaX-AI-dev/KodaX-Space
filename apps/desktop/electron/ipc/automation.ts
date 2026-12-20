@@ -5,8 +5,8 @@ import {
   AutomationController,
   type AutomationNotificationEvent,
 } from '../automation/controller.js';
+import { AutomationProposalService } from '../automation/proposals.js';
 import { sessionFlagStore } from '../projects/session-flag-store.js';
-import { showNativeNotification } from './notification.js';
 import { pushToRenderer } from './push.js';
 import { registerChannel } from './register.js';
 
@@ -42,9 +42,22 @@ export interface AutomationHandlers {
   readonly resolveReview: (
     input: ChannelInput<'automation.resolveReview'>,
   ) => Promise<ChannelOutput<'automation.resolveReview'>>;
+  readonly proposalList: (
+    input: ChannelInput<'automation.proposal.list'>,
+  ) => Promise<ChannelOutput<'automation.proposal.list'>>;
+  readonly proposalApply: (
+    input: ChannelInput<'automation.proposal.apply'>,
+  ) => Promise<ChannelOutput<'automation.proposal.apply'>>;
+  readonly proposalDismiss: (
+    input: ChannelInput<'automation.proposal.dismiss'>,
+  ) => Promise<ChannelOutput<'automation.proposal.dismiss'>>;
 }
 
-export function createAutomationHandlers(controller: AutomationController): AutomationHandlers {
+export function createAutomationHandlers(
+  controller: AutomationController,
+  proposals?: AutomationProposalService,
+): AutomationHandlers {
+  const proposalService = proposals ?? new AutomationProposalService({ controller });
   return {
     list: async (input) => ({
       automations: await controller.list(input),
@@ -72,6 +85,13 @@ export function createAutomationHandlers(controller: AutomationController): Auto
     dryRunTrigger: async (input) => controller.dryRunTrigger(input),
     resolveReview: async (input) => ({
       definition: await controller.resolveReview(input.definitionId, input.action),
+    }),
+    proposalList: async () => ({
+      proposals: proposalService.list(),
+    }),
+    proposalApply: async (input) => proposalService.apply(input),
+    proposalDismiss: async (input) => ({
+      dismissed: proposalService.dismiss(input.proposalId),
     }),
   };
 }
@@ -101,6 +121,7 @@ function formatAutomationNotificationBody(event: AutomationNotificationEvent): s
 }
 
 let sharedController: AutomationController | null = null;
+let sharedProposalService: AutomationProposalService | null = null;
 
 function getSharedAutomationController(): AutomationController {
   if (sharedController === null) {
@@ -116,26 +137,43 @@ function getSharedAutomationController(): AutomationController {
         });
       },
       notify: (event) => {
-        void showNativeNotification({
-          title: truncateNotificationText(event.definition.name, 80),
-          body: formatAutomationNotificationBody(event),
-          ...(event.run?.sessionId ? { sessionId: event.run.sessionId } : {}),
-          surface: event.definition.surface,
-          projectRoot: event.definition.projectRoot,
-          silent: false,
-        }).catch(() => {
-          // Best-effort OS notification; automation lifecycle must continue regardless.
-        });
+        void import('./notification.js')
+          .then(({ showNativeNotification }) =>
+            showNativeNotification({
+              title: truncateNotificationText(event.definition.name, 80),
+              body: formatAutomationNotificationBody(event),
+              ...(event.run?.sessionId ? { sessionId: event.run.sessionId } : {}),
+              surface: event.definition.surface,
+              projectRoot: event.definition.projectRoot,
+              silent: false,
+            }),
+          )
+          .catch(() => {
+            // Best-effort OS notification; automation lifecycle must continue regardless.
+          });
       },
     });
   }
   return sharedController;
 }
 
+export function getSharedAutomationProposalService(): AutomationProposalService {
+  if (sharedProposalService === null) {
+    sharedProposalService = new AutomationProposalService({
+      controller: getSharedAutomationController(),
+      onChange: (proposals) => {
+        pushToRenderer('automation.proposal.updated', { proposals: [...proposals] });
+      },
+    });
+  }
+  return sharedProposalService;
+}
+
 export function registerAutomationChannels(
   controller: AutomationController = getSharedAutomationController(),
+  proposals: AutomationProposalService = getSharedAutomationProposalService(),
 ): void {
-  const handlers = createAutomationHandlers(controller);
+  const handlers = createAutomationHandlers(controller, proposals);
   registerChannel('automation.list', handlers.list);
   registerChannel('automation.get', handlers.get);
   registerChannel('automation.create', handlers.create);
@@ -147,6 +185,9 @@ export function registerAutomationChannels(
   registerChannel('automation.previewSchedule', handlers.previewSchedule);
   registerChannel('automation.dryRunTrigger', handlers.dryRunTrigger);
   registerChannel('automation.resolveReview', handlers.resolveReview);
+  registerChannel('automation.proposal.list', handlers.proposalList);
+  registerChannel('automation.proposal.apply', handlers.proposalApply);
+  registerChannel('automation.proposal.dismiss', handlers.proposalDismiss);
 }
 
 export function recoverAutomationOnBoot(): void {
@@ -162,6 +203,10 @@ export function notifyAutomationSystemResume(): void {
 }
 
 export async function disposeAutomationController(): Promise<void> {
+  if (sharedProposalService !== null) {
+    sharedProposalService.dispose();
+    sharedProposalService = null;
+  }
   if (sharedController === null) return;
   const controller = sharedController;
   sharedController = null;

@@ -13,6 +13,11 @@ import {
   automationListChannel,
   automationListRunsChannel,
   automationPreviewScheduleChannel,
+  automationProposalApplyChannel,
+  automationProposalDismissChannel,
+  automationProposalListChannel,
+  automationProposalSchema,
+  automationProposalUpdatedChannel,
   automationResolveReviewChannel,
   automationRunNowChannel,
   automationRunRecordSchema,
@@ -40,6 +45,9 @@ test('automation invoke and push channels are registered in registries and allow
     ['automation.previewSchedule', automationPreviewScheduleChannel],
     ['automation.dryRunTrigger', automationDryRunTriggerChannel],
     ['automation.resolveReview', automationResolveReviewChannel],
+    ['automation.proposal.list', automationProposalListChannel],
+    ['automation.proposal.apply', automationProposalApplyChannel],
+    ['automation.proposal.dismiss', automationProposalDismissChannel],
   ] as const;
 
   for (const [name, channel] of expectedInvoke) {
@@ -49,6 +57,8 @@ test('automation invoke and push channels are registered in registries and allow
 
   assert.equal(PUSH_CHANNEL_NAMES.has('automation.changed'), true);
   assert.equal(pushChannels['automation.changed'], automationChangedChannel);
+  assert.equal(PUSH_CHANNEL_NAMES.has('automation.proposal.updated'), true);
+  assert.equal(pushChannels['automation.proposal.updated'], automationProposalUpdatedChannel);
 });
 
 test('automationCreateChannel applies safe defaults and rejects empty or invalid inputs', () => {
@@ -702,6 +712,93 @@ test('T5 schema rejects inline URL credentials, non-http protocols, unsafe json_
       condition: { op: '>', value: 5 },
       liveness: { expectContains: 'metrics', rejectPatterns: ['Sign in'] },
     }).success,
+    true,
+  );
+});
+
+test('T6 automationProposalSchema and proposal channels validate SHA-256 hash, draft fields, nextRuns, and localOrLanUrls', () => {
+  const validHash = 'a'.repeat(64);
+  const validProposal = {
+    proposalId: 'prop-1',
+    proposalHash: validHash,
+    action: 'create' as const,
+    sessionId: 'sess-1',
+    surface: 'code' as const,
+    projectRoot: '/workspace/demo',
+    summary: 'Monitor local health endpoint every 5 minutes.',
+    draft: {
+      name: 'Local Health Watch',
+      prompt: 'Report when local service health degrades.',
+      triggers: [
+        {
+          id: 't-1',
+          kind: 'data_watch' as const,
+          url: 'http://localhost:3000/health',
+          intervalSeconds: 300,
+          extract: { kind: 'json_path' as const, expr: 'status' },
+          condition: { op: 'neq' as const, value: 'ok' },
+        },
+      ],
+      sessionMode: 'isolated' as const,
+      continuityRuns: 2,
+      toolProfile: 'monitor_readonly' as const,
+      permissionMode: 'accept-edits' as const,
+      missedRun: 'skip' as const,
+      overlap: 'skip' as const,
+      enabled: true,
+    },
+    nextRuns: [1_766_220_000_000, 1_766_223_600_000, 1_766_227_200_000],
+    triggerSummary: 'Data watch http://localhost:3000/health',
+    localOrLanUrls: ['http://localhost:3000/health'],
+    createdAt: 1_766_219_000_000,
+    expiresAt: 1_766_219_900_000,
+  };
+
+  assert.equal(automationProposalSchema.safeParse(validProposal).success, true);
+  assert.equal(
+    automationProposalSchema.safeParse({
+      ...validProposal,
+      proposalHash: 'not-a-sha256',
+    }).success,
+    false,
+  );
+  assert.equal(
+    automationProposalSchema.safeParse({
+      ...validProposal,
+      nextRuns: [1, 2, 3, 4],
+    }).success,
+    false,
+  );
+
+  assert.equal(automationProposalListChannel.input.safeParse({}).success, true);
+  assert.equal(
+    automationProposalListChannel.output.safeParse({ proposals: [validProposal] }).success,
+    true,
+  );
+  assert.equal(
+    automationProposalApplyChannel.input.safeParse({
+      proposalId: 'prop-1',
+      proposalHash: validHash,
+    }).success,
+    true,
+  );
+  assert.equal(
+    automationProposalApplyChannel.input.safeParse({
+      proposalId: 'prop-1',
+      proposalHash: 'bad-hash',
+    }).success,
+    false,
+  );
+  assert.equal(
+    automationProposalDismissChannel.input.safeParse({ proposalId: 'prop-1' }).success,
+    true,
+  );
+  assert.equal(
+    automationProposalDismissChannel.output.safeParse({ dismissed: true }).success,
+    true,
+  );
+  assert.equal(
+    automationProposalUpdatedChannel.payload.safeParse({ proposals: [validProposal] }).success,
     true,
   );
 });
