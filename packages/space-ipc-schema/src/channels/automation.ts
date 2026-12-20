@@ -1,0 +1,412 @@
+// Local Automations and Triggered Tasks IPC channels (F097).
+
+import { z } from 'zod';
+import { permissionModeSchema } from './session.js';
+
+const safePathSchema = z
+  .string()
+  .min(1)
+  .max(4096)
+  .refine((value) => !/[\x00\r\n]/.test(value), { message: 'path contains control chars' });
+
+const hhmmSchema = z
+  .string()
+  .regex(/^(?:[01]\d|2[0-3]):[0-5]\d$/, { message: 'time must be HH:MM (00:00-23:59)' });
+
+const weekdaySchema = z.number().int().min(0).max(6);
+
+const isoTimestampSchema = z.string().min(1).max(64);
+
+const httpUrlSchema = z
+  .string()
+  .min(1)
+  .max(2048)
+  .refine((value) => /^https?:\/\//i.test(value), { message: 'url must start with http:// or https://' });
+
+export const automationIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, { message: 'invalid automation id' });
+
+export const automationSurfaceSchema = z.enum(['code', 'partner']);
+export type AutomationSurfaceT = z.infer<typeof automationSurfaceSchema>;
+
+export const automationSessionModeSchema = z.enum(['isolated', 'reuse_dedicated']);
+export type AutomationSessionModeT = z.infer<typeof automationSessionModeSchema>;
+
+export const automationToolProfileSchema = z.enum([
+  'monitor_readonly',
+  'report_writer',
+  'full_automation',
+]);
+export type AutomationToolProfileT = z.infer<typeof automationToolProfileSchema>;
+
+export const automationMissedPolicySchema = z.enum(['skip', 'run-once']);
+export type AutomationMissedPolicyT = z.infer<typeof automationMissedPolicySchema>;
+
+export const automationOverlapPolicySchema = z.enum(['skip', 'serialize']);
+export type AutomationOverlapPolicyT = z.infer<typeof automationOverlapPolicySchema>;
+
+export const automationStateSchema = z.enum([
+  'ready',
+  'running',
+  'paused',
+  'completed',
+  'needs_review',
+]);
+export type AutomationStateT = z.infer<typeof automationStateSchema>;
+
+export const automationRunStatusSchema = z.enum([
+  'quiet_zero_token',
+  'dispatched',
+  'waiting_interaction',
+  'completed',
+  'failed',
+  'stopped',
+  'skipped_missed',
+  'skipped_overlap',
+  'needs_review',
+]);
+export type AutomationRunStatusT = z.infer<typeof automationRunStatusSchema>;
+
+export const automationErrorClassSchema = z.enum([
+  'transient',
+  'auth',
+  'policy',
+  'schema_drift',
+  'runtime',
+]);
+export type AutomationErrorClassT = z.infer<typeof automationErrorClassSchema>;
+
+export const automationTriggerKindSchema = z.enum([
+  'manual',
+  'schedule',
+  'timer',
+  'once',
+  'watch',
+  'feed',
+  'data_watch',
+]);
+export type AutomationTriggerKindT = z.infer<typeof automationTriggerKindSchema>;
+
+const triggerIdSchema = z
+  .string()
+  .min(1)
+  .max(128)
+  .regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/, { message: 'invalid trigger id' });
+
+const scheduleTriggerSchema = z.object({
+  id: triggerIdSchema,
+  kind: z.literal('schedule'),
+  cadence: z.enum(['daily', 'weekdays', 'weekly']),
+  weekdays: z.array(weekdaySchema).min(1).max(7).optional(),
+  times: z.array(hhmmSchema).min(1).max(24),
+  exactTime: z.boolean().optional(),
+});
+
+const timerWindowSchema = z.object({
+  start: hhmmSchema,
+  end: hhmmSchema,
+  weekdays: z.array(weekdaySchema).min(1).max(7).optional(),
+});
+
+const timerTriggerSchema = z.object({
+  id: triggerIdSchema,
+  kind: z.literal('timer'),
+  seconds: z.number().int().min(60).max(31_536_000),
+  firstAt: isoTimestampSchema.optional(),
+  window: timerWindowSchema.optional(),
+});
+
+const onceTriggerSchema = z.object({
+  id: triggerIdSchema,
+  kind: z.literal('once'),
+  at: isoTimestampSchema,
+  firedAt: isoTimestampSchema.optional(),
+});
+
+const watchTriggerSchema = z.object({
+  id: triggerIdSchema,
+  kind: z.literal('watch'),
+  path: safePathSchema,
+  stream: z.enum(['directory', 'file_tail']).optional(),
+  debounceSeconds: z.number().int().min(0).max(3600).optional(),
+  cooldownSeconds: z.number().int().min(0).max(86_400).optional(),
+});
+
+const feedTriggerSchema = z.object({
+  id: triggerIdSchema,
+  kind: z.literal('feed'),
+  url: httpUrlSchema,
+  intervalSeconds: z.number().int().min(60).max(86_400),
+  maxIntervalSeconds: z.number().int().min(60).max(86_400).optional(),
+  debounceSeconds: z.number().int().min(0).max(3600).optional(),
+  cooldownSeconds: z.number().int().min(0).max(86_400).optional(),
+  gateMode: z.enum(['change_gated', 'always']).optional(),
+  filter: z.string().max(512).optional(),
+});
+
+const dataWatchExtractSchema = z.object({
+  kind: z.enum(['json_path', 'regex', 'text_lines']),
+  expr: z.string().min(1).max(256),
+});
+
+const dataWatchConditionSchema = z.object({
+  op: z.enum(['changed', 'contains', 'not_contains', 'gt', 'gte', 'lt', 'lte', 'eq']),
+  value: z.union([z.string().max(512), z.number()]).optional(),
+});
+
+const dataWatchLivenessSchema = z.object({
+  expectedStatus: z.array(z.number().int().min(100).max(599)).min(1).max(16).optional(),
+  rejectPatterns: z.array(z.string().min(1).max(200)).max(16).optional(),
+});
+
+const dataWatchTriggerSchema = z.object({
+  id: triggerIdSchema,
+  kind: z.literal('data_watch'),
+  url: httpUrlSchema,
+  intervalSeconds: z.number().int().min(60).max(86_400),
+  maxIntervalSeconds: z.number().int().min(60).max(86_400).optional(),
+  cooldownSeconds: z.number().int().min(0).max(86_400).optional(),
+  gateMode: z.enum(['change_gated', 'always']).optional(),
+  extract: dataWatchExtractSchema,
+  condition: dataWatchConditionSchema,
+  liveness: dataWatchLivenessSchema.optional(),
+});
+
+export const automationTriggerSchema = z.discriminatedUnion('kind', [
+  scheduleTriggerSchema,
+  timerTriggerSchema,
+  onceTriggerSchema,
+  watchTriggerSchema,
+  feedTriggerSchema,
+  dataWatchTriggerSchema,
+]);
+export type AutomationTriggerT = z.infer<typeof automationTriggerSchema>;
+
+export const automationBudgetSchema = z.object({
+  maxIter: z.number().int().min(1).max(200).optional(),
+  maxDurationMs: z.number().int().min(1000).max(3_600_000).optional(),
+  maxTokens: z.number().int().min(256).max(2_000_000).optional(),
+});
+export type AutomationBudgetT = z.infer<typeof automationBudgetSchema>;
+
+export const automationDefinitionSchema = z.object({
+  id: automationIdSchema,
+  revisionId: z.string().min(1).max(128),
+  name: z.string().trim().min(1).max(120),
+  prompt: z.string().trim().min(1).max(32_000),
+  projectRoot: safePathSchema,
+  surface: automationSurfaceSchema,
+  enabled: z.boolean(),
+  state: automationStateSchema,
+  sessionMode: automationSessionModeSchema,
+  dedicatedSessionId: z.string().min(1).max(128).optional(),
+  toolProfile: automationToolProfileSchema,
+  permissionMode: permissionModeSchema,
+  provider: z.string().trim().min(1).max(128).optional(),
+  model: z.string().trim().min(1).max(256).optional(),
+  missedRun: automationMissedPolicySchema,
+  overlap: automationOverlapPolicySchema,
+  budget: automationBudgetSchema.optional(),
+  triggers: z.array(automationTriggerSchema).max(10),
+  nextFireAt: isoTimestampSchema.optional(),
+  lastRunAt: isoTimestampSchema.optional(),
+  lastRunStatus: automationRunStatusSchema.optional(),
+  lastRunSessionId: z.string().min(1).max(128).optional(),
+  quietHits: z.number().int().nonnegative(),
+  firedHits: z.number().int().nonnegative(),
+  blockedReason: z.string().max(512).optional(),
+  createdAt: isoTimestampSchema,
+  updatedAt: isoTimestampSchema,
+});
+export type AutomationDefinitionT = z.infer<typeof automationDefinitionSchema>;
+
+export const automationRunRecordSchema = z.object({
+  id: automationIdSchema,
+  definitionId: automationIdSchema,
+  revisionId: z.string().min(1).max(128),
+  triggerId: triggerIdSchema.optional(),
+  triggerKind: automationTriggerKindSchema,
+  requestId: z.string().min(1).max(256),
+  status: automationRunStatusSchema,
+  sessionId: z.string().min(1).max(128).optional(),
+  runId: z.string().min(1).max(128).optional(),
+  summary: z.string().max(1000).optional(),
+  errorClass: automationErrorClassSchema.optional(),
+  errorMessage: z.string().max(1024).optional(),
+  totalTokens: z.number().int().nonnegative().optional(),
+  startedAt: isoTimestampSchema,
+  endedAt: isoTimestampSchema.optional(),
+});
+export type AutomationRunRecordT = z.infer<typeof automationRunRecordSchema>;
+
+export const automationChangedReasonSchema = z.enum([
+  'created',
+  'updated',
+  'deleted',
+  'enabled_changed',
+  'run_updated',
+]);
+export type AutomationChangedReasonT = z.infer<typeof automationChangedReasonSchema>;
+
+export const automationChangedPayloadSchema = z.object({
+  reason: automationChangedReasonSchema,
+  definitionId: automationIdSchema.optional(),
+  runId: automationIdSchema.optional(),
+});
+export type AutomationChangedPayloadT = z.infer<typeof automationChangedPayloadSchema>;
+
+// ---- automation.list ----
+export const automationListChannel = {
+  name: 'automation.list',
+  direction: 'invoke',
+  input: z
+    .object({
+      surface: automationSurfaceSchema.optional(),
+      projectRoot: safePathSchema.optional(),
+      state: automationStateSchema.optional(),
+    })
+    .optional(),
+  output: z.object({
+    automations: z.array(automationDefinitionSchema).max(500),
+  }),
+} as const;
+
+// ---- automation.get ----
+export const automationGetChannel = {
+  name: 'automation.get',
+  direction: 'invoke',
+  input: z.object({
+    id: automationIdSchema,
+  }),
+  output: z.object({
+    automation: automationDefinitionSchema.nullable(),
+  }),
+} as const;
+
+// ---- automation.create ----
+export const automationCreateChannel = {
+  name: 'automation.create',
+  direction: 'invoke',
+  input: z.object({
+    name: z.string().trim().min(1).max(120),
+    prompt: z.string().trim().min(1).max(32_000),
+    projectRoot: safePathSchema,
+    surface: automationSurfaceSchema,
+    enabled: z.boolean().default(true),
+    sessionMode: automationSessionModeSchema.default('isolated'),
+    toolProfile: automationToolProfileSchema.default('monitor_readonly'),
+    permissionMode: permissionModeSchema.default('accept-edits'),
+    provider: z.string().trim().min(1).max(128).optional(),
+    model: z.string().trim().min(1).max(256).optional(),
+    missedRun: automationMissedPolicySchema.default('skip'),
+    overlap: automationOverlapPolicySchema.default('skip'),
+    budget: automationBudgetSchema.optional(),
+    triggers: z.array(automationTriggerSchema).max(10).default([]),
+  }),
+  output: z.object({
+    automation: automationDefinitionSchema,
+  }),
+} as const;
+
+// ---- automation.update ----
+export const automationUpdateChannel = {
+  name: 'automation.update',
+  direction: 'invoke',
+  input: z.object({
+    id: automationIdSchema,
+    expectedRevisionId: z.string().min(1).max(128),
+    name: z.string().trim().min(1).max(120).optional(),
+    prompt: z.string().trim().min(1).max(32_000).optional(),
+    projectRoot: safePathSchema.optional(),
+    surface: automationSurfaceSchema.optional(),
+    sessionMode: automationSessionModeSchema.optional(),
+    toolProfile: automationToolProfileSchema.optional(),
+    permissionMode: permissionModeSchema.optional(),
+    provider: z.string().trim().min(1).max(128).nullable().optional(),
+    model: z.string().trim().min(1).max(256).nullable().optional(),
+    missedRun: automationMissedPolicySchema.optional(),
+    overlap: automationOverlapPolicySchema.optional(),
+    budget: automationBudgetSchema.nullable().optional(),
+    triggers: z.array(automationTriggerSchema).max(10).optional(),
+  }),
+  output: z.object({
+    automation: automationDefinitionSchema,
+  }),
+} as const;
+
+// ---- automation.delete ----
+export const automationDeleteChannel = {
+  name: 'automation.delete',
+  direction: 'invoke',
+  input: z.object({
+    id: automationIdSchema,
+  }),
+  output: z.object({
+    deleted: z.boolean(),
+  }),
+} as const;
+
+// ---- automation.setEnabled ----
+export const automationSetEnabledChannel = {
+  name: 'automation.setEnabled',
+  direction: 'invoke',
+  input: z.object({
+    id: automationIdSchema,
+    enabled: z.boolean(),
+    expectedRevisionId: z.string().min(1).max(128).optional(),
+  }),
+  output: z.object({
+    automation: automationDefinitionSchema,
+  }),
+} as const;
+
+// ---- automation.runNow ----
+export const automationRunNowChannel = {
+  name: 'automation.runNow',
+  direction: 'invoke',
+  input: z.object({
+    id: automationIdSchema,
+  }),
+  output: z.object({
+    run: automationRunRecordSchema,
+    automation: automationDefinitionSchema,
+  }),
+} as const;
+
+// ---- automation.listRuns ----
+export const automationListRunsChannel = {
+  name: 'automation.listRuns',
+  direction: 'invoke',
+  input: z.object({
+    definitionId: automationIdSchema,
+    limit: z.number().int().min(1).max(200).optional(),
+  }),
+  output: z.object({
+    runs: z.array(automationRunRecordSchema).max(200),
+  }),
+} as const;
+
+// ---- automation.changed (push) ----
+export const automationChangedChannel = {
+  name: 'automation.changed',
+  direction: 'push',
+  payload: automationChangedPayloadSchema,
+} as const;
+
+export const automationInvokeChannels = {
+  [automationListChannel.name]: automationListChannel,
+  [automationGetChannel.name]: automationGetChannel,
+  [automationCreateChannel.name]: automationCreateChannel,
+  [automationUpdateChannel.name]: automationUpdateChannel,
+  [automationDeleteChannel.name]: automationDeleteChannel,
+  [automationSetEnabledChannel.name]: automationSetEnabledChannel,
+  [automationRunNowChannel.name]: automationRunNowChannel,
+  [automationListRunsChannel.name]: automationListRunsChannel,
+} as const;
+
+export const automationPushChannels = {
+  [automationChangedChannel.name]: automationChangedChannel,
+} as const;

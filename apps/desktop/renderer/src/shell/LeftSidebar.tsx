@@ -31,6 +31,7 @@ import {
   Blocks,
   SquarePen,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { SurfaceTabs } from './SurfaceTabs.js';
 import { moveWithinVisible } from './sortPreview.js';
@@ -87,6 +88,8 @@ interface LeftSidebarProps {
   readonly onOpenFiles?: () => void;
   readonly wikiActive?: boolean;
   readonly onOpenWiki?: () => void;
+  readonly automationsActive?: boolean;
+  readonly onOpenAutomations?: () => void;
   readonly pluginsAvailable?: boolean;
   readonly pluginsActive?: boolean;
   readonly onOpenPlugins?: () => void;
@@ -100,6 +103,8 @@ export function LeftSidebar({
   onOpenFiles,
   wikiActive = false,
   onOpenWiki,
+  automationsActive = false,
+  onOpenAutomations,
   pluginsAvailable = false,
   pluginsActive = false,
   onOpenPlugins,
@@ -280,6 +285,21 @@ export function LeftSidebar({
           >
             <BookOpen className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
             {t('wiki.title')}
+          </button>
+        )}
+        {onOpenAutomations && (
+          <button
+            type="button"
+            data-testid="sidebar-automations-nav"
+            onClick={onOpenAutomations}
+            aria-pressed={automationsActive}
+            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
+              automationsActive ? 'bg-surface-3' : ''
+            }`}
+            title={t('automations.navTitle')}
+          >
+            <Zap className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            {t('automations.navTitle')}
           </button>
         )}
         {currentSurface === 'partner' && pluginsAvailable && (

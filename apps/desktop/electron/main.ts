@@ -105,6 +105,10 @@ import { registerArtifactChannels } from './ipc/artifact.js';
 import { registerWorkflowChannels } from './ipc/workflow.js';
 import { registerMemoryChannels } from './ipc/memory.js';
 import { registerWikiChannels } from './ipc/wiki.js';
+import {
+  disposeAutomationController,
+  registerAutomationChannels,
+} from './ipc/automation.js';
 import { migratePartnerKbJson } from './wiki/partner-kb-migration.js';
 import { wikiRegistryStore } from './wiki/registry-store.js';
 import { workflowController } from './kodax/workflow-controller.js';
@@ -2686,6 +2690,7 @@ const startupPromise = app
     registerArtifactChannels();
     registerMemoryChannels();
     registerWikiChannels();
+    registerAutomationChannels();
     wikiRegistryStore.subscribeMountsChanged(({ projectRoot }) => {
       void runtimeHostAdapter.syncWikiMountsForProject(projectRoot).catch((error: unknown) => {
         console.warn(
@@ -2912,6 +2917,11 @@ app.on('before-quit', (event) => {
       connectorTasksDisposal.catch(() =>
         console.warn('[main] connector authorization cleanup did not complete'),
       ),
+      Promise.resolve()
+        .then(() => disposeAutomationController())
+        .catch((err) =>
+          console.warn('[main] automation shutdown:', err instanceof Error ? err.message : err),
+        ),
       Promise.resolve()
         .then(() => workflowController.dispose())
         .catch((err) =>

@@ -982,3 +982,4 @@ export {
 } from './channels/partner-expert.js';
 
 export * from './channels/partner-components.js';
+export * from './channels/automation.js';

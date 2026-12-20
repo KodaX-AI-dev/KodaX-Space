@@ -1,5 +1,6 @@
 import { partnerComponentInvokeChannels } from './partner-components.js';
 import { wikiInvokeChannels, wikiPushChannels } from './wiki.js';
+import { automationInvokeChannels, automationPushChannels } from './automation.js';
 // Channel registry — single source of truth.
 //
 // 新加 channel 步骤：
@@ -613,9 +614,11 @@ export const invokeChannels: typeof runtimeInvokeChannels &
   typeof connectorInvokeChannels &
   typeof connectorOnboardingInvokeChannels &
   typeof partnerComponentInvokeChannels &
-  typeof wikiInvokeChannels = {
+  typeof wikiInvokeChannels &
+  typeof automationInvokeChannels = {
   ...partnerComponentInvokeChannels,
   ...wikiInvokeChannels,
+  ...automationInvokeChannels,
   ...runtimeInvokeChannels,
   ...sessionInvokeChannels,
   ...historyTurnInvokeChannels,
@@ -627,6 +630,7 @@ export const invokeChannels: typeof runtimeInvokeChannels &
 
 export const pushChannels = {
   ...wikiPushChannels,
+  ...automationPushChannels,
   ...connectorOnboardingPushChannels,
   ...connectorPushChannels,
   [spaceExtensionsChangedChannel.name]: spaceExtensionsChangedChannel,

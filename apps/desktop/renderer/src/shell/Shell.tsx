@@ -25,6 +25,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Info, PanelLeft, PawPrint } from 'lucide-react';
 import type {
+  AutomationSurfaceT,
   LanguageModeT,
   LicenseStatusT,
   SpaceVersionOutput,
@@ -70,6 +71,8 @@ import { PartnerWorkspace } from '../features/partner/PartnerWorkspace.js';
 import { PartnerRightSidebar } from '../features/partner/PartnerRightSidebar.js';
 import { usePartnerLinkDetails } from '../features/partner/partnerLinkDetails.js';
 import { OPEN_WIKI_PANEL_EVENT } from '../features/wiki/wikiNavigation.js';
+import { AutomationsWorkspace } from '../features/automations/AutomationsWorkspace.js';
+import { setSpaceSurface } from '../space-control/semanticActions.js';
 import {
   SpaceExtensionsProvider,
   useSpaceExtensions,
@@ -459,6 +462,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const [rightSidebarWidthSettling, setRightSidebarWidthSettling] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [automationsOpen, setAutomationsOpen] = useState(false);
   const settingsNavigationMountedRef = useRef(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsPageInput>('preferences');
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusT | null>(null);
@@ -970,6 +974,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const openSettingsAt = useCallback(
     (tab: SettingsPageInput): void => {
       if (!settingsOpen) settingsNavigationMountedRef.current = leftSidebarVisible;
+      setAutomationsOpen(false);
       setSettingsInitialTab(tab);
       setSettingsOpen(true);
     },
@@ -982,10 +987,33 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     openSettingsAt('sandbox');
   }, [openSettingsAt]);
   const closeSettings = useCallback((): void => setSettingsOpen(false), []);
-  const navigateWorkspace = useCallback((): void => {
+  const closeAutomations = useCallback((): void => setAutomationsOpen(false), []);
+  const openAutomationsWorkspace = useCallback((): void => {
     closeSettings();
     closeExtensionView();
+    setAutomationsOpen(true);
   }, [closeExtensionView, closeSettings]);
+  const handleOpenAutomationSession = useCallback(
+    (sessionId: string, targetSurface: AutomationSurfaceT, projectRoot: string): void => {
+      setAutomationsOpen(false);
+      closeSettings();
+      closeExtensionView();
+      if (targetSurface !== currentSurface) {
+        setSpaceSurface(targetSurface);
+      }
+      const app = useAppStore.getState();
+      if (projectRoot && projectRoot !== app.currentProjectPath) {
+        app.setCurrentProject(projectRoot);
+      }
+      app.setCurrentSession(sessionId);
+    },
+    [closeExtensionView, closeSettings, currentSurface],
+  );
+  const navigateWorkspace = useCallback((): void => {
+    closeSettings();
+    closeAutomations();
+    closeExtensionView();
+  }, [closeAutomations, closeExtensionView, closeSettings]);
 
   useEffect(() => {
     closeSettings();
@@ -997,12 +1025,14 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     window.addEventListener('kodax-space.open-provider-settings', openProviders);
     window.addEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
     window.addEventListener(NEW_CONVERSATION_EVENT, closeSettings);
+    window.addEventListener(NEW_CONVERSATION_EVENT, closeAutomations);
     return () => {
       window.removeEventListener('kodax-space.open-provider-settings', openProviders);
       window.removeEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
       window.removeEventListener(NEW_CONVERSATION_EVENT, closeSettings);
+      window.removeEventListener(NEW_CONVERSATION_EVENT, closeAutomations);
     };
-  }, [closeSettings, openSettingsAt]);
+  }, [closeAutomations, closeSettings, openSettingsAt]);
 
   const showLeftSidebar = useCallback((): void => {
     if (fullscreenRead) setFullscreenRead(false);
@@ -1570,9 +1600,10 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                 width={leftWidth}
                 filesActive={false}
                 onOpenFiles={openFilesInLeftSidebar}
-                wikiActive={currentSurface === 'code' && activePopout === 'wiki'}
+                wikiActive={currentSurface === 'code' && activePopout === 'wiki' && !automationsOpen}
                 onOpenWiki={() => {
                   closeSettings();
+                  closeAutomations();
                   if (currentSurface === 'partner') {
                     closeExtensionView();
                     openPartnerDetail({ kind: 'wiki' });
@@ -1580,11 +1611,14 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                     setActivePopout(activePopout === 'wiki' ? null : 'wiki');
                   }
                 }}
+                automationsActive={automationsOpen && !settingsOpen}
+                onOpenAutomations={openAutomationsWorkspace}
                 onOpenSettings={openPreferencesSettings}
                 pluginsAvailable={enabledExtensions.length > 0}
-                pluginsActive={visibleExtension !== null}
+                pluginsActive={visibleExtension !== null && !automationsOpen}
                 onOpenPlugins={() => {
                   closeSettings();
+                  closeAutomations();
                   if (enabledExtensions[0]) openExtensionView(enabledExtensions[0]);
                 }}
                 onNavigate={navigateWorkspace}
@@ -1606,9 +1640,9 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
         <div className="workspace-host flex min-h-0 min-w-0 flex-1">
           <div
             className="workspace-body contents"
-            style={settingsOpen ? { display: 'none' } : undefined}
-            inert={settingsOpen || undefined}
-            aria-hidden={settingsOpen || undefined}
+            style={settingsOpen || automationsOpen ? { display: 'none' } : undefined}
+            inert={settingsOpen || automationsOpen || undefined}
+            aria-hidden={settingsOpen || automationsOpen || undefined}
           >
             {currentSurface === 'partner' ? (
               // F045: Partner surface 只替换主区（对话区）。LeftSidebar 是全局导航
@@ -1724,7 +1758,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
 
                   {activePopout !== null && (
                     <PopoutOverlay
-                      suspended={settingsOpen}
+                      suspended={settingsOpen || automationsOpen}
                       kind={activePopout}
                       boundsRef={popoutBoundsRef}
                       onClose={() => setActivePopout(null)}
@@ -1779,6 +1813,12 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
               />
             )}
           </div>
+          {automationsOpen && !settingsOpen && (
+            <AutomationsWorkspace
+              onClose={closeAutomations}
+              onOpenSession={handleOpenAutomationSession}
+            />
+          )}
           {settingsOpen && (
             <SettingsModal
               initialTab={settingsInitialTab}
