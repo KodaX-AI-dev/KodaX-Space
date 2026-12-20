@@ -316,6 +316,54 @@ window.kodaxSpace = {
           },
         };
       }
+      if (input.trigger.kind === 'feed') {
+        if (input.trigger.url.includes('169.254.169.254')) {
+          return {
+            ok: true,
+            data: {
+              matched: false,
+              zeroTokenQuiet: false,
+              summary: 'Tier 0 or invalid target URL permanently blocked',
+              errorKind: 'policy',
+              errorMessage: 'Tier 0 or invalid target URL permanently blocked',
+            },
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            matched: true,
+            zeroTokenQuiet: false,
+            summary: 'Detected 1 new matching feed item(s).',
+            deltaPreview: '<<<EXTERNAL_REFERENCE_DATA>>>\\n[Feed Trigger] Security Advisory v2\\n<<<END_EXTERNAL_REFERENCE_DATA>>>',
+            nextCursor: '{"v":1,"kind":"feed","seenIds":["item-1"]}',
+          },
+        };
+      }
+      if (input.trigger.kind === 'data_watch') {
+        if (input.trigger.url.includes('/login')) {
+          return {
+            ok: true,
+            data: {
+              matched: false,
+              zeroTokenQuiet: false,
+              summary: 'Liveness sentinel detected login HTML page',
+              errorKind: 'auth',
+              errorMessage: 'Liveness sentinel detected login HTML page',
+            },
+          };
+        }
+        return {
+          ok: true,
+          data: {
+            matched: true,
+            zeroTokenQuiet: false,
+            summary: 'Value 42 satisfied > 10.',
+            deltaPreview: '<<<EXTERNAL_REFERENCE_DATA>>>\\nValue: 42\\n<<<END_EXTERNAL_REFERENCE_DATA>>>',
+            nextCursor: '{"v":1,"kind":"data_watch","lastHash":"abc"}',
+          },
+        };
+      }
       return {
         ok: true,
         data: {
@@ -846,6 +894,97 @@ test(
       { definitionId: 'auto-1', action: 'commit_continue' },
       { definitionId: 'auto-1', action: 'skip_resume' },
     ]);
+    assert.deepEqual(pageErrors, []);
+  },
+);
+
+test(
+  'Feed and data_watch form fields show gentle Local/LAN badge for localhost & 192.168.x.x URLs, support dryRunTrigger, and display needs_review error state',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const bundle = await bundleFixture();
+    const browser = await chromium.launch({ headless: true });
+    t.after(async () => {
+      await browser.close();
+    });
+
+    const page = await browser.newPage({ viewport: { width: 1200, height: 860 } });
+    page.setDefaultTimeout(5000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await page.route('https://automations.test/', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+    );
+    await page.goto('https://automations.test/');
+    await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+
+    await page.getByTestId('sidebar-automations-nav').click();
+    await page.getByTestId('automations-workspace').waitFor({ state: 'visible' });
+    await page.getByTestId('automation-new-btn').click();
+
+    await page.getByTestId('automation-input-name').fill('LAN API & Security Feed');
+    await page.getByTestId('automation-input-prompt').fill('Alert when security feed or LAN metrics fire.');
+
+    // 1. Add feed trigger with public URL -> no LAN badge, dryRunTrigger shows matched delta preview
+    await page.getByTestId('automation-add-trigger-feed').click();
+    await page.getByTestId('automation-trigger-feed-url-0').fill('https://feeds.example.com/security.xml');
+    await page.getByTestId('automation-trigger-feed-include-0').fill('security, release');
+    await page.getByTestId('automation-trigger-feed-exclude-0').fill('beta');
+    assert.equal(await page.locator('[data-testid^="automation-trigger-lan-badge-"]').count(), 0);
+
+    await page.getByTestId('automation-trigger-test-0').click();
+    const feedTestRes = page.getByTestId('automation-trigger-test-result-0');
+    await feedTestRes.waitFor({ state: 'visible' });
+    assert.match((await feedTestRes.textContent()) ?? '', /Security Advisory v2/);
+
+    // 2. Add data_watch trigger with localhost URL -> gentle LAN badge appears (no blocking checkbox!)
+    await page.getByTestId('automation-add-trigger-data-watch').click();
+    await page.getByTestId('automation-trigger-data-url-1').fill('http://192.168.1.10:3000/metrics');
+    await page.getByTestId('automation-trigger-data-extract-kind-1').selectOption('json_path');
+    await page.getByTestId('automation-trigger-data-extract-expr-1').fill('queue.depth');
+    await page.getByTestId('automation-trigger-data-condition-op-1').selectOption('>');
+    await page.getByTestId('automation-trigger-data-condition-value-1').fill('10');
+    await page.getByTestId('automation-trigger-data-liveness-expect-1').fill('queue');
+
+    const lanBadge = page.locator('[data-testid^="automation-trigger-lan-badge-"]');
+    await lanBadge.first().waitFor({ state: 'visible' });
+    assert.match((await lanBadge.first().textContent()) ?? '', /Local \/ LAN target/i);
+
+    // Run dryRunTrigger on LAN data_watch -> succeeds with matched preview
+    await page.getByTestId('automation-trigger-test-1').click();
+    const dwTestRes = page.getByTestId('automation-trigger-test-result-1');
+    await dwTestRes.waitFor({ state: 'visible' });
+    assert.match((await dwTestRes.textContent()) ?? '', /Value 42 satisfied/);
+
+    // Test auth liveness error display on dryRunTrigger
+    await page.getByTestId('automation-trigger-data-url-1').fill('http://localhost:3000/login');
+    await lanBadge.first().waitFor({ state: 'visible' });
+    await page.getByTestId('automation-trigger-test-1').click();
+    await dwTestRes.waitFor({ state: 'visible' });
+    assert.match((await dwTestRes.textContent()) ?? '', /auth/i);
+    assert.match((await dwTestRes.textContent()) ?? '', /Liveness sentinel/);
+
+    // Restore LAN metrics URL and save
+    await page.getByTestId('automation-trigger-data-url-1').fill('http://192.168.1.10:3000/metrics');
+    await page.getByTestId('automation-form-submit').click();
+
+    const card = page.getByTestId('automation-card-auto-1');
+    await card.waitFor({ state: 'visible' });
+    const summaryText = (await page.getByTestId('automation-card-triggers-auto-1').textContent()) ?? '';
+    assert.match(summaryText, /feeds\.example\.com/);
+    assert.match(summaryText, /192\.168\.1\.10/);
+
+    // Verify needs_review display for auth/policy pause
+    await page.evaluate(() => {
+      (window as unknown as { __setNeedsReview: (id: string, reason: string) => void }).__setNeedsReview(
+        'auto-1',
+        'Liveness sentinel detected login HTML page on HTTP 200.',
+      );
+    });
+    const banner = page.getByTestId('automation-needs-review-banner');
+    await banner.waitFor({ state: 'visible' });
+    assert.match((await banner.textContent()) ?? '', /Liveness sentinel detected login HTML page/);
     assert.deepEqual(pageErrors, []);
   },
 );

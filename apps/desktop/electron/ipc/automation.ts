@@ -85,10 +85,19 @@ function formatAutomationNotificationBody(event: AutomationNotificationEvent): s
   if (event.kind === 'waiting_interaction') {
     return 'Action required: approval or input needed.';
   }
-  if (event.kind === 'failed') {
-    return truncateNotificationText(event.run.errorMessage ?? 'Automation run failed.', 280);
+  if (event.kind === 'needs_review') {
+    return truncateNotificationText(
+      event.message ?? event.definition.reviewReason ?? 'Automation paused for review.',
+      280,
+    );
   }
-  return truncateNotificationText(event.run.summary ?? 'Automation run completed.', 280);
+  if (event.kind === 'warning') {
+    return truncateNotificationText(event.message ?? 'Automation probe warning.', 280);
+  }
+  if (event.kind === 'failed') {
+    return truncateNotificationText(event.run?.errorMessage ?? event.message ?? 'Automation run failed.', 280);
+  }
+  return truncateNotificationText(event.run?.summary ?? 'Automation run completed.', 280);
 }
 
 let sharedController: AutomationController | null = null;
@@ -110,7 +119,7 @@ function getSharedAutomationController(): AutomationController {
         void showNativeNotification({
           title: truncateNotificationText(event.definition.name, 80),
           body: formatAutomationNotificationBody(event),
-          ...(event.run.sessionId ? { sessionId: event.run.sessionId } : {}),
+          ...(event.run?.sessionId ? { sessionId: event.run.sessionId } : {}),
           surface: event.definition.surface,
           projectRoot: event.definition.projectRoot,
           silent: false,

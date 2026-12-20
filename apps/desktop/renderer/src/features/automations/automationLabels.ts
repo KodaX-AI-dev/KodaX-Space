@@ -185,7 +185,14 @@ export function formatTriggersSummary(
             : t('automations.form.watchStream.directory');
         return `${t('automations.triggerKind.watch')} (${streamLabel}): ${trigger.path}`;
       }
-      return t(TRIGGER_KIND_LABEL_KEY[trigger.kind]);
+      if (trigger.kind === 'feed') {
+        return `${t('automations.triggerKind.feed')} (${formatTimerInterval(trigger.intervalSeconds)}): ${trigger.url}`;
+      }
+      const cond =
+        trigger.condition.op === 'changed'
+          ? 'changed'
+          : `${trigger.condition.op} ${String(trigger.condition.value ?? '')}`.trim();
+      return `${t('automations.triggerKind.data_watch')} (${trigger.extract.kind} · ${cond}): ${trigger.url}`;
     })
     .join(' · ');
 }

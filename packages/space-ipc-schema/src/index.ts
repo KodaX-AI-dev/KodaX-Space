@@ -984,3 +984,16 @@ export {
 
 export * from './channels/partner-components.js';
 export * from './channels/automation.js';
+export {
+  classifyIpTier,
+  classifyTargetUrl,
+  hasUnsafeRegexBacktracking,
+  isCloudMetadataHostname,
+  isLocalOrLanUrl,
+  validateAutomationHttpUrl,
+  validateSafeJsonPath,
+  validateSafeRegexPattern,
+  type IpTier,
+  type TargetUrlClass,
+  type ValidationResult,
+} from './automation-validation.js';

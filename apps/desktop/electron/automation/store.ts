@@ -174,6 +174,7 @@ interface FullTriggerStateRow {
   readonly cursor_json: string | null;
   readonly pending_cursor_json: string | null;
   readonly pending_delta: string | null;
+  readonly pending_delta_json: string | null;
   readonly pending_run_record_id: string | null;
   readonly debounce_until: number | null;
   readonly cooldown_until: number | null;
@@ -195,6 +196,7 @@ export interface AutomationTriggerState {
   readonly cursorJson: string | null;
   readonly pendingCursorJson: string | null;
   readonly pendingDelta: string | null;
+  readonly pendingMetaJson: string | null;
   readonly pendingRunRecordId: string | null;
   readonly debounceUntil: number | null;
   readonly cooldownUntil: number | null;
@@ -220,6 +222,7 @@ function rowToTriggerState(row: FullTriggerStateRow): AutomationTriggerState {
     cursorJson: row.cursor_json,
     pendingCursorJson: row.pending_cursor_json,
     pendingDelta: row.pending_delta,
+    pendingMetaJson: row.pending_delta_json ?? null,
     pendingRunRecordId: row.pending_run_record_id,
     debounceUntil: row.debounce_until,
     cooldownUntil: row.cooldown_until,
@@ -825,6 +828,7 @@ export class AutomationStore {
         cursor_json = excluded.cursor_json,
         pending_cursor_json = NULL,
         pending_delta = NULL,
+        pending_delta_json = NULL,
         pending_run_record_id = NULL,
         debounce_until = NULL,
         last_checked_at = excluded.last_checked_at,
@@ -842,15 +846,17 @@ export class AutomationStore {
     triggerId: string,
     nowIso: string,
     clearPending = false,
+    nextCursorJson?: string,
   ): void {
     const db = this.ensureReady();
     const clearSql = clearPending
-      ? ', pending_cursor_json = NULL, pending_delta = NULL, debounce_until = NULL'
+      ? ', pending_cursor_json = NULL, pending_delta = NULL, pending_delta_json = NULL, debounce_until = NULL'
       : '';
+    const cursorUpdateSql = nextCursorJson !== undefined ? ', cursor_json = excluded.cursor_json' : '';
     db.prepare(
       `INSERT INTO automation_trigger_state (
-        definition_id, trigger_id, last_checked_at, last_success_at, quiet_hits, updated_at
-      ) VALUES (?, ?, ?, ?, 1, ?)
+        definition_id, trigger_id, cursor_json, last_checked_at, last_success_at, quiet_hits, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 1, ?)
       ON CONFLICT(definition_id, trigger_id) DO UPDATE SET
         last_checked_at = excluded.last_checked_at,
         last_success_at = excluded.last_success_at,
@@ -858,9 +864,9 @@ export class AutomationStore {
         consecutive_failures = 0,
         error_kind = NULL,
         last_error = NULL,
-        backoff_until = NULL${clearSql},
+        backoff_until = NULL${cursorUpdateSql}${clearSql},
         updated_at = excluded.updated_at`,
-    ).run(definitionId, triggerId, nowIso, nowIso, nowIso);
+    ).run(definitionId, triggerId, nextCursorJson ?? null, nowIso, nowIso, nowIso);
   }
 
   stageTriggerPending(
@@ -870,17 +876,19 @@ export class AutomationStore {
     pendingDelta: string,
     debounceUntil: number | null,
     nowIso: string,
+    pendingMetaJson: string | null = null,
   ): void {
     const db = this.ensureReady();
     db.prepare(
       `INSERT INTO automation_trigger_state (
-        definition_id, trigger_id, pending_cursor_json, pending_delta, debounce_until,
+        definition_id, trigger_id, pending_cursor_json, pending_delta, pending_delta_json, debounce_until,
         last_checked_at, last_success_at, consecutive_failures, error_kind, last_error,
         backoff_until, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, NULL, NULL, ?)
       ON CONFLICT(definition_id, trigger_id) DO UPDATE SET
         pending_cursor_json = excluded.pending_cursor_json,
         pending_delta = excluded.pending_delta,
+        pending_delta_json = excluded.pending_delta_json,
         debounce_until = excluded.debounce_until,
         last_checked_at = excluded.last_checked_at,
         last_success_at = excluded.last_success_at,
@@ -894,11 +902,63 @@ export class AutomationStore {
       triggerId,
       pendingCursorJson,
       pendingDelta,
+      pendingMetaJson,
       debounceUntil,
       nowIso,
       nowIso,
       nowIso,
     );
+  }
+
+  listReportedItemKeys(definitionId: string): Set<string> {
+    const db = this.ensureReady();
+    const rows = db
+      .prepare('SELECT item_key FROM automation_reported_items WHERE definition_id = ?')
+      .all(definitionId) as Array<{ readonly item_key: string }>;
+    return new Set(rows.map((r) => r.item_key));
+  }
+
+  private commitReportedItemsFromMeta(
+    db: BetterSqlite3.Database,
+    definitionId: string,
+    metaJson: string | null,
+    nowIso: string,
+  ): void {
+    if (!metaJson) return;
+    let keys: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(metaJson);
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        Array.isArray((parsed as { reportedItemKeys?: unknown }).reportedItemKeys)
+      ) {
+        keys = (parsed as { reportedItemKeys: unknown[] }).reportedItemKeys.filter(
+          (k): k is string => typeof k === 'string' && k.length > 0,
+        );
+      }
+    } catch {
+      return;
+    }
+    if (keys.length === 0) return;
+    const insertStmt = db.prepare(
+      `INSERT INTO automation_reported_items (definition_id, item_key, reported_at)
+       VALUES (?, ?, ?)
+       ON CONFLICT(definition_id, item_key) DO UPDATE SET reported_at = excluded.reported_at`,
+    );
+    for (const key of keys) {
+      insertStmt.run(definitionId, key, nowIso);
+    }
+    db.prepare(
+      `DELETE FROM automation_reported_items
+       WHERE definition_id = ?
+         AND item_key NOT IN (
+           SELECT item_key FROM automation_reported_items
+           WHERE definition_id = ?
+           ORDER BY reported_at DESC, rowid DESC
+           LIMIT 500
+         )`,
+    ).run(definitionId, definitionId);
   }
 
   touchTriggerChecked(definitionId: string, triggerId: string, nowIso: string): void {
@@ -933,17 +993,22 @@ export class AutomationStore {
     const db = this.ensureReady();
     const pendingRows = db
       .prepare(
-        `SELECT trigger_id FROM automation_trigger_state
+        `SELECT trigger_id, pending_delta_json FROM automation_trigger_state
          WHERE definition_id = ? AND pending_run_record_id = ? AND pending_cursor_json IS NOT NULL`,
       )
-      .all(definitionId, runRecordId) as Array<{ readonly trigger_id: string }>;
+      .all(definitionId, runRecordId) as Array<{
+      readonly trigger_id: string;
+      readonly pending_delta_json: string | null;
+    }>;
     for (const row of pendingRows) {
+      this.commitReportedItemsFromMeta(db, definitionId, row.pending_delta_json, nowIso);
       const cooldownUntil = cooldownUntilByTrigger.get(row.trigger_id) ?? null;
       db.prepare(
         `UPDATE automation_trigger_state SET
           cursor_json = pending_cursor_json,
           pending_cursor_json = NULL,
           pending_delta = NULL,
+          pending_delta_json = NULL,
           pending_run_record_id = NULL,
           debounce_until = NULL,
           cooldown_until = CASE
@@ -981,6 +1046,7 @@ export class AutomationStore {
       `UPDATE automation_trigger_state SET
         pending_cursor_json = NULL,
         pending_delta = NULL,
+        pending_delta_json = NULL,
         pending_run_record_id = NULL,
         debounce_until = NULL,
         updated_at = ?
@@ -994,8 +1060,10 @@ export class AutomationStore {
       `UPDATE automation_trigger_state SET
         pending_cursor_json = NULL,
         pending_delta = NULL,
+        pending_delta_json = NULL,
         pending_run_record_id = NULL,
         debounce_until = NULL,
+        consecutive_failures = 0,
         error_kind = NULL,
         last_error = NULL,
         backoff_until = NULL,
@@ -1006,11 +1074,21 @@ export class AutomationStore {
 
   commitAllTriggerPending(definitionId: string, nowIso: string): void {
     const db = this.ensureReady();
+    const pendingRows = db
+      .prepare(
+        `SELECT pending_delta_json FROM automation_trigger_state
+         WHERE definition_id = ? AND pending_delta_json IS NOT NULL`,
+      )
+      .all(definitionId) as Array<{ readonly pending_delta_json: string | null }>;
+    for (const row of pendingRows) {
+      this.commitReportedItemsFromMeta(db, definitionId, row.pending_delta_json, nowIso);
+    }
     db.prepare(
       `UPDATE automation_trigger_state SET
         cursor_json = COALESCE(pending_cursor_json, cursor_json),
         pending_cursor_json = NULL,
         pending_delta = NULL,
+        pending_delta_json = NULL,
         pending_run_record_id = NULL,
         debounce_until = NULL,
         last_fired_at = CASE WHEN pending_cursor_json IS NOT NULL THEN ? ELSE last_fired_at END,
@@ -1030,8 +1108,34 @@ export class AutomationStore {
     lastError: string,
     nowIso: string,
     backoffUntil: number | null,
+    overrideConsecutiveFailures?: number,
   ): void {
     const db = this.ensureReady();
+    if (overrideConsecutiveFailures !== undefined) {
+      db.prepare(
+        `INSERT INTO automation_trigger_state (
+          definition_id, trigger_id, consecutive_failures, last_checked_at,
+          error_kind, last_error, backoff_until, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(definition_id, trigger_id) DO UPDATE SET
+          consecutive_failures = excluded.consecutive_failures,
+          last_checked_at = excluded.last_checked_at,
+          error_kind = excluded.error_kind,
+          last_error = excluded.last_error,
+          backoff_until = excluded.backoff_until,
+          updated_at = excluded.updated_at`,
+      ).run(
+        definitionId,
+        triggerId,
+        overrideConsecutiveFailures,
+        nowIso,
+        errorKind,
+        lastError,
+        backoffUntil,
+        nowIso,
+      );
+      return;
+    }
     db.prepare(
       `INSERT INTO automation_trigger_state (
         definition_id, trigger_id, consecutive_failures, last_checked_at,

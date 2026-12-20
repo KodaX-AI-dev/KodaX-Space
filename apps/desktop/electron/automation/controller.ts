@@ -7,6 +7,7 @@ import type {
   AutomationBudgetT,
   AutomationChangedPayloadT,
   AutomationDefinitionT,
+  AutomationErrorKindT,
   AutomationResolveReviewActionT,
   AutomationRunRecordT,
   AutomationRunStatusT,
@@ -30,8 +31,18 @@ import {
   type WatchTriggerT,
 } from './file-streams.js';
 import { AUTOMATION_QUIET_SIGNAL_REASON } from './mark-quiet-tool.js';
+import type { AutomationNetworkClient } from './network-policy.js';
+import {
+  SCHEMA_DRIFT_RECHECK_MS,
+  TRANSIENT_WARNING_THRESHOLD,
+  computeNetworkTransientBackoffMs,
+  isNetworkTriggerDue,
+  probeDataWatchTrigger,
+  probeFeedTrigger,
+  type NetworkTriggerT,
+} from './probes.js';
 import { AutomationScheduler, type ScheduledDispatchTarget } from './scheduler.js';
-import { AutomationStore, type AutomationListFilter } from './store.js';
+import { AutomationStore, type AutomationListFilter, type AutomationTriggerState } from './store.js';
 import {
   allTriggersConsumed,
   previewNextRuns,
@@ -128,15 +139,19 @@ export interface AutomationHostAdapter {
 }
 
 export interface AutomationNotificationEvent {
-  readonly kind: 'completed' | 'waiting_interaction' | 'failed';
+  readonly kind: 'completed' | 'waiting_interaction' | 'failed' | 'needs_review' | 'warning';
   readonly definition: AutomationDefinitionT;
-  readonly run: AutomationRunRecordT;
+  readonly run?: AutomationRunRecordT;
+  readonly message?: string;
+  readonly errorKind?: AutomationErrorKindT;
 }
 
 export interface AutomationControllerOptions {
   readonly dbPath?: string;
   readonly hostAdapter?: AutomationHostAdapter;
+  readonly networkClient?: AutomationNetworkClient;
   readonly clock?: AutomationClock;
+  readonly random?: () => number;
   readonly onChanged?: (event: AutomationChangedPayloadT) => void;
   readonly archiveSession?: (sessionId: string) => Promise<void>;
   readonly notify?: (event: AutomationNotificationEvent) => void | Promise<void>;
@@ -402,7 +417,9 @@ function toRunObservation(run: {
 export class AutomationController {
   private readonly store: AutomationStore;
   private readonly hostAdapter: AutomationHostAdapter;
+  private readonly networkClient?: AutomationNetworkClient;
   private readonly clock: AutomationClock;
+  private readonly random: () => number;
   private readonly onChanged?: (event: AutomationChangedPayloadT) => void;
   private readonly archiveSession?: (sessionId: string) => Promise<void>;
   private readonly notify?: (event: AutomationNotificationEvent) => void | Promise<void>;
@@ -417,7 +434,9 @@ export class AutomationController {
   constructor(options: AutomationControllerOptions = {}) {
     this.store = new AutomationStore(options.dbPath);
     this.hostAdapter = options.hostAdapter ?? createProductionAutomationHostAdapter();
+    this.networkClient = options.networkClient;
     this.clock = options.clock ?? { now: () => Date.now() };
+    this.random = options.random ?? Math.random;
     this.onChanged = options.onChanged;
     this.archiveSession = options.archiveSession;
     this.notify = options.notify;
@@ -497,11 +516,30 @@ export class AutomationController {
   async dryRunTrigger(
     input: ChannelInput<'automation.dryRunTrigger'>,
   ): Promise<ChannelOutput<'automation.dryRunTrigger'>> {
+    if (input.trigger.kind === 'feed') {
+      const result = await probeFeedTrigger({
+        trigger: input.trigger,
+        previousCursor: input.previousCursor,
+        dryRun: true,
+        networkClient: this.networkClient,
+        clock: () => this.clock.now(),
+      });
+      return this.formatNetworkDryRunOutput(result);
+    }
+    if (input.trigger.kind === 'data_watch') {
+      const result = await probeDataWatchTrigger({
+        trigger: input.trigger,
+        previousCursor: input.previousCursor,
+        networkClient: this.networkClient,
+        clock: () => this.clock.now(),
+      });
+      return this.formatNetworkDryRunOutput(result);
+    }
     if (input.trigger.kind !== 'watch') {
       return {
         matched: false,
         zeroTokenQuiet: true,
-        summary: 'Dry-run probe is currently supported for watch triggers.',
+        summary: 'Dry-run probe is supported for watch, feed, and data_watch triggers.',
       };
     }
     try {
@@ -529,6 +567,28 @@ export class AutomationController {
         errorMessage: message,
       };
     }
+  }
+
+  private formatNetworkDryRunOutput(
+    result: Awaited<ReturnType<typeof probeFeedTrigger>>,
+  ): ChannelOutput<'automation.dryRunTrigger'> {
+    if (!result.ok) {
+      const message = truncate(result.error, MAX_ERROR_CHARS) ?? 'Network probe failed.';
+      return {
+        matched: false,
+        zeroTokenQuiet: false,
+        summary: truncate(message, MAX_SUMMARY_CHARS) ?? message,
+        errorKind: result.errorKind,
+        errorMessage: message,
+      };
+    }
+    return {
+      matched: result.matched,
+      zeroTokenQuiet: result.zeroTokenQuiet,
+      summary: truncate(result.summary, MAX_SUMMARY_CHARS) ?? result.summary,
+      ...(result.delta ? { deltaPreview: result.delta } : {}),
+      nextCursor: result.nextCursor,
+    };
   }
 
   async tick(): Promise<void> {
@@ -837,16 +897,211 @@ export class AutomationController {
   }
 
   private async evaluateWatchTriggers(def: AutomationDefinitionT): Promise<void> {
-    const watchTriggers = def.triggers.filter(
-      (trigger): trigger is WatchTriggerT => trigger.kind === 'watch',
-    );
-    for (const trigger of watchTriggers) {
+    for (const trigger of def.triggers) {
       if (this.closed || this.activeRunDefinitions.has(def.id)) return;
-      const dispatched = await this.evaluateSingleWatchTrigger(def, trigger);
+      let dispatched = false;
+      if (trigger.kind === 'watch') {
+        dispatched = await this.evaluateSingleWatchTrigger(def, trigger);
+      } else if (trigger.kind === 'feed' || trigger.kind === 'data_watch') {
+        dispatched = await this.evaluateSingleNetworkTrigger(def, trigger);
+      } else {
+        continue;
+      }
       if (dispatched) return;
       const latest = this.store.getDefinition(def.id);
       if (!latest || !latest.enabled || latest.state !== 'ready') return;
     }
+  }
+
+  private async evaluateSingleNetworkTrigger(
+    def: AutomationDefinitionT,
+    trigger: NetworkTriggerT,
+  ): Promise<boolean> {
+    const nowMs = this.clock.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const state = this.store.getTriggerState(def.id, trigger.id);
+
+    if (!isNetworkTriggerDue(trigger, state, nowMs)) return false;
+
+    if (
+      trigger.kind === 'feed' &&
+      state?.pendingCursorJson !== null &&
+      state?.pendingCursorJson !== undefined &&
+      state.pendingRunRecordId === null
+    ) {
+      const releaseAt = Math.max(state.debounceUntil ?? 0, state.cooldownUntil ?? 0);
+      if (nowMs >= releaseAt) {
+        await this.dispatchChangeTrigger(def, trigger.id, 'feed', nowMs, state.pendingDelta ?? '');
+        return true;
+      }
+    }
+
+    const result =
+      trigger.kind === 'feed'
+        ? await probeFeedTrigger({
+            trigger,
+            previousCursor: state?.cursorJson ?? undefined,
+            reportedItemKeys: this.store.listReportedItemKeys(def.id),
+            dryRun: false,
+            networkClient: this.networkClient,
+            clock: () => this.clock.now(),
+            signal: this.trackerAbort.signal,
+          })
+        : await probeDataWatchTrigger({
+            trigger,
+            previousCursor: state?.cursorJson ?? undefined,
+            networkClient: this.networkClient,
+            clock: () => this.clock.now(),
+            signal: this.trackerAbort.signal,
+          });
+
+    if (!result.ok) {
+      await this.handleNetworkProbeError(def, trigger, state, result.errorKind, result.error, nowMs, nowIso);
+      return false;
+    }
+
+    if (result.baseline) {
+      this.store.saveTriggerBaseline(def.id, trigger.id, result.nextCursor, nowIso);
+      return false;
+    }
+
+    if (!result.matched) {
+      this.store.recordTriggerZeroTokenQuiet(def.id, trigger.id, nowIso, false, result.nextCursor);
+      this.emit({ reason: 'updated', definitionId: def.id });
+      return false;
+    }
+
+    const pendingMetaJson =
+      result.reportedItemKeys && result.reportedItemKeys.length > 0
+        ? JSON.stringify({ reportedItemKeys: result.reportedItemKeys })
+        : null;
+    const debounceMs = trigger.kind === 'feed' ? (trigger.debounceSeconds ?? 0) * 1000 : 0;
+    const inCooldown =
+      state?.cooldownUntil !== null && state?.cooldownUntil !== undefined && nowMs < state.cooldownUntil;
+    const deltaText = result.delta ?? '';
+
+    if (inCooldown || debounceMs > 0) {
+      const debounceUntil = debounceMs > 0 ? nowMs + debounceMs : null;
+      this.store.stageTriggerPending(
+        def.id,
+        trigger.id,
+        result.nextCursor,
+        deltaText,
+        debounceUntil,
+        nowIso,
+        pendingMetaJson,
+      );
+      if (trigger.kind === 'data_watch' && inCooldown) {
+        this.store.recordTriggerZeroTokenQuiet(def.id, trigger.id, nowIso, true, result.nextCursor);
+        this.emit({ reason: 'updated', definitionId: def.id });
+      }
+      return false;
+    }
+
+    this.store.stageTriggerPending(
+      def.id,
+      trigger.id,
+      result.nextCursor,
+      deltaText,
+      null,
+      nowIso,
+      pendingMetaJson,
+    );
+    await this.dispatchChangeTrigger(def, trigger.id, trigger.kind, nowMs, deltaText);
+    return true;
+  }
+
+  private async handleNetworkProbeError(
+    def: AutomationDefinitionT,
+    trigger: NetworkTriggerT,
+    state: AutomationTriggerState | null,
+    errorKind: AutomationErrorKindT,
+    rawError: string,
+    nowMs: number,
+    nowIso: string,
+  ): Promise<void> {
+    const message = truncate(rawError, MAX_ERROR_CHARS) ?? 'Network probe failed.';
+
+    if (errorKind === 'policy' || errorKind === 'auth') {
+      const paused = this.pauseForReview(def, trigger.id, errorKind, message, nowIso);
+      await this.safeNotify({ kind: 'needs_review', definition: paused, errorKind, message });
+      return;
+    }
+
+    if (errorKind === 'schema_drift') {
+      const prevDriftCount = state?.errorKind === 'schema_drift' ? state.consecutiveFailures : 0;
+      if (prevDriftCount >= 1) {
+        const paused = this.pauseForReview(def, trigger.id, 'schema_drift', message, nowIso);
+        await this.safeNotify({
+          kind: 'needs_review',
+          definition: paused,
+          errorKind: 'schema_drift',
+          message,
+        });
+        return;
+      }
+      this.store.recordTriggerError(
+        def.id,
+        trigger.id,
+        'schema_drift',
+        message,
+        nowIso,
+        nowMs + SCHEMA_DRIFT_RECHECK_MS,
+        1,
+      );
+      return;
+    }
+
+    const nextFailures = (state?.errorKind === 'transient' ? state.consecutiveFailures : 0) + 1;
+    const backoffMs = computeNetworkTransientBackoffMs(
+      trigger.intervalSeconds,
+      nextFailures,
+      this.random,
+    );
+    this.store.recordTriggerError(
+      def.id,
+      trigger.id,
+      'transient',
+      message,
+      nowIso,
+      nowMs + backoffMs,
+      nextFailures,
+    );
+    if (nextFailures === TRANSIENT_WARNING_THRESHOLD) {
+      const latest = this.store.getDefinition(def.id) ?? def;
+      await this.safeNotify({
+        kind: 'warning',
+        definition: latest,
+        errorKind: 'transient',
+        message: `Probe failed ${nextFailures} consecutive times: ${message}`,
+      });
+    }
+  }
+
+  private pauseForReview(
+    def: AutomationDefinitionT,
+    triggerId: string,
+    errorKind: AutomationErrorKindT,
+    message: string,
+    nowIso: string,
+  ): AutomationDefinitionT {
+    let pausedDef = def;
+    this.store.transaction(() => {
+      this.store.recordTriggerError(def.id, triggerId, errorKind, message, nowIso, null);
+      const latest = this.store.getDefinition(def.id) ?? def;
+      pausedDef = {
+        ...latest,
+        state: 'needs_review',
+        enabled: false,
+        nextFireAt: undefined,
+        reviewReason: message,
+        updatedAt: nowIso,
+      };
+      this.store.updateDefinition(pausedDef);
+    });
+    const hydrated = this.store.getDefinition(def.id) ?? pausedDef;
+    this.emit({ reason: 'updated', definitionId: def.id });
+    return hydrated;
   }
 
   private async evaluateSingleWatchTrigger(
@@ -924,7 +1179,7 @@ export class AutomationController {
     const dispatchDelta = state?.pendingCursorJson === probeResult.nextCursor
       ? (state.pendingDelta ?? deltaText)
       : deltaText;
-    await this.dispatchWatchTrigger(def, trigger, nowMs, dispatchDelta);
+    await this.dispatchChangeTrigger(def, trigger.id, 'watch', nowMs, dispatchDelta);
     return true;
   }
 
@@ -941,19 +1196,8 @@ export class AutomationController {
     const message = truncate(rawMessage, MAX_ERROR_CHARS) ?? 'Watch probe failed.';
 
     if (errorKind === 'policy' || errorKind === 'auth') {
-      this.store.transaction(() => {
-        this.store.recordTriggerError(def.id, trigger.id, errorKind, message, nowIso, null);
-        const latest = this.store.getDefinition(def.id) ?? def;
-        this.store.updateDefinition({
-          ...latest,
-          state: 'needs_review',
-          enabled: false,
-          nextFireAt: undefined,
-          reviewReason: message,
-          updatedAt: nowIso,
-        });
-      });
-      this.emit({ reason: 'updated', definitionId: def.id });
+      const paused = this.pauseForReview(def, trigger.id, errorKind, message, nowIso);
+      void this.safeNotify({ kind: 'needs_review', definition: paused, errorKind, message });
       return;
     }
 
@@ -961,21 +1205,22 @@ export class AutomationController {
     this.store.recordTriggerError(def.id, trigger.id, errorKind, message, nowIso, backoffUntil);
   }
 
-  private async dispatchWatchTrigger(
+  private async dispatchChangeTrigger(
     existing: AutomationDefinitionT,
-    trigger: WatchTriggerT,
+    triggerId: string,
+    triggerKind: 'watch' | 'feed' | 'data_watch',
     nowMs: number,
     delta: string,
   ): Promise<void> {
     if (this.closed) return;
-    const triggerInstance = `watch-${trigger.id}-${nowMs}`;
+    const triggerInstance = `${triggerKind}-${triggerId}-${nowMs}`;
     try {
       await this.executeDispatch(existing, {
-        triggerId: trigger.id,
-        triggerKind: 'watch',
+        triggerId,
+        triggerKind,
         triggerInstance,
         triggerDelta: delta,
-        bindPendingTriggerId: trigger.id,
+        bindPendingTriggerId: triggerId,
       });
     } catch (err) {
       if (this.closed) return;
@@ -989,8 +1234,8 @@ export class AutomationController {
           id: `run-${this.generateId()}`,
           definitionId: existing.id,
           revisionId: existing.revisionId,
-          triggerId: trigger.id,
-          triggerKind: 'watch',
+          triggerId,
+          triggerKind,
           requestId,
           status: 'failed',
           errorClass: 'runtime',

@@ -19,7 +19,10 @@ import {
   automationSetEnabledChannel,
   automationTriggerSchema,
   automationUpdateChannel,
+  classifyIpTier,
+  classifyTargetUrl,
   invokeChannels,
+  isLocalOrLanUrl,
   pushChannels,
   sessionFlagsChangedChannel,
 } from '../index.js';
@@ -488,6 +491,216 @@ test('T4 schema validates dryRunTrigger, resolveReview, reviewReason, and Automa
   assert.equal(
     automationResolveReviewChannel.output.safeParse({
       definition: defWithReview.success ? defWithReview.data : null,
+    }).success,
+    true,
+  );
+});
+
+test('T5 classifyIpTier, classifyTargetUrl, and isLocalOrLanUrl enforce Tier 0 / Tier 1 / Tier 2 / Public rules', () => {
+  // Tier 0 permanent hard-block
+  for (const ip of [
+    '0.0.0.1',
+    '100.64.0.1',
+    '100.100.100.200',
+    '169.254.169.254',
+    '192.0.0.1',
+    '192.0.2.1',
+    '198.18.0.1',
+    '198.51.100.1',
+    '203.0.113.1',
+    '224.0.0.1',
+    '240.0.0.1',
+    '::',
+    '::ffff:127.0.0.1',
+    '::ffff:169.254.169.254',
+    '::127.0.0.1',
+    '64:ff9b::127.0.0.1',
+    '64:ff9b:1::10.0.0.1',
+    'fe80::1',
+    'fec0::1',
+    'ff02::1',
+    '2002:7f00:1::1',
+    '2001:0:4136::1',
+    'fd00:ec2::254',
+  ]) {
+    assert.equal(classifyIpTier(ip), 'tier0', `expected tier0 for ${ip}`);
+  }
+
+  // Tier 1 loopback
+  for (const ip of ['127.0.0.1', '127.10.20.30', '::1']) {
+    assert.equal(classifyIpTier(ip), 'tier1', `expected tier1 for ${ip}`);
+  }
+
+  // Tier 2 RFC1918 & ULA
+  for (const ip of ['10.0.0.1', '172.16.0.1', '172.31.255.254', '192.168.1.5', 'fc00::1', 'fd12:3456::1']) {
+    assert.equal(classifyIpTier(ip), 'tier2', `expected tier2 for ${ip}`);
+  }
+
+  // Public IPs
+  for (const ip of ['93.184.216.34', '1.1.1.1', '2606:2800:220:1::1']) {
+    assert.equal(classifyIpTier(ip), 'public', `expected public for ${ip}`);
+  }
+
+  // Invalid IPs
+  for (const ip of ['', 'not-an-ip', '999.0.0.1', '0177.0.0.1']) {
+    assert.equal(classifyIpTier(ip), 'invalid', `expected invalid for ${ip}`);
+  }
+
+  // URL classification
+  assert.equal(classifyTargetUrl('https://example.com/rss.xml'), 'public');
+  assert.equal(isLocalOrLanUrl('https://example.com/rss.xml'), false);
+
+  for (const localUrl of [
+    'http://localhost:3000/health',
+    'http://sub.localhost:8080/api',
+    'http://127.0.0.1:8080/api',
+    'http://[::1]:8080/api',
+    'http://192.168.1.5/feed.xml',
+    'http://10.0.0.2/metrics',
+    'http://172.16.5.9/status',
+    'http://nas.local/rss',
+    'http://metrics.internal/json',
+  ]) {
+    assert.equal(classifyTargetUrl(localUrl), 'local_or_lan', `expected local_or_lan for ${localUrl}`);
+    assert.equal(isLocalOrLanUrl(localUrl), true, `expected isLocalOrLanUrl=true for ${localUrl}`);
+  }
+
+  for (const tier0Url of [
+    'http://169.254.169.254/latest/meta-data/',
+    'http://100.64.0.1/status',
+    'http://[fd00:ec2::254]/latest',
+    'http://metadata.google.internal/computeMetadata/v1/',
+    'http://metadata.goog/',
+    'http://metadata.azure.internal/',
+    'http://metadata.aliyuncs.com/',
+    'http://metadata.tencentyun.com/',
+    'http://instance-data/latest',
+    'http://foo.instance-data/latest',
+  ]) {
+    assert.equal(classifyTargetUrl(tier0Url), 'tier0', `expected tier0 for ${tier0Url}`);
+    assert.equal(isLocalOrLanUrl(tier0Url), false, `expected isLocalOrLanUrl=false for ${tier0Url}`);
+  }
+
+  for (const badUrl of [
+    'file:///etc/passwd',
+    'ftp://example.com/feed.xml',
+    'https://user:pass@example.com/feed.xml',
+    'https://user@example.com/feed.xml',
+    'not a url',
+  ]) {
+    assert.equal(classifyTargetUrl(badUrl), 'invalid', `expected invalid for ${badUrl}`);
+    assert.equal(isLocalOrLanUrl(badUrl), false);
+  }
+});
+
+test('T5 schema rejects inline URL credentials, non-http protocols, unsafe json_path, and ReDoS regex', () => {
+  // Reject inline credentials & non-http protocols
+  for (const url of [
+    'https://u:p@example.com/feed.xml',
+    'http://admin:secret@localhost:3000/status',
+    'file:///etc/passwd',
+    'ftp://example.com/rss.xml',
+  ]) {
+    assert.equal(
+      automationTriggerSchema.safeParse({
+        id: 'f-bad-url',
+        kind: 'feed',
+        url,
+        intervalSeconds: 300,
+      }).success,
+      false,
+      `expected feed url rejection for ${url}`,
+    );
+  }
+
+  // Reject maxIntervalSeconds < intervalSeconds
+  assert.equal(
+    automationTriggerSchema.safeParse({
+      id: 'f-bad-max',
+      kind: 'feed',
+      url: 'https://example.com/rss.xml',
+      intervalSeconds: 600,
+      maxIntervalSeconds: 300,
+    }).success,
+    false,
+  );
+
+  // Accept valid feed with filter keywords & always_wake
+  assert.equal(
+    automationTriggerSchema.safeParse({
+      id: 'f-ok',
+      kind: 'feed',
+      url: 'https://example.com/rss.xml',
+      intervalSeconds: 300,
+      maxIntervalSeconds: 1800,
+      gateMode: 'always_wake',
+      filter: {
+        includeKeywords: ['release', 'security'],
+        excludeKeywords: ['beta'],
+      },
+    }).success,
+    true,
+  );
+
+  // Reject unsafe json_path (__proto__, constructor, prototype, depth > 16, expressions)
+  const tooDeep = Array.from({ length: 17 }, (_, i) => `k${i}`).join('.');
+  for (const expr of [
+    '__proto__.polluted',
+    'data.constructor.name',
+    'data.prototype.x',
+    tooDeep,
+    'items[?(@.price>10)]',
+    '$.data.price',
+  ]) {
+    assert.equal(
+      automationTriggerSchema.safeParse({
+        id: 'dw-bad-jp',
+        kind: 'data_watch',
+        url: 'https://api.example.com/metrics',
+        intervalSeconds: 300,
+        extract: { kind: 'json_path', expr },
+        condition: { op: 'changed' },
+      }).success,
+      false,
+      `expected json_path rejection for ${expr}`,
+    );
+  }
+
+  // Reject ReDoS / backreference / >200 char / invalid syntax regex
+  for (const expr of [
+    '(a+)+',
+    '(\\w*)*',
+    '(a|ab)+',
+    '([a-z]+){2,}',
+    '(foo)\\1',
+    'a'.repeat(201),
+    '[unclosed',
+  ]) {
+    assert.equal(
+      automationTriggerSchema.safeParse({
+        id: 'dw-bad-re',
+        kind: 'data_watch',
+        url: 'https://api.example.com/page',
+        intervalSeconds: 300,
+        extract: { kind: 'regex', expr },
+        condition: { op: 'changed' },
+      }).success,
+      false,
+      `expected regex rejection for ${expr}`,
+    );
+  }
+
+  // Accept valid data_watch with json_path + symbolic threshold + liveness.expectContains
+  assert.equal(
+    automationTriggerSchema.safeParse({
+      id: 'dw-ok',
+      kind: 'data_watch',
+      url: 'http://192.168.1.5/metrics',
+      intervalSeconds: 300,
+      gateMode: 'change_gated',
+      extract: { kind: 'json_path', expr: 'metrics.items[0].error_rate' },
+      condition: { op: '>', value: 5 },
+      liveness: { expectContains: 'metrics', rejectPatterns: ['Sign in'] },
     }).success,
     true,
   );

@@ -122,11 +122,23 @@ export class AutomationScheduler {
 
     const prevById = new Map((options?.preserveFrom ?? []).map((trigger) => [trigger.id, trigger]));
     for (const trigger of def.triggers) {
-      if (trigger.kind !== 'watch') continue;
       const prev = prevById.get(trigger.id);
+      if (!prev) continue;
       if (
-        prev &&
+        trigger.kind === 'watch' &&
         (prev.kind !== 'watch' || prev.path !== trigger.path || prev.stream !== trigger.stream)
+      ) {
+        this.deps.store.deleteTriggerState(def.id, trigger.id);
+      } else if (
+        trigger.kind === 'feed' &&
+        (prev.kind !== 'feed' || prev.url !== trigger.url)
+      ) {
+        this.deps.store.deleteTriggerState(def.id, trigger.id);
+      } else if (
+        trigger.kind === 'data_watch' &&
+        (prev.kind !== 'data_watch' ||
+          prev.url !== trigger.url ||
+          JSON.stringify(prev.extract) !== JSON.stringify(trigger.extract))
       ) {
         this.deps.store.deleteTriggerState(def.id, trigger.id);
       }

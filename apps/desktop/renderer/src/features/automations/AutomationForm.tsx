@@ -1,14 +1,17 @@
 import { useState, type FormEvent } from 'react';
-import type {
-  AutomationDefinitionT,
-  AutomationMissedPolicyT,
-  AutomationOverlapPolicyT,
-  AutomationSessionModeT,
-  AutomationSurfaceT,
-  AutomationToolProfileT,
-  AutomationTriggerT,
-  PermissionMode,
-  Project,
+import {
+  validateAutomationHttpUrl,
+  validateSafeJsonPath,
+  validateSafeRegexPattern,
+  type AutomationDefinitionT,
+  type AutomationMissedPolicyT,
+  type AutomationOverlapPolicyT,
+  type AutomationSessionModeT,
+  type AutomationSurfaceT,
+  type AutomationToolProfileT,
+  type AutomationTriggerT,
+  type PermissionMode,
+  type Project,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { AutomationTriggersEditor } from './AutomationTriggersEditor.js';
@@ -124,6 +127,21 @@ export function AutomationForm({
       if (trigger.kind === 'watch' && !trigger.path.trim()) {
         setValidationError(t('automations.form.validationWatchPath'));
         return;
+      }
+      if (trigger.kind === 'feed' || trigger.kind === 'data_watch') {
+        if (!validateAutomationHttpUrl(trigger.url).ok) {
+          setValidationError(t('automations.form.validationHttpUrl'));
+          return;
+        }
+      }
+      if (trigger.kind === 'data_watch') {
+        if (
+          (trigger.extract.kind === 'json_path' && !validateSafeJsonPath(trigger.extract.expr).ok) ||
+          (trigger.extract.kind === 'regex' && !validateSafeRegexPattern(trigger.extract.expr).ok)
+        ) {
+          setValidationError(t('automations.form.validationExtractExpr'));
+          return;
+        }
       }
     }
     setValidationError(null);

@@ -1,6 +1,11 @@
 // Local Automations and Triggered Tasks IPC channels (F097).
 
 import { z } from 'zod';
+import {
+  validateAutomationHttpUrl,
+  validateSafeJsonPath,
+  validateSafeRegexPattern,
+} from '../automation-validation.js';
 import { permissionModeSchema } from './session.js';
 
 const safePathSchema = z
@@ -25,7 +30,12 @@ const httpUrlSchema = z
   .string()
   .min(1)
   .max(2048)
-  .refine((value) => /^https?:\/\//i.test(value), { message: 'url must start with http:// or https://' });
+  .superRefine((value, ctx) => {
+    const check = validateAutomationHttpUrl(value);
+    if (!check.ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, message: check.message });
+    }
+  });
 
 export const automationIdSchema = z
   .string()
@@ -144,6 +154,16 @@ const watchTriggerSchema = z.object({
   cooldownSeconds: z.number().int().min(0).max(86_400).optional(),
 });
 
+const feedKeywordListSchema = z.array(z.string().trim().min(1).max(120)).max(20);
+
+export const feedFilterSchema = z.object({
+  includeKeywords: feedKeywordListSchema.optional(),
+  excludeKeywords: feedKeywordListSchema.optional(),
+});
+export type FeedFilterT = z.infer<typeof feedFilterSchema>;
+
+const triggerGateModeSchema = z.enum(['change_gated', 'always_wake', 'always']);
+
 const feedTriggerSchema = z.object({
   id: triggerIdSchema,
   kind: z.literal('feed'),
@@ -152,23 +172,43 @@ const feedTriggerSchema = z.object({
   maxIntervalSeconds: z.number().int().min(60).max(86_400).optional(),
   debounceSeconds: z.number().int().min(0).max(3600).optional(),
   cooldownSeconds: z.number().int().min(0).max(86_400).optional(),
-  gateMode: z.enum(['change_gated', 'always']).optional(),
-  filter: z.string().max(512).optional(),
+  gateMode: triggerGateModeSchema.optional(),
+  filter: feedFilterSchema.optional(),
 });
 
 const dataWatchExtractSchema = z.object({
   kind: z.enum(['json_path', 'regex', 'text_lines']),
-  expr: z.string().min(1).max(256),
+  expr: z.string().max(256).default(''),
 });
 
+const dataWatchConditionOpSchema = z.enum([
+  'changed',
+  'contains',
+  'not_contains',
+  'gt',
+  'gte',
+  'lt',
+  'lte',
+  'eq',
+  'neq',
+  '>',
+  '>=',
+  '<',
+  '<=',
+  '==',
+  '!=',
+]);
+export type DataWatchConditionOpT = z.infer<typeof dataWatchConditionOpSchema>;
+
 const dataWatchConditionSchema = z.object({
-  op: z.enum(['changed', 'contains', 'not_contains', 'gt', 'gte', 'lt', 'lte', 'eq']),
-  value: z.union([z.string().max(512), z.number()]).optional(),
+  op: dataWatchConditionOpSchema,
+  value: z.union([z.string().max(512), z.number().finite()]).optional(),
 });
 
 const dataWatchLivenessSchema = z.object({
   expectedStatus: z.array(z.number().int().min(100).max(599)).min(1).max(16).optional(),
-  rejectPatterns: z.array(z.string().min(1).max(200)).max(16).optional(),
+  expectContains: z.string().trim().min(1).max(200).optional(),
+  rejectPatterns: z.array(z.string().trim().min(1).max(200)).max(16).optional(),
 });
 
 const dataWatchTriggerSchema = z.object({
@@ -178,11 +218,56 @@ const dataWatchTriggerSchema = z.object({
   intervalSeconds: z.number().int().min(60).max(86_400),
   maxIntervalSeconds: z.number().int().min(60).max(86_400).optional(),
   cooldownSeconds: z.number().int().min(0).max(86_400).optional(),
-  gateMode: z.enum(['change_gated', 'always']).optional(),
+  gateMode: triggerGateModeSchema.optional(),
   extract: dataWatchExtractSchema,
   condition: dataWatchConditionSchema,
   liveness: dataWatchLivenessSchema.optional(),
 });
+
+const NUMERIC_THRESHOLD_OPS = new Set(['gt', 'gte', 'lt', 'lte', '>', '>=', '<', '<=']);
+const VALUE_REQUIRED_OPS = new Set(['eq', 'neq', '==', '!=', 'contains', 'not_contains']);
+
+function validateDataWatchTriggerFields(
+  trigger: z.infer<typeof dataWatchTriggerSchema>,
+  ctx: z.RefinementCtx,
+): void {
+  if (
+    trigger.maxIntervalSeconds !== undefined &&
+    trigger.maxIntervalSeconds < trigger.intervalSeconds
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['maxIntervalSeconds'],
+      message: 'maxIntervalSeconds must be >= intervalSeconds',
+    });
+  }
+  if (trigger.extract.kind === 'json_path') {
+    const check = validateSafeJsonPath(trigger.extract.expr);
+    if (!check.ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['extract', 'expr'], message: check.message });
+    }
+  } else if (trigger.extract.kind === 'regex') {
+    const check = validateSafeRegexPattern(trigger.extract.expr);
+    if (!check.ok) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['extract', 'expr'], message: check.message });
+    }
+  }
+  if (NUMERIC_THRESHOLD_OPS.has(trigger.condition.op)) {
+    if (typeof trigger.condition.value !== 'number' || !Number.isFinite(trigger.condition.value)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['condition', 'value'],
+        message: `condition ${trigger.condition.op} requires a finite numeric value`,
+      });
+    }
+  } else if (VALUE_REQUIRED_OPS.has(trigger.condition.op) && trigger.condition.value === undefined) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['condition', 'value'],
+      message: `condition ${trigger.condition.op} requires a value`,
+    });
+  }
+}
 
 export const automationTriggerSchema = z
   .discriminatedUnion('kind', [
@@ -202,6 +287,20 @@ export const automationTriggerSchema = z
           message: 'weekly schedule requires at least one weekday',
         });
       }
+    }
+    if (
+      trigger.kind === 'feed' &&
+      trigger.maxIntervalSeconds !== undefined &&
+      trigger.maxIntervalSeconds < trigger.intervalSeconds
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['maxIntervalSeconds'],
+        message: 'maxIntervalSeconds must be >= intervalSeconds',
+      });
+    }
+    if (trigger.kind === 'data_watch') {
+      validateDataWatchTriggerFields(trigger, ctx);
     }
   });
 export type AutomationTriggerT = z.infer<typeof automationTriggerSchema>;

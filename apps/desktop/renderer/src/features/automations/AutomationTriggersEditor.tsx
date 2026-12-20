@@ -1,12 +1,23 @@
 import { useEffect, useState } from 'react';
 import { CalendarClock, Clock, FlaskConical, Plus, Trash2 } from 'lucide-react';
-import type { AutomationTriggerT, ChannelOutput } from '@kodax-space/space-ipc-schema';
+import {
+  validateAutomationHttpUrl,
+  validateSafeJsonPath,
+  validateSafeRegexPattern,
+  type AutomationTriggerT,
+  type ChannelOutput,
+} from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import {
   TRIGGER_KIND_LABEL_KEY,
   WEEKDAY_LABEL_KEYS,
   formatEpochTimestamp,
 } from './automationLabels.js';
+import {
+  DataWatchTriggerFields,
+  FeedTriggerFields,
+  TriggerDryRunResultBox,
+} from './NetworkTriggerFields.js';
 
 type ScheduleTrigger = Extract<AutomationTriggerT, { kind: 'schedule' }>;
 type TimerTrigger = Extract<AutomationTriggerT, { kind: 'timer' }>;
@@ -66,6 +77,18 @@ function isPreviewable(triggers: readonly AutomationTriggerT[]): boolean {
     }
     if (trigger.kind === 'watch' && !trigger.path.trim()) {
       return false;
+    }
+    if (trigger.kind === 'feed' && !validateAutomationHttpUrl(trigger.url).ok) {
+      return false;
+    }
+    if (trigger.kind === 'data_watch') {
+      if (!validateAutomationHttpUrl(trigger.url).ok) return false;
+      if (trigger.extract.kind === 'json_path' && !validateSafeJsonPath(trigger.extract.expr).ok) {
+        return false;
+      }
+      if (trigger.extract.kind === 'regex' && !validateSafeRegexPattern(trigger.extract.expr).ok) {
+        return false;
+      }
     }
     return true;
   });
@@ -519,46 +542,7 @@ function WatchTriggerFields({
         </button>
       </div>
 
-      {(dryRunError || dryRunResult) && (
-        <div
-          data-testid={`automation-trigger-test-result-${index}`}
-          className={`flex flex-col gap-1.5 rounded-lg border p-2.5 text-[11px] ${
-            dryRunError || dryRunResult?.errorKind
-              ? 'border-red-500/30 bg-red-500/10 text-red-300'
-              : dryRunResult?.matched
-                ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
-                : 'border-border-default bg-surface text-fg-secondary'
-          }`}
-        >
-          {dryRunError ? (
-            <span>{dryRunError}</span>
-          ) : dryRunResult ? (
-            <>
-              <div className="flex flex-wrap items-center gap-2 font-medium">
-                {dryRunResult.errorKind ? (
-                  <span className="rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] uppercase">
-                    {dryRunResult.errorKind}
-                  </span>
-                ) : (
-                  <span className="rounded bg-surface-3 px-1.5 py-0.5 text-[10px] text-fg-primary">
-                    {t(
-                      dryRunResult.matched
-                        ? 'automations.form.testMatched'
-                        : 'automations.form.testQuiet',
-                    )}
-                  </span>
-                )}
-                <span>{dryRunResult.errorMessage ?? dryRunResult.summary}</span>
-              </div>
-              {dryRunResult.deltaPreview && (
-                <pre className="max-h-32 overflow-auto whitespace-pre-wrap rounded border border-border-default bg-surface p-2 font-mono text-[10px] text-fg-secondary">
-                  {dryRunResult.deltaPreview}
-                </pre>
-              )}
-            </>
-          ) : null}
-        </div>
-      )}
+      <TriggerDryRunResultBox index={index} error={dryRunError} result={dryRunResult} />
     </div>
   );
 }
@@ -698,6 +682,42 @@ export function AutomationTriggersEditor({
           >
             {t('automations.form.addWatch')}
           </button>
+          <button
+            type="button"
+            data-testid="automation-add-trigger-feed"
+            disabled={!canAdd}
+            onClick={() =>
+              appendTrigger({
+                id: makeTriggerId('feed'),
+                kind: 'feed',
+                url: '',
+                intervalSeconds: 300,
+                gateMode: 'change_gated',
+              })
+            }
+            className="rounded border border-border-default px-2 py-1 text-[11px] text-fg-primary hover:bg-hover-bg disabled:opacity-40"
+          >
+            {t('automations.form.addFeed')}
+          </button>
+          <button
+            type="button"
+            data-testid="automation-add-trigger-data-watch"
+            disabled={!canAdd}
+            onClick={() =>
+              appendTrigger({
+                id: makeTriggerId('data'),
+                kind: 'data_watch',
+                url: '',
+                intervalSeconds: 300,
+                gateMode: 'change_gated',
+                extract: { kind: 'json_path', expr: '' },
+                condition: { op: 'changed' },
+              })
+            }
+            className="rounded border border-border-default px-2 py-1 text-[11px] text-fg-primary hover:bg-hover-bg disabled:opacity-40"
+          >
+            {t('automations.form.addDataWatch')}
+          </button>
         </div>
       </div>
 
@@ -749,6 +769,22 @@ export function AutomationTriggersEditor({
               )}
               {trigger.kind === 'watch' && (
                 <WatchTriggerFields
+                  index={index}
+                  projectRoot={projectRoot}
+                  trigger={trigger}
+                  onChange={(next) => updateTrigger(index, next)}
+                />
+              )}
+              {trigger.kind === 'feed' && (
+                <FeedTriggerFields
+                  index={index}
+                  projectRoot={projectRoot}
+                  trigger={trigger}
+                  onChange={(next) => updateTrigger(index, next)}
+                />
+              )}
+              {trigger.kind === 'data_watch' && (
+                <DataWatchTriggerFields
                   index={index}
                   projectRoot={projectRoot}
                   trigger={trigger}

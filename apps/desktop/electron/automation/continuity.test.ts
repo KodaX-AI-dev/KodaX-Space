@@ -342,10 +342,10 @@ test('substantive completion, waiting_interaction, and failure emit notification
   assert.equal(h.archivedSessionIds.length, 0);
   assert.equal(h.notifications.length, 2);
   assert.equal(h.notifications[0]?.kind, 'waiting_interaction');
-  assert.equal(h.notifications[0]?.run.sessionId, 'sess-1');
+  assert.equal(h.notifications[0]?.run?.sessionId, 'sess-1');
   assert.equal(h.notifications[0]?.definition.surface, 'partner');
   assert.equal(h.notifications[1]?.kind, 'completed');
-  assert.equal(h.notifications[1]?.run.sessionId, 'sess-1');
+  assert.equal(h.notifications[1]?.run?.sessionId, 'sess-1');
 
   h.nowMs += 60_000;
   await h.controller.runNow(def.id, { triggerInstance: 'notif-2' });
@@ -353,7 +353,7 @@ test('substantive completion, waiting_interaction, and failure emit notification
 
   assert.equal(h.notifications.length, 3);
   assert.equal(h.notifications[2]?.kind, 'failed');
-  assert.equal(h.notifications[2]?.run.sessionId, 'sess-2');
+  assert.equal(h.notifications[2]?.run?.sessionId, 'sess-2');
 });
 
 test('reuse_dedicated reuses existing session across runs, recreates if missing, and does not archive on quiet', async (t) => {
