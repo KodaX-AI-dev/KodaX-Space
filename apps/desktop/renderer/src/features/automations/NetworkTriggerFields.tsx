@@ -14,6 +14,18 @@ type DataWatchTrigger = Extract<AutomationTriggerT, { kind: 'data_watch' }>;
 type DryRunResult = ChannelOutput<'automation.dryRunTrigger'>;
 
 const NUMERIC_CONDITION_OPS = new Set<DataWatchConditionOpT>(['>', '>=', '<', '<=', 'gt', 'gte', 'lt', 'lte']);
+const CONDITION_OP_ALIASES: Readonly<Record<string, DataWatchConditionOpT>> = {
+  gt: '>',
+  gte: '>=',
+  lt: '<',
+  lte: '<=',
+  eq: '==',
+  neq: '!=',
+};
+
+function normalizeConditionOp(op: DataWatchConditionOpT): DataWatchConditionOpT {
+  return CONDITION_OP_ALIASES[op] ?? op;
+}
 
 function parseKeywordInput(raw: string): string[] | undefined {
   const list = raw
@@ -349,8 +361,9 @@ export function DataWatchTriggerFields({
   const { t } = useI18n();
   const dryRun = useTriggerDryRun(projectRoot, () => ({ ...trigger, url: trigger.url.trim() }));
   const urlValid = validateAutomationHttpUrl(trigger.url).ok;
-  const needsValue = trigger.condition.op !== 'changed';
-  const numericCondition = NUMERIC_CONDITION_OPS.has(trigger.condition.op);
+  const normalizedOp = normalizeConditionOp(trigger.condition.op);
+  const needsValue = normalizedOp !== 'changed';
+  const numericCondition = NUMERIC_CONDITION_OPS.has(normalizedOp);
 
   const exprPlaceholderKey =
     trigger.extract.kind === 'json_path'
@@ -442,7 +455,7 @@ export function DataWatchTriggerFields({
           <span>{t('automations.form.conditionOpLabel')}</span>
           <select
             data-testid={`automation-trigger-data-condition-op-${index}`}
-            value={trigger.condition.op}
+            value={normalizedOp}
             onChange={(e) => {
               dryRun.reset();
               const nextOp = e.target.value as DataWatchConditionOpT;

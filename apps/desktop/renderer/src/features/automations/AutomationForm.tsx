@@ -3,6 +3,7 @@ import {
   validateAutomationHttpUrl,
   validateSafeJsonPath,
   validateSafeRegexPattern,
+  type AutomationBudgetT,
   type AutomationDefinitionT,
   type AutomationMissedPolicyT,
   type AutomationOverlapPolicyT,
@@ -36,6 +37,7 @@ export interface AutomationFormValues {
   readonly permissionMode: PermissionMode;
   readonly missedRun: AutomationMissedPolicyT;
   readonly overlap: AutomationOverlapPolicyT;
+  readonly budget?: AutomationBudgetT;
   readonly triggers: readonly AutomationTriggerT[];
 }
 
@@ -70,6 +72,20 @@ const CONTINUITY_COUNTS: readonly number[] = [0, 1, 2, 3];
 const MISSED_POLICIES: readonly AutomationMissedPolicyT[] = ['skip', 'run-once'];
 const OVERLAP_POLICIES: readonly AutomationOverlapPolicyT[] = ['skip', 'serialize'];
 
+function parseOptionalBoundedInt(
+  raw: string,
+  min: number,
+  max: number,
+): { readonly ok: true; readonly value?: number } | { readonly ok: false } {
+  const trimmed = raw.trim();
+  if (!trimmed) return { ok: true, value: undefined };
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < min || parsed > max) {
+    return { ok: false };
+  }
+  return { ok: true, value: parsed };
+}
+
 export function AutomationForm({
   mode,
   initial,
@@ -100,6 +116,17 @@ export function AutomationForm({
   );
   const [missedRun, setMissedRun] = useState<AutomationMissedPolicyT>(initial?.missedRun ?? 'skip');
   const [overlap, setOverlap] = useState<AutomationOverlapPolicyT>(initial?.overlap ?? 'skip');
+  const [budgetMaxIter, setBudgetMaxIter] = useState<string>(
+    initial?.budget?.maxIter !== undefined ? String(initial.budget.maxIter) : '',
+  );
+  const [budgetMaxDurationSec, setBudgetMaxDurationSec] = useState<string>(
+    initial?.budget?.maxDurationMs !== undefined
+      ? String(Math.round(initial.budget.maxDurationMs / 1000))
+      : '',
+  );
+  const [budgetMaxTokens, setBudgetMaxTokens] = useState<string>(
+    initial?.budget?.maxTokens !== undefined ? String(initial.budget.maxTokens) : '',
+  );
   const [triggers, setTriggers] = useState<readonly AutomationTriggerT[]>(initial?.triggers ?? []);
   const [validationError, setValidationError] = useState<string | null>(null);
 
@@ -144,6 +171,26 @@ export function AutomationForm({
         }
       }
     }
+    const parsedIter = parseOptionalBoundedInt(budgetMaxIter, 1, 200);
+    const parsedDurationSec = parseOptionalBoundedInt(budgetMaxDurationSec, 1, 3600);
+    const parsedTokens = parseOptionalBoundedInt(budgetMaxTokens, 256, 2_000_000);
+    if (!parsedIter.ok || !parsedDurationSec.ok || !parsedTokens.ok) {
+      setValidationError(t('automations.form.validationBudget'));
+      return;
+    }
+    const budget: AutomationBudgetT | undefined =
+      parsedIter.value !== undefined ||
+      parsedDurationSec.value !== undefined ||
+      parsedTokens.value !== undefined
+        ? {
+            ...(parsedIter.value !== undefined ? { maxIter: parsedIter.value } : {}),
+            ...(parsedDurationSec.value !== undefined
+              ? { maxDurationMs: parsedDurationSec.value * 1000 }
+              : {}),
+            ...(parsedTokens.value !== undefined ? { maxTokens: parsedTokens.value } : {}),
+          }
+        : undefined;
+
     setValidationError(null);
     void onSubmit({
       name: name.trim(),
@@ -156,6 +203,7 @@ export function AutomationForm({
       permissionMode,
       missedRun,
       overlap,
+      ...(budget ? { budget } : {}),
       triggers,
     });
   };
@@ -348,6 +396,53 @@ export function AutomationForm({
             ))}
           </select>
         </label>
+      </div>
+
+      <div className="flex flex-col gap-2 rounded-lg border border-border-default bg-surface/60 p-3">
+        <span className="text-xs font-medium text-fg-secondary">
+          {t('automations.form.budgetHeading')}
+        </span>
+        <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+          <label className="flex flex-col gap-1 text-xs text-fg-muted">
+            <span>{t('automations.form.budgetMaxIterLabel')}</span>
+            <input
+              type="number"
+              min={1}
+              max={200}
+              data-testid="automation-input-budget-max-iter"
+              value={budgetMaxIter}
+              onChange={(e) => setBudgetMaxIter(e.target.value)}
+              placeholder="1–200"
+              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-fg-muted">
+            <span>{t('automations.form.budgetMaxDurationLabel')}</span>
+            <input
+              type="number"
+              min={1}
+              max={3600}
+              data-testid="automation-input-budget-max-duration"
+              value={budgetMaxDurationSec}
+              onChange={(e) => setBudgetMaxDurationSec(e.target.value)}
+              placeholder="1–3600"
+              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus:outline-none"
+            />
+          </label>
+          <label className="flex flex-col gap-1 text-xs text-fg-muted">
+            <span>{t('automations.form.budgetMaxTokensLabel')}</span>
+            <input
+              type="number"
+              min={256}
+              max={2000000}
+              data-testid="automation-input-budget-max-tokens"
+              value={budgetMaxTokens}
+              onChange={(e) => setBudgetMaxTokens(e.target.value)}
+              placeholder="256–2000000"
+              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus:outline-none"
+            />
+          </label>
+        </div>
       </div>
 
       <AutomationTriggersEditor

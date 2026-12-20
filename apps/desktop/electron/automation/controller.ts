@@ -1,8 +1,9 @@
 // AutomationController — Seam 1 deep module for F097 Local Automations.
 
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { constants as fsConstants, promises as fs } from 'node:fs';
 import path from 'node:path';
+import type { HostCallParams, HostCallResult } from '@kodax-ai/kodax/client';
 import type {
   AutomationBudgetT,
   AutomationChangedPayloadT,
@@ -11,6 +12,7 @@ import type {
   AutomationResolveReviewActionT,
   AutomationRunRecordT,
   AutomationRunStatusT,
+  AutomationSessionModeT,
   AutomationTriggerKindT,
   ChannelInput,
   ChannelOutput,
@@ -21,9 +23,9 @@ import { validateProjectRoot } from '../ipc/validate.js';
 import {
   commitTerminalRunTransition,
   computeTransientBackoffMs,
-  isWriteCapableToolProfile,
   recoverAutomationsOnBoot,
   resolveAutomationReview,
+  rollbackPreDispatchTriggerPending,
 } from './checkpoint.js';
 import {
   WatchProbeError,
@@ -86,6 +88,22 @@ export interface AutomationClock {
   now(): number;
 }
 
+export const AUTOMATION_HOST_REQUEST_ID_RE = /^[A-Za-z0-9_-]{1,128}$/;
+
+export function buildAutomationRequestId(
+  definitionId: string,
+  revisionId: string,
+  triggerInstance: string,
+): string {
+  const digest = createHash('sha256')
+    .update(`${definitionId}\0${revisionId}\0${triggerInstance}`)
+    .digest('hex')
+    .slice(0, 48);
+  return `f097_${digest}`;
+}
+
+export type HostSessionPolicy = HostCallParams<'session.policy.update'>['policy'];
+
 export interface AutomationPromptContextEntry {
   readonly key: string;
   readonly kind: 'rule' | 'reference';
@@ -96,6 +114,7 @@ export interface AutomationHostDispatchRequest {
   readonly definition: AutomationDefinitionT;
   readonly requestId: string;
   readonly targetSessionId?: string;
+  readonly onSessionResolved?: (sessionId: string) => void;
   readonly policy: {
     readonly tools?: readonly string[];
     readonly allowBackgroundShell: boolean;
@@ -243,8 +262,99 @@ function buildContinuityContext(runs: readonly AutomationRunRecordT[]): string |
   return parts.length > 1 ? parts.join('') : undefined;
 }
 
+export interface AutomationProductionHostClient {
+  call<
+    M extends
+      | 'session.get'
+      | 'session.create'
+      | 'session.settings.get'
+      | 'session.settings.update'
+      | 'session.policy.get'
+      | 'session.policy.update'
+      | 'input.submit'
+      | 'run.wait'
+      | 'run.get',
+  >(
+    method: M,
+    params: HostCallParams<M>,
+    options?: { readonly signal?: AbortSignal },
+  ): Promise<HostCallResult<M, 'local'>>;
+}
+
+export interface ProductionHostAdapterDeps {
+  readonly getClient?: () => Promise<AutomationProductionHostClient>;
+  readonly issueRunLeases?: (
+    client: AutomationProductionHostClient,
+    sessionId: string,
+    provider?: string,
+  ) => Promise<{
+    readonly credential?: string;
+    readonly hostTools?: string;
+    readonly assertCanSubmit?: () => void;
+  }>;
+  readonly syncSessionPolicyAndWikis?: (
+    sessionId: string,
+    options: { readonly projectRoot: string; readonly activeProvider?: string },
+  ) => Promise<void>;
+}
+
+export function mergeAutomationSessionPolicy(
+  existingPolicy: HostSessionPolicy | undefined,
+  automationPolicy: AutomationHostDispatchRequest['policy'],
+  leases?: { readonly credential?: string; readonly hostTools?: string },
+): HostSessionPolicy {
+  const base: HostSessionPolicy = existingPolicy ? { ...existingPolicy } : {};
+  const preservedContext = (base.prompt?.context ?? []).filter(
+    (entry) => !entry.key.startsWith('f097-'),
+  );
+  const mergedContext = [
+    ...preservedContext,
+    ...(automationPolicy.prompt?.context ?? []),
+  ];
+  const mergedPrompt =
+    mergedContext.length > 0 || base.prompt?.kodaxGuidance !== undefined
+      ? {
+          ...(base.prompt?.kodaxGuidance !== undefined
+            ? { kodaxGuidance: base.prompt.kodaxGuidance }
+            : {}),
+          ...(mergedContext.length > 0 ? { context: mergedContext } : {}),
+        }
+      : undefined;
+
+  const mergedLeases =
+    leases?.credential || leases?.hostTools
+      ? {
+          ...(base.leases ?? {}),
+          ...(leases.credential ? { credential: leases.credential } : {}),
+          ...(leases.hostTools ? { hostTools: leases.hostTools } : {}),
+        }
+      : base.leases;
+
+  const mergedBudget = automationPolicy.budget
+    ? { ...(base.budget ?? {}), ...automationPolicy.budget }
+    : base.budget;
+
+  const {
+    tools: _droppedTools,
+    prompt: _droppedPrompt,
+    leases: _droppedLeases,
+    budget: _droppedBudget,
+    ...rest
+  } = base;
+
+  return {
+    ...rest,
+    ...(automationPolicy.tools ? { tools: [...automationPolicy.tools] } : {}),
+    allowBackgroundShell: automationPolicy.allowBackgroundShell,
+    interactions: 'wait',
+    ...(mergedBudget ? { budget: mergedBudget } : {}),
+    ...(mergedPrompt ? { prompt: mergedPrompt } : {}),
+    ...(mergedLeases ? { leases: mergedLeases } : {}),
+  };
+}
+
 async function resolveSessionIdForDispatch(
-  client: Awaited<ReturnType<typeof runtimeHostAdapter.hostClient>>,
+  client: AutomationProductionHostClient,
   req: AutomationHostDispatchRequest,
 ): Promise<string> {
   const { definition } = req;
@@ -257,7 +367,7 @@ async function resolveSessionIdForDispatch(
     }
   }
   const { session } = await client.call('session.create', {
-    requestId: `${req.requestId}:session`,
+    requestId: `${req.requestId}_session`,
     projectRoot: definition.projectRoot,
     surface: definition.surface === 'partner' ? 'partner' : 'space-desktop',
     ...(definition.surface === 'partner' ? { profileId: 'kodax-space.partner' } : {}),
@@ -288,10 +398,28 @@ async function defaultAssertProjectAccessible(rawProjectRoot: string): Promise<s
   return normalized;
 }
 
-export function createProductionAutomationHostAdapter(): AutomationHostAdapter {
+export function createProductionAutomationHostAdapter(
+  deps: ProductionHostAdapterDeps = {},
+): AutomationHostAdapter {
+  const getClient: () => Promise<AutomationProductionHostClient> =
+    deps.getClient ?? (() => runtimeHostAdapter.hostClient());
+  const issueRunLeases: NonNullable<ProductionHostAdapterDeps['issueRunLeases']> =
+    deps.issueRunLeases ??
+    ((client, sessionId, provider) =>
+      runtimeHostAdapter.issueRunLeasesForSession(
+        client as Awaited<ReturnType<typeof runtimeHostAdapter.hostClient>>,
+        sessionId,
+        provider,
+      ));
+  const syncSessionPolicyAndWikis: NonNullable<
+    ProductionHostAdapterDeps['syncSessionPolicyAndWikis']
+  > =
+    deps.syncSessionPolicyAndWikis ??
+    ((sessionId, options) => runtimeHostAdapter.syncWikiMountsForSession(sessionId, options));
+
   return {
     async dispatchRun(req) {
-      const client = await runtimeHostAdapter.hostClient();
+      const client = await getClient();
       const { definition } = req;
       const sessionId = await resolveSessionIdForDispatch(client, req);
 
@@ -299,7 +427,7 @@ export function createProductionAutomationHostAdapter(): AutomationHostAdapter {
         sessionId,
       });
       await client.call('session.settings.update', {
-        requestId: `${req.requestId}:settings`,
+        requestId: `${req.requestId}_settings`,
         sessionId,
         ifRevision: currentSettings.revision,
         patch: {
@@ -310,30 +438,32 @@ export function createProductionAutomationHostAdapter(): AutomationHostAdapter {
       });
 
       const effectiveProvider = definition.provider ?? currentSettings.settings.provider;
-      const { assertCanSubmit, ...leases } = await runtimeHostAdapter.issueRunLeasesForSession(
+      await syncSessionPolicyAndWikis(sessionId, {
+        projectRoot: definition.projectRoot,
+        ...(effectiveProvider ? { activeProvider: effectiveProvider } : {}),
+      });
+
+      const { assertCanSubmit, ...leases } = await issueRunLeases(
         client,
         sessionId,
         effectiveProvider,
       );
 
-      await client.call('session.policy.update', {
-        requestId: `${req.requestId}:policy`,
+      const { policy: existingPolicy } = await client.call('session.policy.get', {
         sessionId,
-        policy: {
-          ...(req.policy.tools ? { tools: [...req.policy.tools] } : {}),
-          allowBackgroundShell: req.policy.allowBackgroundShell,
-          interactions: 'wait',
-          ...(req.policy.budget ? { budget: req.policy.budget } : {}),
-          ...(req.policy.prompt
-            ? { prompt: { context: [...req.policy.prompt.context] } }
-            : {}),
-          ...(leases.credential || leases.hostTools ? { leases } : {}),
-        },
+      });
+      const mergedPolicy = mergeAutomationSessionPolicy(existingPolicy, req.policy, leases);
+
+      await client.call('session.policy.update', {
+        requestId: `${req.requestId}_policy`,
+        sessionId,
+        policy: mergedPolicy,
       });
 
+      req.onSessionResolved?.(sessionId);
       assertCanSubmit?.();
       const { input: accepted } = await client.call('input.submit', {
-        requestId: req.requestId,
+        requestId: `${req.requestId}_input`,
         sessionId,
         text: definition.prompt,
         delivery: 'immediate',
@@ -346,7 +476,7 @@ export function createProductionAutomationHostAdapter(): AutomationHostAdapter {
     },
 
     async waitForRunStep(runId, options) {
-      const client = await runtimeHostAdapter.hostClient();
+      const client = await getClient();
       const timeoutMs = options?.timeoutMs ?? DEFAULT_WAIT_TIMEOUT_MS;
       try {
         const { run } = await client.call(
@@ -428,6 +558,8 @@ export class AutomationController {
   private readonly scheduler: AutomationScheduler;
   private readonly activeTrackers = new Set<Promise<void>>();
   private readonly activeRunDefinitions = new Set<string>();
+  private readonly pendingSessionModes = new Map<string, AutomationSessionModeT>();
+  private readonly archivedQuietSessions = new Set<string>();
   private readonly trackerAbort = new AbortController();
   private closed = false;
 
@@ -452,8 +584,28 @@ export class AutomationController {
         this.recordSkippedRun(def, trigger, slotMs, status, summary),
       onDefinitionUpdated: (definitionId) =>
         this.emit({ reason: 'updated', definitionId }),
-      evaluateWatchTriggers: (def) => this.evaluateWatchTriggers(def),
+      evaluateProbeTriggers: (def) => this.evaluateProbeTriggers(def),
     });
+  }
+
+  lookupAutomationSession(
+    sessionId: string,
+  ): { readonly sessionMode: AutomationSessionModeT } | null {
+    if (this.closed) return null;
+    const pendingMode = this.pendingSessionModes.get(sessionId);
+    if (pendingMode) {
+      return { sessionMode: pendingMode };
+    }
+    const found = this.store.findRunBySessionId(sessionId);
+    return found ? { sessionMode: found.sessionMode } : null;
+  }
+
+  async archiveQuietSession(sessionId: string): Promise<void> {
+    if (this.closed || this.archivedQuietSessions.has(sessionId)) return;
+    const archived = await this.safeArchiveSession(sessionId);
+    if (archived) {
+      this.archivedQuietSessions.add(sessionId);
+    }
   }
 
   start(): void {
@@ -738,6 +890,11 @@ export class AutomationController {
   async setEnabled(input: AutomationSetEnabledInput): Promise<AutomationDefinitionT> {
     const existing = this.store.getDefinition(input.id);
     if (!existing) throw new AutomationNotFoundError(input.id);
+    if (existing.state === 'needs_review') {
+      throw new AutomationValidationError(
+        'Automation requires review before changing enabled state',
+      );
+    }
     if (input.expectedRevisionId && existing.revisionId !== input.expectedRevisionId) {
       throw new AutomationConflictError(input.id);
     }
@@ -802,7 +959,7 @@ export class AutomationController {
     },
   ): Promise<{ readonly run: AutomationRunRecordT; readonly automation: AutomationDefinitionT }> {
     const verifiedRoot = await this.assertProjectAccessible(existing.projectRoot);
-    const requestId = `f097:${existing.id}:${existing.revisionId}:${meta.triggerInstance}`;
+    const requestId = buildAutomationRequestId(existing.id, existing.revisionId, meta.triggerInstance);
 
     const duplicate = this.store.getRunByRequestId(requestId);
     if (duplicate) {
@@ -835,20 +992,33 @@ export class AutomationController {
       });
     }
 
-    const dispatched = await this.hostAdapter.dispatchRun({
-      definition: dispatchDef,
-      requestId,
-      ...(existing.sessionMode === 'reuse_dedicated' && existing.dedicatedSessionId
-        ? { targetSessionId: existing.dedicatedSessionId }
-        : {}),
-      policy: {
-        ...(toolPolicy.tools ? { tools: toolPolicy.tools } : {}),
-        allowBackgroundShell: toolPolicy.allowBackgroundShell,
-        interactions: 'wait',
-        ...(existing.budget ? { budget: existing.budget } : {}),
-        ...(contextEntries.length > 0 ? { prompt: { context: contextEntries } } : {}),
-      },
-    });
+    let resolvedSessionId: string | undefined;
+    let dispatched: AutomationHostDispatchResult;
+    try {
+      dispatched = await this.hostAdapter.dispatchRun({
+        definition: dispatchDef,
+        requestId,
+        ...(existing.sessionMode === 'reuse_dedicated' && existing.dedicatedSessionId
+          ? { targetSessionId: existing.dedicatedSessionId }
+          : {}),
+        onSessionResolved: (sessionId) => {
+          resolvedSessionId = sessionId;
+          this.pendingSessionModes.set(sessionId, existing.sessionMode);
+        },
+        policy: {
+          ...(toolPolicy.tools ? { tools: toolPolicy.tools } : {}),
+          allowBackgroundShell: toolPolicy.allowBackgroundShell,
+          interactions: 'wait',
+          ...(existing.budget ? { budget: existing.budget } : {}),
+          ...(contextEntries.length > 0 ? { prompt: { context: contextEntries } } : {}),
+        },
+      });
+    } catch (err) {
+      if (resolvedSessionId) {
+        this.pendingSessionModes.delete(resolvedSessionId);
+      }
+      throw err;
+    }
 
     const runRecord: AutomationRunRecordT = {
       id: `run-${this.generateId()}`,
@@ -888,6 +1058,9 @@ export class AutomationController {
       }
       this.store.updateDefinition(updatedDef);
     });
+    if (resolvedSessionId) {
+      this.pendingSessionModes.delete(resolvedSessionId);
+    }
 
     const hydrated = this.store.getDefinition(existing.id) ?? updatedDef;
     this.emit({ reason: 'run_updated', definitionId: existing.id, runId: runRecord.id });
@@ -896,7 +1069,7 @@ export class AutomationController {
     return { run: runRecord, automation: hydrated };
   }
 
-  private async evaluateWatchTriggers(def: AutomationDefinitionT): Promise<void> {
+  private async evaluateProbeTriggers(def: AutomationDefinitionT): Promise<void> {
     for (const trigger of def.triggers) {
       if (this.closed || this.activeRunDefinitions.has(def.id)) return;
       let dispatched = false;
@@ -1205,6 +1378,49 @@ export class AutomationController {
     this.store.recordTriggerError(def.id, trigger.id, errorKind, message, nowIso, backoffUntil);
   }
 
+  private async recordDispatchFailure(params: {
+    readonly existing: AutomationDefinitionT;
+    readonly triggerId: string;
+    readonly triggerKind: AutomationTriggerKindT;
+    readonly triggerInstance: string;
+    readonly err: unknown;
+    readonly checkConsumed: boolean;
+  }): Promise<void> {
+    if (this.closed) return;
+    const { existing, triggerId, triggerKind, triggerInstance, err, checkConsumed } = params;
+    const nowIso = this.nowIso();
+    const requestId = `${buildAutomationRequestId(existing.id, existing.revisionId, triggerInstance)}_failed`;
+    if (this.store.getRunByRequestId(requestId)) return;
+
+    const failedRun: AutomationRunRecordT = {
+      id: `run-${this.generateId()}`,
+      definitionId: existing.id,
+      revisionId: existing.revisionId,
+      triggerId,
+      triggerKind,
+      requestId,
+      status: 'failed',
+      errorClass: 'runtime',
+      errorMessage: truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS),
+      startedAt: nowIso,
+      endedAt: nowIso,
+    };
+    this.store.insertRun(failedRun);
+    const consumed = checkConsumed && allTriggersConsumed(existing.triggers);
+    this.store.updateDefinition({
+      ...existing,
+      state: consumed ? 'completed' : existing.enabled ? 'ready' : 'paused',
+      enabled: consumed ? false : existing.enabled,
+      nextFireAt: consumed ? undefined : existing.nextFireAt,
+      lastRunAt: nowIso,
+      lastRunStatus: 'failed',
+      updatedAt: nowIso,
+    });
+    this.emit({ reason: 'run_updated', definitionId: existing.id, runId: failedRun.id });
+    const latestDef = this.store.getDefinition(existing.id) ?? existing;
+    await this.safeNotify({ kind: 'failed', definition: latestDef, run: failedRun });
+  }
+
   private async dispatchChangeTrigger(
     existing: AutomationDefinitionT,
     triggerId: string,
@@ -1224,37 +1440,24 @@ export class AutomationController {
       });
     } catch (err) {
       if (this.closed) return;
-      const nowIso = this.nowIso();
-      if (!isWriteCapableToolProfile(existing.toolProfile)) {
-        this.store.rollbackAllTriggerPending(existing.id, nowIso);
-      }
-      const requestId = `f097:${existing.id}:${existing.revisionId}:${triggerInstance}:failed`;
-      if (!this.store.getRunByRequestId(requestId)) {
-        const failedRun: AutomationRunRecordT = {
-          id: `run-${this.generateId()}`,
-          definitionId: existing.id,
-          revisionId: existing.revisionId,
-          triggerId,
-          triggerKind,
-          requestId,
-          status: 'failed',
-          errorClass: 'runtime',
-          errorMessage: truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS),
-          startedAt: nowIso,
-          endedAt: nowIso,
-        };
-        this.store.insertRun(failedRun);
-        this.store.updateDefinition({
-          ...existing,
-          state: existing.enabled ? 'ready' : 'paused',
-          lastRunAt: nowIso,
-          lastRunStatus: 'failed',
-          updatedAt: nowIso,
-        });
-        this.emit({ reason: 'run_updated', definitionId: existing.id, runId: failedRun.id });
-        const latestDef = this.store.getDefinition(existing.id) ?? existing;
-        await this.safeNotify({ kind: 'failed', definition: latestDef, run: failedRun });
-      }
+      const errorMessage =
+        truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS) ??
+        'Host dispatch failed.';
+      rollbackPreDispatchTriggerPending(this.store, {
+        definitionId: existing.id,
+        triggerId,
+        nowIso: this.nowIso(),
+        nowMs: this.clock.now(),
+        errorMessage,
+      });
+      await this.recordDispatchFailure({
+        existing,
+        triggerId,
+        triggerKind,
+        triggerInstance,
+        err,
+        checkConsumed: false,
+      });
     }
   }
 
@@ -1277,38 +1480,14 @@ export class AutomationController {
         triggerInstance,
       });
     } catch (err) {
-      if (this.closed) return;
-      const nowIso = this.nowIso();
-      const requestId = `f097:${existing.id}:${existing.revisionId}:${triggerInstance}:failed`;
-      if (!this.store.getRunByRequestId(requestId)) {
-        const failedRun: AutomationRunRecordT = {
-          id: `run-${this.generateId()}`,
-          definitionId: existing.id,
-          revisionId: existing.revisionId,
-          triggerId: target.triggerId,
-          triggerKind: target.triggerKind,
-          requestId,
-          status: 'failed',
-          errorClass: 'runtime',
-          errorMessage: truncate(err instanceof Error ? err.message : String(err), MAX_ERROR_CHARS),
-          startedAt: nowIso,
-          endedAt: nowIso,
-        };
-        this.store.insertRun(failedRun);
-        const consumed = allTriggersConsumed(existing.triggers);
-        this.store.updateDefinition({
-          ...existing,
-          state: consumed ? 'completed' : existing.enabled ? 'ready' : 'paused',
-          enabled: consumed ? false : existing.enabled,
-          nextFireAt: consumed ? undefined : existing.nextFireAt,
-          lastRunAt: nowIso,
-          lastRunStatus: 'failed',
-          updatedAt: nowIso,
-        });
-        this.emit({ reason: 'run_updated', definitionId: existing.id, runId: failedRun.id });
-        const latestDef = this.store.getDefinition(existing.id) ?? existing;
-        await this.safeNotify({ kind: 'failed', definition: latestDef, run: failedRun });
-      }
+      await this.recordDispatchFailure({
+        existing,
+        triggerId: target.triggerId,
+        triggerKind: target.triggerKind,
+        triggerInstance,
+        err,
+        checkConsumed: true,
+      });
     }
   }
 
@@ -1321,7 +1500,7 @@ export class AutomationController {
   ): void {
     if (this.closed) return;
     const suffix = status === 'skipped_missed' ? 'missed' : 'overlap';
-    const requestId = `f097:${def.id}:${def.revisionId}:${trigger.id}:${slotMs}:${suffix}`;
+    const requestId = `${buildAutomationRequestId(def.id, def.revisionId, `${trigger.id}\0${slotMs}`)}_${suffix}`;
     if (this.store.getRunByRequestId(requestId)) return;
     const nowIso = this.nowIso();
     const record: AutomationRunRecordT = {
@@ -1434,7 +1613,7 @@ export class AutomationController {
           const updatedDef = this.persistRunTransition(terminalRun, true, quietInfo.quiet);
           if (quietInfo.quiet) {
             if (updatedDef?.sessionMode === 'isolated' && terminalRun.sessionId) {
-              await this.safeArchiveSession(terminalRun.sessionId);
+              await this.archiveQuietSession(terminalRun.sessionId);
             }
           } else if (updatedDef && (finalStatus === 'completed' || finalStatus === 'failed')) {
             await this.safeNotify({ kind: finalStatus, definition: updatedDef, run: terminalRun });
@@ -1458,19 +1637,24 @@ export class AutomationController {
         }
       }
     } finally {
+      if (current.sessionId) {
+        this.archivedQuietSessions.delete(current.sessionId);
+      }
       await this.drainPendingSerialized(current.definitionId);
     }
   }
 
-  private async safeArchiveSession(sessionId: string): Promise<void> {
-    if (!this.archiveSession) return;
+  private async safeArchiveSession(sessionId: string): Promise<boolean> {
+    if (!this.archiveSession) return false;
     try {
       await this.archiveSession(sessionId);
+      return true;
     } catch (err) {
       console.warn(
         '[AutomationController] failed to auto-archive quiet session:',
         err instanceof Error ? err.message : String(err),
       );
+      return false;
     }
   }
 

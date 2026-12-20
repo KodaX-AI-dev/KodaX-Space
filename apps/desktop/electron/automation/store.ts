@@ -13,6 +13,7 @@ import {
   type AutomationDefinitionT,
   type AutomationErrorKindT,
   type AutomationRunRecordT,
+  type AutomationSessionModeT,
   type AutomationStateT,
   type AutomationSurfaceT,
 } from '@kodax-space/space-ipc-schema';
@@ -269,6 +270,7 @@ const triggersArraySchema = z.array(automationTriggerSchema).max(10);
 interface RunAggregate {
   readonly zeroTokenQuietHits: number;
   readonly totalTokens: number;
+  readonly lastCheckedAt?: number;
 }
 
 interface RunAggregateRow {
@@ -280,6 +282,13 @@ interface RunAggregateRow {
 interface TriggerQuietAggregateRow {
   readonly definition_id: string;
   readonly trigger_quiet_hits: number | null;
+  readonly last_success_at: string | null;
+}
+
+function parseTimestampMs(raw: string | null | undefined): number | undefined {
+  if (!raw) return undefined;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
 }
 
 interface TableColumnRow {
@@ -304,6 +313,7 @@ function runIdempotentMigrations(db: BetterSqlite3.Database): void {
     ),
   );
   ensureColumn(db, 'automation_definitions', defCols, 'continuity_runs', 'INTEGER NOT NULL DEFAULT 3');
+  ensureColumn(db, 'automation_definitions', defCols, 'budget_json', 'TEXT');
   ensureColumn(db, 'automation_definitions', defCols, 'review_reason', 'TEXT');
 
   const runCols = new Set(
@@ -369,6 +379,7 @@ function rowToDefinition(row: DefinitionRow, aggregate?: RunAggregate): Automati
       zeroTokenQuietHits,
       firedHits: row.fired_hits,
       totalTokens,
+      ...(aggregate?.lastCheckedAt !== undefined ? { lastCheckedAt: aggregate.lastCheckedAt } : {}),
     },
     ...(row.blocked_reason ? { blockedReason: row.blocked_reason } : {}),
     ...(row.review_reason ? { reviewReason: row.review_reason } : {}),
@@ -483,16 +494,19 @@ export class AutomationStore {
       .prepare(
         `SELECT
           definition_id,
-          COALESCE(SUM(quiet_hits), 0) AS trigger_quiet_hits
+          COALESCE(SUM(quiet_hits), 0) AS trigger_quiet_hits,
+          MAX(last_success_at) AS last_success_at
         FROM automation_trigger_state
         GROUP BY definition_id`,
       )
       .all() as TriggerQuietAggregateRow[];
     for (const row of trigRows) {
       const existing = map.get(row.definition_id);
+      const lastCheckedAt = parseTimestampMs(row.last_success_at);
       map.set(row.definition_id, {
         zeroTokenQuietHits: (existing?.zeroTokenQuietHits ?? 0) + (row.trigger_quiet_hits ?? 0),
         totalTokens: existing?.totalTokens ?? 0,
+        ...(lastCheckedAt !== undefined ? { lastCheckedAt } : {}),
       });
     }
     return map;
@@ -513,15 +527,18 @@ export class AutomationStore {
       .prepare(
         `SELECT
           definition_id,
-          COALESCE(SUM(quiet_hits), 0) AS trigger_quiet_hits
+          COALESCE(SUM(quiet_hits), 0) AS trigger_quiet_hits,
+          MAX(last_success_at) AS last_success_at
         FROM automation_trigger_state
         WHERE definition_id = ?`,
       )
       .get(definitionId) as TriggerQuietAggregateRow | undefined;
+    const lastCheckedAt = parseTimestampMs(trigRow?.last_success_at);
     return {
       zeroTokenQuietHits:
         (runRow?.zero_token_quiet_hits ?? 0) + (trigRow?.trigger_quiet_hits ?? 0),
       totalTokens: runRow?.total_tokens ?? 0,
+      ...(lastCheckedAt !== undefined ? { lastCheckedAt } : {}),
     };
   }
 
@@ -729,6 +746,41 @@ export class AutomationStore {
       .prepare('SELECT * FROM automation_runs WHERE request_id = ?')
       .get(requestId) as RunRow | undefined;
     return row ? rowToRunRecord(row) : null;
+  }
+
+  findRunBySessionId(
+    sessionId: string,
+  ): { readonly definitionId: string; readonly sessionMode: AutomationSessionModeT } | null {
+    const db = this.ensureReady();
+    const runRow = db
+      .prepare(
+        `SELECT d.id AS definition_id, d.session_mode AS session_mode
+         FROM automation_runs r
+         JOIN automation_definitions d ON d.id = r.definition_id
+         WHERE r.session_id = ?
+         ORDER BY r.started_at DESC, r.rowid DESC
+         LIMIT 1`,
+      )
+      .get(sessionId) as { readonly definition_id: string; readonly session_mode: string } | undefined;
+    if (runRow) {
+      return {
+        definitionId: runRow.definition_id,
+        sessionMode: runRow.session_mode === 'reuse_dedicated' ? 'reuse_dedicated' : 'isolated',
+      };
+    }
+    const dedicatedRow = db
+      .prepare(
+        `SELECT id AS definition_id, session_mode AS session_mode
+         FROM automation_definitions
+         WHERE dedicated_session_id = ?
+         LIMIT 1`,
+      )
+      .get(sessionId) as { readonly definition_id: string; readonly session_mode: string } | undefined;
+    if (!dedicatedRow) return null;
+    return {
+      definitionId: dedicatedRow.definition_id,
+      sessionMode: dedicatedRow.session_mode === 'reuse_dedicated' ? 'reuse_dedicated' : 'isolated',
+    };
   }
 
   listRuns(definitionId: string, limit = 50): AutomationRunRecordT[] {
@@ -1038,6 +1090,20 @@ export class AutomationStore {
       )
       .get(definitionId, runRecordId);
     return row !== undefined;
+  }
+
+  rollbackTriggerPending(definitionId: string, triggerId: string, nowIso: string): void {
+    const db = this.ensureReady();
+    db.prepare(
+      `UPDATE automation_trigger_state SET
+        pending_cursor_json = NULL,
+        pending_delta = NULL,
+        pending_delta_json = NULL,
+        pending_run_record_id = NULL,
+        debounce_until = NULL,
+        updated_at = ?
+       WHERE definition_id = ? AND trigger_id = ? AND pending_run_record_id IS NULL`,
+    ).run(nowIso, definitionId, triggerId);
   }
 
   rollbackTriggerPendingForRun(definitionId: string, runRecordId: string, nowIso: string): void {

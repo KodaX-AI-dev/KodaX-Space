@@ -1,6 +1,10 @@
 // IPC handlers for F097 Local Automations.
 
-import type { ChannelInput, ChannelOutput } from '@kodax-space/space-ipc-schema';
+import type {
+  AutomationSessionModeT,
+  ChannelInput,
+  ChannelOutput,
+} from '@kodax-space/space-ipc-schema';
 import {
   AutomationController,
   type AutomationNotificationEvent,
@@ -136,25 +140,32 @@ function getSharedAutomationController(): AutomationController {
           clearUnreadSessionIds: [sessionId],
         });
       },
-      notify: (event) => {
-        void import('./notification.js')
-          .then(({ showNativeNotification }) =>
-            showNativeNotification({
-              title: truncateNotificationText(event.definition.name, 80),
-              body: formatAutomationNotificationBody(event),
-              ...(event.run?.sessionId ? { sessionId: event.run.sessionId } : {}),
-              surface: event.definition.surface,
-              projectRoot: event.definition.projectRoot,
-              silent: false,
-            }),
-          )
-          .catch(() => {
-            // Best-effort OS notification; automation lifecycle must continue regardless.
-          });
+      notify: async (event) => {
+        const { showNativeNotification } = await import('./notification.js');
+        await showNativeNotification({
+          title: truncateNotificationText(event.definition.name, 80),
+          body: formatAutomationNotificationBody(event),
+          ...(event.run?.sessionId ? { sessionId: event.run.sessionId } : {}),
+          surface: event.definition.surface,
+          projectRoot: event.definition.projectRoot,
+          silent: false,
+        });
       },
     });
   }
   return sharedController;
+}
+
+export function lookupAutomationSessionForQuiet(
+  sessionId: string,
+): { readonly sessionMode: AutomationSessionModeT } | null {
+  return sharedController ? sharedController.lookupAutomationSession(sessionId) : null;
+}
+
+export async function archiveAutomationQuietSession(sessionId: string): Promise<void> {
+  if (sharedController) {
+    await sharedController.archiveQuietSession(sessionId);
+  }
 }
 
 export function getSharedAutomationProposalService(): AutomationProposalService {

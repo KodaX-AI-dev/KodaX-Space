@@ -27,6 +27,7 @@ import {
   classifyIpTier,
   classifyTargetUrl,
   invokeChannels,
+  isLocalHostname,
   isLocalOrLanUrl,
   pushChannels,
   sessionFlagsChangedChannel,
@@ -800,5 +801,72 @@ test('T6 automationProposalSchema and proposal channels validate SHA-256 hash, d
   assert.equal(
     automationProposalUpdatedChannel.payload.safeParse({ proposals: [validProposal] }).success,
     true,
+  );
+});
+
+test('schema validates stats.lastCheckedAt, budget fields across create/update/proposal, and isLocalHostname', () => {
+  assert.equal(isLocalHostname('localhost'), true);
+  assert.equal(isLocalHostname('app.localhost.'), true);
+  assert.equal(isLocalHostname('printer.local'), true);
+  assert.equal(isLocalHostname('db.internal'), true);
+  assert.equal(isLocalHostname('example.com'), false);
+
+  const defWithLastChecked = automationDefinitionSchema.safeParse({
+    id: 'auto-1',
+    revisionId: 'rev-1',
+    name: 'Monitor',
+    prompt: 'Check status',
+    projectRoot: '/workspace/demo',
+    surface: 'code',
+    enabled: true,
+    state: 'ready',
+    sessionMode: 'isolated',
+    toolProfile: 'monitor_readonly',
+    permissionMode: 'plan',
+    missedRun: 'skip',
+    overlap: 'skip',
+    budget: { maxIter: 10, maxDurationMs: 60_000, maxTokens: 50_000 },
+    triggers: [],
+    quietHits: 1,
+    firedHits: 2,
+    stats: {
+      quietHits: 1,
+      zeroTokenQuietHits: 3,
+      firedHits: 2,
+      totalTokens: 500,
+      lastCheckedAt: 1_766_220_000_000,
+    },
+    createdAt: '2026-12-20T00:00:00.000Z',
+    updatedAt: '2026-12-20T00:00:00.000Z',
+  });
+  assert.equal(defWithLastChecked.success, true);
+
+  assert.equal(
+    automationCreateChannel.input.safeParse({
+      name: 'Budgeted Task',
+      prompt: 'Check logs',
+      projectRoot: '/workspace/demo',
+      surface: 'code',
+      budget: { maxIter: 5, maxDurationMs: 30_000, maxTokens: 8192 },
+    }).success,
+    true,
+  );
+  assert.equal(
+    automationUpdateChannel.input.safeParse({
+      id: 'auto-1',
+      expectedRevisionId: 'rev-1',
+      budget: null,
+    }).success,
+    true,
+  );
+  assert.equal(
+    automationCreateChannel.input.safeParse({
+      name: 'Invalid Budget',
+      prompt: 'Check logs',
+      projectRoot: '/workspace/demo',
+      surface: 'code',
+      budget: { maxIter: 0 },
+    }).success,
+    false,
   );
 });

@@ -989,6 +989,7 @@ export {
   classifyTargetUrl,
   hasUnsafeRegexBacktracking,
   isCloudMetadataHostname,
+  isLocalHostname,
   isLocalOrLanUrl,
   validateAutomationHttpUrl,
   validateSafeJsonPath,

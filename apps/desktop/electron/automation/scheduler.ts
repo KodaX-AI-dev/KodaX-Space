@@ -35,7 +35,7 @@ export interface AutomationSchedulerDeps {
     summary: string,
   ) => void;
   readonly onDefinitionUpdated: (definitionId: string) => void;
-  readonly evaluateWatchTriggers?: (def: AutomationDefinitionT) => Promise<void>;
+  readonly evaluateProbeTriggers?: (def: AutomationDefinitionT) => Promise<void>;
 }
 
 interface DueTriggerCandidate {
@@ -308,12 +308,12 @@ export class AutomationScheduler {
     if (
       !this.stopped &&
       dispatchedSlotInTick === null &&
-      this.deps.evaluateWatchTriggers &&
+      this.deps.evaluateProbeTriggers &&
       !this.deps.isRunning(def.id)
     ) {
       const fresh = this.deps.store.getDefinition(def.id) ?? def;
       if (fresh.enabled && fresh.state === 'ready') {
-        await this.deps.evaluateWatchTriggers(fresh);
+        await this.deps.evaluateProbeTriggers(fresh);
       }
     }
   }

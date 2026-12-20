@@ -10,7 +10,9 @@ import { commitDataRootChange, copyDataRootWithSdk } from '../kodax/data-root-ch
 import { readDataRootPointer } from '../kodax/data-root.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
 import {
+  AUTOMATION_HOST_REQUEST_ID_RE,
   AutomationController,
+  buildAutomationRequestId,
   type AutomationHostAdapter,
   type AutomationHostDispatchRequest,
   type AutomationHostRunObservation,
@@ -401,9 +403,10 @@ test('FI-03: deterministic requestId idempotence deduplicates identical trigger 
   });
 
   const triggerInstance = 'slot-1766311200000';
-  const expectedReqId = `f097:${def.id}:${def.revisionId}:${triggerInstance}`;
+  const expectedReqId = buildAutomationRequestId(def.id, def.revisionId, triggerInstance);
   const first = await controller.runNow(def.id, { triggerInstance });
   assert.equal(first.run.requestId, expectedReqId);
+  assert.match(first.run.requestId, AUTOMATION_HOST_REQUEST_ID_RE);
 
   // Redeliver exact same triggerInstance -> identical requestId, zero duplicate Host dispatch
   const replay = await controller.runNow(def.id, { triggerInstance });
@@ -419,7 +422,8 @@ test('FI-03: deterministic requestId idempotence deduplicates identical trigger 
     prompt: 'Verify lockfile and changelog.',
   });
   const nextRun = await controller.runNow(def.id, { triggerInstance });
-  assert.equal(nextRun.run.requestId, `f097:${def.id}:${updated.revisionId}:${triggerInstance}`);
+  assert.equal(nextRun.run.requestId, buildAutomationRequestId(def.id, updated.revisionId, triggerInstance));
+  assert.match(nextRun.run.requestId, AUTOMATION_HOST_REQUEST_ID_RE);
   assert.notEqual(nextRun.run.requestId, expectedReqId);
   assert.equal(host.dispatches.length, 2);
   await controller.waitForIdle();

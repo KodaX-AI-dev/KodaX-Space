@@ -68,6 +68,16 @@ export const SPACE_AUTOMATION_PROPOSE_TOOL: SpaceToolDefinition = {
       },
       missedRun: { type: 'string', enum: ['skip', 'run-once'] },
       overlap: { type: 'string', enum: ['skip', 'serialize'] },
+      budget: {
+        type: 'object',
+        description: 'Optional per-run execution limits (maxIter, maxDurationMs, maxTokens).',
+        properties: {
+          maxIter: { type: 'integer', minimum: 1, maximum: 200 },
+          maxDurationMs: { type: 'integer', minimum: 1000, maximum: 3_600_000 },
+          maxTokens: { type: 'integer', minimum: 256, maximum: 2_000_000 },
+        },
+        additionalProperties: false,
+      },
       triggers: {
         type: 'array',
         maxItems: 10,
@@ -116,6 +126,7 @@ export function makeSpaceAutomationProposeHandler(
         projectRoot: proposal.projectRoot,
         toolProfile: proposal.draft.toolProfile,
         permissionMode: proposal.draft.permissionMode,
+        ...(proposal.draft.budget ? { budget: proposal.draft.budget } : {}),
         triggerCount: proposal.draft.triggers.length,
         triggerSummary: proposal.triggerSummary,
         nextRuns: proposal.nextRuns,

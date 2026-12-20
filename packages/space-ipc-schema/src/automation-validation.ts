@@ -168,6 +168,16 @@ export function validateAutomationHttpUrl(rawUrl: string): ValidationResult<stri
   return { ok: true, value: parsed.href };
 }
 
+export function isLocalHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
+  return (
+    lower === 'localhost' ||
+    lower.endsWith('.localhost') ||
+    lower.endsWith('.local') ||
+    lower.endsWith('.internal')
+  );
+}
+
 export function classifyTargetUrl(rawUrl: string): TargetUrlClass {
   const validated = validateAutomationHttpUrl(rawUrl);
   if (!validated.ok) return 'invalid';
@@ -181,12 +191,7 @@ export function classifyTargetUrl(rawUrl: string): TargetUrlClass {
     if (ipTier === 'tier1' || ipTier === 'tier2') return 'local_or_lan';
     return 'public';
   }
-  if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host.endsWith('.internal')
-  ) {
+  if (isLocalHostname(host)) {
     return 'local_or_lan';
   }
   return 'public';

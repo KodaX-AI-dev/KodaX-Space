@@ -5,12 +5,20 @@ import path from 'node:path';
 import test from 'node:test';
 import type { AutomationChangedPayloadT } from '@kodax-space/space-ipc-schema';
 import {
+  AUTOMATION_HOST_REQUEST_ID_RE,
   AutomationConflictError,
   AutomationController,
+  AutomationValidationError,
+  buildAutomationRequestId,
+  createProductionAutomationHostAdapter,
+  mergeAutomationSessionPolicy,
   type AutomationHostAdapter,
   type AutomationHostDispatchRequest,
   type AutomationHostRunObservation,
+  type AutomationProductionHostClient,
+  type HostSessionPolicy,
 } from './controller.js';
+import { AutomationStore } from './store.js';
 import { resolveAutomationToolPolicy } from './tool-profiles.js';
 
 interface Harness {
@@ -192,8 +200,11 @@ test('runNow dispatches with deterministic requestId, exact tool profile mapping
   });
 
   const { run } = await h.controller.runNow(def.id, { triggerInstance: 'manual-42' });
-  const expectedRequestId = `f097:${def.id}:${def.revisionId}:manual-42`;
+  const expectedRequestId = buildAutomationRequestId(def.id, def.revisionId, 'manual-42');
   assert.equal(run.requestId, expectedRequestId);
+  assert.match(run.requestId, AUTOMATION_HOST_REQUEST_ID_RE);
+  assert.ok(run.requestId.length <= 64);
+  assert.equal(run.requestId.includes(':'), false);
   assert.equal(run.sessionId, 'sess-1');
   assert.equal(run.runId, 'host-run-1');
 
@@ -376,4 +387,304 @@ test('SQLite data persists across close and reopen, and failed/stopped runs sett
   const loadedRuns = await reopened.listRuns(def.id);
   assert.equal(loadedRuns.length, 1);
   assert.equal(loadedRuns[0]?.status, 'failed');
+});
+
+test('production host adapter emits Host-valid requestIds (<= 64 chars, no colons) and merges Partner/Wiki & reuse_dedicated policies cleanly', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-f097-prod-adapter-'));
+  const projectDir = path.join(tmpDir, 'project');
+  await fs.mkdir(projectDir, { recursive: true });
+  const dbPath = path.join(tmpDir, 'automations.sqlite');
+
+  const recordedCalls: Array<{ readonly method: string; readonly params: Record<string, unknown> }> = [];
+  const policyBySession = new Map<string, HostSessionPolicy>();
+  const resolvedBeforeSubmit: string[] = [];
+  let createdCount = 0;
+
+  const fakeClient: AutomationProductionHostClient = {
+    async call(method, params) {
+      recordedCalls.push({ method, params: params as Record<string, unknown> });
+      if (method === 'session.create') {
+        createdCount += 1;
+        return { session: { id: `prod-sess-${createdCount}` } } as never;
+      }
+      if (method === 'session.get') {
+        const sid = (params as { sessionId: string }).sessionId;
+        return { session: { id: sid } } as never;
+      }
+      if (method === 'session.settings.get') {
+        return { revision: 'set-rev-1', settings: { provider: 'anthropic' } } as never;
+      }
+      if (method === 'session.settings.update') {
+        return { revision: 'set-rev-2', settings: { provider: 'anthropic' } } as never;
+      }
+      if (method === 'session.policy.get') {
+        const sid = (params as { sessionId: string }).sessionId;
+        return { policy: policyBySession.get(sid) ?? {} } as never;
+      }
+      if (method === 'session.policy.update') {
+        const p = params as { sessionId: string; policy: HostSessionPolicy };
+        policyBySession.set(p.sessionId, p.policy);
+        return { policy: p.policy } as never;
+      }
+      if (method === 'input.submit') {
+        const p = params as { sessionId: string };
+        resolvedBeforeSubmit.push(`submit:${p.sessionId}`);
+        return { input: { id: 'in-1', runId: `prod-run-${createdCount}` } } as never;
+      }
+      if (method === 'run.wait') {
+        return {
+          run: {
+            phase: 'completed',
+            outcome: { status: 'completed', finalText: 'Partner report ready.' },
+          },
+        } as never;
+      }
+      throw new Error(`Unexpected Host method: ${method}`);
+    },
+  };
+
+  const partnerBasePolicy: HostSessionPolicy = {
+    agentProfile: {
+      id: 'partner.analyst',
+      name: 'Partner Analyst',
+      version: '1.0.0',
+      surface: 'partner',
+      instructions: 'Stay aligned with Partner sources.',
+    },
+    defaultSkill: { name: 'partner-briefing' },
+    verification: { summary: 'Cite verified sources.' },
+    interactions: 'wait',
+    prompt: {
+      kodaxGuidance: 'keep',
+      context: [
+        { key: 'wiki-mounts', kind: 'reference', text: 'Mounted Wiki: Team Knowledge Base' },
+      ],
+    },
+  };
+
+  const syncCalls: string[] = [];
+  const adapter = createProductionAutomationHostAdapter({
+    getClient: async () => fakeClient,
+    issueRunLeases: async () => ({
+      credential: 'cred-lease-1',
+      hostTools: 'tools-lease-1',
+      assertCanSubmit: () => {},
+    }),
+    syncSessionPolicyAndWikis: async (sessionId) => {
+      syncCalls.push(sessionId);
+      // Simulate runtimeHostAdapter.applySessionPolicyAndWikis writing Partner + Wiki base policy
+      const current = policyBySession.get(sessionId);
+      policyBySession.set(sessionId, current ?? partnerBasePolicy);
+    },
+  });
+
+  const controller = new AutomationController({
+    dbPath,
+    hostAdapter: adapter,
+    clock: { now: () => Date.parse('2026-12-20T12:00:00.000Z') },
+  });
+  t.after(async () => {
+    await controller.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  // 1. Partner isolated automation with budget -> preserves ADR-012 Partner preset + Wiki context
+  const partnerDef = await controller.create({
+    name: 'Partner Weekly Research',
+    prompt: 'Review sources and draft brief.',
+    projectRoot: projectDir,
+    surface: 'partner',
+    toolProfile: 'report_writer',
+    permissionMode: 'accept-edits',
+    budget: { maxIter: 12, maxDurationMs: 90_000, maxTokens: 40_000 },
+  });
+  await controller.runNow(partnerDef.id, { triggerInstance: 'partner-slot-1' });
+  await controller.waitForIdle();
+
+  // Every emitted Host requestId strictly matches /^[A-Za-z0-9_-]{1,128}$/ and <= 64 chars
+  const hostReqIds = recordedCalls
+    .map((c) => c.params.requestId)
+    .filter((id): id is string => typeof id === 'string');
+  assert.equal(hostReqIds.length, 4);
+  for (const id of hostReqIds) {
+    assert.match(id, AUTOMATION_HOST_REQUEST_ID_RE, `Invalid Host requestId: ${id}`);
+    assert.ok(id.length <= 64, `Expected requestId <= 64 chars, got ${id.length}: ${id}`);
+    assert.equal(id.includes(':'), false);
+  }
+  const expectedBase = buildAutomationRequestId(partnerDef.id, partnerDef.revisionId, 'partner-slot-1');
+  assert.deepEqual(hostReqIds, [
+    `${expectedBase}_session`,
+    `${expectedBase}_settings`,
+    `${expectedBase}_policy`,
+    `${expectedBase}_input`,
+  ]);
+
+  assert.deepEqual(syncCalls, ['prod-sess-1']);
+  const finalPartnerPolicy = policyBySession.get('prod-sess-1');
+  assert.ok(finalPartnerPolicy);
+  assert.equal(finalPartnerPolicy.agentProfile?.id, 'partner.analyst');
+  assert.equal(finalPartnerPolicy.defaultSkill?.name, 'partner-briefing');
+  assert.equal(finalPartnerPolicy.verification?.summary, 'Cite verified sources.');
+  assert.equal(finalPartnerPolicy.prompt?.kodaxGuidance, 'keep');
+  assert.ok(finalPartnerPolicy.prompt?.context?.some((c) => c.key === 'wiki-mounts'));
+  assert.equal(finalPartnerPolicy.interactions, 'wait');
+  assert.equal(finalPartnerPolicy.allowBackgroundShell, false);
+  assert.ok(finalPartnerPolicy.tools?.includes('write'));
+  assert.deepEqual(finalPartnerPolicy.budget, {
+    maxIter: 12,
+    maxDurationMs: 90_000,
+    maxTokens: 40_000,
+  });
+  assert.deepEqual(finalPartnerPolicy.leases, {
+    credential: 'cred-lease-1',
+    hostTools: 'tools-lease-1',
+  });
+
+  // 2. reuse_dedicated merge replaces stale f097-* context entries while preserving non-F097 entries
+  const mergedDedicated = mergeAutomationSessionPolicy(
+    {
+      ...partnerBasePolicy,
+      prompt: {
+        kodaxGuidance: 'keep',
+        context: [
+          { key: 'wiki-mounts', kind: 'reference', text: 'Wiki A' },
+          { key: 'custom-team-rule', kind: 'rule', text: 'Always cite ticket IDs' },
+          { key: 'f097-trigger-delta', kind: 'reference', text: 'STALE DELTA' },
+        ],
+      },
+    },
+    {
+      allowBackgroundShell: true,
+      interactions: 'wait',
+      prompt: {
+        context: [{ key: 'f097-trigger-delta', kind: 'reference', text: 'FRESH DELTA' }],
+      },
+    },
+  );
+  assert.equal(mergedDedicated.agentProfile?.id, 'partner.analyst');
+  assert.equal(mergedDedicated.prompt?.kodaxGuidance, 'keep');
+  assert.deepEqual(
+    mergedDedicated.prompt?.context?.map((c) => `${c.key}:${c.text}`),
+    [
+      'wiki-mounts:Wiki A',
+      'custom-team-rule:Always cite ticket IDs',
+      'f097-trigger-delta:FRESH DELTA',
+    ],
+  );
+});
+
+test('setEnabled refuses to bypass needs_review, pre-dispatch failure rolls back write-capable pendingCursor without 3s spin, and stats.lastCheckedAt is projected', async (t) => {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'kodax-f097-c3-'));
+  const projectDir = path.join(tmpDir, 'project');
+  const watchDir = path.join(projectDir, 'inbox');
+  await fs.mkdir(watchDir, { recursive: true });
+  const dbPath = path.join(tmpDir, 'automations.sqlite');
+
+  let nowMs = Date.parse('2026-12-21T10:00:00.000Z');
+  let failHostDispatch = true;
+  let dispatchAttempts = 0;
+
+  const hostAdapter: AutomationHostAdapter = {
+    async dispatchRun() {
+      dispatchAttempts += 1;
+      if (failHostDispatch) {
+        throw new Error('Host temporarily unreachable');
+      }
+      return { sessionId: `sess-rec-${dispatchAttempts}`, runId: `run-rec-${dispatchAttempts}` };
+    },
+    async waitForRunStep() {
+      return {
+        phase: 'completed',
+        outcome: { status: 'completed', finalText: 'Processed file.' },
+      };
+    },
+  };
+
+  const controller = new AutomationController({
+    dbPath,
+    hostAdapter,
+    clock: { now: () => nowMs },
+  });
+  let inspectStore: AutomationStore | null = null;
+  t.after(async () => {
+    inspectStore?.close();
+    await controller.close();
+    await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  // Create write-capable watch automation with budget
+  const def = await controller.create({
+    name: 'Inbox Processor',
+    prompt: 'Process incoming report.',
+    projectRoot: projectDir,
+    surface: 'code',
+    toolProfile: 'report_writer',
+    budget: { maxIter: 8, maxDurationMs: 45_000, maxTokens: 20_000 },
+    triggers: [{ id: 'w-inbox', kind: 'watch', path: 'inbox', stream: 'directory' }],
+  });
+
+  // Tick 1: baseline capture -> projects lastCheckedAt into stats
+  await controller.tick();
+  const afterBaseline = await controller.get(def.id);
+  assert.equal(afterBaseline?.stats?.lastCheckedAt, nowMs);
+  assert.deepEqual(afterBaseline?.budget, { maxIter: 8, maxDurationMs: 45_000, maxTokens: 20_000 });
+
+  // Add a file, Tick 2: Host dispatch fails BEFORE Run is created
+  await fs.writeFile(path.join(watchDir, 'report.txt'), 'new data', 'utf8');
+  nowMs += 3_000;
+  await controller.tick();
+  assert.equal(dispatchAttempts, 1);
+
+  // pendingCursor MUST be rolled back cleanly (NOT orphaned) and backoff set -> no 3s infinite loop!
+  inspectStore = new AutomationStore(dbPath);
+  const triggerState = inspectStore.getTriggerState(def.id, 'w-inbox');
+  assert.equal(triggerState?.pendingCursorJson, null);
+  assert.equal(triggerState?.pendingRunRecordId, null);
+  assert.ok(
+    triggerState?.backoffUntil !== null && triggerState.backoffUntil > nowMs,
+    'expected backoffUntil after pre-dispatch failure',
+  );
+
+  // Tick 3 seconds later -> MUST NOT spin/retry while in backoff!
+  nowMs += 3_000;
+  await controller.tick();
+  assert.equal(dispatchAttempts, 1);
+
+  // Once backoff elapses and Host recovers -> cleanly re-detects and succeeds
+  failHostDispatch = false;
+  nowMs = (triggerState?.backoffUntil ?? nowMs) + 1_000;
+  await controller.tick();
+  await controller.waitForIdle();
+  assert.equal(dispatchAttempts, 2);
+
+  // Now put an automation into needs_review via policy error and verify setEnabled CANNOT bypass review!
+  const envDef = await controller.create({
+    name: 'Sensitive Path Task',
+    prompt: 'Check file.',
+    projectRoot: projectDir,
+    surface: 'code',
+    triggers: [{ id: 'w-env', kind: 'watch', path: '.env', stream: 'file_tail' }],
+  });
+  nowMs += 3_000;
+  await controller.tick();
+  const needsReviewDef = await controller.get(envDef.id);
+  assert.equal(needsReviewDef?.state, 'needs_review');
+
+  await assert.rejects(
+    () => controller.setEnabled({ id: envDef.id, enabled: true }),
+    (err: unknown) =>
+      err instanceof AutomationValidationError &&
+      /requires review before changing enabled state/i.test(err.message),
+  );
+  await assert.rejects(
+    () => controller.setEnabled({ id: envDef.id, enabled: false }),
+    (err: unknown) =>
+      err instanceof AutomationValidationError &&
+      /requires review before changing enabled state/i.test(err.message),
+  );
+  // State must remain needs_review until resolveReview is called
+  assert.equal((await controller.get(envDef.id))?.state, 'needs_review');
+  const resolved = await controller.resolveReview(envDef.id, 'skip_resume');
+  assert.equal(resolved.state, 'ready');
+  assert.equal(resolved.enabled, true);
 });

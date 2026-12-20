@@ -10,6 +10,7 @@ import {
   classifyIpTier,
   classifyTargetUrl,
   isCloudMetadataHostname,
+  isLocalHostname,
   isLocalOrLanUrl,
   validateAutomationHttpUrl,
   type AutomationErrorKindT,
@@ -141,12 +142,7 @@ function isIpAllowedForSegment(ip: string, segment: 'public' | 'local_or_lan'): 
 function isHostnameAllowedForSegment(hostname: string, segment: 'public' | 'local_or_lan'): boolean {
   const lower = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '');
   if (!lower || isCloudMetadataHostname(lower)) return false;
-  const localHost =
-    lower === 'localhost' ||
-    lower.endsWith('.localhost') ||
-    lower.endsWith('.local') ||
-    lower.endsWith('.internal');
-  if (segment === 'public' && localHost) return false;
+  if (segment === 'public' && isLocalHostname(lower)) return false;
   return true;
 }
 

@@ -25,6 +25,7 @@ import {
 import {
   SPACE_AUTOMATION_MARK_QUIET_TOOL,
   makeSpaceAutomationMarkQuietHandler,
+  type SpaceAutomationMarkQuietDeps,
 } from '../../automation/mark-quiet-tool.js';
 import {
   SPACE_AUTOMATION_PROPOSE_TOOL,
@@ -120,7 +121,13 @@ export function spaceHostToolDescriptors(): readonly SpaceHostToolDescriptor[] {
   return definitions.map(descriptor);
 }
 
-function buildHandlers(): Readonly<Record<string, SpaceToolHandler>> {
+export interface SpaceHostToolLeaseOptions {
+  readonly markQuietDeps?: SpaceAutomationMarkQuietDeps;
+}
+
+function buildHandlers(
+  options?: SpaceHostToolLeaseOptions,
+): Readonly<Record<string, SpaceToolHandler>> {
   const handlers: Record<string, SpaceToolHandler> = {
     space_manual: async (input) => {
       const sdk = await import('@kodax-ai/kodax/coding');
@@ -160,7 +167,9 @@ function buildHandlers(): Readonly<Record<string, SpaceToolHandler>> {
   }
   handlers[SPACE_EXTENSION_PROPOSE_TOOL.name] = makeSpaceExtensionProposeHandler();
   handlers[SPACE_AUTOMATION_PROPOSE_TOOL.name] = makeSpaceAutomationProposeHandler();
-  handlers[SPACE_AUTOMATION_MARK_QUIET_TOOL.name] = makeSpaceAutomationMarkQuietHandler();
+  handlers[SPACE_AUTOMATION_MARK_QUIET_TOOL.name] = makeSpaceAutomationMarkQuietHandler(
+    options?.markQuietDeps,
+  );
   return handlers;
 }
 
@@ -176,9 +185,10 @@ type ToolImplementations = Readonly<Record<string, SpaceToolHandler>>;
 
 function toolImplementations(
   extra: readonly (SpaceToolDefinition & { readonly handler: SpaceToolHandler })[],
+  options?: SpaceHostToolLeaseOptions,
 ): ToolImplementations {
   return {
-    ...buildHandlers(),
+    ...buildHandlers(options),
     ...Object.fromEntries(extra.map((tool) => [tool.name, tool.handler])),
   };
 }
@@ -261,8 +271,9 @@ function onceByCall() {
 export function spaceHostToolLease(
   host: HostSessionReader,
   extra: readonly (SpaceToolDefinition & { readonly handler: SpaceToolHandler })[] = [],
+  options?: SpaceHostToolLeaseOptions,
 ): { readonly tools: readonly SpaceHostToolDescriptor[]; readonly answer: HostToolHandler } {
-  const implementations = toolImplementations(extra);
+  const implementations = toolImplementations(extra, options);
   const once = onceByCall();
   const runSessionId = async (runId: string) =>
     (await (await host()).call('run.get', { runId })).run.sessionId;

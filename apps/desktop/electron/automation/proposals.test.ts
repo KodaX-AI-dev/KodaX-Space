@@ -310,22 +310,33 @@ test('valid proposals covering all 6 trigger kinds stage preview with zero DB wr
     /expired|handled/i,
   );
 
-  // Update proposal captures expectedRevisionId and applies update cleanly
+  // Update proposal captures expectedRevisionId, supports budget, and applies update cleanly
   const updateRaw = await withSessionRunContext(runContext, () =>
     toolHandler({
       action: 'update',
       targetDefinitionId: applied.definition.id,
       name: 'All-in-One Monitor v2',
       summary: 'Tighten schedule to weekdays',
+      budget: { maxIter: 10, maxDurationMs: 60_000, maxTokens: 25_000 },
       triggers: [{ id: 't-wk', kind: 'schedule', cadence: 'weekdays', times: ['10:00'] }],
     }),
   );
-  const updateParsed = JSON.parse(updateRaw) as { status: string; proposalId: string };
+  const updateParsed = JSON.parse(updateRaw) as {
+    status: string;
+    proposalId: string;
+    budget?: { maxIter?: number; maxDurationMs?: number; maxTokens?: number };
+  };
   assert.equal(updateParsed.status, 'proposed');
+  assert.deepEqual(updateParsed.budget, { maxIter: 10, maxDurationMs: 60_000, maxTokens: 25_000 });
   const updateProposal = proposals.list()[0]!;
   assert.equal(updateProposal.action, 'update');
   assert.equal(updateProposal.targetDefinitionId, applied.definition.id);
   assert.equal(updateProposal.expectedRevisionId, applied.definition.revisionId);
+  assert.deepEqual(updateProposal.draft.budget, {
+    maxIter: 10,
+    maxDurationMs: 60_000,
+    maxTokens: 25_000,
+  });
 
   const updated = await handlers.proposalApply({
     proposalId: updateProposal.proposalId,
@@ -334,6 +345,11 @@ test('valid proposals covering all 6 trigger kinds stage preview with zero DB wr
   assert.equal(updated.definition.id, applied.definition.id);
   assert.equal(updated.definition.name, 'All-in-One Monitor v2');
   assert.equal(updated.definition.triggers.length, 1);
+  assert.deepEqual(updated.definition.budget, {
+    maxIter: 10,
+    maxDurationMs: 60_000,
+    maxTokens: 25_000,
+  });
 
   // Expired proposal rejects with ZERO DB write
   await withSessionRunContext(runContext, () =>

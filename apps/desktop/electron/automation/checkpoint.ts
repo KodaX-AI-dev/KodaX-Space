@@ -164,6 +164,31 @@ export function recoverAutomationsOnBoot(store: AutomationStore, nowIso: string)
   return recovered;
 }
 
+export function rollbackPreDispatchTriggerPending(
+  store: AutomationStore,
+  params: {
+    readonly definitionId: string;
+    readonly triggerId: string;
+    readonly nowIso: string;
+    readonly nowMs: number;
+    readonly errorMessage: string;
+  },
+): void {
+  store.transaction(() => {
+    const prev = store.getTriggerState(params.definitionId, params.triggerId);
+    const backoffUntil = params.nowMs + computeTransientBackoffMs(prev?.consecutiveFailures ?? 0);
+    store.rollbackTriggerPending(params.definitionId, params.triggerId, params.nowIso);
+    store.recordTriggerError(
+      params.definitionId,
+      params.triggerId,
+      'runtime',
+      params.errorMessage,
+      params.nowIso,
+      backoffUntil,
+    );
+  });
+}
+
 export function resolveAutomationReview(
   store: AutomationStore,
   params: {

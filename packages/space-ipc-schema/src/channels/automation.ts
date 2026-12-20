@@ -331,6 +331,7 @@ export const automationStatsSchema = z.object({
   zeroTokenQuietHits: z.number().int().nonnegative(),
   firedHits: z.number().int().nonnegative(),
   totalTokens: z.number().int().nonnegative(),
+  lastCheckedAt: z.number().int().nonnegative().optional(),
 });
 export type AutomationStatsT = z.infer<typeof automationStatsSchema>;
 

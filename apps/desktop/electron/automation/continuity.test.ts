@@ -554,7 +554,7 @@ test('SQLite store migrates legacy T1/T2 schema idempotently without losing exis
   assert.equal(runs[0]?.summary, 'Legacy summary');
 });
 
-test('space_automation_mark_quiet host tool returns structured endRun signal and is included in tool profiles', async () => {
+test('space_automation_mark_quiet rejects non-automation sessions without endRun and archives isolated automation sessions BEFORE endRun returns', async (t) => {
   const descriptors = spaceHostToolDescriptors();
   const quietDesc = descriptors.find((d) => d.name === 'space_automation_mark_quiet');
   assert.ok(quietDesc, 'space_automation_mark_quiet descriptor must be registered');
@@ -567,20 +567,19 @@ test('space_automation_mark_quiet host tool returns structured endRun signal and
   assert.ok(resolveAutomationToolPolicy('report_writer').tools?.includes('space_automation_mark_quiet'));
   assert.equal(resolveAutomationToolPolicy('full_automation').tools, undefined);
 
-  // Execute through spaceHostToolLease to verify widened SpaceToolHandler preserves endRun
-  const fakeHost = async () => ({
+  const makeFakeHost = (sessionId: string, runId: string) => async () => ({
     call: async (method: string) => {
       if (method === 'session.get') {
         return {
           session: {
-            id: 'sess-quiet-1',
+            id: sessionId,
             workspaceRoot: '/work/demo',
             surface: 'space-desktop',
           },
         };
       }
       if (method === 'run.get') {
-        return { run: { id: 'run-quiet-1', sessionId: 'sess-quiet-1' } };
+        return { run: { id: runId, sessionId } };
       }
       if (method === 'session.settings.get') {
         return { settings: { permissionMode: 'plan' } };
@@ -589,36 +588,142 @@ test('space_automation_mark_quiet host tool returns structured endRun signal and
     },
   });
 
-  const lease = spaceHostToolLease(fakeHost as never);
-  const resDefault = await lease.answer(
+  // (a) Ordinary non-automation chat session MUST be rejected with error string and NO endRun
+  const nonAutoArchived: string[] = [];
+  const nonAutoLease = spaceHostToolLease(makeFakeHost('sess-normal-chat', 'run-chat-1') as never, [], {
+    markQuietDeps: {
+      lookupAutomationSession: () => null,
+      archiveSession: async (sid) => {
+        nonAutoArchived.push(sid);
+      },
+    },
+  });
+  const rejectedRes = await nonAutoLease.answer(
     {
-      callId: 'call-1',
+      callId: 'call-non-auto',
       kind: 'host_tool',
       leaseId: 'lease-1',
       sideEffect: 'none',
-      sessionId: 'sess-quiet-1',
-      runId: 'run-quiet-1',
+      sessionId: 'sess-normal-chat',
+      runId: 'run-chat-1',
       tool: 'space_automation_mark_quiet',
-      input: {},
+      input: { reason: 'Should not end normal chat' },
     },
     undefined as never,
   );
-  assert.equal(resDefault.content, 'Automation run marked quiet.');
-  assert.deepEqual(resDefault.endRun, { reason: 'automation_quiet' });
+  assert.equal(rejectedRes.isError, true);
+  assert.match(String(rejectedRes.content), /automation session/i);
+  assert.equal(rejectedRes.endRun, undefined);
+  assert.deepEqual(nonAutoArchived, []);
 
-  const resWithReason = await lease.answer(
+  // (b) Valid isolated automation session archives BEFORE tool returns endRun, and post-run archive is idempotent
+  const eventOrder: string[] = [];
+  let releaseHostRun!: () => void;
+  const hostRunReleased = new Promise<void>((resolve) => {
+    releaseHostRun = resolve;
+  });
+  const steps = new Map<string, AutomationHostRunObservation[]>([
+    [
+      'host-run-1',
+      [
+        {
+          phase: 'completed',
+          outcome: {
+            status: 'completed',
+            signalReason: 'automation_quiet',
+            finalText: 'No new alerts since last run',
+          },
+        },
+      ],
+    ],
+  ]);
+
+  const h = await createContinuityHarness({
+    stepsByRunId: steps,
+    onWaitStep: async (_runId, _idx) => {
+      await hostRunReleased;
+      return steps.get('host-run-1')![0]!;
+    },
+  });
+  t.after(async () => {
+    releaseHostRun();
+    await h.cleanup();
+  });
+
+  const def = await h.controller.create({
+    name: 'Isolated Quiet Ordering Check',
+    prompt: 'Check status.',
+    projectRoot: h.projectDir,
+    surface: 'code',
+    sessionMode: 'isolated',
+  });
+  const { run } = await h.controller.runNow(def.id, { triggerInstance: 'order-check' });
+  const isoSessionId = run.sessionId!;
+
+  const autoLease = spaceHostToolLease(makeFakeHost(isoSessionId, 'host-run-1') as never, [], {
+    markQuietDeps: {
+      lookupAutomationSession: (sid) => h.controller.lookupAutomationSession(sid),
+      archiveSession: async (sid) => {
+        eventOrder.push(`archiveSession:${sid}`);
+        await h.controller.archiveQuietSession(sid);
+      },
+    },
+  });
+
+  const resWithReason = await autoLease.answer(
     {
-      callId: 'call-2',
+      callId: 'call-iso-1',
       kind: 'host_tool',
       leaseId: 'lease-1',
       sideEffect: 'none',
-      sessionId: 'sess-quiet-1',
-      runId: 'run-quiet-1',
+      sessionId: isoSessionId,
+      runId: 'host-run-1',
       tool: 'space_automation_mark_quiet',
       input: { reason: 'No new alerts since last run' },
     },
     undefined as never,
   );
+  eventOrder.push('toolReturned');
+
   assert.match(String(resWithReason.content), /No new alerts since last run/);
   assert.deepEqual(resWithReason.endRun, { reason: 'automation_quiet' });
+  // Archive MUST happen BEFORE tool returns endRun to the Host
+  assert.deepEqual(eventOrder, [`archiveSession:${isoSessionId}`, 'toolReturned']);
+  assert.deepEqual(h.archivedSessionIds, [isoSessionId]);
+
+  // Now let the Host finalize the Run -> controller's post-run fallback is idempotent (no duplicate archive)
+  releaseHostRun();
+  await h.controller.waitForIdle();
+  assert.deepEqual(h.archivedSessionIds, [isoSessionId]);
+
+  // (c) reuse_dedicated automation session returns endRun WITHOUT archiving
+  const dedicatedArchived: string[] = [];
+  const dedicatedLease = spaceHostToolLease(
+    makeFakeHost('sess-dedicated-1', 'run-ded-1') as never,
+    [],
+    {
+      markQuietDeps: {
+        lookupAutomationSession: () => ({ sessionMode: 'reuse_dedicated' }),
+        archiveSession: async (sid) => {
+          dedicatedArchived.push(sid);
+        },
+      },
+    },
+  );
+  const resDedicated = await dedicatedLease.answer(
+    {
+      callId: 'call-ded-1',
+      kind: 'host_tool',
+      leaseId: 'lease-1',
+      sideEffect: 'none',
+      sessionId: 'sess-dedicated-1',
+      runId: 'run-ded-1',
+      tool: 'space_automation_mark_quiet',
+      input: {},
+    },
+    undefined as never,
+  );
+  assert.equal(resDedicated.content, 'Automation run marked quiet.');
+  assert.deepEqual(resDedicated.endRun, { reason: 'automation_quiet' });
+  assert.deepEqual(dedicatedArchived, []);
 });

@@ -16,6 +16,7 @@ import type {
   AutomationDefinitionT,
   AutomationResolveReviewActionT,
   AutomationRunRecordT,
+  AutomationStateT,
   AutomationSurfaceT,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
@@ -32,6 +33,7 @@ import {
   STATE_LABEL_KEY,
   SURFACE_LABEL_KEY,
   TOOL_PROFILE_LABEL_KEY,
+  formatEpochTimestamp,
   formatProjectLabel,
   formatShortTimestamp,
   formatTriggersSummary,
@@ -49,7 +51,16 @@ export interface AutomationsWorkspaceProps {
 }
 
 type SurfaceFilter = 'all' | AutomationSurfaceT;
+type StateFilter = 'all' | AutomationStateT;
 type FormState = { readonly mode: 'create' } | { readonly mode: 'edit'; readonly id: string } | null;
+
+const STATE_FILTER_OPTIONS: readonly AutomationStateT[] = [
+  'ready',
+  'running',
+  'paused',
+  'needs_review',
+  'completed',
+];
 
 export function AutomationsWorkspace({
   onClose,
@@ -62,6 +73,7 @@ export function AutomationsWorkspace({
 
   const [automations, setAutomations] = useState<readonly AutomationDefinitionT[]>([]);
   const [surfaceFilter, setSurfaceFilter] = useState<SurfaceFilter>('all');
+  const [stateFilter, setStateFilter] = useState<StateFilter>('all');
   const [projectFilter, setProjectFilter] = useState<string>('all');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [runs, setRuns] = useState<readonly AutomationRunRecordT[]>([]);
@@ -110,10 +122,11 @@ export function AutomationsWorkspace({
   const filteredAutomations = useMemo(() => {
     return automations.filter((item) => {
       if (surfaceFilter !== 'all' && item.surface !== surfaceFilter) return false;
+      if (stateFilter !== 'all' && item.state !== stateFilter) return false;
       if (projectFilter !== 'all' && item.projectRoot !== projectFilter) return false;
       return true;
     });
-  }, [automations, projectFilter, surfaceFilter]);
+  }, [automations, projectFilter, stateFilter, surfaceFilter]);
 
   useEffect(() => {
     if (selectedId && automations.some((a) => a.id === selectedId)) return;
@@ -161,6 +174,7 @@ export function AutomationsWorkspace({
           continuityRuns: values.continuityRuns,
           missedRun: values.missedRun,
           overlap: values.overlap,
+          ...(values.budget ? { budget: values.budget } : {}),
           triggers: [...values.triggers],
         });
         if (!res.ok) {
@@ -186,6 +200,7 @@ export function AutomationsWorkspace({
           permissionMode: values.permissionMode,
           missedRun: values.missedRun,
           overlap: values.overlap,
+          budget: values.budget ?? null,
           triggers: [...values.triggers],
         });
         if (!res.ok) {
@@ -366,19 +381,35 @@ export function AutomationsWorkspace({
           ))}
         </div>
 
-        <select
-          data-testid="automation-filter-project"
-          value={projectFilter}
-          onChange={(e) => setProjectFilter(e.target.value)}
-          className="rounded-md border border-border-default bg-surface-2 px-2.5 py-1 text-xs text-fg-primary focus:outline-none"
-        >
-          <option value="all">{t('automations.filter.allProjects')}</option>
-          {projectFilterOptions.map(([root, label]) => (
-            <option key={root} value={root}>
-              {label}
-            </option>
-          ))}
-        </select>
+        <div className="flex flex-wrap items-center gap-2">
+          <select
+            data-testid="automation-filter-state"
+            value={stateFilter}
+            onChange={(e) => setStateFilter(e.target.value as StateFilter)}
+            className="rounded-md border border-border-default bg-surface-2 px-2.5 py-1 text-xs text-fg-primary focus:outline-none"
+          >
+            <option value="all">{t('automations.filter.allStates')}</option>
+            {STATE_FILTER_OPTIONS.map((state) => (
+              <option key={state} value={state}>
+                {t(STATE_LABEL_KEY[state])}
+              </option>
+            ))}
+          </select>
+
+          <select
+            data-testid="automation-filter-project"
+            value={projectFilter}
+            onChange={(e) => setProjectFilter(e.target.value)}
+            className="rounded-md border border-border-default bg-surface-2 px-2.5 py-1 text-xs text-fg-primary focus:outline-none"
+          >
+            <option value="all">{t('automations.filter.allProjects')}</option>
+            {projectFilterOptions.map(([root, label]) => (
+              <option key={root} value={root}>
+                {label}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {error && formState === null && (
@@ -531,7 +562,7 @@ export function AutomationsWorkspace({
                     <button
                       type="button"
                       data-testid={`automation-toggle-${selected.id}`}
-                      disabled={busyId === selected.id}
+                      disabled={busyId === selected.id || selected.state === 'needs_review'}
                       onClick={() => void handleToggleEnabled(selected)}
                       className="inline-flex items-center gap-1 rounded-lg border border-border-default px-2.5 py-1.5 text-xs text-fg-primary hover:bg-hover-bg disabled:opacity-50"
                     >
@@ -681,6 +712,16 @@ export function AutomationsWorkspace({
                       count: selected.stats?.totalTokens ?? 0,
                     })}
                   </span>
+                  {selected.stats?.lastCheckedAt !== undefined && (
+                    <>
+                      <span>·</span>
+                      <span data-testid="automation-stat-last-checked">
+                        {t('automations.detail.statsLastChecked', {
+                          time: formatEpochTimestamp(selected.stats.lastCheckedAt),
+                        })}
+                      </span>
+                    </>
+                  )}
                 </div>
 
                 <div>

@@ -88,6 +88,18 @@ window.__setZeroTokenQuietHits = (defId, count) => {
   });
   emit('automation.changed', { reason: 'updated', definitionId: defId });
 };
+window.__setLastCheckedAt = (defId, epochMs) => {
+  definitions = definitions.map((d) => {
+    if (d.id !== defId) return d;
+    const prev = d.stats || { quietHits: d.quietHits, zeroTokenQuietHits: 0, firedHits: d.firedHits, totalTokens: 0 };
+    return { ...d, stats: { ...prev, lastCheckedAt: epochMs } };
+  });
+  emit('automation.changed', { reason: 'updated', definitionId: defId });
+};
+window.__seedDefinition = (def) => {
+  definitions = [def, ...definitions];
+  emit('automation.changed', { reason: 'created', definitionId: def.id });
+};
 window.__recordQuietRun = (defId, sessionId, tokens, quietReason) => {
   seq += 1;
   const run = {
@@ -235,6 +247,7 @@ window.kodaxSpace = {
         permissionMode: input.permissionMode ?? 'accept-edits',
         missedRun: input.missedRun ?? 'skip',
         overlap: input.overlap ?? 'skip',
+        ...(input.budget ? { budget: input.budget } : {}),
         triggers,
         ...(triggers.length > 0 ? { nextFireAt: '2026-12-21T09:00:00.000Z' } : {}),
         quietHits: 0,
@@ -269,6 +282,7 @@ window.kodaxSpace = {
         permissionMode: input.permissionMode ?? cur.permissionMode,
         missedRun: input.missedRun ?? cur.missedRun,
         overlap: input.overlap ?? cur.overlap,
+        budget: input.budget === null ? undefined : (input.budget ?? cur.budget),
         triggers: nextTriggers,
         ...(nextTriggers.length > 0 ? { nextFireAt: '2026-12-21T09:00:00.000Z' } : { nextFireAt: undefined }),
       };
@@ -1141,6 +1155,122 @@ test(
     // Reopen F097 Automations workspace -> Partner automation remains completely unaffected by G02 revocation
     await page.getByTestId('sidebar-automations-nav').click();
     await page.getByTestId('automation-card-auto-partner-1').waitFor({ state: 'visible' });
+    assert.deepEqual(pageErrors, []);
+  },
+);
+
+test(
+  'Status filter, lastCheckedAt stats, optional budget form fields, and DataWatch operator alias normalization',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const bundle = await bundleFixture();
+    const browser = await chromium.launch({ headless: true });
+    t.after(async () => {
+      await browser.close();
+    });
+
+    const page = await browser.newPage({ viewport: { width: 1200, height: 820 } });
+    page.setDefaultTimeout(5000);
+    const pageErrors: string[] = [];
+    page.on('pageerror', (err) => pageErrors.push(err.message));
+    await page.route('https://automations.test/', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+    );
+    await page.goto('https://automations.test/');
+    await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+
+    await page.getByTestId('sidebar-automations-nav').click();
+    await page.getByTestId('automations-workspace').waitFor({ state: 'visible' });
+
+    // Create an automation with budget fields
+    await page.getByTestId('automation-new-btn').click();
+    await page.getByTestId('automation-input-name').fill('Budgeted Probe');
+    await page.getByTestId('automation-input-prompt').fill('Check metrics within budget.');
+    await page.getByTestId('automation-input-budget-max-iter').fill('15');
+    await page.getByTestId('automation-input-budget-max-duration').fill('120');
+    await page.getByTestId('automation-input-budget-max-tokens').fill('32000');
+    await page.getByTestId('automation-form-submit').click();
+
+    await page.getByTestId('automation-card-auto-1').waitFor({ state: 'visible' });
+
+    // Reopen edit and verify budget persisted cleanly
+    await page.getByTestId('automation-edit-auto-1').click();
+    assert.equal(await page.getByTestId('automation-input-budget-max-iter').inputValue(), '15');
+    assert.equal(await page.getByTestId('automation-input-budget-max-duration').inputValue(), '120');
+    assert.equal(await page.getByTestId('automation-input-budget-max-tokens').inputValue(), '32000');
+    await page.getByTestId('automation-form-cancel').click();
+
+    // Set lastCheckedAt -> stats bar displays Last checked
+    await page.evaluate(() => {
+      (window as unknown as { __setLastCheckedAt: (id: string, ts: number) => void }).__setLastCheckedAt(
+        'auto-1',
+        Date.parse('2026-12-20T11:30:00.000Z'),
+      );
+    });
+    const lastCheckedEl = page.getByTestId('automation-stat-last-checked');
+    await lastCheckedEl.waitFor({ state: 'visible' });
+    assert.match((await lastCheckedEl.textContent()) ?? '', /Last checked:/);
+
+    // Put auto-1 into needs_review and verify status filter + disabled toggle button
+    await page.evaluate(() => {
+      (window as unknown as { __setNeedsReview: (id: string, reason: string) => void }).__setNeedsReview(
+        'auto-1',
+        'Review required before resuming',
+      );
+    });
+    assert.equal(await page.getByTestId('automation-toggle-auto-1').isDisabled(), true);
+
+    const stateFilter = page.getByTestId('automation-filter-state');
+    await stateFilter.selectOption('needs_review');
+    await page.getByTestId('automation-card-auto-1').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('automation-card-auto-partner-1').count(), 0);
+
+    await stateFilter.selectOption('ready');
+    await page.getByTestId('automation-card-auto-partner-1').waitFor({ state: 'visible' });
+    assert.equal(await page.getByTestId('automation-card-auto-1').count(), 0);
+
+    await stateFilter.selectOption('all');
+
+    // Seed a data_watch automation using alias op `gte` -> edit form normalizes select value to `>=`
+    await page.evaluate(() => {
+      (window as unknown as { __seedDefinition: (def: unknown) => void }).__seedDefinition({
+        id: 'auto-alias-1',
+        revisionId: 'rev-alias-1',
+        name: 'Alias Op Monitor',
+        prompt: 'Alert when threshold met.',
+        projectRoot: '/work/alpha',
+        surface: 'code',
+        enabled: true,
+        state: 'ready',
+        sessionMode: 'isolated',
+        continuityRuns: 3,
+        toolProfile: 'monitor_readonly',
+        permissionMode: 'accept-edits',
+        missedRun: 'skip',
+        overlap: 'skip',
+        triggers: [
+          {
+            id: 'dw-alias',
+            kind: 'data_watch',
+            url: 'https://api.example.com/price',
+            intervalSeconds: 300,
+            extract: { kind: 'json_path', expr: 'price' },
+            condition: { op: 'gte', value: 100 },
+          },
+        ],
+        quietHits: 0,
+        firedHits: 0,
+        createdAt: '2026-12-20T09:00:00.000Z',
+        updatedAt: '2026-12-20T09:00:00.000Z',
+      });
+    });
+
+    await page.getByTestId('automation-card-auto-alias-1').click();
+    await page.getByTestId('automation-edit-auto-alias-1').click();
+    const opSelect = page.getByTestId('automation-trigger-data-condition-op-0');
+    await opSelect.waitFor({ state: 'visible' });
+    assert.equal(await opSelect.inputValue(), '>=');
     assert.deepEqual(pageErrors, []);
   },
 );

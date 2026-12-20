@@ -245,9 +245,20 @@ export function AutomationProposalCard(): JSX.Element | null {
     void bridge
       .invoke('automation.proposal.list', {})
       .then((res) => {
-        if (active && res.ok) setProposals(res.data.proposals);
+        if (!active) return;
+        if (res.ok) {
+          setProposals(res.data.proposals);
+        } else {
+          console.warn('[AutomationProposalCard] failed to load proposals:', res.error.message);
+        }
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        if (!active) return;
+        console.warn(
+          '[AutomationProposalCard] failed to load proposals:',
+          err instanceof Error ? err.message : String(err),
+        );
+      });
     const unsubscribe = bridge.on('automation.proposal.updated', ({ proposals: next }) => {
       setProposals(next);
       setError(null);
