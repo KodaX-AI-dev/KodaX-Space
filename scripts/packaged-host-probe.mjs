@@ -11,8 +11,11 @@ import {
   resolvePackagedLifecycleHome,
 } from './packaged-lifecycle-home.mjs';
 import {
+  createPackagedShellProbeScript,
   createPackagedShellProbeToolInput,
+  getPackagedShellProbeAccountBackend,
   getPackagedShellProbeBackend,
+  readPackagedShellProbeOutput,
 } from './packaged-shell-probe.mjs';
 
 const [sdkDist, sdkVersion, spaceVersion, ...facades] = process.argv.slice(2);
@@ -245,10 +248,7 @@ async function verifyNotes(client, target) {
 
 async function checkShell(client, sessionId) {
   const marker = 'KODAX_PACK_SHELL_' + randomUUID();
-  const script =
-    process.platform === 'win32'
-      ? "if ($env:ELECTRON_RUN_AS_NODE) { exit 41 }; [Console]::Out.Write('" + marker + "')"
-      : 'if [ -n "$ELECTRON_RUN_AS_NODE" ]; then exit 41; fi; printf ' + marker;
+  const script = createPackagedShellProbeScript(marker);
   await command(client, 'session.settings.update', {
     sessionId,
     patch: {
@@ -294,21 +294,40 @@ async function checkShell(client, sessionId) {
     const facts = await client.call('stats.tools', { sessionId });
     const tool = facts.items.find((item) => item.target.runId === run.id && item.name === 'bash');
     assert.equal(tool?.result, 'succeeded', JSON.stringify(tool));
-    const backend = getPackagedShellProbeBackend(tool.sandbox);
-    assert.ok(
-      [getKodaXSandboxCapability().backend, 'normal-permission-policy'].includes(backend),
-      JSON.stringify(tool.sandbox),
-    );
     const history = await client.call('history.read', { sessionId });
-    const outputLines = (result.outcome.finalText ?? '').trimEnd().split(/\r?\n/);
-    assert.deepEqual(outputLines.slice(-2), ['Exit: 0', marker]);
+    const output = readPackagedShellProbeOutput(
+      (result.outcome.finalText ?? '').trimEnd().split(/\r?\n/),
+      marker,
+    );
+    assert.ok(output, JSON.stringify(result.outcome.finalText));
     assert.ok(
       history.items.some(
         (item) => item.tool?.name === 'bash' && item.text.trimEnd().endsWith(marker),
       ),
       'shell result is missing from the Session history',
     );
-    return backend;
+    let backend = getPackagedShellProbeBackend(tool.sandbox);
+    let sandboxEvidence = 'statistics';
+    if (!backend) {
+      const { stats } = await client.call('stats.get', { sessionId });
+      backend = getPackagedShellProbeAccountBackend({
+        platform: process.platform,
+        observations: tool.sandbox,
+        issues: stats.issues,
+        account: output.account,
+        user: process.env.USERNAME,
+      });
+      assert.ok(
+        backend,
+        JSON.stringify({ sandbox: tool.sandbox, coverage: stats.coverage, issues: stats.issues }),
+      );
+      sandboxEvidence = 'command-account';
+    }
+    assert.ok(
+      [getKodaXSandboxCapability().backend, 'normal-permission-policy'].includes(backend),
+      JSON.stringify(tool.sandbox),
+    );
+    return { backend, sandboxEvidence };
   } finally {
     await observation.close();
   }
@@ -395,13 +414,14 @@ async function checkHost(previous) {
       }));
       await verifyNotes(client, { projectRoot, scope: 'project', id: 'pack-smoke' });
     }
-    const shellBackend = await checkShell(client, session.id);
+    const shell = await checkShell(client, session.id);
     return {
       protocol: client.handshake.protocol,
       version: host.version,
       hostId: host.id,
       sessionId: session.id,
-      shellBackend,
+      shellBackend: shell.backend,
+      sandboxEvidence: shell.sandboxEvidence,
     };
   } finally {
     if (owner && owner.runtimeId === client.handshake.host.id) await exitOwnedHost(client, owner);
