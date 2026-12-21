@@ -182,6 +182,13 @@ test('F156: a deleted session still has its original Skill receipt after Host re
   }
 });
 
+/**
+ * Show the renderer a connection of the case's choosing. The app reasserts its own connection on
+ * every profile refresh, by push and by snapshot reply, and the renderer keeps the newer one. A
+ * simulated stale Host is therefore dated ahead of any refresh of the test: one landing after the
+ * case marks the Host stale would make it look connected again, and the restored draft would take
+ * its automatic read before the case checks the receipt by hand.
+ */
 async function pushConnection(
   { page, app }: SpaceInstance,
   changes: Partial<SpaceCoderConnectionProjectionT>,
@@ -192,13 +199,21 @@ async function pushConnection(
     return snapshot.data.connection;
   });
   await app.evaluate(
-    ({ BrowserWindow }, current) => {
+    ({ BrowserWindow }, { current, ahead }) => {
       const win = BrowserWindow.getAllWindows().find((w) =>
         w.webContents.getURL().startsWith('app://space/'),
       )!;
-      win.webContents.send('runtime.connectionChanged', { ...current, changedAt: Date.now() });
+      const clock = globalThis as unknown as { simulatedConnectionChangedAt?: number };
+      clock.simulatedConnectionChangedAt = Math.max(
+        Date.now() + (ahead ? 120_000 : 0),
+        (clock.simulatedConnectionChangedAt ?? 0) + 1,
+      );
+      win.webContents.send('runtime.connectionChanged', {
+        ...current,
+        changedAt: clock.simulatedConnectionChangedAt,
+      });
     },
-    { ...connection, ...changes },
+    { current: { ...connection, ...changes }, ahead: changes.stale === true },
   );
 }
 
