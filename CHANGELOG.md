@@ -54,6 +54,7 @@ The first prerelease of the `0.2.0` line, pinning the published npm Registry `@k
 - An explicit Skill sent while a Run is active is queued for the after-turn boundary instead of being rejected, even when Enter was pressed. A completed Run whose outcome is still settling no longer blocks a fresh send, a steer that misses its window or targets a stale Run is reported as a not-admitted send that can be retried, a full after-turn queue no longer locks retries, and Enter queues after-turn while the Run waits on a pause or a handoff.
 - A send right after a Stop whose result the Host could not confirm no longer starts a second Run while the first may still be active. New input keeps waiting while the stopped Run was cancelled locally and its Stop is unconfirmed; a Run that has completed and is only waiting for its outcome still lets a new send through.
 - A permission request or question answered in Space no longer returns while the Runtime profile catches up. The profile follows the Host document, which can still list the answered interaction as pending after the Session view has moved on; a slow machine showed the same command prompt again right after **Allow once**. Projections now skip the interactions this window already answered.
+- A scroll event that arrives while rows are being read into a gap below the viewport no longer makes the view jump to the newest rows once they land. The transcript took the bottom edge of the loaded rows for the end of the conversation and followed again there; on a slow machine the clamped scroll event of the gap row's loading state arrives after the read began, and the reader was pulled to the bottom when the page came in.
 
 ### Removed
 
@@ -70,7 +71,15 @@ The first prerelease of the `0.2.0` line, pinning the published npm Registry `@k
 - The packaged Host probe of the Windows installer build proves the shell sandbox by the account that ran the command when the SDK's execution statistics lost the observation ([Issue 268](docs/KNOWN_ISSUES.md)). The first release run stopped at that probe: granting the sandbox account access changes the change time of the statistics journal, the SDK then records no sandbox observation for the call, although the command ran sandboxed.
 - `ci.yml` gives each E2E shard 75 minutes instead of 45. The Windows shards spend 30 to 40 minutes in E2E on the hosted runners once retries land, and the 45-minute limit cancelled one in two runs before this release.
 - E2E reads of the Electron main process (`readMainProcess`) repeat an evaluation that the inspector collected while the app allocates, which Playwright reports as a destroyed context. Four reads without that repeat stopped in `ci.yml` between December 18 and 21 and passed only on retry. All six upstream queue cases of [Issue 265](docs/KNOWN_ISSUES.md) pass against the published SDK.
+- The E2E case that wheels a 260-turn conversation to its start after a held native scrollbar drag allows a minute for the traversal. A slow hosted runner read up to turn 77 in the 20 seconds before, which stopped the Windows shard 2/2 of `ci.yml` on `4ce4cb59` in all three attempts.
+- The browser test of filling the gap below a located page also sends a scroll event after the read began. That is the order a slow machine produces, and it failed the `macos-15-intel` unit tests on `4ce4cb59`; the case reproduces here with the renderer's CPU slowed 20 times, and at full speed once that scroll event is part of the test.
 - This is a prerelease on the `0.2.0` line (`prerelease=true`); latest stable remains `v0.1.47` (KodaX `0.7.97`), and F157 (Extensible Home & Menus) remains planned for the final `0.2.0` release. Qualification is tracked in [0.2.0-alpha.1 readiness](docs/releases/v0.2.0-alpha.1-release-readiness.md).
+
+### Known issues
+
+- On macOS packaged builds, Stop pressed while the model stream is held can stay queued for a safe point for more than 20 seconds. The send right after Stop still appears in the transcript. The case passed on Windows in both local packaged runs and was seen only on a developer Mac, in 3 of 10 attempts before and 4 of 10 after this release's transcript follow fix ([Issue 269](docs/KNOWN_ISSUES.md)).
+- On Windows, a sandboxed command shows no sandbox state in the Session statistics when the Runtime home is outside the user profile, as it is on the hosted runners: the sandbox's access grant changes the change time of the SDK's statistics journal, which then records no observation for that call ([Issue 268](docs/KNOWN_ISSUES.md)).
+- A permission dialog or question hides for up to about a second right after it first appears ([Issue 267](docs/KNOWN_ISSUES.md)).
 
 ---
 
