@@ -344,6 +344,44 @@ historyTest(
   },
 );
 
+historyTest('reaching the newest rows while a gap read settles keeps follow', async (t) => {
+  const { page, errors } = await openHistoryFixture(t);
+  await page.evaluate('window.hold=true;window.middle()');
+  const scroller = page.getByTestId('conversation-scroll-container');
+  await page.getByText('MIDDLE 11', { exact: true }).waitFor();
+  await page.evaluate('window.settle(48)');
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await page.waitForFunction('window.requests.at(-1)==="newest"');
+  await page.evaluate('window.settle()');
+  // The rows land and the reader reaches them in the frame they appear, before the restore has
+  // put the reader's row back. That restore must not pull the reader up above the rows it loaded.
+  await page.evaluate(`
+      (async () => {
+        window.release();
+        await new Promise((resolve) => {
+          const reach = () => {
+            if (!window.loaded().includes('NEWEST11')) {
+              requestAnimationFrame(reach);
+              return;
+            }
+            const element = document.querySelector('[data-testid="conversation-scroll-container"]');
+            element.scrollTop = element.scrollHeight;
+            resolve();
+          };
+          reach();
+        });
+      })();
+    `);
+  await page.evaluate('window.settle(48)');
+  const distance = await scroller.evaluate(
+    (element) => element.scrollHeight - element.scrollTop - element.clientHeight,
+  );
+  assert.ok(distance < 2, `reader left ${distance}px above the newest rows`);
+  assert.deepEqual(errors, []);
+});
+
 historyTest('find counts collapsed thinking and opens it on jump', async (t) => {
   const { page, errors } = await openHistoryFixture(t);
   await page.evaluate(

@@ -1918,7 +1918,12 @@ export function ConversationStreamV2(): JSX.Element {
             // Windowed rows replace spacer estimates with real heights only after the first
             // restored scroll exposes the seam. Re-apply the original canonical anchor at sparse checkpoints
             // across a bounded settling window so delayed corrections cannot move the user's view.
-            if (snapshot.atBottom && direction === 'older') {
+            // Follow is held off until this restore, and a reader may reach the newest rows in the
+            // frames before it: pinning the anchor then would pull them back above the rows it read.
+            const atBottom =
+              (snapshot.atBottom && direction === 'older') ||
+              (direction === 'newer' && getDistanceFromBottom(scroller) < BOTTOM_DISTANCE_PX);
+            if (atBottom) {
               markProgrammaticScroll();
               scroller.scrollTop = scroller.scrollHeight;
               wasAtBottomRef.current = true;
