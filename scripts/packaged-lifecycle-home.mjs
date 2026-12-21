@@ -32,3 +32,11 @@ export async function resolvePackagedLifecycleHome({
     tmpdir: darwinTmpdir,
   };
 }
+
+// A job that configures a home names it but does not create its parent folder, so a probe
+// beside it creates that folder before asking for its own.
+export async function createPackagedProbeRoot(isolatedHome, { mkdir, mkdtemp, realpath, join }) {
+  if (isolatedHome.ownsHomeDir) return isolatedHome.homeDir;
+  await mkdir(isolatedHome.homeDir, { recursive: true });
+  return realpath(await mkdtemp(join(isolatedHome.homeDir, 'kodax-pack-probe-')));
+}

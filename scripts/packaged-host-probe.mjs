@@ -6,7 +6,10 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { resolvePackagedLifecycleHome } from './packaged-lifecycle-home.mjs';
+import {
+  createPackagedProbeRoot,
+  resolvePackagedLifecycleHome,
+} from './packaged-lifecycle-home.mjs';
 import {
   createPackagedShellProbeToolInput,
   getPackagedShellProbeBackend,
@@ -35,9 +38,12 @@ process.env.KODAX_HOME = isolatedHome.kodaxHome;
 
 // Only the sandbox doctor uses a CI-provisioned home. Both Host generations and all
 // sessions, notes and workspaces belong to this unique disposable directory.
-const root = isolatedHome.ownsHomeDir
-  ? isolatedHome.homeDir
-  : await realpath(await mkdtemp(path.join(isolatedHome.homeDir, 'kodax-pack-probe-')));
+const root = await createPackagedProbeRoot(isolatedHome, {
+  mkdir,
+  mkdtemp,
+  realpath,
+  join: path.join,
+});
 const homeDir = path.join(root, 'host');
 const projectRoot = path.join(root, 'work');
 await mkdir(projectRoot);
