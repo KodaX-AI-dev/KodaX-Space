@@ -112,6 +112,14 @@ test('packaged shell output reports the Windows account, the exit code and the m
     { account: 'srt-sandbox' },
   );
   assert.deepEqual(
+    readPackagedShellProbeOutput(
+      ['Command: …', 'Exit: 0', 'USER=John Doe', 'MARKER'],
+      'MARKER',
+      'win32',
+    ),
+    { account: 'John Doe' },
+  );
+  assert.deepEqual(
     readPackagedShellProbeOutput(['Command: …', 'Exit: 0', 'MARKER'], 'MARKER', 'linux'),
     {
       account: undefined,
@@ -131,6 +139,10 @@ test('packaged shell output rejects a failed, foreign or account-less Windows re
   assert.equal(readPackagedShellProbeOutput(['Exit: 0', 'MARKER'], 'MARKER', 'win32'), undefined);
   assert.equal(
     readPackagedShellProbeOutput(['Exit: 0', 'USER=', 'MARKER'], 'MARKER', 'win32'),
+    undefined,
+  );
+  assert.equal(
+    readPackagedShellProbeOutput(['Exit: 0', 'USER=   ', 'MARKER'], 'MARKER', 'win32'),
     undefined,
   );
 });
@@ -171,6 +183,10 @@ test('packaged shell proof does not take the launching account, a missing accoun
   const proof = { platform: 'win32', observations: [], issues: unavailable, user: 'runneradmin' };
   assert.equal(
     getPackagedShellProbeAccountBackend({ ...proof, account: 'runneradmin' }),
+    undefined,
+  );
+  assert.equal(
+    getPackagedShellProbeAccountBackend({ ...proof, account: 'RunnerAdmin' }),
     undefined,
   );
   assert.equal(getPackagedShellProbeAccountBackend({ ...proof, account: undefined }), undefined);

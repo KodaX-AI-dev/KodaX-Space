@@ -313,6 +313,37 @@ historyTest(
   },
 );
 
+historyTest(
+  'filling the gap below keeps the visible row when wheeling down near the bottom edge while loading',
+  async (t) => {
+    const { page, errors } = await openHistoryFixture(t);
+    await page.evaluate('window.hold=true;window.middle()');
+    const scroller = page.getByTestId('conversation-scroll-container');
+    await page.getByText('MIDDLE 11', { exact: true }).waitFor();
+    await page.evaluate('window.settle(48)');
+    await scroller.evaluate((element) => {
+      element.scrollTop = element.scrollHeight;
+    });
+    await page.waitForFunction('window.requests.at(-1)==="newest"');
+    // Stay within the bottom-edge threshold (32px) above the loading gap, then wheel down.
+    await scroller.evaluate((element) => {
+      element.scrollTop -= 10;
+    });
+    await page.evaluate('window.settle()');
+    await scroller.dispatchEvent('wheel', { deltaY: 1, bubbles: true });
+    await page.evaluate('window.settle()');
+    const row = page.locator('[data-source-item="MIDDLE11"]');
+    const before = await row.evaluate((element) => element.getBoundingClientRect().top);
+    await page.evaluate('window.release()');
+    await waitLoaded(page, 'NEWEST11');
+    await page.evaluate('window.settle(48)');
+    assert.equal(await row.count(), 1, 'visible row must stay mounted at the reader position');
+    const after = await row.evaluate((element) => element.getBoundingClientRect().top);
+    assert.ok(Math.abs(after - before) <= 2, `visible row drifted ${after - before}px`);
+    assert.deepEqual(errors, []);
+  },
+);
+
 historyTest('find counts collapsed thinking and opens it on jump', async (t) => {
   const { page, errors } = await openHistoryFixture(t);
   await page.evaluate(

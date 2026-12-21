@@ -7,6 +7,7 @@ import type {
   SpaceRuntimeProfileProjectionT,
   SpaceSessionLiveProjectionT,
 } from '@kodax-space/space-ipc-schema';
+import { forgetAnsweredInteractions } from '../../renderer/src/store/answeredInteractions.js';
 import { useAppStore } from '../../renderer/src/store/appStore.js';
 import {
   createRuntimeProjectionState,
@@ -75,6 +76,7 @@ const sidebarSession: SessionMeta = {
 };
 
 beforeEach(() => {
+  forgetAnsweredInteractions();
   const initial = createRuntimeProjectionState();
   useAppStore.setState({
     sessions: [],
@@ -615,6 +617,32 @@ test('a replaced Runtime may prompt again for an interaction the previous Host l
   assert.deepEqual(
     useAppStore.getState().permissionQueue.map((request) => request.reqId),
     ['permission_recovered'],
+  );
+});
+
+test('a profile refresh from a replaced Runtime may prompt again without a prior connection push', () => {
+  useAppStore.getState().setSessions([sidebarSession]);
+  useAppStore.getState().replaceRuntimeProfileProjection(profile);
+  useAppStore.getState().replaceSessionLiveProjection({
+    ...live,
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt_1', seq: 2 },
+    interactions: [permissionInteraction('permission_recovered_via_profile')],
+  });
+  useAppStore.getState().dequeuePermission('permission_recovered_via_profile');
+  assert.deepEqual(useAppStore.getState().permissionQueue, []);
+
+  // The replacement Runtime's profile arrives before any separate connection push.
+  useAppStore.getState().replaceRuntimeProfileProjection({
+    ...profile,
+    connection: { ...profile.connection, runtimeId: 'rt_2', changedAt: 2 },
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt_2', seq: 2 },
+    interactions: [permissionInteraction('permission_recovered_via_profile')],
+  });
+  assert.deepEqual(
+    useAppStore.getState().permissionQueue.map((request) => request.reqId),
+    ['permission_recovered_via_profile'],
   );
 });
 

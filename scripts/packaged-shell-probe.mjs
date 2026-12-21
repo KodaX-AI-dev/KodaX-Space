@@ -20,7 +20,7 @@ export function createPackagedShellProbeScript(marker, platform = process.platfo
 export function readPackagedShellProbeOutput(lines, marker, platform = process.platform) {
   const rest = [...lines];
   if (rest.pop() !== marker) return undefined;
-  const account = /^USER=(\S+)$/.exec(rest.at(-1) ?? '')?.[1];
+  const account = /^USER=(.+)$/.exec(rest.at(-1) ?? '')?.[1].trim() || undefined;
   if (account) rest.pop();
   if (platform === 'win32' && !account) return undefined;
   return rest.pop() === 'Exit: 0' ? { account } : undefined;
@@ -68,5 +68,7 @@ export function getPackagedShellProbeAccountBackend({
   if (platform !== 'win32' || !Array.isArray(observations) || observations.length || !user)
     return undefined;
   if (!issues.some((issue) => issue.includes(STATISTICS_UNAVAILABLE))) return undefined;
-  return account && account !== user ? 'windows-restricted-user' : undefined;
+  return account && account.toLowerCase() !== user.toLowerCase()
+    ? 'windows-restricted-user'
+    : undefined;
 }

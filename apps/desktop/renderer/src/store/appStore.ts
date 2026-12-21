@@ -3347,6 +3347,10 @@ export const useAppStore = create<AppState>((set) => {
           },
           profile,
         );
+        const replacesKnownRuntime =
+          state.runtimeConnection.runtimeId !== undefined &&
+          state.runtimeConnection.runtimeId !== next.connection.runtimeId;
+        if (replacesKnownRuntime) forgetAnsweredInteractions();
         const codeSessionIds = new Set(next.profile?.sessions.map((session) => session.sessionId));
         for (const interaction of next.profile?.interactions ?? []) {
           codeSessionIds.add(interaction.request.sessionId);

@@ -1787,11 +1787,16 @@ export function ConversationStreamV2(): JSX.Element {
     jumpToBottomRafRef.current = requestAnimationFrame(step);
   }
 
-  /** `follow` off keeps follow off where the loaded rows end above a gap still being read. */
-  function syncFollowStateFromScrollPosition(el: HTMLDivElement, follow = true): void {
+  function syncFollowStateFromScrollPosition(el: HTMLDivElement): void {
     const distance = getDistanceFromBottom(el);
     const atBottom = distance < BOTTOM_DISTANCE_PX;
-    wasAtBottomRef.current = atBottom && follow;
+    // Loaded rows above a gap being read end above the latest ones. Keep follow off across both
+    // the loading phase and the restoring layout-wait frames until the reader's anchor is restored.
+    const pendingRead = prependAnchorRestoreRef.current;
+    const readingGapBelow =
+      pendingRead?.direction === 'newer' &&
+      (pendingRead.phase === 'loading' || !pendingRead.positionRestored);
+    wasAtBottomRef.current = atBottom && !readingGapBelow;
     rememberScrollSnapshot(el);
     setShowJumpToBottom(!atBottom);
   }
@@ -2033,13 +2038,7 @@ export function ConversationStreamV2(): JSX.Element {
           snapshot.clientHeight !== scroller.clientHeight);
       updateScrollbarDragDirection(scroller, snapshot);
       refreshPendingPrependSnapshot(scroller);
-      // Rows read into a gap below end above the latest ones. That read disengaged follow, and the
-      // scroll event of the gap row switching to its loading state does not engage it again.
-      const pendingRead = prependAnchorRestoreRef.current;
-      syncFollowStateFromScrollPosition(
-        scroller,
-        !(pendingRead?.phase === 'loading' && pendingRead.direction === 'newer'),
-      );
+      syncFollowStateFromScrollPosition(scroller);
       syncActiveQueryAnchorFromScrollPosition(scroller);
       // Native scrollbar drags emit scroll, not continuous DOM pointermove.
       const intent = scrollbarDrag?.direction ?? historyScrollIntentRef.current;
