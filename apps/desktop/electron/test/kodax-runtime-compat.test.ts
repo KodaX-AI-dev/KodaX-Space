@@ -642,11 +642,11 @@ test('installed KodaX version matches the exact Space dependency pin', () => {
   assert.equal(INSTALLED_KODAX_VERSION, EXPECTED_KODAX_VERSION);
 });
 
-test('installed KodaX ships the Host v2 rev 9+ contract and matching conformance fixtures', () => {
+test('installed KodaX ships the Host v2 rev 10+ contract and matching conformance fixtures', () => {
   const contract = require('@kodax-ai/kodax/protocol/contract.json') as {
     protocol?: string;
     revision?: number;
-    methods?: Record<string, unknown>;
+    methods?: Record<string, { params?: unknown }>;
   };
   const conformance = require('@kodax-ai/kodax/protocol/conformance.json') as {
     protocol?: string;
@@ -656,12 +656,24 @@ test('installed KodaX ships the Host v2 rev 9+ contract and matching conformance
     wireSamples?: unknown[];
   };
   assert.equal(contract.protocol, 'kodax/2');
-  assert.ok(typeof contract.revision === 'number' && contract.revision >= 9);
+  assert.ok(typeof contract.revision === 'number' && contract.revision >= 10);
   assert.equal(conformance.protocol, 'kodax/2');
   assert.equal(conformance.revision, contract.revision);
   assert.ok(Array.isArray(conformance.codec) && conformance.codec.length > 0);
   assert.ok(Array.isArray(conformance.viewSync) && conformance.viewSync.length > 0);
   assert.ok(Array.isArray(conformance.wireSamples) && conformance.wireSamples.length > 0);
+
+  // Verify rev 10 contract schemas: input.submit prompt.ephemeral & config.update providerModelTiers.
+  const inputSubmitSchema = JSON.stringify(contract.methods?.['input.submit']?.params ?? {});
+  assert.ok(
+    inputSubmitSchema.includes('"ephemeral"'),
+    'Host v2 rev 10 input.submit contract must declare prompt.ephemeral',
+  );
+  const configUpdateSchema = JSON.stringify(contract.methods?.['config.update']?.params ?? {});
+  assert.ok(
+    configUpdateSchema.includes('"providerModelTiers"'),
+    'Host v2 rev 10 config.update contract must declare patch.providerModelTiers',
+  );
 });
 
 test('the installed Host contract declares the core methods used by Space', () => {
@@ -734,7 +746,7 @@ test('Space pins the same SDK in both manifests and verifies Registry or local c
   const lock = require('../../../../package-lock.json') as {
     packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
   };
-  const expected = '0.8.0-alpha.2';
+  const expected = '0.8.0-alpha.3';
   const rootPin = root.dependencies['@kodax-ai/kodax']!;
   const desktopPin = desktop.dependencies['@kodax-ai/kodax']!;
   assert.equal(INSTALLED_KODAX_VERSION, expected);
@@ -1073,6 +1085,145 @@ test(
     const owner = await runPublishedSharedDaemonFailureProbe();
     assert.equal(processIsAlive(owner.pid), false);
     await assert.rejects(access(owner.homeDir));
+  },
+);
+
+test(
+  `KodaX ${INSTALLED_KODAX_VERSION} Host v2 rev 10 supports providerModelTiers, custom tiers, and ephemeral context`,
+  { timeout: SHARED_DAEMON_TIMEOUT_MS + 5_000 },
+  async () => {
+    const homeDir = await mkdtemp(path.join(tmpdir(), 'kodax-space-rev10-'));
+    const projectPath = path.join(homeDir, 'workspace');
+    await mkdir(projectPath);
+    const credentialName = 'KODAX_SPACE_REV10_PROBE_KEY';
+    const previousCredential = process.env[credentialName];
+    const providerBodies: string[] = [];
+    const server = createServer((request, response) => {
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk: string) => (body += chunk));
+      request.once('end', () => {
+        providerBodies.push(body);
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        response.end(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-space-rev10',
+            object: 'chat.completion.chunk',
+            created: 0,
+            model: 'space-rev10-model',
+            choices: [
+              {
+                index: 0,
+                delta: { role: 'assistant', content: 'rev10 ok' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address !== null && typeof address === 'object');
+    process.env[credentialName] = 'test-only';
+    await mkdir(path.join(homeDir, '.kodax'), { recursive: true });
+    await writeFile(
+      path.join(homeDir, '.kodax', 'config.json'),
+      JSON.stringify({
+        provider: 'space-rev10-probe',
+        model: 'space-rev10-model',
+        repoIntelligenceMode: 'off',
+        customProviders: [
+          {
+            name: 'space-rev10-probe',
+            protocol: 'openai',
+            baseUrl: `http://127.0.0.1:${address.port}/v1`,
+            apiKeyEnv: credentialName,
+            model: 'space-rev10-model',
+            fastModel: 'space-rev10-fast',
+            deepModel: 'space-rev10-deep',
+            reasoning: 'none',
+          },
+        ],
+      }),
+    );
+
+    const { createKodaXHost } = await import('@kodax-ai/kodax/runtime');
+    const host = await createKodaXHost({ home: path.join(homeDir, '.kodax') });
+    try {
+      const client = await host.connect({ client: { name: 'space-rev10-probe', version: 'test' } });
+      assert.equal(client.handshake.protocol, 'kodax/2');
+      assert.ok(client.handshake.revision >= 10);
+
+      // 1. config.update accepts providerModelTiers and clears with null
+      await client.call('config.update', {
+        requestId: 'rev10-tiers-set',
+        patch: { providerModelTiers: { openai: { fast: 'gpt-5-mini', deep: 'gpt-6.2-sol' } } },
+      });
+      const cfgAfterSet = await client.call('config.get');
+      assert.deepEqual(cfgAfterSet.config.providerModelTiers, {
+        openai: { fast: 'gpt-5-mini', deep: 'gpt-6.2-sol' },
+      });
+      await client.call('config.update', {
+        requestId: 'rev10-tiers-clear',
+        patch: { providerModelTiers: null },
+      });
+      const cfgAfterClear = await client.call('config.get');
+      assert.equal(cfgAfterClear.config.providerModelTiers, undefined);
+
+      // 2. Custom provider fastModel/deepModel round-trip through provider.custom.list
+      const listed = await client.call('provider.custom.list');
+      const custom = listed.items.find((item) => item.name === 'space-rev10-probe');
+      assert.equal(custom?.fastModel, 'space-rev10-fast');
+      assert.equal(custom?.deepModel, 'space-rev10-deep');
+
+      // 3. input.submit prompt.ephemeral reaches the provider but is never written to history.read
+      const { session } = await client.call('session.create', {
+        requestId: 'rev10-session',
+        projectRoot: projectPath,
+        title: 'Rev 10 ephemeral probe',
+      });
+      client.answerLeaseRequests(async () => 'test-only');
+      const { lease } = await client.call('lease.register', {
+        requestId: 'rev10-cred',
+        kind: 'credential',
+        providers: ['space-rev10-probe'],
+      });
+      const ephemeralMarker = 'EPHEMERAL-VIEWPORT-SNAPSHOT-ONLY';
+      const { input } = await client.call('input.submit', {
+        requestId: 'rev10-input',
+        sessionId: session.id,
+        text: 'Summarize current state',
+        prompt: {
+          ephemeral: [{ key: 'editor-viewport', text: ephemeralMarker }],
+        },
+        leases: { credential: lease.id },
+      });
+      assert.ok(input.runId);
+      const { run } = await client.call('run.wait', {
+        runId: input.runId,
+        timeoutMs: 20_000,
+      });
+      assert.equal(run.outcome?.status, 'completed', JSON.stringify(run));
+      assert.ok(
+        providerBodies.some((body) => body.includes(ephemeralMarker)),
+        'prompt.ephemeral must reach the provider request',
+      );
+      const history = await client.call('history.read', { sessionId: session.id, limit: 20 });
+      assert.equal(
+        JSON.stringify(history).includes(ephemeralMarker),
+        false,
+        'prompt.ephemeral must never be persisted into canonical history',
+      );
+      await client.close();
+    } finally {
+      await host.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previousCredential === undefined) delete process.env[credentialName];
+      else process.env[credentialName] = previousCredential;
+      await removeSharedDaemonHome(homeDir);
+    }
   },
 );
 

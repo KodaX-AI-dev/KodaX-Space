@@ -16,11 +16,15 @@
 
 import { registerChannel } from './register.js';
 import {
+  computeNextKodaxProviderModelTiers,
+  invalidateUserDefaultsCache,
   loadKodaxCustomProviders,
   loadKodaxCompactionConfig,
+  loadKodaxProviderModelTiers,
   registerKodaxCustomProviders,
   removeKodaxConfigCustomProvider,
   updateKodaxConfigCustomProvider,
+  updateKodaxProviderModelTiers,
 } from '../kodax/user-config.js';
 import {
   BUILTIN_PROVIDERS,
@@ -225,11 +229,14 @@ export function registerProviderChannels(): void {
     const list: ProviderInfo[] = [];
     const seenProviderIds = new Set<string>();
 
+    const providerModelTiers = await loadKodaxProviderModelTiers();
+
     // catalog 模块顶层已经从 SDK JSON 单一事实源 load 完整 provider 数据 ——
     // BuiltinProvider 的 apiKeyEnv / defaultModel / models 就是 SDK 的真相，
     // 不再需要每次 provider.list 调用时二次 dynamic-import SDK 取值。
     for (const b of BUILTIN_PROVIDERS) {
       const source = providerCredentialSource(b.id, b.apiKeyEnv, keychainAccounts);
+      const tiers = providerModelTiers[b.id];
       seenProviderIds.add(b.id);
       list.push({
         id: b.id,
@@ -237,6 +244,8 @@ export function registerProviderChannels(): void {
         apiKeyEnv: b.apiKeyEnv,
         protocol: b.protocol,
         defaultModel: b.defaultModel,
+        ...(tiers?.fast !== undefined ? { fastModel: tiers.fast } : {}),
+        ...(tiers?.deep !== undefined ? { deepModel: tiers.deep } : {}),
         models: b.models ? [...b.models] : undefined,
         configured: source !== 'none',
         configuredSource: source,
@@ -263,6 +272,8 @@ export function registerProviderChannels(): void {
         apiKeyEnv: c.apiKeyEnv,
         protocol: c.protocol,
         defaultModel: c.defaultModel,
+        ...(c.fastModel !== undefined ? { fastModel: c.fastModel } : {}),
+        ...(c.deepModel !== undefined ? { deepModel: c.deepModel } : {}),
         models: c.models ? [...c.models] : inheritedModels ? [...inheritedModels] : undefined,
         ...(inheritedModels ? { inheritedModels: true } : {}),
         configured: source !== 'none',
@@ -366,6 +377,32 @@ export function registerProviderChannels(): void {
     return { ok: true };
   });
 
+  // provider.setModelTiers — 配置内置 Provider 的 fast / deep 档位模型（写入 config.json#providerModelTiers）
+  registerChannel('provider.setModelTiers', async (input) => {
+    if (!isBuiltinId(input.providerId)) {
+      throw new Error('provider.setModelTiers only supports built-in providers');
+    }
+    const current = await loadKodaxProviderModelTiers();
+    const { nextMap, entry } = computeNextKodaxProviderModelTiers(current, input.providerId, {
+      fastModel: input.fastModel,
+      deepModel: input.deepModel,
+    });
+    if (runtimeHostAdapter.hasReadyRuntime()) {
+      await runtimeHostAdapter.patchRuntimeConfig({ providerModelTiers: nextMap });
+      invalidateUserDefaultsCache();
+    } else {
+      await updateKodaxProviderModelTiers(input.providerId, {
+        fastModel: input.fastModel,
+        deepModel: input.deepModel,
+      });
+    }
+    return {
+      ok: true,
+      ...(entry?.fast !== undefined ? { fastModel: entry.fast } : {}),
+      ...(entry?.deep !== undefined ? { deepModel: entry.deep } : {}),
+    };
+  });
+
   // provider.addCustom
   //
   // 三道校验门：
@@ -399,6 +436,8 @@ export function registerProviderChannels(): void {
         skipBaseUrlValidation: input.skipBaseUrlValidation === true ? true : undefined,
         apiKeyEnv: input.apiKeyEnv,
         defaultModel: input.defaultModel,
+        ...(input.fastModel !== undefined ? { fastModel: input.fastModel } : {}),
+        ...(input.deepModel !== undefined ? { deepModel: input.deepModel } : {}),
         models: input.models,
         ...(modelCapabilityPresets !== undefined ? { modelCapabilityPresets } : {}),
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
@@ -450,6 +489,8 @@ export function registerProviderChannels(): void {
         skipBaseUrlValidation: input.skipBaseUrlValidation === true ? true : undefined,
         apiKeyEnv: input.apiKeyEnv,
         defaultModel: input.defaultModel,
+        ...(input.fastModel !== undefined ? { fastModel: input.fastModel } : {}),
+        ...(input.deepModel !== undefined ? { deepModel: input.deepModel } : {}),
         models: input.models,
         ...(modelCapabilityPresets !== undefined ? { modelCapabilityPresets } : {}),
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),

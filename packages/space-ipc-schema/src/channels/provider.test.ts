@@ -3,6 +3,7 @@ import test from 'node:test';
 import {
   providerAddCustomChannel,
   providerModelContextWindowChannel,
+  providerSetModelTiersChannel,
   providerUpdateCustomChannel,
 } from './provider.js';
 
@@ -103,4 +104,38 @@ test('provider.modelContextWindow carries videoInput and maxVideoBytes', () => {
   });
   assert.equal(parsed.videoInput, true);
   assert.equal(parsed.maxVideoBytes, 20 * 1024 * 1024);
+});
+
+test('provider.addCustom and provider.updateCustom accept trimmed fastModel and deepModel', () => {
+  const added = providerAddCustomChannel.input.parse({
+    ...baseCustomInput,
+    fastModel: '  gpt-5-mini  ',
+    deepModel: '  gpt-6.2-sol  ',
+  });
+  assert.equal(added.fastModel, 'gpt-5-mini');
+  assert.equal(added.deepModel, 'gpt-6.2-sol');
+
+  const emptyFast = providerAddCustomChannel.input.safeParse({
+    ...baseCustomInput,
+    fastModel: '   ',
+  });
+  assert.equal(emptyFast.success, false);
+});
+
+test('provider.setModelTiers normalizes blank strings to null and rejects extra fields', () => {
+  const parsed = providerSetModelTiersChannel.input.parse({
+    providerId: 'openai',
+    fastModel: '  gpt-5-mini  ',
+    deepModel: '   ',
+  });
+  assert.equal(parsed.providerId, 'openai');
+  assert.equal(parsed.fastModel, 'gpt-5-mini');
+  assert.equal(parsed.deepModel, null);
+
+  const rejected = providerSetModelTiersChannel.input.safeParse({
+    providerId: 'openai',
+    fastModel: 'gpt-5-mini',
+    extra: true,
+  });
+  assert.equal(rejected.success, false);
 });

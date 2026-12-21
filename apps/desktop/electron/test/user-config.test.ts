@@ -18,6 +18,7 @@ import {
   loadKodaxCompactionConfig,
   loadKodaxConfigOverview,
   loadKodaxCustomProviders,
+  loadKodaxProviderModelTiers,
   loadKodaxRunConfig,
   loadKodaxUserDefaults,
   normalizeSpaceCustomProviderForSdk,
@@ -26,6 +27,7 @@ import {
   setUserConfigImpl,
   updateKodaxCompactionConfig,
   updateKodaxConfigCustomProvider,
+  updateKodaxProviderModelTiers,
   type KodaxUserConfigImpl,
 } from '../kodax/user-config.js';
 
@@ -1205,4 +1207,99 @@ test('loadKodaxCustomProviders, registerKodaxCustomProviders, and updateKodaxCon
     },
   });
   assert.equal(rejected, null);
+});
+
+test('custom providers round-trip fastModel and deepModel through Space config and live SDK', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  const config: Record<string, unknown> = {
+    customProviders: [
+      {
+        name: 'tiered-relay',
+        protocol: 'openai',
+        baseUrl: 'https://relay.example.com/v1',
+        apiKeyEnv: 'TIERED_RELAY_KEY',
+        model: 'relay-main',
+        fastModel: 'relay-fast',
+        deepModel: 'relay-deep',
+      },
+    ],
+  };
+  mockUserConfig(config, { registerCalls: calls });
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.equal(loaded[0]?.fastModel, 'relay-fast');
+  assert.equal(loaded[0]?.deepModel, 'relay-deep');
+
+  await registerKodaxCustomProviders([
+    {
+      id: 'custom_abcdef0123456789',
+      protocol: 'openai',
+      baseUrl: 'https://space-relay.example.com/v1',
+      apiKeyEnv: 'SPACE_RELAY_KEY',
+      defaultModel: 'space-main',
+      fastModel: 'space-fast',
+      deepModel: 'space-deep',
+    },
+  ]);
+
+  const registered = calls[0]?.customProviders?.[1] as Record<string, unknown> | undefined;
+  assert.equal(registered?.fastModel, 'space-fast');
+  assert.equal(registered?.deepModel, 'space-deep');
+
+  const { createCustomProvider } = await import('@kodax-ai/kodax/llm');
+  const sdkProvider = createCustomProvider(
+    registered as unknown as Parameters<typeof createCustomProvider>[0],
+  );
+  assert.deepEqual(sdkProvider.getTierModels(), { fast: 'space-fast', deep: 'space-deep' });
+
+  // Clearing fastModel / deepModel on update removes them cleanly from config.json.
+  await updateKodaxConfigCustomProvider('tiered-relay', {
+    displayName: 'tiered-relay',
+    protocol: 'openai',
+    baseUrl: 'https://relay.example.com/v1',
+    apiKeyEnv: 'TIERED_RELAY_KEY',
+    defaultModel: 'relay-main',
+  });
+  const updated = (config.customProviders as Array<Record<string, unknown>>)[0];
+  assert.equal('fastModel' in (updated ?? {}), false);
+  assert.equal('deepModel' in (updated ?? {}), false);
+});
+
+test('providerModelTiers loads, merges per provider, and clears cleanly', async () => {
+  const config: Record<string, unknown> = {
+    providerModelTiers: {
+      openai: { fast: 'gpt-5-mini', deep: 'gpt-6.2-sol' },
+    },
+  };
+  mockUserConfig(config);
+
+  assert.deepEqual(await loadKodaxProviderModelTiers(), {
+    openai: { fast: 'gpt-5-mini', deep: 'gpt-6.2-sol' },
+  });
+
+  // Update anthropic without disturbing openai
+  const added = await updateKodaxProviderModelTiers('anthropic', {
+    fastModel: 'claude-haiku-5-5',
+  });
+  assert.equal(added.fastModel, 'claude-haiku-5-5');
+  assert.equal(added.deepModel, undefined);
+  assert.deepEqual(config.providerModelTiers, {
+    openai: { fast: 'gpt-5-mini', deep: 'gpt-6.2-sol' },
+    anthropic: { fast: 'claude-haiku-5-5' },
+  });
+
+  // Clear one tier on openai while preserving the other
+  const partial = await updateKodaxProviderModelTiers('openai', { fastModel: null });
+  assert.equal(partial.fastModel, undefined);
+  assert.equal(partial.deepModel, 'gpt-6.2-sol');
+  assert.deepEqual(config.providerModelTiers, {
+    openai: { deep: 'gpt-6.2-sol' },
+    anthropic: { fast: 'claude-haiku-5-5' },
+  });
+
+  // Clearing remaining tiers removes providerModelTiers completely
+  await updateKodaxProviderModelTiers('openai', { deepModel: null });
+  const empty = await updateKodaxProviderModelTiers('anthropic', { fastModel: null });
+  assert.equal(empty.nextMap, null);
+  assert.equal(config.providerModelTiers, undefined);
 });

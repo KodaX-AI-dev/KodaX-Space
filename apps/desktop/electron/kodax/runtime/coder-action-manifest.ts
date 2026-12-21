@@ -93,6 +93,7 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'provider.removeKey',
   'provider.setDefault',
   'provider.setKey',
+  'provider.setModelTiers',
   'provider.shareKey',
   'provider.useEnvironment',
   'provider.retryCredential',

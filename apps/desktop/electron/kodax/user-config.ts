@@ -65,6 +65,13 @@ export interface KodaxRunConfig {
   readonly compaction: KodaxCompactionSettingsT;
 }
 
+export interface KodaxProviderModelTierEntry {
+  readonly fast?: string;
+  readonly deep?: string;
+}
+
+export type KodaxProviderModelTiers = Readonly<Record<string, KodaxProviderModelTierEntry>>;
+
 /** KodaX accepts an unbounded allow-list; IPC editing limits must not alter Run policy. */
 export interface KodaxConfigCustomProvider {
   readonly id: string;
@@ -76,6 +83,8 @@ export interface KodaxConfigCustomProvider {
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
   readonly defaultModel: string;
+  readonly fastModel?: string;
+  readonly deepModel?: string;
   readonly models?: readonly string[];
   readonly modelCapabilityPresets?: CustomProviderModelCapabilityPresets;
   readonly promptCacheAffinity?: boolean;
@@ -96,6 +105,8 @@ export interface KodaxConfigCustomProviderUpdate {
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
   readonly defaultModel: string;
+  readonly fastModel?: string;
+  readonly deepModel?: string;
   readonly models?: readonly string[];
   readonly modelCapabilityPresets?: CustomProviderModelCapabilityPresets;
   readonly promptCacheAffinity?: boolean;
@@ -115,6 +126,8 @@ export interface SpaceCustomProviderForSdk {
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
   readonly defaultModel: string;
+  readonly fastModel?: string;
+  readonly deepModel?: string;
   readonly models?: readonly string[];
   readonly modelCapabilityPresets?: CustomProviderModelCapabilityPresets;
   readonly promptCacheAffinity?: boolean;
@@ -305,6 +318,106 @@ export async function loadKodaxCustomProviders(): Promise<readonly KodaxConfigCu
   }
 
   return normalizeKodaxConfigCustomProviders(raw.customProviders);
+}
+
+export async function loadKodaxProviderModelTiers(): Promise<KodaxProviderModelTiers> {
+  if (activeImpl === DEFAULT_IMPL && sdkModuleCache === null) {
+    try {
+      await loadSdkRootModule();
+    } catch (err) {
+      console.warn(
+        '[kodax-user-config] SDK load failed in loadKodaxProviderModelTiers:',
+        err instanceof Error ? err.message : err,
+      );
+      return {};
+    }
+  }
+
+  let raw: SdkLoadConfigReturn;
+  try {
+    raw = activeImpl.loadConfig();
+  } catch (err) {
+    console.warn(
+      '[kodax-user-config] SDK loadConfig threw in loadKodaxProviderModelTiers:',
+      err instanceof Error ? err.message : err,
+    );
+    return {};
+  }
+
+  return normalizeProviderModelTiersRecord(
+    (raw as unknown as { readonly providerModelTiers?: unknown }).providerModelTiers,
+  );
+}
+
+export function computeNextKodaxProviderModelTiers(
+  current: KodaxProviderModelTiers,
+  providerId: string,
+  update: { readonly fastModel?: string | null; readonly deepModel?: string | null },
+): {
+  readonly nextMap: Record<string, { readonly fast?: string; readonly deep?: string }> | null;
+  readonly entry?: KodaxProviderModelTierEntry;
+} {
+  const next: Record<string, { readonly fast?: string; readonly deep?: string }> = {};
+  for (const [id, entry] of Object.entries(current)) {
+    const fast = normalizeOptionalModelId(entry.fast);
+    const deep = normalizeOptionalModelId(entry.deep);
+    if (fast !== undefined || deep !== undefined) {
+      next[id] = {
+        ...(fast !== undefined ? { fast } : {}),
+        ...(deep !== undefined ? { deep } : {}),
+      };
+    }
+  }
+
+  const existing = next[providerId];
+  const nextFast =
+    update.fastModel === undefined
+      ? existing?.fast
+      : update.fastModel === null
+        ? undefined
+        : normalizeOptionalModelId(update.fastModel);
+  const nextDeep =
+    update.deepModel === undefined
+      ? existing?.deep
+      : update.deepModel === null
+        ? undefined
+        : normalizeOptionalModelId(update.deepModel);
+
+  if (nextFast === undefined && nextDeep === undefined) {
+    delete next[providerId];
+  } else {
+    next[providerId] = {
+      ...(nextFast !== undefined ? { fast: nextFast } : {}),
+      ...(nextDeep !== undefined ? { deep: nextDeep } : {}),
+    };
+  }
+
+  const entry = next[providerId];
+  return {
+    nextMap: Object.keys(next).length > 0 ? next : null,
+    ...(entry ? { entry } : {}),
+  };
+}
+
+export async function updateKodaxProviderModelTiers(
+  providerId: string,
+  update: { readonly fastModel?: string | null; readonly deepModel?: string | null },
+): Promise<{
+  readonly fastModel?: string;
+  readonly deepModel?: string;
+  readonly nextMap: Record<string, { readonly fast?: string; readonly deep?: string }> | null;
+}> {
+  const raw = (await loadWritableKodaxConfig()) as SdkWritableConfig;
+  const current = normalizeProviderModelTiersRecord(raw.providerModelTiers);
+  const { nextMap, entry } = computeNextKodaxProviderModelTiers(current, providerId, update);
+  saveWritableKodaxConfigPatch({
+    providerModelTiers: nextMap ?? undefined,
+  });
+  return {
+    ...(entry?.fast !== undefined ? { fastModel: entry.fast } : {}),
+    ...(entry?.deep !== undefined ? { deepModel: entry.deep } : {}),
+    nextMap,
+  };
 }
 
 export async function loadKodaxConfigOverview(projectRoot?: string): Promise<KodaxConfigOverviewT> {
@@ -583,6 +696,8 @@ function normalizeKodaxConfigCustomProvider(
   if (!urlCheck.ok || !urlCheck.normalizedUrl) return null;
 
   const models = normalizeModelList(raw.models);
+  const fastModel = normalizeOptionalModelId(raw.fastModel);
+  const deepModel = normalizeOptionalModelId(raw.deepModel);
   const modelCapabilityPresets = normalizeModelCapabilityPresetsFromSdk(raw.models);
   const api = protocol === 'openai' ? normalizeCustomProviderApi(raw.api) : undefined;
   const baseProvider = normalizeBaseProvider(raw.baseProvider);
@@ -603,6 +718,8 @@ function normalizeKodaxConfigCustomProvider(
     skipBaseUrlValidation: true,
     apiKeyEnv,
     defaultModel: model,
+    ...(fastModel ? { fastModel } : {}),
+    ...(deepModel ? { deepModel } : {}),
     ...(models ? { models } : {}),
     ...(modelCapabilityPresets ? { modelCapabilityPresets } : {}),
     ...(promptCacheAffinity ? { promptCacheAffinity } : {}),
@@ -659,6 +776,35 @@ function normalizeBaseProvider(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim();
   return /^[a-z0-9][a-z0-9._-]{0,63}$/.test(trimmed) ? trimmed : undefined;
+}
+
+function normalizeOptionalModelId(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  return trimmed.length >= 1 && trimmed.length <= 128 ? trimmed : undefined;
+}
+
+function normalizeProviderModelTiersRecord(
+  raw: unknown,
+): Record<string, { readonly fast?: string; readonly deep?: string }> {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  const out: Record<string, { readonly fast?: string; readonly deep?: string }> = {};
+  for (const [providerId, entry] of Object.entries(raw as Record<string, unknown>)) {
+    const trimmedId = providerId.trim();
+    if (!isSafeProviderId(trimmedId) || !entry || typeof entry !== 'object' || Array.isArray(entry)) {
+      continue;
+    }
+    const record = entry as { readonly fast?: unknown; readonly deep?: unknown };
+    const fast = normalizeOptionalModelId(record.fast);
+    const deep = normalizeOptionalModelId(record.deep);
+    if (fast !== undefined || deep !== undefined) {
+      out[trimmedId] = {
+        ...(fast !== undefined ? { fast } : {}),
+        ...(deep !== undefined ? { deep } : {}),
+      };
+    }
+  }
+  return out;
 }
 
 function normalizeMaxVideoBytes(raw: unknown): number | undefined {
@@ -733,6 +879,8 @@ function spaceCustomProviderToSdk(provider: SpaceCustomProviderForSdk): SdkCusto
     baseUrl: provider.baseUrl,
     ...(provider.apiKeyEnv.length > 0 ? { apiKeyEnv: provider.apiKeyEnv } : {}),
     model: provider.defaultModel,
+    ...(provider.fastModel !== undefined ? { fastModel: provider.fastModel } : {}),
+    ...(provider.deepModel !== undefined ? { deepModel: provider.deepModel } : {}),
   };
   const presets = provider.modelCapabilityPresets;
   const hasPresets = presets !== undefined && Object.keys(presets).length > 0;
@@ -831,6 +979,12 @@ export function normalizeSpaceCustomProviderForSdk(
   ) {
     return null;
   }
+  const normalizedFastModel =
+    provider.fastModel !== undefined ? normalizeOptionalModelId(provider.fastModel) : undefined;
+  if (provider.fastModel !== undefined && normalizedFastModel === undefined) return null;
+  const normalizedDeepModel =
+    provider.deepModel !== undefined ? normalizeOptionalModelId(provider.deepModel) : undefined;
+  if (provider.deepModel !== undefined && normalizedDeepModel === undefined) return null;
   const normalizedPresets = normalizeSpaceModelCapabilityPresets(provider.modelCapabilityPresets);
   if (normalizedPresets === null) return null;
   if (normalizedPresets !== undefined && provider.protocol === 'openai' && provider.api === 'responses') {
@@ -842,6 +996,8 @@ export function normalizeSpaceCustomProviderForSdk(
   if (!urlCheck.ok || !urlCheck.normalizedUrl) return null;
   return spaceCustomProviderToSdk({
     ...provider,
+    ...(normalizedFastModel !== undefined ? { fastModel: normalizedFastModel } : {}),
+    ...(normalizedDeepModel !== undefined ? { deepModel: normalizedDeepModel } : {}),
     ...(normalizedPresets !== undefined ? { modelCapabilityPresets: normalizedPresets } : {}),
     baseUrl: urlCheck.normalizedUrl,
   });
@@ -1143,6 +1299,8 @@ const CUSTOM_PROVIDER_MODELED_KEYS: ReadonlySet<string> = new Set([
   'baseUrl',
   'apiKeyEnv',
   'model',
+  'fastModel',
+  'deepModel',
   'models',
   'promptCacheAffinity',
   'imageInput',
@@ -1238,6 +1396,8 @@ function customProviderUpdateToSdk(
     skipBaseUrlValidation: update.skipBaseUrlValidation,
     apiKeyEnv: update.apiKeyEnv,
     defaultModel: update.defaultModel,
+    ...(update.fastModel !== undefined ? { fastModel: update.fastModel } : {}),
+    ...(update.deepModel !== undefined ? { deepModel: update.deepModel } : {}),
     models: update.models,
     ...(update.modelCapabilityPresets !== undefined
       ? { modelCapabilityPresets: update.modelCapabilityPresets }

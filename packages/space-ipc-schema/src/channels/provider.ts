@@ -133,6 +133,8 @@ const providerInfoSchema = z.object({
     'codex-cli',
   ]),
   defaultModel: z.string().min(1).max(128),
+  fastModel: z.string().min(1).max(128).optional(),
+  deepModel: z.string().min(1).max(128).optional(),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
   /** True when `models` was inherited from a verified `baseProvider` rather than set explicitly. */
   inheritedModels: z.boolean().optional(),
@@ -273,6 +275,32 @@ export const providerSetDefaultChannel = {
   }),
 } as const;
 
+// --- Invoke: provider.setModelTiers ---
+//
+// 配置内置 Provider 在 ~/.kodax/config.json#providerModelTiers 中的 fast / deep 档位模型。
+// 传 null 或空字符串表示清除该档位覆盖（回退到全局 tier 或当前活跃模型）。
+const optionalTierModelInputSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim().length === 0 ? null : value),
+  z.string().trim().min(1).max(128).nullable().optional(),
+);
+
+export const providerSetModelTiersChannel = {
+  name: 'provider.setModelTiers',
+  direction: 'invoke',
+  input: z
+    .object({
+      providerId: z.string().min(1).max(64),
+      fastModel: optionalTierModelInputSchema,
+      deepModel: optionalTierModelInputSchema,
+    })
+    .strict(),
+  output: z.object({
+    ok: z.boolean(),
+    fastModel: z.string().min(1).max(128).optional(),
+    deepModel: z.string().min(1).max(128).optional(),
+  }),
+} as const;
+
 // --- Invoke: provider.addCustom ---
 
 function isHttpsBaseUrl(value: string): boolean {
@@ -296,6 +324,8 @@ const customProviderConfigInputSchema = z.object({
     .max(128)
     .regex(/^[A-Z_][A-Z0-9_]{0,127}$/, { message: 'apiKeyEnv must be uppercase snake_case' }),
   defaultModel: z.string().min(1).max(128),
+  fastModel: z.string().trim().min(1).max(128).optional(),
+  deepModel: z.string().trim().min(1).max(128).optional(),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
   modelCapabilityPresets: customProviderModelCapabilityPresetsSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),

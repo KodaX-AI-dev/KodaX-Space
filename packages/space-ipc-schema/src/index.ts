@@ -427,6 +427,7 @@ export {
   providerShareKeyChannel,
   providerTestChannel,
   providerSetDefaultChannel,
+  providerSetModelTiersChannel,
   providerAddCustomChannel,
   providerUpdateCustomChannel,
   providerRemoveCustomChannel,

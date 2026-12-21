@@ -63,6 +63,37 @@ test('the prompt an input carries is kept, so the input is sent again exactly', 
   );
 });
 
+test('per-Run prompt.ephemeral entries round-trip and stay strict on unknown fields', async () => {
+  const original = {
+    sessionId: 'ephemeral-context',
+    inputId: 'with-ephemeral',
+    text: 'Check this viewport',
+    prompt: {
+      ephemeral: [{ key: 'editor-viewport', text: 'Active file: src/app.ts lines 1-40' }],
+    },
+  };
+  await captureProductInput('main-principal', original);
+  assert.deepEqual(
+    await readPendingProductInput('main-principal', original.sessionId, original.inputId),
+    original,
+  );
+  await assert.rejects(
+    captureProductInput('main-principal', {
+      ...original,
+      inputId: 'with-ephemeral-invalid',
+      prompt: {
+        ephemeral: [
+          {
+            key: 'editor-viewport',
+            text: 'Active file',
+            kind: 'rule',
+          } as unknown as { key: string; text: string },
+        ],
+      },
+    }),
+  );
+});
+
 test('a damaged private recovery record is refused without exposing its contents', async () => {
   const directory = path.join(getSpaceDataDir(), 'input-intents');
   const before = new Set(await readdir(directory));

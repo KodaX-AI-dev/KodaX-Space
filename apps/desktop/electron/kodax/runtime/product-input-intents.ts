@@ -41,6 +41,10 @@ const inputSchema = z
               .strict(),
           )
           .optional(),
+        ephemeral: z
+          .array(z.object({ key: z.string(), text: z.string() }).strict())
+          .max(16)
+          .optional(),
       })
       .strict()
       .optional(),
