@@ -53,7 +53,10 @@ test('Provider settings report file storage and explicitly change the approved e
     await expect(
       space.page.getByText('Credential file (auth.json)', { exact: true }),
     ).toBeVisible();
-    const card = space.page.locator('article').filter({ hasText: 'ANTHROPIC_API_KEY' }).first();
+    // Built-in providers are collapsed accordion rows; the credential actions open in the drawer.
+    const card = space.page.locator(`article[data-provider-id="${initial.id}"]`);
+    await card.locator('button[aria-expanded]').first().click();
+    await expect(card).toHaveAttribute('data-provider-expanded', 'true');
     await card
       .getByRole('button', { name: 'Use environment: ANTHROPIC_API_KEY', exact: true })
       .click();
