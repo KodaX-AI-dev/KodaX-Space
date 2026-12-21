@@ -47,17 +47,21 @@ test('complete exit cancels a cold startup without requiring force close', async
     }, space.testDataDir);
     const applicationProcess = space.app.process();
     await writeFile(path.join(space.testDataDir, 'space/complete-exit.trigger'), 'exit');
-    await expect
-      .poll(
-        () =>
-          space.app
-            .evaluate(({ BrowserWindow }) =>
-              BrowserWindow.getAllWindows().some((win) => win.isVisible()),
-            )
-            .catch(() => false),
-        { timeout: 5_000 },
-      )
-      .toBe(false);
+    // Only the Windows background tray moves the windows out of sight while the Host settles;
+    // elsewhere the window stays until the process exits below.
+    if (process.platform === 'win32') {
+      await expect
+        .poll(
+          () =>
+            space.app
+              .evaluate(({ BrowserWindow }) =>
+                BrowserWindow.getAllWindows().some((win) => win.isVisible()),
+              )
+              .catch(() => false),
+          { timeout: 5_000 },
+        )
+        .toBe(false);
+    }
     // The SDK still owns the starting daemon. Finish its safe settlement after the hold,
     // without a ten-second admission warning or a user-confirmed forced exit.
     await expect.poll(() => applicationProcess.exitCode, { timeout: 40_000 }).toBe(0);
