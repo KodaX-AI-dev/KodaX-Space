@@ -81,7 +81,7 @@ async function createSession(space: SpaceInstance, prompt: string): Promise<stri
   return sessionId;
 }
 
-test('Reference Agent management, localization, and Workflow picker are product-complete', async () => {
+test('Reference Agent management and localization are product-complete, and the Workflow Launcher offers no Agent override', async () => {
   test.setTimeout(75_000);
   const space = await launchSpace(`${TEST_ID}-settings`);
   try {
@@ -139,13 +139,12 @@ test('Reference Agent management, localization, and Workflow picker are product-
     await page.getByRole('button', { name: 'Activity views', exact: true }).click();
     await page.getByRole('button', { name: 'Workflow', exact: true }).click();
     await page.getByText('Start workflow', { exact: true }).click();
-    const picker = page.getByTestId('workflow-agent-target-picker');
-    await expect(picker).toBeVisible();
-    await expect(picker).toContainText('KodaX native child');
-    await expect(picker).toContainText('E2E Reference Reviewer');
-    const referenceOption = picker.getByRole('button', { name: 'E2E Reference Reviewer' });
-    await referenceOption.click();
-    await expect(referenceOption).toHaveAttribute('aria-pressed', 'true');
+    // The shared Host owns child routing, so the Launcher starts a definition directly and
+    // never offers the registered Reference Agent as a workflow target.
+    await expect(page.locator('button[aria-label^="Start "]').first()).toBeVisible();
+    await expect(page.getByTestId('workflow-agent-target-picker')).toHaveCount(0);
+    await expect(page.getByTestId('workflow-external-agent-option')).toHaveCount(0);
+    await expect(page.getByText('E2E Reference Reviewer', { exact: true })).toHaveCount(0);
   } finally {
     await space.close();
   }
