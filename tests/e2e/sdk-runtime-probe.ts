@@ -4,6 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import type { SpaceInstance } from './fixtures.js';
 import { isolatedProcessEnv } from './helpers/isolatedProcessEnv.js';
+import { readMainProcess } from './helpers/mainProcessRead.js';
 
 /** Use the installation that owns the fixture, including its ASAR when running packaged. */
 export async function runIsolatedSdkProbe(
@@ -12,10 +13,12 @@ export async function runIsolatedSdkProbe(
   env: NodeJS.ProcessEnv,
   timeout: number,
 ) {
-  const installation = await space.app.evaluate(({ app }) => ({
-    executable: process.execPath,
-    resources: app.isPackaged ? process.resourcesPath : undefined,
-  }));
+  const installation = await readMainProcess(space.app, () =>
+    space.app.evaluate(({ app }) => ({
+      executable: process.execPath,
+      resources: app.isPackaged ? process.resourcesPath : undefined,
+    })),
+  );
   const sdk = installation.resources
     ? pathToFileURL(
         path.join(

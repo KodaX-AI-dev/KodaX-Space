@@ -2,6 +2,7 @@ import type { ElectronApplication } from '@playwright/test';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import type { SpaceInstance } from './fixtures.js';
+import { readMainProcess } from './helpers/mainProcessRead.js';
 import { callSdkPeer } from './sdk-peer.js';
 
 export async function writeSkill(root: string, marker: string) {
@@ -41,36 +42,39 @@ declare global {
 }
 
 // Keep the interceptor inside Electron so socket listeners and callbacks never cross Playwright.
+// Creating the handle installs nothing, so it may repeat when the inspector collects it.
 function receiptInterceptor(app: ElectronApplication, hold: boolean) {
-  return app.evaluateHandle(
-    (_, hold) => (socket: import('node:net').Socket, requestId: unknown) => {
-      const { StringDecoder } = process.getBuiltinModule('string_decoder');
-      const decoder = new StringDecoder();
-      let buffer = '';
-      const listeners = socket.listeners('data');
-      socket.removeAllListeners('data');
-      socket.on('data', (data: Buffer | string) => {
-        buffer += typeof data === 'string' ? data : decoder.write(data);
-        const lines = buffer.split('\n');
-        buffer = lines.pop()!;
-        for (const line of lines) {
-          const response = JSON.parse(line);
-          if (requestId === response.id && response.result?.input?.state === 'submitted') {
-            const { id, runId } = response.result.input;
-            globalThis.skillWire.lost = { id, runId };
-            // Keep the connection's leases alive until the local provider sees the Run.
-            if (hold) globalThis.dropSkillReply = () => socket.destroy();
-            else socket.destroy();
-          } else if (hold) {
-            // Other RPCs (notably provider callbacks) still have to reach Space.
-            const frame = line + '\n';
-            const payload = typeof data === 'string' ? frame : Buffer.from(frame);
-            for (const listener of listeners) listener.call(socket, payload);
+  return readMainProcess(app, () =>
+    app.evaluateHandle(
+      (_, hold) => (socket: import('node:net').Socket, requestId: unknown) => {
+        const { StringDecoder } = process.getBuiltinModule('string_decoder');
+        const decoder = new StringDecoder();
+        let buffer = '';
+        const listeners = socket.listeners('data');
+        socket.removeAllListeners('data');
+        socket.on('data', (data: Buffer | string) => {
+          buffer += typeof data === 'string' ? data : decoder.write(data);
+          const lines = buffer.split('\n');
+          buffer = lines.pop()!;
+          for (const line of lines) {
+            const response = JSON.parse(line);
+            if (requestId === response.id && response.result?.input?.state === 'submitted') {
+              const { id, runId } = response.result.input;
+              globalThis.skillWire.lost = { id, runId };
+              // Keep the connection's leases alive until the local provider sees the Run.
+              if (hold) globalThis.dropSkillReply = () => socket.destroy();
+              else socket.destroy();
+            } else if (hold) {
+              // Other RPCs (notably provider callbacks) still have to reach Space.
+              const frame = line + '\n';
+              const payload = typeof data === 'string' ? frame : Buffer.from(frame);
+              for (const listener of listeners) listener.call(socket, payload);
+            }
           }
-        }
-      });
-    },
-    hold,
+        });
+      },
+      hold,
+    ),
   );
 }
 

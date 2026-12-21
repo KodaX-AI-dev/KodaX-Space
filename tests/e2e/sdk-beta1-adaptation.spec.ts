@@ -14,6 +14,7 @@ import {
 } from './sdk-provider-fixture.js';
 
 import type { SpaceInstance } from './fixtures.js';
+import { readMainProcess } from './helpers/mainProcessRead.js';
 
 test.setTimeout(150_000);
 
@@ -261,8 +262,10 @@ async function installForegroundReadGate(
 }
 
 async function readForegroundRequests(space: SpaceInstance): Promise<ForegroundRead[]> {
-  return space.app.evaluate(
-    () => Reflect.get(globalThis, 'foregroundFlightControl').requests as ForegroundRead[],
+  return readMainProcess(space.app, () =>
+    space.app.evaluate(
+      () => Reflect.get(globalThis, 'foregroundFlightControl').requests as ForegroundRead[],
+    ),
   );
 }
 

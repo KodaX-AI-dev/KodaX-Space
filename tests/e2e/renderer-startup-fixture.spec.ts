@@ -2,6 +2,7 @@ import { expect, test, type ElectronApplication, type Page } from '@playwright/t
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { launchSpace, waitForRendererRoot, type SpaceInstance } from './fixtures.js';
+import { readMainProcess } from './helpers/mainProcessRead.js';
 
 test.setTimeout(60_000);
 
@@ -9,13 +10,15 @@ async function hideAfterPaint(app: ElectronApplication): Promise<Page> {
   await expect
     .poll(
       () =>
-        app.evaluate(({ BrowserWindow }) => {
-          const win = BrowserWindow.getAllWindows()[0];
-          return (
-            win?.webContents.getURL() === 'app://space/index.html' &&
-            win.webContents.getBackgroundThrottling()
-          );
-        }),
+        readMainProcess(app, () =>
+          app.evaluate(({ BrowserWindow }) => {
+            const win = BrowserWindow.getAllWindows()[0];
+            return (
+              win?.webContents.getURL() === 'app://space/index.html' &&
+              win.webContents.getBackgroundThrottling()
+            );
+          }),
+        ),
       { timeout: 15_000 },
     )
     .toBe(true);
@@ -75,19 +78,15 @@ async function observeRoot(app: ElectronApplication, page: Page) {
 
 /**
  * The main-process inspector can garbage-collect an awaited evaluation while the Host
- * connection allocates at startup ("Promise was collected", surfaced by Playwright as a
- * destroyed context). The read has no side effects, so retry it.
+ * connection allocates at startup, so this read repeats like every other one.
  */
-async function readWindowState(app: ElectronApplication, attempts = 3) {
-  try {
-    return await app.evaluate(({ BrowserWindow }) => {
+function readWindowState(app: ElectronApplication) {
+  return readMainProcess(app, () =>
+    app.evaluate(({ BrowserWindow }) => {
       const win = BrowserWindow.getAllWindows()[0]!;
       return { visible: win.isVisible(), throttling: win.webContents.getBackgroundThrottling() };
-    });
-  } catch (error) {
-    if (attempts <= 1 || !/Execution context was destroyed/.test(String(error))) throw error;
-    return readWindowState(app, attempts - 1);
-  }
+    }),
+  );
 }
 
 test('startup accepts an attached root while the native window has no animation frames', async () => {
