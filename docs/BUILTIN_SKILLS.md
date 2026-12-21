@@ -1,5 +1,7 @@
 # Space builtin skill maintenance
 
+> 2026-12-21 版本基线：Space `0.2.0-alpha.1` / Registry SDK `0.8.0-alpha.3`（`0.2.0` 线首个预发布）。随包内置 Skill 增至 **18 个**（在原 17 个基础上新增第一方内置 Skill `wiki`，支撑 F154 LLM Wiki 知识库整理与检索，位于 `resources/first-party-skills/wiki` 并同步至 `resources/builtin-skills/wiki`）；SDK 侧内置 Skill 发现另覆盖 `visual-craft`（与 `visual-review` 并列）。所有内置 Skill 继续以实体文件解包在 `app.asar.unpacked`，由 `npm run skills:check` 与打包 smoke 校验完整性。发布门见 [0.2.0-alpha.1 发布记录](releases/v0.2.0-alpha.1-release-readiness.md)；下方 `0.1.47` 及更早基线记录保留原语境。
+
 > 2026-12-10 版本基线：Space `0.1.47` / Registry SDK `0.7.97`（0.1.47 线的首个正式发布）。内置 Skill 仍为 17 个；本版把 SDK 升到 0.7.97 正式版（自定义 Provider 的 `baseProvider`、循环断路器与 `RUNAWAY_STREAM`、KodaX 状态目录只匹配顶层、沙箱凭据隔离、Skill 符号链接越界拦截、Windows shell 加固），其中符号链接拦截由 SDK 在 Skill 加载与 `skill` 工具执行时负责，内置 Skill 以实体文件解包在 `app.asar.unpacked`，不受影响；不涉及内置 Skill 的分发、`SKILL.md` 内容或打包完整性门禁。本轮发布状态、验收与未关闭边界见 [0.1.47 发布记录](releases/v0.1.47-release-readiness.md)；下方 rc.11 与更早的基线记录保留原语境。
 
 > 2026-12-07 版本基线：Space `0.1.47-rc.11` / Registry SDK `0.7.97-rc.11`。内置 Skill 仍为 17 个；本版把 SDK 升到 rc.11（Windows 原生辅助程序改为就地运行、原生组件失败的四个不可重试错误码、经 junction 迁移的配置目录、`kodax-windows-sandbox.exe` 的版本信息与 `asInvoker` 清单），不涉及内置 Skill 的分发、`SKILL.md` 内容或打包完整性门禁。本轮发布状态、验收与未关闭边界见 [rc.11 发布记录](releases/v0.1.47-rc.11-release-readiness.md)；下方 rc.10 与更早的基线记录保留原语境。

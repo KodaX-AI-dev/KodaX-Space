@@ -16,9 +16,21 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
-## 2026-12-18 · Registry SDK `0.8.0-alpha.2`
+## 2026-12-21 · Space `0.2.0-alpha.1` / Registry SDK `0.8.0-alpha.3`
 
-当前工作树锁定 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.2`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.2.tgz`，`sha512-1IocoG/wexmHQ1KRpmwl8iwdgEB58eyZkcrePEW3u6NVAIqU4R/6Jp77az0fbnHCUUtCJ+dfy4sfYXxJe3ha1Q==`，Host 契约 `kodax/2` rev 9，含 5 平台全量原生组件；取代 `2026-12-17` Windows 单平台本地开发包 `f7eb1c2e`）。相对 `f7eb1c2e` 及 `v0.8.0-alpha.2` 正式发布内容，本次补齐并核实 Space 侧缺口：
+本预发布锁定 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.3`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.3.tgz`，`sha512-uviWYB97SAokVriSfvMkA2S3O4WEFZnO7ylar8HUDYjqlkl1qfZk0Ii/VdShrxvt1bQ4ep15c746I5vLzfPiHQ==`，Host 契约 `kodax/2` rev 10，含 5 平台全量原生组件）。相对 `0.8.0-alpha.2`，本次完成以下 Space 侧配套更新与改进：
+
+- **依赖与 `kodax/2` revision 10 契约门禁升级**：根与桌面 `package.json` 及 `package-lock.json` 升级至 Registry 精确版本 `0.8.0-alpha.3`；`kodax-runtime-compat.test.ts` 升级校验 `0.8.0-alpha.3`、`kodax/2` revision ≥ 10、协议契约中的 `input.submit` `prompt.ephemeral` 与 `config.update` `patch.providerModelTiers`，并补充真实进程内 Host rev 10 集成测试（验证 `providerModelTiers` 读写与 `null` 清除、自定义 Provider `fastModel`/`deepModel` 回读，以及 `prompt.ephemeral` 送达模型但不落盘 `history.read`）。
+- **Provider 级模型档位（`fastModel` / `deepModel` 与 `providerModelTiers`）全链路接入**：
+  - 自定义 Provider：`space-ipc-schema`（`providerInfoSchema` / `customProviderConfigInputSchema`）、`ProviderConfigStore`（`customProviderSchema`）、`user-config.ts`（读写、SDK 序列化、编辑清除 `CUSTOM_PROVIDER_MODELED_KEYS`）、`ipc/provider.ts` 与 `CustomProviderForm` 全链路支持 `fastModel` 与 `deepModel`。
+  - 内置 Provider：新增 `provider.setModelTiers` IPC 通道（登记于 `coder-action-manifest.ts`），`provider.list` 投影 `~/.kodax/config.json#providerModelTiers`；修改时若共享 Host 已就绪直接经 `config.update` 热更新并落盘，冷态回退 `saveConfig`；`ProviderCard` 展示已配置的快速档/深度档元数据，并为内置服务商提供内联「档位模型」选择器（支持清空回退到活跃模型并保留 CLI 写入的非目录模型名）。
+- **请求级瞬态参考上下文（`prompt.ephemeral`）恢复层兼容**：`product-input-intents.ts` 的严格 Zod 校验（`inputSchema.prompt`）补齐 rev 10 `ephemeral: { key, text }[]`（上限 16 条），确保携带 `prompt.ephemeral` 的 `ProductInputIntent` 不被 `.strict()` 误拒；现有 Partner `partner-evidence` 保持 `prompt.context` 契约不变。
+- **SDK 能力自然继承与手册同步**：无本地文件/Shell/Repo 工具的会话自动获得按工具集门控的提示词面与零无关工作区探测、`prompt.context` 在无内建托管内容会话上不再丢失、`tool:before`/`tool:after` 扩展钩子透传 `ctx.abortSignal`、`sideQuery()` 支持隔离 `RunScopedConfig` 下的档位解析；`space_manual`（`providers`、`custom-providers`）与中文用户手册同步更新。
+- **F097 本地自动化经 v2 Host 派发**：自动化会话通过 `session.create`（`surface` / `projectRoot` / `policy`）与 `input.submit` 派发，`requestId` 由定义修订与触发实例确定（`f097_<sha256>_{session,settings,policy,input}`），重投幂等；隔离会话经 `policy.prompt.context`（`kind: 'reference'`）注入围栏包裹的 L0 `delta` 与最近 0–3 次交付摘要，并与 ADR-012 的 Partner / Wiki 会话策略合并；`space_automation_mark_quiet` 仅限自动化会话，走 Host 原生 `endRun: { reason: 'quiet' }`；`space_automation_propose` 为延后加载、禁脚本单元、禁 Plan Mode 的受控工具，硬拒凭据字段。每次派发前重验项目、Provider 与工作区策略，无人值守的权限与提问停在 Host 交互，不自动批准。
+
+## 2026-12-18 · Space `0.2.0-alpha.1` / Registry SDK `0.8.0-alpha.2`
+
+当前 `0.2.0-alpha.1` 预发布（四个 workspace 与 `package-lock.json` 统一为 `0.2.0-alpha.1`）锁定 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.2`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.2.tgz`，`sha512-1IocoG/wexmHQ1KRpmwl8iwdgEB58eyZkcrePEW3u6NVAIqU4R/6Jp77az0fbnHCUUtCJ+dfy4sfYXxJe3ha1Q==`，Host 契约 `kodax/2` rev 9，含 5 平台全量原生组件；取代 `2026-12-17` Windows 单平台本地开发包 `f7eb1c2e`）。相对 `f7eb1c2e` 及 `v0.8.0-alpha.2` 正式发布内容，本次补齐并核实 Space 侧缺口（发布门见 [0.2.0-alpha.1 发布记录](releases/v0.2.0-alpha.1-release-readiness.md)）：
 
 - **依赖与契约门禁收口**：根与桌面 `package.json` 及 `package-lock.json` 切换为 Registry 精确版本 `0.8.0-alpha.2`；`kodax-runtime-compat.test.ts` 升级校验 `0.8.0-alpha.2` Registry 解析地址、`kodax/2` revision ≥ 9 以及 Space 实际直调的 rev 9 与目录方法（新增 `skill.resolve`、`skill.list`、`command.list`、`input.get`、`agent.registration.list`、`actor.agents`、`workflow.start/list/get`、`mcp.server.list/reload`、`mcp.tool.list/refresh`、`session.list/recover`、`history.read`、`item.read`、`extension.list`）。
 - **实时工具数值进度与诊断加固**：`host-live.ts` 的 `activeTools` 复用 `host-transcript.ts` 的 `formatToolProgress(tool, 1024)`，使仅含 `progressValue`/`progressTotal` 或带计数的运行中工具在实时活动投影中与消息卡口径一致且截断不劈裂 UTF-16 代理对；`runtime-host-adapter.ts` 启动失败与断连清理关闭 Host 客户端时记录脱敏告警，不再静默吞错。
