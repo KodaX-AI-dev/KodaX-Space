@@ -93,7 +93,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
       '',
       '两个工作面：Coder 面向软件研发；Partner 面向 workspace-first 知识工作，提供 Sources、Outputs、checkpoint 写入、本地 policy/audit、随包分发的专家插件库和需要显式授权的服务连接器。知识库（LLM Wiki）同时服务 Coder 与 Partner，两者共用同一个共享 Host，会话列表各自独立。',
       '',
-      '后台与提醒：Windows 可最小化到托盘并保留 Runtime；有未读结果或待处理权限/提问的 Session 数显示在 Windows 任务栏覆盖图标与托盘、macOS Dock 和受支持的 Linux launcher 角标上，同一 Session 只计一次。关闭、托盘与彻底退出见 background-runtime。',
+      '后台与提醒：Windows 可最小化到托盘并保留 Runtime；需要你处理的 Session 数显示在 Windows 任务栏覆盖图标与托盘、macOS Dock 和受支持的 Linux launcher 角标上，同一 Session 只计一次。角标与左侧栏的待关注条使用同一口径：只统计你能从 Space 打开的会话（活跃、折叠或已归档项目中的、置顶的或当前打开的），按“待确认、出错、已完成未读”排序；待关注条可逐个跳转，也可一键“全部已读”。关闭、托盘与彻底退出见 background-runtime。',
     ),
     aliases: [
       'Space',
