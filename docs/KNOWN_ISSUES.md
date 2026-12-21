@@ -2,7 +2,7 @@
 
 Last Updated: 2026-12-21
 
-> 2026-12-21: Space `0.2.0-alpha.1` (first prerelease of the `0.2.0` line; latest stable remains `v0.1.47` / KodaX `0.7.97`) pins npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10). Relative to `0.1.47`: F152 continuous single-stream transcript resolves the dual-window history duplication mode tracked in Issue 254; `0.8.0-alpha.2` replaces the silent loop-breaker finish (SDK Issue 480) with structured terminal codes (`stall_circuit_breaker` / `stall_wrapped_up`) and adds automatic output-limit continuations with partial-answer retention (`output_limit`); Issue 265 (queued input with a lease under a stale default Skill) is fixed in this prerelease. Carried open boundaries: Issue 256 (macOS transcript search return), Issue 259 (Windows environment-source credential switch under load), customer-machine confirmations for Issues 257/258/260/263/264, and F157 (Extensible Home & Menus, still planned for `v0.2.0` final). See [0.2.0-alpha.1 readiness](releases/v0.2.0-alpha.1-release-readiness.md).
+> 2026-12-21: Space `0.2.0-alpha.1` (first prerelease of the `0.2.0` line; latest stable remains `v0.1.47` / KodaX `0.7.97`) pins npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10). Relative to `0.1.47`: F152 continuous single-stream transcript resolves the dual-window history duplication mode tracked in Issue 254; `0.8.0-alpha.2` replaces the silent loop-breaker finish (SDK Issue 480) with structured terminal codes (`stall_circuit_breaker` / `stall_wrapped_up`) and adds automatic output-limit continuations with partial-answer retention (`output_limit`); Issue 265 (queued input with a lease under a stale default Skill) is fixed in this prerelease. Carried open boundaries: Issue 256 (macOS transcript search return), Issue 259 (Windows environment-source credential switch under load), customer-machine confirmations for Issues 257/258/260/263/264, and F157 (Extensible Home & Menus, still planned for `v0.2.0` final). Issue 266 (an answered permission request or question returning while the Runtime profile catches up) is fixed in this prerelease; Issue 267 (the same prompt hiding for up to about a second right after it first appears) is open. See [0.2.0-alpha.1 readiness](releases/v0.2.0-alpha.1-release-readiness.md).
 
 > 2026-12-10: Space 0.1.47, the first stable release of the 0.1.47 line, pins Registry SDK `0.7.97` and becomes the latest stable pair with it; v0.1.46 / KodaX 0.7.96 is historical. KodaX 0.7.97 lists three open items that ship with it, and none of the three was run against a live model in Space. SDK Issue 480: a Run that the loop circuit breaker ends (one tool has failed eight times in a row, or three interventions in a row bring no progress) completes with no status reason a client can show, so in Space it looks like a normal finish with the last reply; read the last tool results and continue with a different approach. SDK Issue 481: a tool outside the SDK's built-in list — including the tools Space adds on top of the SDK tool set and tools an extension provides — never resets the circuit breaker's counter, so an agent that repeats one such action reaches the block on the fifth identical call; `KODAX_STALL_DETECT=0` in the environment of the Host process turns the detector off, warnings included. SDK Issue 482: automatic compaction sends its summary instruction only through the provider's ephemeral suffix, which a provider class registered at runtime may not lower onto the wire; Space registers its custom providers through the SDK's own protocol implementations and registers no provider class of its own. Carried unchanged from rc.11: Issue 256 (macOS transcript search return) and Issue 259 (Windows environment-source credential switch under load) are not fixed; where `%LOCALAPPDATA%\KodaXNativeArtifactsV3` cannot be created the Host starts but text-tool writes fail with `[native_artifact_provision_access_denied]` (Issue 257 follow-up); and the customer-machine confirmations pending for Issues 257, 258, 260, 263 and 264 are still pending. No tracked issue in the index is opened or closed by this release.
 
@@ -77,7 +77,9 @@ Last Updated: 2026-12-21
 | 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                       | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result                                                      | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                    | 2026-11-28 |
 | 263 | High     | Fixed in 0.1.47-rc.7 (KodaX 0.7.97-rc.7; reporter machines pending)                                          | Windows sandbox stays "Setup required" and every Setup asks for UAC again, although `kodax sandbox doctor` reports ready                                                                    | KodaX launch probe in the Host's working folder (SDK Issue 456); reported on 0.1.47-rc.6, per-user install | 2026-11-30 |
 | 264 | High     | Fixed in source (0.1.47-rc.7); customer confirmed the switch on rc.6                                         | Linux: a slow AppImage start stays on the startup screen ("needs attention") because the boot overlay hides the Shell it waits for                                                          | Boot overlay `WebContentsView` (v0.1.34); reported on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64 AppImage | 2026-12-01 |
-| 265 | High     | Fixed locally, unreleased                                                                                    | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Space 0.1.47 dev, local KodaX 0.8.0-alpha.1 (cdb615f9)                                                    | 2026-12-16 |
+| 265 | High     | Fixed in 0.2.0-alpha.1                                                                                        | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Space 0.1.47 dev, local KodaX 0.8.0-alpha.1 (cdb615f9)                                                    | 2026-12-16 |
+| 266 | Medium   | Fixed in 0.2.0-alpha.1                                                                                       | A permission request or question answered in Space returns while the Runtime profile catches up                                                                                             | Space 0.2.0-alpha.1 development (v2 Host projection ordering)                                             | 2026-12-21 |
+| 267 | Low      | Open — reproduced in a Linux VM; not fixed                                                                   | A permission dialog or question hides for up to about a second right after it first appears                                                                                 | Space 0.2.0-alpha.1 development (same ordering as Issue 266)                                              | 2026-12-21 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3363,7 +3365,7 @@ attempt(s)`. The renderer's JS runs (`[runtime.profileSnapshot] bootstrap failed
 
 ## Issue 265 — A queued input with a lease can reach the model under a stale default Skill
 
-**High · Fixed locally, unreleased · 2026-12-16**. First observed on Windows with Space 0.1.47 development and
+**High · Fixed in 0.2.0-alpha.1 · 2026-12-16**. First observed on Windows with Space 0.1.47 development and
 `@kodax-ai/kodax@0.8.0-alpha.1`. The first affected SDK release is unknown.
 
 The v2 Host reference for `session.policy.update` says a queued input uses the default Skill
@@ -3396,9 +3398,60 @@ state change, so delivery of the second input to the provider was unconfirmed.
 (`cdb615f9`) passed all four single-input and both batch checks. In each batch the second
 input remained queued with `execution_binding_unavailable` and could be withdrawn intact.
 Only `HOLD_QUEUE` and `ALLOW_FIRST` reached the provider. Revision 9 has no separate
-queue-fix flag. Rerun all six cases against the published SDK.
+queue-fix flag.
+
+**Published SDK.** `@kodax-ai/kodax@0.8.0-alpha.3`, pinned by Space `0.2.0-alpha.1`, passed
+all six cases on 2026-12-21 with the command above. Before that run the disconnected case had
+stopped before its verification in 4 of 23 runs with `Execution context was destroyed`,
+raised by the probe's own read of the Electron main process: the inspector had collected
+that evaluation (`Promise was collected`) while the app allocated. That is a harness failure,
+not an SDK result. [`readMainProcess`](../tests/e2e/helpers/mainProcessRead.ts) repeats such
+a read, and the 11 runs made after it pass.
 
 The [Space queue regression](../tests/e2e/sdk-beta1-adaptation.spec.ts) covers removal of
 the actual Skill file, full text recovery after reload, and refusal of new requests after
 an extension is disabled. Disabling a Space extension does not revoke a policy already
 submitted to the Host under the [v2 migration decision](design/space-sdk-v2-host-migration.md).
+
+## Issue 266 — A permission request or question answered in Space returns while the Runtime profile catches up
+
+**Medium · Fixed in 0.2.0-alpha.1 · 2026-12-21**. Seen on the GitHub Linux runners of `ci.yml`
+on every attempt since 2026-12-18, reproduced in a local Linux VM, and once on a loaded Windows
+machine as the same command prompt returning right after **Allow once**.
+
+The renderer rebuilds the permission and question queues from three projections: a Runtime
+profile push, a live snapshot and the `session.liveChanged` update of the interaction domain.
+The profile is read from the Host document, which `client.observeHost` delivers later than the
+Session's live view. One prompt, recorded with bubblewrap hidden so that the KodaX sandbox is
+unavailable and every command asks, as on the GitHub runners: the live view lists the request,
+the answer is accepted, the live view drops it, and a profile push read from the Host document
+before it moved on lists it as pending again. That push rebuilt the modal queue with a request
+the Host had already resolved.
+
+`answeredInteractions` keeps the ids this window answered, and the three projections skip
+them. A projection that no longer lists a request is still honoured, so a request resolved
+elsewhere still closes. The record is dropped when the Runtime id changes: a Host that stopped
+before it settled an answer restores the request under the same id, and that prompt must reach
+the user.
+
+On the Linux runners this failed `conversation-expand-lazy.spec.ts:95`,
+`conversation-receipts-scroll.spec.ts:198` and `:393` and `ui-elements-sweep.spec.ts:185` on
+all three attempts each. With bubblewrap hidden in the VM, the specs of that group failed
+before the fix and passed after it (7 of 7). The unit tests in
+`app-store-runtime-projection.test.ts` cover a projection read before the answer, the live
+snapshot, the domain update and a replaced Runtime.
+
+## Issue 267 — A permission dialog or question hides for up to about a second right after it first appears
+
+**Low · Open — reproduced in a Linux VM, not fixed · 2026-12-21**. Same projection ordering as
+Issue 266.
+
+The live view lists the request and the dialog opens. The next profile push is read from the
+Host document, which has not received the request yet, lists nothing, and the dialog closes.
+The following profile push lists the request and the dialog returns. In one measurement in
+the VM the dialog was open for about 2 ms and closed for about 770 ms.
+
+A profile push that lists nothing can also mean that the request was resolved from another
+client, so the queues cannot keep every request a profile drops. Telling the two apart needs
+an order between the profile and the live view, which the projections do not carry. The prompt
+returns by itself and answering it then works.

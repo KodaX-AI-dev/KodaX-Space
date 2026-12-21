@@ -27,6 +27,7 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 - **请求级瞬态参考上下文（`prompt.ephemeral`）恢复层兼容**：`product-input-intents.ts` 的严格 Zod 校验（`inputSchema.prompt`）补齐 rev 10 `ephemeral: { key, text }[]`（上限 16 条），确保携带 `prompt.ephemeral` 的 `ProductInputIntent` 不被 `.strict()` 误拒；现有 Partner `partner-evidence` 保持 `prompt.context` 契约不变。
 - **SDK 能力自然继承与手册同步**：无本地文件/Shell/Repo 工具的会话自动获得按工具集门控的提示词面与零无关工作区探测、`prompt.context` 在无内建托管内容会话上不再丢失、`tool:before`/`tool:after` 扩展钩子透传 `ctx.abortSignal`、`sideQuery()` 支持隔离 `RunScopedConfig` 下的档位解析；`space_manual`（`providers`、`custom-providers`）与中文用户手册同步更新。
 - **F097 本地自动化经 v2 Host 派发**：自动化会话通过 `session.create`（`surface` / `projectRoot` / `policy`）与 `input.submit` 派发，`requestId` 由定义修订与触发实例确定（`f097_<sha256>_{session,settings,policy,input}`），重投幂等；隔离会话经 `policy.prompt.context`（`kind: 'reference'`）注入围栏包裹的 L0 `delta` 与最近 0–3 次交付摘要，并与 ADR-012 的 Partner / Wiki 会话策略合并；`space_automation_mark_quiet` 仅限自动化会话，走 Host 原生 `endRun: { reason: 'quiet' }`；`space_automation_propose` 为延后加载、禁脚本单元、禁 Plan Mode 的受控工具，硬拒凭据字段。每次派发前重验项目、Provider 与工作区策略，无人值守的权限与提问停在 Host 交互，不自动批准。
+- **#265 队列策略对照在已发布包上复核**：[上游对照](../tests/upstream/)的四项单输入与两项合批用例在 Registry `0.8.0-alpha.3` 上全部通过，此前只在本地开发包 `aa29a231` 与快照 `cdb615f9` 上通过。探针读取 Electron 主进程时偶发的 `Execution context was destroyed` 是夹具求值被 inspector 回收（`Promise was collected`），不是 SDK 结果；`readMainProcess` 重试后 11/11 通过。
 
 ## 2026-12-18 · Space `0.2.0-alpha.1` / Registry SDK `0.8.0-alpha.2`
 
