@@ -266,3 +266,22 @@ test('the manual covers LLM Wiki, native video, Responses API, live background s
   assert.doesNotMatch(own('command-system'), /清空当前对话视图/);
   assert.match(own('skills'), /内置 Skill 有 18 个/);
 });
+
+test('the manual teaches persistent Automations apart from in-session Task Dock schedules', () => {
+  const automations = own('automations');
+  assert.match(automations, /跨会话持久/);
+  assert.match(automations, /0-Token 静默探针/);
+  assert.match(automations, /1–10 条/);
+  for (const kind of ['Schedule', 'Timer', 'Once', 'Watch', 'Feed', 'Data Watch'])
+    assert.match(automations, new RegExp(`- ${kind}：`));
+  assert.match(automations, /Isolated session/);
+  assert.match(automations, /自动归档/);
+  assert.match(automations, /不会自动批准/);
+  assert.match(automations, /Needs Review/);
+  assert.match(automations, /space_automation_propose/);
+  assert.match(automations, /Local \/ LAN target/);
+  assert.match(automations, /草案在确认前不会写入/);
+  assert.match(own('task-dock'), /跨会话、长期重复执行的自动化在左侧栏“自动化”工作区/);
+  assert.match(own('ui-map'), /“自动化”（跨会话持久化自动化/);
+  assert.match(own('overview'), /自动化以全覆盖工作面打开/);
+});
