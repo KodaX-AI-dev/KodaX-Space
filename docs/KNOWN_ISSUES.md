@@ -2,7 +2,7 @@
 
 Last Updated: 2026-12-21
 
-> 2026-12-21: Space `0.2.0-alpha.1` (first prerelease of the `0.2.0` line; latest stable remains `v0.1.47` / KodaX `0.7.97`) pins npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10). Relative to `0.1.47`: F152 continuous single-stream transcript resolves the dual-window history duplication mode tracked in Issue 254; `0.8.0-alpha.2` replaces the silent loop-breaker finish (SDK Issue 480) with structured terminal codes (`stall_circuit_breaker` / `stall_wrapped_up`) and adds automatic output-limit continuations with partial-answer retention (`output_limit`); Issue 265 (queued input with a lease under a stale default Skill) is fixed in this prerelease. Carried open boundaries: Issue 256 (macOS transcript search return), Issue 259 (Windows environment-source credential switch under load), customer-machine confirmations for Issues 257/258/260/263/264, and F157 (Extensible Home & Menus, still planned for `v0.2.0` final). Issue 266 (an answered permission request or question returning while the Runtime profile catches up) is fixed in this prerelease; Issue 267 (the same prompt hiding for up to about a second right after it first appears) is open. See [0.2.0-alpha.1 readiness](releases/v0.2.0-alpha.1-release-readiness.md).
+> 2026-12-21: Space `0.2.0-alpha.1` (first prerelease of the `0.2.0` line; latest stable remains `v0.1.47` / KodaX `0.7.97`) pins npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10). Relative to `0.1.47`: F152 continuous single-stream transcript resolves the dual-window history duplication mode tracked in Issue 254; `0.8.0-alpha.2` replaces the silent loop-breaker finish (SDK Issue 480) with structured terminal codes (`stall_circuit_breaker` / `stall_wrapped_up`) and adds automatic output-limit continuations with partial-answer retention (`output_limit`); Issue 265 (queued input with a lease under a stale default Skill) is fixed in this prerelease. Carried open boundaries: Issue 256 (macOS transcript search return), Issue 259 (Windows environment-source credential switch under load), customer-machine confirmations for Issues 257/258/260/263/264, and F157 (Extensible Home & Menus, still planned for `v0.2.0` final). Issue 266 (an answered permission request or question returning while the Runtime profile catches up) is fixed in this prerelease; Issue 267 (the same prompt hiding for up to about a second right after it first appears) is open. Issue 268 (a sandboxed Windows command losing its sandbox observation in the Session statistics when the Runtime home is outside the user profile; SDK side) is open. See [0.2.0-alpha.1 readiness](releases/v0.2.0-alpha.1-release-readiness.md).
 
 > 2026-12-10: Space 0.1.47, the first stable release of the 0.1.47 line, pins Registry SDK `0.7.97` and becomes the latest stable pair with it; v0.1.46 / KodaX 0.7.96 is historical. KodaX 0.7.97 lists three open items that ship with it, and none of the three was run against a live model in Space. SDK Issue 480: a Run that the loop circuit breaker ends (one tool has failed eight times in a row, or three interventions in a row bring no progress) completes with no status reason a client can show, so in Space it looks like a normal finish with the last reply; read the last tool results and continue with a different approach. SDK Issue 481: a tool outside the SDK's built-in list — including the tools Space adds on top of the SDK tool set and tools an extension provides — never resets the circuit breaker's counter, so an agent that repeats one such action reaches the block on the fifth identical call; `KODAX_STALL_DETECT=0` in the environment of the Host process turns the detector off, warnings included. SDK Issue 482: automatic compaction sends its summary instruction only through the provider's ephemeral suffix, which a provider class registered at runtime may not lower onto the wire; Space registers its custom providers through the SDK's own protocol implementations and registers no provider class of its own. Carried unchanged from rc.11: Issue 256 (macOS transcript search return) and Issue 259 (Windows environment-source credential switch under load) are not fixed; where `%LOCALAPPDATA%\KodaXNativeArtifactsV3` cannot be created the Host starts but text-tool writes fail with `[native_artifact_provision_access_denied]` (Issue 257 follow-up); and the customer-machine confirmations pending for Issues 257, 258, 260, 263 and 264 are still pending. No tracked issue in the index is opened or closed by this release.
 
@@ -77,9 +77,10 @@ Last Updated: 2026-12-21
 | 262 | High     | Fixed in 0.1.47-rc.5 (KodaX 0.7.97-rc.6 and Space settles from status)                                       | After a long Run finishes, "Preparing session" keeps flashing in every session because each reconnect re-reads an oversized Run result                                                      | KodaX 0.7.97-rc.5 daemon (`run.await` returns the full result); reported on 0.1.47-rc.4                    | 2026-11-28 |
 | 263 | High     | Fixed in 0.1.47-rc.7 (KodaX 0.7.97-rc.7; reporter machines pending)                                          | Windows sandbox stays "Setup required" and every Setup asks for UAC again, although `kodax sandbox doctor` reports ready                                                                    | KodaX launch probe in the Host's working folder (SDK Issue 456); reported on 0.1.47-rc.6, per-user install | 2026-11-30 |
 | 264 | High     | Fixed in source (0.1.47-rc.7); customer confirmed the switch on rc.6                                         | Linux: a slow AppImage start stays on the startup screen ("needs attention") because the boot overlay hides the Shell it waits for                                                          | Boot overlay `WebContentsView` (v0.1.34); reported on 0.1.47-rc.5 and rc.6, Anolis OS 8.10 x86_64 AppImage | 2026-12-01 |
-| 265 | High     | Fixed in 0.2.0-alpha.1                                                                                        | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Space 0.1.47 dev, local KodaX 0.8.0-alpha.1 (cdb615f9)                                                    | 2026-12-16 |
-| 266 | Medium   | Fixed in 0.2.0-alpha.1                                                                                       | A permission request or question answered in Space returns while the Runtime profile catches up                                                                                             | Space 0.2.0-alpha.1 development (v2 Host projection ordering)                                             | 2026-12-21 |
-| 267 | Low      | Open — reproduced in a Linux VM; not fixed                                                                   | A permission dialog or question hides for up to about a second right after it first appears                                                                                 | Space 0.2.0-alpha.1 development (same ordering as Issue 266)                                              | 2026-12-21 |
+| 265 | High     | Fixed in 0.2.0-alpha.1                                                                                       | A queued input with a lease can reach the model under a stale default Skill                                                                                                                 | Space 0.1.47 dev, local KodaX 0.8.0-alpha.1 (cdb615f9)                                                     | 2026-12-16 |
+| 266 | Medium   | Fixed in 0.2.0-alpha.1                                                                                       | A permission request or question answered in Space returns while the Runtime profile catches up                                                                                             | Space 0.2.0-alpha.1 development (v2 Host projection ordering)                                              | 2026-12-21 |
+| 267 | Low      | Open — reproduced in a Linux VM; not fixed                                                                   | A permission dialog or question hides for up to about a second right after it first appears                                                                                                 | Space 0.2.0-alpha.1 development (same ordering as Issue 266)                                               | 2026-12-21 |
+| 268 | Medium   | Open — SDK side, the release probe works around it                                                           | On Windows a sandboxed command loses its sandbox observation in the Session statistics when the sandbox grants its account access                                                           | Space 0.2.0-alpha.1 / KodaX 0.8.0-alpha.3 (Windows sandbox DACL transition)                                | 2026-12-21 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3078,8 +3079,8 @@ written; security software ... likely quarantined it`, reason `native_artifact_r
   a junction the Host starts and the write lands. With `LOCALAPPDATA` unwritable (a deny-write ACL on the
   folder) the Host still starts, and the first text-tool write fails as a tool error:
   `[native_artifact_provision_access_denied] Windows denied KodaX access to its native cache <path>. Security
-  software or a folder policy blocks it; allow KodaX there or repair the folder permissions, then restart
-  KodaX. Unable to canonicalize Runtime filesystem policy root: <path>`. So rc.11 removes the startup failure,
+software or a folder policy blocks it; allow KodaX there or repair the folder permissions, then restart
+KodaX. Unable to canonicalize Runtime filesystem policy root: <path>`. So rc.11 removes the startup failure,
   and a cache folder that cannot be created still needs the permission or security-software fix the message
   names. Space shows this failure inside the Run as the tool error; it is not a startup failure, so the
   startup banner does not appear for it.
@@ -3455,3 +3456,32 @@ A profile push that lists nothing can also mean that the request was resolved fr
 client, so the queues cannot keep every request a profile drops. Telling the two apart needs
 an order between the profile and the live view, which the projections do not carry. The prompt
 returns by itself and answering it then works.
+
+## Issue 268 — On Windows a sandboxed command loses its sandbox observation in the Session statistics when the sandbox grants its account access
+
+**Medium · Open — SDK side, the release probe works around it · 2026-12-21**. Seen with the
+packaged Host of `0.2.0-alpha.1` and `@kodax-ai/kodax@0.8.0-alpha.3` when the Runtime home is
+outside the user profile: on the GitHub Windows runner (`D:\a\_temp`) in the release run, and on
+a developer machine in four folders outside the profile. Not seen in that machine's user
+profile or its temp folder, whose ACLs already carry the access entries of earlier sandbox
+accounts.
+
+The Windows backend gives its single-use `srt-sandbox` account access to the workspace and the
+agent home with inheritable ACEs. Adding an inheritable ACE to a folder changes the change time
+of every file below it, and `fs.Stats.ctimeMs` reports that time on Windows. The SDK's
+execution statistics journal remembers the inode, size, mtime and ctime of its own file and, on
+its next read, treats a changed ctime behind the same size as a replaced journal. The daemon log
+then shows `Execution statistics storage is unavailable; inference remains usable and coverage
+is partial.`, the Session's coverage turns `partial` with that issue, and the sandbox observation
+of the call is not written. The command itself ran sandboxed, under the `srt-sandbox` account.
+In the probe the first Host generation lost the observation; the second, in the same home,
+recorded it.
+
+Space reads the observation for the tool row and the statistics panel (`host-live.ts`,
+`host-catalog.ts`), so such a call shows no sandbox state. Whether the default home under the
+user profile is affected was not determined: the profile on the test machine is not a fresh one.
+
+The packaged Host probe of the release build reads the account from the command's output and,
+only when the statistics report their storage unavailable, takes the restricted-user backend
+from an account other than the launching one (`getPackagedShellProbeAccountBackend`). Its proof
+records which evidence it used in `sandboxEvidence`: `statistics` or `command-account`.
