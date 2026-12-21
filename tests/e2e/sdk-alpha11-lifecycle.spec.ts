@@ -104,25 +104,38 @@ test('multiple long task reports preserve order and full bodies through Space an
         expect((await readReports(items)).map(digest)).toEqual(bodies.map(digest));
       }
       // Rows far from the reader are not mounted: the first report mounts from the top, each
-      // later one once the reader reaches the end of the one before it.
+      // later one once the reader reaches the end of the one before it. After the Host restart
+      // such a row may first be a bounded preview, which reads its whole body, heading included,
+      // only once it is on screen.
       let previous: Locator | undefined;
+      const scroller = space.page.getByTestId('conversation-scroll-container');
       for (const status of statuses) {
         // Messages saved without ids get content ids, which differ between the saved page and
         // the live view: the transcript holds a row for each, and either shows the whole report.
         const report = reports.filter({ hasText: `# ${status} report` }).first();
         if ((await report.count()) === 0) {
-          await (previous ?? space.page.getByTestId('conversation-scroll-container')).evaluate(
-            (element, top) => {
-              if (top) element.scrollTop = 0;
-              else element.scrollIntoView({ block: 'end' });
-            },
-            previous === undefined,
-          );
+          if (previous === undefined) {
+            // A reader's gesture before the jump: follow disengages with the wheel itself, so a
+            // follow step still pending from the rows that grew last cannot pull the reader back.
+            await scroller.hover({ position: { x: 200, y: 40 } });
+            await space.page.mouse.wheel(0, -100);
+            await scroller.evaluate((element) => {
+              element.scrollTop = 0;
+            });
+          } else {
+            await previous.evaluate((element) => element.scrollIntoView({ block: 'end' }));
+            // The row under the reader's end sits just below the fold: bring it into view.
+            if ((await report.count()) === 0)
+              await scroller.evaluate((element) => {
+                element.scrollTop += element.clientHeight;
+              });
+          }
         }
-        await report.scrollIntoViewIfNeeded();
         previous = report;
-        // The Host restart replaces the transcript, so the row may remount under the click.
+        // The Host restart replaces the transcript and late row measurements reshape the window,
+        // so the row may remount under the reader or the click.
         await expect(async () => {
+          await report.scrollIntoViewIfNeeded({ timeout: 5_000 });
           if ((await report.locator('details').getAttribute('open')) === null)
             await report.locator('summary').click({ timeout: 2_000 });
           await expect(report).toContainText(`END_${status}`, { timeout: 2_000 });
