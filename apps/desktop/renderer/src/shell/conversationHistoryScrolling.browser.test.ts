@@ -296,6 +296,11 @@ historyTest(
       element.scrollTop = element.scrollHeight;
     });
     await page.waitForFunction('window.requests.at(-1)==="newest"');
+    // The gap row turns to its loading state and the browser clamps the scroll position: a scroll
+    // event reaches the transcript after the read began, still at the bottom edge of the loaded rows.
+    await scroller.evaluate((element) => {
+      element.scrollTop -= 1;
+    });
     await page.evaluate('window.settle()');
     const row = page.locator('[data-source-item="MIDDLE11"]');
     const before = await row.evaluate((element) => element.getBoundingClientRect().top);
