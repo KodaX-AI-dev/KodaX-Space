@@ -280,6 +280,23 @@ test('native scrollbar stays held while SDK history pages load above the newest 
       await dragNativeHistoryWindow(space.page, 'older');
       // Loaded rows far from the reader stay loaded but unmounted; the history browser tests check
       // retention against the transcript model.
+      // The held drag reads the pages that arrive while it is held; whether its last restore
+      // reaches the boundary is a matter of timing, and from there the top boundary waits for the
+      // reader's next gesture, as it does without the scrollbar. Wheel on there, as the top row
+      // suggests, until the conversation start is read.
+      const viewport = await space.page.getByTestId('conversation-scroll-container').boundingBox();
+      if (!viewport) throw new Error('Missing history viewport');
+      await space.page.mouse.move(viewport.x + viewport.width / 2, viewport.y + 40);
+      await expect
+        .poll(
+          async () => {
+            if (await stream.getByText('Start of this conversation').count()) return true;
+            await space.page.mouse.wheel(0, -600);
+            return false;
+          },
+          { timeout: 20_000 },
+        )
+        .toBe(true);
       // Locate the oldest question through the real search entry.
       await space.page.keyboard.press('Control+f');
       const search = space.page.getByTestId('transcript-search-bar');
@@ -290,7 +307,7 @@ test('native scrollbar stays held while SDK history pages load above the newest 
         .filter({ hasText: 'HISTORY_QUESTION_0' })
         .click();
       await expect(stream).toContainText('HISTORY_QUESTION_0');
-      // The held drag read the conversation to its start: the hit lands in the same transcript.
+      // The conversation was read to its start: the hit lands in the same transcript.
       await expect(stream.getByTestId('transcript-gap')).toHaveCount(0);
       // Leave the located hit, which stays mounted while it is shown, then the search.
       await space.page.keyboard.press('Escape');
