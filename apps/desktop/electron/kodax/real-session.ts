@@ -359,7 +359,9 @@ export class RealKodaXSession implements ManagedSession {
       if (admissionSignal?.aborted || this.disposed) {
         return { accepted: false, reason: 'cancelled_before_admission', queueMode };
       }
-      if (this.currentAbort || activeRunId) {
+      const hasPendingLocalAdmission =
+        this.currentAbort !== null && this.runtimeAdmission?.phase !== 'admitted';
+      if (hasPendingLocalAdmission || activeRunId) {
         if (handoff) return { accepted: false, reason: 'skill_requires_idle', queueMode };
         if (!activeRunId) {
           throw notAdmitted(
@@ -386,29 +388,31 @@ export class RealKodaXSession implements ManagedSession {
       }
       throw notAdmitted(error);
     }
-    if (this.currentAbort || activeRunId) {
+    const hasPendingLocalAdmission =
+      this.currentAbort !== null && this.runtimeAdmission?.phase !== 'admitted';
+    if (hasPendingLocalAdmission || activeRunId) {
       if (toolInvocation)
         throw notAdmitted(
           new Error('Wait for the current Run to finish before executing an explicit command.'),
         );
-      if (explicitSkillReference !== undefined) {
-        return { accepted: false, reason: 'skill_requires_idle', queueMode };
-      }
       if (!activeRunId) {
         throw notAdmitted(
           new Error('The Coder daemon is still accepting the current run; retry shortly.'),
         );
       }
-      // Preserve the delivery mode selected by the user. In particular, normal
-      // Enter means interrupt while Ctrl/Cmd+Enter means after-turn. A Runtime
-      // that does not advertise interruptInput must reject that request
-      // factually; silently creating an after-turn continuation changes both the
-      // delivery boundary and batching semantics.
+      // Preserve the delivery mode selected by the user for ordinary inputs:
+      // normal Enter means interrupt while Ctrl/Cmd+Enter means after-turn, and
+      // a Runtime without interruptInput rejects factually. Explicit Skills can
+      // only be resolved and prepared by the Host at a fresh Run boundary
+      // (`after_turn`), never inside steer, so queue them after-turn and report
+      // `queueMode: 'after-turn'` factually.
       // Attachment and Partner context are business input text; Host owns system context.
+      const effectiveQueueMode =
+        explicitSkillReference !== undefined ? 'after-turn' : queueMode;
       const continuationPrompt = options?.promptOverlay
         ? `${prompt}\n\n${options.promptOverlay}`
         : prompt;
-      const delivery = queueMode === 'after-turn' ? 'after_turn' : 'interrupt';
+      const delivery = effectiveQueueMode === 'after-turn' ? 'after_turn' : 'interrupt';
       const result = await runtimeHostAdapter.submitInput({
         sessionId: this.sessionId,
         afterRunId: activeRunId,
@@ -417,7 +421,7 @@ export class RealKodaXSession implements ManagedSession {
         ...(options?.operationId !== undefined ? { inputId: options.operationId } : {}),
       });
       if (!result.accepted) {
-        return { accepted: false, reason: result.reason, queueMode };
+        return { accepted: false, reason: result.reason, queueMode: effectiveQueueMode };
       }
       if (result.delivery !== delivery) {
         throw new Error(
@@ -430,7 +434,7 @@ export class RealKodaXSession implements ManagedSession {
         accepted: true,
         queued: true,
         queueId: result.inputId,
-        queueMode,
+        queueMode: effectiveQueueMode,
       };
     }
     // The Host resolves Skills, prepares dynamic context, and runs their hooks exactly once.
@@ -467,7 +471,7 @@ export class RealKodaXSession implements ManagedSession {
       { type: 'text', text: prompt },
       ...(artifacts ?? []).map(
         (artifact): SpaceRuntimeInput => ({
-          type: 'image',
+          type: artifact.kind,
           path: artifact.path,
           mediaType: artifact.mediaType,
           source: artifact.source,

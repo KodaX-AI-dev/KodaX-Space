@@ -219,6 +219,9 @@ test('composer queues input after an automatically fenced unknown Run', () => {
   assert.equal(queueModeForRuntimePhase('interrupt', 'unknown'), 'after-turn');
   assert.equal(queueModeForRuntimePhase('interrupt', 'recovering'), 'interrupt');
   assert.equal(queueModeForRuntimePhase('after-turn', 'unknown'), 'after-turn');
+  assert.equal(queueModeForRuntimePhase('interrupt', 'waiting', 'paused'), 'after-turn');
+  assert.equal(queueModeForRuntimePhase('interrupt', 'waiting', 'handoff'), 'after-turn');
+  assert.equal(queueModeForRuntimePhase('interrupt', 'running', 'context'), 'interrupt');
 });
 
 test('an unknown Runtime keeps Stop and queued sending available', () => {

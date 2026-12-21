@@ -88,3 +88,27 @@ test('a queued owner promoted after its input was observed keeps the observed st
   store.observeProductInputs(session.sessionId, later);
   assert.deepEqual(visible(session, later), ['user:much later']);
 });
+
+test('optimistic interrupt queue item upgrades cleanly to after-turn when accepted as after-turn', () => {
+  const session: SessionMeta = { ...base, sessionId: 's_queued_skill_upgrade' };
+  const store = useAppStore.getState();
+  store.setSessions([resurrection, promotion, session]);
+  const owner = store.reserveSendOperationMessage(session.sessionId, {
+    content: '还是用 /skill:vismith 仔细设计下',
+    matchContent: '还是用 /skill:vismith 仔细设计下',
+    queueMode: 'interrupt',
+    operationId: 'op-skill-1',
+    requestGeneration: 1,
+    queued: true,
+  });
+  assert.equal(owner?.kind, 'queued');
+
+  store.markQueuedUserMessageAccepted(session.sessionId, owner.id, 'op-skill-1', 'after-turn');
+  store.settleSendOperationMessage(session.sessionId, 'op-skill-1');
+
+  const bucket = useAppStore.getState().queuedUserMessagesBySession[session.sessionId] ?? [];
+  assert.equal(bucket.length, 1);
+  assert.equal(bucket[0]?.queueId, 'op-skill-1');
+  assert.equal(bucket[0]?.queueMode, 'after-turn');
+  assert.equal(bucket[0]?.status, 'queued');
+});

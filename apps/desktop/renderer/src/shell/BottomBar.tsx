@@ -2041,7 +2041,11 @@ export function BottomBar(): JSX.Element {
       setErr(t('extensions.expertSaving'));
       return;
     }
-    const effectiveQueueMode = queueModeForRuntimePhase(queueMode, currentRuntimePhase);
+    const effectiveQueueMode = queueModeForRuntimePhase(
+      queueMode,
+      currentRuntimePhase,
+      runtimeActiveRun?.waiting?.kind,
+    );
     // The editor's committed text, not the last rendered draft: Enter can arrive before React
     // renders a paste.
     const promptAtSend = promptOverride ?? textareaRef.current?.value ?? prompt;
@@ -2546,7 +2550,11 @@ export function BottomBar(): JSX.Element {
         return;
       }
       const requestedQueueMode: QueueMode = e.ctrlKey || e.metaKey ? 'after-turn' : 'interrupt';
-      const queueMode = queueModeForRuntimePhase(requestedQueueMode, currentRuntimePhase);
+      const queueMode = queueModeForRuntimePhase(
+        requestedQueueMode,
+        currentRuntimePhase,
+        runtimeActiveRun?.waiting?.kind,
+      );
       e.preventDefault();
       void handleSend(queueMode);
       return;

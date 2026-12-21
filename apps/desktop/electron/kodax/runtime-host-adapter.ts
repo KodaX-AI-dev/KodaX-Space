@@ -454,6 +454,34 @@ function isRuntimeSnapshotConflict(error: unknown): boolean {
   return runtimeErrorCode(error) === 'conflict';
 }
 
+const STEER_CONFLICT_PATTERNS: ReadonlyArray<
+  readonly [RegExp, 'stale_run' | 'interrupt_window_closed' | 'unsupported_capability']
+> = [
+  [/Steer or redirect target (?:is no longer the active Run|does not belong)/i, 'stale_run'],
+  [/Steer was not accepted \(stale_run\)/i, 'stale_run'],
+  [/Steer window is closed/i, 'interrupt_window_closed'],
+  [/Steer was not accepted \(interrupt_window_closed\)/i, 'interrupt_window_closed'],
+  [/Run is paused;|Run is waiting for a human handoff response;/i, 'interrupt_window_closed'],
+  [/Steer is not supported|Steer cannot (?:replace|enter)/i, 'unsupported_capability'],
+  [/Steer was not accepted \(unsupported_capability\)/i, 'unsupported_capability'],
+];
+
+function classifySteerConflictRejection(
+  error: unknown,
+): 'stale_run' | 'interrupt_window_closed' | 'unsupported_capability' | undefined {
+  if (!isHostError(error, 'conflict') && !isRuntimeSnapshotConflict(error)) return undefined;
+  const message = error instanceof Error ? error.message : String(error);
+  return STEER_CONFLICT_PATTERNS.find(([pattern]) => pattern.test(message))?.[1];
+}
+
+function isDefinitePreAdmissionInputConflict(error: unknown): boolean {
+  const code = runtimeErrorCode(error);
+  if (code === 'session_archived') return true;
+  if (!isHostError(error, 'conflict') && !isRuntimeSnapshotConflict(error)) return false;
+  const message = error instanceof Error ? error.message : String(error);
+  return /Queued follow-up limit reached|Only one Skill may be invoked by one input/i.test(message);
+}
+
 async function waitForProfileRefreshRetry(attempt: number): Promise<void> {
   await new Promise<void>((resolve) => {
     setTimeout(resolve, PROFILE_REFRESH_CONFLICT_RETRY_MS * attempt);
@@ -3891,6 +3919,13 @@ export class RuntimeHostAdapter {
     if (!this.isObserving(state)) return;
     state.productView = { view, epoch: change.epoch };
     state.activeRunId = activeViewRunId(view.runs);
+    const trackedRunId = this.activeRuns.get(state.sessionId);
+    if (
+      trackedRunId !== undefined &&
+      view.runs.some((run) => run.id === trackedRunId && ENDED_RUN_PHASES.has(run.phase))
+    ) {
+      this.activeRuns.delete(state.sessionId);
+    }
     if (!isDeepStrictEqual(view.settings, state.viewSettings)) {
       state.viewSettings = view.settings;
       state.settingsRevision += 1;
@@ -5221,7 +5256,31 @@ export class RuntimeHostAdapter {
     };
     if (!this.productClientInstanceId) throw new Error('Main client identity is unavailable.');
     await captureProductInput(this.productClientInstanceId, intent);
-    const accepted = await this.acceptProductIntent(client, intent);
+    let accepted: Awaited<ReturnType<RuntimeHostAdapter['acceptProductIntent']>>;
+    try {
+      accepted = await this.acceptProductIntent(client, intent);
+    } catch (error: unknown) {
+      const steerRejection = steer ? classifySteerConflictRejection(error) : undefined;
+      if (steerRejection !== undefined) {
+        this.releaseInputObservationDemand(input.sessionId, inputId);
+        if (steerRejection === 'stale_run') {
+          this.clearStaleActiveRun(client, input.sessionId, input.afterRunId);
+        }
+        return {
+          accepted: false,
+          delivery: input.delivery,
+          sessionId: input.sessionId,
+          afterRunId: input.afterRunId,
+          reason: steerRejection,
+        };
+      }
+      if (isDefinitePreAdmissionInputConflict(error)) {
+        this.releaseInputObservationDemand(input.sessionId, inputId);
+        this.wikiSync.cancelQueuedRunIntent(input.sessionId, inputId);
+        throw notAdmitted(error);
+      }
+      throw error;
+    }
     if (accepted.state === 'dropped' || accepted.state === 'withdrawn') {
       this.releaseInputObservationDemand(input.sessionId, inputId);
       return {
@@ -5240,6 +5299,18 @@ export class RuntimeHostAdapter {
       inputId: accepted.inputId,
       ...(accepted.runId ? { runId: accepted.runId } : {}),
     };
+  }
+
+  private clearStaleActiveRun(
+    client: KodaXHostClient<'local'>,
+    sessionId: string,
+    runId: string,
+  ): void {
+    if (this.activeRuns.get(sessionId) === runId) this.activeRuns.delete(sessionId);
+    const observed = this.observations.get(sessionId);
+    if (observed?.client === client && observed.activeRunId === runId) {
+      observed.activeRunId = undefined;
+    }
   }
 
   private async acceptProductIntent(

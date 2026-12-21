@@ -9141,18 +9141,137 @@ test('managed-task verification delegates interrupt admission to KodaX Runtime',
   });
   await new Promise<void>((resolve) => setImmediate(resolve));
 
-  await assert.rejects(
-    adapter.submitInput({
-      sessionId: 's_1',
-      afterRunId: active.runId,
-      delivery: 'interrupt',
-      input: [{ type: 'text', text: 'too late for this root turn' }],
-    }),
-    /Steer window is closed/,
-  );
+  const result = await adapter.submitInput({
+    sessionId: 's_1',
+    afterRunId: active.runId,
+    delivery: 'interrupt',
+    input: [{ type: 'text', text: 'too late for this root turn' }],
+  });
+  assert.deepEqual(result, {
+    accepted: false,
+    delivery: 'interrupt',
+    sessionId: 's_1',
+    afterRunId: active.runId,
+    reason: 'interrupt_window_closed',
+  });
 
   assert.equal(fake.calls.submitted.length, 1, 'SDK decides whether the steer window remains open');
   await adapter.close();
+});
+
+test('terminal observed view clears tracked activeRunId before run.wait settles', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_1');
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    await adapter.initialize();
+    await adapter.ensureObserved('s_1');
+    const active = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'begin' });
+    assert.equal(adapter.activeRunId('s_1'), active.runId);
+
+    fake.publishView('s_1', {
+      runs: [{ runId: active.runId, provider: 'anthropic', phase: 'completed' }],
+    });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    assert.equal(adapter.activeRunId('s_1'), undefined);
+  } finally {
+    await adapter.close();
+  }
+});
+
+test('steer target conflicts map to factual pre-admission rejections and clear stale activeRunId', async () => {
+  const cases = [
+    {
+      message: 'Steer or redirect target is no longer the active Run of this Session.',
+      expected: 'stale_run' as const,
+      clearsActiveRun: true,
+    },
+    {
+      message: 'Run is paused; resume it with run.resume instead of steering.',
+      expected: 'interrupt_window_closed' as const,
+      clearsActiveRun: false,
+    },
+    {
+      message: 'Steer cannot enter another client\'s Run.',
+      expected: 'unsupported_capability' as const,
+      clearsActiveRun: false,
+    },
+  ];
+  for (const entry of cases) {
+    const fake = createFakeRuntime();
+    fake.sessions.add('s_1');
+    const adapter = new RuntimeHostAdapter({
+      profileRoot: path.resolve('C:\\isolated-profile'),
+      runtimeFactory: async () => fake.runtime,
+      identityStore: testIdentityStore,
+    });
+    try {
+      await adapter.initialize();
+      await adapter.ensureObserved('s_1');
+      const active = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'begin' });
+      fake.runtime.runs.acceptInput = async (input) => {
+        fake.calls.submitted.push(input);
+        throw Object.assign(new Error(entry.message), { code: 'conflict' });
+      };
+
+      const result = await adapter.submitInput({
+        sessionId: 's_1',
+        afterRunId: active.runId,
+        delivery: 'interrupt',
+        input: [{ type: 'text', text: 'follow-up' }],
+      });
+      assert.deepEqual(result, {
+        accepted: false,
+        delivery: 'interrupt',
+        sessionId: 's_1',
+        afterRunId: active.runId,
+        reason: entry.expected,
+      });
+      assert.equal(
+        adapter.activeRunId('s_1'),
+        entry.clearsActiveRun ? undefined : active.runId,
+      );
+    } finally {
+      await adapter.close();
+    }
+  }
+});
+
+test('after-turn queue capacity conflict surfaces as SendNotAdmittedError so retry is never locked', async () => {
+  const fake = createFakeRuntime();
+  fake.sessions.add('s_1');
+  const adapter = new RuntimeHostAdapter({
+    profileRoot: path.resolve('C:\\isolated-profile'),
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  try {
+    await adapter.initialize();
+    await adapter.ensureObserved('s_1');
+    const active = await adapter.startManagedRun({ sessionId: 's_1', prompt: 'begin' });
+    fake.runtime.runs.acceptInput = async () => {
+      throw Object.assign(
+        new Error('Queued follow-up limit reached (5). Wait or withdraw an input.'),
+        { code: 'conflict' },
+      );
+    };
+    await assert.rejects(
+      adapter.submitInput({
+        sessionId: 's_1',
+        afterRunId: active.runId,
+        delivery: 'after_turn',
+        input: [{ type: 'text', text: 'sixth queued item' }],
+      }),
+      { name: 'SendNotAdmittedError', message: /Queued follow-up limit reached/ },
+    );
+  } finally {
+    await adapter.close();
+  }
 });
 
 test('interrupt submission rejects replacement bindings before reaching Runtime', async () => {

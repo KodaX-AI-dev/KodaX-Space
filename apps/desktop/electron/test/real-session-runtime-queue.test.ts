@@ -51,13 +51,28 @@ test('exact Skill admission fails definitively if the runtime cannot prepare lea
   );
 });
 
-test('an explicit Skill is rejected factually while any run is active', async (t) => {
+test('an explicit Skill queues after-turn while a run is active even when sent as interrupt', async (t) => {
+  const submissions: Array<Record<string, unknown>> = [];
   t.mock.method(runtimeHostAdapter, 'resolveToolInvocation', async () => undefined);
   t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
   t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
   t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
   t.mock.method(runtimeHostAdapter, 'activeRunId', () => 'run_active');
   t.mock.method(runtimeHostAdapter, 'updateSessionSettings', async () => undefined);
+  t.mock.method(
+    runtimeHostAdapter,
+    'submitInput',
+    async (input: Record<string, unknown>) => {
+      submissions.push(input);
+      return {
+        accepted: true,
+        delivery: 'after_turn' as const,
+        sessionId: 'session_busy_skill',
+        afterRunId: 'run_active',
+        inputId: `queued_skill_${submissions.length}`,
+      };
+    },
+  );
   const session = new RealKodaXSession({
     sessionId: 'session_busy_skill',
     projectRoot: process.cwd(),
@@ -75,21 +90,169 @@ test('an explicit Skill is rejected factually while any run is active', async (t
     }>;
   };
   internal.resolveExplicitSkillReference = async () => ({
-    name: 'code-review',
-    argumentsText: '--strict',
+    name: 'vismith',
+    argumentsText: '仔细设计下',
     registered: true,
   });
 
   assert.deepEqual(
-    await session.send('/code-review --strict', undefined, {
+    await session.send('还是用 /skill:vismith 仔细设计下', undefined, {
+      queueMode: 'interrupt',
+      operationId: 'op-skill-interrupt',
+    }),
+    {
+      accepted: true,
+      queued: true,
+      queueId: 'queued_skill_1',
       queueMode: 'after-turn',
+    },
+  );
+  assert.deepEqual(
+    await session.send('/vismith 仔细设计下', undefined, {
+      queueMode: 'after-turn',
+      operationId: 'op-skill-after-turn',
+    }),
+    {
+      accepted: true,
+      queued: true,
+      queueId: 'queued_skill_2',
+      queueMode: 'after-turn',
+    },
+  );
+  assert.deepEqual(submissions, [
+    {
+      sessionId: 'session_busy_skill',
+      afterRunId: 'run_active',
+      delivery: 'after_turn',
+      input: [{ type: 'text', text: '还是用 /skill:vismith 仔细设计下' }],
+      inputId: 'op-skill-interrupt',
+    },
+    {
+      sessionId: 'session_busy_skill',
+      afterRunId: 'run_active',
+      delivery: 'after_turn',
+      input: [{ type: 'text', text: '/vismith 仔细设计下' }],
+      inputId: 'op-skill-after-turn',
+    },
+  ]);
+
+  // Exact bound Skills (F156 handoff) still require an idle session per Host protocol.
+  assert.deepEqual(
+    await session.sendSkill('expense', 'op-exact-busy', {
+      host: {
+        connection: {},
+        resolve: async () => assert.fail('must not resolve while busy'),
+        submit: async () => assert.fail('must not submit exact skill while busy'),
+      },
+      current: () => true,
+      skill: {
+        target: { kind: 'skill', origin: 'extension', provider: 'finance', key: 'expense' },
+        evidence: 'proof',
+      },
     }),
     {
       accepted: false,
       reason: 'skill_requires_idle',
-      queueMode: 'after-turn',
+      queueMode: 'interrupt',
     },
   );
+  await session.dispose({ abortRuntimeRun: false });
+});
+
+test('a completed admitted run still settling its outcome wait does not block a fresh send', async (t) => {
+  let resolveFirstOutcome!: (value: {
+    readonly runId: string;
+    readonly sessionId: string;
+    readonly phase: 'completed';
+  }) => void;
+  const firstOutcome = new Promise<{
+    readonly runId: string;
+    readonly sessionId: string;
+    readonly phase: 'completed';
+  }>((resolve) => {
+    resolveFirstOutcome = resolve;
+  });
+  let startedRuns = 0;
+  let activeRun: string | undefined;
+  const capturedInputs: unknown[] = [];
+
+  t.mock.method(runtimeHostAdapter, 'resolveToolInvocation', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
+  t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'activeRunId', () => activeRun);
+  t.mock.method(runtimeHostAdapter, 'findActiveRunId', async () => activeRun);
+  t.mock.method(runtimeHostAdapter, 'updateSessionSettings', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'startManagedRun', async (input: { input?: unknown }) => {
+    capturedInputs.push(input.input);
+    startedRuns += 1;
+    if (startedRuns === 1) {
+      activeRun = 'run_first';
+      return { runId: 'run_first', sessionId: 'session_settling_outcome', result: firstOutcome };
+    }
+    activeRun = 'run_second';
+    return {
+      runId: 'run_second',
+      sessionId: 'session_settling_outcome',
+      result: Promise.resolve({
+        runId: 'run_second',
+        sessionId: 'session_settling_outcome',
+        phase: 'completed' as const,
+      }),
+    };
+  });
+
+  const session = new RealKodaXSession({
+    sessionId: 'session_settling_outcome',
+    projectRoot: process.cwd(),
+    provider: 'test-provider',
+    reasoningMode: 'balanced',
+    permissionMode: 'accept-edits',
+    surface: 'code',
+    requestPermission: async () => 'allow_once',
+  });
+
+  assert.deepEqual(await session.send('first turn'), {
+    accepted: true,
+    queued: false,
+    runId: 'run_first',
+  });
+  // Host already reported the first run ended, while waitForRunOutcome is still settling.
+  activeRun = undefined;
+
+  assert.deepEqual(
+    await session.send('second turn with video', [
+      {
+        kind: 'video',
+        path: 'C:\\repo\\clip.mp4',
+        mediaType: 'video/mp4',
+        source: 'file-picker',
+      },
+    ]),
+    {
+      accepted: true,
+      queued: false,
+      runId: 'run_second',
+    },
+  );
+  assert.equal(startedRuns, 2);
+  assert.deepEqual(capturedInputs[1], [
+    { type: 'text', text: 'second turn with video' },
+    {
+      type: 'video',
+      path: 'C:\\repo\\clip.mp4',
+      mediaType: 'video/mp4',
+      source: 'file-picker',
+    },
+  ]);
+
+  resolveFirstOutcome({
+    runId: 'run_first',
+    sessionId: 'session_settling_outcome',
+    phase: 'completed',
+  });
+  await waitForTest(() => !session.isRunning());
+  await session.dispose({ abortRuntimeRun: false });
 });
 
 test('an unsupported Partner default method rejects before acceptance and preserves the unsent input', async (t) => {
