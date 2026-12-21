@@ -82,6 +82,7 @@ Last Updated: 2026-12-21
 | 267 | Low      | Open — reproduced in a Linux VM; not fixed                                                                   | A permission dialog or question hides for up to about a second right after it first appears                                                                                                 | Space 0.2.0-alpha.1 development (same ordering as Issue 266)                                               | 2026-12-21 |
 | 268 | Medium   | Open — SDK side, the release probe works around it                                                           | On Windows a sandboxed command loses its sandbox observation in the Session statistics when the sandbox grants its account access                                                           | Space 0.2.0-alpha.1 / KodaX 0.8.0-alpha.3 (Windows sandbox DACL transition)                                | 2026-12-21 |
 | 269 | Medium   | Open — seen on a developer Mac; not fixed                                                                    | Stop pressed while the model stream is held stays queued for a safe point for more than 20 seconds on macOS packaged builds                                                                 | Space 0.2.0-alpha.1 / KodaX 0.8.0-alpha.3 (macOS packaged)                                                 | 2026-12-21 |
+| 270 | Low      | Open — seen once on a hosted Linux runner; not reproduced                                                    | A release-script test's teardown reports the shutdown of its owned Host as unverified (`outcome_missing`)                                                                                   | CI (`build.yml`, Linux smoke build)                                                                        | 2026-12-21 |
 
 ## Issue 218 — Queue/history recovery (legacy fix superseded; intermittent switch case remains under investigation)
 
@@ -3509,3 +3510,22 @@ Not determined: whether the wait ends by itself and after how long, whether the 
 Intel Mac or on Linux shows it, and which side holds the interrupt — Space's queued-interrupt
 projection or the SDK's safe point of a model stream that has sent no byte. The diagnostics of a
 failed attempt are not kept by the test fixture, so the Host side of it was not read.
+
+## Issue 270 — A release-script test's teardown reports the shutdown of its owned Host as unverified
+
+**Low · Open — seen once on a hosted Linux runner, not reproduced · 2026-12-21**. In the first
+attempt of `build.yml` on `2a1c49d8` (run 50816068435, `Smoke build (ubuntu-24.04)`, job
+156826609139), the release-script test "Runtime Full Access writes extensions/ and integrations/
+without asking; Accept edits still asks" (`scripts/test/kodax-permission-authority.test.mjs`) passed
+its own assertions and failed in its teardown. `stopOwnedHost` (`scripts/test/owned-runtime-fixture.mjs`)
+sends `host.stop`, waits up to 15 seconds and requires the SDK's `waitForRuntimeDaemonShutdown` to
+report `succeeded`; it reported `{"status":"unverified","reason":"outcome_missing"}`: the owned Host
+process was gone at the deadline and no shutdown outcome of it was found. `scripts/test` ended with
+191 passed, 1 failed and 3 skipped, and the build gate failed. That commit changes an E2E fixture
+and documentation only, and the file passed in every earlier run of this release on the same runner
+type.
+
+Eight repeats of that case with every CPU busy in a Linux arm64 virtual machine passed, in 3.4 to
+3.8 seconds each, and the job passed on its second attempt. Not determined: by which path the Host
+exited without writing its outcome. The fixture removes the Runtime home when the test ends, so the
+lock file and the outcome files of the failed attempt were not read.

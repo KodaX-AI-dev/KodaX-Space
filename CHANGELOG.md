@@ -14,9 +14,19 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+### Fixed
+
+- Answered permission requests and questions are forgotten whenever the Runtime is replaced, including when the Runtime profile replaces `runtimeId` directly; before, only a connection push cleared them.
+- Auto-follow stays off while rows are being read into a gap below the viewport on every path that syncs the follow state, by scroll, wheel, keyboard or touch, and until the reader's anchor is restored after the read. Before, a downward wheel at the bottom edge of the loaded rows jumped to the newest rows and lost the reader's row.
+- The Windows packaged probe compares the command's account name with the configured user without case and reads account names that contain spaces. Before, either difference made the probe report another account.
+
 ### Documentation and qualification
 
 - The F156 E2E case that checks a restored Skill receipt while the Host is stale dates its simulated stale connection ahead of the app's own profile refreshes. The app reasserts its connection on every refresh, by push and by snapshot reply, and the renderer keeps the newer one; on a loaded Linux runner a refresh landing between the case's stale push and its manual check made the restored draft take its automatic read and the case read the receipt twice. That failed Linux 2/2 of `ci.yml` on the release commit in all three attempts and passed on rerun. The release tree carries the old case; see [0.2.0-alpha.1 release verification](docs/releases/v0.2.0-alpha.1-release-verification.md).
+
+### Known issues
+
+- The teardown of a release-script test can report the shutdown of its owned Host as unverified on a hosted Linux runner and fail `build.yml`. It was seen once, on `2a1c49d8`, and passed on rerun and in eight repeats under full CPU load in a virtual machine ([Issue 270](docs/KNOWN_ISSUES.md)).
 
 ## [0.2.0-alpha.1] - 2026-12-21
 
