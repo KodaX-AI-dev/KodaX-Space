@@ -107,7 +107,9 @@ test('multiple long task reports preserve order and full bodies through Space an
       // later one once the reader reaches the end of the one before it.
       let previous: Locator | undefined;
       for (const status of statuses) {
-        const report = reports.filter({ hasText: `# ${status} report` });
+        // Messages saved without ids get content ids, which differ between the saved page and
+        // the live view: the transcript holds a row for each, and either shows the whole report.
+        const report = reports.filter({ hasText: `# ${status} report` }).first();
         if ((await report.count()) === 0) {
           await (previous ?? space.page.getByTestId('conversation-scroll-container')).evaluate(
             (element, top) => {
