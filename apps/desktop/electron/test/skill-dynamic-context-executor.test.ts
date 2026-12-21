@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -181,5 +182,34 @@ test(
     await assert.rejects(execution, /cancelled before admission/i);
     await new Promise<void>((resolve) => setTimeout(resolve, 500));
     await assert.rejects(fs.access(marker), /ENOENT/);
+  },
+);
+
+test(
+  'POSIX tree termination also signals a command that leads no process group yet',
+  { skip: process.platform === 'win32' },
+  async (t) => {
+    // A detached command leads its own process group only once it has run its first instruction.
+    // Until then, and when it leads none, only its own process can be signalled.
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], {
+      stdio: 'ignore',
+    });
+    t.after(() => child.kill('SIGKILL'));
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    let survivor: NodeJS.Timeout | undefined;
+    try {
+      await terminateDynamicContextProcessTree(child);
+      await Promise.race([
+        exited,
+        new Promise<never>((_resolve, reject) => {
+          survivor = setTimeout(
+            () => reject(new Error('command survived tree termination')),
+            5_000,
+          );
+        }),
+      ]);
+    } finally {
+      clearTimeout(survivor);
+    }
   },
 );

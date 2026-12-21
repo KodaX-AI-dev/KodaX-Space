@@ -39,14 +39,17 @@ export async function terminateDynamicContextProcessTree(
   child: Pick<ReturnType<typeof spawn>, 'pid' | 'kill'>,
 ): Promise<void> {
   if (process.platform !== 'win32') {
-    try {
-      if (child.pid !== undefined) {
-        process.kill(-child.pid, 'SIGKILL');
-      } else if (!child.kill('SIGKILL')) {
-        throw new Error('spawned process has no terminable PID');
+    // A detached command leads its own process group only once it has run its first instruction.
+    // Until then, and when it leads none, only its own process can be signalled.
+    for (const target of child.pid === undefined ? [] : [-child.pid, child.pid]) {
+      try {
+        process.kill(target, 'SIGKILL');
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
       }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ESRCH') throw error;
+    }
+    if (child.pid === undefined && !child.kill('SIGKILL')) {
+      throw new Error('spawned process has no terminable PID');
     }
     return;
   }

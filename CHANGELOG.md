@@ -19,6 +19,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 - Answered permission requests and questions are forgotten whenever the Runtime is replaced, including when the Runtime profile replaces `runtimeId` directly; before, only a connection push cleared them.
 - Auto-follow stays off while rows are being read into a gap below the viewport on every path that syncs the follow state, by scroll, wheel, keyboard or touch, and until the reader's anchor is restored after the read. Before, a downward wheel at the bottom edge of the loaded rows jumped to the newest rows and lost the reader's row.
 - A reader who reaches the newest rows while they are being read into the gap below keeps follow. The restore after the read no longer pins the view back above the rows it had just read, which happened when the rows landed while the reader scrolled to the end.
+- A Skill dynamic-context command cancelled before it has left for its own process group is terminated by its PID as well. Before, such a cancellation found no group to signal and the command ran on with the descendants it went on to start.
 - The Windows packaged probe compares the command's account name with the configured user without case and reads account names that contain spaces. Before, either difference made the probe report another account.
 
 ### Documentation and qualification
