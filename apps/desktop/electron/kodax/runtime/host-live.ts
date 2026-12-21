@@ -10,6 +10,8 @@ import {
   spaceRuntimeRunPhaseSchema,
   spaceRuntimeRunProjectionSchema,
   spaceRuntimeSessionSettingsSchema,
+  spaceRuntimeToolSandboxSchema,
+  type SpaceRuntimeToolSandboxT,
   type SpaceSessionLiveChangedT,
   type SpaceSessionLiveProjectionT,
 } from '@kodax-space/space-ipc-schema';
@@ -94,6 +96,15 @@ const BACKGROUND_SHELL_STATUSES: ReadonlySet<string> = new Set([
   'failed',
   'stopped',
 ]);
+const SANDBOXED_TOOL_NAMES: ReadonlySet<string> = new Set(['bash', 'script_exec']);
+
+function projectToolSandbox(
+  sandbox: HostView['sandbox'] | undefined,
+): SpaceRuntimeToolSandboxT | undefined {
+  if (!sandbox) return undefined;
+  const parsed = spaceRuntimeToolSandboxSchema.safeParse({ version: 1, ...sandbox });
+  return parsed.success ? parsed.data : undefined;
+}
 
 function projectWaiting(
   waiting: HostView['runs'][number]['waiting'] | undefined,
@@ -119,11 +130,19 @@ function activeRun(facts: LiveFacts): RunProjection | undefined {
   if (runId === undefined || viewRun === undefined) return undefined;
   const run = facts.runs.get(runId);
   const waiting = viewRun.waiting ?? run?.waiting;
+  const workModeParsed = SETTINGS_VALUE.workMode.safeParse(facts.view.settings.workMode || undefined);
+  const toolModeParsed = SETTINGS_VALUE.toolMode.safeParse(facts.view.settings.toolMode || undefined);
+  const activeChildren =
+    facts.view.activity?.runId === runId ? facts.view.activity.children : undefined;
   return defined({
     runId,
     sessionId: facts.sessionId,
     originOperationId: run?.inputId,
     phase: RUN_PHASES.has(viewRun.phase) ? (viewRun.phase as RunProjection['phase']) : 'running',
+    workMode: workModeParsed.success ? workModeParsed.data : undefined,
+    toolMode: toolModeParsed.success ? toolModeParsed.data : undefined,
+    activeSubtaskCount:
+      activeChildren && activeChildren.length > 0 ? activeChildren.length : undefined,
     startedAt: run?.startedAt,
     contextRecovery:
       waiting?.kind === 'context'
@@ -269,6 +288,7 @@ function activityProjection(facts: LiveFacts) {
 }
 
 function activeTools(view: HostView): Live['activeTools'] {
+  const sandbox = projectToolSandbox(view.sandbox);
   return view.items.flatMap(({ state, at, tool }) =>
     state === 'live' && tool?.status === 'running'
       ? [
@@ -277,6 +297,7 @@ function activeTools(view: HostView): Live['activeTools'] {
             name: tool.name.slice(0, 128),
             startedAt: tool.startedAt ?? at ?? 0,
             progress: formatToolProgress(tool, 1024),
+            sandbox: SANDBOXED_TOOL_NAMES.has(tool.name) ? sandbox : undefined,
           }),
         ]
       : [],

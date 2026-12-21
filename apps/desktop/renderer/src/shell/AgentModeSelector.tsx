@@ -42,17 +42,23 @@ export function PartnerWorkModeIndicator(): JSX.Element {
   );
 }
 
-function PartnerWorkModeFact({ sessionId }: { sessionId: string | null }): JSX.Element {
+function PartnerWorkModeFact({ sessionId }: { sessionId: string | null }): JSX.Element | null {
   const { t } = useI18n();
   const { state, connection } = useWorkModeState(sessionId);
-  const actual = connection === 'ready' ? state?.workMode : undefined;
+  const liveWorkMode = useAppStore((s) =>
+    sessionId ? s.liveProjectionBySession[sessionId]?.settings?.value.workMode : undefined,
+  );
+  const actual = connection === 'ready' ? (state?.workMode ?? liveWorkMode) : undefined;
   const label = !sessionId
     ? t('workMode.partnerDefault')
     : actual === 'agent'
       ? 'Agent'
       : actual
         ? t('workMode.partnerPending', { mode: actual })
-        : t('workMode.unknown');
+        : connection !== 'ready'
+          ? t('workMode.unknown')
+          : null;
+  if (label === null) return null;
   return (
     <span data-testid="partner-work-mode" className="text-xs text-fg-secondary">
       {label}

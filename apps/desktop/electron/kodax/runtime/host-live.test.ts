@@ -743,3 +743,100 @@ test('G01 waiting/handoff and G02 backgroundShells/wake project and diff into ba
     wake: null,
   });
 });
+
+test('activeRun projects session workMode/toolMode and running subtask count; activeTools projects view.sandbox only onto command tools', () => {
+  const live = projectLiveView(
+    facts({
+      view: view({
+        settings: { workMode: 'coding', toolMode: 'script' },
+        runs: [{ id: 'r_sub', phase: 'waiting_agent', provider: 'anthropic' }],
+        activity: {
+          runId: 'r_sub',
+          children: [
+            {
+              id: 'c1',
+              label: 'researcher',
+              source: 'subagent',
+              kind: 'tool',
+              detail: 'read',
+              status: 'running',
+              startedAt: 100,
+            },
+            {
+              id: 'c2',
+              label: 'verifier',
+              source: 'subagent',
+              kind: 'thinking',
+              detail: 'checking',
+              status: 'running',
+              startedAt: 120,
+            },
+          ],
+        } as HostView['activity'],
+        sandbox: {
+          state: 'applied',
+          backend: 'windows-restricted-user',
+          policyId: 'kodax-workspace-shell-v1',
+        },
+        items: [
+          {
+            id: 't_bash',
+            type: 'tool',
+            state: 'live',
+            text: '',
+            at: 200,
+            tool: { callId: 'call_bash', name: 'bash', status: 'running' },
+          },
+          {
+            id: 't_read',
+            type: 'tool',
+            state: 'live',
+            text: '',
+            at: 210,
+            tool: { callId: 'call_read', name: 'read', status: 'running' },
+          },
+        ],
+      }),
+    }),
+  );
+
+  assert.equal(live.activeRun?.workMode, 'coding');
+  assert.equal(live.activeRun?.toolMode, 'script');
+  assert.equal(live.activeRun?.activeSubtaskCount, 2);
+  assert.deepEqual(live.activeTools[0]?.sandbox, {
+    version: 1,
+    state: 'applied',
+    backend: 'windows-restricted-user',
+    policyId: 'kodax-workspace-shell-v1',
+  });
+  assert.equal(live.activeTools[1]?.sandbox, undefined);
+
+  const fallbackLive = projectLiveView(
+    facts({
+      view: view({
+        runs: [{ id: 'r_fb', phase: 'running', provider: 'anthropic' }],
+        sandbox: {
+          state: 'fallback',
+          reason: 'not_ready',
+          execution: 'normal_permission_policy',
+        },
+        items: [
+          {
+            id: 't_script',
+            type: 'tool',
+            state: 'live',
+            text: '',
+            at: 300,
+            tool: { callId: 'call_script', name: 'script_exec', status: 'running' },
+          },
+        ],
+      }),
+    }),
+  );
+  assert.deepEqual(fallbackLive.activeTools[0]?.sandbox, {
+    version: 1,
+    state: 'fallback',
+    reason: 'not_ready',
+    execution: 'normal_permission_policy',
+  });
+});

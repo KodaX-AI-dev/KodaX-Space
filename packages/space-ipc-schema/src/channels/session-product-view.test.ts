@@ -84,4 +84,26 @@ test('current view preserves actual reasoning even when there is no streaming pr
     }).activity,
     activity,
   );
+  const verifiedActivity = {
+    runId: 'run',
+    reasoning: {
+      provider: 'test',
+      model: 'model',
+      requestedEffort: 'high',
+      sentEffort: 'high',
+      verified: true,
+      fallbacks: [],
+    },
+  };
+  assert.deepEqual(
+    sessionProductViewSchema.parse({
+      sessionId: 'session',
+      runtimeId: 'host',
+      epoch: 'e1',
+      revision: 2,
+      activity: verifiedActivity,
+      items: [],
+    }).activity,
+    verifiedActivity,
+  );
 });

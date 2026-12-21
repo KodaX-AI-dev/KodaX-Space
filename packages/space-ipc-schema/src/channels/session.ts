@@ -377,7 +377,7 @@ export const sessionProductViewSchema = z
             model: z.string(),
             requestedEffort: z.string(),
             sentEffort: z.string().optional(),
-            verified: z.literal(false),
+            verified: z.boolean(),
             fallbacks: z.array(
               z.object({
                 effort: z.string().optional(),
