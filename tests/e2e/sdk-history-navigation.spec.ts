@@ -283,7 +283,8 @@ test('native scrollbar stays held while SDK history pages load above the newest 
       // The held drag reads the pages that arrive while it is held; whether its last restore
       // reaches the boundary is a matter of timing, and from there the top boundary waits for the
       // reader's next gesture, as it does without the scrollbar. Wheel on there, as the top row
-      // suggests, until the conversation start is read.
+      // suggests, until the conversation start is read. That is every page of a 260-turn
+      // conversation: a slow hosted runner read up to turn 77 in 20 seconds, so allow a minute.
       const viewport = await space.page.getByTestId('conversation-scroll-container').boundingBox();
       if (!viewport) throw new Error('Missing history viewport');
       await space.page.mouse.move(viewport.x + viewport.width / 2, viewport.y + 40);
@@ -294,7 +295,7 @@ test('native scrollbar stays held while SDK history pages load above the newest 
             await space.page.mouse.wheel(0, -600);
             return false;
           },
-          { timeout: 20_000 },
+          { timeout: 60_000 },
         )
         .toBe(true);
       // Locate the oldest question through the real search entry.
