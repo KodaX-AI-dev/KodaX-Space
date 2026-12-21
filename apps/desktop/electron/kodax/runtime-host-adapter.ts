@@ -1333,6 +1333,11 @@ export class RuntimeHostAdapter {
    * makes the same Session again on a Host that restarted before the first input.
    */
   private readonly unsentDrafts = new Map<string, UnsentDraft>();
+  /**
+   * The Host admitted these drafts' first input. The admission reply can arrive before the
+   * observation shows the saved input, and history must not stay suppressed in between.
+   */
+  private readonly submittedDrafts = new Set<string>();
   private readonly desiredObservations = new Set<string>();
   /** Keep the live observer through authorization and the owner's admission ACK. */
   private readonly pendingRunAdmissionsBySession = new Map<string, number>();
@@ -3050,6 +3055,7 @@ export class RuntimeHostAdapter {
     this.productViews.delete(sessionId);
     this.childAgentLive.delete(sessionId);
     this.unsentDrafts.delete(sessionId);
+    this.submittedDrafts.delete(sessionId);
     this.acceptedInputObservationDemands.delete(sessionId);
     invalidatePersistedSessionCache(sessionId);
     this.scheduleProfileRefresh(this.currentProfileCursor());
@@ -3269,7 +3275,10 @@ export class RuntimeHostAdapter {
   > {
     const client = await this.requireClient();
     await this.assertPersistedSessionIdentityIfChanged(sessionId);
-    if (this.unsentDrafts.get(sessionId)?.runtimeId === client.handshake.host.id)
+    if (
+      this.unsentDrafts.get(sessionId)?.runtimeId === client.handshake.host.id &&
+      !this.submittedDrafts.has(sessionId)
+    )
       return { outcome: 'ready', page: null };
     const startedAt = performance.now();
     let page: HostHistoryPage;
@@ -3488,8 +3497,10 @@ export class RuntimeHostAdapter {
     if (
       (view.session.messageCount ?? 0) > 0 ||
       view.items.some((item) => item.type === 'user' && item.state === 'settled')
-    )
+    ) {
       this.unsentDrafts.delete(state.sessionId);
+      this.submittedDrafts.delete(state.sessionId);
+    }
     if (
       previous?.runtimeId !== hostId ||
       previous.epoch !== epoch ||
@@ -4608,6 +4619,7 @@ export class RuntimeHostAdapter {
       runId = accepted.runId;
     }
     if (!runId) throw new Error('Immediate product input did not return an admitted Run.');
+    if (request.kind === 'input') this.submittedDrafts.add(sessionId);
     if (pendingSnapshot) {
       this.wikiSync.attachRunSnapshot(runId, pendingSnapshot);
     }
@@ -6884,6 +6896,7 @@ export class RuntimeHostAdapter {
     this.liveProjectionRevisions.clear();
     this.productViews.clear();
     this.unsentDrafts.clear();
+    this.submittedDrafts.clear();
     this.acceptedInputObservationDemands.clear();
     this.runtimeProfileSnapshotPromise = null;
     this.integrationHealth = undefined;

@@ -2071,6 +2071,42 @@ test('an admitted unsent draft has no persisted history to retry, but saved empt
   assert.equal(reads, 2, 'the first canonical user input must release draft history suppression');
 });
 
+test('an admitted first input releases draft history suppression before its observation arrives', async (t) => {
+  const fake = createFakeRuntime('rt_test', false);
+  Object.assign(fake.runtime.capabilities!, {
+    sharedSessionSettings: { version: 2, keys: ['workMode'] },
+  });
+  // The observation shows no saved input: only the admission reply says the draft was sent.
+  fake.runtime.sessions.observeView = async (sessionId, listener) =>
+    viewReader([], sessionId).observeView(sessionId, listener);
+  let reads = 0;
+  answerHost(fake.runtime, {
+    'history.read': () => {
+      reads++;
+      return { items: [], status: 'resolved', issues: [] };
+    },
+  });
+  const adapter = new RuntimeHostAdapter({
+    runtimeFactory: async () => fake.runtime,
+    identityStore: testIdentityStore,
+  });
+  t.after(() => adapter.close());
+  const id = await adapter.createSession({
+    projectRoot: 'C:\\repo',
+    surface: 'code',
+    ephemeral: false,
+  });
+  assert.deepEqual(await adapter.readProductHistory(id), { outcome: 'ready', page: null });
+  assert.equal(reads, 0, 'a draft without an admitted input keeps its history suppressed');
+
+  const handle = await adapter.startManagedRun({ sessionId: id, prompt: 'first' });
+
+  assert.equal((await adapter.readProductHistory(id)).outcome, 'ready');
+  assert.equal(reads, 1, 'the admission reply alone must release draft history suppression');
+  await adapter.abortSessionRun(id);
+  await handle.result;
+});
+
 test('history.resolveTurn names the turn by its Host ref and reports why none resolved', async () => {
   const fake = createFakeRuntime();
   fake.sessions.add('v2-host');
