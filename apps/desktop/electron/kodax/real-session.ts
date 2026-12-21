@@ -176,6 +176,17 @@ export class RealKodaXSession implements ManagedSession {
     return this.currentAbort !== null;
   }
 
+  /**
+   * A Run still being admitted, or whose Stop is unconfirmed, keeps the Session: an admitted Run
+   * whose outcome wait is merely settling does not, the Host's view of active Runs decides there.
+   */
+  private get hasPendingLocalAdmission(): boolean {
+    return (
+      this.currentAbort !== null &&
+      (this.runtimeAdmission?.phase !== 'admitted' || this.currentAbort.signal.aborted)
+    );
+  }
+
   private async syncRuntimeSessionSettings(
     handoff?: SkillHandoff,
   ): Promise<KodaXShellExecutionContract | undefined> {
@@ -359,9 +370,7 @@ export class RealKodaXSession implements ManagedSession {
       if (admissionSignal?.aborted || this.disposed) {
         return { accepted: false, reason: 'cancelled_before_admission', queueMode };
       }
-      const hasPendingLocalAdmission =
-        this.currentAbort !== null && this.runtimeAdmission?.phase !== 'admitted';
-      if (hasPendingLocalAdmission || activeRunId) {
+      if (this.hasPendingLocalAdmission || activeRunId) {
         if (handoff) return { accepted: false, reason: 'skill_requires_idle', queueMode };
         if (!activeRunId) {
           throw notAdmitted(
@@ -388,9 +397,7 @@ export class RealKodaXSession implements ManagedSession {
       }
       throw notAdmitted(error);
     }
-    const hasPendingLocalAdmission =
-      this.currentAbort !== null && this.runtimeAdmission?.phase !== 'admitted';
-    if (hasPendingLocalAdmission || activeRunId) {
+    if (this.hasPendingLocalAdmission || activeRunId) {
       if (toolInvocation)
         throw notAdmitted(
           new Error('Wait for the current Run to finish before executing an explicit command.'),
@@ -407,8 +414,7 @@ export class RealKodaXSession implements ManagedSession {
       // (`after_turn`), never inside steer, so queue them after-turn and report
       // `queueMode: 'after-turn'` factually.
       // Attachment and Partner context are business input text; Host owns system context.
-      const effectiveQueueMode =
-        explicitSkillReference !== undefined ? 'after-turn' : queueMode;
+      const effectiveQueueMode = explicitSkillReference !== undefined ? 'after-turn' : queueMode;
       const continuationPrompt = options?.promptOverlay
         ? `${prompt}\n\n${options.promptOverlay}`
         : prompt;
