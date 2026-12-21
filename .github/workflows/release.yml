@@ -386,9 +386,10 @@ jobs:
 
       - name: Generate release notes from changelog
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          git fetch --force --tags --prune >/dev/null 2>&1 || true
 
           node <<'NODE'
           const fs = require('node:fs');
@@ -418,13 +419,16 @@ jobs:
 
           let previousTag = '';
           try {
-            const tags = cp
-              .execSync('git tag --list "v[0-9]*" --sort=-v:refname', { encoding: 'utf8' })
-              .trim()
-              .split(/\r?\n/)
-              .filter(Boolean);
-            const currentIndex = tags.indexOf(tag);
-            previousTag = currentIndex >= 0 ? tags[currentIndex + 1] || '' : '';
+            // Git's version sort ranks a version's prereleases above its stable tag, so the
+            // tag after a new version's first prerelease is the previous version's last
+            // prerelease. The previous release is the newest one that was published.
+            previousTag = cp
+              .execSync(
+                `gh release list --repo ${repository} --limit 100 --json tagName,isDraft,publishedAt ` +
+                  `--jq 'map(select(.isDraft == false and .tagName != ${JSON.stringify(tag)})) | sort_by(.publishedAt) | last | .tagName // ""'`,
+                { encoding: 'utf8' },
+              )
+              .trim();
           } catch {
             previousTag = '';
           }
