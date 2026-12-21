@@ -428,7 +428,7 @@ PowerShell 的 `-Path` 支持 `[...]` 通配符。最新版 KodaX 会把这类�
 
 | 操作             | 结果                                      |
 | ---------------- | ----------------------------------------- |
-| `Enter`          | 发送；运行中按 interrupt 模式排入当前 Run |
+| `Enter`          | 发送；运行中按 interrupt 模式排入当前 Run；Run 等待暂停或人工接管应答时改排到当前 turn 之后 |
 | `Shift+Enter`    | 换行                                      |
 | `Ctrl/Cmd+Enter` | 排到当前 turn 之后发送                    |
 | `Esc` 或停止按钮 | 停止当前运行或关闭最上层浮窗              |
@@ -451,7 +451,7 @@ PowerShell 的 `-Path` 支持 `[...]` 通配符。最新版 KodaX 会把这类�
 - 项目外文件以受控文件引用处理，不会自动变成项目文件。
 - 在文件管理器（资源管理器、Finder）里复制文件，再到 composer 里粘贴，效果与拖入相同：项目内文件成为 `@relative/path`，项目外文件成为受控文件引用，图片文件成为图片。每份草稿最多 32 个文件引用，需要先打开项目；只粘贴图片（如截图）不需要打开项目。
 - PDF、DOCX、XLS/XLSX 和文本/代码文件可在 Preview 查看；大文件受大小和单元格数量限制。
-- 运行中普通发送使用 `interruptInput:1`：Runtime 返回公开 `inputId`，并在下一个安全 Runner 边界按 FIFO 把它作为真实用户消息交给当前 Run；`Ctrl/Cmd+Enter` 明确使用 after-turn，在当前 turn 后创建后续执行。
+- 运行中普通发送使用 `interruptInput:1`：Runtime 返回公开 `inputId`，并在下一个安全 Runner 边界按 FIFO 把它作为真实用户消息交给当前 Run；`Ctrl/Cmd+Enter` 明确使用 after-turn，在当前 turn 后创建后续执行。Run 正在等待暂停或人工接管应答时无法插入中断消息，`Enter` 同样按 after-turn 排队。带显式 Skill 的输入只能在一个新的 Run 边界启动：任务运行中发送时排到当前 turn 之后，即使按的是 `Enter`。
 - interrupt 真正进入 transcript 后，黄色排队气泡由 canonical 用户消息替换。排队中的中断消息（steer）在“等待安全插入点”期间可点“取回消息”：文字回到 composer 草稿（已有草稿时空一行分隔），气泡移除；带图片的消息保留撤回气泡，因为图片需要重新添加。安全点已被认领后取回会明确失败。若最终安全窗口已经关闭，发送会被拒绝并恢复原草稿；若极端终态中已接受但仍未交付，Space 会保留红色“未送达”气泡和复制重试提示，而不是永久显示排队中。未送达的中断消息和已撤回的带图排队消息按发送时间留在原位，不会沉到后续轮次底部；`/status` 等本地命令提示同样保留在之后排队消息的上方。
 - 一起被回答的多条排队输入显示为一条合并后的用户消息（SDK beta.10，每条原始输入以 `inputIds` 记名）；Host 重启不会把已合并的输入再执行一遍，也不会重新排队。
 - 若 Runtime 无法持久化 durable `run.input.delivered` 事件，该 input 仍保持 queued，发送调用返回错误并由 Space 恢复草稿；Runtime 只记录不含用户输入正文的有界 `runtime.warning`，不能把这次失败当作已送达。

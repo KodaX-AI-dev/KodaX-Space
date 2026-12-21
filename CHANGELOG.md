@@ -51,6 +51,7 @@ The first prerelease of the `0.2.0` line, pinning the published npm Registry `@k
 
 - A history read issued right after a Run completes no longer reports an unsent draft on macOS and Linux. The admission reply of the first input now releases the draft suppression; before, it waited for the Session observation, which the `run.wait` reply could overtake.
 - The composer's execution facts stay silent during a normal Run and appear only when the Run's work mode departs from the Session setting or the reasoning effort was omitted or fell back. Live Run projections report `workMode`, `toolMode`, the active subtask count and command sandbox observations.
+- An explicit Skill sent while a Run is active is queued for the after-turn boundary instead of being rejected, even when Enter was pressed. A completed Run whose outcome is still settling no longer blocks a fresh send, a steer that misses its window or targets a stale Run is reported as a not-admitted send that can be retried, a full after-turn queue no longer locks retries, and Enter queues after-turn while the Run waits on a pause or a handoff.
 
 ### Removed
 
