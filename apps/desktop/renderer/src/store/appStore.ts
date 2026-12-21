@@ -11,7 +11,11 @@
 
 import { create } from 'zustand';
 import { productTranscriptSnapshot, resetProductSessionViews } from './productSessionView.js';
-import { rememberAnsweredInteraction, unansweredInteractions } from './answeredInteractions.js';
+import {
+  forgetAnsweredInteractions,
+  rememberAnsweredInteraction,
+  unansweredInteractions,
+} from './answeredInteractions.js';
 import type {
   LocalNoticeMarker,
   Project,
@@ -3257,6 +3261,7 @@ export const useAppStore = create<AppState>((set) => {
           state.runtimeConnection.runtimeId !== next.connection.runtimeId;
         const retiredRuntimeSessionIds = new Set<string>();
         if (replacesKnownRuntime) {
+          forgetAnsweredInteractions();
           for (const session of state.sessions) retiredRuntimeSessionIds.add(session.sessionId);
           for (const session of state.runtimeProfile?.sessions ?? []) {
             retiredRuntimeSessionIds.add(session.sessionId);

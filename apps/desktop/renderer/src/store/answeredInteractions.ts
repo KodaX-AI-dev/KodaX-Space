@@ -16,6 +16,11 @@ export function rememberAnsweredInteraction(reqId: string): void {
   if (!oldest.done) answered.delete(oldest.value);
 }
 
+/** Another Host may restore a request the previous one left unsettled, under the same id. */
+export function forgetAnsweredInteractions(): void {
+  answered.clear();
+}
+
 /** The interactions a projection still has to show: pending, and not answered here. */
 export function unansweredInteractions(
   interactions: readonly SpaceRuntimeInteractionT[],

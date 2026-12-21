@@ -587,6 +587,37 @@ test('a projection read before an answer cannot prompt again for the answered in
   assert.deepEqual(useAppStore.getState().permissionQueue, []);
 });
 
+test('a replaced Runtime may prompt again for an interaction the previous Host left pending', () => {
+  useAppStore.getState().setSessions([sidebarSession]);
+  useAppStore.getState().replaceRuntimeProfileProjection(profile);
+  useAppStore.getState().replaceSessionLiveProjection({
+    ...live,
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt_1', seq: 2 },
+    interactions: [permissionInteraction('permission_recovered')],
+  });
+  useAppStore.getState().dequeuePermission('permission_recovered');
+  assert.deepEqual(useAppStore.getState().permissionQueue, []);
+
+  // The Host stopped before it settled the answer and restores the request under the same id.
+  useAppStore.getState().setCoderRuntimeConnection({
+    ...profile.connection,
+    runtimeId: 'rt_2',
+    changedAt: 2,
+  });
+  useAppStore.getState().replaceRuntimeProfileProjection({
+    ...profile,
+    connection: { ...profile.connection, runtimeId: 'rt_2', changedAt: 2 },
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt_2', seq: 2 },
+    interactions: [permissionInteraction('permission_recovered')],
+  });
+  assert.deepEqual(
+    useAppStore.getState().permissionQueue.map((request) => request.reqId),
+    ['permission_recovered'],
+  );
+});
+
 test('a Host-confirmed model clear removes the picker override while an initial omitted model preserves a pending selection', () => {
   const state = useAppStore.getState();
   state.setSessions([{ ...sidebarSession, model: 'explicit' }]);
