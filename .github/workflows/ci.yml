@@ -58,8 +58,10 @@ jobs:
     if: needs.changes.outputs.run_tests == 'true'
     name: ${{ matrix.os }} / E2E shard ${{ matrix.shard }}
     runs-on: ${{ matrix.os }}
-    # Bound hung tests or lingering handles to a failed run with logs.
-    timeout-minutes: 45
+    # Bound hung tests or lingering handles to a failed run with logs. The Windows shards spend
+    # 30–40 minutes in E2E on the hosted runners once retries land; 45 minutes cancelled one of
+    # them in two of the six runs before 0.2.0-alpha.1.
+    timeout-minutes: 75
     strategy:
       fail-fast: false
       matrix:
