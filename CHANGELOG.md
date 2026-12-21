@@ -14,6 +14,10 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+### Documentation and qualification
+
+- The F156 E2E case that checks a restored Skill receipt while the Host is stale dates its simulated stale connection ahead of the app's own profile refreshes. The app reasserts its connection on every refresh, by push and by snapshot reply, and the renderer keeps the newer one; on a loaded Linux runner a refresh landing between the case's stale push and its manual check made the restored draft take its automatic read and the case read the receipt twice. That failed Linux 2/2 of `ci.yml` on the release commit in all three attempts and passed on rerun. The release tree carries the old case; see [0.2.0-alpha.1 release verification](docs/releases/v0.2.0-alpha.1-release-verification.md).
+
 ## [0.2.0-alpha.1] - 2026-12-21
 
 The first prerelease of the `0.2.0` line, pinning the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10, universal 5-platform native bundle). Latest stable remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) (KodaX `0.7.97`). For the full diff since `v0.1.47`, compare [`v0.1.47...v0.2.0-alpha.1`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.1.47...v0.2.0-alpha.1).
