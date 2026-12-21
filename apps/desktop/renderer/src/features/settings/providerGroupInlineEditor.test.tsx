@@ -24,7 +24,7 @@ function makeCustomProvider(id: string, displayName: string): ProviderInfo {
   };
 }
 
-test('ProviderGroup renders the inline editor directly after the edited card in a dense grid', () => {
+test('ProviderGroup renders the inline editor directly after the edited row in the list', () => {
   const providers = [
     makeCustomProvider('first', 'First Hub'),
     makeCustomProvider('second', 'Second Hub'),
@@ -44,25 +44,20 @@ test('ProviderGroup renders the inline editor directly after the edited card in 
         onEditCustom: () => undefined,
         externallyEditingId: 'second',
         renderInlineEditor: () =>
-          createElement(
-            'div',
-            { className: 'xl:col-span-2', 'data-testid': 'provider-inline-editor' },
-            'EDIT_SECOND_FORM',
-          ),
+          createElement('div', { 'data-testid': 'provider-inline-editor' }, 'EDIT_SECOND_FORM'),
       }),
     ),
   );
 
-  assert.match(html, /grid-flow-dense/);
   assert.match(html, /data-provider-editing="true"/);
   const firstIdx = html.indexOf('First Hub');
   const secondIdx = html.indexOf('Second Hub');
   const editorIdx = html.indexOf('EDIT_SECOND_FORM');
   const thirdIdx = html.indexOf('Third Hub');
-  assert.ok(firstIdx >= 0 && secondIdx > firstIdx, 'cards keep their order');
+  assert.ok(firstIdx >= 0 && secondIdx > firstIdx, 'rows keep their order');
   assert.ok(
     editorIdx > secondIdx && editorIdx < thirdIdx,
-    'inline editor must sit right after the edited card, not above the list',
+    'inline editor must sit right after the edited row, not above the list',
   );
 });
 

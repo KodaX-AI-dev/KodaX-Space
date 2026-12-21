@@ -1,17 +1,16 @@
 import { useState } from 'react';
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
-  Cloud,
+  ChevronDown,
+  ChevronRight,
+  ChevronUp,
   Eye,
   EyeOff,
-  KeyRound,
   Loader2,
-  Pencil,
-  ShieldCheck,
   Star,
   Trash2,
-  XCircle,
 } from 'lucide-react';
 import type { ProviderInfo } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
@@ -23,6 +22,7 @@ interface ProviderCardProps {
   readonly onChanged: () => Promise<void>;
   readonly onEditCustom: (provider: ProviderInfo) => void;
   readonly externallyEditing: boolean;
+  readonly defaultExpanded?: boolean;
 }
 
 type TestState =
@@ -30,29 +30,95 @@ type TestState =
   | { kind: 'testing' }
   | { kind: 'ok'; latencyMs: number }
   | { kind: 'fail'; error: string };
+type TierSaveState = 'idle' | 'saving' | 'saved';
 type CredentialSource = ProviderInfo['configuredSource'];
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+
+function providerMonogram(displayName: string, id: string): string {
+  const trimmed = displayName.trim() || id.trim();
+  if (!trimmed) return '?';
+  const first = Array.from(trimmed)[0] ?? '?';
+  return /^[a-z]$/.test(first) ? first.toUpperCase() : first;
+}
+
+function protocolSubtitle(provider: ProviderInfo): string {
+  if (provider.protocol === 'openai') {
+    return provider.api === 'responses' ? 'OpenAI Responses API' : 'OpenAI Compatible';
+  }
+  if (provider.protocol === 'anthropic') return 'Anthropic Compatible';
+  return provider.protocol;
+}
 
 export function ProviderCard({
   provider,
   onChanged,
   onEditCustom,
   externallyEditing,
+  defaultExpanded = false,
 }: ProviderCardProps): JSX.Element {
   const { t } = useI18n();
-  const [editing, setEditing] = useState(false);
+  const [expanded, setExpanded] = useState(defaultExpanded);
   const [draft, setDraft] = useState('');
   const [reveal, setReveal] = useState(false);
+  const [fastTier, setFastTier] = useState(provider.fastModel ?? '');
+  const [deepTier, setDeepTier] = useState(provider.deepModel ?? '');
+  const [tierSaveState, setTierSaveState] = useState<TierSaveState>('idle');
   const [busy, setBusy] = useState(false);
   const [test, setTest] = useState<TestState>({ kind: 'idle' });
   const [err, setErr] = useState<string | null>(null);
+
   const credentialSource: CredentialSource =
     provider.configuredSource ?? (provider.configured ? 'unknown' : 'none');
   const canSetDefault = provider.configured && !provider.isDefault;
   const canRemoveKey =
     credentialSource === 'keychain' || credentialSource === 'file' || credentialSource === 'both';
+  const canEditKey = credentialSource !== 'oauth' && credentialSource !== 'external';
+  const isEditableCustom =
+    provider.isCustom && (provider.protocol === 'openai' || provider.protocol === 'anthropic');
 
-  async function handleSave(): Promise<void> {
+  const tierModelOptions = (() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    const add = (value: string | undefined): void => {
+      if (!value || seen.has(value)) return;
+      seen.add(value);
+      out.push(value);
+    };
+    for (const model of provider.models ?? []) add(model);
+    add(provider.defaultModel);
+    add(provider.fastModel);
+    add(provider.deepModel);
+    return out;
+  })();
+
+  const modelCount = provider.models?.length ?? 1;
+  const subtitle = provider.isCustom
+    ? protocolSubtitle(provider)
+    : provider.configured
+      ? t('provider.modelCount', { count: modelCount })
+      : t('provider.unconfigured');
+
+  function toggleExpanded(): void {
+    if (isEditableCustom) {
+      onEditCustom(provider);
+      return;
+    }
+    setExpanded((prev) => {
+      const next = !prev;
+      if (next) {
+        setFastTier(provider.fastModel ?? '');
+        setDeepTier(provider.deepModel ?? '');
+        setTierSaveState('idle');
+        setErr(null);
+      } else {
+        setDraft('');
+        setReveal(false);
+      }
+      return next;
+    });
+  }
+
+  async function handleSaveKey(): Promise<void> {
     if (!window.kodaxSpace) return;
     const trimmed = draft.trim();
     if (trimmed.length === 0) return;
@@ -73,7 +139,6 @@ export function ProviderCard({
         setErr(`${result.error.code}: ${result.error.message}`);
         return;
       }
-      setEditing(false);
       setTest({ kind: 'idle' });
       await onChanged();
     } catch (e) {
@@ -83,7 +148,38 @@ export function ProviderCard({
     }
   }
 
-  async function handleRemove(): Promise<void> {
+  async function handleTierChange(nextFast: string, nextDeep: string): Promise<void> {
+    if (!window.kodaxSpace || provider.isCustom) return;
+    const prevFast = fastTier;
+    const prevDeep = deepTier;
+    setFastTier(nextFast);
+    setDeepTier(nextDeep);
+    setTierSaveState('saving');
+    setErr(null);
+    try {
+      const result = await window.kodaxSpace.invoke('provider.setModelTiers', {
+        providerId: provider.id,
+        fastModel: nextFast.trim() || null,
+        deepModel: nextDeep.trim() || null,
+      });
+      if (!result.ok) {
+        setFastTier(prevFast);
+        setDeepTier(prevDeep);
+        setTierSaveState('idle');
+        setErr(`${result.error.code}: ${result.error.message}`);
+        return;
+      }
+      setTierSaveState('saved');
+      await onChanged();
+    } catch (e) {
+      setFastTier(prevFast);
+      setDeepTier(prevDeep);
+      setTierSaveState('idle');
+      setErr(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  async function handleRemoveKey(): Promise<void> {
     if (!window.kodaxSpace) return;
     setBusy(true);
     setErr(null);
@@ -212,16 +308,12 @@ export function ProviderCard({
 
   async function handleRemoveCustom(): Promise<void> {
     if (!window.kodaxSpace || !provider.isCustom) return;
-    // #1 fix: window.confirm 在 Electron sandbox=true 下会夺走 webContents 键盘焦点且拿不回来
-    // （见 confirmStore.ts 顶部注释）——改用应用内 requestConfirm。
     const confirmed = await requestConfirm({
       message: t('provider.deleteConfirm', { name: provider.displayName }),
       danger: true,
       confirmLabel: t('common.delete'),
     });
-    if (!confirmed) {
-      return;
-    }
+    if (!confirmed) return;
     setBusy(true);
     setErr(null);
     try {
@@ -245,378 +337,534 @@ export function ProviderCard({
     }
   }
 
+  const monogram = providerMonogram(provider.displayName, provider.id);
+  const isExpandedDrawer = expanded && !isEditableCustom;
+
   return (
     <article
+      data-provider-id={provider.id}
       data-provider-editing={externallyEditing ? 'true' : undefined}
+      data-provider-expanded={isExpandedDrawer ? 'true' : undefined}
+      onKeyDown={(e) => {
+        if (isExpandedDrawer && e.key === 'Escape') {
+          e.preventDefault();
+          e.stopPropagation();
+          setExpanded(false);
+          setDraft('');
+          setReveal(false);
+        }
+      }}
       className={[
-        'flex min-h-[220px] flex-col rounded-lg border bg-surface-2 p-4',
-        externallyEditing
-          ? 'border-info/60 shadow-[0_0_0_1px_rgb(var(--info)/0.2)]'
-          : provider.isDefault
-            ? 'border-ok/55 shadow-[0_0_0_1px_rgb(var(--ok)/0.12)]'
-            : provider.configured
-              ? 'border-border-strong'
-              : 'border-border-default',
+        'transition-colors',
+        isExpandedDrawer
+          ? 'my-2 rounded-xl border border-border-strong bg-surface p-5 shadow-sm'
+          : externallyEditing
+            ? 'my-1 rounded-xl border border-info/50 bg-surface px-4 py-3'
+            : 'border-b border-border-default/70 bg-surface px-4 py-3 last:border-b-0 hover:bg-surface-2/60',
       ].join(' ')}
     >
-      <div className="flex items-start gap-3">
-        <div
-          className={[
-            'flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border',
-            provider.configured
-              ? 'border-ok/30 bg-ok/12 text-ok'
-              : 'border-border-default bg-surface-3 text-fg-muted',
-          ].join(' ')}
+      {/* Collapsed / Accordion Header Row */}
+      <div className="flex flex-wrap items-center gap-3 md:grid md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.6fr)_minmax(0,2.35fr)_auto] md:items-center md:gap-4">
+        <button
+          type="button"
+          onClick={toggleExpanded}
+          aria-expanded={isEditableCustom ? undefined : isExpandedDrawer}
+          className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info md:flex-none"
         >
-          {provider.configured ? (
-            <ShieldCheck className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-          ) : (
-            <Cloud className="h-4 w-4" strokeWidth={1.8} aria-hidden />
+          <span
+            aria-hidden
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-default bg-surface-2 text-xs font-semibold text-fg-primary"
+          >
+            {monogram}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span className="truncate text-sm font-semibold text-fg-primary">
+                {provider.displayName}
+              </span>
+              {provider.isDefault && (
+                <span className="inline-flex shrink-0 items-center rounded-md bg-fg-primary px-1.5 py-0.5 text-[11px] font-medium text-surface">
+                  {t('provider.badge.default')}
+                </span>
+              )}
+            </span>
+            <span className="mt-0.5 block truncate text-xs text-fg-muted">{subtitle}</span>
+          </span>
+        </button>
+
+        {/* Status Indicator */}
+        <div className="flex items-center gap-2 text-xs">
+          <span
+            aria-hidden
+            className={[
+              'h-2 w-2 shrink-0 rounded-full',
+              provider.configured ? 'bg-ok' : 'border border-fg-muted bg-transparent',
+            ].join(' ')}
+          />
+          <span className={provider.configured ? 'text-fg-primary' : 'text-fg-muted'}>
+            {provider.configured ? t('provider.connected') : t('provider.needsApiKey')}
+          </span>
+        </div>
+
+        {/* Default Model & Tier Summary */}
+        <div className="hidden min-w-0 items-center gap-2 md:flex">
+          <span
+            className="max-w-[13rem] shrink-0 truncate font-mono text-xs text-fg-secondary"
+            title={provider.defaultModel}
+          >
+            {provider.defaultModel}
+          </span>
+          {provider.fastModel && (
+            <span
+              className="inline-flex max-w-[11rem] shrink-0 items-center gap-1 rounded-md border border-border-default bg-surface-2 px-1.5 py-0.5 text-[11px] text-fg-primary"
+              title={`${t('provider.meta.fastModel')}: ${provider.fastModel}`}
+            >
+              <span className="text-fg-secondary">{t('provider.meta.fastModel')}</span>
+              <span className="truncate font-mono">{provider.fastModel}</span>
+            </span>
+          )}
+          {provider.deepModel && (
+            <span
+              className="inline-flex max-w-[11rem] shrink-0 items-center gap-1 rounded-md border border-border-default bg-surface-2 px-1.5 py-0.5 text-[11px] text-fg-primary"
+              title={`${t('provider.meta.deepModel')}: ${provider.deepModel}`}
+            >
+              <span className="text-fg-secondary">{t('provider.meta.deepModel')}</span>
+              <span className="truncate font-mono">{provider.deepModel}</span>
+            </span>
           )}
         </div>
 
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <h4 className="max-w-full truncate text-sm font-semibold text-fg-primary">
-              {provider.displayName}
-            </h4>
-            {provider.isDefault && (
-              <Badge tone="ok" icon={Star}>
-                {t('provider.badge.default')}
-              </Badge>
+        {/* Trailing Action / Chevron */}
+        <div className="ml-auto flex shrink-0 items-center gap-2 md:ml-0">
+          {!provider.configured && !isExpandedDrawer && (
+            <button
+              type="button"
+              onClick={toggleExpanded}
+              className="inline-flex min-h-8 items-center justify-center rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+            >
+              {t('provider.configure')}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={toggleExpanded}
+            aria-label={provider.displayName}
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted hover:bg-surface-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+          >
+            {isEditableCustom ? (
+              <ChevronRight className="h-4 w-4" strokeWidth={1.8} aria-hidden />
+            ) : isExpandedDrawer ? (
+              <ChevronUp className="h-4 w-4" strokeWidth={1.8} aria-hidden />
+            ) : (
+              <ChevronDown className="h-4 w-4" strokeWidth={1.8} aria-hidden />
             )}
-            {provider.isCustom && <Badge tone="info">{t('provider.badge.custom')}</Badge>}
-          </div>
-          <div className="mt-1 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-fg-muted">
-            <span className="font-mono">{provider.id}</span>
-            <span className="font-mono">{provider.protocol}</span>
-          </div>
+          </button>
         </div>
-
-        <StatusBadge configured={provider.configured} source={credentialSource} />
       </div>
 
-      {provider.credentialError && (
-        <p role="alert" className="mt-3 text-xs text-danger">
-          {t('provider.credentialReadFailed')}
-        </p>
-      )}
-      <dl className="mt-4 grid gap-2 rounded-lg border border-border-default bg-surface px-3 py-3 text-xs">
-        {provider.apiKeyEnv && (
-          <MetaRow label={t('provider.meta.env')} value={provider.apiKeyEnv} />
-        )}
-        <MetaRow
-          label={t('provider.meta.key')}
-          value={
-            provider.credentialState?.scope === 'space' && provider.credentialState.configured
-              ? t('provider.keySource.space')
-              : credentialSourceLabel(credentialSource, t)
-          }
-        />
-        <MetaRow label={t('provider.meta.model')} value={provider.defaultModel} />
-        {provider.baseUrl && <MetaRow label="URL" value={provider.baseUrl} />}
-      </dl>
+      {/* Expanded Unified Detail Drawer (Built-in & Read-only Custom Providers) */}
+      {isExpandedDrawer && (
+        <div className="mt-4 space-y-5 border-t border-border-default pt-4">
+          {provider.credentialError && (
+            <p
+              role="alert"
+              className="flex items-center gap-2 rounded-lg border border-danger/40 bg-surface-2 px-3 py-2 text-xs text-fg-primary"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 text-danger" strokeWidth={1.8} aria-hidden />
+              {t('provider.credentialReadFailed')}
+            </p>
+          )}
 
-      {provider.credentialState?.migration !== undefined &&
-        provider.credentialState.migration !== 'none' && (
-          <p className="mt-3 text-xs text-warning">
-            {t(
-              provider.credentialState.migration === 'connection-changed'
-                ? 'provider.credentialConnectionChanged'
-                : provider.credentialState.migration === 'source-required'
-                  ? 'provider.credentialSourceRequired'
-                  : provider.credentialState.migration === 'unavailable'
-                    ? 'provider.credentialUnavailable'
-                    : provider.credentialState.migration === 'pending'
-                      ? 'provider.credentialPending'
-                      : 'provider.credentialMigration',
+          {/* Row 1: Endpoint / Metadata + API Key Input */}
+          <div className="grid gap-5 md:grid-cols-2">
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-3 text-xs">
+              <div>
+                <dt className="text-fg-muted">{t('provider.meta.model')}</dt>
+                <dd
+                  className="mt-1 truncate font-mono text-fg-primary"
+                  title={provider.defaultModel}
+                >
+                  {provider.defaultModel}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">{t('provider.meta.key')}</dt>
+                <dd className="mt-1 truncate text-fg-primary">
+                  {provider.credentialState?.scope === 'space' &&
+                  provider.credentialState.configured
+                    ? t('provider.keySource.space')
+                    : credentialSourceLabel(credentialSource, t)}
+                </dd>
+              </div>
+              {provider.apiKeyEnv && (
+                <div>
+                  <dt className="text-fg-muted">{t('provider.meta.env')}</dt>
+                  <dd className="mt-1 truncate font-mono text-fg-secondary">
+                    {provider.apiKeyEnv}
+                  </dd>
+                </div>
+              )}
+              {provider.baseUrl && (
+                <div>
+                  <dt className="text-fg-muted">URL</dt>
+                  <dd
+                    className="mt-1 truncate font-mono text-fg-secondary"
+                    title={provider.baseUrl}
+                  >
+                    {provider.baseUrl}
+                  </dd>
+                </div>
+              )}
+            </dl>
+
+            {canEditKey && (
+              <div>
+                <div className="flex items-baseline justify-between gap-2">
+                  <label
+                    htmlFor={`provider-key-${provider.id}`}
+                    className="text-xs font-medium text-fg-primary"
+                  >
+                    {t('provider.apiKey')}
+                    {provider.configured && (
+                      <span className="ml-1.5 font-normal text-fg-muted">
+                        ({t('provider.keySavedKeepBlank')})
+                      </span>
+                    )}
+                  </label>
+                </div>
+                <div className="mt-1.5 flex gap-2">
+                  <input
+                    id={`provider-key-${provider.id}`}
+                    type={reveal ? 'text' : 'password'}
+                    value={draft}
+                    onChange={(e) => setDraft(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        void handleSaveKey();
+                      }
+                    }}
+                    placeholder={t('provider.pasteKey', {
+                      env: provider.apiKeyEnv || provider.displayName,
+                    })}
+                    className="h-9 min-w-0 flex-1 rounded-lg border border-border-strong bg-surface-2 px-3 font-mono text-xs text-fg-primary outline-none placeholder:text-fg-muted focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30 disabled:opacity-60"
+                    autoComplete="off"
+                    disabled={busy}
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setReveal((v) => !v)}
+                    disabled={busy}
+                    title={reveal ? t('provider.hideKey') : t('provider.showKey')}
+                    aria-label={reveal ? t('provider.hideKey') : t('provider.showKey')}
+                    className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-default bg-surface text-fg-secondary hover:bg-surface-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                  >
+                    {reveal ? (
+                      <EyeOff className="h-4 w-4" strokeWidth={1.8} aria-hidden />
+                    ) : (
+                      <Eye className="h-4 w-4" strokeWidth={1.8} aria-hidden />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveKey()}
+                    disabled={busy || draft.trim() === ''}
+                    className="btn-accent inline-flex h-9 shrink-0 items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {busy && (
+                      <Loader2
+                        className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                        strokeWidth={1.8}
+                      />
+                    )}
+                    {t('provider.saveKey')}
+                  </button>
+                </div>
+                <p className="mt-1.5 text-right text-xs text-fg-muted">
+                  {t('provider.savedToAuthJson')}
+                </p>
+              </div>
             )}
-          </p>
-        )}
+          </div>
 
-      {provider.credentialState?.scope === 'space' &&
-        credentialSource !== 'oauth' &&
-        credentialSource !== 'external' && (
-          <div className="mt-3 text-xs text-fg-muted">
-            <p>{t('provider.spaceCredential')}</p>
-            <div className="mt-2 flex flex-wrap gap-2">
-              {provider.credentialState.configured && (
+          {/* Credential Migration / Scope Notices (Only shown when relevant) */}
+          {(provider.credentialState?.migration !== undefined &&
+            provider.credentialState.migration !== 'none') ||
+          (provider.credentialState?.scope === 'space' &&
+            credentialSource !== 'oauth' &&
+            credentialSource !== 'external') ||
+          provider.credentialState?.scope === 'shared' ||
+          (provider.credentialState?.origin === 'env' &&
+            !provider.credentialState.environmentAvailable) ||
+          (provider.credentialState?.origin === 'file' &&
+            !provider.credentialState.configured &&
+            provider.credentialState.revision !== null &&
+            !provider.credentialState.authentication) ||
+          (provider.credentialState?.environmentAvailable &&
+            provider.credentialState.origin !== 'env' &&
+            !provider.credentialState.authentication) ||
+          credentialSource === 'both' ? (
+            <div className="space-y-2 border-t border-border-default/70 pt-3 text-xs text-fg-secondary">
+              {provider.credentialState?.migration !== undefined &&
+                provider.credentialState.migration !== 'none' && (
+                  <p className="text-fg-primary">
+                    {t(
+                      provider.credentialState.migration === 'connection-changed'
+                        ? 'provider.credentialConnectionChanged'
+                        : provider.credentialState.migration === 'source-required'
+                          ? 'provider.credentialSourceRequired'
+                          : provider.credentialState.migration === 'unavailable'
+                            ? 'provider.credentialUnavailable'
+                            : provider.credentialState.migration === 'pending'
+                              ? 'provider.credentialPending'
+                              : 'provider.credentialMigration',
+                    )}
+                  </p>
+                )}
+
+              {provider.credentialState?.scope === 'space' &&
+                credentialSource !== 'oauth' &&
+                credentialSource !== 'external' && (
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-fg-muted">{t('provider.spaceCredential')}</p>
+                    <div className="flex flex-wrap gap-2">
+                      {provider.credentialState.configured && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleShare('publish')}
+                          className="rounded-lg border border-border-default bg-surface px-2.5 py-1 text-xs text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                        >
+                          {t(
+                            provider.credentialState.sharedConfigured
+                              ? 'provider.replaceShared'
+                              : 'provider.publishShared',
+                          )}
+                        </button>
+                      )}
+                      {provider.credentialState.sharedConfigured && (
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => void handleShare('adopt')}
+                          className="rounded-lg border border-border-default bg-surface px-2.5 py-1 text-xs text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                        >
+                          {t('provider.adoptShared')}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+              {provider.credentialState?.scope === 'shared' && (
+                <p className="text-fg-muted">{t('provider.sharedCredential')}</p>
+              )}
+
+              {(provider.credentialState?.migration === 'pending' ||
+                provider.credentialState?.migration === 'unavailable') && (
                 <button
                   type="button"
                   disabled={busy}
-                  onClick={() => void handleShare('publish')}
-                  className="rounded border border-border-default px-2 py-1 disabled:opacity-50"
+                  onClick={() => void handleRetryCredential()}
+                  className="underline hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
                 >
-                  {t(
-                    provider.credentialState.sharedConfigured
-                      ? 'provider.replaceShared'
-                      : 'provider.publishShared',
-                  )}
+                  {t('provider.retryCredential')}
                 </button>
               )}
-              {provider.credentialState.sharedConfigured && (
+
+              {provider.credentialState?.origin === 'env' &&
+                !provider.credentialState.environmentAvailable && (
+                  <p className="text-fg-primary">
+                    {t('provider.environmentUnavailable', {
+                      name: provider.credentialState.environmentName ?? provider.apiKeyEnv,
+                    })}
+                  </p>
+                )}
+
+              {provider.credentialState?.origin === 'file' &&
+                !provider.credentialState.configured &&
+                provider.credentialState.revision !== null &&
+                !provider.credentialState.authentication && (
+                  <p className="text-fg-primary">{t('provider.fileUnavailable')}</p>
+                )}
+
+              {provider.credentialState?.environmentAvailable &&
+                provider.credentialState.origin !== 'env' &&
+                !provider.credentialState.authentication && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => void handleEnvironment()}
+                    className="rounded-lg border border-border-default bg-surface px-2.5 py-1 text-xs text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                  >
+                    {t('provider.useEnvironment', {
+                      name: provider.credentialState.environmentName ?? provider.apiKeyEnv,
+                    })}
+                  </button>
+                )}
+
+              {credentialSource === 'both' && (
+                <p className="text-fg-muted">{t('provider.removeUsesEnvironment')}</p>
+              )}
+            </div>
+          ) : null}
+
+          {/* Row 2: Model Tiers (Built-in Providers — KBot-inspired calm horizontal row) */}
+          {!provider.isCustom && (
+            <div className="flex flex-col gap-3 border-t border-border-default/70 pt-4 md:flex-row md:items-start md:justify-between md:gap-6">
+              <div className="md:w-64 md:shrink-0">
+                <div className="flex items-center gap-2">
+                  <span className="text-xs font-semibold text-fg-primary">
+                    {t('provider.tierModels.title')}
+                  </span>
+                  {tierSaveState === 'saving' && (
+                    <Loader2
+                      className="h-3 w-3 animate-spin text-fg-muted motion-reduce:animate-none"
+                      strokeWidth={1.8}
+                      aria-hidden
+                    />
+                  )}
+                  {tierSaveState === 'saved' && (
+                    <span className="inline-flex items-center gap-1 text-xs text-fg-secondary">
+                      <Check className="h-3 w-3 text-ok" strokeWidth={2} aria-hidden />
+                      {t('provider.tiersSaved')}
+                    </span>
+                  )}
+                </div>
+                <p className="mt-1 text-xs leading-5 text-fg-muted">
+                  {t('provider.tierModels.hint')}
+                </p>
+                {(fastTier.length > 0 || deepTier.length > 0) && (
+                  <button
+                    type="button"
+                    disabled={tierSaveState === 'saving'}
+                    onClick={() => void handleTierChange('', '')}
+                    className="mt-1.5 text-xs text-fg-secondary underline decoration-border-strong underline-offset-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                  >
+                    {t('provider.tierModels.reset')}
+                  </button>
+                )}
+              </div>
+              <div className="grid flex-1 gap-3 sm:grid-cols-2">
+                <label className="block">
+                  <span className="text-xs font-medium text-fg-secondary">
+                    {t('provider.tierModels.fast')}
+                  </span>
+                  <select
+                    value={fastTier}
+                    onChange={(e) => void handleTierChange(e.target.value, deepTier)}
+                    disabled={tierSaveState === 'saving'}
+                    aria-label={`${provider.displayName} ${t('provider.tierModels.fast')}`}
+                    className="mt-1 h-9 w-full rounded-lg border border-border-strong bg-surface-2 px-3 font-mono text-xs text-fg-primary outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30 disabled:opacity-60"
+                  >
+                    <option value="">{t('provider.tierModels.inherit')}</option>
+                    {tierModelOptions.map((modelId) => (
+                      <option key={modelId} value={modelId}>
+                        {modelId}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="text-xs font-medium text-fg-secondary">
+                    {t('provider.tierModels.deep')}
+                  </span>
+                  <select
+                    value={deepTier}
+                    onChange={(e) => void handleTierChange(fastTier, e.target.value)}
+                    disabled={tierSaveState === 'saving'}
+                    aria-label={`${provider.displayName} ${t('provider.tierModels.deep')}`}
+                    className="mt-1 h-9 w-full rounded-lg border border-border-strong bg-surface-2 px-3 font-mono text-xs text-fg-primary outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30 disabled:opacity-60"
+                  >
+                    <option value="">{t('provider.tierModels.inherit')}</option>
+                    {tierModelOptions.map((modelId) => (
+                      <option key={modelId} value={modelId}>
+                        {modelId}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+
+          {/* Row 3: Footer Actions */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-default/70 pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              {provider.configured && (
                 <button
                   type="button"
-                  disabled={busy}
-                  onClick={() => void handleShare('adopt')}
-                  className="rounded border border-border-default px-2 py-1 disabled:opacity-50"
+                  onClick={() => void handleTest()}
+                  disabled={busy || test.kind === 'testing'}
+                  className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
                 >
-                  {t('provider.adoptShared')}
+                  {test.kind === 'testing' && (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                      strokeWidth={1.8}
+                      aria-hidden
+                    />
+                  )}
+                  {t('provider.test')}
+                </button>
+              )}
+              {canSetDefault && (
+                <button
+                  type="button"
+                  onClick={() => void handleSetDefault()}
+                  disabled={busy}
+                  className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Star className="h-3.5 w-3.5 text-fg-secondary" strokeWidth={1.8} aria-hidden />
+                  {t('provider.setDefault')}
+                </button>
+              )}
+              <InlineTestStatus test={test} />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {canRemoveKey && (
+                <button
+                  type="button"
+                  onClick={() => void handleRemoveKey()}
+                  disabled={busy}
+                  className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-secondary hover:border-danger/60 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-danger" strokeWidth={1.8} aria-hidden />
+                  {t('provider.removeKey')}
+                </button>
+              )}
+              {provider.isCustom && (
+                <button
+                  type="button"
+                  onClick={() => void handleRemoveCustom()}
+                  disabled={busy}
+                  className="inline-flex min-h-8 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-secondary hover:border-danger/60 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Trash2 className="h-3.5 w-3.5 text-danger" strokeWidth={1.8} aria-hidden />
+                  {t('common.delete')}
                 </button>
               )}
             </div>
           </div>
-        )}
-      {provider.credentialState?.scope === 'shared' && (
-        <p className="mt-3 text-xs text-fg-muted">{t('provider.sharedCredential')}</p>
-      )}
-      {(provider.credentialState?.migration === 'pending' ||
-        provider.credentialState?.migration === 'unavailable') && (
-        <button
-          type="button"
-          disabled={busy}
-          onClick={() => void handleRetryCredential()}
-          className="mt-3 underline disabled:opacity-50"
-        >
-          {t('provider.retryCredential')}
-        </button>
-      )}
-      {provider.credentialState?.origin === 'env' &&
-        !provider.credentialState.environmentAvailable && (
-          <p className="mt-2 text-xs text-warn">
-            {t('provider.environmentUnavailable', {
-              name: provider.credentialState.environmentName ?? provider.apiKeyEnv,
-            })}
-          </p>
-        )}
-      {provider.credentialState?.origin === 'file' &&
-        !provider.credentialState.configured &&
-        provider.credentialState.revision !== null &&
-        !provider.credentialState.authentication && (
-          <p className="mt-2 text-xs text-warn">{t('provider.fileUnavailable')}</p>
-        )}
-      {provider.credentialState?.environmentAvailable &&
-        provider.credentialState.origin !== 'env' &&
-        !provider.credentialState.authentication && (
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => void handleEnvironment()}
-            className="mt-3 rounded border border-border-default px-2 py-1 text-xs disabled:opacity-50"
-          >
-            {t('provider.useEnvironment', {
-              name: provider.credentialState.environmentName ?? provider.apiKeyEnv,
-            })}
-          </button>
-        )}
-      {credentialSource === 'both' && (
-        <p className="mt-2 text-xs text-fg-muted">{t('provider.removeUsesEnvironment')}</p>
-      )}
 
-      {editing ? (
-        <div className="mt-4 rounded-lg border border-info/40 bg-info/10 p-3">
-          <label className="block text-[11px] font-medium uppercase tracking-wide text-fg-muted">
-            {t('provider.apiKey')}
-          </label>
-          <div className="mt-2 flex gap-2">
-            <div className="relative min-w-0 flex-1">
-              <KeyRound
-                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
+          {err && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-danger/40 bg-surface-2 px-3 py-2 text-xs leading-5 text-fg-primary"
+            >
+              <AlertCircle
+                className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger"
                 strokeWidth={1.8}
                 aria-hidden
               />
-              <input
-                type={reveal ? 'text' : 'password'}
-                autoFocus
-                value={draft}
-                onChange={(e) => setDraft(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void handleSave();
-                  } else if (e.key === 'Escape') {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    setEditing(false);
-                    setDraft('');
-                    setReveal(false);
-                  }
-                }}
-                placeholder={t('provider.pasteKey', {
-                  env: provider.apiKeyEnv || provider.displayName,
-                })}
-                aria-label={`${provider.apiKeyEnv || provider.displayName} ${t('provider.apiKey')}`}
-                className="h-9 w-full rounded-lg border border-border-default bg-surface px-9 text-xs font-mono text-fg-primary outline-none focus:border-info disabled:cursor-not-allowed disabled:opacity-60"
-                autoComplete="off"
-                disabled={busy}
-              />
+              <span>{err}</span>
             </div>
-            <button
-              type="button"
-              onClick={() => setReveal((v) => !v)}
-              disabled={busy}
-              className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-default bg-surface-3 text-fg-muted hover:bg-hover-bg hover:text-fg-primary disabled:cursor-not-allowed disabled:opacity-50"
-              title={reveal ? t('provider.hideKey') : t('provider.showKey')}
-              aria-label={reveal ? t('provider.hideKey') : t('provider.showKey')}
-            >
-              {reveal ? (
-                <EyeOff className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-              ) : (
-                <Eye className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-              )}
-            </button>
-          </div>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => void handleSave()}
-              disabled={busy || draft.trim() === ''}
-              className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-info/50 bg-info/15 px-3 text-xs font-medium text-info hover:bg-info/25 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} />}
-              {t('provider.saveKey')}
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                setEditing(false);
-                setDraft('');
-                setReveal(false);
-              }}
-              disabled={busy}
-              className="inline-flex min-h-8 items-center justify-center rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-50"
-            >
-              {t('common.cancel')}
-            </button>
-            {provider.isCustom && (
-              <button
-                type="button"
-                onClick={() => void handleRemoveCustom()}
-                disabled={busy}
-                className="ml-auto inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-muted hover:border-danger/40 hover:bg-danger/12 hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-                {t('common.delete')}
-              </button>
-            )}
-          </div>
-        </div>
-      ) : (
-        <div className="mt-4 flex flex-wrap gap-2">
-          {provider.isCustom &&
-            (provider.protocol === 'openai' || provider.protocol === 'anthropic') && (
-              <button
-                type="button"
-                onClick={() => {
-                  setEditing(false);
-                  setDraft('');
-                  setReveal(false);
-                  setTest({ kind: 'idle' });
-                  setErr(null);
-                  onEditCustom(provider);
-                }}
-                disabled={busy || externallyEditing}
-                className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs font-medium text-fg-primary hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                <Pencil className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-                {t('provider.edit')}
-              </button>
-            )}
-          <button
-            type="button"
-            onClick={() => setEditing(true)}
-            disabled={busy || externallyEditing || credentialSource === 'oauth'}
-            className={[
-              'inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50',
-              provider.configured
-                ? 'border-border-default bg-surface-3 text-fg-primary hover:bg-hover-bg'
-                : 'border-info/50 bg-info/15 text-info hover:bg-info/25',
-            ].join(' ')}
-          >
-            <KeyRound className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-            {provider.configured ? t('provider.updateKey') : t('provider.addKey')}
-          </button>
-
-          {provider.configured && (
-            <button
-              type="button"
-              onClick={() => void handleTest()}
-              disabled={busy || test.kind === 'testing'}
-              className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-primary hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {test.kind === 'testing' && (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} aria-hidden />
-              )}
-              {t('provider.test')}
-            </button>
-          )}
-
-          {canSetDefault && (
-            <button
-              type="button"
-              onClick={() => void handleSetDefault()}
-              disabled={busy}
-              className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-ok/50 bg-ok/15 px-3 text-xs font-medium text-ok hover:bg-ok/25 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Star className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-              {t('provider.setDefault')}
-            </button>
-          )}
-
-          {canRemoveKey && (
-            <button
-              type="button"
-              onClick={() => void handleRemove()}
-              disabled={busy}
-              className="inline-flex min-h-8 items-center justify-center rounded-lg border border-danger/40 bg-danger/12 px-3 text-xs text-danger hover:bg-danger/20 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {t('provider.removeKey')}
-            </button>
-          )}
-
-          {provider.isCustom && (
-            <button
-              type="button"
-              onClick={() => void handleRemoveCustom()}
-              // 编辑表单打开时禁用删除：删除会令面板级 editingProviderId 悬空、表单被静默卸载
-              disabled={busy || externallyEditing}
-              className="ml-auto inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-muted hover:border-danger/40 hover:bg-danger/12 hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <Trash2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-              {t('common.delete')}
-            </button>
           )}
         </div>
       )}
-
-      <div className="mt-auto pt-3">
-        <TestResult test={test} />
-        {err && (
-          <div className="mt-2 flex items-start gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-[11px] leading-5 text-danger">
-            <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden />
-            <span>{err}</span>
-          </div>
-        )}
-      </div>
     </article>
-  );
-}
-
-function MetaRow({
-  label,
-  value,
-}: {
-  readonly label: string;
-  readonly value: string;
-}): JSX.Element {
-  return (
-    <div className="grid grid-cols-[4.5rem_minmax(0,1fr)] gap-2">
-      <dt className="text-[11px] uppercase tracking-wide text-fg-muted">{label}</dt>
-      <dd className="truncate font-mono text-[11px] text-fg-secondary" title={value}>
-        {value}
-      </dd>
-    </div>
   );
 }
 
@@ -633,66 +881,21 @@ function credentialSourceLabel(source: CredentialSource, t: Translate): string {
   return t('provider.keySource.none');
 }
 
-function StatusBadge({
-  configured,
-  source,
-}: {
-  readonly configured: boolean;
-  readonly source: CredentialSource;
-}): JSX.Element {
-  const { t } = useI18n();
-  return configured ? (
-    <span
-      className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ok/15 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-ok"
-      title={credentialSourceLabel(source, t)}
-    >
-      <CheckCircle2 className="h-3 w-3" strokeWidth={1.8} aria-hidden />
-      {t('provider.ready')}
-    </span>
-  ) : (
-    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-3 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-fg-muted">
-      <XCircle className="h-3 w-3" strokeWidth={1.8} aria-hidden />
-      {t('provider.noKey')}
-    </span>
-  );
-}
-
-function TestResult({ test }: { readonly test: TestState }): JSX.Element | null {
+function InlineTestStatus({ test }: { readonly test: TestState }): JSX.Element | null {
   const { t } = useI18n();
   if (test.kind === 'idle' || test.kind === 'testing') return null;
   if (test.kind === 'ok') {
     return (
-      <div className="flex items-center gap-2 rounded-lg border border-ok/35 bg-ok/10 px-3 py-2 text-[11px] text-ok">
-        <CheckCircle2 className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+      <span className="inline-flex items-center gap-1.5 text-xs text-fg-primary">
+        <CheckCircle2 className="h-3.5 w-3.5 text-ok" strokeWidth={1.8} aria-hidden />
         {t('provider.connectionOk', { ms: test.latencyMs })}
-      </div>
+      </span>
     );
   }
   return (
-    <div className="flex items-start gap-2 rounded-lg border border-danger/35 bg-danger/10 px-3 py-2 text-[11px] leading-5 text-danger">
-      <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" strokeWidth={1.8} aria-hidden />
+    <span role="alert" className="inline-flex items-center gap-1.5 text-xs text-fg-primary">
+      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-danger" strokeWidth={1.8} aria-hidden />
       {test.error}
-    </div>
-  );
-}
-
-function Badge({
-  tone,
-  icon: Icon,
-  children,
-}: {
-  readonly tone: 'ok' | 'info';
-  readonly icon?: typeof Star;
-  readonly children: string;
-}): JSX.Element {
-  const cls =
-    tone === 'ok' ? 'bg-ok/15 text-ok border-ok/30' : 'bg-info/15 text-info border-info/30';
-  return (
-    <span
-      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium ${cls}`}
-    >
-      {Icon && <Icon className="h-3 w-3" strokeWidth={1.8} aria-hidden />}
-      {children}
     </span>
   );
 }

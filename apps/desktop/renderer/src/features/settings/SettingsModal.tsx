@@ -3182,27 +3182,28 @@ function ProvidersPanel(): JSX.Element {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'configured'>('all');
 
   const builtIn = useMemo(() => providers.filter((p) => !p.isCustom), [providers]);
   const custom = useMemo(() => providers.filter((p) => p.isCustom), [providers]);
   const configuredCount = useMemo(() => providers.filter((p) => p.configured).length, [providers]);
   const defaultProvider = useMemo(() => providers.find((p) => p.isDefault), [providers]);
 
-  const filteredBuiltIn = useMemo(() => filterProviders(builtIn, query), [builtIn, query]);
-  const filteredCustom = useMemo(() => filterProviders(custom, query), [custom, query]);
+  const filteredBuiltIn = useMemo(() => {
+    const matched = filterProviders(builtIn, query);
+    return statusFilter === 'configured' ? matched.filter((p) => p.configured) : matched;
+  }, [builtIn, query, statusFilter]);
+  const filteredCustom = useMemo(() => {
+    const matched = filterProviders(custom, query);
+    return statusFilter === 'configured' ? matched.filter((p) => p.configured) : matched;
+  }, [custom, query, statusFilter]);
+
   const editingProviderId = providerEditor?.providerId ?? null;
-  // 编辑态按 id 查找（而非保留对象快照）：部分保存路径会保持表单打开并 refresh，
-  // 需始终基于最新 provider 数据计算（如 hasExistingManagedKey 依赖 configuredSource）。
   const editingProvider = useMemo(
     () => (editingProviderId ? (providers.find((p) => p.id === editingProviderId) ?? null) : null),
     [providers, editingProviderId],
   );
-  const editingVisibleInCustom = useMemo(
-    () => editingProvider !== null && filteredCustom.some((p) => p.id === editingProvider.id),
-    [editingProvider, filteredCustom],
-  );
-  const showTopProviderForm =
-    showCustomForm || (editingProvider !== null && !editingVisibleInCustom);
+  const showingSubView = showCustomForm || editingProvider !== null;
   const providerFormContainerRef = useRef<HTMLDivElement | null>(null);
   const activeProviderFormKey = showCustomForm
     ? ADD_PROVIDER_FORM_KEY
@@ -3214,33 +3215,6 @@ function ProvidersPanel(): JSX.Element {
     if (!activeProviderFormKey) return;
     providerFormContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
   }, [activeProviderFormKey]);
-
-  const renderCustomProviderForm = (): JSX.Element => (
-    <CustomProviderForm
-      // 编辑另一个 provider 时 remount；部分保存导致 id 变化时保持当前表单，
-      // 避免后续凭据错误因 remount 而消失。
-      key={providerEditor?.formKey ?? ADD_PROVIDER_FORM_KEY}
-      provider={editingProvider ?? undefined}
-      onAdded={async () => {
-        setShowCustomForm(false);
-        await refresh();
-      }}
-      onPartialAdded={async () => {
-        await refresh();
-      }}
-      onSaved={async () => {
-        setProviderEditor(null);
-        await refresh();
-      }}
-      onPartialSaved={async (providerId) => {
-        await refresh(providerId);
-      }}
-      onCancel={() => {
-        setShowCustomForm(false);
-        setProviderEditor(null);
-      }}
-    />
-  );
 
   function beginEditCustom(provider: ProviderInfo): void {
     setProviderEditor(beginProviderEdit(provider.id));
@@ -3282,100 +3256,85 @@ function ProvidersPanel(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  if (showingSubView) {
+    return (
+      <div ref={providerFormContainerRef} data-testid="provider-subview" className="p-5">
+        <CustomProviderForm
+          key={providerEditor?.formKey ?? ADD_PROVIDER_FORM_KEY}
+          provider={editingProvider ?? undefined}
+          onAdded={async () => {
+            setShowCustomForm(false);
+            await refresh();
+          }}
+          onPartialAdded={async () => {
+            await refresh();
+          }}
+          onSaved={async () => {
+            setProviderEditor(null);
+            await refresh();
+          }}
+          onPartialSaved={async (providerId) => {
+            await refresh(providerId);
+          }}
+          onDeleted={async () => {
+            setProviderEditor(null);
+            setShowCustomForm(false);
+            await refresh();
+          }}
+          onCancel={() => {
+            setShowCustomForm(false);
+            setProviderEditor(null);
+          }}
+        />
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-4 p-5">
-      <p className="settings-scope-note">{t('settings.keySafety.description')}</p>
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <ProviderStat
-            label={t('settings.providers.configured')}
-            value={`${configuredCount}/${providers.length}`}
-            detail={t('settings.providers.configured.detail')}
-          />
-          <ProviderStat
-            label={t('settings.providers.default')}
-            value={defaultProvider?.displayName ?? t('settings.providers.default.none')}
-            detail={defaultProvider?.defaultModel ?? t('settings.providers.default.detail')}
-          />
-          <ProviderStat
-            label={t('settings.providers.custom')}
-            value={String(custom.length)}
-            detail={t('settings.providers.custom.detail')}
-          />
-          <ProviderStat
-            label={t('settings.providers.keyStorage')}
-            value={
-              keychainBackend === 'file'
-                ? t('settings.providers.keyStorage.file')
-                : keychainBackend === 'unknown'
-                  ? t('provider.keySource.unknown')
-                  : keychainBackend === 'memory'
-                    ? t('settings.providers.keyStorage.memory')
-                    : t('settings.providers.keyStorage.keychain')
-            }
-            detail={
-              keychainBackend === 'file'
-                ? t('settings.providers.keyStorage.fileDetail')
-                : keychainBackend === 'unknown'
-                  ? t('settings.providers.keyStorage.unknownDetail')
-                  : keychainBackend === 'memory'
-                    ? t('settings.providers.keyStorage.memoryDetail')
-                    : t('settings.providers.keyStorage.keychainDetail')
-            }
-          />
-        </div>
-        <div className="flex items-start gap-2">
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={loading}
-            className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-primary hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
-              strokeWidth={1.8}
-              aria-hidden
-            />
-            {t('common.refresh')}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (showCustomForm || editingProvider) {
-                setShowCustomForm(false);
-                setProviderEditor(null);
-              } else {
-                beginAddCustom();
-              }
-            }}
-            className="btn-accent inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium"
-          >
-            {showCustomForm || editingProvider ? (
-              <X className="h-3.5 w-3.5" strokeWidth={1.8} />
-            ) : (
-              <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
-            )}
-            {showCustomForm || editingProvider
-              ? t('settings.providers.closeForm')
-              : t('settings.providers.addCustom')}
-          </button>
-        </div>
+    <div className="space-y-6 p-5">
+      {/* Unified Recessed 4-Metric KPI Strip (KBot v2-settings-light.png pattern) */}
+      <div className="grid divide-y divide-border-default rounded-xl border border-border-default bg-surface-2 sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-4 xl:divide-x">
+        <ProviderStat
+          label={t('settings.providers.configured')}
+          value={`${configuredCount} / ${providers.length}`}
+          detail={t('settings.providers.configured.detail')}
+        />
+        <ProviderStat
+          label={t('settings.providers.default')}
+          value={defaultProvider?.displayName ?? t('settings.providers.default.none')}
+          detail={defaultProvider?.defaultModel ?? t('settings.providers.default.detail')}
+        />
+        <ProviderStat
+          label={t('settings.providers.custom')}
+          value={String(custom.length)}
+          detail={t('settings.providers.custom.detail')}
+        />
+        <ProviderStat
+          label={t('settings.providers.keyStorage')}
+          value={
+            keychainBackend === 'file'
+              ? t('settings.providers.keyStorage.file')
+              : keychainBackend === 'unknown'
+                ? t('provider.keySource.unknown')
+                : keychainBackend === 'memory'
+                  ? t('settings.providers.keyStorage.memory')
+                  : t('settings.providers.keyStorage.keychain')
+          }
+          detail={
+            keychainBackend === 'file'
+              ? t('settings.providers.keyStorage.fileDetail')
+              : keychainBackend === 'unknown'
+                ? t('settings.providers.keyStorage.unknownDetail')
+                : keychainBackend === 'memory'
+                  ? t('settings.providers.keyStorage.memoryDetail')
+                  : t('settings.providers.keyStorage.keychainDetail')
+          }
+        />
       </div>
 
-      {err && (
-        <div className="rounded-lg border border-danger/40 bg-danger/12 px-3 py-2 text-xs text-danger">
-          {err}
-        </div>
-      )}
-
-      {showTopProviderForm && (
-        <div ref={providerFormContainerRef} data-testid="provider-top-editor">
-          {renderCustomProviderForm()}
-        </div>
-      )}
-
-      <div className="flex flex-col gap-3 rounded-lg border border-border-default bg-surface-2 p-3 sm:flex-row sm:items-center">
-        <label className="relative min-w-0 flex-1">
+      {/* Calm Search, Filter & Refresh Bar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="relative min-w-[220px] flex-1">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
             strokeWidth={1.8}
@@ -3385,51 +3344,74 @@ function ProvidersPanel(): JSX.Element {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="h-9 w-full rounded-lg border border-border-default bg-surface pl-9 pr-3 text-xs text-fg-primary outline-none focus:border-info"
+            className="h-9 w-full rounded-lg border border-border-strong bg-surface-2 pl-9 pr-3 text-xs text-fg-primary outline-none placeholder:text-fg-muted focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
             placeholder={t('settings.providers.search.placeholder')}
             aria-label={t('settings.providers.search.aria')}
           />
         </label>
-        <div className="text-xs text-fg-muted">
-          {t('settings.providers.search.shown', {
-            count: filteredBuiltIn.length + filteredCustom.length,
-          })}
+        <div
+          role="group"
+          aria-label={t('settings.providers.search.aria')}
+          className="inline-flex h-9 items-center rounded-lg border border-border-default bg-surface-2 p-1"
+        >
+          <button
+            type="button"
+            aria-pressed={statusFilter === 'all'}
+            onClick={() => setStatusFilter('all')}
+            className={[
+              'h-7 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info',
+              statusFilter === 'all'
+                ? 'bg-surface text-fg-primary shadow-sm'
+                : 'text-fg-secondary hover:text-fg-primary',
+            ].join(' ')}
+          >
+            {t('provider.filter.all')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={statusFilter === 'configured'}
+            onClick={() => setStatusFilter('configured')}
+            className={[
+              'h-7 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info',
+              statusFilter === 'configured'
+                ? 'bg-surface text-fg-primary shadow-sm'
+                : 'text-fg-secondary hover:text-fg-primary',
+            ].join(' ')}
+          >
+            {t('provider.filter.configured')}
+          </button>
         </div>
+        <button
+          type="button"
+          onClick={() => void refresh()}
+          disabled={loading}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`}
+            strokeWidth={1.8}
+            aria-hidden
+          />
+          {t('common.refresh')}
+        </button>
       </div>
 
-      <ProviderGroup
-        title={t('settings.providers.customGroup.title')}
-        description={t('settings.providers.customGroup.description')}
-        providers={filteredCustom}
-        empty={
-          query.trim()
-            ? t('settings.providers.customGroup.emptySearch')
-            : t('settings.providers.customGroup.empty')
-        }
-        onChanged={refresh}
-        onEditCustom={beginEditCustom}
-        externallyEditingId={editingProviderId}
-        renderInlineEditor={
-          editingVisibleInCustom
-            ? () => (
-                <div
-                  ref={providerFormContainerRef}
-                  className="xl:col-span-2"
-                  data-testid="provider-inline-editor"
-                >
-                  {renderCustomProviderForm()}
-                </div>
-              )
-            : undefined
-        }
-      />
+      {err && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger/40 bg-surface-2 px-3 py-2 text-xs text-fg-primary"
+        >
+          {err}
+        </div>
+      )}
 
+      {/* Built-in Providers Accordion List */}
       <ProviderGroup
         title={t('settings.providers.builtInGroup.title')}
         description={t('settings.providers.builtInGroup.description')}
         providers={filteredBuiltIn}
         empty={
-          query.trim()
+          query.trim() || statusFilter === 'configured'
             ? t('settings.providers.builtInGroup.emptySearch')
             : t('settings.providers.builtInGroup.empty')
         }
@@ -3438,17 +3420,36 @@ function ProvidersPanel(): JSX.Element {
         externallyEditingId={editingProviderId}
       />
 
-      <section className="rounded-lg border border-border-default bg-surface-2 p-4">
-        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-muted">
-          {t('settings.providers.storage.title')}
-        </h3>
-        <div className="grid gap-2 text-xs leading-5 text-fg-muted sm:grid-cols-2">
-          <div>{t('settings.providers.storage.file')}</div>
-          <div>{t('settings.providers.storage.customProviders')}</div>
-          <div>{t('settings.providers.storage.rendererState')}</div>
-          <div>{t('settings.providers.storage.defaultProvider')}</div>
-        </div>
-      </section>
+      {/* Custom Providers List with Header Add Button */}
+      <ProviderGroup
+        title={t('settings.providers.customGroup.title')}
+        description={t('settings.providers.customGroup.description')}
+        providers={filteredCustom}
+        empty={
+          query.trim() || statusFilter === 'configured'
+            ? t('settings.providers.customGroup.emptySearch')
+            : t('settings.providers.customGroup.empty')
+        }
+        onChanged={refresh}
+        onEditCustom={beginEditCustom}
+        externallyEditingId={editingProviderId}
+        headerAction={
+          <button
+            type="button"
+            onClick={beginAddCustom}
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+            {t('settings.providers.addCustom')}
+          </button>
+        }
+      />
+
+      {/* Calm Footnote */}
+      <footer className="space-y-1 border-t border-border-default pt-4 text-xs leading-5 text-fg-muted">
+        <p>{t('settings.keySafety.description')}</p>
+        <p>{t('settings.providers.storage.modelTiers')}</p>
+      </footer>
     </div>
   );
 }
@@ -3466,6 +3467,8 @@ function filterProviders(
       p.apiKeyEnv,
       p.protocol,
       p.defaultModel,
+      p.fastModel ?? '',
+      p.deepModel ?? '',
       p.baseUrl ?? '',
       ...(p.models ?? []),
     ];
@@ -3482,6 +3485,7 @@ export function ProviderGroup({
   onEditCustom,
   externallyEditingId,
   renderInlineEditor,
+  headerAction,
 }: {
   readonly title: string;
   readonly description: string;
@@ -3491,22 +3495,26 @@ export function ProviderGroup({
   readonly onEditCustom: (provider: ProviderInfo) => void;
   readonly externallyEditingId: string | null;
   readonly renderInlineEditor?: () => JSX.Element;
+  readonly headerAction?: ReactNode;
 }): JSX.Element {
   return (
-    <section className="space-y-3">
-      <div className="flex items-end justify-between gap-3">
-        <div>
+    <section className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-baseline gap-2.5">
           <h3 className="text-sm font-semibold text-fg-primary">{title}</h3>
           <p className="text-xs text-fg-muted">{description}</p>
         </div>
-        <span className="text-xs text-fg-muted">{providers.length}</span>
+        <div className="flex items-center gap-2">
+          {headerAction}
+          <span className="text-xs text-fg-muted">{providers.length}</span>
+        </div>
       </div>
       {providers.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border-default bg-surface-2 px-4 py-5 text-center text-xs text-fg-muted">
+        <div className="rounded-xl border border-dashed border-border-default bg-surface-2/60 px-4 py-5 text-center text-xs text-fg-muted">
           {empty}
         </div>
       ) : (
-        <div className="grid grid-flow-dense grid-cols-1 gap-3 xl:grid-cols-2">
+        <div className="border-t border-border-default/70">
           {providers.map((p) => {
             const isEditing = externallyEditingId === p.id;
             return (
@@ -3540,13 +3548,13 @@ function ProviderStat({
     <div
       role="group"
       aria-label={`${label}: ${value}. ${detail}`}
-      className="min-w-0 rounded-lg border border-border-default bg-surface-2 p-3"
+      className="min-w-0 px-4 py-3"
     >
-      <div className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">{label}</div>
-      <div className="mt-1 truncate text-sm font-semibold text-fg-primary" title={value}>
+      <div className="text-xs text-fg-secondary">{label}</div>
+      <div className="mt-1 truncate text-base font-semibold text-fg-primary" title={value}>
         {value}
       </div>
-      <div className="mt-0.5 truncate text-[11px] text-fg-muted" title={detail}>
+      <div className="mt-0.5 truncate text-xs text-fg-secondary" title={detail}>
         {detail}
       </div>
     </div>

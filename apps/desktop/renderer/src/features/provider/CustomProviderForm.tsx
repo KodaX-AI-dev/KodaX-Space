@@ -7,7 +7,19 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from 'react';
-import { Check, Eye, EyeOff, KeyRound, Loader2, Plus, Save, Server } from 'lucide-react';
+import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  CheckCircle2,
+  ChevronRight,
+  Eye,
+  EyeOff,
+  Loader2,
+  Plus,
+  Save,
+  Trash2,
+} from 'lucide-react';
 import {
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX,
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
@@ -24,6 +36,7 @@ import {
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 import { useAppStore } from '../../store/appStore.js';
+import { requestConfirm } from '../../store/confirmStore.js';
 
 interface CustomProviderFormProps {
   readonly provider?: ProviderInfo;
@@ -31,11 +44,17 @@ interface CustomProviderFormProps {
   readonly onPartialAdded?: (providerId: string) => Promise<void>;
   readonly onSaved?: (providerId: string) => Promise<void>;
   readonly onPartialSaved?: (providerId: string) => Promise<void>;
+  readonly onDeleted?: () => Promise<void>;
   readonly onCancel: () => void;
 }
 type CustomProtocol = 'openai' | 'anthropic';
 type CredentialMode = 'apiKey' | 'env';
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
+type TestState =
+  | { kind: 'idle' }
+  | { kind: 'testing' }
+  | { kind: 'ok'; latencyMs: number }
+  | { kind: 'fail'; error: string };
 
 function providerProtocol(provider: ProviderInfo | undefined): CustomProtocol {
   return provider?.protocol === 'anthropic' ? 'anthropic' : 'openai';
@@ -77,7 +96,6 @@ function reasoningDefaultOf(reasoning: CustomProviderReasoning | undefined): str
   return reasoning && reasoning !== 'none' ? (reasoning.default ?? '') : '';
 }
 
-/** Build the SDK friendly reasoning declaration from the form fields (undefined = not declared). */
 function buildReasoning(
   none: boolean,
   effortsCsv: string,
@@ -198,6 +216,11 @@ const FIELD_IDS = {
   imagePixelCapHint: 'custom-provider-image-pixel-cap-hint',
   models: 'custom-provider-models',
   modelsHint: 'custom-provider-models-hint',
+  tierSuggestions: 'custom-provider-tier-suggestions',
+  fastModel: 'custom-provider-fast-model',
+  fastModelHint: 'custom-provider-fast-model-hint',
+  deepModel: 'custom-provider-deep-model',
+  deepModelHint: 'custom-provider-deep-model-hint',
   capabilityPresetsLabel: 'custom-provider-capability-presets-label',
   capabilityPresetsHint: 'custom-provider-capability-presets-hint',
   reasoningHint: 'custom-provider-reasoning-hint',
@@ -213,6 +236,7 @@ export function CustomProviderForm({
   onPartialAdded,
   onSaved,
   onPartialSaved,
+  onDeleted,
   onCancel,
 }: CustomProviderFormProps): JSX.Element {
   const { t } = useI18n();
@@ -245,6 +269,8 @@ export function CustomProviderForm({
   );
   const [apiKeyEnv, setApiKeyEnv] = useState(provider?.apiKeyEnv ?? '');
   const [defaultModel, setDefaultModel] = useState(provider?.defaultModel ?? '');
+  const [fastModel, setFastModel] = useState(provider?.fastModel ?? '');
+  const [deepModel, setDeepModel] = useState(provider?.deepModel ?? '');
   const [contextWindow, setContextWindow] = useState(
     provider?.contextWindow !== undefined ? String(provider.contextWindow) : '',
   );
@@ -265,6 +291,7 @@ export function CustomProviderForm({
   const [setAsDefault, setSetAsDefault] = useState(!isEditing);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [test, setTest] = useState<TestState>({ kind: 'idle' });
   const [step, setStep] = useState<'idle' | 'provider' | 'key' | 'removeKey' | 'default'>('idle');
   const [createdProviderId, setCreatedProviderId] = useState<string | null>(null);
 
@@ -274,6 +301,57 @@ export function CustomProviderForm({
     },
     [],
   );
+
+  async function handleTestConnection(): Promise<void> {
+    if (!window.kodaxSpace || !provider || test.kind === 'testing') return;
+    setTest({ kind: 'testing' });
+    setErr(null);
+    try {
+      const result = await window.kodaxSpace.invoke('provider.test', { providerId: provider.id });
+      if (!result.ok) {
+        setTest({ kind: 'fail', error: `${result.error.code}: ${result.error.message}` });
+        return;
+      }
+      if (result.data.ok) {
+        setTest({ kind: 'ok', latencyMs: result.data.latencyMs ?? 0 });
+      } else {
+        setTest({ kind: 'fail', error: result.data.error ?? 'unknown error' });
+      }
+    } catch (e) {
+      setTest({ kind: 'fail', error: e instanceof Error ? e.message : String(e) });
+    }
+  }
+
+  async function handleDeleteCustom(): Promise<void> {
+    if (!window.kodaxSpace || !provider) return;
+    const confirmed = await requestConfirm({
+      message: t('provider.deleteConfirm', { name: provider.displayName }),
+      danger: true,
+      confirmLabel: t('common.delete'),
+    });
+    if (!confirmed) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const result = await window.kodaxSpace.invoke('provider.removeCustom', {
+        providerId: provider.id,
+        expected: provider.credentialState,
+      });
+      if (!result.ok) {
+        setErr(`${result.error.code}: ${result.error.message}`);
+        return;
+      }
+      if (!result.data.ok) {
+        setErr(t('provider.deleteFailed'));
+        return;
+      }
+      await onDeleted?.();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
+  }
 
   async function handleSubmit(e: FormEvent): Promise<void> {
     e.preventDefault();
@@ -289,6 +367,8 @@ export function CustomProviderForm({
 
     try {
       const trimmedDefaultModel = defaultModel.trim();
+      const trimmedFastModel = fastModel.trim();
+      const trimmedDeepModel = deepModel.trim();
       const models = normalizeModels(trimmedDefaultModel, modelsCsv);
       const parsedContextWindow = parseContextWindow(contextWindow);
       if (contextWindow.trim().length > 0 && parsedContextWindow === undefined) {
@@ -337,6 +417,8 @@ export function CustomProviderForm({
         skipBaseUrlValidation: skipBaseUrlValidation ? true : undefined,
         apiKeyEnv: effectiveApiKeyEnv,
         defaultModel: trimmedDefaultModel,
+        ...(trimmedFastModel.length > 0 ? { fastModel: trimmedFastModel } : {}),
+        ...(trimmedDeepModel.length > 0 ? { deepModel: trimmedDeepModel } : {}),
         models,
         ...(effectiveModelCapabilityPresets !== undefined
           ? { modelCapabilityPresets: effectiveModelCapabilityPresets }
@@ -400,7 +482,6 @@ export function CustomProviderForm({
       }
 
       const result = await window.kodaxSpace.invoke('provider.addCustom', config);
-
       if (!result.ok) {
         setErr(`${result.error.code}: ${result.error.message}`);
         return;
@@ -454,6 +535,7 @@ export function CustomProviderForm({
       }
     }
   }
+
   function handleKeyDown(e: KeyboardEvent<HTMLFormElement>): void {
     if (e.key !== 'Escape') return;
     e.preventDefault();
@@ -508,6 +590,18 @@ export function CustomProviderForm({
     }
     return builtins;
   }, [presetProviderChoices, baseProvider]);
+
+  const advancedCustomCount =
+    (baseProvider.trim().length > 0 ? 1 : 0) +
+    (skipBaseUrlValidation ? 1 : 0) +
+    (promptCacheAffinity ? 1 : 0) +
+    (imageInput ? 1 : 0) +
+    (videoInput && !videoInputBlocked ? 1 : 0) +
+    (imagePixelCap.trim().length > 0 ? 1 : 0) +
+    (maxVideoBytes.trim().length > 0 ? 1 : 0) +
+    (Object.keys(modelCapabilityPresets).length > 0 && !presetsBlockedByResponses ? 1 : 0) +
+    (reasoningNone || reasoningEfforts.trim().length > 0 ? 1 : 0);
+
   const valid =
     displayName.trim().length > 0 &&
     baseUrl.trim().length > 0 &&
@@ -524,704 +618,894 @@ export function CustomProviderForm({
     <form
       onSubmit={(e) => void handleSubmit(e)}
       onKeyDown={handleKeyDown}
-      className={[
-        'rounded-lg border bg-surface-2 p-4 shadow-sm',
-        isEditing ? 'border-info/45' : 'border-border-default',
-      ].join(' ')}
+      className="space-y-6 rounded-xl border border-border-default bg-surface p-6"
     >
-      <div className="mb-4 flex items-start gap-3">
-        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-accent/35 bg-accent/15 text-accent-ink">
-          <Server className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-        </div>
-        <div className="min-w-0 flex-1">
-          <h3 className="text-sm font-semibold text-fg-primary">
-            {isEditing ? t('customProvider.editTitle') : t('customProvider.title')}
-          </h3>
-          <p className="mt-0.5 text-xs leading-5 text-fg-muted">
+      {/* Breadcrumb & Sub-view Header */}
+      <div className="space-y-2 border-b border-border-default pb-4">
+        <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-fg-muted">
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={busy}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-fg-secondary hover:bg-surface-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+          >
+            <ArrowLeft className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+            {t('provider.backToList')}
+          </button>
+          <ChevronRight className="h-3.5 w-3.5 text-fg-muted" strokeWidth={1.8} aria-hidden />
+          <span>{t('provider.badge.custom')}</span>
+        </nav>
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <h2 className="text-xl font-semibold tracking-tight text-fg-primary">
+            {isEditing ? provider.displayName : t('customProvider.title')}
+          </h2>
+          <p className="text-xs text-fg-muted">
             {isEditing ? t('customProvider.editDescription') : t('customProvider.description')}
           </p>
         </div>
       </div>
 
-      <div className="grid gap-3 lg:grid-cols-2">
-        <Field
-          label={t('customProvider.displayName.label')}
-          hint={t('customProvider.displayName.hint')}
-          inputId={FIELD_IDS.displayName}
-          hintId={FIELD_IDS.displayNameHint}
-          requiredLabel={t('common.required')}
-        >
-          <input
-            id={FIELD_IDS.displayName}
-            type="text"
-            value={displayName}
-            onChange={(e) => setDisplayName(e.target.value)}
-            placeholder="OpenRouter"
-            className={inputClass}
-            required
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.displayNameHint}
-          />
-        </Field>
+      {/* Two-Column KBot-inspired Editor + Sticky Context Sidebar */}
+      <div className="grid gap-6 lg:grid-cols-12 lg:items-start">
+        <div className="min-w-0 space-y-6 lg:col-span-8">
+          {/* Section 1: Connection */}
+          <section className="space-y-4">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
+              {t('customProvider.section.connection')}
+            </h3>
 
-        <Field
-          label={t('customProvider.protocol.label')}
-          hint={t('customProvider.protocol.hint')}
-          labelId={FIELD_IDS.protocolLabel}
-          hintId={FIELD_IDS.protocolHint}
-        >
-          <div
-            role="group"
-            aria-labelledby={FIELD_IDS.protocolLabel}
-            aria-describedby={FIELD_IDS.protocolHint}
-            className="grid grid-cols-2 gap-2"
-          >
-            <ProtocolButton
-              active={protocol === 'openai'}
-              label={t('customProvider.protocol.openai')}
-              onClick={() => setProtocol('openai')}
-              disabled={formLocked}
-            />
-            <ProtocolButton
-              active={protocol === 'anthropic'}
-              label={t('customProvider.protocol.anthropic')}
-              onClick={() => {
-                setProtocol('anthropic');
-                setApi('chat-completions');
-              }}
-              disabled={formLocked}
-            />
-          </div>
-        </Field>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label={t('customProvider.displayName.label')}
+                hint={t('customProvider.displayName.hint')}
+                inputId={FIELD_IDS.displayName}
+                hintId={FIELD_IDS.displayNameHint}
+                requiredLabel={t('common.required')}
+              >
+                <input
+                  id={FIELD_IDS.displayName}
+                  type="text"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  placeholder="OpenRouter / DeepSeek / Ollama"
+                  className={inputClass}
+                  required
+                  disabled={formLocked}
+                  aria-describedby={FIELD_IDS.displayNameHint}
+                />
+              </Field>
 
-        {protocol === 'openai' && (
-          <Field
-            label={t('customProvider.api.label')}
-            hint={t('customProvider.api.hint')}
-            labelId={FIELD_IDS.apiLabel}
-            hintId={FIELD_IDS.apiHint}
-          >
-            <div
-              role="group"
-              aria-labelledby={FIELD_IDS.apiLabel}
-              aria-describedby={FIELD_IDS.apiHint}
-              className="grid grid-cols-2 gap-2"
-            >
-              <ProtocolButton
-                active={api === 'chat-completions'}
-                label={t('customProvider.api.chatCompletions')}
-                onClick={() => setApi('chat-completions')}
-                disabled={formLocked}
-              />
-              <ProtocolButton
-                active={api === 'responses'}
-                label={t('customProvider.api.responses')}
-                onClick={() => {
-                  setApi('responses');
-                  setVideoInput(false);
-                }}
-                disabled={formLocked}
-              />
+              <Field
+                label={t('customProvider.protocol.label')}
+                hint={t('customProvider.protocol.hint')}
+                labelId={FIELD_IDS.protocolLabel}
+                hintId={FIELD_IDS.protocolHint}
+                requiredLabel={t('common.required')}
+              >
+                <div
+                  role="group"
+                  aria-labelledby={FIELD_IDS.protocolLabel}
+                  aria-describedby={FIELD_IDS.protocolHint}
+                  className="grid grid-cols-2 gap-1 rounded-lg border border-border-default bg-surface-2 p-1"
+                >
+                  <SegmentedButton
+                    active={protocol === 'openai'}
+                    label={t('customProvider.protocol.openai')}
+                    onClick={() => setProtocol('openai')}
+                    disabled={formLocked}
+                  />
+                  <SegmentedButton
+                    active={protocol === 'anthropic'}
+                    label={t('customProvider.protocol.anthropic')}
+                    onClick={() => {
+                      setProtocol('anthropic');
+                      setApi('chat-completions');
+                    }}
+                    disabled={formLocked}
+                  />
+                </div>
+              </Field>
             </div>
-          </Field>
-        )}
 
-        <Field
-          label={t('customProvider.baseProvider.label')}
-          hint={t('customProvider.baseProvider.hint')}
-          inputId={FIELD_IDS.baseProvider}
-          hintId={FIELD_IDS.baseProviderHint}
-        >
-          <select
-            id={FIELD_IDS.baseProvider}
-            value={baseProvider}
-            onChange={(e) => setBaseProvider(e.target.value)}
-            className={inputClass}
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.baseProviderHint}
-          >
-            <option value="">{t('customProvider.baseProvider.none')}</option>
-            {baseProviderChoices.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.displayName} ({item.id})
-              </option>
-            ))}
-          </select>
-        </Field>
-
-        <Field
-          label={t('customProvider.baseUrl.label')}
-          hint={t('customProvider.baseUrl.hint')}
-          inputId={FIELD_IDS.baseUrl}
-          hintId={FIELD_IDS.baseUrlHint}
-          requiredLabel={t('common.required')}
-        >
-          <input
-            id={FIELD_IDS.baseUrl}
-            type="url"
-            value={baseUrl}
-            onChange={(e) => setBaseUrl(e.target.value)}
-            placeholder="https://api.example.com/v1"
-            className={`${inputClass} font-mono`}
-            required
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.baseUrlHint}
-          />
-        </Field>
-
-        <label
-          htmlFor={FIELD_IDS.skipBaseUrlValidation}
-          className="flex cursor-pointer items-start gap-3 rounded-lg border border-warning/40 bg-warning/10 px-3 py-3 lg:col-span-2"
-        >
-          <input
-            id={FIELD_IDS.skipBaseUrlValidation}
-            type="checkbox"
-            checked={skipBaseUrlValidation}
-            onChange={(e) => setSkipBaseUrlValidation(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-warning"
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.skipBaseUrlValidationHint}
-          />
-          <span className="min-w-0">
-            <span className="block text-xs font-medium text-fg-primary">
-              {t('customProvider.skipBaseUrlValidation.title')}
-            </span>
-            <span
-              id={FIELD_IDS.skipBaseUrlValidationHint}
-              className="mt-0.5 block text-[11px] leading-5 text-fg-muted"
-            >
-              {t('customProvider.skipBaseUrlValidation.description')}
-            </span>
-          </span>
-        </label>
-
-        <label
-          htmlFor={FIELD_IDS.promptCacheAffinity}
-          className="flex cursor-pointer items-start gap-3 rounded-lg border border-info/35 bg-info/10 px-3 py-3 lg:col-span-2"
-        >
-          <input
-            id={FIELD_IDS.promptCacheAffinity}
-            type="checkbox"
-            checked={promptCacheAffinity}
-            onChange={(e) => setPromptCacheAffinity(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-info"
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.promptCacheAffinityHint}
-          />
-          <span className="min-w-0">
-            <span className="block text-xs font-medium text-fg-primary">
-              {t('customProvider.promptCacheAffinity.title')}
-            </span>
-            <span
-              id={FIELD_IDS.promptCacheAffinityHint}
-              className="mt-0.5 block text-[11px] leading-5 text-fg-muted"
-            >
-              {t('customProvider.promptCacheAffinity.description')}
-            </span>
-          </span>
-        </label>
-
-        <label
-          htmlFor={FIELD_IDS.imageInput}
-          className="flex cursor-pointer items-start gap-3 rounded-lg border border-info/35 bg-info/10 px-3 py-3 lg:col-span-2"
-        >
-          <input
-            id={FIELD_IDS.imageInput}
-            type="checkbox"
-            checked={imageInput}
-            onChange={(e) => setImageInput(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-info"
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.imageInputHint}
-          />
-          <span className="min-w-0">
-            <span className="block text-xs font-medium text-fg-primary">
-              {t('customProvider.imageInput.title')}
-            </span>
-            <span
-              id={FIELD_IDS.imageInputHint}
-              className="mt-0.5 block text-[11px] leading-5 text-fg-muted"
-            >
-              {t('customProvider.imageInput.description')}
-            </span>
-          </span>
-        </label>
-
-        <label
-          htmlFor={FIELD_IDS.videoInput}
-          className={`flex items-start gap-3 rounded-lg border border-info/35 bg-info/10 px-3 py-3 lg:col-span-2 ${
-            videoInputBlocked ? 'cursor-not-allowed opacity-65' : 'cursor-pointer'
-          }`}
-        >
-          <input
-            id={FIELD_IDS.videoInput}
-            type="checkbox"
-            checked={videoInput && !videoInputBlocked}
-            onChange={(e) => setVideoInput(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-info"
-            disabled={formLocked || videoInputBlocked}
-            aria-describedby={FIELD_IDS.videoInputHint}
-          />
-          <span className="min-w-0">
-            <span className="block text-xs font-medium text-fg-primary">
-              {t('customProvider.videoInput.title')}
-            </span>
-            <span
-              id={FIELD_IDS.videoInputHint}
-              className="mt-0.5 block text-[11px] leading-5 text-fg-muted"
-            >
-              {videoBlockedByResponses
-                ? t('customProvider.videoInput.unavailableResponses')
-                : videoBlockedByOfficialAnthropic
-                  ? t('customProvider.videoInput.unavailableAnthropic')
-                  : t('customProvider.videoInput.description')}
-            </span>
-          </span>
-        </label>
-
-        <Field
-          label={t('customProvider.credentialMode.label')}
-          hint={t('customProvider.credentialMode.hint')}
-          labelId={FIELD_IDS.credentialModeLabel}
-          hintId={FIELD_IDS.credentialModeHint}
-          className="lg:col-span-2"
-          requiredLabel={t('common.required')}
-        >
-          <div
-            role="group"
-            aria-labelledby={FIELD_IDS.credentialModeLabel}
-            aria-describedby={FIELD_IDS.credentialModeHint}
-            className="grid grid-cols-2 gap-2"
-          >
-            <ProtocolButton
-              active={credentialMode === 'apiKey'}
-              label={t('customProvider.credentialMode.apiKey')}
-              onClick={() => {
-                setCredentialMode('apiKey');
-                if (!isEditing) setApiKeyEnv('');
-              }}
-              disabled={formLocked}
-            />
-            <ProtocolButton
-              active={credentialMode === 'env'}
-              label={t('customProvider.credentialMode.env')}
-              onClick={() => {
-                setCredentialMode('env');
-                setApiKey('');
-                setRevealKey(false);
-              }}
-              disabled={formLocked}
-            />
-          </div>
-        </Field>
-
-        {credentialMode === 'env' && (
-          <Field
-            label={t('customProvider.apiKeyEnv.label')}
-            hint={t('customProvider.apiKeyEnv.hint')}
-            inputId={FIELD_IDS.apiKeyEnv}
-            hintId={FIELD_IDS.apiKeyEnvHint}
-            requiredLabel={t('common.required')}
-          >
-            <input
-              id={FIELD_IDS.apiKeyEnv}
-              type="text"
-              value={apiKeyEnv}
-              onChange={(e) => setApiKeyEnv(e.target.value.toUpperCase())}
-              placeholder="OPENROUTER_API_KEY"
-              className={`${inputClass} font-mono`}
-              required
-              disabled={formLocked}
-              aria-describedby={FIELD_IDS.apiKeyEnvHint}
-            />
-          </Field>
-        )}
-
-        <Field
-          label={t('customProvider.defaultModel.label')}
-          hint={t('customProvider.defaultModel.hint')}
-          inputId={FIELD_IDS.defaultModel}
-          hintId={FIELD_IDS.defaultModelHint}
-          requiredLabel={t('common.required')}
-        >
-          <input
-            id={FIELD_IDS.defaultModel}
-            type="text"
-            value={defaultModel}
-            onChange={(e) => setDefaultModel(e.target.value)}
-            placeholder={modelPlaceholders.defaultModel}
-            className={`${inputClass} font-mono`}
-            required
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.defaultModelHint}
-          />
-        </Field>
-
-        <Field
-          label={t('customProvider.contextWindow.label')}
-          hint={t('customProvider.contextWindow.hint')}
-          inputId={FIELD_IDS.contextWindow}
-          hintId={FIELD_IDS.contextWindowHint}
-        >
-          <input
-            id={FIELD_IDS.contextWindow}
-            type="number"
-            min={CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN}
-            max={CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX}
-            step={1}
-            value={contextWindow}
-            onChange={(e) => setContextWindow(e.target.value)}
-            placeholder="131072"
-            className={`${inputClass} font-mono`}
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.contextWindowHint}
-          />
-        </Field>
-
-        <Field
-          label={t('customProvider.models.label')}
-          hint={t('customProvider.models.hint')}
-          inputId={FIELD_IDS.models}
-          hintId={FIELD_IDS.modelsHint}
-        >
-          <input
-            id={FIELD_IDS.models}
-            type="text"
-            value={modelsCsv}
-            onChange={(e) => setModelsCsv(e.target.value)}
-            placeholder={modelPlaceholders.models}
-            className={`${inputClass} font-mono`}
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.modelsHint}
-          />
-        </Field>
-
-        <Field
-          label={t('customProvider.imagePixelCap.label')}
-          hint={t('customProvider.imagePixelCap.hint')}
-          inputId={FIELD_IDS.imagePixelCap}
-          hintId={FIELD_IDS.imagePixelCapHint}
-        >
-          <input
-            id={FIELD_IDS.imagePixelCap}
-            type="number"
-            min={CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN}
-            max={CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX}
-            step={1}
-            value={imagePixelCap}
-            onChange={(e) => setImagePixelCap(e.target.value)}
-            placeholder="6100000"
-            className={`${inputClass} font-mono`}
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.imagePixelCapHint}
-          />
-        </Field>
-
-        <Field
-          label={t('customProvider.maxVideoBytes.label')}
-          hint={t('customProvider.maxVideoBytes.hint')}
-          inputId={FIELD_IDS.maxVideoBytes}
-          hintId={FIELD_IDS.maxVideoBytesHint}
-        >
-          <input
-            id={FIELD_IDS.maxVideoBytes}
-            type="number"
-            min={CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN}
-            max={CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX}
-            step={1}
-            value={maxVideoBytes}
-            onChange={(e) => setMaxVideoBytes(e.target.value)}
-            placeholder={String(CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT)}
-            className={`${inputClass} font-mono`}
-            disabled={formLocked}
-            aria-describedby={FIELD_IDS.maxVideoBytesHint}
-          />
-        </Field>
-
-        {declaredModels.length > 0 && (
-          <Field
-            label={t('customProvider.capabilityPresets.label')}
-            hint={
-              presetsBlockedByResponses
-                ? t('customProvider.capabilityPresets.unavailableResponses')
-                : t('customProvider.capabilityPresets.hint')
-            }
-            labelId={FIELD_IDS.capabilityPresetsLabel}
-            hintId={FIELD_IDS.capabilityPresetsHint}
-            className="lg:col-span-2"
-          >
-            {!presetsBlockedByResponses && (
-              <div className="space-y-2">
-                {declaredModels.map((modelId) => {
-                  const rawPreset = modelCapabilityPresets[modelId];
-                  const matchedBuiltin = rawPreset
-                    ? presetProviderChoices.find((item) => item.id === rawPreset.provider)
-                    : undefined;
-                  const fallbackPresetProvider =
-                    rawPreset && !matchedBuiltin && presetProviderChoices.length === 0
-                      ? {
-                          id: rawPreset.provider,
-                          displayName: rawPreset.provider,
-                          defaultModel: rawPreset.model,
-                          models: [rawPreset.model],
-                        }
-                      : undefined;
-                  const effectiveProvider = matchedBuiltin ?? fallbackPresetProvider;
-                  const rowProviderChoices = fallbackPresetProvider
-                    ? [...presetProviderChoices, fallbackPresetProvider]
-                    : presetProviderChoices;
-                  const presetProviderId = effectiveProvider ? effectiveProvider.id : '';
-                  const presetModelOptions = effectiveProvider
-                    ? effectiveProvider.models?.length
-                      ? effectiveProvider.models
-                      : [effectiveProvider.defaultModel]
-                    : [];
-                  const presetModelId =
-                    effectiveProvider && rawPreset
-                      ? presetModelOptions.includes(rawPreset.model)
-                        ? rawPreset.model
-                        : (presetModelOptions[0] ?? effectiveProvider.defaultModel)
-                      : '';
-                  return (
-                    <div
-                      key={modelId}
-                      className="grid gap-2 rounded-lg border border-border-default bg-surface/70 p-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] sm:items-center"
-                    >
-                      <span className="truncate font-mono text-xs text-fg-primary" title={modelId}>
-                        {modelId}
-                      </span>
-                      <select
-                        value={presetProviderId}
-                        onChange={(e) => {
-                          const nextProviderId = e.target.value;
-                          setModelCapabilityPresets((prev) => {
-                            const next = { ...prev };
-                            if (!nextProviderId) {
-                              delete next[modelId];
-                              return next;
-                            }
-                            const target = rowProviderChoices.find(
-                              (item) => item.id === nextProviderId,
-                            );
-                            if (!target) return prev;
-                            const nextModel = target.models?.[0] ?? target.defaultModel;
-                            next[modelId] = { provider: target.id, model: nextModel };
-                            return next;
-                          });
-                        }}
-                        className={inputClass}
-                        disabled={formLocked}
-                        aria-label={t('customProvider.capabilityPresets.providerAria', {
-                          model: modelId,
-                        })}
-                      >
-                        <option value="">{t('customProvider.capabilityPresets.none')}</option>
-                        {rowProviderChoices.map((item) => (
-                          <option key={item.id} value={item.id}>
-                            {item.displayName} ({item.id})
-                          </option>
-                        ))}
-                      </select>
-                      <select
-                        value={presetModelId}
-                        onChange={(e) => {
-                          const nextModel = e.target.value;
-                          if (!presetProviderId || !nextModel) return;
-                          setModelCapabilityPresets((prev) => ({
-                            ...prev,
-                            [modelId]: { provider: presetProviderId, model: nextModel },
-                          }));
-                        }}
-                        className={`${inputClass} font-mono`}
-                        disabled={formLocked || !effectiveProvider}
-                        aria-label={t('customProvider.capabilityPresets.modelAria', {
-                          model: modelId,
-                        })}
-                      >
-                        {!effectiveProvider ? (
-                          <option value="">—</option>
-                        ) : (
-                          presetModelOptions.map((optionModel) => (
-                            <option key={optionModel} value={optionModel}>
-                              {optionModel}
-                            </option>
-                          ))
-                        )}
-                      </select>
-                    </div>
-                  );
-                })}
-              </div>
+            {protocol === 'openai' && (
+              <Field
+                label={t('customProvider.api.label')}
+                hint={t('customProvider.api.hint')}
+                labelId={FIELD_IDS.apiLabel}
+                hintId={FIELD_IDS.apiHint}
+              >
+                <div
+                  role="group"
+                  aria-labelledby={FIELD_IDS.apiLabel}
+                  aria-describedby={FIELD_IDS.apiHint}
+                  className="grid max-w-md grid-cols-2 gap-1 rounded-lg border border-border-default bg-surface-2 p-1"
+                >
+                  <SegmentedButton
+                    active={api === 'chat-completions'}
+                    label={t('customProvider.api.chatCompletions')}
+                    onClick={() => setApi('chat-completions')}
+                    disabled={formLocked}
+                  />
+                  <SegmentedButton
+                    active={api === 'responses'}
+                    label={t('customProvider.api.responses')}
+                    onClick={() => setApi('responses')}
+                    disabled={formLocked}
+                  />
+                </div>
+              </Field>
             )}
-          </Field>
-        )}
 
-        <Field
-          label={t('customProvider.reasoning.label')}
-          hint={t('customProvider.reasoning.hint')}
-          hintId={FIELD_IDS.reasoningHint}
-          labelId="custom-provider-reasoning-label"
-          className="lg:col-span-2"
-        >
-          <label className="mb-2 flex cursor-pointer items-center gap-2">
-            <input
-              type="checkbox"
-              checked={reasoningNone}
-              onChange={(e) => setReasoningNone(e.target.checked)}
-              className="h-4 w-4 accent-accent"
-              disabled={formLocked}
-            />
-            <span className="text-xs text-fg-secondary">{t('customProvider.reasoning.none')}</span>
-          </label>
-          {!reasoningNone && (
-            <div className="grid gap-2 lg:grid-cols-2">
+            <Field
+              label={t('customProvider.baseUrl.label')}
+              hint={t('customProvider.baseUrl.hint')}
+              inputId={FIELD_IDS.baseUrl}
+              hintId={FIELD_IDS.baseUrlHint}
+              requiredLabel={t('common.required')}
+            >
               <input
-                id={FIELD_IDS.reasoningEfforts}
-                type="text"
-                value={reasoningEfforts}
-                onChange={(e) => setReasoningEfforts(e.target.value)}
-                placeholder="off, low, medium, high, xhigh, max"
+                id={FIELD_IDS.baseUrl}
+                type="url"
+                value={baseUrl}
+                onChange={(e) => setBaseUrl(e.target.value)}
+                placeholder={
+                  protocol === 'anthropic'
+                    ? 'https://api.example.com/anthropic'
+                    : 'https://api.example.com/v1'
+                }
                 className={`${inputClass} font-mono`}
+                required
                 disabled={formLocked}
-                aria-label={t('customProvider.reasoning.efforts.label')}
+                aria-describedby={FIELD_IDS.baseUrlHint}
               />
-              <input
-                id={FIELD_IDS.reasoningDefault}
-                type="text"
-                value={reasoningDefault}
-                onChange={(e) => setReasoningDefault(e.target.value)}
-                placeholder={t('customProvider.reasoning.default.placeholder')}
-                className={`${inputClass} font-mono`}
-                disabled={formLocked}
-                aria-label={t('customProvider.reasoning.default.label')}
-              />
+            </Field>
+
+            <div className="space-y-3">
+              <Field
+                label={t('customProvider.credentialMode.label')}
+                hint={t('customProvider.credentialMode.hint')}
+                labelId={FIELD_IDS.credentialModeLabel}
+                hintId={FIELD_IDS.credentialModeHint}
+              >
+                <div
+                  role="group"
+                  aria-labelledby={FIELD_IDS.credentialModeLabel}
+                  aria-describedby={FIELD_IDS.credentialModeHint}
+                  className="grid max-w-md grid-cols-2 gap-1 rounded-lg border border-border-default bg-surface-2 p-1"
+                >
+                  <SegmentedButton
+                    active={credentialMode === 'apiKey'}
+                    label={t('customProvider.credentialMode.apiKey')}
+                    onClick={() => {
+                      setCredentialMode('apiKey');
+                      if (!isEditing) setApiKeyEnv('');
+                    }}
+                    disabled={formLocked}
+                  />
+                  <SegmentedButton
+                    active={credentialMode === 'env'}
+                    label={t('customProvider.credentialMode.env')}
+                    onClick={() => {
+                      setCredentialMode('env');
+                      setApiKey('');
+                      setRevealKey(false);
+                    }}
+                    disabled={formLocked}
+                  />
+                </div>
+              </Field>
+
+              {credentialMode === 'apiKey' ? (
+                <Field
+                  label={
+                    isEditing && hasExistingManagedKey
+                      ? `${t('customProvider.apiKey.label')} (${t('provider.keySavedKeepBlank')})`
+                      : t('customProvider.apiKey.label')
+                  }
+                  hint={t('customProvider.apiKey.storageHint', { env: effectiveApiKeyEnv })}
+                  inputId={FIELD_IDS.apiKey}
+                  hintId={FIELD_IDS.apiKeyHint}
+                  requiredLabel={!isEditing && !hasExistingManagedKey ? t('common.required') : undefined}
+                >
+                  <div className="flex gap-2">
+                    <input
+                      id={FIELD_IDS.apiKey}
+                      type={revealKey ? 'text' : 'password'}
+                      value={apiKey}
+                      onChange={(e) => setApiKey(e.target.value)}
+                      placeholder={t('customProvider.apiKey.placeholder')}
+                      className={`${inputClass} flex-1 font-mono`}
+                      autoComplete="off"
+                      required={!isEditing && !hasExistingManagedKey}
+                      disabled={formLocked}
+                      aria-describedby={FIELD_IDS.apiKeyHint}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setRevealKey((v) => !v)}
+                      disabled={formLocked}
+                      className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-default bg-surface text-fg-secondary hover:bg-surface-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                      aria-label={
+                        revealKey ? t('customProvider.hideApiKey') : t('customProvider.showApiKey')
+                      }
+                      title={
+                        revealKey ? t('customProvider.hideApiKey') : t('customProvider.showApiKey')
+                      }
+                    >
+                      {revealKey ? (
+                        <EyeOff className="h-4 w-4" strokeWidth={1.8} aria-hidden />
+                      ) : (
+                        <Eye className="h-4 w-4" strokeWidth={1.8} aria-hidden />
+                      )}
+                    </button>
+                  </div>
+                </Field>
+              ) : (
+                <Field
+                  label={t('customProvider.apiKeyEnv.label')}
+                  hint={t('customProvider.apiKeyEnv.hint')}
+                  inputId={FIELD_IDS.apiKeyEnv}
+                  hintId={FIELD_IDS.apiKeyEnvHint}
+                  requiredLabel={t('common.required')}
+                >
+                  <input
+                    id={FIELD_IDS.apiKeyEnv}
+                    type="text"
+                    value={apiKeyEnv}
+                    onChange={(e) => setApiKeyEnv(e.target.value.toUpperCase())}
+                    placeholder="OPENROUTER_API_KEY"
+                    className={`${inputClass} font-mono`}
+                    required
+                    disabled={formLocked}
+                    aria-describedby={FIELD_IDS.apiKeyEnvHint}
+                  />
+                </Field>
+              )}
             </div>
-          )}
-        </Field>
+          </section>
 
-        {credentialMode === 'apiKey' && (
-          <Field
-            label={t('customProvider.apiKey.label')}
-            hint={isEditing ? t('customProvider.apiKey.editHint') : t('customProvider.apiKey.hint')}
-            inputId={FIELD_IDS.apiKey}
-            hintId={FIELD_IDS.apiKeyHint}
-            className="lg:col-span-2"
-            requiredLabel={!isEditing && !hasExistingManagedKey ? t('common.required') : undefined}
+          {/* Section 2: Models & Tiers */}
+          <section className="space-y-4 border-t border-border-default pt-5">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-fg-muted">
+              {t('customProvider.section.models')}
+            </h3>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <Field
+                label={t('customProvider.defaultModel.label')}
+                hint={t('customProvider.defaultModel.hint')}
+                inputId={FIELD_IDS.defaultModel}
+                hintId={FIELD_IDS.defaultModelHint}
+                requiredLabel={t('common.required')}
+              >
+                <input
+                  id={FIELD_IDS.defaultModel}
+                  type="text"
+                  value={defaultModel}
+                  onChange={(e) => setDefaultModel(e.target.value)}
+                  placeholder={modelPlaceholders.defaultModel}
+                  className={`${inputClass} font-mono`}
+                  required
+                  disabled={formLocked}
+                  aria-describedby={FIELD_IDS.defaultModelHint}
+                />
+              </Field>
+
+              <Field
+                label={t('customProvider.contextWindow.label')}
+                hint={t('customProvider.contextWindow.hint')}
+                inputId={FIELD_IDS.contextWindow}
+                hintId={FIELD_IDS.contextWindowHint}
+              >
+                <input
+                  id={FIELD_IDS.contextWindow}
+                  type="number"
+                  min={CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN}
+                  max={CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX}
+                  step={1}
+                  value={contextWindow}
+                  onChange={(e) => setContextWindow(e.target.value)}
+                  placeholder="131072"
+                  className={`${inputClass} font-mono`}
+                  disabled={formLocked}
+                  aria-describedby={FIELD_IDS.contextWindowHint}
+                />
+              </Field>
+            </div>
+
+            <Field
+              label={t('customProvider.models.label')}
+              hint={t('customProvider.models.hint')}
+              inputId={FIELD_IDS.models}
+              hintId={FIELD_IDS.modelsHint}
+            >
+              <input
+                id={FIELD_IDS.models}
+                type="text"
+                value={modelsCsv}
+                onChange={(e) => setModelsCsv(e.target.value)}
+                placeholder={modelPlaceholders.models}
+                className={`${inputClass} font-mono`}
+                disabled={formLocked}
+                aria-describedby={FIELD_IDS.modelsHint}
+              />
+            </Field>
+
+            {declaredModels.length > 0 && (
+              <datalist id={FIELD_IDS.tierSuggestions}>
+                {declaredModels.map((modelId) => (
+                  <option key={modelId} value={modelId} />
+                ))}
+              </datalist>
+            )}
+
+            <div className="space-y-3 border-t border-border-default/70 pt-4">
+              <div className="flex flex-wrap items-baseline justify-between gap-2">
+                <span className="text-xs font-semibold text-fg-primary">
+                  {t('customProvider.tiers.title')}
+                </span>
+                {(fastModel.trim().length > 0 || deepModel.trim().length > 0) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFastModel('');
+                      setDeepModel('');
+                    }}
+                    disabled={formLocked}
+                    className="text-xs text-fg-secondary underline decoration-border-strong underline-offset-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                  >
+                    {t('provider.tierModels.reset')}
+                  </button>
+                )}
+              </div>
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field
+                  label={t('customProvider.fastModel.label')}
+                  hint={t('customProvider.fastModel.hint')}
+                  inputId={FIELD_IDS.fastModel}
+                  hintId={FIELD_IDS.fastModelHint}
+                >
+                  <input
+                    id={FIELD_IDS.fastModel}
+                    type="text"
+                    list={declaredModels.length > 0 ? FIELD_IDS.tierSuggestions : undefined}
+                    value={fastModel}
+                    onChange={(e) => setFastModel(e.target.value)}
+                    placeholder={protocol === 'anthropic' ? 'claude-haiku-5-5' : 'gpt-5-mini'}
+                    className={`${inputClass} font-mono`}
+                    disabled={formLocked}
+                    aria-describedby={FIELD_IDS.fastModelHint}
+                  />
+                </Field>
+
+                <Field
+                  label={t('customProvider.deepModel.label')}
+                  hint={t('customProvider.deepModel.hint')}
+                  inputId={FIELD_IDS.deepModel}
+                  hintId={FIELD_IDS.deepModelHint}
+                >
+                  <input
+                    id={FIELD_IDS.deepModel}
+                    type="text"
+                    list={declaredModels.length > 0 ? FIELD_IDS.tierSuggestions : undefined}
+                    value={deepModel}
+                    onChange={(e) => setDeepModel(e.target.value)}
+                    placeholder={protocol === 'anthropic' ? 'claude-opus-5-5' : 'gpt-6.2-sol'}
+                    className={`${inputClass} font-mono`}
+                    disabled={formLocked}
+                    aria-describedby={FIELD_IDS.deepModelHint}
+                  />
+                </Field>
+              </div>
+            </div>
+          </section>
+
+          {/* Section 3: Collapsible Advanced Settings (KBot pvAdvDetails pattern) */}
+          <details
+            open={advancedCustomCount > 0}
+            className="group border-t border-border-default pt-4"
           >
-            <div className="flex gap-2">
-              <div className="relative min-w-0 flex-1">
-                <KeyRound
-                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
+            <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-lg py-1 text-xs font-semibold text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info">
+              <span className="inline-flex items-center gap-1.5">
+                <ChevronRight
+                  className="h-3.5 w-3.5 text-fg-muted transition-transform group-open:rotate-90 motion-reduce:transition-none"
                   strokeWidth={1.8}
                   aria-hidden
                 />
-                <input
-                  id={FIELD_IDS.apiKey}
-                  type={revealKey ? 'text' : 'password'}
-                  value={apiKey}
-                  onChange={(e) => setApiKey(e.target.value)}
-                  placeholder={t('customProvider.apiKey.placeholder')}
-                  className={`${inputClass} pl-9 pr-3 font-mono`}
-                  autoComplete="off"
-                  required={!isEditing && !hasExistingManagedKey}
+                {t('customProvider.section.advanced')}
+              </span>
+              <span className="font-normal text-fg-muted">
+                {advancedCustomCount > 0
+                  ? t('customProvider.section.advancedCount', { count: advancedCustomCount })
+                  : t('customProvider.section.advancedDefault')}
+              </span>
+            </summary>
+
+            <div className="mt-4 space-y-5">
+              <Field
+                label={t('customProvider.baseProvider.label')}
+                hint={t('customProvider.baseProvider.hint')}
+                inputId={FIELD_IDS.baseProvider}
+                hintId={FIELD_IDS.baseProviderHint}
+              >
+                <select
+                  id={FIELD_IDS.baseProvider}
+                  value={baseProvider}
+                  onChange={(e) => setBaseProvider(e.target.value)}
+                  className={inputClass}
                   disabled={formLocked}
-                  aria-describedby={FIELD_IDS.apiKeyHint}
+                  aria-describedby={FIELD_IDS.baseProviderHint}
+                >
+                  <option value="">{t('customProvider.baseProvider.none')}</option>
+                  {baseProviderChoices.map((item) => (
+                    <option key={item.id} value={item.id}>
+                      {item.displayName} ({item.id})
+                    </option>
+                  ))}
+                </select>
+              </Field>
+
+              <div className="grid gap-4 sm:grid-cols-2">
+                <Field
+                  label={t('customProvider.imagePixelCap.label')}
+                  hint={t('customProvider.imagePixelCap.hint')}
+                  inputId={FIELD_IDS.imagePixelCap}
+                  hintId={FIELD_IDS.imagePixelCapHint}
+                >
+                  <input
+                    id={FIELD_IDS.imagePixelCap}
+                    type="number"
+                    min={CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN}
+                    max={CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX}
+                    step={1}
+                    value={imagePixelCap}
+                    onChange={(e) => setImagePixelCap(e.target.value)}
+                    placeholder="6100000"
+                    className={`${inputClass} font-mono`}
+                    disabled={formLocked}
+                    aria-describedby={FIELD_IDS.imagePixelCapHint}
+                  />
+                </Field>
+
+                <Field
+                  label={t('customProvider.maxVideoBytes.label')}
+                  hint={t('customProvider.maxVideoBytes.hint')}
+                  inputId={FIELD_IDS.maxVideoBytes}
+                  hintId={FIELD_IDS.maxVideoBytesHint}
+                >
+                  <input
+                    id={FIELD_IDS.maxVideoBytes}
+                    type="number"
+                    min={CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN}
+                    max={CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX}
+                    step={1}
+                    value={maxVideoBytes}
+                    onChange={(e) => setMaxVideoBytes(e.target.value)}
+                    placeholder={String(CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT)}
+                    className={`${inputClass} font-mono`}
+                    disabled={formLocked}
+                    aria-describedby={FIELD_IDS.maxVideoBytesHint}
+                  />
+                </Field>
+              </div>
+
+              {/* Clean Borderless Toggle Rows (replaces loud blue boxes) */}
+              <div className="divide-y divide-border-default/70 rounded-lg border border-border-default bg-surface-2/50 px-3">
+                <ToggleRow
+                  id={FIELD_IDS.imageInput}
+                  hintId={FIELD_IDS.imageInputHint}
+                  checked={imageInput}
+                  onChange={setImageInput}
+                  disabled={formLocked}
+                  title={t('customProvider.imageInput.title')}
+                  description={t('customProvider.imageInput.description')}
+                />
+                <ToggleRow
+                  id={FIELD_IDS.videoInput}
+                  hintId={FIELD_IDS.videoInputHint}
+                  checked={videoInput && !videoInputBlocked}
+                  onChange={setVideoInput}
+                  disabled={formLocked || videoInputBlocked}
+                  title={t('customProvider.videoInput.title')}
+                  description={
+                    videoBlockedByResponses
+                      ? t('customProvider.videoInput.unavailableResponses')
+                      : videoBlockedByOfficialAnthropic
+                        ? t('customProvider.videoInput.unavailableAnthropic')
+                        : t('customProvider.videoInput.description')
+                  }
+                />
+                <ToggleRow
+                  id={FIELD_IDS.promptCacheAffinity}
+                  hintId={FIELD_IDS.promptCacheAffinityHint}
+                  checked={promptCacheAffinity}
+                  onChange={setPromptCacheAffinity}
+                  disabled={formLocked}
+                  title={t('customProvider.promptCacheAffinity.title')}
+                  description={t('customProvider.promptCacheAffinity.description')}
+                />
+                <ToggleRow
+                  id={FIELD_IDS.skipBaseUrlValidation}
+                  hintId={FIELD_IDS.skipBaseUrlValidationHint}
+                  checked={skipBaseUrlValidation}
+                  onChange={setSkipBaseUrlValidation}
+                  disabled={formLocked}
+                  title={t('customProvider.skipBaseUrlValidation.title')}
+                  description={t('customProvider.skipBaseUrlValidation.description')}
                 />
               </div>
-              <button
-                type="button"
-                onClick={() => setRevealKey((v) => !v)}
-                disabled={formLocked}
-                className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border-default bg-surface-3 text-fg-muted hover:bg-hover-bg hover:text-fg-primary disabled:opacity-50"
-                aria-label={
-                  revealKey ? t('customProvider.hideApiKey') : t('customProvider.showApiKey')
-                }
-                title={revealKey ? t('customProvider.hideApiKey') : t('customProvider.showApiKey')}
+
+              {declaredModels.length > 0 && (
+                <Field
+                  label={t('customProvider.capabilityPresets.label')}
+                  hint={
+                    presetsBlockedByResponses
+                      ? t('customProvider.capabilityPresets.unavailableResponses')
+                      : t('customProvider.capabilityPresets.hint')
+                  }
+                  labelId={FIELD_IDS.capabilityPresetsLabel}
+                  hintId={FIELD_IDS.capabilityPresetsHint}
+                >
+                  {!presetsBlockedByResponses && (
+                    <div className="space-y-2">
+                      {declaredModels.map((modelId) => {
+                        const rawPreset = modelCapabilityPresets[modelId];
+                        const matchedBuiltin = rawPreset
+                          ? presetProviderChoices.find((item) => item.id === rawPreset.provider)
+                          : undefined;
+                        const fallbackPresetProvider =
+                          rawPreset && !matchedBuiltin && presetProviderChoices.length === 0
+                            ? {
+                                id: rawPreset.provider,
+                                displayName: rawPreset.provider,
+                                defaultModel: rawPreset.model,
+                                models: [rawPreset.model],
+                              }
+                            : undefined;
+                        const effectiveProvider = matchedBuiltin ?? fallbackPresetProvider;
+                        const rowProviderChoices = fallbackPresetProvider
+                          ? [...presetProviderChoices, fallbackPresetProvider]
+                          : presetProviderChoices;
+                        const presetProviderId = effectiveProvider ? effectiveProvider.id : '';
+                        const presetModelOptions = effectiveProvider
+                          ? effectiveProvider.models?.length
+                            ? effectiveProvider.models
+                            : [effectiveProvider.defaultModel]
+                          : [];
+                        const presetModelId =
+                          effectiveProvider && rawPreset
+                            ? presetModelOptions.includes(rawPreset.model)
+                              ? rawPreset.model
+                              : (presetModelOptions[0] ?? effectiveProvider.defaultModel)
+                            : '';
+                        return (
+                          <div
+                            key={modelId}
+                            className="grid gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)] sm:items-center"
+                          >
+                            <span
+                              className="truncate font-mono text-xs text-fg-primary"
+                              title={modelId}
+                            >
+                              {modelId}
+                            </span>
+                            <select
+                              value={presetProviderId}
+                              onChange={(e) => {
+                                const nextProviderId = e.target.value;
+                                setModelCapabilityPresets((prev) => {
+                                  const next = { ...prev };
+                                  if (!nextProviderId) {
+                                    delete next[modelId];
+                                    return next;
+                                  }
+                                  const target = rowProviderChoices.find(
+                                    (item) => item.id === nextProviderId,
+                                  );
+                                  if (!target) return prev;
+                                  const nextModel = target.models?.[0] ?? target.defaultModel;
+                                  next[modelId] = { provider: target.id, model: nextModel };
+                                  return next;
+                                });
+                              }}
+                              className={inputClass}
+                              disabled={formLocked}
+                              aria-label={t('customProvider.capabilityPresets.providerAria', {
+                                model: modelId,
+                              })}
+                            >
+                              <option value="">{t('customProvider.capabilityPresets.none')}</option>
+                              {rowProviderChoices.map((item) => (
+                                <option key={item.id} value={item.id}>
+                                  {item.displayName} ({item.id})
+                                </option>
+                              ))}
+                            </select>
+                            <select
+                              value={presetModelId}
+                              onChange={(e) => {
+                                const nextModel = e.target.value;
+                                if (!presetProviderId || !nextModel) return;
+                                setModelCapabilityPresets((prev) => ({
+                                  ...prev,
+                                  [modelId]: { provider: presetProviderId, model: nextModel },
+                                }));
+                              }}
+                              className={`${inputClass} font-mono`}
+                              disabled={formLocked || !effectiveProvider}
+                              aria-label={t('customProvider.capabilityPresets.modelAria', {
+                                model: modelId,
+                              })}
+                            >
+                              {!effectiveProvider ? (
+                                <option value="">—</option>
+                              ) : (
+                                presetModelOptions.map((optionModel) => (
+                                  <option key={optionModel} value={optionModel}>
+                                    {optionModel}
+                                  </option>
+                                ))
+                              )}
+                            </select>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </Field>
+              )}
+
+              <Field
+                label={t('customProvider.reasoning.label')}
+                hint={t('customProvider.reasoning.hint')}
+                hintId={FIELD_IDS.reasoningHint}
+                labelId="custom-provider-reasoning-label"
               >
-                {revealKey ? (
-                  <EyeOff className="h-4 w-4" strokeWidth={1.8} aria-hidden />
-                ) : (
-                  <Eye className="h-4 w-4" strokeWidth={1.8} aria-hidden />
+                <label className="mb-2 flex cursor-pointer items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={reasoningNone}
+                    onChange={(e) => setReasoningNone(e.target.checked)}
+                    className="h-4 w-4 accent-fg-primary"
+                    disabled={formLocked}
+                  />
+                  <span className="text-xs text-fg-secondary">
+                    {t('customProvider.reasoning.none')}
+                  </span>
+                </label>
+                {!reasoningNone && (
+                  <div className="grid gap-2 sm:grid-cols-2">
+                    <input
+                      id={FIELD_IDS.reasoningEfforts}
+                      type="text"
+                      value={reasoningEfforts}
+                      onChange={(e) => setReasoningEfforts(e.target.value)}
+                      placeholder="off, low, medium, high, xhigh, max"
+                      className={`${inputClass} font-mono`}
+                      disabled={formLocked}
+                      aria-label={t('customProvider.reasoning.efforts.label')}
+                    />
+                    <input
+                      id={FIELD_IDS.reasoningDefault}
+                      type="text"
+                      value={reasoningDefault}
+                      onChange={(e) => setReasoningDefault(e.target.value)}
+                      placeholder={t('customProvider.reasoning.default.placeholder')}
+                      className={`${inputClass} font-mono`}
+                      disabled={formLocked}
+                      aria-label={t('customProvider.reasoning.default.label')}
+                    />
+                  </div>
                 )}
-              </button>
+              </Field>
             </div>
-            <span className="mt-2 block rounded-lg border border-info/25 bg-info/10 px-3 py-2 text-[11px] leading-4 text-fg-muted">
-              {t('customProvider.apiKey.storageHint', { env: effectiveApiKeyEnv })}
-            </span>
-          </Field>
-        )}
+          </details>
+        </div>
+
+        {/* Right Sticky Context Sidebar (KBot v2-provider-light.png pattern) */}
+        <aside className="space-y-4 lg:sticky lg:top-4 lg:col-span-4">
+          <div className="rounded-xl border border-border-default bg-surface-2 p-4">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-fg-primary">
+                {t('customProvider.sidebar.testTitle')}
+              </h3>
+              {isEditing && provider.configured && (
+                <span className="inline-flex items-center gap-1.5 text-xs text-fg-secondary">
+                  <span className="h-2 w-2 rounded-full bg-ok" aria-hidden />
+                  {t('provider.connected')}
+                </span>
+              )}
+            </div>
+
+            {isEditing ? (
+              <div className="mt-3 space-y-3">
+                <p className="text-xs leading-5 text-fg-secondary">
+                  {t('customProvider.sidebar.testReady')}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleTestConnection()}
+                  disabled={busy || test.kind === 'testing'}
+                  className="inline-flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                >
+                  {test.kind === 'testing' && (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                      strokeWidth={1.8}
+                      aria-hidden
+                    />
+                  )}
+                  {t('provider.test')}
+                </button>
+                {test.kind === 'ok' && (
+                  <p className="flex items-center gap-1.5 text-xs text-fg-primary">
+                    <CheckCircle2 className="h-3.5 w-3.5 text-ok" strokeWidth={1.8} aria-hidden />
+                    {t('provider.connectionOk', { ms: test.latencyMs })}
+                  </p>
+                )}
+                {test.kind === 'fail' && (
+                  <p role="alert" className="flex items-start gap-1.5 text-xs text-fg-primary">
+                    <AlertCircle
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger"
+                      strokeWidth={1.8}
+                      aria-hidden
+                    />
+                    <span>{test.error}</span>
+                  </p>
+                )}
+              </div>
+            ) : (
+              <div className="mt-3 space-y-3">
+                <p className="text-xs leading-5 text-fg-secondary">
+                  {t('customProvider.sidebar.testEmpty')}
+                </p>
+                {credentialMode === 'apiKey' && (
+                  <label className="flex cursor-pointer items-start gap-2.5 border-t border-border-default pt-3">
+                    <input
+                      type="checkbox"
+                      checked={setAsDefault && hasDraftKey}
+                      onChange={(e) => setSetAsDefault(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-fg-primary"
+                      disabled={formLocked || !hasDraftKey}
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-xs font-medium text-fg-primary">
+                        {t('customProvider.setDefault.title')}
+                      </span>
+                      <span className="mt-0.5 block text-xs leading-4 text-fg-secondary">
+                        {hasDraftKey
+                          ? t('customProvider.setDefault.withKey')
+                          : t('customProvider.setDefault.noKey')}
+                      </span>
+                    </span>
+                  </label>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-border-default bg-surface-2 p-4">
+            <h3 className="text-xs font-semibold text-fg-primary">
+              {t('customProvider.sidebar.routingTitle')}
+            </h3>
+            <dl className="mt-3 space-y-2 text-xs">
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="shrink-0 text-fg-secondary">
+                  {t('customProvider.sidebar.defaultRoute')}
+                </dt>
+                <dd className="truncate font-mono text-fg-primary">
+                  {defaultModel.trim() || '—'}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="shrink-0 text-fg-secondary">{t('provider.meta.fastModel')}</dt>
+                <dd
+                  className={
+                    fastModel.trim()
+                      ? 'truncate font-mono text-fg-primary'
+                      : 'truncate text-fg-secondary'
+                  }
+                >
+                  {fastModel.trim() || t('provider.meta.tiersDefault')}
+                </dd>
+              </div>
+              <div className="flex items-baseline justify-between gap-2">
+                <dt className="shrink-0 text-fg-secondary">{t('provider.meta.deepModel')}</dt>
+                <dd
+                  className={
+                    deepModel.trim()
+                      ? 'truncate font-mono text-fg-primary'
+                      : 'truncate text-fg-secondary'
+                  }
+                >
+                  {deepModel.trim() || t('provider.meta.tiersDefault')}
+                </dd>
+              </div>
+            </dl>
+            <p className="mt-3 border-t border-border-default pt-2.5 text-xs leading-5 text-fg-secondary">
+              {t('provider.tierModels.precedence')}
+            </p>
+          </div>
+        </aside>
       </div>
 
-      {!isEditing && credentialMode === 'apiKey' && (
-        <label className="mt-4 flex cursor-pointer items-start gap-3 rounded-lg border border-border-default bg-surface/70 px-3 py-3">
-          <input
-            type="checkbox"
-            checked={setAsDefault && hasDraftKey}
-            onChange={(e) => setSetAsDefault(e.target.checked)}
-            className="mt-1 h-4 w-4 accent-accent"
-            disabled={formLocked || !hasDraftKey}
-          />
-          <span className="min-w-0">
-            <span className="block text-xs font-medium text-fg-primary">
-              {t('customProvider.setDefault.title')}
-            </span>
-            <span className="mt-0.5 block text-[11px] leading-5 text-fg-muted">
-              {hasDraftKey
-                ? t('customProvider.setDefault.withKey')
-                : t('customProvider.setDefault.noKey')}
-            </span>
-          </span>
-        </label>
-      )}
-
       {createdProviderId && !isEditing && (
-        <div className="mt-3 rounded-lg border border-info/40 bg-info/10 px-3 py-2 text-xs leading-5 text-info">
+        <div className="rounded-lg border border-border-strong bg-surface-2 px-3 py-2 text-xs leading-5 text-fg-primary">
           {t('customProvider.created')}
         </div>
       )}
       {err && (
-        <div className="mt-3 rounded-lg border border-danger/40 bg-danger/12 px-3 py-2 text-xs text-danger">
-          {err}
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-lg border border-danger/40 bg-surface-2 px-3 py-2 text-xs text-fg-primary"
+        >
+          <AlertCircle
+            className="mt-0.5 h-3.5 w-3.5 shrink-0 text-danger"
+            strokeWidth={1.8}
+            aria-hidden
+          />
+          <span>{err}</span>
         </div>
       )}
 
-      <div className="mt-4 flex flex-wrap items-center gap-2">
-        <button
-          type="submit"
-          disabled={!canSubmit || busy}
-          className="btn-accent inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-4 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {busy ? (
-            <Loader2 className="h-3.5 w-3.5 animate-spin" strokeWidth={1.8} aria-hidden />
-          ) : createdProviderId ? (
-            <Check className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-          ) : isEditing ? (
-            <Save className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-          ) : (
-            <Plus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+      {/* Footer Action Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3 border-t border-border-default pt-4">
+        <div>
+          {isEditing && onDeleted && (
+            <button
+              type="button"
+              onClick={() => void handleDeleteCustom()}
+              disabled={busy}
+              className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-secondary hover:border-danger/60 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+            >
+              <Trash2 className="h-3.5 w-3.5 text-danger" strokeWidth={1.8} aria-hidden />
+              {t('common.delete')}
+            </button>
           )}
-          {busy
-            ? progressLabel(step, t, isEditing)
-            : createdProviderId
-              ? t('customProvider.providerAdded')
-              : isEditing
-                ? t('customProvider.updateProvider')
-                : t('customProvider.addProvider')}
-        </button>
-        <button
-          type="button"
-          onClick={onCancel}
-          disabled={busy}
-          className="inline-flex min-h-9 items-center justify-center rounded-lg border border-border-default bg-surface-3 px-4 text-xs text-fg-secondary hover:bg-hover-bg hover:text-fg-primary disabled:opacity-50"
-        >
-          {t('common.cancel')}
-        </button>
-        {!busy && valid && !createdProviderId && (
-          <span className="inline-flex items-center gap-1.5 text-xs text-ok">
-            <Check className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-            {t('common.ready')}
-          </span>
-        )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!busy && valid && !createdProviderId && (
+            <span className="mr-1 inline-flex items-center gap-1.5 text-xs text-fg-secondary">
+              <Check className="h-3.5 w-3.5 text-ok" strokeWidth={2} aria-hidden />
+              {t('common.ready')}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={onCancel}
+            disabled={busy}
+            className="inline-flex min-h-9 items-center justify-center rounded-lg border border-border-default bg-surface px-4 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="submit"
+            disabled={!canSubmit || busy}
+            className="btn-accent inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-4 text-xs font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {busy ? (
+              <Loader2
+                className="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
+                strokeWidth={1.8}
+                aria-hidden
+              />
+            ) : createdProviderId ? (
+              <Check className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+            ) : isEditing ? (
+              <Save className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+            ) : (
+              <Plus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+            )}
+            {busy
+              ? progressLabel(step, t, isEditing)
+              : createdProviderId
+                ? t('customProvider.providerAdded')
+                : isEditing
+                  ? t('customProvider.updateProvider')
+                  : t('customProvider.addProvider')}
+          </button>
+        </div>
       </div>
     </form>
   );
@@ -1264,7 +1548,7 @@ function progressLabel(
   return t('customProvider.progress.adding');
 }
 
-function ProtocolButton({
+function SegmentedButton({
   active,
   label,
   onClick,
@@ -1282,14 +1566,58 @@ function ProtocolButton({
       disabled={disabled}
       aria-pressed={active}
       className={[
-        'min-h-9 rounded-lg border px-3 text-xs font-medium disabled:cursor-not-allowed disabled:opacity-50',
+        'min-h-8 rounded-md px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50',
         active
-          ? 'border-info/55 bg-info/15 text-info'
-          : 'border-border-default bg-surface text-fg-secondary hover:bg-hover-bg hover:text-fg-primary',
+          ? 'bg-surface text-fg-primary shadow-sm'
+          : 'bg-transparent text-fg-secondary hover:text-fg-primary',
       ].join(' ')}
     >
       {label}
     </button>
+  );
+}
+
+function ToggleRow({
+  id,
+  hintId,
+  checked,
+  onChange,
+  disabled,
+  title,
+  description,
+}: {
+  readonly id: string;
+  readonly hintId: string;
+  readonly checked: boolean;
+  readonly onChange: (checked: boolean) => void;
+  readonly disabled: boolean;
+  readonly title: string;
+  readonly description: string;
+}): JSX.Element {
+  return (
+    <label
+      htmlFor={id}
+      className={[
+        'flex items-start gap-3 py-3',
+        disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer',
+      ].join(' ')}
+    >
+      <input
+        id={id}
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="mt-0.5 h-4 w-4 accent-fg-primary"
+        disabled={disabled}
+        aria-describedby={hintId}
+      />
+      <span className="min-w-0">
+        <span className="block text-xs font-medium text-fg-primary">{title}</span>
+        <span id={hintId} className="mt-0.5 block text-xs leading-5 text-fg-muted">
+          {description}
+        </span>
+      </span>
+    </label>
   );
 }
 
@@ -1313,14 +1641,11 @@ function Field({
   readonly children: ReactNode;
 }): JSX.Element {
   const labelNode = inputId ? (
-    <label
-      htmlFor={inputId}
-      className="text-[11px] font-medium uppercase tracking-wide text-fg-muted"
-    >
+    <label htmlFor={inputId} className="text-xs font-medium text-fg-primary">
       {label}
     </label>
   ) : (
-    <span id={labelId} className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">
+    <span id={labelId} className="text-xs font-medium text-fg-primary">
       {label}
     </span>
   );
@@ -1330,16 +1655,13 @@ function Field({
       <span className="flex items-baseline justify-between gap-2">
         {labelNode}
         {requiredLabel && (
-          <span
-            aria-hidden
-            className="rounded border border-warning/35 bg-warning/10 px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide text-warning"
-          >
+          <span aria-hidden className="text-[11px] font-medium text-fg-muted">
             {requiredLabel}
           </span>
         )}
       </span>
-      <span className="mt-1 block">{children}</span>
-      <span id={hintId} className="mt-1 block text-[11px] leading-4 text-fg-muted">
+      <span className="mt-1.5 block">{children}</span>
+      <span id={hintId} className="mt-1 block text-xs leading-5 text-fg-muted">
         {hint}
       </span>
     </div>
@@ -1347,4 +1669,4 @@ function Field({
 }
 
 const inputClass =
-  'h-9 w-full rounded-lg border border-border-default bg-surface px-3 text-xs text-fg-primary outline-none placeholder:text-fg-faint focus:border-info disabled:cursor-not-allowed disabled:opacity-60';
+  'h-9 w-full rounded-lg border border-border-strong bg-surface-2 px-3 text-xs text-fg-primary outline-none placeholder:text-fg-muted focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30 disabled:cursor-not-allowed disabled:opacity-60';

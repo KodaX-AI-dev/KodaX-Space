@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type { ProviderInfo } from '@kodax-space/space-ipc-schema';
 import { I18nProvider } from '../../i18n/I18nProvider.js';
 import { CustomProviderForm } from './CustomProviderForm.js';
+import { ProviderCard } from './ProviderCard.js';
 
 const glm: ProviderInfo = {
   id: 'glm-gateway',
@@ -82,4 +83,49 @@ test('editing a custom relay pre-fills modelCapabilityPresets and disables prese
   );
   assert.match(responsesHtml, /id="custom-provider-capability-presets-hint"/);
   assert.doesNotMatch(responsesHtml, /<option value="zhipu" selected=""/);
+});
+
+test('editing a custom provider pre-fills fastModel and deepModel and ProviderCard shows tiers', () => {
+  const tieredCustom: ProviderInfo = {
+    ...glm,
+    fastModel: 'glm-fast',
+    deepModel: 'glm-deep',
+  };
+  const formHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <CustomProviderForm provider={tieredCustom} onCancel={() => {}} />
+    </I18nProvider>,
+  );
+  assert.match(formHtml, /id="custom-provider-fast-model"[^>]*value="glm-fast"/);
+  assert.match(formHtml, /id="custom-provider-deep-model"[^>]*value="glm-deep"/);
+  assert.match(formHtml, /id="custom-provider-tier-suggestions"/);
+
+  const builtinWithTiers: ProviderInfo = {
+    id: 'openai',
+    displayName: 'OpenAI',
+    apiKeyEnv: 'OPENAI_API_KEY',
+    protocol: 'openai',
+    defaultModel: 'gpt-6.2-sol',
+    models: ['gpt-6.2-sol', 'gpt-5-mini'],
+    fastModel: 'gpt-5-mini',
+    deepModel: 'gpt-6.2-sol',
+    configured: true,
+    configuredSource: 'file',
+    isDefault: true,
+    isCustom: false,
+  };
+  const cardHtml = renderToStaticMarkup(
+    <I18nProvider>
+      <ProviderCard
+        provider={builtinWithTiers}
+        onChanged={async () => {}}
+        onEditCustom={() => {}}
+        externallyEditing={false}
+        defaultExpanded
+      />
+    </I18nProvider>,
+  );
+  assert.match(cardHtml, /gpt-5-mini/);
+  assert.match(cardHtml, /data-provider-expanded="true"/);
+  assert.match(cardHtml, /Fast tier|快速档/);
 });
