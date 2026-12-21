@@ -11,6 +11,7 @@
 
 import { create } from 'zustand';
 import { productTranscriptSnapshot, resetProductSessionViews } from './productSessionView.js';
+import { rememberAnsweredInteraction, unansweredInteractions } from './answeredInteractions.js';
 import type {
   LocalNoticeMarker,
   Project,
@@ -3202,10 +3203,12 @@ export const useAppStore = create<AppState>((set) => {
         return { permissionQueue: [...state.permissionQueue, req] };
       }),
 
-    dequeuePermission: (reqId) =>
+    dequeuePermission: (reqId) => {
+      rememberAnsweredInteraction(reqId);
       set((state) => ({
         permissionQueue: state.permissionQueue.filter((p) => p.reqId !== reqId),
-      })),
+      }));
+    },
 
     enqueueAskUser: (req) =>
       set((state) => {
@@ -3213,10 +3216,12 @@ export const useAppStore = create<AppState>((set) => {
         return { askUserQueue: [...state.askUserQueue, req] };
       }),
 
-    dequeueAskUser: (reqId) =>
+    dequeueAskUser: (reqId) => {
+      rememberAnsweredInteraction(reqId);
       set((state) => ({
         askUserQueue: state.askUserQueue.filter((p) => p.reqId !== reqId),
-      })),
+      }));
+    },
 
     setProviders: (providers, defaultProviderId, keychainBackend) =>
       set({ providers, defaultProviderId, keychainBackend }),
@@ -3341,16 +3346,17 @@ export const useAppStore = create<AppState>((set) => {
         for (const interaction of next.profile?.interactions ?? []) {
           codeSessionIds.add(interaction.request.sessionId);
         }
-        const runtimePermissions = (next.profile?.interactions ?? [])
+        const pendingInteractions = unansweredInteractions(next.profile?.interactions ?? []);
+        const runtimePermissions = pendingInteractions
           .filter(
             (interaction): interaction is Extract<typeof interaction, { kind: 'permission' }> =>
-              interaction.kind === 'permission' && interaction.state === 'pending',
+              interaction.kind === 'permission',
           )
           .map((interaction) => interaction.request);
-        const runtimeAskUser = (next.profile?.interactions ?? [])
+        const runtimeAskUser = pendingInteractions
           .filter(
             (interaction): interaction is Extract<typeof interaction, { kind: 'ask-user' }> =>
-              interaction.kind === 'ask-user' && interaction.state === 'pending',
+              interaction.kind === 'ask-user',
           )
           .map((interaction) => interaction.request);
         let pendingSendBySession = state.pendingSendBySession;
@@ -3543,16 +3549,17 @@ export const useAppStore = create<AppState>((set) => {
               };
             })()
           : {};
-        const runtimePermissions = projection.interactions
+        const pendingInteractions = unansweredInteractions(projection.interactions);
+        const runtimePermissions = pendingInteractions
           .filter(
             (interaction): interaction is Extract<typeof interaction, { kind: 'permission' }> =>
-              interaction.kind === 'permission' && interaction.state === 'pending',
+              interaction.kind === 'permission',
           )
           .map((interaction) => interaction.request);
-        const runtimeAskUser = projection.interactions
+        const runtimeAskUser = pendingInteractions
           .filter(
             (interaction): interaction is Extract<typeof interaction, { kind: 'ask-user' }> =>
-              interaction.kind === 'ask-user' && interaction.state === 'pending',
+              interaction.kind === 'ask-user',
           )
           .map((interaction) => interaction.request);
         const seenPatch =
@@ -3673,32 +3680,37 @@ export const useAppStore = create<AppState>((set) => {
           (change.change.domain === 'interaction' ||
             (change.change.domain === 'run' && change.change.resetRunScopedState === true)) &&
           projection
-            ? {
-                permissionQueue: [
-                  ...state.permissionQueue.filter(
-                    (request) => request.sessionId !== change.sessionId,
-                  ),
-                  ...projection.interactions
-                    .filter(
-                      (
-                        interaction,
-                      ): interaction is Extract<typeof interaction, { kind: 'permission' }> =>
-                        interaction.kind === 'permission' && interaction.state === 'pending',
-                    )
-                    .map((interaction) => interaction.request),
-                ],
-                askUserQueue: [
-                  ...state.askUserQueue.filter((request) => request.sessionId !== change.sessionId),
-                  ...projection.interactions
-                    .filter(
-                      (
-                        interaction,
-                      ): interaction is Extract<typeof interaction, { kind: 'ask-user' }> =>
-                        interaction.kind === 'ask-user' && interaction.state === 'pending',
-                    )
-                    .map((interaction) => interaction.request),
-                ],
-              }
+            ? (() => {
+                const pending = unansweredInteractions(projection.interactions);
+                return {
+                  permissionQueue: [
+                    ...state.permissionQueue.filter(
+                      (request) => request.sessionId !== change.sessionId,
+                    ),
+                    ...pending
+                      .filter(
+                        (
+                          interaction,
+                        ): interaction is Extract<typeof interaction, { kind: 'permission' }> =>
+                          interaction.kind === 'permission',
+                      )
+                      .map((interaction) => interaction.request),
+                  ],
+                  askUserQueue: [
+                    ...state.askUserQueue.filter(
+                      (request) => request.sessionId !== change.sessionId,
+                    ),
+                    ...pending
+                      .filter(
+                        (
+                          interaction,
+                        ): interaction is Extract<typeof interaction, { kind: 'ask-user' }> =>
+                          interaction.kind === 'ask-user',
+                      )
+                      .map((interaction) => interaction.request),
+                  ],
+                };
+              })()
             : {};
         const settingsPatch =
           change.change.domain === 'settings' && projection

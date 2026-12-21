@@ -541,6 +541,52 @@ test('an older rejected live snapshot cannot roll back settings or interactions'
   );
 });
 
+test('a projection read before an answer cannot prompt again for the answered interaction', () => {
+  useAppStore.getState().setSessions([sidebarSession]);
+  useAppStore.getState().replaceRuntimeProfileProjection(profile);
+  useAppStore.getState().replaceSessionLiveProjection({
+    ...live,
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt_1', seq: 2 },
+    interactions: [
+      permissionInteraction('permission_answered'),
+      permissionInteraction('permission_new'),
+    ],
+  });
+  assert.deepEqual(
+    useAppStore.getState().permissionQueue.map((request) => request.reqId),
+    ['permission_answered', 'permission_new'],
+  );
+  // The user answered the first request; the Host has not confirmed it yet.
+  useAppStore.getState().dequeuePermission('permission_answered');
+
+  // A profile refresh that read the Host document before that answer lands afterwards.
+  useAppStore.getState().replaceRuntimeProfileProjection({
+    ...profile,
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt_1', seq: 2 },
+    sessions: [
+      { sessionId: 's_1', surface: 'code', createdAt: 1, lastActivityAt: 2, queuedRuns: [] },
+    ],
+    interactions: [
+      permissionInteraction('permission_answered'),
+      permissionInteraction('permission_new'),
+    ],
+  });
+  assert.deepEqual(
+    useAppStore.getState().permissionQueue.map((request) => request.reqId),
+    ['permission_new'],
+  );
+  // So does a live snapshot of the same age.
+  useAppStore.getState().replaceSessionLiveProjection({
+    ...live,
+    projectionRevision: 3,
+    cursor: { runtimeId: 'rt_1', seq: 3 },
+    interactions: [permissionInteraction('permission_answered')],
+  });
+  assert.deepEqual(useAppStore.getState().permissionQueue, []);
+});
+
 test('a Host-confirmed model clear removes the picker override while an initial omitted model preserves a pending selection', () => {
   const state = useAppStore.getState();
   state.setSessions([{ ...sidebarSession, model: 'explicit' }]);
