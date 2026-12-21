@@ -166,10 +166,15 @@ export async function openHistoryFixture(t: TestContext, showScrollbars = false)
       body: '<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300"><rect width="400" height="300" fill="#888"/></svg>',
     }),
   );
+  // A styled scrollbar always takes layout width; newer macOS systems draw overlay scrollbars
+  // that leave no track for the pointer gesture.
+  const scrollerStyle =
+    '[data-testid="conversation-scroll-container"]{height:600px;overflow:auto}' +
+    '[data-testid="conversation-scroll-container"]::-webkit-scrollbar{width:12px}';
   await page.route('http://history.test/', (route) =>
     route.fulfill({
       contentType: 'text/html',
-      body: '<style>[data-testid="conversation-scroll-container"]{height:600px;overflow:auto}</style><div id="root"></div>',
+      body: `<style>${scrollerStyle}</style><div id="root"></div>`,
     }),
   );
   await page.goto('http://history.test/');
