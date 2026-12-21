@@ -245,3 +245,24 @@ test('the manual teaches space_extension_propose authoring rules and icon allowl
   assert.match(authoring, /sparkles, file-text, languages/);
   assert.match(own('self-manual'), /space_extension_propose/);
 });
+
+test('the manual covers LLM Wiki, native video, Responses API, live background status, and inline editors', () => {
+  const wiki = own('wiki');
+  assert.match(wiki, /全覆盖工作面/);
+  assert.match(wiki, /readOnlyRoots/);
+  assert.match(wiki, /\[\[wikilink\]\]/);
+  assert.match(wiki, /双层 Lint/);
+  assert.match(wiki, /一键撤销/);
+
+  assert.match(own('image-paste'), /原生视频输入/);
+  assert.match(own('image-paste'), /\.ts \/ \.mts \/ \.cts/);
+  assert.match(own('providers'), /原地展开详情抽屉/);
+  assert.match(own('custom-providers'), /Responses API/);
+  assert.match(own('custom-providers'), /双栏配置视图/);
+  assert.match(own('external-agents'), /卡片下方展开编辑框/);
+  assert.match(own('task-dock'), /后台与定时/);
+  assert.match(own('runtime-host'), /后台命令运行中/);
+  assert.match(own('slash-commands'), /\/clear（开始新对话/);
+  assert.doesNotMatch(own('command-system'), /清空当前对话视图/);
+  assert.match(own('skills'), /内置 Skill 有 18 个/);
+});
