@@ -191,10 +191,31 @@ test('SettingsModal providers tab adds a custom provider and saves its API key',
 
     const card = page.locator('article', { hasText: 'E2E Gateway' });
     await expect(card).toBeVisible({ timeout: 5000 });
-    await expect(card.getByText('Ready')).toBeVisible();
-    await expect(card.getByText('Default')).toBeVisible();
-    await expect(card.getByText('E2E_GATEWAY_API_KEY')).toBeVisible();
+    // The row shows the outcome; the key itself is only ever confirmed through the IPC.
+    await expect(card.getByText('Configured', { exact: true })).toBeVisible();
+    await expect(card.getByText('Default', { exact: true })).toBeVisible();
     await expect(card.getByText('e2e-model')).toBeVisible();
+    const stored = await page.evaluate(async (displayName) => {
+      type ProviderListResult = {
+        ok: boolean;
+        data?: {
+          providers: Array<{ displayName: string; credentialState?: { configured: boolean } }>;
+        };
+      };
+      const bridge = (
+        window as unknown as {
+          kodaxSpace: { invoke: (name: string, input: unknown) => Promise<unknown> };
+        }
+      ).kodaxSpace;
+      const list = (await bridge.invoke('provider.list', undefined)) as ProviderListResult;
+      const provider = list.data?.providers.find((p) => p.displayName === displayName);
+      return {
+        configured: provider?.credentialState?.configured,
+        serialized: JSON.stringify(list),
+      };
+    }, 'E2E Gateway');
+    expect(stored.configured).toBe(true);
+    expect(stored.serialized).not.toContain('sk-e2e-provider-key');
   } finally {
     await space.close();
   }
@@ -221,10 +242,12 @@ test('SettingsModal keeps a partially-created custom provider visible when key s
     });
     await expect(page.getByRole('button', { name: 'Provider added' })).toBeDisabled();
 
+    // The form is a sub-view now; the list behind it still holds the created provider.
+    await page.getByRole('button', { name: 'Models & providers' }).click();
     const card = page.locator('article', { hasText: 'Partial Gateway' });
     await expect(card).toBeVisible();
-    await expect(card.getByText('No key', { exact: true })).toBeVisible();
-    await expect(card.getByText('Default')).toHaveCount(0);
+    await expect(card.getByText('API key needed', { exact: true })).toBeVisible();
+    await expect(card.getByText('Default', { exact: true })).toHaveCount(0);
   } finally {
     await space.close();
   }
@@ -250,7 +273,7 @@ test('SettingsModal does not allow an unconfigured provider to become default', 
 
     const card = page.locator('article', { hasText: 'No Key Gateway' });
     await expect(card).toBeVisible({ timeout: 5000 });
-    await expect(card.getByText('No key', { exact: true })).toBeVisible();
+    await expect(card.getByText('API key needed', { exact: true })).toBeVisible();
     await expect(card.getByRole('button', { name: 'Set default' })).toHaveCount(0);
 
     const defaultAttempt = await page.evaluate(async (displayName) => {
@@ -290,25 +313,18 @@ test('SettingsModal API key editor Escape cancels edit without closing the modal
     await page.getByTestId('settings-button').click();
     await page.locator('button[role="tab"]', { hasText: 'Models & providers' }).click();
 
-    await page.getByRole('button', { name: 'Add custom' }).click();
-    await page.getByLabel('Display name').fill('Escape Gateway');
-    await page.getByLabel('Base URL').fill('https://escape.example.com/v1');
-    await page.getByRole('button', { name: 'Use environment variable' }).click();
-    await page.getByLabel('Environment variable name').fill('ESCAPE_GATEWAY_API_KEY');
-    await page.getByLabel('Default model').fill('escape-model');
-    await page.getByRole('button', { name: 'Add provider' }).click();
-
-    const card = page.locator('article', { hasText: 'Escape Gateway' });
-    await expect(card).toBeVisible({ timeout: 5000 });
-    await card.getByRole('button', { name: 'Add key' }).click();
-    const keyInput = card.getByPlaceholder('Paste API key');
+    // Built-in providers are collapsed accordion rows; the key editor opens with the drawer.
+    const card = page.locator('article[data-provider-id="anthropic"]');
+    await card.locator('button[aria-expanded]').first().click();
+    const keyInput = card.getByLabel(/^API key/);
     await expect(keyInput).toBeVisible();
     await keyInput.fill('sk-escape');
     await page.keyboard.press('Escape');
 
     await expect(page.locator('#settings-modal-title')).toBeVisible();
     await expect(keyInput).toHaveCount(0);
-    await expect(card.getByRole('button', { name: 'Add key' })).toBeVisible();
+    await expect(card).not.toHaveAttribute('data-provider-expanded', 'true');
+    await expect(card.getByText('API key needed', { exact: true })).toBeVisible();
   } finally {
     await space.close();
   }
