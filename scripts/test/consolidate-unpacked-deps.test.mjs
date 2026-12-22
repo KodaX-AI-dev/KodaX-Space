@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { cp, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readdir, realpath, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -25,7 +25,9 @@ async function countFiles(dir) {
 }
 
 test('consolidates real-Node unpacked packages and ASRT resources into minimal working bundles', async (t) => {
-  const fixtureRoot = await mkdtemp(path.join(os.tmpdir(), 'space-consolidate-deps-'));
+  const fixtureRoot = await realpath(
+    await mkdtemp(path.join(os.tmpdir(), 'space-consolidate-deps-')),
+  );
   t.after(() => rm(fixtureRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
   const resourcesDir = path.join(fixtureRoot, 'resources');
