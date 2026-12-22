@@ -272,10 +272,16 @@ export function selectRuntimeStopIdentity(
     scoped.profileSession,
     runtimeConnectionAuthoritative,
   );
-  const runId =
-    activeRun?.runId ??
-    scoped.projection?.activeRun?.runId ??
-    scoped.profileSession?.activeRun?.runId;
+  const terminalRunIds = endedRunIds(scoped.projection, scoped.profileSession);
+  const fallbackLiveRunId =
+    scoped.projection?.activeRun && !terminalRunIds.has(scoped.projection.activeRun.runId)
+      ? scoped.projection.activeRun.runId
+      : undefined;
+  const fallbackProfileRunId =
+    scoped.profileSession?.activeRun && !terminalRunIds.has(scoped.profileSession.activeRun.runId)
+      ? scoped.profileSession.activeRun.runId
+      : undefined;
+  const runId = activeRun?.runId ?? fallbackLiveRunId ?? fallbackProfileRunId;
   return runId === undefined ? { requiresExactRunId: false } : { requiresExactRunId: true, runId };
 }
 
