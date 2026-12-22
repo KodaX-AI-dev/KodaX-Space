@@ -16,7 +16,7 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [0.2.0-alpha.2] - 2026-12-22
 
-The second prerelease of the `0.2.0` line, carrying `v0.2.0-alpha.1` unchanged together with the five fixes below. The KodaX dependency stays at the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10, universal 5-platform native bundle). Latest stable remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) (KodaX `0.7.97`). For the full diff since `v0.2.0-alpha.1`, compare [`v0.2.0-alpha.1...v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.2.0-alpha.1...v0.2.0-alpha.2); for everything since `v0.1.47`, compare [`v0.1.47...v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.1.47...v0.2.0-alpha.2).
+The second prerelease of the `0.2.0` line, carrying `v0.2.0-alpha.1` unchanged together with the six fixes below. The KodaX dependency stays at the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10, universal 5-platform native bundle). Latest stable remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) (KodaX `0.7.97`). For the full diff since `v0.2.0-alpha.1`, compare [`v0.2.0-alpha.1...v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.2.0-alpha.1...v0.2.0-alpha.2); for everything since `v0.1.47`, compare [`v0.1.47...v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.1.47...v0.2.0-alpha.2).
 
 ### Fixed
 
@@ -25,6 +25,7 @@ The second prerelease of the `0.2.0` line, carrying `v0.2.0-alpha.1` unchanged t
 - A reader who reaches the newest rows while they are being read into the gap below keeps follow. The restore after the read no longer pins the view back above the rows it had just read, which happened when the rows landed while the reader scrolled to the end.
 - A Skill dynamic-context command cancelled before it has left for its own process group is terminated by its PID as well. Before, such a cancellation found no group to signal and the command ran on with the descendants it went on to start.
 - The Windows packaged probe compares the command's account name with the configured user without case and reads account names that contain spaces. Before, either difference made the probe report another account.
+- Closing the transcript search returns to the newest rows when the search was opened before a newly opened Session had followed to them. While the app is following, the search now opens from the bottom even if the scroller is a frame behind; before, its origin was saved as the top of the list and restored there, which failed the macOS Intel packaged acceptance of this release's first attempt ([Issue 256](docs/KNOWN_ISSUES.md)).
 
 ### Documentation and qualification
 
@@ -32,6 +33,7 @@ The second prerelease of the `0.2.0` line, carrying `v0.2.0-alpha.1` unchanged t
 - The E2E case that reads long task reports through a Space and Host restart brings the row under the reader's end into view, because a row the transcript window mounts after the restart can be a bounded preview that reads its whole body only once on screen; it also wheels once before it jumps to the top, so that a pending follow step cannot pull the reader back, and retries a row that remounts. That case waited 30 s for a report on the Windows E2E shard of `8e443296`, in all three attempts.
 - The sandbox fallback unit cases pass a 60-second Bash command. A call's own timeout is also the budget the published SDK gives the sandbox preparation before it falls back to the host, and a cold hosted Windows runner spent more than the five seconds they passed before. That failed the Windows smoke build once, on `65d4487e`.
 - The sandbox setup unit case for a child that dies without a result asserts the exit code and the child's stderr separately. With `NODE_USE_ENV_PROXY` set, Node prints an experimental warning to every child's stderr first, and the case's single pattern failed that way in the unit suite of a Linux arm64 virtual machine whose scripts set the switch for a forwarded proxy. The setup process reports the code and the stderr as designed.
+- The saved-history search E2E case waits until the newest answer is in the viewport before it opens the search, the position the case is written for. Until then its precondition held only where the app follows a new Session to its end before the next key press arrives; on the Intel runner of the first release attempt the press came first. A browser unit case opens the search between the two steps with every animation frame held.
 
 ### Known issues
 

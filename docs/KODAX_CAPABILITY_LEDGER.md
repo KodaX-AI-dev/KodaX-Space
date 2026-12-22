@@ -18,7 +18,7 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 ## 2026-12-22 · Space `0.2.0-alpha.2` / Registry SDK `0.8.0-alpha.3`
 
-本预发布不改变 SDK 依赖：仍锁定 npm Registry `@kodax-ai/kodax@0.8.0-alpha.3`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.3.tgz`，`sha512-uviWYB97SAokVriSfvMkA2S3O4WEFZnO7ylar8HUDYjqlkl1qfZk0Ii/VdShrxvt1bQ4ep15c746I5vLzfPiHQ==`，Host 契约 `kodax/2` rev 10），下节所列能力接入原样随版发布，公开 Host 契约与应用内 `space_manual` 内容均无变化。相对 `v0.2.0-alpha.1` 只带入 Space 侧五个修复：Runtime 被替换（含 Runtime profile 直接替换 `runtimeId`）时清除已应答的权限请求与提问；向下读取中间消息期间，滚轮、键盘、触摸与滚动各路径都保持自动跟随关闭并在读入后恢复读者锚点；读者在读入期间到达最新行时保持跟随；Skill 动态上下文命令在进入自身进程组前被取消时按 PID 终止；Windows 打包探针按不区分大小写比较命令账号并读取含空格的账号名。发布门见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)。
+本预发布不改变 SDK 依赖：仍锁定 npm Registry `@kodax-ai/kodax@0.8.0-alpha.3`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.3.tgz`，`sha512-uviWYB97SAokVriSfvMkA2S3O4WEFZnO7ylar8HUDYjqlkl1qfZk0Ii/VdShrxvt1bQ4ep15c746I5vLzfPiHQ==`，Host 契约 `kodax/2` rev 10），下节所列能力接入原样随版发布，公开 Host 契约与应用内 `space_manual` 内容均无变化。相对 `v0.2.0-alpha.1` 只带入 Space 侧六个修复：Runtime 被替换（含 Runtime profile 直接替换 `runtimeId`）时清除已应答的权限请求与提问；向下读取中间消息期间，滚轮、键盘、触摸与滚动各路径都保持自动跟随关闭并在读入后恢复读者锚点；读者在读入期间到达最新行时保持跟随；Skill 动态上下文命令在进入自身进程组前被取消时按 PID 终止；Windows 打包探针按不区分大小写比较命令账号并读取含空格的账号名；刚打开的会话尚未跟随到最新行时打开的对话搜索，关闭后回到最新行（Issue 256）。发布门见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)。
 
 ## 2026-12-21 · Space `0.2.0-alpha.1` / Registry SDK `0.8.0-alpha.3`
 

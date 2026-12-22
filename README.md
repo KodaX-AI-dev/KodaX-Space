@@ -32,7 +32,7 @@
 
 ### Download a release
 
-Latest prerelease: [`v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.2.0-alpha.2) on published Registry KodaX `0.8.0-alpha.3` (`kodax/2` revision 10), carrying `v0.2.0-alpha.1` unchanged with its five follow-up fixes; qualification is tracked in the [0.2.0-alpha.2 release record](docs/releases/v0.2.0-alpha.2-release-readiness.md) and the [0.2.0-alpha.1 release record](docs/releases/v0.2.0-alpha.1-release-readiness.md). Latest stable release remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) on stable KodaX `0.7.97` ([release record](docs/releases/v0.1.47-release-readiness.md), [verification record](docs/releases/v0.1.47-release-verification.md)); the previous stable release is [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46).
+Latest prerelease: [`v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.2.0-alpha.2) on published Registry KodaX `0.8.0-alpha.3` (`kodax/2` revision 10), carrying `v0.2.0-alpha.1` unchanged with its six follow-up fixes; qualification is tracked in the [0.2.0-alpha.2 release record](docs/releases/v0.2.0-alpha.2-release-readiness.md) and the [0.2.0-alpha.1 release record](docs/releases/v0.2.0-alpha.1-release-readiness.md). Latest stable release remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) on stable KodaX `0.7.97` ([release record](docs/releases/v0.1.47-release-readiness.md), [verification record](docs/releases/v0.1.47-release-verification.md)); the previous stable release is [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46).
 
 | Platform | Package                                                                                   |
 | -------- | ----------------------------------------------------------------------------------------- |
@@ -92,7 +92,7 @@ npm run dev
 
 ## Current Source Baseline
 
-**The current source is Space `0.2.0-alpha.2` (the second prerelease of the 0.2.0 line, carrying `0.2.0-alpha.1` unchanged with its five follow-up fixes) and pins the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10, universal 5-platform native bundle).** Latest stable release remains `v0.1.47` (KodaX `0.7.97`). Highlights since `v0.1.47`:
+**The current source is Space `0.2.0-alpha.2` (the second prerelease of the 0.2.0 line, carrying `0.2.0-alpha.1` unchanged with its six follow-up fixes) and pins the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10, universal 5-platform native bundle).** Latest stable release remains `v0.1.47` (KodaX `0.7.97`). Highlights since `v0.1.47`:
 
 - **SDK v2 Host & Continuous Transcript (F152)**: full cutover to `@kodax-ai/kodax/client` v2 Host protocol (`kodax/2`, now revision 10), Partner unified as a `session.policy.update` preset (ADR-012), single continuous per-session transcript with auto-filling gaps, `session.rename` syncing manual titles, thinking block durations, Memory Notes replacing legacy memory control planes, and file-tool approval diffs.
 - **LLM Wiki Knowledge Base (F154)**: full-cover Knowledge Base workspace for Coder and Partner with 4 templates (`general`, `project`, `research`, `dossier`), existing-folder / Obsidian onboarding, inline project selector & explicit mount labels, per-mount `readOnlyRoots` locks, `[[wikilink]]` viewer, UI Ingest / Organize, two-layer Lint, snapshot Diff + one-click Undo, and first-party builtin `wiki` skill (18 bundled builtin skills total).

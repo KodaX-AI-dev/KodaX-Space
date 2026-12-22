@@ -1,6 +1,8 @@
 # Known Issues
 
-Last Updated: 2026-12-21
+Last Updated: 2026-12-22
+
+> 2026-12-22: Space `0.2.0-alpha.2` (second prerelease of the `0.2.0` line; latest stable remains `v0.1.47` / KodaX `0.7.97`) keeps npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10) and carries `0.2.0-alpha.1` with six fixes. Issue 256 (closing a transcript search opened before a new Session's first follow returning to the top of the list) is fixed in this prerelease. Open and unchanged: Issues 267, 268 and 269 of `0.2.0-alpha.1`, Issue 270 (a release-script test's teardown on a hosted Linux runner), Issue 259 (Windows environment-source credential switch under load), customer-machine confirmations for Issues 257/258/260/263/264, and F157 (Extensible Home & Menus, still planned for `v0.2.0` final). See [0.2.0-alpha.2 readiness](releases/v0.2.0-alpha.2-release-readiness.md).
 
 > 2026-12-21: Space `0.2.0-alpha.1` (first prerelease of the `0.2.0` line; latest stable remains `v0.1.47` / KodaX `0.7.97`) pins npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10). Relative to `0.1.47`: F152 continuous single-stream transcript resolves the dual-window history duplication mode tracked in Issue 254; `0.8.0-alpha.2` replaces the silent loop-breaker finish (SDK Issue 480) with structured terminal codes (`stall_circuit_breaker` / `stall_wrapped_up`) and adds automatic output-limit continuations with partial-answer retention (`output_limit`); Issue 265 (queued input with a lease under a stale default Skill) is fixed in this prerelease. Carried open boundaries: Issue 256 (macOS transcript search return), Issue 259 (Windows environment-source credential switch under load), customer-machine confirmations for Issues 257/258/260/263/264, and F157 (Extensible Home & Menus, still planned for `v0.2.0` final). Issue 266 (an answered permission request or question returning while the Runtime profile catches up) is fixed in this prerelease; Issue 267 (the same prompt hiding for up to about a second right after it first appears) is open. Issue 268 (a sandboxed Windows command losing its sandbox observation in the Session statistics when the Runtime home is outside the user profile; SDK side) is open. Issue 269 (Stop pressed while the model stream is held staying queued for a safe point for more than 20 seconds on macOS packaged builds) is open. See [0.2.0-alpha.1 readiness](releases/v0.2.0-alpha.1-release-readiness.md).
 
@@ -68,7 +70,7 @@ Last Updated: 2026-12-21
 | 253 | Medium   | Resolved in 0.1.47-beta.3                                                                                    | Settings skill ZIP install rejects skills with more than 4,096 files and leaves partial `.install-tmp` data                                                                                 | Space 0.1.47-beta.1 (reported beta.1/beta.2, Windows 11 + macOS)                                           | 2026-11-19 |
 | 254 | Medium   | Deferred to the next major version                                                                           | During a Run, browsing older history can show a message twice, hide it briefly or place it out of order                                                                                     | KodaX 0.7.97 history pages / product view; Space 0.1.47                                                    | 2026-11-21 |
 | 255 | Medium   | Resolved in 0.1.47-rc.1                                                                                      | A finished task still shows tool cards as running, and the settled tool-group chip clips its tallies                                                                                        | SDK 0.7.97 extension nested tool calls; Space 0.1.30 receipt width cap                                     | 2026-11-22 |
-| 256 | Medium   | ready - root cause traced on the macOS runner; fix not in 0.1.47-rc.5                                        | Closing the transcript search can leave macOS at the top of the live view instead of the newest messages                                                                                    | Space 0.1.47-rc.2 packaged macOS ARM acceptance; not seen through rc.1                                     | 2026-11-24 |
+| 256 | Medium   | Resolved in 0.2.0-alpha.2                                                                                    | Closing the transcript search can leave macOS at the top of the live view instead of the newest messages                                                                                    | Space 0.1.47-rc.2 packaged macOS ARM acceptance; not seen through rc.1                                     | 2026-11-24 |
 | 257 | High     | Resolved in 0.1.47-rc.4; confirmation on the customer's security software pending                            | Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it                                                                    | Observed on Space 0.1.47-beta.4 and 0.1.47-rc.2 (SDK 0.7.97-rc.2), Windows; first affected version unknown | 2026-11-25 |
 | 258 | High     | Resolved in 0.1.47-rc.4; real-UAC acceptance on the customer machine pending                                 | Windows sandbox setup froze the window and failed when the UAC prompt was approved late                                                                                                     | Setup in Electron main since F143 (v0.1.35); SDK setups before 0.7.97-rc.4 (SDK Issue 448)                 | 2026-11-28 |
 | 259 | Medium   | In Progress - reproduced locally under load; the SDK reports only `storage_failed`                           | Windows: switching a Provider to the environment source can fail with "OAuth credential storage failed" under load                                                                          | First seen in the 0.1.47-rc.4 candidate CI (SDK 0.7.97-rc.4); first affected version unknown               | 2026-11-28 |
@@ -2949,7 +2951,7 @@ retryDelay: 200` and logs a failure through `console.warn` (captured by the diag
 ## Issue 256 — Closing the transcript search can leave macOS at the top of the live view instead of the newest messages
 
 - **Priority**: Medium (the visible "Return to newest messages" button recovers; observed on macOS only).
-- **Status**: ready — root cause traced on the macOS runner; the fix is not part of 0.1.47-rc.2, 0.1.47-rc.4 or 0.1.47-rc.5.
+- **Status**: resolved in 0.2.0-alpha.2 — while the app is following, the search opens from the bottom, so a search opened before the first follow closes at the newest rows; the E2E case opens the search from the newest rows.
 - **Introduced**: first seen in the packaged macOS ARM acceptance of Space 0.1.47-rc.2 (SDK 0.7.97-rc.2); the
   same acceptance passed on the same runner image for 0.1.47-beta.1 through rc.1.
 - **Created**: 2026-11-24.
@@ -2993,6 +2995,18 @@ retryDelay: 200` and logs a failure through `console.warn` (captured by the diag
   separately, `closeSearch` should not restore a position captured before the
   transcript's first follow when the reader is at the bottom when the search closes. Until then,
   "Return to newest messages" brings the transcript back.
+- **Resolution** (2026-12-22, Space `0.2.0-alpha.2`): the first release attempt of `0.2.0-alpha.2`
+  ([50950979679](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/50950979679)) failed this case
+  on all three attempts of the `macos-15-intel` packaged acceptance and published nothing; Windows,
+  macOS ARM, Ubuntu x64 and Ubuntu arm64 passed it. The end state was reproduced on Windows in source
+  mode with every animation frame held 600 ms: the origin captured at Ctrl+F read `scrollTop` 0 with no
+  anchor, and `closeSearch` restored it by ratio and wrote `scrollTop` 0. While the app is following the
+  bottom, Ctrl+F now records the origin as the bottom (`3380351e`), so closing the search goes to the
+  newest rows. The browser unit case "closing a search opened before the first follow returns to the
+  newest rows" holds every frame between the two steps; it failed before the change with the reader
+  16945 px above the newest rows. The E2E case waits until the newest answer is in the viewport before
+  it opens the search (`ae9e185d`). A manual check on an Intel Mac is still not done; the Intel
+  acceptance of the release workflow is the automated check.
 
 ## Issue 257 — Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it
 

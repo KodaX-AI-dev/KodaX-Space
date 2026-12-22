@@ -1,6 +1,6 @@
 # Space builtin skill maintenance
 
-> 2026-12-22 版本基线：Space `0.2.0-alpha.2` / Registry SDK `0.8.0-alpha.3`（SDK 与内置 Skill 集合不变，随包仍为 18 个）。本版只带入 `v0.2.0-alpha.1` 之后的五个修复，不新增或修改内置 Skill；发布门见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)；下方记录保留原语境。
+> 2026-12-22 版本基线：Space `0.2.0-alpha.2` / Registry SDK `0.8.0-alpha.3`（SDK 与内置 Skill 集合不变，随包仍为 18 个）。本版只带入 `v0.2.0-alpha.1` 之后的六个修复，不新增或修改内置 Skill；发布门见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)；下方记录保留原语境。
 
 > 2026-12-21 版本基线：Space `0.2.0-alpha.1` / Registry SDK `0.8.0-alpha.3`（`0.2.0` 线首个预发布）。随包内置 Skill 增至 **18 个**（在原 17 个基础上新增第一方内置 Skill `wiki`，支撑 F154 LLM Wiki 知识库整理与检索，位于 `resources/first-party-skills/wiki` 并同步至 `resources/builtin-skills/wiki`）；SDK 侧内置 Skill 发现另覆盖 `visual-craft`（与 `visual-review` 并列）。所有内置 Skill 继续以实体文件解包在 `app.asar.unpacked`，由 `npm run skills:check` 与打包 smoke 校验完整性。发布门见 [0.2.0-alpha.1 发布记录](releases/v0.2.0-alpha.1-release-readiness.md)；下方 `0.1.47` 及更早基线记录保留原语境。
 

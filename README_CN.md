@@ -32,7 +32,7 @@
 
 ### 下载安装包
 
-最新预发布为 [`v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.2.0-alpha.2)，精确依赖 npm Registry 公开预发布版 KodaX `0.8.0-alpha.3`（`kodax/2` revision 10），在 `v0.2.0-alpha.1` 之上带入其后五个修复；发布门见 [0.2.0-alpha.2 发布记录](docs/releases/v0.2.0-alpha.2-release-readiness.md) 与 [0.2.0-alpha.1 发布记录](docs/releases/v0.2.0-alpha.1-release-readiness.md)。最新正式版仍为 [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47)（正式版 KodaX `0.7.97`，[发布记录](docs/releases/v0.1.47-release-readiness.md)、[发布验证](docs/releases/v0.1.47-release-verification.md)）；上一个正式版为 [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46)。
+最新预发布为 [`v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.2.0-alpha.2)，精确依赖 npm Registry 公开预发布版 KodaX `0.8.0-alpha.3`（`kodax/2` revision 10），在 `v0.2.0-alpha.1` 之上带入其后六个修复；发布门见 [0.2.0-alpha.2 发布记录](docs/releases/v0.2.0-alpha.2-release-readiness.md) 与 [0.2.0-alpha.1 发布记录](docs/releases/v0.2.0-alpha.1-release-readiness.md)。最新正式版仍为 [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47)（正式版 KodaX `0.7.97`，[发布记录](docs/releases/v0.1.47-release-readiness.md)、[发布验证](docs/releases/v0.1.47-release-verification.md)）；上一个正式版为 [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46)。
 
 | 平台    | 安装包                                                                            |
 | ------- | --------------------------------------------------------------------------------- |
@@ -92,7 +92,7 @@ npm run dev
 
 ## 当前源码基线
 
-**当前源码为 Space `0.2.0-alpha.2`（0.2.0 线的第二个预发布版本，原样携带 `0.2.0-alpha.1` 及其后五个修复），精确依赖 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10，含五平台原生组件）。** 最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。相对 `v0.1.47` 的主要变化：
+**当前源码为 Space `0.2.0-alpha.2`（0.2.0 线的第二个预发布版本，原样携带 `0.2.0-alpha.1` 及其后六个修复），精确依赖 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10，含五平台原生组件）。** 最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。相对 `v0.1.47` 的主要变化：
 
 - **SDK v2 Host 协议与单条连续 Transcript（F152）**：主链路全面迁至公开 `@kodax-ai/kodax/client` v2 Host 协议（`kodax/2`，现为 revision 10），Partner 收口为 `session.policy.update` 预设（ADR-012）；实时窗口与历史合并为单条连续对话并按需自动补齐空洞；手动重命名同步至 Host（`session.rename`）、思考块显示耗时、文件审批弹窗改用增删行 Diff、Memory 笔记替代旧记忆控制面。
 - **LLM Wiki 知识库（F154）**：Coder 与 Partner 共用的全覆盖知识库工作面，内置 4 套模板（`general`、`project`、`research`、`dossier`）、已有目录/Obsidian 接入、内联项目选择器与显式挂载标注、逐挂载 `readOnlyRoots` 只读锁定、`[[wikilink]]` 查看器、界面入库与 Organize、双层 Lint、快照 Diff 一键撤销及内置 `wiki` Skill（随包内置 Skill 增至 18 个）。
