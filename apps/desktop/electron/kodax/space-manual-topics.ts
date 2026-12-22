@@ -1102,7 +1102,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
       'Space 在 SDK 工具集之上额外提供以下工具：',
       '- create_artifact / create_office_artifact：生成会话产物，不直接改项目文件。',
       '- visual_history、visual_inspect、visual_read_pixels：视觉读取工具，按只读工具自动放行。它们和 read 读取的图片都固定在 Host 媒体目录，经 Host 读取预览。',
-      '- Script 模式（正交 toolMode，默认开启，可用输入框底部的 Script 开关或 `/script [on|off]` 在任意空闲会话边界切换，不受工作模式锁定影响）：通过 `script_exec` 单元组合工具调用，支持折叠查看脚本代码与结构化调用摘要，每次内部调用仍受权限与沙箱约束；`space-control` 类窗口控制工具保持直调不进脚本单元。',
+      '- Script 模式（正交 toolMode，默认开启，可用输入框底部的 Script 开关或 `/script [on|off]` 在任意空闲会话边界切换，不受工作模式锁定影响）：通过 `script_exec` 单元组合工具调用，支持折叠查看脚本代码与结构化调用摘要，每次内部调用仍受权限与沙箱约束；声明 `outputSchema` 的工具在脚本中以类型化 `Promise<Leaf<T>>` 呈现，声明相同 `serialScope` 的有状态工具在 Script 与 Direct 模式下均严格串行执行（出错并设置 `haltSerialScope` 时中止同作用域后续调用），同一会话跨单元复用预热 QuickJS Worker；`space-control` 类窗口控制工具保持直调不进脚本单元。',
       '',
       'Repo Intelligence 受许可证限制。未授权时完全关闭；已授权时默认 auto 模式只提供 repo_overview、changed_scope 和 changed_diff。语义类仓库工具需要把 repoIntelligenceMode 设为 full 或 light，详见 repo-intelligence。',
       '',
