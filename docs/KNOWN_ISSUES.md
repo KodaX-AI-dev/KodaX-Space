@@ -3008,7 +3008,8 @@ retryDelay: 200` and logs a failure through `console.warn` (captured by the diag
   the search (`ae9e185d`; its first form asked for the newest paragraph to be in the viewport,
   which the 1024x720 window of the Windows runner never shows at the bottom, and failed there
   on `7e2f3549`; corrected in `cb3e4d05`). A manual check on an Intel Mac is still not done; the Intel
-  acceptance of the release workflow is the automated check.
+  acceptance of the release workflow ([50986122907](https://github.com/KodaX-AI-dev/KodaX-Space/actions/runs/50986122907) on the final tag commit) is the automated
+  check: it passed 33 of 33 on the first attempt, with this case at 18.0 s.
 
 ## Issue 257 — Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it
 
