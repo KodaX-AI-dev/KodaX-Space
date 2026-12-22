@@ -88,7 +88,7 @@ test('authoritative observeHost documents do not trigger redundant session.list 
 
   const hostClient = {
     handshake: {
-      host: { id: 'rt_perf', version: '0.8.0-alpha.3', profile: 'default' },
+      host: { id: 'rt_perf', version: '0.8.0-alpha.4', profile: 'default' },
       methods: HOST_METHODS,
     },
     closed,
@@ -129,7 +129,7 @@ test('authoritative observeHost documents do not trigger redundant session.list 
     },
     call: async (method: string, params?: Record<string, unknown>) => {
       if (method === 'host.get') {
-        return { host: { id: 'rt_perf', version: '0.8.0-alpha.3', startedAt: Date.now() } };
+        return { host: { id: 'rt_perf', version: '0.8.0-alpha.4', startedAt: Date.now() } };
       }
       if (method === 'session.list') {
         sessionListCalls += 1;
@@ -270,7 +270,7 @@ test('updateSessionSettings skips wiki mount sync when provider did not change a
 
   const hostClient = {
     handshake: {
-      host: { id: 'rt_wiki_provider', version: '0.8.0-alpha.3', profile: 'default' },
+      host: { id: 'rt_wiki_provider', version: '0.8.0-alpha.4', profile: 'default' },
       methods: HOST_METHODS,
     },
     closed,
@@ -290,7 +290,7 @@ test('updateSessionSettings skips wiki mount sync when provider did not change a
     },
     call: async (method: string, params?: Record<string, unknown>) => {
       if (method === 'host.get') {
-        return { host: { id: 'rt_wiki_provider', version: '0.8.0-alpha.3', startedAt: Date.now() } };
+        return { host: { id: 'rt_wiki_provider', version: '0.8.0-alpha.4', startedAt: Date.now() } };
       }
       if (method === 'session.get') {
         return { session: sessionSummary, phase: 'idle' };

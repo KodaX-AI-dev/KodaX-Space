@@ -642,7 +642,7 @@ test('installed KodaX version matches the exact Space dependency pin', () => {
   assert.equal(INSTALLED_KODAX_VERSION, EXPECTED_KODAX_VERSION);
 });
 
-test('installed KodaX ships the Host v2 rev 10+ contract and matching conformance fixtures', () => {
+test('installed KodaX ships the Host v2 rev 11+ contract and matching conformance fixtures', () => {
   const contract = require('@kodax-ai/kodax/protocol/contract.json') as {
     protocol?: string;
     revision?: number;
@@ -656,7 +656,7 @@ test('installed KodaX ships the Host v2 rev 10+ contract and matching conformanc
     wireSamples?: unknown[];
   };
   assert.equal(contract.protocol, 'kodax/2');
-  assert.ok(typeof contract.revision === 'number' && contract.revision >= 10);
+  assert.ok(typeof contract.revision === 'number' && contract.revision >= 11);
   assert.equal(conformance.protocol, 'kodax/2');
   assert.equal(conformance.revision, contract.revision);
   assert.ok(Array.isArray(conformance.codec) && conformance.codec.length > 0);
@@ -667,12 +667,28 @@ test('installed KodaX ships the Host v2 rev 10+ contract and matching conformanc
   const inputSubmitSchema = JSON.stringify(contract.methods?.['input.submit']?.params ?? {});
   assert.ok(
     inputSubmitSchema.includes('"ephemeral"'),
-    'Host v2 rev 10 input.submit contract must declare prompt.ephemeral',
+    'Host v2 rev 10+ input.submit contract must declare prompt.ephemeral',
   );
   const configUpdateSchema = JSON.stringify(contract.methods?.['config.update']?.params ?? {});
   assert.ok(
     configUpdateSchema.includes('"providerModelTiers"'),
-    'Host v2 rev 10 config.update contract must declare patch.providerModelTiers',
+    'Host v2 rev 10+ config.update contract must declare patch.providerModelTiers',
+  );
+
+  // Verify rev 11 contract schemas: HostTool serialScope/outputSchema & HostToolResult haltSerialScope.
+  const leaseRegisterSchema = JSON.stringify(contract.methods?.['lease.register']?.params ?? {});
+  assert.ok(
+    leaseRegisterSchema.includes('"serialScope"'),
+    'Host v2 rev 11 lease.register contract must declare HostTool.serialScope',
+  );
+  assert.ok(
+    leaseRegisterSchema.includes('"outputSchema"'),
+    'Host v2 rev 11 lease.register contract must declare HostTool.outputSchema',
+  );
+  const leaseCompleteSchema = JSON.stringify(contract.methods?.['lease.complete']?.params ?? {});
+  assert.ok(
+    leaseCompleteSchema.includes('"haltSerialScope"'),
+    'Host v2 rev 11 lease.complete contract must declare HostToolResult.haltSerialScope',
   );
 });
 
@@ -746,7 +762,7 @@ test('Space pins the same SDK in both manifests and verifies Registry or local c
   const lock = require('../../../../package-lock.json') as {
     packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
   };
-  const expected = '0.8.0-alpha.3';
+  const expected = '0.8.0-alpha.4';
   const rootPin = root.dependencies['@kodax-ai/kodax']!;
   const desktopPin = desktop.dependencies['@kodax-ai/kodax']!;
   assert.equal(INSTALLED_KODAX_VERSION, expected);
@@ -1215,6 +1231,191 @@ test(
         JSON.stringify(history).includes(ephemeralMarker),
         false,
         'prompt.ephemeral must never be persisted into canonical history',
+      );
+      await client.close();
+    } finally {
+      await host.close();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      if (previousCredential === undefined) delete process.env[credentialName];
+      else process.env[credentialName] = previousCredential;
+      await removeSharedDaemonHome(homeDir);
+    }
+  },
+);
+
+test(
+  `KodaX ${INSTALLED_KODAX_VERSION} Host v2 rev 11 enforces serialScope ordering and haltSerialScope`,
+  { timeout: SHARED_DAEMON_TIMEOUT_MS + 5_000 },
+  async () => {
+    const homeDir = await mkdtemp(path.join(tmpdir(), 'kodax-space-rev11-'));
+    const projectPath = path.join(homeDir, 'workspace');
+    await mkdir(projectPath);
+    const credentialName = 'KODAX_SPACE_REV11_PROBE_KEY';
+    const previousCredential = process.env[credentialName];
+    let turn = 0;
+    const providerBodies: string[] = [];
+    const server = createServer((request, response) => {
+      let body = '';
+      request.setEncoding('utf8');
+      request.on('data', (chunk: string) => (body += chunk));
+      request.once('end', () => {
+        providerBodies.push(body);
+        turn += 1;
+        response.writeHead(200, { 'content-type': 'text/event-stream' });
+        if (turn === 1) {
+          response.end(
+            `data: ${JSON.stringify({
+              id: 'chatcmpl-space-rev11-1',
+              object: 'chat.completion.chunk',
+              created: 0,
+              model: 'space-rev11-model',
+              choices: [
+                {
+                  index: 0,
+                  delta: {
+                    role: 'assistant',
+                    tool_calls: [
+                      {
+                        index: 0,
+                        id: 'call_serial_1',
+                        type: 'function',
+                        function: {
+                          name: 'probe_stateful_step',
+                          arguments: JSON.stringify({ step: 1 }),
+                        },
+                      },
+                      {
+                        index: 1,
+                        id: 'call_serial_2',
+                        type: 'function',
+                        function: {
+                          name: 'probe_stateful_step',
+                          arguments: JSON.stringify({ step: 2 }),
+                        },
+                      },
+                    ],
+                  },
+                  finish_reason: 'tool_calls',
+                },
+              ],
+              usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+            })}\n\ndata: [DONE]\n\n`,
+          );
+          return;
+        }
+        response.end(
+          `data: ${JSON.stringify({
+            id: 'chatcmpl-space-rev11-2',
+            object: 'chat.completion.chunk',
+            created: 0,
+            model: 'space-rev11-model',
+            choices: [
+              {
+                index: 0,
+                delta: { role: 'assistant', content: 'rev11 halted cleanly' },
+                finish_reason: 'stop',
+              },
+            ],
+            usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 },
+          })}\n\ndata: [DONE]\n\n`,
+        );
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const address = server.address();
+    assert.ok(address !== null && typeof address === 'object');
+    process.env[credentialName] = 'test-only';
+    await mkdir(path.join(homeDir, '.kodax'), { recursive: true });
+    await writeFile(
+      path.join(homeDir, '.kodax', 'config.json'),
+      JSON.stringify({
+        provider: 'space-rev11-probe',
+        model: 'space-rev11-model',
+        repoIntelligenceMode: 'off',
+        customProviders: [
+          {
+            name: 'space-rev11-probe',
+            protocol: 'openai',
+            baseUrl: `http://127.0.0.1:${address.port}/v1`,
+            apiKeyEnv: credentialName,
+            model: 'space-rev11-model',
+            reasoning: 'none',
+          },
+        ],
+      }),
+    );
+
+    const { createKodaXHost } = await import('@kodax-ai/kodax/runtime');
+    const host = await createKodaXHost({ home: path.join(homeDir, '.kodax') });
+    const invokedSteps: number[] = [];
+    try {
+      const client = await host.connect({ client: { name: 'space-rev11-probe', version: 'test' } });
+      assert.equal(client.handshake.protocol, 'kodax/2');
+      assert.ok(client.handshake.revision >= 11);
+
+      const { session } = await client.call('session.create', {
+        requestId: 'rev11-session',
+        projectRoot: projectPath,
+        title: 'Rev 11 serialScope probe',
+      });
+      await client.call('session.settings.update', {
+        requestId: 'rev11-settings',
+        sessionId: session.id,
+        patch: { toolMode: 'direct', permissionMode: 'full-access' },
+      });
+      client.answerLeaseRequests(async () => 'test-only');
+      client.answerToolCalls(async (call) => {
+        const step = Number((call.input as { step?: unknown }).step);
+        invokedSteps.push(step);
+        return {
+          content: `step ${step} halted`,
+          isError: true,
+          haltSerialScope: true,
+        };
+      });
+      const { lease: credLease } = await client.call('lease.register', {
+        requestId: 'rev11-cred',
+        kind: 'credential',
+        providers: ['space-rev11-probe'],
+      });
+      const { lease: toolLease } = await client.call('lease.register', {
+        requestId: 'rev11-tools',
+        kind: 'host_tool',
+        tools: [
+          {
+            name: 'probe_stateful_step',
+            description: 'Probe serialized host tool',
+            sideEffect: 'none',
+            serialScope: 'space.probe',
+            inputSchema: {
+              type: 'object',
+              properties: { step: { type: 'number' } },
+              required: ['step'],
+            },
+            outputSchema: {
+              type: 'object',
+              properties: { ok: { type: 'boolean' } },
+              required: ['ok'],
+            },
+          },
+        ],
+      });
+      const { input } = await client.call('input.submit', {
+        requestId: 'rev11-input',
+        sessionId: session.id,
+        text: 'Run both stateful steps',
+        leases: { credential: credLease.id, hostTools: toolLease.id },
+      });
+      assert.ok(input.runId);
+      const { run } = await client.call('run.wait', {
+        runId: input.runId,
+        timeoutMs: 20_000,
+      });
+      assert.equal(run.outcome?.status, 'completed', JSON.stringify(run));
+      assert.deepEqual(invokedSteps, [1], 'haltSerialScope must prevent the second same-scope call');
+      assert.ok(
+        providerBodies.some((body) => body.includes('SERIAL_SCOPE_HALTED')),
+        'the halted same-scope call must report SERIAL_SCOPE_HALTED back to the model',
       );
       await client.close();
     } finally {

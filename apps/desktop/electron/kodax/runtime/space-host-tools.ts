@@ -49,6 +49,10 @@ export type SpaceToolDefinition = {
   readonly deferLoading?: boolean;
   /** ADR-107 (FEATURE_337): optional per-tool host-tool lease timeout ceiling in milliseconds. */
   readonly timeoutMs?: number;
+  /** ADR-113 (`kodax/2` rev 11): optional JSON Schema describing structured JSON outputs for typed Script `Leaf<T>`. */
+  readonly outputSchema?: Readonly<Record<string, unknown>>;
+  /** ADR-113 (`kodax/2` rev 11): optional stateful resource key; tools sharing a scope execute serially in both direct and script modes. */
+  readonly serialScope?: string;
   readonly input_schema: Readonly<Record<string, unknown>>;
 };
 
@@ -58,6 +62,8 @@ export type HostSessionReader = () => Promise<Pick<KodaXHostClient<'local'>, 'ca
 export interface SpaceToolStructuredResult {
   readonly content: string;
   readonly isError?: boolean;
+  /** ADR-113 (`kodax/2` rev 11): when true with isError: true on a serialScope tool, halts remaining same-scope calls. */
+  readonly haltSerialScope?: boolean;
   readonly endRun?: { readonly reason?: string };
 }
 
@@ -88,6 +94,10 @@ function descriptor(definition: SpaceToolDefinition): SpaceHostToolDescriptor {
       : {}),
     ...(definition.deferLoading !== undefined ? { deferLoading: definition.deferLoading } : {}),
     ...(definition.timeoutMs !== undefined ? { timeoutMs: definition.timeoutMs } : {}),
+    ...(definition.outputSchema !== undefined
+      ? { outputSchema: { ...definition.outputSchema } }
+      : {}),
+    ...(definition.serialScope !== undefined ? { serialScope: definition.serialScope } : {}),
   };
 }
 

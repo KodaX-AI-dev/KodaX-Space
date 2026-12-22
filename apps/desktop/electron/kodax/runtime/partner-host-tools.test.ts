@@ -177,3 +177,49 @@ test('read-only connector tools keep Plan eligibility and use the Partner run co
   );
   assert.equal((cancelled as { isError?: boolean }).isError, true);
 });
+
+test('spaceHostToolLease forwards rev 11 serialScope, outputSchema, and haltSerialScope', async () => {
+  const host = hostReader(
+    { id: 's-rev11', surface: 'code', workspaceRoot: '/workspace' },
+    { permissionMode: 'auto' },
+  );
+  const outputSchema = {
+    type: 'object',
+    properties: { ok: { type: 'boolean' } },
+    required: ['ok'],
+  };
+  const lease = spaceHostToolLease(host, [
+    {
+      name: 'stateful_probe',
+      description: 'Stateful rev 11 probe tool',
+      input_schema: { type: 'object' },
+      outputSchema,
+      serialScope: 'probe.device',
+      sideEffect: 'mutates-state',
+      handler: async () => ({
+        content: 'fatal state mismatch',
+        isError: true,
+        haltSerialScope: true,
+      }),
+    },
+  ]);
+  const descriptor = lease.tools.find((tool) => tool.name === 'stateful_probe');
+  assert.equal(descriptor?.serialScope, 'probe.device');
+  assert.deepEqual(descriptor?.outputSchema, outputSchema);
+
+  const answer = await lease.answer(
+    {
+      callId: 'call-rev11',
+      tool: 'stateful_probe',
+      sessionId: 's-rev11',
+      runId: 'r-rev11',
+      input: {},
+    } as Parameters<typeof lease.answer>[0],
+    { signal: new AbortController().signal },
+  );
+  assert.deepEqual(answer, {
+    content: 'fatal state mismatch',
+    isError: true,
+    haltSerialScope: true,
+  });
+});
