@@ -16,6 +16,15 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
+## 2026-12-23 · Space `0.2.0-alpha.4` / Registry SDK `0.8.0-alpha.4`
+
+本预发布（跳过 `0.2.0-alpha.3` 以对齐 KodaX `0.8.0-alpha.4`）锁定 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.4`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.4.tgz`，`sha512-IKCPWE3K/z4C6ULw7A88qhSx5x0WjhtbgooEVs7w5MZ0e75lIKxCyziKJSFTQ7Jt8BoKQcO5oonJOlfT57554g==`，Host 契约 `kodax/2` rev 11，含五平台全量原生组件）。相对 `0.2.0-alpha.2` / `0.8.0-alpha.3`，Space 侧完成以下配套更新与性能优化：
+
+- **依赖与 `kodax/2` revision 11 契约门禁升级**：根与桌面 `package.json` 及 `package-lock.json` 升级至 Registry 精确版本 `0.8.0-alpha.4`；`kodax-runtime-compat.test.ts` 升级校验 `0.8.0-alpha.4`、`kodax/2` revision ≥ 11、协议契约中的 `lease.register` `HostTool.serialScope`/`outputSchema` 与 `lease.complete` `HostToolResult.haltSerialScope`，并补充真实进程内 Host rev 11 集成测试（验证同一 `serialScope` 严格串行与 `haltSerialScope: true` 以 `SERIAL_SCOPE_HALTED` 中止后续同作用域调用）。
+- **Space Host Tool 租约支持 rev 11 字段透传**：`space-host-tools.ts` 的 `SpaceToolDefinition` 与 `SpaceToolStructuredResult` 新增可选 `serialScope`、`outputSchema` 与 `haltSerialScope` 透传；Space 既有内置工具保持不主动声明 `serialScope`，避免旧 rev 10 Host 升级窗口期拒绝租约注册。
+- **SDK 能力自然继承与手册同步**：继承 KodaX `0.8.0-alpha.4` 的类型化 Script `Promise<Leaf<T>>`（支持 `$defs`/`$ref`/`allOf`）、按工具面门控的 Script 提示词与 fail-open 入参校验、会话级预热 QuickJS Worker、括号化增量单元记录追加、Host v2 增量 `run-status-index` / 拆分 `HostDocument` 刷新通道 / `FileSessionStorage` 身份校验缓存 / 源戳缓存 `discoverSkills`，以及 Windows effect Job PowerShell 60 s 启动预算与同进程 run-status 写入竞争修复；应用内 `space_manual`（`tools` 主题及自动继承的 SDK `sdk`/`tools` 机制主题，不覆盖内建 `kodax_manual`）与用户手册同步更新。
+- **Space 侧四组性能优化**：Windows 解包依赖合并瘦身（`consolidate-unpacked-deps.mjs` + 关闭 `asar.smartUnpack`，`win-unpacked` 物理文件从 3,227 降至约 378）、`RuntimeHostAdapter` 复用权威 `observeHost` 文档与单例 `SessionManager` 消除冗余 `session.list` 及未变 Provider 的 Wiki 挂载同步、Shell 启动与 profile canary 探针通过缓存延长至 10 分钟、Wiki 快照增加 stat 校验 LRU 缓存（2 s racy-clean 余量）与 16 并发读取。发布门见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md)。
+
 ## 2026-12-22 · Space `0.2.0-alpha.2` / Registry SDK `0.8.0-alpha.3`
 
 本预发布不改变 SDK 依赖：仍锁定 npm Registry `@kodax-ai/kodax@0.8.0-alpha.3`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.3.tgz`，`sha512-uviWYB97SAokVriSfvMkA2S3O4WEFZnO7ylar8HUDYjqlkl1qfZk0Ii/VdShrxvt1bQ4ep15c746I5vLzfPiHQ==`，Host 契约 `kodax/2` rev 10），下节所列能力接入原样随版发布，公开 Host 契约与应用内 `space_manual` 内容均无变化。相对 `v0.2.0-alpha.1` 只带入 Space 侧六个修复：Runtime 被替换（含 Runtime profile 直接替换 `runtimeId`）时清除已应答的权限请求与提问；向下读取中间消息期间，滚轮、键盘、触摸与滚动各路径都保持自动跟随关闭并在读入后恢复读者锚点；读者在读入期间到达最新行时保持跟随；Skill 动态上下文命令在进入自身进程组前被取消时按 PID 终止；Windows 打包探针按不区分大小写比较命令账号并读取含空格的账号名；刚打开的会话尚未跟随到最新行时打开的对话搜索，关闭后回到最新行（Issue 256）。发布门见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)。
