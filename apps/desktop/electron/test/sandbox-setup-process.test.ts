@@ -82,7 +82,13 @@ test('a child that dies without a result rejects with its stderr', async () => {
   await withFakeSdk(
     `console.error('boom'); process.exit(3); export async function activateKodaXSandbox() {}`,
     async (modules) => {
-      await assert.rejects(runSandboxSetupProcess({ modules }), /exited 3: boom/);
+      await assert.rejects(runSandboxSetupProcess({ modules }), (error: unknown) => {
+        // Node prints its own warnings to the child's stderr first under switches such as
+        // NODE_USE_ENV_PROXY; the exit code and the child's stderr are both reported regardless.
+        assert.match(String((error as Error).message), /^Sandbox setup process exited 3:/);
+        assert.match(String((error as Error).message), /boom$/);
+        return true;
+      });
     },
   );
 });
