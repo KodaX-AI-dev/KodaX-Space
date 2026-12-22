@@ -32,7 +32,7 @@
 
 ### 下载安装包
 
-最新预发布为 [`v0.2.0-alpha.1`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.2.0-alpha.1)，精确依赖 npm Registry 公开预发布版 KodaX `0.8.0-alpha.3`（`kodax/2` revision 10），发布门见 [0.2.0-alpha.1 发布记录](docs/releases/v0.2.0-alpha.1-release-readiness.md)。最新正式版仍为 [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47)（正式版 KodaX `0.7.97`，[发布记录](docs/releases/v0.1.47-release-readiness.md)、[发布验证](docs/releases/v0.1.47-release-verification.md)）；上一个正式版为 [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46)。
+最新预发布为 [`v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.2.0-alpha.2)，精确依赖 npm Registry 公开预发布版 KodaX `0.8.0-alpha.3`（`kodax/2` revision 10），在 `v0.2.0-alpha.1` 之上带入其后五个修复；发布门见 [0.2.0-alpha.2 发布记录](docs/releases/v0.2.0-alpha.2-release-readiness.md) 与 [0.2.0-alpha.1 发布记录](docs/releases/v0.2.0-alpha.1-release-readiness.md)。最新正式版仍为 [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47)（正式版 KodaX `0.7.97`，[发布记录](docs/releases/v0.1.47-release-readiness.md)、[发布验证](docs/releases/v0.1.47-release-verification.md)）；上一个正式版为 [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46)。
 
 | 平台    | 安装包                                                                            |
 | ------- | --------------------------------------------------------------------------------- |
@@ -92,7 +92,7 @@ npm run dev
 
 ## 当前源码基线
 
-**当前源码为 Space `0.2.0-alpha.1`（0.2.0 线的首个预发布版本），精确依赖 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10，含五平台原生组件）。** 最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。相对 `v0.1.47` 的主要变化：
+**当前源码为 Space `0.2.0-alpha.2`（0.2.0 线的第二个预发布版本，原样携带 `0.2.0-alpha.1` 及其后五个修复），精确依赖 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10，含五平台原生组件）。** 最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。相对 `v0.1.47` 的主要变化：
 
 - **SDK v2 Host 协议与单条连续 Transcript（F152）**：主链路全面迁至公开 `@kodax-ai/kodax/client` v2 Host 协议（`kodax/2`，现为 revision 10），Partner 收口为 `session.policy.update` 预设（ADR-012）；实时窗口与历史合并为单条连续对话并按需自动补齐空洞；手动重命名同步至 Host（`session.rename`）、思考块显示耗时、文件审批弹窗改用增删行 Diff、Memory 笔记替代旧记忆控制面。
 - **LLM Wiki 知识库（F154）**：Coder 与 Partner 共用的全覆盖知识库工作面，内置 4 套模板（`general`、`project`、`research`、`dossier`）、已有目录/Obsidian 接入、内联项目选择器与显式挂载标注、逐挂载 `readOnlyRoots` 只读锁定、`[[wikilink]]` 查看器、界面入库与 Organize、双层 Lint、快照 Diff 一键撤销及内置 `wiki` Skill（随包内置 Skill 增至 18 个）。
@@ -101,15 +101,15 @@ npm run dev
 - **正交 Script 模式、原生视频输入、Responses API 与中转能力预设**：`toolMode: 'script' | 'direct'` 开关与 `/script [on|off]` 独立于工作模式切换并渲染可折叠 `script_exec` 卡片；输入框支持原生视频输入（`.mp4`/`.mov`/`.webm` 等，严格排除 `.ts`/`.mts`/`.cts`）；自定义服务商支持 OpenAI Responses API、`baseProvider`、`models[].capabilityPreset`；外部 Agent 表单在卡片下方内联编辑；支持 `/goal update|resume`、`/clear` 开启新对话、`output_limit` 自动续写保留部分正文与结构化循环断路器终态。
 - **Provider 设置与模型档位**：内置服务商以单列行展示，点击原地展开即可编辑密钥、快速档/深度档模型（`providerModelTiers`）、连接测试与设为默认；自定义服务商进入带粘性测试与档位路由栏的双栏视图；左侧栏待关注条与任务栏、Dock、launcher 角标按同一口径统计可达会话。
 - **声明式 UI 扩展与 AI 引导生成（F155/F156）**：支持 v5 模板与打包版 v6 精确 Skill 绑定（含收据恢复），以及 `space_extension_propose` 实时预览与 TOCTOU 确认安装（入口涵盖设置 → 扩展“用 AI 创建/编辑”、命令面板与快捷栏“更多”菜单）。
-- **手册与文档同步**：应用内 `space_manual`（新增 `wiki` 与 `automations` 主题，不覆盖 SDK 自有 `kodax_manual`）与[用户手册](docs/USER_MANUAL.zh-CN.md)已全面同步至 `0.2.0-alpha.1` / `0.8.0-alpha.3`。
+- **手册与文档同步**：应用内 `space_manual`（新增 `wiki` 与 `automations` 主题，不覆盖 SDK 自有 `kodax_manual`）与[用户手册](docs/USER_MANUAL.zh-CN.md)已全面同步至 `0.2.0-alpha.2` / `0.8.0-alpha.3`。
 
 Windows、macOS、Linux 沿用现有沙箱、凭据和退出边界；macOS ad-hoc 构建没有 Developer ID 或公证，仍需手动下载 DMG 更新。Partner 经共享 Host 使用 Agent 模式，保留内置库和外部账号验收边界。
 
-见 [0.2.0-alpha.1 发布记录](docs/releases/v0.2.0-alpha.1-release-readiness.md)、[v0.2.0 设计](docs/features/v0.2.0.md)、[用户手册](docs/USER_MANUAL.zh-CN.md)、[能力台账](docs/KODAX_CAPABILITY_LEDGER.md) 与 [0.1.47 正式发布记录](docs/releases/v0.1.47-release-readiness.md)。
+见 [0.2.0-alpha.2 发布记录](docs/releases/v0.2.0-alpha.2-release-readiness.md)、[0.2.0-alpha.1 发布记录](docs/releases/v0.2.0-alpha.1-release-readiness.md)、[v0.2.0 设计](docs/features/v0.2.0.md)、[用户手册](docs/USER_MANUAL.zh-CN.md)、[能力台账](docs/KODAX_CAPABILITY_LEDGER.md) 与 [0.1.47 正式发布记录](docs/releases/v0.1.47-release-readiness.md)。
 
 ## 当前版本
 
-最新预发布为 [`v0.2.0-alpha.1`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.2.0-alpha.1)（2026-12-21，KodaX `0.8.0-alpha.3`）；最新稳定版仍为 [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47)（2026-12-10，正式版 KodaX `0.7.97`），逐版变化见 [CHANGELOG](CHANGELOG.md)。源码就绪不代表已发布：只有在同一提交的 `ci` 与 `build` 通过后才推送 tag，release workflow 发布前会再次核对它们。
+最新预发布为 [`v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.2.0-alpha.2)（2026-12-22，KodaX `0.8.0-alpha.3`）；最新稳定版仍为 [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47)（2026-12-10，正式版 KodaX `0.7.97`），逐版变化见 [CHANGELOG](CHANGELOG.md)。源码就绪不代表已发布：只有在同一提交的 `ci` 与 `build` 通过后才推送 tag，release workflow 发布前会再次核对它们。
 
 上一个稳定版为 [`v0.1.46`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.46)（2026-10-06，KodaX `0.7.96`），作为历史版本保留。
 

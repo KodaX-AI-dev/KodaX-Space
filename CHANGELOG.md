@@ -14,6 +14,10 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.2.0-alpha.2] - 2026-12-22
+
+The second prerelease of the `0.2.0` line, carrying `v0.2.0-alpha.1` unchanged together with the five fixes below. The KodaX dependency stays at the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10, universal 5-platform native bundle). Latest stable remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) (KodaX `0.7.97`). For the full diff since `v0.2.0-alpha.1`, compare [`v0.2.0-alpha.1...v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.2.0-alpha.1...v0.2.0-alpha.2); for everything since `v0.1.47`, compare [`v0.1.47...v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.1.47...v0.2.0-alpha.2).
+
 ### Fixed
 
 - Answered permission requests and questions are forgotten whenever the Runtime is replaced, including when the Runtime profile replaces `runtimeId` directly; before, only a connection push cleared them.
@@ -24,12 +28,13 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ### Documentation and qualification
 
-- The F156 E2E case that checks a restored Skill receipt while the Host is stale dates its simulated stale connection ahead of the app's own profile refreshes. The app reasserts its connection on every refresh, by push and by snapshot reply, and the renderer keeps the newer one; on a loaded Linux runner a refresh landing between the case's stale push and its manual check made the restored draft take its automatic read and the case read the receipt twice. That failed Linux 2/2 of `ci.yml` on the release commit in all three attempts and passed on rerun. The release tree carries the old case; see [0.2.0-alpha.1 release verification](docs/releases/v0.2.0-alpha.1-release-verification.md).
+- The F156 E2E case that checks a restored Skill receipt while the Host is stale dates its simulated stale connection ahead of the app's own profile refreshes. The app reasserts its connection on every refresh, by push and by snapshot reply, and the renderer keeps the newer one; on a loaded Linux runner a refresh landing between the case's stale push and its manual check made the restored draft take its automatic read and the case read the receipt twice. That failed Linux 2/2 of `ci.yml` on the `0.2.0-alpha.1` tag commit in all three attempts and passed on rerun. The `0.2.0-alpha.1` tree carries the old case; see [0.2.0-alpha.1 release verification](docs/releases/v0.2.0-alpha.1-release-verification.md).
 - The E2E case that reads long task reports through a Space and Host restart brings the row under the reader's end into view, because a row the transcript window mounts after the restart can be a bounded preview that reads its whole body only once on screen; it also wheels once before it jumps to the top, so that a pending follow step cannot pull the reader back, and retries a row that remounts. That case waited 30 s for a report on the Windows E2E shard of `8e443296`, in all three attempts.
 - The sandbox fallback unit cases pass a 60-second Bash command. A call's own timeout is also the budget the published SDK gives the sandbox preparation before it falls back to the host, and a cold hosted Windows runner spent more than the five seconds they passed before. That failed the Windows smoke build once, on `65d4487e`.
 
 ### Known issues
 
+- The three known issues of `0.2.0-alpha.1` are unchanged: on macOS packaged builds, Stop pressed while the model stream is held can stay queued for a safe point for more than 20 seconds ([Issue 269](docs/KNOWN_ISSUES.md)); on Windows, a sandboxed command shows no sandbox state in the Session statistics when the Runtime home is outside the user profile ([Issue 268](docs/KNOWN_ISSUES.md)); and a permission dialog or question hides for up to about a second right after it first appears ([Issue 267](docs/KNOWN_ISSUES.md)).
 - The teardown of a release-script test can report the shutdown of its owned Host as unverified on a hosted Linux runner and fail `build.yml`. It was seen once, on `2a1c49d8`, and passed on rerun and in eight repeats under full CPU load in a virtual machine ([Issue 270](docs/KNOWN_ISSUES.md)).
 
 ## [0.2.0-alpha.1] - 2026-12-21
