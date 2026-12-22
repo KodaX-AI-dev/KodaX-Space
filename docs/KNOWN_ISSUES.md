@@ -3004,8 +3004,10 @@ retryDelay: 200` and logs a failure through `console.warn` (captured by the diag
   bottom, Ctrl+F now records the origin as the bottom (`3380351e`), so closing the search goes to the
   newest rows. The browser unit case "closing a search opened before the first follow returns to the
   newest rows" holds every frame between the two steps; it failed before the change with the reader
-  16945 px above the newest rows. The E2E case waits until the newest answer is in the viewport before
-  it opens the search (`ae9e185d`). A manual check on an Intel Mac is still not done; the Intel
+  16945 px above the newest rows. The E2E case waits until the scroller is at the bottom before it opens
+  the search (`ae9e185d`; its first form asked for the newest paragraph to be in the viewport,
+  which the 1024x720 window of the Windows runner never shows at the bottom, and failed there
+  on `7e2f3549`; corrected in `cb3e4d05`). A manual check on an Intel Mac is still not done; the Intel
   acceptance of the release workflow is the automated check.
 
 ## Issue 257 — Windows Coder cannot start: the provisioned copy of `kodax-windows-sandbox.exe` disappears right after the SDK writes it
