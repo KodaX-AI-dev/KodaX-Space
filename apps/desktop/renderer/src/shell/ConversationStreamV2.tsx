@@ -1468,9 +1468,17 @@ export function ConversationStreamV2(): JSX.Element {
           return;
         }
         if (!searchOpen) {
+          const scroller = scrollRef.current;
+          // A Session that has just opened follows its newest rows a frame after they mount. While
+          // the app is following, the reader's place is the bottom even if the scroller is not
+          // there yet: a top-of-list origin has no row to return to and would be restored by ratio.
+          const snapshot = scroller && rememberScrollSnapshot(scroller);
           searchOrigin.current = {
             sessionId: currentSessionId,
-            snapshot: scrollRef.current && rememberScrollSnapshot(scrollRef.current),
+            snapshot:
+              snapshot && wasAtBottomRef.current
+                ? { ...snapshot, atBottom: true, anchor: null }
+                : snapshot,
             focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
           };
           setSearchScope('page');

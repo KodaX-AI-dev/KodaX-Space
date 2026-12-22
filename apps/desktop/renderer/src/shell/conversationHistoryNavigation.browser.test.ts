@@ -310,6 +310,58 @@ historyTest(
 );
 
 historyTest(
+  'closing a search opened before the first follow returns to the newest rows',
+  async (t) => {
+    const { page, errors } = await openHistoryFixture(t);
+    // Rows mount in one task and the follow to them runs in a later frame. Open the search between
+    // the two, as a key press on a slow runner does (Issue 256).
+    await page.evaluate(async () => {
+      const frame = window.requestAnimationFrame.bind(window);
+      const held: FrameRequestCallback[] = [];
+      window.requestAnimationFrame = ((callback: FrameRequestCallback) => {
+        held.push(callback);
+        return 0;
+      }) as typeof window.requestAnimationFrame;
+      try {
+        const mounted = new Promise<void>((resolve) => {
+          const observer = new MutationObserver(() => {
+            if (!document.querySelector('[data-testid="conversation-stream"] [data-window-row]'))
+              return;
+            observer.disconnect();
+            resolve();
+          });
+          observer.observe(document.getElementById('root')!, { childList: true, subtree: true });
+        });
+        await (window as unknown as { start(): Promise<void> }).start();
+        await mounted;
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'f',
+            ctrlKey: true,
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      } finally {
+        window.requestAnimationFrame = frame;
+        for (const callback of held) frame(callback);
+      }
+    });
+    await page.getByTestId('transcript-search-bar').waitFor();
+    await atBottom(page);
+    await page.evaluate('window.settle(24)');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('transcript-search-bar').waitFor({ state: 'detached' });
+    await page.evaluate('window.settle(24)');
+    const distance = await page
+      .getByTestId('conversation-scroll-container')
+      .evaluate((element) => element.scrollHeight - element.scrollTop - element.clientHeight);
+    assert.ok(distance < 32, `reader left ${distance}px above the newest rows`);
+    assert.deepEqual(errors, []);
+  },
+);
+
+historyTest(
   'a search hit already in the transcript reuses its rows and their open state',
   async (t) => {
     const { page, errors } = await openHistoryFixture(t);
