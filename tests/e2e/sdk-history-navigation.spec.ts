@@ -343,7 +343,12 @@ test('saved history search locates a question outside the live window and restor
     const stream = space.page.getByTestId('conversation-stream');
     await expect(stream).toContainText('HISTORY_ANSWER_259');
     // The search opens from the newest rows: a Session follows them a frame after they mount.
-    await expect(stream.getByText('HISTORY_ANSWER_259', { exact: true })).toBeInViewport();
+    await space.page.waitForFunction(() => {
+      const scroller = document.querySelector('[data-testid="conversation-scroll-container"]');
+      return (
+        scroller !== null && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 32
+      );
+    });
     await space.page.keyboard.press('Control+f');
     const search = space.page.getByTestId('transcript-search-bar');
     const query = 'HISTORY_QUESTION_109';
