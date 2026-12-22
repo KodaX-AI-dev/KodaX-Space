@@ -2,11 +2,12 @@ import assert from 'node:assert/strict';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, test } from 'node:test';
+import { afterEach, beforeEach, mock, test } from 'node:test';
 import {
   SNAPSHOT_RETENTION_LIMIT,
   beginWikiSnapshot,
   finishWikiSnapshot,
+  finishWikiSnapshotIfChanged,
   initWiki,
   listWikiSnapshots,
   readWikiManifest,
@@ -269,4 +270,56 @@ test('snapshot deletes .wiki/manifest.json on undo when manifest did not exist i
   await undoWikiSnapshot(bareVault, result.snapshotId);
   await assert.rejects(() => fs.stat(path.join(bareVault, 'raw', 'first.md')));
   await assert.rejects(() => fs.stat(manifestPath));
+});
+
+test('snapshot reuses cached content for aged unchanged files while still detecting rapid same-size edits', async () => {
+  const agedPage = path.join(wikiDir, 'wiki', 'aged.md');
+  const freshPage = path.join(wikiDir, 'wiki', 'fresh.md');
+  await fs.writeFile(agedPage, '# Aged\nstable content\n', 'utf8');
+  await fs.writeFile(freshPage, 'aaa', 'utf8');
+
+  // Backdate aged.md well past the racy-clean margin so its stat entry is cacheable
+  const past = new Date(Date.now() - 60_000);
+  await fs.utimes(agedPage, past, past);
+
+  // Prime cache
+  const firstHandle = await beginWikiSnapshot(wikiDir);
+  assert.equal(
+    await finishWikiSnapshotIfChanged(wikiDir, firstHandle, {
+      kind: 'ingest',
+      summary: 'No-op run 1',
+    }),
+    null,
+  );
+
+  // Second run: aged.md should NOT be re-read from disk, while fresh.md (same-size rapid edit) MUST be detected
+  let agedReads = 0;
+  const origReadFile = fs.readFile.bind(fs);
+  const readSpy = mock.method(fs, 'readFile', (async (
+    filePath: Parameters<typeof fs.readFile>[0],
+    ...rest: unknown[]
+  ) => {
+    if (typeof filePath === 'string' && path.resolve(filePath) === path.resolve(agedPage)) {
+      agedReads += 1;
+    }
+    return (origReadFile as (...args: unknown[]) => Promise<unknown>)(filePath, ...rest);
+  }) as typeof fs.readFile);
+
+  try {
+    const secondHandle = await beginWikiSnapshot(wikiDir);
+    await fs.writeFile(freshPage, 'bbb', 'utf8');
+    const result = await finishWikiSnapshotIfChanged(wikiDir, secondHandle, {
+      kind: 'ingest',
+      summary: 'Same-size rapid edit',
+    });
+
+    assert.equal(agedReads, 0, 'aged unchanged file should hit stat-validated snapshot cache');
+    assert.ok(result, 'rapid same-size edit within racy-clean margin must be detected');
+    assert.deepEqual(
+      result.changes.map((c) => `${c.status}:${c.relPath}`),
+      ['modified:wiki/fresh.md'],
+    );
+  } finally {
+    readSpy.mock.restore();
+  }
 });

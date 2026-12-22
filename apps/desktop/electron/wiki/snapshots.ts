@@ -31,6 +31,87 @@ export const SNAPSHOT_RETENTION_LIMIT = 20;
 
 const SAFE_SNAPSHOT_ID_RE = /^[A-Za-z0-9._-]+$/;
 const MAX_LCS_CELLS = 250_000;
+const CAPTURE_CONCURRENCY = 16;
+/** Git-style racy-clean margin: only reuse cached bytes for files older than 2s when observed. */
+const RACY_CLEAN_MARGIN_MS = 2_000;
+const MAX_CACHED_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_CACHE_TOTAL_BYTES = 32 * 1024 * 1024;
+
+interface CachedSnapshotFile {
+  readonly mtimeNs: bigint;
+  readonly ctimeNs: bigint;
+  readonly size: bigint;
+  readonly ino: bigint;
+  readonly observedAtMs: number;
+  readonly file: WikiSnapshotBaselineFile;
+}
+
+const snapshotFileCache = new Map<string, CachedSnapshotFile>();
+let snapshotCacheTotalBytes = 0;
+
+function cacheKeyForPath(absPath: string): string {
+  const resolved = path.resolve(absPath);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+function getCachedSnapshotFile(
+  key: string,
+  stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint; ino: bigint },
+): WikiSnapshotBaselineFile | undefined {
+  const cached = snapshotFileCache.get(key);
+  if (!cached) return undefined;
+  if (
+    cached.size !== stat.size ||
+    cached.mtimeNs !== stat.mtimeNs ||
+    cached.ctimeNs !== stat.ctimeNs ||
+    cached.ino !== stat.ino
+  ) {
+    return undefined;
+  }
+  const fileMtimeMs = Number(stat.mtimeNs / 1_000_000n);
+  if (cached.observedAtMs - fileMtimeMs < RACY_CLEAN_MARGIN_MS) {
+    return undefined;
+  }
+  // LRU bump
+  snapshotFileCache.delete(key);
+  snapshotFileCache.set(key, cached);
+  return cached.file;
+}
+
+function putCachedSnapshotFile(
+  key: string,
+  stat: { mtimeNs: bigint; ctimeNs: bigint; size: bigint; ino: bigint },
+  file: WikiSnapshotBaselineFile,
+  observedAtMs: number,
+): void {
+  const existing = snapshotFileCache.get(key);
+  if (existing) {
+    snapshotCacheTotalBytes -= existing.file.bytes;
+    snapshotFileCache.delete(key);
+  }
+  if (file.bytes > MAX_CACHED_FILE_BYTES) return;
+  while (snapshotCacheTotalBytes + file.bytes > MAX_CACHE_TOTAL_BYTES) {
+    const oldestKey = snapshotFileCache.keys().next().value;
+    if (oldestKey === undefined) break;
+    const oldest = snapshotFileCache.get(oldestKey);
+    snapshotFileCache.delete(oldestKey);
+    if (oldest) snapshotCacheTotalBytes -= oldest.file.bytes;
+  }
+  snapshotFileCache.set(key, {
+    mtimeNs: stat.mtimeNs,
+    ctimeNs: stat.ctimeNs,
+    size: stat.size,
+    ino: stat.ino,
+    observedAtMs,
+    file,
+  });
+  snapshotCacheTotalBytes += file.bytes;
+}
+
+export function resetWikiSnapshotCacheForTesting(): void {
+  snapshotFileCache.clear();
+  snapshotCacheTotalBytes = 0;
+}
 
 let snapshotSequence = 0;
 
@@ -129,6 +210,17 @@ function multisetOverlapCount(a: readonly string[], b: readonly string[]): numbe
   return overlap;
 }
 
+async function readTrackedFile(absPath: string): Promise<WikiSnapshotBaselineFile> {
+  const key = cacheKeyForPath(absPath);
+  const stat = await fs.stat(absPath, { bigint: true });
+  const cached = getCachedSnapshotFile(key, stat);
+  if (cached) return cached;
+  const observedAtMs = Date.now();
+  const hashed = await readFileWithHash(absPath);
+  putCachedSnapshotFile(key, stat, hashed, observedAtMs);
+  return hashed;
+}
+
 async function captureTrackedFiles(
   rootDir: string,
 ): Promise<Map<string, WikiSnapshotBaselineFile>> {
@@ -146,10 +238,23 @@ async function captureTrackedFiles(
   }
 
   const relPaths = Array.from(relPathSet).sort();
-  for (const relPath of relPaths) {
-    const absPath = resolveSafeWikiPath(rootDir, relPath);
-    const hashed = await readFileWithHash(absPath);
-    result.set(relPath, hashed);
+  const entries = new Array<[string, WikiSnapshotBaselineFile]>(relPaths.length);
+  let nextIndex = 0;
+  const workerCount = Math.min(CAPTURE_CONCURRENCY, relPaths.length);
+  await Promise.all(
+    Array.from({ length: workerCount }, async () => {
+      for (;;) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= relPaths.length) return;
+        const relPath = relPaths[index]!;
+        const absPath = resolveSafeWikiPath(rootDir, relPath);
+        entries[index] = [relPath, await readTrackedFile(absPath)];
+      }
+    }),
+  );
+  for (const entry of entries) {
+    result.set(entry[0], entry[1]);
   }
   return result;
 }
