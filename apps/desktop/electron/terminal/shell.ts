@@ -31,9 +31,12 @@ export interface UsableShellResolutionOptions extends ShellResolutionOptions {
   readonly probeStartup?: (shell: ResolvedShell) => Promise<boolean>;
 }
 
+const STARTUP_PROBE_SUCCESS_TTL_MS = 10 * 60_000;
+const STARTUP_PROBE_FAILURE_TTL_MS = 30_000;
+
 const startupProbes = new Map<
   string,
-  { readonly expiresAt: number; readonly result: Promise<boolean> }
+  { expiresAt: number; readonly result: Promise<boolean> }
 >();
 
 export function resetShellStartupProbesForTesting(): void {
@@ -53,16 +56,25 @@ function probeShellStartupOnce(
   ]);
   const cached = startupProbes.get(key);
   if (cached && cached.expiresAt > Date.now()) return cached.result;
-  const result = Promise.resolve()
-    .then(() =>
-      options.probeStartup ? options.probeStartup(shell) : probeShellStartup(shell, env),
-    )
-    .catch((error: unknown) => {
-      console.warn(`[shell] ${shell.kind} startup probe failed:`, shellProbeErrorDetails(error));
-      return false;
-    });
-  startupProbes.set(key, { expiresAt: Date.now() + 30_000, result });
-  return result;
+  const entry: { expiresAt: number; readonly result: Promise<boolean> } = {
+    expiresAt: Date.now() + STARTUP_PROBE_FAILURE_TTL_MS,
+    result: Promise.resolve()
+      .then(() =>
+        options.probeStartup ? options.probeStartup(shell) : probeShellStartup(shell, env),
+      )
+      .then(
+        (usable) => {
+          if (usable) entry.expiresAt = Date.now() + STARTUP_PROBE_SUCCESS_TTL_MS;
+          return usable;
+        },
+        (error: unknown) => {
+          console.warn(`[shell] ${shell.kind} startup probe failed:`, shellProbeErrorDetails(error));
+          return false;
+        },
+      ),
+  };
+  startupProbes.set(key, entry);
+  return entry.result;
 }
 
 /** Exclude command text, stderr and environment values from probe diagnostics. */

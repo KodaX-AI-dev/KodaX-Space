@@ -155,6 +155,35 @@ test('Windows auto shares startup probes and retries failed candidates after a s
   }
 });
 
+test('Windows auto keeps a passing startup probe cached across normal turns and refreshes after 10 minutes', async () => {
+  mock.timers.enable({ apis: ['Date'], now: 0 });
+  const probed: string[] = [];
+  const options = {
+    platform: 'win32' as const,
+    env: { SystemRoot: 'C:\\ProbeSuccessTest' },
+    exists: existing(
+      'C:\\ProbeSuccessTest\\System32\\WindowsPowerShell\\v1.0\\powershell.exe',
+      'C:\\ProbeSuccessTest\\System32\\cmd.exe',
+    ),
+    probeStartup: async (shell: { kind: string }) => {
+      probed.push(shell.kind);
+      return true;
+    },
+  };
+  try {
+    assert.equal((await resolveUsableTerminalShell('auto', options)).kind, 'powershell');
+    mock.timers.tick(5 * 60_000);
+    assert.equal((await resolveUsableTerminalShell('auto', options)).kind, 'powershell');
+    assert.deepEqual(probed, ['powershell']);
+
+    mock.timers.tick(5 * 60_000 + 1);
+    assert.equal((await resolveUsableTerminalShell('auto', options)).kind, 'powershell');
+    assert.deepEqual(probed, ['powershell', 'powershell']);
+  } finally {
+    mock.timers.reset();
+  }
+});
+
 test('Windows auto treats a rejected startup probe as unavailable and tries Windows PowerShell', async () => {
   const probed: string[] = [];
   const shell = await resolveUsableTerminalShell('auto', {

@@ -12,6 +12,7 @@ import { probeShellProfileEnvironment } from './shell-env-hydrate.js';
 
 const SHELL_ENV_CACHE_TTL_MS = 30_000;
 const SHELL_ENV_PROBE_TIMEOUT_MS = 10_000;
+const PROFILE_CANARY_SUCCESS_TTL_MS = 10 * 60_000;
 const PROFILE_CANARY_FAILURE_RETRY_MS = 60_000;
 
 export interface ShellExecutionContractOptions extends UsableShellResolutionOptions {
@@ -82,9 +83,9 @@ interface ProfileCanaryEntry {
 const profileCanaryCache = new Map<string, ProfileCanaryEntry>();
 
 /**
- * Cache a passing profile canary for the same interval as Runtime's resolved
- * shell environment. A failure is retried after a longer grace period so one
- * transient profile hiccup cannot trigger a probe on every later run.
+ * Cache a passing profile canary for 10 minutes so normal turn-to-turn sends
+ * do not spawn a new shell process every 30 seconds. A failure is retried after
+ * a shorter grace period so one transient profile hiccup recovers promptly.
  */
 async function probeShellProfileOnce(
   shell: ResolvedShell,
@@ -110,7 +111,7 @@ async function probeShellProfileOnce(
       .then(
         (usable) => {
           if (usable) {
-            entry.expiresAt = Date.now() + SHELL_ENV_CACHE_TTL_MS;
+            entry.expiresAt = Date.now() + PROFILE_CANARY_SUCCESS_TTL_MS;
           } else {
             console.warn(
               `[shell-execution] ${shell.kind} profile probe returned no framed PATH; ` +
