@@ -29,16 +29,20 @@ Prerelease of the `0.2.0` line (skipping `0.2.0-alpha.3` to align prerelease num
 - **Shell startup & profile probe caching**: extended the cache TTL of passing shell startup probes and profile canary probes from 30 seconds to 10 minutes so turn-to-turn sends avoid spawning redundant shell processes, while failed probes keep retrying promptly.
 - **Wiki snapshot capture performance**: `captureTrackedFiles` now reads tracked files with bounded concurrency (16) and reuses a stat-validated LRU cache (`size`/`mtimeNs`/`ctimeNs`/`ino`) outside a 2-second Git-style racy-clean margin.
 
+### Fixed
+
+- Pressing **Stop** on a newly submitted Run immediately after a previous Run completes no longer targets the already-ended Run ID when `observeHost` trails `observeSession` ([Issue 269](docs/KNOWN_ISSUES.md)). Previously `selectRuntimeStopIdentity` fell back to `projection.activeRun.runId` / `profileSession.activeRun.runId` without filtering `endedRunIds`, causing `session.cancel` to pass the completed Run ID (`stale_run`) and leaving the new Run running while a subsequent send queued as an interrupt waiting for a safe point.
+
 ### Documentation and qualification
 
 - Aligned all four workspace manifests (`package.json`, `apps/desktop/package.json`, `packages/space-ipc-schema/package.json`, `packages/space-ui-kit/package.json`) and `package-lock.json` to `0.2.0-alpha.4` on Registry `@kodax-ai/kodax@0.8.0-alpha.4`.
 - Updated `space_manual` (`tools` topic and inherited SDK `sdk`/`tools` mechanism topics from `0.8.0-alpha.4`; SDK's built-in `kodax_manual` remains untouched) and synchronized `README.md`, `README_CN.md`, `docs/README.md`, `docs/KODAX_CAPABILITY_LEDGER.md`, `docs/FEATURE_LIST.md`, `docs/features/v0.2.0.md`, `docs/KNOWN_ISSUES.md`, `docs/USER_MANUAL.zh-CN.md`, `docs/PRD.md`, `docs/HLD.md`, `docs/DD.md`, `docs/USAGE.md`, and `docs/BUILTIN_SKILLS.md`.
-- Upgraded SDK compatibility tests (`kodax-runtime-compat.test.ts`, `partner-host-tools.test.ts`, `space-manual-topics.test.ts`) to verify `kodax/2` revision 11 contract schemas, live in-process `serialScope` / `haltSerialScope` enforcement, and `0.8.0-alpha.4` manual inheritance, plus regression tests for packaging consolidation, Runtime Host `observeHost` reuse, shell probe TTL, and Wiki snapshot caching.
+- Upgraded SDK compatibility tests (`kodax-runtime-compat.test.ts`, `partner-host-tools.test.ts`, `space-manual-topics.test.ts`) to verify `kodax/2` revision 11 contract schemas, live in-process `serialScope` / `haltSerialScope` enforcement, and `0.8.0-alpha.4` manual inheritance; canonicalized `os.tmpdir()` via `fs.realpath` in `scripts/test/consolidate-unpacked-deps.test.mjs` for macOS `/var` → `/private/var` symlinks; hardened `tests/e2e/sdk-unified-contract.spec.ts` to observe a non-terminal `activeRun` in `session.liveSnapshot` before clicking Stop; and added regression tests for packaging consolidation, Runtime Host `observeHost` reuse, shell probe TTL, Wiki snapshot caching, and `selectRuntimeStopIdentity`.
 - Qualification is tracked in [0.2.0-alpha.4 readiness](docs/releases/v0.2.0-alpha.4-release-readiness.md).
 
 ### Known issues
 
-- Unchanged from `0.2.0-alpha.2`: on macOS packaged builds, Stop pressed while the model stream is held can stay queued for a safe point for more than 20 seconds ([Issue 269](docs/KNOWN_ISSUES.md)); on Windows, a sandboxed command shows no sandbox state in the Session statistics when the Runtime home is outside the user profile ([Issue 268](docs/KNOWN_ISSUES.md)); a permission dialog or question hides for up to about a second right after it first appears ([Issue 267](docs/KNOWN_ISSUES.md)); and the teardown of a release-script test can intermittently fail to verify its owned Host shutdown on a hosted Linux runner ([Issue 270](docs/KNOWN_ISSUES.md)).
+- Issue 269 is resolved in this prerelease. Unchanged from `0.2.0-alpha.2`: on Windows, a sandboxed command shows no sandbox state in the Session statistics when the Runtime home is outside the user profile ([Issue 268](docs/KNOWN_ISSUES.md)); a permission dialog or question hides for up to about a second right after it first appears ([Issue 267](docs/KNOWN_ISSUES.md)); and the teardown of a release-script test can intermittently fail to verify its owned Host shutdown on a hosted Linux runner ([Issue 270](docs/KNOWN_ISSUES.md)).
 
 ## [0.2.0-alpha.2] - 2026-12-22
 
