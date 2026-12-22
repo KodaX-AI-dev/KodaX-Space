@@ -7,7 +7,6 @@ test('slow real startup records its timing without the debug environment switch'
   test.setTimeout(45_000);
   const space = await launchSpace(`startup-diagnostics-${Date.now()}`, {
     env: {
-      KODAX_FORCE_MOCK: '0',
       KODAX_SPACE_RUNTIME_STARTUP_DEBUG: '0',
       KODAX_INTERNAL_DAEMON_TEST_READY_DELAY_MS: '11000',
     },
@@ -47,7 +46,7 @@ test('slow real startup records its timing without the debug environment switch'
             ) &&
             events.some(
               ({ data }) =>
-                data?.stage === 'runtime_factory_connect' &&
+                data?.stage === 'host_client_connect' &&
                 (data.data?.launcherProgress?.length ?? 0) > 0,
             )
           );

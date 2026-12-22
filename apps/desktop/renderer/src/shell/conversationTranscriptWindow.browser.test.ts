@@ -19,7 +19,7 @@ async function openWindowedTranscript(
 ) {
   const opened = await openHistoryFixture(t, scrollbars);
   await opened.page.evaluate(`window.singlePage=true;
-window.extraItems=Array.from({length:${count}},(_,i)=>${queryEvery}&&i%${queryEvery}===1?{id:'query'+i,type:'user',text:'Query '+i}:({id:'bulk'+i,type:'assistant',historyBoundary:{entryId:'found',sourceRevision:'s'},text:'Bulk '+i+'\\n\\n'+('Varying paragraph.\\n\\n').repeat(i%7)}));
+window.extraItems=Array.from({length:${count}},(_,i)=>${queryEvery}&&i%${queryEvery}===1?{id:'query'+i,type:'user',text:'Query '+i}:({id:'bulk'+i,type:'assistant',text:'Bulk '+i+'\\n\\n'+('Varying paragraph.\\n\\n').repeat(i%7)}));
 ${before};window.start()`);
   await opened.page.getByText(`Bulk ${count - 1}`, { exact: true }).waitFor({ timeout: 60_000 });
   await opened.page.evaluate('window.settle(24)');
@@ -292,7 +292,7 @@ test(
     });
     await page.evaluate('window.settle(24)');
     // A row measurement queues the window's next frame; the caller jumps to the bottom earlier in
-    // that frame (as "Browse history messages" does), so the window runs before the scroll event.
+    // that frame (as a jump to the bottom does), so the window runs before the scroll event.
     await scroller.evaluate((element) => {
       const frame = element.getBoundingClientRect();
       const rows = [...element.querySelectorAll<HTMLElement>('[data-window-row]')];
@@ -328,25 +328,18 @@ for (const jump of [false, true])
           MIDDLE: Array.from({ length: 160 }, (_, index) => ({
             id: `extra${index}`,
             type: 'assistant',
-            historyBoundary: { entryId: 'found', sourceRevision: 's' },
             text: `Extra ${index}\n\n${'Varying paragraph.\n\n'.repeat(index % 7)}`,
           })),
         };
       });
+      // Hold the read that fills the gap below the located page until the reader is at the bottom.
+      await page.evaluate('window.hold=true');
       await startUnread(page, 'newer');
       const scroller = page.getByTestId('conversation-scroll-container');
-      const count = await page.evaluate<number>('window.requests.length');
-      await page.evaluate('window.hold=true');
       await scroller.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
       });
-      await page.evaluate('window.settle()');
-      await scroller.hover();
-      await page.mouse.wheel(0, 120);
-      await page.waitForFunction(
-        (count) => (window as unknown as { requests: string[] }).requests.length > count,
-        count,
-      );
+      await page.waitForFunction('window.requests.includes("middle")');
       // The window reads "the bottom" while the page is in flight.
       await scroller.evaluate((element) => {
         element.scrollTop = element.scrollHeight;
@@ -537,6 +530,46 @@ test(
     assert.deepEqual(errors, []);
   },
 );
+
+for (const exit of ['Jump to bottom', 'Back to results'])
+  test(
+    `${exit} after a far jump from the bottom reads the latest rows and lands on them`,
+    { skip: !browserAvailable },
+    async (t) => {
+      const { page, errors } = await openWindowedTranscript(t);
+      // Rows the loaded page does not share, so the located page cannot join it.
+      await page.evaluate(
+        'window.locatedKind="far";window.extraItems=window.extraItems.map(item=>({...item,id:"far-"+item.id}))',
+      );
+      await page.keyboard.press('Control+f');
+      const search = page.getByTestId('transcript-search-bar');
+      await search.getByRole('searchbox').fill('needle');
+      await search.getByRole('combobox').selectOption('session');
+      await search.getByText('Archived needle', { exact: true }).click();
+      await page.waitForFunction(
+        () => document.activeElement?.getAttribute('data-source-item') === 'located-input',
+      );
+      await page.evaluate('window.settle(48)');
+      // The windowed feed leaves the far gap row unmounted.
+      assert.equal(await page.evaluate('window.transcript().gaps.length'), 1);
+      const count = await page.evaluate<number>('window.requests.length');
+      // The located page ends far above the latest rows, behind a gap a scroll would only reach.
+      await page.getByRole('button', { name: exit, exact: true }).click();
+      await page.waitForFunction('!window.loaded().includes("located-input")');
+      await page.waitForFunction(() => {
+        const element = document.querySelector('[data-testid="conversation-scroll-container"]');
+        return !!element && element.scrollHeight - element.scrollTop - element.clientHeight < 2;
+      });
+      await page.evaluate('window.settle(48)');
+      assert.deepEqual((await page.evaluate<string[]>('window.requests')).slice(count), ['newest']);
+      assert.ok(
+        await inView(page, '[data-source-item="far-bulk2999"]'),
+        'the latest row is in view',
+      );
+      assert.equal(await page.evaluate('window.transcript().gaps.length'), 0);
+      assert.deepEqual(errors, []);
+    },
+  );
 
 // Skewed: paragraph spacing the estimates do not know about, so every newly measured row moves
 // the kind's scale (and the unmounted rows with it) between a scroll and the frame that reads it.
@@ -880,10 +913,21 @@ test(
 );
 
 test(
-  'windowing keeps a 10k-row transcript under 500 mounted rows end to end',
+  'windowing keeps a 10k-row transcript and its live tail under 500 mounted rows end to end',
   { skip: !browserAvailable },
   async (t) => {
-    const { page, errors } = await openWindowedTranscript(t, 10_000);
+    // The live view first: the newest saved page ends with its rows, so one transcript holds both.
+    const { page, errors } = await openHistoryFixture(t);
+    await page.evaluate(`window.singlePage=true;
+window.extraItems=Array.from({length:10000},(_,i)=>({id:'bulk'+i,type:'assistant',text:'Bulk '+i+'\\n\\n'+('Varying paragraph.\\n\\n').repeat(i%7)}));
+window.live(20,'Live tail end');window.start()`);
+    await page.getByText('Live tail end', { exact: true }).waitFor({ timeout: 60_000 });
+    await page.evaluate('window.settle(24)');
+    const sample = await page.evaluate<{ loaded: number; heapMb?: number }>(
+      `({loaded:window.loaded().length,heapMb:performance.memory&&Math.round(performance.memory.usedJSHeapSize/1048576)})`,
+    );
+    assert.equal(sample.loaded, 10_034, 'saved rows and live rows are one transcript');
+    t.diagnostic(`10k sample: ${sample.loaded} loaded rows, ${sample.heapMb ?? '?'} MB JS heap`);
     const scroller = page.getByTestId('conversation-scroll-container');
     const counts = [await mountedRows(page)];
     for (const position of [0.5, 0]) {

@@ -1,3 +1,5 @@
+import type { Project, SessionMeta } from '@kodax-space/space-ipc-schema';
+import { canonProjectRootBrowser } from '../../lib/projectPath.js';
 import type { SessionStatus } from './useSessionStatus.js';
 
 /** Why a Session needs the user, most urgent first. Running is activity, not attention. */
@@ -9,6 +11,75 @@ export interface AttentionSummary {
   readonly total: number;
   readonly top: AttentionKind | null;
   readonly counts: Readonly<Record<AttentionKind, number>>;
+}
+
+export interface AttentionSessionFlags {
+  readonly pinnedAt?: number;
+  readonly archivedAt?: number;
+  readonly unread?: boolean;
+}
+
+export interface ReachableSessionsInput {
+  readonly sessions: readonly SessionMeta[];
+  readonly projects: readonly Project[];
+  readonly sessionFlags: Readonly<Record<string, AttentionSessionFlags | undefined>>;
+  readonly welcomeDraftSessionId: string | null;
+  readonly currentSessionId: string | null;
+}
+
+export interface AttentionSessionItem {
+  readonly session: SessionMeta;
+  readonly kind: AttentionKind;
+}
+
+const ATTENTION_RANK: Readonly<Record<AttentionKind, number>> = {
+  awaiting: 0,
+  error: 1,
+  done: 2,
+};
+
+/**
+ * Sessions the user can actually see or open from Space (active/collapsed/archived projects,
+ * pinned tasks, or the currently open Session). Excludes welcome drafts and orphan external Runs.
+ */
+export function selectReachableSessions(input: ReachableSessionsInput): SessionMeta[] {
+  const projectRoots =
+    input.projects.length > 0
+      ? new Set(input.projects.map((project) => canonProjectRootBrowser(project.path)))
+      : null;
+  return input.sessions.filter((session) => {
+    if (session.sessionId === input.welcomeDraftSessionId) return false;
+    if (projectRoots === null) return true;
+    if (session.sessionId === input.currentSessionId) return true;
+    if (input.sessionFlags[session.sessionId]?.pinnedAt !== undefined) return true;
+    return projectRoots.has(canonProjectRootBrowser(session.projectRoot));
+  });
+}
+
+/**
+ * One rule shared by the native OS badge and the sidebar attention bar, ordered by urgency then
+ * recency so both surfaces always report the exact same Sessions.
+ */
+export function collectAttentionSessions(
+  input: ReachableSessionsInput & {
+    readonly statusFor: (sessionId: string) => SessionStatus;
+  },
+): AttentionSessionItem[] {
+  const items: AttentionSessionItem[] = [];
+  for (const session of selectReachableSessions(input)) {
+    const kind = sessionAttentionKind({
+      status: input.statusFor(session.sessionId),
+      unread: input.sessionFlags[session.sessionId]?.unread === true,
+      isCurrent: session.sessionId === input.currentSessionId,
+    });
+    if (kind !== null) items.push({ session, kind });
+  }
+  items.sort(
+    (a, b) =>
+      ATTENTION_RANK[a.kind] - ATTENTION_RANK[b.kind] ||
+      b.session.lastActivityAt - a.session.lastActivityAt,
+  );
+  return items;
 }
 
 /**

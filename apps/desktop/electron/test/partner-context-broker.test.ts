@@ -10,7 +10,6 @@ import {
 } from '../kodax/partner-context-broker.js';
 import { PartnerEvidenceSnapshotStore } from '../kodax/partner-evidence-snapshot-store.js';
 import { PartnerEvidenceMetadataStore } from '../kodax/partner-evidence-metadata-store.js';
-import { PartnerKbStore } from '../kodax/partner-kb-store.js';
 import { PartnerKnowledgeIndex } from '../kodax/partner-knowledge-index.js';
 import { PartnerSourceIngestionCoordinator } from '../kodax/partner-source-ingestion.js';
 import { PartnerSourceStore } from '../kodax/partner-source-store.js';
@@ -23,14 +22,12 @@ test('Partner context broker enforces scope, delimits untrusted evidence, and re
   const snapshots = new PartnerEvidenceSnapshotStore(join(dir, 'snapshots'));
   const metadata = new PartnerEvidenceMetadataStore(join(dir, 'metadata'));
   const index = new PartnerKnowledgeIndex(join(dir, 'indexes'));
-  const kbStore = new PartnerKbStore(join(dir, 'kb.json'));
   const citations = new PartnerCitationService({ sourceStore, snapshots, metadata });
   const ingestion = new PartnerSourceIngestionCoordinator({ sourceStore, snapshots, index });
   const broker = new PartnerContextBroker({
     sourceStore,
     index,
     citations,
-    kbStore,
     snapshots,
     metadata,
   });
@@ -46,13 +43,6 @@ test('Partner context broker enforces scope, delimits untrusted evidence, and re
       targetKind: 'file',
     });
     await ingestion.refresh(projectRoot, source.id);
-    await kbStore.upsert({
-      projectRoot,
-      title: 'Release guidance',
-      content: 'The release codename is recorded as accepted project knowledge.',
-      pageType: 'decision',
-      status: 'active',
-    });
 
     const grounded = await broker.retrieve({
       sessionId: 'fresh-session',
@@ -79,7 +69,10 @@ test('Partner context broker enforces scope, delimits untrusted evidence, and re
     );
     assert.deepEqual(grounded.trace.selectedSourceIds, []);
     assert.deepEqual(grounded.trace.usedSourceIds, [source.id]);
-    assert.equal(grounded.trace.usedKnowledgePageVersionRefs.length, 1);
+    // F154 (Q7/Q18): legacy partner-kb.json pages are never auto-injected per turn.
+    assert.deepEqual(grounded.trace.usedKnowledgePageVersionRefs, []);
+    assert.doesNotMatch(grounded.overlay, /Accepted project knowledge/);
+    assert.doesNotMatch(grounded.overlay, /Release guidance/);
 
     const selectedOnly = await broker.retrieve({
       sessionId: 'fresh-session',
@@ -152,7 +145,6 @@ test('Partner context broker enforces scope, delimits untrusted evidence, and re
     index.close();
     snapshots.close();
     sourceStore.invalidate();
-    kbStore.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
 });
@@ -165,14 +157,12 @@ test('Partner context broker reports basic conflicts and keeps the evidence deli
   const snapshots = new PartnerEvidenceSnapshotStore(join(dir, 'snapshots'));
   const metadata = new PartnerEvidenceMetadataStore(join(dir, 'metadata'));
   const index = new PartnerKnowledgeIndex(join(dir, 'indexes'));
-  const kbStore = new PartnerKbStore(join(dir, 'kb.json'));
   const citations = new PartnerCitationService({ sourceStore, snapshots, metadata });
   const ingestion = new PartnerSourceIngestionCoordinator({ sourceStore, snapshots, index });
   const broker = new PartnerContextBroker({
     sourceStore,
     index,
     citations,
-    kbStore,
     snapshots,
     metadata,
   });
@@ -207,7 +197,6 @@ test('Partner context broker reports basic conflicts and keeps the evidence deli
     index.close();
     snapshots.close();
     sourceStore.invalidate();
-    kbStore.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
 });

@@ -1,7 +1,9 @@
 import { VoiceSettingsPanel } from '../voice/VoiceSettingsPanel.js';
+import { readCatalog } from '../../shell/readCatalog.js';
 import { ExtensionHealth } from './ExtensionHealth.js';
 import { NativeCompletionNotificationSettings } from './NativeCompletionNotificationSettings.js';
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -37,7 +39,6 @@ import {
   Plus,
   RefreshCw,
   Search,
-  Server,
   Settings2,
   ShieldCheck,
   SlidersHorizontal,
@@ -454,7 +455,7 @@ function SettingsModalContent({
             </SettingsPage>
             <SettingsPage id="extensions" active={tab} mounted={visited.has('extensions')}>
               <SpaceExtensionsProvider>
-                <ExtensionSettingsPanel active={tab === 'extensions'} />
+                <ExtensionSettingsPanel active={tab === 'extensions'} onCloseSettings={onClose} />
               </SpaceExtensionsProvider>
             </SettingsPage>
             <SettingsPage id="about" active={tab} mounted={visited.has('about')}>
@@ -1169,21 +1170,6 @@ function WindowCloseBehaviorSection(): JSX.Element {
 type SkillTarget = 'user' | 'project';
 type SkillInstallSource = 'directory' | 'archive';
 
-function RuntimeHostSection(): JSX.Element {
-  const { t } = useI18n();
-  return (
-    <SettingsSection
-      title={t('settings.coderRuntimeMode.title')}
-      description={t('settings.coderRuntimeMode.description')}
-      icon={Server}
-    >
-      <p className="text-xs text-fg-secondary">
-        {t('settings.coderRuntimeMode.daemonDescription')}
-      </p>
-    </SettingsSection>
-  );
-}
-
 function SettingsError({
   message,
 }: {
@@ -1817,7 +1803,6 @@ function RuntimePanels({
             <summary id="settings-config-details-summary">
               {t('settings.nav.technicalDetails')}
             </summary>
-            <RuntimeHostSection />
             <SettingsSection
               title={t('settings.configApplication.title')}
               description={t('settings.configApplication.description')}
@@ -2159,17 +2144,35 @@ function ExternalAgentsSection({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
+  const refreshId = useRef(0);
+  const editorContainerRef = useRef<HTMLDivElement | null>(null);
+  const editorTargetKey = editor ? (editor.agentId ?? '__create__') : null;
+  const [dispatchFailed, setDispatchFailed] = useState(false);
+
+  useEffect(() => {
+    if (!editorTargetKey) return;
+    editorContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [editorTargetKey]);
   const refreshExternalAgents = useCallback(async (): Promise<void> => {
     if (!window.kodaxSpace) return;
     setError(null);
+    const request = ++refreshId.current;
+    setDispatchFailed(false);
+    setPreflightByAgent({});
+    setDispatchable([]);
+    setRegistrations([]);
     const [statusResult, registrationResult, dispatchableResult] = await Promise.all([
       window.kodaxSpace.invoke('agent.external.status', {}),
-      window.kodaxSpace.invoke('agent.external.registration.list', {}),
-      window.kodaxSpace.invoke('agent.external.dispatchable.list', {
+      readCatalog('agent.external.registration.list', {
+        ...(currentSessionId ? { sessionId: currentSessionId } : {}),
+      }),
+      readCatalog('agent.external.dispatchable.list', {
+        ...(currentSessionId ? { sessionId: currentSessionId } : {}),
         ...(projectRoot ? { projectRoot } : {}),
         readOnly: true,
       }),
     ]);
+    if (request !== refreshId.current) return;
     if (!statusResult.ok) {
       setError(statusResult.error.message);
       return;
@@ -2181,9 +2184,9 @@ function ExternalAgentsSection({
       return;
     }
     setRegistrations(registrationResult.data.registrations);
-    setDispatchable(dispatchableResult.ok ? dispatchableResult.data.agents : []);
-    setPreflightByAgent({});
-  }, [projectRoot]);
+    if (dispatchableResult.ok) setDispatchable(dispatchableResult.data.agents);
+    else setDispatchFailed(true);
+  }, [currentSessionId, projectRoot]);
 
   useEffect(() => {
     void refreshExternalAgents();
@@ -2293,6 +2296,7 @@ function ExternalAgentsSection({
     setBusyAction(`preflight:${registration.agentId}`);
     const result = await window.kodaxSpace.invoke('agent.external.preflight', {
       agentId: registration.agentId,
+      ...(currentSessionId ? { sessionId: currentSessionId } : {}),
       ...(projectRoot ? { projectRoot } : {}),
       readOnly: true,
       expectedConfigurationRevision: registration.configurationRevision,
@@ -2373,22 +2377,17 @@ function ExternalAgentsSection({
       <div className="mt-3 rounded-lg border border-info/30 bg-info/8 px-3 py-2 text-[11px] leading-5 text-fg-secondary">
         {t('settings.externalAgents.boundary')}
       </div>
+      {dispatchFailed && (
+        <div role="alert" className="mt-3 text-xs text-warn">
+          {t('catalog.dispatchFailed')}
+        </div>
+      )}
       {(error ?? status?.error) && (
         <div className="mt-3 text-xs leading-5 text-danger">{error ?? status?.error}</div>
       )}
 
-      {editor && (
-        <ExternalAgentEditor
-          value={editor}
-          busy={busyAction !== null}
-          onChange={setEditor}
-          onCancel={() => setEditor(null)}
-          onSave={() => void saveEditor()}
-        />
-      )}
-
       <div className="mt-3 space-y-2" data-testid="external-agent-registration-list">
-        {registrations.length === 0 && !editor ? (
+        {registrations.length === 0 && !editor && !error && !dispatchFailed && !!status ? (
           <div className="rounded-lg border border-dashed border-border-default px-3 py-4 text-center text-xs text-fg-muted">
             {t('settings.externalAgents.empty')}
           </div>
@@ -2399,134 +2398,174 @@ function ExternalAgentsSection({
             );
             const preflight = preflightByAgent[registration.agentId];
             const busy = busyAction?.includes(registration.agentId) === true;
+            const isEditingCard = editor?.agentId === registration.agentId;
             return (
-              <article
-                key={registration.agentId}
-                className="rounded-lg border border-border-default bg-surface px-3 py-2.5"
-                data-testid="external-agent-registration-card"
-              >
-                <div className="flex items-start gap-3">
-                  <Bot className="mt-0.5 h-4 w-4 shrink-0 text-info" strokeWidth={1.8} />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-fg-primary">
-                      <span>{registration.displayName}</span>
-                      <span className="rounded border border-border-default px-1.5 py-0.5 font-mono text-[10px] text-fg-muted">
-                        {registration.adapterKind}
-                      </span>
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] ${registration.enabled ? 'bg-ok/12 text-ok' : 'bg-surface-3 text-fg-muted'}`}
-                      >
-                        {registration.enabled
-                          ? t('settings.externalAgents.enabled')
-                          : t('settings.externalAgents.disabled')}
-                      </span>
-                      {live && (
-                        <span className="rounded bg-info/10 px-1.5 py-0.5 text-[10px] text-info">
-                          {externalDispatchabilityLabel(live.dispatchability.status, t)}
+              <Fragment key={registration.agentId}>
+                <article
+                  className={[
+                    'rounded-lg border bg-surface px-3 py-2.5',
+                    isEditingCard
+                      ? 'border-info/60 shadow-[0_0_0_1px_rgb(var(--info)/0.2)]'
+                      : 'border-border-default',
+                  ].join(' ')}
+                  data-testid="external-agent-registration-card"
+                  data-agent-editing={isEditingCard ? 'true' : undefined}
+                >
+                  <div className="flex items-start gap-3">
+                    <Bot className="mt-0.5 h-4 w-4 shrink-0 text-info" strokeWidth={1.8} />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-fg-primary">
+                        <span>{registration.displayName}</span>
+                        <span className="rounded border border-border-default px-1.5 py-0.5 font-mono text-[10px] text-fg-muted">
+                          {registration.adapterKind}
                         </span>
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[10px] ${registration.enabled ? 'bg-ok/12 text-ok' : 'bg-surface-3 text-fg-muted'}`}
+                        >
+                          {registration.enabled
+                            ? t('settings.externalAgents.enabled')
+                            : t('settings.externalAgents.disabled')}
+                        </span>
+                        {live && (
+                          <span className="rounded bg-info/10 px-1.5 py-0.5 text-[10px] text-info">
+                            {externalDispatchabilityLabel(live.dispatchability.status, t)}
+                          </span>
+                        )}
+                      </div>
+                      {live && live.dispatchability.reasons.length > 0 && (
+                        <div
+                          className="mt-1 text-[11px] leading-4 text-warning"
+                          data-testid="external-agent-dispatch-reasons"
+                        >
+                          {live.dispatchability.reasons.join('; ')}
+                        </div>
+                      )}
+                      {registration.description && (
+                        <p className="mt-1 text-[11px] leading-4 text-fg-secondary">
+                          {registration.description}
+                        </p>
+                      )}
+                      <div className="mt-1 break-all font-mono text-[10px] text-fg-muted">
+                        {registration.agentId}
+                      </div>
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {registration.skills.map((skill) => (
+                          <span
+                            key={skill}
+                            className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 text-[10px] text-fg-muted"
+                          >
+                            {skill}
+                          </span>
+                        ))}
+                        <span className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 text-[10px] text-fg-muted">
+                          {registration.inputRequired
+                            ? t('settings.externalAgents.inputRequired')
+                            : t('settings.externalAgents.noInputRequired')}
+                        </span>
+                        <span className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 text-[10px] text-fg-muted">
+                          {t('settings.externalAgents.noNetwork')}
+                        </span>
+                        <span className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 text-[10px] text-fg-muted">
+                          {t('settings.externalAgents.noWorkspaceWrite')}
+                        </span>
+                      </div>
+                      {preflight && (
+                        <div
+                          className={`mt-2 rounded px-2 py-1 text-[10px] ${preflight.ok ? 'bg-ok/10 text-ok' : 'bg-danger/10 text-danger'}`}
+                          role="status"
+                        >
+                          {preflight.ok
+                            ? t('settings.externalAgents.preflightPassed')
+                            : t('settings.externalAgents.preflightFailed', {
+                                reason:
+                                  preflight.reasons.join('; ') ||
+                                  t('settings.externalAgents.unavailable'),
+                              })}
+                        </div>
                       )}
                     </div>
-                    {registration.description && (
-                      <p className="mt-1 text-[11px] leading-4 text-fg-secondary">
-                        {registration.description}
-                      </p>
-                    )}
-                    <div className="mt-1 break-all font-mono text-[10px] text-fg-muted">
-                      {registration.agentId}
-                    </div>
-                    <div className="mt-2 flex flex-wrap gap-1">
-                      {registration.skills.map((skill) => (
-                        <span
-                          key={skill}
-                          className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 text-[10px] text-fg-muted"
-                        >
-                          {skill}
-                        </span>
-                      ))}
-                      <span className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 text-[10px] text-fg-muted">
-                        {registration.inputRequired
-                          ? t('settings.externalAgents.inputRequired')
-                          : t('settings.externalAgents.noInputRequired')}
-                      </span>
-                      <span className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 text-[10px] text-fg-muted">
-                        {t('settings.externalAgents.noNetwork')}
-                      </span>
-                      <span className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 text-[10px] text-fg-muted">
-                        {t('settings.externalAgents.noWorkspaceWrite')}
-                      </span>
-                    </div>
-                    {preflight && (
-                      <div
-                        className={`mt-2 rounded px-2 py-1 text-[10px] ${preflight.ok ? 'bg-ok/10 text-ok' : 'bg-danger/10 text-danger'}`}
-                        role="status"
-                      >
-                        {preflight.ok
-                          ? t('settings.externalAgents.preflightPassed')
-                          : t('settings.externalAgents.preflightFailed', {
-                              reason:
-                                preflight.reasons.join('; ') ||
-                                t('settings.externalAgents.unavailable'),
-                            })}
+                    {registration.adapterKind === 'reference' && (
+                      <div className="flex shrink-0 items-center gap-0.5">
+                        <ExternalAgentIconButton
+                          icon={Pencil}
+                          label={t('settings.externalAgents.edit')}
+                          disabled={busy}
+                          onClick={() => beginEdit(registration)}
+                        />
+                        <ExternalAgentIconButton
+                          icon={registration.enabled ? X : CheckCircle2}
+                          label={
+                            registration.enabled
+                              ? t('settings.externalAgents.disable')
+                              : t('settings.externalAgents.enable')
+                          }
+                          disabled={busy}
+                          onClick={() => void toggleRegistration(registration)}
+                        />
+                        <ExternalAgentIconButton
+                          icon={Trash2}
+                          label={t('settings.externalAgents.remove')}
+                          disabled={busy}
+                          danger
+                          onClick={() => void removeRegistration(registration)}
+                        />
                       </div>
                     )}
                   </div>
-                  {registration.adapterKind === 'reference' && (
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <ExternalAgentIconButton
-                        icon={Pencil}
-                        label={t('settings.externalAgents.edit')}
-                        disabled={busy}
-                        onClick={() => beginEdit(registration)}
-                      />
-                      <ExternalAgentIconButton
-                        icon={registration.enabled ? X : CheckCircle2}
-                        label={
-                          registration.enabled
-                            ? t('settings.externalAgents.disable')
-                            : t('settings.externalAgents.enable')
-                        }
-                        disabled={busy}
-                        onClick={() => void toggleRegistration(registration)}
-                      />
-                      <ExternalAgentIconButton
-                        icon={Trash2}
-                        label={t('settings.externalAgents.remove')}
-                        disabled={busy}
-                        danger
-                        onClick={() => void removeRegistration(registration)}
-                      />
-                    </div>
-                  )}
-                </div>
-                <div className="mt-2 flex flex-wrap gap-2 border-t border-border-default/60 pt-2">
-                  <button
-                    type="button"
-                    disabled={busy || !registration.enabled}
-                    onClick={() => void preflightRegistration(registration)}
-                    className="inline-flex min-h-7 items-center gap-1.5 rounded border border-border-default bg-surface-2 px-2 text-[11px] text-fg-secondary hover:text-fg-primary disabled:opacity-50"
-                  >
-                    <ShieldCheck className="h-3 w-3" /> {t('settings.externalAgents.preflight')}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={busy || !registration.enabled || !currentSessionId}
-                    onClick={() => void runConformance(registration)}
-                    className="inline-flex min-h-7 items-center gap-1.5 rounded border border-info/40 bg-info/10 px-2 text-[11px] text-info hover:bg-info/20 disabled:opacity-50"
-                    data-testid="external-agent-test-button"
-                  >
-                    {busyAction === `test:${registration.agentId}` ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Play className="h-3 w-3" />
-                    )}{' '}
-                    {t('settings.externalAgents.runTest')}
-                  </button>
-                </div>
-              </article>
+                  <div className="mt-2 flex flex-wrap gap-2 border-t border-border-default/60 pt-2">
+                    <button
+                      type="button"
+                      disabled={busy || !registration.enabled}
+                      onClick={() => void preflightRegistration(registration)}
+                      className="inline-flex min-h-7 items-center gap-1.5 rounded border border-border-default bg-surface-2 px-2 text-[11px] text-fg-secondary hover:text-fg-primary disabled:opacity-50"
+                    >
+                      <ShieldCheck className="h-3 w-3" /> {t('settings.externalAgents.preflight')}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy || !registration.enabled || !currentSessionId}
+                      onClick={() => void runConformance(registration)}
+                      className="inline-flex min-h-7 items-center gap-1.5 rounded border border-info/40 bg-info/10 px-2 text-[11px] text-info hover:bg-info/20 disabled:opacity-50"
+                      data-testid="external-agent-test-button"
+                    >
+                      {busyAction === `test:${registration.agentId}` ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <Play className="h-3 w-3" />
+                      )}{' '}
+                      {t('settings.externalAgents.runTest')}
+                    </button>
+                  </div>
+                </article>
+                {isEditingCard && editor && (
+                  <div ref={editorContainerRef} data-testid="external-agent-inline-editor">
+                    <ExternalAgentEditor
+                      value={editor}
+                      busy={busyAction !== null}
+                      onChange={setEditor}
+                      onCancel={() => setEditor(null)}
+                      onSave={() => void saveEditor()}
+                    />
+                  </div>
+                )}
+              </Fragment>
             );
           })
         )}
       </div>
+
+      {editor &&
+        (!editor.agentId || !registrations.some((item) => item.agentId === editor.agentId)) && (
+          <div ref={editorContainerRef} data-testid="external-agent-bottom-editor">
+            <ExternalAgentEditor
+              value={editor}
+              busy={busyAction !== null}
+              onChange={setEditor}
+              onCancel={() => setEditor(null)}
+              onSave={() => void saveEditor()}
+            />
+          </div>
+        )}
 
       <div className="mt-4 flex flex-wrap items-center gap-2">
         <button
@@ -3155,21 +3194,39 @@ function ProvidersPanel(): JSX.Element {
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [query, setQuery] = useState('');
+  const [statusFilter, setStatusFilter] = useState<'all' | 'configured'>('all');
 
   const builtIn = useMemo(() => providers.filter((p) => !p.isCustom), [providers]);
   const custom = useMemo(() => providers.filter((p) => p.isCustom), [providers]);
   const configuredCount = useMemo(() => providers.filter((p) => p.configured).length, [providers]);
   const defaultProvider = useMemo(() => providers.find((p) => p.isDefault), [providers]);
 
-  const filteredBuiltIn = useMemo(() => filterProviders(builtIn, query), [builtIn, query]);
-  const filteredCustom = useMemo(() => filterProviders(custom, query), [custom, query]);
+  const filteredBuiltIn = useMemo(() => {
+    const matched = filterProviders(builtIn, query);
+    return statusFilter === 'configured' ? matched.filter((p) => p.configured) : matched;
+  }, [builtIn, query, statusFilter]);
+  const filteredCustom = useMemo(() => {
+    const matched = filterProviders(custom, query);
+    return statusFilter === 'configured' ? matched.filter((p) => p.configured) : matched;
+  }, [custom, query, statusFilter]);
+
   const editingProviderId = providerEditor?.providerId ?? null;
-  // 编辑态按 id 查找（而非保留对象快照）：部分保存路径会保持表单打开并 refresh，
-  // 需始终基于最新 provider 数据计算（如 hasExistingManagedKey 依赖 configuredSource）。
   const editingProvider = useMemo(
     () => (editingProviderId ? (providers.find((p) => p.id === editingProviderId) ?? null) : null),
     [providers, editingProviderId],
   );
+  const showingSubView = showCustomForm || editingProvider !== null;
+  const providerFormContainerRef = useRef<HTMLDivElement | null>(null);
+  const activeProviderFormKey = showCustomForm
+    ? ADD_PROVIDER_FORM_KEY
+    : editingProvider
+      ? (providerEditor?.formKey ?? editingProvider.id)
+      : null;
+
+  useEffect(() => {
+    if (!activeProviderFormKey) return;
+    providerFormContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [activeProviderFormKey]);
 
   function beginEditCustom(provider: ProviderInfo): void {
     setProviderEditor(beginProviderEdit(provider.id));
@@ -3211,96 +3268,10 @@ function ProvidersPanel(): JSX.Element {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  return (
-    <div className="space-y-4 p-5">
-      <p className="settings-scope-note">{t('settings.keySafety.description')}</p>
-      <div className="grid gap-3 lg:grid-cols-[minmax(0,1fr)_auto]">
-        <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
-          <ProviderStat
-            label={t('settings.providers.configured')}
-            value={`${configuredCount}/${providers.length}`}
-            detail={t('settings.providers.configured.detail')}
-          />
-          <ProviderStat
-            label={t('settings.providers.default')}
-            value={defaultProvider?.displayName ?? t('settings.providers.default.none')}
-            detail={defaultProvider?.defaultModel ?? t('settings.providers.default.detail')}
-          />
-          <ProviderStat
-            label={t('settings.providers.custom')}
-            value={String(custom.length)}
-            detail={t('settings.providers.custom.detail')}
-          />
-          <ProviderStat
-            label={t('settings.providers.keyStorage')}
-            value={
-              keychainBackend === 'file'
-                ? t('settings.providers.keyStorage.file')
-                : keychainBackend === 'unknown'
-                  ? t('provider.keySource.unknown')
-                  : keychainBackend === 'memory'
-                    ? t('settings.providers.keyStorage.memory')
-                    : t('settings.providers.keyStorage.keychain')
-            }
-            detail={
-              keychainBackend === 'file'
-                ? t('settings.providers.keyStorage.fileDetail')
-                : keychainBackend === 'unknown'
-                  ? t('settings.providers.keyStorage.unknownDetail')
-                  : keychainBackend === 'memory'
-                    ? t('settings.providers.keyStorage.memoryDetail')
-                    : t('settings.providers.keyStorage.keychainDetail')
-            }
-          />
-        </div>
-        <div className="flex items-start gap-2">
-          <button
-            type="button"
-            onClick={() => void refresh()}
-            disabled={loading}
-            className="inline-flex min-h-9 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-primary hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`}
-              strokeWidth={1.8}
-              aria-hidden
-            />
-            {t('common.refresh')}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              if (showCustomForm || editingProvider) {
-                setShowCustomForm(false);
-                setProviderEditor(null);
-              } else {
-                beginAddCustom();
-              }
-            }}
-            className="btn-accent inline-flex min-h-9 items-center justify-center gap-2 rounded-lg px-3 text-xs font-medium"
-          >
-            {showCustomForm || editingProvider ? (
-              <X className="h-3.5 w-3.5" strokeWidth={1.8} />
-            ) : (
-              <Plus className="h-3.5 w-3.5" strokeWidth={1.8} />
-            )}
-            {showCustomForm || editingProvider
-              ? t('settings.providers.closeForm')
-              : t('settings.providers.addCustom')}
-          </button>
-        </div>
-      </div>
-
-      {err && (
-        <div className="rounded-lg border border-danger/40 bg-danger/12 px-3 py-2 text-xs text-danger">
-          {err}
-        </div>
-      )}
-
-      {(showCustomForm || editingProvider) && (
+  if (showingSubView) {
+    return (
+      <div ref={providerFormContainerRef} data-testid="provider-subview" className="p-5">
         <CustomProviderForm
-          // 编辑另一个 provider 时 remount；部分保存导致 id 变化时保持当前表单，
-          // 避免后续凭据错误因 remount 而消失。
           key={providerEditor?.formKey ?? ADD_PROVIDER_FORM_KEY}
           provider={editingProvider ?? undefined}
           onAdded={async () => {
@@ -3317,15 +3288,65 @@ function ProvidersPanel(): JSX.Element {
           onPartialSaved={async (providerId) => {
             await refresh(providerId);
           }}
+          onDeleted={async () => {
+            setProviderEditor(null);
+            setShowCustomForm(false);
+            await refresh();
+          }}
           onCancel={() => {
             setShowCustomForm(false);
             setProviderEditor(null);
           }}
         />
-      )}
+      </div>
+    );
+  }
 
-      <div className="flex flex-col gap-3 rounded-lg border border-border-default bg-surface-2 p-3 sm:flex-row sm:items-center">
-        <label className="relative min-w-0 flex-1">
+  return (
+    <div className="space-y-6 p-5">
+      {/* Unified Recessed 4-Metric KPI Strip (KBot v2-settings-light.png pattern) */}
+      <div className="grid divide-y divide-border-default rounded-xl border border-border-default bg-surface-2 sm:grid-cols-2 sm:divide-y-0 xl:grid-cols-4 xl:divide-x">
+        <ProviderStat
+          label={t('settings.providers.configured')}
+          value={`${configuredCount} / ${providers.length}`}
+          detail={t('settings.providers.configured.detail')}
+        />
+        <ProviderStat
+          label={t('settings.providers.default')}
+          value={defaultProvider?.displayName ?? t('settings.providers.default.none')}
+          detail={defaultProvider?.defaultModel ?? t('settings.providers.default.detail')}
+        />
+        <ProviderStat
+          label={t('settings.providers.custom')}
+          value={String(custom.length)}
+          detail={t('settings.providers.custom.detail')}
+        />
+        <ProviderStat
+          label={t('settings.providers.keyStorage')}
+          value={
+            keychainBackend === 'file'
+              ? t('settings.providers.keyStorage.file')
+              : keychainBackend === 'unknown'
+                ? t('provider.keySource.unknown')
+                : keychainBackend === 'memory'
+                  ? t('settings.providers.keyStorage.memory')
+                  : t('settings.providers.keyStorage.keychain')
+          }
+          detail={
+            keychainBackend === 'file'
+              ? t('settings.providers.keyStorage.fileDetail')
+              : keychainBackend === 'unknown'
+                ? t('settings.providers.keyStorage.unknownDetail')
+                : keychainBackend === 'memory'
+                  ? t('settings.providers.keyStorage.memoryDetail')
+                  : t('settings.providers.keyStorage.keychainDetail')
+          }
+        />
+      </div>
+
+      {/* Calm Search, Filter & Refresh Bar */}
+      <div className="flex flex-wrap items-center gap-2">
+        <label className="relative min-w-[220px] flex-1">
           <Search
             className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
             strokeWidth={1.8}
@@ -3335,38 +3356,74 @@ function ProvidersPanel(): JSX.Element {
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            className="h-9 w-full rounded-lg border border-border-default bg-surface pl-9 pr-3 text-xs text-fg-primary outline-none focus:border-info"
+            className="h-9 w-full rounded-lg border border-border-strong bg-surface-2 pl-9 pr-3 text-xs text-fg-primary outline-none placeholder:text-fg-muted focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
             placeholder={t('settings.providers.search.placeholder')}
             aria-label={t('settings.providers.search.aria')}
           />
         </label>
-        <div className="text-xs text-fg-muted">
-          {t('settings.providers.search.shown', {
-            count: filteredBuiltIn.length + filteredCustom.length,
-          })}
+        <div
+          role="group"
+          aria-label={t('settings.providers.search.aria')}
+          className="inline-flex h-9 items-center rounded-lg border border-border-default bg-surface-2 p-1"
+        >
+          <button
+            type="button"
+            aria-pressed={statusFilter === 'all'}
+            onClick={() => setStatusFilter('all')}
+            className={[
+              'h-7 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info',
+              statusFilter === 'all'
+                ? 'bg-surface text-fg-primary shadow-sm'
+                : 'text-fg-secondary hover:text-fg-primary',
+            ].join(' ')}
+          >
+            {t('provider.filter.all')}
+          </button>
+          <button
+            type="button"
+            aria-pressed={statusFilter === 'configured'}
+            onClick={() => setStatusFilter('configured')}
+            className={[
+              'h-7 rounded-md px-2.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info',
+              statusFilter === 'configured'
+                ? 'bg-surface text-fg-primary shadow-sm'
+                : 'text-fg-secondary hover:text-fg-primary',
+            ].join(' ')}
+          >
+            {t('provider.filter.configured')}
+          </button>
         </div>
+        <button
+          type="button"
+          onClick={() => void refresh()}
+          disabled={loading}
+          className="inline-flex h-9 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <RefreshCw
+            className={`h-3.5 w-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`}
+            strokeWidth={1.8}
+            aria-hidden
+          />
+          {t('common.refresh')}
+        </button>
       </div>
 
-      <ProviderGroup
-        title={t('settings.providers.customGroup.title')}
-        description={t('settings.providers.customGroup.description')}
-        providers={filteredCustom}
-        empty={
-          query.trim()
-            ? t('settings.providers.customGroup.emptySearch')
-            : t('settings.providers.customGroup.empty')
-        }
-        onChanged={refresh}
-        onEditCustom={beginEditCustom}
-        externallyEditingId={editingProviderId}
-      />
+      {err && (
+        <div
+          role="alert"
+          className="rounded-lg border border-danger/40 bg-surface-2 px-3 py-2 text-xs text-fg-primary"
+        >
+          {err}
+        </div>
+      )}
 
+      {/* Built-in Providers Accordion List */}
       <ProviderGroup
         title={t('settings.providers.builtInGroup.title')}
         description={t('settings.providers.builtInGroup.description')}
         providers={filteredBuiltIn}
         empty={
-          query.trim()
+          query.trim() || statusFilter === 'configured'
             ? t('settings.providers.builtInGroup.emptySearch')
             : t('settings.providers.builtInGroup.empty')
         }
@@ -3375,17 +3432,36 @@ function ProvidersPanel(): JSX.Element {
         externallyEditingId={editingProviderId}
       />
 
-      <section className="rounded-lg border border-border-default bg-surface-2 p-4">
-        <h3 className="mb-2 text-xs font-semibold uppercase tracking-wide text-fg-muted">
-          {t('settings.providers.storage.title')}
-        </h3>
-        <div className="grid gap-2 text-xs leading-5 text-fg-muted sm:grid-cols-2">
-          <div>{t('settings.providers.storage.file')}</div>
-          <div>{t('settings.providers.storage.customProviders')}</div>
-          <div>{t('settings.providers.storage.rendererState')}</div>
-          <div>{t('settings.providers.storage.defaultProvider')}</div>
-        </div>
-      </section>
+      {/* Custom Providers List with Header Add Button */}
+      <ProviderGroup
+        title={t('settings.providers.customGroup.title')}
+        description={t('settings.providers.customGroup.description')}
+        providers={filteredCustom}
+        empty={
+          query.trim() || statusFilter === 'configured'
+            ? t('settings.providers.customGroup.emptySearch')
+            : t('settings.providers.customGroup.empty')
+        }
+        onChanged={refresh}
+        onEditCustom={beginEditCustom}
+        externallyEditingId={editingProviderId}
+        headerAction={
+          <button
+            type="button"
+            onClick={beginAddCustom}
+            className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+          >
+            <Plus className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
+            {t('settings.providers.addCustom')}
+          </button>
+        }
+      />
+
+      {/* Calm Footnote */}
+      <footer className="space-y-1 border-t border-border-default pt-4 text-xs leading-5 text-fg-muted">
+        <p>{t('settings.keySafety.description')}</p>
+        <p>{t('settings.providers.storage.modelTiers')}</p>
+      </footer>
     </div>
   );
 }
@@ -3403,6 +3479,8 @@ function filterProviders(
       p.apiKeyEnv,
       p.protocol,
       p.defaultModel,
+      p.fastModel ?? '',
+      p.deepModel ?? '',
       p.baseUrl ?? '',
       ...(p.models ?? []),
     ];
@@ -3410,7 +3488,7 @@ function filterProviders(
   });
 }
 
-function ProviderGroup({
+export function ProviderGroup({
   title,
   description,
   providers,
@@ -3418,6 +3496,8 @@ function ProviderGroup({
   onChanged,
   onEditCustom,
   externallyEditingId,
+  renderInlineEditor,
+  headerAction,
 }: {
   readonly title: string;
   readonly description: string;
@@ -3426,31 +3506,41 @@ function ProviderGroup({
   readonly onChanged: () => Promise<void>;
   readonly onEditCustom: (provider: ProviderInfo) => void;
   readonly externallyEditingId: string | null;
+  readonly renderInlineEditor?: () => JSX.Element;
+  readonly headerAction?: ReactNode;
 }): JSX.Element {
   return (
-    <section className="space-y-3">
-      <div className="flex items-end justify-between gap-3">
-        <div>
+    <section className="space-y-2">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-baseline gap-2.5">
           <h3 className="text-sm font-semibold text-fg-primary">{title}</h3>
           <p className="text-xs text-fg-muted">{description}</p>
         </div>
-        <span className="text-xs text-fg-muted">{providers.length}</span>
+        <div className="flex items-center gap-2">
+          {headerAction}
+          <span className="text-xs text-fg-muted">{providers.length}</span>
+        </div>
       </div>
       {providers.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-border-default bg-surface-2 px-4 py-5 text-center text-xs text-fg-muted">
+        <div className="rounded-xl border border-dashed border-border-default bg-surface-2/60 px-4 py-5 text-center text-xs text-fg-muted">
           {empty}
         </div>
       ) : (
-        <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-          {providers.map((p) => (
-            <ProviderCard
-              key={p.id}
-              provider={p}
-              onChanged={onChanged}
-              onEditCustom={onEditCustom}
-              externallyEditing={externallyEditingId === p.id}
-            />
-          ))}
+        <div className="border-t border-border-default/70">
+          {providers.map((p) => {
+            const isEditing = externallyEditingId === p.id;
+            return (
+              <Fragment key={p.id}>
+                <ProviderCard
+                  provider={p}
+                  onChanged={onChanged}
+                  onEditCustom={onEditCustom}
+                  externallyEditing={isEditing}
+                />
+                {isEditing && renderInlineEditor?.()}
+              </Fragment>
+            );
+          })}
         </div>
       )}
     </section>
@@ -3470,13 +3560,13 @@ function ProviderStat({
     <div
       role="group"
       aria-label={`${label}: ${value}. ${detail}`}
-      className="min-w-0 rounded-lg border border-border-default bg-surface-2 p-3"
+      className="min-w-0 px-4 py-3"
     >
-      <div className="text-[11px] font-medium uppercase tracking-wide text-fg-muted">{label}</div>
-      <div className="mt-1 truncate text-sm font-semibold text-fg-primary" title={value}>
+      <div className="text-xs text-fg-secondary">{label}</div>
+      <div className="mt-1 truncate text-base font-semibold text-fg-primary" title={value}>
         {value}
       </div>
-      <div className="mt-0.5 truncate text-[11px] text-fg-muted" title={detail}>
+      <div className="mt-0.5 truncate text-xs text-fg-secondary" title={detail}>
         {detail}
       </div>
     </div>

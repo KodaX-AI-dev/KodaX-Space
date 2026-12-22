@@ -1,4 +1,7 @@
-/** Statistics reads may restart after projection replacement; executable input is never replayed. */
+/**
+ * A v2 stats cursor the Host let go of fails with `resync_required`; the read
+ * restarts from the first page and says so. Executable input is never replayed.
+ */
 export async function readExecutionFactsPage<T extends object>(
   read: (options: { readonly cursor?: string; readonly limit?: number }) => Promise<T>,
   options: { readonly cursor?: string; readonly limit?: number },
@@ -10,8 +13,8 @@ export async function readExecutionFactsPage<T extends object>(
       options.cursor === undefined ||
       !error ||
       typeof error !== 'object' ||
-      !('code' in error) ||
-      error.code !== 'conflict'
+      !('kodaxCode' in error) ||
+      error.kodaxCode !== 'resync_required'
     )
       throw error;
     return { ...(await read({ limit: options.limit })), reset: true };

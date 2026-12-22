@@ -13,9 +13,9 @@ const [sdkDirectory, workspace] = process.argv.slice(2);
 const entry = (name) => pathToFileURL(path.join(sdkDirectory, 'dist/artifacts/dist', name));
 const { createArtifactSdk } = await import(entry('index.js'));
 const { createNodeArtifactPort } = await import(entry('runtime.js'));
-const { createKodaXArtifactPort } = await import(entry('client.js'));
+const { createKodaXArtifactHostPort } = await import(entry('client.js'));
 const { registerArtifactTools } = await import(entry('kodax.js'));
-assert.equal(typeof createKodaXArtifactPort, 'function');
+assert.equal(typeof createKodaXArtifactHostPort, 'function');
 const require = createRequire(entry('runtime.js'));
 
 async function verifyRegistration() {

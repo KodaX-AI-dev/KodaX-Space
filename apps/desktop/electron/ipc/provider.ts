@@ -16,15 +16,20 @@
 
 import { registerChannel } from './register.js';
 import {
+  computeNextKodaxProviderModelTiers,
+  invalidateUserDefaultsCache,
   loadKodaxCustomProviders,
   loadKodaxCompactionConfig,
+  loadKodaxProviderModelTiers,
   registerKodaxCustomProviders,
   removeKodaxConfigCustomProvider,
   updateKodaxConfigCustomProvider,
+  updateKodaxProviderModelTiers,
 } from '../kodax/user-config.js';
 import {
   BUILTIN_PROVIDERS,
   isBuiltinId,
+  isCliBridge,
   getBuiltin,
   type BuiltinProvider,
 } from '../providers/catalog.js';
@@ -47,7 +52,11 @@ import { testProvider } from '../providers/test-connection.js';
 import { validateBaseUrl } from '../providers/url-guard.js';
 import { validateApiKeyEnv } from '../providers/env-guard.js';
 import { computeModelContextWindow } from '../providers/context-window.js';
-import type { ProviderInfo } from '@kodax-space/space-ipc-schema';
+import type {
+  CustomProviderApi,
+  CustomProviderModelCapabilityPresets,
+  ProviderInfo,
+} from '@kodax-space/space-ipc-schema';
 import type { CustomProviderProbe } from '../providers/test-connection.js';
 import { refreshDiagnosticRedactionOptions } from '../diagnostics/runtime.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
@@ -74,7 +83,6 @@ type ConfiguredSource = ProviderInfo['configuredSource'];
 
 let injectAllKeysToEnvQueue: Promise<void> = Promise.resolve();
 async function reloadCoderConfigBestEffort(context: string): Promise<void> {
-  if (!runtimeHostAdapter.isRuntimeSelected()) return;
   await runtimeHostAdapter.reloadRuntimeConfig().catch((error) => {
     console.warn(
       `[${context}] Coder daemon config reload failed:`,
@@ -142,6 +150,70 @@ async function refreshSdkCustomProviderRegistry(): Promise<void> {
   await registerKodaxCustomProviders(providerConfigStore.listCustom(), { force: true });
 }
 
+async function resolveInheritedCustomModels(
+  providers: readonly {
+    readonly id: string;
+    readonly defaultModel: string;
+    readonly models?: readonly string[];
+    readonly baseProvider?: string;
+  }[],
+): Promise<ReadonlyMap<string, readonly string[]>> {
+  const candidates = providers.filter(
+    (provider) => provider.baseProvider !== undefined && !provider.models?.length,
+  );
+  if (candidates.length === 0) return new Map();
+  try {
+    await refreshSdkCustomProviderRegistry();
+    const { getCustomProviderModels } = await import('@kodax-ai/kodax/llm');
+    const inherited = new Map<string, readonly string[]>();
+    for (const candidate of candidates) {
+      const models = getCustomProviderModels(candidate.id);
+      if (
+        models &&
+        (models.length > 1 || (models.length === 1 && models[0] !== candidate.defaultModel))
+      ) {
+        inherited.set(candidate.id, models);
+      }
+    }
+    return inherited;
+  } catch {
+    return new Map();
+  }
+}
+
+export function validateCustomModelCapabilityPresets(
+  protocol: 'anthropic' | 'openai',
+  api: CustomProviderApi | undefined,
+  defaultModel: string,
+  models: readonly string[] | undefined,
+  presets: CustomProviderModelCapabilityPresets | undefined,
+): CustomProviderModelCapabilityPresets | undefined {
+  if (!presets) return undefined;
+  const entries = Object.entries(presets);
+  if (entries.length === 0) return undefined;
+  if (protocol === 'openai' && api === 'responses') {
+    throw new Error('modelCapabilityPresets is not supported with api="responses"');
+  }
+  const knownModels = new Set([defaultModel, ...(models ?? [])]);
+  const normalized: Record<string, { provider: string; model: string }> = {};
+  for (const [modelId, preset] of entries) {
+    if (!knownModels.has(modelId)) continue;
+    const builtin = getBuiltin(preset.provider);
+    if (!builtin || isCliBridge(builtin) || builtin.protocol !== protocol) {
+      throw new Error(
+        `modelCapabilityPresets["${modelId}"] requires a built-in provider with matching protocol (${protocol})`,
+      );
+    }
+    if (!builtin.models?.includes(preset.model)) {
+      throw new Error(
+        `modelCapabilityPresets["${modelId}"] references unknown model "${preset.model}" for built-in provider "${preset.provider}"`,
+      );
+    }
+    normalized[modelId] = { provider: preset.provider, model: preset.model };
+  }
+  return Object.keys(normalized).length > 0 ? normalized : undefined;
+}
+
 export function registerProviderChannels(): void {
   // provider.list
   registerChannel('provider.list', async () => {
@@ -157,11 +229,14 @@ export function registerProviderChannels(): void {
     const list: ProviderInfo[] = [];
     const seenProviderIds = new Set<string>();
 
+    const providerModelTiers = await loadKodaxProviderModelTiers();
+
     // catalog 模块顶层已经从 SDK JSON 单一事实源 load 完整 provider 数据 ——
     // BuiltinProvider 的 apiKeyEnv / defaultModel / models 就是 SDK 的真相，
     // 不再需要每次 provider.list 调用时二次 dynamic-import SDK 取值。
     for (const b of BUILTIN_PROVIDERS) {
       const source = providerCredentialSource(b.id, b.apiKeyEnv, keychainAccounts);
+      const tiers = providerModelTiers[b.id];
       seenProviderIds.add(b.id);
       list.push({
         id: b.id,
@@ -169,6 +244,8 @@ export function registerProviderChannels(): void {
         apiKeyEnv: b.apiKeyEnv,
         protocol: b.protocol,
         defaultModel: b.defaultModel,
+        ...(tiers?.fast !== undefined ? { fastModel: tiers.fast } : {}),
+        ...(tiers?.deep !== undefined ? { deepModel: tiers.deep } : {}),
         models: b.models ? [...b.models] : undefined,
         configured: source !== 'none',
         configuredSource: source,
@@ -176,48 +253,44 @@ export function registerProviderChannels(): void {
         isCustom: false,
       });
     }
-    for (const c of providerConfigStore.listCustom()) {
-      const source = providerCredentialSource(c.id, c.apiKeyEnv, keychainAccounts);
-      seenProviderIds.add(c.id);
-      list.push({
-        id: c.id,
-        displayName: c.displayName,
-        apiKeyEnv: c.apiKeyEnv,
-        protocol: c.protocol,
-        defaultModel: c.defaultModel,
-        models: c.models ? [...c.models] : undefined,
-        configured: source !== 'none',
-        configuredSource: source,
-        isDefault: defaultId === c.id,
-        isCustom: true,
-        baseUrl: c.baseUrl,
-        skipBaseUrlValidation: c.skipBaseUrlValidation,
-        ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
-        ...(c.imageInput === true ? { imageInput: true } : {}),
-        ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
-        ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
-        ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
-      });
-    }
-    for (const c of await loadKodaxCustomProviders()) {
+    const spaceCustom = providerConfigStore.listCustom();
+    const kodaxCustom = (await loadKodaxCustomProviders()).filter(
+      (c) => !seenProviderIds.has(c.id) && !spaceCustom.some((s) => s.id === c.id),
+    );
+    const inheritedModelsById = await resolveInheritedCustomModels([
+      ...spaceCustom,
+      ...kodaxCustom,
+    ]);
+    for (const c of [...spaceCustom, ...kodaxCustom]) {
       if (seenProviderIds.has(c.id)) continue;
       const source = providerCredentialSource(c.id, c.apiKeyEnv, keychainAccounts);
       seenProviderIds.add(c.id);
+      const inheritedModels = inheritedModelsById.get(c.id);
       list.push({
         id: c.id,
         displayName: c.displayName,
         apiKeyEnv: c.apiKeyEnv,
         protocol: c.protocol,
         defaultModel: c.defaultModel,
-        models: c.models ? [...c.models] : undefined,
+        ...(c.fastModel !== undefined ? { fastModel: c.fastModel } : {}),
+        ...(c.deepModel !== undefined ? { deepModel: c.deepModel } : {}),
+        models: c.models ? [...c.models] : inheritedModels ? [...inheritedModels] : undefined,
+        ...(inheritedModels ? { inheritedModels: true } : {}),
         configured: source !== 'none',
         configuredSource: source,
         isDefault: defaultId === c.id,
         isCustom: true,
         baseUrl: c.baseUrl,
         skipBaseUrlValidation: c.skipBaseUrlValidation,
+        ...(c.api !== undefined ? { api: c.api } : {}),
+        ...(c.baseProvider !== undefined ? { baseProvider: c.baseProvider } : {}),
+        ...(c.modelCapabilityPresets !== undefined
+          ? { modelCapabilityPresets: c.modelCapabilityPresets }
+          : {}),
         ...(c.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(c.imageInput === true ? { imageInput: true } : {}),
+        ...(c.videoInput === true ? { videoInput: true } : {}),
+        ...(c.maxVideoBytes !== undefined ? { maxVideoBytes: c.maxVideoBytes } : {}),
         ...(c.contextWindow !== undefined ? { contextWindow: c.contextWindow } : {}),
         ...(c.imagePixelCap !== undefined ? { imagePixelCap: c.imagePixelCap } : {}),
         ...(c.reasoning !== undefined ? { reasoning: c.reasoning } : {}),
@@ -304,6 +377,32 @@ export function registerProviderChannels(): void {
     return { ok: true };
   });
 
+  // provider.setModelTiers — 配置内置 Provider 的 fast / deep 档位模型（写入 config.json#providerModelTiers）
+  registerChannel('provider.setModelTiers', async (input) => {
+    if (!isBuiltinId(input.providerId)) {
+      throw new Error('provider.setModelTiers only supports built-in providers');
+    }
+    const current = await loadKodaxProviderModelTiers();
+    const { nextMap, entry } = computeNextKodaxProviderModelTiers(current, input.providerId, {
+      fastModel: input.fastModel,
+      deepModel: input.deepModel,
+    });
+    if (runtimeHostAdapter.hasReadyRuntime()) {
+      await runtimeHostAdapter.patchRuntimeConfig({ providerModelTiers: nextMap });
+      invalidateUserDefaultsCache();
+    } else {
+      await updateKodaxProviderModelTiers(input.providerId, {
+        fastModel: input.fastModel,
+        deepModel: input.deepModel,
+      });
+    }
+    return {
+      ok: true,
+      ...(entry?.fast !== undefined ? { fastModel: entry.fast } : {}),
+      ...(entry?.deep !== undefined ? { deepModel: entry.deep } : {}),
+    };
+  });
+
   // provider.addCustom
   //
   // 三道校验门：
@@ -320,17 +419,31 @@ export function registerProviderChannels(): void {
       }
       const envErr = validateApiKeyEnv(input.apiKeyEnv);
       if (envErr) throw new Error(envErr);
+      const modelCapabilityPresets = validateCustomModelCapabilityPresets(
+        input.protocol,
+        input.api,
+        input.defaultModel,
+        input.models,
+        input.modelCapabilityPresets,
+      );
 
       const id = await addSpaceCustomProvider({
         displayName: input.displayName,
         protocol: input.protocol,
+        ...(input.api !== undefined ? { api: input.api } : {}),
+        ...(input.baseProvider !== undefined ? { baseProvider: input.baseProvider } : {}),
         baseUrl: urlCheck.normalizedUrl,
         skipBaseUrlValidation: input.skipBaseUrlValidation === true ? true : undefined,
         apiKeyEnv: input.apiKeyEnv,
         defaultModel: input.defaultModel,
+        ...(input.fastModel !== undefined ? { fastModel: input.fastModel } : {}),
+        ...(input.deepModel !== undefined ? { deepModel: input.deepModel } : {}),
         models: input.models,
+        ...(modelCapabilityPresets !== undefined ? { modelCapabilityPresets } : {}),
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
+        ...(input.videoInput === true ? { videoInput: true } : {}),
+        ...(input.maxVideoBytes !== undefined ? { maxVideoBytes: input.maxVideoBytes } : {}),
         ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
         ...(input.imagePixelCap !== undefined ? { imagePixelCap: input.imagePixelCap } : {}),
         ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
@@ -359,17 +472,31 @@ export function registerProviderChannels(): void {
       }
       const envErr = validateApiKeyEnv(input.apiKeyEnv);
       if (envErr) throw new Error(envErr);
+      const modelCapabilityPresets = validateCustomModelCapabilityPresets(
+        input.protocol,
+        input.api,
+        input.defaultModel,
+        input.models,
+        input.modelCapabilityPresets,
+      );
 
       const update = {
         displayName: input.displayName,
         protocol: input.protocol,
+        ...(input.api !== undefined ? { api: input.api } : {}),
+        ...(input.baseProvider !== undefined ? { baseProvider: input.baseProvider } : {}),
         baseUrl: urlCheck.normalizedUrl,
         skipBaseUrlValidation: input.skipBaseUrlValidation === true ? true : undefined,
         apiKeyEnv: input.apiKeyEnv,
         defaultModel: input.defaultModel,
+        ...(input.fastModel !== undefined ? { fastModel: input.fastModel } : {}),
+        ...(input.deepModel !== undefined ? { deepModel: input.deepModel } : {}),
         models: input.models,
+        ...(modelCapabilityPresets !== undefined ? { modelCapabilityPresets } : {}),
         ...(input.promptCacheAffinity === true ? { promptCacheAffinity: true } : {}),
         ...(input.imageInput === true ? { imageInput: true } : {}),
+        ...(input.videoInput === true ? { videoInput: true } : {}),
+        ...(input.maxVideoBytes !== undefined ? { maxVideoBytes: input.maxVideoBytes } : {}),
         ...(input.contextWindow !== undefined ? { contextWindow: input.contextWindow } : {}),
         ...(input.imagePixelCap !== undefined ? { imagePixelCap: input.imagePixelCap } : {}),
         ...(input.reasoning !== undefined ? { reasoning: input.reasoning } : {}),
@@ -472,7 +599,7 @@ export function registerProviderChannels(): void {
         // 删 custom 时同步删 keychain 中的 key
 
         await injectAllKeysToEnv();
-        if (input.providerId !== 'mock' && !isBuiltinId(input.providerId)) {
+        if (!isBuiltinId(input.providerId)) {
           await refreshSdkCustomProviderRegistry();
         }
         await reloadCoderConfigBestEffort('provider.removeCustom');
@@ -503,7 +630,7 @@ export function registerProviderChannels(): void {
         : {}),
     };
     try {
-      if (input.providerId !== 'mock' && !isBuiltinId(input.providerId)) {
+      if (!isBuiltinId(input.providerId)) {
         await refreshSdkCustomProviderRegistry();
       }
       const [
@@ -557,6 +684,7 @@ export function registerProviderChannels(): void {
       ))
         ? 'none'
         : images.modelImageSupport(capabilities, provider.getCapabilityProfile(input.model));
+      const videoSupport = await images.readModelVideoSupport(input.providerId, input.model);
       return {
         contextWindow: cw,
         source,
@@ -567,6 +695,10 @@ export function registerProviderChannels(): void {
         ...(reasoning.defaultEffort ? { defaultEffort: reasoning.defaultEffort } : {}),
         canDisableThinking: reasoning.canDisableThinking,
         ...(multimodalSupport !== undefined ? { multimodalSupport } : {}),
+        videoInput: videoSupport.supported,
+        ...(videoSupport.maxVideoBytes !== undefined
+          ? { maxVideoBytes: videoSupport.maxVideoBytes }
+          : {}),
       };
     } catch (err) {
       // resolveProvider 不识别 custom_* id 时会 throw — 报 fallback 200k 让 UI 渲染

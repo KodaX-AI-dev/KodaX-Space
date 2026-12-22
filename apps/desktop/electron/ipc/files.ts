@@ -14,16 +14,12 @@ import {
   readFileBinaryWithGuards,
   statPath,
   getDiff,
-  recordDiff as recordDiffCore,
   isPathInside,
   toPosixRelative,
   truncate,
 } from './files-core.js';
 import { MAX_TREE_NODES } from '@kodax-space/space-ipc-schema';
 import { projectWebPreviewRegistry } from '../window/project-web-preview.js';
-
-// 重新导出给 session adapter / mock-session 写入 diff cache 用
-export const recordDiff = recordDiffCore;
 
 export function registerFilesChannels(): void {
   // files.tree

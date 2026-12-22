@@ -81,3 +81,40 @@ test('request facts retain physical retry identity and strip unsupported payload
   assert.equal(page.items[0]?.previousRequestId, 'physical-1');
   assert.equal('rawRequestBody' in page.items[0]!, false);
 });
+
+test('execution facts accept Host operation targets beyond session.compact such as session.title', () => {
+  const page = sessionExecutionFactsChannel.output.parse({
+    kind: 'requests',
+    runtimeId: 'host',
+    sessionId: 's',
+    revision: 3,
+    items: [
+      {
+        requestId: 'req-title-1',
+        logicalRequestId: 'logical-title-1',
+        sessionId: 's',
+        runtimeId: 'host',
+        revision: 3,
+        target: {
+          kind: 'operation',
+          operationId: 'op-title-1',
+          operation: 'session.title',
+        },
+        provider: 'p',
+        purpose: 'session_title',
+        attempt: 1,
+        boundary: 'provider_operation',
+        dispatch: 'dispatched',
+        state: 'succeeded',
+        startedAt: '2026-12-05T00:00:00Z',
+        fallback: false,
+      },
+    ],
+  });
+  assert.ok(page.kind === 'requests');
+  assert.deepEqual(page.items[0]?.target, {
+    kind: 'operation',
+    operationId: 'op-title-1',
+    operation: 'session.title',
+  });
+});

@@ -1,0 +1,284 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>新会话首页 · KodaX Space 设计预览</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#1e2c2c;--quiet:#586965;--line:#dce3df;--green:#006451;--paper:#f6f8f6;--accent:#006451;--hint:#e4f3e9}
+body{margin:0;font:14px/1.55 "Segoe UI","Microsoft YaHei",system-ui,sans-serif;color:var(--ink);background:var(--paper)}
+button,textarea{font:inherit;color:inherit}
+button{background:none;border:0;cursor:pointer;border-radius:8px;padding:7px 10px}
+button:hover{background:#edf1ef}
+button:focus-visible,textarea:focus-visible,input:focus-visible{outline:3px solid #2b918c;outline-offset:2px}
+button:disabled{cursor:default;opacity:.55}
+[hidden]{display:none!important}
+h1,h2,h3,p{margin:0}
+svg{width:19px;height:19px;stroke:currentColor;stroke-width:1.7;fill:none;stroke-linecap:round;stroke-linejoin:round;vertical-align:middle}
+nav,header,.row,.tabs,.foot,.shelf,.switch,.badge,.brand,.menu-trigger,.draft-foot{display:flex;align-items:center}
+nav{min-height:60px;background:#fff;border-bottom:1px solid var(--line);padding:9px 24px;gap:16px;flex-wrap:wrap}
+.brand{gap:9px;font-size:16px;letter-spacing:-.3px}
+.brand svg{background:#173e35;color:white;width:29px;height:29px;border-radius:9px;padding:5px}
+.badge{font-size:12px;letter-spacing:.3px;color:var(--green);background:#edf5f1;padding:4px 10px;border-radius:5px}
+.menu-trigger{gap:6px}
+.menu-wrap{position:relative}
+#menu{position:absolute;top:43px;left:0;width:245px;padding:7px;background:white;z-index:9;border:1px solid var(--line);box-shadow:0 12px 36px #13211918;border-radius:13px;max-height:65vh;overflow:auto}
+#menu b{display:block;font-size:12px;color:var(--quiet);padding:8px}
+#menu button{text-align:left;display:block;width:100%}
+#menu svg{margin-right:8px}
+#menu b:not(:first-child){border-top:1px solid var(--line);margin-top:6px}
+.tabs{margin-left:auto;background:#f1f4f2;padding:3px;border-radius:10px}
+.tabs button{font-size:13px;font-weight:600;padding:5px 16px}
+.tabs [aria-pressed=true]{background:white;box-shadow:0 1px 4px #13211920;color:var(--green)}
+main{display:grid;grid-template-columns:minmax(0,1fr) 325px;min-height:calc(100vh - 60px)}
+#canvas{padding:clamp(22px,5vw,76px);background:radial-gradient(ellipse at 52% 5%,var(--hint),transparent 54%),#fbfcfb;min-width:0}
+#layout{max-width:800px;margin:auto;display:flex;flex-direction:column;gap:24px}
+#layout[data-theme=office]{--accent:#7f4323;--hint:#fff1e0}
+#layout[data-theme=dev]{--accent:#3d4fa6;--hint:#edf0ff}
+header{flex-direction:column;gap:10px;text-align:center;padding-top:10px}
+#logo{color:white;background:var(--accent);width:52px;height:52px;display:grid;place-content:center;border-radius:16px;transform:rotate(-5deg)}
+#logo svg{width:30px;height:30px}
+h1{font-size:clamp(23px,2.4vw,35px);letter-spacing:-1px;line-height:1.3;font-weight:650}
+.subtle,small{color:var(--quiet)}
+#layout[data-theme=dev] header{flex-direction:row;text-align:left;gap:16px}
+#layout[data-theme=dev] #logo{border-radius:12px;transform:none;flex-shrink:0}
+#draft{background:white;border:1px solid #c6d2ca;border-radius:18px;box-shadow:0 10px 30px #19342b09,0 2px 6px #19342b05;overflow:hidden}
+#draft:focus-within{border-color:var(--accent)}
+textarea{display:block;width:100%;resize:vertical;padding:20px;border:0;background:none;min-height:104px;line-height:1.7;font-size:15px}
+textarea:focus-visible{outline:none}
+.draft-foot{padding:10px 16px;gap:10px;font-size:12px;color:var(--quiet)}
+.draft-foot button{padding:4px}
+.draft-foot span{margin-left:auto}
+.arrow{display:grid;place-items:center;background:var(--hint);color:var(--accent);width:32px;height:32px;border-radius:10px}
+.shelf{justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+.shelf h3{font-size:15px;font-weight:600}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:12px}
+.card{display:flex;flex-direction:column;align-items:start;text-align:left;gap:5px;border:1px solid var(--line);background:white;border-radius:13px;padding:17px}
+.card:hover{background:white;box-shadow:0 4px 14px #25372b0d;border-color:var(--accent)}
+.card i{background:var(--hint);color:var(--accent);border-radius:9px;padding:7px;display:grid;place-content:center;margin-bottom:5px}
+.card b{font-weight:600;font-size:15px}
+.card small{font-size:12px}
+#other{--accent:#006451;--hint:#e4f3e9}
+#other .card{flex-direction:row;align-items:center;gap:12px}
+#other .card i{margin:0}
+#other .card small{margin-left:auto}
+#shared{order:4}
+summary{color:var(--quiet);cursor:pointer;padding:6px 0}
+summary:hover{color:var(--green)}
+#shared section{margin:14px 0}
+aside{min-width:0;border-left:1px solid var(--line);background:white;padding:26px 24px}
+h2{font-size:18px;letter-spacing:-.4px;margin-bottom:6px}
+aside>p{font-size:13px;color:var(--quiet)}
+aside h3{margin:22px 0 10px;font-size:13px;font-weight:650}
+.choice{display:flex;align-items:center;border:1px solid var(--line);border-radius:11px;padding:10px;text-align:left;width:100%;margin-bottom:9px;gap:12px}
+.choice[aria-pressed=true]{background:#f0f8f4;border-color:var(--green);box-shadow:inset 0 0 0 1px var(--green)}
+.choice small{display:block;font-size:12px}
+.choice>span:last-child{margin-left:auto;color:var(--green)}
+.thumb{width:65px;height:46px;border:1px solid #cad6d1;flex-shrink:0;background:white;display:flex;flex-direction:column;gap:4px;padding:6px 7px;border-radius:6px;align-items:center;justify-content:center}
+.thumb:before{content:"";height:5px;width:18px;border-radius:2px;background:#b6cebf}
+.thumb i{border-radius:2px;width:100%;height:10px;border:1px solid #ccd7d2}
+.thumb em{width:100%;height:8px;background:linear-gradient(90deg,#f6dcc5 30%,transparent 30% 35%,#f6dcc5 35% 65%,transparent 65% 70%,#f6dcc5 70%)}
+.dev:before{align-self:start;background:#828ec6}
+.dev em{order:0;filter:hue-rotate(200deg)}
+.dev i{order:1}
+.switch{justify-content:space-between;padding:9px 0;gap:10px;cursor:pointer}
+input{width:18px;height:18px;accent-color:var(--green)}
+.foot{gap:6px;flex-wrap:wrap;margin-top:18px;border-top:1px solid var(--line);padding-top:18px}
+.foot button{border:1px solid var(--line);font-size:13px}
+#status{margin-top:20px;border-radius:10px;background:#eff6f3;color:#275449;padding:12px;min-height:66px;overflow-wrap:anywhere}
+@media(max-width:960px){main{grid-template-columns:1fr}aside{border-top:1px solid var(--line);border-left:0}#canvas{padding:30px 22px}#layout{gap:18px}nav{padding:10px 16px;gap:9px}}
+@media(max-width:560px){.badge{display:none}#menu{left:auto;right:-82px;width:min(244px,85vw)}.brand{font-size:14px}.tabs button{padding:4px 8px}.cards{grid-template-columns:1fr}.card{gap:2px;padding:12px}.card i{margin-bottom:3px}.draft-foot{padding:10px;font-size:11px}.draft-foot svg{display:none}#other .card{flex-wrap:wrap}#canvas{padding:24px 14px}nav{gap:4px}}
+</style>
+</head>
+<body>
+<nav aria-label="应用">
+  <b class="brand"><svg viewBox="0 0 24 24"><path d="M6 3v18M18 3 8 12l10 9M18 12h2" stroke-width="3"/></svg>KodaX Space</b>
+  <span class="badge">F157 · v0.2.0 设计预览</span>
+  <div class="menu-wrap">
+    <button id="open" class="menu-trigger" aria-expanded="false" aria-controls="menu">扩展 <span>⌄</span></button>
+    <div id="menu" hidden></div>
+  </div>
+  <div class="tabs"><button id="partner" lang="en">Partner</button><button id="code" lang="en">Coder</button></div>
+</nav>
+<main>
+<section id="canvas" aria-label="新会话预览">
+  <div id="layout">
+    <header><div id="logo" aria-hidden="true"></div><div><h1 id="title"></h1><p class="subtle" id="intro"></p></div></header>
+    <div id="draft">
+      <textarea id="text" aria-label="模拟输入框" placeholder="试试点一张卡片，或从上方「扩展」选择命令…" rows="3"></textarea>
+      <div class="draft-foot"><button id="clear">清空示例</button><span>本地草稿 · 不会发送</span><div class="arrow" aria-hidden="true">↑</div></div>
+    </div>
+    <section id="primary"></section>
+    <section id="other"></section>
+    <details id="shared"><summary>查看其他已启用的任务</summary><section id="more-office"></section><section id="more-dev"></section></details>
+  </div>
+</section>
+<aside>
+  <h2>外观与工作台</h2>
+  <p>离线概念原型。试切两种界面，选择各自的首页。刷新页面即可重置。</p>
+  <h3 id="surface"></h3>
+  <div id="choices"></div>
+  <h3>模拟扩展启停</h3>
+  <label class="switch">办公助手<input type="checkbox" id="office" checked></label>
+  <label class="switch">研发助手<input type="checkbox" id="dev" checked></label>
+  <label class="switch">销售助手 · 独立卡片<input type="checkbox" id="sales" checked></label>
+  <div class="foot"><button id="reset">恢复默认首页</button><button id="minimal">恢复极简体验</button></div>
+  <p id="status" role="status">已模拟用户选用办公首页。试试输入文字后停用办公助手，观察销售卡片和草稿。</p>
+</aside>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+const paths = {
+  office:'M4 20h16M6 20V5l9-2v17M15 9h4v11M9 8h2M9 12h2M9 16h2',
+  dev:'M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18',
+  builtin:'M12 2v20M2 12h20M5 5l14 14M19 5 5 19',
+  sales:'M3 20h18M6 16v-4M12 16V8M18 16V4M3 9l6-6',
+  note:'M5 3h10l4 4v14H5zM14 3v5h5M9 12h6M9 16h4',
+  report:'M3 4h18v13H3zM12 17v4M8 21h8M7 13l4-4 3 2 3-4',
+  mail:'M3 5h18v14H3zM3 6l9 7 9-7',
+  tests:'M9 3h6M10 3v7l-6 9q-1 2 2 2h12q3 0 2-2l-6-9V3M8 14h8',
+  search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0M15 15l6 6'
+};
+const icon = key => '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+paths[key]+'"/></svg>';
+const names = {builtin:'Space 默认',office:'办公助手',dev:'研发助手',sales:'销售助手'};
+const groups = {
+  office:[
+    ['note','整理会议纪要','提取决议、责任人和期限','请从以下会议记录提取决议、责任人和截止时间。'],
+    ['report','准备汇报','把素材组织成逐页提纲','请将以下材料组织成演示提纲，每页写明主张和依据。'],
+    ['mail','润色邮件','保留事实，调整语气','请润色以下邮件，保留事实和原意。']
+  ],
+  dev:[
+    ['dev','审查代码','检查改动风险','请审查以下改动，指出影响和可复现的问题。'],
+    ['tests','生成测试','覆盖失败与边界条件','请为以下行为设计正常和边界测试。'],
+    ['search','分析报错','梳理最小复现步骤','请根据以下错误找出可能的原因和验证步骤。']
+  ],
+  sales:[['sales','客户跟进','来自销售助手','请把以下沟通记录整理成需求、风险和下一步行动。']]
+};
+const selections = {partner:'office',code:'builtin'};
+const drafts = {partner:'',code:''};
+const minimal = {partner:false,code:false};
+let surface = 'partner';
+const editor = $('text');
+function closeMenu(){
+  $('menu').hidden=true;
+  $('open').setAttribute('aria-expanded','false');
+}
+function insert(group,index){
+  const task=groups[group][index];
+  if(editor.value.trimStart().startsWith('/')){
+    $('status').textContent='当前正在编辑 Slash 命令，已保留原稿。';
+  } else {
+    editor.setRangeText(task[3]+'\n',editor.selectionEnd,editor.selectionEnd,'end');
+    $('status').textContent=names[group]+' · '+task[1]+' 已插入。切换布局时，文字仍会保留。';
+  }
+  editor.focus();
+  closeMenu();
+}
+function action(group,index,card){
+  const button=document.createElement('button');
+  const [picture,title,subtitle]=groups[group][index];
+  button.className=card?'card':'';
+  button.innerHTML=card?'<i>'+icon(picture)+'</i><b>'+title+'</b><small>'+subtitle+'</small>':icon(picture)+title;
+  button.onclick=()=>insert(group,index);
+  return button;
+}
+function cards(target,group,label){
+  const parent=$(target);
+  parent.hidden=!group;
+  parent.replaceChildren();
+  if(!group)return;
+  parent.innerHTML='<div class="shelf"><h3>'+label+'</h3><small>'+names[group]+'</small></div><div class="cards"></div>';
+  groups[group].forEach((_,i)=>parent.lastElementChild.append(action(group,i,true)));
+}
+function choose(key){
+  selections[surface]=key;
+  minimal[surface]=false;
+  render('已选用'+names[key]+'。其他界面的选择保持不变。');
+}
+function layouts(key){
+  $('choices').replaceChildren();
+  for(const [id,style] of [['builtin','保留内置内容'],['office','居中 · 输入框下方推荐'],['dev','紧凑 · 输入框上方推荐']]){
+    const button=document.createElement('button');
+    button.className='choice';
+    button.setAttribute('aria-pressed',id===key);
+    button.disabled=id!=='builtin'&&!$(id).checked;
+    button.innerHTML='<span class="thumb '+id+'"><i></i>'+(id==='builtin'?'':'<em></em>')+'</span><span><b>'+names[id]+'</b><small>'+(button.disabled?'已停用':style)+'</small></span><span>'+(id===key?'✓':'')+'</span>';
+    button.onclick=()=>{choose(id);$('choices').querySelector('[aria-pressed=true]').focus()};
+    $('choices').append(button);
+  }
+}
+function render(message){
+  closeMenu();
+  const key=selections[surface],quiet=minimal[surface];
+  const partner=surface==='partner';
+  const [heading,desc]={
+    office:['今天想完成什么工作？','从一份会议记录、一封邮件或一组汇报材料开始。'],
+    dev:['开始一次开发任务','选择一个操作，或在下方描述需要解决的问题。'],
+    builtin:partner?['今天想一起做什么？','Partner · 内置欢迎页示意']:['欢迎回来','Coder · 内置概览示意']
+  }[key];
+  $('layout').dataset.theme=key;
+  // Move only the recommendation section. The editor remains mounted and keeps its selection.
+  if(key==='dev')$('draft').before($('primary'));
+  else $('draft').after($('primary'));
+  $('canvas').style.setProperty('--hint', {office:'#fff2e3',dev:'#e9efff',builtin:'#e4f3e9'}[key]);
+  $('logo').innerHTML=icon(key);
+  $('title').textContent=heading;
+  $('intro').textContent=desc;
+  for(const s of ['code','partner'])$(s).setAttribute('aria-pressed',s===surface);
+  $('surface').textContent=(partner?'Partner':'Coder')+' 的新会话首页';
+  layouts(key);
+  cards('primary',key==='builtin'?null:key,'推荐任务');
+  if(key==='builtin'){
+    $('primary').hidden=false;
+    $('primary').innerHTML='<div class="shelf"><h3>'+(partner?'内置专家推荐':'内置项目概览')+'</h3><small>示意内容</small></div><p class="subtle">'+(partner?'深度研究　数据分析　写作指导　会议纪要':'本地项目　模型使用　近期活动')+'</p>';
+  }
+  cards('other',!quiet&&$('sales').checked?'sales':null,'更多任务');
+  for(const id of ['office','dev']){
+    cards('more-'+id,!quiet&&$(id).checked&&key!==id?id:null,'其他任务');
+  }
+  $('shared').hidden=$('more-office').hidden&&$('more-dev').hidden;
+  $('menu').replaceChildren();
+  for (const id of Object.keys(groups)) {
+    if(quiet||!$(id).checked)continue;
+    const group=document.createElement('b');
+    group.textContent=names[id];
+    $('menu').append(group);
+    groups[id].forEach((_,i)=>$('menu').append(action(id,i,false)));
+  }
+  $('open').hidden=!$('menu').childElementCount;
+  $('minimal').textContent=quiet?'显示扩展入口':'恢复极简体验';
+  if(message)$('status').textContent=message;
+}
+for(const s of ['code','partner'])$(s).onclick=()=>{
+  if(s===surface)return;
+  drafts[surface]=editor.value;
+  surface=s;
+  editor.value=drafts[s];
+  render('已切换界面。草稿和首页选择分别保留。');
+};
+for(const id of Object.keys(groups))$(id).onchange=()=>{
+  const disabled=!$(id).checked;
+  const fallback=disabled&&selections[surface]===id;
+  if(disabled)for(const s of Object.keys(selections))if(selections[s]===id)selections[s]='builtin';
+  render(fallback?'首页来源已停用，已自动回到内置首页。草稿保留。':names[id]+(disabled?'已停用。':'已启用。首页不会自动切换。'));
+};
+$('clear').onclick=()=>{editor.value='';editor.focus()};
+$('reset').onclick=()=>{selections[surface]='builtin';render('已恢复默认首页，扩展启用状态保持不变。')};
+$('minimal').onclick=()=>{
+  minimal[surface]=!minimal[surface];
+  if(minimal[surface])selections[surface]='builtin';
+  render(minimal[surface]?'已隐藏扩展入口，没有卸载任何包。':'扩展入口已恢复，请自行选择首页。');
+};
+$('open').onclick=()=>{
+  const wasHidden=$('menu').hidden;
+  $('menu').hidden=!wasHidden;
+  $('open').setAttribute('aria-expanded',wasHidden);
+};
+document.addEventListener('click',e=>{if(!e.target.closest('.menu-wrap'))closeMenu()});
+document.addEventListener('keydown',e=>{if(e.key==='Escape'&&!$('menu').hidden){closeMenu();$('open').focus()}});
+render();
+</script>
+</body>
+</html>

@@ -28,8 +28,8 @@ import {
   type TouchEvent as ReactTouchEvent,
   type WheelEvent as ReactWheelEvent,
 } from 'react';
-import type { SessionEvent, SessionMeta, SessionProductItem } from '@kodax-space/space-ipc-schema';
-import { performHistoryTurnAction, usesProductHistoryActions } from '../lib/historyTurnAction.js';
+import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
+import { performHistoryTurnAction } from '../lib/historyTurnAction.js';
 import {
   useAppStore,
   type LocalNoticeMessage,
@@ -37,7 +37,7 @@ import {
   type UserMessage,
   type WorkflowNoticeMessage,
 } from '../store/appStore.js';
-import { composeMessages, type ConversationMessage } from '../features/session/composeMessages.js';
+import type { ConversationMessage } from '../features/session/conversationMessage.js';
 import { projectProductConversation } from '../features/session/productConversation.js';
 import { coalesceModelChangeMarkers } from '../features/session/timelineMarkers.js';
 import {
@@ -49,7 +49,6 @@ import {
 import {
   useProductSessionTranscript,
   productTranscriptSnapshot,
-  liveViewReachesHistoryStart,
 } from '../store/productSessionView.js';
 import { isProductItemPreview } from '../lib/productItemContent.js';
 import { ThinkingText } from '../features/session/messages/ThinkingText.js';
@@ -64,12 +63,6 @@ import {
   runtimeFailureProfileHasCurrentAuthority,
 } from '../features/session/runtimeFailureNotice.js';
 import { runtimeFailureProjectionMatches } from '../features/session/runtimeFailureProjection.js';
-import {
-  canRewindSelectorTurn,
-  localNoticeCutoffSentAtForSelectorTurn,
-  selectorTurnIndexesByMessageId,
-} from '../features/session/turnIndex.js';
-import { patchComposedStreamTail } from './conversationStreamIncremental.js';
 import { TRANSCRIPT_FONT_CLASSES } from './transcriptTypography.js';
 import {
   FOCUS_ARTIFACT_EVENT,
@@ -99,7 +92,6 @@ import {
 // **稳定空数组**：useAppStore selector 里返回 `?? []` literal 会每次 render 创建新引用，
 // zustand 默认 Object.is 比对触发 subscribe re-render → re-eval selector → 又新 [] → 无限循环
 // (React error #185)。module-level const 让"空"case 复用同一引用。
-const EMPTY_EVENTS: readonly SessionEvent[] = [];
 const EMPTY_USER_MESSAGES: readonly UserMessage[] = [];
 const EMPTY_LOCAL_NOTICES: readonly LocalNoticeMessage[] = [];
 const EMPTY_QUEUED_USER_MESSAGES: readonly QueuedUserMessage[] = [];
@@ -142,23 +134,20 @@ import { Collapse } from '../components/Collapse.js';
 import { ScrollCapBox } from '../components/ScrollCapBox.js';
 import { ChevronDown, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
 import { ArtifactActionsMenu } from '../features/artifact/ArtifactActionsMenu.js';
-import { shouldActivateSessionForCurrentScope } from '../lib/sessionActivation.js';
-import { useSurfaceStore } from '../store/surface.js';
-import { requestConfirm } from '../store/confirmStore.js';
 import { pushToast } from '../store/toastStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import type { MessageKey } from '../i18n/messages.js';
 import {
   loadOlderSessionHistory,
-  loadNewerSessionHistory,
+  loadSessionHistoryEdge,
   openLocatedHistory,
-  olderHistoryWindowSeamScrollTop,
   PREPEND_ANCHOR_CORRECTION_FRAME_OFFSETS,
   preservesPrependAnchorForBoundaryInput,
   restoreNewestSessionHistory,
-  returnToLiveSessionHistory,
+  returnToLatestSessionHistory,
   useSessionHistoryPaging,
 } from './sessionHistoryPaging.js';
+import { TranscriptGapRow, type GapFillTarget } from './TranscriptGapRow.js';
 // 聚合后的 view-only message kind —— 两层折叠对齐 Claude Desktop "Ran 6 commands ⌄":
 //
 //   ▸ Ran 6 commands · 12s              ← 外层 cluster (此处折叠 = 默认)
@@ -243,16 +232,6 @@ type ConversationRenderItem =
       receipts: ProcessReceiptMessage[];
     };
 
-interface ComposeMessagesCache {
-  readonly sessionId: string | null;
-  readonly events: readonly SessionEvent[];
-  readonly userMessages: readonly UserMessage[];
-  readonly localNotices: readonly LocalNoticeMessage[];
-  readonly queuedUserMessages: readonly QueuedUserMessage[];
-  readonly workflowNotices: readonly WorkflowNoticeMessage[];
-  readonly messages: readonly ConversationMessage[];
-}
-
 /**
  * v0.1.4: assistant_text 的 text/thinking 内容都拆成独立 view-message 渲染了
  * （AssistantBubble + ThinkingBlock），不再需要为 sub-cluster 取首句当 title。
@@ -269,17 +248,12 @@ type QueryJumpAnchor = {
   content: string;
 };
 
-type SavedItemReference = {
-  readonly itemId: string;
-  readonly revision?: string;
-  readonly inputId?: string;
-  readonly outputId?: string;
-};
+/** A transcript item id; the Host resolves the turn that owns it. */
+type SavedItemReference = { readonly itemId: string };
 
 type ViewportScrollAnchor = {
   id: string;
   offsetTop: number;
-  savedItemId?: string;
 };
 
 type ScrollSnapshot = {
@@ -500,7 +474,6 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
         previous.attachments === next.attachments &&
         previous.queueMode === next.queueMode &&
         previous.status === next.status &&
-        previous.failureReason === next.failureReason &&
         previous.admissionError?.code === next.admissionError?.code &&
         previous.queueId === next.queueId &&
         previous.sentAt === next.sentAt
@@ -517,8 +490,8 @@ function viewMessagesShareProjection(previous: ViewMessage, next: ViewMessage): 
     case 'system_notice':
       return (
         next.kind === 'system_notice' &&
-        JSON.stringify(previous.taskResult) === JSON.stringify(next.taskResult) &&
         previous.variant === next.variant &&
+        previous.transcriptGap?.unjoinable === next.transcriptGap?.unjoinable &&
         previous.text === next.text &&
         previous.lineageKind === next.lineageKind &&
         previous.historyTruncationScope === next.historyTruncationScope &&
@@ -764,19 +737,18 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
   };
 }
 
-/** The window opens inside a turn: its first content row is not a query. */
-function startsMidTurn(messages: readonly ConversationMessage[]): boolean {
-  const first = messages.find((m) => m.kind !== 'local_notice' && m.kind !== 'system_notice');
-  return first !== undefined && first.kind !== 'user' && first.kind !== 'queued_user';
-}
-
-/** Marks the tool groups before the window's first query: their turn began outside it. */
-function markCutTurnHead(messages: readonly ViewMessage[]): ViewMessage[] {
-  const firstQuery = messages.findIndex((m) => m.kind === 'user' || m.kind === 'queued_user');
-  const end = firstQuery < 0 ? messages.length : firstQuery;
-  return messages.map((m, index) =>
-    index < end && m.kind === 'tool_cluster' ? { ...m, partial: true } : m,
-  );
+/**
+ * Marks the tool groups whose turn began in rows not loaded yet: before the first query when the
+ * transcript does not reach the conversation start, and after a gap until the next query.
+ */
+function markCutTurnHeads(messages: readonly ViewMessage[], headCut: boolean): ViewMessage[] {
+  let cut = headCut;
+  return messages.map((m) => {
+    if (m.kind === 'user' || m.kind === 'queued_user') cut = false;
+    else if (m.kind === 'system_notice' && m.variant === 'gap') cut = true;
+    else if (cut && m.kind === 'tool_cluster') return { ...m, partial: true };
+    return m;
+  });
 }
 
 function groupTools(
@@ -970,36 +942,25 @@ export function ConversationStreamV2(): JSX.Element {
   const { t } = useI18n();
   const activity = useActivityState();
   const isStreaming = activity.isStreaming;
+  const hasSpinnerActivity = isStreaming || activity.runningBackgroundShellCount > 0;
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const actionSession = useAppStore((s) =>
     s.sessions.find((session) => session.sessionId === s.currentSessionId),
   );
-  const usesSavedTurns = usesProductHistoryActions(actionSession);
   const productTranscript = useProductSessionTranscript(currentSessionId);
-  const selectedSource =
-    productTranscript?.browsingOlder || !productTranscript?.view ? 'history' : 'view';
-  const selectedRuntime = productTranscript?.view?.runtimeId;
+  const transcriptEpoch = productTranscript?.epoch;
   const bodyOwner = useMemo(
     () =>
       currentSessionId
-        ? ({
+        ? {
             sessionId: currentSessionId,
-            source: selectedSource,
-            runtimeId: selectedRuntime,
-          } as const)
+            ...(transcriptEpoch !== undefined ? { epoch: transcriptEpoch } : {}),
+          }
         : undefined,
-    [currentSessionId, selectedSource, selectedRuntime],
+    [currentSessionId, transcriptEpoch],
   );
   const historyPaging = useSessionHistoryPaging(currentSessionId);
-  const canOpenSavedPage =
-    !!productTranscript?.view &&
-    !productTranscript.browsingOlder &&
-    productTranscript.historyItems.length > 0 &&
-    historyPaging.phase === 'ready' &&
-    // A live view that already starts at the conversation's beginning has nothing older to browse.
-    (historyPaging.hasMore ||
-      !liveViewReachesHistoryStart(productTranscript.view.items, productTranscript.historyItems));
   const historyRuntimeReason = useAppStore((s) =>
     s.runtimeConnection.state === 'ready' ? undefined : s.runtimeConnection.reason,
   );
@@ -1008,9 +969,6 @@ export function ConversationStreamV2(): JSX.Element {
     readonly phase: 'loading' | 'error';
   } | null>(null);
   useEffect(() => setOlderHistoryFeedback(null), [currentSessionId]);
-  const events = useAppStore((s) =>
-    currentSessionId ? (s.eventsBySession[currentSessionId] ?? EMPTY_EVENTS) : EMPTY_EVENTS,
-  );
   const runtimeLive = useAppStore((s) =>
     currentSessionId ? s.liveProjectionBySession[currentSessionId] : undefined,
   );
@@ -1040,29 +998,18 @@ export function ConversationStreamV2(): JSX.Element {
       ? (s.workflowNoticesBySession[currentSessionId] ?? EMPTY_WORKFLOW_NOTICES)
       : EMPTY_WORKFLOW_NOTICES,
   );
+  // Before the first Product view only the local bubbles and notices exist.
   const productConversation = useMemo(
     () =>
-      productTranscript
-        ? projectProductConversation(
-            productTranscript.items,
-            productTranscript.browsingOlder ? [] : legacyUserMessages,
-            productTranscript.browsingOlder ? [] : queuedUserMessages,
-            usesSavedTurns ? undefined : productTranscript.historyItems,
-            productTranscript.browsingOlder
-              ? {}
-              : { local: localNotices, workflow: workflowNotices },
-          )
-        : undefined,
-    [
-      productTranscript,
-      legacyUserMessages,
-      queuedUserMessages,
-      localNotices,
-      workflowNotices,
-      usesSavedTurns,
-    ],
+      projectProductConversation(
+        productTranscript?.items ?? [],
+        legacyUserMessages,
+        queuedUserMessages,
+        { local: localNotices, workflow: workflowNotices },
+        productTranscript?.gaps ?? [],
+      ),
+    [productTranscript, legacyUserMessages, queuedUserMessages, localNotices, workflowNotices],
   );
-  const userMessages = productConversation?.userMessages ?? legacyUserMessages;
   // 用来判断 "is this session loading history?" — persisted session 在 SDK summary
   // 有 msgCount > 0,而 in-memory buffer 还是空的 → history.IPC 在 flight,显示骨架更友好
   const currentSessionMsgCount = useAppStore((s) => {
@@ -1079,7 +1026,6 @@ export function ConversationStreamV2(): JSX.Element {
   //   verbose  = 全摊开：thinking + 工具卡全默认展开
   //   summary  = 只看结论：thinking / 工具组全部隐藏，只留 user / assistant 正文
   const transcriptView = useAppStore((s) => s.transcriptView);
-  const composeCacheRef = useRef<ComposeMessagesCache | null>(null);
   const viewMessagesCacheRef = useRef<{
     readonly sessionId: string | null;
     readonly messages: readonly ViewMessage[];
@@ -1089,71 +1035,22 @@ export function ConversationStreamV2(): JSX.Element {
     readonly items: readonly ConversationRenderItem[];
   } | null>(null);
 
-  const eventMessages = useMemo(() => {
-    if (productConversation) return productConversation.messages;
-    const cache = composeCacheRef.current;
-    const inputsUnchangedExceptEvents =
-      cache?.sessionId === currentSessionId &&
-      cache.userMessages === userMessages &&
-      cache.localNotices === localNotices &&
-      cache.queuedUserMessages === queuedUserMessages &&
-      cache.workflowNotices === workflowNotices;
-    const nextMessages =
-      inputsUnchangedExceptEvents && cache !== null
-        ? (patchComposedStreamTail(cache.events, cache.messages, events) ??
-          composeMessages({
-            events,
-            userMessages,
-            localNotices,
-            queuedUserMessages,
-            workflowNotices,
-            includeAuditLineage: false,
-          }))
-        : composeMessages({
-            events,
-            userMessages,
-            localNotices,
-            queuedUserMessages,
-            workflowNotices,
-            includeAuditLineage: false,
-          });
-    return nextMessages;
-  }, [
-    currentSessionId,
-    events,
-    userMessages,
-    localNotices,
-    queuedUserMessages,
-    workflowNotices,
-    productConversation,
-  ]);
-  useLayoutEffect(() => {
-    composeCacheRef.current = {
-      sessionId: currentSessionId,
-      events,
-      userMessages,
-      localNotices,
-      queuedUserMessages,
-      workflowNotices,
-      messages: eventMessages,
-    };
-  }, [
-    currentSessionId,
-    events,
-    userMessages,
-    localNotices,
-    queuedUserMessages,
-    workflowNotices,
-    eventMessages,
-  ]);
   const messages = useMemo(
     () =>
       coalesceModelChangeMarkers(
-        productConversation
-          ? decorateProductFailureNotices(eventMessages, runtimeLive, runtimeProfileSession)
-          : appendRuntimeFailureNotices(eventMessages, runtimeLive, runtimeProfileSession),
+        productTranscript
+          ? decorateProductFailureNotices(
+              productConversation.messages,
+              runtimeLive,
+              runtimeProfileSession,
+            )
+          : appendRuntimeFailureNotices(
+              productConversation.messages,
+              runtimeLive,
+              runtimeProfileSession,
+            ),
       ),
-    [eventMessages, runtimeLive, runtimeProfileSession, productConversation],
+    [productConversation, runtimeLive, runtimeProfileSession, productTranscript],
   );
   const [locatedSearchItem, setLocatedSearchItem] = useState<string | null>(null);
   // The reading position "Back to results" restores; kept mounted until the restore has run.
@@ -1164,16 +1061,16 @@ export function ConversationStreamV2(): JSX.Element {
   } | null>(null);
   const readingView =
     locatedSearchItem && transcriptView !== 'verbose' ? 'thinking' : transcriptView;
-  // The query of the window's first turn is in saved history only.
-  const turnStartSaved = canOpenSavedPage && startsMidTurn(messages);
+  // The first loaded turn can have begun above the conversation start that is loaded.
+  const headCut = productTranscript !== undefined && productTranscript.segments[0]?.start !== true;
   const viewMessages = useMemo(() => {
     const grouped = groupTools(messages, readingView, t);
-    const fresh = turnStartSaved ? markCutTurnHead(grouped) : grouped;
+    const fresh = productTranscript ? markCutTurnHeads(grouped, headCut) : grouped;
     const previous = viewMessagesCacheRef.current;
     return previous?.sessionId === currentSessionId
       ? retainStableViewMessages(previous.messages, fresh)
       : fresh;
-  }, [messages, readingView, t, currentSessionId, turnStartSaved]);
+  }, [messages, readingView, t, currentSessionId, productTranscript, headCut]);
   useLayoutEffect(() => {
     viewMessagesCacheRef.current = { sessionId: currentSessionId, messages: viewMessages };
   }, [currentSessionId, viewMessages]);
@@ -1185,14 +1082,10 @@ export function ConversationStreamV2(): JSX.Element {
         : viewMessages,
     [viewMessages, readingView],
   );
-  const savedHistorySelected = !productTranscript?.view || productTranscript.browsingOlder;
   const showHistoryBoundary =
     historyPaging.phase === 'ready' &&
-    (canOpenSavedPage ||
-      historyPaging.hasMore ||
-      (savedHistorySelected &&
-        displayMessages.length > 0 &&
-        historyPaging.conversationStatus !== undefined));
+    (historyPaging.hasMore ||
+      (displayMessages.length > 0 && historyPaging.conversationStatus !== undefined));
   const historyBoundaryLoading =
     historyPaging.phase === 'loading' &&
     displayMessages.some(
@@ -1299,7 +1192,7 @@ export function ConversationStreamV2(): JSX.Element {
   } | null>(null);
   const syncHistoryRestorePin = useCallback((): void => {
     const anchor = prependAnchorRestoreRef.current?.snapshot.anchor;
-    setHistoryRestoreAnchor(anchor ? (anchor.savedItemId ?? anchor.id) : null);
+    setHistoryRestoreAnchor(anchor?.id ?? null);
   }, []);
   const cancelPrependAnchorRestore = useCallback((): void => {
     const active = prependAnchorRestoreRef.current;
@@ -1324,11 +1217,7 @@ export function ConversationStreamV2(): JSX.Element {
     | ((
         scroller: HTMLDivElement,
         snapshot: ScrollSnapshot,
-        missingAnchorFallback?:
-          | 'ratio'
-          | 'older-window-seam'
-          | 'retained-prepend'
-          | 'retained-append',
+        missingAnchorFallback?: 'ratio' | 'retained-prepend' | 'retained-append',
       ) => boolean)
     | null
   >(null);
@@ -1337,14 +1226,6 @@ export function ConversationStreamV2(): JSX.Element {
     ((scroller: HTMLDivElement, guardMs?: number) => void) | null
   >(null);
   const [showJumpToBottom, setShowJumpToBottom] = useState(false);
-  const latestJumpOwnerRef = useRef<symbol | null>(null);
-  const [latestJumpRequest, setLatestJumpRequest] = useState<{
-    sessionId: string;
-    token: symbol;
-    completed: boolean;
-    returnPosition?: ScrollSnapshot;
-  } | null>(null);
-  const liveReadingPosition = useRef<ScrollSnapshot | null>(null);
   const [activeQueryAnchorId, setActiveQueryAnchorId] = useState<string | null>(null);
   const [hoverQueryAnchorId, setHoverQueryAnchorId] = useState<string | null>(null);
   // 每个 tool_group 的展开状态；默认折叠
@@ -1395,11 +1276,10 @@ export function ConversationStreamV2(): JSX.Element {
   );
   // The streaming row and the rows a search jump, its return or a history restore target stay
   // mounted, so the code that scrolls to them finds their element.
-  // The run's working row: the last one above any queued follow-up or local notice, and never on
-  // an older history page.
+  // The run's working row: the last one above any queued follow-up or local notice.
   // A queued-only Run has not started, so the previous Run's tail is settled.
   const liveTail = useMemo(() => {
-    if (!activity.tailLive || productTranscript?.browsingOlder) return undefined;
+    if (!activity.tailLive) return undefined;
     return [...renderItems]
       .reverse()
       .find(
@@ -1407,7 +1287,7 @@ export function ConversationStreamV2(): JSX.Element {
           item.kind !== 'message' ||
           (item.message.kind !== 'queued_user' && item.message.kind !== 'local_notice'),
       );
-  }, [activity.tailLive, productTranscript?.browsingOlder, renderItems]);
+  }, [activity.tailLive, renderItems]);
   const liveTailId = liveTail?.id;
   // The newest reply keeps its copy / fork / rewind actions visible; older ones show on hover.
   const latestReplyId = useMemo(
@@ -1588,9 +1468,17 @@ export function ConversationStreamV2(): JSX.Element {
           return;
         }
         if (!searchOpen) {
+          const scroller = scrollRef.current;
+          // A Session that has just opened follows its newest rows a frame after they mount. While
+          // the app is following, the reader's place is the bottom even if the scroller is not
+          // there yet: a top-of-list origin has no row to return to and would be restored by ratio.
+          const snapshot = scroller && rememberScrollSnapshot(scroller);
           searchOrigin.current = {
             sessionId: currentSessionId,
-            snapshot: scrollRef.current && rememberScrollSnapshot(scrollRef.current),
+            snapshot:
+              snapshot && wasAtBottomRef.current
+                ? { ...snapshot, atBottom: true, anchor: null }
+                : snapshot,
             focus: document.activeElement instanceof HTMLElement ? document.activeElement : null,
           };
           setSearchScope('page');
@@ -1615,35 +1503,49 @@ export function ConversationStreamV2(): JSX.Element {
     const scroller = scrollRef.current;
     if (!currentSessionId || !scroller) return 'missing';
     const snapshot = rememberScrollSnapshot(scroller);
-    const located = await openLocatedHistory(currentSessionId, { searchItemId: itemId }, signal);
+    const located = await openLocatedHistory(currentSessionId, { itemId }, signal);
     if (located === 'stale') return 'stale';
     if (!located) return 'missing';
+    const sessionId = currentSessionId;
+    const anchorItemId = snapshot.anchor
+      ? scroller.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(snapshot.anchor.id)}"]`)
+          ?.dataset.sourceItem
+      : undefined;
     const previousExpansion = expanded;
     pendingSearchFocus.current = { itemId: located.itemId, itemIds: located.itemIds };
     setLocatedSearchItem(located.itemId);
     returnFromLocatedSearch.current = () => {
-      located.restore();
       pendingSearchFocus.current = null;
       setLocatedSearchItem(null);
       setExpanded(previousExpansion);
-      setReturnAnchorId(
-        snapshot.anchor ? (snapshot.anchor.savedItemId ?? snapshot.anchor.id) : null,
-      );
+      setReturnAnchorId(snapshot.anchor?.id ?? null);
       returnFromLocatedSearch.current = null;
-      requestAnimationFrame(() => {
-        setReturnAnchorId(null);
-        if (
-          scrollRef.current !== scroller ||
-          useAppStore.getState().currentSessionId !== currentSessionId
-        )
-          return;
-        if (snapshot.atBottom) scrollToBottomNow(scroller);
-        else restoreViewportScrollAnchor(scroller, snapshot.anchor);
-        const result = searchResultsRef.current?.querySelector<HTMLButtonElement>(
-          `[data-hit-id="${CSS.escape(itemId)}"]`,
+      // The located page can replace the saved rows that were being read: read them back by id,
+      // or read the latest rows back when the reader was at the bottom.
+      const rejoin = snapshot.atBottom
+        ? returnToLatestSessionHistory(sessionId, historyPaging.surface ?? 'code')
+        : anchorItemId !== undefined &&
+            !productTranscriptSnapshot(sessionId)?.items.some((item) => item.id === anchorItemId)
+          ? openLocatedHistory(sessionId, { itemId: anchorItemId }, new AbortController().signal)
+          : Promise.resolve(undefined);
+      void rejoin
+        .catch(() => pushToast(t('conversation.historyLoadFailed'), 'error'))
+        .then(() =>
+          requestAnimationFrame(() => {
+            setReturnAnchorId(null);
+            if (
+              scrollRef.current !== scroller ||
+              useAppStore.getState().currentSessionId !== sessionId
+            )
+              return;
+            if (snapshot.atBottom) scrollToBottomNow(scroller);
+            else restoreViewportScrollAnchor(scroller, snapshot.anchor);
+            const result = searchResultsRef.current?.querySelector<HTMLButtonElement>(
+              `[data-hit-id="${CSS.escape(itemId)}"]`,
+            );
+            (result ?? searchInputRef.current)?.focus({ preventScroll: true });
+          }),
         );
-        (result ?? searchInputRef.current)?.focus({ preventScroll: true });
-      });
     };
     return 'located';
   }
@@ -1800,9 +1702,7 @@ export function ConversationStreamV2(): JSX.Element {
     anchor = viewportScrollAnchorRef.current,
   ): boolean {
     if (!anchor) return false;
-    const target = anchor.savedItemId
-      ? scroller.querySelector(`[data-source-item="${CSS.escape(anchor.savedItemId)}"]`)
-      : scroller.querySelector(`[data-msg-id="${CSS.escape(anchor.id)}"]`);
+    const target = scroller.querySelector(`[data-msg-id="${CSS.escape(anchor.id)}"]`);
     if (!(target instanceof HTMLElement)) return false;
 
     const targetTop = messageTopWithinScroller(scroller, target);
@@ -1822,32 +1722,10 @@ export function ConversationStreamV2(): JSX.Element {
   function restoreScrollSnapshot(
     scroller: HTMLDivElement,
     snapshot: ScrollSnapshot,
-    missingAnchorFallback:
-      | 'ratio'
-      | 'older-window-seam'
-      | 'retained-prepend'
-      | 'retained-append' = 'ratio',
+    missingAnchorFallback: 'ratio' | 'retained-prepend' | 'retained-append' = 'ratio',
   ): boolean {
     if (snapshot.atBottom) return false;
     if (restoreViewportScrollAnchor(scroller, snapshot.anchor)) return true;
-
-    if (missingAnchorFallback === 'older-window-seam') {
-      // A bounded older window can intentionally have no canonical row in common with the page
-      // it replaces. The semantic seam is the bottom/newest edge of that older window, not the
-      // same scroll-height ratio (which would jump a user loading at top to another arbitrary top).
-      const nextMaxTop = olderHistoryWindowSeamScrollTop(
-        scroller.scrollHeight,
-        scroller.clientHeight,
-      );
-      markProgrammaticScroll();
-      scroller.scrollTop = nextMaxTop;
-      wasAtBottomRef.current = false;
-      viewportScrollAnchorRef.current = captureViewportScrollAnchor(scroller);
-      setShowJumpToBottom(false);
-      syncActiveQueryAnchorFromScrollPosition(scroller);
-      rememberScrollSnapshot(scroller);
-      return true;
-    }
 
     const previousMaxTop = Math.max(1, snapshot.scrollHeight - snapshot.clientHeight);
     const nextMaxTop = Math.max(0, scroller.scrollHeight - scroller.clientHeight);
@@ -1919,8 +1797,14 @@ export function ConversationStreamV2(): JSX.Element {
 
   function syncFollowStateFromScrollPosition(el: HTMLDivElement): void {
     const distance = getDistanceFromBottom(el);
-    const atBottom = distance < BOTTOM_DISTANCE_PX && !productTranscript?.browsingOlder;
-    wasAtBottomRef.current = atBottom;
+    const atBottom = distance < BOTTOM_DISTANCE_PX;
+    // Loaded rows above a gap being read end above the latest ones. Keep follow off across both
+    // the loading phase and the restoring layout-wait frames until the reader's anchor is restored.
+    const pendingRead = prependAnchorRestoreRef.current;
+    const readingGapBelow =
+      pendingRead?.direction === 'newer' &&
+      (pendingRead.phase === 'loading' || !pendingRead.positionRestored);
+    wasAtBottomRef.current = atBottom && !readingGapBelow;
     rememberScrollSnapshot(el);
     setShowJumpToBottom(!atBottom);
   }
@@ -1941,29 +1825,10 @@ export function ConversationStreamV2(): JSX.Element {
     syncActiveQueryAnchorFromScrollPosition(el);
   }
 
-  /**
-   * After a downward gesture settles at the bottom: read the next newer page, or, when the reader
-   * was already at the end of the newest saved page and pushes further, continue into the live view.
-   * Merely reaching that end keeps the read pages (already-read content never changes source).
-   */
-  function continueTowardNewer(scroller: HTMLDivElement, startedAtBottom: boolean): void {
-    syncFollowStateFromScrollPosition(scroller);
-    if (getDistanceFromBottom(scroller) >= BOTTOM_DISTANCE_PX) return;
-    const pastSavedEnd =
-      startedAtBottom &&
-      productTranscript?.browsingOlder &&
-      !!productTranscript.view &&
-      historyPaging.phase === 'ready' &&
-      !historyPaging.newerCursor;
-    if (pastSavedEnd) returnToNewestHistory();
-    else requestAdjacentHistory(scroller, 'newer');
-  }
-
   function followUserScrollTowardNewer(scroller: HTMLDivElement): void {
-    const startedAtBottom = getDistanceFromBottom(scroller) < BOTTOM_DISTANCE_PX;
     requestAnimationFrame(() => {
       if (scrollRef.current !== scroller) return;
-      continueTowardNewer(scroller, startedAtBottom);
+      syncFollowStateFromScrollPosition(scroller);
     });
   }
 
@@ -1987,21 +1852,23 @@ export function ConversationStreamV2(): JSX.Element {
   scheduleAutoFollowRef.current = scheduleAutoFollow;
   scrollToBottomNowRef.current = scrollToBottomNow;
 
+  /**
+   * Read rows next to the loaded transcript and keep the reader's row in place: older rows above
+   * its top by default, or the rows `load` reads into a gap above or below the viewport.
+   * Returns false while another history read holds the transcript.
+   */
   function requestAdjacentHistory(
     scroller: HTMLDivElement,
     direction: 'older' | 'newer' = 'older',
-    openSavedExplicitly = false,
-  ): void {
+    load?: () => Promise<void>,
+  ): boolean {
     if (
       currentSessionId === null ||
-      !(direction === 'older'
-        ? historyPaging.hasMore || canOpenSavedPage
-        : historyPaging.hasNewer && (!productTranscript || !!historyPaging.newerCursor)) ||
-      latestJumpRequest !== null ||
+      (load === undefined && !historyPaging.hasMore) ||
       historyPaging.phase === 'loading' ||
       prependAnchorRestoreRef.current !== null
     ) {
-      return;
+      return false;
     }
     const requestedSessionId = currentSessionId;
     const token = Symbol(`prepend-anchor:${requestedSessionId}`);
@@ -2022,43 +1889,16 @@ export function ConversationStreamV2(): JSX.Element {
       snapshot: capturePendingHistorySnapshot(scroller, direction),
       scroller,
     };
-    if (direction === 'older' && canOpenSavedPage) {
-      const origin = restoreState.snapshot;
-      const anchor = restoreState.snapshot.anchor;
-      if (anchor && productTranscript) {
-        const row = scroller.querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(anchor.id)}"]`);
-        const live = productTranscript.items.find((item) => item.id === row?.dataset.sourceItem);
-        const boundary = live?.historyBoundary;
-        if (live && boundary) {
-          const sameSource = (item: SessionProductItem) =>
-            item.type === live.type &&
-            item.historyBoundary?.entryId === boundary.entryId &&
-            item.historyBoundary.sourceRevision === boundary.sourceRevision;
-          const matches = productTranscript.historyItems.filter(sameSource);
-          if (matches.length === 1 && productTranscript.items.filter(sameSource).length === 1) {
-            restoreState.snapshot = {
-              ...restoreState.snapshot,
-              anchor: { ...anchor, savedItemId: matches[0]!.id },
-            };
-          }
-        }
-      }
-      if (!restoreState.snapshot.anchor?.savedItemId && !openSavedExplicitly) return;
-      if (!restoreState.snapshot.anchor?.savedItemId)
-        restoreState.snapshot = { ...origin, anchor: null };
-      liveReadingPosition.current = origin;
-    }
     prependAnchorRestoreRef.current = restoreState;
     syncHistoryRestorePin();
-    if (direction === 'older')
-      setOlderHistoryFeedback({ sessionId: requestedSessionId, phase: 'loading' });
+    // The top boundary shows the paging row; a gap row shows its own progress.
+    const boundaryRead = load === undefined;
+    if (boundaryRead) setOlderHistoryFeedback({ sessionId: requestedSessionId, phase: 'loading' });
     wasAtBottomRef.current = false;
-    void (direction === 'older' ? loadOlderSessionHistory : loadNewerSessionHistory)(
-      requestedSessionId,
-    )
+    void (load ?? (() => loadOlderSessionHistory(requestedSessionId)))()
       .then(() => {
         if (prependAnchorRestoreRef.current?.token !== token) return;
-        setOlderHistoryFeedback(null);
+        if (boundaryRead) setOlderHistoryFeedback(null);
         const snapshot = restoreState.snapshot;
         restoreState.phase = 'restoring';
         let layoutWaitFrames = 2;
@@ -2086,7 +1926,12 @@ export function ConversationStreamV2(): JSX.Element {
             // Windowed rows replace spacer estimates with real heights only after the first
             // restored scroll exposes the seam. Re-apply the original canonical anchor at sparse checkpoints
             // across a bounded settling window so delayed corrections cannot move the user's view.
-            if (snapshot.atBottom && direction === 'older') {
+            // Follow is held off until this restore, and a reader may reach the newest rows in the
+            // frames before it: pinning the anchor then would pull them back above the rows it read.
+            const atBottom =
+              (snapshot.atBottom && direction === 'older') ||
+              (direction === 'newer' && getDistanceFromBottom(scroller) < BOTTOM_DISTANCE_PX);
+            if (atBottom) {
               markProgrammaticScroll();
               scroller.scrollTop = scroller.scrollHeight;
               wasAtBottomRef.current = true;
@@ -2097,11 +1942,7 @@ export function ConversationStreamV2(): JSX.Element {
               restoreScrollSnapshotRef.current?.(
                 scroller,
                 direction === 'newer' ? { ...snapshot, atBottom: false } : snapshot,
-                direction === 'older'
-                  ? canOpenSavedPage
-                    ? 'older-window-seam'
-                    : 'retained-prepend'
-                  : 'retained-append',
+                direction === 'older' ? 'retained-prepend' : 'retained-append',
               );
             }
           }
@@ -2129,10 +1970,11 @@ export function ConversationStreamV2(): JSX.Element {
         )
           return;
         cancelPrependAnchorRestore();
-        if (direction === 'older')
+        if (boundaryRead)
           setOlderHistoryFeedback({ sessionId: requestedSessionId, phase: 'error' });
         else pushToast(t('conversation.historyLoadFailed'), 'error');
       });
+    return true;
   }
 
   function acceptRestoringScrollbarMovement(scroller: HTMLDivElement): void {
@@ -2200,7 +2042,6 @@ export function ConversationStreamV2(): JSX.Element {
       // request happened to start. The snapshot becomes immutable when phase turns restoring.
       const snapshot = scrollSnapshotRef.current;
       const previousTop = snapshot?.scrollTop ?? scroller.scrollTop;
-      const movedDown = scroller.scrollTop > previousTop;
       const movedUp = scroller.scrollTop < previousTop;
       const scrollbarDrag = scrollbarDragRef.current;
       const nativeRelayout =
@@ -2216,11 +2057,8 @@ export function ConversationStreamV2(): JSX.Element {
       const intent = scrollbarDrag?.direction ?? historyScrollIntentRef.current;
       // Relayout can reduce pixel top while a held thumb still reaches the newer edge.
       const towardOlder = intent === 'older' && (movedUp || nativeRelayout);
-      const towardNewer = intent === 'newer' && (movedDown || nativeRelayout);
       if (towardOlder && scroller.scrollTop <= HISTORY_LOAD_THRESHOLD_PX) {
         requestAdjacentHistory(scroller);
-      } else if (towardNewer && getDistanceFromBottom(scroller) < BOTTOM_DISTANCE_PX) {
-        requestAdjacentHistory(scroller, 'newer');
       }
     });
   }
@@ -2244,7 +2082,6 @@ export function ConversationStreamV2(): JSX.Element {
     const deltaY = e.deltaY;
     if (deltaY !== 0) historyScrollIntentRef.current = deltaY < 0 ? 'older' : 'newer';
     const scrollTopBefore = scroller.scrollTop;
-    const startedAtBottom = getDistanceFromBottom(scroller) < BOTTOM_DISTANCE_PX;
     const preserveBoundaryRestore = preservesPrependAnchorForBoundaryInput(
       prependAnchorRestoreRef.current?.phase,
       deltaY < 0,
@@ -2266,7 +2103,7 @@ export function ConversationStreamV2(): JSX.Element {
         if (!movedUp && !leftBottom && scrollTopBefore <= 0) return;
         disengageFollowForUserScrollIntent(scroller);
       } else if (deltaY > 0) {
-        continueTowardNewer(scroller, startedAtBottom);
+        syncFollowStateFromScrollPosition(scroller);
       }
     });
   }
@@ -2460,16 +2297,13 @@ export function ConversationStreamV2(): JSX.Element {
 
   useEffect(() => {
     cancelPrependAnchorRestore();
-    latestJumpOwnerRef.current = null;
     historyScrollIntentRef.current = null;
     scrollbarDragRef.current = null;
     lastTouchYRef.current = null;
-    liveReadingPosition.current = null;
     returnFromLocatedSearch.current = null;
     setLocatedSearchItem(null);
     setSearchOpen(false);
     setSearchQuery('');
-    setLatestJumpRequest(null);
     if (scrollRef.current) {
       scrollToBottomNowRef.current?.(scrollRef.current);
       wasAtBottomRef.current = true;
@@ -2477,45 +2311,9 @@ export function ConversationStreamV2(): JSX.Element {
       setExpanded(new Set());
     }
     return () => {
-      latestJumpOwnerRef.current = null;
       cancelPrependAnchorRestore();
     };
   }, [currentSessionId, cancelPrependAnchorRestore]);
-
-  useLayoutEffect(() => {
-    if (!latestJumpRequest?.completed || latestJumpRequest.sessionId !== currentSessionId) return;
-    if (historyPaging.phase === 'error') {
-      latestJumpOwnerRef.current = null;
-      setLatestJumpRequest(null);
-      pushToast(t('conversation.historyLoadFailed'), 'error');
-      return;
-    }
-    if (
-      historyPaging.phase !== 'ready' ||
-      historyPaging.hasNewer ||
-      productTranscript?.browsingOlder
-    )
-      return;
-    const scroller = scrollRef.current;
-    if (!scroller) return;
-    // The selected SDK window is now committed to the DOM; only this Session may move its viewport.
-    const position = latestJumpRequest.returnPosition;
-    if (position && !position.atBottom) {
-      restoreScrollSnapshotRef.current?.(scroller, position);
-      const anchor = position.anchor;
-      if (anchor)
-        scroller
-          .querySelector<HTMLElement>(`[data-msg-id="${CSS.escape(anchor.id)}"]`)
-          ?.focus({ preventScroll: true });
-    } else {
-      scrollToBottomNowRef.current?.(scroller);
-      wasAtBottomRef.current = true;
-      setShowJumpToBottom(false);
-    }
-    liveReadingPosition.current = null;
-    latestJumpOwnerRef.current = null;
-    setLatestJumpRequest(null);
-  }, [latestJumpRequest, currentSessionId, historyPaging, productTranscript, t]);
 
   useEffect(() => {
     if (!showQueryJumpRail) {
@@ -2534,12 +2332,28 @@ export function ConversationStreamV2(): JSX.Element {
   }, [currentSessionId, queryJumpAnchors, showQueryJumpRail]);
 
   function jumpToBottom(): void {
-    if (historyPaging.hasNewer || prependAnchorRestoreRef.current?.phase === 'loading') {
-      returnToNewestHistory();
-      return;
-    }
     const scroller = scrollRef.current;
     if (!scroller) return;
+    const sessionId = currentSessionId;
+    if (sessionId && productTranscript?.gaps.some((gap) => gap.beforeId === undefined)) {
+      // The loaded rows end above the latest ones: read the latest page, then go to its bottom.
+      setShowJumpToBottom(false);
+      void returnToLatestSessionHistory(sessionId, historyPaging.surface ?? 'code')
+        .then(() =>
+          requestAnimationFrame(() => {
+            const current = useAppStore.getState().currentSessionId === sessionId;
+            if (current && scrollRef.current === scroller) startJumpToBottom(scroller);
+          }),
+        )
+        .catch(() => {
+          /* The paging state renders the error. */
+        });
+      return;
+    }
+    startJumpToBottom(scroller);
+  }
+
+  function startJumpToBottom(scroller: HTMLDivElement): void {
     handlePrependUserScrollIntent();
     markProgrammaticScroll(SMOOTH_PROGRAMMATIC_SCROLL_GUARD_MS);
     wasAtBottomRef.current = true;
@@ -2547,47 +2361,6 @@ export function ConversationStreamV2(): JSX.Element {
     setShowJumpToBottom(false);
     setActiveQueryAnchorId(queryJumpAnchors[queryJumpAnchors.length - 1]?.id ?? null);
     animateJumpToBottom(scroller);
-  }
-
-  function returnToNewestHistory(returnPosition?: ScrollSnapshot): void {
-    if (!currentSessionId || latestJumpRequest !== null) return;
-    // This replaces the paging lifecycle token, so the stale continuation cannot apply data.
-    // Its viewport RAF must be fenced independently before the newest request starts.
-    cancelPrependAnchorRestore();
-    cancelJumpToBottomAnimation();
-    const sessionId = currentSessionId;
-    returnFromLocatedSearch.current = null;
-    setLocatedSearchItem(null);
-    setSearchOpen(false);
-    setSearchQuery('');
-    const token = Symbol('latest-history');
-    latestJumpOwnerRef.current = token;
-    setLatestJumpRequest({ sessionId, token, completed: false, returnPosition });
-    const session = useAppStore
-      .getState()
-      .sessions.find((candidate) => candidate.sessionId === currentSessionId);
-    const surface = session?.surface ?? useSurfaceStore.getState().currentSurface;
-    void returnToLiveSessionHistory(sessionId, surface)
-      .then(() => {
-        if (
-          latestJumpOwnerRef.current !== token ||
-          useAppStore.getState().currentSessionId !== sessionId
-        )
-          return;
-        setLatestJumpRequest((request) =>
-          request?.token === token ? { ...request, completed: true } : request,
-        );
-      })
-      .catch(() => {
-        if (
-          latestJumpOwnerRef.current !== token ||
-          useAppStore.getState().currentSessionId !== sessionId
-        )
-          return;
-        latestJumpOwnerRef.current = null;
-        setLatestJumpRequest((request) => (request?.token === token ? null : request));
-        pushToast(t('conversation.historyLoadFailed'), 'error');
-      });
   }
 
   function jumpToQueryAnchor(id: string): void {
@@ -2653,144 +2426,12 @@ export function ConversationStreamV2(): JSX.Element {
       void performHistoryTurnAction(
         actionSession,
         operation,
-        { kind: 'item', source: selectedSource, ...reference },
+        { kind: 'item', itemId: reference.itemId },
         t,
       );
     },
-    [actionSession, selectedSource, t],
+    [actionSession, t],
   );
-  const forkFromTurn = useCallback(
-    async (turnIndex: number): Promise<void> => {
-      if (!currentSessionId || !window.kodaxSpace) return;
-      const state = useAppStore.getState();
-      const session = state.sessions.find((s) => s.sessionId === currentSessionId);
-      if (!session) return;
-      const product = productTranscriptSnapshot(currentSessionId);
-      const userMsgs = product
-        ? projectProductConversation(product.items, [], [], product.historyItems).userMessages
-        : (state.userMessagesBySession[currentSessionId] ?? []);
-      const selectorIndexes = selectorTurnIndexesByMessageId(userMsgs);
-      const selectedMessage = userMsgs.find(
-        (message) => selectorIndexes.get(message.id) === turnIndex,
-      );
-      const localNoticeCutoffSentAt = localNoticeCutoffSentAtForSelectorTurn(userMsgs, turnIndex);
-      if (session.provider !== 'mock' && selectedMessage?.historyBoundary === undefined) {
-        pushToast(t('session.historyBoundaryUnavailable'), 'warning');
-        return;
-      }
-      const forkPointTurnIdx = Math.max(0, turnIndex);
-      const r = await window.kodaxSpace.invoke('session.fork', {
-        sessionId: currentSessionId,
-        forkPointTurnIdx,
-        ...(selectedMessage?.historyBoundary !== undefined
-          ? { historyBoundary: selectedMessage.historyBoundary }
-          : {}),
-        ...(localNoticeCutoffSentAt !== undefined ? { localNoticeCutoffSentAt } : {}),
-      });
-      if (!r.ok || 'changed' in r.data) {
-        pushToast(
-          t('menu.session.forkFailed', {
-            message: r.ok
-              ? t('session.turnChanged')
-              : (r.error?.message ?? t('common.unknownError')),
-          }),
-          'error',
-        );
-        return;
-      }
-
-      const childTitle =
-        session.title !== undefined
-          ? `${session.title.replace(/( \(fork\))+$/, '')} (fork)`
-          : t('menu.session.forkedTitle');
-      const childSession: SessionMeta = {
-        sessionId: r.data.newSessionId,
-        projectRoot: session.projectRoot,
-        provider: session.provider,
-        reasoningMode: session.reasoningMode,
-        permissionMode: session.permissionMode,
-        agentMode: session.agentMode,
-        surface: session.surface,
-        title: childTitle,
-        createdAt: r.data.createdAt,
-        lastActivityAt: r.data.createdAt,
-        parentSessionId: currentSessionId,
-        forkPointTurnIdx,
-      };
-      state.upsertSession(childSession);
-      state.forkSessionBuffers(currentSessionId, r.data.newSessionId, forkPointTurnIdx);
-      const latest = useAppStore.getState();
-      const latestSurface = useSurfaceStore.getState().currentSurface;
-      if (
-        shouldActivateSessionForCurrentScope(childSession, {
-          currentProjectPath: latest.currentProjectPath,
-          currentSurface: latestSurface,
-        })
-      ) {
-        latest.setCurrentSession(r.data.newSessionId);
-      }
-    },
-    [currentSessionId, t],
-  );
-
-  const rewindToTurn = useCallback(
-    async (turnIndex: number): Promise<void> => {
-      if (!currentSessionId || !window.kodaxSpace) return;
-      const state = useAppStore.getState();
-      const session = state.sessions.find((candidate) => candidate.sessionId === currentSessionId);
-      if (!session) return;
-      const product = productTranscriptSnapshot(currentSessionId);
-      const userMsgs = product
-        ? projectProductConversation(product.items, [], [], product.historyItems).userMessages
-        : (state.userMessagesBySession[currentSessionId] ?? []);
-      if (turnIndex < 0 || !canRewindSelectorTurn(userMsgs, turnIndex)) return;
-      const selectorIndexes = selectorTurnIndexesByMessageId(userMsgs);
-      const selectedMessage = userMsgs.find(
-        (message) => selectorIndexes.get(message.id) === turnIndex,
-      );
-      if (session.provider !== 'mock' && selectedMessage?.historyBoundary === undefined) {
-        pushToast(t('session.historyBoundaryUnavailable'), 'warning');
-        return;
-      }
-
-      const confirmed = await requestConfirm({
-        title: t('menu.session.rewindToTurnTitle'),
-        message: t('menu.session.rewindToTurnMessage', { turn: String(turnIndex + 1) }),
-        confirmLabel: t('menu.session.rewindToTurnConfirm'),
-        danger: true,
-      });
-      if (!confirmed) return;
-
-      const r = await window.kodaxSpace.invoke('session.rewind', {
-        sessionId: currentSessionId,
-        rewindPastTurnIdx: turnIndex,
-        ...(selectedMessage?.historyBoundary !== undefined
-          ? { historyBoundary: selectedMessage.historyBoundary }
-          : {}),
-      });
-      if (!r.ok) {
-        pushToast(
-          t('menu.session.rewindFailed', {
-            message: r.error?.message ?? t('common.unknownError'),
-          }),
-          'error',
-        );
-        return;
-      }
-      if (!r.data.ok || r.data.diskRewound === false) {
-        pushToast(
-          t('menu.session.rewindRejected', {
-            message: r.data.reason ?? 'disk history was not rewound',
-          }),
-          'error',
-        );
-        return;
-      }
-      state.rewindSessionBuffers(currentSessionId, turnIndex);
-    },
-    [currentSessionId, t],
-  );
-
   if (
     !currentSessionId ||
     (currentSessionId === welcomeDraftSessionId && displayMessages.length === 0 && !isStreaming)
@@ -2798,9 +2439,35 @@ export function ConversationStreamV2(): JSX.Element {
     return <WelcomeDashboard />;
   }
 
+  const fillTranscriptGap = (target: GapFillTarget): boolean => {
+    const scroller = scrollRef.current;
+    const sessionId = currentSessionId;
+    return (
+      scroller !== null &&
+      requestAdjacentHistory(scroller, target.side, () =>
+        loadSessionHistoryEdge(sessionId, target.side, target.edgeId),
+      )
+    );
+  };
+
   const renderRow = (item: ConversationRenderItem, index: number): JSX.Element => {
+    if (item.kind === 'message' && item.message.kind === 'system_notice') {
+      const gap = item.message.transcriptGap;
+      if (gap)
+        return (
+          <TranscriptGapRow
+            key={item.id}
+            rowId={item.id}
+            gap={gap}
+            index={index}
+            feedSize={renderItems.length}
+            root={() => scrollRef.current}
+            onFill={fillTranscriptGap}
+          />
+        );
+    }
     const sdkItem =
-      usesSavedTurns &&
+      actionSession &&
       item.kind === 'message' &&
       (item.message.kind === 'user' || item.message.kind === 'assistant_text')
         ? productItemsById.get(item.message.sourceItemId ?? item.message.id)
@@ -2821,23 +2488,9 @@ export function ConversationStreamV2(): JSX.Element {
         thinkingForceExpand={thinkingForceExpand}
         currentMatchId={currentMatchId}
         matchSet={matchSet}
-        userMessages={userMessages}
         onToggle={toggleGroup}
-        onForkTurn={forkFromTurn}
-        onProductTurn={usesSavedTurns ? productTurnAction : undefined}
+        onProductTurn={productTurnAction}
         productItemId={sdkItem?.outputState === 'draft' ? undefined : sdkItem?.id}
-        sourceRevision={
-          selectedSource === 'history'
-            ? historyPaging.revision
-            : sdkItem?.historyBoundary?.sourceRevision
-        }
-        inputId={
-          selectedSource === 'view' && !sdkItem?.historyBoundary ? sdkItem?.inputId : undefined
-        }
-        outputId={
-          selectedSource === 'view' && !sdkItem?.historyBoundary ? sdkItem?.outputId : undefined
-        }
-        onRewindTurn={rewindToTurn}
       />
     );
   };
@@ -2882,30 +2535,19 @@ export function ConversationStreamV2(): JSX.Element {
                   data-testid="conversation-history-boundary"
                   className="flex flex-wrap items-center justify-center gap-x-3 gap-y-2 rounded-md border border-border-default bg-surface-2/60 px-4 py-3 text-sm"
                 >
-                  {canOpenSavedPage || historyPaging.hasMore ? (
+                  {historyPaging.hasMore ? (
                     <>
                       <button
                         type="button"
                         className="rounded-md border border-border-strong bg-surface-3 px-3 py-2 font-medium text-fg-primary hover:bg-surface-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
                         onClick={() => {
-                          if (scrollRef.current)
-                            requestAdjacentHistory(scrollRef.current, 'older', canOpenSavedPage);
+                          if (scrollRef.current) requestAdjacentHistory(scrollRef.current);
                         }}
                       >
-                        {t(
-                          canOpenSavedPage
-                            ? 'conversation.openSavedPage'
-                            : 'conversation.loadEarlier',
-                        )}
+                        {t('conversation.loadEarlier')}
                       </button>
                       <span className="text-xs text-fg-secondary">
-                        {t(
-                          !canOpenSavedPage
-                            ? 'conversation.scrollForEarlier'
-                            : turnStartSaved
-                              ? 'conversation.savedPageTurnStart'
-                              : 'conversation.savedPageDestination',
-                        )}
+                        {t('conversation.scrollForEarlier')}
                       </span>
                     </>
                   ) : (
@@ -2943,19 +2585,8 @@ export function ConversationStreamV2(): JSX.Element {
                 historyPaging.phase === 'error' && (
                   <HistoryPagingSentinel
                     phase="error"
-                    reason={
-                      historyPaging.savedPageChanged
-                        ? t('conversation.savedPageChanged')
-                        : historyPaging.runtimeFailureReason
-                    }
-                    retryLabel={
-                      historyPaging.savedPageChanged ? t('conversation.returnToNewest') : undefined
-                    }
+                    reason={historyPaging.runtimeFailureReason}
                     onRetry={() => {
-                      if (historyPaging.savedPageChanged) {
-                        returnToNewestHistory();
-                        return;
-                      }
                       if (historyPaging.surface !== undefined) {
                         // Failure is already painted by this error sentinel; the
                         // rejection itself must not escape as an unhandled error.
@@ -3002,11 +2633,9 @@ export function ConversationStreamV2(): JSX.Element {
                   (historyPaging.phase === 'idle' && currentSessionMsgCount > 0) ? (
                   <HistoryRestoreSkeleton />
                 ) : (
-                  !canOpenSavedPage && (
-                    <div className="text-fg-faint italic text-sm">
-                      {t('conversation.emptyPrompt')}
-                    </div>
-                  )
+                  <div className="text-fg-faint italic text-sm">
+                    {t('conversation.emptyPrompt')}
+                  </div>
                 ))}
               <RowDisclosureSession sessionId={currentSessionId}>
                 <ProductBodyOwnerContext.Provider value={bodyOwner}>
@@ -3027,8 +2656,8 @@ export function ConversationStreamV2(): JSX.Element {
                 </ProductBodyOwnerContext.Provider>
               </RowDisclosureSession>
               {/* Run progress follows the work at the transcript end; scrolled away, the return
-                button carries it. An older page is not where the Run is working. */}
-              {isStreaming && !productTranscript?.browsingOlder && (
+                button carries it. */}
+              {hasSpinnerActivity && (
                 <div className="pt-1" data-testid="activity-spinner-row">
                   <ActivitySpinner liveWorkVisible={liveWorkVisible} />
                 </div>
@@ -3172,15 +2801,6 @@ export function ConversationStreamV2(): JSX.Element {
           避免和 .lift 的 box-shadow 抢同一属性、hover 反而丢掉浮影）。
           外层 div 撑满宽度用 flex 居中——不能用 translate 居中：.reveal-marker 的弹出动画写 transform
           且 fill both，会覆盖 translate，把按钮推偏半个自身宽度（缩放后更明显）。 */}
-        {productTranscript?.browsingOlder && liveReadingPosition.current && !searchOpen && (
-          <button
-            type="button"
-            className="absolute top-2 right-4 z-20 rounded bg-surface-2 px-3 py-1 text-xs"
-            onClick={() => returnToNewestHistory(liveReadingPosition.current ?? undefined)}
-          >
-            {t('conversation.backToReading')}
-          </button>
-        )}
         {locatedSearchItem && (
           <button
             type="button"
@@ -3190,24 +2810,18 @@ export function ConversationStreamV2(): JSX.Element {
             {t('conversation.backToResults')}
           </button>
         )}
-        {(showJumpToBottom || historyPaging.hasNewer || latestJumpRequest !== null) && (
+        {showJumpToBottom && (
           <div className="reveal-marker pointer-events-none absolute inset-x-0 bottom-4 z-10 flex justify-center">
             <button
               type="button"
               onClick={jumpToBottom}
               aria-label={t('conversation.jumpToBottom')}
               title={t('conversation.returnToNewest')}
-              disabled={latestJumpRequest !== null}
-              aria-busy={latestJumpRequest !== null}
               className="ix-pop pointer-events-auto h-9 rounded-full flex items-center justify-center gap-2 px-3 text-xs bg-surface-4 border border-border-default lift text-fg-secondary hover:text-fg-primary hover:outline hover:outline-2 hover:outline-offset-2 hover:outline-border-strong"
             >
-              {latestJumpRequest !== null ? (
-                <LoaderCircle className="w-4 h-4 animate-spin" aria-hidden />
-              ) : (
-                <ChevronDown className="w-4 h-4" strokeWidth={2.5} aria-hidden />
-              )}
+              <ChevronDown className="w-4 h-4" strokeWidth={2.5} aria-hidden />
               <span>{t('conversation.returnToNewest')}</span>
-              {isStreaming && <ActivitySpinner compact />}
+              {hasSpinnerActivity && <ActivitySpinner compact />}
             </button>
           </div>
         )}
@@ -3447,15 +3061,9 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   thinkingForceExpand,
   currentMatchId,
   matchSet,
-  userMessages,
   onToggle,
-  onForkTurn,
   onProductTurn,
   productItemId,
-  sourceRevision,
-  inputId,
-  outputId,
-  onRewindTurn,
 }: {
   readonly item: ConversationRenderItem;
   readonly index: number;
@@ -3471,15 +3079,9 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   readonly thinkingForceExpand: boolean;
   readonly currentMatchId: string | undefined;
   readonly matchSet: ReadonlySet<string>;
-  readonly userMessages: readonly UserMessage[];
   readonly onToggle: (id: string) => void;
-  readonly onForkTurn: (turnIndex: number) => Promise<void>;
-  readonly onProductTurn?: (reference: SavedItemReference, action: 'fork' | 'rewind') => void;
+  readonly onProductTurn: (reference: SavedItemReference, action: 'fork' | 'rewind') => void;
   readonly productItemId?: string;
-  readonly sourceRevision?: string;
-  readonly inputId?: string;
-  readonly outputId?: string;
-  readonly onRewindTurn: (turnIndex: number) => Promise<void>;
 }): JSX.Element {
   const animate = useRevealOnce(item.id, animateEntry);
   const feedPosition = { role: 'article', 'aria-posinset': index + 1, 'aria-setsize': feedSize };
@@ -3516,22 +3118,14 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
   }
 
   const message = item.message;
-  const reference = productItemId
+  const reference = productItemId ? { itemId: productItemId } : undefined;
+  const savedActions = reference
     ? {
-        itemId: productItemId,
-        revision: sourceRevision,
-        ...(inputId ? { inputId } : {}),
-        ...(outputId ? { outputId } : {}),
+        savedTurn: true,
+        onFork: () => onProductTurn(reference, 'fork'),
+        onRewind: () => onProductTurn(reference, 'rewind'),
       }
     : undefined;
-  const savedActions =
-    onProductTurn && reference
-      ? {
-          savedTurn: true,
-          onFork: () => onProductTurn(reference, 'fork'),
-          onRewind: () => onProductTurn(reference, 'rewind'),
-        }
-      : undefined;
   const ringClass = searchRingClassFor(message.id, currentMatchId, matchSet);
   const railNode = messageRailNode(message);
   let inner: JSX.Element;
@@ -3542,6 +3136,7 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
           content={message.content}
           turnActions={savedActions}
           attachments={message.attachments}
+          videoAttachments={message.videoAttachments}
           sentAt={message.sentAt}
         />
       );
@@ -3557,18 +3152,12 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
         <AssistantBubble
           text={message.text}
           thinking={message.thinking}
+          thinkingEndedAt={message.thinkingEndedAt}
           sentAt={message.sentAt}
-          turnIndex={message.turnIndex}
           completed={message.completed}
           savedActions={savedActions}
+          messageId={message.id}
           latest={latestReply}
-          canRewind={
-            !onProductTurn && message.turnIndex !== undefined
-              ? canRewindSelectorTurn(userMessages, message.turnIndex)
-              : false
-          }
-          onForkTurn={onProductTurn ? undefined : (turnIndex) => void onForkTurn(turnIndex)}
-          onRewindTurn={onProductTurn ? undefined : (turnIndex) => void onRewindTurn(turnIndex)}
         />
       );
       break;

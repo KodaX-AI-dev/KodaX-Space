@@ -2,6 +2,7 @@ import { expect, test, type ElectronApplication, type Page } from '@playwright/t
 import { writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { launchSpace, waitForRendererRoot, type SpaceInstance } from './fixtures.js';
+import { readMainProcess } from './helpers/mainProcessRead.js';
 
 test.setTimeout(60_000);
 
@@ -9,13 +10,15 @@ async function hideAfterPaint(app: ElectronApplication): Promise<Page> {
   await expect
     .poll(
       () =>
-        app.evaluate(({ BrowserWindow }) => {
-          const win = BrowserWindow.getAllWindows()[0];
-          return (
-            win?.webContents.getURL() === 'app://space/index.html' &&
-            win.webContents.getBackgroundThrottling()
-          );
-        }),
+        readMainProcess(app, () =>
+          app.evaluate(({ BrowserWindow }) => {
+            const win = BrowserWindow.getAllWindows()[0];
+            return (
+              win?.webContents.getURL() === 'app://space/index.html' &&
+              win.webContents.getBackgroundThrottling()
+            );
+          }),
+        ),
       { timeout: 15_000 },
     )
     .toBe(true);
@@ -69,11 +72,21 @@ async function observeRoot(app: ElectronApplication, page: Page) {
         state.framesAtAttachment === null ? null : state.frames - state.framesAtAttachment,
     };
   });
-  const windowState = await app.evaluate(({ BrowserWindow }) => {
-    const win = BrowserWindow.getAllWindows()[0]!;
-    return { visible: win.isVisible(), throttling: win.webContents.getBackgroundThrottling() };
-  });
+  const windowState = await readWindowState(app);
   return { ...documentState, ...windowState };
+}
+
+/**
+ * The main-process inspector can garbage-collect an awaited evaluation while the Host
+ * connection allocates at startup, so this read repeats like every other one.
+ */
+function readWindowState(app: ElectronApplication) {
+  return readMainProcess(app, () =>
+    app.evaluate(({ BrowserWindow }) => {
+      const win = BrowserWindow.getAllWindows()[0]!;
+      return { visible: win.isVisible(), throttling: win.webContents.getBackgroundThrottling() };
+    }),
+  );
 }
 
 test('startup accepts an attached root while the native window has no animation frames', async () => {

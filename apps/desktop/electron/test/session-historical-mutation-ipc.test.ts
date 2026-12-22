@@ -32,7 +32,7 @@ beforeEach(async () => {
   originalProviderConfigStore = { ...mutableProviderConfigStore };
   mockState = installSessionStoreMock();
   const userConfig: KodaxUserConfigImpl = {
-    loadConfig: (() => ({ provider: 'mock' })) as never,
+    loadConfig: (() => ({ provider: 'anthropic' })) as never,
     registerCustomProviders: (() => undefined) as never,
   };
   setUserConfigImpl(userConfig);
@@ -78,40 +78,30 @@ afterEach(async () => {
   }
 });
 
-test('session.fork resumes a persisted-only Session and preserves its exact history boundary', async () => {
+test('session.fork resumes a persisted-only Session and forks at its Host-resolved turn', async () => {
   const sessionId = 's_persisted_fork_source';
-  const historyBoundary = {
-    boundaryId: 'entry_exact_fork_tail',
-    sourceRevision: 'source_exact_fork',
-  };
+  const turn = { sessionId, ref: 'turnref:fork_tail' };
   mockState.seedTagged(sessionId, 'C:/proj/example', 'code', 'historical fork source');
-  await runtimeStore.set(sessionId, { provider: 'mock' });
+  await runtimeStore.set(sessionId, { provider: 'anthropic' });
   assert.equal(kodaxHost.get(sessionId), undefined);
 
   const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
   const originalReady = adapter.hasReadyRuntime;
   const originalFork = adapter.forkSession;
-  let receivedBoundary: unknown;
+  let receivedTurn: unknown;
   try {
     adapter.hasReadyRuntime = () => true;
-    adapter.forkSession = async (input: { readonly historyBoundary?: unknown }) => {
-      receivedBoundary = input.historyBoundary;
+    adapter.forkSession = async (input: { readonly turn?: unknown }) => {
+      receivedTurn = input.turn;
       return { id: 's_persisted_fork_child' };
     };
 
-    const result = await forkSessionForIpc({
-      sessionId,
-      forkPointTurnIdx: 4,
-      historyBoundary,
-    });
+    const result = await forkSessionForIpc({ sessionId, forkPointTurnIdx: 4, turn });
 
     assert.ok('newSessionId' in result);
     assert.equal(result.newSessionId, 's_persisted_fork_child');
     assert.equal(kodaxHost.get(sessionId)?.sessionId, sessionId);
-    assert.deepEqual(receivedBoundary, {
-      entryId: historyBoundary.boundaryId,
-      sourceRevision: historyBoundary.sourceRevision,
-    });
+    assert.deepEqual(receivedTurn, turn);
   } finally {
     adapter.hasReadyRuntime = originalReady;
     adapter.forkSession = originalFork;
@@ -121,7 +111,7 @@ test('session.fork resumes a persisted-only Session and preserves its exact hist
 test('session.recover resumes a persisted-only Session and registers the Runtime-recovered child', async () => {
   const sessionId = 's_persisted_recover_source';
   mockState.seedTagged(sessionId, 'C:/proj/example', 'code', 'rejected history source');
-  await runtimeStore.set(sessionId, { provider: 'mock' });
+  await runtimeStore.set(sessionId, { provider: 'anthropic' });
   assert.equal(kodaxHost.get(sessionId), undefined);
 
   const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
@@ -139,7 +129,7 @@ test('session.recover resumes a persisted-only Session and registers the Runtime
 
     assert.equal(result.newSessionId, 's_recovered_child');
     assert.equal(result.title, 'Recovered: rejected history source');
-    assert.deepEqual(received, [{ sessionId }]);
+    assert.deepEqual(received, [sessionId]);
     const child = kodaxHost.get('s_recovered_child');
     assert.equal(child?.surface, 'code');
     assert.equal(child?.projectRoot, kodaxHost.get(sessionId)?.projectRoot);
@@ -150,41 +140,48 @@ test('session.recover resumes a persisted-only Session and registers the Runtime
   }
 });
 
-test('session.rewind resumes a persisted-only Session and preserves its exact history boundary', async () => {
+test('session.rewind resumes a persisted-only Session and rewinds to its Host-resolved turn', async () => {
   const sessionId = 's_persisted_rewind_source';
-  const historyBoundary = {
-    boundaryId: 'entry_exact_rewind_tail',
-    sourceRevision: 'source_exact_rewind',
-  };
+  const turn = { sessionId, ref: 'turnref:rewind_tail' };
   mockState.seedTagged(sessionId, 'C:/proj/example', 'code', 'historical rewind source');
-  await runtimeStore.set(sessionId, { provider: 'mock' });
+  await runtimeStore.set(sessionId, { provider: 'anthropic' });
   assert.equal(kodaxHost.get(sessionId), undefined);
 
   const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
   const originalReady = adapter.hasReadyRuntime;
   const originalRewind = adapter.rewindSession;
-  let receivedBoundary: unknown;
+  const originalResolve = adapter.resolveHistoryTurn;
+  let receivedTurn: unknown;
   try {
     adapter.hasReadyRuntime = () => true;
-    adapter.rewindSession = async (input: { readonly historyBoundary?: unknown }) => {
-      receivedBoundary = input.historyBoundary;
+    adapter.resolveHistoryTurn = async () => ({
+      status: 'ready',
+      turn,
+      turnIndex: 4,
+      hasLaterTurn: true,
+      activeRunId: null,
+    });
+    adapter.rewindSession = async (input: { readonly turn?: unknown }) => {
+      receivedTurn = input.turn;
       return { id: sessionId };
     };
 
     const result = await rewindSessionForIpc({
       sessionId,
       rewindPastTurnIdx: 4,
-      historyBoundary,
+      confirmedTurn: {
+        selector: { kind: 'item', itemId: 'item_rewind_tail' },
+        turn,
+        activeRunId: null,
+      },
     });
 
     assert.deepEqual(result, { ok: true, diskRewound: true });
     assert.equal(kodaxHost.get(sessionId)?.sessionId, sessionId);
-    assert.deepEqual(receivedBoundary, {
-      entryId: historyBoundary.boundaryId,
-      sourceRevision: historyBoundary.sourceRevision,
-    });
+    assert.deepEqual(receivedTurn, turn);
   } finally {
     adapter.hasReadyRuntime = originalReady;
     adapter.rewindSession = originalRewind;
+    adapter.resolveHistoryTurn = originalResolve;
   }
 });

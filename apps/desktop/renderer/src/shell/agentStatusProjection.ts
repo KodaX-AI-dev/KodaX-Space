@@ -1,13 +1,18 @@
 import type {
   AgentActorTreeSnapshotT,
   AgentIterationProgressT,
-  SessionEvent,
+  SpaceRuntimeManagedTaskT,
   SpaceRuntimeRunPhaseT,
 } from '@kodax-space/space-ipc-schema';
-import { buildWorkerTree, MAIN_WORKER_ID } from './popouts/worker-tree.js';
 import { messages, type MessageKey } from '../i18n/messages.js';
+import type { ProductToolCall } from '../features/session/productTools.js';
 
-type ManagedTaskStatus = Extract<SessionEvent, { kind: 'managed_task_status' }>['status'];
+/** The tools whose output names the Actor turn they started. */
+export const AGENT_TURN_TOOLS: ReadonlySet<string> = new Set(['spawn_agent', 'followup_task']);
+
+type ManagedTaskStatus = SpaceRuntimeManagedTaskT;
+/** The root row's id when no Actor tree names the root. */
+const MAIN_WORKER_ID = '__kodax-space:main__';
 
 const EMPTY_AGENT_STATUSES: readonly AgentStatusViewModel[] = [];
 const TERMINAL_AGENT_STATES: Partial<Record<SpaceRuntimeRunPhaseT, AgentStatusViewModel['state']>> =
@@ -33,7 +38,7 @@ const ACTOR_STATUS_CACHE = new WeakMap<
 >();
 const CURRENT_TURN_ACTOR_SNAPSHOT_CACHE = new WeakMap<
   AgentActorTreeSnapshotT,
-  WeakMap<readonly SessionEvent[], AgentActorTreeSnapshotT>
+  WeakMap<readonly ProductToolCall[], AgentActorTreeSnapshotT>
 >();
 
 export interface AgentTraceViewModel {
@@ -53,7 +58,6 @@ export interface AgentStatusViewModel {
   readonly latest?: string;
   readonly iteration?: AgentIterationProgressT;
   readonly terminationReason?: 'iteration_limit';
-  readonly evidenceCount?: number;
   readonly traceCount?: number;
   readonly trace?: readonly AgentTraceViewModel[];
 }
@@ -67,7 +71,7 @@ export function buildAgentStatuses(
 ): readonly AgentStatusViewModel[] {
   let agents = actorSnapshot
     ? buildActorStatuses(actorSnapshot, t, status)
-    : buildLegacyAgentStatuses(status, t);
+    : buildManagedAgentStatuses(status, t);
   if (runtimePhase) {
     const rootId = actorSnapshot?.rootPath ?? MAIN_WORKER_ID;
     if (!agents.some((agent) => agent.id === rootId))
@@ -128,40 +132,21 @@ export function buildAgentStatuses(
  */
 export function scopeAgentActorSnapshotToCurrentTurn(
   snapshot: AgentActorTreeSnapshotT | undefined,
-  events: readonly SessionEvent[] | undefined,
+  turnCalls: readonly ProductToolCall[],
 ): AgentActorTreeSnapshotT | undefined {
-  if (!snapshot || !events || snapshot.actors.length <= 1) return snapshot;
-  const cached = CURRENT_TURN_ACTOR_SNAPSHOT_CACHE.get(snapshot)?.get(events);
+  if (!snapshot || snapshot.actors.length <= 1) return snapshot;
+  const cached = CURRENT_TURN_ACTOR_SNAPSHOT_CACHE.get(snapshot)?.get(turnCalls);
   if (cached) return cached;
-
-  let turnStartIndex = -1;
-  for (let index = events.length - 1; index >= 0; index--) {
-    if (events[index]?.kind === 'session_start') {
-      turnStartIndex = index;
-      break;
-    }
-  }
 
   const actorByPath = new Map(snapshot.actors.map((actor) => [actor.path, actor]));
   const selectedPaths = new Set<string>();
-  if (turnStartIndex >= 0) {
-    for (let index = turnStartIndex; index < events.length; index++) {
-      const event = events[index];
-      if (
-        event?.kind !== 'tool_result' ||
-        (event.toolName !== 'spawn_agent' && event.toolName !== 'followup_task')
-      ) {
-        continue;
-      }
-      const ref = parseActorTurnRef(event.content);
-      if (!ref) continue;
-      const actor = actorByPath.get(ref.actorPath);
-      if (
-        actor &&
-        (actor.currentTurnId === ref.turnId || actor.latestTurn?.turnId === ref.turnId)
-      ) {
-        selectedPaths.add(actor.path);
-      }
+  for (const call of turnCalls) {
+    if (!call.ended || !AGENT_TURN_TOOLS.has(call.name)) continue;
+    const ref = parseActorTurnRef(call.result ?? '');
+    if (!ref) continue;
+    const actor = actorByPath.get(ref.actorPath);
+    if (actor && (actor.currentTurnId === ref.turnId || actor.latestTurn?.turnId === ref.turnId)) {
+      selectedPaths.add(actor.path);
     }
   }
 
@@ -192,9 +177,9 @@ export function scopeAgentActorSnapshotToCurrentTurn(
             (actor) => actor.path !== snapshot.rootPath && isActorTurnActive(actor),
           ).length,
         };
-  const byEvents = CURRENT_TURN_ACTOR_SNAPSHOT_CACHE.get(snapshot) ?? new WeakMap();
-  byEvents.set(events, scoped);
-  CURRENT_TURN_ACTOR_SNAPSHOT_CACHE.set(snapshot, byEvents);
+  const byCalls = CURRENT_TURN_ACTOR_SNAPSHOT_CACHE.get(snapshot) ?? new WeakMap();
+  byCalls.set(turnCalls, scoped);
+  CURRENT_TURN_ACTOR_SNAPSHOT_CACHE.set(snapshot, byCalls);
   return scoped;
 }
 
@@ -231,48 +216,27 @@ function isActorTurnActive(actor: AgentActorTreeSnapshotT['actors'][number]): bo
   );
 }
 
-function buildLegacyAgentStatuses(
+/** The managed task names only its active worker; that worker is the one row it yields. */
+function buildManagedAgentStatuses(
   status: ManagedTaskStatus | undefined,
   t: Translate,
 ): readonly AgentStatusViewModel[] {
-  if (!status) return EMPTY_AGENT_STATUSES;
+  if (!status?.activeWorkerId) return EMPTY_AGENT_STATUSES;
   const cached = AGENT_STATUS_CACHE.get(status)?.get(t);
   if (cached) return cached;
 
-  const workers = buildWorkerTree(status);
-  const view = workers.map((worker) => {
-    const latestKind = worker.latestKind;
-    const state: AgentStatusViewModel['state'] = worker.isActive
-      ? 'active'
-      : latestKind === 'warning'
-        ? 'error'
-        : latestKind === 'completed'
-          ? 'completed'
-          : status?.idleWaiting
-            ? 'waiting'
-            : 'idle';
-
-    const role = worker.isMain
-      ? t('agent.role.main')
-      : inferRole(worker.workerTitle, worker.latestPhase, t);
-    const responsibility = worker.latestPhase
-      ? humanizePhase(worker.latestPhase)
-      : worker.isActive
-        ? t('agent.working')
-        : undefined;
-
-    return {
-      id: worker.workerId,
-      title: sanitizeWorkerTitle(worker.workerTitle, t),
-      role,
-      state,
-      responsibility,
-      phase: worker.latestPhase,
-      latest: worker.latestSummary,
-      traceCount: worker.events.length,
-      evidenceCount: countEvidence(worker.events),
-    };
-  });
+  const title = status.activeWorkerTitle || 'Worker';
+  const view: readonly AgentStatusViewModel[] = [
+    {
+      id: status.activeWorkerId,
+      title: sanitizeWorkerTitle(title, t),
+      role: inferRole(title, status.phase, t),
+      state: 'active',
+      responsibility: status.phase ? humanizePhase(status.phase) : t('agent.working'),
+      phase: status.phase,
+      latest: status.note,
+    },
+  ];
   const byTranslate = AGENT_STATUS_CACHE.get(status) ?? new Map();
   byTranslate.set(t, view);
   AGENT_STATUS_CACHE.set(status, byTranslate);
@@ -350,8 +314,6 @@ function buildActorStatuses(
       responsibility: foregroundRootStatus.responsibility,
       phase: foregroundRootStatus.phase,
       latest: foregroundRootStatus.latest,
-      evidenceCount: foregroundRootStatus.evidenceCount,
-      traceCount: foregroundRootStatus.traceCount,
     };
   });
   const nextCacheEntry: ActorStatusCacheEntry = cacheEntry ?? {
@@ -368,12 +330,7 @@ function selectForegroundRootStatus(
   status: ManagedTaskStatus | undefined,
   t: Translate,
 ): AgentStatusViewModel | undefined {
-  const legacyStatuses = buildLegacyAgentStatuses(status, t);
-  return (
-    legacyStatuses.find((worker) => worker.state === 'active') ??
-    legacyStatuses.find((worker) => worker.state === 'waiting') ??
-    legacyStatuses[0]
-  );
+  return buildManagedAgentStatuses(status, t)[0];
 }
 
 function sanitizeWorkerTitle(title: string, t: Translate): string {
@@ -398,16 +355,6 @@ function humanizePhase(phase: string): string {
     .replace(/\s+/g, ' ')
     .trim()
     .replace(/^./, (ch) => ch.toUpperCase());
-}
-
-function countEvidence(
-  events: readonly NonNullable<ManagedTaskStatus['events']>[number][],
-): number | undefined {
-  let count = 0;
-  for (const event of events) {
-    if (event.summary && event.summary.trim().length > 0) count++;
-  }
-  return count > 0 ? count : undefined;
 }
 
 /** Latest iteration is independent of tool text and the bounded trace ring. */

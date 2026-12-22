@@ -8,6 +8,8 @@ import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import { launchSpace } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
+import { waitForToolReply } from './contract-tool-steps.js';
 
 interface Rect {
   x: number;
@@ -40,6 +42,8 @@ async function waitForCoderWorkspace(page: Page): Promise<void> {
   await expect(page.getByTestId('coder-workspace')).toBeVisible({ timeout: 10_000 });
 }
 
+const LAYOUT_PROMPT = 'coder responsive layout audit prompt';
+
 async function sendPrompt(page: Page, prompt: string): Promise<void> {
   const textarea = page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
@@ -50,6 +54,9 @@ async function sendPrompt(page: Page, prompt: string): Promise<void> {
     timeout: 10_000,
   });
   await expect(stream.getByText(/Ran 1 command/).first()).toBeVisible({ timeout: 20_000 });
+  await waitForToolReply(page, stream.getByText('Layout audit reply.', { exact: true }), [
+    'echo coder-layout',
+  ]);
 }
 
 async function snapshot(page: Page): Promise<{
@@ -195,14 +202,16 @@ async function expectUsableCoderLayout(
 }
 
 test('Coder preserves a usable workspace as persisted sidebars meet narrower screens', async () => {
-  test.skip(
-    !!process.env.CI && process.platform === 'win32',
-    'mock assistant turn can stall on Windows CI; keep local and Linux coverage',
-  );
-
   const testId = `coder-responsive-${Date.now()}`;
   const projectDir = await createProject(testId);
   const space = await launchSpace(testId);
+  // One command then a reply: two model requests of 100 prompt + 20 completion tokens each.
+  const provider = await useContractProvider(space, {
+    [LAYOUT_PROMPT]: [
+      { name: 'bash', input: { command: 'echo coder-layout' } },
+      { text: 'Layout audit reply.' },
+    ],
+  });
 
   try {
     const { page } = space;
@@ -230,17 +239,23 @@ test('Coder preserves a usable workspace as persisted sidebars meet narrower scr
     await saveScreenshot(page, '02-coder-medium-right-hidden');
     await expectUsableCoderLayout(page);
 
-    await sendPrompt(page, 'coder responsive layout audit prompt');
+    await sendPrompt(page, LAYOUT_PROMPT);
+    expect(provider.requests.at(-1)?.results).toEqual([
+      expect.stringMatching(/^Command: echo coder-layout\r?\nExit: 0\r?\ncoder-layout/),
+    ]);
     await saveScreenshot(page, '03-coder-medium-after-send');
     await expectUsableCoderLayout(page, { requireStream: true });
-    await expect(page.getByTestId('session-token-total')).toContainText('1.3k');
+    await expect(page.getByTestId('session-token-total')).toHaveText('240');
     await page.getByTestId('context-window-indicator').click();
     await expect(page.getByTestId('context-window-breakdown')).toBeVisible();
     await expect(page.getByTestId('context-window-breakdown')).toContainText(
       /Estimated request input|预计请求输入/,
     );
-    await expect(page.getByTestId('context-primary-input')).toContainText('≈1.1k');
-    await expect(page.getByTestId('context-provider-reported')).toContainText('1.3k');
+    // The real SDK estimate includes its system prompt and tools, so only its shape is stable.
+    await expect(page.getByTestId('context-primary-input')).toHaveText(/^≈\d+(\.\d)?k$/);
+    await expect(page.getByTestId('context-provider-reported')).toHaveText(
+      'Provider last reported: 120',
+    );
     await expect(page.getByTestId('context-composition')).toBeVisible();
     const effectiveThreshold = Number(
       await page.getByTestId('context-effective-window-bar').getAttribute('aria-valuemax'),
@@ -269,8 +284,8 @@ test('Coder preserves a usable workspace as persisted sidebars meet narrower scr
     await page.getByTestId('session-token-indicator').click();
     await expect(page.getByTestId('session-token-breakdown')).toBeVisible();
     await expect(page.getByTestId('session-token-input-total')).toBeVisible();
-    await expect(page.getByTestId('session-token-breakdown')).toContainText('640');
-    await expect(page.getByTestId('session-token-breakdown')).toContainText('244');
+    await expect(page.getByTestId('session-token-breakdown')).toContainText('200');
+    await expect(page.getByTestId('session-token-breakdown')).toContainText('40');
     await expect(page.getByTestId('context-window-breakdown')).toHaveCount(0);
     await saveScreenshot(page, '03c-coder-session-token-breakdown');
     await page.getByTestId('session-token-indicator').click();
@@ -282,6 +297,7 @@ test('Coder preserves a usable workspace as persisted sidebars meet narrower scr
     await saveScreenshot(page, '04-coder-compact-main-only');
     await expectUsableCoderLayout(page, { requireStream: true });
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

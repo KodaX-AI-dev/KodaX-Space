@@ -36,7 +36,7 @@ const target = z.discriminatedUnion('kind', [
     .object({
       kind: z.literal('operation'),
       operationId: id,
-      operation: z.literal('session.compact'),
+      operation: id,
     })
     .strict(),
 ]);

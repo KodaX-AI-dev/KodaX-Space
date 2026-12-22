@@ -11,7 +11,7 @@ const source = {
   projectRoot: 'C:/proj',
   surface: 'code',
   provider: 'deepseek',
-  agentMode: 'ama',
+  agentMode: 'sa',
   permissionMode: 'accept-edits',
   reasoningMode: 'auto',
   title: 'Screenshot review',
@@ -57,6 +57,8 @@ test('recovery derives a child of the rejected session and switches to it', asyn
   const child = state.sessions.find((s) => s.sessionId === 's_recovered');
   assert.equal(child?.parentSessionId, 's_rejected');
   assert.equal(child?.provider, 'deepseek');
+  assert.equal(child?.agentMode, 'ama');
+  assert.equal(state.sessions.find((s) => s.sessionId === source.sessionId)?.agentMode, 'sa');
   assert.equal(child?.title, 'Recovered');
   assert.equal(state.currentSessionId, 's_recovered');
 });

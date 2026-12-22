@@ -1,10 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import type {
   ClientExitReceipt,
-  ClientExitRecovery,
+  HostCallResult,
+  KodaXHostClient,
   RuntimeClientInfo,
 } from '@kodax-ai/kodax/client';
-import type { KodaXDaemonRuntime, RuntimeOwnerPolicyState } from '@kodax-ai/kodax/runtime';
+
+export type HostExitRecord = HostCallResult<'client.exit.request', 'local'>['exit'];
 
 /** Space dialog decisions; SDK execution evidence remains in the original receipt. */
 export type RuntimeExitSettlement = (
@@ -33,17 +35,66 @@ export type RuntimeExitSettlement = (
         | 'manual-recovery';
       readonly message: string;
     }
-) & { readonly receipt?: ClientExitReceipt };
+) & { readonly receipt?: HostExitRecord };
 
 export interface RuntimeExitSettlementInput {
   readonly configHome: string;
   readonly homeDir?: string;
-  readonly runtime?: Pick<KodaXDaemonRuntime, 'lifecycle'>;
+  readonly client?: Pick<KodaXHostClient<'local'>, 'call'>;
   readonly clientInfo?: RuntimeClientInfo;
   readonly requestId?: string;
   readonly shutdownHost?: boolean;
   readonly recoverOnly?: boolean;
-  readonly onAccepted?: (receipt: ClientExitReceipt) => Promise<void>;
+  readonly onAccepted?: (receipt: HostExitRecord) => Promise<void>;
+}
+
+function parseTimestampMs(value: string | number): number {
+  if (typeof value === 'number') return Number.isFinite(value) ? Math.trunc(value) : 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+}
+
+/** Converts an offline `readKodaXClientExits` receipt into the v2 `ExitRecord` shape. */
+export function normalizeOfflineExitReceipt(receipt: ClientExitReceipt): HostExitRecord {
+  return {
+    id: receipt.requestId,
+    runtimeId: receipt.runtimeId,
+    requestedAt: parseTimestampMs(receipt.requestedAt),
+    updatedAt: parseTimestampMs(receipt.updatedAt),
+    cleanup: {
+      state: receipt.cleanup.state,
+      runIds: [...receipt.cleanup.runIds],
+      actorTurns: receipt.cleanup.actorTurns.map((turn) => ({
+        actorPath: turn.actorPath,
+        turnId: turn.turnId,
+      })),
+      withdrawnInputs: receipt.cleanup.withdrawnInputs.map((item) => ({
+        sessionId: item.sessionId,
+        inputId: item.inputId,
+      })),
+      operationIds: [...receipt.cleanup.operationIds],
+      issues: [...receipt.cleanup.issues],
+    },
+    host: {
+      requested: receipt.host.requested,
+      state: receipt.host.state,
+      ...(receipt.host.cleanup !== undefined ? { cleanup: receipt.host.cleanup } : {}),
+      ...(receipt.host.message !== undefined ? { message: receipt.host.message } : {}),
+      ...(receipt.host.replacementRunning !== undefined
+        ? { replacementRunning: receipt.host.replacementRunning }
+        : {}),
+    },
+    ...(receipt.recovery !== undefined
+      ? {
+          recovery: {
+            state: receipt.recovery.state,
+            reason: receipt.recovery.reason,
+            nextAction: receipt.recovery.nextAction,
+            checkedAt: parseTimestampMs(receipt.recovery.checkedAt),
+          },
+        }
+      : {}),
+  };
 }
 
 /** Personal cleanup can finish while a peer keeps the Host alive. Installation needs its exit. */
@@ -51,28 +102,16 @@ export function runtimeExitConfirmsHostStopped(settlement: RuntimeExitSettlement
   const receipt = settlement.receipt;
   return (
     settlement.status !== 'blocked' &&
-    receipt?.accepted === true &&
+    receipt !== undefined &&
     receipt.host.state === 'succeeded' &&
     receipt.host.replacementRunning !== true &&
-    receipt.host.owner?.runtimeId === receipt.runtimeId &&
     (receipt.recovery === undefined ||
       (receipt.recovery.state === 'ready' && receipt.recovery.reason === 'host_shutdown_verified'))
   );
 }
 
-/** Space mode-switch result, produced after SDK verifies exit and Space acquires its fence. */
-export interface RuntimeDaemonRollbackResult {
-  readonly accepted: true;
-  readonly runtimeId: string;
-  readonly revision: number;
-  readonly ownerPolicy: RuntimeOwnerPolicyState & { readonly mode: 'inline' };
-}
-
 const RECOVERY_REASONS: Readonly<
-  Record<
-    ClientExitRecovery['reason'] | 'host_generation_terminated',
-    Extract<RuntimeExitSettlement, { status: 'blocked' }>['reason']
-  >
+  Record<string, Extract<RuntimeExitSettlement, { status: 'blocked' }>['reason']>
 > = {
   host_shutdown_verified: 'cleanup_unverified',
   host_generation_terminated: 'cleanup_unverified',
@@ -89,7 +128,7 @@ const RECOVERY_REASONS: Readonly<
   owner_identity_mismatch: 'owner_identity_mismatch',
 };
 
-export function projectClientExitReceipt(receipt: ClientExitReceipt): RuntimeExitSettlement {
+export function projectClientExitReceipt(receipt: HostExitRecord): RuntimeExitSettlement {
   const recovery = receipt.recovery;
   // A protected, identity-verified shared Host may keep running for peers after
   // our own cleanup finishes. This completes only Space's client exit, never
@@ -111,7 +150,7 @@ export function projectClientExitReceipt(receipt: ClientExitReceipt): RuntimeExi
     }
     return {
       status: 'blocked',
-      reason: RECOVERY_REASONS[recovery.reason],
+      reason: RECOVERY_REASONS[recovery.reason] ?? 'cleanup_unverified',
       nextAction:
         recovery.nextAction === 'retry_verification'
           ? 'retry-automatically'
@@ -138,7 +177,7 @@ export function projectClientExitReceipt(receipt: ClientExitReceipt): RuntimeExi
     message:
       receipt.cleanup.issues.join('; ') ||
       receipt.host.message ||
-      `Runtime exit is not verified (${receipt.cleanup.state}/${receipt.host.state}); request ${receipt.requestId}.`,
+      `Runtime exit is not verified (${receipt.cleanup.state}/${receipt.host.state}); request ${receipt.id}.`,
     receipt,
   };
 }
@@ -146,18 +185,20 @@ export function projectClientExitReceipt(receipt: ClientExitReceipt): RuntimeExi
 export async function settleRuntimeClientExit(
   input: RuntimeExitSettlementInput,
 ): Promise<RuntimeExitSettlement> {
-  if (input.runtime) {
-    const lifecycle = input.runtime.lifecycle;
-    if (!lifecycle) throw new Error('Runtime does not expose productExitControl v1.');
+  if (input.client) {
+    const client = input.client;
     const deadline = Date.now() + 15_000;
-    let receipt = await withinExitDeadline(
-      () =>
-        lifecycle.requestExit({
-          requestId: input.requestId ?? `space-exit-${randomUUID()}`,
-          shutdownHost: input.shutdownHost ?? true,
-        }),
-      deadline,
-    );
+    const requestId = input.requestId ?? `space-exit-${randomUUID()}`;
+    let receipt = (
+      await withinExitDeadline(
+        () =>
+          client.call('client.exit.request', {
+            requestId,
+            shutdownHost: input.shutdownHost ?? true,
+          }),
+        deadline,
+      )
+    ).exit;
     await input.onAccepted?.(receipt);
     while (
       receipt.recovery?.state === 'pending' ||
@@ -168,16 +209,13 @@ export async function settleRuntimeClientExit(
       if (Date.now() >= deadline) break;
       await new Promise<void>((resolve) => setTimeout(resolve, 100));
       try {
-        const next = await withinExitDeadline(
-          () => lifecycle.readExit(receipt.requestId),
-          deadline,
-        );
-        if (
-          !next ||
-          next.runtimeId !== receipt.runtimeId ||
-          next.clientId !== receipt.clientId ||
-          next.requestId !== receipt.requestId
-        )
+        const next = (
+          await withinExitDeadline(
+            () => client.call('client.exit.get', { exitId: receipt.id }),
+            deadline,
+          )
+        ).exit;
+        if (!next || next.runtimeId !== receipt.runtimeId || next.id !== receipt.id)
           throw new Error('Exit receipt identity changed.');
         receipt = next;
       } catch (error: unknown) {
@@ -193,11 +231,11 @@ export async function settleRuntimeClientExit(
             }),
           deadline,
         );
-        const next = receipts.find(
-          (item) => item.requestId === receipt.requestId && item.runtimeId === receipt.runtimeId,
+        const found = receipts.find(
+          (item) => item.requestId === receipt.id && item.runtimeId === receipt.runtimeId,
         );
-        if (!next) throw error;
-        receipt = next;
+        if (!found) throw error;
+        receipt = normalizeOfflineExitReceipt(found);
       }
     }
     return projectClientExitReceipt(receipt);
@@ -205,13 +243,13 @@ export async function settleRuntimeClientExit(
   if (!input.clientInfo)
     throw new Error('Stable Main client identity is required for exit recovery.');
   const { readKodaXClientExits } = await import('@kodax-ai/kodax/client');
-  const receipts = await readKodaXClientExits({
-    homeDir: input.homeDir,
-    clientInfo: input.clientInfo,
-  });
-  const latest = [...receipts].sort((left, right) =>
-    right.requestedAt.localeCompare(left.requestedAt),
-  )[0];
+  const receipts = (
+    await readKodaXClientExits({
+      homeDir: input.homeDir,
+      clientInfo: input.clientInfo,
+    })
+  ).map(normalizeOfflineExitReceipt);
+  const latest = [...receipts].sort((left, right) => right.requestedAt - left.requestedAt)[0];
   if (latest) await input.onAccepted?.(latest);
   for (const receipt of receipts) {
     const result = projectClientExitReceipt(receipt);

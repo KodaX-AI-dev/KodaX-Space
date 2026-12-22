@@ -122,8 +122,12 @@ export function pendingSendAcknowledgement(
 export function queueModeForRuntimePhase(
   requested: 'interrupt' | 'after-turn',
   phase: string | undefined,
+  waitingKind?: 'context' | 'paused' | 'handoff' | 'unknown',
 ): 'interrupt' | 'after-turn' {
-  return phase === 'unknown' ? 'after-turn' : requested;
+  if (phase === 'unknown' || waitingKind === 'paused' || waitingKind === 'handoff') {
+    return 'after-turn';
+  }
+  return requested;
 }
 
 export function composerRunControls(

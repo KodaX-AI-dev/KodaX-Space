@@ -1,6 +1,6 @@
 # KodaX Space Partner 高层设计（HLD）
 
-> 本文负责 Partner 产品线内部架构。Space 进程模型、Runtime 所有权、全局 IPC 和安全基线以 [Space HLD](../HLD.md) 为准；Partner Surface 的共享决策以 [ADR-007](../ADR/ADR-007-partner-surface-model.md) 为准。共享契约变化先记录在 [INTEGRATION.md](INTEGRATION.md)，经双方接受后再更新全局文档。
+> 本文负责 Partner 产品线内部架构。Space 进程模型、Runtime 所有权、全局 IPC 和安全基线以 [Space HLD](../HLD.md) 为准；Partner 的共享决策以 [ADR-012](../ADR/ADR-012-partner-is-a-session-policy-preset.md) 为准（部分替代 ADR-007）。共享契约变化先记录在 [INTEGRATION.md](INTEGRATION.md)，经双方接受后再更新全局文档。
 
 ## 1. 目标与非目标
 
@@ -11,12 +11,12 @@
 - 不创建第二套 KodaX Runtime 或会话内核。
 - 不让 Extension/Renderer 执行可信工具或持有凭据。
 - 不复制 Session、Connector、Expert、Artifact 或 IPC 的第二套状态机。
-- 不通过 Partner 需求改变 Coder daemon、工具或业务语义。
+- 不为 Partner 复制 Coder 已有的执行路径；通用能力两个界面共用。
 - 不把源码和运行数据移动到 `docs/partner/`。
 
 ## 2. 不可破坏的架构约束
 
-1. Partner 复用同一 KodaX substrate，但由 Electron main 的 embedded inline owner 管理，不进入 Coder daemon。
+1. Partner 与 Coder 使用同一 KodaX Host 和执行路径。Partner 是会话策略预设：agent profile 或专家、提示词、默认 Skill、Host Tool 租约和更保守的默认权限，F152 第 5 批起经 v2 `session.policy.update` 下发。工具不按界面删减。
 2. Renderer 与 Extension frame 不运行 OAuth、CLI、Keychain 或真实远端工具。
 3. `extensions/partner-library` 是声明式、独立构建的 UI/目录包，不是可信主进程插件。
 4. 账号身份、凭据、会话授权、资源范围、策略、写入审核和真实调用只由可信宿主处理。
@@ -36,12 +36,11 @@ Partner Renderer UI ── typed preload IPC ──► Electron Main
                                                │    ├─ OAuth / Keychain
                                                │    ├─ official CLI / remote MCP
                                                │    └─ scope / policy / reviewed write
-                                               ├─ PartnerInlineAdapter
-                                               │    └─ KodaX embedded Runtime
-                                               └─ Partner source/artifact/delivery stores
+                                               ├─ Partner session-policy preset
+                                               │    └─ shared KodaX Host (same as Coder)
+                                               └─ source/artifact/delivery stores (shared by F153)
 
-Coder Renderer ─────────────────────────────► Coder Runtime daemon
-                     只共享明确的 Space 契约
+Coder Renderer ─────────────────────────────► shared KodaX Host
 ```
 
 ## 4. 组件与职责
@@ -62,7 +61,7 @@ Coder Renderer ─────────────────────�
 1. Extension 声明专家定义、revision、示例任务和可选 Skill ID。
 2. Renderer 展示选择，但不得覆盖草稿或自动发送。
 3. Electron host 校验 Extension/专家仍可用，将专家快照绑定到 Partner 会话。
-4. 每轮开始时 `PartnerInlineAdapter` 组合基础 Partner Profile、专家快照、动态资料和宿主工具策略。
+4. 每轮开始时主进程（`partnerExecutionContext`）组合基础 Partner Profile、专家快照、动态资料和 Host Tool 租约；F152 第 5 批起作为一次 `session.policy.update` 下发。
 5. 当前轮使用不可变快照；修改、切换或卸载从下一轮生效。
 6. 恢复、fork 和删除通过统一 Session lifecycle 保持或清理对应绑定。
 

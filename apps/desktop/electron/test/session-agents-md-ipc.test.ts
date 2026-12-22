@@ -112,7 +112,7 @@ test('IPC integration: createSession then session.agentsMd works via kodaxHost.g
   fs.writeFileSync(path.join(tmpProjectRoot, 'AGENTS.md'), '# IPC integration');
   const { sessionId } = kodaxHost.createSession({
     projectRoot: tmpProjectRoot,
-    provider: 'mock',
+    provider: 'anthropic',
   });
   const session = kodaxHost.get(sessionId);
   assert.ok(session);
@@ -140,7 +140,10 @@ test('session.agentsMd.save writes the exact loaded file, never a scope-derived 
   fs.writeFileSync(rootAgents, '# root stays');
   fs.mkdirSync(path.join(tmpProjectRoot, '.kodax'));
   fs.writeFileSync(path.join(tmpProjectRoot, '.kodax', 'AGENTS.md'), '# kodax');
-  const { sessionId } = kodaxHost.createSession({ projectRoot: tmpProjectRoot, provider: 'mock' });
+  const { sessionId } = kodaxHost.createSession({
+    projectRoot: tmpProjectRoot,
+    provider: 'anthropic',
+  });
   try {
     const files = await loadAgentsMd({ projectRoot: tmpProjectRoot, kodaxGlobalDir: tmpGlobal });
     // SDK scope is precedence: <root>/.kodax/AGENTS.md is 'project', <root>/AGENTS.md 'directory'.

@@ -1,33 +1,20 @@
-import type { KodaXProductClient } from '@kodax-ai/kodax/client';
+import { randomUUID } from 'node:crypto';
+import type { KodaXHostClient } from '@kodax-ai/kodax/client';
 
-type WorkModeHost = {
-  readonly capabilities?: Readonly<Record<string, unknown>>;
-  readonly sessions: Pick<
-    KodaXProductClient['sessions'],
-    'getSettingsVersioned' | 'updateSettingsVersioned'
-  >;
-};
-type WorkMode = 'agent' | 'coding' | 'script';
+type WorkModeHost = Pick<KodaXHostClient<'local'>, 'call'>;
+export type WorkMode = 'agent' | 'coding';
+export type ToolMode = 'direct' | 'script';
 
-function supportsWorkMode(host: WorkModeHost): boolean {
-  const capability = host.capabilities?.sharedSessionSettings;
-  return (
-    typeof capability === 'object' &&
-    capability !== null &&
-    'keys' in capability &&
-    Array.isArray(capability.keys) &&
-    capability.keys.includes('workMode')
-  );
-}
-
+/** The Session's work/tool mode and the opaque settings revision a change is made against. */
 export async function readSessionWorkMode(host: WorkModeHost, sessionId: string) {
-  const settings = await host.sessions.getSettingsVersioned(sessionId);
-  const locked = 'workModeLocked' in settings ? settings.workModeLocked : undefined;
+  const { settings, revision, workModeLocked } = await host.call('session.settings.get', {
+    sessionId,
+  });
   return {
-    supported: supportsWorkMode(host) && typeof locked === 'boolean',
-    revision: settings.revision,
-    workMode: settings.value.workMode ?? 'coding',
-    locked: locked !== false,
+    revision,
+    workMode: (settings.workMode ?? 'coding') as WorkMode,
+    toolMode: (settings.toolMode ?? 'script') as ToolMode,
+    locked: workModeLocked,
   };
 }
 
@@ -35,23 +22,38 @@ export async function setSessionWorkMode(
   host: WorkModeHost,
   sessionId: string,
   workMode: WorkMode,
-  expectedRevision: number,
+  expectedRevision: string,
 ) {
   const current = await readSessionWorkMode(host, sessionId);
-  if (!current.supported)
-    throw Object.assign(new Error('This Host requires an upgrade to support work modes.'), {
-      code: 'daemon_upgrade_required',
-    });
   if (current.locked && current.workMode !== workMode)
     throw Object.assign(
       new Error(
         'Work mode is fixed after the first run. Start a new session to choose another mode.',
       ),
-      {
-        code: 'conflict',
-      },
+      { code: 'conflict' },
     );
   // The Host atomically enforces the first-run boundary and the expected revision.
-  await host.sessions.updateSettingsVersioned(sessionId, { workMode }, { expectedRevision });
+  await host.call('session.settings.update', {
+    requestId: randomUUID(),
+    sessionId,
+    patch: { workMode },
+    ifRevision: expectedRevision,
+  });
+  return readSessionWorkMode(host, sessionId);
+}
+
+/** Orthogonal to workMode (FEATURE_330 / ADR-101): switchable at any idle Session boundary. */
+export async function setSessionToolMode(
+  host: WorkModeHost,
+  sessionId: string,
+  toolMode: ToolMode,
+  expectedRevision: string,
+) {
+  await host.call('session.settings.update', {
+    requestId: randomUUID(),
+    sessionId,
+    patch: { toolMode },
+    ifRevision: expectedRevision,
+  });
   return readSessionWorkMode(host, sessionId);
 }

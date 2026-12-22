@@ -1,24 +1,28 @@
 import { useEffect } from 'react';
 import { useAppStore } from '../../store/appStore.js';
-import { sessionAttentionKind } from '../session/sessionAttention.js';
+import { collectAttentionSessions } from '../session/sessionAttention.js';
 import {
   SESSION_STATUS_STATE_KEYS,
   selectSessionStatuses,
   type SessionStatusState,
 } from '../session/useSessionStatus.js';
-import { countAttentionSessions } from './appBadgeModel.js';
 
 type AppSnapshot = ReturnType<typeof useAppStore.getState>;
 
 const BADGE_STATE_KEYS = [
   ...SESSION_STATUS_STATE_KEYS,
+  'projects',
   'sessions',
+  'welcomeDraftSessionId',
   'currentSessionId',
   'sessionFlags',
 ] as const satisfies readonly (keyof AppSnapshot)[];
 
 export type AppBadgeStoreState = SessionStatusState &
-  Pick<AppSnapshot, 'sessions' | 'currentSessionId' | 'sessionFlags'>;
+  Pick<
+    AppSnapshot,
+    'projects' | 'sessions' | 'welcomeDraftSessionId' | 'currentSessionId' | 'sessionFlags'
+  >;
 
 const MAX_APP_BADGE_COUNT = 9999;
 
@@ -29,18 +33,18 @@ interface AppBadgeStore {
   ): () => void;
 }
 
-/** Same rule as the sidebar project summary, so the badge and the sidebar never disagree. */
-function errorSessionIds(state: AppBadgeStoreState): string[] {
+/** Same rule as the sidebar attention bar, so the native badge and sidebar never disagree. */
+function countReachableAttentionSessions(state: AppBadgeStoreState): number {
   const ids = state.sessions.map((session) => session.sessionId);
   const statuses = selectSessionStatuses(state, ids);
-  return ids.filter(
-    (sessionId) =>
-      sessionAttentionKind({
-        status: statuses[sessionId] ?? 'idle',
-        unread: state.sessionFlags[sessionId]?.unread === true,
-        isCurrent: sessionId === state.currentSessionId,
-      }) === 'error',
-  );
+  return collectAttentionSessions({
+    sessions: state.sessions,
+    projects: state.projects,
+    sessionFlags: state.sessionFlags,
+    welcomeDraftSessionId: state.welcomeDraftSessionId,
+    currentSessionId: state.currentSessionId,
+    statusFor: (sessionId) => statuses[sessionId] ?? 'idle',
+  }).length;
 }
 
 export function subscribeAppBadgeCount(
@@ -52,15 +56,7 @@ export function subscribeAppBadgeCount(
     if (previousState && BADGE_STATE_KEYS.every((key) => state[key] === previousState[key])) {
       return;
     }
-    const count = Math.min(
-      countAttentionSessions({
-        sessionFlags: state.sessionFlags,
-        permissionRequests: state.permissionQueue,
-        askUserRequests: state.askUserQueue,
-        errorSessionIds: errorSessionIds(state),
-      }),
-      MAX_APP_BADGE_COUNT,
-    );
+    const count = Math.min(countReachableAttentionSessions(state), MAX_APP_BADGE_COUNT);
     if (count === lastCount) return;
     lastCount = count;
     setCount(count);

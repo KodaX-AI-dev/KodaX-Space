@@ -5,7 +5,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { performance } from 'node:perf_hooks';
-import { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
+import { createOwnedHost, createSession, stopOwnedHost } from '../test/owned-runtime-fixture.mjs';
 import { createSessionManager } from '@kodax-ai/kodax/session';
 
 const fixture = await mkdtemp(path.join(os.tmpdir(), 'space-history-diagnostic-'));
@@ -13,7 +13,6 @@ const configHome = path.join(fixture, '.kodax');
 const sessionsDir = path.join(configHome, 'sessions');
 const previousHome = process.env.KODAX_HOME;
 let runtime;
-let owner;
 const report = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
 try {
   assert.equal(
@@ -36,19 +35,15 @@ try {
     })),
   });
   const start = performance.now();
-  runtime = await ensureKodaXRuntime({
-    homeDir: fixture,
-    sessionsDir,
-  });
-  owner = (await runtime.daemon.inspect()).owner;
-  assert.equal(owner?.runtimeId, runtime.identity.runtimeId);
+  runtime = await createOwnedHost({ homeDir: fixture });
   report({
     stage: 'host-ready',
     elapsedMs: Math.round(performance.now() - start),
-    identity: runtime.identity,
+    identity: runtime.handshake.host,
   });
   const historyStart = performance.now();
-  const history = await runtime.sessions.readHistory('diagnostic_history');
+  const history = await runtime.call('history.read', { sessionId: 'diagnostic_history' });
+  assert.ok(history.items.length > 0);
   report({
     stage: 'first-history',
     elapsedMs: Math.round(performance.now() - historyStart),
@@ -56,30 +51,22 @@ try {
     synthetic: true,
   });
   const createStart = performance.now();
-  const fresh = await runtime.sessions.create({
-    sessionId: 'diagnostic_new',
-    projectPath: fixture,
-    gitRoot: fixture,
-    surface: 'space-desktop',
-    tag: 'code',
+  const fresh = await createSession(runtime, fixture);
+  let observed;
+  const observation = await runtime.observeSession(fresh.id, {
+    onView: (view) => {
+      observed = view.session.id;
+    },
   });
-  const observation = await runtime.sessions.observe(fresh.id, () => {});
   observation.close();
+  assert.equal(observed, fresh.id);
   report({ stage: 'new-session-observed', elapsedMs: Math.round(performance.now() - createStart) });
 } finally {
   try {
-    if (runtime && owner) {
-      assert.equal((await runtime.daemon.inspect()).owner?.runtimeId, owner.runtimeId);
-      assert.equal((await runtime.status.preflight()).canStop, true);
-      await runtime.daemon.shutdown();
-      await runtime.close();
-      const stopped = await waitForRuntimeDaemonShutdown({
-        configHome,
-        owner,
-      });
-      assert.equal(stopped.status, 'succeeded', JSON.stringify(stopped));
-      report({ stage: 'shutdown', status: stopped.status });
-    } else await runtime?.close();
+    if (runtime) {
+      await stopOwnedHost(runtime);
+      report({ stage: 'shutdown', status: 'succeeded' });
+    }
   } finally {
     if (previousHome === undefined) delete process.env.KODAX_HOME;
     else process.env.KODAX_HOME = previousHome;

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { resolvePackagedLifecycleHome } from '../packaged-lifecycle-home.mjs';
+import {
+  createPackagedProbeRoot,
+  resolvePackagedLifecycleHome,
+} from '../packaged-lifecycle-home.mjs';
 
 function createIo(calls) {
   return {
@@ -17,6 +20,9 @@ function createIo(calls) {
       calls.push(['realpath', target]);
       if (target === '/tmp') return '/private/tmp';
       return `/real${target}`;
+    },
+    async mkdir(target, options) {
+      calls.push(['mkdir', target, options]);
     },
     join(...parts) {
       return parts.join('/').replaceAll(/\/+/g, '/');
@@ -78,4 +84,34 @@ test('Windows configured homes keep the supplied KODAX_HOME', async () => {
     kodaxHome: 'C:/runner/kodax-home',
     tmpdir: undefined,
   });
+});
+
+test('a configured home gets a fresh probe folder beside it, its parent created first', async () => {
+  const calls = [];
+  const root = await createPackagedProbeRoot(
+    { ownsHomeDir: false, homeDir: 'D:/a/_temp/kodax-space-pack-smoke-home' },
+    createIo(calls),
+  );
+
+  assert.equal(root, '/realD:/a/_temp/kodax-space-pack-smoke-home/kodax-pack-probe-XXXX');
+  assert.deepEqual(calls, [
+    ['mkdir', 'D:/a/_temp/kodax-space-pack-smoke-home', { recursive: true }],
+    ['mkdtemp', 'D:/a/_temp/kodax-space-pack-smoke-home/kodax-pack-probe-'],
+    ['realpath', 'D:/a/_temp/kodax-space-pack-smoke-home/kodax-pack-probe-XXXX'],
+  ]);
+});
+
+test('an owned home is the probe folder, and nothing is created', async () => {
+  const calls = [];
+  const home = await resolvePackagedLifecycleHome({
+    platform: 'linux',
+    configuredKodaXHome: undefined,
+    ...createIo(calls),
+  });
+  calls.length = 0;
+
+  const root = await createPackagedProbeRoot(home, createIo(calls));
+
+  assert.equal(root, home.homeDir);
+  assert.deepEqual(calls, []);
 });

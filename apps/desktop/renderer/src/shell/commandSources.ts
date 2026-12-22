@@ -11,14 +11,19 @@
 // 通用契约：每项 onPick() 触发后由 CommandPalette 关闭自身；onPick 自己 fire-and-forget
 // 副作用（store action / DOM event / IPC）。错误自己 catch（弹 toast 而非 throw 上去）。
 
+import { readCatalog } from './readCatalog.js';
 import { pushToast } from '../store/toastStore.js';
 import { useAppStore } from '../store/appStore.js';
 import { startNewConversation } from '../store/newConversation.js';
 import type { SupportedLocaleT } from '@kodax-space/space-ipc-schema';
 import { slashCommandDescription, type Translate } from './slashCommandDescriptions.js';
 import { setSpaceTheme } from '../space-control/semanticActions.js';
+import {
+  buildCreateExtensionPrompt,
+  launchExtensionAuthoringFlow,
+} from '../features/extensions/extensionAuthoringPrompt.js';
 
-export type CommandKind = 'action' | 'session' | 'file' | 'slash';
+export type CommandKind = 'action' | 'extension' | 'session' | 'file' | 'slash';
 
 export interface CommandItem {
   readonly id: string;
@@ -30,6 +35,7 @@ export interface CommandItem {
 }
 
 export interface CommandContext {
+  readonly onSlashUnavailable?: () => void;
   readonly projectPath: string | null;
   readonly sessionId: string | null;
   readonly surface: 'code' | 'partner';
@@ -78,20 +84,18 @@ function actionCommands(ctx: CommandContext): readonly CommandItem[] {
     },
   });
 
-  if (ctx.sessionId) {
-    const sid = ctx.sessionId;
-    items.push({
-      id: 'action:clear-conversation',
-      kind: 'action',
-      label: ctx.t('command.action.clearConversation'),
-      hint: ctx.t('command.action.clearConversationHint'),
-      searchText: 'clear conversation reset view',
-      onPick: () => {
-        ctx.close();
-        store.resetSessionMessages(sid);
-      },
-    });
-  }
+  items.push({
+    id: 'action:create-ui-extension',
+    kind: 'action',
+    label: ctx.t('command.action.createExtension'),
+    hint: ctx.t('command.action.createExtensionHint'),
+    searchText:
+      'extension plugin quick action button menu customize ai ui 插件 扩展 快捷按钮 菜单 自定义 界面',
+    onPick: () => {
+      ctx.close();
+      launchExtensionAuthoringFlow(buildCreateExtensionPrompt(ctx.t));
+    },
+  });
 
   return items;
 }
@@ -166,8 +170,14 @@ async function fileCommands(ctx: CommandContext): Promise<readonly CommandItem[]
 /** Slash 候选 — 已注册 slash 命令清单 */
 async function slashCommands(ctx: CommandContext): Promise<readonly CommandItem[]> {
   if (!window.kodaxSpace) return [];
-  const r = await window.kodaxSpace.invoke('slash.discover', undefined);
-  if (!r.ok || !Array.isArray(r.data?.commands)) return [];
+  const r = await readCatalog(
+    'slash.discover',
+    ctx.projectPath ? { projectRoot: ctx.projectPath } : undefined,
+  );
+  if (!r.ok || !Array.isArray(r.data?.commands)) {
+    ctx.onSlashUnavailable?.();
+    return [];
+  }
   return r.data.commands.map((c) => {
     const description = slashCommandDescription(c, ctx.t);
     return {
@@ -192,7 +202,10 @@ export async function gatherCommands(ctx: CommandContext): Promise<readonly Comm
     const [sessions, files, slashes] = await Promise.all([
       sessionCommands(ctx).catch(() => []),
       fileCommands(ctx).catch(() => []),
-      slashCommands(ctx).catch(() => []),
+      slashCommands(ctx).catch(() => {
+        ctx.onSlashUnavailable?.();
+        return [];
+      }),
     ]);
     return [...actions, ...sessions, ...files, ...slashes];
   } catch {

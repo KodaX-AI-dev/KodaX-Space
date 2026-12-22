@@ -26,7 +26,7 @@ export async function recoverSessionFromSummary(sessionId: string, t: Translate)
       projectRoot: source.projectRoot,
       surface: source.surface,
       provider: source.provider,
-      agentMode: source.agentMode,
+      agentMode: 'ama',
       permissionMode: source.permissionMode,
       reasoningMode: source.reasoningMode,
       ...(result.data.title ? { title: result.data.title } : {}),

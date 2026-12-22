@@ -102,14 +102,6 @@ export function isPartnerConnectorTool(name: string): boolean {
     name === PARTNER_FEISHU_DOCUMENT_CREATE
   );
 }
-export function isPartnerConnectorWriteTool(name: string): boolean {
-  return (
-    name === PARTNER_CONNECTOR_DOCUMENT_CREATE ||
-    name === PARTNER_CONNECTOR_PROPOSE ||
-    name === PARTNER_FEISHU_BASE_CREATE ||
-    name === PARTNER_FEISHU_DOCUMENT_CREATE
-  );
-}
 
 function serializedScope(context: PartnerConnectorContext): string {
   return JSON.stringify(

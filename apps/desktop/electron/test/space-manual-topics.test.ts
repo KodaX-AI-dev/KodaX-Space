@@ -33,6 +33,13 @@ function own(id: string): string {
   return SPACE_MANUAL_TOPICS.find((topic) => topic.id === id)?.body.split(INHERITED)[0] ?? '';
 }
 
+test('Space manual distinguishes workflow launch from external task dispatch', () => {
+  const topic = own('external-agents');
+  assert.doesNotMatch(topic, /选择默认子 Agent/);
+  assert.match(topic, /不支持为整条工作流指定外部 Agent/);
+  assert.match(topic, /External tasks/);
+});
+
 test('Space manual topics have unique ids and resolvable nextTopics', () => {
   const ids = new Set(SPACE_MANUAL_TOPICS.map((topic) => topic.id));
   assert.equal(ids.size, SPACE_MANUAL_TOPICS.length, 'manual topic ids must be unique');
@@ -108,7 +115,7 @@ test('the manual describes the shared Host, its startup retry and safe exit', ()
   assert.match(own('runtime-host'), /共享 Host/);
   assert.match(own('runtime-host'), /30 秒、1、2、4 分钟/);
   assert.doesNotMatch(own('runtime-host'), /MCP 面板中的 server 进程/);
-  assert.match(own('background-runtime'), /kodax daemon stop --timeout-ms 10000 --json/);
+  assert.match(own('background-runtime'), /kodax host stop --timeout-ms 10000 --json/);
   assert.match(own('background-runtime'), /只取消当前 Space 自己发起的 Run/);
   assert.match(own('troubleshooting'), /重试启动/);
   assert.match(own('troubleshooting'), /不要删除锁文件/);
@@ -124,15 +131,46 @@ test('the manual describes current composer, permission and ask_user behavior', 
   assert.match(own('skills'), /allowed-tools 字段会被忽略/);
 });
 
+test('Space help separates Script from work mode and explains Host goal budgets', () => {
+  const modes = own('agent-modes');
+  assert.match(modes, /\/script on/);
+  assert.doesNotMatch(modes, /agent\|coding\|script/);
+  const goals = resolve('/goal').content;
+  assert.match(goals, /\/goal update --tokens none/);
+  assert.match(goals, /\/goal resume --tokens N/);
+});
+
+test('the extension manual separates templates, gated Skill confirmation and receipt recovery', () => {
+  const extensions = resolve('Skill 绑定').content;
+  assert.match(extensions, /v5.*模板.*插入/);
+  assert.match(extensions, /v6.*运行时.*核实.*同包模板仍可用/);
+  assert.doesNotMatch(extensions, /仅限未打包|打包版不开放/);
+  assert.match(extensions, /已核实 Skill.*发送给 Skill/);
+  assert.match(extensions, /重新核对 Skill/);
+  assert.match(extensions, /核实收据.*勿重复提交/);
+  assert.match(extensions, /已受理.*原会话.*进度/);
+  assert.match(extensions, /防重记录.*不自动清理/);
+  assert.match(extensions, /恢复旧备份.*无法识别.*勿重发/);
+});
+
 test('the manual describes the Full access ask, the Auto reviewer model and MiniMax models', () => {
   assert.match(own('permissions'), /Full access 下删除重要文件夹/);
   assert.match(own('permissions'), /Full access 下这两个目录直接写入/);
+  assert.match(own('permissions'), /状态目录名只匹配 KodaX 数据目录顶层/);
+  assert.match(own('permissions'), /mcp-tokens\/ 与 mcp-clients\//);
+  assert.match(own('permissions'), /notes\/、projects\/<key>\/notes\//);
   assert.match(own('permissions'), /autoMode\.classifierModel/);
   assert.match(own('providers'), /MiniMax-M4/);
   assert.match(
     own('providers'),
     /MiniMax-M3、MiniMax-M2\.7 和 MiniMax-M2\.7-highspeed 已不在目录中/,
   );
+  assert.match(own('custom-providers'), /继承内置服务商（baseProvider/);
+  assert.match(own('custom-providers'), /模型能力预设（models\[\]\.capabilityPreset/);
+  assert.match(own('custom-providers'), /即使连接级推理设为 none/);
+  assert.match(own('troubleshooting'), /RUNAWAY_STREAM/);
+  assert.match(own('troubleshooting'), /输出长度上限（output_limit）.*自动续写最多三次/);
+  assert.match(own('troubleshooting'), /stall_circuit_breaker \/ stall_wrapped_up/);
 });
 
 test('the manual describes RepoIntel auto as git tools with an opt-in semantic index', () => {
@@ -197,4 +235,53 @@ test('the SDK sandbox topic is served as shipped, without a Space overlay', () =
     false,
   );
   assert.equal(resolve('sandbox').content.includes(MANUAL_REGISTRY.sandbox.body), true);
+});
+
+test('the manual teaches space_extension_propose authoring rules and icon allowlist', () => {
+  const authoring = own('space-ui-extensions');
+  assert.match(authoring, /space_extension_propose/);
+  assert.match(authoring, /hostApiVersion: 5/);
+  assert.match(authoring, /绝不会静默安装或自动启用/);
+  assert.match(authoring, /sparkles, file-text, languages/);
+  assert.match(own('self-manual'), /space_extension_propose/);
+});
+
+test('the manual covers LLM Wiki, native video, Responses API, live background status, and inline editors', () => {
+  const wiki = own('wiki');
+  assert.match(wiki, /全覆盖工作面/);
+  assert.match(wiki, /readOnlyRoots/);
+  assert.match(wiki, /\[\[wikilink\]\]/);
+  assert.match(wiki, /双层 Lint/);
+  assert.match(wiki, /一键撤销/);
+
+  assert.match(own('image-paste'), /原生视频输入/);
+  assert.match(own('image-paste'), /\.ts \/ \.mts \/ \.cts/);
+  assert.match(own('providers'), /原地展开详情抽屉/);
+  assert.match(own('custom-providers'), /Responses API/);
+  assert.match(own('custom-providers'), /双栏配置视图/);
+  assert.match(own('external-agents'), /卡片下方展开编辑框/);
+  assert.match(own('task-dock'), /后台与定时/);
+  assert.match(own('runtime-host'), /后台命令运行中/);
+  assert.match(own('slash-commands'), /\/clear（开始新对话/);
+  assert.doesNotMatch(own('command-system'), /清空当前对话视图/);
+  assert.match(own('skills'), /内置 Skill 有 18 个/);
+});
+
+test('the manual teaches persistent Automations apart from in-session Task Dock schedules', () => {
+  const automations = own('automations');
+  assert.match(automations, /跨会话持久/);
+  assert.match(automations, /0-Token 静默探针/);
+  assert.match(automations, /1–10 条/);
+  for (const kind of ['Schedule', 'Timer', 'Once', 'Watch', 'Feed', 'Data Watch'])
+    assert.match(automations, new RegExp(`- ${kind}：`));
+  assert.match(automations, /Isolated session/);
+  assert.match(automations, /自动归档/);
+  assert.match(automations, /不会自动批准/);
+  assert.match(automations, /Needs Review/);
+  assert.match(automations, /space_automation_propose/);
+  assert.match(automations, /Local \/ LAN target/);
+  assert.match(automations, /草案在确认前不会写入/);
+  assert.match(own('task-dock'), /跨会话、长期重复执行的自动化在左侧栏“自动化”工作区/);
+  assert.match(own('ui-map'), /“自动化”（跨会话持久化自动化/);
+  assert.match(own('overview'), /自动化以全覆盖工作面打开/);
 });

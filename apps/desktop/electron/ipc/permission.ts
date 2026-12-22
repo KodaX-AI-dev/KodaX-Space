@@ -69,18 +69,17 @@ export function registerPermissionChannels(): void {
       createdAt: rule.createdAt,
       origin: 'space' as const,
     }));
-    if (!runtimeHostAdapter.isRuntimeSelected()) return { rules: localRules };
     const grants = await runtimeHostAdapter.listPermissionGrants();
-    const runtimeRules = grants.value.map((grant) => ({
+    const runtimeRules = grants.items.map((grant) => ({
       pattern:
         grant.label ??
-        `${grant.scope.toolName ?? 'all tools'}${grant.scope.sessionId ? ` (session ${grant.scope.sessionId})` : ''}`,
-      createdAt: Math.max(0, Date.parse(grant.createdAt) || 0),
+        `${grant.toolName ?? 'all tools'}${grant.sessionId ? ` (session ${grant.sessionId})` : ''}`,
+      createdAt: grant.createdAt ?? 0,
       origin: 'runtime' as const,
       grantId: grant.id,
       revision: grants.revision,
-      ...(grant.scope.toolName ? { toolName: grant.scope.toolName } : {}),
-      ...(grant.scope.sessionId ? { sessionId: grant.scope.sessionId } : {}),
+      ...(grant.toolName ? { toolName: grant.toolName } : {}),
+      ...(grant.sessionId ? { sessionId: grant.sessionId } : {}),
     }));
     return { rules: [...runtimeRules, ...localRules] };
   });

@@ -1,8 +1,7 @@
 import { expect, test } from '@playwright/test';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { callSdkPeer } from './sdk-peer.js';
 import {
   createLocalSdkProvider,
   currentSdkSession,
@@ -12,6 +11,10 @@ import {
   waitSdkIdle,
 } from './sdk-provider-fixture.js';
 import type { SpaceInstance } from './fixtures.js';
+import {
+  isProductItemPreview,
+  readProductItemText,
+} from '../../apps/desktop/renderer/src/lib/productItemContent.js';
 
 test.setTimeout(150_000);
 
@@ -72,49 +75,34 @@ test('goals are stored in the published Host and model default clears its overri
       { projectRoot, provider: providerId, surface: 'code' as const },
     );
     if (!draft.ok) throw new Error(draft.error.message);
-    const rejected = await space.page.evaluate(
-      (sessionId) =>
-        window.kodaxSpace!.invoke('slash.exec', {
-          sessionId,
-          name: 'goal',
-          args: ['Before first message'],
-        }),
-      draft.data.sessionId,
-    );
-    expect(rejected.ok).toBe(false);
-    if (!rejected.ok)
-      expect(rejected.error.message).toContain('send an input before setting a goal');
+    // The Host accepts a goal before the first Run without synthesizing an input.
+    const draftId = draft.data.sessionId;
+    await slash(space, draftId, 'goal', ['Before first message']);
+    expect(
+      (await callSdkPeer(space, 'session.goal.get', { sessionId: draftId })).goal,
+    ).toMatchObject({
+      objective: 'Before first message',
+      status: 'active',
+    });
+    expect(provider.requests).toEqual([]);
+    await slash(space, draftId, 'goal', ['clear']);
     await completePrompt(space, provider, 'FOLLOWUP_GOAL_SEED');
     const id = await currentSdkSession(space);
     await waitSdkIdle(space, id);
     await slash(space, id, 'goal', ['Persisted followup goal', '--tokens', '4000']);
     await slash(space, id, 'goal', ['pause']);
     await slash(space, id, 'model', ['default']);
-    const output = await promisify(execFile)(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `
-      const {connectKodaXRuntime}=await import('@kodax-ai/kodax/runtime');
-      const path=await import('node:path');
-      const runtime=await connectKodaXRuntime({sessionsDir:path.join(process.env.KODAX_HOME,'sessions')});
-      try {const id=process.env.FOLLOWUP_SESSION;const goal=await runtime.sessions.readGoal(id);const settings=await runtime.sessions.getSettingsVersioned(id);
-        process.stdout.write(JSON.stringify({goal,model:settings.value.model??null,repoMode:settings.value.repoIntelligenceMode??null,repoTrace:settings.value.repoIntelligenceTrace??null}));
-      }finally{await runtime.close();}`,
-      ],
-      {
-        windowsHide: true,
-        timeout: 20000,
-        env: { ...process.env, KODAX_HOME: space.testDataDir, FOLLOWUP_SESSION: id },
-      },
-    );
-    expect(JSON.parse(output.stdout)).toMatchObject({
-      goal: { objective: 'Persisted followup goal', status: 'paused', tokenBudget: 4000 },
-      model: null,
-      repoMode: 'off',
-      repoTrace: false,
+    const { goal } = await callSdkPeer(space, 'session.goal.get', { sessionId: id });
+    const { settings } = await callSdkPeer(space, 'session.settings.get', { sessionId: id });
+    expect(goal).toMatchObject({
+      objective: 'Persisted followup goal',
+      status: 'paused',
+      tokenBudget: 4000,
     });
+    expect(settings.model).toBeUndefined();
+    expect(settings.repoIntelligenceMode).toBe('off');
+    // The repo-intel gate sets only the mode. The v2 Host omits unset trace overrides.
+    expect(settings.repoIntelligenceTrace).toBeUndefined();
     const auto = await space.page.evaluate(
       (sessionId) =>
         window.kodaxSpace!.invoke('session.setPermissionMode', { sessionId, mode: 'auto' }),
@@ -235,10 +223,21 @@ test('published beta.1 oversized history remains visible with its full Unicode b
     const id = await currentSdkSession(space);
     await waitSdkIdle(space, id);
     const page = await readSdkHistoryPage(space, id);
-    expect(page.productOversized?.length).toBeGreaterThan(0);
-    expect(page.productItems?.some((item) => item.text.startsWith('FOLLOWUP_LARGE_HEAD'))).toBe(
-      true,
+    // The oversized reply arrives as a preview; its whole body reads through Host cursors.
+    const large = page.productItems?.find(
+      (item) => item.type === 'assistant' && isProductItemPreview(item, 'text'),
     );
+    if (!large) throw new Error('The oversized reply is not a preview');
+    const full = await readProductItemText(large, async (cursor) => {
+      const reply = await space.page.evaluate(
+        (input) => window.kodaxSpace!.invoke('session.productItem', input),
+        { sessionId: id, itemId: large.id, part: 'text' as const, ...(cursor ? { cursor } : {}) },
+      );
+      if (!reply.ok) throw new Error(reply.error.message);
+      return reply.data;
+    });
+    expect(full.startsWith('FOLLOWUP_LARGE_HEAD')).toBe(true);
+    expect(full.endsWith('FOLLOWUP_LARGE_TAIL')).toBe(true);
     await space.page.reload();
     await space.page
       .getByTestId('sidebar-session-row')

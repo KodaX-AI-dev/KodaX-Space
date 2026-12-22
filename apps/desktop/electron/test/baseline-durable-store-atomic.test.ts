@@ -17,7 +17,6 @@ import { ArtifactStore } from '../artifact/store.js';
 import { SessionLocalNoticeStore } from '../kodax/session-local-notice-store.js';
 import { SessionTitleStore } from '../kodax/session-title-store.js';
 import { WorkflowController } from '../kodax/workflow-controller.js';
-import { WorkflowPolicyStore } from '../kodax/workflow-policy.js';
 import {
   getMcpbStoragePaths,
   migrateLegacyMcpbStorage,
@@ -121,20 +120,6 @@ test('baseline durable stores never write through hard-link aliases on Windows f
         await createProjectStore(target, dir).addOrBump(join(root, 'workspace'));
       });
       assert.equal((await createProjectStore(target, dir).list()).length, 1);
-    });
-
-    await t.test('workflow policy', async () => {
-      const target = join(root, 'workflow-policy', 'policy.json');
-      const initial = JSON.stringify({
-        schemaVersion: 2,
-        maxAgents: 16,
-        maxConcurrency: 8,
-        tokenBudget: 0,
-      });
-      await withForcedReplacementFallback('workflow-policy', target, initial, async () => {
-        await new WorkflowPolicyStore(target).set({ maxConcurrency: 4 });
-      });
-      assert.equal((await new WorkflowPolicyStore(target).load()).maxConcurrency, 4);
     });
 
     await t.test('workflow origins registry', async () => {

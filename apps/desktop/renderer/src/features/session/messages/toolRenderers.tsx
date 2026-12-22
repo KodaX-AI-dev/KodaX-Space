@@ -11,6 +11,7 @@
 // 的子组件 (MultiEditList)。
 
 import { FileOutput, Maximize2 } from 'lucide-react';
+import { z } from 'zod';
 import { FileNameText } from '../../../components/FileNameText.js';
 import { ToolDiffView } from './ToolDiffView.js';
 import { useRowDisclosure } from './rowDisclosure.js';
@@ -355,3 +356,210 @@ registerToolResultRenderer('write_partner_workspace_file', ({ result }) =>
 registerToolResultRenderer('run_partner_helper', ({ result }) =>
   renderPartnerDeliveryToolResult(result),
 );
+
+// ---- script_exec (FEATURE_330 Phase 2 collapsible cell card) ----
+
+const scriptCall = z
+  .object({
+    id: z.union([z.string(), z.number()]).optional(),
+    name: z.string(),
+    chars: z.number().optional(),
+    isError: z.boolean().optional(),
+    input: z.union([z.string(), z.record(z.unknown())]).optional(),
+    content: z.string().optional(),
+    preview: z.string().optional(),
+    notes: z.string().optional(),
+  })
+  .strict();
+
+const scriptResult = z
+  .object({
+    cellId: z.string().optional(),
+    status: z
+      .enum(['completed', 'ok', 'failed', 'timed_out', 'cancelled', 'running', 'cancelling'])
+      .optional(),
+    cursor: z.number().optional(),
+    cleanupComplete: z.boolean().optional(),
+    pendingCalls: z
+      .array(scriptCall.extend({ status: z.enum(['pending', 'unknown']) }))
+      .max(64)
+      .default([]),
+    calls: z.array(scriptCall).max(64).default([]),
+    hadToolErrors: z.boolean().optional(),
+    closedForWrapUp: z.boolean().optional(),
+    wrapUpNote: z.string().optional(),
+    value: z.unknown(),
+    outputs: z.array(z.string()).optional(),
+    output: z.unknown(), // Older saved cells
+    error: z.string().optional(),
+    settledCallsNote: z.string().optional(),
+  })
+  .strict();
+
+type ParsedScriptExecResult = z.infer<typeof scriptResult>;
+
+function maskScriptSecrets(key: string, value: unknown): unknown {
+  if (
+    /^(?:authorization|cookie|password|(?:access|refresh)?[_-]?token|api[_-]?key|secret|private[_-]?key)$/i.test(
+      key,
+    )
+  ) {
+    return '[REDACTED]';
+  }
+  return typeof value === 'string'
+    ? value.replace(/\b(Bearer|Authorization:\s*Basic)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [REDACTED]')
+    : value;
+}
+
+function parseScriptExecResult(raw: string): ParsedScriptExecResult | null {
+  // Beyond the SDK cell transfer limit retain the ordinary text and saved-output reader.
+  if (raw.length > 1024 * 1024 || !raw.trimStart().startsWith('{')) return null;
+  try {
+    const record: unknown = JSON.parse(raw, maskScriptSecrets);
+    if (!record || typeof record !== 'object' || !Object.keys(record).length) return null;
+    const parsed = scriptResult.safeParse(record);
+    return parsed.success ? parsed.data : null;
+  } catch {
+    return null;
+  }
+}
+
+function scriptText(value: unknown): string | undefined {
+  return typeof value === 'string' && value ? value : JSON.stringify(value);
+}
+
+function ScriptExecInputCard({ code }: { readonly code: string }): JSX.Element {
+  const { t } = useI18n();
+  const [expanded, setExpanded] = useRowDisclosure('script-exec-code', false);
+  const lineCount = code.split('\n').length;
+  return (
+    <section className="space-y-1.5" data-testid="script-exec-input">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-[11px] text-fg-muted">
+          {t('tool.scriptCodeLines', { count: lineCount })}
+        </span>
+        <button
+          type="button"
+          onClick={() => setExpanded(!expanded)}
+          className="text-[11px] text-info/80 hover:text-info"
+        >
+          {expanded ? t('tool.scriptHideCode') : t('tool.scriptShowCode')}
+        </button>
+      </div>
+      {expanded && (
+        <pre className="text-xs whitespace-pre-wrap break-words max-h-64 overflow-auto rounded border border-border-default bg-surface-2/50 p-2 text-fg-secondary">
+          {code}
+        </pre>
+      )}
+    </section>
+  );
+}
+
+function scriptStatusClass(status: string): string {
+  if (status === 'ok' || status === 'completed') return 'bg-ok/15 text-ok';
+  if (status === 'running' || status === 'cancelling') return 'bg-info/15 text-info';
+  return 'bg-danger/15 text-danger';
+}
+
+function ScriptSummary({ data }: { readonly data: ParsedScriptExecResult }): JSX.Element {
+  const { t } = useI18n();
+  const count = data.calls.length + data.pendingCalls.length;
+  const errorCount = data.calls.filter((call) => call.isError).length;
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+      <span className="text-fg-muted">
+        {count > 0 ? t('tool.scriptCallsSummary', { count }) : t('tool.scriptNoCalls')}
+      </span>
+      {data.status && (
+        <span
+          className={`rounded px-1.5 py-0.5 text-[10px] uppercase ${scriptStatusClass(
+            data.status,
+          )}`}
+        >
+          {data.status}
+        </span>
+      )}
+      {(errorCount > 0 || data.hadToolErrors) && (
+        <span className="rounded bg-danger/15 px-1.5 py-0.5 text-[10px] text-danger">
+          {errorCount > 0 ? `${errorCount} err` : t('tool.scriptEarlierErrors')}
+        </span>
+      )}
+      {data.cellId && <span className="text-fg-muted">{data.cellId}</span>}
+      {data.cursor !== undefined && <span>cursor={data.cursor}</span>}
+      {data.cleanupComplete !== undefined && (
+        <span>cleanupComplete={String(data.cleanupComplete)}</span>
+      )}
+    </div>
+  );
+}
+
+function ScriptCallRow({
+  call,
+}: {
+  call: z.infer<typeof scriptCall> & { status?: string };
+}): JSX.Element {
+  return (
+    <div className="rounded border border-border-default bg-surface-2/40 px-2 py-1 text-[11px] font-mono text-fg-secondary break-all whitespace-pre-wrap max-h-48 overflow-auto">
+      <div className={call.isError ? 'text-danger' : 'text-fg-primary'}>
+        {call.id !== undefined && `#${call.id} `}
+        {call.name}
+        {call.status && <span className="text-warn"> {call.status}</span>}
+      </div>
+      {call.notes && <div>{call.notes}</div>}
+      {call.input && <div className="text-fg-muted">{scriptText(call.input)}</div>}
+      {call.preview && <div>{call.preview}</div>}
+      {call.content && <div className="text-danger">{call.content}</div>}
+    </div>
+  );
+}
+
+function ScriptExecResultCard({ data }: { readonly data: ParsedScriptExecResult }): JSX.Element {
+  const { t } = useI18n();
+  const output = data.outputs?.join('\n');
+  const value = scriptText(data.value);
+  const legacy = scriptText(data.output);
+  const calls = [...data.calls, ...data.pendingCalls];
+  return (
+    <section className="space-y-1.5" data-testid="script-exec-result">
+      <ScriptSummary data={data} />
+      {data.wrapUpNote && <div className="text-xs text-warn">{data.wrapUpNote}</div>}
+      {data.settledCallsNote && (
+        <div className="rounded border border-warn/40 bg-warn/10 px-2 py-1 text-[11px] text-warn">
+          {t('tool.scriptSettledNote')} {data.settledCallsNote}
+        </div>
+      )}
+      {calls.map((call, idx) => (
+        <ScriptCallRow key={call.id ?? idx} call={call} />
+      ))}
+      {data.error && (
+        <pre className="text-xs whitespace-pre-wrap break-all max-h-48 overflow-auto text-danger">
+          {data.error}
+        </pre>
+      )}
+      {output && (
+        <pre className="text-xs whitespace-pre-wrap break-all max-h-64 overflow-auto text-ok">
+          {output}
+        </pre>
+      )}
+      {value !== undefined && (
+        <pre className="whitespace-pre-wrap break-all max-h-64 overflow-auto">{value}</pre>
+      )}
+      {legacy !== undefined && legacy !== value && legacy !== output && (
+        <pre className="whitespace-pre-wrap break-all max-h-64 overflow-auto">{legacy}</pre>
+      )}
+    </section>
+  );
+}
+
+registerToolInputRenderer('script_exec', ({ input }) => {
+  const code = pickString(input, 'code');
+  if (code === null) return null;
+  return <ScriptExecInputCard code={code} />;
+});
+
+for (const tool of ['script_exec', 'script_wait']) {
+  registerToolResultRenderer(tool, ({ result }) => {
+    const parsed = parseScriptExecResult(result);
+    return parsed ? <ScriptExecResultCard data={parsed} /> : null;
+  });
+}

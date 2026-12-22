@@ -18,13 +18,16 @@ import {
   loadKodaxCompactionConfig,
   loadKodaxConfigOverview,
   loadKodaxCustomProviders,
+  loadKodaxProviderModelTiers,
   loadKodaxRunConfig,
   loadKodaxUserDefaults,
+  normalizeSpaceCustomProviderForSdk,
   registerKodaxCustomProviders,
   removeKodaxConfigCustomProvider,
   setUserConfigImpl,
   updateKodaxCompactionConfig,
   updateKodaxConfigCustomProvider,
+  updateKodaxProviderModelTiers,
   type KodaxUserConfigImpl,
 } from '../kodax/user-config.js';
 
@@ -959,4 +962,344 @@ test('clearing a shared image pixel cap removes it but leaves per-model CLI caps
 
   const perModel = [{ id: 'glm-v', imagePixelCap: 6_100_000 }, 'glm-v-alt'];
   assert.deepEqual(await updateGlmModels(perModel), perModel);
+});
+
+test('custom provider round-trips OpenAI Responses API, baseProvider, and video settings', async () => {
+  const config: Record<string, unknown> = {
+    customProviders: [
+      {
+        name: 'openai-resp',
+        protocol: 'openai',
+        api: 'responses',
+        baseProvider: 'openai',
+        baseUrl: 'https://api.openai.com/v1',
+        apiKeyEnv: 'OPENAI_ALT_KEY',
+        model: 'gpt-6.2-sol',
+      },
+      {
+        name: 'video-gw',
+        protocol: 'openai',
+        api: 'chat-completions',
+        baseUrl: 'https://video.example.com/v1',
+        apiKeyEnv: 'VIDEO_GW_KEY',
+        model: 'video-model',
+        videoInput: true,
+        maxVideoBytes: 16 * 1024 * 1024,
+      },
+    ],
+  };
+  mockUserConfig(config);
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.equal(loaded[0]?.api, 'responses');
+  assert.equal(loaded[0]?.baseProvider, 'openai');
+  assert.equal(loaded[1]?.api, 'chat-completions');
+  assert.equal(loaded[1]?.videoInput, true);
+  assert.equal(loaded[1]?.maxVideoBytes, 16 * 1024 * 1024);
+
+  // Clearing videoInput and switching to Responses API replaces modeled keys cleanly.
+  await updateKodaxConfigCustomProvider('video-gw', {
+    displayName: 'video-gw',
+    protocol: 'openai',
+    api: 'responses',
+    baseProvider: 'openai',
+    baseUrl: 'https://video.example.com/v1',
+    apiKeyEnv: 'VIDEO_GW_KEY',
+    defaultModel: 'video-model',
+  });
+  const updated = (config.customProviders as Array<Record<string, unknown>>)[1];
+  assert.equal(updated?.api, 'responses');
+  assert.equal(updated?.baseProvider, 'openai');
+  assert.equal('videoInput' in (updated ?? {}), false);
+  assert.equal('maxVideoBytes' in (updated ?? {}), false);
+});
+
+test('custom provider without apiKeyEnv (FEATURE_329) loads and registers without injecting empty apiKeyEnv', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  mockUserConfig(
+    {
+      customProviders: [
+        {
+          name: 'keyless-cli-gw',
+          protocol: 'openai',
+          baseUrl: 'https://cli-gw.example.com/v1',
+          model: 'gpt-6.2-sol',
+        },
+      ],
+    },
+    { registerCalls: calls },
+  );
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.equal(loaded.length, 1);
+  assert.equal(loaded[0]?.id, 'keyless-cli-gw');
+  assert.equal(loaded[0]?.apiKeyEnv, '');
+
+  await registerKodaxCustomProviders();
+  const registered = calls[0]?.customProviders?.[0] as Record<string, unknown> | undefined;
+  assert.equal(registered?.name, 'keyless-cli-gw');
+  assert.equal('apiKeyEnv' in (registered ?? {}), false);
+});
+
+test('loadKodaxCustomProviders and registerKodaxCustomProviders preserve baseProvider', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  mockUserConfig(
+    {
+      customProviders: [
+        {
+          name: 'anthropic-team',
+          protocol: 'anthropic',
+          baseUrl: 'https://api.anthropic.com',
+          baseProvider: 'anthropic',
+          apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+          model: 'claude-sonnet-5-5',
+        },
+      ],
+    },
+    { registerCalls: calls },
+  );
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.equal(loaded[0]?.baseProvider, 'anthropic');
+
+  await registerKodaxCustomProviders([
+    {
+      id: 'custom_0123456789abcdef',
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      baseProvider: 'openai',
+      apiKeyEnv: 'OPENAI_SECOND_API_KEY',
+      defaultModel: 'gpt-6.2-sol',
+    },
+  ]);
+
+  assert.equal(
+    (calls[0]?.customProviders?.[0] as { baseProvider?: unknown })?.baseProvider,
+    'anthropic',
+  );
+  assert.equal(
+    (calls[0]?.customProviders?.[1] as { baseProvider?: unknown })?.baseProvider,
+    'openai',
+  );
+});
+
+test('updateKodaxConfigCustomProvider sets and clears baseProvider cleanly', async () => {
+  const config: Record<string, unknown> = {
+    customProviders: [
+      {
+        name: 'anthropic-team',
+        protocol: 'anthropic',
+        baseUrl: 'https://api.anthropic.com',
+        apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+        model: 'claude-sonnet-5-5',
+      },
+    ],
+  };
+  mockUserConfig(config);
+
+  await updateKodaxConfigCustomProvider('anthropic-team', {
+    displayName: 'anthropic-team',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    baseProvider: 'anthropic',
+    apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+    defaultModel: 'claude-sonnet-5-5',
+  });
+  assert.equal(
+    (config.customProviders as Array<{ baseProvider?: unknown }>)[0]?.baseProvider,
+    'anthropic',
+  );
+
+  await updateKodaxConfigCustomProvider('anthropic-team', {
+    displayName: 'anthropic-team',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com',
+    apiKeyEnv: 'ANTHROPIC_TEAM_API_KEY',
+    defaultModel: 'claude-sonnet-5-5',
+  });
+  assert.equal(
+    'baseProvider' in ((config.customProviders as Array<Record<string, unknown>>)[0] ?? {}),
+    false,
+  );
+});
+
+test('loadKodaxCustomProviders, registerKodaxCustomProviders, and updateKodaxConfigCustomProvider handle modelCapabilityPresets cleanly', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  const config: Record<string, unknown> = {
+    customProviders: [
+      {
+        name: 'glm-relay',
+        protocol: 'openai',
+        baseUrl: 'https://gateway.example.com/v1',
+        apiKeyEnv: 'GLM_RELAY_KEY',
+        model: 'relay-glm',
+        models: [
+          {
+            id: 'relay-glm',
+            wireModel: 'zai/glm-5.3',
+            capabilityPreset: { provider: 'zhipu', model: 'glm-5.3' },
+          },
+          'relay-plain',
+        ],
+      },
+    ],
+  };
+  mockUserConfig(config, { registerCalls: calls });
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.deepEqual(loaded[0]?.models, ['relay-glm', 'relay-plain']);
+  assert.deepEqual(loaded[0]?.modelCapabilityPresets, {
+    'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+  });
+
+  await registerKodaxCustomProviders([
+    {
+      id: 'custom_0123456789abcdef',
+      protocol: 'openai',
+      baseUrl: 'https://proxy.example.com/v1',
+      apiKeyEnv: 'PROXY_KEY',
+      defaultModel: 'relay-glm',
+      models: ['relay-glm', 'relay-plain'],
+      modelCapabilityPresets: {
+        'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+      },
+    },
+  ]);
+
+  const registeredSpace = calls[0]?.customProviders?.[1] as {
+    models?: unknown[];
+  };
+  assert.deepEqual(registeredSpace?.models, [
+    { id: 'relay-glm', capabilityPreset: { provider: 'zhipu', model: 'glm-5.3' } },
+    'relay-plain',
+  ]);
+
+  // Verify the real KodaX SDK accepts the serialized Space custom provider config and applies the preset.
+  const { createCustomProvider } = await import('@kodax-ai/kodax/llm');
+  const sdkProvider = createCustomProvider(
+    calls[0]?.customProviders?.[1] as Parameters<typeof createCustomProvider>[0],
+  );
+  assert.equal(sdkProvider.getEffectiveContextWindow('relay-glm'), 1_000_000);
+  assert.equal(sdkProvider.getEffectiveMaxOutputTokens('relay-glm'), 131_072);
+
+  // Clearing modelCapabilityPresets in Space strips capabilityPreset while preserving CLI-only wireModel.
+  await updateKodaxConfigCustomProvider('glm-relay', {
+    displayName: 'glm-relay',
+    protocol: 'openai',
+    baseUrl: 'https://gateway.example.com/v1',
+    apiKeyEnv: 'GLM_RELAY_KEY',
+    defaultModel: 'relay-glm',
+    models: ['relay-glm', 'relay-plain'],
+  });
+  const updatedModels = (config.customProviders as Array<{ models?: unknown[] }>)[0]?.models;
+  assert.deepEqual(updatedModels, [{ id: 'relay-glm', wireModel: 'zai/glm-5.3' }, 'relay-plain']);
+
+  // Responses API rejects modelCapabilityPresets during SDK normalization.
+  const rejected = normalizeSpaceCustomProviderForSdk({
+    id: 'custom_1111111111111111',
+    protocol: 'openai',
+    api: 'responses',
+    baseUrl: 'https://proxy.example.com/v1',
+    apiKeyEnv: 'PROXY_KEY',
+    defaultModel: 'relay-glm',
+    modelCapabilityPresets: {
+      'relay-glm': { provider: 'zhipu', model: 'glm-5.3' },
+    },
+  });
+  assert.equal(rejected, null);
+});
+
+test('custom providers round-trip fastModel and deepModel through Space config and live SDK', async () => {
+  const calls: Array<{ customProviders?: unknown[] }> = [];
+  const config: Record<string, unknown> = {
+    customProviders: [
+      {
+        name: 'tiered-relay',
+        protocol: 'openai',
+        baseUrl: 'https://relay.example.com/v1',
+        apiKeyEnv: 'TIERED_RELAY_KEY',
+        model: 'relay-main',
+        fastModel: 'relay-fast',
+        deepModel: 'relay-deep',
+      },
+    ],
+  };
+  mockUserConfig(config, { registerCalls: calls });
+
+  const loaded = await loadKodaxCustomProviders();
+  assert.equal(loaded[0]?.fastModel, 'relay-fast');
+  assert.equal(loaded[0]?.deepModel, 'relay-deep');
+
+  await registerKodaxCustomProviders([
+    {
+      id: 'custom_abcdef0123456789',
+      protocol: 'openai',
+      baseUrl: 'https://space-relay.example.com/v1',
+      apiKeyEnv: 'SPACE_RELAY_KEY',
+      defaultModel: 'space-main',
+      fastModel: 'space-fast',
+      deepModel: 'space-deep',
+    },
+  ]);
+
+  const registered = calls[0]?.customProviders?.[1] as Record<string, unknown> | undefined;
+  assert.equal(registered?.fastModel, 'space-fast');
+  assert.equal(registered?.deepModel, 'space-deep');
+
+  const { createCustomProvider } = await import('@kodax-ai/kodax/llm');
+  const sdkProvider = createCustomProvider(
+    registered as unknown as Parameters<typeof createCustomProvider>[0],
+  );
+  assert.deepEqual(sdkProvider.getTierModels(), { fast: 'space-fast', deep: 'space-deep' });
+
+  // Clearing fastModel / deepModel on update removes them cleanly from config.json.
+  await updateKodaxConfigCustomProvider('tiered-relay', {
+    displayName: 'tiered-relay',
+    protocol: 'openai',
+    baseUrl: 'https://relay.example.com/v1',
+    apiKeyEnv: 'TIERED_RELAY_KEY',
+    defaultModel: 'relay-main',
+  });
+  const updated = (config.customProviders as Array<Record<string, unknown>>)[0];
+  assert.equal('fastModel' in (updated ?? {}), false);
+  assert.equal('deepModel' in (updated ?? {}), false);
+});
+
+test('providerModelTiers loads, merges per provider, and clears cleanly', async () => {
+  const config: Record<string, unknown> = {
+    providerModelTiers: {
+      openai: { fast: 'gpt-5-mini', deep: 'gpt-6.2-sol' },
+    },
+  };
+  mockUserConfig(config);
+
+  assert.deepEqual(await loadKodaxProviderModelTiers(), {
+    openai: { fast: 'gpt-5-mini', deep: 'gpt-6.2-sol' },
+  });
+
+  // Update anthropic without disturbing openai
+  const added = await updateKodaxProviderModelTiers('anthropic', {
+    fastModel: 'claude-haiku-5-5',
+  });
+  assert.equal(added.fastModel, 'claude-haiku-5-5');
+  assert.equal(added.deepModel, undefined);
+  assert.deepEqual(config.providerModelTiers, {
+    openai: { fast: 'gpt-5-mini', deep: 'gpt-6.2-sol' },
+    anthropic: { fast: 'claude-haiku-5-5' },
+  });
+
+  // Clear one tier on openai while preserving the other
+  const partial = await updateKodaxProviderModelTiers('openai', { fastModel: null });
+  assert.equal(partial.fastModel, undefined);
+  assert.equal(partial.deepModel, 'gpt-6.2-sol');
+  assert.deepEqual(config.providerModelTiers, {
+    openai: { deep: 'gpt-6.2-sol' },
+    anthropic: { fast: 'claude-haiku-5-5' },
+  });
+
+  // Clearing remaining tiers removes providerModelTiers completely
+  await updateKodaxProviderModelTiers('openai', { deepModel: null });
+  const empty = await updateKodaxProviderModelTiers('anthropic', { fastModel: null });
+  assert.equal(empty.nextMap, null);
+  assert.equal(config.providerModelTiers, undefined);
 });

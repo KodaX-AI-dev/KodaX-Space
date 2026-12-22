@@ -1,4 +1,5 @@
 import { expect, test, type Locator } from '@playwright/test';
+import { useDirectTools } from './contract-tool-steps.js';
 import {
   createLocalSdkProvider,
   currentSdkSession,
@@ -26,10 +27,15 @@ async function tallies(cluster: Locator): Promise<string[]> {
 
 test('a follow-up streams thinking, tools and the answer without losing or doubling its query', async () => {
   const provider = await createLocalSdkProvider();
-  const { space } = await launchRealSdkSpace(`render-chain-${Date.now()}`, provider.url);
+  const { space, projectRoot } = await launchRealSdkSpace(
+    `render-chain-${Date.now()}`,
+    provider.url,
+  );
   const { page } = space;
   const shot = (name: string) => page.screenshot({ path: test.info().outputPath(`${name}.png`) });
   try {
+    provider.setProject(projectRoot);
+    await useDirectTools(page);
     await sendSdkPrompt(space, 'WARMUP');
     await expect(page.getByText('SDK_REPLY:WARMUP')).toBeVisible({ timeout: 20_000 });
     const sessionId = await currentSdkSession(space);

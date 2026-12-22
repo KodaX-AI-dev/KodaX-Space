@@ -110,8 +110,8 @@ async function assertSourceFiles(space: Space, projectRoot: string) {
 }
 
 const HOST_CONTRACT_PROBE = `
-    const settings=await client.sessions.getSettingsVersioned(process.env.SPACE_CONTRACT_SESSION);
-    process.stdout.write(JSON.stringify({capabilities:client.capabilities,workModeLocked:settings.workModeLocked}));
+    const settings=await client.call('session.settings.get', {sessionId:process.env.SPACE_CONTRACT_SESSION});
+    process.stdout.write(JSON.stringify({methods:client.handshake.methods,workModeLocked:settings.workModeLocked}));
   `;
 
 async function verifyHostContracts(space: Space, sessionId: string) {
@@ -122,22 +122,18 @@ async function verifyHostContracts(space: Space, sessionId: string) {
     20_000,
   );
   const facts = JSON.parse(stdout) as {
-    capabilities: Record<string, number | { version: number }>;
+    methods: string[];
     workModeLocked: boolean;
   };
-  for (const name of [
-    'productHistoryLocation',
-    'productHistoryTurnResolution',
-    'productInputRecovery',
-    'productExecutionModeConstraint',
-    'repoIntelligenceDiagnostics',
-  ]) {
-    const capability = facts.capabilities[name];
-    expect(
-      typeof capability === 'number' ? capability : capability?.version,
-      name,
-    ).toBeGreaterThanOrEqual(name.startsWith('productHistory') ? 2 : 1);
-  }
+  expect(facts.methods).toEqual(
+    expect.arrayContaining([
+      'history.read',
+      'history.resolveTurn',
+      'input.get',
+      'session.settings.update',
+      'repo.intelligence.inspect',
+    ]),
+  );
   expect(facts.workModeLocked).toBe(true);
   const executable = await space.app.evaluate(({ app }) => ({
     packaged: app.isPackaged,

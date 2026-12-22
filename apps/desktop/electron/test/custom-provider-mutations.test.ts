@@ -42,7 +42,6 @@ function fakeDependencies(initial?: CustomProvider) {
   let updateCalls = 0;
 
   const deletion: RuntimeCustomProviderDeletion = {
-    runtimeSelected: true,
     deleted: true,
     previous: {
       name: PROVIDER_ID,
@@ -71,7 +70,12 @@ function fakeDependencies(initial?: CustomProvider) {
         if (updateCalls > 1 && storeRollbackUpdateError) throw storeRollbackUpdateError;
         const existing = providers.get(id);
         if (!existing) return false;
-        providers.set(id, { ...existing, ...structuredClone(provider), id, createdAt: existing.createdAt });
+        providers.set(id, {
+          ...existing,
+          ...structuredClone(provider),
+          id,
+          createdAt: existing.createdAt,
+        });
         return true;
       },
       removeCustom: async (id) => {
@@ -120,7 +124,10 @@ test('add rolls the Space record back when Runtime catalog synchronization fails
   const fake = fakeDependencies();
   fake.failRuntimeUpsert(new Error('runtime unavailable'));
 
-  await assert.rejects(addSpaceCustomProvider(editable(), fake.dependencies), /runtime unavailable/);
+  await assert.rejects(
+    addSpaceCustomProvider(editable(), fake.dependencies),
+    /runtime unavailable/,
+  );
 
   assert.equal(fake.providers.has(PROVIDER_ID), false);
   assert.deepEqual(fake.calls, ['store.add', 'runtime.upsert', 'store.remove']);

@@ -10,7 +10,6 @@ test('ordinary SDK information is neutral while failures and local workflow warn
     ],
     [],
     [],
-    [],
     { workflow: [{ id: 'paused', content: 'Workflow paused', sentAt: 1 }] },
   );
   assert.deepEqual(
@@ -34,7 +33,6 @@ test('the accepted SDK input replaces its optimistic bubble despite different at
       {
         id: 'sdk-answer',
         type: 'assistant',
-        outputId: 'output',
         outputState: 'committed',
         text: 'answer',
       },
@@ -58,8 +56,8 @@ test('the accepted SDK input replaces its optimistic bubble despite different at
 
 test('SDK block and tool execution identities remain distinct without a reconstructed turn', () => {
   const projected = projectProductConversation([
-    { id: 'thinking', type: 'thinking', text: 'why', outputId: 'output' },
-    { id: 'text', type: 'assistant', text: 'answer', outputId: 'output' },
+    { id: 'thinking', type: 'thinking', text: 'why' },
+    { id: 'text', type: 'assistant', text: 'answer' },
     {
       id: 'execution-1',
       type: 'tool',
@@ -76,41 +74,6 @@ test('SDK block and tool execution identities remain distinct without a reconstr
   assert.deepEqual(
     projected.messages.map((message) => message.id),
     ['thinking', 'text', 'execution-1', 'execution-2'],
-  );
-});
-
-test('actions retain the SDK history boundary of the selected final output without merging text planes', () => {
-  const projected = projectProductConversation(
-    [
-      { id: 'view-user', type: 'user', inputId: 'input', text: 'prompt' },
-      { id: 'view-answer', type: 'assistant', outputId: 'output', text: 'answer' },
-    ],
-    [],
-    [],
-    [
-      {
-        id: 'history-user',
-        type: 'user',
-        inputId: 'input',
-        text: 'prompt',
-        historyBoundary: { entryId: 'user-entry', sourceRevision: 'source' },
-      },
-      {
-        id: 'history-answer',
-        type: 'assistant',
-        outputId: 'output',
-        text: 'answer',
-        historyBoundary: { entryId: 'answer-entry', sourceRevision: 'source' },
-      },
-    ],
-  );
-  assert.deepEqual(projected.userMessages[0]?.historyBoundary, {
-    boundaryId: 'answer-entry',
-    sourceRevision: 'source',
-  });
-  assert.deepEqual(
-    projected.messages.map((message) => message.id),
-    ['view-user', 'view-answer'],
   );
 });
 
@@ -208,7 +171,6 @@ test('Space command and workflow notices remain visible without changing SDK out
     ],
     [],
     [],
-    [],
     {
       local: [{ id: 'command', content: '/status', sentAt: 3, variant: 'echo' }],
       workflow: [{ id: 'workflow', content: 'Workflow paused', sentAt: 4 }],
@@ -228,13 +190,25 @@ test('a cut-off tool input preview keeps its complete leading string fields', ()
       id: 'edit',
       type: 'tool',
       text: '',
-      tool: { callId: 'e', name: 'edit', status: 'success', inputText: editPreview, totalInputLength: 900 },
+      tool: {
+        callId: 'e',
+        name: 'edit',
+        status: 'success',
+        inputText: editPreview,
+        totalInputLength: 900,
+      },
     },
     {
       id: 'bridged',
       type: 'tool',
       text: '',
-      tool: { callId: 'b', name: 'tool_call', status: 'success', inputText: bridgedPreview, totalInputLength: 900 },
+      tool: {
+        callId: 'b',
+        name: 'tool_call',
+        status: 'success',
+        inputText: bridgedPreview,
+        totalInputLength: 900,
+      },
     },
     {
       id: 'complete',
@@ -246,7 +220,12 @@ test('a cut-off tool input preview keeps its complete leading string fields', ()
       id: 'not-json',
       type: 'tool',
       text: '',
-      tool: { callId: 'n', name: 'bash', status: 'running', inputText: String.raw`{"command":"a\q","x` },
+      tool: {
+        callId: 'n',
+        name: 'bash',
+        status: 'running',
+        inputText: String.raw`{"command":"a\q","x`,
+      },
     },
   ]);
   const inputs = projected.messages.map((message) =>
@@ -258,6 +237,44 @@ test('a cut-off tool input preview keeps its complete leading string fields', ()
     { path: '/x' },
     { input: String.raw`{"command":"a\q","x` },
   ]);
+});
+
+test('transcript gaps sit between their saved neighbours and a trailing gap before the live input', () => {
+  const { messages } = projectProductConversation(
+    [
+      { id: 'a', type: 'assistant', text: 'a' },
+      { id: 'x', type: 'assistant', text: 'x' },
+    ],
+    [],
+    [
+      {
+        id: 'queued',
+        content: 'next',
+        matchContent: 'next',
+        sentAt: 1,
+        queueMode: 'after-turn',
+        status: 'queued',
+      },
+    ],
+    {},
+    [
+      { at: 1, afterId: 'a', beforeId: 'x', unjoinable: true },
+      { at: 2, afterId: 'x', unjoinable: false },
+    ],
+  );
+  assert.deepEqual(
+    messages.map((message) => [
+      message.id,
+      message.kind === 'system_notice' ? message.transcriptGap?.unjoinable : undefined,
+    ]),
+    [
+      ['a', undefined],
+      ['gap:a:x', true],
+      ['x', undefined],
+      ['gap:x:', false],
+      ['queued', undefined],
+    ],
+  );
 });
 
 test('an undelivered or withdrawn queued input keeps its place above turns sent after it', () => {
@@ -302,11 +319,59 @@ test('a local notice issued before a queued send stays above that queued bubble'
         sentAt: 4,
       },
     ],
-    [],
     { local: [{ id: 'command', content: '/status', sentAt: 3, variant: 'echo' }] },
   );
   assert.deepEqual(
     projected.messages.map((message) => message.id),
     ['user-1', 'command', 'queued'],
+  );
+});
+
+test('SDK retry and recovery notices keep their order ahead of thinking and assistant output', () => {
+  const projected = projectProductConversation([
+    { id: 'user-1', type: 'user', inputId: 'in-1', text: '你好', timestamp: 10 },
+    {
+      id: 'retry-1',
+      type: 'info',
+      icon: '⏳',
+      text: 'Provider request timed out · retrying 1/4 in 2s',
+      timestamp: 12,
+    },
+    {
+      id: 'retry-2',
+      type: 'info',
+      icon: '⏳',
+      text: 'Stream unstable, switching to non-streaming mode',
+      timestamp: 14,
+    },
+    {
+      id: 'think-1',
+      type: 'thinking',
+      outputState: 'committed',
+      text: '思考中...',
+      timestamp: 18,
+    },
+    {
+      id: 'answer-1',
+      type: 'assistant',
+      outputState: 'committed',
+      text: '你好！已就位。',
+      timestamp: 20,
+    },
+  ]);
+
+  assert.deepEqual(
+    projected.messages.map((message) => [
+      message.id,
+      message.kind,
+      message.kind === 'system_notice' ? message.icon : undefined,
+    ]),
+    [
+      ['user-1', 'user', undefined],
+      ['retry-1', 'system_notice', '⏳'],
+      ['retry-2', 'system_notice', '⏳'],
+      ['think-1', 'assistant_text', undefined],
+      ['answer-1', 'assistant_text', undefined],
+    ],
   );
 });

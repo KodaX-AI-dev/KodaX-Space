@@ -48,6 +48,41 @@ export const customProviderImagePixelCapSchema = z
   .min(CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MIN)
   .max(CUSTOM_PROVIDER_IMAGE_PIXEL_CAP_MAX);
 
+export const customProviderApiSchema = z.enum(['chat-completions', 'responses']);
+export type CustomProviderApi = z.infer<typeof customProviderApiSchema>;
+
+export const customProviderBaseProviderSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9][a-z0-9._-]{0,63}$/, { message: 'baseProvider must be a built-in provider id' });
+
+export const customProviderModelCapabilityPresetSchema = z.object({
+  provider: customProviderBaseProviderSchema,
+  model: z.string().min(1).max(128),
+});
+export type CustomProviderModelCapabilityPreset = z.infer<
+  typeof customProviderModelCapabilityPresetSchema
+>;
+
+export const customProviderModelCapabilityPresetsSchema = z
+  .record(z.string().min(1).max(128), customProviderModelCapabilityPresetSchema)
+  .refine((value) => Object.keys(value).length <= 64, {
+    message: 'modelCapabilityPresets supports at most 64 models',
+  });
+export type CustomProviderModelCapabilityPresets = z.infer<
+  typeof customProviderModelCapabilityPresetsSchema
+>;
+
+export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN = 1;
+export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_DEFAULT = 20 * 1024 * 1024;
+export const CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX = 2_147_483_647;
+export const customProviderMaxVideoBytesSchema = z
+  .number()
+  .int()
+  .min(CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MIN)
+  .max(CUSTOM_PROVIDER_MAX_VIDEO_BYTES_MAX);
+
 // --- 共享：单个 provider 描述 ---
 //
 // `id` 是稳定的标识符（如 'anthropic'、'zhipu-coding'）
@@ -85,7 +120,8 @@ const credentialStateSchema = z.object({
 const providerInfoSchema = z.object({
   id: z.string().min(1).max(64),
   displayName: z.string().min(1).max(128),
-  apiKeyEnv: z.string().min(1).max(128),
+  // Empty string when a KodaX CLI custom provider omits apiKeyEnv (FEATURE_329; key stored via auth.json/lease).
+  apiKeyEnv: z.string().max(128),
   protocol: z.enum([
     'anthropic',
     'openai',
@@ -97,7 +133,11 @@ const providerInfoSchema = z.object({
     'codex-cli',
   ]),
   defaultModel: z.string().min(1).max(128),
+  fastModel: z.string().min(1).max(128).optional(),
+  deepModel: z.string().min(1).max(128).optional(),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
+  /** True when `models` was inherited from a verified `baseProvider` rather than set explicitly. */
+  inheritedModels: z.boolean().optional(),
   configured: z.boolean(),
   configuredSource: z.enum([
     'none',
@@ -118,8 +158,15 @@ const providerInfoSchema = z.object({
   // 自定义 provider 才有；built-in 走 SDK 内置 baseUrl
   baseUrl: z.string().min(1).max(512).optional(),
   skipBaseUrlValidation: z.boolean().optional(),
+  api: customProviderApiSchema.optional(),
+  /** Optional official built-in provider id to inherit models, limits, reasoning, cache, and cost rates from. */
+  baseProvider: customProviderBaseProviderSchema.optional(),
+  /** Optional per-model built-in capability presets (custom relays/gateways; Chat Completions or Anthropic only). */
+  modelCapabilityPresets: customProviderModelCapabilityPresetsSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
+  videoInput: z.boolean().optional(),
+  maxVideoBytes: customProviderMaxVideoBytesSchema.optional(),
   contextWindow: customProviderContextWindowSchema.optional(),
   imagePixelCap: customProviderImagePixelCapSchema.optional(),
   // 自定义 provider 的 reasoning 声明（friendly 形态）；缺省 = 未声明（走 SDK 默认能力表）
@@ -228,6 +275,32 @@ export const providerSetDefaultChannel = {
   }),
 } as const;
 
+// --- Invoke: provider.setModelTiers ---
+//
+// 配置内置 Provider 在 ~/.kodax/config.json#providerModelTiers 中的 fast / deep 档位模型。
+// 传 null 或空字符串表示清除该档位覆盖（回退到全局 tier 或当前活跃模型）。
+const optionalTierModelInputSchema = z.preprocess(
+  (value) => (typeof value === 'string' && value.trim().length === 0 ? null : value),
+  z.string().trim().min(1).max(128).nullable().optional(),
+);
+
+export const providerSetModelTiersChannel = {
+  name: 'provider.setModelTiers',
+  direction: 'invoke',
+  input: z
+    .object({
+      providerId: z.string().min(1).max(64),
+      fastModel: optionalTierModelInputSchema,
+      deepModel: optionalTierModelInputSchema,
+    })
+    .strict(),
+  output: z.object({
+    ok: z.boolean(),
+    fastModel: z.string().min(1).max(128).optional(),
+    deepModel: z.string().min(1).max(128).optional(),
+  }),
+} as const;
+
 // --- Invoke: provider.addCustom ---
 
 function isHttpsBaseUrl(value: string): boolean {
@@ -241,6 +314,8 @@ function isHttpsBaseUrl(value: string): boolean {
 const customProviderConfigInputSchema = z.object({
   displayName: z.string().min(1).max(128),
   protocol: z.enum(['anthropic', 'openai']),
+  api: customProviderApiSchema.optional(),
+  baseProvider: customProviderBaseProviderSchema.optional(),
   baseUrl: z.string().min(1).max(512),
   skipBaseUrlValidation: z.boolean().optional(),
   apiKeyEnv: z
@@ -249,30 +324,87 @@ const customProviderConfigInputSchema = z.object({
     .max(128)
     .regex(/^[A-Z_][A-Z0-9_]{0,127}$/, { message: 'apiKeyEnv must be uppercase snake_case' }),
   defaultModel: z.string().min(1).max(128),
+  fastModel: z.string().trim().min(1).max(128).optional(),
+  deepModel: z.string().trim().min(1).max(128).optional(),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
+  modelCapabilityPresets: customProviderModelCapabilityPresetsSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
+  videoInput: z.boolean().optional(),
+  maxVideoBytes: customProviderMaxVideoBytesSchema.optional(),
   contextWindow: customProviderContextWindowSchema.optional(),
   imagePixelCap: customProviderImagePixelCapSchema.optional(),
   reasoning: customProviderReasoningSchema.optional(),
 });
 
-function validateCustomProviderBaseUrl(
-  value: { readonly baseUrl: string; readonly skipBaseUrlValidation?: boolean },
+function isOfficialAnthropicBaseUrl(value: string): boolean {
+  try {
+    return new URL(value).hostname.toLowerCase() === 'api.anthropic.com';
+  } catch {
+    return false;
+  }
+}
+
+function validateCustomProviderInput(
+  value: {
+    readonly protocol: 'anthropic' | 'openai';
+    readonly api?: CustomProviderApi;
+    readonly baseProvider?: string;
+    readonly baseUrl: string;
+    readonly skipBaseUrlValidation?: boolean;
+    readonly videoInput?: boolean;
+    readonly modelCapabilityPresets?: CustomProviderModelCapabilityPresets;
+  },
   ctx: z.RefinementCtx,
 ): void {
-  if (value.skipBaseUrlValidation === true) return;
-  if (isHttpsBaseUrl(value.baseUrl)) return;
-
-  ctx.addIssue({
-    code: z.ZodIssueCode.custom,
-    path: ['baseUrl'],
-    message: 'baseUrl must use https:// unless URL validation is skipped',
-  });
+  if (value.skipBaseUrlValidation !== true && !isHttpsBaseUrl(value.baseUrl)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['baseUrl'],
+      message: 'baseUrl must use https:// unless URL validation is skipped',
+    });
+  }
+  if (value.api !== undefined && value.protocol !== 'openai') {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['api'],
+      message: 'api is only valid for protocol="openai"',
+    });
+  }
+  if (
+    value.protocol === 'openai' &&
+    value.api === 'responses' &&
+    value.modelCapabilityPresets !== undefined &&
+    Object.keys(value.modelCapabilityPresets).length > 0
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['modelCapabilityPresets'],
+      message: 'modelCapabilityPresets is not supported with api="responses"',
+    });
+  }
+  if (value.videoInput === true) {
+    if (value.protocol === 'openai' && value.api === 'responses') {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['videoInput'],
+        message: 'videoInput is not supported with api="responses"',
+      });
+    } else if (
+      value.protocol === 'anthropic' &&
+      (value.baseProvider === 'anthropic' || isOfficialAnthropicBaseUrl(value.baseUrl))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['videoInput'],
+        message: 'videoInput is not supported for official Anthropic endpoints',
+      });
+    }
+  }
 }
 
 const providerAddCustomInputSchema = customProviderConfigInputSchema.superRefine(
-  validateCustomProviderBaseUrl,
+  validateCustomProviderInput,
 );
 
 const providerUpdateCustomInputSchema = customProviderConfigInputSchema
@@ -280,7 +412,7 @@ const providerUpdateCustomInputSchema = customProviderConfigInputSchema
     providerId: z.string().min(1).max(64),
     expectedCredential: credentialStateSchema.optional(),
   })
-  .superRefine(validateCustomProviderBaseUrl);
+  .superRefine(validateCustomProviderInput);
 
 export const providerAddCustomChannel = {
   name: 'provider.addCustom',
@@ -358,6 +490,8 @@ export const providerModelContextWindowChannel = {
      */
     canDisableThinking: z.boolean().optional(),
     multimodalSupport: z.enum(['none', 'image-input', 'full']).optional(),
+    videoInput: z.boolean().optional(),
+    maxVideoBytes: customProviderMaxVideoBytesSchema.optional(),
   }),
 } as const;
 

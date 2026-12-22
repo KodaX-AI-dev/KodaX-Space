@@ -631,13 +631,33 @@ test('matching live change advances one domain without rebuilding from events', 
   assert.equal(result.state.snapshotRequiredBySession.s_1, undefined);
 });
 
+test('a compaction change sets and clears the compacting flag', () => {
+  let state = replaceSessionLiveProjection(
+    replaceRuntimeProfile(createRuntimeProjectionState(), profile('rt_1', 4)),
+    live('rt_1', 4),
+  );
+  for (const [revision, compacting] of [
+    [5, true],
+    [6, false],
+  ] as const) {
+    state = applySessionLiveChange(state, {
+      sessionId: 's_1',
+      baseProjectionRevision: revision - 1,
+      projectionRevision: revision,
+      cursor: { runtimeId: 'rt_1', seq: revision },
+      change: { domain: 'compaction', compacting },
+    }).state;
+    assert.equal(state.liveBySession.s_1?.compacting, compacting ? true : undefined);
+  }
+});
+
 test('run changes project queued inputs and reset run-scoped live state atomically', () => {
   const initialLive: SpaceSessionLiveProjectionT = {
     ...live('rt_1', 4),
     assistantDraft: { text: 'old answer', startedAt: 1 },
     thinkingDraft: { text: 'old thinking', startedAt: 1 },
     activeTools: [{ toolCallId: 'tool_1', name: 'bash', startedAt: 1 }],
-    managedTask: { phase: 'executing', updatedAt: 1 },
+    managedTask: { phase: 'executing', idleWaiting: false },
     interactions: [
       {
         kind: 'ask-user',

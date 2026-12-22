@@ -16,6 +16,7 @@ const POPOUT_KINDS: readonly PopoutKind[] = [
   'agents',
   'mcp',
   'memory',
+  'wiki',
   'artifact',
   'workflow',
 ];

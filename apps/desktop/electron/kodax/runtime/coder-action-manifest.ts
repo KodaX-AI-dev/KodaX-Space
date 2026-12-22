@@ -68,7 +68,6 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'handoff.dismiss',
   'handoff.list',
   'kodax.getDefaults',
-  'kodax.queueGet',
   'mcp.discover',
   'mcp.logs',
   'mcp.reload',
@@ -80,12 +79,9 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'mcpb.list',
   'mcpb.uninstall',
   'memory.approve',
-  'memory.curate',
+  'memory.forget',
+  'memory.get',
   'memory.list',
-  'memory.pack',
-  'memory.proposal',
-  'memory.readRef',
-  'memory.reject',
   'notification.show',
   'permission.answer',
   'permission.list',
@@ -97,6 +93,7 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'provider.removeKey',
   'provider.setDefault',
   'provider.setKey',
+  'provider.setModelTiers',
   'provider.shareKey',
   'provider.useEnvironment',
   'provider.retryCredential',
@@ -108,6 +105,11 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'session.agentsMd',
   'session.agentsMd.save',
   'session.cancel',
+  'session.pauseRun',
+  'session.resumeRun',
+  'session.stopBackground',
+  'session.listSchedules',
+  'session.deleteSchedule',
   'session.create',
   'session.delete',
   'session.fork',
@@ -134,6 +136,7 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'session.workMode',
   'session.withdrawInput',
   'session.setWorkMode',
+  'session.setToolMode',
   'session.setPermissionMode',
   'session.setProvider',
   'session.setReasoningMode',
@@ -143,7 +146,6 @@ export const FROZEN_V0131_CODER_ENTRYPOINTS = [
   'settings.kodaxConfig.get',
   'settings.kodaxConfig.planIntegrationMigration',
   'settings.kodaxConfig.setCompaction',
-  'settings.setCoderRuntimeMode',
   'settings.setDefaultWorkspace',
   'settings.setLanguageMode',
   'settings.setRuntimeDefaults',
@@ -186,7 +188,6 @@ export const CODER_DAEMON_ROUTED_ENTRYPOINTS = [
   'agent.external.task.sendInput',
   'agent.external.task.start',
   'askUser.reply',
-  'kodax.queueGet',
   'mcp.reload',
   'mcp.tools',
   'permission.answer',
@@ -195,6 +196,11 @@ export const CODER_DAEMON_ROUTED_ENTRYPOINTS = [
   'runtime.profileSnapshot',
   'runtime.extensionHealth',
   'session.cancel',
+  'session.pauseRun',
+  'session.resumeRun',
+  'session.stopBackground',
+  'session.listSchedules',
+  'session.deleteSchedule',
   'session.create',
   'session.delete',
   'session.fork',
@@ -213,6 +219,7 @@ export const CODER_DAEMON_ROUTED_ENTRYPOINTS = [
   'session.workMode',
   'session.withdrawInput',
   'session.setWorkMode',
+  'session.setToolMode',
   'session.setPermissionMode',
   'session.setProvider',
   'session.setReasoningMode',
@@ -250,9 +257,6 @@ function targetOwnerFor(entrypoint: InvokeChannelName): CoderActionTargetOwner {
   ) {
     return 'space-ui-only';
   }
-  if (entrypoint === 'settings.setCoderRuntimeMode') {
-    return 'space-host-provider';
-  }
   return 'space-host-provider';
 }
 
@@ -267,7 +271,6 @@ function capabilityFor(entrypoint: InvokeChannelName): string | undefined {
   if (entrypoint.startsWith('permission.')) return 'runtime.permissions';
   if (entrypoint === 'session.statistics' || entrypoint === 'session.executionFacts')
     return 'runtime.statistics';
-  if (entrypoint === 'kodax.queueGet') return 'runtime.inputQueue';
   if (entrypoint === 'provider.setDefault') return 'runtime.config.cas';
   if (
     entrypoint === 'settings.setRuntimeDefaults' ||

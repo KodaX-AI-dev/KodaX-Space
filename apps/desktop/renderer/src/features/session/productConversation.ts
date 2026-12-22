@@ -1,8 +1,9 @@
 import { productItemBodyLength } from '../../lib/productItemContent.js';
 import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
 import type { UserMessage, QueuedUserMessage } from '../../store/transcriptTypes.js';
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 import type { LocalNoticeMessage, WorkflowNoticeMessage } from '../../store/appStore.js';
+import type { TranscriptGap } from '../../store/productSessionView.js';
 
 type QueuedRow = Extract<ConversationMessage, { kind: 'queued_user' }>;
 
@@ -48,7 +49,7 @@ function insertProductNotices(
   return [...result, ...pending];
 }
 
-function toolInput(text?: string): Record<string, unknown> | undefined {
+export function toolInput(text?: string): Record<string, unknown> | undefined {
   if (!text) return undefined;
   try {
     const parsed: unknown = JSON.parse(text);
@@ -112,6 +113,13 @@ function displayItem(
   localUserId?: string,
 ): ConversationMessage {
   const body = productItemBodyLength(item, 'text') !== undefined ? { productItem: item } : {};
+  const videoAttachments =
+    item.attachments
+      ?.filter((attachment) => attachment.kind === 'video')
+      .map(({ path, mediaType }) => ({
+        path,
+        ...(mediaType !== undefined ? { mediaType } : {}),
+      })) ?? [];
   if (item.type === 'user')
     return {
       kind: 'user',
@@ -121,6 +129,7 @@ function displayItem(
       content: item.text,
       sentAt: item.timestamp ?? 0,
       ...(item.imageAttachments ? { attachments: item.imageAttachments } : {}),
+      ...(videoAttachments.length > 0 ? { videoAttachments } : {}),
     };
   if (item.type === 'assistant' || item.type === 'thinking')
     return {
@@ -129,6 +138,9 @@ function displayItem(
       id: item.id,
       text: item.type === 'assistant' ? item.text : '',
       ...(item.type === 'thinking' ? { thinking: item.text } : {}),
+      ...(item.type === 'thinking' && item.endedAt !== undefined
+        ? { thinkingEndedAt: item.endedAt }
+        : {}),
       completed: item.outputState !== 'draft',
       sentAt: item.timestamp,
       turnIndex,
@@ -139,13 +151,15 @@ function displayItem(
       id: item.id,
       toolId: item.id,
       toolName: item.tool.name,
-      ...(item.tool.outputPath || item.tool.totalInputLength !== undefined
+      ...(item.tool.outputSaved || item.tool.totalInputLength !== undefined
         ? { productItem: item }
         : body),
       ...(item.imageAttachments ? { attachments: item.imageAttachments } : {}),
+      ...(videoAttachments.length > 0 ? { videoAttachments } : {}),
       input: toolInput(item.tool.inputText),
       result:
-        item.tool.resultRecorded || ['success', 'error', 'cancelled'].includes(item.tool.status)
+        item.outputState === 'committed' ||
+        ['success', 'error', 'cancelled'].includes(item.tool.status)
           ? item.text
           : undefined,
       progress: item.tool.progress,
@@ -166,31 +180,11 @@ function displayItem(
     ...body,
     variant: item.type === 'error' ? 'error' : item.type === 'sidecar' ? 'sidecar' : 'info',
     ...(item.icon !== undefined ? { icon: item.icon } : {}),
+    ...(item.noticeCode !== undefined ? { noticeCode: item.noticeCode } : {}),
     text: item.text,
-    taskResult: item.taskResult,
     sentAt: item.timestamp,
     ...(item.type === 'error' ? { runtimeRunId: item.sourceRunId } : {}),
   };
-}
-
-function productHistoryBoundary(
-  item: SessionProductItem,
-  historyItems: readonly SessionProductItem[],
-) {
-  if (item.historyBoundary) return item.historyBoundary;
-  if (historyItems.length === 0) return undefined;
-  const identity = item.inputId ?? item.outputId ?? item.tool?.assistantOutputId;
-  const boundaries = new Map(
-    historyItems
-      .filter(
-        (history) =>
-          identity &&
-          (item.type === 'user' ? history.inputId : history.outputId) === identity &&
-          history.historyBoundary,
-      )
-      .map((history) => [JSON.stringify(history.historyBoundary), history.historyBoundary!]),
-  );
-  return boundaries.size === 1 ? [...boundaries.values()][0] : undefined;
 }
 
 function provisionalProductMessages(
@@ -235,13 +229,23 @@ function provisionalProductMessages(
   return { open, settled: queuedRows.filter((row) => row.status === 'failed') };
 }
 
+function gapMessage(gap: TranscriptGap): ConversationMessage {
+  return {
+    kind: 'system_notice',
+    id: `gap:${gap.afterId ?? ''}:${gap.beforeId ?? ''}`,
+    variant: 'gap',
+    text: '',
+    transcriptGap: gap,
+  };
+}
+
 /** Layout projection only: SDK item order and IDs are never reconstructed from events or text. */
 export function projectProductConversation(
   items: readonly SessionProductItem[],
   provisionalUsers: readonly UserMessage[] = [],
   queuedUsers: readonly QueuedUserMessage[] = [],
-  historyItems: readonly SessionProductItem[] = [],
   notices: ProductNotices = {},
+  gaps: readonly TranscriptGap[] = [],
 ): { messages: ConversationMessage[]; userMessages: UserMessage[] } {
   const messages: ConversationMessage[] = [];
   const userMessages: UserMessage[] = [];
@@ -250,8 +254,10 @@ export function projectProductConversation(
       user.operationId && !user.restoredFromHistory ? [[user.operationId, user.id] as const] : [],
     ),
   );
-  for (const item of items) {
-    const boundary = productHistoryBoundary(item, historyItems);
+  const pendingGaps = [...gaps];
+  for (const [index, item] of items.entries()) {
+    while (pendingGaps[0] && pendingGaps[0].at <= index)
+      messages.push(gapMessage(pendingGaps.shift()!));
     if (item.type === 'user')
       userMessages.push({
         id: item.id,
@@ -261,12 +267,6 @@ export function projectProductConversation(
         historyTurnIndex: userMessages.length,
         attachments: item.imageAttachments,
       });
-    const owner = userMessages[userMessages.length - 1];
-    if (owner && boundary)
-      userMessages[userMessages.length - 1] = {
-        ...owner,
-        historyBoundary: { boundaryId: boundary.entryId, sourceRevision: boundary.sourceRevision },
-      };
     messages.push(
       displayItem(
         item,
@@ -279,6 +279,7 @@ export function projectProductConversation(
       ),
     );
   }
+  messages.push(...pendingGaps.map(gapMessage));
   const provisional = provisionalProductMessages(items, provisionalUsers, queuedUsers);
   messages.push(...provisional.open);
   return { messages: insertProductNotices(messages, notices, provisional.settled), userMessages };

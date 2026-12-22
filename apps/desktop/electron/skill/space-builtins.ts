@@ -21,9 +21,9 @@ const hostRegistrations = new WeakMap<object, Promise<void>>();
 const MERGE_RETRY_DELAYS_MS = [25, 50, 100, 200, 400, 800] as const;
 
 interface SkillHost {
-  readonly catalog: {
-    extensions(): Promise<{ readonly extensions: readonly { readonly path: string }[] }>;
-  };
+  call(
+    method: 'extension.list',
+  ): Promise<{ readonly extensions: readonly { readonly path: string }[] }>;
 }
 
 /** Install through the public split-config CAS writer, then verify Host activation. */
@@ -45,7 +45,7 @@ export async function ensureSpaceBuiltinSkillsOnHost(
     const deadline = Date.now() + 5_000;
     while (Date.now() < deadline) {
       if (
-        (await host.catalog.extensions()).extensions.some(
+        (await host.call('extension.list')).extensions.some(
           (extension) => comparablePath(extension.path) === comparablePath(entry),
         )
       )

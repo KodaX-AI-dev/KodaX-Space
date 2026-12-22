@@ -6,7 +6,7 @@
 // 数据来源：renderer 本地 store（不增 IPC）
 //   - Sessions count       = filtered sessions.length
 //   - Messages             = Σ userMessagesBySession[sid].length
-//   - Tokens               = 每个 session 最后一次 iteration_end.tokenCount 累加（无则用近似）
+//   - Tokens               = 每个 session 最新的 root context 读数累加（无则用近似）
 //   - Active days          = sessions[].lastActivityAt 截天去重数
 //   - Current streak       = 从今天倒数连续 active day
 //   - Longest streak       = 历史最长连续 active day 段
@@ -55,8 +55,7 @@ export function WelcomeDashboard(): JSX.Element {
   const sessions = useAppStore((s) => s.sessions);
   const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const userMessagesBySession = useAppStore((s) => s.userMessagesBySession);
-  // tokensBySession 是派生稳定表 (只在 iteration_end / session_complete 时变)，避免订阅
-  // raw eventsBySession 让 dashboard 每个 text_delta 都重算 stats。
+  // tokensBySession 是派生稳定表，只在 context 读数变化时更新。
   const tokensBySession = useAppStore((s) => s.tokensBySession);
   const providers = useAppStore((s) => s.providers);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
@@ -119,12 +118,9 @@ export function WelcomeDashboard(): JSX.Element {
       messages += sessionMessages;
 
       // tokens 三级 fallback：
-      //   1. tokensBySession (派生稳定表): iteration_end 或 session_complete 时已经计算好
+      //   1. tokensBySession (派生稳定表): context 读数时已经计算好
       //   2. msgCount × 1500：从未打开过的 session, SDK summary 给的 msgCount 估算
       //   3. 0：连 msgCount 都没有 (in-flight session 第一条 prompt 之前)
-      // **不再扫 raw events buffer**——之前订阅 eventsBySession 让 dashboard 在每个
-      // text_delta 时全量重算 stats (O(sessions × events))，背景流式时 30+ rerenders/sec.
-      // 现在订阅 tokensBySession 后只在 turn 结束时更新，几乎不抖动。
       const sessionTokenInfo = tokensBySession[s.sessionId];
       let sessionTokens = sessionTokenInfo?.tokens ?? 0;
       if (sessionTokens === 0 && (s.msgCount ?? 0) > 0) {
@@ -148,7 +144,7 @@ export function WelcomeDashboard(): JSX.Element {
       //   3. s.provider：连 provider 表都没找到时，退回 provider id 字符串
       // Legacy sessions without a runtime sidecar use today's defaults only to
       // remain runnable. Do not turn that fallback into false historical model analytics.
-      if (s.runtimeMetadataSource !== 'current-default-fallback') {
+      if (s.provider !== undefined && s.runtimeMetadataSource !== 'current-default-fallback') {
         const providerInfo = providers.find((p) => p.id === s.provider);
         const modelKey = s.model ?? providerInfo?.defaultModel ?? s.provider;
         modelCount.set(modelKey, (modelCount.get(modelKey) ?? 0) + 1);

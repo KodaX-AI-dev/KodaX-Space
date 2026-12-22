@@ -40,6 +40,8 @@ const TOOL_BASE_RISK: Readonly<Record<string, PermissionRisk>> = {
   bash: 'medium',
   shell: 'medium',
   exec: 'medium',
+  script_exec: 'medium',
+  background_shells: 'medium',
   // FEATURE: Space-side hook for SDK skill `!`cmd`` dynamic-context resolution
   // (sdk-skills SkillDynamicContextExecutor)。base risk 与 bash/exec 同级 — extractCommandText
   // 已经从 input.command 里抽出命令文本,会被 dangerous 模式正常扫描 (审查 H2 验证)。
@@ -49,6 +51,11 @@ const TOOL_BASE_RISK: Readonly<Record<string, PermissionRisk>> = {
   curl: 'high',
   network: 'high',
   web_search: 'low', // 读类
+  tool_search: 'low',
+  mcp_search: 'low',
+  mcp_describe: 'low',
+  artifact_open: 'low',
+  artifact_capture: 'low',
 };
 
 // 危险命令模式 — 命中即 risk='danger' + dangerous=true，前端强制键入 CONFIRM。

@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type {
-  SessionEvent,
   SpaceRuntimeProfileProjectionT,
   SpaceSessionLiveProjectionT,
 } from '@kodax-space/space-ipc-schema';
@@ -40,10 +39,8 @@ export function isUnseenTerminalError(
 
 export function deriveSessionStatus(input: {
   readonly pending: boolean;
-  readonly events: readonly SessionEvent[] | undefined;
   readonly awaitingPermission: boolean;
   readonly awaitingAskUser: boolean;
-  readonly errorSeenAt: number;
   readonly errorSeenRunId: string | undefined;
   readonly errorSeenRunIds?: readonly string[];
   readonly runtimeLive: SpaceSessionLiveProjectionT | undefined;
@@ -54,12 +51,6 @@ export function deriveSessionStatus(input: {
 }): SessionStatus {
   const hasCurrentRuntimeId = 'currentRuntimeId' in input;
   const scopedRuntimeAvailable = !hasCurrentRuntimeId || input.currentRuntimeId !== undefined;
-  const eventBelongsToCurrentRuntime = (event: SessionEvent): boolean =>
-    !('runtimeEvent' in event) ||
-    event.runtimeEvent === undefined ||
-    !hasCurrentRuntimeId ||
-    (input.currentRuntimeId !== undefined &&
-      event.runtimeEvent.runtimeId === input.currentRuntimeId);
   const runtimeLive =
     scopedRuntimeAvailable &&
     (!hasCurrentRuntimeId || input.runtimeLive?.cursor.runtimeId === input.currentRuntimeId)
@@ -71,34 +62,14 @@ export function deriveSessionStatus(input: {
     (!hasCurrentRuntimeId || input.runtimeProfileActivity.runtimeId === input.currentRuntimeId)
       ? input.runtimeProfileActivity
       : undefined;
-  const terminalEventOrigins = (input.events ?? [])
-    .filter(
-      (event) =>
-        eventBelongsToCurrentRuntime(event) &&
-        (event.kind === 'session_complete' || event.kind === 'session_error'),
-    )
-    .flatMap((event) =>
-      'runtimeEvent' in event && event.runtimeEvent !== undefined ? [event.runtimeEvent] : [],
-    );
-  const activeProfileRunIds = runtimeProfileActivity?.runIds.filter(
-    (runId) =>
-      !terminalEventOrigins.some(
-        (origin) => origin.runtimeId === runtimeProfileActivity.runtimeId && origin.runId === runId,
-      ),
-  );
   const runtimeProfileActive =
-    activeProfileRunIds !== undefined
-      ? activeProfileRunIds.length > 0
+    runtimeProfileActivity !== undefined
+      ? runtimeProfileActivity.runIds.length > 0
       : input.runtimeProfileActivity === undefined && scopedRuntimeAvailable
         ? input.runtimeProfileActive
         : false;
-  const terminalClosesProfileActivity =
-    runtimeProfileActivity !== undefined &&
-    runtimeProfileActivity.runIds.length > 0 &&
-    activeProfileRunIds?.length === 0;
   const terminalRunIds = new Set<string>();
   if (runtimeLive?.lastTerminalRun) terminalRunIds.add(runtimeLive.lastTerminalRun.runId);
-  for (const origin of terminalEventOrigins) terminalRunIds.add(origin.runId);
   const profileTerminalAppliesToLive =
     input.runtimeProfileTerminalRun !== undefined &&
     (input.runtimeProfileTerminalRun.runtimeId === undefined ||
@@ -118,7 +89,6 @@ export function deriveSessionStatus(input: {
   const queuedRuns = runtimeLive?.queuedRuns.filter((run) => !terminalRunIds.has(run.runId)) ?? [];
   const terminalClosesUnboundActivity =
     terminalClosesActiveRun ||
-    terminalClosesProfileActivity ||
     (runtimeLive?.activeRun === undefined &&
       terminalClosesQueuedRun &&
       queuedRuns.length === 0 &&
@@ -156,44 +126,6 @@ export function deriveSessionStatus(input: {
     )
   ) {
     return 'error';
-  }
-  if (input.events) {
-    for (let index = input.events.length - 1; index >= 0; index--) {
-      const event = input.events[index]!;
-      if (!eventBelongsToCurrentRuntime(event)) continue;
-      if (event.kind === 'session_error') {
-        if (
-          event.runtimeEvent?.runId !== undefined &&
-          seenTerminalRunIds.has(event.runtimeEvent.runId)
-        ) {
-          break;
-        }
-        if (index >= input.errorSeenAt) return 'error';
-        break;
-      }
-      if (event.kind === 'session_complete') break;
-      if (event.kind === 'session_start') {
-        const origin = event.runtimeEvent;
-        const terminal = runtimeLive?.lastTerminalRun;
-        const profileTerminalMatchesOrigin =
-          origin !== undefined &&
-          input.runtimeProfileTerminalRun?.runId === origin.runId &&
-          (input.runtimeProfileTerminalRun.runtimeId === undefined
-            ? runtimeLive?.cursor.runtimeId === origin.runtimeId
-            : input.runtimeProfileTerminalRun.runtimeId === origin.runtimeId);
-        if (
-          origin !== undefined &&
-          ((runtimeLive !== undefined &&
-            terminal?.runId === origin.runId &&
-            runtimeLive.cursor.runtimeId === origin.runtimeId &&
-            origin.seq <= runtimeLive.cursor.seq) ||
-            profileTerminalMatchesOrigin)
-        ) {
-          break;
-        }
-        return 'running';
-      }
-    }
   }
   return input.pending ? 'running' : 'idle';
 }
@@ -254,15 +186,11 @@ export function useSessionStatus(sessionId: string | null): SessionStatus {
   const pending = useAppStore((state) =>
     sessionId ? Boolean(state.pendingSendBySession[sessionId]) : false,
   );
-  const events = useAppStore((state) => (sessionId ? state.eventsBySession[sessionId] : undefined));
   const awaitingPermission = useAppStore((state) =>
     sessionId ? state.permissionQueue.some((request) => request.sessionId === sessionId) : false,
   );
   const awaitingAskUser = useAppStore((state) =>
     sessionId ? state.askUserQueue.some((request) => request.sessionId === sessionId) : false,
-  );
-  const errorSeenAt = useAppStore((state) =>
-    sessionId ? (state.errorSeenAtBySession[sessionId] ?? 0) : 0,
   );
   const errorSeenRunId = useAppStore((state) =>
     sessionId ? state.errorSeenRunIdBySession[sessionId] : undefined,
@@ -285,10 +213,8 @@ export function useSessionStatus(sessionId: string | null): SessionStatus {
     if (!sessionId) return 'idle';
     return deriveSessionStatus({
       pending,
-      events,
       awaitingPermission,
       awaitingAskUser,
-      errorSeenAt,
       errorSeenRunId,
       errorSeenRunIds,
       runtimeLive,
@@ -300,10 +226,8 @@ export function useSessionStatus(sessionId: string | null): SessionStatus {
   }, [
     sessionId,
     pending,
-    events,
     awaitingPermission,
     awaitingAskUser,
-    errorSeenAt,
     errorSeenRunId,
     errorSeenRunIds,
     runtimeLive,
@@ -318,10 +242,8 @@ type AppSnapshot = ReturnType<typeof useAppStore.getState>;
 /** Store slices that decide Session status; consumers can skip work when none of them changed. */
 export const SESSION_STATUS_STATE_KEYS = [
   'pendingSendBySession',
-  'eventsBySession',
   'permissionQueue',
   'askUserQueue',
-  'errorSeenAtBySession',
   'errorSeenRunIdBySession',
   'errorSeenRunIdsBySession',
   'liveProjectionBySession',
@@ -336,10 +258,8 @@ export function selectSessionStatuses(
   sessionIds: readonly string[],
 ): Record<string, SessionStatus> {
   const pendingMap = state.pendingSendBySession;
-  const eventsMap = state.eventsBySession;
   const permissionQueue = state.permissionQueue;
   const askUserQueue = state.askUserQueue;
-  const errorSeenMap = state.errorSeenAtBySession;
   const errorSeenRunIdMap = state.errorSeenRunIdBySession;
   const errorSeenRunIdsMap = state.errorSeenRunIdsBySession;
   const liveProjectionBySession = state.liveProjectionBySession;
@@ -374,10 +294,8 @@ export function selectSessionStatuses(
   for (const sessionId of sessionIds) {
     statuses[sessionId] = deriveSessionStatus({
       pending: Boolean(pendingMap[sessionId]),
-      events: eventsMap[sessionId],
       awaitingPermission: permissionSessionIds.has(sessionId),
       awaitingAskUser: askUserSessionIds.has(sessionId),
-      errorSeenAt: errorSeenMap[sessionId] ?? 0,
       errorSeenRunId: errorSeenRunIdMap[sessionId],
       errorSeenRunIds: errorSeenRunIdsMap[sessionId],
       runtimeLive: liveProjectionBySession[sessionId],

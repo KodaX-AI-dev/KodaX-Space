@@ -15,11 +15,7 @@ type Selector = ChannelInput<'session.resolveHistoryTurn'>['selector'];
 type Target = Extract<ChannelOutput<'session.resolveHistoryTurn'>, { status: 'ready' }>;
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 const pending = new Set<string>();
-type UnavailableReason = Extract<
-  ChannelOutput<'session.resolveHistoryTurn'>,
-  { status: 'unavailable' }
->['reason'];
-const unavailableReason: Readonly<Record<UnavailableReason, MessageKey>> = {
+const unavailableReason: Readonly<Record<string, MessageKey>> = {
   no_previous_turn: 'menu.session.noEarlierTurn',
   no_turns: 'session.turnEmpty',
   turn_not_found: 'session.turnIndexMissing',
@@ -39,10 +35,6 @@ const rewindFailureMessage: Readonly<Partial<Record<RewindFailure, MessageKey>>>
   stopped_write_unknown: 'session.turnStoppedUnknown',
   write_unknown: 'session.turnWriteUnknown',
 };
-
-export function usesProductHistoryActions(session: SessionMeta | undefined): boolean {
-  return session !== undefined && session.provider !== 'mock';
-}
 
 export function commandHistoryTurnSelector(
   args: readonly string[],
@@ -93,7 +85,7 @@ export async function performHistoryTurnAction(
           ? 'session.turnUnsupported'
           : target.status === 'stale'
             ? 'session.turnChanged'
-            : unavailableReason[target.reason];
+            : (unavailableReason[target.reason] ?? 'session.turnUnavailable');
       pushToast(t(key), 'warning');
       return;
     }
@@ -138,7 +130,7 @@ async function forkResolvedTurn(
     projectRoot: session.projectRoot,
     surface: session.surface,
     provider: session.provider,
-    agentMode: session.agentMode,
+    agentMode: 'ama',
     permissionMode: session.permissionMode,
     reasoningMode: session.reasoningMode,
     forkPointTurnIdx: target.turnIndex,

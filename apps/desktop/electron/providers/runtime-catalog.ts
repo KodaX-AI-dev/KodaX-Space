@@ -6,7 +6,6 @@ import {
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 
 export interface RuntimeCustomProviderCatalogClient {
-  readonly isRuntimeSelected: () => boolean;
   readonly listRuntimeCustomProviders: () => Promise<readonly SdkCustomProviderConfig[]>;
   readonly upsertRuntimeCustomProvider: (
     config: SdkCustomProviderConfig,
@@ -15,7 +14,6 @@ export interface RuntimeCustomProviderCatalogClient {
 }
 
 export interface RuntimeCustomProviderDeletion {
-  readonly runtimeSelected: boolean;
   readonly deleted: boolean;
   readonly previous?: SdkCustomProviderConfig;
 }
@@ -62,8 +60,6 @@ export async function upsertSpaceCustomProviderInRuntime(
   provider: SpaceCustomProviderForSdk,
   client: RuntimeCustomProviderCatalogClient = runtimeHostAdapter,
 ): Promise<void> {
-  if (!client.isRuntimeSelected()) return;
-
   const previous = await findRuntimeProvider(provider.id, client);
   const next = mergeSdkCustomProviderConfig(previous, runtimeConfigFor(provider));
   try {
@@ -85,15 +81,10 @@ export async function deleteSpaceCustomProviderFromRuntime(
   providerId: string,
   client: RuntimeCustomProviderCatalogClient = runtimeHostAdapter,
 ): Promise<RuntimeCustomProviderDeletion> {
-  if (!client.isRuntimeSelected()) {
-    return { runtimeSelected: false, deleted: false };
-  }
-
   const previous = await findRuntimeProvider(providerId, client);
   try {
     const deleted = await client.deleteRuntimeCustomProvider(providerId);
     return {
-      runtimeSelected: true,
       deleted,
       ...(previous ? { previous } : {}),
     };
@@ -116,7 +107,6 @@ export async function restoreDeletedSpaceCustomProviderInRuntime(
   fallback: SpaceCustomProviderForSdk,
   client: RuntimeCustomProviderCatalogClient = runtimeHostAdapter,
 ): Promise<void> {
-  if (!deletion.runtimeSelected) return;
   if (deletion.previous) {
     await client.upsertRuntimeCustomProvider(deletion.previous);
     return;
@@ -135,8 +125,6 @@ export async function syncSpaceCustomProvidersToRuntime(
   providers: readonly SpaceCustomProviderForSdk[],
   client: RuntimeCustomProviderCatalogClient = runtimeHostAdapter,
 ): Promise<void> {
-  if (!client.isRuntimeSelected()) return;
-
   const failures: Array<{ readonly providerId: string; readonly error: unknown }> = [];
   for (const provider of providers) {
     try {

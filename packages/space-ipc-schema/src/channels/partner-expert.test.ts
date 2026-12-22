@@ -90,6 +90,10 @@ test('configured Skill names use the same syntax as the shared Skill library', (
     spaceExpertDefinitionSchema.safeParse({ ...definition, skillRef: 'A'.repeat(80) }).success,
     false,
   );
+  assert.equal(
+    spaceExpertDefinitionSchema.safeParse({ ...definition, skillRef: 'a'.repeat(80) }).success,
+    false,
+  );
 });
 
 test('expert catalog metadata supports type, broad category, and team composition', () => {

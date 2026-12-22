@@ -48,3 +48,15 @@ test('a skill with a missing description maps to "" (still valid)', () => {
   assert.equal(meta.description, '');
   assert.ok(skillMetaSchema.safeParse(meta).success);
 });
+
+test('discovery preserves a qualified Skill name and never shortens it into another target', () => {
+  const name = 'customer.tools:' + 'x'.repeat(60);
+  const meta = toSkillMeta(fakeSkill({ name }));
+  assert.equal(meta.name, name);
+  assert.ok(skillMetaSchema.safeParse(meta).success);
+  for (const invalid of [name + '-', name + '/', 'x'.repeat(257)]) {
+    const candidate = toSkillMeta(fakeSkill({ name: invalid }));
+    assert.equal(candidate.name, invalid);
+    assert.equal(skillMetaSchema.safeParse(candidate).success, false);
+  }
+});

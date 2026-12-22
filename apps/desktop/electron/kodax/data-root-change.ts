@@ -8,15 +8,19 @@ import type {
   CopyKodaXDataRootProgress,
   CopyKodaXDataRootResult,
 } from '@kodax-ai/kodax/runtime';
+import { sanitizeCopiedAutomationDb } from '../automation/store.js';
 import { writeDataRootPointer } from './data-root.js';
 
 /**
  * Space 在每个数据根里各自持有的状态,不能带到新根:新根是另一个 Host 的客户端,应生成自己的身份;
- * 待恢复的输入意图按该身份寻址,换了身份就再也找不到。
+ * 待恢复的输入意图按该身份寻址,换了身份就再也找不到;SQLite WAL/SHM 属于当前进程的瞬态日志,
+ * 复制前已执行 checkpoint,不应连带复制临时侧车文件。
  */
 export const SPACE_PER_ROOT_EXCLUDES: readonly string[] = [
   'space/runtime-client-identity.json',
   'space/input-intents',
+  'space/automations.sqlite-wal',
+  'space/automations.sqlite-shm',
 ];
 
 export type DataRootCopyFunction = typeof copyKodaXDataRoot;
@@ -38,16 +42,20 @@ export async function commitDataRootChange(
     readonly pointerFile: string;
     readonly copyRoot: DataRootCopyFunction;
     readonly onProgress?: (progress: CopyKodaXDataRootProgress) => void;
+    readonly beforeCopy?: () => Promise<void> | void;
+    readonly sanitizeCopiedRoot?: (targetRoot: string) => Promise<void> | void;
   },
 ): Promise<CopyKodaXDataRootResult | null> {
   let copied: CopyKodaXDataRootResult | null = null;
   if (change.target !== null && change.copyFrom !== null) {
+    await deps.beforeCopy?.();
     copied = await deps.copyRoot({
       from: change.copyFrom,
       to: change.target,
       exclude: SPACE_PER_ROOT_EXCLUDES,
       ...(deps.onProgress ? { onProgress: deps.onProgress } : {}),
     });
+    await (deps.sanitizeCopiedRoot ?? sanitizeCopiedAutomationDb)(change.target);
   }
   writeDataRootPointer(
     deps.pointerFile,

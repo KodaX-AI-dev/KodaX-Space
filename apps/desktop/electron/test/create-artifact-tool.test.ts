@@ -13,15 +13,7 @@ import { withArtifactContext } from '../artifact/run-context.js';
 import {
   makeCreateArtifactHandler,
   CREATE_ARTIFACT_TOOL,
-  ensureCreateArtifactToolRegistered,
-  _resetCreateArtifactRegistrationForTesting,
 } from '../artifact/create-artifact-tool.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-  PARTNER_SPACE_TOOL_ALLOW,
-} from '../kodax/partner-tools.js';
 
 function freshStore(): { store: ArtifactStore; dir: string } {
   const dir = mkdtempSync(join(tmpdir(), 'create-artifact-tool-'));
@@ -232,54 +224,6 @@ test('handler: path outside the project is rejected', async () => {
 
 // ---- registration path ----
 
-test('ensureCreateArtifactToolRegistered: idempotent (registers once)', () => {
-  _resetCreateArtifactRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  let calls = 0;
-  const sdk = {
-    registerTool: () => {
-      calls++;
-      return () => {};
-    },
-  };
-  ensureCreateArtifactToolRegistered(sdk);
-  ensureCreateArtifactToolRegistered(sdk);
-  assert.equal(calls, 1);
-  assert.equal(getPartnerSpaceToolPolicy('create_artifact')?.scope, 'artifact');
-});
-
-test('ensureCreateArtifactToolRegistered: no registerTool → soft no-op, can retry later', () => {
-  _resetCreateArtifactRegistrationForTesting();
-  ensureCreateArtifactToolRegistered({}); // missing registerTool
-  let calls = 0;
-  ensureCreateArtifactToolRegistered({
-    registerTool: () => {
-      calls++;
-      return () => {};
-    },
-  });
-  assert.equal(calls, 1); // flag wasn't locked by the failed attempt
-});
-
-test('ensureCreateArtifactToolRegistered: throwing reg() does not lock out retry', () => {
-  _resetCreateArtifactRegistrationForTesting();
-  assert.throws(() =>
-    ensureCreateArtifactToolRegistered({
-      registerTool: () => {
-        throw new Error('boom');
-      },
-    }),
-  );
-  let calls = 0;
-  ensureCreateArtifactToolRegistered({
-    registerTool: () => {
-      calls++;
-      return () => {};
-    },
-  });
-  assert.equal(calls, 1); // retried successfully after the throw
-});
-
 // ---- tool definition shape + Partner allow ----
 
 test('CREATE_ARTIFACT_TOOL: shape + react excluded + mutates-state', () => {
@@ -292,11 +236,4 @@ test('CREATE_ARTIFACT_TOOL: shape + react excluded + mutates-state', () => {
   assert.ok(kinds.includes('pptx'));
   assert.ok(!kinds.includes('react')); // legacy LiveCanvas/React tier remains unavailable
   assert.ok('permissions' in CREATE_ARTIFACT_TOOL.input_schema.properties);
-});
-
-test('Partner allows create_artifact even though its capability is non-read', () => {
-  assert.ok(PARTNER_SPACE_TOOL_ALLOW.has('create_artifact'));
-  // resolveToolCapability fail-closes unknown custom tools to 'subagent'
-  assert.equal(isPartnerToolAllowed('create_artifact', 'subagent'), true);
-  assert.equal(isPartnerToolAllowed('some_other_tool', 'subagent'), false);
 });

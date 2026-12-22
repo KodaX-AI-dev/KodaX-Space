@@ -21,8 +21,7 @@ import {
 import { pushToRenderer } from '../ipc/push.js';
 import { isPathInside, truncate } from '../ipc/files-core.js';
 import { adminPolicyAuditStore, type AdminPolicyAuditStore } from './admin-policy-audit-store.js';
-import { partnerDeliveryStore, type PartnerDeliveryStore } from './partner-delivery-store.js';
-import { registerPartnerSpaceToolPolicy } from './partner-tools.js';
+import type { PartnerDeliveryStore } from './partner-delivery-store.js';
 import {
   resolveSessionRunContext,
   type SdkToolExecutionContextLike,
@@ -1301,33 +1300,4 @@ export function makeRunPartnerHelperHandler(
       ].join('\n');
     }
   };
-}
-
-let registered = false;
-
-export function _resetPartnerHelperRunnerRegistrationForTesting(): void {
-  registered = false;
-}
-
-export function ensurePartnerHelperRunnerToolsRegistered(sdk: unknown): void {
-  if (registered) return;
-  const reg = (sdk as { registerTool?: (def: unknown) => () => void }).registerTool;
-  if (typeof reg !== 'function') {
-    console.warn(
-      '[partner-helper-runner] sdk.registerTool unavailable; helper runner not registered',
-    );
-    return;
-  }
-  reg({
-    ...RUN_PARTNER_HELPER_TOOL,
-    handler: makeRunPartnerHelperHandler(partnerDeliveryStore),
-  });
-  registerPartnerSpaceToolPolicy({
-    name: RUN_PARTNER_HELPER_TOOL.name,
-    scope: 'workspace-delivery',
-    sideEffect: RUN_PARTNER_HELPER_TOOL.sideEffect,
-    description:
-      'Runs restricted JavaScript helpers against Partner run-output files and records written outputs.',
-  });
-  registered = true;
 }

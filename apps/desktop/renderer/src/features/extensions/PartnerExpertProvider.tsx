@@ -12,6 +12,7 @@ import { useSurfaceStore } from '../../store/surface.js';
 import { NEW_CONVERSATION_EVENT } from '../../store/newConversation.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
+import { isExtensionActive } from './extensionViewPolicy.js';
 import {
   createPartnerExpertBinding,
   expertContextMatches,
@@ -95,7 +96,9 @@ export function PartnerExpertProvider({ children }: { readonly children: ReactNo
   if (
     expert &&
     !extensions.loading &&
-    !extensions.extensions.some((entry) => entry.id === expert.extensionId && entry.enabled)
+    !extensions.extensions.some(
+      (entry) => entry.id === expert.extensionId && isExtensionActive(entry),
+    )
   ) {
     snapshot = {
       ...snapshot,

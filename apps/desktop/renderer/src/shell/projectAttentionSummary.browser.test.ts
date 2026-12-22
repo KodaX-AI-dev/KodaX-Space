@@ -20,7 +20,10 @@ if(channel==='session.listRunning')return{ok:true,data:{peers:[]}};
 return{ok:false,error:{message:'Unused fixture channel: '+channel}};
 }};
 useAppStore.setState({projects,expandedProjects:{},sessions,currentSessionId:'current',currentProjectPath:'/cur',
-sessionFlags:{done:{unread:true},pinnedDone:{pinnedAt:1,unread:true}},eventsBySession:{failed:[{kind:'session_error',sessionId:'failed',error:'boom'}]}});
+sessionFlags:{done:{unread:true},pinnedDone:{pinnedAt:1,unread:true}},
+runtimeConnection:{state:'ready',runtimeId:'rt',changedAt:0,stale:false,capabilities:[]},
+liveProjectionBySession:{failed:{sessionId:'failed',projectionRevision:1,cursor:{runtimeId:'rt',seq:1},transcriptRevision:'t',
+lastTerminalRun:{runId:'run',sessionId:'failed',phase:'failed',startedAt:1},queuedRuns:[],activeTools:[],todos:[],queuedInputs:[],interactions:[]}}});
 window.store=useAppStore;
 createRoot(document.getElementById('root')).render(<I18nProvider><div style={{width:280,height:600,display:'flex',flexDirection:'column'}}><LeftSidebar onOpenSettings={()=>{}}/></div></I18nProvider>);
 `;
@@ -63,7 +66,9 @@ if(channel==='session.listRunning')return{ok:true,data:{peers:[]}};
 return{ok:false,error:{message:'Unused fixture channel: '+channel}};
 }};
 useAppStore.setState({projects,expandedProjects:{},sessions,currentSessionId:null,currentProjectPath:'/cur',
-sessionFlags:{},eventsBySession:Object.fromEntries(ids.filter((id)=>id.startsWith('failed')).map((id)=>[id,[{kind:'session_error',sessionId:id,error:'boom'}]]))});
+sessionFlags:{},
+runtimeConnection:{state:'ready',runtimeId:'rt',changedAt:0,stale:false,capabilities:[]},
+liveProjectionBySession:Object.fromEntries(ids.filter((id)=>id.startsWith('failed')).map((id)=>[id,{sessionId:id,projectionRevision:1,cursor:{runtimeId:'rt',seq:1},transcriptRevision:'t',lastTerminalRun:{runId:'run-'+id,sessionId:id,phase:'failed',startedAt:1},queuedRuns:[],activeTools:[],todos:[],queuedInputs:[],interactions:[]}]))});
 createRoot(document.getElementById('root')).render(<I18nProvider><div style={{width:280,height:600,display:'flex',flexDirection:'column'}}><LeftSidebar onOpenSettings={()=>{}}/></div></I18nProvider>);
 `;
 
@@ -258,6 +263,69 @@ test(
     await page.getByRole('button', { name: 'Show more', exact: true }).click();
     await page.locator('button[title^="failed6 - "]').waitFor();
     assert.equal(await hidden.count(), 0);
+    assert.deepEqual(errors, []);
+  },
+);
+
+test(
+  'sidebar attention bar jumps to hidden attention Sessions and clears unread/error notices in one click',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const bundle = await bundleFixture();
+    const browser = await chromium.launch({ headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage({ viewport: { width: 800, height: 700 } });
+    page.setDefaultTimeout(2500);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.route('https://sidebar.test/', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+    );
+    await page.goto('https://sidebar.test/');
+    await page.evaluate(() => localStorage.setItem('kodax-space.languageMode', 'en-US'));
+    await page.addScriptTag({ content: bundle.outputFiles[0]!.text });
+
+    // 3 Sessions need attention: failed, done, pinnedDone.
+    const bar = page.getByTestId('sidebar-attention-bar');
+    const jump = page.getByTestId('sidebar-attention-jump');
+    await bar.waitFor();
+    assert.equal((await jump.textContent())?.trim(), '3 need attention');
+
+    // Expanding lists every item behind the badge count; clicking one opens and acknowledges it.
+    await jump.click();
+    await page.getByTestId('sidebar-attention-list').waitFor();
+    await page.locator('[data-testid="sidebar-attention-item"][data-session-id="failed"]').click();
+    const openedId = await page.evaluate(() => {
+      const w = window as unknown as {
+        store: { getState: () => { currentSessionId: string | null } };
+      };
+      return w.store.getState().currentSessionId;
+    });
+    assert.equal(openedId, 'failed');
+    assert.equal((await jump.textContent())?.trim(), '2 need attention');
+
+    // Clear acknowledges the remaining unread items so the bar disappears cleanly.
+    await page.getByTestId('sidebar-attention-clear').click();
+    assert.equal(await bar.count(), 0);
+
+    // With a single attention Session, clicking the bar jumps straight into it without expanding.
+    await page.evaluate(() => {
+      const w = window as unknown as {
+        store: { setState: (patch: Record<string, unknown>) => void };
+      };
+      w.store.setState({ sessionFlags: { done: { unread: true } } });
+    });
+    await bar.waitFor();
+    assert.equal((await jump.textContent())?.trim(), '1 needs attention');
+    await jump.click();
+    const jumpedId = await page.evaluate(() => {
+      const w = window as unknown as {
+        store: { getState: () => { currentSessionId: string | null } };
+      };
+      return w.store.getState().currentSessionId;
+    });
+    assert.equal(jumpedId, 'done');
+    assert.equal(await bar.count(), 0);
     assert.deepEqual(errors, []);
   },
 );

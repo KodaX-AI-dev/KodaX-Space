@@ -1,14 +1,10 @@
 import type { PushPayload } from '@kodax-space/space-ipc-schema';
 import { pushToRenderer } from '../ipc/push.js';
-import { registerPartnerSpaceToolPolicy } from './partner-tools.js';
 import {
   resolveSessionRunContext,
   type SdkToolExecutionContextLike,
 } from './session-run-context.js';
-import {
-  partnerFileProposalStore,
-  type PartnerFileProposalStore,
-} from './partner-file-proposal-store.js';
+import type { PartnerFileProposalStore } from './partner-file-proposal-store.js';
 import { adminPolicyAuditStore } from './admin-policy-audit-store.js';
 
 type ToolHandler = (
@@ -155,42 +151,4 @@ export function makeFileProposalHandler(
       return `Error creating file proposal: ${message.slice(0, 240)}`;
     }
   };
-}
-
-let registered = false;
-
-export function _resetPartnerFileProposalToolRegistrationForTesting(): void {
-  registered = false;
-}
-
-export function ensurePartnerFileProposalToolsRegistered(sdk: unknown): void {
-  if (registered) return;
-  const reg = (sdk as { registerTool?: (def: unknown) => () => void }).registerTool;
-  if (typeof reg !== 'function') {
-    console.warn(
-      '[partner-file-proposal] sdk.registerTool unavailable; file proposal tools not registered',
-    );
-    return;
-  }
-  reg({
-    ...CREATE_FILE_PROPOSAL_TOOL,
-    handler: makeFileProposalHandler(partnerFileProposalStore, 'create'),
-  });
-  reg({
-    ...UPDATE_FILE_PROPOSAL_TOOL,
-    handler: makeFileProposalHandler(partnerFileProposalStore, 'update'),
-  });
-  registerPartnerSpaceToolPolicy({
-    name: CREATE_FILE_PROPOSAL_TOOL.name,
-    scope: 'workspace-file-proposal',
-    sideEffect: CREATE_FILE_PROPOSAL_TOOL.sideEffect,
-    description: 'Creates reviewed workspace file proposals without direct Partner file writes.',
-  });
-  registerPartnerSpaceToolPolicy({
-    name: UPDATE_FILE_PROPOSAL_TOOL.name,
-    scope: 'workspace-file-proposal',
-    sideEffect: UPDATE_FILE_PROPOSAL_TOOL.sideEffect,
-    description: 'Creates reviewed workspace file update proposals without direct Partner edits.',
-  });
-  registered = true;
 }

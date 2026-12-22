@@ -1,7 +1,7 @@
 // Full Access alignment E2E — KodaX 0.7.96 canonical four permission profiles.
 //
 // Verifies the whole UI → IPC → persisted-defaults chain for the mode selector
-// without depending on a live provider (KODAX_FORCE_MOCK keeps sends local):
+// without depending on a live provider (a local contract model answers sends):
 //   1. The selector offers exactly the four canonical profiles in canonical order.
 //   2. Selecting Full access updates the button, the active session, and the
 //      persisted next-session default (settings.setRuntimeDefaults).
@@ -16,6 +16,7 @@ import os from 'node:os';
 import { promises as fs } from 'node:fs';
 import type { PermissionMode } from '@kodax-space/space-ipc-schema';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
 
 const MODE_LABELS = ['Plan', 'Accept edits', 'Auto[LLM]', 'Full access'] as const;
 
@@ -60,6 +61,7 @@ test('mode selector exposes the four canonical profiles and Full access end to e
   await fs.writeFile(path.join(projectDir, 'README.md'), '# mode probe\n');
 
   const space = await launchSpace(testId);
+  const provider = await useContractProvider(space);
   const consoleErrors: string[] = [];
   space.page.on('console', (msg) => {
     if (msg.type() === 'error') consoleErrors.push(msg.text);
@@ -70,7 +72,7 @@ test('mode selector exposes the four canonical profiles and Full access end to e
     await page.setViewportSize({ width: 1440, height: 900 });
     await space.seedProject(projectDir);
 
-    // Create a live session (mock run completes locally) so
+    // Create a live session (the contract model answers locally) so
     // session.setPermissionMode has a real target.
     const textarea = page.getByTestId('composer-input');
     await expect(textarea).toBeEnabled({ timeout: 10_000 });
@@ -122,6 +124,7 @@ test('mode selector exposes the four canonical profiles and Full access end to e
     const reactErrors = consoleErrors.filter((e) => /React error #\d{3}/i.test(e));
     expect(reactErrors).toEqual([]);
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

@@ -18,6 +18,9 @@ async function withIsolatedWorkspace(run: (root: string) => Promise<void>): Prom
 }
 
 const command = 'echo KODAX_FALLBACK_OK >> fallback-witness.txt';
+// The call's own timeout is also the budget the SDK gives the preparation before it falls back,
+// and a cold hosted runner can spend more than a few seconds before the first call.
+const timeout = 60;
 
 for (const failure of ['prepare-error', 'not-selected', 'wrapper-pre-start'] as const) {
   test(`published SDK automatically continues an authorized Bash call after ${failure}`, async () => {
@@ -26,7 +29,7 @@ for (const failure of ['prepare-error', 'not-selected', 'wrapper-pre-start'] as 
       let authorized = 0;
       const observations: unknown[] = [];
       const result = await toolBash(
-        { command, timeout: 5 },
+        { command, timeout },
         {
           backups: new Map(),
           configHome: root,

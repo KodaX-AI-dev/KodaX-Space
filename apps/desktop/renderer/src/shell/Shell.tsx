@@ -25,6 +25,7 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Info, PawPrint } from 'lucide-react';
 import type {
+  AutomationSurfaceT,
   LanguageModeT,
   LicenseStatusT,
   SpaceVersionOutput,
@@ -48,7 +49,10 @@ import { PopoutOverlay } from './popouts/PopoutOverlay.js';
 import { FilesPanel } from './popouts/FilesPanel.js';
 import { PermissionModal } from '../features/permission/PermissionModal.js';
 import { ConfirmDialog } from './ConfirmDialog.js';
-import { OPEN_ARCHIVED_SETTINGS_EVENT } from '../lib/archivedNavigation.js';
+import {
+  CLOSE_WORKSPACE_OVERLAYS_EVENT,
+  OPEN_ARCHIVED_SETTINGS_EVENT,
+} from '../lib/archivedNavigation.js';
 import { SandboxSetupCard } from '../features/settings/SandboxSetupCard.js';
 import { ThemeToggle } from './ThemeToggle.js';
 import { VisualQualityToggle } from './VisualQualityToggle.js';
@@ -69,6 +73,9 @@ import { useSurfaceStore } from '../store/surface.js';
 import { PartnerWorkspace } from '../features/partner/PartnerWorkspace.js';
 import { PartnerRightSidebar } from '../features/partner/PartnerRightSidebar.js';
 import { usePartnerLinkDetails } from '../features/partner/partnerLinkDetails.js';
+import { OPEN_WIKI_PANEL_EVENT } from '../features/wiki/wikiNavigation.js';
+import { AutomationsWorkspace } from '../features/automations/AutomationsWorkspace.js';
+import { setSpaceSurface } from '../space-control/semanticActions.js';
 import {
   SpaceExtensionsProvider,
   useSpaceExtensions,
@@ -115,6 +122,8 @@ import {
   SpaceControlBroker,
   type TaskDockWidthPreset,
 } from '../space-control/SpaceControlBroker.js';
+import { SpaceExtensionProposalDialog } from '../features/extensions/SpaceExtensionProposalDialog.js';
+import { AutomationProposalCard } from '../features/automations/AutomationProposalCard.js';
 import { setSpaceLanguage, setSpaceTheme } from '../space-control/semanticActions.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { SPACE_VERSION_REFRESH_EVENT } from '../lib/versionEvents.js';
@@ -457,6 +466,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const [rightSidebarWidthSettling, setRightSidebarWidthSettling] = useState(false);
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [automationsOpen, setAutomationsOpen] = useState(false);
   const settingsNavigationMountedRef = useRef(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsPageInput>('preferences');
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusT | null>(null);
@@ -968,6 +978,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const openSettingsAt = useCallback(
     (tab: SettingsPageInput): void => {
       if (!settingsOpen) settingsNavigationMountedRef.current = leftSidebarVisible;
+      setAutomationsOpen(false);
       setSettingsInitialTab(tab);
       setSettingsOpen(true);
     },
@@ -980,10 +991,33 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     openSettingsAt('sandbox');
   }, [openSettingsAt]);
   const closeSettings = useCallback((): void => setSettingsOpen(false), []);
-  const navigateWorkspace = useCallback((): void => {
+  const closeAutomations = useCallback((): void => setAutomationsOpen(false), []);
+  const openAutomationsWorkspace = useCallback((): void => {
     closeSettings();
     closeExtensionView();
+    setAutomationsOpen(true);
   }, [closeExtensionView, closeSettings]);
+  const handleOpenAutomationSession = useCallback(
+    (sessionId: string, targetSurface: AutomationSurfaceT, projectRoot: string): void => {
+      setAutomationsOpen(false);
+      closeSettings();
+      closeExtensionView();
+      if (targetSurface !== currentSurface) {
+        setSpaceSurface(targetSurface);
+      }
+      const app = useAppStore.getState();
+      if (projectRoot && projectRoot !== app.currentProjectPath) {
+        app.setCurrentProject(projectRoot);
+      }
+      app.setCurrentSession(sessionId);
+    },
+    [closeExtensionView, closeSettings, currentSurface],
+  );
+  const navigateWorkspace = useCallback((): void => {
+    closeSettings();
+    closeAutomations();
+    closeExtensionView();
+  }, [closeAutomations, closeExtensionView, closeSettings]);
 
   useEffect(() => {
     closeSettings();
@@ -994,13 +1028,17 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     const openArchived = (): void => openSettingsAt('archived');
     window.addEventListener('kodax-space.open-provider-settings', openProviders);
     window.addEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
+    window.addEventListener(CLOSE_WORKSPACE_OVERLAYS_EVENT, navigateWorkspace);
     window.addEventListener(NEW_CONVERSATION_EVENT, closeSettings);
+    window.addEventListener(NEW_CONVERSATION_EVENT, closeAutomations);
     return () => {
       window.removeEventListener('kodax-space.open-provider-settings', openProviders);
       window.removeEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
+      window.removeEventListener(CLOSE_WORKSPACE_OVERLAYS_EVENT, navigateWorkspace);
       window.removeEventListener(NEW_CONVERSATION_EVENT, closeSettings);
+      window.removeEventListener(NEW_CONVERSATION_EVENT, closeAutomations);
     };
-  }, [closeSettings, openSettingsAt]);
+  }, [closeAutomations, closeSettings, navigateWorkspace, openSettingsAt]);
 
   const showLeftSidebar = useCallback((): void => {
     if (fullscreenRead) setFullscreenRead(false);
@@ -1085,7 +1123,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     setRightSidebarOpenForCurrentSurface,
   ]);
 
-  // 右侧栏跟 KodaX 计划列表（todoListBySession）联动：plan 出现 → 自动打开；
+  // 右侧栏跟 KodaX 计划列表（live projection todos）联动：plan 出现 → 自动打开；
   // plan 清空 → 自动折叠。只在 hasPlan 状态切换的瞬间动一次，中间段用户的手动 toggle 不会被打扰。
   // 首次挂载只记录状态、不覆盖 localStorage 持久化值——避免用户上次手动设置被开屏一瞬间冲掉。
   const currentHistoryPaging = useSessionHistoryPaging(currentSessionIdForPlan);
@@ -1096,9 +1134,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       : undefined;
   const planLength = useAppStore((s) => {
     const sid = s.currentSessionId;
-    return sid
-      ? (s.liveProjectionBySession[sid]?.todos.length ?? s.todoListBySession[sid]?.length ?? 0)
-      : 0;
+    return sid ? (s.liveProjectionBySession[sid]?.todos.length ?? 0) : 0;
   });
   const smartPopoutEnabled = useAppStore((s) => s.smartPopoutEnabled);
   const lastAutoPlanRef = useRef<{ sessionId: string | null; hasPlan: boolean } | null>(null);
@@ -1198,15 +1234,8 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       window.removeEventListener('kodax-space.open-files-workspace', onOpenFilesWorkspace);
   }, [showLeftSidebar]);
 
-  // 历史 session 切换时按需从 KodaX SDK 拉持久化对话内容回填 store。
-  // events / userMessages buffer 是 in-memory；重启 / 切到 new session 后空 → 调
-  // session.history → 拍平 messages 喂回 store，让 ConversationStreamV2 能渲染。
-  // 分页缓存是唯一的“已恢复”权威；淘汰元数据时也同步淘汰 store 内历史正文。
-  //
-  // **race condition 修复 (2026-05)**：用 prependSessionHistory 原子前置 historical，
-  // 避免 IPC 等待期用户已经发了新消息时旧逻辑(逐条 appendUserMessage)把 user array
-  // 顺序打乱(新消息 Q3 跑到 historical U1/U2 前面 → composeMessages 按 index 配对全错位)。
-  // 现在哪怕 race 发生,前置后变 [hist..., new]; 顺序与 composeMessages 一致。
+  // 历史 session 切换时按需读 Runtime Host 的 Product view 历史页（session.history）。
+  // 分页缓存是唯一的“已恢复”权威；淘汰时同步淘汰该 Session 的 Product view。
   useEffect(() => {
     const sid = currentSessionIdForPlan;
     if (!sid || !window.kodaxSpace) return;
@@ -1217,8 +1246,6 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       void revalidateNewestSessionHistory(sid, currentSurface).catch(() => {});
       return () => deactivateSessionHistoryPaging(sid);
     }
-    // 注意:不再在 IPC 调用前 short-circuit "buffer 非空"——那是旧版兜底,现在 prepend
-    // 是原子的,即使 buffer 已经有 in-flight 会话也能正确插入历史在前面。
     let cancelled = false;
     let settleFrame = 0;
     let releaseFrame = 0;
@@ -1328,6 +1355,20 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     window.addEventListener(SHELL_POPOUT_EVENT, onShellPopout);
     return () => window.removeEventListener(SHELL_POPOUT_EVENT, onShellPopout);
   }, [currentSurface, setActivePopout]);
+
+  useEffect(() => {
+    const onOpenWikiPanel = (): void => {
+      closeSettings();
+      if (currentSurface === 'partner') {
+        closeExtensionView();
+        openPartnerDetail({ kind: 'wiki' });
+      } else {
+        setActivePopout('wiki');
+      }
+    };
+    window.addEventListener(OPEN_WIKI_PANEL_EVENT, onOpenWikiPanel);
+    return () => window.removeEventListener(OPEN_WIKI_PANEL_EVENT, onOpenWikiPanel);
+  }, [closeSettings, closeExtensionView, currentSurface, openPartnerDetail, setActivePopout]);
 
   // KX-I-02: director — 监听 events,首次出现 plan/diff/tasks 信号时 auto setActivePopout
   // (前提:activePopout === null 且该 kind 在本 session 未 promoted 过)。
@@ -1565,11 +1606,25 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                 width={leftWidth}
                 filesActive={false}
                 onOpenFiles={openFilesInLeftSidebar}
+                wikiActive={currentSurface === 'code' && activePopout === 'wiki' && !automationsOpen}
+                onOpenWiki={() => {
+                  closeSettings();
+                  closeAutomations();
+                  if (currentSurface === 'partner') {
+                    closeExtensionView();
+                    openPartnerDetail({ kind: 'wiki' });
+                  } else {
+                    setActivePopout(activePopout === 'wiki' ? null : 'wiki');
+                  }
+                }}
+                automationsActive={automationsOpen && !settingsOpen}
+                onOpenAutomations={openAutomationsWorkspace}
                 onOpenSettings={openPreferencesSettings}
                 pluginsAvailable={enabledExtensions.length > 0}
-                pluginsActive={visibleExtension !== null}
+                pluginsActive={visibleExtension !== null && !automationsOpen}
                 onOpenPlugins={() => {
                   closeSettings();
+                  closeAutomations();
                   if (enabledExtensions[0]) openExtensionView(enabledExtensions[0]);
                 }}
                 onNavigate={navigateWorkspace}
@@ -1591,9 +1646,9 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
         <div className="workspace-host flex min-h-0 min-w-0 flex-1">
           <div
             className="workspace-body contents"
-            style={settingsOpen ? { display: 'none' } : undefined}
-            inert={settingsOpen || undefined}
-            aria-hidden={settingsOpen || undefined}
+            style={settingsOpen || automationsOpen ? { display: 'none' } : undefined}
+            inert={settingsOpen || automationsOpen || undefined}
+            aria-hidden={settingsOpen || automationsOpen || undefined}
           >
             {currentSurface === 'partner' ? (
               // F045: Partner surface 只替换主区（对话区）。LeftSidebar 是全局导航
@@ -1709,7 +1764,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
 
                   {activePopout !== null && (
                     <PopoutOverlay
-                      suspended={settingsOpen}
+                      suspended={settingsOpen || automationsOpen}
                       kind={activePopout}
                       boundsRef={popoutBoundsRef}
                       onClose={() => setActivePopout(null)}
@@ -1764,6 +1819,12 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
               />
             )}
           </div>
+          {automationsOpen && !settingsOpen && (
+            <AutomationsWorkspace
+              onClose={closeAutomations}
+              onOpenSession={handleOpenAutomationSession}
+            />
+          )}
           {settingsOpen && (
             <SettingsModal
               initialTab={settingsInitialTab}
@@ -1818,6 +1879,8 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
         onOpenSettings={openSettingsAt}
         onSetTaskDockWidthMode={setTaskDockWidthPreset}
       />
+      <SpaceExtensionProposalDialog />
+      <AutomationProposalCard />
       <HelpOverlayController />
       <CommandPaletteController />
 

@@ -1,5 +1,6 @@
 import { rememberProviderSecret } from './managed-env.js';
 import type { RuntimeScopedCredentialRequest } from '@kodax-ai/kodax/runtime';
+export type { RuntimeScopedCredentialRequest };
 import type { OAuthCredentialSession } from '@kodax-ai/kodax/llm';
 export type RuntimeCredentialContext = Pick<
   RuntimeScopedCredentialRequest,

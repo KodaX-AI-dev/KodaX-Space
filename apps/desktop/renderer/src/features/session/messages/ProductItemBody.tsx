@@ -26,10 +26,10 @@ type BodyPart = 'text' | 'input';
 type Preview = { readonly copyable: boolean; readonly read: () => Promise<string | undefined> };
 const PreviewContext = createContext<Preview | undefined>(undefined);
 export const useProductBodyPreview = () => useContext(PreviewContext);
+/** A body belongs to one transcript epoch of one Session: a new epoch is another transcript. */
 interface BodyOwner {
   readonly sessionId: string;
-  readonly runtimeId?: string;
-  readonly source: 'history' | 'view';
+  readonly epoch?: string;
 }
 export const ProductBodyOwnerContext = createContext<BodyOwner | undefined>(undefined);
 
@@ -45,10 +45,10 @@ export function ProductItemBody({
 }): JSX.Element {
   const owner = useContext(ProductBodyOwnerContext);
   if (!owner || !item) return <>{children}</>;
-  const { sessionId, runtimeId, source } = owner;
+  const { sessionId, epoch } = owner;
   if (productItemBodyLength(item, part) === undefined) return <>{children}</>;
   const version = productItemBodyKey(item, part);
-  const key = JSON.stringify([sessionId, runtimeId, source, version]);
+  const key = JSON.stringify([sessionId, epoch, version]);
   return (
     <BodyReader key={key} item={item} owner={owner} part={part} version={version}>
       {children}
@@ -69,7 +69,7 @@ function BodyReader({
   version: string;
   children: ReactNode;
 }): JSX.Element {
-  const { sessionId, runtimeId, source } = owner;
+  const { sessionId, epoch } = owner;
   const { t } = useI18n();
   const element = useRef<HTMLDivElement>(null);
   const active = useRef(false);
@@ -91,9 +91,8 @@ function BodyReader({
     return (
       active.current &&
       useAppStore.getState().currentSessionId === sessionId &&
-      transcript?.view?.runtimeId === runtimeId &&
       transcript !== undefined &&
-      (transcript.browsingOlder || !transcript.view ? 'history' : 'view') === source &&
+      transcript.epoch === epoch &&
       transcript.items.some(
         (current) => current.id === item.id && productItemBodyKey(current, part) === version,
       )
@@ -107,22 +106,20 @@ function BodyReader({
     setState('reading');
     pending.current = readProductItemText(
       item,
-      async (offset) => {
+      async (cursor) => {
         if (!stillSelected()) throw new Error('The selected body changed.');
         const bridge = window.kodaxSpace;
         if (!bridge) throw new Error(t('conversation.historyRuntimeUnavailable'));
         const result = await bridge.invoke('session.productItem', {
           sessionId,
           itemId: item.id,
-          source,
           part,
-          offset,
+          ...(cursor !== undefined ? { cursor } : {}),
         });
         if (!result.ok) throw new Error(result.error.message);
         return result.data;
       },
       part,
-      source,
     )
       .then((text) => {
         if (!stillSelected()) return undefined;
@@ -142,7 +139,7 @@ function BodyReader({
     return pending.current;
   }
 
-  // A new source/version mounts a new reader. Other view frames must not retry a failed body.
+  // A new epoch/version mounts a new reader. Other view frames must not retry a failed body.
   const readOnVisible = useRef(read);
   useEffect(() => {
     const node = element.current;

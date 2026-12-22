@@ -1,66 +1,87 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { KodaXDaemonRuntime, RuntimeSessionPromotionResult } from '@kodax-ai/kodax/runtime';
+import { HostProtocolError } from '@kodax-ai/kodax/client';
 import { promoteHostSession } from './session-promotion.js';
 
-test('Quick Ask recovers a committed promotion after response loss with the original operation and Session', async () => {
-  let receipt: RuntimeSessionPromotionResult | null = null;
-  let calls = 0;
-  const runtime = {
-    capabilities: { sessionPromotion: { version: 1 } },
-    sessions: {
-      load: async () => ({
-        id: 'promotion-lost',
-        metadataRevision: 'before',
-        tag: 'space-ephemeral',
-      }),
-      readPromotion: async () => receipt,
-      promote: async (input: {
-        sessionId: string;
-        requestId: string;
-        expectedRevision: string;
-        tag: string;
-      }) => {
-        calls++;
-        assert.equal(input.expectedRevision, 'before');
-        receipt = {
-          requestId: input.requestId,
-          session: { id: input.sessionId, title: 'Answer', tag: input.tag },
-        };
-        throw Object.assign(new Error('Response lost'), { code: 'disconnected' });
-      },
+type Call = { readonly method: string; readonly params: Record<string, unknown> };
+type Host = Parameters<typeof promoteHostSession>[0];
+
+function fakeHost(answer: (call: Call) => unknown, calls: Call[] = []): Host {
+  return {
+    call: async (method: string, params: Record<string, unknown>) => {
+      calls.push({ method, params });
+      return answer({ method, params });
     },
-  } as unknown as KodaXDaemonRuntime;
-  const first = await promoteHostSession(runtime, 'promotion-lost', 'code');
-  assert.equal(first.session.id, 'promotion-lost');
-  assert.equal(first.session.tag, 'code');
-  assert.deepEqual(await promoteHostSession(runtime, 'promotion-lost', 'code'), first);
-  assert.equal(calls, 1);
-  await assert.rejects(promoteHostSession(runtime, 'promotion-lost', 'partner'));
+  } as unknown as Host;
+}
+
+const promotionNotFound = () =>
+  new HostProtocolError('not_found', 'That request did not promote the Session.', {
+    reason: 'promotion_not_found',
+  });
+
+test('Quick Ask recovers a committed promotion after response loss with the original operation and Session', async () => {
+  let promoted: { id: string; title: string; tag: string; archived: false } | null = null;
+  const calls: Call[] = [];
+  const host = fakeHost(({ method, params }) => {
+    if (method === 'session.get')
+      return {
+        session: { id: params.sessionId, revision: 'before', tag: 'space-ephemeral' },
+        phase: 'idle',
+      };
+    if (method === 'session.promotion.get') {
+      if (!promoted) throw promotionNotFound();
+      return { session: promoted };
+    }
+    assert.equal(method, 'session.promote');
+    assert.equal(params.ifRevision, 'before');
+    promoted = {
+      id: params.sessionId as string,
+      title: 'Answer',
+      tag: params.tag as string,
+      archived: false,
+    };
+    throw new HostProtocolError('unknown_outcome', 'Response lost');
+  }, calls);
+  const first = await promoteHostSession(host, 'promotion-lost', 'code');
+  assert.equal(first.id, 'promotion-lost');
+  assert.equal(first.tag, 'code');
+  assert.deepEqual(await promoteHostSession(host, 'promotion-lost', 'code'), first);
+  const promotes = calls.filter(({ method }) => method === 'session.promote');
+  assert.equal(promotes.length, 1);
+  const lookups = calls.filter(({ method }) => method === 'session.promotion.get');
+  assert.ok(lookups.every(({ params }) => params.promotionId === promotes[0]!.params.requestId));
+  await assert.rejects(promoteHostSession(host, 'promotion-lost', 'partner'));
 });
 
-test('Quick Ask keeps the original intent on busy/conflict and rejects an old Host', async () => {
+test('Quick Ask keeps the original intent on busy/conflict and never trusts another Session', async () => {
   let request: unknown;
-  const runtime = {
-    capabilities: { sessionPromotion: { version: 1 } },
-    sessions: {
-      load: async () => ({
-        id: 'promotion-busy',
-        metadataRevision: 'original',
-        tag: 'space-ephemeral',
-      }),
-      readPromotion: async () => null,
-      promote: async (input: unknown) => {
-        if (request) assert.deepEqual(input, request);
-        request = input;
-        throw Object.assign(new Error('Busy'), { code: 'conflict' });
-      },
-    },
-  } as unknown as KodaXDaemonRuntime;
-  await assert.rejects(promoteHostSession(runtime, 'promotion-busy', 'code'), { code: 'conflict' });
-  await assert.rejects(promoteHostSession(runtime, 'promotion-busy', 'code'), { code: 'conflict' });
+  const busy = fakeHost(({ method, params }) => {
+    if (method === 'session.get')
+      return {
+        session: { id: params.sessionId, revision: 'original', tag: 'space-ephemeral' },
+        phase: 'idle',
+      };
+    if (method === 'session.promotion.get') throw promotionNotFound();
+    if (request) assert.deepEqual(params, request);
+    request = params;
+    throw new HostProtocolError('conflict', 'Busy', { reason: 'session_busy' });
+  });
+  await assert.rejects(promoteHostSession(busy, 'promotion-busy', 'code'), {
+    kodaxCode: 'conflict',
+  });
+  await assert.rejects(promoteHostSession(busy, 'promotion-busy', 'code'), {
+    kodaxCode: 'conflict',
+  });
+
+  const crossed = fakeHost(({ method, params }) => {
+    if (method === 'session.get')
+      return { session: { id: params.sessionId, revision: 'r', tag: 'space-ephemeral' } };
+    if (method === 'session.promotion.get') throw promotionNotFound();
+    return { session: { id: 'another-session', tag: 'code', title: '', archived: false } };
+  });
   await assert.rejects(
-    promoteHostSession({ capabilities: {} } as KodaXDaemonRuntime, 'promotion-old', 'code'),
-    { code: 'daemon_upgrade_required' },
+    promoteHostSession(crossed, 'promotion-crossed', 'code'),
+    /different Quick Ask promotion/,
   );
 });

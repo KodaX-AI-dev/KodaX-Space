@@ -13,18 +13,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AdminPolicyAuditStore } from '../kodax/admin-policy-audit-store.js';
 import { PartnerDeliveryStore } from '../kodax/partner-delivery-store.js';
-import {
-  RUN_PARTNER_HELPER_TOOL,
-  _resetPartnerHelperRunnerRegistrationForTesting,
-  ensurePartnerHelperRunnerToolsRegistered,
-  makeRunPartnerHelperHandler,
-} from '../kodax/partner-helper-runner-tool.js';
+import { makeRunPartnerHelperHandler } from '../kodax/partner-helper-runner-tool.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-} from '../kodax/partner-tools.js';
 import { setRendererTarget } from '../ipc/push.js';
 
 setRendererTarget(() => null);
@@ -836,25 +826,4 @@ test('run_partner_helper keeps its journal intact under intrinsic prototype pois
     auditStore.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-test('ensurePartnerHelperRunnerToolsRegistered registers tool and Partner policy once', () => {
-  _resetPartnerHelperRunnerRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  const names: string[] = [];
-  const sdk = {
-    registerTool: (def: { name?: string }) => {
-      names.push(String(def.name));
-      return () => {};
-    },
-  };
-  ensurePartnerHelperRunnerToolsRegistered(sdk);
-  ensurePartnerHelperRunnerToolsRegistered(sdk);
-  assert.deepEqual(names, ['run_partner_helper']);
-  assert.equal(getPartnerSpaceToolPolicy('run_partner_helper')?.scope, 'workspace-delivery');
-  assert.equal(
-    isPartnerToolAllowed('run_partner_helper', 'subagent', { sideEffect: 'mutates-state' }),
-    true,
-  );
-  assert.equal(RUN_PARTNER_HELPER_TOOL.sideEffect, 'mutates-state');
-  _clearPartnerSpaceToolPoliciesForTesting();
 });

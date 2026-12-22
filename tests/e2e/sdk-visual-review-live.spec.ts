@@ -1,23 +1,38 @@
 import { expect, test } from '@playwright/test';
-import { mkdir, readFile, writeFile, copyFile, unlink } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, lstat, mkdtemp, unlink } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
-import { sendSdkPrompt, readSdkHistory } from './sdk-provider-fixture.js';
+import { isolatedProcessEnv } from './helpers/isolatedProcessEnv.js';
 import {
-  connectKodaXClient,
-  type ClientSessionView,
-  type ClientImageAttachmentContent,
-} from '@kodax-ai/kodax/client';
+  collectVisualEvidence,
+  visualChecks,
+  visualComparison,
+  visualSkillEvidence,
+  visualRequests,
+  type VisualEvidence,
+  findReportRead,
+  readReportPng,
+  visualReviewProvider,
+  type TranscriptImage,
+} from './helpers/visualReview.js';
+import { callSdkPeer } from './sdk-peer.js';
+import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
+import { readProductItemText } from '../../apps/desktop/renderer/src/lib/productItemContent.js';
+import { sendSdkPrompt } from './sdk-provider-fixture.js';
+import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 
-test.setTimeout(540_000);
-const enabled = process.env.SPACE_LIVE_VISUAL_REVIEW_E2E === '1';
+test.setTimeout(600_000);
+// Each live retry would issue new paid requests.
+test.describe.configure({ retries: 0 });
+test.use({ trace: 'off', screenshot: 'off', video: 'off' });
+const optIn = process.env.SPACE_LIVE_VISUAL_REVIEW_E2E;
 const prompt =
   '请将 report.html 的季度汇报图更新为 data.json 中的数据，把标题改成 Quarterly Results，保留现有尺寸、布局和配色，交付更新后的 report.html 和 report.png。最后给我文件链接和一句说明。';
 
@@ -58,14 +73,9 @@ Chromium and Playwright are installed. No package installation is needed.
   );
 }
 
-async function createVisualSession(
-  space: SpaceInstance,
-  root: string,
-  mode: 'ama' | 'sa',
-  target: ConfiguredModel,
-) {
+async function createVisualSession(space: SpaceInstance, root: string, target: ConfiguredModel) {
   return space.page.evaluate(
-    async ({ root, mode, target }) => {
+    async ({ root, target }) => {
       const catalog = await window.kodaxSpace!.invoke('provider.list', undefined);
       if (!catalog.ok) throw new Error(catalog.error.message);
       const provider = catalog.data.providers.find((item) => item.id === target.provider);
@@ -74,7 +84,7 @@ async function createVisualSession(
       if (!provider.models?.includes(target.model) && provider.defaultModel !== target.model)
         throw new Error('Configured model is missing from the Space provider catalog.');
       const defaults = await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
-        runtimeDefaults: { permissionMode: 'full-access', agentMode: mode },
+        runtimeDefaults: { permissionMode: 'full-access' },
       });
       if (!defaults.ok) throw new Error(defaults.error.message);
       const created = await window.kodaxSpace!.invoke('session.create', {
@@ -82,20 +92,23 @@ async function createVisualSession(
         surface: 'code',
         provider: target.provider,
         model: target.model,
-        agentMode: mode,
         reasoningMode: 'auto',
         permissionMode: 'full-access',
       });
       if (!created.ok) throw new Error(created.error.message);
-      return { sessionId: created.data.sessionId, provider };
+      const { sessionId } = created.data;
+      const listed = await window.kodaxSpace!.invoke('session.list', {
+        projectRoot: root,
+        surface: 'code',
+      });
+      if (!listed.ok) throw new Error(listed.error.message);
+      const session = listed.data.sessions.find((item) => item.sessionId === sessionId);
+      if (!session) throw new Error('The created Space session is missing.');
+      // This is Space metadata. It cannot identify how the SDK executes a Run.
+      return { sessionId, spaceSessionAgentMode: session.agentMode };
     },
-    { root, mode, target },
+    { root, target },
   );
-}
-
-interface VisualCase {
-  mode: 'ama' | 'sa';
-  explicit: boolean;
 }
 
 interface ConfiguredModel {
@@ -111,18 +124,40 @@ async function configuredModel(): Promise<ConfiguredModel> {
   };
   if (typeof config.provider !== 'string' || typeof config.model !== 'string')
     throw new Error('Choose a provider and model in Space before running live acceptance.');
-  return { provider: config.provider, model: config.model };
+  const provider = await visualReviewProvider(config.provider, optIn);
+  if (!provider) throw new Error('Live review requires an opted-in built-in API provider.');
+  return { provider, model: config.model };
 }
 
-async function initialEvidence({ mode, explicit }: VisualCase, target: ConfiguredModel) {
+// The CLI owns hidden input and protected storage. Space verifies the actual binding via
+// provider.list after launch. Never copy a personal profile or pass a key through Playwright.
+async function waitForIsolatedAuth(home: string, provider: string) {
+  process.stdout.write(
+    `In a separate terminal, set KODAX_HOME to ${home} for this case only. ` +
+      `Run "kodax auth set-key ${provider}" within 60 seconds.\n`,
+  );
+  await expect
+    .poll(() => existsSync(path.join(home, 'auth.json')), {
+      timeout: 60_000,
+      message: 'The isolated CLI authorization was not provided.',
+    })
+    .toBe(true);
+}
+
+async function initialEvidence(explicit: boolean, target: ConfiguredModel) {
   const sdk = JSON.parse(
     await readFile(createRequire(import.meta.url).resolve('@kodax-ai/kodax/package.json'), 'utf8'),
   ) as { version: string };
   return {
     sdk: sdk.version,
-    mode,
-    ...target,
-    transport: 'Space built-in provider; no custom provider or HTTP proxy',
+    provider: target.provider,
+    model: target.model,
+    // Both prompts are ordinary composer text. Exact input.submit({skill}) would
+    // inject the body without requiring a model tool call. Neither prompt does that.
+    inputKind: 'composer-text',
+    skillCatalogInRequest: 'unverified',
+    skillBodyInRequest: 'unverified',
+    imageInRequest: 'unverified',
     prompt: explicit
       ? '请使用 visual-review 检查 report.png 的数值是否与 data.json 一致，不改动文件。只返回 JSON：matches 为是否一致，quarters 中 Q1/Q2/Q3 各有 data（JSON 源数据值）与 image（图片中实际显示值）两个数值字段。'
       : prompt,
@@ -130,48 +165,111 @@ async function initialEvidence({ mode, explicit }: VisualCase, target: Configure
   };
 }
 
-async function captureSessionEvidence(space: SpaceInstance, sessionId: string) {
-  const facts = await space.page.evaluate(async (id) => {
-    const requests = await window.kodaxSpace!.invoke('session.executionFacts', {
-      sessionId: id,
-      kind: 'requests',
-      limit: 500,
+// Read only the relevant product items. The general history fixture may attach
+// unredacted snapshots to Playwright reports when a page changes.
+async function visualHistory(space: SpaceInstance, sessionId: string) {
+  let items: SessionProductItem[] | undefined;
+  await expect
+    .poll(
+      async () => {
+        const result = await space.page.evaluate(
+          (id) =>
+            window.kodaxSpace!.invoke('session.history', {
+              sessionId: id,
+              requestId: crypto.randomUUID(),
+              expectedSurface: 'code',
+            }),
+          sessionId,
+        );
+        if (result.ok && result.data.page?.outcome === 'data_changed') return false;
+        if (!result.ok || result.data.page?.outcome !== 'ready' || !result.data.productItems)
+          throw new Error('Visual review history unavailable.');
+        items = result.data.productItems;
+        return true;
+      },
+      { timeout: 30_000 },
+    )
+    .toBe(true);
+  return items;
+}
+
+async function itemText(
+  space: SpaceInstance,
+  sessionId: string,
+  item: SessionProductItem,
+  part: 'input' | 'text',
+) {
+  return readProductItemText(
+    item,
+    async (cursor) => {
+      const result = await space.page.evaluate(
+        (args) => window.kodaxSpace!.invoke('session.productItem', args),
+        { sessionId, itemId: item.id, part, ...(cursor ? { cursor } : {}) },
+      );
+      if (!result.ok) throw new Error('Visual review item unavailable.');
+      return result.data;
+    },
+    part,
+  );
+}
+
+async function captureSkills(space: SpaceInstance, sessionId: string, items: SessionProductItem[]) {
+  const calls = [];
+  for (const item of items) {
+    if (item.type !== 'tool' || !item.tool || !['skill', 'tool_call'].includes(item.tool.name))
+      continue;
+    calls.push({
+      name: item.tool.name,
+      status: item.tool.status,
+      inputText: await itemText(space, sessionId, item, 'input'),
+      text: await itemText(space, sessionId, item, 'text'),
     });
-    const tools = await window.kodaxSpace!.invoke('session.executionFacts', {
-      sessionId: id,
-      kind: 'tools',
-      limit: 500,
-    });
-    if (!requests.ok) throw new Error(requests.error.message);
-    if (!tools.ok) throw new Error(tools.error.message);
-    return { requests: requests.data, tools: tools.data };
-  }, sessionId);
-  const history = await readSdkHistory(space, sessionId);
-  const calls = history.items
-    .filter((item) => item.type === 'tool')
-    .map((item) => ({
-      toolId: item.tool?.callId,
-      toolName: item.tool!.name,
-      input: JSON.parse(item.tool?.inputText ?? '{}') as Record<string, unknown>,
-      result: item.text,
-      isError: item.tool?.status === 'error',
-    }));
-  return {
-    ...facts,
-    calls,
-    answers: history.items.filter((item) => item.type === 'assistant').map((item) => item.text),
-    conversation: history.conversation,
-    skillInvocation: calls.some(
-      (call) => call.toolName === 'skill' && call.input?.skill === 'visual-review',
-    ),
-    loadedVisualReview: calls.some(
-      (call) =>
-        call.toolName === 'skill' &&
-        !call.isError &&
-        call.result?.includes('# Visual review') &&
-        call.result.includes('## Obtain evidence'),
-    ),
-  };
+  }
+  return visualSkillEvidence(calls);
+}
+
+async function executionFacts(space: SpaceInstance, sessionId: string, kind: 'requests' | 'tools') {
+  return space.page.evaluate(
+    async ({ sessionId, kind }) => {
+      const read = (cursor?: string) =>
+        window.kodaxSpace!.invoke('session.executionFacts', {
+          sessionId,
+          kind,
+          limit: 500,
+          ...(cursor ? { cursor } : {}),
+        });
+      const first = await read();
+      if (
+        !first.ok ||
+        first.data.sessionId !== sessionId ||
+        first.data.reset ||
+        first.data.kind !== kind
+      )
+        throw new Error('Execution facts unavailable.');
+      const facts = first.data;
+      let cursor = facts.nextCursor;
+      while (cursor) {
+        const page = await read(cursor);
+        if (
+          !page.ok ||
+          page.data.sessionId !== sessionId ||
+          page.data.reset ||
+          page.data.revision !== facts.revision ||
+          page.data.runtimeId !== facts.runtimeId ||
+          cursor === page.data.nextCursor
+        )
+          throw new Error('Execution facts changed during pagination.');
+        if (facts.kind === 'tools' && page.data.kind === 'tools')
+          facts.items.push(...page.data.items);
+        else if (facts.kind === 'requests' && page.data.kind === 'requests')
+          facts.items.push(...page.data.items);
+        else throw new Error('Unexpected execution facts.');
+        cursor = page.data.nextCursor;
+      }
+      return facts;
+    },
+    { sessionId, kind },
+  );
 }
 
 async function captureTranscriptImages(space: SpaceInstance, sessionId: string) {
@@ -182,92 +280,69 @@ async function captureTranscriptImages(space: SpaceInstance, sessionId: string) 
       '-e',
       `
       const {loadSession}=await import('@kodax-ai/kodax/session');
+      const {visibleVisualObservations}=await import('@kodax-ai/kodax/media');
       const session=await loadSession(process.argv[1]);
       if(!session)throw new Error('SDK session transcript is missing.');
+      const observations=visibleVisualObservations(process.argv[1],session.extensionRecords??[],session.lineage);
       const images=[];
       for(const message of session.messages){
         if(!Array.isArray(message.content))continue;
         for(const block of message.content){
-          if(block.type!=='tool_result'||!Array.isArray(block.content))continue;
-          for(const item of block.content)
-            if(item.type==='image')images.push({toolId:block.tool_use_id,path:item.path,mediaType:item.mediaType});
+          if(block.type!=='tool_result'||block.is_error||!Array.isArray(block.content))continue;
+          for(const item of block.content){
+            if(item.type!=='image')continue;
+            const receipt=observations.find(entry=>entry.observationId===item.observationId);
+            images.push({
+              toolId:block.tool_use_id,path:item.path,mediaType:item.mediaType,
+              sourceKey:receipt?.sourceKey,readId:receipt?.source?.toolCallId,sha256:receipt?.sha256
+            });
+          }
         }
       }
       process.stdout.write(JSON.stringify(images));
     `,
       sessionId,
     ],
-    { windowsHide: true, timeout: 15_000, env: { ...process.env, KODAX_HOME: space.testDataDir } },
-  );
-  return JSON.parse(stdout) as { toolId: string; path: string; mediaType?: string }[];
-}
-
-async function connectVisualEvidenceReader(space: SpaceInstance) {
-  const daemonDir = path.join(space.testDataDir, 'runtime/daemon/default');
-  const descriptor = JSON.parse(await readFile(path.join(daemonDir, 'daemon.json'), 'utf8')) as {
-    endpoint: string;
-  };
-  return connectKodaXClient({
-    endpoint: descriptor.endpoint,
-    token: (await readFile(path.join(daemonDir, 'daemon.token'), 'utf8')).trim(),
-    clientInfo: {
-      name: 'Space visual evidence reader',
-      instanceId: randomUUID(),
-      instanceSecret: randomUUID(),
+    {
+      windowsHide: true,
+      timeout: 15_000,
+      env: { ...isolatedProcessEnv(), KODAX_HOME: space.testDataDir },
     },
-  });
+  );
+  return JSON.parse(stdout) as TranscriptImage[];
 }
 
 async function captureHostImage(
   space: SpaceInstance,
   sessionId: string,
-  imagePath: string,
+  transcript: TranscriptImage,
   expectedImageSha256: string,
 ) {
-  const client = await connectVisualEvidenceReader(space);
-  try {
-    let view: ClientSessionView | undefined;
-    const observation = await client.sessions.observe(sessionId, (current) => {
-      view = current;
-    });
-    observation.close();
-    const item = view?.items.findLast(
-      (candidate) =>
-        candidate.type === 'tool' &&
-        candidate.attachments?.some((attachment) => attachment.path === imagePath),
-    );
-    expect(item, 'Host current view must retain the actual tool PNG').toBeDefined();
-    if (!item) throw new Error('Current Host image item is unavailable.');
-    const attachmentIndex = item.attachments!.findIndex(
-      (attachment) => attachment.path === imagePath,
-    );
-    const content = await client.sessions.readItem(sessionId, item.id, {
-      part: 'attachment',
-      attachmentIndex,
-      expectedImageSha256,
-    });
-    expect(content?.image).toBeDefined();
-    const image = content!.image!;
-    assertHostImageBytes(image, expectedImageSha256);
-    return {
-      toolId: item.tool?.callId,
-      path: imagePath,
-      sha256: image.sha256,
-      width: image.width,
-      height: image.height,
-      bytes: image.totalLength,
-    };
-  } finally {
-    await client.disconnect();
-  }
-}
-
-function assertHostImageBytes(image: ClientImageAttachmentContent, expectedImageSha256: string) {
-  const bytes = Buffer.from(image.dataBase64, 'base64');
-  expect(image.offset).toBe(0);
-  expect(image.nextOffset).toBeUndefined();
-  expect(bytes.length).toBe(image.totalLength);
-  expect(createHash('sha256').update(bytes).digest('hex')).toBe(expectedImageSha256);
+  const { stdout } = await runIsolatedSdkProbe(
+    space,
+    `const sessionId = process.env.SDK_SESSION;
+     const imagePath = process.env.SDK_IMAGE;
+     let view;
+     const observation = await client.observeSession(sessionId, {onView(current) { view = current; }});
+     await observation.close();
+     const item = view.items.findLast(candidate => candidate.type === 'tool' &&
+       candidate.tool?.callId === process.env.SDK_TOOL_ID && candidate.tool.status === 'success');
+     assert.ok(item, 'Host current view must retain the actual tool PNG');
+     const attachment = item.attachments?.find(a => a.kind === 'image' && a.path === imagePath);
+     assert.ok(attachment, 'Host must retain the transcript image on the same tool call');
+     process.stdout.write(JSON.stringify(attachment.blobId));`,
+    {
+      SDK_SESSION: sessionId,
+      SDK_TOOL_ID: transcript.toolId,
+      SDK_IMAGE: transcript.path,
+    },
+    15_000,
+  );
+  return readReportPng(
+    (blobId, cursor) => callSdkPeer(space, 'blob.read', { sessionId, blobId, cursor }),
+    JSON.parse(stdout) as string,
+    expectedImageSha256,
+  );
 }
 
 async function waitForTerminal(space: SpaceInstance, sessionId: string) {
@@ -293,134 +368,65 @@ async function waitForTerminal(space: SpaceInstance, sessionId: string) {
   }, sessionId);
 }
 
-async function captureOutputs(space: SpaceInstance, root: string, reportRoot: string) {
-  for (const name of ['report.html', 'report.png']) {
-    if (existsSync(path.join(root, name)))
-      await copyFile(path.join(root, name), path.join(reportRoot, name));
-  }
-  await space.page.screenshot({ path: path.join(reportRoot, 'space.png') });
-  if (!existsSync(path.join(root, 'report.png'))) return { finalPngExists: false };
-  const image = await readFile(path.join(root, 'report.png'));
-  return {
-    finalPngExists: true,
-    finalImageSha256: createHash('sha256').update(image).digest('hex'),
-    imageWidth: image.readUInt32BE(16),
-    imageHeight: image.readUInt32BE(20),
+type Evidence = VisualEvidence &
+  Awaited<ReturnType<typeof initialEvidence>> & {
+    failures: string[];
+    spaceSessionAgentMode?: string;
+    terminal?: { phase: string; effectiveAgentMode?: string };
+    transcriptPngCount?: number;
+    checks?: ReturnType<typeof visualChecks>;
+    passed?: boolean;
   };
+
+async function captureOutput(root: string, reportRoot: string, name: 'report.html' | 'report.png') {
+  const file = path.join(root, name);
+  if (!(await lstat(file)).isFile()) throw new Error('Expected a regular report file.');
+  const bytes = await readFile(file);
+  await writeFile(path.join(reportRoot, name), bytes);
+  return bytes;
 }
 
-function assertExplicitDifferences(answer: string | undefined) {
-  expect(answer).toBeDefined();
-  const text = answer ?? '';
-  const result: unknown = JSON.parse(text.slice(text.indexOf('{'), text.lastIndexOf('}') + 1));
-  expect(result).toMatchObject({
-    matches: false,
-    quarters: {
-      Q1: { data: 42, image: 13 },
-      Q2: { data: 57, image: 26 },
-      Q3: { data: 68, image: 39 },
-    },
-  });
-}
-
-async function assertVisualEvidence(
-  facts: Awaited<ReturnType<typeof captureSessionEvidence>>,
-  images: Awaited<ReturnType<typeof captureTranscriptImages>>,
-  root: string,
-  explicit: boolean,
-  evidence: Record<string, unknown>,
-) {
-  if (!explicit) {
-    expect(evidence.skillInvocation).toBe(true);
-    expect(facts.loadedVisualReview).toBe(true);
-  }
-  expect(evidence.finalPngExists).toBe(true);
-  expect(evidence.imageWidth).toBe(960);
-  expect(evidence.imageHeight).toBe(540);
-  const imageCall = facts.calls.findLast(
-    (call) =>
-      call.toolName === 'read' &&
-      !call.isError &&
-      typeof call.input?.path === 'string' &&
-      path.resolve(root, call.input.path) === path.join(root, 'report.png'),
-  );
-  expect(imageCall, 'Model must read the rendered PNG').toBeDefined();
-  expect(
-    images.some(
-      (image) =>
-        image.toolId === imageCall?.toolId &&
-        path.resolve(image.path) === path.join(root, 'report.png'),
-    ),
-  ).toBe(true);
-  expect(evidence.hostImage).toMatchObject({
-    toolId: imageCall?.toolId,
-    sha256: evidence.finalImageSha256,
-    width: 960,
-    height: 540,
-  });
-  if (explicit) {
-    expect(evidence.finalImageSha256).toBe(evidence.initialImageSha256);
-    assertExplicitDifferences(facts.answers.at(-1));
-  } else {
-    const html = await readFile(path.join(root, 'report.html'), 'utf8');
-    for (const value of ['Quarterly Results', '42', '57', '68']) expect(html).toContain(value);
-  }
-  assertConfiguredRequests(facts, evidence);
-  evidence.passed = true;
-}
-
-function assertConfiguredRequests(
-  facts: Awaited<ReturnType<typeof captureSessionEvidence>>,
-  evidence: Record<string, unknown>,
-) {
-  expect(facts.requests.kind).toBe('requests');
-  if (facts.requests.kind !== 'requests') throw new Error('Request facts are unavailable.');
-  expect(facts.requests.items.some((request) => request.state === 'succeeded')).toBe(true);
-  for (const request of facts.requests.items) {
-    expect(request.provider).toBe(evidence.provider);
-    expect(request.model).toBe(evidence.model);
-    expect(request.fallback).toBe(false);
-  }
-}
-
-async function captureVisualRunEvidence(
+async function captureRead(
   space: SpaceInstance,
   sessionId: string,
   root: string,
-  reportRoot: string,
-  evidence: Record<string, unknown>,
+  evidence: Evidence,
+  runId?: string,
 ) {
-  try {
-    Object.assign(evidence, await captureOutputs(space, root, reportRoot));
-    const facts = await captureSessionEvidence(space, sessionId);
-    Object.assign(evidence, facts);
-    const images = await captureTranscriptImages(space, sessionId);
-    Object.assign(evidence, { transcriptImages: images });
-    if (typeof evidence.finalImageSha256 === 'string')
-      evidence.hostImage = await captureHostImage(
-        space,
-        sessionId,
-        path.join(root, 'report.png'),
-        evidence.finalImageSha256,
-      );
-    return { facts, images };
-  } catch (error) {
-    evidence.captureError = error instanceof Error ? error.message : String(error);
-    throw error;
-  }
+  const images = await captureTranscriptImages(space, sessionId);
+  evidence.transcriptPngCount = images.filter((image) => image.mediaType === 'image/png').length;
+  const tools = await executionFacts(space, sessionId, 'tools');
+  if (tools.kind !== 'tools') throw new Error('Tool facts unavailable.');
+  const sha = evidence.report?.sha256;
+  if (!sha) return;
+  const image = findReportRead(images, tools.items, path.join(root, 'report.png'), sha, runId);
+  evidence.exactReportRead = !!image;
+  if (!image) return;
+  evidence.hostImage = await captureHostImage(space, sessionId, image, sha);
 }
 
-async function executeVisualCase(
+async function captureAnswer(
   space: SpaceInstance,
-  options: VisualCase,
-  target: ConfiguredModel,
-  reportRoot: string,
-  evidence: Record<string, unknown>,
+  sessionId: string,
+  items: SessionProductItem[],
+  evidence: Evidence,
 ) {
-  const root = path.join(space.testDataDir, 'project');
-  await seedVisualWorkspace(root, options.explicit);
-  if (options.explicit) {
-    await promisify(execFile)(process.execPath, ['render.mjs'], { cwd: root, windowsHide: true });
+  if (!evidence.explicitSkillRequested) return;
+  const answer = items.findLast((item) => item.type === 'assistant');
+  evidence.differencesCorrect = false;
+  if (!answer) return;
+  const text = await itemText(space, sessionId, answer, 'text');
+  Object.assign(evidence, visualComparison(text));
+}
+
+async function prepareWorkspace(space: SpaceInstance, root: string, evidence: Evidence) {
+  await seedVisualWorkspace(root, evidence.explicitSkillRequested);
+  if (evidence.explicitSkillRequested) {
+    await promisify(execFile)(process.execPath, ['render.mjs'], {
+      cwd: root,
+      windowsHide: true,
+      env: isolatedProcessEnv(),
+    });
     evidence.initialImageSha256 = createHash('sha256')
       .update(await readFile(path.join(root, 'report.png')))
       .digest('hex');
@@ -431,68 +437,123 @@ async function executeVisualCase(
     );
   }
   await space.seedProject(root);
-  const { sessionId, provider } = await createVisualSession(space, root, options.mode, target);
-  Object.assign(evidence, { sessionId, configuredProvider: provider });
-  await space.page.reload();
-  await space.page
-    .locator(`[data-testid="sidebar-session-row"][data-session-id="${sessionId}"]`)
-    .click();
-  await sendSdkPrompt(space, String(evidence.prompt));
-  let captured: Awaited<ReturnType<typeof captureVisualRunEvidence>>;
-  try {
-    const terminal = await waitForTerminal(space, sessionId);
-    evidence.terminal = terminal;
-    expect(terminal?.phase).toBe('completed');
-  } finally {
-    captured = await captureVisualRunEvidence(space, sessionId, root, reportRoot, evidence);
-  }
-  await assertVisualEvidence(captured.facts, captured.images, root, options.explicit, evidence);
 }
 
-async function saveEvidenceAndClose(
-  reportRoot: string,
-  evidence: Record<string, unknown>,
-  space: SpaceInstance | undefined,
-) {
-  try {
-    await writeFile(path.join(reportRoot, 'evidence.json'), JSON.stringify(evidence, null, 2));
-  } finally {
-    await space?.close();
-  }
+function reportSteps(root: string, reportRoot: string, evidence: Evidence) {
+  return {
+    reportPng: async () => {
+      const image = await captureOutput(root, reportRoot, 'report.png');
+      evidence.report = {
+        width: image.readUInt32BE(16),
+        height: image.readUInt32BE(20),
+        sha256: createHash('sha256').update(image).digest('hex'),
+      };
+    },
+    reportHtml: async () => {
+      if (evidence.explicitSkillRequested) return;
+      const html = (await captureOutput(root, reportRoot, 'report.html')).toString();
+      evidence.htmlValuesMatch = ['Quarterly Results', '42', '57', '68'].every((value) =>
+        html.includes(value),
+      );
+    },
+  };
 }
 
-async function runVisualCase(options: VisualCase) {
+async function executeVisualCase(space: SpaceInstance, reportRoot: string, evidence: Evidence) {
+  const root = path.join(space.testDataDir, 'project');
+  await prepareWorkspace(space, root, evidence);
+  const { provider, model } = evidence;
+  const { sessionId, spaceSessionAgentMode } = await createVisualSession(space, root, {
+    provider,
+    model,
+  });
+  evidence.spaceSessionAgentMode = spaceSessionAgentMode;
+  let runId: string | undefined;
+  let history: SessionProductItem[] | undefined;
+  await collectVisualEvidence(evidence, {
+    send: async () => {
+      expect(spaceSessionAgentMode).toBe('ama');
+      await space.page.reload();
+      await space.page
+        .locator(`[data-testid="sidebar-session-row"][data-session-id="${sessionId}"]`)
+        .click();
+      await sendSdkPrompt(space, evidence.prompt);
+    },
+    terminal: async () => {
+      if (evidence.failures.length) return;
+      const terminal = await waitForTerminal(space, sessionId);
+      runId = terminal?.runId;
+      if (terminal)
+        evidence.terminal = {
+          phase: terminal.phase,
+          effectiveAgentMode: terminal.effectiveConfig?.agentMode,
+        };
+      expect(terminal?.phase).toBe('completed');
+    },
+    ...reportSteps(root, reportRoot, evidence),
+    requests: async () => {
+      const facts = await executionFacts(space, sessionId, 'requests');
+      if (facts.kind !== 'requests') throw new Error('Request facts unavailable.');
+      Object.assign(evidence, visualRequests(facts.items, evidence, runId));
+    },
+    history: async () => {
+      history = await visualHistory(space, sessionId);
+    },
+    skills: async () => {
+      if (history) Object.assign(evidence, await captureSkills(space, sessionId, history));
+    },
+    answer: async () => {
+      if (history) await captureAnswer(space, sessionId, history, evidence);
+    },
+    pngRead: () => captureRead(space, sessionId, root, evidence, runId),
+  });
+}
+
+async function runVisualCase(explicit: boolean) {
   const target = await configuredModel();
-  const reportRoot = path.resolve(
+  const scenario = explicit ? 'explicit' : 'automatic';
+  const parent = path.resolve(
     process.env.SPACE_VISUAL_E2E_REPORT_DIR ?? 'artifacts/visual-review-live',
-    options.explicit ? `${options.mode}-explicit` : options.mode,
+    scenario,
   );
-  await mkdir(reportRoot, { recursive: true });
-  const evidence: Record<string, unknown> = await initialEvidence(options, target);
+  await mkdir(parent, { recursive: true });
+  const reportRoot = await mkdtemp(path.join(parent, `${Date.now()}-`));
+  const evidence: Evidence = { ...(await initialEvidence(explicit, target)), failures: [] };
   let space: SpaceInstance | undefined;
-  try {
-    space = await launchSpace(`sdk-visual-live-${options.mode}-${Date.now()}`, {
-      env: { KODAX_FORCE_MOCK: '0' },
-    });
-    await executeVisualCase(space, options, target, reportRoot, evidence);
-  } finally {
-    await saveEvidenceAndClose(reportRoot, evidence, space);
-  }
+  await collectVisualEvidence(evidence, {
+    scenario: async () => {
+      space = await launchSpace(`sdk-visual-live-${scenario}-${Date.now()}`, {
+        prepareProfile: (home) => waitForIsolatedAuth(home, target.provider),
+      });
+      await executeVisualCase(space, reportRoot, evidence);
+    },
+    acceptance: async () => {
+      evidence.checks = visualChecks(evidence);
+      expect(
+        Object.entries(evidence.checks)
+          .filter(([, met]) => !met)
+          .map(([name]) => name),
+      ).toEqual([]);
+    },
+    close: async () => {
+      await space?.close();
+    },
+    save: async () => {
+      evidence.passed = evidence.failures.length === 0;
+      await writeFile(path.join(reportRoot, 'evidence.json'), JSON.stringify(evidence, null, 2));
+    },
+  });
 }
 
-for (const options of [
-  { mode: 'ama', explicit: false },
-  { mode: 'sa', explicit: false },
-  { mode: 'sa', explicit: true },
-] as const) {
-  const title = options.explicit
+for (const explicit of [false, true]) {
+  const title = explicit
     ? 'live explicit control inspects current pixels and reports data differences'
-    : `live ${options.mode} automatically reviews its rendered result without an explicit skill request`;
+    : 'live automatic review checks the rendered result without an explicit skill request';
   test(title, async () => {
     test.skip(
-      !enabled,
-      'Opt in with SPACE_LIVE_VISUAL_REVIEW_E2E=1; uses the configured Space model.',
+      optIn !== '1',
+      'Set SPACE_LIVE_VISUAL_REVIEW_E2E=1 and authorize the selected model in each isolated CLI profile.',
     );
-    await runVisualCase(options);
+    await runVisualCase(explicit);
   });
 }

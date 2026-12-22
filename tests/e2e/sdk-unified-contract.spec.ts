@@ -1,8 +1,8 @@
 import { expect, test } from '@playwright/test';
 import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { randomUUID } from 'node:crypto';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
+import { useDirectTools } from './contract-tool-steps.js';
+import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { parseOwnedTestDaemonPid } from './fixture-daemon-cleanup.js';
 import {
   createLocalSdkProvider,
@@ -66,6 +66,7 @@ test('published SDK tools, statistics and canonical history survive Renderer rel
     expect(catalogs.commands).not.toContain('verifier-log');
     expect(catalogs.commands).toContain('stall-log');
     await expect(space.page.getByTestId('runtime-startup-status')).toHaveCount(0);
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'SDK_TOOLS');
     try {
       await expect
@@ -74,6 +75,7 @@ test('published SDK tools, statistics and canonical history survive Renderer rel
         })
         .toBe('REAL_SDK_TOOL_EXECUTION');
     } catch {
+      expect(provider.lastMessages.includes('runs inside script_exec')).toBe(false);
       // Windows sandboxes stay fail-closed until the interactive Setup flow
       // repairs their ACL state, so fresh CI runners answer the real write
       // with structured no-execution. Linux CI and prepared Windows machines
@@ -423,7 +425,6 @@ test('a Runtime Partner session rewinds and forks through SDK turns and stays Pa
 test('Space complete exit protects another connected product client', async () => {
   const provider = await createLocalSdkProvider();
   const { space } = await launchRealSdkSpace(`sdk-peer-exit-${Date.now()}`, provider.url);
-  let peer: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
   try {
     await sendSdkPrompt(space, 'PEER_SESSION');
     const sessionId = await currentSdkSession(space);
@@ -434,29 +435,38 @@ test('Space complete exit protects another connected product client', async () =
     const daemonDir = path.join(space.testDataDir, 'runtime/daemon/default');
     const descriptor = await readFile(path.join(daemonDir, 'daemon.json'), 'utf8');
     expect(parseOwnedTestDaemonPid(descriptor, space.testDataDir)).toBeDefined();
-    peer = await connectKodaXClient({
-      endpoint: (JSON.parse(descriptor) as { endpoint: string }).endpoint,
-      token: (await readFile(path.join(daemonDir, 'daemon.token'), 'utf8')).trim(),
-      clientInfo: {
-        name: 'Space E2E peer',
-        instanceId: randomUUID(),
-        instanceSecret: randomUUID(),
-      },
-    });
     const applicationProcess = space.app.process();
-    await writeFile(path.join(space.testDataDir, 'space/complete-exit.trigger'), 'exit');
+    const { stdout } = await runIsolatedSdkProbe(
+      space,
+      `
+      const { writeFile } = await import('node:fs/promises');
+      const { setTimeout: delay } = await import('node:timers/promises');
+      const pid = Number(process.env.SPACE_APP_PID);
+      assert.ok(Number.isSafeInteger(pid) && pid > 0);
+      await writeFile(path.join(root, 'space/complete-exit.trigger'), 'exit');
+      const deadline = Date.now() + 30_000;
+      while (true) {
+        try { process.kill(pid, 0); }
+        catch (error) { if (error.code === 'ESRCH') break; throw error; }
+        assert.ok(Date.now() < deadline, 'Space did not exit while its peer was connected');
+        await delay(100);
+      }
+      const host = await client.call('host.get');
+      assert.equal(host.host.id, descriptor.runtimeId);
+      const history = await client.call('history.read', { sessionId: process.env.SPACE_SESSION });
+      process.stdout.write(JSON.stringify(history.items.map(({ type, text }) => ({type, text}))));
+    `,
+      { SPACE_APP_PID: String(applicationProcess.pid), SPACE_SESSION: sessionId },
+      45_000,
+    );
     await expect.poll(() => applicationProcess.exitCode, { timeout: 30_000 }).toBe(0);
     const receipt = await readPublicSpaceExit(space);
     expect(receipt.runtimeId).toBe((JSON.parse(descriptor) as { runtimeId: string }).runtimeId);
     expect(receipt.cleanup.state).toBe('succeeded');
     // Issue 250: a Host kept for a peer is not asked to stop; only this client exits.
     expect(receipt.host).toMatchObject({ requested: false, state: 'not_requested' });
-    const history = await peer.sessions.readHistory(sessionId);
-    expect(history.items.some((item) => item.type === 'user' && item.text === 'PEER_SESSION')).toBe(
-      true,
-    );
+    expect(JSON.parse(stdout)).toContainEqual({ type: 'user', text: 'PEER_SESSION' });
   } finally {
-    await peer?.disconnect();
     await provider.close();
     await space.close();
   }

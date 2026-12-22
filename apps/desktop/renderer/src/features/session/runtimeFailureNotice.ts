@@ -5,7 +5,8 @@ import type {
   SpaceSessionLiveProjectionT,
 } from '@kodax-space/space-ipc-schema';
 
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
+import { terminalNoticeTitles } from './sessionError.js';
 import {
   runtimeConnectionHasFreshLiveAuthority,
   runtimeProfileSessionActivityOutranksLive,
@@ -25,6 +26,7 @@ function projectedFailureAction(run: SpaceRuntimeRunProjectionT) {
 function terminalEffectNotices(
   messages: readonly ConversationMessage[],
   run: SpaceRuntimeRunProjectionT,
+  existingOnly = false,
 ): readonly ConversationMessage[] {
   if (!run.terminal) return messages;
   const existing = messages.find(
@@ -42,14 +44,16 @@ function terminalEffectNotices(
   };
   if (existing?.kind === 'system_notice')
     return messages.map((message) => (message === existing ? attach(existing) : message));
-  if (run.terminal.effectOutcome !== 'unknown') return messages;
+  if (existingOnly) return messages;
+  const unknownEffects = run.terminal.effectOutcome === 'unknown';
+  if (!unknownEffects && !terminalNoticeTitles[run.terminal.code]) return messages;
   return [
     ...messages,
     {
       kind: 'system_notice',
       id: `runtime_terminal_${run.runId}`,
-      variant: 'error',
-      text: run.terminalReason ?? '',
+      variant: run.terminal.kind === 'completed' && !unknownEffects ? 'info' : 'error',
+      text: run.terminalReason === run.terminal.code ? '' : (run.terminalReason ?? ''),
       runtimeRunId: run.runId,
       terminal: run.terminal,
     },
@@ -142,6 +146,11 @@ export function decorateProductFailureNotices(
   profileSession: RuntimeProfileSession | undefined,
 ): readonly ConversationMessage[] {
   const run = currentDiagnosticRun(live, profileSession);
+  // Keep a confirmed outcome on its own SDK row, never as a new successor diagnostic.
+  const last = (live ?? profileSession)?.lastTerminalRun;
+  if (last?.terminal && last.runId !== run?.runId) {
+    messages = terminalEffectNotices(messages, last, true);
+  }
   if (!run) return messages;
   messages = terminalEffectNotices(messages, run);
   if (!run.failureDetail) return messages;

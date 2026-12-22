@@ -1,50 +1,10 @@
 import { PartnerMethodUnavailableError } from '../kodax/runtime/partner-method-error.js';
 import assert from 'node:assert/strict';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 
-import {
-  projectEmbeddedMidTurnUserMessages,
-  projectEmbeddedReasoningResolution,
-  RealKodaXSession,
-} from '../kodax/real-session.js';
+import { RealKodaXSession } from '../kodax/real-session.js';
+import { SendNotAdmittedError } from '../kodax/send-admission.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
-
-// Independent /coding Skill preparation fixtures. Production preparation belongs to Host.
-function useIndependentCodingFixture(t: TestContext): void {
-  const selected = runtimeHostAdapter.isRuntimeSelected;
-  const owner = runtimeHostAdapter.ensureLegacyOwner;
-  runtimeHostAdapter.isRuntimeSelected = () => false;
-  runtimeHostAdapter.ensureLegacyOwner = async () => undefined;
-  t.after(() => {
-    runtimeHostAdapter.isRuntimeSelected = selected;
-    runtimeHostAdapter.ensureLegacyOwner = owner;
-  });
-}
-
-test('embedded reasoning observations keep root ownership', () => {
-  const resolution = {
-    provider: 'OpenRouter',
-    model: 'reasoner',
-    requestedEffort: 'auto',
-    sentEffort: 'max',
-    verified: false as const,
-    fallbacks: [],
-  };
-  assert.deepEqual(projectEmbeddedReasoningResolution('s', resolution), {
-    kind: 'reasoning_resolved',
-    sessionId: 's',
-    resolution,
-  });
-  assert.equal(
-    projectEmbeddedReasoningResolution('s', { ...resolution, contextKind: 'child' }),
-    undefined,
-  );
-  const legacyChildResolution = { ...resolution, childAgentId: 'child' };
-  assert.equal(projectEmbeddedReasoningResolution('s', legacyChildResolution), undefined);
-});
 
 async function waitForTest(predicate: () => boolean, timeoutMs = 1_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
@@ -54,84 +14,65 @@ async function waitForTest(predicate: () => boolean, timeoutMs = 1_000): Promise
   }
 }
 
-test('embedded mid-turn delivery preserves the SDK queue and canonical entry identities', () => {
-  assert.deepEqual(
-    projectEmbeddedMidTurnUserMessages('session_embedded_identity', ['first', 'second'], {
-      queuedMessageIds: ['queue-first', 'queue-second'],
-      queuedMessageEntryIds: {
-        'queue-first': 'entry-first',
-        'queue-second': 'entry-second',
-      },
-    }),
-    [
-      {
-        kind: 'mid_turn_user_prompt',
-        sessionId: 'session_embedded_identity',
-        queueId: 'queue-first',
-        entryId: 'entry-first',
-        content: 'first',
-      },
-      {
-        kind: 'mid_turn_user_prompt',
-        sessionId: 'session_embedded_identity',
-        queueId: 'queue-second',
-        entryId: 'entry-second',
-        content: 'second',
-      },
-    ],
-  );
-});
-
-test('embedded mid-turn delivery treats an invalid canonical entry identity as legacy absence', () => {
-  assert.deepEqual(
-    projectEmbeddedMidTurnUserMessages('session_embedded_legacy_identity', ['prompt'], {
-      queuedMessageIds: ['queue-prompt'],
-      queuedMessageEntryIds: { 'queue-prompt': '' },
-    }),
-    [
-      {
-        kind: 'mid_turn_user_prompt',
-        sessionId: 'session_embedded_legacy_identity',
-        queueId: 'queue-prompt',
-        content: 'prompt',
-      },
-    ],
-  );
-});
-
-test('embedded Coder send rejects before acceptance when the inline owner is unavailable', async (t) => {
-  const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
-  const originalIsRuntimeSelected = adapter.isRuntimeSelected;
-  const originalEnsureLegacyOwner = adapter.ensureLegacyOwner;
-  t.after(() => {
-    adapter.isRuntimeSelected = originalIsRuntimeSelected;
-    adapter.ensureLegacyOwner = originalEnsureLegacyOwner;
+test('exact Skill admission fails definitively if the runtime cannot prepare leases before submit', async (t) => {
+  t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
+  t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'activeRunId', () => undefined);
+  t.mock.method(runtimeHostAdapter, 'findActiveRunId', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'prepareSkillSettings', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'startManagedRun', async () => {
+    throw new Error('Lease unavailable');
   });
-
-  adapter.isRuntimeSelected = () => false;
-  adapter.ensureLegacyOwner = async () => {
-    throw new Error('inline owner unavailable');
-  };
-
-  const events: unknown[] = [];
   const session = new RealKodaXSession({
-    sessionId: 'session_inline_owner_missing',
+    sessionId: 'session_lease_unavailable',
     projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
+    provider: 'fixture',
+    reasoningMode: 'auto',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
-
-  await assert.rejects(session.send('must not be accepted'), /inline owner unavailable/);
-  assert.equal(session.isRunning(), false);
-  assert.deepEqual(events, []);
+  t.after(() => session.dispose({ abortRuntimeRun: false }));
+  await assert.rejects(
+    session.sendSkill('expense', 'request', {
+      host: {
+        connection: {},
+        resolve: async () => assert.fail('must not resolve again'),
+        submit: async () => assert.fail('must not submit without leases'),
+      },
+      current: () => true,
+      skill: {
+        target: { kind: 'skill', origin: 'extension', provider: 'finance', key: 'expense' },
+        evidence: 'proof',
+      },
+    }),
+    SendNotAdmittedError,
+  );
 });
 
-test('an explicit Skill is rejected factually while any run is active', async (t) => {
-  useIndependentCodingFixture(t);
+test('an explicit Skill queues after-turn while a run is active even when sent as interrupt', async (t) => {
+  const submissions: Array<Record<string, unknown>> = [];
+  t.mock.method(runtimeHostAdapter, 'resolveToolInvocation', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
+  t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'activeRunId', () => 'run_active');
+  t.mock.method(runtimeHostAdapter, 'updateSessionSettings', async () => undefined);
+  t.mock.method(
+    runtimeHostAdapter,
+    'submitInput',
+    async (input: Record<string, unknown>) => {
+      submissions.push(input);
+      return {
+        accepted: true,
+        delivery: 'after_turn' as const,
+        sessionId: 'session_busy_skill',
+        afterRunId: 'run_active',
+        inputId: `queued_skill_${submissions.length}`,
+      };
+    },
+  );
   const session = new RealKodaXSession({
     sessionId: 'session_busy_skill',
     projectRoot: process.cwd(),
@@ -139,538 +80,184 @@ test('an explicit Skill is rejected factually while any run is active', async (t
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'partner',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
   const internal = session as unknown as {
-    currentAbort: AbortController | null;
     resolveExplicitSkillReference(): Promise<{
       readonly name: string;
       readonly argumentsText: string;
       readonly registered: boolean;
     }>;
   };
-  internal.currentAbort = new AbortController();
   internal.resolveExplicitSkillReference = async () => ({
-    name: 'code-review',
-    argumentsText: '--strict',
+    name: 'vismith',
+    argumentsText: '仔细设计下',
     registered: true,
   });
 
   assert.deepEqual(
-    await session.send('/code-review --strict', undefined, {
+    await session.send('还是用 /skill:vismith 仔细设计下', undefined, {
+      queueMode: 'interrupt',
+      operationId: 'op-skill-interrupt',
+    }),
+    {
+      accepted: true,
+      queued: true,
+      queueId: 'queued_skill_1',
       queueMode: 'after-turn',
+    },
+  );
+  assert.deepEqual(
+    await session.send('/vismith 仔细设计下', undefined, {
+      queueMode: 'after-turn',
+      operationId: 'op-skill-after-turn',
+    }),
+    {
+      accepted: true,
+      queued: true,
+      queueId: 'queued_skill_2',
+      queueMode: 'after-turn',
+    },
+  );
+  assert.deepEqual(submissions, [
+    {
+      sessionId: 'session_busy_skill',
+      afterRunId: 'run_active',
+      delivery: 'after_turn',
+      input: [{ type: 'text', text: '还是用 /skill:vismith 仔细设计下' }],
+      inputId: 'op-skill-interrupt',
+    },
+    {
+      sessionId: 'session_busy_skill',
+      afterRunId: 'run_active',
+      delivery: 'after_turn',
+      input: [{ type: 'text', text: '/vismith 仔细设计下' }],
+      inputId: 'op-skill-after-turn',
+    },
+  ]);
+
+  // Exact bound Skills (F156 handoff) still require an idle session per Host protocol.
+  assert.deepEqual(
+    await session.sendSkill('expense', 'op-exact-busy', {
+      host: {
+        connection: {},
+        resolve: async () => assert.fail('must not resolve while busy'),
+        submit: async () => assert.fail('must not submit exact skill while busy'),
+      },
+      current: () => true,
+      skill: {
+        target: { kind: 'skill', origin: 'extension', provider: 'finance', key: 'expense' },
+        evidence: 'proof',
+      },
     }),
     {
       accepted: false,
       reason: 'skill_requires_idle',
-      queueMode: 'after-turn',
-    },
-  );
-});
-
-test('a fresh explicit Skill is prepared once before the run starts', async (t) => {
-  useIndependentCodingFixture(t);
-  const session = new RealKodaXSession({
-    sessionId: 'session_fresh_skill',
-    projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'partner',
-    emit: () => undefined,
-    requestPermission: async () => 'allow_once',
-  });
-  const prepared = {
-    executionPrompt: 'prepared execution prompt',
-    modelOverride: 'skill-model',
-    skillInvocation: {
-      name: 'code-review',
-      path: 'C:\\trusted\\code-review\\SKILL.md',
-      expandedContent: 'trusted skill body',
-      runtimePolicy: { enforceAtRuntime: true },
-    },
-    finalize: async () => undefined,
-  };
-  let prepareCalls = 0;
-  let startedWith: unknown;
-  const internal = session as unknown as {
-    resolveExplicitSkillReference(): Promise<{
-      readonly name: string;
-      readonly argumentsText: string;
-      readonly registered: boolean;
-    }>;
-    prepareExplicitSkillExecution(
-      rawUserInput: string,
-      reference: { readonly name: string; readonly argumentsText: string },
-      permissionMode: string,
-    ): Promise<{ readonly prepared?: unknown; readonly rejectionReason?: string }>;
-    startRun(...args: unknown[]): null;
-  };
-  internal.resolveExplicitSkillReference = async () => ({
-    name: 'code-review',
-    argumentsText: '--strict',
-    registered: true,
-  });
-  internal.prepareExplicitSkillExecution = async (rawUserInput, reference, permissionMode) => {
-    prepareCalls += 1;
-    assert.equal(rawUserInput, '/code-review --strict');
-    assert.deepEqual(reference, {
-      name: 'code-review',
-      argumentsText: '--strict',
-      registered: true,
-    });
-    assert.equal(permissionMode, 'accept-edits');
-    return { prepared };
-  };
-  internal.startRun = (...args) => {
-    startedWith = args[6];
-    return null;
-  };
-
-  assert.deepEqual(
-    await session.send('/code-review --strict', undefined, {
-      operationId: 'operation-skill',
-    }),
-    { accepted: true, queued: false },
-  );
-  assert.equal(prepareCalls, 1);
-  assert.equal(startedWith, prepared);
-});
-
-test('distinct sends cannot cross the same fresh-run preparation boundary', async (t) => {
-  useIndependentCodingFixture(t);
-  const session = new RealKodaXSession({
-    sessionId: 'session_concurrent_skill_preparation',
-    projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'partner',
-    emit: () => undefined,
-    requestPermission: async () => 'allow_once',
-  });
-  const prepared = {
-    executionPrompt: 'prepared execution prompt',
-    skillInvocation: {
-      name: 'code-review',
-      path: 'C:\\trusted\\code-review\\SKILL.md',
-      expandedContent: 'trusted skill body',
-      runtimePolicy: { enforceAtRuntime: true },
-    },
-    finalize: async () => undefined,
-  };
-  let releasePreparation!: () => void;
-  const preparationGate = new Promise<void>((resolve) => {
-    releasePreparation = resolve;
-  });
-  let preparationCalls = 0;
-  const internal = session as unknown as {
-    currentAbort: AbortController | null;
-    resolveExplicitSkillReference(): Promise<{
-      readonly name: string;
-      readonly argumentsText: string;
-      readonly registered: boolean;
-    }>;
-    prepareExplicitSkillExecution(): Promise<{ readonly prepared: unknown }>;
-    startRun(...args: unknown[]): null;
-  };
-  internal.resolveExplicitSkillReference = async () => ({
-    name: 'code-review',
-    argumentsText: 'first',
-    registered: true,
-  });
-  internal.prepareExplicitSkillExecution = async () => {
-    preparationCalls += 1;
-    await preparationGate;
-    return { prepared };
-  };
-  internal.startRun = () => {
-    internal.currentAbort = new AbortController();
-    return null;
-  };
-
-  const first = session.send('/code-review first', undefined, {
-    operationId: 'operation-skill-first',
-  });
-  await waitForTest(() => preparationCalls === 1);
-  const second = session.send('/code-review second', undefined, {
-    operationId: 'operation-skill-second',
-  });
-  await new Promise<void>((resolve) => setImmediate(resolve));
-
-  assert.equal(preparationCalls, 1, 'the second send must wait outside Skill preparation');
-  releasePreparation();
-  assert.deepEqual(await first, { accepted: true, queued: false });
-  assert.deepEqual(await second, {
-    accepted: false,
-    reason: 'skill_requires_idle',
-    queueMode: 'interrupt',
-  });
-  assert.equal(preparationCalls, 1);
-});
-
-for (const action of ['cancel', 'dispose'] as const) {
-  test(`${action} during explicit Skill preparation prevents a ghost Run and finalizes once`, async (t) => {
-    useIndependentCodingFixture(t);
-    const session = new RealKodaXSession({
-      sessionId: `session_skill_${action}_during_preparation`,
-      projectRoot: process.cwd(),
-      provider: 'test-provider',
-      reasoningMode: 'balanced',
-      permissionMode: 'accept-edits',
-      surface: 'partner',
-      emit: () => undefined,
-      requestPermission: async () => 'allow_once',
-    });
-    let releasePreparation!: () => void;
-    const preparationGate = new Promise<void>((resolve) => {
-      releasePreparation = resolve;
-    });
-    let preparationStarted = false;
-    let finalizations = 0;
-    let starts = 0;
-    const internal = session as unknown as {
-      resolveExplicitSkillReference(): Promise<{
-        readonly name: string;
-        readonly argumentsText: string;
-        readonly registered: boolean;
-      }>;
-      prepareExplicitSkillExecution(): Promise<{ readonly prepared: unknown }>;
-      startRun(...args: unknown[]): null;
-    };
-    internal.resolveExplicitSkillReference = async () => ({
-      name: 'code-review',
-      argumentsText: '--strict',
-      registered: true,
-    });
-    internal.prepareExplicitSkillExecution = async () => {
-      preparationStarted = true;
-      await preparationGate;
-      return {
-        prepared: {
-          executionPrompt: 'prepared prompt',
-          skillInvocation: {
-            name: 'code-review',
-            path: 'C:\\trusted\\code-review\\SKILL.md',
-            expandedContent: 'trusted body',
-            runtimePolicy: { enforceAtRuntime: true },
-          },
-          finalize: async () => {
-            finalizations += 1;
-          },
-        },
-      };
-    };
-    internal.startRun = () => {
-      starts += 1;
-      return null;
-    };
-
-    const send = session.send('/code-review --strict');
-    await waitForTest(() => preparationStarted);
-    const stop = action === 'cancel' ? session.cancel() : session.dispose();
-    releasePreparation();
-
-    assert.deepEqual(await send, {
-      accepted: false,
-      reason: 'cancelled_before_admission',
       queueMode: 'interrupt',
-    });
-    await stop;
-    assert.equal(starts, 0);
-    assert.equal(finalizations, 1);
-  });
-}
-
-test('fork Skill is rejected before dynamic context or permission can execute', async (t) => {
-  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'space-fork-skill-'));
-  t.after(() => fs.rmSync(projectRoot, { recursive: true, force: true }));
-  const skillName = `fork-skill-${Date.now()}`;
-  const skillDir = path.join(projectRoot, '.kodax', 'skills', skillName);
-  fs.mkdirSync(skillDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(skillDir, 'SKILL.md'),
-    `---\nname: ${skillName}\ndescription: fork safety\ncontext: fork\n---\n!\`echo must-not-run\`\n`,
+    },
   );
-  let permissionRequests = 0;
+  await session.dispose({ abortRuntimeRun: false });
+});
+
+test('a completed admitted run still settling its outcome wait does not block a fresh send', async (t) => {
+  let resolveFirstOutcome!: (value: {
+    readonly runId: string;
+    readonly sessionId: string;
+    readonly phase: 'completed';
+  }) => void;
+  const firstOutcome = new Promise<{
+    readonly runId: string;
+    readonly sessionId: string;
+    readonly phase: 'completed';
+  }>((resolve) => {
+    resolveFirstOutcome = resolve;
+  });
+  let startedRuns = 0;
+  let activeRun: string | undefined;
+  const capturedInputs: unknown[] = [];
+
+  t.mock.method(runtimeHostAdapter, 'resolveToolInvocation', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
+  t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'activeRunId', () => activeRun);
+  t.mock.method(runtimeHostAdapter, 'findActiveRunId', async () => activeRun);
+  t.mock.method(runtimeHostAdapter, 'updateSessionSettings', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'startManagedRun', async (input: { input?: unknown }) => {
+    capturedInputs.push(input.input);
+    startedRuns += 1;
+    if (startedRuns === 1) {
+      activeRun = 'run_first';
+      return { runId: 'run_first', sessionId: 'session_settling_outcome', result: firstOutcome };
+    }
+    activeRun = 'run_second';
+    return {
+      runId: 'run_second',
+      sessionId: 'session_settling_outcome',
+      result: Promise.resolve({
+        runId: 'run_second',
+        sessionId: 'session_settling_outcome',
+        phase: 'completed' as const,
+      }),
+    };
+  });
+
   const session = new RealKodaXSession({
-    sessionId: 'session_fork_skill_preflight',
-    projectRoot,
+    sessionId: 'session_settling_outcome',
+    projectRoot: process.cwd(),
     provider: 'test-provider',
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: () => undefined,
-    requestPermission: async () => {
-      permissionRequests += 1;
-      return 'allow_once';
-    },
+    requestPermission: async () => 'allow_once',
   });
-  const internal = session as unknown as {
-    resolveExplicitSkillReference(rawUserInput: string): Promise<
-      | {
-          readonly name: string;
-          readonly argumentsText: string;
-          readonly registered: boolean;
-        }
-      | undefined
-    >;
-    prepareExplicitSkillExecution(
-      rawUserInput: string,
-      reference: { readonly name: string; readonly argumentsText: string },
-      permissionMode: string,
-    ): Promise<{ readonly rejectionReason?: string }>;
-  };
-  const rawUserInput = `/${skillName}`;
-  const reference = await internal.resolveExplicitSkillReference(rawUserInput);
-  assert.ok(reference);
+
+  assert.deepEqual(await session.send('first turn'), {
+    accepted: true,
+    queued: false,
+    runId: 'run_first',
+  });
+  // Host already reported the first run ended, while waitForRunOutcome is still settling.
+  activeRun = undefined;
 
   assert.deepEqual(
-    await internal.prepareExplicitSkillExecution(rawUserInput, reference, 'accept-edits'),
-    { rejectionReason: 'skill_fork_unsupported' },
-  );
-  assert.equal(permissionRequests, 0);
-});
-
-for (const prompt of ['/skill:definitely-missing --strict', '/definitely-missing --strict']) {
-  test(`unregistered explicit Skill is rejected without a model Run: ${prompt}`, async () => {
-    const session = new RealKodaXSession({
-      sessionId: `session_missing_skill_${prompt.startsWith('/skill:') ? 'qualified' : 'bare'}`,
-      projectRoot: process.cwd(),
-      provider: 'test-provider',
-      reasoningMode: 'balanced',
-      permissionMode: 'accept-edits',
-      surface: 'partner',
-      emit: () => undefined,
-      requestPermission: async () => 'allow_once',
-    });
-    let starts = 0;
-    (session as unknown as { startRun(...args: unknown[]): null }).startRun = () => {
-      starts += 1;
-      return null;
-    };
-
-    assert.deepEqual(await session.send(prompt), {
-      accepted: false,
-      reason: 'skill_not_found',
-      queueMode: 'interrupt',
-    });
-    assert.equal(starts, 0);
-  });
-}
-
-test('multiple registered explicit Skill references are rejected before preparation', async (t) => {
-  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'space-multiple-skills-'));
-  t.after(() => fs.rmSync(projectRoot, { recursive: true, force: true }));
-  const skillName = `single-skill-${Date.now()}`;
-  const skillDir = path.join(projectRoot, '.kodax', 'skills', skillName);
-  fs.mkdirSync(skillDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(skillDir, 'SKILL.md'),
-    `---\nname: ${skillName}\ndescription: single Skill contract\n---\nReview $ARGUMENTS.\n`,
-  );
-  const session = new RealKodaXSession({
-    sessionId: 'session_multiple_explicit_skills',
-    projectRoot,
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'partner',
-    emit: () => undefined,
-    requestPermission: async () => 'allow_once',
-  });
-  let preparationCalls = 0;
-  let starts = 0;
-  const internal = session as unknown as {
-    prepareExplicitSkillExecution(): Promise<{ readonly rejectionReason: string }>;
-    startRun(...args: unknown[]): null;
-  };
-  internal.prepareExplicitSkillExecution = async () => {
-    preparationCalls += 1;
-    return { rejectionReason: 'skill_preparation_failed' };
-  };
-  internal.startRun = () => {
-    starts += 1;
-    return null;
-  };
-
-  assert.deepEqual(await session.send(`/${skillName} one /${skillName} two`), {
-    accepted: false,
-    reason: 'skill_multiple_references',
-    queueMode: 'interrupt',
-  });
-  assert.equal(preparationCalls, 0);
-  assert.equal(starts, 0);
-});
-
-test('explicit Skill resolution supports a middle token and preserves its exact suffix', async (t) => {
-  const projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'space-explicit-skill-'));
-  t.after(() => fs.rmSync(projectRoot, { recursive: true, force: true }));
-  const skillName = `release-skill-${Date.now()}`;
-  const skillDir = path.join(projectRoot, '.kodax', 'skills', skillName);
-  fs.mkdirSync(skillDir, { recursive: true });
-  fs.writeFileSync(
-    path.join(skillDir, 'SKILL.md'),
-    `---\nname: ${skillName}\ndescription: release contract\nallowed-tools: read\n---\nReview $ARGUMENTS carefully.\n`,
-  );
-  const session = new RealKodaXSession({
-    sessionId: 'session_real_skill_prepare',
-    projectRoot,
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'code',
-    emit: () => undefined,
-    requestPermission: async () => 'allow_once',
-  });
-  const result = await (session as unknown as {
-    resolveExplicitSkillReference(rawUserInput: string): Promise<
-      | {
-          readonly name: string;
-          readonly argumentsText: string;
-          readonly registered: boolean;
-        }
-      | undefined
-    >;
-    prepareExplicitSkillExecution(
-      rawUserInput: string,
-      reference: { readonly name: string; readonly argumentsText: string },
-      permissionMode: string,
-    ): Promise<{
-      readonly prepared?: {
-        readonly executionPrompt: string;
-        readonly skillInvocation: Record<string, unknown>;
-        readonly finalize: () => Promise<void>;
-      };
-      readonly rejectionReason?: string;
-    }>;
-  });
-  const rawUserInput = `Please run /skill:${skillName} "src/a b.ts"  --strict`;
-  const reference = await result.resolveExplicitSkillReference(rawUserInput);
-  assert.deepEqual(reference, {
-    name: skillName,
-    argumentsText: '"src/a b.ts"  --strict',
-    registered: true,
-  });
-  assert.ok(reference);
-  const preparation = await result.prepareExplicitSkillExecution(
-    rawUserInput,
-    reference,
-    'accept-edits',
-  );
-
-  assert.equal(preparation.rejectionReason, undefined);
-  assert.match(preparation.prepared?.executionPrompt ?? '', /User request:/);
-  assert.equal(preparation.prepared?.skillInvocation.name, skillName);
-  assert.match(
-    String(preparation.prepared?.skillInvocation.expandedContent),
-    /Review "src\/a b\.ts" {2}--strict carefully/,
-  );
-  assert.deepEqual(preparation.prepared?.skillInvocation.runtimePolicy, {
-    enforceAtRuntime: true,
-  });
-  await preparation.prepared?.finalize();
-});
-
-test('an admitted explicit Skill finalizes once even when stream preflight fails', async (t) => {
-  useIndependentCodingFixture(t);
-  const session = new RealKodaXSession({
-    sessionId: 'session_skill_finalize',
-    projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'partner',
-    emit: () => undefined,
-    requestPermission: async () => 'allow_once',
-  });
-  let finalizations = 0;
-  let finalizationError: string | undefined;
-  const internal = session as unknown as {
-    runRealStream(...args: unknown[]): Promise<void>;
-    startRun(...args: unknown[]): unknown;
-  };
-  internal.runRealStream = async () => {
-    throw new Error('preflight exploded');
-  };
-  internal.startRun(
-    '/code-review',
-    undefined,
-    undefined,
-    'accept-edits',
-    'operation-finalize',
-    false,
+    await session.send('second turn with video', [
+      {
+        kind: 'video',
+        path: 'C:\\repo\\clip.mp4',
+        mediaType: 'video/mp4',
+        source: 'file-picker',
+      },
+    ]),
     {
-      executionPrompt: 'prepared prompt',
-      skillInvocation: {
-        name: 'code-review',
-        path: 'C:\\trusted\\code-review\\SKILL.md',
-        expandedContent: 'body',
-        runtimePolicy: { enforceAtRuntime: true },
-      },
-      finalize: async (error?: Error) => {
-        finalizations += 1;
-        finalizationError = error?.message;
-      },
+      accepted: true,
+      queued: false,
+      runId: 'run_second',
     },
   );
-
-  await waitForTest(() => !session.isRunning());
-  assert.equal(finalizations, 1);
-  assert.equal(finalizationError, 'preflight exploded');
-});
-
-test('an admitted explicit Skill finalizes with a fulfilled embedded terminal failure', async (t) => {
-  useIndependentCodingFixture(t);
-  const session = new RealKodaXSession({
-    sessionId: 'session_skill_embedded_terminal_failure',
-    projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'partner',
-    emit: () => undefined,
-    requestPermission: async () => 'allow_once',
-  });
-  let finalizations = 0;
-  let finalizationError: string | undefined;
-  const internal = session as unknown as {
-    runRealStream(...args: unknown[]): Promise<Error | undefined>;
-    startRun(...args: unknown[]): unknown;
-  };
-  internal.runRealStream = async () => new Error('embedded terminal failed');
-  internal.startRun(
-    '/code-review',
-    undefined,
-    undefined,
-    'accept-edits',
-    'operation-embedded-terminal-failure',
-    false,
+  assert.equal(startedRuns, 2);
+  assert.deepEqual(capturedInputs[1], [
+    { type: 'text', text: 'second turn with video' },
     {
-      executionPrompt: 'prepared prompt',
-      skillInvocation: {
-        name: 'code-review',
-        path: 'C:\\trusted\\code-review\\SKILL.md',
-        expandedContent: 'body',
-        runtimePolicy: { enforceAtRuntime: true },
-      },
-      finalize: async (error?: Error) => {
-        finalizations += 1;
-        finalizationError = error?.message;
-      },
+      type: 'video',
+      path: 'C:\\repo\\clip.mp4',
+      mediaType: 'video/mp4',
+      source: 'file-picker',
     },
-  );
+  ]);
 
+  resolveFirstOutcome({
+    runId: 'run_first',
+    sessionId: 'session_settling_outcome',
+    phase: 'completed',
+  });
   await waitForTest(() => !session.isRunning());
-  assert.equal(finalizations, 1);
-  assert.equal(finalizationError, 'embedded terminal failed');
+  await session.dispose({ abortRuntimeRun: false });
 });
 
 test('an unsupported Partner default method rejects before acceptance and preserves the unsent input', async (t) => {
   const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
   const keys = [
-    'isRuntimeSelected',
     'initialize',
     'ensureSession',
     'ensureObserved',
@@ -685,9 +272,7 @@ test('an unsupported Partner default method rejects before acceptance and preser
     Object.assign(adapter, original);
   });
   let starts = 0;
-  const events: unknown[] = [];
   Object.assign(adapter, {
-    isRuntimeSelected: () => true,
     initialize: async () => undefined,
     ensureSession: async () => false,
     ensureObserved: async () => undefined,
@@ -707,7 +292,6 @@ test('an unsupported Partner default method rejects before acceptance and preser
     reasoningMode: 'auto',
     permissionMode: 'accept-edits',
     surface: 'partner',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
   assert.deepEqual(await session.send('Keep this draft'), {
@@ -717,7 +301,6 @@ test('an unsupported Partner default method rejects before acceptance and preser
   });
   await waitForTest(() => !session.isRunning());
   assert.equal(starts, 1);
-  assert.deepEqual(events, []);
   await session.dispose({ abortRuntimeRun: false });
 });
 
@@ -740,7 +323,6 @@ test('daemon Coder restores the draft when the persisted boundary changes before
 
   let observationAttempted = false;
   let runtimeInputAttempted = false;
-  patchMethod('isRuntimeSelected', () => true);
   patchMethod('initialize', async () => undefined);
   patchMethod('ensureSession', async () => {
     throw Object.assign(new Error('Session location topology changed'), { code: 'data_changed' });
@@ -753,7 +335,6 @@ test('daemon Coder restores the draft when the persisted boundary changes before
     throw new Error('submitInput must not run after a pre-admission boundary conflict');
   });
 
-  const events: unknown[] = [];
   const session = new RealKodaXSession({
     sessionId: 'session_data_changed_before_admission',
     projectRoot: process.cwd(),
@@ -761,7 +342,6 @@ test('daemon Coder restores the draft when the persisted boundary changes before
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
 
@@ -772,13 +352,11 @@ test('daemon Coder restores the draft when the persisted boundary changes before
   assert.equal(observationAttempted, false);
   assert.equal(runtimeInputAttempted, false);
   assert.equal(session.isRunning(), false);
-  assert.deepEqual(events, []);
 });
 
 test('daemon Coder can retry the same Session after a pre-admission history timeout', async (t) => {
   let identityReads = 0;
   let admittedInputs = 0;
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
   t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
   t.mock.method(runtimeHostAdapter, 'ensureSession', async () => {
     identityReads += 1;
@@ -811,7 +389,6 @@ test('daemon Coder can retry the same Session after a pre-admission history time
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
   assert.deepEqual(await session.send('retry this draft', undefined, { queueMode: 'after-turn' }), {
@@ -845,7 +422,6 @@ test('daemon Coder can retry the same Session after a pre-admission history time
 });
 
 test('daemon Coder recognizes a history timeout preserved only as a transport message', async (t) => {
-  t.mock.method(runtimeHostAdapter, 'isRuntimeSelected', () => true);
   t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
   t.mock.method(runtimeHostAdapter, 'ensureSession', async () => {
     throw new Error('Session history read timed out after 15000ms');
@@ -857,7 +433,6 @@ test('daemon Coder recognizes a history timeout preserved only as a transport me
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
   assert.deepEqual(await session.send('preserve this draft'), {
@@ -885,7 +460,6 @@ test('daemon Coder restores the draft when Runtime preparation crosses a changed
   });
 
   let startAttempts = 0;
-  patchMethod('isRuntimeSelected', () => true);
   patchMethod('initialize', async () => undefined);
   patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
@@ -901,7 +475,6 @@ test('daemon Coder restores the draft when Runtime preparation crosses a changed
     throw new Error('preparation failures must not reach Runtime admission');
   });
 
-  const events: Array<{ readonly kind?: string }> = [];
   const session = new RealKodaXSession({
     sessionId: 'session_preparation_boundary_changed',
     projectRoot: process.cwd(),
@@ -909,7 +482,6 @@ test('daemon Coder restores the draft when Runtime preparation crosses a changed
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
 
@@ -919,10 +491,6 @@ test('daemon Coder restores the draft when Runtime preparation crosses a changed
     queueMode: 'interrupt',
   });
   assert.equal(startAttempts, 0);
-  assert.equal(
-    events.some((event) => event.kind === 'session_error'),
-    false,
-  );
   await waitForTest(() => !session.isRunning());
 });
 
@@ -946,7 +514,10 @@ test('daemon Coder retries a transient read-boundary change only before Run admi
   let startAttempts = 0;
   patchMethod('initialize', async () => undefined);
   patchMethod('updateSessionSettings', async () => undefined);
+  patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
+  patchMethod('activeRunId', () => undefined);
+  patchMethod('findActiveRunId', async () => undefined);
   patchMethod('startManagedRun', async () => {
     startAttempts += 1;
     if (startAttempts < 3) {
@@ -964,7 +535,6 @@ test('daemon Coder retries a transient read-boundary change only before Run admi
     };
   });
 
-  const events: Array<{ readonly kind?: string }> = [];
   const session = new RealKodaXSession({
     sessionId: 'session_boundary_retry',
     projectRoot: process.cwd(),
@@ -972,21 +542,15 @@ test('daemon Coder retries a transient read-boundary change only before Run admi
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
 
-  await (
-    session as unknown as {
-      runCoderDaemon(prompt: string, signal: AbortSignal): Promise<void>;
-    }
-  ).runCoderDaemon('retry one unadmitted prompt', new AbortController().signal);
-
+  assert.deepEqual(await session.send('retry one unadmitted prompt'), {
+    accepted: true,
+    queued: false,
+    runId: 'run_after_boundary_retry',
+  });
   assert.equal(startAttempts, 3);
-  assert.equal(
-    events.some((event) => event.kind === 'session_error'),
-    false,
-  );
 });
 
 test('daemon Coder returns a factual draft rejection when Run admission exhausts boundary retries', async (t) => {
@@ -1007,7 +571,6 @@ test('daemon Coder returns a factual draft rejection when Run admission exhausts
   });
 
   let startAttempts = 0;
-  patchMethod('isRuntimeSelected', () => true);
   patchMethod('initialize', async () => undefined);
   patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
@@ -1021,7 +584,6 @@ test('daemon Coder returns a factual draft rejection when Run admission exhausts
     });
   });
 
-  const events: Array<{ readonly kind?: string }> = [];
   const session = new RealKodaXSession({
     sessionId: 'session_boundary_retry_exhausted',
     projectRoot: process.cwd(),
@@ -1029,7 +591,6 @@ test('daemon Coder returns a factual draft rejection when Run admission exhausts
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
 
@@ -1039,14 +600,15 @@ test('daemon Coder returns a factual draft rejection when Run admission exhausts
     queueMode: 'interrupt',
   });
   assert.equal(startAttempts, 3);
-  assert.equal(
-    events.some((event) => event.kind === 'session_error'),
-    false,
-  );
   await waitForTest(() => !session.isRunning());
 });
 
-for (const conflict of ['actor_settlement_not_persisted', 'actor_settlement_retrying']) {
+for (const [conflict, reason] of [
+  ['actor_settlement_not_persisted', 'session_recovering'],
+  ['actor_settlement_retrying', 'session_recovering'],
+  // FEATURE_313: the same quarantine past its time limit; a person may need to look.
+  ['recovery_stalled', 'session_recovery_stalled'],
+] as const) {
   test(`daemon Coder restores the draft while the Host heals the Session (${conflict})`, async (t) => {
     const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
     const patchedMethods = new Map<
@@ -1068,7 +630,6 @@ for (const conflict of ['actor_settlement_not_persisted', 'actor_settlement_retr
     });
 
     let startAttempts = 0;
-    patchMethod('isRuntimeSelected', () => true);
     patchMethod('initialize', async () => undefined);
     patchMethod('ensureSession', async () => false);
     patchMethod('ensureObserved', async () => undefined);
@@ -1085,7 +646,6 @@ for (const conflict of ['actor_settlement_not_persisted', 'actor_settlement_retr
       });
     });
 
-    const events: Array<{ readonly kind?: string }> = [];
     const session = new RealKodaXSession({
       sessionId: `session_recovering_${conflict}`,
       projectRoot: process.cwd(),
@@ -1093,76 +653,18 @@ for (const conflict of ['actor_settlement_not_persisted', 'actor_settlement_retr
       reasoningMode: 'balanced',
       permissionMode: 'accept-edits',
       surface: 'code',
-      emit: (event) => events.push(event),
       requestPermission: async () => 'allow_once',
     });
 
     assert.deepEqual(await session.send('keep this draft while the Session heals'), {
       accepted: false,
-      reason: 'session_recovering',
+      reason,
       queueMode: 'interrupt',
     });
     assert.equal(startAttempts, 1);
-    assert.equal(
-      events.some((event) => event.kind === 'session_error'),
-      false,
-    );
     await waitForTest(() => !session.isRunning());
   });
 }
-
-test('an internally started prompt reports a boundary failure instead of failing silently', async (t) => {
-  const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
-  const patchedMethods = new Map<string, { readonly existed: boolean; readonly value: unknown }>();
-  const patchMethod = (name: string, value: unknown): void => {
-    patchedMethods.set(name, {
-      existed: Object.prototype.hasOwnProperty.call(adapter, name),
-      value: adapter[name],
-    });
-    adapter[name] = value;
-  };
-  const sessionId = 'session_internal_boundary_failure';
-  t.after(() => {
-    for (const [name, original] of patchedMethods) {
-      if (original.existed) adapter[name] = original.value;
-      else delete adapter[name];
-    }
-  });
-
-  patchMethod('isRuntimeSelected', () => true);
-  patchMethod('initialize', async () => undefined);
-  patchMethod('ensureSession', async () => false);
-  patchMethod('ensureObserved', async () => undefined);
-  patchMethod('updateSessionSettings', async () => undefined);
-  patchMethod('startManagedRun', async () => {
-    throw Object.assign(new Error('Session changed before queued Run admission'), {
-      code: 'data_changed',
-    });
-  });
-
-  const events: Array<{ readonly kind?: string }> = [];
-  const session = new RealKodaXSession({
-    sessionId,
-    projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'code',
-    emit: (event) => events.push(event),
-    requestPermission: async () => 'allow_once',
-  });
-  (
-    session as unknown as {
-      startRun(prompt: string): unknown;
-    }
-  ).startRun('do not lose this internally started prompt');
-
-  await waitForTest(() => !session.isRunning());
-  assert.equal(
-    events.some((event) => event.kind === 'session_error'),
-    true,
-  );
-});
 
 test('daemon Coder never retries an unclassified start failure', async (t) => {
   const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
@@ -1184,13 +686,15 @@ test('daemon Coder never retries an unclassified start failure', async (t) => {
   let startAttempts = 0;
   patchMethod('initialize', async () => undefined);
   patchMethod('updateSessionSettings', async () => undefined);
+  patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
+  patchMethod('activeRunId', () => undefined);
+  patchMethod('findActiveRunId', async () => undefined);
   patchMethod('startManagedRun', async () => {
     startAttempts += 1;
     throw new Error('transport outcome unknown');
   });
 
-  const events: Array<{ readonly kind?: string }> = [];
   const session = new RealKodaXSession({
     sessionId: 'session_no_unsafe_retry',
     projectRoot: process.cwd(),
@@ -1198,18 +702,37 @@ test('daemon Coder never retries an unclassified start failure', async (t) => {
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
 
-  await (
-    session as unknown as {
-      runCoderDaemon(prompt: string, signal: AbortSignal): Promise<void>;
-    }
-  ).runCoderDaemon('do not duplicate uncertain admission', new AbortController().signal);
-
+  await assert.rejects(session.send('do not duplicate uncertain admission'));
   assert.equal(startAttempts, 1);
-  assert.equal(events.filter((event) => event.kind === 'session_error').length, 1);
+});
+
+test('daemon Coder preserves a definite refusal before input.submit for draft retry', async (t) => {
+  t.mock.method(runtimeHostAdapter, 'initialize', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'ensureSession', async () => false);
+  t.mock.method(runtimeHostAdapter, 'ensureObserved', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'activeRunId', () => undefined);
+  t.mock.method(runtimeHostAdapter, 'findActiveRunId', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'updateSessionSettings', async () => undefined);
+  t.mock.method(runtimeHostAdapter, 'startManagedRun', async () => {
+    throw new SendNotAdmittedError('Host is draining');
+  });
+  const session = new RealKodaXSession({
+    sessionId: 'session_draining',
+    projectRoot: process.cwd(),
+    provider: 'fixture',
+    reasoningMode: 'auto',
+    permissionMode: 'accept-edits',
+    surface: 'code',
+    requestPermission: async () => 'allow_once',
+  });
+  t.after(() => session.dispose({ abortRuntimeRun: false }));
+  await assert.rejects(session.send('keep this draft'), {
+    name: 'SendNotAdmittedError',
+    message: 'Host is draining',
+  });
 });
 
 test('daemon Coder cancellation during a boundary retry delay prevents another admission attempt', async (t) => {
@@ -1232,7 +755,10 @@ test('daemon Coder cancellation during a boundary retry delay prevents another a
   let startAttempts = 0;
   patchMethod('initialize', async () => undefined);
   patchMethod('updateSessionSettings', async () => undefined);
+  patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
+  patchMethod('activeRunId', () => undefined);
+  patchMethod('findActiveRunId', async () => undefined);
   patchMethod('startManagedRun', async () => {
     startAttempts += 1;
     throw Object.assign(new Error('Session data changed during the read boundary'), {
@@ -1240,7 +766,6 @@ test('daemon Coder cancellation during a boundary retry delay prevents another a
     });
   });
 
-  const events: Array<{ readonly kind?: string }> = [];
   const session = new RealKodaXSession({
     sessionId: 'session_cancel_boundary_retry',
     projectRoot: process.cwd(),
@@ -1248,25 +773,18 @@ test('daemon Coder cancellation during a boundary retry delay prevents another a
     reasoningMode: 'balanced',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
-  const abort = new AbortController();
-  const run = (
-    session as unknown as {
-      runCoderDaemon(prompt: string, signal: AbortSignal): Promise<void>;
-    }
-  ).runCoderDaemon('cancel before retry admission', abort.signal);
+  const sent = session.send('cancel before retry admission');
 
   await waitForTest(() => startAttempts === 1);
-  abort.abort();
-  await run;
-
+  assert.deepEqual(await session.cancel(), { kind: 'local_cancelled_before_admission' });
+  assert.deepEqual(await sent, {
+    accepted: false,
+    reason: 'cancelled_before_admission',
+    queueMode: 'interrupt',
+  });
   assert.equal(startAttempts, 1);
-  assert.equal(
-    events.some((event) => event.kind === 'session_error'),
-    false,
-  );
 });
 
 for (const abortRuntimeRun of [false, true] as const) {
@@ -1292,7 +810,6 @@ for (const abortRuntimeRun of [false, true] as const) {
 
     let startAttempts = 0;
     let abortCalls = 0;
-    patchMethod('isRuntimeSelected', () => true);
     patchMethod('initialize', async () => undefined);
     patchMethod('ensureSession', async () => false);
     patchMethod('ensureObserved', async () => undefined);
@@ -1317,118 +834,23 @@ for (const abortRuntimeRun of [false, true] as const) {
       reasoningMode: 'balanced',
       permissionMode: 'accept-edits',
       surface: 'code',
-      emit: () => undefined,
       requestPermission: async () => 'allow_once',
     });
 
     const accepted = session.send('dispose before retry admission');
     await waitForTest(() => startAttempts === 1);
     await session.dispose({ abortRuntimeRun });
-    assert.deepEqual(await accepted, { accepted: true, queued: false });
+    assert.deepEqual(await accepted, {
+      accepted: false,
+      reason: 'cancelled_before_admission',
+      queueMode: 'interrupt',
+    });
     await waitForTest(() => !session.isRunning());
 
     assert.equal(startAttempts, 1);
     assert.equal(abortCalls, abortRuntimeRun ? 1 : 0);
   });
 }
-
-test('embedded Coder snapshots permission mode before waiting for the inline owner', async (t) => {
-  const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
-  const originalIsRuntimeSelected = adapter.isRuntimeSelected;
-  const originalEnsureLegacyOwner = adapter.ensureLegacyOwner;
-  t.after(() => {
-    adapter.isRuntimeSelected = originalIsRuntimeSelected;
-    adapter.ensureLegacyOwner = originalEnsureLegacyOwner;
-  });
-
-  let ownerWaitStarted = false;
-  let releaseOwner!: () => void;
-  const ownerReady = new Promise<void>((resolve) => {
-    releaseOwner = resolve;
-  });
-  adapter.isRuntimeSelected = () => false;
-  adapter.ensureLegacyOwner = async () => {
-    ownerWaitStarted = true;
-    await ownerReady;
-  };
-
-  const session = new RealKodaXSession({
-    sessionId: 'session_permission_admission_snapshot',
-    projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'auto',
-    surface: 'code',
-    emit: () => undefined,
-    requestPermission: async () => 'allow_once',
-  });
-  let observedRunMode: string | undefined;
-  const internal = session as unknown as {
-    runRealStream(
-      prompt: string,
-      signal: AbortSignal,
-      artifacts?: readonly unknown[],
-      promptOverlay?: string,
-      runtimeAdmission?: unknown,
-      runPermissionMode?: string,
-    ): Promise<void>;
-  };
-  internal.runRealStream = async (
-    _prompt,
-    _signal,
-    _artifacts,
-    _promptOverlay,
-    _runtimeAdmission,
-    runPermissionMode,
-  ) => {
-    observedRunMode = runPermissionMode;
-  };
-
-  const accepted = session.send('keep the accepted authority');
-  await waitForTest(() => ownerWaitStarted);
-  session.permissionMode = 'plan';
-  releaseOwner();
-
-  assert.deepEqual(await accepted, { accepted: true, queued: false });
-  await waitForTest(() => observedRunMode !== undefined);
-  assert.equal(observedRunMode, 'auto');
-});
-
-test('fire-and-forget stream preflight failures emit one terminal error instead of rejecting unhandled', async (t) => {
-  useIndependentCodingFixture(t);
-  const events: Array<{ readonly kind?: string }> = [];
-  const session = new RealKodaXSession({
-    sessionId: 'session_stream_preflight_failure',
-    projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'partner',
-    emit: (event) => events.push(event),
-    requestPermission: async () => 'allow_once',
-  });
-  const internal = session as unknown as {
-    runRealStream(
-      prompt: string,
-      signal: AbortSignal,
-      artifacts?: readonly unknown[],
-      promptOverlay?: string,
-    ): Promise<void>;
-    startRun(prompt: string): void;
-  };
-  internal.runRealStream = async () => {
-    throw new Error('stream preflight failed');
-  };
-
-  internal.startRun('preflight');
-  await new Promise<void>((resolve) => setImmediate(resolve));
-
-  assert.equal(session.isRunning(), false);
-  assert.deepEqual(
-    events.map((event) => event.kind),
-    ['session_error'],
-  );
-});
 
 test('active daemon run preserves interrupt intent and requires explicit after-turn fallback', async (t) => {
   const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
@@ -1455,7 +877,6 @@ test('active daemon run preserves interrupt intent and requires explicit after-t
     readonly sessionId: string;
     readonly patch: Record<string, unknown>;
   }> = [];
-  patchMethod('isRuntimeSelected', () => true);
   patchMethod('initialize', async () => undefined);
   patchMethod('ensureSession', async () => false);
   patchMethod(
@@ -1488,7 +909,6 @@ test('active daemon run preserves interrupt intent and requires explicit after-t
     reasoningMode: 'auto',
     permissionMode: 'accept-edits',
     surface: 'code',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
 
@@ -1610,12 +1030,8 @@ test('active daemon run preserves interrupt intent and requires explicit after-t
       patch: {
         provider: 'test-provider',
         model: null,
-        thinking: null,
         effort: 'auto',
-        reasoningMode: null,
         permissionMode: 'accept-edits',
-        executionCwd: process.cwd(),
-        agentMode: 'ama',
       },
     },
   );
@@ -1661,6 +1077,9 @@ test('daemon run refreshes settings and leaves raw Skill preparation to Host', a
     },
   );
   patchMethod('ensureObserved', async () => undefined);
+  patchMethod('resolveToolInvocation', async () => undefined);
+  patchMethod('activeRunId', () => undefined);
+  patchMethod('findActiveRunId', async () => undefined);
   patchMethod('startManagedRun', async (input: Record<string, unknown>) => {
     managedRunCalls += 1;
     managedRunInput = input;
@@ -1681,41 +1100,24 @@ test('daemon run refreshes settings and leaves raw Skill preparation to Host', a
     reasoningMode: 'deep',
     permissionMode: 'auto',
     surface: 'code',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
-  await (
+  (
     session as unknown as {
-      runCoderDaemon(
-        prompt: string,
-        signal: AbortSignal,
-        artifacts?: readonly unknown[],
-        promptOverlay?: string,
-        admission?: unknown,
-        operationId?: string,
-        explicitSkill?: unknown,
-      ): Promise<void>;
+      resolveExplicitSkillReference(): Promise<{
+        readonly name: string;
+        readonly argumentsText: string;
+        readonly registered: boolean;
+      }>;
     }
-  ).runCoderDaemon(
-    '/code-review --strict',
-    new AbortController().signal,
-    undefined,
-    undefined,
-    undefined,
-    'space-send-start-1',
-    {
-      executionPrompt: 'prepared daemon Skill prompt',
-      modelOverride: 'skill-model',
-      skillInvocation: {
-        name: 'code-review',
-        path: 'C:\\trusted\\code-review\\SKILL.md',
-        allowedTools: 'read',
-        hookEvents: ['PreToolUse'],
-        expandedContent: 'trusted Skill body',
-        runtimePolicy: { enforceAtRuntime: true },
-      },
-      finalize: async () => undefined,
-    },
+  ).resolveExplicitSkillReference = async () => ({
+    name: 'code-review',
+    argumentsText: '--strict',
+    registered: true,
+  });
+  assert.deepEqual(
+    await session.send('/code-review --strict', undefined, { operationId: 'space-send-start-1' }),
+    { accepted: true, queued: false, runId: 'run_daemon' },
   );
 
   assert.ok(settingsUpdate);
@@ -1730,12 +1132,8 @@ test('daemon run refreshes settings and leaves raw Skill preparation to Host', a
       patch: {
         provider: 'test-provider',
         model: null,
-        thinking: null,
         effort: 'max',
-        reasoningMode: null,
         permissionMode: 'auto',
-        executionCwd: process.cwd(),
-        agentMode: 'ama',
       },
     },
   );
@@ -1749,61 +1147,6 @@ test('daemon run refreshes settings and leaves raw Skill preparation to Host', a
   assert.equal(serialized.includes('skillInvocation'), false);
   assert.equal(serialized.includes('modelOverride'), false);
   assert.equal(serialized.includes('hooks'), false);
-});
-
-test('daemon fulfilled terminal failure remains a Skill finalization failure', async (t) => {
-  const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
-  const patchedMethods = new Map<string, { readonly existed: boolean; readonly value: unknown }>();
-  const patchMethod = (name: string, value: unknown): void => {
-    patchedMethods.set(name, {
-      existed: Object.prototype.hasOwnProperty.call(adapter, name),
-      value: adapter[name],
-    });
-    adapter[name] = value;
-  };
-  t.after(() => {
-    for (const [name, original] of patchedMethods) {
-      if (original.existed) adapter[name] = original.value;
-      else delete adapter[name];
-    }
-  });
-  patchMethod('initialize', async () => undefined);
-  patchMethod('ensureSession', async () => false);
-  patchMethod('updateSessionSettings', async () => undefined);
-  patchMethod('ensureObserved', async () => undefined);
-  patchMethod('startManagedRun', async () => ({
-    runId: 'run_daemon_terminal_failure',
-    result: Promise.resolve({
-      runId: 'run_daemon_terminal_failure',
-      sessionId: 'session_daemon_terminal_failure',
-      phase: 'failed',
-      terminal: {
-        revision: 1,
-        kind: 'failed',
-        code: 'provider_error',
-        effectOutcome: 'none',
-        message: 'daemon terminal failed',
-      },
-    }),
-  }));
-
-  const session = new RealKodaXSession({
-    sessionId: 'session_daemon_terminal_failure',
-    projectRoot: process.cwd(),
-    provider: 'test-provider',
-    reasoningMode: 'balanced',
-    permissionMode: 'accept-edits',
-    surface: 'code',
-    emit: () => undefined,
-    requestPermission: async () => 'allow_once',
-  });
-  const failure = await (
-    session as unknown as {
-      runCoderDaemon(prompt: string, signal: AbortSignal): Promise<Error | undefined>;
-    }
-  ).runCoderDaemon('fail factually', new AbortController().signal);
-
-  assert.equal(failure?.message, 'daemon terminal failed');
 });
 
 test('daemon permission sync keeps mode changes made during initialize and an in-flight settings write', async (t) => {
@@ -1847,6 +1190,8 @@ test('daemon permission sync keeps mode changes made during initialize and an in
   });
   patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
+  patchMethod('activeRunId', () => undefined);
+  patchMethod('findActiveRunId', async () => undefined);
   patchMethod(
     'updateSessionSettings',
     async (_sessionId: string, patch: Record<string, unknown>) => {
@@ -1873,14 +1218,9 @@ test('daemon permission sync keeps mode changes made during initialize and an in
     reasoningMode: 'balanced',
     permissionMode: 'auto',
     surface: 'code',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
-  const run = (
-    session as unknown as {
-      runCoderDaemon(prompt: string, signal: AbortSignal): Promise<void>;
-    }
-  ).runCoderDaemon('keep daemon permissions live', new AbortController().signal);
+  const run = session.send('keep daemon permissions live');
 
   await initializeEntered;
   session.permissionMode = 'plan';
@@ -1921,7 +1261,6 @@ test('disposing Space during daemon run admission detaches without aborting the 
   });
   let abortCalls = 0;
 
-  patchMethod('isRuntimeSelected', () => true);
   patchMethod('initialize', async () => undefined);
   patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
@@ -1953,7 +1292,6 @@ test('disposing Space during daemon run admission detaches without aborting the 
     reasoningMode: 'deep',
     permissionMode: 'auto',
     surface: 'code',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
 
@@ -1978,7 +1316,7 @@ test('disposing Space during daemon run admission detaches without aborting the 
   assert.equal(abortCalls, 0);
 });
 
-test('Runtime cancel before admission emits a local terminal and never starts a Run', async (t) => {
+test('Runtime cancel before admission settles locally and never starts a Run', async (t) => {
   const adapter = runtimeHostAdapter as unknown as Record<string, unknown>;
   const patchedMethods = new Map<string, { readonly existed: boolean; readonly value: unknown }>();
   const patchMethod = (name: string, value: unknown): void => {
@@ -2006,7 +1344,6 @@ test('Runtime cancel before admission emits a local terminal and never starts a 
   let initializeCalls = 0;
   let startCalls = 0;
 
-  patchMethod('isRuntimeSelected', () => true);
   patchMethod('initialize', async () => {
     initializeCalls += 1;
     if (initializeCalls === 2) {
@@ -2027,7 +1364,6 @@ test('Runtime cancel before admission emits a local terminal and never starts a 
     throw new Error('no Runtime Run exists to stop before admission');
   });
 
-  const events: Array<{ readonly kind?: string; readonly error?: string }> = [];
   const session = new RealKodaXSession({
     sessionId: 'session_cancelled_before_admission',
     projectRoot: process.cwd(),
@@ -2036,7 +1372,6 @@ test('Runtime cancel before admission emits a local terminal and never starts a 
     reasoningMode: 'deep',
     permissionMode: 'auto',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
 
@@ -2046,19 +1381,11 @@ test('Runtime cancel before admission emits a local terminal and never starts a 
     kind: 'local_cancelled_before_admission',
   });
   assert.equal(session.isRunning(), false);
-  assert.deepEqual(
-    events.filter((event) => event.kind === 'session_error'),
-    [
-      {
-        kind: 'session_error',
-        sessionId: 'session_cancelled_before_admission',
-        error: 'cancelled',
-        category: 'cancelled',
-        retriable: true,
-      },
-    ],
-  );
-  assert.deepEqual(await accepted, { accepted: true, queued: false });
+  assert.deepEqual(await accepted, {
+    accepted: false,
+    reason: 'cancelled_before_admission',
+    queueMode: 'interrupt',
+  });
 
   releaseRuntimePreparation();
   await new Promise<void>((resolve) => setTimeout(resolve, 25));
@@ -2101,7 +1428,6 @@ test('Runtime cancel without a visible Run ID waits for in-flight admission', as
   let abortCalls = 0;
   let abortedRunId: string | undefined;
 
-  patchMethod('isRuntimeSelected', () => true);
   patchMethod('initialize', async () => undefined);
   patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
@@ -2135,7 +1461,6 @@ test('Runtime cancel without a visible Run ID waits for in-flight admission', as
     };
   });
 
-  const events: Array<{ readonly kind?: string }> = [];
   const session = new RealKodaXSession({
     sessionId: 'session_cancelled_during_admission',
     projectRoot: process.cwd(),
@@ -2144,7 +1469,6 @@ test('Runtime cancel without a visible Run ID waits for in-flight admission', as
     reasoningMode: 'deep',
     permissionMode: 'auto',
     surface: 'code',
-    emit: (event) => events.push(event),
     requestPermission: async () => 'allow_once',
   });
 
@@ -2176,10 +1500,6 @@ test('Runtime cancel without a visible Run ID waits for in-flight admission', as
   await waitForTest(() => !session.isRunning());
   assert.equal(abortCalls, 1);
   assert.equal(abortedRunId, 'run_admitted');
-  assert.equal(
-    events.some((event) => event.kind === 'session_error'),
-    false,
-  );
 });
 
 test('a stale exact Stop does not cancel a preparing successor admission', async (t) => {
@@ -2217,7 +1537,6 @@ test('a stale exact Stop does not cancel a preparing successor admission', async
   });
   const stoppedRunIds: string[] = [];
 
-  patchMethod('isRuntimeSelected', () => true);
   patchMethod('initialize', async () => undefined);
   patchMethod('ensureSession', async () => false);
   patchMethod('ensureObserved', async () => undefined);
@@ -2251,7 +1570,6 @@ test('a stale exact Stop does not cancel a preparing successor admission', async
     reasoningMode: 'deep',
     permissionMode: 'auto',
     surface: 'code',
-    emit: () => undefined,
     requestPermission: async () => 'allow_once',
   });
 

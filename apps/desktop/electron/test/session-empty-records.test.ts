@@ -17,7 +17,16 @@ afterEach(() => {
 
 test('listing hides only confirmed empty unnamed records, retains recoverable history, and fills the visible limit', async () => {
   const records = new Map<string, Transcript>([
-    ['renamed', { title: 'SDK rename after summary capture', gitRoot: '/repo', messages: [], activeMessages: [], transcriptEntries: [] }],
+    [
+      'renamed',
+      {
+        title: 'SDK rename after summary capture',
+        gitRoot: '/repo',
+        messages: [],
+        activeMessages: [],
+        transcriptEntries: [],
+      },
+    ],
     [
       'empty',
       { title: '', gitRoot: '/repo', messages: [], activeMessages: [], transcriptEntries: [] },
@@ -83,8 +92,6 @@ test('listing hides only confirmed empty unnamed records, retains recoverable hi
       deletes++;
       return { ok: true };
     },
-    forkSession: async () => null,
-    rewindSession: async () => null,
     watchSessions: () => ({ close() {} }),
   });
   assert.deepEqual(

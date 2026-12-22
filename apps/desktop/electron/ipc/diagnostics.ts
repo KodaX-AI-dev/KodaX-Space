@@ -16,10 +16,7 @@ import {
 } from '../diagnostics/runtime.js';
 import { replaceFilePreservingExisting } from '../diagnostics/safe-write.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
-import {
-  getExperimentalMemorySdkCapability,
-  getSandboxSdkCapability,
-} from '../kodax/kodax-sdk-probe.js';
+import { getSandboxSdkCapability } from '../kodax/kodax-sdk-probe.js';
 import { getUpdaterStateForDiagnostics } from './updater.js';
 
 export interface DiagnosticsChannelDeps {
@@ -122,7 +119,6 @@ export function registerDiagnosticsChannels(deps: DiagnosticsChannelDeps): void 
             ? { status: 'available' }
             : integrationInspection,
         sessionDiagnostics: sessionInspection,
-        experimentalMemory: getExperimentalMemorySdkCapability(),
         sandbox: getSandboxSdkCapability(),
         applicationOrigin: 'app://space',
         diagnostics: { fileSink: getDiagnosticLogDirectory() !== null, remoteUpload: false },
@@ -153,10 +149,12 @@ export function registerDiagnosticsChannels(deps: DiagnosticsChannelDeps): void 
               },
             ]
           : []),
-        ...(sessionDiagnostics?.run.errors.map((error) => ({
-          code: `runtime-session-${error.code}`,
-          detail: error.message,
-        })) ?? []),
+        ...(Array.isArray(sessionDiagnostics?.run.errors)
+          ? sessionDiagnostics.run.errors.map((error) => ({
+              code: `runtime-session-${error.code}`,
+              detail: error.message,
+            }))
+          : []),
         ...(integrationHealth?.domains.flatMap((domain) =>
           domain.diagnostic
             ? [

@@ -2,6 +2,8 @@ import type { Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
 export const LOOPBACK_READY_PATH = '/_kodax/ready';
+// Windows can assign the five consecutive Fetch-blocked ports 6665–6669.
+const MAX_BIND_ATTEMPTS = 6;
 
 async function closeListener(server: Server, failure: unknown): Promise<void> {
   if (!server.listening) return;
@@ -18,7 +20,7 @@ export async function listenFetchableLoopback(
   server: Server,
   signal: AbortSignal,
 ): Promise<AddressInfo> {
-  for (let attempt = 0; attempt < 3; attempt++) {
+  for (let attempt = 1; attempt <= MAX_BIND_ATTEMPTS; attempt++) {
     signal.throwIfAborted();
     try {
       await new Promise<void>((resolve, reject) => {
@@ -43,7 +45,7 @@ export async function listenFetchableLoopback(
         error instanceof TypeError &&
         error.cause instanceof Error &&
         error.cause.message === 'bad port';
-      if (!blocked || attempt === 2) throw error;
+      if (!blocked || attempt === MAX_BIND_ATTEMPTS) throw error;
     }
   }
   throw new Error('Loopback listener could not select a fetchable port');

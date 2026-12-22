@@ -7,19 +7,10 @@ import { AdminPolicyAuditStore } from '../kodax/admin-policy-audit-store.js';
 import { PartnerCheckpointStore } from '../kodax/partner-checkpoint-store.js';
 import { PartnerDeliveryStore } from '../kodax/partner-delivery-store.js';
 import {
-  ROLLBACK_PARTNER_CHECKPOINT_TOOL,
-  WRITE_PARTNER_WORKSPACE_FILE_TOOL,
-  _resetPartnerWorkspaceFileToolRegistrationForTesting,
-  ensurePartnerWorkspaceFileToolsRegistered,
   makeRollbackPartnerCheckpointHandler,
   makeWritePartnerWorkspaceFileHandler,
 } from '../kodax/partner-workspace-file-tool.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-} from '../kodax/partner-tools.js';
 import { setRendererTarget } from '../ipc/push.js';
 
 setRendererTarget(() => null);
@@ -214,42 +205,4 @@ test('rollback_partner_checkpoint refuses stale rollback', async () => {
     auditStore.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('ensurePartnerWorkspaceFileToolsRegistered registers tools and policies once', () => {
-  _resetPartnerWorkspaceFileToolRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  const names: string[] = [];
-  const sdk = {
-    registerTool: (def: { name?: string }) => {
-      names.push(String(def.name));
-      return () => {};
-    },
-  };
-  ensurePartnerWorkspaceFileToolsRegistered(sdk);
-  ensurePartnerWorkspaceFileToolsRegistered(sdk);
-  assert.deepEqual(names, ['write_partner_workspace_file', 'rollback_partner_checkpoint']);
-  assert.equal(
-    getPartnerSpaceToolPolicy('write_partner_workspace_file')?.scope,
-    'workspace-delivery',
-  );
-  assert.equal(
-    getPartnerSpaceToolPolicy('rollback_partner_checkpoint')?.scope,
-    'workspace-delivery',
-  );
-  assert.equal(
-    isPartnerToolAllowed('write_partner_workspace_file', 'subagent', {
-      sideEffect: 'mutates-state',
-    }),
-    true,
-  );
-  assert.equal(
-    isPartnerToolAllowed('rollback_partner_checkpoint', 'subagent', {
-      sideEffect: 'mutates-state',
-    }),
-    true,
-  );
-  assert.equal(WRITE_PARTNER_WORKSPACE_FILE_TOOL.sideEffect, 'mutates-state');
-  assert.equal(ROLLBACK_PARTNER_CHECKPOINT_TOOL.sideEffect, 'mutates-state');
-  _clearPartnerSpaceToolPoliciesForTesting();
 });

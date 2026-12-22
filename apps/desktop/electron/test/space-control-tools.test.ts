@@ -1,8 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  _resetSpaceControlToolRegistrationForTesting,
-  ensureSpaceControlToolsRegistered,
   isSpaceControlToolExposureEnabled,
   makeSpaceControlInspectHandler,
   SPACE_CONTROL_APPLY_TOOL,
@@ -11,11 +9,6 @@ import {
 import { kodaxHost } from '../kodax/host.js';
 import type { ManagedSession } from '../kodax/session-adapter.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-} from '../kodax/partner-tools.js';
 import {
   getSpaceActionDescriptor,
   listSpaceActionDescriptors,
@@ -82,40 +75,9 @@ test('space control rollout gate is explicit and defaults on', () => {
   assert.equal(isSpaceControlToolExposureEnabled({ SPACE_DISABLE_SPACE_CONTROL: '1' }), false);
 });
 
-test('disabled space control exposure does not register tools', () => {
-  _resetSpaceControlToolRegistrationForTesting();
-  const previous = process.env.SPACE_DISABLE_SPACE_CONTROL;
-  process.env.SPACE_DISABLE_SPACE_CONTROL = '1';
-  try {
-    let calls = 0;
-    ensureSpaceControlToolsRegistered({
-      registerTool() {
-        calls += 1;
-      },
-    });
-    assert.equal(calls, 0);
-  } finally {
-    if (previous === undefined) delete process.env.SPACE_DISABLE_SPACE_CONTROL;
-    else process.env.SPACE_DISABLE_SPACE_CONTROL = previous;
-  }
-});
-
-test('space control tools declare SDK safety metadata and register exactly once', () => {
-  _resetSpaceControlToolRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  const definitions: Array<Record<string, unknown>> = [];
-  const sdk = {
-    registerTool(definition: Record<string, unknown>) {
-      definitions.push(definition);
-      return () => undefined;
-    },
-  };
-  ensureSpaceControlToolsRegistered(sdk);
-  ensureSpaceControlToolsRegistered(sdk);
-  assert.deepEqual(
-    definitions.map((definition) => definition.name),
-    ['space_control_inspect', 'space_control_apply'],
-  );
+test('space control tools declare SDK safety metadata', () => {
+  assert.equal(SPACE_CONTROL_INSPECT_TOOL.name, 'space_control_inspect');
+  assert.equal(SPACE_CONTROL_APPLY_TOOL.name, 'space_control_apply');
   assert.equal(SPACE_CONTROL_INSPECT_TOOL.sideEffect, 'readonly');
   assert.equal(SPACE_CONTROL_INSPECT_TOOL.toClassifierInput(), '');
   assert.equal(SPACE_CONTROL_APPLY_TOOL.sideEffect, 'mutates-state');
@@ -126,44 +88,6 @@ test('space control tools declare SDK safety metadata and register exactly once'
     }),
     'SpaceControl ui.theme.set=dark',
   );
-  assert.equal(getPartnerSpaceToolPolicy('space_control_apply')?.scope, 'space-control');
-  assert.equal(
-    isPartnerToolAllowed('space_control_apply', 'subagent', { sideEffect: 'mutates-state' }),
-    true,
-  );
-  _clearPartnerSpaceToolPoliciesForTesting();
-});
-
-test('space control tool registration rolls back a partial SDK registration', () => {
-  _resetSpaceControlToolRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  let calls = 0;
-  let disposed = 0;
-  const failure = new Error('second registration failed');
-  assert.throws(
-    () =>
-      ensureSpaceControlToolsRegistered({
-        registerTool() {
-          calls += 1;
-          if (calls === 2) throw failure;
-          return () => {
-            disposed += 1;
-          };
-        },
-      }),
-    failure,
-  );
-  assert.equal(disposed, 1);
-
-  const retried: unknown[] = [];
-  ensureSpaceControlToolsRegistered({
-    registerTool(definition: unknown) {
-      retried.push(definition);
-      return () => undefined;
-    },
-  });
-  assert.equal(retried.length, 2);
-  _clearPartnerSpaceToolPoliciesForTesting();
 });
 
 test('space control keeps the run-owned permission mode after the Session setting changes', async () => {
@@ -188,7 +112,7 @@ test('space control keeps the run-owned permission mode after the Session settin
   try {
     const { sessionId } = kodaxHost.createSession({
       projectRoot: '/space-control-run',
-      provider: 'mock',
+      provider: 'anthropic',
       permissionMode: 'plan',
     });
     assert.equal(kodaxHost.setPermissionMode(sessionId, 'accept-edits'), true);

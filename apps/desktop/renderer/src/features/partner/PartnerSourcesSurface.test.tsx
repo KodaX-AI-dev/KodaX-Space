@@ -4,7 +4,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '../../i18n/I18nProvider.js';
 import { useAppStore } from '../../store/appStore.js';
 import { PartnerRemoteRecordsProvider } from '../extensions/usePartnerRemoteRecords.js';
-import { KnowledgeBasePanel } from './KnowledgeBasePanel.js';
 import { handleSourcePickerOpenRequest, SourcesPanel } from './SourcesPanel.js';
 import { readPartnerPendingSources, stagePartnerPendingSource } from './partnerWorkbench.js';
 
@@ -86,16 +85,6 @@ test('Partner sources keeps the fixed rail presentation by default', () => {
   assert.match(panelClass, /(?:^| )w-60(?: |$)/);
   assert.match(panelClass, /(?:^| )border-r(?: |$)/);
   assert.doesNotMatch(panelClass, /(?:^| )w-full(?: |$)/);
-});
-
-test('Partner knowledge base is progressive and collapsed by default', () => {
-  const html = renderWithI18n(<KnowledgeBasePanel />);
-
-  assert.match(html, /data-testid="partner-kb-toggle"/);
-  assert.match(html, /aria-expanded="false"/);
-  assert.doesNotMatch(html, /Search wiki pages/);
-  assert.doesNotMatch(html, /aria-label="Refresh Partner KB"/);
-  assert.doesNotMatch(html, /aria-label="Run KB maintenance"/);
 });
 
 test('staged Partner materials preserve a selected folder target', () => {

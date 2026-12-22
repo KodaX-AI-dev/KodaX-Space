@@ -105,9 +105,7 @@ export function invalidateSkillCache(projectRoot?: string): void {
 
 /**
  * 把 SDK SkillMetadata 映射到 IPC schema SkillMeta 形态。
- * KodaX 0.7.94 makes every enabled Skill explicitly invocable. Legacy
- * `userInvocable` and model-only `disableModelInvocation` flags do not affect
- * the popover; SDK model discovery enforces the latter separately.
+ * Menu visibility is determined before projection. Model invocation is a separate policy.
  */
 export function toSkillMeta(
   m: Pick<SkillMetadata, 'name' | 'description' | 'argumentHint' | 'source' | 'path'>,
@@ -124,11 +122,11 @@ export function toSkillMeta(
   // (OUTPUT_INVALID → empty picker + skills missing from slash). 用户复报 2026-06-15。
   const clamp = (s: string, max: number): string => (s.length > max ? s.slice(0, max) : s);
   return {
-    name: clamp(m.name, 64),
+    name: m.name,
     description: clamp(m.description ?? '', 512),
     argumentHint: m.argumentHint ? clamp(m.argumentHint, 128) : undefined,
     source: isSpaceBuiltinSkillPath(m.path) ? 'builtin' : m.source,
-    path: clamp(m.path, 4096),
+    path: m.path,
   };
 }
 

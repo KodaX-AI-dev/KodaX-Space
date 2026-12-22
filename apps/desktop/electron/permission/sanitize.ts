@@ -66,7 +66,8 @@ export function sanitizeForDisplay(input: string, maxLen: number): string {
   return scalars.slice(0, maxLen - 1).join('') + '…';
 }
 
-function sanitizeCommandForDisplay(input: string, maxLen: number): string {
+/** Keeps line breaks and tabs, for commands and diffs; drops other control and direction characters. */
+export function sanitizeMultilineForDisplay(input: string, maxLen: number): string {
   const stripped = input.replace(/\r\n?/g, '\n').replace(COMMAND_INVISIBLE_CHARS_RE, '');
   const scalars = Array.from(stripped);
   if (scalars.length <= maxLen) return scalars.join('');
@@ -109,7 +110,7 @@ function sanitizeValue(value: unknown, key: string, depth: number, seen: WeakSet
   if (typeof value === 'string') {
     const redacted = redactEmbeddedCredentials(value);
     return COMMAND_FIELD_RE.test(key)
-      ? sanitizeCommandForDisplay(redacted, 4096)
+      ? sanitizeMultilineForDisplay(redacted, 4096)
       : sanitizeForDisplay(redacted, 4096);
   }
   if (Array.isArray(value)) {

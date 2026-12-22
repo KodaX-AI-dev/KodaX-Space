@@ -23,9 +23,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppStore } from '../store/appStore.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { createMatcher, type FuzzyMatcher } from '../lib/fuzzy.js';
-import { requestInsert } from './inputBridge.js';
+import { requestInsert, requestInsertDraftTemplate } from './inputBridge.js';
 import { pushToast } from '../store/toastStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { useOptionalSpaceExtensions } from '../features/extensions/SpaceExtensionsProvider.js';
+import { useSkillStatus } from '../features/extensions/SkillStatusProvider.js';
+import { buildExtensionPaletteCommands } from '../features/extensions/extensionQuickActions.js';
 import {
   gatherCommands,
   type CommandItem,
@@ -45,14 +48,22 @@ function emitInsert(text: string, failureMessage: string): void {
   }
 }
 
+function emitInsertTemplate(text: string, failureMessage: string): void {
+  const ok = requestInsertDraftTemplate(text);
+  if (!ok) {
+    pushToast(failureMessage, 'warning', 2000);
+  }
+}
+
 const KIND_BADGE_CLASS: Record<CommandKind, string> = {
   action: 'text-warn bg-warn/10',
+  extension: 'text-accent-ink bg-accent/10',
   session: 'text-run bg-run/10',
   file: 'text-ok bg-ok/10',
   slash: 'text-thinking bg-thinking/10',
 };
 
-const GROUP_ORDER: readonly CommandKind[] = ['action', 'session', 'file', 'slash'];
+const GROUP_ORDER: readonly CommandKind[] = ['action', 'extension', 'session', 'file', 'slash'];
 
 interface CommandPaletteProps {
   readonly open: boolean;
@@ -64,10 +75,18 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const surface = useSurfaceStore((state) => state.currentSurface);
+  const spaceExtensions = useOptionalSpaceExtensions();
+  const { detail: skillDetail, refresh: refreshSkills, prepare: onPrepareSkill } = useSkillStatus();
+  useEffect(() => {
+    if (open) refreshSkills();
+  }, [open, refreshSkills]);
   const [query, setQuery] = useState('');
-  const [items, setItems] = useState<readonly CommandItem[]>([]);
+  const [slashFailed, setSlashFailed] = useState(false);
+  const [baseItems, setBaseItems] = useState<readonly CommandItem[]>([]);
   const [activeIdx, setActiveIdx] = useState(0);
   const [loading, setLoading] = useState(false);
+  const extensionsRef = useRef(spaceExtensions);
+  extensionsRef.current = spaceExtensions;
   const inputRef = useRef<HTMLInputElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
@@ -101,13 +120,18 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
   // 唤出时拉候选
   useEffect(() => {
     if (!open) {
-      setItems([]);
+      setBaseItems([]);
       setLoading(false);
       return;
     }
     let cancelled = false;
     setLoading(true);
+    setSlashFailed(false);
+    setBaseItems([]);
     const ctx: CommandContext = {
+      onSlashUnavailable: () => {
+        if (!cancelled) setSlashFailed(true);
+      },
       projectPath: currentProjectPath,
       sessionId: currentSessionId,
       surface,
@@ -118,13 +142,42 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
     };
     void gatherCommands(ctx).then((next) => {
       if (cancelled) return;
-      setItems(next);
+      setBaseItems(next);
       setLoading(false);
     });
     return () => {
       cancelled = true;
     };
   }, [open, currentProjectPath, currentSessionId, surface, onClose, effectiveLocale, t]);
+
+  // Live extension commands: reactively updated even while palette stays open,
+  // and re-verified against live catalog snapshot at pick time.
+  const extensionUiCatalog = spaceExtensions?.snapshot.uiCatalog;
+  const extensionItems = useMemo((): readonly CommandItem[] => {
+    if (!open || !extensionUiCatalog) return [];
+    return buildExtensionPaletteCommands({
+      uiCatalog: extensionUiCatalog,
+      surface,
+      isStillActive: (installationId, installedAt) => {
+        const live = extensionsRef.current?.catalog.getSnapshot();
+        return (
+          live?.uiCatalog.some(
+            (entry) => entry.installationId === installationId && entry.installedAt === installedAt,
+          ) ?? false
+        );
+      },
+      onInsertTemplate: (text) => emitInsertTemplate(text, t('commandPalette.insertNotReady')),
+      skillDetail,
+      onPrepareSkill,
+      onUnavailable: () => pushToast(t('extensions.quickActionUnavailable'), 'warning', 3500),
+      close: onClose,
+    });
+  }, [open, extensionUiCatalog, surface, onClose, t, skillDetail, onPrepareSkill]);
+
+  const items = useMemo(
+    () => (extensionItems.length === 0 ? baseItems : [...baseItems, ...extensionItems]),
+    [baseItems, extensionItems],
+  );
 
   // Fuzzy filter — items 或 query 变化时重算
   const filtered = useMemo((): readonly { item: CommandItem; score: number }[] => {
@@ -173,6 +226,7 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
   if (!open) return null;
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>): void => {
+    if (e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
     if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
@@ -230,6 +284,11 @@ function CommandPalette({ open, onClose }: CommandPaletteProps): JSX.Element | n
             aria-label={t('commandPalette.queryAria')}
           />
         </div>
+        {slashFailed && (
+          <div role="alert" className="px-3 py-2 text-xs text-warn">
+            {t('catalog.slashFailed')}
+          </div>
+        )}
         <ul ref={listRef} className="overflow-y-auto flex-1 text-[13px]">
           {loading && filtered.length === 0 && (
             <li className="px-3 py-4 text-fg-muted text-center">{t('commandPalette.loading')}</li>

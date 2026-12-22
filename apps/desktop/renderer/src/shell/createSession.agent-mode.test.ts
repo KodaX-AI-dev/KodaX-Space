@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { resolveSessionCreateInputs } from './createSession.js';
 
-test('new-session admission replaces retired pending and default SA with AMA', () => {
+test('new sessions ignore a retired SA default and leave agent selection to the Host', () => {
   const resolved = resolveSessionCreateInputs({
     projectRoot: '/repo',
     providers: [],
@@ -10,9 +10,8 @@ test('new-session admission replaces retired pending and default SA with AMA', (
     kodaxDefaults: null,
     pendingProviderId: null,
     pendingReasoningMode: null,
-    pendingAgentMode: 'sa',
     spaceRuntimeDefaults: { agentMode: 'sa' },
   });
   assert.equal(resolved.agentMode, 'ama');
-  assert.notEqual(resolved.runtimeOverrides.agentMode, 'sa');
+  assert.deepEqual(resolved.runtimeOverrides, {});
 });

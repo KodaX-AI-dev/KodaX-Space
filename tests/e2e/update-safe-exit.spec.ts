@@ -1,8 +1,9 @@
 import { expect, test } from '@playwright/test';
-import { readFile } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
+import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { parseOwnedTestDaemonPid } from './fixture-daemon-cleanup.js';
 import type { SpaceInstance } from './fixtures.js';
 import {
@@ -31,12 +32,19 @@ async function prepareUpdate(space: SpaceInstance, daemonPid: number): Promise<s
       // Exercise the production IPC and lifecycle; substitute only the external
       // updater transport/installer so this test never replaces a user's app.
       Object.defineProperty(app, 'isPackaged', { value: true, configurable: true });
+      const info = {
+        version: '9.9.9',
+        files: [],
+        path: 'fixture-installer',
+        sha512: '',
+        releaseDate: new Date().toISOString(),
+      };
       autoUpdater.checkForUpdates = async () => {
-        autoUpdater.emit('update-available', { version: '9.9.9' });
+        autoUpdater.emit('update-available', info);
         return null;
       };
       autoUpdater.downloadUpdate = async () => {
-        autoUpdater.emit('update-downloaded', { version: '9.9.9' });
+        autoUpdater.emit('update-downloaded', { ...info, downloadedFile: info.path });
         return [];
       };
       autoUpdater.quitAndInstall = () => {
@@ -75,7 +83,8 @@ for (const blocker of ['none', 'peer', 'active task'] as const) {
   test(`update installation respects real Runtime shutdown (${blocker})`, async () => {
     const provider = await createLocalSdkProvider();
     const { space } = await launchRealSdkSpace(`update-exit-${randomUUID()}`, provider.url);
-    let peer: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
+    let peer: ReturnType<typeof runIsolatedSdkProbe> | undefined;
+    const release = path.join(space.testDataDir, 'peer.release');
     try {
       await sendSdkPrompt(space, 'UPDATE_SESSION');
       await expect(space.page.getByTestId('conversation-stream')).toContainText(
@@ -87,18 +96,25 @@ for (const blocker of ['none', 'peer', 'active task'] as const) {
       const raw = await readFile(path.join(daemonDir, 'daemon.json'), 'utf8');
       const daemonPid = parseOwnedTestDaemonPid(raw, space.testDataDir);
       expect(daemonPid).toBeDefined();
-      const evidence = await prepareUpdate(space, daemonPid!);
+      // Resolve the fixture SDK before prepareUpdate overrides app.isPackaged.
       if (blocker === 'peer') {
-        peer = await connectKodaXClient({
-          endpoint: (JSON.parse(raw) as { endpoint: string }).endpoint,
-          token: (await readFile(path.join(daemonDir, 'daemon.token'), 'utf8')).trim(),
-          clientInfo: {
-            name: 'Update blocker E2E',
-            instanceId: randomUUID(),
-            instanceSecret: randomUUID(),
-          },
-        });
-      } else if (blocker === 'active task') {
+        const ready = path.join(space.testDataDir, 'peer.ready');
+        peer = runIsolatedSdkProbe(
+          space,
+          `const {writeFile} = await import('node:fs/promises');
+           const {existsSync} = await import('node:fs');
+           const {setTimeout: delay} = await import('node:timers/promises');
+           await writeFile(process.env.PEER_READY, 'ready');
+           while (!existsSync(process.env.PEER_RELEASE)) await delay(50);
+           const history = await client.call('history.read', {sessionId: process.env.SDK_SESSION});
+           assert.ok(history.items.length > 0);`,
+          { PEER_READY: ready, PEER_RELEASE: release, SDK_SESSION: sessionId },
+          45_000,
+        );
+        await Promise.race([peer, expect.poll(() => existsSync(ready)).toBe(true)]);
+      }
+      const evidence = await prepareUpdate(space, daemonPid!);
+      if (blocker === 'active task') {
         await sendSdkPrompt(space, 'HOLD_CANCEL');
         await expect.poll(() => provider.requests).toContain('HOLD_CANCEL');
       }
@@ -123,17 +139,21 @@ for (const blocker of ['none', 'peer', 'active task'] as const) {
           .toMatchObject({ state: 'error', message: expect.stringContaining('blocked') });
         await expect(readFile(evidence, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
         expect(space.app.process().exitCode).toBeNull();
-        if (peer)
-          expect((await peer.sessions.readHistory(sessionId)).items.length).toBeGreaterThan(0);
         if (blocker === 'active task')
           await expect(
             space.page.getByRole('button', { name: 'Stop generation', exact: true }),
           ).toBeVisible();
       }
     } finally {
-      await peer?.disconnect();
-      await provider.close();
-      await space.close();
+      try {
+        if (peer) {
+          await writeFile(release, 'release');
+          await peer;
+        }
+      } finally {
+        await provider.close();
+        await space.close();
+      }
     }
   });
 }

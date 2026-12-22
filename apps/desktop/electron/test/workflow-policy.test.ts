@@ -1,127 +1,173 @@
-// F064 — WorkflowPolicyStore: 默认 / normalize+clamp（硬上限）/ 持久化往返。
+// F064 / F152 Batch 7 — Host config.workflow-backed WorkflowPolicy:
+// defaults, normalize + clamp (hard ceilings, 0 = unlimited), and Host CAS update retries.
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { HostProtocolError, type KodaXHostClient } from '@kodax-ai/kodax/client';
 import {
-  WorkflowPolicyStore,
-  normalizeWorkflowPolicy,
-  buildWorkflowHostPolicy,
   DEFAULT_WORKFLOW_POLICY,
-} from '../kodax/workflow-policy.js';
+  buildWorkflowHostPolicy,
+  normalizeWorkflowPolicy,
+} from '../kodax/runtime/host-workflow.js';
+import { RuntimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 
-function freshFile(): { dir: string; file: string } {
-  const dir = mkdtempSync(join(tmpdir(), 'wf-policy-'));
-  return { dir, file: join(dir, 'workflow-policy.json') };
+function createConfigHostAdapter(initialWorkflow?: Record<string, unknown>) {
+  let revision = 1;
+  let workflowConfig: Record<string, unknown> | undefined = initialWorkflow
+    ? { ...initialWorkflow }
+    : undefined;
+  let conflictOnce = false;
+  const updateCalls: Array<Record<string, unknown>> = [];
+
+  let resolveClosed!: () => void;
+  const closed = new Promise<void>((resolve) => {
+    resolveClosed = resolve;
+  });
+  const hostClient = {
+    handshake: {
+      host: { id: 'rt_policy', version: '0.7.97-rc.7' },
+      methods: ['host.get', 'host.preflight', 'session.list', 'session.get', 'session.create', 'session.settings.get', 'session.settings.update', 'session.cancel', 'input.submit', 'input.get', 'input.withdraw', 'run.get', 'run.list', 'run.wait', 'run.stop', 'run.startTool', 'interaction.respond', 'config.get', 'config.update', 'extension.list', 'skill.list', 'command.list', 'command.execute', 'client.exit.request', 'client.exit.get', 'client.exit.list', 'lease.register'],
+    },
+    closed,
+    close: () => resolveClosed(),
+    answerLeaseRequests: () => undefined,
+    answerToolCalls: () => undefined,
+    onConnectionChange: () => () => undefined,
+    observeHost: async (observer: { onView: (doc: unknown) => void }) => {
+      observer.onView({ items: [], sessions: [], runs: [], interactions: [], workflows: [] });
+      return { close: () => undefined };
+    },
+    call: async (method: string, params?: Record<string, unknown>) => {
+      if (method === 'host.get') {
+        return {
+          host: { id: 'rt_policy', version: '0.7.97-rc.7', startedAt: Date.now() },
+        };
+      }
+      if (method === 'session.list') {
+        return { items: [] };
+      }
+      if (method === 'config.get') {
+        return {
+          config: workflowConfig ? { workflow: { ...workflowConfig } } : {},
+          revision: String(revision),
+          effective: { persisted: 'loaded', entries: {}, credentials: {} },
+        };
+      }
+      if (method === 'config.update') {
+        updateCalls.push(params ?? {});
+        if (conflictOnce) {
+          conflictOnce = false;
+          revision += 1;
+          throw new HostProtocolError('conflict', 'revision mismatch', {
+            reason: 'revision_mismatch',
+          });
+        }
+        assert.equal(params?.ifRevision, String(revision));
+        assert.equal(typeof params?.requestId, 'string');
+        const patch = (params?.patch as { workflow?: Record<string, unknown> } | undefined)
+          ?.workflow;
+        workflowConfig = patch ? { ...patch } : undefined;
+        revision += 1;
+        return {
+          config: workflowConfig ? { workflow: { ...workflowConfig } } : {},
+          revision: String(revision),
+        };
+      }
+      throw new Error(`unexpected method ${method}`);
+    },
+  } as unknown as KodaXHostClient<'local'>;
+
+  const adapter = new RuntimeHostAdapter({
+    hostClientFactory: async () => hostClient,
+    identityStore: {
+      openInstance: async () => ({
+        clientId: 'client_policy',
+        instanceId: 'inst_policy',
+        instanceSecret: 'secret_policy',
+        name: 'kodax-space',
+        version: '0.0.0-test',
+      }),
+    },
+  });
+
+  return {
+    adapter,
+    updateCalls,
+    setConflictOnce: () => {
+      conflictOnce = true;
+    },
+  };
 }
 
-test('default policy: conservative caps', () => {
+test('default policy: conservative caps with 0 = unlimited tokenBudget', () => {
   assert.ok(DEFAULT_WORKFLOW_POLICY.maxAgents <= 64);
   assert.ok(DEFAULT_WORKFLOW_POLICY.maxConcurrency <= 16);
-  assert.equal(DEFAULT_WORKFLOW_POLICY.tokenBudget, 0); // 0 = 不限（默认不施加 token cap，对齐 KodaX）
+  assert.equal(DEFAULT_WORKFLOW_POLICY.tokenBudget, 0);
 });
 
-test('buildWorkflowHostPolicy forwards tokenBudget unconditionally (0 = unlimited, KodaX 0.7.59)', () => {
-  // Single-sourced host policy used by BOTH launch paths (AMA run_workflow in real-session.ts
-  // + explicit /workflow in workflow-controller.ts). 0.7.59 treats 0/null/negative as unbounded,
-  // so an explicit 0 must be FORWARDED (present), not omitted (the pre-0.7.59 workaround).
+test('buildWorkflowHostPolicy forwards tokenBudget unconditionally (0 = unlimited)', () => {
   const hp = buildWorkflowHostPolicy(DEFAULT_WORKFLOW_POLICY);
-  assert.ok(
-    Object.prototype.hasOwnProperty.call(hp, 'tokenBudget'),
-    'tokenBudget 0 must be present, not omitted (regression guard for the old omit-when-0 workaround)',
-  );
+  assert.ok(Object.prototype.hasOwnProperty.call(hp, 'tokenBudget'));
   assert.deepEqual(hp, { maxAgents: 16, maxConcurrency: 8, tokenBudget: 0 });
-  // An explicit user cap is forwarded verbatim too.
   assert.equal(
     buildWorkflowHostPolicy({ maxAgents: 4, maxConcurrency: 2, tokenBudget: 50_000 }).tokenBudget,
     50_000,
   );
 });
 
-test('normalize clamps caps to hard ceiling and ignores removed autoStart', () => {
+test('normalize clamps caps to hard ceiling and ignores unknown fields', () => {
   const p = normalizeWorkflowPolicy({
-    autoStart: 'bogus' as never,
+    autoStart: 'bogus',
     maxAgents: 9999,
     maxConcurrency: 9999,
     tokenBudget: 9_999_999,
-  } as never);
+  });
   assert.equal('autoStart' in p, false);
   assert.equal(p.maxAgents, 64);
   assert.equal(p.maxConcurrency, 16);
-  // An explicit user cap is preserved (only clamped at the very high hard ceiling);
-  // the default remains 0 = unlimited.
   assert.equal(p.tokenBudget, 9_999_999);
 });
 
-test('normalize floors caps at >=1 and ignores non-numeric', () => {
+test('normalize floors caps at >=1 and ignores non-numeric values', () => {
   const p = normalizeWorkflowPolicy({
     maxAgents: 0,
     maxConcurrency: -5,
-    tokenBudget: 'x' as never,
+    tokenBudget: 'x',
   });
   assert.equal(p.maxAgents, 1);
   assert.equal(p.maxConcurrency, 1);
-  assert.equal(p.tokenBudget, DEFAULT_WORKFLOW_POLICY.tokenBudget); // 非数字 → 默认
+  assert.equal(p.tokenBudget, DEFAULT_WORKFLOW_POLICY.tokenBudget);
 });
 
-test('get returns defaults before load; set persists clamped value', async () => {
-  const { dir, file } = freshFile();
+test('readWorkflowPolicy and updateWorkflowPolicy persist via Host config.get / config.update with CAS retry', async () => {
+  const { adapter, updateCalls, setConflictOnce } = createConfigHostAdapter({
+    maxConcurrency: 4,
+  });
   try {
-    const store = new WorkflowPolicyStore(file);
-    assert.deepEqual(store.get(), DEFAULT_WORKFLOW_POLICY); // 未 load
-    const next = await store.set({ autoStart: 'on', maxAgents: 999 } as never);
-    assert.equal('autoStart' in next, false);
-    assert.equal(next.maxAgents, 64); // clamped
-    await store.flush();
+    await adapter.initialize();
+    assert.deepEqual(await adapter.readWorkflowPolicy(), {
+      maxAgents: 16,
+      maxConcurrency: 4,
+      tokenBudget: 0,
+    });
 
-    // 新实例同文件 → 读回持久化值
-    const store2 = new WorkflowPolicyStore(file);
-    const loaded = await store2.load();
-    assert.equal('autoStart' in loaded, false);
-    assert.equal(loaded.maxAgents, 64);
+    setConflictOnce();
+    const updated = await adapter.updateWorkflowPolicy({ maxAgents: 999, tokenBudget: 50_000 });
+    assert.deepEqual(updated, {
+      maxAgents: 64,
+      maxConcurrency: 4,
+      tokenBudget: 50_000,
+    });
+    assert.equal(updateCalls.length, 2, 'retries once after revision_mismatch');
+
+    const resetBudget = await adapter.updateWorkflowPolicy({ tokenBudget: 0 });
+    assert.deepEqual(resetBudget, {
+      maxAgents: 64,
+      maxConcurrency: 4,
+      tokenBudget: 0,
+    });
+    assert.deepEqual(await adapter.readWorkflowPolicy(), resetBudget);
   } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('migration: pre-v2 file drops the stale token cap to unlimited, keeps other caps', async () => {
-  const { dir, file } = freshFile();
-  try {
-    // Upgraded install: old file with the pre-v2 fixed token cap (old default 100k)
-    // and no schemaVersion, plus a user-chosen concurrency.
-    writeFileSync(file, JSON.stringify({ maxAgents: 32, maxConcurrency: 4, tokenBudget: 100_000 }));
-    const store = new WorkflowPolicyStore(file);
-    const loaded = await store.load();
-    assert.equal(loaded.tokenBudget, 0); // stale cap dropped → unlimited (v2 fix reaches upgraders)
-    assert.equal(loaded.maxConcurrency, 4); // user's other choices preserved
-    assert.equal(loaded.maxAgents, 32);
-    await store.flush();
-
-    // Re-persisted with the current schema version → migration runs once, and an
-    // intentional new-model cap now survives reload.
-    const store2 = new WorkflowPolicyStore(file);
-    assert.equal((await store2.load()).tokenBudget, 0);
-    await store2.set({ tokenBudget: 50_000 });
-    await store2.flush();
-    const store3 = new WorkflowPolicyStore(file);
-    assert.equal((await store3.load()).tokenBudget, 50_000); // survives — no re-migration
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test('set merges partial patch onto current (other fields unchanged)', async () => {
-  const { dir, file } = freshFile();
-  try {
-    const store = new WorkflowPolicyStore(file);
-    await store.set({ maxConcurrency: 4 });
-    const after = await store.set({ autoStart: 'off' } as never);
-    assert.equal('autoStart' in after, false);
-    assert.equal(after.maxConcurrency, 4); // 保留上次的
-    await store.flush();
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
+    await adapter.close();
   }
 });

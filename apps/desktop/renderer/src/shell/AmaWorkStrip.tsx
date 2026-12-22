@@ -1,7 +1,7 @@
 // AmaWorkStrip — P5
 //
 // Compact 一行指示器，AMA agent 形态时显示当前活跃 worker / harness / 子任务计数。
-// 数据来源：managed_task_status 事件（appStore.managedTaskStatusBySession）。
+// 数据来源：v2 live projection 的 managedTask（appStore.liveProjectionBySession）。
 //
 // 显示规则：
 //   - 仅 session.agentMode === 'ama' 时渲染
@@ -38,7 +38,7 @@ export function AmaWorkStrip(): JSX.Element | null {
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const sessions = useAppStore((s) => s.sessions);
   const status = useAppStore((s) =>
-    currentSessionId ? s.managedTaskStatusBySession[currentSessionId] : undefined,
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.managedTask : undefined,
   );
 
   const session = sessions.find((x) => x.sessionId === currentSessionId);

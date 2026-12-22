@@ -1,16 +1,19 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { AgentEvent, AgentTreeSnapshot } from '@kodax-ai/kodax/agent';
+import type { HostActorEvent, HostActorTree } from '../kodax/runtime/runtime-agent-projection.js';
 import {
   RuntimeAgentTreeObserver,
   type RuntimeAgentTelemetrySource,
 } from '../kodax/runtime/runtime-agent-tree-observer.js';
 
-function actorTree(revision: number, childState?: 'running' | 'idle'): AgentTreeSnapshot {
+const T0 = Date.parse('2026-07-27T00:00:00.000Z');
+const T1 = Date.parse('2026-07-27T00:00:01.000Z');
+const T2 = Date.parse('2026-07-27T00:00:02.000Z');
+
+function actorTree(revision: number, childState?: 'running' | 'idle'): HostActorTree {
   return {
-    rootPath: '/root',
-    actors: [
+    items: [
       {
         path: '/root',
         taskName: 'root',
@@ -26,8 +29,8 @@ function actorTree(revision: number, childState?: 'running' | 'idle'): AgentTree
         turnIds: ['turn_root'],
         currentTurnId: 'turn_root',
         mailboxCursor: 0,
-        createdAt: '2026-07-27T00:00:00.000Z',
-        updatedAt: '2026-07-27T00:00:02.000Z',
+        createdAt: T0,
+        updatedAt: T2,
         revision,
       },
       ...(childState
@@ -36,11 +39,11 @@ function actorTree(revision: number, childState?: 'running' | 'idle'): AgentTree
               path: '/root/reviewer',
               taskName: 'reviewer',
               parentPath: '/root',
-              kind: 'native' as const,
+              kind: 'native',
               state: childState,
               capabilities: {
                 tools: [],
-                filesystem: 'read' as const,
+                filesystem: 'read',
                 network: false,
                 providers: [],
                 canAskUser: false,
@@ -48,12 +51,12 @@ function actorTree(revision: number, childState?: 'running' | 'idle'): AgentTree
               turnIds: ['turn_review'],
               ...(childState === 'running' ? { currentTurnId: 'turn_review' } : {}),
               mailboxCursor: 0,
-              createdAt: '2026-07-27T00:00:01.000Z',
-              updatedAt: '2026-07-27T00:00:02.000Z',
+              createdAt: T1,
+              updatedAt: T2,
               revision,
               latestTurn: {
                 turnId: 'turn_review',
-                state: childState === 'running' ? ('running' as const) : ('completed' as const),
+                state: childState === 'running' ? 'running' : 'completed',
                 summary: childState === 'running' ? 'Reviewing' : 'Review complete',
                 summaryTruncated: false,
                 recentActivity: [],
@@ -68,28 +71,27 @@ function actorTree(revision: number, childState?: 'running' | 'idle'): AgentTree
   };
 }
 
-function event(sequence: number, kind: AgentEvent['kind'] = 'turn_progress'): AgentEvent {
+function event(sequence: number, kind = 'turn_progress'): HostActorEvent {
   return {
     sequence,
     kind,
     actorPath: '/root/reviewer',
     turnId: 'turn_review',
-    createdAt: '2026-07-27T00:00:02.000Z',
+    createdAt: T2,
   };
 }
 
 test('Actor tree observer long-polls one cursor and coalesces a burst into one snapshot', async () => {
   let tree = actorTree(1);
-  const events: AgentEvent[] = [];
-  let wake: ((value: AgentEvent | undefined) => void) | undefined;
+  const events: HostActorEvent[] = [];
+  let wake: ((value: HostActorEvent | undefined) => void) | undefined;
   const source: RuntimeAgentTelemetrySource = {
     tree: async () => tree,
-    events: async (_sessionId, afterSequence = 0) =>
-      events.filter((item) => item.sequence > afterSequence),
-    wait: async (_sessionId, afterSequence = 0) => {
+    wait: async (_sessionId, afterSequence = 0, timeoutMs = 30_000) => {
       const available = events.find((item) => item.sequence > afterSequence);
       if (available) return available;
-      return new Promise<AgentEvent | undefined>((resolve) => {
+      if (timeoutMs === 0) return undefined;
+      return new Promise<HostActorEvent | undefined>((resolve) => {
         wake = resolve;
       });
     },
@@ -112,7 +114,7 @@ test('Actor tree observer long-polls one cursor and coalesces a burst into one s
 
   await until(() => observer.current()?.eventCursor === 3);
   observer.stop();
-  (wake as ((value: AgentEvent | undefined) => void) | undefined)?.(undefined);
+  (wake as ((value: HostActorEvent | undefined) => void) | undefined)?.(undefined);
 
   assert.equal(snapshots.length, 2);
   assert.equal(snapshots[1]?.revision, 2);
@@ -122,14 +124,15 @@ test('Actor tree observer long-polls one cursor and coalesces a burst into one s
 
 test('Actor tree observer reconciles terminal state after a long-poll timeout', async () => {
   let tree = actorTree(1, 'running');
-  let wake: ((value: AgentEvent | undefined) => void) | undefined;
+  let wake: ((value: HostActorEvent | undefined) => void) | undefined;
   const source: RuntimeAgentTelemetrySource = {
     tree: async () => tree,
-    events: async () => [],
-    wait: async () =>
-      new Promise<AgentEvent | undefined>((resolve) => {
+    wait: async (_sessionId, _afterSequence, timeoutMs = 30_000) => {
+      if (timeoutMs === 0) return undefined;
+      return new Promise<HostActorEvent | undefined>((resolve) => {
         wake = resolve;
-      }),
+      });
+    },
   };
   const observer = new RuntimeAgentTreeObserver({
     runtimeId: 'rt_1',
@@ -147,25 +150,27 @@ test('Actor tree observer reconciles terminal state after a long-poll timeout', 
 
   await until(() => observer.current()?.revision === 2);
   observer.stop();
-  (wake as ((value: AgentEvent | undefined) => void) | undefined)?.(undefined);
+  (wake as ((value: HostActorEvent | undefined) => void) | undefined)?.(undefined);
 
   assert.equal(observer.current()?.actors[1]?.latestTurn?.state, 'completed');
 });
 
 test('Actor tree observer does not advance its event cursor when tree refresh fails', async () => {
-  const afterSequences: number[] = [];
+  const drainStarts: number[] = [];
   let treeCalls = 0;
   const source: RuntimeAgentTelemetrySource = {
-    events: async (_sessionId, afterSequence = 0) => {
-      afterSequences.push(afterSequence);
-      return [event(5)];
+    wait: async (_sessionId, afterSequence = 0, timeoutMs = 30_000) => {
+      if (timeoutMs === 0 && afterSequence === 0) {
+        drainStarts.push(afterSequence);
+        return event(5);
+      }
+      return undefined;
     },
     tree: async () => {
       treeCalls += 1;
       if (treeCalls === 1) throw new Error('transient tree failure');
       return actorTree(2, 'running');
     },
-    wait: async () => undefined,
   };
   const observer = new RuntimeAgentTreeObserver({
     runtimeId: 'rt_1',
@@ -178,19 +183,22 @@ test('Actor tree observer does not advance its event cursor when tree refresh fa
   const recovered = await observer.refreshNow();
   observer.stop();
 
-  assert.deepEqual(afterSequences, [0, 0]);
+  assert.deepEqual(drainStarts, [0, 0]);
   assert.equal(recovered?.eventCursor, 5);
 });
 
-test('Actor tree observer suppresses a late snapshot after stop', async () => {
-  let releaseTree: ((tree: AgentTreeSnapshot) => void) | undefined;
+test('Actor tree observer suppresses a late snapshot after stop and aborts wait signal', async () => {
+  let releaseTree: ((tree: HostActorTree) => void) | undefined;
+  let capturedSignal: AbortSignal | undefined;
   const source: RuntimeAgentTelemetrySource = {
-    events: async () => [],
     tree: async () =>
-      new Promise<AgentTreeSnapshot>((resolve) => {
+      new Promise<HostActorTree>((resolve) => {
         releaseTree = resolve;
       }),
-    wait: async () => undefined,
+    wait: async (_sessionId, _afterSequence, _timeoutMs, options) => {
+      capturedSignal = options?.signal;
+      return undefined;
+    },
   };
   let publishCount = 0;
   const observer = new RuntimeAgentTreeObserver({
@@ -205,6 +213,7 @@ test('Actor tree observer suppresses a late snapshot after stop', async () => {
   const start = observer.start();
   await until(() => releaseTree !== undefined);
   observer.stop();
+  assert.equal(capturedSignal?.aborted, true);
   releaseTree?.(actorTree(1));
   await start;
 
@@ -214,11 +223,10 @@ test('Actor tree observer suppresses a late snapshot after stop', async () => {
 
 test('Actor tree observer surfaces a permanent bootstrap failure', async () => {
   const source: RuntimeAgentTelemetrySource = {
-    events: async () => {
+    wait: async () => {
       throw new Error('session not found');
     },
     tree: async () => actorTree(1),
-    wait: async () => undefined,
   };
   const observer = new RuntimeAgentTreeObserver({
     runtimeId: 'rt_1',

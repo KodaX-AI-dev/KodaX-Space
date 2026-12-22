@@ -1,4 +1,7 @@
+import type { InputVideoMediaType } from '@kodax-space/space-ipc-schema';
+
 export type InlineImageMediaType = 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+export type InlineVideoMediaType = InputVideoMediaType;
 
 const INLINE_IMAGE_MIME_TYPES: Readonly<Record<string, InlineImageMediaType>> = {
   'image/png': 'image/png',
@@ -19,6 +22,34 @@ const INLINE_IMAGE_EXTENSION_TYPES: Readonly<Record<string, InlineImageMediaType
   '.gif': 'image/gif',
 };
 
+// Matches KodaX FEATURE_338 KODAX_VIDEO_MEDIA_TYPES strictly; .ts/.mts/.cts are never video.
+const INLINE_VIDEO_MIME_TYPES: Readonly<Record<string, InlineVideoMediaType>> = {
+  'video/mp4': 'video/mp4',
+  'video/mpeg': 'video/mpeg',
+  'video/quicktime': 'video/quicktime',
+  'video/x-msvideo': 'video/x-msvideo',
+  'video/avi': 'video/x-msvideo',
+  'video/x-flv': 'video/x-flv',
+  'video/webm': 'video/webm',
+  'video/x-ms-wmv': 'video/x-ms-wmv',
+  'video/3gpp': 'video/3gpp',
+};
+
+const INLINE_VIDEO_EXTENSION_TYPES: Readonly<Record<string, InlineVideoMediaType>> = {
+  '.mp4': 'video/mp4',
+  '.mpeg': 'video/mpeg',
+  '.mpg': 'video/mpeg',
+  '.mov': 'video/quicktime',
+  '.avi': 'video/x-msvideo',
+  '.flv': 'video/x-flv',
+  '.webm': 'video/webm',
+  '.wmv': 'video/x-ms-wmv',
+  '.3gp': 'video/3gpp',
+  '.3gpp': 'video/3gpp',
+};
+
+const NON_VIDEO_TYPESCRIPT_EXTENSIONS: ReadonlySet<string> = new Set(['.ts', '.mts', '.cts']);
+
 /** Resolve the image type accepted by the KodaX input-artifact contract. */
 export function inlineImageMediaType(
   file: Pick<File, 'name' | 'type'>,
@@ -35,6 +66,26 @@ export function inlineImageMediaType(
 
 export function isSupportedInlineImage(file: Pick<File, 'name' | 'type'>): boolean {
   return inlineImageMediaType(file) !== null;
+}
+
+/** Resolve the native video type accepted by KodaX FEATURE_338 (never .ts/.mts/.cts). */
+export function inlineVideoMediaType(
+  file: Pick<File, 'name' | 'type'>,
+): InlineVideoMediaType | null {
+  const dot = file.name.lastIndexOf('.');
+  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : '';
+  if (NON_VIDEO_TYPESCRIPT_EXTENSIONS.has(ext)) return null;
+
+  const mime = file.type.trim().toLowerCase().split(';', 1)[0] ?? '';
+  const byMime = INLINE_VIDEO_MIME_TYPES[mime];
+  if (byMime) return byMime;
+  if (mime && mime !== 'application/octet-stream' && mime !== 'binary/octet-stream') return null;
+
+  return ext ? (INLINE_VIDEO_EXTENSION_TYPES[ext] ?? null) : null;
+}
+
+export function isSupportedInlineVideo(file: Pick<File, 'name' | 'type'>): boolean {
+  return inlineVideoMediaType(file) !== null;
 }
 
 function uniqueImageFiles(files: ArrayLike<File | null>): File[] {

@@ -1,0 +1,159 @@
+{
+  "version": 1,
+  "meta": {
+    "product_type": "admin-console",
+    "audience": "KodaX Space desktop users configuring AI providers, credentials, and model routing tiers",
+    "scenarios": [
+      "Configure API keys and inspect credential scope/source",
+      "Configure per-provider fast and deep model tiers",
+      "Create and edit OpenAI/Anthropic compatible custom providers"
+    ]
+  },
+  "brand": {
+    "personality": [
+      "calm",
+      "precise",
+      "local-first",
+      "technical-craft"
+    ],
+    "references": [
+      "F054 Warm Paper & Graphite semantic token system"
+    ]
+  },
+  "style": {
+    "direction": "Warm paper light (#FCFBF8) and graphite dark (#181817) layered surfaces with off-black ink, restrained single amber-gold brand accent (#E2B66D) and semantic info/ok/warn/danger signals, Geist UI + JetBrains Mono technical metadata.",
+    "surface": "clean-layered",
+    "do_not": [
+      "硬编码字面颜色或未经令牌映射的 Tailwind 原生调色板类",
+      "卡片套卡片（box-in-box）或把 16+ 个服务商铺成巨型高卡片网格",
+      "在紧凑行/卡片底部堆砌过多等权重按钮导致视觉拥挤换行",
+      "大面积装饰渐变、刺眼彩色开关框或无意义动效"
+    ]
+  },
+  "tokens": {
+    "colors": {
+      "primary": "#2563EB",
+      "accent": "#E2B66D",
+      "success": "#1F9D52",
+      "warning": "#C98A09",
+      "danger": "#DC4D4D",
+      "neutrals": [
+        "#242421",
+        "#62625B",
+        "#707068"
+      ],
+      "surface": "#FCFBF8",
+      "surface_muted": "#F3F2EE",
+      "border": "#DEDDD5",
+      "text_on_primary": "#FFFFFF"
+    },
+    "typography": {
+      "body": "Geist Variable, Geist, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif",
+      "display": "Geist Variable, Geist, -apple-system, BlinkMacSystemFont, Segoe UI, Roboto, sans-serif",
+      "mono": "JetBrains Mono Variable, JetBrains Mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+      "scale": [
+        10,
+        11,
+        12,
+        14,
+        16,
+        20,
+        24
+      ]
+    },
+    "spacing": {
+      "base": 4,
+      "scale": [
+        4,
+        8,
+        12,
+        16,
+        20,
+        24,
+        32
+      ]
+    },
+    "radius": {
+      "sm": 6,
+      "md": 8,
+      "lg": 12
+    },
+    "shadow": {
+      "card": "0 1px 2px rgba(17,17,20,.06)"
+    }
+  },
+  "components": {
+    "button": {
+      "height": 32,
+      "radius": "md",
+      "rules": [
+        "每张卡片主操作清晰、次要操作克制分组",
+        "危险操作需应用内二次确认（requestConfirm）"
+      ]
+    },
+    "card": {
+      "radius": "md",
+      "rules": [
+        "元数据块与内联编辑区层次分明，不堆砌冗余边框",
+        "已配置的档位模型以清晰的语义标签/行呈现，未配置时不制造视觉噪音"
+      ]
+    }
+  },
+  "layout": {
+    "breakpoints": {
+      "sm": 640,
+      "md": 768,
+      "lg": 1024,
+      "xl": 1280
+    },
+    "density": "compact"
+  },
+  "a11y": {
+    "min_contrast_normal_text": 4.5,
+    "focus_visible": "required",
+    "keyboard": "required"
+  },
+  "invariants": [
+    {
+      "id": "INV-001",
+      "type": "behavior",
+      "description": "API keys are never echoed back to the renderer; cards only project configured/source metadata."
+    },
+    {
+      "id": "INV-002",
+      "type": "functional",
+      "description": "Inline editors and forms inside SettingsModal consume Escape locally without closing SettingsModal."
+    },
+    {
+      "id": "INV-003",
+      "type": "visual",
+      "description": "All surfaces, borders, text, and signals use semantic F054 CSS/Tailwind tokens so Light and Dark themes switch cleanly."
+    },
+    {
+      "id": "INV-004",
+      "type": "visual",
+      "description": "Settings -> Models & providers uses a single recessed 4-metric KPI strip, calm expandable provider rows with unified inline detail drawer, and a dedicated breadcrumb two-column sub-view with collapsible advanced settings for custom providers."
+    }
+  ],
+  "constraints": {
+    "project": [
+      "不改技术栈（React 19 + Tailwind CSS v3 + lucide-react）",
+      "不引入新字体文件",
+      "动效遵循 prefers-reduced-motion（motion-reduce:）"
+    ],
+    "pages": {}
+  },
+  "precedence": [
+    "invariants",
+    "a11y_hard",
+    "project_constraints",
+    "tokens",
+    "style_preferences"
+  ],
+  "provenance": {
+    "created": "2026-12-21",
+    "updated": "2026-12-21",
+    "decisions": ".vismith/decisions.log.md",
+    "note": "Promoted from F054 semantic token system in apps/desktop/tailwind.config.cjs and styles.css with user confirmation."
+  }
+}

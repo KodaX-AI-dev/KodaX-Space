@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 import { runtimeFailureProjectionMatches } from './runtimeFailureProjection.js';
 
 type SystemNotice = Extract<ConversationMessage, { kind: 'system_notice' }>;
@@ -45,6 +45,24 @@ test('same-id notice projection changes when structured Runtime diagnostics are 
     runtimeFailureProjectionMatches(previous, { ...previous, failureKind: 'runtime_cleanup' }),
     false,
   );
+});
+
+test('a later task signal or reason refreshes the same terminal notice', () => {
+  const terminal = {
+    revision: 0,
+    kind: 'failed',
+    code: 'blocked',
+    effectOutcome: 'known',
+  } as const;
+  for (const update of [{ signal: 'blocked' as const }, { signalReason: 'No access' }]) {
+    assert.equal(
+      runtimeFailureProjectionMatches(
+        { ...previous, terminal },
+        { ...previous, terminal: { ...terminal, ...update } },
+      ),
+      false,
+    );
+  }
 });
 
 test('equivalent cloned Runtime diagnostics retain a stable notice projection', () => {

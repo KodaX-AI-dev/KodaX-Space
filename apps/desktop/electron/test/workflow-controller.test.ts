@@ -1,7 +1,7 @@
 // F060 — WorkflowController: 进程事件转发 + host 归属 + list/get + 归属持久化 + schema round-trip.
 // 用 fake run manager（不碰真 SDK / LLM），real tmp-dir 持久化（DI），无 mock 文件系统。
 
-import { test } from 'node:test';
+import { before, test } from 'node:test';
 import assert from 'node:assert/strict';
 import type { ClientWorkflowStartInput } from '@kodax-ai/kodax/client';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
@@ -14,17 +14,23 @@ import {
 } from '../kodax/workflow-controller.js';
 import { _setRepoIntelEntitlementForTesting } from '../kodax/repo-intel-gate.js';
 import { getKodaxDir } from '../kodax/data-paths.js';
+import { _resetMemoryStoreForTesting, setKey } from '../providers/keychain.js';
 import type {
   WorkflowRunManagerLike,
   WorkflowLifecycleLike,
 } from '../kodax/workflow-controller.js';
 import { workflowEventChannel, workflowProcessSnapshotSchema } from '@kodax-space/space-ipc-schema';
 
+// Launches run under the session Provider's exact credential lease; give it an in-memory key.
+before(async () => {
+  _resetMemoryStoreForTesting();
+  await setKey('anthropic', 'workflow-test-credential');
+});
+
 test('explicit Coder workflow starts and generated requests have one Host execution owner', async () => {
   const controller = new WorkflowController();
   const inputs: ClientWorkflowStartInput[] = [];
   controller.setHostOwner({
-    enabled: () => true,
     ownsRun: async () => false,
     start: async (input) => {
       inputs.push(input);
@@ -38,7 +44,7 @@ test('explicit Coder workflow starts and generated requests have one Host execut
     sessionId: 'session',
     projectRoot: 'C:/project',
     surface: 'code' as const,
-    provider: 'mock',
+    provider: 'anthropic',
     reasoningMode: 'high',
     agentMode: 'ama',
   };
@@ -826,7 +832,7 @@ test('control methods degrade safely when no lifecycle injected (fake manager pa
 const LAUNCH_SESSION = {
   sessionId: 's1',
   surface: 'code' as const,
-  provider: 'mock',
+  provider: 'anthropic',
   reasoningMode: 'auto',
   agentMode: 'ama',
   projectRoot: process.cwd(),
@@ -905,7 +911,7 @@ test('generated workflow creation binds both generation and execution to its ses
     const result = await ctrl.createGeneratedWorkflow('make it', LAUNCH_SESSION);
 
     assert.ok('runId' in result, JSON.stringify(result));
-    assert.deepEqual(observed, ['generate:mock', 'lease:mock', 'start:mock']);
+    assert.deepEqual(observed, ['generate:anthropic', 'lease:anthropic', 'start:anthropic']);
     await ctrl.flush();
   } finally {
     _setCodingSdkForTesting(null);
@@ -1159,7 +1165,7 @@ test('start: builtin workflow resolves via real SDK + startFromOptions + origin 
       assert.equal(mgr.started.length, 1);
       const call = mgr.started[0]!;
       assert.equal(call.runId, res.runId);
-      assert.equal((call.options as { provider?: string }).provider, 'mock');
+      assert.equal((call.options as { provider?: string }).provider, 'anthropic');
       const metadata = call.processMetadata as { hostMetadata?: Record<string, string> };
       assert.equal(metadata.hostMetadata?.sessionId, 's1');
       assert.equal(metadata.hostMetadata?.surface, 'code');
@@ -1379,6 +1385,7 @@ test('workflow launch forwards user effort intent for SDK negotiation', async ()
       const options = manager.started.at(-1)?.options as Record<string, unknown>;
       assert.equal(options.effort, effort);
     }
+    await ctrl.flush();
   } finally {
     _setRepoIntelEntitlementForTesting(null);
     _setCodingSdkForTesting(null);
@@ -1414,7 +1421,7 @@ test('workflow launch forces repo-intelligence OFF when unlicensed', async () =>
   }
 });
 
-test('workflow launch enables repo-intelligence trace when licensed', async () => {
+test('workflow launch preserves repo-intelligence mode when licensed', async () => {
   const { dir, file } = freshFile();
   _setCodingSdkForTesting(launchSdk('licensed-flow'));
   _setRepoIntelEntitlementForTesting(async () => true);
@@ -1424,7 +1431,6 @@ test('workflow launch enables repo-intelligence trace when licensed', async () =
     await ctrl.init(mgr);
     await ctrl.createGeneratedWorkflow('do a thing', LAUNCH_SESSION);
     const context = (mgr.started[0]!.options as { context: Record<string, unknown> }).context;
-    assert.equal(context.repoIntelligenceTrace, true, 'licensed workflow launch enables trace');
     assert.equal(
       context.repoIntelligenceMode,
       undefined,

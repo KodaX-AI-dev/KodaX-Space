@@ -8,7 +8,6 @@ test('Settings exports startup and Windows probe evidence when the real daemon f
   test.setTimeout(60_000);
   let output = '';
   const space = await launchSpace(`diagnostic-export-${Date.now()}`, {
-    env: { KODAX_FORCE_MOCK: '0' },
     prepareProfile: async (root) => {
       output = path.join(root, 'diagnostics.zip');
       const fixture = path.join(root, 'startup-failure.mjs');

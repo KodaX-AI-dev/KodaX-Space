@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { MAX_PROMPT_BYTES } from './session.js';
 import { spaceExpertDefinitionSchema } from './partner-expert.js';
 import { spaceConnectorDefinitionSchema } from './partner-connector.js';
 
@@ -9,25 +10,164 @@ export const SPACE_EXTENSION_MAX_HTML_BYTES = 2 * 1024 * 1024;
 /** Raw UTF-8 HTML is bounded above; the host adds a small ASCII policy envelope. */
 export const SPACE_EXTENSION_MAX_FRAME_DOCUMENT_CHARACTERS = SPACE_EXTENSION_MAX_HTML_BYTES + 1024;
 
+export const SPACE_EXTENSION_MAX_MANIFEST_BYTES_V4 = 64 * 1024;
+export const SPACE_EXTENSION_MAX_MANIFEST_BYTES_V5 = 128 * 1024;
+export const SPACE_EXTENSION_MAX_TEMPLATE_CHARS = 2000;
+export const SPACE_EXTENSION_MAX_TEMPLATE_UTF8_BYTES = 6144;
+
+const utf8Encoder = new TextEncoder();
+
 export const spaceExtensionIdSchema = z
   .string()
   .min(1)
   .max(96)
   .regex(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/);
 
+const spaceExtensionLocalIdSchema = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z][a-z0-9]*(?:[.-][a-z0-9]+)*$/);
+
 export const spaceExtensionHostCapabilitySchema = z.enum([
   'partnerNativeDocumentDeliveryV1',
   'partnerExpertWorkflowsV1',
+  'spaceUiQuickActionsV1',
+  'spaceSkillDraftV1',
 ]);
 export type SpaceExtensionHostCapabilityT = z.infer<typeof spaceExtensionHostCapabilitySchema>;
+
+export const spaceExtensionCommandIconSchema = z.enum([
+  'sparkles',
+  'file-text',
+  'languages',
+  'clipboard-list',
+  'mail',
+  'presentation',
+  'bar-chart',
+  'search',
+  'book-open',
+  'code',
+  'bug',
+  'test-tube',
+  'git-commit',
+  'wrench',
+  'wand',
+  'message-square',
+  'list-checks',
+  'folder',
+  'table',
+  'pen-line',
+  'shield-check',
+  'terminal',
+  'lightbulb',
+  'zap',
+]);
+export type SpaceExtensionCommandIconT = z.infer<typeof spaceExtensionCommandIconSchema>;
+
+export const spaceExtensionSurfaceScopeSchema = z.array(z.enum(['code', 'partner'])).min(1).max(2);
+export type SpaceExtensionSurfaceScopeT = z.infer<typeof spaceExtensionSurfaceScopeSchema>;
+
+const boundedTextSchema = z
+  .string()
+  .min(1)
+  .max(SPACE_EXTENSION_MAX_TEMPLATE_CHARS)
+  .refine(
+    (value) => utf8Encoder.encode(value).length <= SPACE_EXTENSION_MAX_TEMPLATE_UTF8_BYTES,
+    'Prompt template exceeds 6 KiB UTF-8 byte limit',
+  );
+
+const skillTargetSchema = z
+  .object({
+    kind: z.literal('skill'),
+    provider: z.string().regex(/^[a-z0-9][a-z0-9._-]{0,127}$/),
+    key: z.string().min(1).max(128).regex(/^[^\s\p{Cc}\p{Cf}]+$/u),
+  })
+  .strict();
+
+export const spaceExtensionCommandActionSchema = z.discriminatedUnion('type', [
+  z
+    .object({
+      type: z.literal('composer.insertText'),
+      text: boundedTextSchema.refine(
+        (value) => !/^[/!]/.test(value.trimStart()),
+        'composer.insertText templates cannot start with "/" or "!"',
+      ),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal('composer.prepareSkill'),
+      target: skillTargetSchema,
+      text: boundedTextSchema,
+    })
+    .strict(),
+]);
+export type SpaceExtensionCommandActionT = z.infer<typeof spaceExtensionCommandActionSchema>;
+
+export const spaceExtensionCommandSchema = z
+  .object({
+    id: spaceExtensionLocalIdSchema,
+    title: z.string().trim().min(1).max(32),
+    description: z.string().trim().max(160).optional(),
+    icon: spaceExtensionCommandIconSchema.optional(),
+    surfaces: spaceExtensionSurfaceScopeSchema.optional(),
+    action: spaceExtensionCommandActionSchema,
+  })
+  .strict();
+export type SpaceExtensionCommandT = z.infer<typeof spaceExtensionCommandSchema>;
+
+export const spaceExtensionQuickActionContributionSchema = z
+  .object({
+    command: spaceExtensionLocalIdSchema,
+    surfaces: spaceExtensionSurfaceScopeSchema.optional(),
+  })
+  .strict();
+export type SpaceExtensionQuickActionContributionT = z.infer<
+  typeof spaceExtensionQuickActionContributionSchema
+>;
+
+export const spaceExtensionMenuContributionSchema = z
+  .object({
+    id: spaceExtensionLocalIdSchema,
+    title: z.string().trim().min(1).max(24),
+    surfaces: spaceExtensionSurfaceScopeSchema.optional(),
+    commands: z.array(spaceExtensionLocalIdSchema).min(1).max(16),
+  })
+  .strict();
+export type SpaceExtensionMenuContributionT = z.infer<typeof spaceExtensionMenuContributionSchema>;
+
+const emptyContributes = {
+  composerQuickActions: [] as SpaceExtensionQuickActionContributionT[],
+  composerMenus: [] as SpaceExtensionMenuContributionT[],
+  commandPalette: [] as SpaceExtensionQuickActionContributionT[],
+};
+
+export const spaceExtensionContributesSchema = z
+  .object({
+    composerQuickActions: z.array(spaceExtensionQuickActionContributionSchema).max(16).default([]),
+    composerMenus: z.array(spaceExtensionMenuContributionSchema).max(4).default([]),
+    commandPalette: z.array(spaceExtensionQuickActionContributionSchema).max(32).default([]),
+  })
+  .strict();
+export type SpaceExtensionContributesT = z.infer<typeof spaceExtensionContributesSchema>;
+
+const hostApiVersionSchema = z.union([
+  z.literal(1),
+  z.literal(2),
+  z.literal(3),
+  z.literal(4),
+  z.literal(5),
+  z.literal(6),
+]);
 
 export const spaceExtensionManifestSchema = z
   .object({
     formatVersion: z.literal(1),
-    hostApiVersion: z.union([z.literal(1), z.literal(2), z.literal(3), z.literal(4)]),
+    hostApiVersion: hostApiVersionSchema,
     id: spaceExtensionIdSchema,
     name: z.string().trim().min(1).max(80),
-    description: z.string().max(280),
+    description: z.string().max(280).optional(),
     version: z
       .string()
       .max(64)
@@ -37,14 +177,169 @@ export const spaceExtensionManifestSchema = z
         entry: z.literal('ui/index.html'),
         sha256: z.string().regex(/^[a-f0-9]{64}$/),
       })
-      .strict(),
+      .strict()
+      .optional(),
     // Capability entries are admitted as each implemented host contract is added.
     // Never accept arbitrary executable declarations or a second Skill installer.
     requiredHostCapabilities: z.array(spaceExtensionHostCapabilitySchema).max(16).default([]),
     experts: z.array(spaceExpertDefinitionSchema).max(128).default([]),
     connectors: z.array(spaceConnectorDefinitionSchema).max(64).default([]),
+    commands: z.array(spaceExtensionCommandSchema).max(32).default([]),
+    contributes: spaceExtensionContributesSchema.default(emptyContributes),
   })
   .strict()
+  .superRefine((manifest, ctx) => {
+    const isV6 = manifest.hostApiVersion === 6;
+    if (!isV6 && manifest.description === undefined) {
+      ctx.addIssue({ code: 'custom', message: 'Missing description', path: ['description'] });
+    }
+    const hasBinding = manifest.commands.some((cmd) => cmd.action.type === 'composer.prepareSkill');
+    const hasBindingCap = manifest.requiredHostCapabilities.includes('spaceSkillDraftV1');
+    if (hasBinding !== isV6 || hasBindingCap !== isV6) {
+      ctx.addIssue({
+        code: 'custom',
+        message: 'Only host API v6 accepts and requires spaceSkillDraftV1 and a Skill binding',
+        path: ['commands'],
+      });
+    }
+    const hasQuickActionsCap = manifest.requiredHostCapabilities.includes('spaceUiQuickActionsV1');
+    const hasAnyContributes =
+      manifest.contributes.composerQuickActions.length > 0 ||
+      manifest.contributes.composerMenus.length > 0 ||
+      manifest.contributes.commandPalette.length > 0;
+
+    if (manifest.hostApiVersion === 5 || isV6) {
+      if (manifest.ui !== undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Declarative quick-action extensions must not declare ui',
+          path: ['ui'],
+        });
+      }
+      if (manifest.experts.length > 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Declarative quick-action extensions must not declare experts',
+          path: ['experts'],
+        });
+      }
+      if (manifest.connectors.length > 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Declarative quick-action extensions must not declare connectors',
+          path: ['connectors'],
+        });
+      }
+      if (manifest.commands.length === 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Declarative quick-action extensions must declare at least one command',
+          path: ['commands'],
+        });
+      }
+      if (!hasQuickActionsCap) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Declarative quick-action extensions require spaceUiQuickActionsV1',
+          path: ['requiredHostCapabilities'],
+        });
+      }
+    } else {
+      if (manifest.ui === undefined) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Host API v1-v4 extensions require ui/index.html',
+          path: ['ui'],
+        });
+      }
+      if (manifest.commands.length > 0) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Declarative commands require host API version 5 or 6',
+          path: ['commands'],
+        });
+      }
+      if (hasAnyContributes) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'Declarative contributes require host API version 5 or 6',
+          path: ['contributes'],
+        });
+      }
+      if (hasQuickActionsCap) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: 'spaceUiQuickActionsV1 requires host API version 5 or 6',
+          path: ['requiredHostCapabilities'],
+        });
+      }
+    }
+
+    const commandIds = new Set<string>();
+    for (const cmd of manifest.commands) {
+      if (commandIds.has(cmd.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate command ID "${cmd.id}" within extension`,
+          path: ['commands'],
+        });
+      }
+      commandIds.add(cmd.id);
+    }
+
+    const checkUniqueRefs = (
+      refs: readonly string[],
+      path: (string | number)[],
+      label: string,
+    ): void => {
+      const seen = new Set<string>();
+      for (const ref of refs) {
+        if (!commandIds.has(ref)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `${label} references unknown command "${ref}"`,
+            path,
+          });
+        }
+        if (seen.has(ref)) {
+          ctx.addIssue({
+            code: z.ZodIssueCode.custom,
+            message: `${label} contains duplicate command reference "${ref}"`,
+            path,
+          });
+        }
+        seen.add(ref);
+      }
+    };
+
+    checkUniqueRefs(
+      manifest.contributes.composerQuickActions.map((item) => item.command),
+      ['contributes', 'composerQuickActions'],
+      'composerQuickActions',
+    );
+    checkUniqueRefs(
+      manifest.contributes.commandPalette.map((item) => item.command),
+      ['contributes', 'commandPalette'],
+      'commandPalette',
+    );
+
+    const menuIds = new Set<string>();
+    manifest.contributes.composerMenus.forEach((menu, index) => {
+      if (menuIds.has(menu.id)) {
+        ctx.addIssue({
+          code: z.ZodIssueCode.custom,
+          message: `Duplicate menu ID "${menu.id}" within extension`,
+          path: ['contributes', 'composerMenus', index, 'id'],
+        });
+      }
+      menuIds.add(menu.id);
+      checkUniqueRefs(
+        menu.commands,
+        ['contributes', 'composerMenus', index, 'commands'],
+        `composerMenus[${index}]`,
+      );
+    });
+  })
   .refine(
     (manifest) =>
       manifest.experts.every(
@@ -82,7 +377,7 @@ export const spaceExtensionManifestSchema = z
     (manifest) => manifest.requiredHostCapabilities.length === 0 || manifest.hostApiVersion >= 4,
     {
       message: 'Host capabilities require host API version 4',
-      path: ['hostApiVersion'],
+      path: ['requiredHostCapabilities'],
     },
   )
   .refine(
@@ -130,18 +425,88 @@ export const spaceExtensionManifestSchema = z
   .refine((manifest) => manifest.experts.every((expert) => !expert.id.startsWith('user.')), {
     message: 'The user. expert namespace is reserved for host-managed expert copies',
     path: ['experts'],
-  });
+  })
+  .transform((manifest) => ({ ...manifest, description: manifest.description ?? '' }));
 
 export type SpaceExtensionManifestT = z.infer<typeof spaceExtensionManifestSchema>;
 
+/**
+ * Serializes a validated manifest using ONLY the fields permitted by its exact hostApiVersion:
+ * - v1–v4 omits `commands` and `contributes` so shipped v0.1.47 strict schemas accept registry.json.
+ * - v5 and v6 omit `ui`, `experts`, and `connectors` for declarative packages.
+ */
+export function serializeExtensionManifest(
+  manifest: SpaceExtensionManifestT,
+): Record<string, unknown> {
+  if (manifest.hostApiVersion === 5 || manifest.hostApiVersion === 6) {
+    return {
+      formatVersion: manifest.formatVersion,
+      hostApiVersion: manifest.hostApiVersion,
+      id: manifest.id,
+      name: manifest.name,
+      description: manifest.description,
+      version: manifest.version,
+      requiredHostCapabilities: manifest.requiredHostCapabilities,
+      commands: manifest.commands,
+      contributes: manifest.contributes,
+    };
+  }
+  return {
+    formatVersion: manifest.formatVersion,
+    hostApiVersion: manifest.hostApiVersion,
+    id: manifest.id,
+    name: manifest.name,
+    description: manifest.description,
+    version: manifest.version,
+    ui: manifest.ui,
+    requiredHostCapabilities: manifest.requiredHostCapabilities,
+    experts: manifest.experts,
+    connectors: manifest.connectors,
+  };
+}
+
+export const spaceExtensionHealthStatusSchema = z.enum([
+  'active',
+  'disabled',
+  'incompatible',
+  'invalid',
+]);
+export type SpaceExtensionHealthStatusT = z.infer<typeof spaceExtensionHealthStatusSchema>;
+
+export const spaceExtensionSourceSchema = z.enum(['bundled', 'user']);
+export type SpaceExtensionSourceT = z.infer<typeof spaceExtensionSourceSchema>;
+
+export const spaceExtensionRegistryKindSchema = z.enum(['legacy-v1', 'v2']);
+export type SpaceExtensionRegistryKindT = z.infer<typeof spaceExtensionRegistryKindSchema>;
+
+const declaredSkillsSchema = z
+  .array(
+    z
+      .object({
+        target: skillTargetSchema,
+        commandIds: z.array(spaceExtensionLocalIdSchema).min(1).max(32),
+      })
+      .strict(),
+  )
+  .min(1)
+  .max(32);
+
 export const spaceExtensionSchema = z
   .object({
+    installationId: z.string().uuid(),
     id: spaceExtensionIdSchema,
     name: z.string().min(1).max(80),
     description: z.string().max(280),
     version: z.string().min(1).max(64),
     enabled: z.boolean(),
+    status: spaceExtensionHealthStatusSchema,
+    statusReason: z.string().max(280).optional(),
+    source: spaceExtensionSourceSchema,
+    firstInstalledAt: z.number().int().nonnegative(),
     installedAt: z.number().int().nonnegative(),
+    hasView: z.boolean(),
+    commandCount: z.number().int().min(0).max(32),
+    skillBindings: declaredSkillsSchema.optional(),
     expertCount: z.number().int().min(0).max(128),
     connectorCount: z.number().int().min(0).max(64),
   })
@@ -149,8 +514,79 @@ export const spaceExtensionSchema = z
 
 export type SpaceExtensionT = z.infer<typeof spaceExtensionSchema>;
 
+export const spaceExtensionUiCatalogEntrySchema = z
+  .object({
+    installationId: z.string().uuid(),
+    extensionId: spaceExtensionIdSchema,
+    extensionName: z.string().min(1).max(80),
+    extensionVersion: z.string().min(1).max(64),
+    firstInstalledAt: z.number().int().nonnegative(),
+    installedAt: z.number().int().nonnegative(),
+    commands: z.array(spaceExtensionCommandSchema).max(32),
+    contributes: spaceExtensionContributesSchema,
+  })
+  .strict();
+export type SpaceExtensionUiCatalogEntryT = z.infer<typeof spaceExtensionUiCatalogEntrySchema>;
+
+export const spaceExtensionInstallReplaceInfoSchema = z
+  .object({
+    existingInstallationId: z.string().uuid(),
+    existingVersion: z.string().min(1).max(64),
+    existingSource: spaceExtensionSourceSchema,
+    existingRegistry: spaceExtensionRegistryKindSchema,
+    existingInstalledAt: z.number().int().nonnegative(),
+    incomingRegistry: spaceExtensionRegistryKindSchema,
+    crossRegistryMigration: z.boolean(),
+    isDowngrade: z.boolean(),
+    addedCapabilities: z.array(spaceExtensionHostCapabilitySchema).max(16),
+    existingSkillBindings: declaredSkillsSchema.optional(),
+  })
+  .strict();
+export type SpaceExtensionInstallReplaceInfoT = z.infer<
+  typeof spaceExtensionInstallReplaceInfoSchema
+>;
+
+export const spaceExtensionArchiveInspectionSchema = z
+  .object({
+    filePath: z.string().min(1).max(4096),
+    archiveSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    id: spaceExtensionIdSchema,
+    name: z.string().min(1).max(80),
+    description: z.string().max(280),
+    version: z.string().min(1).max(64),
+    hostApiVersion: hostApiVersionSchema,
+    hasView: z.boolean(),
+    commandCount: z.number().int().min(0).max(32),
+    skillBindings: declaredSkillsSchema.optional(),
+    expertCount: z.number().int().min(0).max(128),
+    connectorCount: z.number().int().min(0).max(64),
+    requiredHostCapabilities: z.array(spaceExtensionHostCapabilitySchema).max(16),
+    replace: spaceExtensionInstallReplaceInfoSchema.optional(),
+  })
+  .strict();
+export type SpaceExtensionArchiveInspectionT = z.infer<
+  typeof spaceExtensionArchiveInspectionSchema
+>;
+
+export const spaceExtensionReplaceConfirmationSchema = z
+  .object({
+    expectedArchiveSha256: z.string().regex(/^[a-f0-9]{64}$/),
+    expectedInstallationId: z.string().uuid(),
+    expectedVersion: z.string().min(1).max(64),
+    expectedInstalledAt: z.number().int().nonnegative(),
+  })
+  .strict();
+export type SpaceExtensionReplaceConfirmationT = z.infer<
+  typeof spaceExtensionReplaceConfirmationSchema
+>;
+
 const extensionsPayload = z.object({ extensions: z.array(spaceExtensionSchema).max(128) }).strict();
-const extensionInput = z.object({ extensionId: spaceExtensionIdSchema }).strict();
+const extensionInput = z
+  .object({
+    extensionId: spaceExtensionIdSchema,
+    installationId: z.string().uuid().optional(),
+  })
+  .strict();
 
 export const spaceExtensionsListChannel = {
   name: 'space.extensions.list',
@@ -159,12 +595,34 @@ export const spaceExtensionsListChannel = {
   output: extensionsPayload,
 } as const;
 
-export const spaceExtensionsInstallChannel = {
-  name: 'space.extensions.install',
+export const spaceExtensionsInspectChannel = {
+  name: 'space.extensions.inspect',
   direction: 'invoke',
   input: z.object({ filePath: z.string().min(1).max(4096).optional() }).strict(),
   output: z.union([
     z.object({ cancelled: z.literal(true) }).strict(),
+    z.object({ inspection: spaceExtensionArchiveInspectionSchema }).strict(),
+  ]),
+} as const;
+
+export const spaceExtensionsInstallChannel = {
+  name: 'space.extensions.install',
+  direction: 'invoke',
+  input: z
+    .object({
+      filePath: z.string().min(1).max(4096).optional(),
+      expectedArchiveSha256: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+      replaceConfirmation: spaceExtensionReplaceConfirmationSchema.optional(),
+    })
+    .strict(),
+  output: z.union([
+    z.object({ cancelled: z.literal(true) }).strict(),
+    z
+      .object({
+        replaceConfirmationRequired: z.literal(true),
+        inspection: spaceExtensionArchiveInspectionSchema,
+      })
+      .strict(),
     z.object({ extension: spaceExtensionSchema }).strict(),
   ]),
 } as const;
@@ -195,8 +653,174 @@ export const spaceExtensionsViewChannel = {
     .strict(),
 } as const;
 
+export const spaceExtensionsUiCatalogChannel = {
+  name: 'space.extensions.uiCatalog',
+  direction: 'invoke',
+  input: z.object({}).strict(),
+  output: z.object({ entries: z.array(spaceExtensionUiCatalogEntrySchema).max(64) }).strict(),
+} as const;
+
+const readySkill = z
+  .object({
+    state: z.literal('ready'),
+    target: skillTargetSchema,
+    expiresAt: z.number().int().positive(),
+  })
+  .strict();
+const unavailableSkill = z
+  .object({
+    state: z.enum([
+      'needs-context',
+      'unsupported',
+      'missing',
+      'ambiguous',
+      'unverified',
+      'blocked',
+      'unavailable',
+    ]),
+  })
+  .strict();
+const skillStatus = z.discriminatedUnion('state', [readySkill, unavailableSkill]);
+
+export const spaceExtensionsSkillStatusChannel = {
+  name: 'space.extensions.skillStatus',
+  direction: 'invoke',
+  input: z
+    .object({
+      sessionId: z.string().min(1).max(128),
+      projectRoot: z.string().min(1).max(4096),
+      surface: z.enum(['code', 'partner']),
+    })
+    .strict(),
+  output: z
+    .object({
+      bindings: z
+        .array(
+          z
+            .object({
+              installationId: z.string().uuid(),
+              commandId: spaceExtensionLocalIdSchema,
+              status: skillStatus,
+            })
+            .strict(),
+        )
+        .max(64 * 32),
+    })
+    .strict(),
+} as const;
+
+export const spaceExtensionsPrepareSkillChannel = {
+  name: 'space.extensions.prepareSkill',
+  direction: 'invoke',
+  input: spaceExtensionsSkillStatusChannel.input.extend({
+    installationId: z.string().uuid(),
+    commandId: spaceExtensionLocalIdSchema,
+  }),
+  output: z.discriminatedUnion('state', [
+    readySkill.extend({
+      draftId: z.string().uuid(),
+      unsavedSession: z.boolean(),
+      extensionId: spaceExtensionIdSchema,
+      extensionName: z.string().min(1).max(80),
+      text: boundedTextSchema,
+    }),
+    unavailableSkill,
+  ]),
+} as const;
+
+export const spaceExtensionsDiscardSkillChannel = {
+  name: 'space.extensions.discardSkill',
+  direction: 'invoke',
+  input: spaceExtensionsSkillStatusChannel.input.extend({ draftId: z.string().uuid() }),
+  output: z.object({ discarded: z.boolean() }).strict(),
+} as const;
+
+export const spaceExtensionsSendSkillChannel = {
+  name: 'space.extensions.sendSkill',
+  direction: 'invoke',
+  input: spaceExtensionsDiscardSkillChannel.input.extend({
+    operationId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/),
+    text: z.string().max(MAX_PROMPT_BYTES).regex(/\S/),
+  }),
+  output: z.discriminatedUnion('state', [
+    z.object({ state: z.literal('accepted'), runId: z.string().max(128).regex(/^\S+$/) }).strict(),
+    z
+      .object({
+        state: z.literal('rejected'),
+        reason: z.enum(['stale', 'busy', 'denied', 'unsupported', 'unavailable']),
+      })
+      .strict(),
+    z.object({ state: z.literal('unknown') }).strict(),
+  ]),
+} as const;
+
+export const spaceExtensionsRecoverSkillChannel = {
+  name: 'space.extensions.recoverSkill',
+  direction: 'invoke',
+  input: spaceExtensionsSendSkillChannel.input.omit({ draftId: true, text: true }),
+  output: spaceExtensionsSendSkillChannel.output,
+} as const;
+
+export const spaceExtensionsRecoverSkillTextChannel = {
+  name: 'space.extensions.recoverSkillText',
+  direction: 'invoke',
+  input: z.object({ sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,128}$/) }).strict(),
+  output: z.object({ allowed: z.boolean() }).strict(),
+} as const;
+
 export const spaceExtensionsChangedChannel = {
   name: 'space.extensions.changed',
   direction: 'push',
   payload: extensionsPayload,
+} as const;
+
+export const spaceExtensionProposalSchema = z
+  .object({
+    proposalId: z.string().uuid(),
+    sessionId: z.string().min(1).max(128),
+    createdAt: z.number().int().nonnegative(),
+    expiresAt: z.number().int().positive(),
+    summary: z.string().trim().max(280).optional(),
+    manifest: spaceExtensionManifestSchema,
+    inspection: spaceExtensionArchiveInspectionSchema,
+  })
+  .strict();
+export type SpaceExtensionProposalT = z.infer<typeof spaceExtensionProposalSchema>;
+
+const proposalsPayload = z
+  .object({ proposals: z.array(spaceExtensionProposalSchema).max(16) })
+  .strict();
+
+export const spaceExtensionsProposalListChannel = {
+  name: 'space.extensions.proposal.list',
+  direction: 'invoke',
+  input: z.object({}).strict(),
+  output: proposalsPayload,
+} as const;
+
+export const spaceExtensionsProposalApplyChannel = {
+  name: 'space.extensions.proposal.apply',
+  direction: 'invoke',
+  input: z
+    .object({
+      proposalId: z.string().uuid(),
+      enable: z.boolean(),
+      expectedArchiveSha256: z.string().regex(/^[a-f0-9]{64}$/),
+      replaceConfirmation: spaceExtensionReplaceConfirmationSchema.optional(),
+    })
+    .strict(),
+  output: z.object({ extension: spaceExtensionSchema }).strict(),
+} as const;
+
+export const spaceExtensionsProposalDismissChannel = {
+  name: 'space.extensions.proposal.dismiss',
+  direction: 'invoke',
+  input: z.object({ proposalId: z.string().uuid() }).strict(),
+  output: z.object({ dismissed: z.boolean() }).strict(),
+} as const;
+
+export const spaceExtensionsProposalUpdatedChannel = {
+  name: 'space.extensions.proposal.updated',
+  direction: 'push',
+  payload: proposalsPayload,
 } as const;

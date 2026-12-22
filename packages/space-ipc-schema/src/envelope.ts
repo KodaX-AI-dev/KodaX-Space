@@ -11,6 +11,7 @@ export const IPC_ERROR_CODES = [
   'SCHEMA_INVALID', // 入参 zod parse 失败
   'OUTPUT_INVALID', // 出参 zod parse 失败（main 自检，防协议漂移）
   'UNKNOWN_CHANNEL', // 走到了未注册的 channel（理论上 preload 已拦，这里兜底）
+  'CATALOG_CHANGED', // Restart a paged discovery from the first page.
   'HANDLER_ERROR', // 业务逻辑 throw
   'INTERNAL', // 未分类
 ] as const;

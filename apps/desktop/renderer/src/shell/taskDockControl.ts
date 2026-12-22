@@ -1,5 +1,6 @@
 export type TaskDockSectionId =
   | 'run'
+  | 'background'
   | 'plan'
   | 'agents'
   | 'workflow'
@@ -10,6 +11,7 @@ export type TaskDockSectionId =
 
 const TASK_DOCK_SECTION_IDS: readonly TaskDockSectionId[] = [
   'run',
+  'background',
   'plan',
   'agents',
   'workflow',

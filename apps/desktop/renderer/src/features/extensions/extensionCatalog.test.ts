@@ -1,39 +1,75 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import type { SpaceExtensionT } from '@kodax-space/space-ipc-schema';
+import type {
+  SpaceExtensionT,
+  SpaceExtensionUiCatalogEntryT,
+} from '@kodax-space/space-ipc-schema';
 import { createExtensionCatalog, type ExtensionCatalogApi } from './extensionCatalog.js';
 
 const extension: SpaceExtensionT = {
+  installationId: '11111111-1111-4111-8111-111111111111',
   id: 'partner-library',
   name: 'Partner library',
   description: 'Experts and connectors',
   version: '1.0.0',
   enabled: true,
+  status: 'active',
+  source: 'user',
+  firstInstalledAt: 1788134400000,
   installedAt: 1788134400000,
+  hasView: true,
+  commandCount: 0,
   expertCount: 0,
   connectorCount: 0,
 };
 
+const uiEntry: SpaceExtensionUiCatalogEntryT = {
+  installationId: '22222222-2222-4222-8222-222222222222',
+  extensionId: 'kodax.office-essentials',
+  extensionName: 'Office Essentials',
+  extensionVersion: '0.1.0',
+  firstInstalledAt: 100,
+  installedAt: 100,
+  commands: [
+    { id: 'sum', title: '总结', action: { type: 'composer.insertText', text: '请总结：' } },
+  ],
+  contributes: {
+    composerQuickActions: [{ command: 'sum' }],
+    composerMenus: [],
+    commandPalette: [{ command: 'sum' }],
+  },
+};
+
 function fixture() {
   let entries: SpaceExtensionT[] = [];
+  let uiEntries: SpaceExtensionUiCatalogEntryT[] = [];
   let listener: ((extensions: SpaceExtensionT[]) => void) | undefined;
   const calls: string[] = [];
   const api: ExtensionCatalogApi = {
     list: async () => entries,
+    listUiCatalog: async () => uiEntries,
     install: async () => {
       calls.push('install');
       entries = [extension];
       return { extension };
     },
-    setEnabled: async (extensionId, enabled) => {
-      calls.push(`enabled:${extensionId}:${enabled}`);
-      const updated = { ...extension, enabled };
+    setEnabled: async (extensionId, enabled, installationId) => {
+      calls.push(
+        `enabled:${extensionId}:${enabled}${installationId ? `:${installationId}` : ''}`,
+      );
+      const updated = {
+        ...extension,
+        enabled,
+        status: enabled ? ('active' as const) : ('disabled' as const),
+      };
       entries = [updated];
       return updated;
     },
-    uninstall: async (extensionId) => {
-      calls.push(`uninstall:${extensionId}`);
-      entries = [];
+    uninstall: async (extensionId, installationId) => {
+      calls.push(`uninstall:${extensionId}${installationId ? `:${installationId}` : ''}`);
+      entries = installationId
+        ? entries.filter((item) => item.installationId !== installationId)
+        : [];
     },
     subscribe: (next) => {
       listener = next;
@@ -42,7 +78,14 @@ function fixture() {
       };
     },
   };
-  return { api, calls, publish: (next: SpaceExtensionT[]) => listener?.(next) };
+  return {
+    api,
+    calls,
+    setUiEntries: (next: SpaceExtensionUiCatalogEntryT[]) => {
+      uiEntries = next;
+    },
+    publish: (next: SpaceExtensionT[]) => listener?.(next),
+  };
 }
 
 test('catalog lifecycle exposes the installed package and removes its navigation on disable/uninstall', async () => {
@@ -136,6 +179,54 @@ test('disconnect ignores a late response and unregisters the change listener', a
   await Promise.resolve();
   await Promise.resolve();
   assert.equal(catalog.getSnapshot(), snapshot);
+});
+
+test('catalog loads uiCatalog alongside list and uninstalls conflicting duplicates by installationId', async () => {
+  const { api, calls, setUiEntries } = fixture();
+  const conflictA: SpaceExtensionT = {
+    ...extension,
+    installationId: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+    id: 'com.company.office',
+    status: 'invalid',
+    statusReason: 'Duplicate extension ID conflict',
+  };
+  const conflictB: SpaceExtensionT = {
+    ...extension,
+    installationId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+    id: 'com.company.office',
+    status: 'invalid',
+    statusReason: 'Duplicate extension ID conflict',
+    hasView: false,
+  };
+  api.list = async () => [conflictA, conflictB];
+  setUiEntries([uiEntry]);
+
+  const catalog = createExtensionCatalog(api);
+  await catalog.refresh();
+  assert.equal(catalog.getSnapshot().uiCatalog.length, 1);
+  assert.equal(catalog.getSnapshot().extensions.length, 2);
+
+  await catalog.uninstall('com.company.office', conflictA.installationId);
+  assert.equal(
+    calls.includes(`uninstall:com.company.office:${conflictA.installationId}`),
+    true,
+  );
+  assert.deepEqual(
+    catalog.getSnapshot().extensions.map((item) => item.installationId),
+    [conflictB.installationId],
+  );
+});
+
+test('uiCatalog load failure clears stale entries and surfaces the error instead of swallowing it', async () => {
+  const { api } = fixture();
+  api.list = async () => [extension];
+  api.listUiCatalog = async () => {
+    throw new Error('ui catalog unavailable');
+  };
+  const catalog = createExtensionCatalog(api);
+  await catalog.refresh();
+  assert.deepEqual(catalog.getSnapshot().uiCatalog, []);
+  assert.equal(catalog.getSnapshot().error, 'ui catalog unavailable');
 });
 
 test('an unavailable extension subscription is reported without crashing the core shell', () => {

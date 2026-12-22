@@ -1,11 +1,14 @@
 import type {
   AgentActorTreeSnapshotT,
-  SessionEvent,
+  SpaceRuntimeBackgroundShellT,
   SpaceRuntimeRunPhaseT,
   SpaceCoderConnectionStateT,
+  SpaceRuntimeManagedTaskT,
+  SpaceRuntimeWakeStateT,
   WorkflowRunT,
 } from '@kodax-space/space-ipc-schema';
 import { summarizeTodoProgress } from '../lib/liveTaskProgress.js';
+import type { ProductToolCall } from '../features/session/productTools.js';
 import {
   buildAgentStatuses,
   scopeAgentActorSnapshotToCurrentTurn,
@@ -20,10 +23,8 @@ type TodoItem = {
   readonly activeForm?: string;
 };
 
-type ManagedTaskStatus = Extract<SessionEvent, { kind: 'managed_task_status' }>['status'];
-
 export interface TaskDockMetric {
-  readonly key: 'plan' | 'agents' | 'workflow';
+  readonly key: 'plan' | 'agents' | 'workflow' | 'background';
   readonly label: string;
   readonly value: string;
 }
@@ -36,6 +37,7 @@ export interface TaskDockRunViewModel {
   readonly metrics: readonly TaskDockMetric[];
   readonly primaryTarget?:
     | 'run'
+    | 'background'
     | 'plan'
     | 'workflow'
     | 'agents'
@@ -54,11 +56,14 @@ export interface BuildTaskDockRunInput {
   readonly isStreaming: boolean;
   readonly runtimePhase?: SpaceRuntimeRunPhaseT;
   readonly todos?: readonly TodoItem[];
-  readonly managedStatus?: ManagedTaskStatus;
+  readonly managedStatus?: SpaceRuntimeManagedTaskT;
   readonly actorSnapshot?: AgentActorTreeSnapshotT;
   readonly rootIteration?: AgentStatusViewModel['iteration'];
   readonly workflowRuns?: readonly WorkflowRunT[];
-  readonly events?: readonly SessionEvent[];
+  readonly backgroundShells?: readonly SpaceRuntimeBackgroundShellT[];
+  readonly wake?: SpaceRuntimeWakeStateT;
+  /** The current turn's Agent tool calls, which name the Actors this turn started. */
+  readonly turnToolCalls?: readonly ProductToolCall[];
   readonly hasPermissionRequest?: boolean;
   readonly hasAskUserRequest?: boolean;
   readonly t?: (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -81,7 +86,7 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
       agentStatuses = buildAgentStatuses(
         input.managedStatus,
         t,
-        scopeAgentActorSnapshotToCurrentTurn(input.actorSnapshot, input.events),
+        scopeAgentActorSnapshotToCurrentTurn(input.actorSnapshot, input.turnToolCalls ?? []),
         input.rootIteration,
         input.runtimePhase,
       );
@@ -103,6 +108,9 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
   if (input.runtimePhase === 'unknown') {
     return attention(t('taskDock.runUnconfirmed'), t('bottom.runUnconfirmed'), 'blocked');
   }
+  const runningShells = (input.backgroundShells ?? []).filter(
+    (shell) => shell.status === 'running',
+  );
   if (
     !input.isStreaming &&
     !input.pendingSend &&
@@ -110,6 +118,16 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
   ) {
     const failed = input.runtimePhase === 'failed';
     const completed = input.runtimePhase === 'completed';
+    if (!failed) {
+      const backgroundView = buildBackgroundActivityView(
+        runningShells,
+        input.wake,
+        input,
+        getAgents(),
+        t,
+      );
+      if (backgroundView) return backgroundView;
+    }
     return {
       mode: failed ? 'error' : completed ? 'completed' : 'idle',
       severity: failed ? 'danger' : completed ? 'success' : 'neutral',
@@ -139,19 +157,6 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
       t('taskDock.budgetApprovalDetail'),
       'budget',
     );
-  }
-
-  const latestTerminalKind = latestRootSessionTerminalKind(input.events);
-  if (latestTerminalKind === 'session_error' && !input.isStreaming) {
-    return {
-      mode: 'error',
-      severity: 'danger',
-      headline: t('taskDock.runError'),
-      detail: t('taskDock.runErrorDetail'),
-      metrics: buildMetrics(input, getAgents(), t),
-      primaryTarget: 'run',
-      attentionKind: 'error',
-    };
   }
 
   const activeWorkflow = input.workflowRuns?.find(
@@ -218,16 +223,8 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
     };
   }
 
-  if (latestTerminalKind === 'session_complete') {
-    return {
-      mode: 'completed',
-      severity: 'success',
-      headline: t('taskDock.runComplete'),
-      detail: t('taskDock.runCompleteDetail'),
-      metrics: buildMetrics(input, agents, t),
-      primaryTarget: 'changes',
-    };
-  }
+  const backgroundView = buildBackgroundActivityView(runningShells, input.wake, input, agents, t);
+  if (backgroundView) return backgroundView;
 
   return {
     mode: 'idle',
@@ -237,6 +234,60 @@ export function buildTaskDockRunView(input: BuildTaskDockRunInput): TaskDockRunV
     metrics: buildMetrics(input, agents, t),
     primaryTarget: 'run',
   };
+}
+
+const WAKE_REASON_KEYS: Readonly<Record<string, MessageKey>> = {
+  awaiting_user: 'right.backgroundWakeReason.awaiting_user',
+  awaiting_handoff: 'right.backgroundWakeReason.awaiting_handoff',
+  run_paused: 'right.backgroundWakeReason.run_paused',
+  budget_limit: 'right.backgroundWakeReason.budget_limit',
+  no_client: 'right.backgroundWakeReason.no_client',
+};
+
+function buildBackgroundActivityView(
+  runningShells: readonly SpaceRuntimeBackgroundShellT[],
+  wake: SpaceRuntimeWakeStateT | undefined,
+  input: BuildTaskDockRunInput,
+  agents: readonly AgentStatusViewModel[],
+  t: (key: MessageKey, vars?: Record<string, string | number>) => string,
+): TaskDockRunViewModel | null {
+  if (runningShells.length > 0) {
+    return {
+      mode: 'running',
+      severity: 'running',
+      headline:
+        runningShells.length === 1
+          ? t('taskDock.backgroundRunning')
+          : t('taskDock.backgroundRunningCount', { count: runningShells.length }),
+      detail: runningShells[0]!.command,
+      metrics: buildMetrics(input, agents, t),
+      primaryTarget: 'background',
+    };
+  }
+  if (wake?.held) {
+    const reasonKey = WAKE_REASON_KEYS[wake.held.reason];
+    return {
+      mode: 'idle',
+      severity: 'warning',
+      headline: t('taskDock.backgroundWakeHeld'),
+      detail: t('right.backgroundWakeReason', {
+        reason: reasonKey ? t(reasonKey) : wake.held.reason,
+      }),
+      metrics: buildMetrics(input, agents, t),
+      primaryTarget: 'background',
+    };
+  }
+  if (wake && wake.pending > 0) {
+    return {
+      mode: 'running',
+      severity: 'running',
+      headline: t('taskDock.backgroundWaking', { count: wake.pending }),
+      detail: t('taskDock.backgroundWakingDetail'),
+      metrics: buildMetrics(input, agents, t),
+      primaryTarget: 'background',
+    };
+  }
+  return null;
 }
 
 function defaultTranslate(key: MessageKey, vars?: Record<string, string | number>): string {
@@ -296,6 +347,15 @@ function buildMetrics(
       value: String(activeWorkflowCount),
     });
   }
+  const runningBackgroundCount =
+    input.backgroundShells?.filter((shell) => shell.status === 'running').length ?? 0;
+  if (runningBackgroundCount > 0) {
+    metrics.push({
+      key: 'background',
+      label: t('taskDock.metric.background'),
+      value: String(runningBackgroundCount),
+    });
+  }
   return metrics;
 }
 
@@ -312,23 +372,4 @@ function formatAgentMetricValue(
   if (active > 0) return t('taskDock.metric.agentsActive', { total, active });
   if (completed > 0) return t('taskDock.metric.agentsDone', { total, completed });
   return String(total);
-}
-
-function latestRootSessionTerminalKind(
-  events: readonly SessionEvent[] | undefined,
-): 'session_complete' | 'session_error' | undefined {
-  if (!events || events.length === 0) return undefined;
-  for (let i = events.length - 1; i >= Math.max(0, events.length - 8); i--) {
-    const event = events[i];
-    if (!event || ('contextKind' in event && event.contextKind === 'child')) continue;
-    if (event.kind === 'session_complete' || event.kind === 'session_error') return event.kind;
-    if (
-      event.kind === 'session_start' ||
-      event.kind === 'queued_user_prompt_started' ||
-      event.kind === 'mid_turn_user_prompt'
-    ) {
-      return undefined;
-    }
-  }
-  return undefined;
 }

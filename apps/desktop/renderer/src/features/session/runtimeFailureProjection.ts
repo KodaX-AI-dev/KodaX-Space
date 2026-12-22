@@ -1,6 +1,6 @@
 import type { SpaceRuntimeFailureDetailT } from '@kodax-space/space-ipc-schema';
 
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 
 type SystemNotice = Extract<ConversationMessage, { kind: 'system_notice' }>;
 
@@ -36,6 +36,8 @@ export function runtimeFailureProjectionMatches(
     previous.terminal?.revision === next.terminal?.revision &&
     previous.terminal?.kind === next.terminal?.kind &&
     previous.terminal?.code === next.terminal?.code &&
+    previous.terminal?.signal === next.terminal?.signal &&
+    previous.terminal?.signalReason === next.terminal?.signalReason &&
     previous.terminal?.effectOutcome === next.terminal?.effectOutcome &&
     previous.terminal?.failureKind === next.terminal?.failureKind &&
     failureDetailsMatch(previous.failureDetail, next.failureDetail)

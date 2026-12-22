@@ -6,6 +6,7 @@
 // - 出参也 zod parse（防 main 端"协议漂移"——返回的 shape 与 schema 不符也立即暴露）
 // - main 永远不向 renderer throw
 
+import { CatalogChangedError } from './catalog-page.js';
 import { createRequire } from 'node:module';
 import {
   invokeChannels,
@@ -87,6 +88,7 @@ function registerChannelInternal<C extends InvokeChannelName>(
     } catch (err) {
       // 不把 err 原对象塞进 envelope——可能携带敏感字段（FEATURE_003 接 LLM 后尤其重要）
       const message = err instanceof Error ? err.message : String(err);
+      if (err instanceof CatalogChangedError) return fail('CATALOG_CHANGED', err.message);
       return fail('HANDLER_ERROR', `[${name}] handler threw: ${message}`);
     }
 

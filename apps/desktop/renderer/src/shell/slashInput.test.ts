@@ -20,12 +20,26 @@ test('optional help topics and completed argument values do not reopen a paramet
     assert.equal(shouldOpenSlashCompletion(input), true, input);
 });
 
-test('tree labels retain session completion and finish after the selected session', () => {
-  for (const action of ['label', 'unlabel']) {
-    assert.equal(shouldOpenSlashCompletion(`/tree ${action} `), true);
-    assert.equal(shouldOpenSlashCompletion(`/tree ${action} saved`), true);
-    assert.equal(shouldOpenSlashCompletion(`/tree ${action} saved-session `), false);
-  }
+test('retired, ignored and turn arguments do not offer command or session choices', () => {
+  for (const input of [
+    '/agent-mode ',
+    '/am a',
+    '/auto ',
+    '/a ',
+    '/review ',
+    '/tree ',
+    '/tree label ',
+    '/fork ',
+    '/rewind ',
+    '/repointel tr',
+    '/ri mode ',
+    '/ri endpoint d',
+    '/ri bin ',
+    '/goal finish up',
+  ])
+    assert.equal(shouldOpenSlashCompletion(input), false, input);
+  for (const action of ['revise', 'rename', 'rerun', 'save', 'delete', 'prune'])
+    assert.equal(shouldOpenSlashCompletion(`/workflow ${action} `), false, action);
 });
 
 test('completed quoted values count as one argument and do not reopen completion', () => {

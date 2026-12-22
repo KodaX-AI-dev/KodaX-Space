@@ -29,21 +29,21 @@
 
 ## 3. Shared Seams
 
-| 接缝                       | 主要位置                                           | 不变量                            |
-| -------------------------- | -------------------------------------------------- | --------------------------------- |
-| Surface Runtime owner      | `host.ts`、`session-adapter.ts`、`real-session.ts` | Partner 不改变 Coder daemon owner |
-| Session 与 Expert snapshot | session schema、runtime store                      | 恢复、切换和 fork 保持精确版本    |
-| IPC/preload                | IPC schema、handler、preload allowlist             | 先定义 typed contract，再接 UI    |
-| Extension Host             | `space-extensions/**`                              | 通用能力需要共同评审              |
-| Connector Host             | `partner-connectors/**`                            | Partner 主维护，主进程作最终授权  |
-| Shell/布局                 | `Shell.tsx`、`BottomBar.tsx`、`LeftSidebar.tsx`    | `code` surface 行为保持不变       |
-| Browser 安全               | CSP、navigation guard、frame policy                | 平台接入不得放宽全局策略          |
-| Build/Packaging            | manifests、scripts、builder config                 | 主应用和独立 Extension 都要验证   |
+| 接缝                       | 主要位置                                           | 不变量                                                         |
+| -------------------------- | -------------------------------------------------- | -------------------------------------------------------------- |
+| Surface Runtime owner      | `host.ts`、`session-adapter.ts`、`real-session.ts` | Partner 与 Coder 使用同一 Host owner；Partner 只是会话策略预设 |
+| Session 与 Expert snapshot | session schema、runtime store                      | 恢复、切换和 fork 保持精确版本                                 |
+| IPC/preload                | IPC schema、handler、preload allowlist             | 先定义 typed contract，再接 UI                                 |
+| Extension Host             | `space-extensions/**`                              | 通用能力需要共同评审                                           |
+| Connector Host             | `partner-connectors/**`                            | Partner 主维护，主进程作最终授权                               |
+| Shell/布局                 | `Shell.tsx`、`BottomBar.tsx`、`LeftSidebar.tsx`    | `code` surface 行为保持不变                                    |
+| Browser 安全               | CSP、navigation guard、frame policy                | 平台接入不得放宽全局策略                                       |
+| Build/Packaging            | manifests、scripts、builder config                 | 主应用和独立 Extension 都要验证                                |
 
 ## 4. Coder 非回归约束
 
 - `surface === 'code'` 的工具、布局、会话、daemon 和快捷入口保持原行为。
-- Partner channel/tool 不暴露给 Coder，Coder 不依赖 Partner 插件是否安装。
+- 通用能力（连接器、专家、输出文件、证据）按 F153 对 Coder 开放；Coder 不依赖 Partner 插件是否安装。
 - Partner Extension 不通过修改 Coder 业务逻辑获得权限。
 - Partner Extension 缺失、禁用或不兼容时，Space 和 Coder 仍能启动。
 - 共享文件即使自动合并，也必须执行 Coder 回归；文本无冲突不等于行为兼容。
@@ -111,9 +111,8 @@ F146 <- PF001, PF002, PF003
 
 2026-09-14 集成前记录（以下候选状态已由第 6 节发布结果取代）：以组织 `main@09bee3b7`（Space `0.1.46-beta.2` / KodaX `0.7.96-rc.4`）融合个人分支 `193e7ebf`，本地分支 `integration/partner-bundled-release`。本轮目标是安装新版 Space 即可使用现有 Partner，Coder 共享能力后续处理。随包默认启用及兼容修正见 [交付与验证记录](releases/space-bundled-integration.md)；来源分支已上传；现准备 `feature/partner-bundled-release` 的 mainline PR 与 beta.3 验收。实际合并前不变更 PF 的 `Integrated` 状态。上节旧表保留为历史快照。
 
-- Space F130 与 PF003 对 Partner 统一详情工作区、任务卡和右侧资源打开的产品描述需要在集成时统一。
-- PF004 触及 IPC schema、聊天链接与 Shell/详情共享接缝；必须验证 Coder 链接行为与浏览器策略，不能据此自动宣告 F096 或 F146 完成。
-- Space F096 仍管理通用 Connector foundation；PF002 的连接器预览、可信宿主和平台切片不能自动把 F096 标记完成。
+- PF004 触及 IPC schema、聊天链接与 Shell/详情共享接缝；必须验证 Coder 链接行为与浏览器策略，不能据此自动宣告 F146 完成。
+- F096 已于 2026-11-29 移出；连接器目录由 Space F153 开放给 Coder。F130 已关闭，由 PF001/PF003/PF012 交付。
 - PF001–PF003 都是 F146 的 Partner 内部切片；在上游接受前不复制成三个 Space Feature。
 - Partner `v0.1.0` 与 library `0.1.0` 是独立版本轴，不覆盖 Space `v0.1.46-alpha.5` 或 KodaX `0.7.96-beta.1`。
 

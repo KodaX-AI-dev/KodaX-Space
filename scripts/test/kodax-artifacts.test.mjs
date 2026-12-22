@@ -8,9 +8,8 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import test from 'node:test';
 import { createArtifactSdk } from '@kodax-ai/kodax/artifacts';
-import { createKodaXArtifactPort } from '@kodax-ai/kodax/artifacts/client';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
-import { ensureKodaXRuntime, waitForRuntimeDaemonShutdown } from '@kodax-ai/kodax/runtime';
+import { createKodaXArtifactHostPort } from '@kodax-ai/kodax/artifacts/client';
+import { createOwnedHost, stopOwnedHost, createSession } from './owned-runtime-fixture.mjs';
 import { verifyArtifactSdkPackage } from '../kodax-artifact-package.mjs';
 
 test('published Client and Artifact facade imports do not load renderer backends', async () => {
@@ -52,20 +51,8 @@ test('published Artifact SDK resources, Node worker and PNG identity are usable'
   });
 });
 
-async function closeSharedHost({ client, runtime, home, owner, root }) {
-  try {
-    await client?.disconnect();
-  } finally {
-    try {
-      await runtime.daemon.shutdown();
-    } finally {
-      await runtime.close();
-    }
-  }
-  assert.equal(
-    (await waitForRuntimeDaemonShutdown({ configHome: path.join(home, '.kodax'), owner })).status,
-    'succeeded',
-  );
+async function closeSharedHost(client, root) {
+  await stopOwnedHost(client);
   assert.equal(path.dirname(root), await realpath(os.tmpdir()));
   assert.ok(path.basename(root).startsWith('space-artifact-host-'));
   await rm(root, { recursive: true, force: true, maxRetries: 3 });
@@ -87,23 +74,12 @@ export default api => registerArtifactTools(api, {execute:executeManagedProcess,
     png.data.set([255, 0, 0, 255, 0, 255, 0, 255]);
     const source = PNG.sync.write(png);
     await writeFile(path.join(root, 'source.png'), source);
-    const runtime = await ensureKodaXRuntime({
-      homeDir: home,
-      defaultProvider: 'openai',
-      daemonStartupTimeoutMs: 30_000,
-    });
-    const owner = (await runtime.daemon.inspect()).owner;
-    let client;
-    t.after(() => closeSharedHost({ client, runtime, home, owner, root }));
-    client = await connectKodaXClient({ homeDir: home });
-    const catalog = await client.catalog.extensions();
-    assert.equal(
-      catalog.diagnostics.tools.filter((tool) => tool.name.startsWith('artifact_')).length,
-      9,
-    );
-    const session = await client.sessions.create({ projectPath: root });
-    await client.sessions.updateSettings(session.id, { permissionMode: 'full-access' });
-    const sdk = createArtifactSdk(createKodaXArtifactPort(client, session.id));
+    const client = await createOwnedHost({ homeDir: home });
+    t.after(() => closeSharedHost(client, root));
+    const session = await createSession(client, root, { permissionMode: 'full-access' });
+    const catalog = await client.call('tool.list', { sessionId: session.id });
+    assert.equal(catalog.items.filter((tool) => tool.name.startsWith('artifact_')).length, 9);
+    const sdk = createArtifactSdk(createKodaXArtifactHostPort(client, session.id));
     const rendered = await sdk.render({ path: 'source.png' });
     assert.equal(rendered.status, 'ready');
     const evidence = await sdk.readEvidence({
@@ -113,10 +89,9 @@ export default api => registerArtifactTools(api, {execute:executeManagedProcess,
     assert.equal(evidence.status, 'ready');
     assert.deepEqual(Buffer.from(evidence.image.dataBase64, 'base64'), source);
     assert.deepEqual(await readFile(path.join(root, 'source.png')), source);
-    assert.deepEqual((await client.statistics.readRequests(session.id)).items, []);
-    const runs = await runtime.runs.list({ sessionId: session.id });
+    assert.deepEqual((await client.call('stats.requests', { sessionId: session.id })).items, []);
+    const { items: runs } = await client.call('run.list', { sessionId: session.id });
     assert.equal(runs.length, 2, 'one Run per explicit operation');
-    assert.ok(runs.every((run) => run.phase === 'completed'));
-    assert.equal((await runtime.daemon.inspect()).owner.runtimeId, owner.runtimeId);
+    assert.ok(runs.every((run) => run.outcome?.status === 'completed'));
   },
 );

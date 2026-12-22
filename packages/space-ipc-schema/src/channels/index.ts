@@ -5,6 +5,8 @@ import {
   webPreviewReleaseChannel,
   webPreviewFailedChannel,
 } from './web-preview.js';
+import { wikiInvokeChannels, wikiPushChannels } from './wiki.js';
+import { automationInvokeChannels, automationPushChannels } from './automation.js';
 // Channel registry — single source of truth.
 //
 // 新加 channel 步骤：
@@ -26,11 +28,23 @@ import {
 } from './partner-connector-onboarding.js';
 import {
   spaceExtensionsListChannel,
+  spaceExtensionsInspectChannel,
   spaceExtensionsInstallChannel,
   spaceExtensionsSetEnabledChannel,
   spaceExtensionsUninstallChannel,
   spaceExtensionsViewChannel,
+  spaceExtensionsUiCatalogChannel,
+  spaceExtensionsSkillStatusChannel,
+  spaceExtensionsPrepareSkillChannel,
+  spaceExtensionsDiscardSkillChannel,
+  spaceExtensionsSendSkillChannel,
+  spaceExtensionsRecoverSkillChannel,
+  spaceExtensionsRecoverSkillTextChannel,
   spaceExtensionsChangedChannel,
+  spaceExtensionsProposalListChannel,
+  spaceExtensionsProposalApplyChannel,
+  spaceExtensionsProposalDismissChannel,
+  spaceExtensionsProposalUpdatedChannel,
 } from './space-extension.js';
 import {
   spaceExtensionsCatalogChannel,
@@ -70,10 +84,16 @@ import {
   sessionSendChannel,
   sessionWithdrawInputChannel,
   sessionCancelChannel,
+  sessionPauseRunChannel,
+  sessionResumeRunChannel,
+  sessionStopBackgroundChannel,
+  sessionListSchedulesChannel,
+  sessionDeleteScheduleChannel,
   sessionListChannel,
   sessionDeleteChannel,
   sessionFlagsListChannel,
   sessionFlagsSetChannel,
+  sessionFlagsChangedChannel,
   sessionOutputFilesListChannel,
   sessionOutputFilesChangedChannel,
   sessionSetTitleChannel,
@@ -90,6 +110,7 @@ import {
   sessionHistoryChannel,
   sessionWorkModeChannel,
   sessionSetWorkModeChannel,
+  sessionSetToolModeChannel,
   sessionProductSnapshotChannel,
   sessionProductChangedChannel,
   sessionProductItemChannel,
@@ -97,7 +118,6 @@ import {
   sessionLocalNoticeAppendChannel,
   sessionLocalNoticeReplaceChannel,
   sessionListRunningChannel,
-  sessionEventChannel,
 } from './session.js';
 import {
   projectListChannel,
@@ -165,7 +185,6 @@ import {
   adminAuditListChannel,
   adminAuditExportChannel,
 } from './admin.js';
-import { kodaxQueueGetChannel, kodaxQueueChangedChannel } from './queue.js';
 import {
   providerListChannel,
   providerSetKeyChannel,
@@ -175,6 +194,7 @@ import {
   providerRetryCredentialChannel,
   providerTestChannel,
   providerSetDefaultChannel,
+  providerSetModelTiersChannel,
   providerAddCustomChannel,
   providerUpdateCustomChannel,
   providerRemoveCustomChannel,
@@ -206,19 +226,6 @@ import {
   partnerMaterialsSelectChannel,
 } from './partner-knowledge.js';
 import {
-  partnerKbSummaryChannel,
-  partnerKbPagesChannel,
-  partnerKbReadPageChannel,
-  partnerKbWritePageChannel,
-  partnerKbSearchChannel,
-  partnerKbRebuildIndexChannel,
-  partnerKbLintChannel,
-  partnerKbConfigGetChannel,
-  partnerKbConfigSetChannel,
-  partnerKbMaintenanceRunChannel,
-  partnerKbMaintenanceLastChannel,
-} from './partner-kb.js';
-import {
   partnerFileProposalsListChannel,
   partnerFileProposalsGetChannel,
   partnerFileProposalsApplyChannel,
@@ -247,7 +254,6 @@ import {
   settingsKodaxConfigGetChannel,
   settingsKodaxConfigPlanIntegrationMigrationChannel,
   settingsKodaxConfigSetCompactionChannel,
-  settingsSetCoderRuntimeModeChannel,
   settingsSetDefaultWorkspaceChannel,
   settingsSetLanguageModeChannel,
   settingsSetTerminalShellChannel,
@@ -338,20 +344,10 @@ import {
 } from './workflow.js';
 import {
   memoryListChannel,
-  memoryProposalChannel,
+  memoryGetChannel,
   memoryApproveChannel,
-  memoryRejectChannel,
-  memoryReadRefChannel,
-  memoryCurateChannel,
-  memoryPackChannel,
+  memoryForgetChannel,
 } from './memory.js';
-import {
-  learningAcknowledgeChannel,
-  learningActionChannel,
-  learningChangedChannel,
-  learningGetChannel,
-  learningListChannel,
-} from './learning.js';
 import { diagnosticsExportChannel, diagnosticsReportChannel } from './diagnostics.js';
 import { dataRootApplyChannel, dataRootChooseChannel, dataRootGetChannel } from './data-root.js';
 import { spaceControlRequestedChannel, spaceControlResolveChannel } from './space-control.js';
@@ -361,10 +357,21 @@ const extensionInvokeChannels = {
   [dataRootChooseChannel.name]: dataRootChooseChannel,
   [dataRootApplyChannel.name]: dataRootApplyChannel,
   [spaceExtensionsListChannel.name]: spaceExtensionsListChannel,
+  [spaceExtensionsInspectChannel.name]: spaceExtensionsInspectChannel,
   [spaceExtensionsInstallChannel.name]: spaceExtensionsInstallChannel,
   [spaceExtensionsSetEnabledChannel.name]: spaceExtensionsSetEnabledChannel,
   [spaceExtensionsUninstallChannel.name]: spaceExtensionsUninstallChannel,
   [spaceExtensionsViewChannel.name]: spaceExtensionsViewChannel,
+  [spaceExtensionsUiCatalogChannel.name]: spaceExtensionsUiCatalogChannel,
+  [spaceExtensionsSkillStatusChannel.name]: spaceExtensionsSkillStatusChannel,
+  [spaceExtensionsPrepareSkillChannel.name]: spaceExtensionsPrepareSkillChannel,
+  [spaceExtensionsDiscardSkillChannel.name]: spaceExtensionsDiscardSkillChannel,
+  [spaceExtensionsSendSkillChannel.name]: spaceExtensionsSendSkillChannel,
+  [spaceExtensionsRecoverSkillChannel.name]: spaceExtensionsRecoverSkillChannel,
+  [spaceExtensionsRecoverSkillTextChannel.name]: spaceExtensionsRecoverSkillTextChannel,
+  [spaceExtensionsProposalListChannel.name]: spaceExtensionsProposalListChannel,
+  [spaceExtensionsProposalApplyChannel.name]: spaceExtensionsProposalApplyChannel,
+  [spaceExtensionsProposalDismissChannel.name]: spaceExtensionsProposalDismissChannel,
   [spaceExtensionsCatalogChannel.name]: spaceExtensionsCatalogChannel,
   [spaceExtensionsResolveExpertChannel.name]: spaceExtensionsResolveExpertChannel,
   [spaceExtensionsExpertSaveChannel.name]: spaceExtensionsExpertSaveChannel,
@@ -407,6 +414,11 @@ const sessionInvokeChannels = {
   [sessionSendChannel.name]: sessionSendChannel,
   [sessionWithdrawInputChannel.name]: sessionWithdrawInputChannel,
   [sessionCancelChannel.name]: sessionCancelChannel,
+  [sessionPauseRunChannel.name]: sessionPauseRunChannel,
+  [sessionResumeRunChannel.name]: sessionResumeRunChannel,
+  [sessionStopBackgroundChannel.name]: sessionStopBackgroundChannel,
+  [sessionListSchedulesChannel.name]: sessionListSchedulesChannel,
+  [sessionDeleteScheduleChannel.name]: sessionDeleteScheduleChannel,
   [sessionListChannel.name]: sessionListChannel,
   [sessionDeleteChannel.name]: sessionDeleteChannel,
   [sessionFlagsListChannel.name]: sessionFlagsListChannel,
@@ -422,6 +434,7 @@ const sessionInvokeChannels = {
   [sessionHistoryChannel.name]: sessionHistoryChannel,
   [sessionWorkModeChannel.name]: sessionWorkModeChannel,
   [sessionSetWorkModeChannel.name]: sessionSetWorkModeChannel,
+  [sessionSetToolModeChannel.name]: sessionSetToolModeChannel,
   [sessionProductSnapshotChannel.name]: sessionProductSnapshotChannel,
   [sessionProductItemChannel.name]: sessionProductItemChannel,
   [sessionProductSearchChannel.name]: sessionProductSearchChannel,
@@ -479,7 +492,6 @@ const sessionInvokeChannels = {
   [adminPolicyExportChannel.name]: adminPolicyExportChannel,
   [adminAuditListChannel.name]: adminAuditListChannel,
   [adminAuditExportChannel.name]: adminAuditExportChannel,
-  [kodaxQueueGetChannel.name]: kodaxQueueGetChannel,
   [providerListChannel.name]: providerListChannel,
   [providerSetKeyChannel.name]: providerSetKeyChannel,
   [providerRemoveKeyChannel.name]: providerRemoveKeyChannel,
@@ -488,6 +500,7 @@ const sessionInvokeChannels = {
   [providerRetryCredentialChannel.name]: providerRetryCredentialChannel,
   [providerTestChannel.name]: providerTestChannel,
   [providerSetDefaultChannel.name]: providerSetDefaultChannel,
+  [providerSetModelTiersChannel.name]: providerSetModelTiersChannel,
   [providerAddCustomChannel.name]: providerAddCustomChannel,
   [providerUpdateCustomChannel.name]: providerUpdateCustomChannel,
   [providerRemoveCustomChannel.name]: providerRemoveCustomChannel,
@@ -513,17 +526,6 @@ const sessionInvokeChannels = {
   [partnerMaterialsSelectChannel.name]: partnerMaterialsSelectChannel,
   [partnerMaterialsAdoptChannel.name]: partnerMaterialsAdoptChannel,
   [partnerMaterialsRemoveChannel.name]: partnerMaterialsRemoveChannel,
-  [partnerKbSummaryChannel.name]: partnerKbSummaryChannel,
-  [partnerKbPagesChannel.name]: partnerKbPagesChannel,
-  [partnerKbReadPageChannel.name]: partnerKbReadPageChannel,
-  [partnerKbWritePageChannel.name]: partnerKbWritePageChannel,
-  [partnerKbSearchChannel.name]: partnerKbSearchChannel,
-  [partnerKbRebuildIndexChannel.name]: partnerKbRebuildIndexChannel,
-  [partnerKbLintChannel.name]: partnerKbLintChannel,
-  [partnerKbConfigGetChannel.name]: partnerKbConfigGetChannel,
-  [partnerKbConfigSetChannel.name]: partnerKbConfigSetChannel,
-  [partnerKbMaintenanceRunChannel.name]: partnerKbMaintenanceRunChannel,
-  [partnerKbMaintenanceLastChannel.name]: partnerKbMaintenanceLastChannel,
   [partnerFileProposalsListChannel.name]: partnerFileProposalsListChannel,
   [partnerFileProposalsGetChannel.name]: partnerFileProposalsGetChannel,
   [partnerFileProposalsApplyChannel.name]: partnerFileProposalsApplyChannel,
@@ -539,7 +541,6 @@ const sessionInvokeChannels = {
   [partnerCheckpointsRollbackChannel.name]: partnerCheckpointsRollbackChannel,
   [titlebarSetOverlayChannel.name]: titlebarSetOverlayChannel,
   [settingsGetChannel.name]: settingsGetChannel,
-  [settingsSetCoderRuntimeModeChannel.name]: settingsSetCoderRuntimeModeChannel,
   [settingsSetDefaultWorkspaceChannel.name]: settingsSetDefaultWorkspaceChannel,
   [settingsSetLanguageModeChannel.name]: settingsSetLanguageModeChannel,
   [settingsSetTerminalShellChannel.name]: settingsSetTerminalShellChannel,
@@ -609,16 +610,9 @@ const coreInvokeChannels = {
   [workflowPolicySetChannel.name]: workflowPolicySetChannel,
   [workflowResultChannel.name]: workflowResultChannel,
   [memoryListChannel.name]: memoryListChannel,
-  [memoryProposalChannel.name]: memoryProposalChannel,
+  [memoryGetChannel.name]: memoryGetChannel,
   [memoryApproveChannel.name]: memoryApproveChannel,
-  [memoryRejectChannel.name]: memoryRejectChannel,
-  [memoryReadRefChannel.name]: memoryReadRefChannel,
-  [memoryCurateChannel.name]: memoryCurateChannel,
-  [memoryPackChannel.name]: memoryPackChannel,
-  [learningListChannel.name]: learningListChannel,
-  [learningGetChannel.name]: learningGetChannel,
-  [learningActionChannel.name]: learningActionChannel,
-  [learningAcknowledgeChannel.name]: learningAcknowledgeChannel,
+  [memoryForgetChannel.name]: memoryForgetChannel,
 } as const;
 
 // Keep the declaration type in named parts: flattening the growing registry exceeds
@@ -631,9 +625,13 @@ export const invokeChannels: typeof runtimeInvokeChannels &
   typeof connectorInvokeChannels &
   typeof connectorOnboardingInvokeChannels &
   typeof partnerComponentInvokeChannels &
-  typeof voiceInvokeChannels = {
+  typeof voiceInvokeChannels &
+  typeof wikiInvokeChannels &
+  typeof automationInvokeChannels = {
   ...voiceInvokeChannels,
   ...partnerComponentInvokeChannels,
+  ...wikiInvokeChannels,
+  ...automationInvokeChannels,
   ...runtimeInvokeChannels,
   ...sessionInvokeChannels,
   ...historyTurnInvokeChannels,
@@ -645,9 +643,12 @@ export const invokeChannels: typeof runtimeInvokeChannels &
 
 export const pushChannels = {
   [webPreviewFailedChannel.name]: webPreviewFailedChannel,
+  ...wikiPushChannels,
+  ...automationPushChannels,
   ...connectorOnboardingPushChannels,
   ...connectorPushChannels,
   [spaceExtensionsChangedChannel.name]: spaceExtensionsChangedChannel,
+  [spaceExtensionsProposalUpdatedChannel.name]: spaceExtensionsProposalUpdatedChannel,
   [sessionPartnerExpertChangedChannel.name]: sessionPartnerExpertChangedChannel,
   [runtimeConnectionChangedChannel.name]: runtimeConnectionChangedChannel,
   [runtimeProfileChangedChannel.name]: runtimeProfileChangedChannel,
@@ -658,9 +659,9 @@ export const pushChannels = {
   [agentActorChangedChannel.name]: agentActorChangedChannel,
   [agentChildLiveChangedChannel.name]: agentChildLiveChangedChannel,
   [spaceControlRequestedChannel.name]: spaceControlRequestedChannel,
-  [sessionEventChannel.name]: sessionEventChannel,
   [artifactChangedChannel.name]: artifactChangedChannel,
   [sessionOutputFilesChangedChannel.name]: sessionOutputFilesChangedChannel,
+  [sessionFlagsChangedChannel.name]: sessionFlagsChangedChannel,
   [partnerFileProposalsChangedChannel.name]: partnerFileProposalsChangedChannel,
   [partnerDeliveriesChangedChannel.name]: partnerDeliveriesChangedChannel,
   [partnerCheckpointsChangedChannel.name]: partnerCheckpointsChangedChannel,
@@ -668,7 +669,6 @@ export const pushChannels = {
   [permissionCancelledChannel.name]: permissionCancelledChannel,
   [askUserRequestChannel.name]: askUserRequestChannel,
   [askUserCancelledChannel.name]: askUserCancelledChannel,
-  [kodaxQueueChangedChannel.name]: kodaxQueueChangedChannel,
   [notificationClickedChannel.name]: notificationClickedChannel,
   [windowActivityChannel.name]: windowActivityChannel,
   [windowCompleteExitProgressChannel.name]: windowCompleteExitProgressChannel,
@@ -681,7 +681,6 @@ export const pushChannels = {
   [workflowActivityChannel.name]: workflowActivityChannel,
   [handoffChangedChannel.name]: handoffChangedChannel,
   [sandboxSetupProgressChannel.name]: sandboxSetupProgressChannel,
-  [learningChangedChannel.name]: learningChangedChannel,
 } as const;
 
 export type InvokeChannels = typeof invokeChannels;

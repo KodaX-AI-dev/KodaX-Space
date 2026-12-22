@@ -78,7 +78,7 @@ test('a failed send whose draft returns to the composer is not also shown as a s
   assert.deepEqual(visibleUserTexts(sid, earlier), ['earlier question']);
 });
 
-test('a never-admitted ambiguous send does not linger after later snapshots and history reloads', () => {
+test('a never-admitted ambiguous send does not linger after later Product views', () => {
   const sid = 's_ambiguous_forever';
   useAppStore.getState().setSessions([sessionFor(sid)]);
   reserve(sid, 'follow-up', 'op-b', 1);
@@ -90,7 +90,6 @@ test('a never-admitted ambiguous send does not linger after later snapshots and 
     { id: 'late-answer', type: 'assistant', text: 'unrelated output', timestamp: 3 },
   ];
   useAppStore.getState().observeProductInputs(sid, later);
-  useAppStore.getState().evictRestoredSessionHistory(sid);
 
   assert.deepEqual(visibleUserTexts(sid, later), ['earlier question']);
 });
@@ -158,16 +157,9 @@ test('guard: an ambiguous failure shows again once the Runtime starts its run', 
   assert.deepEqual(visibleUserTexts(sid, earlier), ['earlier question', 'follow-up']);
 });
 
-test('an ambiguous failure stays hidden once the session has an installed history page', () => {
+test('an ambiguous failure stays hidden after a later resend with a new operationId', () => {
   const sid = 's_ambiguous_with_history';
   useAppStore.getState().setSessions([sessionFor(sid)]);
-  // Opening a session installs its canonical page; later updates re-render from the live tail.
-  useAppStore.getState().prependSessionHistory(sid, [], 100, {
-    replaceLoadedWindow: true,
-    authoritativeNewest: true,
-    conversationStatus: 'resolved',
-    sourceRevision: 'revision',
-  });
   reserve(sid, 'same text', 'op-g1', 1);
   failAmbiguously(sid, 'op-g1', 1);
   assert.deepEqual(visibleUserTexts(sid, earlier), ['earlier question']);

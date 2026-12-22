@@ -21,7 +21,11 @@ import { z } from 'zod';
 import {
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MAX,
   CUSTOM_PROVIDER_CONTEXT_WINDOW_MIN,
+  customProviderApiSchema,
+  customProviderBaseProviderSchema,
   customProviderImagePixelCapSchema,
+  customProviderMaxVideoBytesSchema,
+  customProviderModelCapabilityPresetsSchema,
   customProviderReasoningSchema,
 } from '@kodax-space/space-ipc-schema';
 import { isBuiltinId } from './catalog.js';
@@ -61,13 +65,20 @@ const customProviderSchema = z.object({
     .regex(/^custom_[a-f0-9]{16}$/),
   displayName: z.string().min(1).max(128),
   protocol: z.enum(['anthropic', 'openai']),
+  api: customProviderApiSchema.optional(),
+  baseProvider: customProviderBaseProviderSchema.optional(),
   baseUrl: z.string().min(1).max(512),
   skipBaseUrlValidation: z.boolean().optional(),
   apiKeyEnv: z.string().min(1).max(128),
   defaultModel: z.string().min(1).max(128),
+  fastModel: z.string().min(1).max(128).optional(),
+  deepModel: z.string().min(1).max(128).optional(),
   models: z.array(z.string().min(1).max(128)).max(64).optional(),
+  modelCapabilityPresets: customProviderModelCapabilityPresetsSchema.optional(),
   promptCacheAffinity: z.boolean().optional(),
   imageInput: z.boolean().optional(),
+  videoInput: z.boolean().optional(),
+  maxVideoBytes: customProviderMaxVideoBytesSchema.optional(),
   contextWindow: z
     .number()
     .int()

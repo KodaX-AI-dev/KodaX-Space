@@ -7,7 +7,7 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import type { ConversationMessage } from '../../renderer/src/features/session/composeMessages.js';
+import type { ConversationMessage } from '../../renderer/src/features/session/conversationMessage.js';
 
 // 从 ConversationStreamV2 抽出来的 groupTools 副本（保持模块内部不导出，
 // 测试在这里复制实现以便独立验证；如后续频繁改可考虑提取到 utils 共享）
@@ -26,7 +26,9 @@ type ArtifactEntry = {
 };
 type ViewMessage = Exclude<ConversationMessage, { kind: 'tool_call' }> | ToolGroup | ArtifactEntry;
 
-function artifactFromTool(tool: Extract<ConversationMessage, { kind: 'tool_call' }>): ArtifactEntry | null {
+function artifactFromTool(
+  tool: Extract<ConversationMessage, { kind: 'tool_call' }>,
+): ArtifactEntry | null {
   if (tool.toolName !== 'create_artifact') return null;
   const match = typeof tool.result === 'string' ? /\(id=([^,]+), v(\d+)\)/.exec(tool.result) : null;
   if (!match) return null;
@@ -66,7 +68,11 @@ function groupTools(messages: ConversationMessage[]): ViewMessage[] {
   return out;
 }
 
-function tool(id: string, toolName = 'read', status: 'running' | 'done' = 'done'): ConversationMessage {
+function tool(
+  id: string,
+  toolName = 'read',
+  status: 'running' | 'done' = 'done',
+): ConversationMessage {
   return { kind: 'tool_call', id, toolId: `t_${id}`, toolName, status };
 }
 
@@ -77,7 +83,8 @@ function artifactTool(id: string): ConversationMessage {
     toolId: `t_${id}`,
     toolName: 'create_artifact',
     input: { title: 'Release report', kind: 'markdown' },
-    result: 'Artifact created: "Release report" (id=artifact_1, v2). It is shown in the Artifact panel.',
+    result:
+      'Artifact created: "Release report" (id=artifact_1, v2). It is shown in the Artifact panel.',
     status: 'done',
   };
 }
@@ -120,12 +127,7 @@ test('groupTools: 3 consecutive tools → group of 3', () => {
 });
 
 test('groupTools: tools broken by assistant text → two groups', () => {
-  const out = groupTools([
-    tool('t1'),
-    tool('t2'),
-    asst('a1'),
-    tool('t3'),
-  ]);
+  const out = groupTools([tool('t1'), tool('t2'), asst('a1'), tool('t3')]);
   assert.equal(out.length, 3);
   assert.equal(out[0].kind, 'tool_group');
   assert.equal(out[1].kind, 'assistant_text');

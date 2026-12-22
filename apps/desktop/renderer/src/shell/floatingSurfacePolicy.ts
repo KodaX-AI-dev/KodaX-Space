@@ -47,6 +47,7 @@ export type FloatingPopoutKind =
   | 'agents'
   | 'mcp'
   | 'memory'
+  | 'wiki'
   | 'artifact'
   | 'workflow';
 
@@ -60,6 +61,7 @@ const FLOATING_POPOUT_KINDS: readonly FloatingPopoutKind[] = [
   'agents',
   'mcp',
   'memory',
+  'wiki',
   'artifact',
   'workflow',
 ];
@@ -142,6 +144,7 @@ export function floatingSurfaceForPopout(kind: FloatingPopoutKind): FloatingSurf
     case 'agents':
     case 'mcp':
     case 'memory':
+    case 'wiki':
       return {
         id: `${kind}-dock-sheet`,
         kind: 'dock_sheet',
@@ -151,7 +154,7 @@ export function floatingSurfaceForPopout(kind: FloatingPopoutKind): FloatingSurf
         canAutoOpen: false,
         dismiss: 'explicit_close',
         focus: 'move_to_surface',
-        label: kind === 'tasks' ? 'Agents' : titleCase(kind),
+        label: kind === 'tasks' ? 'Agents' : kind === 'wiki' ? 'Knowledge Base' : titleCase(kind),
       };
     case 'preview':
       return {

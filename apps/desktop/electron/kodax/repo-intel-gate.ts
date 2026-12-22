@@ -14,21 +14,21 @@
 
 import { isLicenseActive } from '@kodax-space/space-ipc-schema';
 import type { KodaXContextOptions } from '@kodax-ai/kodax/coding';
-import type { RuntimeSessionSettingsPatch } from '@kodax-ai/kodax/runtime';
+import type { HostCallParams } from '@kodax-ai/kodax/client';
 import { licenseManager } from '../license/manager.js';
 
 /**
  * Context fields that express the gate — spread into a run's `context`.
  *
  * Derived from the SDK's own `KodaXContextOptions` via `Pick`, NOT a hand-written literal:
- * if a future SDK version renames or removes `repoIntelligenceMode` / `repoIntelligenceTrace`
+ * if a future SDK version renames or removes `repoIntelligenceMode`
  * (this SDK has a history of breaking renames in the repo-intel enum space), this Pick fails
  * to compile — turning a would-be SILENT bypass (Space keeps emitting a key the SDK no longer
  * reads → engine defaults back to full for unlicensed users, typecheck + tests still green)
  * into a build-time error the CI catches.
  */
 export type RepoIntelContextFields =
-  | Required<Pick<KodaXContextOptions, 'repoIntelligenceTrace'>>
+  | Record<never, never>
   | Required<Pick<KodaXContextOptions, 'repoIntelligenceMode'>>;
 
 const defaultEntitlement = (): Promise<boolean> =>
@@ -45,22 +45,19 @@ export function isRepoIntelEntitled(): Promise<boolean> {
 }
 
 /**
- * The repo-intel `context` fields for a run: entitled → enable the per-run trace toggle
- * (so onRepoIntelligenceTrace fires and the chip lights up); unentitled → force the
- * built-in engine off. Spread into every Space→SDK run context builder.
+ * The repo-intel `context` fields for a run: entitled → inherit configured engine;
+ * unentitled → force the built-in engine off. Spread into every Space→SDK run context builder.
  */
 export async function repoIntelContextFields(): Promise<RepoIntelContextFields> {
-  return (await isRepoIntelEntitled())
-    ? { repoIntelligenceTrace: true }
-    : { repoIntelligenceMode: 'off' };
+  return (await isRepoIntelEntitled()) ? {} : { repoIntelligenceMode: 'off' };
 }
 
 /** Host-owned Session overrides; an unlocked Session inherits the configured engine. */
 export async function repoIntelSessionFields(): Promise<
-  Pick<RuntimeSessionSettingsPatch, 'repoIntelligenceMode' | 'repoIntelligenceTrace'>
+  Pick<HostCallParams<'session.settings.update'>['patch'], 'repoIntelligenceMode'>
 > {
   const entitled = await isRepoIntelEntitled();
-  return { repoIntelligenceMode: entitled ? null : 'off', repoIntelligenceTrace: entitled };
+  return { repoIntelligenceMode: entitled ? null : 'off' };
 }
 
 /** Test-only: override the entitlement check (affects every gate site at once). */

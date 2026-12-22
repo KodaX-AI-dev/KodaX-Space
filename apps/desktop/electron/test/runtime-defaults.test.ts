@@ -21,7 +21,6 @@ test('resolveRuntimeDefaults prioritizes explicit over session, Space, KodaX, an
         languageMode: 'system',
         terminalShell: 'auto',
         windowCloseBehavior: 'ask',
-        coderRuntimeMode: 'daemon',
         runtimeDefaults: {
           permissionMode: 'accept-edits',
           reasoningMode: 'deep',
@@ -56,7 +55,6 @@ test('resolveRuntimeDefaults uses Space before KodaX and KodaX before builtins',
         languageMode: 'system',
         terminalShell: 'auto',
         windowCloseBehavior: 'ask',
-        coderRuntimeMode: 'daemon',
         runtimeDefaults: {
           agentMode: 'sa',
         },
@@ -115,7 +113,6 @@ test('resolveRuntimeDefaults preserves the canonical KodaX full-access profile',
         languageMode: 'system',
         terminalShell: 'auto',
         windowCloseBehavior: 'ask',
-        coderRuntimeMode: 'daemon',
         runtimeDefaults: {},
       }),
       loadKodaxDefaults: async () => ({

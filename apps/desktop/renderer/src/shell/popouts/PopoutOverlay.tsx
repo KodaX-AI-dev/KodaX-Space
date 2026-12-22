@@ -14,11 +14,14 @@
 // 右侧 slide-in 窄 panel。FULL_COVER_KINDS 控制谁走全宽。
 // **F059c**: artifact 加入 full-cover —— HTML/图表/报告在 760px 窄条里被截、读不全
 // (用户反馈 2026-06-15)。⤢ 后铺满整个中间对话区 (像 diff)；再"单独打开"走 L3 独立窗口。
-const FULL_COVER_KINDS = new Set<string>(['files', 'diff', 'artifact', 'workflow']);
+// **F154**: wiki 加入 full-cover —— 铺满整个中间工作区，避免右侧窄抽屉把欢迎页热力图劈成两半，
+// 同时让 [[wikilink]] 长文阅读、Diff 快照与 Lint 视图有完整空间。
+const FULL_COVER_KINDS = new Set<string>(['files', 'diff', 'artifact', 'workflow', 'wiki']);
 const POPOUT_WIDTH: Record<string, string> = {
   preview: 'w-[880px]',
   terminal: 'w-[800px]',
   memory: 'w-[760px]',
+  wiki: 'w-[760px]',
   workflow: 'w-[900px]',
 };
 const DEFAULT_POPOUT_WIDTH = 'w-[480px]';
@@ -43,6 +46,7 @@ import { PlanPanel } from './PlanPanel.js';
 import { AgentsMdPanel } from './AgentsMdPanel.js';
 import { McpPanel } from './McpPanel.js';
 import { MemoryPanel } from './MemoryPanel.js';
+import { WikiPanel } from '../../features/wiki/WikiPanel.js';
 import { ArtifactsView } from '../../features/artifact/ArtifactsView.js';
 import { WorkflowManagementPanel } from '../../features/workflow/WorkflowManagementPanel.js';
 import { FloatingSurfaceHost } from '../FloatingSurfaceHost.js';
@@ -131,6 +135,7 @@ const POPOUT_TITLE_KEYS: Record<PopoutKind, MessageKey> = {
   agents: 'popout.title.agents',
   mcp: 'popout.title.mcp',
   memory: 'popout.title.memory',
+  wiki: 'popout.title.wiki',
   artifact: 'popout.title.artifact',
   workflow: 'popout.title.workflow',
 };
@@ -214,6 +219,7 @@ export function PopoutOverlay({
             {kind === 'agents' && <AgentsMdPanel />}
             {kind === 'mcp' && <McpPanel />}
             {kind === 'memory' && <MemoryPanel />}
+            {kind === 'wiki' && <WikiPanel />}
             {kind === 'artifact' && <ArtifactsView />}
             {kind === 'workflow' && (
               <div className="h-full min-h-0 overflow-hidden">

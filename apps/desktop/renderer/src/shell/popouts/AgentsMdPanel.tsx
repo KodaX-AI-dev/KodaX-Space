@@ -7,6 +7,7 @@
 //
 // 数据每次 popout 打开或 session/项目切换都重拉，与磁盘保持同步。
 
+import { readCatalog } from '../readCatalog.js';
 import { useEffect, useRef, useState } from 'react';
 import { FileText, Bot } from 'lucide-react';
 import type {
@@ -425,8 +426,7 @@ function CustomAgentsTab(): JSX.Element {
     let cancelled = false;
     setLoading(true);
     setError(null);
-    void window.kodaxSpace
-      .invoke('agent.discover', { projectRoot })
+    void readCatalog('agent.discover', { projectRoot })
       .then((r) => {
         if (cancelled) return;
         if (!r.ok) {

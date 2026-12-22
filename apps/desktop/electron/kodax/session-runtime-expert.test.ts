@@ -24,23 +24,23 @@ test('a Partner expert survives a new runtime-store instance and can be explicit
   const store = new SessionRuntimeStore(directory);
 
   assert.equal(
-    await store.set('expert-session', { provider: 'mock', partnerExpert: expert }),
+    await store.set('expert-session', { provider: 'anthropic', partnerExpert: expert }),
     true,
   );
   const reopened = new SessionRuntimeStore(directory);
   assert.deepEqual(await reopened.read('expert-session'), {
-    provider: 'mock',
+    provider: 'anthropic',
     partnerExpert: expert,
   });
   assert.equal(await reopened.set('expert-session', { partnerExpert: undefined }), true);
-  assert.deepEqual(await reopened.read('expert-session'), { provider: 'mock' });
+  assert.deepEqual(await reopened.read('expert-session'), { provider: 'anthropic' });
 });
 
 test('a schema-bounded escaped expert fits the connector-era runtime metadata limit', async (t) => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'space-expert-runtime-limit-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = new SessionRuntimeStore(directory);
-  await store.set('expert-session', { provider: 'mock', partnerExpert: expert });
+  await store.set('expert-session', { provider: 'anthropic', partnerExpert: expert });
   const control = '\u0000';
 
   assert.equal(
@@ -75,13 +75,13 @@ test('a runtime sidecar beyond 256 KiB is rejected and never overwritten', async
     JSON.stringify({
       version: 1,
       sessionId: 'expert-session',
-      provider: 'mock',
+      provider: 'anthropic',
       partnerExpert: expert,
       updatedAt: 'x'.repeat(256 * 1024),
     }),
   );
   await fs.writeFile(filePath, previous);
   assert.equal(await store.read('expert-session'), null);
-  assert.equal(await store.set('expert-session', { provider: 'mock' }), false);
+  assert.equal(await store.set('expert-session', { provider: 'anthropic' }), false);
   assert.deepEqual(await fs.readFile(filePath), previous);
 });

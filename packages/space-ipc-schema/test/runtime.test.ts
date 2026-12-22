@@ -216,6 +216,54 @@ test('run projection carries the SDK rc.5 history rejection only as true', () =>
   assert.equal(run(false).success, false);
 });
 
+test('run projections accept Host limit and stall outcomes with a bounded task signal', () => {
+  const run = (code: string) =>
+    spaceRuntimeRunProjectionSchema.safeParse({
+      runId: 'run_time_limit',
+      sessionId: 'session_time_limit',
+      phase: 'interrupted',
+      terminal: {
+        revision: 1,
+        kind: 'interrupted',
+        code,
+        effectOutcome: 'unknown',
+        signal: 'blocked',
+        signalReason: 'No progress',
+      },
+    });
+  for (const code of [
+    'time_limit',
+    'token_limit',
+    'output_limit',
+    'stall_circuit_breaker',
+    'stall_wrapped_up',
+    'unknown',
+  ]) {
+    const result = run(code);
+    assert.ok(result.success);
+    assert.equal(result.data.terminal?.signal, 'blocked');
+    assert.equal(result.data.terminal?.signalReason, 'No progress');
+  }
+  assert.equal(run('made_up_code').success, false);
+});
+
+test('connection projection accepts the served Host integration domain', () => {
+  const hostDomain = { domain: 'host', path: 'C:\\srv\\host.json', watching: true } as const;
+  const withDomains = (domains: readonly unknown[]) =>
+    runtimeConnectionChangedChannel.payload.safeParse({
+      ...connection,
+      integrations: { state: 'healthy', domains },
+    }).success;
+  const all = [
+    hostDomain,
+    { ...hostDomain, domain: 'mcp' },
+    { ...hostDomain, domain: 'a2a' },
+    { ...hostDomain, domain: 'extensions' },
+  ];
+  assert.equal(withDomains(all), true);
+  assert.equal(withDomains([...all, hostDomain]), false);
+});
+
 test('Runtime failure identifiers reject values outside the SDK safe character set', () => {
   for (const [field, value] of [
     ['upstreamErrorCode', 'gateway/model rejected=v2'],
@@ -298,7 +346,7 @@ test('selected-session live projection carries semantic spinner, Todo and queue 
   assert.equal(sessionLiveSnapshotChannel.input.safeParse({ sessionId: 's_1' }).success, true);
 });
 
-test('new Runtime lifecycle phases remain active and preserve stage, subtasks, and Stop truth', () => {
+test('new Runtime lifecycle phases remain active and preserve subtasks and Stop truth', () => {
   for (const phase of ['waiting_agent', 'recovering', 'unknown'] as const) {
     const parsed = spaceSessionLiveProjectionSchema.safeParse({
       sessionId: 's_1',
@@ -309,8 +357,6 @@ test('new Runtime lifecycle phases remain active and preserve stage, subtasks, a
         runId: `run_${phase}`,
         sessionId: 's_1',
         phase,
-        stage: phase === 'waiting_agent' ? 'waiting_agent' : phase,
-        stageChangedAt: 3,
         activeSubtaskCount: phase === 'waiting_agent' ? 2 : 0,
         startedAt: 2,
         ...(phase === 'unknown'
@@ -603,4 +649,86 @@ test('Runtime interaction projections preserve bounded display input and strip t
     }).success,
     false,
   );
+});
+
+test('G01 waiting/handoff and G02 backgroundShells/wake schemas parse valid facts and reject malformed payloads', () => {
+  const pausedRun = spaceRuntimeRunProjectionSchema.parse({
+    runId: 'run_pause_1',
+    sessionId: 's_1',
+    phase: 'recovering',
+    waiting: {
+      kind: 'paused',
+      since: 1_700_000_000_000,
+      reason: 'User paused at atomic boundary',
+    },
+  });
+  assert.equal(pausedRun.waiting?.kind, 'paused');
+
+  const live = spaceSessionLiveProjectionSchema.parse({
+    sessionId: 's_1',
+    projectionRevision: 9,
+    cursor,
+    transcriptRevision: 'tx_9',
+    activeRun: {
+      runId: 'run_handoff_1',
+      sessionId: 's_1',
+      phase: 'waiting_user_input',
+      waiting: {
+        kind: 'handoff',
+        since: 1_700_000_000_100,
+        reason: 'Complete SSO login',
+        interactionId: 'int_handoff_1',
+      },
+    },
+    queuedRuns: [],
+    activeTools: [],
+    todos: [],
+    queuedInputs: [],
+    interactions: [
+      {
+        source: 'coder-runtime',
+        kind: 'ask-user',
+        createdAt: 1_700_000_000_100,
+        state: 'pending',
+        request: {
+          kind: 'handoff',
+          reqId: 'int_handoff_1',
+          sessionId: 's_1',
+          reason: 'Complete SSO login',
+          instructions: 'Sign in at staging and return.',
+          category: 'auth',
+          target: 'https://staging.example.com/oauth',
+        },
+      },
+    ],
+    backgroundShells: [
+      {
+        id: 'sh_1',
+        command: 'npm run dev',
+        startedAt: 1_700_000_000_000,
+        status: 'running',
+        monitor: true,
+        outputFile: 'C:\\tmp\\sh_1.log',
+      },
+    ],
+    wake: {
+      pending: 2,
+      held: { reason: 'awaiting_user', waitingFor: 'int_handoff_1' },
+    },
+  });
+  assert.equal(live.backgroundShells?.length, 1);
+  assert.equal(live.wake?.pending, 2);
+
+  const bgChange = sessionLiveChangedChannel.payload.parse({
+    sessionId: 's_1',
+    baseProjectionRevision: 9,
+    projectionRevision: 10,
+    cursor,
+    change: {
+      domain: 'background',
+      backgroundShells: [],
+      wake: null,
+    },
+  });
+  assert.equal(bgChange.change.domain, 'background');
 });

@@ -3,8 +3,9 @@ import { VoiceInputButton } from '../features/voice/VoiceInputButton.js';
 // BottomBar - F011-revised
 // Composer footer: chips, textarea, attachments, mode controls, and send/stop.
 
+import { readCatalog } from './readCatalog.js';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ArrowUp, FileText, Folder, Plus, X } from 'lucide-react';
+import { ArrowUp, FileText, Film, Folder, Plus, X } from 'lucide-react';
 import {
   readPendingSessionStops,
   settlePendingSessionStops,
@@ -21,13 +22,17 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore, type UserImageAttachment } from '../store/appStore.js';
 import { mergeRestoredDraft } from '../store/composerRestore.js';
+import { productTranscriptSnapshot } from '../store/productSessionView.js';
+import { readProductItemText } from '../lib/productItemContent.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { ChipBar } from './ChipBar.js';
 import { ModelEffortSelector } from './ModelEffortSelector.js';
-import { useActiveModelRejectsImages } from './activeModelRoute.js';
+import {
+  useActiveModelRejectsImages,
+  useActiveModelVideoSupport,
+} from './activeModelRoute.js';
 import { ModeSelector } from './ModeSelector.js';
 import { ContextWindowIndicator } from './ContextWindowIndicator.js';
-import { QueueIndicator } from './QueueIndicator.js';
 import { AttachMenu } from './AttachMenu.js';
 import { PartnerAttachMenu } from './PartnerAttachMenu.js';
 import { AgentPicker } from './AgentPicker.js';
@@ -45,22 +50,31 @@ import {
   type InputHistoryDirection,
 } from './inputHistoryNavigation.js';
 import { parseLegacySkillToken, safeSkillSlashText } from './skillSlash.js';
-import { registerInsertReceiver } from './inputBridge.js';
+import {
+  registerDraftTemplateReceiver,
+  registerInsertReceiver,
+} from './inputBridge.js';
 import { resolveSessionCreateInputs } from './createSession.js';
 import {
   clipboardImageFiles,
   createPendingAttachmentGate,
   inlineImageMediaType,
+  inlineVideoMediaType,
   type InlineImageMediaType,
+  type InlineVideoMediaType,
   isSupportedInlineImage,
+  isSupportedInlineVideo,
   type PendingAttachmentGate,
 } from './attachmentFiles.js';
 import { useActivityState } from './ActivitySpinner.js';
 import { ExecutionFactsIndicator } from './ExecutionFactsIndicator.js';
 import { AgentModeSelector, PartnerWorkModeIndicator } from './AgentModeSelector.js';
 // Retired StashNotice; file changes now live in RightSidebar.ChangesSection.
-import { RetryBanner } from './RetryBanner.js';
 import { AskUserDockBar } from '../features/ask-user/AskUserInline.js';
+import {
+  ComposerPauseResumeButton,
+  ComposerRunLifecycleBar,
+} from './ComposerRunLifecycleBar.js';
 import { NotificationsSurface } from './NotificationsSurface.js';
 import { ComposerNotice } from './ComposerNotice.js';
 import { pushToast } from '../store/toastStore.js';
@@ -93,15 +107,7 @@ import {
   type ComposerSendOperationSettlement,
   type TrackedStateAction,
 } from './composerInvoke.js';
-import {
-  bufferIndexForSelectorTurn,
-  canRewindSelectorTurn,
-  latestSelectorTurnIndex,
-  localNoticeCutoffSentAtForSelectorTurn,
-  messageForSelectorTurn,
-  previousSelectorTurnIndex,
-  selectorTurnIndexesByMessageId,
-} from '../features/session/turnIndex.js';
+import { selectorTurnIndexesByMessageId } from '../features/session/turnIndex.js';
 import {
   PARTNER_SOURCES_CHANGED_EVENT,
   clearPartnerPendingSources,
@@ -109,7 +115,14 @@ import {
 } from '../features/partner/partnerWorkbench.js';
 import { usePartnerExpert } from '../features/extensions/PartnerExpertProvider.js';
 import { PartnerExpertChip } from '../features/extensions/PartnerExpertChip.js';
-import { PartnerCapabilityBar } from '../features/extensions/PartnerCapabilityBar.js';
+import {
+  PartnerCapabilityBar,
+  useHasPartnerCapabilityGroups,
+} from '../features/extensions/PartnerCapabilityBar.js';
+import { ExtensionQuickActionsBar } from '../features/extensions/ExtensionQuickActionsBar.js';
+import { SkillDraftEditor, useSkillDraft } from '../features/extensions/SkillDraftEditor.js';
+import { applyDraftTemplateInsertion } from '../features/extensions/extensionQuickActions.js';
+import { useOptionalSpaceExtensions } from '../features/extensions/SpaceExtensionsProvider.js';
 import { PartnerExpertMenuContent } from '../features/extensions/PartnerExpertMenuContent.js';
 import type { PartnerExpertDraftCapture } from '../features/extensions/partnerExpertBinding.js';
 import { usePartnerConnectors } from '../features/extensions/PartnerConnectorProvider.js';
@@ -130,11 +143,7 @@ const SLASH_ARGS_MAX = 20;
 
 const EMPTY_INPUT_HISTORY: readonly string[] = [];
 
-import {
-  commandHistoryTurnSelector,
-  performHistoryTurnAction,
-  usesProductHistoryActions,
-} from '../lib/historyTurnAction.js';
+import { commandHistoryTurnSelector, performHistoryTurnAction } from '../lib/historyTurnAction.js';
 
 type QueueMode = 'interrupt' | 'after-turn';
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
@@ -153,12 +162,16 @@ export function rejectedSessionSendText(result: RejectedSessionSend, t: Translat
       return t('bottom.sendRejected.unsupportedInterrupt');
     case 'image_input_unsupported':
       return t('bottom.sendRejected.imageInputUnsupported');
+    case 'video_input_unsupported':
+      return t('bottom.sendRejected.videoInputUnsupported');
     case 'interrupt_window_closed':
       return t('bottom.sendRejected.interruptWindowClosed');
     case 'session_data_changed':
       return t('bottom.sendRejected.sessionDataChanged');
     case 'session_recovering':
       return t('message.sessionRecovering');
+    case 'session_recovery_stalled':
+      return t('message.sessionRecoveryStalled');
     case 'session_history_unavailable':
       return t('bottom.sendRejected.sessionHistoryUnavailable');
     case 'cancelled_before_admission':
@@ -189,6 +202,14 @@ interface PendingImage {
   readonly label: string;
 }
 
+interface PendingVideo {
+  readonly path: string;
+  readonly name: string;
+  readonly mediaType: InlineVideoMediaType;
+  readonly source: InputArtifactSource;
+  readonly bytes: number;
+}
+
 interface PendingFileRef {
   readonly path: string;
   readonly name: string;
@@ -200,6 +221,7 @@ interface PendingFileRef {
 }
 
 const MAX_PENDING_IMAGES = 8;
+const MAX_PENDING_VIDEOS = 4;
 const MAX_PENDING_FILE_REFS = 32;
 
 function useTrackedState<T>(initialValue: T) {
@@ -579,7 +601,6 @@ export function BottomBar(): JSX.Element {
   const pendingModel = useAppStore((s) => s.pendingModel);
   const pendingReasoningMode = useAppStore((s) => s.pendingReasoningMode);
   const pendingPermissionMode = useAppStore((s) => s.pendingPermissionMode);
-  const pendingAgentMode = useAppStore((s) => s.pendingAgentMode);
   const setPendingProviderId = useAppStore((s) => s.setPendingProviderId);
   const acknowledgePendingSendRun = useAppStore((s) => s.acknowledgePendingSendRun);
   const bindUserMessageRuntimeRun = useAppStore((s) => s.bindUserMessageRuntimeRun);
@@ -592,7 +613,6 @@ export function BottomBar(): JSX.Element {
   const promoteQueuedUserMessage = useAppStore((s) => s.promoteQueuedUserMessage);
   const convertUserMessageToQueued = useAppStore((s) => s.convertUserMessageToQueued);
   const appendWorkflowNotice = useAppStore((s) => s.appendWorkflowNotice);
-  const resetSessionMessages = useAppStore((s) => s.resetSessionMessages);
   const upsertSession = useAppStore((s) => s.upsertSession);
   const setCurrentSession = useAppStore((s) => s.setCurrentSession);
   const setPendingSend = useAppStore((s) => s.setPendingSend);
@@ -618,12 +638,14 @@ export function BottomBar(): JSX.Element {
   const creatingSessionRef = useRef<{ scope: string; promise: Promise<string | null> } | undefined>(
     undefined,
   );
-  const [busySlashName, setBusySlashName] = useState<string | null>(null);
+  // Manual /compact can run without a Host activity update. Keep it scoped to its session.
+  const [compactSessionId, setCompactSessionId] = useState<string | null>(null);
   const [isAttaching, setIsAttaching] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [attachOpen, setAttachOpen] = useState(false);
   // Images already persisted to main-process temp storage and awaiting send.
   const [pendingImages, setPendingImages, pendingImagesRef] = useTrackedState<PendingImage[]>([]);
+  const [pendingVideos, setPendingVideos, pendingVideosRef] = useTrackedState<PendingVideo[]>([]);
   const [pendingFileRefs, setPendingFileRefs, pendingFileRefsRef] = useTrackedState<
     PendingFileRef[]
   >([]);
@@ -659,6 +681,7 @@ export function BottomBar(): JSX.Element {
   // Paste/drop warnings are local to the composer.
   const [imageErr, setImageErr] = useState<string | null>(null);
   const modelRejectsImages = useActiveModelRejectsImages(pendingImages.length > 0);
+  const modelVideoSupport = useActiveModelVideoSupport(pendingVideos.length > 0);
   const textareaRef = useRef<ComposerEditorHandle | null>(null);
   const [historyIdx, setHistoryIdx] = useState(-1);
   const draftRef = useRef<string>('');
@@ -681,7 +704,27 @@ export function BottomBar(): JSX.Element {
   const composerDraftIsOccupied = (): boolean =>
     promptRef.current.length > 0 ||
     pendingImagesRef.current.length > 0 ||
+    pendingVideosRef.current.length > 0 ||
     pendingFileRefsRef.current.length > 0;
+
+  const pendingRestore = useAppStore((s) =>
+    currentSessionId ? s.composerRestoreBySession[currentSessionId] : undefined,
+  );
+  const composing = useRef(false);
+  const skill = useSkillDraft(
+    () =>
+      busy ||
+      workModeBusyRef.current ||
+      isStreaming ||
+      composing.current ||
+      partnerExpertBusy ||
+      pendingRestore !== undefined ||
+      attachmentGateRef.current!.isPending() ||
+      composerDraftIsOccupied() ||
+      !!textareaRef.current?.value ||
+      (currentSurface === 'partner' && readPartnerPendingSources(currentProjectPath).length > 0),
+  );
+  const skillActive = !!skill.draft && (!skill.draft.operationId || !!skill.draft.sending);
 
   function focusComposerSoon(): void {
     const focusNow = (): void => textareaRef.current?.focus({ preventScroll: true });
@@ -720,6 +763,7 @@ export function BottomBar(): JSX.Element {
   /** Insert text into the textarea at the current caret or selection. */
   const insertAtCaret = useCallback(
     (text: string): void => {
+      if (skillActive) return;
       const ta = textareaRef.current;
       if (!ta) {
         setPrompt((p) => p + text);
@@ -745,7 +789,7 @@ export function BottomBar(): JSX.Element {
         }
       });
     },
-    [setPrompt],
+    [setPrompt, skillActive],
   );
 
   useEffect(() => {
@@ -769,6 +813,7 @@ export function BottomBar(): JSX.Element {
 
   useEffect(() => {
     const onPrefill = (e: Event): void => {
+      if (skillActive) return;
       const detail = (e as CustomEvent<{ text?: string; submit?: boolean; queueMode?: QueueMode }>)
         .detail;
       if (typeof detail?.text !== 'string') return;
@@ -789,14 +834,11 @@ export function BottomBar(): JSX.Element {
     };
     window.addEventListener('kodax-space.compose-prefill', onPrefill);
     return () => window.removeEventListener('kodax-space.compose-prefill', onPrefill);
-  }, [setPrompt, invalidateVoiceDraft]);
+  }, [setPrompt, invalidateVoiceDraft, skillActive]);
 
   // A queued input taken back returns here; it waits in the store while another session is open.
-  const pendingRestore = useAppStore((s) =>
-    currentSessionId ? s.composerRestoreBySession[currentSessionId] : undefined,
-  );
   useEffect(() => {
-    if (!currentSessionId || pendingRestore === undefined) return;
+    if (skillActive || !currentSessionId || pendingRestore === undefined) return;
     const restored = useAppStore.getState().consumeComposerRestore(currentSessionId);
     if (restored === undefined) return;
     const next = mergeRestoredDraft(promptRef.current, restored);
@@ -809,7 +851,35 @@ export function BottomBar(): JSX.Element {
       ta.setSelectionRange(next.length, next.length);
       setCaret(next.length);
     });
-  }, [currentSessionId, pendingRestore, promptRef, setPrompt]);
+  }, [currentSessionId, pendingRestore, promptRef, setPrompt, skillActive]);
+
+  const spaceExtensions = useOptionalSpaceExtensions();
+  const hasPartnerCapabilities = useHasPartnerCapabilityGroups();
+
+  /** Non-destructive draft template insertion: blocks active slash drafts and preserves selection. */
+  const insertDraftTemplate = useCallback(
+    (text: string): void => {
+      if (skillActive) return;
+      const ta = textareaRef.current;
+      const currentValue = ta ? ta.value : draftRef.current;
+      const start = ta?.selectionStart ?? currentValue.length;
+      const end = ta?.selectionEnd ?? currentValue.length;
+      const result = applyDraftTemplateInsertion(currentValue, start, end, text);
+      if (result.kind === 'blocked-slash') {
+        pushToast(t('extensions.quickActionsSlashBlocked'), 'warning', 2500);
+        return;
+      }
+      setPrompt(result.nextValue);
+      requestAnimationFrame(() => {
+        const live = textareaRef.current;
+        if (!live) return;
+        live.focus();
+        const clamped = Math.max(0, Math.min(result.caretPos, live.value.length));
+        live.setSelectionRange(clamped, clamped);
+      });
+    },
+    [setPrompt, t, skillActive],
+  );
 
   useEffect(() => {
     return registerInsertReceiver((text) => {
@@ -817,6 +887,12 @@ export function BottomBar(): JSX.Element {
       insertAtCaret(safe);
     });
   }, [insertAtCaret]);
+
+  useEffect(() => {
+    return registerDraftTemplateReceiver((text) => {
+      insertDraftTemplate(text);
+    });
+  }, [insertDraftTemplate]);
 
   async function ensureSession(): Promise<string | null> {
     const scope = `${currentSurface}:${currentProjectPath}:${useAppStore.getState().currentSessionId}`;
@@ -863,9 +939,12 @@ export function BottomBar(): JSX.Element {
       pendingProviderId,
       pendingReasoningMode,
       pendingPermissionMode,
-      pendingAgentMode,
       pendingModel,
     });
+    if (provider === null) {
+      setErr(t('modelPicker.noConfiguredProviders'));
+      return null;
+    }
     let expertDraft: PartnerExpertDraftCapture | undefined;
     let connectorDraft: PartnerConnectorDraftCapture | undefined;
     if (currentSurface === 'partner' && partnerExpert) {
@@ -1081,6 +1160,8 @@ export function BottomBar(): JSX.Element {
   }
 
   function startAttachmentOperation(operation: () => Promise<void>): void {
+    if (skillActive) return;
+    skill.invalidate();
     const release = attachmentGateRef.current!.begin();
     let pending: Promise<void>;
     try {
@@ -1154,6 +1235,10 @@ export function BottomBar(): JSX.Element {
     setPendingFileRefs((prev) => prev.filter((_, i) => i !== idx));
   }
 
+  function removePendingVideo(idx: number): void {
+    setPendingVideos((prev) => prev.filter((_, i) => i !== idx));
+  }
+
   async function attachLocalFiles(
     files: readonly File[],
     source: 'drag-drop' | 'file-picker' | 'clipboard',
@@ -1166,7 +1251,12 @@ export function BottomBar(): JSX.Element {
 
     setImageErr(null);
     const imageFiles = files.filter(isSupportedInlineImage);
-    const referenceFiles = files.filter((file) => !isSupportedInlineImage(file));
+    const videoFiles = files.filter(
+      (file) => !isSupportedInlineImage(file) && isSupportedInlineVideo(file),
+    );
+    const referenceFiles = files.filter(
+      (file) => !isSupportedInlineImage(file) && !isSupportedInlineVideo(file),
+    );
     const room = Math.max(0, MAX_PENDING_FILE_REFS - pendingFileRefs.length);
     const acceptedRefs = referenceFiles.slice(0, room);
     if (acceptedRefs.length < referenceFiles.length) {
@@ -1198,8 +1288,33 @@ export function BottomBar(): JSX.Element {
       );
     }
 
+    const videoRoom = Math.max(0, MAX_PENDING_VIDEOS - pendingVideos.length);
+    const acceptedVideos = videoFiles.slice(0, videoRoom);
+    if (acceptedVideos.length < videoFiles.length) {
+      setImageErr(t('bottom.maxVideos', { max: MAX_PENDING_VIDEOS }));
+    }
+    const videos: PendingVideo[] = [];
+    for (const file of acceptedVideos) {
+      const filePath = getDroppedFilePath(file);
+      const mediaType = inlineVideoMediaType(file);
+      if (!filePath || !mediaType) {
+        unresolved += 1;
+        continue;
+      }
+      videos.push({
+        path: filePath,
+        name: file.name || filePath.split(/[\\/]/).at(-1) || 'video',
+        mediaType,
+        source,
+        bytes: file.size,
+      });
+    }
+
     if (refs.length > 0) {
       setPendingFileRefs((prev) => [...prev, ...refs]);
+    }
+    if (videos.length > 0) {
+      setPendingVideos((prev) => [...prev, ...videos]);
     }
     if (unresolved > 0) {
       setImageErr(t(UNRESOLVED_FILES_MESSAGE[source], { count: unresolved }));
@@ -1292,7 +1407,7 @@ export function BottomBar(): JSX.Element {
     const immediateEcho = optimisticWorkflow || name === 'compact';
     const commandEcho = slashEchoText(name, args);
     setBusy(true);
-    setBusySlashName(name);
+    setCompactSessionId(name === 'compact' ? sessionId : null);
     setErr(null);
     try {
       if (immediateEcho) {
@@ -1327,7 +1442,7 @@ export function BottomBar(): JSX.Element {
         );
         return false;
       }
-      const { ok, message, echo, clearStream, unknownCommand, marker } = result.data;
+      const { ok, message, echo, unknownCommand, marker } = result.data;
       if (ok && name.toLowerCase() === 'repointel' && args[0]?.toLowerCase() === 'warm')
         useAppStore
           .getState()
@@ -1347,13 +1462,8 @@ export function BottomBar(): JSX.Element {
       if (echo && message) {
         // F031: show the command and the handler feedback in the conversation stream.
         if (!immediateEcho) appendUserMessage(sessionId, commandEcho);
-        if (!clearStream) {
-          if (optimisticWorkflow) appendWorkflowNotice(sessionId, message);
-          else appendUserMessage(sessionId, message);
-        }
-      }
-      if (clearStream) {
-        resetSessionMessages(sessionId);
+        if (optimisticWorkflow) appendWorkflowNotice(sessionId, message);
+        else appendUserMessage(sessionId, message);
       }
       if (!ok && message) {
         if (optimisticWorkflow) appendWorkflowNotice(sessionId, `[workflow] ${message}`);
@@ -1363,7 +1473,7 @@ export function BottomBar(): JSX.Element {
       }
       return false;
     } finally {
-      setBusySlashName(null);
+      setCompactSessionId(null);
       setBusy(false);
     }
   }
@@ -1383,7 +1493,6 @@ export function BottomBar(): JSX.Element {
     appendUserMessage(sessionId, `/${name} ${args.join(' ')}`.trim());
 
     const state = useAppStore.getState();
-    const events = state.eventsBySession[sessionId] ?? [];
 
     if (action === 'new-session') {
       startNewConversation();
@@ -1391,24 +1500,27 @@ export function BottomBar(): JSX.Element {
     }
 
     if (action === 'copy-last') {
-      let lastText = '';
-      for (let i = events.length - 1; i >= 0; i--) {
-        const ev = events[i];
-        if (ev.kind === 'text_delta') lastText = (ev as { text?: string }).text + lastText;
-        else if (ev.kind === 'session_complete' || ev.kind === 'session_error') {
-          continue;
-        } else if (
-          lastText.length > 0 &&
-          (ev.kind === 'tool_result' || ev.kind === 'session_start')
-        ) {
-          break;
-        }
-      }
-      if (lastText.length === 0) {
+      const answer = productTranscriptSnapshot(sessionId)
+        ?.items.filter((item) => item.type === 'assistant' && item.text.length > 0)
+        .at(-1);
+      if (!answer) {
         pushToast(t('bottom.noAssistantMessageToCopy'), 'warning');
         return;
       }
       try {
+        // A long answer is held as a preview; the whole body is read from the Host.
+        const lastText = await readProductItemText(answer, async (cursor) => {
+          const bridge = window.kodaxSpace;
+          if (!bridge) throw new Error(t('conversation.historyRuntimeUnavailable'));
+          const result = await bridge.invoke('session.productItem', {
+            sessionId,
+            itemId: answer.id,
+            part: 'text',
+            ...(cursor !== undefined ? { cursor } : {}),
+          });
+          if (!result.ok) throw new Error(result.error.message);
+          return result.data;
+        });
         await navigator.clipboard.writeText(lastText);
         pushToast(t('bottom.copiedChars', { count: lastText.length }), 'success');
       } catch (err) {
@@ -1423,18 +1535,8 @@ export function BottomBar(): JSX.Element {
     }
 
     if (action === 'show-cost') {
-      let lastIter = 0;
-      let maxIter = 0;
-      for (const ev of events) {
-        if (ev.kind === 'iteration_end' && ev.contextKind !== 'child') {
-          const e = ev as {
-            iter?: number;
-            maxIter?: number;
-          };
-          if (typeof e.iter === 'number') lastIter = e.iter;
-          if (typeof e.maxIter === 'number') maxIter = e.maxIter;
-        }
-      }
+      // Only a Run in progress has a step count.
+      const iteration = state.liveProjectionBySession[sessionId]?.iteration;
       const usage = state.sessionTokenUsageBySession[sessionId];
       const inputTokens = usage?.inputTokens ?? 0;
       const outputTokens = usage?.outputTokens ?? 0;
@@ -1448,7 +1550,7 @@ export function BottomBar(): JSX.Element {
       const totalTokens = inputTokens + outputTokens;
       const lines = [
         `[cost] session: ${sessionId.slice(0, 12)}...`,
-        `  iterations: ${lastIter}/${maxIter || '?'}`,
+        `  iterations: ${iteration ? `${iteration.current}/${iteration.max || '?'}` : 'none in progress'}`,
         `  input tokens${hasCacheBreakdown ? ' (regular)' : ''}: ${regularInputTokens.toLocaleString()}`,
         `  cached input: ${cacheReadTokens?.toLocaleString() ?? 'not reported'}`,
         `  cache writes: ${cacheWriteTokens?.toLocaleString() ?? 'not reported'}`,
@@ -1515,7 +1617,6 @@ export function BottomBar(): JSX.Element {
         appendUserMessage(sessionId, '[repointel] IPC unavailable');
         return;
       }
-      const traces = events.filter((ev) => ev.kind === 'repointel_trace');
       const result = await invokeComposerIpc('repointel.status', {
         sessionId,
         projectRoot: state.currentProjectPath ?? undefined,
@@ -1534,50 +1635,10 @@ export function BottomBar(): JSX.Element {
         `  project exists: ${status.projectExists ? 'yes' : 'no'}`,
         `  git root: ${status.gitRoot ?? '(not detected)'}`,
         `  trace source: ${status.traceSource}`,
-        `  recent session traces: ${traces.length}`,
         `  warm: ${status.warmSupported ? 'supported' : 'unsupported'}`,
         `  warm reason: ${status.warmReason}`,
         '  diagnostics:',
         ...status.diagnostics.map((d) => `    - [${d.status}] ${d.id}: ${d.detail}`),
-      ];
-      appendUserMessage(sessionId, lines.join('\n'));
-      return;
-    }
-
-    if (action === 'show-repointel-trace' || action === 'show-repointel') {
-      const traces: Array<{
-        kind: string;
-        mode?: string;
-        engine?: string;
-        status?: string;
-        latencyMs?: number;
-        cacheHit?: boolean;
-      }> = [];
-      for (let i = events.length - 1; i >= 0 && traces.length < 8; i--) {
-        const ev = events[i];
-        if (ev.kind === 'repointel_trace') {
-          const e = (ev as { event?: (typeof traces)[number] }).event;
-          if (e) traces.unshift(e);
-        }
-      }
-      if (traces.length === 0) {
-        appendUserMessage(
-          sessionId,
-          '[repointel] no traces yet - KodaX repo-intelligence has not emitted any events this session',
-        );
-        return;
-      }
-      const lines = [
-        `[repointel] last ${traces.length} trace(s):`,
-        ...traces.map((t, i) => {
-          const parts = [`${i + 1}. ${t.kind}`];
-          if (t.mode) parts.push(`mode=${t.mode}`);
-          if (t.engine) parts.push(`engine=${t.engine}`);
-          if (t.status) parts.push(`status=${t.status}`);
-          if (typeof t.latencyMs === 'number') parts.push(`${t.latencyMs}ms`);
-          if (t.cacheHit) parts.push('cache=hit');
-          return `  ${parts.join(' | ')}`;
-        }),
       ];
       appendUserMessage(sessionId, lines.join('\n'));
       return;
@@ -1738,7 +1799,7 @@ export function BottomBar(): JSX.Element {
       }
       const lines = ['[reload] refreshed:'];
       if (currentProjectPath) {
-        const skills = await invokeComposerIpc('skill.discover', {
+        const skills = await readCatalog('skill.discover', {
           projectRoot: currentProjectPath,
           forceReload: true,
         });
@@ -1809,7 +1870,7 @@ export function BottomBar(): JSX.Element {
           return;
         }
       }
-      const r = await invokeComposerIpc(
+      const r = await readCatalog(
         'mcp.servers',
         currentProjectPath ? { projectRoot: currentProjectPath } : undefined,
       );
@@ -1929,176 +1990,20 @@ export function BottomBar(): JSX.Element {
 
     if (action === 'fork-session' || action === 'rewind-session') {
       const session = state.sessions.find((candidate) => candidate.sessionId === sessionId);
-      if (session && usesProductHistoryActions(session)) {
-        const operation = action === 'fork-session' ? 'fork' : 'rewind';
-        const selector = commandHistoryTurnSelector(args, operation);
-        if (!selector) {
-          appendUserMessage(sessionId, t('session.turnInvalidIndex'));
-          return;
-        }
-        return performHistoryTurnAction(session, operation, selector, t);
-      }
-    }
-    if (action === 'fork-session') {
-      if (!window.kodaxSpace) {
-        appendUserMessage(sessionId, '[fork] IPC unavailable');
-        return;
-      }
-      const session = state.sessions.find((s) => s.sessionId === sessionId);
+      const operation = action === 'fork-session' ? 'fork' : 'rewind';
       if (!session) {
-        appendUserMessage(sessionId, '[fork] current session is not in the renderer list');
+        const message = window.kodaxSpace
+          ? 'current session is not in the renderer list'
+          : 'IPC unavailable';
+        appendUserMessage(sessionId, `[${operation}] ${message}`);
         return;
       }
-      if (args[0] && !/^\d+$/.test(args[0])) {
-        appendUserMessage(
-          sessionId,
-          '[fork] entry-id/label selection is not exposed in Space yet; forking current branch.',
-        );
-      }
-      const userMsgs = state.userMessagesBySession[sessionId] ?? [];
-      const latestTurnIndex = latestSelectorTurnIndex(userMsgs);
-      if (latestTurnIndex === undefined) {
-        appendUserMessage(sessionId, '[fork] no loaded user turn is available to fork');
+      const selector = commandHistoryTurnSelector(args, operation);
+      if (!selector) {
+        appendUserMessage(sessionId, t('session.turnInvalidIndex'));
         return;
       }
-      const requestedIdx = args[0] && /^\d+$/.test(args[0]) ? Number(args[0]) : undefined;
-      if (requestedIdx !== undefined && bufferIndexForSelectorTurn(userMsgs, requestedIdx) < 0) {
-        appendUserMessage(
-          sessionId,
-          `[fork] turn ${requestedIdx} is not available in the loaded history window`,
-        );
-        return;
-      }
-      const forkPointTurnIdx = requestedIdx ?? latestTurnIndex;
-      const forkPointMessage = messageForSelectorTurn(userMsgs, forkPointTurnIdx);
-      const historyBoundary = forkPointMessage?.historyBoundary;
-      if (session.provider !== 'mock' && historyBoundary === undefined) {
-        appendUserMessage(
-          sessionId,
-          '[fork] exact persisted history boundary is not available yet',
-        );
-        return;
-      }
-      const r = await invokeComposerIpc(
-        'session.fork',
-        { sessionId, forkPointTurnIdx, ...(historyBoundary ? { historyBoundary } : {}) },
-        { timeoutMs: null },
-      );
-      if (!r.ok || 'changed' in r.data) {
-        const message = r.ok ? t('session.turnChanged') : (r.error?.message ?? 'unknown');
-        appendUserMessage(sessionId, `[fork] failed: ${message}`);
-        return;
-      }
-      const childTitle =
-        session.title !== undefined
-          ? `${session.title.replace(/( \(fork\))+$/, '')} (fork)`
-          : undefined;
-      const childSession = {
-        ...session,
-        sessionId: r.data.newSessionId,
-        title: childTitle,
-        createdAt: r.data.createdAt,
-        lastActivityAt: r.data.createdAt,
-        parentSessionId: sessionId,
-        forkPointTurnIdx,
-      };
-      state.upsertSession(childSession);
-      state.forkSessionBuffers(sessionId, r.data.newSessionId, forkPointTurnIdx);
-      const latest = useAppStore.getState();
-      const latestSurface = useSurfaceStore.getState().currentSurface;
-      if (
-        shouldActivateSessionForCurrentScope(childSession, {
-          currentProjectPath: latest.currentProjectPath,
-          currentSurface: latestSurface,
-        })
-      ) {
-        state.setCurrentSession(r.data.newSessionId);
-      }
-      appendUserMessage(
-        sessionId,
-        `[fork] created ${r.data.newSessionId} from turn ${forkPointTurnIdx}`,
-      );
-      return;
-    }
-
-    if (action === 'rewind-session') {
-      if (!window.kodaxSpace) {
-        appendUserMessage(sessionId, '[rewind] IPC unavailable');
-        return;
-      }
-      const session = state.sessions.find((candidate) => candidate.sessionId === sessionId);
-      if (!session) {
-        appendUserMessage(sessionId, '[rewind] current session is not in the renderer list');
-        return;
-      }
-      const userMsgs = state.userMessagesBySession[sessionId] ?? [];
-      const latestTurnIndex = latestSelectorTurnIndex(userMsgs);
-      if (latestTurnIndex === undefined) {
-        appendUserMessage(sessionId, '[rewind] nothing to rewind; no turns yet');
-        return;
-      }
-      if (args[0] && !/^\d+$/.test(args[0])) {
-        appendUserMessage(
-          sessionId,
-          '[rewind] entry-id/label selection is not exposed in Space yet; rewinding one turn.',
-        );
-      }
-      const requestedIdx = args[0] && /^\d+$/.test(args[0]) ? Number(args[0]) : undefined;
-      const previousTurnIndex = previousSelectorTurnIndex(userMsgs);
-      if (requestedIdx === undefined && previousTurnIndex === undefined) {
-        appendUserMessage(sessionId, '[rewind] no earlier turn to rewind to');
-        return;
-      }
-      if (
-        requestedIdx !== undefined &&
-        (bufferIndexForSelectorTurn(userMsgs, requestedIdx) < 0 ||
-          !canRewindSelectorTurn(userMsgs, requestedIdx))
-      ) {
-        appendUserMessage(
-          sessionId,
-          `[rewind] turn ${requestedIdx} is not an earlier turn in the loaded history window`,
-        );
-        return;
-      }
-      const rewindPastTurnIdx = requestedIdx ?? previousTurnIndex!;
-      const rewindMessage = messageForSelectorTurn(userMsgs, rewindPastTurnIdx);
-      const historyBoundary = rewindMessage?.historyBoundary;
-      const localNoticeCutoffSentAt = localNoticeCutoffSentAtForSelectorTurn(
-        userMsgs,
-        rewindPastTurnIdx,
-      );
-      if (session.provider !== 'mock' && historyBoundary === undefined) {
-        appendUserMessage(
-          sessionId,
-          '[rewind] exact persisted history boundary is not available yet',
-        );
-        return;
-      }
-      const r = await invokeComposerIpc(
-        'session.rewind',
-        {
-          sessionId,
-          rewindPastTurnIdx,
-          ...(historyBoundary ? { historyBoundary } : {}),
-          ...(localNoticeCutoffSentAt !== undefined ? { localNoticeCutoffSentAt } : {}),
-        },
-        { timeoutMs: null },
-      );
-      if (!r.ok) {
-        appendUserMessage(sessionId, `[rewind] failed: ${r.error?.message ?? 'unknown'}`);
-        return;
-      }
-      if (!r.data.ok) {
-        appendUserMessage(sessionId, `[rewind] rejected: ${r.data.reason ?? 'unknown'}`);
-        return;
-      }
-      if (r.data.diskRewound === false) {
-        appendUserMessage(sessionId, '[rewind] rejected: disk history was not rewound');
-        return;
-      }
-      state.rewindSessionBuffers(sessionId, rewindPastTurnIdx);
-      appendUserMessage(sessionId, `[rewind] rewound to turn ${rewindPastTurnIdx}`);
-      return;
+      return performHistoryTurnAction(session, operation, selector, t);
     }
 
     if (action === 'list-skills') {
@@ -2107,11 +2012,11 @@ export function BottomBar(): JSX.Element {
         return;
       }
       const [skillsResult, commandsResult] = await Promise.all([
-        invokeComposerIpc('skill.discover', {
+        readCatalog('skill.discover', {
           projectRoot: currentProjectPath,
           forceReload: true,
         }),
-        invokeComposerIpc('slash.discover', undefined),
+        readCatalog('slash.discover', { projectRoot: currentProjectPath }),
       ]);
       if (!skillsResult.ok) {
         appendUserMessage(
@@ -2120,8 +2025,9 @@ export function BottomBar(): JSX.Element {
         );
         return;
       }
-      const commands = commandsResult.ok ? commandsResult.data.commands : [];
+      const commands = commandsResult.ok ? commandsResult.data.commands : null;
       const lines = [`[skills] ${skillsResult.data.skills.length} skill(s):`];
+      if (!commands) lines.push(t('catalog.slashFailed'));
       if (skillsResult.data.skills.length === 0) lines.push('  none found');
       for (const skill of skillsResult.data.skills.slice(0, 40)) {
         const hint = skill.argumentHint ? ` ${skill.argumentHint}` : '';
@@ -2142,12 +2048,17 @@ export function BottomBar(): JSX.Element {
     promptOverride?: string,
   ): Promise<void> {
     if (!window.kodaxSpace) return;
-    if (busy || workModeBusyRef.current || attachmentGateRef.current!.isPending()) return;
+    if (skillActive || busy || workModeBusyRef.current || attachmentGateRef.current!.isPending()) return;
+    skill.invalidate();
     if (partnerExpertBusy) {
       setErr(t('extensions.expertSaving'));
       return;
     }
-    const effectiveQueueMode = queueModeForRuntimePhase(queueMode, currentRuntimePhase);
+    const effectiveQueueMode = queueModeForRuntimePhase(
+      queueMode,
+      currentRuntimePhase,
+      runtimeActiveRun?.waiting?.kind,
+    );
     // The editor's committed text, not the last rendered draft: Enter can arrive before React
     // renders a paste.
     const promptAtSend = promptOverride ?? textareaRef.current?.value ?? prompt;
@@ -2155,7 +2066,13 @@ export function BottomBar(): JSX.Element {
     const fileRefPrompt = pendingFileReferencePrompt(trimmed, pendingFileRefs);
     const textAndFilePrompt = combinePromptAndFileReferences(trimmed, fileRefPrompt);
     const effectivePrompt =
-      textAndFilePrompt !== '' ? textAndFilePrompt : pendingImages.length > 0 ? '(image)' : '';
+      textAndFilePrompt !== ''
+        ? textAndFilePrompt
+        : pendingImages.length > 0
+          ? '(image)'
+          : pendingVideos.length > 0
+            ? '(video)'
+            : '';
     if (effectivePrompt === '') return;
     invalidateVoiceDraft();
     let resolvedSessionId: string | null = null;
@@ -2185,6 +2102,7 @@ export function BottomBar(): JSX.Element {
       setPrompt('');
       draftRef.current = '';
       const imagesAtSubmit = pendingImages;
+      const videosAtSubmit = pendingVideos;
       const fileRefsAtSubmit = pendingFileRefs;
       const shouldSendThroughSession =
         legacySkillName !== null || (await execSlashOrSkill(sid, token, args));
@@ -2204,6 +2122,7 @@ export function BottomBar(): JSX.Element {
         }
         // 快照守卫：慢命令执行期间新附的图片/文件引用属于下一次提交，不能误清。
         setPendingImages((prev) => (prev === imagesAtSubmit ? [] : prev));
+        setPendingVideos((prev) => (prev === videosAtSubmit ? [] : prev));
         setPendingFileRefs((prev) => (prev === fileRefsAtSubmit ? [] : prev));
         setImageErr(null);
         return;
@@ -2225,6 +2144,7 @@ export function BottomBar(): JSX.Element {
       if (!(await attachPendingPartnerSourcesForSend(sid))) return;
       const promptForAI = effectivePrompt;
       const imagesAtSend = pendingImages;
+      const videosAtSend = pendingVideos;
       const optimisticAttachmentNonce = Date.now();
       const optimisticAttachments: readonly UserImageAttachment[] = imagesAtSend.map(
         (image, index) => ({
@@ -2239,17 +2159,25 @@ export function BottomBar(): JSX.Element {
         }),
       );
       const fileRefsAtSend = pendingFileRefs;
+      const combinedArtifacts: InputArtifact[] = [
+        ...imagesAtSend.map((img) => ({
+          kind: 'image' as const,
+          path: img.path,
+          mediaType: img.mediaType,
+          source: img.source,
+        })),
+        ...videosAtSend.map((video) => ({
+          kind: 'video' as const,
+          path: video.path,
+          mediaType: video.mediaType,
+          source: video.source,
+        })),
+      ].slice(0, 8);
       const artifactsForSend: InputArtifact[] | undefined =
-        imagesAtSend.length > 0
-          ? imagesAtSend.map((img) => ({
-              kind: 'image' as const,
-              path: img.path,
-              mediaType: img.mediaType,
-              source: img.source,
-            }))
-          : undefined;
+        combinedArtifacts.length > 0 ? combinedArtifacts : undefined;
       setPrompt('');
       setPendingImages([]);
+      setPendingVideos([]);
       setPendingFileRefs([]);
       setImageErr(null);
       // Set an initial title only for untitled sessions.
@@ -2362,6 +2290,9 @@ export function BottomBar(): JSX.Element {
             }
             if (imagesAtSend.length > 0) {
               setPendingImages((prev) => (prev.length === 0 ? imagesAtSend : prev));
+            }
+            if (videosAtSend.length > 0) {
+              setPendingVideos((prev) => (prev.length === 0 ? videosAtSend : prev));
             }
             if (fileRefsAtSend.length > 0) {
               setPendingFileRefs((prev) => (prev.length === 0 ? fileRefsAtSend : prev));
@@ -2485,12 +2416,18 @@ export function BottomBar(): JSX.Element {
         : { text: insertText, caret: insertText.length };
     setDismissedSlash(null);
     if ((item.kind === 'slash' || item.kind === 'skill') && textareaRef.current) {
-      textareaRef.current.insertToken(activeSlash?.start ?? 0, activeSlash?.end ?? prompt.length, {
-        kind: item.kind === 'skill' ? 'skill' : 'command',
-        label: item.kind === 'skill' ? item.displayName : `/${item.meta.name}`,
-        value: insertText.trimEnd(),
-        detail: item.kind === 'skill' ? item.meta.path : item.meta.description,
-      });
+      textareaRef.current.insertToken(
+        activeSlash?.start ?? 0,
+        activeSlash?.end ?? prompt.length,
+        item.kind === 'skill'
+          ? item.token
+          : {
+              kind: 'command',
+              label: `/${item.meta.name}`,
+              value: insertText.trimEnd(),
+              detail: item.meta.description,
+            },
+      );
       return;
     }
     setPrompt(replacement.text);
@@ -2627,7 +2564,11 @@ export function BottomBar(): JSX.Element {
         return;
       }
       const requestedQueueMode: QueueMode = e.ctrlKey || e.metaKey ? 'after-turn' : 'interrupt';
-      const queueMode = queueModeForRuntimePhase(requestedQueueMode, currentRuntimePhase);
+      const queueMode = queueModeForRuntimePhase(
+        requestedQueueMode,
+        currentRuntimePhase,
+        runtimeActiveRun?.waiting?.kind,
+      );
       e.preventDefault();
       void handleSend(queueMode);
       return;
@@ -2668,13 +2609,19 @@ export function BottomBar(): JSX.Element {
     }
   }
 
-  const compactingSlash = busy && busySlashName === 'compact';
+  const compactingSlash = busy && compactSessionId !== null;
   const runControls = composerRunControls(isStreaming, compactingSlash, currentRuntimePhase);
   const composerReadOnly = busy && !compactingSlash;
+  const oversizedVideo = pendingVideos.find(
+    (video) => video.bytes > modelVideoSupport.maxVideoBytes,
+  );
   const mascotInputActive =
-    prompt.trim().length > 0 || pendingImages.length > 0 || pendingFileRefs.length > 0;
-  const mascotInputActivityKey = `${prompt.length}:${pendingImages.length}:${pendingFileRefs.length}`;
-  // Send is enabled for text, inline images, or pending file references.
+    prompt.trim().length > 0 ||
+    pendingImages.length > 0 ||
+    pendingVideos.length > 0 ||
+    pendingFileRefs.length > 0;
+  const mascotInputActivityKey = `${prompt.length}:${pendingImages.length}:${pendingVideos.length}:${pendingFileRefs.length}`;
+  // Send is enabled for text, inline images/videos, or pending file references.
   const canSend =
     !busy &&
     !workModeBusy &&
@@ -2682,7 +2629,10 @@ export function BottomBar(): JSX.Element {
     !isAttaching &&
     runControls.canSendDuringActivity &&
     !!currentProjectPath &&
-    (prompt.trim().length > 0 || pendingImages.length > 0 || pendingFileRefs.length > 0);
+    (prompt.trim().length > 0 ||
+      pendingImages.length > 0 ||
+      pendingVideos.length > 0 ||
+      pendingFileRefs.length > 0);
   const sendButtonTitle =
     currentRuntimePhase === 'unknown'
       ? t('bottom.sendTitle.afterTurn')
@@ -2729,13 +2679,60 @@ export function BottomBar(): JSX.Element {
 
       <NotificationsSurface />
 
-      <RetryBanner />
-
       <AskUserDockBar />
 
-      {currentSurface === 'partner' && <PartnerCapabilityBar onInsertDraft={insertAtCaret} />}
+      <ComposerRunLifecycleBar />
 
-      <div className="relative">
+      {(currentSurface === 'partner' && hasPartnerCapabilities) ||
+      (spaceExtensions?.snapshot.uiCatalog.length ?? 0) > 0 ? (
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+          {currentSurface === 'partner' && <PartnerCapabilityBar onInsertDraft={insertAtCaret} />}
+          {spaceExtensions && (
+            <ExtensionQuickActionsBar
+              uiCatalog={spaceExtensions.snapshot.uiCatalog}
+              surface={currentSurface}
+              compact={currentSurface === 'partner' && hasPartnerCapabilities}
+              onInsertTemplate={(text) => insertDraftTemplate(text)}
+            />
+          )}
+        </div>
+      ) : null}
+
+      {skill.recover.length > 0 && (
+        <div className="flex max-h-24 flex-wrap gap-2 overflow-y-auto">
+          {skill.recover.map((item, index) => (
+            <button key={item.key} type="button" className="text-xs underline" onClick={item.open}>
+              {t(item.pending ? 'extensions.skill.reviewPending' : 'extensions.skill.recover')}
+              {skill.recover.length > 1 && ` · ${item.name} (${index + 1})`}
+            </button>
+          ))}
+        </div>
+      )}
+      {skill.draft && (
+        <SkillDraftEditor
+          draft={skill.draft}
+          send={skill.send}
+          check={skill.check}
+          update={skill.update}
+          recheck={skill.recheck}
+          onClose={(keep) => {
+            skill.close();
+            if (keep !== undefined) setPrompt((current) => mergeRestoredDraft(current, keep));
+            focusComposerSoon();
+          }}
+        />
+      )}
+      <div
+        className="relative"
+        hidden={skillActive}
+        onCompositionStartCapture={() => {
+          composing.current = true;
+          skill.invalidate();
+        }}
+        onCompositionEndCapture={() => {
+          composing.current = false;
+        }}
+      >
         {mascotMode === 'legacy' && (
           <KodaXDogMascot
             className="pointer-events-none absolute -top-[27px] right-3 z-10 h-7 w-[35px] opacity-90 drop-shadow-[0_4px_6px_rgb(0_0_0_/_0.10)]"
@@ -2770,7 +2767,10 @@ export function BottomBar(): JSX.Element {
             {currentSurface === 'partner' && <PartnerConnectorChips />}
             {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
           </div>
-          {(pendingImages.length > 0 || pendingFileRefs.length > 0 || imageErr) && (
+          {(pendingImages.length > 0 ||
+            pendingVideos.length > 0 ||
+            pendingFileRefs.length > 0 ||
+            imageErr) && (
             <div className="space-y-1">
               {pendingImages.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
@@ -2792,6 +2792,34 @@ export function BottomBar(): JSX.Element {
                         onClick={() => removePendingImage(idx)}
                         className="ml-0.5 w-4 h-4 rounded-full text-fg-muted hover:bg-hover-bg hover:text-fg-primary flex items-center justify-center leading-none"
                         aria-label={t('bottom.removeAttachment', { name: img.label })}
+                        title={t('bottom.remove')}
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {pendingVideos.length > 0 && (
+                <div
+                  className="flex flex-wrap gap-1.5"
+                  aria-label={t('bottom.videoAttachmentsAria')}
+                >
+                  {pendingVideos.map((video, idx) => (
+                    <div
+                      key={`${video.path}:${idx}`}
+                      data-testid="pending-video-chip"
+                      className="group inline-flex min-w-0 max-w-full items-center gap-1.5 bg-surface-3 border border-border-default rounded-md px-1.5 py-1 text-xs text-fg-secondary"
+                      title={`${video.path} - ${formatBytes(video.bytes)}`}
+                    >
+                      <Film className="w-3.5 h-3.5 text-info flex-shrink-0" aria-hidden />
+                      <FileNameText name={video.name} className="max-w-[160px] font-medium" />
+                      <span className="shrink-0 text-fg-muted">{formatBytes(video.bytes)}</span>
+                      <button
+                        type="button"
+                        onClick={() => removePendingVideo(idx)}
+                        className="ml-0.5 w-4 h-4 rounded-full text-fg-muted hover:bg-hover-bg hover:text-fg-primary flex items-center justify-center leading-none"
+                        aria-label={t('bottom.removeAttachment', { name: video.name })}
                         title={t('bottom.remove')}
                       >
                         <X className="w-3 h-3" />
@@ -2843,6 +2871,18 @@ export function BottomBar(): JSX.Element {
               {modelRejectsImages && pendingImages.length > 0 && (
                 <div className="text-xs text-warn">{t('bottom.imageInputUnsupported')}</div>
               )}
+              {modelVideoSupport.rejects && pendingVideos.length > 0 && (
+                <div className="text-xs text-warn">{t('bottom.videoInputUnsupported')}</div>
+              )}
+              {!modelVideoSupport.rejects && oversizedVideo && (
+                <div className="text-xs text-warn">
+                  {t('bottom.videoTooLarge', {
+                    name: oversizedVideo.name,
+                    size: formatBytes(oversizedVideo.bytes),
+                    max: formatBytes(modelVideoSupport.maxVideoBytes),
+                  })}
+                </div>
+              )}
             </div>
           )}
 
@@ -2861,6 +2901,7 @@ export function BottomBar(): JSX.Element {
               }}
               value={prompt}
               onChange={(value) => {
+                skill.invalidate();
                 setPrompt(value);
                 maybePrewarmRepoIntel(value, currentProjectPath);
               }}
@@ -2910,9 +2951,6 @@ export function BottomBar(): JSX.Element {
               readOnly={composerReadOnly}
               placeholder={placeholderText}
             />
-            <div className="absolute right-1 bottom-1 pointer-events-auto flex items-center gap-2">
-              <QueueIndicator />
-            </div>
             {slashMode && activeSlash && (
               <SlashCommandPopover
                 query={activeSlash.query}
@@ -3052,7 +3090,9 @@ export function BottomBar(): JSX.Element {
               ].join(' ')}
             >
               <ContextWindowIndicator
-                compacting={isCompacting}
+                compacting={
+                  isCompacting || (compactingSlash && compactSessionId === currentSessionId)
+                }
                 attentionOnly={currentSurface === 'partner'}
               />
               <VoiceInputButton
@@ -3093,6 +3133,13 @@ export function BottomBar(): JSX.Element {
                     {t('bottom.retryPendingStop')}
                   </button>
                 ))}
+              {runControls.showStop && runtimeActiveRun && (
+                <ComposerPauseResumeButton
+                  sessionId={currentSessionId}
+                  runId={runtimeActiveRun.runId}
+                  waitingKind={runtimeActiveRun.waiting?.kind}
+                />
+              )}
               {runControls.showStop && (
                 <button
                   key={`${currentSessionId ?? 'no-session'}:${

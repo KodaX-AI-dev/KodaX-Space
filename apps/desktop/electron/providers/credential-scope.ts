@@ -12,12 +12,18 @@ import { onProviderCredentialInvalidation } from './credential-invalidation.js';
 type SdkLlmModule = typeof import('@kodax-ai/kodax/llm');
 
 export interface ExactProviderCredentialScopeDependencies {
-  readProviderCredential(provider: string, connectionFingerprint?: string): Promise<string | undefined>;
+  readProviderCredential(
+    provider: string,
+    connectionFingerprint?: string,
+  ): Promise<string | undefined>;
   runWithProviderCredential<T>(provider: string, credential: string, operation: () => T): T;
 }
 
 export interface ProviderCredentialLeaseDependencies {
-  readProviderCredential(provider: string, connectionFingerprint?: string): Promise<string | undefined>;
+  readProviderCredential(
+    provider: string,
+    connectionFingerprint?: string,
+  ): Promise<string | undefined>;
   listProviderCredentialIds(): Promise<readonly string[]>;
   createProviderCredentialLeaseScope: SdkLlmModule['createProviderCredentialLeaseScope'];
   runWithProviderCredentialLeaseScope: SdkLlmModule['runWithProviderCredentialLeaseScope'];
@@ -100,7 +106,7 @@ export async function runWithExactProviderCredential<T>(
   operation: () => T,
   dependencies?: ExactProviderCredentialScopeDependencies,
 ): Promise<Awaited<T>> {
-  if (provider === 'mock' || provider === 'codex-cli' || provider === 'gemini-cli') return await operation();
+  if (provider === 'codex-cli' || provider === 'gemini-cli') return await operation();
   const credential = await (dependencies?.readProviderCredential(provider) ??
     readSpaceProviderCredential(provider));
   if (credential === undefined) {
@@ -110,7 +116,8 @@ export async function runWithExactProviderCredential<T>(
   if (!dependencies) {
     const sdk = await loadSdkLlm();
     return await runWithSpaceProviderCredentialLease(provider, operation, {
-      readProviderCredential, listProviderCredentialIds: async () => [provider],
+      readProviderCredential,
+      listProviderCredentialIds: async () => [provider],
       createProviderCredentialLeaseScope: sdk.createProviderCredentialLeaseScope,
       runWithProviderCredentialLeaseScope: sdk.runWithProviderCredentialLeaseScope,
     });
@@ -126,8 +133,6 @@ export async function runWithSpaceProviderCredentialLease<T>(
   operation: () => T,
   dependencies?: ProviderCredentialLeaseDependencies,
 ): Promise<Awaited<T>> {
-  if (primaryProvider === 'mock') return await operation();
-
   const sdk = await loadSdkLlm();
   const readCredential = dependencies?.readProviderCredential ?? readSpaceProviderCredential;
   const providers = await resolveCredentialProviderIds(
@@ -153,7 +158,7 @@ export async function runWithSpaceProviderCredentialLease<T>(
       return credential;
     },
   });
-  const unsubscribe = onProviderCredentialInvalidation(provider => {
+  const unsubscribe = onProviderCredentialInvalidation((provider) => {
     if (providers.includes(provider)) scope.close('Space OAuth credential was revoked');
   });
 
@@ -178,8 +183,6 @@ export async function runDetachedWorkflowWithProviderCredentialLease<
   operation: () => T,
   dependencies?: DetachedWorkflowCredentialScopeDependencies,
 ): Promise<T> {
-  if (primaryProvider === 'mock') return operation();
-
   const sdk = await loadSdkLlm();
   const readCredential = dependencies?.readProviderCredential ?? readSpaceProviderCredential;
   const providers = await resolveCredentialProviderIds(
@@ -204,7 +207,7 @@ export async function runDetachedWorkflowWithProviderCredentialLease<
 
   let workflowScope: ProviderCredentialLeaseScope | undefined;
   let closed = false;
-  const unsubscribe = onProviderCredentialInvalidation(provider => {
+  const unsubscribe = onProviderCredentialInvalidation((provider) => {
     if (providers.includes(provider)) closeScopes('Space OAuth credential was revoked');
   });
   const closeScopes = (reason: string): void => {

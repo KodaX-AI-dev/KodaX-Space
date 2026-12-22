@@ -3,9 +3,8 @@ import path from 'node:path';
 import { MAX_PARTNER_DELIVERY_INLINE_BYTES } from '@kodax-space/space-ipc-schema';
 import { pushToRenderer } from '../ipc/push.js';
 import { adminPolicyAuditStore, type AdminPolicyAuditStore } from './admin-policy-audit-store.js';
-import { partnerCheckpointStore, type PartnerCheckpointStore } from './partner-checkpoint-store.js';
-import { partnerDeliveryStore, type PartnerDeliveryStore } from './partner-delivery-store.js';
-import { registerPartnerSpaceToolPolicy } from './partner-tools.js';
+import type { PartnerCheckpointStore } from './partner-checkpoint-store.js';
+import type { PartnerDeliveryStore } from './partner-delivery-store.js';
 import {
   resolveSessionRunContext,
   type SdkToolExecutionContextLike,
@@ -286,43 +285,4 @@ export function makeRollbackPartnerCheckpointHandler(
       return `Error rolling back Partner checkpoint: ${message.slice(0, 240)}`;
     }
   };
-}
-
-let registered = false;
-
-export function _resetPartnerWorkspaceFileToolRegistrationForTesting(): void {
-  registered = false;
-}
-
-export function ensurePartnerWorkspaceFileToolsRegistered(sdk: unknown): void {
-  if (registered) return;
-  const reg = (sdk as { registerTool?: (def: unknown) => () => void }).registerTool;
-  if (typeof reg !== 'function') {
-    console.warn(
-      '[partner-workspace-file] sdk.registerTool unavailable; workspace file tools not registered',
-    );
-    return;
-  }
-  reg({
-    ...WRITE_PARTNER_WORKSPACE_FILE_TOOL,
-    handler: makeWritePartnerWorkspaceFileHandler(partnerCheckpointStore, partnerDeliveryStore),
-  });
-  reg({
-    ...ROLLBACK_PARTNER_CHECKPOINT_TOOL,
-    handler: makeRollbackPartnerCheckpointHandler(partnerCheckpointStore, partnerDeliveryStore),
-  });
-  registerPartnerSpaceToolPolicy({
-    name: WRITE_PARTNER_WORKSPACE_FILE_TOOL.name,
-    scope: 'workspace-delivery',
-    sideEffect: WRITE_PARTNER_WORKSPACE_FILE_TOOL.sideEffect,
-    description:
-      'Checkpointed lightweight project-file write for Partner workspace-session deliverables.',
-  });
-  registerPartnerSpaceToolPolicy({
-    name: ROLLBACK_PARTNER_CHECKPOINT_TOOL.name,
-    scope: 'workspace-delivery',
-    sideEffect: ROLLBACK_PARTNER_CHECKPOINT_TOOL.sideEffect,
-    description: 'Rolls back a Partner checkpoint when the target file is unchanged since write.',
-  });
-  registered = true;
 }

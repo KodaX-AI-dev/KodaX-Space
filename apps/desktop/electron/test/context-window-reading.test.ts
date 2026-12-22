@@ -9,10 +9,10 @@ import {
 } from '../../renderer/src/shell/contextWindowReading.js';
 
 test('Runtime-derived readings retain their approximate marker', () => {
-  assert.equal(isEstimatedContextInput('budget', 'iteration_end', 'api'), true);
+  assert.equal(isEstimatedContextInput('budget', 'run', 'api'), true);
   assert.equal(isEstimatedContextInput('provider', 'compact_stats', undefined), true);
-  assert.equal(isEstimatedContextInput('provider', 'iteration_end', 'estimate'), true);
-  assert.equal(isEstimatedContextInput('provider', 'iteration_end', 'api'), false);
+  assert.equal(isEstimatedContextInput('provider', 'run', 'estimate'), true);
+  assert.equal(isEstimatedContextInput('provider', 'run', 'api'), false);
 });
 
 test('only API-backed iteration telemetry is labeled as Provider-reported', () => {
@@ -22,8 +22,8 @@ test('only API-backed iteration telemetry is labeled as Provider-reported', () =
     providerTokens: 276_964,
     budgetTokens: 329_292,
   };
-  assert.equal(resolveProviderReportedTokens(reading, 'iteration_end', 'api'), 276_964);
-  assert.equal(resolveProviderReportedTokens(reading, 'iteration_end', 'estimate'), undefined);
+  assert.equal(resolveProviderReportedTokens(reading, 'run', 'api'), 276_964);
+  assert.equal(resolveProviderReportedTokens(reading, 'run', 'estimate'), undefined);
   assert.equal(resolveProviderReportedTokens(reading, 'compact_stats', undefined), undefined);
 });
 

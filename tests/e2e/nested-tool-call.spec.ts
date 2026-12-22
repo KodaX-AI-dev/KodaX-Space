@@ -1,6 +1,7 @@
 import { expect, test } from '@playwright/test';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { useDirectTools } from './contract-tool-steps.js';
 import {
   createLocalSdkProvider,
   currentSdkSession,
@@ -28,6 +29,7 @@ test('an extension tool called through tool_call leaves no running tool cards', 
   try {
     provider.setProject(projectRoot);
     await writeFile(path.join(projectRoot, 'pixel.png'), PIXEL);
+    await useDirectTools(page);
     await sendSdkPrompt(space, 'NESTED_RENDER');
     await expect(page.getByText('NESTED_RENDER_DONE')).toBeVisible({ timeout: 60_000 });
     const sessionId = await currentSdkSession(space);

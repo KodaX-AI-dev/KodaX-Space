@@ -20,6 +20,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import {
   Archive,
   ArchiveRestore,
+  BookOpen,
   Plus,
   ChevronDown,
   Ellipsis,
@@ -30,6 +31,7 @@ import {
   Blocks,
   SquarePen,
   Trash2,
+  Zap,
 } from 'lucide-react';
 import { SurfaceTabs } from './SurfaceTabs.js';
 import { moveWithinVisible } from './sortPreview.js';
@@ -53,12 +55,15 @@ import { useSessionStatusMap, type SessionStatus } from '../features/session/use
 import { SessionAwaitingIndicator } from '../features/session/SessionAwaitingIndicator.js';
 import { prioritizeAttentionItems } from '../features/session/sessionInteractionRouting.js';
 import {
+  collectAttentionSessions,
   sessionAttentionKind,
   summarizeAttention,
   summarizeSessionAttention,
   type SessionAttentionContext,
 } from '../features/session/sessionAttention.js';
 import { ProjectAttentionBadge } from './ProjectAttentionBadge.js';
+import { SidebarAttentionBar } from './SidebarAttentionBar.js';
+import { setSpaceSurface } from '../space-control/semanticActions.js';
 import { pushToast } from '../store/toastStore.js';
 import { toggleSessionFlagPersisted } from '../store/sessionFlagSync.js';
 import { savePinnedProjects, saveProjectOrder } from '../store/projectOrderSync.js';
@@ -81,6 +86,10 @@ interface LeftSidebarProps {
   width?: number;
   readonly filesActive?: boolean;
   readonly onOpenFiles?: () => void;
+  readonly wikiActive?: boolean;
+  readonly onOpenWiki?: () => void;
+  readonly automationsActive?: boolean;
+  readonly onOpenAutomations?: () => void;
   readonly pluginsAvailable?: boolean;
   readonly pluginsActive?: boolean;
   readonly onOpenPlugins?: () => void;
@@ -92,6 +101,10 @@ export function LeftSidebar({
   width,
   filesActive = false,
   onOpenFiles,
+  wikiActive = false,
+  onOpenWiki,
+  automationsActive = false,
+  onOpenAutomations,
   pluginsAvailable = false,
   pluginsActive = false,
   onOpenPlugins,
@@ -104,6 +117,7 @@ export function LeftSidebar({
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const welcomeDraftSessionId = useAppStore((s) => s.welcomeDraftSessionId);
   const setCurrentSession = useAppStore((s) => s.setCurrentSession);
+  const acknowledgeSessionAttention = useAppStore((s) => s.acknowledgeSessionAttention);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   // F045: 当前工作面（Coder / Partner）。session 列表按 surface 分面——切 surface 重新拉。
   const currentSurface = useSurfaceStore((s) => s.currentSurface);
@@ -122,22 +136,26 @@ export function LeftSidebar({
   );
   const statusMap = useSessionStatusMap(listedSessionIds);
   const sessionFlags = useAppStore((s) => s.sessionFlags);
+  const attentionItems = useMemo(
+    () =>
+      collectAttentionSessions({
+        sessions,
+        projects,
+        sessionFlags,
+        welcomeDraftSessionId,
+        currentSessionId,
+        statusFor: (id) => statusMap[id] ?? 'idle',
+      }),
+    [sessions, projects, sessionFlags, welcomeDraftSessionId, currentSessionId, statusMap],
+  );
   const otherSurfaceAttention = useMemo(
     () =>
-      summarizeSessionAttention(
-        sessions
-          .filter(
-            (s) =>
-              (s.surface ?? 'code') !== currentSurface && s.sessionId !== welcomeDraftSessionId,
-          )
-          .map((s) => s.sessionId),
-        {
-          statusFor: (id) => statusMap[id] ?? 'idle',
-          isUnread: (id) => sessionFlags[id]?.unread === true,
-          currentSessionId,
-        },
+      summarizeAttention(
+        attentionItems
+          .filter((item) => (item.session.surface ?? 'code') !== currentSurface)
+          .map((item) => item.kind),
       ),
-    [sessions, currentSurface, welcomeDraftSessionId, statusMap, sessionFlags, currentSessionId],
+    [attentionItems, currentSurface],
   );
 
   const [sessionLoadStateByScope, setSessionLoadStateByScope] = useState<
@@ -251,6 +269,39 @@ export function LeftSidebar({
           <FolderTree className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
           {t('files.openProjectFiles')}
         </button>
+        {onOpenWiki && (
+          <button
+            type="button"
+            data-testid="sidebar-wiki-nav"
+            onClick={() => {
+              onNavigate?.();
+              onOpenWiki();
+            }}
+            aria-pressed={wikiActive}
+            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
+              wikiActive ? 'bg-surface-3' : ''
+            }`}
+            title={t('wiki.title')}
+          >
+            <BookOpen className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            {t('wiki.title')}
+          </button>
+        )}
+        {onOpenAutomations && (
+          <button
+            type="button"
+            data-testid="sidebar-automations-nav"
+            onClick={onOpenAutomations}
+            aria-pressed={automationsActive}
+            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
+              automationsActive ? 'bg-surface-3' : ''
+            }`}
+            title={t('automations.navTitle')}
+          >
+            <Zap className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            {t('automations.navTitle')}
+          </button>
+        )}
         {currentSurface === 'partner' && pluginsAvailable && (
           <button
             type="button"
@@ -265,6 +316,19 @@ export function LeftSidebar({
         )}
         {shellChrome.showFutureFeatures && <FutureFeaturesDisclosure />}
       </div>
+
+      <SidebarAttentionBar
+        items={attentionItems}
+        projects={projects}
+        currentSurface={currentSurface}
+        onOpenSession={(session) => {
+          const targetSurface = session.surface ?? 'code';
+          if (targetSurface !== currentSurface) setSpaceSurface(targetSurface);
+          onNavigate?.();
+          setCurrentSession(session.sessionId);
+        }}
+        onClearRead={acknowledgeSessionAttention}
+      />
 
       {/* F017 Running peers — 其他 KodaX 进程（CLI / 别的 Space 窗口）当前活动的 session。
           peers.length === 0 时整段隐藏不占空间。 */}

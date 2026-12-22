@@ -1,5 +1,11 @@
 # KodaX Space 运行与开发指南
 
+> 2026-12-22 预发布准备：版本基线更新为 Space `0.2.0-alpha.2`，SDK 不变，仍为 npm Registry `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10，五平台原生组件，tarball 与 `sha512` 完整性哈希不变）：Root、Desktop、两个 package 与 `package-lock.json` 统一为 `0.2.0-alpha.2`。tag `v0.2.0-alpha.2` 带预发布后缀（GitHub Release `prerelease=true`），最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。相对 `v0.2.0-alpha.1` 只带入其后六个 Space 侧修复与五处测试加固（见 [CHANGELOG](../CHANGELOG.md)），脚本、数据路径与验证流程不变；其中 Windows 打包探针 `scripts/packaged-shell-probe.mjs` 按不区分大小写比较命令账号与配置用户，并读取含空格的账号名。发布门见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)；下方 `0.2.0-alpha.1` 及更早记录保留原语境。
+
+> 2026-12-21 预发布准备：版本基线更新为 Space `0.2.0-alpha.1` / npm Registry `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10，五平台原生组件）：Root、Desktop 与 `package-lock.json` 统一为 `0.2.0-alpha.1` 并精确锁定 Registry tarball（`sha512-uviWYB97SAokVriSfvMkA2S3O4WEFZnO7ylar8HUDYjqlkl1qfZk0Ii/VdShrxvt1bQ4ep15c746I5vLzfPiHQ==`）。tag `v0.2.0-alpha.1` 带预发布后缀（GitHub Release `prerelease=true`），最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。随本版纳入 F152 v2 Host 与连续 transcript、F154 LLM Wiki 全覆盖知识库（内置 `wiki` Skill，随包共 18 个）、F155/F156 声明式 UI 扩展与 `space_extension_propose`、G01/G02 暂停/恢复/人工接管/后台命令与顶部条及 Spinner 实时指示、正交 Script 工具模式、原生视频输入、OpenAI Responses API 与 `models[].capabilityPreset`，；Provider 设置改为单列可展开行与自定义服务商双栏视图，并新增 F097 本地自动化与触发任务（左侧栏「自动化」工作区、0-Token 静默探针与 `space_automation_propose` 确认卡，验收见 [FEATURE_097 测试指南](test-guides/FEATURE_097_v0.2.0_TEST_GUIDE.md)）。验证入口不变：`npm run typecheck`、`npm run lint`、`SKIP_PTY_TESTS=1 npm test`、`npm run build:smoke`、`npm run e2e`；发布门见 [0.2.0-alpha.1 发布记录](releases/v0.2.0-alpha.1-release-readiness.md)；下方 `0.1.47` 及更早记录保留原语境。
+
+> 2026-12-10 正式发布：版本基线更新为 Space `0.1.47` / npm Registry `@kodax-ai/kodax@0.7.97`（自 rc.11 的 SDK rc.11 升级到 0.7.97 正式版）：Root、Desktop 与 lockfile 精确固定同一 Registry tarball（`sha512-cmAVvrCTr9YkFyAkRNuujbO4vgTleXTpF4MhCo9VN8PpQly0msnkQPwVESlqv+ioa1VCBLaNIQUrqNZ7h7hw4w==`），`kodax-runtime-compat.test.ts` 的 SDK pin 断言随之更新。本版是 0.1.47 线的首个正式发布：tag `v0.1.47` 不带预发布后缀，GitHub Release 为正式版（`prerelease=false`）并成为 `releases/latest`，Windows 与 Linux 正式版安装经应用内更新收到它；`scripts/prepare-release-files.mjs` 要求版本等于 tag 去掉 `v`，四个 workspace、lockfile 与四份 `latest*.yml` 都是 `0.1.47`。自定义 Provider 可选的 `baseProvider` 经 IPC schema、`ProviderConfigStore`、`user-config` 与 `provider.list` 透传，内置 `mimo-coding` 的协议为 `openai`。验证入口不变：`npm run typecheck`、`npm run lint`、`SKIP_PTY_TESTS=1 npm test`、`npm run build:smoke`、`npm run e2e`；命令、构建矩阵与 21 个发布资产校验不变（五平台，含 Linux x64 与 arm64）。本机注意：`node_modules` 里的 `better-sqlite3` 只有一个原生绑定槽位，`npm test` 按 Node ABI 编译，`npm run e2e`、`npm run build:win` 与成品验收按 Electron ABI 编译，二者不能同时运行，否则依赖 SQLite 的单测会以 `NODE_MODULE_VERSION` 不匹配失败。发布门见 [0.1.47 发布记录](releases/v0.1.47-release-readiness.md)；下方 rc.11 及更早的发布准备记录保留原语境。
+
 > 2026-12-07 发布准备：版本基线更新为 Space `0.1.47-rc.11` / npm Registry `@kodax-ai/kodax@0.7.97-rc.11`（自 rc.10 的 SDK rc.10 升级）：Root、Desktop 与 lockfile 精确固定同一 Registry tarball（`sha512-/YZSrbAhqp+kjXBtR7nmRRXMjymfCdlgVFYJPhniC/LFLPVDD/VNZsw+bVN3QKzoVSjL7RsJD7DzeCua09OsYg==`），`kodax-runtime-compat.test.ts` 的 SDK pin 断言随之更新。Windows：宿主启动直接运行安装目录里的 `kodax-windows-sandbox.exe`，不再向 `%LOCALAPPDATA%\KodaXNativeArtifactsV3` 写入宿主副本；只有开启命令沙箱才在该目录准备受保护副本。原生组件或缓存失败不会自动重试，启动横幅按错误码给出恢复步骤（缺文件 → 信任安装目录并恢复或重装；写入缓存被拒 → 放行 `kodax-windows-sandbox.exe` 与 `%LOCALAPPDATA%` 或检查目录权限；缓存路径不支持 → 本地 NTFS/ReFS 分区且目录内无链接；文件写完后消失 → 信任安装目录与缓存目录或从隔离区恢复），处理后点“重试启动”。验证入口不变：`npm run typecheck`、`npm run lint`、`SKIP_PTY_TESTS=1 npm test`、`npm run build:smoke`、`npm run e2e`；命令、构建矩阵与 21 个发布资产校验不变（五平台，含 Linux x64 与 arm64）。本机注意：`node_modules` 里的 `better-sqlite3` 只有一个原生绑定槽位，`npm test` 按 Node ABI 编译，`npm run e2e`、`npm run build:win` 与成品验收按 Electron ABI 编译，二者不能同时运行，否则依赖 SQLite 的单测会以 `NODE_MODULE_VERSION` 不匹配失败。发布门见 [rc.11 发布记录](releases/v0.1.47-rc.11-release-readiness.md)；下方 rc.10 发布准备记录保留原语境。
 
 > 2026-12-04 发布准备：版本基线更新为 Space `0.1.47-rc.10` / npm Registry `@kodax-ai/kodax@0.7.97-rc.10`（自 rc.7、rc.8、rc.9 的 SDK rc.7 升级）：Root、Desktop 与 lockfile 精确固定同一 Registry tarball（`sha512-tTh8RA9sAhD8klAczOOmu0mwB9iDUVOu9lawn4H3QzALEJCRpV1s/I0WYyrDaS2SrenzW1hfhO1CmY4OnC8CxQ==`），`kodax-runtime-compat.test.ts` 的 SDK pin 断言随之更新。权限：SDK rc.10 收窄“完全访问”的询问范围（只在删除重要文件夹前询问），并允许“完全访问”直接写 `extensions/`、`integrations/`；Auto 审查模型默认值由 Host 从 `config.json#autoMode.classifierModel`（或 Host 进程环境里的 `KODAX_AUTO_MODE_CLASSIFIER_MODEL`）读取，Space 删除 `loadKodaxAutoModeDefaults` 与 `updateSessionSettings` 里的默认值合并；`minimax-coding` 目录新增 `MiniMax-M4`、移出 M3 与 M2.7。验证入口不变：`npm run typecheck`、`npm run lint`、`SKIP_PTY_TESTS=1 npm test`、`npm run build:smoke`、`npm run e2e`；命令、构建矩阵与 21 个发布资产校验不变（五平台，含 Linux x64 与 arm64）。发布门见 [rc.10 发布记录](releases/v0.1.47-rc.10-release-readiness.md)；下方 rc.9 发布准备记录保留原语境。
@@ -29,7 +35,7 @@
 > 更新日期：2026-11-04。版本基线为 Space `0.1.47-alpha.4` / npm Registry `@kodax-ai/kodax@0.7.97-beta.1`。本版为预发布，稳定版仍是 Space v0.1.46 / KodaX 0.7.96；发布门与验证状态见 [alpha.4 发布记录](releases/v0.1.47-alpha.4-release-readiness.md)，SDK 接缝和外部验证限制单独保留。
 > 当前公共接口以 [beta.1 接入](releases/kodax-0.7.97-beta.1-integration.md)、[完整验收](releases/kodax-beta1-full-acceptance.md)和[补审修复](releases/kodax-beta1-claude-followup.md)为准。带日期的旧版本设计保留历史语境。
 
-Coder 与 Partner 通过 RuntimeHostAdapter 使用 SDK 公开 Product 输入、observeView、历史分页/搜索、statistics 与 lifecycle 契约。当前 view 与历史窗口独立，Main/Renderer 不从普通正文 delta 或 journal/replay 重建第二份聊天。普通 Coder 草稿在首个有效输入保存后持久化；侧栏使用真实消息时间，历史空记录只读确认后隐藏。Space 手册入口为 `space_manual`，内建 `kodax_manual` 保留 SDK/CLI 机制。
+Coder 与 Partner 通过 RuntimeHostAdapter 使用 SDK 公开 Product 输入、observeView、历史分页/搜索、statistics 与 lifecycle 契约。同一 `epoch` 内实时 view 与历史页按 SDK 稳定 item ID 合并为每个 Session 一份 transcript（[ADR-010 补充](ADR/ADR-010-sdk-product-output.md)），未读部分以空洞行在原位补齐；Main/Renderer 不从普通正文 delta 或 journal/replay 重建第二份聊天，也不按正文或时间拼接。普通 Coder 草稿在首个有效输入保存后持久化；侧栏使用真实消息时间，历史空记录只读确认后隐藏。Space 手册入口为 `space_manual`，内建 `kodax_manual` 保留 SDK/CLI 机制。
 
 SDK 与 Host 分别校验 `productClient:1`、`sessionDrafts:1`、`sandboxRuntime:11`、`runtimeAutoModeGuardrail:6`、`sharedSessionSettings:2` 和 `effectiveConfig:1` 等所需契约；Host 还校验 `providerCredentialBroker:2`，不能以版本号代替能力检查。Windows native bundle 整体解包并校验 manifest hash，沙箱设置需用户显式触发；保留已有凭据、权限和退出恢复；Partner 经同一共享 Host 使用 Agent 模式、消费时业务绑定和正常 shell/write/子 Agent 能力。可选 Artifact 包尚未发布，不把底层渲染支持当成新增桌面 PPT 能力。
 
@@ -51,17 +57,34 @@ KodaX Space 是 npm workspace monorepo。不要只在 `apps/desktop` 中安装�
 根、desktop manifest 与 lockfile 记录一个精确的 KodaX 版本。常规 Release/CI 使用
 Registry 包；预发布测试可在 lockfile 中解析到仓库内带版本号的 vendor tgz，并固定其
 sha512 完整性，通过 `npm run build:test-kodax` 显式构建。开发联调可用
-`npm run link:kodax` 连接同级源码；打包沿用既有依赖一致性检查，
+`npm run link:kodax` 连接同级 `../KodaX` 源码（设置 `KODAX_REPO=<KodaX checkout>`
+可临时改连其他 checkout，如 KodaX-next-dev；打包后恢复链接时沿用同一 checkout）；
+打包沿用既有依赖一致性检查，
 要求两个 manifest、lockfile 与安装包解析同一个版本和完整性，不再增加
 “KodaX 必须 ≥0.7.78”或包元数据生命周期门禁。Runtime 连接按实际能力协商：
 Space 管理的 daemon 必须返回 `daemonOrphanExit:1`，并继续要求
 `permission:grant-admin`、`interruptInput:1`、`actorControlPlane:1`、
 `contextCompaction:3`、`transcriptPaging:1`、`transcriptSearch:1`、
-`skillLearningLoop:1`、`integrationConfigResilience:1` 和
+`integrationConfigResilience:1` 和
 `runtimeAutoModeGuardrail:6`、`actorSettlementConvergence:2`。`@kodax-ai/kodax/sandbox` 通过独立 facade probe
 验证，不能用版本号冒充 backend readiness。不得伪造 lockfile URL/SRI；本地测试包必须
 使用 `kodax-ai-kodax-<version>.tgz` 命名、随 checkout 提供，并由 lockfile SRI 锁定内容。
 普通 `npm run build` 和正式发布入口始终拒绝本地 tgz。
+
+### 本地 SDK 快照开发
+
+当根依赖指向 `file:artifacts/kodax-sdk/…` 时，跳过上面的 `npm install`。在 Space 根目录准备快照，成功后再安装依赖。
+
+```bash
+node scripts/prepare-local-kodax.mjs
+npm ci
+```
+
+脚本先校验本地快照，仅在缺失时读取同级 KodaX 主仓的 `../KodaX/kodax-ai-kodax-0.8.0-alpha.1.tgz`。
+快照目录名必须匹配完整 SHA-256，文件还须通过 lockfile 的 SHA-512 校验。`artifacts/` 不随 Git 分发。
+若主仓已换包且本地无可用快照，将归档的原始 tgz 复制到 Space 根 `package.json` 中
+`@kodax-ai/kodax` 的 `file:` 相对路径（如有损坏的缓存，先移走该缓存），重新执行以上两步。校验失败时停止安装，不要用
+`npm install --force` 或重复安装掩盖同版本换包。
 
 ## 2. 启动方式
 
@@ -107,7 +130,7 @@ flowchart TD
 | `~/.kodax/skills/`                       | 用户 Skills                                 | 项目也可有项目级 Skills                                                                                            |
 | `~/.kodax/handoffs/`                     | 桌面 handoff inbox                          | 用于上下文连续性                                                                                                   |
 | `~/.kodax/space/`                        | Space UI 和桌面专属状态                     | 包含 logs、state 等                                                                                                |
-| `~/.kodax/space/settings.json`           | Space versioned preferences                 | version 3 保存 `coderRuntimeMode`；不属于 KodaX 核心配置或 integrations                                            |
+| `~/.kodax/space/settings.json`           | Space versioned preferences                 | version 3；Coder 只通过 KodaX v2 Host 运行，不再保存 `coderRuntimeMode`；不属于 KodaX 核心配置或 integrations                                            |
 | `<profile-root>/runtime/`                | Shared Runtime state/journal                | Coder daemon runs；默认实际为 `~/.kodax/runtime/`                                                                  |
 | `KODAX_HOME=<abs>`                       | Space 与 KodaX 共享的数据根（含 Space 数据）| 该绝对路径本身就是数据根，不再追加 `.kodax`；必须在应用启动前设置；相对路径会被忽略                                 |
 | `KODAX_TEST_ONBOARDING=1\|<safe-id>`     | 测试隔离 profile                            | 强制写入系统临时目录，禁止指向真实用户数据                                                                         |
@@ -168,8 +191,8 @@ Workflow source Run，不把 Session ID 当作客户端所有权。安全准备�
 
 `daemonOrphanExit:1` 仅对 Space 新拉起的 daemon 启用 30 秒 orphan idle-exit。
 最后一个客户端异常断开后，daemon 在没有其他客户端且任务空闲时自停；仍有任务则等到终态后重试。
-旧版残留优先执行 `kodax daemon stop --timeout-ms 10000 --json`（KodaX CLI 0.7.97-beta.5 及更早
-加 `--profile coder`）。CLI
+旧版残留优先执行 `kodax host stop --timeout-ms 10000 --json`（更早的 KodaX CLI 用
+`kodax daemon stop`，0.7.97-beta.5 及更早再加 `--profile coder`）。CLI
 不可用时从 `${KODAX_HOME:-~/.kodax}/runtime/daemon/coder/daemon.json` 读取 PID，
 用 `ps` 核验 `daemon serve --profile coder` 后发送 `kill -TERM <PID>`；不要按共享
 进程名执行 `killall`。
@@ -276,7 +299,7 @@ dispatcher teardown 都有界，超时或非法 URL 会明确失败并结束进�
 `scripts/pack.mjs`，先核对 `HTTPS_PROXY`/`NO_PROXY` 和 Registry 连通性，再运行
 `npm run test:release`；不要用扩大超时或跳过完整性校验掩盖网络问题。
 
-[rc.11 发布准备](releases/v0.1.47-rc.11-release-readiness.md)记录当前候选；历史
+[0.1.47 发布记录](releases/v0.1.47-release-readiness.md)记录当前正式版；历史
 [v0.1.44 发布记录](releases/v0.1.44-release-readiness.md)与
 [v0.1.34 发布记录](releases/v0.1.34-release-readiness.md)等继续保留当时事实。v0.1.45 已通过
 精确 Registry 依赖一致性、`conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5` 契约、完整依赖闭包、

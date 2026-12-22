@@ -1,7 +1,8 @@
 import { expect, test } from '@playwright/test';
-import { readFile, writeFile } from 'node:fs/promises';
+import { writeFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { connectKodaXClient } from '@kodax-ai/kodax/client';
+import { callSdkPeer } from './sdk-peer.js';
+import { useDirectTools } from './contract-tool-steps.js';
 import path from 'node:path';
 import {
   createLocalSdkProvider,
@@ -53,7 +54,6 @@ test('SDK error output retains Provider actions and diagnostics without a second
 test('older SDK history cursors survive the next Run and a mismatched revision requests resync without touching the view', async () => {
   const provider = await createLocalSdkProvider();
   const { space } = await launchRealSdkSpace(`sdk-product-cursor-${Date.now()}`, provider.url);
-  let peer: Awaited<ReturnType<typeof connectKodaXClient>> | undefined;
   try {
     await sendSdkPrompt(space, 'CURSOR_FIRST');
     const sessionId = await currentSdkSession(space);
@@ -61,49 +61,41 @@ test('older SDK history cursors survive the next Run and a mismatched revision r
       'SDK_REPLY:CURSOR_FIRST',
     );
     await waitSdkIdle(space, sessionId);
-    const daemonDir = path.join(space.testDataDir, 'runtime/daemon/default');
-    const descriptor = JSON.parse(await readFile(path.join(daemonDir, 'daemon.json'), 'utf8')) as {
-      endpoint: string;
-    };
-    peer = await connectKodaXClient({
-      endpoint: descriptor.endpoint,
-      token: (await readFile(path.join(daemonDir, 'daemon.token'), 'utf8')).trim(),
-      clientInfo: {
-        name: 'Space history E2E',
-        instanceId: randomUUID(),
-        instanceSecret: randomUUID(),
-      },
-    });
-    const history = await peer.sessions.readHistory(sessionId, { limit: 1 });
+    const history = await callSdkPeer(space, 'history.read', { sessionId, limit: 1 });
     expect(history.nextCursor).toBeDefined();
     await sendSdkPrompt(space, 'CURSOR_SECOND');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
       'SDK_REPLY:CURSOR_SECOND',
     );
     await waitSdkIdle(space, sessionId);
-    const readOlder = (revision: string) =>
+    const readOlder = (cursor: string) =>
       space.page.evaluate((args) => window.kodaxSpace!.invoke('session.history', args), {
         sessionId,
         requestId: randomUUID(),
         expectedSurface: 'code' as const,
-        cursor: history.nextCursor,
-        revision,
-        sourceRevision: history.sourceRevision,
+        cursor,
       });
     // The next Run only grows the history, so the older cursor still reads its own page.
-    const older = await readOlder(history.revision);
+    const older = await readOlder(history.nextCursor!);
     expect(older.ok && older.data.page?.outcome).toBe('ready');
     const olderItems = JSON.stringify(older.ok && older.data.productItems);
     expect(olderItems).toContain('CURSOR_FIRST');
     expect(olderItems).not.toContain('CURSOR_SECOND');
-    const result = await readOlder(`sha256:${'0'.repeat(64)}`);
+    // The same page position at a revision the Host no longer has requests a resync.
+    const cursor = JSON.parse(Buffer.from(history.nextCursor!, 'base64url').toString('utf8')) as {
+      revision: string;
+    };
+    expect(cursor.revision).toMatch(/^sha256:/);
+    const mismatched = Buffer.from(
+      JSON.stringify({ ...cursor, revision: `sha256:${'0'.repeat(64)}` }),
+    ).toString('base64url');
+    const result = await readOlder(mismatched);
     expect(result.ok && result.data.page?.outcome).toBe('data_changed');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
       'SDK_REPLY:CURSOR_SECOND',
     );
     expect(provider.errors).toEqual([]);
   } finally {
-    await peer?.disconnect();
     await provider.close();
     await space.close();
   }
@@ -144,6 +136,7 @@ test('SDK Artifact tools keep their inline result after reload', async () => {
   const provider = await createLocalSdkProvider();
   const { space } = await launchRealSdkSpace(`sdk-product-artifact-${Date.now()}`, provider.url);
   try {
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'SDK_ARTIFACT');
     const sessionId = await currentSdkSession(space);
     await waitSdkIdle(space, sessionId);

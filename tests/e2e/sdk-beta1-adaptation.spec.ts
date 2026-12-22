@@ -1,3 +1,6 @@
+import { unlink } from 'node:fs/promises';
+import path from 'node:path';
+import { writeSkill } from './skill-sdk-fixture.js';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { expect, test } from '@playwright/test';
 import type { ChannelOutput, PushPayload } from '@kodax-space/space-ipc-schema';
@@ -11,6 +14,7 @@ import {
 } from './sdk-provider-fixture.js';
 
 import type { SpaceInstance } from './fixtures.js';
+import { readMainProcess } from './helpers/mainProcessRead.js';
 
 test.setTimeout(150_000);
 
@@ -40,10 +44,10 @@ test('Partner uses its selected expert default in Agent mode and retains shell t
     }, id);
     expect(state.mode).toMatchObject({ ok: true, data: { workMode: 'agent' } });
     expect(state.live.ok).toBe(true);
-    if (state.live.ok) {
-      expect(state.live.data.lastTerminalRun?.effectiveConfig?.agentProfile?.name).toBe('营销文案');
-      expect(state.live.data.lastTerminalRun?.effectiveConfig?.toolScope).toContain('bash');
-    }
+    // The Run used the selected expert: its instructions reached the model.
+    const expertRequest = provider.requests.indexOf('BETA1_DEFAULT_EXPERT');
+    expect(provider.requestInstructions[expertRequest]).toContain('kodax.partner-library@');
+    expect(provider.requestInstructions[expertRequest]).toContain('/writing-mentor revision');
     const history = await readSdkHistory(space, id);
     expect(history.items.filter((item) => item.type === 'user').map((item) => item.text)).toContain(
       'BETA1_DEFAULT_EXPERT',
@@ -88,13 +92,14 @@ test('Partner uses its selected expert default in Agent mode and retains shell t
     const modeAttempt = await runIsolatedSdkProbe(
       space,
       `
-        const current = await client.sessions.getSettingsVersioned(process.env.SPACE_E2E_MODE_SESSION);
+        const sessionId = process.env.SPACE_E2E_MODE_SESSION;
+        const current = await client.call('session.settings.get', {sessionId});
         try {
-          await client.sessions.updateSettingsVersioned(process.env.SPACE_E2E_MODE_SESSION,{workMode:'coding'},{expectedRevision:current.revision});
+          await client.call('session.settings.update', {sessionId, requestId:crypto.randomUUID(), patch:{workMode:'coding'}, ifRevision:current.revision});
           throw Error('An admitted Partner mode was changed');
-        } catch(error) { if(error.code!=='conflict')throw error; }
-        const after=await client.sessions.getSettingsVersioned(process.env.SPACE_E2E_MODE_SESSION);
-        process.stdout.write(JSON.stringify({beforeLocked:current.workModeLocked,afterLocked:after.workModeLocked,workMode:after.value.workMode}));
+        } catch(error) { if(error.kodaxCode!=='conflict')throw error; }
+        const after=await client.call('session.settings.get', {sessionId});
+        process.stdout.write(JSON.stringify({beforeLocked:current.workModeLocked,afterLocked:after.workModeLocked,workMode:after.settings.workMode}));
     `,
       { SPACE_E2E_MODE_SESSION: id },
       15_000,
@@ -112,6 +117,26 @@ test('Partner uses its selected expert default in Agent mode and retains shell t
     await waitSdkIdle(space, id);
     await expect(space.page.getByTestId('partner-work-mode')).toHaveText('Agent');
     expect(provider.requests.some((text) => text.includes('BETA1_DEFAULT_EXPERT'))).toBe(true);
+    // A disabled Space extension must not authorize a new submission.
+    const refused = await space.page.evaluate(async (sessionId) => {
+      const disabled = await window.kodaxSpace!.invoke('space.extensions.setEnabled', {
+        extensionId: 'kodax.partner-library',
+        enabled: false,
+      });
+      if (!disabled.ok) throw new Error(disabled.error.message);
+      return window.kodaxSpace!.invoke('session.send', {
+        sessionId,
+        prompt: 'BETA1_DISABLED_EXPERT',
+      });
+    }, id);
+    expect(refused).toMatchObject({
+      ok: false,
+      error: {
+        code: 'HANDLER_ERROR',
+        message: '[session.send] handler threw: Space Extension is disabled',
+      },
+    });
+    expect(provider.requests.some((text) => text.includes('BETA1_DISABLED_EXPERT'))).toBe(false);
   } catch (error) {
     await recordPartnerFailure(space, provider).catch((diagnosticError: unknown) => {
       console.error('[partner-e2e] failure evidence unavailable:', diagnosticError);
@@ -237,8 +262,10 @@ async function installForegroundReadGate(
 }
 
 async function readForegroundRequests(space: SpaceInstance): Promise<ForegroundRead[]> {
-  return space.app.evaluate(
-    () => Reflect.get(globalThis, 'foregroundFlightControl').requests as ForegroundRead[],
+  return readMainProcess(space.app, () =>
+    space.app.evaluate(
+      () => Reflect.get(globalThis, 'foregroundFlightControl').requests as ForegroundRead[],
+    ),
   );
 }
 
@@ -300,18 +327,27 @@ for (const foreground of [false, true]) {
 
 test('blocked queued input is visible and taking it back preserves text beyond the Host preview', async () => {
   const provider = await createLocalSdkProvider();
-  const { space } = await launchRealSdkSpace(`beta1-blocked-${Date.now()}`, provider.url);
+  const { space } = await launchRealSdkSpace(`beta1-blocked-${Date.now()}`, provider.url, (home) =>
+    writeSkill(path.join(home, 'skills'), 'QUEUE_EXPERT'),
+  );
   try {
     await space.page.getByRole('button', { name: 'Partner', exact: true }).click();
     await sendSdkPrompt(space, 'HOLD_QUEUE');
     await expect.poll(() => provider.requests).toContain('HOLD_QUEUE');
     const id = await currentSdkSession(space);
     const selected = await space.page.evaluate(async (sessionId) => {
-      const catalog = await window.kodaxSpace!.invoke('space.extensions.catalog', {
+      const saved = await window.kodaxSpace!.invoke('space.extensions.expert.save', {
         extensionId: 'kodax.partner-library',
+        values: {
+          name: 'Expense guide',
+          prompt: 'Check expense reports.',
+          description: '',
+          starterTasks: [],
+          skillRef: 'expense-query',
+        },
       });
-      if (!catalog.ok) throw new Error(catalog.error.message);
-      const expert = catalog.data.experts.find((item) => item.id === 'writing-mentor')!;
+      if (!saved.ok) throw new Error(saved.error.message);
+      const { expert } = saved.data;
       return window.kodaxSpace!.invoke('session.partnerExpert.set', {
         sessionId,
         expert: {
@@ -334,18 +370,26 @@ test('blocked queued input is visible and taking it back preserves text beyond t
     await composer.fill(original);
     await composer.press(process.platform === 'darwin' ? 'Meta+Enter' : 'Control+Enter');
     await expect(space.page.getByTestId('queued-user-message-bubble')).toBeVisible();
-    const disabled = await space.page.evaluate(() =>
-      window.kodaxSpace!.invoke('space.extensions.setEnabled', {
-        extensionId: 'kodax.partner-library',
-        enabled: false,
-      }),
-    );
-    expect(disabled.ok).toBe(true);
+    // v2 dropped the v1 expert resolver. Disabling a Space extension cannot revoke
+    // a submitted policy. The Host checks the default Skill itself at dequeue.
+    await expect
+      .poll(() =>
+        space.page.evaluate(() =>
+          (
+            window as unknown as { __queueChanges: PushPayload<'session.liveChanged'>[] }
+          ).__queueChanges.some(
+            (event) =>
+              'queuedInputs' in event.change && (event.change.queuedInputs?.length ?? 0) > 0,
+          ),
+        ),
+      )
+      .toBe(true);
+    await unlink(path.join(space.testDataDir, 'skills', 'expense-query', 'SKILL.md'));
     provider.release('HOLD_QUEUE');
     const takeBack = space.page.getByRole('button', { name: 'Take back message', exact: true });
     await expect(takeBack).toBeVisible({ timeout: 30_000 });
     await expect(space.page.getByTestId('queued-user-message-bubble')).toContainText(
-      'execution_binding_rejected',
+      'default_skill_unavailable',
     );
     const before = await space.page.evaluate(
       () =>
@@ -382,30 +426,19 @@ test('blocked queued input is visible and taking it back preserves text beyond t
         body: JSON.stringify({ before, main, ids }),
         contentType: 'application/json',
       });
-      const sdk = await promisify(execFile)(
-        process.execPath,
-        [
-          '--input-type=module',
-          '-e',
-          `
-        const {connectKodaXRuntime}=await import('@kodax-ai/kodax/runtime');const path=await import('node:path');
-        const runtime=await connectKodaXRuntime({sessionsDir:path.join(process.env.KODAX_HOME,'sessions')});
-        let view;let subscription;
-        try{const sessionId=process.env.QUEUE_SESSION;subscription=await runtime.sessions.observeView(sessionId,value=>view=structuredClone(value));
-          const inputs=await Promise.all(JSON.parse(process.env.QUEUE_IDS).map(id=>runtime.runs.getInput(sessionId,id)));
-          process.stdout.write(JSON.stringify({view,inputs}));
-        }finally{subscription?.close();await runtime.close();}`,
-        ],
-        {
-          windowsHide: true,
-          timeout: 20000,
-          env: {
-            ...process.env,
-            KODAX_HOME: space.testDataDir,
-            QUEUE_SESSION: id,
-            QUEUE_IDS: JSON.stringify(ids),
-          },
-        },
+      const sdk = await runIsolatedSdkProbe(
+        space,
+        `
+        const sessionId = process.env.QUEUE_SESSION;
+        let view;
+        const observation = await client.observeSession(sessionId, { onView: (snapshot) => { view = snapshot; } });
+        try {
+          const inputs = await Promise.all(JSON.parse(process.env.QUEUE_IDS).map(inputId => client.call('input.get', { sessionId, inputId })));
+          process.stdout.write(JSON.stringify({view, inputs}));
+        } finally { await observation.close(); }
+      `,
+        { QUEUE_SESSION: id, QUEUE_IDS: JSON.stringify(ids) },
+        20_000,
       );
       await test.info().attach('queue-reload-independent.json', {
         body: sdk.stdout,
@@ -421,8 +454,7 @@ test('blocked queued input is visible and taking it back preserves text beyond t
     await expect(takeBack).toHaveCount(0);
     // The full text, not the Host preview, goes back to the composer and the bubble leaves.
     await expect(space.page.getByTestId('queued-user-message-bubble')).toHaveCount(0);
-    await expect(composer).toContainText('_END');
-    await expect(composer).toContainText('BETA1_BLOCKED_');
+    await expect(composer).toHaveText(original);
     expect(provider.requests.some((text) => text.includes('BETA1_BLOCKED_'))).toBe(false);
   } finally {
     provider.release('HOLD_QUEUE');
@@ -440,8 +472,10 @@ test('Quick Ask continues in Coder with its original Session and answer after Ho
     await space.page.evaluate(() => {
       const probe = window as unknown as { __beta1QuickSessions: string[] };
       probe.__beta1QuickSessions = [];
-      window.kodaxSpace!.on('session.event', (event) => {
-        if (event.kind === 'session_start') probe.__beta1QuickSessions.push(event.sessionId);
+      // The Quick Ask Session is hidden from the list; its Host product view names it.
+      window.kodaxSpace!.on('session.productChanged', (view) => {
+        if (!probe.__beta1QuickSessions.includes(view.sessionId))
+          probe.__beta1QuickSessions.push(view.sessionId);
       });
     });
     await quick.locator('textarea').fill('BETA1_QUICK_PROMOTION');

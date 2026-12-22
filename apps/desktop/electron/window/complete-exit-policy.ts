@@ -32,7 +32,9 @@ export function shouldKeepLastWindowVisibleForCompleteExit(
 }
 
 export type CompleteExitDisposition =
-  'stop-runtime-and-exit' | 'exit-preserve-runtime' | 'confirm-blocked-exit';
+  | 'stop-runtime-and-exit'
+  | 'exit-preserve-runtime'
+  | 'confirm-blocked-exit';
 
 /**
  * Other clients prevent stopping their shared Runtime, not closing this idle Space. Keep every
@@ -88,36 +90,11 @@ export function shouldRecoverRuntimeAfterShutdownTimeout(state: {
   return state.daemonStopCommitted && !state.forcedExitCommitted;
 }
 
-/**
- * Host-backed Sessions are shared attachment points, not client-owned
- * execution identities. They must use Runtime's principal/run cancellation.
- */
-export function shouldCancelSessionWideOnForcedExit(input: {
-  readonly surface: 'code' | 'partner';
-  readonly runtimeSelected: boolean;
-}): boolean {
-  return !input.runtimeSelected;
-}
-
-/**
- * A ready daemon preflight is authoritative for Host-backed Runs. Local stream cleanup may
- * lag its terminal fact and must not create a false first-close blocker. Mock/fixture execution and an
- * unavailable Runtime remain locally fail-closed.
- */
-export function shouldCountLocalSessionExitBlocker(input: {
-  readonly surface: 'code' | 'partner';
-  readonly runtimeSelected: boolean;
-  readonly runtimeAuthorityReady: boolean;
-}): boolean {
-  return !input.runtimeSelected || !input.runtimeAuthorityReady;
-}
-
 export interface SpaceExitWorkSnapshot {
   readonly runningSessions: number;
   readonly runningWorkflows: number;
   readonly pendingPermissions: number;
   readonly pendingUserInputs: number;
-  readonly queuedPrompts: number;
   readonly activeExternalTasks: number;
 }
 
@@ -135,7 +112,6 @@ export function collectSpaceExitWorkBlockers(snapshot: SpaceExitWorkSnapshot): r
   append('space_workflows', snapshot.runningWorkflows);
   append('space_permissions', snapshot.pendingPermissions);
   append('space_user_inputs', snapshot.pendingUserInputs);
-  append('space_queued_prompts', snapshot.queuedPrompts);
   append('space_external_tasks', snapshot.activeExternalTasks);
   return blockers;
 }

@@ -1,6 +1,6 @@
 // PlanPanel — F011-revised / alpha.1
 //
-// 装 KodaX Scout-seeded todo list（KodaXEvents.onTodoUpdate → session.event 'todo_update'）。
+// 装 KodaX todo list（v2 live projection 的 todos）。
 // 列表是 Scout phase 决定的多步任务，Worker 跑步骤时 status 在 pending/in_progress/completed 间流转。
 // 列表全量替换（每次 onTodoUpdate 都发完整列表），渲染不需要 reducer 合并。
 
@@ -13,10 +13,7 @@ export function PlanPanel(): JSX.Element {
   const { t } = useI18n();
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const todos = useAppStore((s) =>
-    currentSessionId
-      ? (s.liveProjectionBySession[currentSessionId]?.todos ??
-        s.todoListBySession[currentSessionId])
-      : undefined,
+    currentSessionId ? s.liveProjectionBySession[currentSessionId]?.todos : undefined,
   );
 
   if (!currentSessionId) {

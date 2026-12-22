@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import JSZip from 'jszip';
+import { readSpaceExtensionArchive } from './archive.js';
+
+async function tempDir(t: TestContext): Promise<string> {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'space-ext-archive-test-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+async function writeZip(
+  dir: string,
+  name: string,
+  files: Record<string, string>,
+): Promise<{ filePath: string; archiveSha256: string }> {
+  const zip = new JSZip();
+  for (const [entry, content] of Object.entries(files)) {
+    zip.file(entry, content);
+  }
+  const bytes = await zip.generateAsync({
+    type: 'nodebuffer',
+    platform: 'UNIX',
+    compression: 'STORE',
+  });
+  const filePath = path.join(dir, name);
+  await fs.writeFile(filePath, bytes);
+  return {
+    filePath,
+    archiveSha256: createHash('sha256').update(bytes).digest('hex'),
+  };
+}
+
+function makeV5Manifest(commands: Array<Record<string, unknown>>): Record<string, unknown> {
+  return {
+    formatVersion: 1,
+    hostApiVersion: 5,
+    id: 'kodax.office-essentials',
+    name: 'Office Essentials',
+    description: '办公快捷操作',
+    version: '0.1.0',
+    requiredHostCapabilities: ['spaceUiQuickActionsV1'],
+    commands,
+    contributes: {
+      composerQuickActions: commands.slice(0, 4).map((c) => ({ command: c.id })),
+    },
+  };
+}
+
+test('reads a valid v5 pure declarative archive without ui/index.html and computes hashes', async (t) => {
+  const dir = await tempDir(t);
+  const manifestJson = JSON.stringify(
+    makeV5Manifest([
+      {
+        id: 'weekly-report',
+        title: '生成周报',
+        action: { type: 'composer.insertText', text: '请整理本周周报：\n' },
+      },
+    ]),
+  );
+  const { filePath, archiveSha256 } = await writeZip(dir, 'office.space-extension', {
+    'manifest.json': manifestJson,
+  });
+
+  const result = await readSpaceExtensionArchive(filePath);
+  assert.equal(result.manifest.hostApiVersion, 5);
+  assert.equal(result.manifest.id, 'kodax.office-essentials');
+  assert.equal(result.html, undefined);
+  assert.equal(result.archiveSha256, archiveSha256);
+  assert.equal(
+    result.manifestSha256,
+    createHash('sha256').update(Buffer.from(manifestJson, 'utf8')).digest('hex'),
+  );
+});
+
+test('rejects v5 archive containing ui/index.html or any extra entry', async (t) => {
+  const dir = await tempDir(t);
+  const manifestJson = JSON.stringify(
+    makeV5Manifest([
+      {
+        id: 'weekly-report',
+        title: '生成周报',
+        action: { type: 'composer.insertText', text: '请整理周报' },
+      },
+    ]),
+  );
+  const { filePath } = await writeZip(dir, 'office-with-ui.space-extension', {
+    'manifest.json': manifestJson,
+    'ui/index.html': '<!doctype html><html><body>no</body></html>',
+  });
+
+  await assert.rejects(readSpaceExtensionArchive(filePath), /only manifest\.json|unexpected/i);
+});
+
+test('allows v5 manifest between 64 KiB and 128 KiB and rejects manifests over 128 KiB', async (t) => {
+  const dir = await tempDir(t);
+  // 28 commands × ~2500 bytes (Chinese chars ~850 chars ≈ 2550 bytes) -> ~72 KiB (> 64 KiB, < 128 KiB)
+  const mediumCommands = Array.from({ length: 28 }, (_, i) => ({
+    id: `cmd-${i}`,
+    title: `快捷命令${i}`,
+    action: { type: 'composer.insertText', text: '甲'.repeat(850) },
+  }));
+  const mediumJson = JSON.stringify(makeV5Manifest(mediumCommands));
+  assert.ok(Buffer.byteLength(mediumJson, 'utf8') > 64 * 1024);
+  assert.ok(Buffer.byteLength(mediumJson, 'utf8') <= 128 * 1024);
+  const { filePath: mediumPath } = await writeZip(dir, 'medium.space-extension', {
+    'manifest.json': mediumJson,
+  });
+  const parsed = await readSpaceExtensionArchive(mediumPath);
+  assert.equal(parsed.manifest.commands.length, 28);
+
+  // 32 commands × ~1500 Chinese chars ≈ 144 KiB (> 128 KiB)
+  const hugeCommands = Array.from({ length: 32 }, (_, i) => ({
+    id: `cmd-${i}`,
+    title: `快捷命令${i}`,
+    action: { type: 'composer.insertText', text: '甲'.repeat(1500) },
+  }));
+  const hugeJson = JSON.stringify(makeV5Manifest(hugeCommands));
+  assert.ok(Buffer.byteLength(hugeJson, 'utf8') > 128 * 1024);
+  const { filePath: hugePath } = await writeZip(dir, 'huge.space-extension', {
+    'manifest.json': hugeJson,
+  });
+  await assert.rejects(readSpaceExtensionArchive(hugePath), /size limit/i);
+});
+
+test('keeps v1-v4 manifest limit at 64 KiB and returns html + hashes', async (t) => {
+  const dir = await tempDir(t);
+  const html = '<!doctype html><html><body>ok</body></html>';
+  const htmlSha = createHash('sha256').update(html).digest('hex');
+  const oversizedExperts = Array.from({ length: 64 }, (_, i) => ({
+    id: `exp-${i}`,
+    revision: 1,
+    name: `专家${i}`,
+    description: '说明',
+    prompt: 'x'.repeat(1200),
+  }));
+  const oversizedV4 = JSON.stringify({
+    formatVersion: 1,
+    hostApiVersion: 4,
+    id: 'legacy-big',
+    name: 'Legacy',
+    description: '',
+    version: '1.0.0',
+    ui: { entry: 'ui/index.html', sha256: htmlSha },
+    experts: oversizedExperts,
+    connectors: [],
+  });
+  assert.ok(Buffer.byteLength(oversizedV4, 'utf8') > 64 * 1024);
+  assert.ok(Buffer.byteLength(oversizedV4, 'utf8') < 128 * 1024);
+  const { filePath: badV4Path } = await writeZip(dir, 'bad-v4.space-extension', {
+    'manifest.json': oversizedV4,
+    'ui/index.html': html,
+  });
+  await assert.rejects(readSpaceExtensionArchive(badV4Path), /65536|size limit/i);
+
+  const validV4 = JSON.stringify({
+    formatVersion: 1,
+    hostApiVersion: 4,
+    id: 'legacy-ok',
+    name: 'Legacy',
+    description: '',
+    version: '1.0.0',
+    ui: { entry: 'ui/index.html', sha256: htmlSha },
+    experts: [],
+    connectors: [],
+  });
+  const { filePath: okV4Path, archiveSha256 } = await writeZip(dir, 'ok-v4.space-extension', {
+    'manifest.json': validV4,
+    'ui/index.html': html,
+  });
+  const ok = await readSpaceExtensionArchive(okV4Path);
+  assert.equal(ok.html, html);
+  assert.equal(ok.archiveSha256, archiveSha256);
+});

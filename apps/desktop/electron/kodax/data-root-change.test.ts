@@ -78,9 +78,12 @@ test('without copy the pointer is written and the SDK is never asked to copy', a
   assert.equal(readDataRootPointer(pointerFile()).pointer?.root, to());
 });
 
-test('client-identity-bound Space state stays with its root', () => {
-  // Pending input intents are keyed by the client identity, which every root generates anew.
+test('client-identity-bound and SQLite WAL/SHM Space state stays with its root', () => {
+  // Pending input intents are keyed by the client identity, which every root generates anew;
+  // SQLite WAL/SHM sidecars are transient per-process files that must not be copied alongside the DB.
   assert.deepEqual([...SPACE_PER_ROOT_EXCLUDES].sort(), [
+    'space/automations.sqlite-shm',
+    'space/automations.sqlite-wal',
     'space/input-intents',
     'space/runtime-client-identity.json',
   ]);
@@ -160,4 +163,54 @@ test('a target left by an interrupted SDK copy is refused without touching the p
 test('the marker Space checks before loading the SDK is the one the SDK writes', async () => {
   const { KODAX_DATA_ROOT_COPY_MARKER } = await import('@kodax-ai/kodax/runtime');
   assert.equal(COPY_MARKER, KODAX_DATA_ROOT_COPY_MARKER);
+});
+
+test('runs beforeCopy prior to copying and sanitizes copied root before writing the pointer', async () => {
+  const events: string[] = [];
+  const copyRoot: DataRootCopyFunction = async (options) => {
+    assert.equal(existsSync(pointerFile()), false, 'pointer must not exist while copying');
+    events.push(`copy ${options.from} -> ${options.to}`);
+    return { files: 1, bytes: 10, skipped: [], rebasedFiles: 0 };
+  };
+  await commitDataRootChange(
+    { target: to(), copyFrom: from() },
+    {
+      pointerFile: pointerFile(),
+      copyRoot,
+      beforeCopy: async () => {
+        assert.equal(existsSync(pointerFile()), false);
+        events.push('beforeCopy');
+      },
+      sanitizeCopiedRoot: async (targetRoot) => {
+        assert.equal(targetRoot, to());
+        assert.equal(existsSync(pointerFile()), false, 'pointer must not exist before sanitize');
+        events.push(`sanitize ${targetRoot}`);
+      },
+    },
+  );
+  assert.deepEqual(events, ['beforeCopy', `copy ${from()} -> ${to()}`, `sanitize ${to()}`]);
+  assert.deepEqual(readDataRootPointer(pointerFile()).pointer, { version: 1, root: to() });
+});
+
+test('a sanitize failure aborts before writing the pointer', async () => {
+  const copyRoot: DataRootCopyFunction = async () => ({
+    files: 1,
+    bytes: 10,
+    skipped: [],
+    rebasedFiles: 0,
+  });
+  await assert.rejects(
+    commitDataRootChange(
+      { target: to(), copyFrom: from() },
+      {
+        pointerFile: pointerFile(),
+        copyRoot,
+        sanitizeCopiedRoot: () => {
+          throw new Error('sanitize failed');
+        },
+      },
+    ),
+    /sanitize failed/,
+  );
+  assert.equal(existsSync(pointerFile()), false);
 });

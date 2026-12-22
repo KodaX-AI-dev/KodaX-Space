@@ -46,6 +46,13 @@ async function readCorpusHeader() {
 async function waitForCorpus(space: SpaceInstance, sessionId: string) {
   const stream = space.page.getByTestId('conversation-stream');
   await expect(stream).toHaveAttribute('data-session-id', sessionId, { timeout: 60_000 });
+  // A long final answer can leave the user row outside the mounted transcript window.
+  await expect(stream.locator('[data-msg-id]').first()).toBeVisible({ timeout: 60_000 });
+  if (!(await stream.getByTestId('user-message-bubble').count())) {
+    await space.page.getByTestId('conversation-scroll-container').evaluate((element) => {
+      element.scrollTop = 0;
+    });
+  }
   await expect(stream.getByTestId('user-message-bubble').first()).toBeVisible({
     timeout: 60_000,
   });
@@ -68,10 +75,10 @@ async function waitForAssistantBodies(space: SpaceInstance, sessionId: string) {
   expect(assistants.length).toBeGreaterThan(0);
   let expandedBodies = 0;
   for (const item of assistants) {
-    const text = await readProductItemText(item, async (offset) => {
+    const text = await readProductItemText(item, async (cursor) => {
       const result = await space.page.evaluate(
         (input) => window.kodaxSpace!.invoke('session.productItem', input),
-        { sessionId, itemId: item.id, source: 'view' as const, part: 'text' as const, offset },
+        { sessionId, itemId: item.id, part: 'text' as const, ...(cursor ? { cursor } : {}) },
       );
       if (!result.ok) throw new Error(result.error.message);
       return result.data;

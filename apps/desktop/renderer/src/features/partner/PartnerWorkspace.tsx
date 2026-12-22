@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Handshake, List, PanelRight } from 'lucide-react';
+import { BookOpen, Handshake, List, PanelRight } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useAppStore } from '../../store/appStore.js';
 import { SidebarToggleButton } from '../../shell/SidebarToggleButton.js';
@@ -154,6 +154,16 @@ export function PartnerWorkspace({
         <span className="flex-shrink-0 text-[13px] font-medium text-fg-primary">Partner</span>
         <span className="min-w-0 truncate text-[11px] text-fg-muted">{t('partner.subtitle')}</span>
         <div className="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => onOpenDetail({ kind: 'wiki' })}
+            className="ix-pop inline-flex h-7 items-center gap-1.5 rounded-md border border-border-default bg-surface-2 px-2.5 text-xs font-medium text-fg-secondary hover:bg-hover-bg hover:text-fg-primary"
+            title={t('wiki.title')}
+            data-testid="partner-wiki-button"
+          >
+            <BookOpen className="h-3.5 w-3.5 text-accent-ink" strokeWidth={1.75} aria-hidden />
+            <span>{t('wiki.title')}</span>
+          </button>
           <button
             type="button"
             onClick={toggleContextRail}

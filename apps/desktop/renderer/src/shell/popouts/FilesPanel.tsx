@@ -5,6 +5,11 @@ import { FileTree } from '../../features/code/FileTree.js';
 import { openFileInViewer, toProjectRelative } from '../../lib/openPath.js';
 import { extOf } from '../../lib/pathClassify.js';
 import { useAppStore } from '../../store/appStore.js';
+import {
+  lastEndedCallId,
+  useProductToolCalls,
+  WORKTREE_TOOLS,
+} from '../../features/session/productTools.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { FileActionMenu } from '../FileActionMenu.js';
 import { SidebarFooter } from '../SidebarFooter.js';
@@ -34,25 +39,8 @@ export function FilesPanel({
   const { t } = useI18n();
   const projectRoot = useAppStore((s) => s.currentProjectPath);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
-  const lastFileMutationMarker = useAppStore((s) => {
-    if (!currentSessionId) return null;
-    const events = s.eventsBySession[currentSessionId] ?? [];
-    for (let index = events.length - 1; index >= 0; index -= 1) {
-      const event = events[index];
-      if (event.kind === 'session_start') return null;
-      if (event.kind !== 'tool_result') continue;
-      const toolName = event.toolName;
-      if (
-        toolName === 'write' ||
-        toolName === 'edit' ||
-        toolName === 'bash' ||
-        toolName === 'multiedit'
-      ) {
-        return event.toolId;
-      }
-    }
-    return null;
-  });
+  const worktreeCalls = useProductToolCalls(currentSessionId, 'turn', WORKTREE_TOOLS);
+  const lastFileMutationMarker = lastEndedCallId(worktreeCalls);
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [searchResults, setSearchResults] = useState<readonly string[]>([]);

@@ -76,6 +76,8 @@
 
 ### TC-004：Workflow 默认子 Agent 路由
 
+> 此用例仅适用于旧启动器。v0.2.0 共享 Host 不支持整条工作流的外部 Agent 覆盖，改用[共享 Host 工作流验收](../../tests/e2e/sdk-migration-gaps.spec.ts)核对旧请求被拒绝且没有新增运行。
+
 **优先级**：高
 **类型**：正向/兼容性
 

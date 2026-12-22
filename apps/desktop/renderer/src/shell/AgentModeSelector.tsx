@@ -15,19 +15,9 @@ interface WorkModeControlProps {
 }
 
 export function AgentModeSelector(props: WorkModeControlProps): JSX.Element {
-  const { t } = useI18n();
   const sessionId = useAppStore((s) => s.currentSessionId);
   const runtimeId = useAppStore((s) => s.runtimeConnection.runtimeId);
   const project = useAppStore((s) => s.currentProjectPath);
-  const provider = useAppStore(
-    (s) => s.sessions.find((session) => session.sessionId === sessionId)?.provider,
-  );
-  if (provider === 'mock')
-    return (
-      <span className="text-xs text-fg-muted" title={t('workMode.mock')}>
-        Mock
-      </span>
-    );
   return (
     <WorkModeSelector
       key={project + ':' + sessionId + ':' + runtimeId}
@@ -52,17 +42,23 @@ export function PartnerWorkModeIndicator(): JSX.Element {
   );
 }
 
-function PartnerWorkModeFact({ sessionId }: { sessionId: string | null }): JSX.Element {
+function PartnerWorkModeFact({ sessionId }: { sessionId: string | null }): JSX.Element | null {
   const { t } = useI18n();
   const { state, connection } = useWorkModeState(sessionId);
-  const actual = connection === 'ready' ? state?.workMode : undefined;
+  const liveWorkMode = useAppStore((s) =>
+    sessionId ? s.liveProjectionBySession[sessionId]?.settings?.value.workMode : undefined,
+  );
+  const actual = connection === 'ready' ? (state?.workMode ?? liveWorkMode) : undefined;
   const label = !sessionId
     ? t('workMode.partnerDefault')
     : actual === 'agent'
       ? 'Agent'
       : actual
         ? t('workMode.partnerPending', { mode: actual })
-        : t('workMode.unknown');
+        : connection !== 'ready'
+          ? t('workMode.unknown')
+          : null;
+  if (label === null) return null;
   return (
     <span data-testid="partner-work-mode" className="text-xs text-fg-secondary">
       {label}
@@ -83,28 +79,31 @@ function useWorkModeState(sessionId: string | null) {
     sessionId ? s.liveProjectionBySession[sessionId]?.settings?.revision : undefined,
   );
   const connection = useAppStore((s) => s.runtimeConnection.state);
-  const [state, setState] = useState<ChannelOutput<'session.workMode'>>();
+  const [state, setSavedState] = useState<ChannelOutput<'session.workMode'>>();
   const [refresh, setRefresh] = useState(0);
+  // Revisions have no order, so a read started before a saved change must not land after it.
+  const saves = useRef(0);
+  const setState = (saved: ChannelOutput<'session.workMode'>) => {
+    saves.current += 1;
+    setSavedState(saved);
+  };
   useEffect(() => {
     if (!sessionId || !window.kodaxSpace || connection !== 'ready') return;
     let disposed = false;
+    const savesAtRead = saves.current;
     void window.kodaxSpace
       .invoke('session.workMode', { sessionId })
       .then((result) => {
-        if (disposed) return;
-        // A reconcile read can resolve after a newer saved mode; never move backwards.
-        if (result.ok)
-          setState((current) =>
-            current && current.revision > result.data.revision ? current : result.data,
-          );
+        if (disposed || saves.current !== savesAtRead) return;
+        if (result.ok) setSavedState(result.data);
         else {
-          setState(undefined);
+          setSavedState(undefined);
           pushToast(result.error.message, 'warning');
         }
       })
       .catch((error: unknown) => {
         if (!disposed) {
-          setState(undefined);
+          setSavedState(undefined);
           pushToast(String(error), 'warning');
         }
       });
@@ -146,7 +145,6 @@ function useWorkModeControl(sessionId: string | null, props: WorkModeControlProp
           return reply.data;
         }));
       if (!stillSelected() || !current) return;
-      if (!current.supported) throw new Error('Upgrade the Host to choose a work mode.');
       if (current.locked)
         throw new Error('Work mode is fixed. Start a new session to choose another mode.');
       const result = await window.kodaxSpace!.invoke('session.setWorkMode', {
@@ -174,7 +172,60 @@ function useWorkModeControl(sessionId: string | null, props: WorkModeControlProp
       props.onBusyChange(false);
     }
   }
-  return { state, connection, busy, change };
+  async function changeToolMode(
+    toolMode: ChannelInput<'session.setToolMode'>['toolMode'],
+  ): Promise<void> {
+    if (pending.current || props.disabled || !window.kodaxSpace) return;
+    const origin = useAppStore.getState();
+    pending.current = true;
+    setBusy(true);
+    props.onBusyChange(true);
+    try {
+      const target = sessionId ?? (await props.ensureSession());
+      if (!target) return;
+      const stillSelected = () => {
+        const latest = useAppStore.getState();
+        return (
+          latest.currentSessionId === target &&
+          latest.currentProjectPath === origin.currentProjectPath &&
+          latest.runtimeConnection.runtimeId === origin.runtimeConnection.runtimeId &&
+          useSurfaceStore.getState().currentSurface === 'code'
+        );
+      };
+      if (!stillSelected()) return;
+      const current =
+        state ??
+        (await window.kodaxSpace.invoke('session.workMode', { sessionId: target }).then((reply) => {
+          if (!reply.ok) throw new Error(reply.error.message);
+          return reply.data;
+        }));
+      if (!stillSelected() || !current) return;
+      const result = await window.kodaxSpace!.invoke('session.setToolMode', {
+        sessionId: target,
+        toolMode,
+        expectedRevision: current.revision,
+      });
+      if (!result.ok) {
+        pushToast(result.error.message, 'warning');
+        setRefresh((value) => value + 1);
+      } else if (stillSelected()) {
+        setState(result.data);
+        const saved = await window.kodaxSpace.invoke('settings.setRuntimeDefaults', {
+          runtimeDefaults: { toolMode: result.data.toolMode },
+        });
+        if (!saved.ok) throw new Error(saved.error.message);
+        useAppStore.getState().setRuntimeDefaults(saved.data.runtimeDefaults);
+      }
+    } catch (error) {
+      pushToast(String(error), 'warning');
+      setRefresh((value) => value + 1);
+    } finally {
+      pending.current = false;
+      setBusy(false);
+      props.onBusyChange(false);
+    }
+  }
+  return { state, connection, busy, change, changeToolMode };
 }
 
 function WorkModeSelector({
@@ -185,24 +236,50 @@ function WorkModeSelector({
   const active = useIsStreaming();
   const project = useAppStore((s) => s.currentProjectPath);
   const defaultWorkMode = useAppStore((s) => s.runtimeDefaults.workMode ?? 'coding');
-  const { state, connection, busy, change } = useWorkModeControl(sessionId, props);
-  const unavailable = !project || (!!sessionId && !state?.supported) || connection !== 'ready';
-  if (state?.supported && state.locked) {
-    const mode = WORK_MODES.find((mode) => mode.value === state.workMode)!;
+  const defaultToolMode = useAppStore((s) => s.runtimeDefaults.toolMode ?? 'script');
+  const { state, connection, busy, change, changeToolMode } = useWorkModeControl(sessionId, props);
+  const unavailable = !project || (!!sessionId && !state) || connection !== 'ready';
+  const effectiveToolMode = state?.toolMode ?? (sessionId === null ? defaultToolMode : undefined);
+  const scriptEnabled = effectiveToolMode === 'script';
+  const scriptButton = (
+    <button
+      type="button"
+      data-testid="tool-mode-toggle"
+      className="tool-mode-toggle"
+      aria-label={t('toolMode.label')}
+      aria-pressed={scriptEnabled}
+      disabled={unavailable || active || busy || props.disabled || effectiveToolMode === undefined}
+      title={
+        busy
+          ? t('toolMode.saving')
+          : active
+            ? t('toolMode.wait')
+            : scriptEnabled
+              ? t('toolMode.scriptOn')
+              : t('toolMode.scriptOff')
+      }
+      onClick={() => void changeToolMode(scriptEnabled ? 'direct' : 'script')}
+    >
+      <SquareTerminal size={14} aria-hidden />
+      <span>{t('workMode.script')}</span>
+    </button>
+  );
+  if (state?.locked) {
+    const mode = WORK_MODES.find((item) => item.value === state.workMode) ?? WORK_MODES[1];
     const Icon = mode.icon;
     return (
-      <span
-        data-testid="work-mode-current"
-        className="work-mode-current"
-        title={t('workMode.locked')}
-      >
-        <Icon size={14} aria-hidden />
-        <span>{mode.label}</span>
-        {mode.value === 'script' && (
-          <span className="work-mode-experimental">{t('workMode.experimental')}</span>
-        )}
-        <LockKeyhole size={11} aria-hidden />
-      </span>
+      <div className="work-mode-control">
+        <span
+          data-testid="work-mode-current"
+          className="work-mode-current"
+          title={t('workMode.locked')}
+        >
+          <Icon size={14} aria-hidden />
+          <span>{mode.label}</span>
+          <LockKeyhole size={11} aria-hidden />
+        </span>
+        {scriptButton}
+      </div>
     );
   }
   return (
@@ -211,16 +288,11 @@ function WorkModeSelector({
         value={state?.workMode ?? (sessionId === null ? defaultWorkMode : undefined)}
         disabled={unavailable || active || busy || props.disabled}
         title={
-          !state?.supported && state
-            ? t('workMode.upgrade')
-            : busy
-              ? t('workMode.saving')
-              : active
-                ? t('workMode.wait')
-                : t('workMode.beforeFirstRun')
+          busy ? t('workMode.saving') : active ? t('workMode.wait') : t('workMode.beforeFirstRun')
         }
         onChange={(value) => void change(value)}
       />
+      {scriptButton}
       <span className="sr-only" role="status">
         {busy || props.disabled ? t('workMode.saving') : ''}
       </span>
@@ -231,7 +303,6 @@ function WorkModeSelector({
 const WORK_MODES = [
   { value: 'agent', label: 'Agent', icon: Sparkles },
   { value: 'coding', label: 'Coding', icon: Code2 },
-  { value: 'script', label: 'Script', icon: SquareTerminal },
 ] as const;
 type WorkMode = (typeof WORK_MODES)[number]['value'];
 
@@ -265,7 +336,7 @@ function WorkModeSegments({
           role="radio"
           aria-checked={value === mode}
           disabled={disabled}
-          aria-label={mode === 'script' ? t('workMode.script') : label}
+          aria-label={label}
           tabIndex={selected === index || (selected < 0 && index === 0) ? 0 : -1}
           onClick={() => {
             if (value !== mode) onChange(mode);
@@ -279,8 +350,13 @@ function WorkModeSegments({
                   : 0;
             if (!offset && event.key !== 'Home' && event.key !== 'End') return;
             event.preventDefault();
+            const count = WORK_MODES.length;
             const next =
-              event.key === 'Home' ? 0 : event.key === 'End' ? 2 : (index + offset + 3) % 3;
+              event.key === 'Home'
+                ? 0
+                : event.key === 'End'
+                  ? count - 1
+                  : (index + offset + count) % count;
             const buttons =
               event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>('button');
             buttons?.[next]?.focus();
@@ -289,11 +365,6 @@ function WorkModeSegments({
         >
           <Icon size={14} aria-hidden />
           <span>{label}</span>
-          {mode === 'script' && (
-            <span className="work-mode-experimental" aria-hidden>
-              {t('workMode.experimental')}
-            </span>
-          )}
         </button>
       ))}
     </div>

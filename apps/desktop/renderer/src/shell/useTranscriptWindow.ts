@@ -379,7 +379,13 @@ export function useTranscriptWindow({
     });
     const thumb = trackThumb(scroller, (held) => {
       const state = stateRef.current;
-      if (state) state.heldScales = held ? estimateScales(rowsRef.current, state.measured) : null;
+      // Hold the scales the unmounted rows are painted with: a fresh estimate could differ from
+      // the scales a spacer read as the reader's place was painted with, and rescaling the
+      // spacers would move the scroll height, and the thumb with it.
+      if (state)
+        state.heldScales = held
+          ? (windowScales(state) ?? estimateScales(rowsRef.current, state.measured))
+          : null;
       reread = true;
       schedule();
     });

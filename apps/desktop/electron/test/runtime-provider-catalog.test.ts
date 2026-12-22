@@ -31,15 +31,13 @@ function configName(provider: SdkCustomProviderConfig): string {
   return (provider as unknown as { name: string }).name;
 }
 
-function fakeClient(
-  runtimeSelected = true,
-  initial: readonly SdkCustomProviderConfig[] = [],
-) {
-  const catalog = new Map(initial.map((provider) => [configName(provider), structuredClone(provider)]));
+function fakeClient(initial: readonly SdkCustomProviderConfig[] = []) {
+  const catalog = new Map(
+    initial.map((provider) => [configName(provider), structuredClone(provider)]),
+  );
   const upserts: SdkCustomProviderConfig[] = [];
   const deletes: string[] = [];
   const client: RuntimeCustomProviderCatalogClient = {
-    isRuntimeSelected: () => runtimeSelected,
     listRuntimeCustomProviders: async () =>
       [...catalog.values()].map((provider) => structuredClone(provider)),
     upsertRuntimeCustomProvider: async (provider) => {
@@ -87,19 +85,6 @@ test('syncSpaceCustomProvidersToRuntime registers Space providers sequentially w
   );
 });
 
-test('runtime custom provider mutations are no-ops in legacy host mode', async () => {
-  const fake = fakeClient(false);
-  await upsertSpaceCustomProviderInRuntime(customProvider('custom_0000000000000001'), fake.client);
-  const deletion = await deleteSpaceCustomProviderFromRuntime(
-    'custom_0000000000000001',
-    fake.client,
-  );
-
-  assert.deepEqual(fake.upserts, []);
-  assert.deepEqual(fake.deletes, []);
-  assert.deepEqual(deletion, { runtimeSelected: false, deleted: false });
-});
-
 test('upsert preserves Runtime-only fields and matching model descriptors', async () => {
   const id = 'custom_0000000000000001';
   const descriptor = {
@@ -107,7 +92,7 @@ test('upsert preserves Runtime-only fields and matching model descriptors', asyn
     contextWindow: 262_144,
     maxOutputTokens: 16_384,
   };
-  const fake = fakeClient(true, [
+  const fake = fakeClient([
     config({
       name: id,
       protocol: 'openai',
@@ -147,7 +132,7 @@ test('failed upsert restores the exact previous Runtime catalog record', async (
     model: 'old',
     reasoningProfile: { defaultEffort: 'high' },
   });
-  const fake = fakeClient(true, [previous]);
+  const fake = fakeClient([previous]);
   const originalUpsert = fake.client.upsertRuntimeCustomProvider;
   let failFirstWrite = true;
   const client: RuntimeCustomProviderCatalogClient = {
@@ -162,7 +147,10 @@ test('failed upsert restores the exact previous Runtime catalog record', async (
     },
   };
 
-  await assert.rejects(upsertSpaceCustomProviderInRuntime(customProvider(id), client), /daemon write/);
+  await assert.rejects(
+    upsertSpaceCustomProviderInRuntime(customProvider(id), client),
+    /daemon write/,
+  );
   assert.deepEqual(fake.catalog.get(id), previous);
 });
 
@@ -176,7 +164,7 @@ test('delete returns an exact snapshot that can restore Runtime after a later st
     model: 'old',
     replayReasoningContent: true,
   });
-  const fake = fakeClient(true, [previous]);
+  const fake = fakeClient([previous]);
 
   const deletion = await deleteSpaceCustomProviderFromRuntime(id, fake.client);
   assert.equal(deletion.deleted, true);
@@ -196,7 +184,7 @@ test('delete rollback restores its snapshot even when a concurrent removal made 
     model: 'old',
     verifyStrategy: 'openai-models',
   });
-  const fake = fakeClient(true, [previous]);
+  const fake = fakeClient([previous]);
   const client: RuntimeCustomProviderCatalogClient = {
     ...fake.client,
     deleteRuntimeCustomProvider: async (name) => {

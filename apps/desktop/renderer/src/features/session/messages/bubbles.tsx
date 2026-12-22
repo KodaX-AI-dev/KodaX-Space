@@ -19,6 +19,7 @@ import {
   ChevronUp,
   Copy,
   CornerDownRight,
+  Film,
   GitFork,
   ImageOff,
   Maximize2,
@@ -30,8 +31,8 @@ import {
   isSessionAttachmentPreviewUrl,
   type SlashCommandMeta,
 } from '@kodax-space/space-ipc-schema';
-import type { ConversationMessage } from '../composeMessages.js';
-import { isCancelledNotice } from '../sessionError.js';
+import type { ConversationMessage, VideoAttachmentRef } from '../conversationMessage.js';
+import { isCancelledNotice, terminalNoticeTitle, terminalNoticeTitles } from '../sessionError.js';
 import { useAppStore, type UserImageAttachment } from '../../../store/appStore.js';
 import { Markdown } from './Markdown.js';
 import { Caret } from '../../../components/Caret.js';
@@ -46,12 +47,13 @@ import { parseFileReferences, type ParsedFileReference } from '../../../lib/file
 import { useI18n } from '../../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../../i18n/messages.js';
 import { dispatchOpenFileViewer } from '../../artifact/transientArtifact.js';
-import { commandReferenceLabel, hasSkillSlashConflict } from '../../../shell/skillSlash.js';
-import { loadCommandsOnce, peekSlashCommands } from '../../../shell/SlashCommandPopover.js';
+import { commandReferenceLabel, inlineSlashReferences } from '../../../shell/skillSlash.js';
+import { loadHistoryCommands, peekSlashCommands } from '../../../shell/SlashCommandPopover.js';
 // OC-21: side-effect import 让内置 tool renderers (write/edit/multi_edit) 注册到 registry
 import './toolRenderers.js';
 import { DisclosurePart, RowDisclosureOwner, useRowDisclosure } from './rowDisclosure.js';
 import { getToolInputRenderer, getToolResultRenderer } from './toolRegistry.js';
+import { SaveToWikiButton } from '../../wiki/SaveToWikiButton.js';
 
 // ---- P4c: tool result 收窄渲染 ----
 
@@ -136,12 +138,17 @@ function MessageFooter({
   text,
   sentAt,
   turnActions,
+  showSaveToWiki = false,
+  messageId,
   inline = false,
   pinned = false,
 }: {
   text: string;
   sentAt?: number;
   turnActions?: TurnFooterActions;
+  /** F154 Q8: show explicit user-triggered "Save to KB" action on assistant replies. */
+  showSaveToWiki?: boolean;
+  messageId?: string;
   /** Sits at the end of a one-line notice row and only shows on hover / keyboard focus. */
   inline?: boolean;
   /** Stays visible without hover; otherwise it shows while the enclosing `group/message` is hovered. */
@@ -208,6 +215,13 @@ function MessageFooter({
             )}
           </button>
         </ViewportTooltip>
+        {showSaveToWiki && (
+          <SaveToWikiButton
+            text={text}
+            messageId={messageId}
+            className={actionButtonClass}
+          />
+        )}
         {turnActions && (
           <>
             <ViewportTooltip content={forkLabel} className="inline-flex">
@@ -294,31 +308,25 @@ function FileReferenceLink({ file }: { file: ParsedFileReference }): JSX.Element
 
 /** The command catalog tells a leading `/name` skill from a command; null until it has loaded. */
 function useSlashCommands(): readonly SlashCommandMeta[] | null {
-  const [commands, setCommands] = useState(peekSlashCommands);
+  const root = useAppStore((s) => s.currentProjectPath);
+  const [history, setHistory] = useState(() => ({ root, commands: peekSlashCommands(root) }));
+  const commands = history.root === root ? history.commands : peekSlashCommands(root);
   useEffect(() => {
     if (commands) return;
     let live = true;
-    loadCommandsOnce().then(
+    loadHistoryCommands(root).then(
       (loaded) => {
-        if (live && window.kodaxSpace) setCommands(loaded);
+        if (live && window.kodaxSpace) setHistory({ root, commands: loaded });
       },
       (error: unknown) => console.error('[slash.discover] history reference kind failed', error),
     );
     return () => {
       live = false;
     };
-  }, [commands]);
+  }, [commands, root]);
   return commands;
 }
 
-function referenceKind(
-  value: string,
-  commands: readonly SlashCommandMeta[] | null,
-): 'file' | 'folder' | 'skill' | 'command' {
-  if (value.startsWith('@')) return value.endsWith('/') ? 'folder' : 'file';
-  if (value.startsWith('/skill:')) return 'skill';
-  return commands && !hasSkillSlashConflict(value.slice(1), commands) ? 'skill' : 'command';
-}
 
 /** Shows only the label like a composer token, while the DOM keeps the sent text verbatim. */
 function WireReference({ value, label }: { value: string; label: string }): JSX.Element {
@@ -337,17 +345,22 @@ function WireReference({ value, label }: { value: string; label: string }): JSX.
 /** Read-only wire references shown like composer tokens; no editor or prompt expansion. */
 function InlineTextReferences({ text, leading }: { text: string; leading: boolean }): JSX.Element {
   const commands = useSlashCommands();
-  const pattern =
-    /(^|\s)(\/skill:[\w.-]+|@[^\s<>()[\]"'`,;!?，。；！？]+)|^\/[a-zA-Z][\w-]*(?=\s|$)/g;
+  const refs: { start: number; value: string; kind: 'skill' | 'command' | 'file' | 'folder' }[] =
+    inlineSlashReferences(text, commands).filter(
+      (ref) => leading || ref.value.toLowerCase().startsWith('/skill:'),
+    );
+  for (const match of text.matchAll(/(^|\s)(@[^\s<>()[\]"'\x60,;!?，。；！？]+)/g)) {
+    const value = match[2]!;
+    refs.push({
+      start: match.index + match[1]!.length,
+      value,
+      kind: value.endsWith('/') ? 'folder' : 'file',
+    });
+  }
   const nodes: React.ReactNode[] = [];
   let end = 0;
-  for (const match of text.matchAll(pattern)) {
-    const prefix = match[1] ?? '';
-    const value = match[2] ?? match[0];
-    const start = match.index + prefix.length;
-    if (!match[2] && !leading) continue;
+  for (const { start, value, kind } of refs.sort((a, b) => a.start - b.start)) {
     nodes.push(text.slice(end, start));
-    const kind = referenceKind(value, commands);
     nodes.push(
       <span
         key={start}
@@ -581,19 +594,59 @@ function UserImageAttachments({
   );
 }
 
+function UserVideoAttachments({
+  videos,
+}: {
+  videos: readonly VideoAttachmentRef[];
+}): JSX.Element {
+  const { t } = useI18n();
+  const currentProjectPath = useAppStore((state) => state.currentProjectPath);
+
+  return (
+    <div
+      className="flex max-w-full flex-wrap gap-1.5"
+      data-testid="user-video-attachments"
+      aria-label={t('bottom.videoAttachmentsAria')}
+    >
+      {videos.map((video, index) => {
+        const name = video.path.split(/[\\/]/).at(-1) || `Video ${index + 1}`;
+        return (
+          <button
+            key={`${video.path}:${index}`}
+            type="button"
+            onClick={() => void openFileSmart(video.path, { projectRoot: currentProjectPath })}
+            className="inline-flex max-w-[260px] items-center gap-1.5 rounded-lg border border-info/25 bg-surface-2/75 px-2 py-1 text-xs text-fg-secondary transition-colors hover:border-info/50 hover:bg-hover-bg hover:text-fg-primary"
+            title={video.path}
+          >
+            <Film className="h-3.5 w-3.5 shrink-0 text-info" aria-hidden />
+            <FileNameText name={name} className="truncate font-medium" />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function UserBubble({
   content,
   attachments = [],
+  videoAttachments = [],
   sentAt,
   turnActions,
 }: {
   content: string;
   attachments?: readonly UserImageAttachment[];
+  videoAttachments?: readonly VideoAttachmentRef[];
   turnActions?: TurnFooterActions;
   sentAt?: number;
 }): JSX.Element {
   const { t } = useI18n();
-  const visibleContent = attachments.length > 0 && content.trim() === '(image)' ? '' : content;
+  const trimmed = content.trim();
+  const visibleContent =
+    (attachments.length > 0 && trimmed === '(image)') ||
+    (videoAttachments.length > 0 && trimmed === '(video)')
+      ? ''
+      : content;
   const senderLabel = t('message.userQueryLabel');
   // Chat-style query: left-aligned bubble in the reply's reading column, no label row. The
   // sender avatar sits on the transcript rail beside the first line. The footer shows while
@@ -616,6 +669,11 @@ export function UserBubble({
         {attachments.length > 0 && (
           <div className={visibleContent.length > 0 ? 'mt-2' : undefined}>
             <UserImageAttachments attachments={attachments} />
+          </div>
+        )}
+        {videoAttachments.length > 0 && (
+          <div className={visibleContent.length > 0 || attachments.length > 0 ? 'mt-2' : undefined}>
+            <UserVideoAttachments videos={videoAttachments} />
           </div>
         )}
       </div>
@@ -751,38 +809,33 @@ export function QueuedUserBubble({
 export function AssistantBubble({
   text,
   thinking,
+  thinkingEndedAt,
   sentAt,
-  turnIndex,
   completed,
-  canRewind,
   savedActions,
-  onForkTurn,
-  onRewindTurn,
+  messageId,
   latest = false,
 }: {
   text: string;
   thinking?: string;
+  thinkingEndedAt?: number;
   sentAt?: number;
-  turnIndex?: number;
   completed?: boolean;
-  canRewind?: boolean;
   savedActions?: TurnFooterActions;
-  onForkTurn?: (turnIndex: number) => void;
-  onRewindTurn?: (turnIndex: number) => void;
+  messageId?: string;
   /** The newest reply in the conversation keeps its actions visible without hover. */
   latest?: boolean;
 }): JSX.Element {
   const { t } = useI18n();
   const [showThinking, setShowThinking] = useRowDisclosure(DisclosurePart.assistantThinking, false);
-  const thinkingTokenLabel = t('transcript.view.thinking');
-  const turnActions =
-    completed === true && turnIndex !== undefined && (onForkTurn || onRewindTurn)
-      ? {
-          ...(onForkTurn ? { onFork: () => onForkTurn(turnIndex) } : {}),
-          ...(onRewindTurn ? { onRewind: () => onRewindTurn(turnIndex) } : {}),
-          rewindDisabled: canRewind === false,
-        }
+  const thinkingDurationMs =
+    thinkingEndedAt !== undefined && sentAt !== undefined && thinkingEndedAt > sentAt
+      ? thinkingEndedAt - sentAt
       : undefined;
+  const thinkingTokenLabel =
+    thinkingDurationMs !== undefined
+      ? `${t('transcript.view.thinking')} · ${(thinkingDurationMs / 1000).toFixed(1)}s`
+      : t('transcript.view.thinking');
   // 「对话即文档」—— assistant 不包 bubble，直接 markdown 进入文档流。
   // thinking 改成一行折叠摘要 (▸ Thinking)，跟外层 ToolCluster header 视觉一致。
   return (
@@ -836,7 +889,9 @@ export function AssistantBubble({
         <MessageFooter
           text={text}
           sentAt={sentAt}
-          turnActions={savedActions ?? turnActions}
+          turnActions={savedActions}
+          showSaveToWiki={completed !== false}
+          messageId={messageId}
           pinned={latest}
         />
       )}
@@ -885,6 +940,7 @@ function ToolCallCardBody({
   productItem,
   toolName,
   attachments,
+  videoAttachments,
   input,
   result,
   progress,
@@ -945,6 +1001,7 @@ function ToolCallCardBody({
       className={`conversation-tool-card tool-card-anim rounded-xl border ${colorClass} text-sm`}
     >
       {attachments?.length ? <UserImageAttachments attachments={attachments} /> : null}
+      {videoAttachments?.length ? <UserVideoAttachments videos={videoAttachments} /> : null}
       {/* 2026-06-18: header 拆成「折叠 toggle」+「文件路径打开」两个**并列** button（不再把可点
           span 嵌进 button —— 嵌套 interactive 在部分浏览器键盘不可达）。input 含文件路径字段时
           右侧渲染裸路径可点击按钮（argSummary 带 "path: " 前缀+空格，不能直接判路径）；否则
@@ -1008,7 +1065,7 @@ function ToolCallCardBody({
               <div className="text-xs text-info">{progress}</div>
             </section>
           )}
-          {productItem?.tool?.outputPath && <ProductToolOriginal item={productItem} />}
+          {productItem?.tool?.outputSaved && <ProductToolOriginal item={productItem} />}
           {result !== undefined && (
             <ProductItemBody item={expanded ? productItem : undefined}>
               <ToolResultView
@@ -1154,6 +1211,8 @@ export function runtimeFailureRows(message: RuntimeFailureDetailsProps): Runtime
   add('message.runtimeFailure.runId', runtimeRunId);
   add('message.runtimeFailure.terminalKind', terminal?.kind);
   add('message.runtimeFailure.terminalCode', terminal?.code);
+  add('message.runtimeFailure.signal', terminal?.signal);
+  add('message.runtimeFailure.signalReason', terminal?.signalReason);
   add('message.runtimeFailure.terminalRevision', terminal?.revision);
   add('message.runtimeFailure.kind', failureDetail?.failureKind ?? failureKind);
   add('message.runtimeFailure.stage', failureDetail?.stage);
@@ -1207,11 +1266,10 @@ function RuntimeFailureTable({
 function InformationNotice({
   text,
   sentAt,
-  taskResult,
-}: Pick<SystemNoticeMessage, 'text' | 'sentAt' | 'taskResult'>): JSX.Element {
+  noticeCode,
+}: Pick<SystemNoticeMessage, 'text' | 'sentAt' | 'noticeCode'>): JSX.Element {
   const { t } = useI18n();
-  const report = taskResult !== undefined;
-  const collapsed = report || text.length > 1000 || text.split('\n').length > 8;
+  const collapsed = text.length > 1000 || text.split('\n').length > 8;
   const [detailsOpen, setDetailsOpen] = useRowDisclosure(DisclosurePart.noticeDetails, false);
   const body = text;
   return (
@@ -1221,6 +1279,7 @@ function InformationNotice({
       }`}
       data-testid="system-notice"
       data-notice-variant="info"
+      {...(noticeCode !== undefined ? { 'data-notice-code': noticeCode } : {})}
     >
       <div className="min-w-0 flex-1">
         {collapsed ? (
@@ -1228,23 +1287,8 @@ function InformationNotice({
             open={detailsOpen}
             onToggle={(event) => setDetailsOpen(event.currentTarget.open)}
           >
-            <summary className="cursor-pointer">
-              {t(report ? 'message.taskReport' : 'message.information')}
-              {taskResult && (
-                <>
-                  {' '}
-                  · {t(`message.taskReport.${taskResult.status}`)}
-                  {taskResult.title ? ` · ${taskResult.title}` : ''}
-                </>
-              )}
-            </summary>
-            <div className="mt-3">
-              {report ? (
-                <Markdown content={body} />
-              ) : (
-                <div className="whitespace-pre-wrap break-words">{body}</div>
-              )}
-            </div>
+            <summary className="cursor-pointer">{t('message.information')}</summary>
+            <div className="mt-3 whitespace-pre-wrap break-words">{body}</div>
           </details>
         ) : (
           <div className="whitespace-pre-wrap break-words">{body}</div>
@@ -1262,8 +1306,11 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
 
   if (variant === 'info' && message.icon !== undefined && isSdkMarkerNotice(message.icon, text))
     return <SdkNoticeMarker icon={message.icon} text={text} />;
-  if (variant === 'info')
-    return <InformationNotice text={text} sentAt={sentAt} taskResult={message.taskResult} />;
+  if (variant === 'info') {
+    const title = message.terminal && terminalNoticeTitles[message.terminal.code];
+    const body = title ? [t(title), text].filter(Boolean).join(' · ') : text;
+    return <InformationNotice text={body} sentAt={sentAt} noticeCode={message.noticeCode} />;
+  }
   if (variant === 'lineage' && lineageKind !== undefined) {
     const label =
       lineageKind === 'compaction'
@@ -1286,7 +1333,7 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
   }
   if (variant === 'error') return <ErrorNotice {...message} />;
 
-  // #12 fix: composeMessages 是纯函数、拿不到 i18n context，只透传 content + historical 标记
+  // #12 fix: 消息投影是纯函数、拿不到 i18n context，只透传 content + historical 标记
   // 而不烤入英文标签；这里（有 useI18n）按 locale 拼出中性的"历史记录"前缀。
   const displayText =
     variant === 'sidecar' && message.historical === true
@@ -1297,6 +1344,7 @@ export function SystemNotice(message: SystemNoticeMessage): JSX.Element {
       className="conversation-notice notice-in group/notice flex items-center gap-3 rounded-xl border border-border-default px-4 py-2.5 text-left text-fg-secondary"
       data-testid="system-notice"
       data-notice-variant={variant}
+      {...(message.noticeCode !== undefined ? { 'data-notice-code': message.noticeCode } : {})}
     >
       <div className="min-w-0 flex-1 whitespace-pre-wrap break-words">{displayText}</div>
       {variant === 'workflow' && <MessageFooter text={displayText} sentAt={sentAt} inline />}
@@ -1315,17 +1363,23 @@ function ErrorNotice(message: SystemNoticeMessage): JSX.Element {
   const recovering = terminal?.code === 'actor_settlement_not_persisted';
   // A user Stop arrives through the error channel; it is an outcome, not a failure.
   const cancelled = !recovering && isCancelledNotice(message);
-  const neutral = recovering || cancelled;
+  const timeLimit = terminal?.code === 'time_limit';
+  const outputLimit = terminal?.code === 'output_limit';
+  const neutral = recovering || cancelled || timeLimit || terminal?.kind === 'completed';
   const body = recovering
     ? t('message.sessionRecovering')
     : cancelled
       ? t('message.runCancelled')
-      : text;
+      : timeLimit
+        ? ''
+        : outputLimit && (!text || text === 'Runtime run interrupted')
+          ? t('message.runtimeFailure.outputLimitBody')
+          : text;
   const title = recovering
     ? 'message.sessionRecoveringTitle'
     : cancelled
       ? 'message.runCancelledTitle'
-      : 'message.errorTitle';
+      : terminalNoticeTitle(terminal);
   const actionDef = action && !recovering ? ACTION_BUTTONS[action] : undefined;
   // SDK rc.5: the same content rejection ended two Runs, so the history is the likely cause.
   const historyRejected = !neutral && message.failureDetail?.historyRejected === true;

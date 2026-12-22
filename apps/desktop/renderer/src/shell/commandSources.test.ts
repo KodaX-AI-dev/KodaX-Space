@@ -48,4 +48,7 @@ test('command sessions request and retain only the selected surface', async (t) 
     items.filter((item) => item.kind === 'session').map((item) => item.id),
     ['session:partner'],
   );
+  const createExt = items.find((item) => item.id === 'action:create-ui-extension');
+  assert.ok(createExt, 'Command Palette exposes AI extension authoring action');
+  assert.match(createExt.searchText, /快捷按钮/);
 });

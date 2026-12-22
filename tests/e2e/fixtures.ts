@@ -11,6 +11,7 @@ import { once } from 'node:events';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { forceCloseLaunch, stopOwnedTestDaemon } from './fixture-daemon-cleanup.js';
+import { isolatedProcessEnv } from './helpers/isolatedProcessEnv.js';
 import { captureWithEvidenceBudget } from '../../scripts/e2e-evidence-budget.mjs';
 import { cleanupRuntimeClientCredentialForTestProfile } from '../../scripts/runtime-test-credential-cleanup.mjs';
 
@@ -146,7 +147,7 @@ function launchedProcess(app: ElectronApplication): ChildProcess | undefined {
   }
 }
 
-async function closeElectronBounded(app: ElectronApplication, testDataDir: string): Promise<void> {
+export async function closeElectronBounded(app: ElectronApplication, testDataDir: string): Promise<void> {
   const child = launchedProcess(app);
   const closed = app.close().then(
     () => 'closed' as const,
@@ -241,6 +242,8 @@ export interface SpaceInstance {
 }
 
 export interface LaunchSpaceOptions {
+  /** Restart the same isolated profile after its previous Electron process exits. */
+  readonly reuseProfile?: boolean;
   /** Opt-in recording of the actual Electron renderer for visual acceptance. */
   readonly recordVideo?: { dir: string; size: { width: number; height: number } };
   /** Seed a real isolated storage owner before the desktop starts. */
@@ -259,6 +262,7 @@ export interface LaunchSpaceOptions {
   readonly env?: Readonly<Record<string, string>>;
   /** Source-Electron switches placed before the app path (e.g. `-r <preload>`); Playwright drops NODE_OPTIONS. */
   readonly electronArgs?: readonly string[];
+  readonly appDirectory?: string;
   /** Test-only hook that runs immediately after Electron connects, before renderer waits. */
   readonly onLaunched?: (app: ElectronApplication) => Promise<void>;
 }
@@ -280,12 +284,14 @@ export async function launchSpace(
   const tempRoot = process.platform === 'darwin' ? await fs.realpath(os.tmpdir()) : os.tmpdir();
   const testDataDir = path.join(tempRoot, `kodax-test-${testId}`);
   // 清掉可能上一次跑的同名残留 (testId 来自 spec 名 + timestamp，正常情况不冲突)
-  await cleanupRuntimeClientCredentialForTestProfile(testDataDir);
-  await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => {});
+  if (!opts?.reuseProfile) {
+    await cleanupRuntimeClientCredentialForTestProfile(testDataDir);
+    await fs.rm(testDataDir, { recursive: true, force: true }).catch(() => {});
+  }
   const testWorkspaceDir = path.join(testDataDir, 'workspace');
   const testSpaceDir = path.join(testDataDir, 'space');
   await fs.mkdir(testSpaceDir, { recursive: true });
-  await fs.writeFile(
+  if (!opts?.reuseProfile) await fs.writeFile(
     path.join(testSpaceDir, 'settings.json'),
     JSON.stringify(
       {
@@ -302,8 +308,7 @@ export async function launchSpace(
   // memory note: 用户 shell 有时 export ELECTRON_RUN_AS_NODE=1 让 electron.exe 退化成 Node
   // 跑。Node 不识别 Playwright 注入的 --remote-debugging-port=0 等 Chromium flag，
   // 启动期立刻报 "bad option" 失败。这里显式剥掉。
-  const baseEnv = { ...process.env } as Record<string, string | undefined>;
-  delete baseEnv.ELECTRON_RUN_AS_NODE;
+  const baseEnv = isolatedProcessEnv();
 
   let app: ElectronApplication;
   const executablePath = opts?.executablePath ?? process.env.SPACE_E2E_EXECUTABLE;
@@ -314,7 +319,7 @@ export async function launchSpace(
       ...(opts?.recordVideo ? { recordVideo: opts.recordVideo } : {}),
       // Electron reads metadata only from an application directory. Launching
       // main.js directly bypasses package.json and reports 0.0 on Linux.
-      args: executablePath ? [] : [...(opts?.electronArgs ?? []), ELECTRON_APP],
+      args: executablePath ? [] : [...(opts?.electronArgs ?? []), opts?.appDirectory ?? ELECTRON_APP],
       env: {
         ...baseEnv,
         KODAX_TEST_ONBOARDING: testId,
@@ -326,8 +331,6 @@ export async function launchSpace(
         // Windows-only background tray out of these fixtures; dedicated main-
         // process coverage verifies the tray model and package wiring.
         SPACE_DISABLE_TRAY: '1',
-        // 关掉 Sentry / 真实 LLM 网络调，让首启不依赖外部
-        KODAX_FORCE_MOCK: '1',
         NODE_ENV: 'production',
         ...opts?.env,
       } as Record<string, string>,

@@ -1,22 +1,32 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import type {
-  AgentDetail,
-  AgentEvent,
-  AgentOutput,
-  AgentTreeSnapshot,
-} from '@kodax-ai/kodax/agent';
 import {
   decodeRuntimeActorTaskId,
   encodeRuntimeActorTaskId,
   isRuntimeActorTaskId,
+  preflightHostAgent,
+  projectHostDispatchableAgent,
+  projectHostRegistration,
+  projectHostRegistrationAsDispatchable,
   projectRuntimeActorEvent,
-  projectRuntimeActorTreeSnapshot,
   projectRuntimeActorTask,
+  projectRuntimeActorTaskEvents,
+  projectRuntimeActorTreeSnapshot,
+  type HostActorAgent,
+  type HostActorDetail,
+  type HostActorEvent,
+  type HostActorOutput,
+  type HostActorTree,
+  type HostAgentRegistration,
 } from '../kodax/runtime/runtime-agent-projection.js';
 
-const detail = {
+const T0 = Date.parse('2026-07-19T00:00:00.000Z');
+const T1 = Date.parse('2026-07-19T00:00:01.000Z');
+const T2 = Date.parse('2026-07-19T00:00:02.000Z');
+const T3 = Date.parse('2026-07-19T00:00:03.000Z');
+
+const detail: HostActorDetail = {
   actor: {
     path: '/root/reference',
     taskName: 'reference',
@@ -32,8 +42,8 @@ const detail = {
     },
     turnIds: ['turn_1'],
     mailboxCursor: 0,
-    createdAt: '2026-07-19T00:00:00.000Z',
-    updatedAt: '2026-07-19T00:00:02.000Z',
+    createdAt: T0,
+    updatedAt: T2,
     revision: 2,
   },
   turns: [
@@ -46,16 +56,17 @@ const detail = {
       forkTurns: 'none',
       metadata: {
         agentId: 'external:reference',
-        configurationRevision: 'revision-1',
+        expectedConfigurationRevision: 'revision-1',
         protocol: 'http',
       },
-      createdAt: '2026-07-19T00:00:00.000Z',
-      completedAt: '2026-07-19T00:00:02.000Z',
+      createdAt: T0,
+      startedAt: T1,
+      completedAt: T2,
       revision: 2,
     },
   ],
   mailbox: [],
-} as const satisfies AgentDetail;
+};
 
 test('Runtime Actor identities round-trip through the legacy task id boundary', () => {
   const taskId = encodeRuntimeActorTaskId({ actorPath: '/root/reference', turnId: 'turn_1' });
@@ -67,32 +78,68 @@ test('Runtime Actor identities round-trip through the legacy task id boundary', 
   assert.throws(() => decodeRuntimeActorTaskId('legacy-task'));
 });
 
-test('Runtime external Actor turns project without reintroducing the retired task service', () => {
-  const output = {
+test('Runtime external Actor turns project v2 UTC timestamps and expectedConfigurationRevision', () => {
+  const output: HostActorOutput = {
     actorPath: '/root/reference',
     turnId: 'turn_1',
     state: 'completed',
     output: 'done',
     artifacts: [],
-    progress: [{ sequence: 1, kind: 'status', summary: 'complete', createdAt: 'now' }],
-  } as const satisfies AgentOutput;
-  const task = projectRuntimeActorTask('s_code', detail, detail.turns[0], output);
+    progress: [{ sequence: 1, kind: 'status', summary: 'complete', createdAt: T2 }],
+  };
+  const task = projectRuntimeActorTask('s_code', detail, detail.turns[0]!, output);
   assert.equal(task.agentId, 'external:reference');
+  assert.equal(task.configurationRevision, 'revision-1');
   assert.equal(task.state, 'completed');
   assert.equal(task.route, 'external');
   assert.equal(task.parentTaskId, 's_code');
+  assert.equal(task.createdAt, '2026-07-19T00:00:00.000Z');
+  assert.equal(task.updatedAt, '2026-07-19T00:00:02.000Z');
   assert.equal(task.output, 'done');
   assert.equal(task.progress?.message, 'complete');
 });
 
-test('Runtime Actor events retain the daemon sequence cursor and terminal state', () => {
-  const event = {
+test('Runtime Actor task events synthesize lifecycle audit trail with cursor pagination', () => {
+  const taskId = encodeRuntimeActorTaskId({ actorPath: '/root/reference', turnId: 'turn_1' });
+  const output: HostActorOutput = {
+    actorPath: '/root/reference',
+    turnId: 'turn_1',
+    state: 'completed',
+    output: 'done',
+    progress: [{ sequence: 1, kind: 'status', summary: 'working step', createdAt: T1 }],
+  };
+  const all = projectRuntimeActorTaskEvents(taskId, detail, detail.turns[0]!, output, 0);
+  assert.equal(all.events.length, 4);
+  assert.deepEqual(
+    all.events.map((item) => [item.seq, item.type, item.state]),
+    [
+      [1, 'submitted', 'submitted'],
+      [2, 'state', 'working'],
+      [3, 'progress', undefined],
+      [4, 'state', 'completed'],
+    ],
+  );
+  assert.equal(all.nextCursor, 4);
+
+  const tail = projectRuntimeActorTaskEvents(taskId, detail, detail.turns[0]!, output, 2);
+  assert.deepEqual(
+    tail.events.map((item) => item.seq),
+    [3, 4],
+  );
+  assert.equal(tail.nextCursor, 4);
+
+  const empty = projectRuntimeActorTaskEvents(taskId, detail, detail.turns[0]!, output, 4);
+  assert.deepEqual(empty, { events: [], nextCursor: 4 });
+});
+
+test('Runtime Actor events retain the host sequence cursor and terminal state', () => {
+  const event: HostActorEvent = {
     sequence: 7,
     kind: 'turn_interrupted',
     actorPath: '/root/reference',
     turnId: 'turn_1',
-    createdAt: '2026-07-19T00:00:03.000Z',
-  } as const satisfies AgentEvent;
+    createdAt: T3,
+  };
   assert.deepEqual(projectRuntimeActorEvent(event), {
     taskId: encodeRuntimeActorTaskId({ actorPath: '/root/reference', turnId: 'turn_1' }),
     seq: 7,
@@ -103,14 +150,84 @@ test('Runtime Actor events retain the daemon sequence cursor and terminal state'
   });
 });
 
+test('v2 actor.agents and agent.registration.list project into Space IPC shapes', () => {
+  const actorAgent: HostActorAgent = {
+    id: 'ext:reviewer',
+    name: 'Reviewer',
+    description: 'Remote A2A reviewer',
+    protocol: 'a2a',
+    configurationRevision: 'rev-42',
+    control: { followup: true, interrupt: true, streaming: true, artifacts: false },
+    effects: { remote: 'read', workspace: 'none' },
+    dispatch: { status: 'busy', reasons: ['max concurrency reached'], retryAfterMs: 3_000 },
+  };
+  const listing = projectHostDispatchableAgent(actorAgent, '2026-07-19T00:00:00.000Z');
+  assert.equal(listing.descriptor.agentId, 'ext:reviewer');
+  assert.equal(listing.descriptor.capabilities.inputRequired, 'supported');
+  assert.equal(listing.descriptor.capabilities.artifacts, 'unsupported');
+  assert.deepEqual(listing.dispatchability, {
+    status: 'busy',
+    checkedAt: '2026-07-19T00:00:00.000Z',
+    reasons: ['max concurrency reached'],
+    retryAfterMs: 3_000,
+  });
+
+  const preflightBusy = preflightHostAgent(listing, 'rev-42', '2026-07-19T00:00:00.000Z');
+  assert.equal(preflightBusy.ok, false);
+  assert.deepEqual(preflightBusy.reasons, ['max concurrency reached']);
+
+  const preflightMismatch = preflightHostAgent(
+    {
+      ...listing,
+      dispatchability: { status: 'dispatchable', checkedAt: '2026-07-19T00:00:00.000Z', reasons: [] },
+    },
+    'rev-old',
+    '2026-07-19T00:00:00.000Z',
+  );
+  assert.equal(preflightMismatch.ok, false);
+  assert.deepEqual(preflightMismatch.reasons, ['configuration revision changed']);
+
+  const registration: HostAgentRegistration = {
+    agentId: 'ext:reviewer',
+    displayName: 'Reviewer',
+    description: 'Remote A2A reviewer',
+    enabled: false,
+    executorId: 'a2a',
+    protocol: 'a2a',
+    configurationRevision: 'rev-42',
+    endpointIdentityHash: 'hash-1',
+    credentialConfigured: true,
+    capabilities: {
+      streaming: 'supported',
+      durableTasks: 'conditional',
+      inputRequired: 'unsupported',
+      cancellation: 'supported',
+      artifacts: 'unsupported',
+    },
+    effects: { remote: 'read', workspace: 'none' },
+    diagnostics: ['disabled by operator'],
+  };
+  const summary = projectHostRegistration(registration, actorAgent);
+  assert.equal(summary.adapterKind, 'runtime');
+  assert.equal(summary.inputRequired, true);
+
+  const fallback = projectHostRegistrationAsDispatchable(
+    registration,
+    true,
+    '2026-07-19T00:00:00.000Z',
+  );
+  assert.equal(fallback.dispatchability.status, 'unavailable');
+  assert.ok(fallback.dispatchability.reasons.includes('external agent registration is disabled'));
+  assert.ok(fallback.dispatchability.reasons.includes('disabled by operator'));
+});
+
 test('Runtime Actor tree projection preserves recursive lifecycle and bounded activity', () => {
   const longSummary = 'x'.repeat(5_000);
-  const tree = {
-    rootPath: '/root',
+  const tree: HostActorTree = {
     revision: 9,
     activeNonRootTurns: 1,
     maxConcurrentThreads: 4,
-    actors: [
+    items: [
       {
         path: '/root/reviewer',
         taskName: 'reviewer',
@@ -127,8 +244,8 @@ test('Runtime Actor tree projection preserves recursive lifecycle and bounded ac
         turnIds: ['turn_review'],
         currentTurnId: 'turn_review',
         mailboxCursor: 0,
-        createdAt: '2026-07-27T00:00:00.000Z',
-        updatedAt: '2026-07-27T00:00:02.000Z',
+        createdAt: T0,
+        updatedAt: T2,
         revision: 3,
         latestTurn: {
           turnId: 'turn_review',
@@ -137,9 +254,9 @@ test('Runtime Actor tree projection preserves recursive lifecycle and bounded ac
           summaryTruncated: false,
           recentActivity: Array.from({ length: 40 }, (_, index) => ({
             sequence: index + 1,
-            kind: 'status' as const,
+            kind: 'status',
             summary: `activity ${index + 1}`,
-            createdAt: '2026-07-27T00:00:02.000Z',
+            createdAt: T2,
           })),
         },
       },
@@ -157,12 +274,12 @@ test('Runtime Actor tree projection preserves recursive lifecycle and bounded ac
         },
         turnIds: [],
         mailboxCursor: 0,
-        createdAt: '2026-07-27T00:00:00.000Z',
-        updatedAt: '2026-07-27T00:00:02.000Z',
+        createdAt: T0,
+        updatedAt: T2,
         revision: 2,
       },
     ],
-  } satisfies AgentTreeSnapshot;
+  };
 
   const snapshot = projectRuntimeActorTreeSnapshot('rt_1', 's_1', tree, 41);
 
@@ -176,10 +293,10 @@ test('Runtime Actor tree projection preserves recursive lifecycle and bounded ac
 });
 
 test('Runtime Actor tree projection retains newest active Agents after the IPC cap', () => {
-  const historicalActors: AgentTreeSnapshot['actors'] = Array.from({ length: 300 }, (_, index) => {
+  const historicalActors: HostActorTree['items'] = Array.from({ length: 300 }, (_, index) => {
     const isNewestActive = index === 299;
     const turnId = `turn_${index}`;
-    const updatedAt = new Date(Date.UTC(2026, 6, 27, 0, 0, index)).toISOString();
+    const updatedAt = Date.UTC(2026, 6, 27, 0, 0, index);
     return {
       path: `/root/agent-${index}`,
       taskName: `agent-${index}`,
@@ -196,7 +313,7 @@ test('Runtime Actor tree projection retains newest active Agents after the IPC c
       turnIds: [turnId],
       ...(isNewestActive ? { currentTurnId: turnId } : {}),
       mailboxCursor: 0,
-      createdAt: '2026-07-27T00:00:00.000Z',
+      createdAt: Date.UTC(2026, 6, 27, 0, 0, 0),
       updatedAt,
       revision: index + 1,
       latestTurn: {
@@ -208,12 +325,11 @@ test('Runtime Actor tree projection retains newest active Agents after the IPC c
       },
     };
   });
-  const tree: AgentTreeSnapshot = {
-    rootPath: '/root',
+  const tree: HostActorTree = {
     revision: 301,
     activeNonRootTurns: 1,
     maxConcurrentThreads: 4,
-    actors: [
+    items: [
       {
         path: '/root',
         taskName: 'root',
@@ -228,8 +344,8 @@ test('Runtime Actor tree projection retains newest active Agents after the IPC c
         },
         turnIds: [],
         mailboxCursor: 0,
-        createdAt: '2026-07-27T00:00:00.000Z',
-        updatedAt: '2026-07-27T00:05:00.000Z',
+        createdAt: Date.UTC(2026, 6, 27, 0, 0, 0),
+        updatedAt: Date.UTC(2026, 6, 27, 0, 5, 0),
         revision: 1,
       },
       ...historicalActors,
@@ -250,27 +366,26 @@ test('Runtime Actor tree projection retains newest active Agents after the IPC c
 
 test('Actor iteration and terminal cause cross the IPC boundary', () => {
   const iteration = { current: 200, max: 200 };
-  const tree = {
-    rootPath: '/root' as const,
+  const tree: HostActorTree = {
     revision: 1,
     activeNonRootTurns: 0,
     maxConcurrentThreads: 4,
-    actors: [
+    items: [
       {
         ...detail.actor,
         latestTurn: {
           turnId: 'turn_1',
-          state: 'failed' as const,
+          state: 'failed',
           summary: 'partial',
           summaryTruncated: false,
           iteration,
-          terminationReason: 'iteration_limit' as const,
+          terminationReason: 'iteration_limit',
           recentActivity: [
             {
               sequence: 1,
-              kind: 'status' as const,
+              kind: 'status',
               summary: 'Iteration 200/200',
-              createdAt: 'now',
+              createdAt: T2,
               iteration,
             },
           ],

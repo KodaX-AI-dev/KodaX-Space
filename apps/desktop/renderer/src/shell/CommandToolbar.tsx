@@ -17,6 +17,7 @@ import {
   Plug,
   Workflow,
   Brain,
+  BookOpen,
   Check,
   type LucideIcon,
 } from 'lucide-react';
@@ -36,6 +37,7 @@ export type PopoutKind =
   | 'agents'
   | 'mcp'
   | 'memory'
+  | 'wiki'
   | 'artifact'
   | 'workflow';
 
@@ -60,6 +62,7 @@ const POPOUTS: ReadonlyArray<{
   { kind: 'agents', labelKey: 'popout.title.agents', Icon: Bot, shortcut: '' },
   { kind: 'mcp', labelKey: 'popout.title.mcp', Icon: Plug, shortcut: '' },
   { kind: 'memory', labelKey: 'popout.title.memory', Icon: Brain, shortcut: '' },
+  { kind: 'wiki', labelKey: 'popout.title.wiki', Icon: BookOpen, shortcut: '' },
   { kind: 'workflow', labelKey: 'popout.title.workflow', Icon: Workflow, shortcut: '' },
 ];
 

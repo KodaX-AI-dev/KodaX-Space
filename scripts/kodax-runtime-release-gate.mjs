@@ -16,6 +16,7 @@ export function registryTarballTimeoutMs(env = process.env) {
   return Number(raw);
 }
 export const KODAX_NATIVE_PACKAGE_FILES = [
+  'dist/windows-native-scripts.json',
   'dist/windows-effect-job-programs.json',
   ...['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64'].flatMap((target) => [
     `dist/native/${target}/manifest.json`,
@@ -132,9 +133,14 @@ function installedPackageEntries(root) {
   return entries;
 }
 
-function assertInstalledPackageMatchesTarball(sdkDir, tarball) {
-  const lockedEntries = lockedTarballEntries(tarball);
+function assertInstalledPackageMatchesTarball(sdkDir, lockedEntries, hostNativeTarget) {
   for (const relative of KODAX_NATIVE_PACKAGE_FILES) {
+    if (
+      hostNativeTarget &&
+      relative.startsWith('dist/native/') &&
+      !relative.startsWith(`dist/native/${hostNativeTarget}/`)
+    )
+      continue;
     if (lockedEntries.get(relative)?.type !== 'file') {
       throw new Error(`[pack] Locked KodaX tarball is missing native artifact ${relative}.`);
     }
@@ -240,7 +246,7 @@ export async function fetchRegistryTarball(
 export async function assertKodaxReleaseDependencyState(
   spaceRoot,
   sdkDir,
-  { allowLocalTarball = false, readRegistryTarball = fetchRegistryTarball } = {},
+  { allowLocalTarball = false, targets = [], readRegistryTarball = fetchRegistryTarball } = {},
 ) {
   const rootManifest = readJson(path.join(spaceRoot, 'package.json'), 'the root manifest');
   const desktopManifest = readJson(
@@ -342,6 +348,21 @@ export async function assertKodaxReleaseDependencyState(
         'Restore the intended lockfile and package before packaging.',
     );
   }
-  assertInstalledPackageMatchesTarball(sdkDir, tarball);
-  return { version: expected, resolved, integrity, source };
+  const entries = lockedTarballEntries(tarball);
+  const host = `${process.platform}-${process.arch}`;
+  // Upstream --pack-only leaves host-only test archives private. A partially
+  // populated cross-platform bundle must still satisfy the universal gate.
+  const hostNativeTarget =
+    source === 'local-tarball' &&
+    installed.private === true &&
+    targets.length === 1 &&
+    targets[0] === host &&
+    KODAX_NATIVE_PACKAGE_FILES.includes(`dist/native/${host}/manifest.json`) &&
+    ![...entries.keys()].some(
+      (file) => file.startsWith('dist/native/') && !file.startsWith(`dist/native/${host}/`),
+    )
+      ? host
+      : undefined;
+  assertInstalledPackageMatchesTarball(sdkDir, entries, hostNativeTarget);
+  return { version: expected, resolved, integrity, source, hostNativeTarget };
 }

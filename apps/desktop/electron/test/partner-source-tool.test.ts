@@ -7,10 +7,8 @@ import JSZip from 'jszip';
 import { MAX_FILE_BYTES } from '@kodax-space/space-ipc-schema';
 import { createOfficeArtifactBytes } from '../artifact/office-writers.js';
 import {
-  ensurePartnerSourceToolRegistered,
   makePartnerSourceReadHandler,
   PARTNER_SOURCE_READ_TOOL,
-  _resetPartnerSourceToolRegistrationForTesting,
 } from '../kodax/partner-source-tool.js';
 import {
   runPartnerSourceExtractionWorker,
@@ -20,11 +18,6 @@ import { ensurePromiseWithResolvers } from '../kodax/partner-source-extraction-w
 import { PARTNER_SOURCE_EXTRACTION_PROTOCOL_VERSION } from '../kodax/partner-source-extraction-protocol.js';
 import { PartnerSourceStore } from '../kodax/partner-source-store.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-} from '../kodax/partner-tools.js';
 
 function harness() {
   const dir = mkdtempSync(join(tmpdir(), 'partner-source-tool-'));
@@ -602,27 +595,6 @@ test('partner_source_read refuses calls outside Partner run context', async () =
     store.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('ensurePartnerSourceToolRegistered registers once and publishes Partner policy', () => {
-  _resetPartnerSourceToolRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  let calls = 0;
-  const sdk = {
-    registerTool: () => {
-      calls++;
-      return () => {};
-    },
-  };
-  ensurePartnerSourceToolRegistered(sdk);
-  ensurePartnerSourceToolRegistered(sdk);
-  assert.equal(calls, 1);
-  assert.equal(getPartnerSpaceToolPolicy('partner_source_read')?.scope, 'source');
-  assert.equal(
-    isPartnerToolAllowed('partner_source_read', 'subagent', { sideEffect: 'readonly' }),
-    true,
-  );
-  _clearPartnerSpaceToolPoliciesForTesting();
 });
 
 test('PARTNER_SOURCE_READ_TOOL shape is readonly and sourceId-based', () => {

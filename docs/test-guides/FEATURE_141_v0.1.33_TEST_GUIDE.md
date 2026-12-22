@@ -1,5 +1,8 @@
 # FEATURE_141 v0.1.33 Human Test Guide
 
+> Superseded in v0.2.0 (F152): Space runs every Session through the KodaX v2 Host. The Embedded
+> mode and the `coderRuntimeMode` setting no longer exist; the Embedded steps below are historical.
+
 ## Preconditions
 
 - Use a disposable Space profile, or back up `~/.kodax/space/settings.json`.

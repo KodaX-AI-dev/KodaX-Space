@@ -3,20 +3,10 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import {
-  WRITE_PARTNER_DELIVERABLE_TOOL,
-  _resetPartnerDeliveryToolRegistrationForTesting,
-  ensurePartnerDeliveryToolsRegistered,
-  makeWritePartnerDeliverableHandler,
-} from '../kodax/partner-delivery-tool.js';
+import { makeWritePartnerDeliverableHandler } from '../kodax/partner-delivery-tool.js';
 import { AdminPolicyAuditStore } from '../kodax/admin-policy-audit-store.js';
 import { PartnerDeliveryStore } from '../kodax/partner-delivery-store.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
-import {
-  _clearPartnerSpaceToolPoliciesForTesting,
-  getPartnerSpaceToolPolicy,
-  isPartnerToolAllowed,
-} from '../kodax/partner-tools.js';
 import { setRendererTarget } from '../ipc/push.js';
 
 setRendererTarget(() => null);
@@ -146,26 +136,4 @@ test('write_partner_deliverable honors admin delivery policy', async () => {
     auditStore.invalidate();
     rmSync(dir, { recursive: true, force: true });
   }
-});
-
-test('ensurePartnerDeliveryToolsRegistered registers the tool and Partner policy once', () => {
-  _resetPartnerDeliveryToolRegistrationForTesting();
-  _clearPartnerSpaceToolPoliciesForTesting();
-  const names: string[] = [];
-  const sdk = {
-    registerTool: (def: { name?: string }) => {
-      names.push(String(def.name));
-      return () => {};
-    },
-  };
-  ensurePartnerDeliveryToolsRegistered(sdk);
-  ensurePartnerDeliveryToolsRegistered(sdk);
-  assert.deepEqual(names, ['write_partner_deliverable']);
-  assert.equal(getPartnerSpaceToolPolicy('write_partner_deliverable')?.scope, 'workspace-delivery');
-  assert.equal(
-    isPartnerToolAllowed('write_partner_deliverable', 'subagent', { sideEffect: 'mutates-state' }),
-    true,
-  );
-  assert.equal(WRITE_PARTNER_DELIVERABLE_TOOL.sideEffect, 'mutates-state');
-  _clearPartnerSpaceToolPoliciesForTesting();
 });

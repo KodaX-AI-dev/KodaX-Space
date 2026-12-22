@@ -12,6 +12,7 @@ import {
   type MockSessionState,
 } from '../test/_helpers/session-store-mock.js';
 import { setUserConfigImpl } from './user-config.js';
+import { runtimeHostAdapter } from './runtime-host-adapter.js';
 
 const expert: PartnerExpertSnapshotT = {
   extensionId: 'partner.library',
@@ -35,7 +36,7 @@ beforeEach(async () => {
   setSessionRuntimeStoreForTesting(store);
   persisted = installSessionStoreMock();
   setUserConfigImpl({
-    loadConfig: (() => ({})) as never,
+    loadConfig: (() => ({ provider: 'anthropic' })) as never,
     registerCustomProviders: (() => undefined) as never,
   });
   await kodaxHost.disposeAll();
@@ -53,13 +54,13 @@ afterEach(async () => {
 test('a new Partner Session owns and persists its expert while a second Session stays unbound', async () => {
   const first = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     partnerExpert: expert,
   });
   const second = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
   });
   assert.deepEqual(kodaxHost.get(first.sessionId)?.partnerExpert, expert);
@@ -75,24 +76,25 @@ test('a new Partner Session owns and persists its expert while a second Session 
 test('restoring a persisted Partner Session keeps the exact expert snapshot', async () => {
   const sessionId = 'expert-restored';
   persisted.seedTagged(sessionId, directory, 'partner', 'Stored expert');
-  await store.set(sessionId, { provider: 'mock', partnerExpert: expert });
+  await store.set(sessionId, { provider: 'anthropic', partnerExpert: expert });
 
   assert.equal(await kodaxHost.tryResume(sessionId), true);
   assert.deepEqual(kodaxHost.get(sessionId)?.partnerExpert, expert);
   assert.deepEqual((await store.read(sessionId))?.partnerExpert, expert);
 });
 
-test('an explicit fork copies the expert and persists an independent child snapshot', async () => {
+test('an explicit fork copies the expert and persists an independent child snapshot', async (t) => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     partnerExpert: expert,
   });
-  persisted.seedTagged(sessionId, directory, 'partner');
-  const forked = await kodaxHost.fork(sessionId, 0, {
-    boundaryId: 'answer-one',
-    sourceRevision: 'source-one',
+  t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => true);
+  t.mock.method(runtimeHostAdapter, 'forkSession', async () => ({ id: 'partner-expert-child' }));
+  const forked = await kodaxHost.fork(sessionId, 0, undefined, {
+    sessionId,
+    ref: 'turnref:answer-one',
   });
   assert.ok(forked && 'newSessionId' in forked);
   const child = kodaxHost.get(forked.newSessionId);
@@ -104,7 +106,7 @@ test('an explicit fork copies the expert and persists an independent child snaps
 test('an expert switch is published only after its write succeeds and a failed slow write preserves the old role', async () => {
   const { sessionId } = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     partnerExpert: expert,
   });
@@ -150,7 +152,7 @@ test('Coder rejects expert creation and later binding without modifying its runt
     () =>
       kodaxHost.createSession({
         projectRoot: directory,
-        provider: 'mock',
+        provider: 'anthropic',
         surface: 'code',
         partnerExpert: expert,
       }),
@@ -158,7 +160,7 @@ test('Coder rejects expert creation and later binding without modifying its runt
   );
   const { sessionId } = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'code',
   });
   await assert.rejects(
@@ -173,7 +175,7 @@ test('temporary sessions cannot acquire durable expert state before promotion', 
     () =>
       kodaxHost.createSession({
         projectRoot: directory,
-        provider: 'mock',
+        provider: 'anthropic',
         surface: 'partner',
         ephemeral: true,
         partnerExpert: expert,
@@ -182,7 +184,7 @@ test('temporary sessions cannot acquire durable expert state before promotion', 
   );
   const { sessionId } = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     ephemeral: true,
   });

@@ -2,7 +2,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { registerChannel } from './register.js';
 import type { RepointelStatusItemT, RepointelStatusOutput } from '@kodax-space/space-ipc-schema';
-import { loadSpaceSdkCoding } from '../kodax/sdk-extensions.js';
 import { isRepoIntelEntitled } from '../kodax/repo-intel-gate.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
 
@@ -13,7 +12,11 @@ const GIT_ONLY_REASON =
 
 type RepoIntelMode = 'auto' | 'off' | 'light' | 'full';
 
-function warmReason(configuredMode: RepoIntelMode, requestedMode: string, offReason: string): string {
+function warmReason(
+  configuredMode: RepoIntelMode,
+  requestedMode: string,
+  offReason: string,
+): string {
   if (requestedMode !== 'off') return WARM_SUPPORTED_REASON;
   return configuredMode === 'auto' ? GIT_ONLY_REASON : offReason;
 }
@@ -51,11 +54,7 @@ function sdkStatus(status: string): RepointelStatusItemT['status'] {
   return 'ok';
 }
 
-async function sdkDiagnostics(
-  projectRoot: string | null,
-  probe: boolean,
-  sessionId?: string,
-): Promise<{
+async function sdkDiagnostics(sessionId?: string): Promise<{
   readonly warmSupported: boolean;
   readonly warmReason: string;
   readonly effectiveEngine: 'off' | 'light' | 'full' | null;
@@ -67,79 +66,29 @@ async function sdkDiagnostics(
   readonly workspaceRoot?: string;
 }> {
   try {
-    if (runtimeHostAdapter.isRuntimeSelected()) {
-      if (!sessionId) throw new Error('Select a Session to inspect its execution Host.');
-      const status = await runtimeHostAdapter.inspectRepoIntelligence(sessionId);
-      return {
-        warmSupported: status.requestedMode !== 'off',
-        warmReason: warmReason(
-          status.configuredMode,
-          status.requestedMode,
-          'Repo intelligence is disabled by Host settings.',
-        ),
-        effectiveEngine: status.effectiveEngine,
-        configuredMode: status.configuredMode,
-        engineStatus: status.status,
-        initialized: status.initialized,
-        runtimeId: status.runtimeId,
-        workspaceRoot: status.workspaceRoot,
-        diagnostics: [
-          item(
-            'repo-intelligence',
-            status.initialized ? sdkStatus(status.status) : 'warn',
-            `Host status=${status.status}, configured=${status.configuredMode}, requested=${status.requestedMode}, effective=${status.effectiveEngine}, initialized=${status.initialized}.`,
-          ),
-          ...status.warnings.map((warning) => item('warning', 'warn', warning)),
-        ],
-      };
-    }
-    const sdk = await loadSpaceSdkCoding();
-    const inspection = await sdk.inspectRepoIntelligenceRuntime({
-      probe,
-      ...(projectRoot ? { workspaceRoot: projectRoot } : {}),
-    });
-    const diagnostics: RepointelStatusItemT[] = [
-      item(
-        'repo-intelligence',
-        sdkStatus(inspection.status),
-        `Built-in engine status=${inspection.status}, configured=${inspection.configuredMode}, requested=${inspection.requestedMode}, effective=${inspection.effectiveEngine}, trace=${inspection.traceEnabled ? 'on' : 'off'}.`,
-      ),
-    ];
-    if (inspection.workerPath) {
-      diagnostics.push(
-        item(
-          'worker',
-          inspection.status === 'unavailable' ? 'blocked' : 'ok',
-          `Worker sidecar: ${inspection.workerPath}`,
-        ),
-      );
-    }
-    if (inspection.storageRoot) {
-      diagnostics.push(
-        item(
-          'storage',
-          inspection.status === 'limited' ? 'warn' : 'ok',
-          `Cache directory: ${inspection.storageRoot}`,
-        ),
-      );
-    }
-    for (const warning of inspection.warnings) {
-      diagnostics.push(item('warning', 'warn', warning));
-    }
-    if (inspection.error) {
-      diagnostics.push(item('error', sdkStatus(inspection.status), inspection.error));
-    }
+    if (!sessionId) throw new Error('Select a Session to inspect its execution Host.');
+    const status = await runtimeHostAdapter.inspectRepoIntelligence(sessionId);
     return {
-      warmSupported: inspection.requestedMode !== 'off',
+      warmSupported: status.requestedMode !== 'off',
       warmReason: warmReason(
-        inspection.configuredMode,
-        inspection.requestedMode,
-        'Repo intelligence is disabled by KodaX config.',
+        status.configuredMode,
+        status.requestedMode,
+        'Repo intelligence is disabled by Host settings.',
       ),
-      effectiveEngine: inspection.effectiveEngine,
-      configuredMode: inspection.configuredMode,
-      engineStatus: inspection.status,
-      diagnostics,
+      effectiveEngine: status.effectiveEngine,
+      configuredMode: status.configuredMode,
+      engineStatus: status.status,
+      initialized: status.initialized,
+      runtimeId: status.runtimeId,
+      workspaceRoot: status.workspaceRoot,
+      diagnostics: [
+        item(
+          'repo-intelligence',
+          status.initialized ? sdkStatus(status.status) : 'warn',
+          `Host status=${status.status}, configured=${status.configuredMode}, requested=${status.requestedMode}, effective=${status.effectiveEngine}, initialized=${status.initialized}.`,
+        ),
+        ...status.warnings.map((warning) => item('warning', 'warn', warning)),
+      ],
     };
   } catch (err) {
     return {
@@ -160,11 +109,10 @@ async function sdkDiagnostics(
 
 async function buildStatus(
   projectRoot: string | undefined,
-  probe: boolean,
   sessionId?: string,
 ): Promise<RepointelStatusOutput> {
   const requestedProjectRoot = projectRoot ? path.resolve(projectRoot) : null;
-  const sdk = await sdkDiagnostics(requestedProjectRoot, probe, sessionId);
+  const sdk = await sdkDiagnostics(sessionId);
   const normalizedProjectRoot = sdk.workspaceRoot
     ? path.resolve(sdk.workspaceRoot)
     : requestedProjectRoot;
@@ -233,26 +181,16 @@ async function buildStatus(
  * soon as the warm is kicked off.
  */
 async function prewarmProject(
-  projectRoot: string,
   sessionId?: string,
 ): Promise<{ readonly started: boolean; readonly runtimeId?: string }> {
   try {
     if (!(await isRepoIntelEntitled())) return { started: false };
-    if (runtimeHostAdapter.isRuntimeSelected()) {
-      if (!sessionId) return { started: false };
-      const status = await runtimeHostAdapter.inspectRepoIntelligence(sessionId, true);
-      return {
-        started: status.requestedMode !== 'off' && status.initialized,
-        runtimeId: status.runtimeId,
-      };
-    }
-    const normalized = path.resolve(projectRoot);
-    if (!canReadDirectory(normalized)) return { started: false };
-    const gitRoot = findGitRoot(normalized);
-    if (!gitRoot) return { started: false };
-    const sdk = await loadSpaceSdkCoding();
-    sdk.prewarmRepoIntelligenceCaches({ gitRoot, executionCwd: normalized });
-    return { started: true };
+    if (!sessionId) return { started: false };
+    const status = await runtimeHostAdapter.inspectRepoIntelligence(sessionId, true);
+    return {
+      started: status.requestedMode !== 'off' && status.initialized,
+      runtimeId: status.runtimeId,
+    };
   } catch (error) {
     console.warn(
       '[repointel] prewarm unavailable:',
@@ -265,12 +203,8 @@ async function prewarmProject(
 export function registerRepointelChannels(): void {
   registerChannel(
     'repointel.status',
-    // probe defaults to true (doctor/popover full health check); the chip passes false
-    // for its cheap always-on readiness fetch (no semantic-worker spawn on render).
-    (input): Promise<RepointelStatusOutput> =>
-      buildStatus(input.projectRoot, input.probe ?? true, input.sessionId),
+    // The Host owns probing; `probe` has no Space-side effect.
+    (input): Promise<RepointelStatusOutput> => buildStatus(input.projectRoot, input.sessionId),
   );
-  registerChannel('repointel.prewarm', (input) =>
-    prewarmProject(input.projectRoot, input.sessionId),
-  );
+  registerChannel('repointel.prewarm', (input) => prewarmProject(input.sessionId));
 }

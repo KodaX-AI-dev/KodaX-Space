@@ -19,17 +19,18 @@
 //   4. 把 node_modules/ symlink 到 KodaX/node_modules/（SDK 内部依赖能找到）
 //
 // 用法：
-//   npm run link:kodax    # 创建 staging
+//   npm run link:kodax    # 创建 staging（默认链接同级 ../KodaX）
+//   KODAX_REPO=<KodaX checkout> npm run link:kodax  # 临时链接其他 checkout（如 KodaX-next-dev）
 //   npm run unlink:kodax  # 撤回，再按 lockfile 还原实体包
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { KODAX_DEV_LINK_MARKER } from './kodax-dev-link-state.mjs';
+import { KODAX_DEV_LINK_MARKER, resolveKodaxRepo } from './kodax-dev-link-state.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const SPACE_ROOT = path.resolve(__dirname, '..');
-const KODAX_REPO = path.resolve(SPACE_ROOT, '..', 'KodaX');
+const KODAX_REPO = resolveKodaxRepo(SPACE_ROOT);
 const STAGING = path.join(SPACE_ROOT, 'node_modules', '@kodax-ai', 'kodax');
 
 const unlinkMode = process.argv.includes('--unlink');
@@ -66,8 +67,9 @@ rimrafSafe(STAGING);
 fs.mkdirSync(STAGING, { recursive: true });
 // Mark the directory before writing package metadata or creating the first
 // junction. If this process is interrupted at any later instruction, pack.mjs
-// must still classify the partial directory as development state.
-fs.writeFileSync(path.join(STAGING, KODAX_DEV_LINK_MARKER), '', 'utf8');
+// must still classify the partial directory as development state. The marker
+// records the linked checkout so pack.mjs restores the same one.
+fs.writeFileSync(path.join(STAGING, KODAX_DEV_LINK_MARKER), KODAX_REPO, 'utf8');
 
 // 2. Write Space-owned package.json — mirror release.mjs subpath exports + name rewrite.
 //    publishConfig / bin / version 直接 borrow KodaX 的，保持版本号一致。
@@ -79,11 +81,10 @@ const stagingPkg = {
   main: kodaxPkg.main,
   types: kodaxPkg.types,
   bin: kodaxPkg.bin,
-  kodaxRuntimeContracts: kodaxPkg.kodaxRuntimeContracts,
   // exports: 直接 borrow KodaX 自己的 exports map（它已指向 ./dist/sdk-*.js，与本 staging 的
-  // dist 符号链接一致）。这样 KodaX 新增子路径（如 0.7.58 的 ./media）自动跟上，不再手 sync 漂移
+  // dist 符号链接一致）。这样 KodaX 新增子路径（如 0.7.58 的 ./media、0.8.0 的 ./protocol/*）自动跟上，不再手 sync 漂移
   // —— 缺 ./media 曾导致 dev-link 下 import('@kodax-ai/kodax/media') 抛 ERR_PACKAGE_PATH_NOT_EXPORTED。
-  // kodaxPkg.exports 缺失时回退到显式清单（含 ./runtime，与当前 KodaX Runtime 对齐）。
+  // kodaxPkg.exports 缺失时回退到显式清单（含 ./client 与 ./runtime，与当前 KodaX Host v2 对齐）。
   exports: kodaxPkg.exports ?? {
     '.': { types: './dist/index.d.ts', import: './dist/index.js' },
     './agent': { types: './dist/sdk-agent.d.ts', import: './dist/sdk-agent.js' },
@@ -94,13 +95,29 @@ const stagingPkg = {
     './skills': { types: './dist/sdk-skills.d.ts', import: './dist/sdk-skills.js' },
     './mcp': { types: './dist/sdk-mcp.d.ts', import: './dist/sdk-mcp.js' },
     './session': { types: './dist/sdk-session.d.ts', import: './dist/sdk-session.js' },
+    './client': { types: './dist/sdk-client.d.ts', import: './dist/sdk-client.js' },
+    './browser': { types: './dist/sdk-browser.d.ts', import: './dist/sdk-browser.js' },
     './runtime': { types: './dist/sdk-runtime.d.ts', import: './dist/sdk-runtime.js' },
     './sandbox': { types: './dist/sdk-sandbox.d.ts', import: './dist/sdk-sandbox.js' },
     './a2a': { types: './dist/sdk-a2a.d.ts', import: './dist/sdk-a2a.js' },
-    './experimental-memory': {
-      types: './dist/sdk-experimental-memory.d.ts',
-      import: './dist/sdk-experimental-memory.js',
+    './artifacts': {
+      types: './dist/artifacts/dist/index.d.ts',
+      import: './dist/artifacts/dist/index.js',
     },
+    './artifacts/client': {
+      types: './dist/artifacts/dist/client.d.ts',
+      import: './dist/artifacts/dist/client.js',
+    },
+    './artifacts/runtime': {
+      types: './dist/artifacts/dist/runtime.d.ts',
+      import: './dist/artifacts/dist/runtime.js',
+    },
+    './artifacts/kodax': {
+      types: './dist/artifacts/dist/kodax.d.ts',
+      import: './dist/artifacts/dist/kodax.js',
+    },
+    './protocol/contract.json': './dist/host-protocol.contract.json',
+    './protocol/conformance.json': './dist/host-protocol.conformance.json',
     './package.json': './package.json',
   },
   // 保留 dependencies — Node ESM resolution 需要它们存在以找子依赖

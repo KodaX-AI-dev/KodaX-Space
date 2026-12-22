@@ -86,41 +86,6 @@ function withEnglishLocale(render: () => void): void {
   }
 }
 
-test('SDK structured child reports are neutral, collapsed and readable without exposing the transport envelope', () => {
-  withEnglishLocale(() => {
-    const markup = renderToStaticMarkup(
-      createElement(
-        TestI18nProvider,
-        null,
-        createElement(SystemNotice, {
-          kind: 'system_notice',
-          id: 'report',
-          variant: 'info',
-          text: '**Review**: "checkpoint"\n\n`&quot;`',
-          taskResult: {
-            type: 'task_result',
-            source: 'child_task',
-            status: 'unknown',
-            reportFormat: 'markdown',
-          },
-        }),
-      ),
-    );
-    assert.match(markup, /data-notice-variant="info"/);
-    assert.doesNotMatch(markup, /text-warn|border-warn|agent-completed|msg_2_117/);
-    assert.match(markup, /<details/);
-    assert.doesNotMatch(markup, /<details[^>]* open/);
-    assert.match(markup, /Task report/);
-    assert.match(markup, /<strong[^>]*>Review<\/strong>/);
-    assert.match(markup, /checkpoint/);
-    assert.match(
-      markup,
-      /<code[^>]*>&amp;quot;<\/code>/,
-      'decode only the transport layer, preserving literal code',
-    );
-  });
-});
-
 test('provider failure notice renders the SDK safe message and structured diagnostics', () => {
   withEnglishLocale(() => {
     const markup = renderToStaticMarkup(
@@ -251,6 +216,80 @@ test('a failed Run shows the redacted Provider error text as a detail row', () =
   });
   assert.match(markup, /Error detail/);
   assert.match(markup, /model &quot;gpt-x&quot; does not exist\ncaused by: 404 Not Found/);
+});
+
+test('Host wrap-ups, blocked runs and budget stops have distinct labels', () => {
+  for (const [kind, code, label] of [
+    ['completed', 'stall_wrapped_up', /Wrapped up after progress stalled/],
+    ['completed', 'iteration_limit_wrapped_up', /Wrapped up at the turn limit/],
+    ['failed', 'stall_circuit_breaker', /Stopped because progress stalled/],
+    ['failed', 'blocked', /Run blocked/],
+    ['interrupted', 'time_limit', /Time limit reached/],
+    ['cancelled', 'time_limit', /Time limit reached/],
+    ['interrupted', 'token_limit', /Token limit reached/],
+    ['interrupted', 'output_limit', /Output limit reached/],
+  ] as const) {
+    const markup = renderNotice({
+      id: code,
+      variant: kind === 'completed' ? 'info' : 'error',
+      text: kind === 'cancelled' ? 'Runtime run was cancelled by the user.' : '',
+      ...(kind === 'cancelled' ? { failureKind: 'cancelled' as const } : {}),
+      terminal: { revision: 0, kind, code, effectOutcome: 'known' },
+    });
+    assert.match(markup, label);
+    assert.doesNotMatch(markup, /Run failed|You stopped this run|cancelled by the user/);
+  }
+});
+
+test('output_limit notice replaces generic interruption text with partial-answer guidance and preserves noticeCode on info notices', () => {
+  const truncated = renderNotice({
+    id: 'output-limit-generic',
+    variant: 'error',
+    text: 'Runtime run interrupted',
+    terminal: { revision: 0, kind: 'interrupted', code: 'output_limit', effectOutcome: 'known' },
+  });
+  assert.match(truncated, /Output limit reached/);
+  assert.match(truncated, /partial answer above was preserved/i);
+  assert.doesNotMatch(truncated, /Runtime run interrupted/);
+
+  const continuing = renderNotice({
+    id: 'output-continuing',
+    variant: 'info',
+    noticeCode: 'output_limit_continuing',
+    text: 'Model output truncated; continuing automatically (1/3)',
+  });
+  assert.match(continuing, /data-notice-code="output_limit_continuing"/);
+});
+
+test('a newer Host can report completion while the effects are uncertain', () => {
+  const markup = renderNotice({
+    id: 'new-code',
+    variant: 'error',
+    text: '',
+    terminal: { revision: 0, kind: 'completed', code: 'unknown', effectOutcome: 'unknown' },
+  });
+  assert.match(markup, /Run complete/);
+  assert.match(markup, /Execution ended with unknown effects/);
+  assert.doesNotMatch(markup, /Run failed/);
+});
+
+test('a Host signal stays in Details alongside the original SDK notice', () => {
+  const markup = renderNotice({
+    id: 'blocked',
+    variant: 'error',
+    text: 'Access denied.',
+    terminal: {
+      revision: 0,
+      kind: 'failed',
+      code: 'blocked',
+      signal: 'decide',
+      signalReason: 'Choose a writable folder.',
+      effectOutcome: 'known',
+    },
+  });
+  assert.match(markup, /Access denied\./);
+  assert.match(markup, /decide/);
+  assert.match(markup, /Choose a writable folder\./);
 });
 
 test('a Stop whose Actor state was not saved reads as a recovering Session, not a model error', () => {

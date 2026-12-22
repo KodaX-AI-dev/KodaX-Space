@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { skillMetaSchema } from './skill.js';
+import { configuredSkillNameSchema } from './skill.js';
 
 const identity = z
   .string()
@@ -95,7 +95,7 @@ const spaceExpertDefinitionFieldsSchema = z
     description: z.string().max(280),
     prompt: z.string().trim().min(1).max(8_000),
     starterTasks: z.array(z.string().min(1).max(512)).max(4).default([]),
-    skillRef: skillMetaSchema.shape.name.optional(),
+    skillRef: configuredSkillNameSchema.optional(),
     workflow: spaceExpertWorkflowSchema.optional(),
     /** Hidden from new selection; existing session snapshots remain usable. */
     retired: z.boolean().optional(),

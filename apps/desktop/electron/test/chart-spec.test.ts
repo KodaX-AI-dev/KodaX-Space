@@ -1,5 +1,5 @@
 // F056 — chart artifact spec validation (pure, renderer util tested from the
-// electron node:test suite, mirroring composeMessages.test.ts).
+// electron node:test suite).
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

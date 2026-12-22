@@ -1,5 +1,7 @@
 import type { ClientViewItem } from '@kodax-ai/kodax/client';
-import type { RuntimeViewReader } from './runtime-view-read.js';
+import type { RuntimeSessionService } from '@kodax-ai/kodax/runtime';
+
+type RuntimeViewReader = Pick<RuntimeSessionService, 'observeView' | 'readViewItem'>;
 
 export function viewReader(items: readonly ClientViewItem[], sessionId = 's'): RuntimeViewReader {
   return {

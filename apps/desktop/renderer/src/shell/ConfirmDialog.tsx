@@ -45,7 +45,7 @@ export function ConfirmDialog(): JSX.Element | null {
               {current.title}
             </h2>
           )}
-          <p className="text-sm text-fg-secondary whitespace-pre-line">{current.message}</p>
+          <p className="max-h-[50vh] overflow-y-auto break-words text-sm text-fg-secondary whitespace-pre-line">{current.message}</p>
         </div>
         <div className="px-5 py-3 border-t border-border-default flex items-center justify-end gap-2">
           <button

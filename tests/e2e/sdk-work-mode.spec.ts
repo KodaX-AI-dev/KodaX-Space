@@ -63,7 +63,8 @@ test('work-mode command reads but cannot change a started session, without a mod
     await composer.fill('/work-mode');
     await composer.press('Escape');
     await composer.press('Enter');
-    await expect(space.page.getByTestId('conversation-stream')).toContainText('Work mode: coding');
+    const status = 'Work mode: coding (tool mode: script)';
+    await expect(space.page.getByTestId('conversation-stream')).toContainText(status);
     const command = (args: string[]) =>
       space.page.evaluate((input) => window.kodaxSpace!.invoke('slash.exec', input), {
         sessionId,
@@ -74,7 +75,7 @@ test('work-mode command reads but cannot change a started session, without a mod
       });
     expect(await command([])).toMatchObject({
       ok: true,
-      data: { ok: true, message: 'Work mode: coding' },
+      data: { ok: true, message: status },
     });
     await composer.fill('/work-mode agent');
     await composer.press('Escape');
@@ -88,7 +89,7 @@ test('work-mode command reads but cannot change a started session, without a mod
     await expect(space.page.getByTestId('work-mode-current')).toContainText('Coding');
     expect(await command(['invalid'])).toMatchObject({ ok: true, data: { ok: false } });
     expect(await command(['coding', 'extra'])).toMatchObject({ ok: true, data: { ok: false } });
-    expect(await command([])).toMatchObject({ ok: true, data: { message: 'Work mode: coding' } });
+    expect(await command([])).toMatchObject({ ok: true, data: { message: status } });
     expect(provider.requests.length).toBe(requests);
   } finally {
     await provider.close();

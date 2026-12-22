@@ -111,6 +111,20 @@ function CapabilityChoices({
   );
 }
 
+export function useHasPartnerCapabilityGroups(): boolean {
+  const context = usePartnerExpert();
+  const connectors = usePartnerConnectors();
+  const { t } = useI18n();
+  const viewContext = connectors?.snapshot.context ?? context?.snapshot.context;
+  if (viewContext?.surface !== 'partner') return false;
+  const expert = context?.snapshot.state.expert;
+  const connectorGroups = connectors
+    ? projectPartnerConnectorGuidance(connectors.snapshot.state, t)
+    : [];
+  const legacyGroups = expert?.expert.capabilityGuide?.groups ?? [];
+  return connectorGroups.length > 0 || legacyGroups.length > 0;
+}
+
 export function PartnerCapabilityBar({
   onInsertDraft,
 }: PartnerCapabilityBarProps): JSX.Element | null {

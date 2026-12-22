@@ -15,6 +15,7 @@
 // 错误脱敏：本模块只把凭据交给 SDK exact scope，不记录、拼接或返回 secret。
 
 import type { BuiltinProvider } from './catalog.js';
+import type { CustomProviderModelCapabilityPresets } from '@kodax-space/space-ipc-schema';
 import type { KodaXCustomProviderConfig } from '@kodax-ai/kodax/llm';
 import { validateBaseUrl } from './url-guard.js';
 import { configuredConnection } from './provider-storage.js';
@@ -26,11 +27,16 @@ import {
 export interface CustomProviderProbe {
   readonly id: string;
   readonly protocol: KodaXCustomProviderConfig['protocol'];
+  readonly api?: KodaXCustomProviderConfig['api'];
+  readonly baseProvider?: string;
   readonly baseUrl: string;
   readonly skipBaseUrlValidation?: boolean;
   readonly apiKeyEnv: string;
   readonly defaultModel: string;
   readonly models?: readonly string[];
+  readonly modelCapabilityPresets?: CustomProviderModelCapabilityPresets;
+  readonly videoInput?: boolean;
+  readonly maxVideoBytes?: number;
 }
 
 type Probe = BuiltinProvider | CustomProviderProbe;
@@ -149,13 +155,42 @@ export async function testProvider(
     let instance: ReturnType<TestProviderModule['createCustomProvider']>;
     try {
       const full = deps === undefined ? await configuredConnection(provider.id) : undefined;
+      const fallbackModels = (() => {
+        const presets = provider.modelCapabilityPresets;
+        if (!presets || Object.keys(presets).length === 0) {
+          return provider.models ? [...provider.models] : undefined;
+        }
+        const ids = new Set<string>([
+          ...(presets[provider.defaultModel] !== undefined ? [provider.defaultModel] : []),
+          ...(provider.models ?? []),
+          ...Object.keys(presets),
+        ]);
+        return [...ids].map((id) => {
+          const preset = presets[id];
+          return preset
+            ? {
+                id,
+                capabilityPreset: {
+                  provider: preset.provider as NonNullable<KodaXCustomProviderConfig['baseProvider']>,
+                  model: preset.model,
+                },
+              }
+            : id;
+        });
+      })();
       instance = sdk.createCustomProvider(full ?? {
         name: provider.id,
         protocol: provider.protocol,
+        ...(provider.api !== undefined ? { api: provider.api } : {}),
+        ...(provider.baseProvider !== undefined
+          ? { baseProvider: provider.baseProvider as KodaXCustomProviderConfig['baseProvider'] }
+          : {}),
         baseUrl: urlCheck.normalizedUrl,
-        apiKeyEnv: provider.apiKeyEnv,
+        ...(provider.apiKeyEnv.length > 0 ? { apiKeyEnv: provider.apiKeyEnv } : {}),
         model: provider.defaultModel,
-        models: provider.models ? [...provider.models] : undefined,
+        ...(fallbackModels ? { models: fallbackModels } : {}),
+        ...(provider.videoInput === true ? { videoInput: true } : {}),
+        ...(provider.maxVideoBytes !== undefined ? { maxVideoBytes: provider.maxVideoBytes } : {}),
       });
     } catch {
       // 不回传 err.message —— SDK 的 validateCustomProviderConfig 错误可能含 apiKeyEnv 名等配置字段。

@@ -15,7 +15,7 @@ test('recovered terminal Run outranks leftover plan and budget state', () => {
       runtimePhase,
       todos: [{ id: 'narration', content: 'Synthesize narration', status: 'in_progress' }],
       managedStatus: {
-        agentMode: 'ama',
+        idleWaiting: false,
         harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
         budgetApprovalRequired: true,
       },
@@ -71,11 +71,6 @@ test('task dock remains running after the current turn starts streaming', () => 
     hasSession: true,
     pendingSend: false,
     isStreaming: true,
-    events: [
-      { kind: 'session_complete', sessionId: 'session-1' },
-      { kind: 'session_start', sessionId: 'session-1', provider: 'codex' },
-      { kind: 'thinking_delta', sessionId: 'session-1', text: 'Still thinking' },
-    ],
   });
 
   assert.equal(view.mode, 'running');
@@ -89,12 +84,8 @@ test('task dock current streaming turn outranks an error from the previous turn'
     hasProject: true,
     hasSession: true,
     pendingSend: false,
+    // A streaming retry reports no terminal phase, so the failed Run no longer shows.
     isStreaming: true,
-    events: [
-      { kind: 'session_error', sessionId: 'session-1', error: 'Previous turn failed' },
-      { kind: 'session_start', sessionId: 'session-1', provider: 'codex' },
-      { kind: 'thinking_delta', sessionId: 'session-1', text: 'Retry is running' },
-    ],
   });
 
   assert.equal(view.mode, 'running');
@@ -106,12 +97,9 @@ test('task dock successful retry outranks an error from the previous turn', () =
     hasProject: true,
     hasSession: true,
     pendingSend: false,
+    // The latest terminal Run is the retry, so its phase is what the dock reads.
     isStreaming: false,
-    events: [
-      { kind: 'session_error', sessionId: 'session-1', error: 'Previous turn failed' },
-      { kind: 'session_start', sessionId: 'session-1', provider: 'codex' },
-      { kind: 'session_complete', sessionId: 'session-1' },
-    ],
+    runtimePhase: 'completed',
   });
 
   assert.equal(view.mode, 'completed');
@@ -125,68 +113,16 @@ test('task dock run projection routes active worker to agents', () => {
     pendingSend: false,
     isStreaming: false,
     managedStatus: {
-      agentMode: 'ama',
+      idleWaiting: false,
       harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
       activeWorkerId: 'worker-1',
       activeWorkerTitle: 'Review worker',
-      events: [
-        {
-          key: 'e1',
-          kind: 'progress',
-          workerId: 'worker-1',
-          workerTitle: 'Review worker',
-          summary: 'Reviewing changed files',
-        },
-      ],
     },
   });
 
   assert.equal(view.mode, 'running');
   assert.equal(view.primaryTarget, 'agents');
   assert.match(view.headline, /Review worker/);
-});
-
-test('task dock run projection summarizes active and completed agents', () => {
-  const view = buildTaskDockRunView({
-    hasProject: true,
-    hasSession: true,
-    pendingSend: false,
-    isStreaming: false,
-    managedStatus: {
-      agentMode: 'ama',
-      harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
-      activeWorkerId: 'coding',
-      activeWorkerTitle: 'coding',
-      events: [
-        {
-          key: 'agent-done',
-          kind: 'completed',
-          workerId: 'agent',
-          workerTitle: 'agent',
-          summary: 'agent review complete',
-        },
-        {
-          key: 'repl-done',
-          kind: 'completed',
-          workerId: 'repl',
-          workerTitle: 'repl',
-          summary: 'repl review complete',
-        },
-        {
-          key: 'coding-progress',
-          kind: 'progress',
-          workerId: 'coding',
-          workerTitle: 'coding',
-          summary: 'coding review in progress',
-        },
-      ],
-    },
-  });
-
-  assert.deepEqual(
-    view.metrics.find((metric) => metric.key === 'agents'),
-    { key: 'agents', label: 'Agents', value: '3 / 1 running / 2 done' },
-  );
 });
 
 test('task dock run projection uses the Runtime Actor tree for root and child status', () => {
@@ -235,20 +171,11 @@ test('task dock run projection uses the Runtime Actor tree for root and child st
     isStreaming: false,
     actorSnapshot,
     managedStatus: {
-      agentMode: 'ama',
+      idleWaiting: false,
       harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
       activeWorkerId: 'worker',
       activeWorkerTitle: 'Worker',
       childFanoutCount: 99,
-      events: [
-        {
-          key: 'root-progress',
-          kind: 'progress',
-          workerId: 'worker',
-          workerTitle: 'Worker',
-          summary: 'Coordinating delegated work',
-        },
-      ],
     },
   });
 
@@ -303,20 +230,11 @@ test('task dock keeps a real budget approval signal when an agent is active', ()
     pendingSend: false,
     isStreaming: false,
     managedStatus: {
-      agentMode: 'ama',
+      idleWaiting: false,
       harnessProfile: 'H1_EXECUTE_EVAL',
       budgetApprovalRequired: true,
       activeWorkerId: 'reviewer',
       activeWorkerTitle: 'Reviewer',
-      events: [
-        {
-          key: 'review-progress',
-          kind: 'progress',
-          workerId: 'reviewer',
-          workerTitle: 'Reviewer',
-          summary: 'Reviewing',
-        },
-      ],
     },
   });
 
@@ -350,7 +268,7 @@ test('task dock run projection gives neutral idle state before a session exists'
 });
 
 test('task dock run view cache reuses the same raw input snapshot', () => {
-  const events = [] as const;
+  const turnToolCalls = [] as const;
   const workflowRun = workflowRunFixture();
   const workflowRuns = [workflowRun];
   const t = (key: MessageKey): string => key;
@@ -360,14 +278,14 @@ test('task dock run view cache reuses the same raw input snapshot', () => {
     pendingSend: false,
     isStreaming: false,
     workflowRuns,
-    events,
+    turnToolCalls,
     t,
   };
 
   const first = getCachedTaskDockRunView(input);
   const second = getCachedTaskDockRunView({ ...input, workflowRuns: [workflowRun] });
   const streaming = getCachedTaskDockRunView({ ...input, isStreaming: true });
-  const third = getCachedTaskDockRunView({ ...input, events: [] });
+  const third = getCachedTaskDockRunView({ ...input, turnToolCalls: [] });
 
   assert.equal(second, first);
   assert.notEqual(streaming, first);
@@ -401,7 +319,7 @@ test('task dock cached root status follows the latest runtime iteration', () => 
     pendingSend: false,
     isStreaming: true,
     managedStatus: {
-      agentMode: 'ama' as const,
+      idleWaiting: false,
       harnessProfile: 'H2_PLAN_EXECUTE_EVAL' as const,
       activeWorkerId: 'root-worker',
       activeWorkerTitle: 'Root Agent',

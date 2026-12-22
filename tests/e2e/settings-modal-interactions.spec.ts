@@ -1,10 +1,90 @@
-import { test, expect, type Page } from '@playwright/test';
-import { launchSpace } from './fixtures.js';
+import assert from 'node:assert/strict';
+import { test, expect, type Locator, type Page } from '@playwright/test';
+import type { ChannelOutput, IpcResult } from '@kodax-space/space-ipc-schema';
+import { launchSpace, type SpaceInstance } from './fixtures.js';
 
 const TEST_ID = `settings-interactions-${Date.now()}`;
 const TASK_FOCUS_TOGGLE = 'Auto-focus Task Dock and Review paths';
 const CONFIRM_DIALOG = '[role="dialog"][aria-label="Confirm action"]';
 const PROVIDER_CARD_TIMEOUT_MS = 20_000;
+/** The custom provider form is a sub-view; its breadcrumb is the way back to the list. */
+const PROVIDER_LIST = 'Models & providers';
+
+async function invoke<T>(
+  space: SpaceInstance,
+  name: string,
+  input?: unknown,
+): Promise<IpcResult<T>> {
+  return space.page.evaluate(
+    async ({ name, input }) => {
+      const bridge = (
+        window as unknown as {
+          kodaxSpace: { invoke(name: string, input?: unknown): Promise<unknown> };
+        }
+      ).kodaxSpace;
+      return (await bridge.invoke(name, input)) as IpcResult<T>;
+    },
+    { name, input },
+  );
+}
+
+const providerList = (space: SpaceInstance) =>
+  invoke<ChannelOutput<'provider.list'>>(space, 'provider.list');
+
+type ProviderItem = ChannelOutput<'provider.list'>['providers'][number];
+
+async function listedProvider(space: SpaceInstance, providerId: string): Promise<ProviderItem> {
+  const listed = await providerList(space);
+  assert.ok(listed.ok, 'real Provider IPC must accept its own output schema');
+  const found = listed.data.providers.find((item) => item.id === providerId);
+  assert.ok(found, `provider ${providerId} is listed`);
+  return found;
+}
+
+async function listedCustomProvider(
+  space: SpaceInstance,
+  displayName: string,
+): Promise<ProviderItem> {
+  const listed = await providerList(space);
+  assert.ok(listed.ok, 'real Provider IPC must accept its own output schema');
+  const found = listed.data.providers.find((item) => item.displayName === displayName);
+  assert.ok(found, `custom provider ${displayName} is listed`);
+  return found;
+}
+
+/** Saves a key through the real IPC, the way a CLI login leaves one behind. */
+async function saveBuiltInKey(
+  space: SpaceInstance,
+  providerId: string,
+  apiKey: string,
+): Promise<void> {
+  const current = await listedProvider(space, providerId);
+  const saved = await invoke(space, 'provider.setKey', {
+    providerId,
+    apiKey,
+    expected: current.credentialState,
+  });
+  assert.ok(saved.ok);
+}
+
+/** Built-in providers are collapsed accordion rows; their credential actions open in a drawer. */
+async function openDrawer(page: Page, providerId: string): Promise<Locator> {
+  const card = page.locator(`article[data-provider-id="${providerId}"]`);
+  await card.locator('button[aria-expanded]').first().click();
+  await expect(card).toHaveAttribute('data-provider-expanded', 'true');
+  return card;
+}
+
+/** A custom provider row opens its full form instead of a drawer. */
+async function openCustomForm(page: Page, name: string): Promise<Locator> {
+  await page
+    .locator('article', { hasText: name })
+    .getByRole('button', { name, exact: true })
+    .click();
+  const form = page.getByTestId('provider-subview');
+  await expect(form.getByRole('heading', { name, exact: true })).toBeVisible();
+  return form;
+}
 
 async function openSettings(page: Page): Promise<void> {
   await page.waitForTimeout(2000);
@@ -269,25 +349,35 @@ test('Settings interactive inventory has no unnamed controls across dynamic stat
 
     await page.getByRole('button', { name: 'Add custom' }).click();
     await expectNamedInteractionSurface(page, 'custom provider form', [
-      'Close form',
+      PROVIDER_LIST,
       'Display name',
       'OpenAI compatible',
       'Anthropic compatible',
+      'Chat Completions',
+      'Responses API',
       'Base URL',
-      'Skip URL safety checks',
       'Paste API key',
       'Use environment variable',
       'Default model',
       'Model list',
-      'This model has no thinking capability',
-      'Effort rungs (comma-separated)',
-      'Default effort',
+      'Fast tier model',
+      'Deep tier model',
       'API key',
       'Show API key',
       'Set as default after saving key',
       'Add provider',
       'Cancel',
     ]);
+    // The advanced settings stay folded until the reader asks for them.
+    const advanced = page.getByText('Advanced settings', { exact: true });
+    await advanced.click();
+    await expectNamedInteractionSurface(page, 'custom provider advanced settings', [
+      'Skip URL safety checks',
+      'This model has no thinking capability',
+      'Effort rungs (comma-separated)',
+      'Default effort',
+    ]);
+    await advanced.click();
 
     await page.getByLabel('Display name').fill('Inventory Gateway');
     await page.getByLabel('Base URL').fill('https://inventory-gateway-api-key.example.com/v1');
@@ -297,13 +387,18 @@ test('Settings interactive inventory has no unnamed controls across dynamic stat
     await page.getByRole('button', { name: 'Add provider' }).click();
     const card = page.locator('article', { hasText: 'Inventory Gateway' });
     await expect(card).toBeVisible({ timeout: PROVIDER_CARD_TIMEOUT_MS });
-    await card.getByRole('button', { name: 'Add key' }).click();
-    await expectNamedInteractionSurface(page, 'provider card editor', [
-      'INVENTORY_GATEWAY_API_KEY API key',
-      'Show key',
-      'Save key',
-      'Cancel',
+    await openCustomForm(page, 'Inventory Gateway');
+    // An environment source without a value opens on the key mode, ready to take a key.
+    await expectNamedInteractionSurface(page, 'custom provider edit form', [
+      PROVIDER_LIST,
+      'Paste API key',
+      'Use environment variable',
+      'API key',
+      'Show API key',
+      'Test',
       'Delete',
+      'Save provider',
+      'Cancel',
     ]);
   } finally {
     await space.close();
@@ -321,7 +416,8 @@ test('Settings language switch localizes provider settings and custom form', asy
 
     await page.getByRole('tab', { name: '模型与服务商' }).click();
     await expect(page.locator('#settings-panel-providers')).toBeVisible();
-    await expect(page.getByText('已配置', { exact: true })).toBeVisible();
+    // The KPI strip and the status filter share the "configured" label.
+    await expect(page.getByText('已配置', { exact: true }).first()).toBeVisible();
     await expect(page.getByText('密钥存储', { exact: true })).toBeVisible();
 
     await page.getByRole('button', { name: '添加自定义' }).click();
@@ -353,7 +449,7 @@ test('Settings providers toolbar and custom form stay compact but complete', asy
     await page.getByRole('button', { name: 'Add custom' }).click();
     await expect(page.getByRole('heading', { name: 'Add custom provider' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Add provider' })).toBeDisabled();
-    await page.getByRole('button', { name: 'Close form' }).click();
+    await page.getByRole('button', { name: PROVIDER_LIST }).click();
     await expect(page.getByRole('heading', { name: 'Add custom provider' })).toHaveCount(0);
 
     await page.getByRole('button', { name: 'Add custom' }).click();
@@ -409,7 +505,7 @@ test('Settings providers toolbar and custom form stay compact but complete', asy
     });
     expect(addedModels).toEqual(['search-model', 'search-model-fast']);
 
-    const search = page.getByLabel('Search providers');
+    const search = page.getByRole('searchbox', { name: 'Search providers' });
     await search.fill('Searchable Gateway');
     await expect(page.locator('article', { hasText: 'Searchable Gateway' })).toBeVisible();
     await search.fill('definitely-no-provider');
@@ -450,8 +546,70 @@ test('Custom provider form failures remain clear and non-destructive', async () 
   }
 });
 
-test('Provider cards support default switching, key editing, removal, and deletion', async () => {
-  const space = await launchSpace(`${TEST_ID}-provider-cards`);
+test('Built-in provider drawers switch defaults, choose model tiers, and save or remove keys', async () => {
+  const space = await launchSpace(`${TEST_ID}-builtin-drawers`);
+  try {
+    const { page } = space;
+    await saveBuiltInKey(space, 'anthropic', 'sk-anthropic');
+    await saveBuiltInKey(space, 'openai', 'sk-openai');
+    await openSettings(page);
+    await openProviders(page);
+
+    // The default moves to whichever configured provider asks for it.
+    const before = (await providerList(space)).data?.defaultProviderId;
+    const target = before === 'openai' ? 'anthropic' : 'openai';
+    const other = target === 'openai' ? 'anthropic' : 'openai';
+    const card = await openDrawer(page, target);
+    await card.getByRole('button', { name: 'Set default', exact: true }).click();
+    await expect(card.getByText('Default', { exact: true })).toBeVisible();
+    await expect(
+      page.locator(`article[data-provider-id="${other}"]`).getByText('Default', { exact: true }),
+    ).toHaveCount(0);
+
+    // Fast and deep tiers are chosen per provider from the models it offers.
+    const fastTier = card.getByRole('combobox', { name: /Fast tier$/ });
+    const fastModel = (await fastTier.locator('option').allTextContents())[1];
+    assert.ok(fastModel, 'the provider lists a model for the fast tier');
+    await fastTier.selectOption({ label: fastModel });
+    await expect(card.getByText('Saved', { exact: true })).toBeVisible();
+    expect((await listedProvider(space, target)).fastModel).toBe(fastModel);
+
+    await space.app.evaluate(({ ipcMain }) => {
+      ipcMain.removeHandler('provider.test');
+      ipcMain.handle('provider.test', async () => {
+        await new Promise((resolve) => setTimeout(resolve, 350));
+        return { ok: true, data: { ok: true, latencyMs: 24 } };
+      });
+    });
+    await card.getByRole('button', { name: 'Test', exact: true }).click();
+    await expect(card.getByRole('button', { name: 'Test', exact: true })).toBeDisabled();
+    await expect(card.getByText('Connection OK in 24ms')).toBeVisible();
+
+    // The key field reveals on request and only saves a non-empty draft.
+    const key = card.getByLabel(/^API key/);
+    await expect(card.getByRole('button', { name: 'Save key', exact: true })).toBeDisabled();
+    await key.fill('sk-replaced');
+    await expect(key).toHaveAttribute('type', 'password');
+    await card.getByRole('button', { name: 'Show key', exact: true }).click();
+    await expect(key).toHaveAttribute('type', 'text');
+    const revision = (await listedProvider(space, target)).credentialState?.revision;
+    await card.getByRole('button', { name: 'Save key', exact: true }).click();
+    await expect
+      .poll(async () => (await listedProvider(space, target)).credentialState?.revision)
+      .not.toBe(revision);
+
+    // Removing the key drops the default claim with it.
+    await card.getByRole('button', { name: 'Remove key', exact: true }).click();
+    await expect(card.getByRole('button', { name: 'Remove key', exact: true })).toHaveCount(0);
+    await expect(card.getByRole('button', { name: 'Set default', exact: true })).toHaveCount(0);
+    await expect(card.getByText('API key needed', { exact: true })).toBeVisible();
+  } finally {
+    await space.close();
+  }
+});
+
+test('Custom providers edit their key, test their connection and delete from the provider form', async () => {
+  const space = await launchSpace(`${TEST_ID}-custom-form`);
   try {
     const { page } = space;
     await openSettings(page);
@@ -470,15 +628,12 @@ test('Provider cards support default switching, key editing, removal, and deleti
       key: 'sk-beta',
       setDefault: false,
     });
-
-    const alpha = page.locator('article', { hasText: 'Alpha Gateway' });
     const beta = page.locator('article', { hasText: 'Beta Gateway' });
-    await expect(alpha.getByText('Default', { exact: true })).toBeVisible();
-    await expect(beta.getByRole('button', { name: 'Set default' })).toBeVisible();
-
-    await beta.getByRole('button', { name: 'Set default' }).click();
-    await expect(beta.getByText('Default', { exact: true })).toBeVisible();
-    await expect(alpha.getByText('Default', { exact: true })).toHaveCount(0);
+    // Rows carry the default badge; the actions live in the form a row opens.
+    await expect(
+      page.locator('article', { hasText: 'Alpha Gateway' }).getByText('Default', { exact: true }),
+    ).toBeVisible();
+    await expect(beta.getByText('Default', { exact: true })).toHaveCount(0);
 
     await space.app.evaluate(({ ipcMain }) => {
       ipcMain.removeHandler('provider.test');
@@ -487,49 +642,60 @@ test('Provider cards support default switching, key editing, removal, and deleti
         return { ok: true, data: { ok: true, latencyMs: 24 } };
       });
     });
-    await beta.getByRole('button', { name: 'Test' }).click();
-    await expect(beta.getByRole('button', { name: 'Test' })).toBeDisabled();
-    await expect(beta.getByText('Connection OK in 24ms')).toBeVisible();
+    const revision = async () =>
+      (await listedCustomProvider(space, 'Beta Gateway')).credentialState?.revision;
+    let form = await openCustomForm(page, 'Beta Gateway');
+    await form.getByRole('button', { name: 'Test', exact: true }).click();
+    await expect(form.getByRole('button', { name: 'Test', exact: true })).toBeDisabled();
+    await expect(form.getByText('Connection OK in 24ms')).toBeVisible();
 
-    await beta.getByRole('button', { name: 'Update key' }).click();
-    const betaKey = beta.getByLabel('BETA_GATEWAY_API_KEY API key');
-    await expect(betaKey).toBeVisible();
-    await expect(beta.getByRole('button', { name: 'Save key' })).toBeDisabled();
+    // A cancelled edit keeps the saved key.
+    const kept = await revision();
+    const betaKey = form.getByLabel(/^API key/);
     await betaKey.fill('sk-beta-new');
-    await beta.getByRole('button', { name: 'Show key' }).click();
+    await expect(betaKey).toHaveAttribute('type', 'password');
+    await form.getByRole('button', { name: 'Show API key' }).click();
     await expect(betaKey).toHaveAttribute('type', 'text');
-    await beta.getByRole('button', { name: 'Cancel' }).click();
-    await expect(betaKey).toHaveCount(0);
+    await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(page.getByTestId('provider-subview')).toHaveCount(0);
+    expect(await revision()).toBe(kept);
 
-    await beta.getByRole('button', { name: 'Update key' }).click();
-    await beta.getByLabel('BETA_GATEWAY_API_KEY API key').fill('sk-beta-new');
-    await beta.getByRole('button', { name: 'Save key' }).click();
-    await expect(beta.getByText('Ready')).toBeVisible();
+    form = await openCustomForm(page, 'Beta Gateway');
+    await form.getByLabel(/^API key/).fill('sk-beta-new');
+    await form.getByRole('button', { name: 'Save provider' }).click();
+    await expect(page.getByTestId('provider-subview')).toHaveCount(0);
+    await expect.poll(revision).not.toBe(kept);
+    await expect(beta.getByText('Configured', { exact: true })).toBeVisible();
 
-    await beta.getByRole('button', { name: 'Remove key' }).click();
-    await expect(beta.getByText('No key', { exact: true })).toBeVisible();
-    await expect(beta.getByRole('button', { name: 'Remove key' })).toHaveCount(0);
-    await expect(beta.getByRole('button', { name: 'Set default' })).toHaveCount(0);
+    // Back on the environment source, the stored key is removed with the save.
+    form = await openCustomForm(page, 'Beta Gateway');
+    await form.getByRole('button', { name: 'Use environment variable' }).click();
+    await form.getByLabel('Environment variable name').fill('BETA_GATEWAY_API_KEY');
+    await form.getByRole('button', { name: 'Save provider' }).click();
+    await expect(page.getByTestId('provider-subview')).toHaveCount(0);
+    await expect(beta.getByText('API key needed', { exact: true })).toBeVisible();
 
-    // Delete now uses the in-app ConfirmDialog (window.confirm stole webContents
-    // focus under Electron sandbox). Cancel path: dialog shows, Cancel keeps card.
-    await beta.getByRole('button', { name: 'Delete' }).click();
+    // Delete uses the in-app ConfirmDialog. Cancel keeps the provider; Delete removes the row.
+    form = await openCustomForm(page, 'Beta Gateway');
+    await form.getByRole('button', { name: 'Delete', exact: true }).click();
     const betaConfirm = page.locator(CONFIRM_DIALOG);
     await expect(betaConfirm).toContainText('Delete custom provider "Beta Gateway"');
     await betaConfirm.getByRole('button', { name: 'Cancel' }).click();
-    await expect(beta).toBeVisible();
-
-    // Confirm path: dialog Delete button actually removes the card.
-    await beta.getByRole('button', { name: 'Delete' }).click();
+    await expect(page.getByTestId('provider-subview')).toBeVisible();
+    await page
+      .getByTestId('provider-subview')
+      .getByRole('button', { name: 'Delete', exact: true })
+      .click();
     await page.locator(CONFIRM_DIALOG).getByRole('button', { name: 'Delete' }).click();
     await expect(beta).toHaveCount(0);
+    await expect(page.getByTestId('provider-subview')).toHaveCount(0);
   } finally {
     await space.close();
   }
 });
 
-test('Provider cards cover add-key Enter, test failure, and default cleanup states', async () => {
-  const space = await launchSpace(`${TEST_ID}-provider-card-edges`);
+test('The custom provider form saves a key on Enter, reports a failed test and clears the default with the key', async () => {
+  const space = await launchSpace(`${TEST_ID}-custom-form-edges`);
   try {
     const { page } = space;
     await openSettings(page);
@@ -542,21 +708,30 @@ test('Provider cards cover add-key Enter, test failure, and default cleanup stat
       key: undefined,
       setDefault: false,
     });
-
+    // An environment source without a value leaves the provider unconfigured.
     const gamma = page.locator('article', { hasText: 'Gamma Gateway' });
-    await expect(gamma.getByText('No key', { exact: true })).toBeVisible();
-    await expect(gamma.getByRole('button', { name: 'Add key' })).toBeVisible();
-    await expect(gamma.getByRole('button', { name: 'Test' })).toHaveCount(0);
-    await expect(gamma.getByRole('button', { name: 'Set default' })).toHaveCount(0);
+    await expect(gamma.getByText('API key needed', { exact: true })).toBeVisible();
+    await expect(gamma.getByRole('button', { name: 'Test', exact: true })).toHaveCount(0);
 
-    await gamma.getByRole('button', { name: 'Add key' }).click();
-    const gammaKey = gamma.getByLabel('GAMMA_GATEWAY_API_KEY API key');
-    await gammaKey.fill('sk-gamma');
+    // Enter inside the form saves: the key replaces the environment source.
+    await gamma.getByRole('button', { name: 'Configure', exact: true }).click();
+    const subview = page.getByTestId('provider-subview');
+    await expect(
+      subview.getByRole('heading', { name: 'Gamma Gateway', exact: true }),
+    ).toBeVisible();
+    await subview.getByRole('button', { name: 'Paste API key', exact: true }).click();
+    await subview.getByLabel(/^API key/).fill('sk-gamma');
     await page.keyboard.press('Enter');
-    await expect(gamma.getByText('Ready')).toBeVisible();
-    await expect(gamma.getByRole('button', { name: 'Set default' })).toBeVisible();
+    await expect(subview).toHaveCount(0);
+    await expect(gamma.getByText('Configured', { exact: true })).toBeVisible();
 
-    await gamma.getByRole('button', { name: 'Set default' }).click();
+    // The model picker grants defaults outside Settings; an open list learns of it on Refresh.
+    const gammaId = (await listedCustomProvider(space, 'Gamma Gateway')).id;
+    assert.ok((await invoke(space, 'provider.setDefault', { providerId: gammaId })).ok);
+    await page
+      .locator('#settings-panel-providers')
+      .getByRole('button', { name: 'Refresh' })
+      .click();
     await expect(gamma.getByText('Default', { exact: true })).toBeVisible();
 
     await space.app.evaluate(({ ipcMain }) => {
@@ -566,34 +741,25 @@ test('Provider cards cover add-key Enter, test failure, and default cleanup stat
         return { ok: true, data: { ok: false, error: 'network error' } };
       });
     });
-    await gamma.getByRole('button', { name: 'Test' }).click();
-    await expect(gamma.getByRole('button', { name: 'Test' })).toBeDisabled();
-    await expect(gamma.getByText('network error')).toBeVisible();
+    const form = await openCustomForm(page, 'Gamma Gateway');
+    await form.getByRole('button', { name: 'Test', exact: true }).click();
+    await expect(form.getByRole('button', { name: 'Test', exact: true })).toBeDisabled();
+    await expect(form.getByText('network error')).toBeVisible();
 
-    await gamma.getByRole('button', { name: 'Remove key' }).click();
-    await expect(gamma.getByText('No key', { exact: true })).toBeVisible();
+    // Returning to the environment source removes the key, and the default with it.
+    await form.getByRole('button', { name: 'Use environment variable' }).click();
+    await form.getByLabel('Environment variable name').fill('GAMMA_GATEWAY_API_KEY');
+    await form.getByRole('button', { name: 'Save provider' }).click();
+    await expect(subview).toHaveCount(0);
+    await expect(gamma.getByText('API key needed', { exact: true })).toBeVisible();
     await expect(gamma.getByText('Default', { exact: true })).toHaveCount(0);
-    const effectiveDefault = await page.evaluate(async () => {
-      type ProviderListResult = {
-        ok: boolean;
-        data?: { defaultProviderId: string | null };
-      };
-      const bridge = (
-        window as unknown as {
-          kodaxSpace: { invoke: (name: string, input: unknown) => Promise<unknown> };
-        }
-      ).kodaxSpace;
-      const list = (await bridge.invoke('provider.list', undefined)) as ProviderListResult;
-      return list.data ? list.data.defaultProviderId : 'missing';
-    });
-    expect(effectiveDefault).toBeNull();
+    await expect.poll(async () => (await providerList(space)).data?.defaultProviderId).toBeNull();
     await expect(page.getByRole('group', { name: /Default: None\./ })).toBeVisible();
-    await expect(gamma.getByRole('button', { name: 'Set default' })).toHaveCount(0);
 
-    // Delete now uses the in-app ConfirmDialog; click its confirm button.
-    await gamma.getByRole('button', { name: 'Delete' }).click();
+    const deletion = await openCustomForm(page, 'Gamma Gateway');
+    await deletion.getByRole('button', { name: 'Delete', exact: true }).click();
     await page.locator(CONFIRM_DIALOG).getByRole('button', { name: 'Delete' }).click();
-    await expect(gamma).toHaveCount(0);
+    await expect(page.locator('article', { hasText: 'Gamma Gateway' })).toHaveCount(0);
   } finally {
     await space.close();
   }

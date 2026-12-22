@@ -12,11 +12,22 @@ export interface ExtensionViewSelection extends ExtensionViewContext {
   readonly installedAt: number;
 }
 
+/** Authoritative availability predicate: status === 'active' (falls back to enabled only for legacy mocks). */
+export function isExtensionActive(extension: SpaceExtensionT): boolean {
+  return extension.status !== undefined ? extension.status === 'active' : extension.enabled;
+}
+
+export function extensionHasView(extension: SpaceExtensionT): boolean {
+  return extension.hasView ?? true;
+}
+
 export function enabledPartnerExtensions(
   surface: Surface,
   extensions: readonly SpaceExtensionT[],
 ): readonly SpaceExtensionT[] {
-  return surface === 'partner' ? extensions.filter((extension) => extension.enabled) : [];
+  return surface === 'partner'
+    ? extensions.filter((extension) => isExtensionActive(extension) && extensionHasView(extension))
+    : [];
 }
 
 export function createExtensionViewSelection(
@@ -47,7 +58,8 @@ export function resolveExtensionView(
   return (
     extensions.find(
       (extension) =>
-        extension.enabled &&
+        isExtensionActive(extension) &&
+        extensionHasView(extension) &&
         extension.id === selection.extensionId &&
         extension.version === selection.version &&
         extension.installedAt === selection.installedAt,

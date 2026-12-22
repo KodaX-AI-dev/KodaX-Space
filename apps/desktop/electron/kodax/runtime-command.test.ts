@@ -38,3 +38,20 @@ test('explicit shell commands preserve the command and Skills retain their exist
     undefined,
   );
 });
+
+test('extension commands use the discovery token grammar without capturing explicit Skills or paths', async () => {
+  const names: string[] = [];
+  const resolve = async (name: string) => {
+    names.push(name);
+    return { name, source: 'extension' };
+  };
+  const result = await resolveRuntimeToolInvocation('/audit.daily_now file', resolve);
+  assert.deepEqual(result, {
+    name: 'extension_command__audit.daily_now',
+    input: { args: ['file'] },
+  });
+  for (const prompt of ['/skill:audit.daily_now', '/tmp/file', '/bad\u0000name', '/bad\\name']) {
+    assert.equal(await resolveRuntimeToolInvocation(prompt, resolve), undefined);
+  }
+  assert.deepEqual(names, ['audit.daily_now']);
+});

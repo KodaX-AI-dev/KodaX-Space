@@ -14,22 +14,22 @@ import type { WebContents } from 'electron';
 
 let targetGetter: (() => WebContents | null) | null = null;
 
-type SessionEventObserver = (event: PushPayload<'session.event'>) => void;
-const sessionEventObservers = new Set<SessionEventObserver>();
+type LiveChangeObserver = (update: PushPayload<'session.liveChanged'>) => void;
+const liveChangeObservers = new Set<LiveChangeObserver>();
 
-/** Main-side listeners for every validated `session.event` (any session host); returns unsubscribe. */
-export function observeSessionEvents(observer: SessionEventObserver): () => void {
-  sessionEventObservers.add(observer);
-  return () => sessionEventObservers.delete(observer);
+/** Main-side listeners for every validated `session.liveChanged` push; returns unsubscribe. */
+export function observeLiveChanges(observer: LiveChangeObserver): () => void {
+  liveChangeObservers.add(observer);
+  return () => liveChangeObservers.delete(observer);
 }
 
-function notifySessionEventObservers(event: PushPayload<'session.event'>): void {
-  for (const observer of sessionEventObservers) {
+function notifyLiveChangeObservers(update: PushPayload<'session.liveChanged'>): void {
+  for (const observer of liveChangeObservers) {
     try {
-      observer(event);
+      observer(update);
     } catch (err) {
       console.error(
-        `[push] session.event observer threw: ${err instanceof Error ? err.message : String(err)}`,
+        `[push] session.liveChanged observer threw: ${err instanceof Error ? err.message : String(err)}`,
       );
     }
   }
@@ -67,21 +67,6 @@ export function pushToRenderer<C extends PushChannelName>(
     console.error(`[push] no schema for channel: ${channel}`);
     return;
   }
-  // review F008 M-code-3：work_budget.used > cap 是不变量违反。schema 没法 enforce
-  // （zod discriminatedUnion 不接受 refined 分支），这里在 push 前 clamp + warn。
-  // 用 unknown 转换 + duck typing 避开 narrow——这层就是兜底
-  if (channel === 'session.event' && payload && typeof payload === 'object') {
-    const p = payload as { kind?: unknown; used?: unknown; cap?: unknown };
-    if (
-      p.kind === 'work_budget' &&
-      typeof p.used === 'number' &&
-      typeof p.cap === 'number' &&
-      p.used > p.cap
-    ) {
-      console.warn(`[push] work_budget used (${p.used}) > cap (${p.cap}); clamping`);
-      p.used = p.cap;
-    }
-  }
   const parsed = def.payload.safeParse(payload);
   if (!parsed.success) {
     // 只打 issue paths，不打值——payload 在 Real adapter 接入后可能携带 prompt / API key / 文件内容
@@ -89,8 +74,8 @@ export function pushToRenderer<C extends PushChannelName>(
     console.error(`[push] ${channel} payload schema invalid at: ${paths}`);
     return;
   }
-  if (channel === 'session.event')
-    notifySessionEventObservers(parsed.data as PushPayload<'session.event'>);
+  if (channel === 'session.liveChanged')
+    notifyLiveChangeObservers(parsed.data as PushPayload<'session.liveChanged'>);
 
   // 区分两种"无窗口"——便于调试启动期事件丢失
   if (targetGetter === null) {

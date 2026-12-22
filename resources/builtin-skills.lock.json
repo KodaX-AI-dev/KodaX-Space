@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourcesSha256": "330f19f3a235f6ce5f1234f09b10531ffbe3ceff9b4e1cc9761071d453ac4935",
+  "sourcesSha256": "3a421f8b16c48b0b2e501e9b83f08670f5a8f613aae450a0cf7c6d1233b44cf1",
   "skills": [
     {
       "name": "feishu-office-suite",
@@ -735,6 +735,39 @@
           "path": "SKILL.md",
           "bytes": 4438,
           "sha256": "d3cbe7c5347bfde4adc697d4a4c90ab1418c650ad4f44643cb71e838bdf80709"
+        }
+      ]
+    },
+    {
+      "name": "wiki",
+      "sourcePath": "first-party-skills/wiki",
+      "revision": "first-party:dba2bcaa365e397f8b29610d315636ac63d37e22c928589fe13cb474e3edc045",
+      "patches": [],
+      "files": [
+        {
+          "path": "SKILL.md",
+          "bytes": 7079,
+          "sha256": "6ef3cf43e618e5130e11c027ce7da79cf08c5941cc90dd16a52bc103b6d1af8a"
+        },
+        {
+          "path": "templates/dossier.md",
+          "bytes": 1358,
+          "sha256": "7bdc4683462fefb71ee5384d469a32de8c4f514c47747e3d941c870d340fb97c"
+        },
+        {
+          "path": "templates/general.md",
+          "bytes": 973,
+          "sha256": "5fa388973c4eb4d1aa86f13961aa7217252680f8c6450c234a1ce4ec5c3933c7"
+        },
+        {
+          "path": "templates/project.md",
+          "bytes": 949,
+          "sha256": "6ff8631406f178395725bf3156952025c5b03aedeeaab0b2fd8a02fb9bf54979"
+        },
+        {
+          "path": "templates/research.md",
+          "bytes": 956,
+          "sha256": "9856f84e218e90095ed62d4485f716d2f227ccdfd642fbce30e854266b90ac68"
         }
       ]
     }

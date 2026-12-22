@@ -37,7 +37,6 @@ export function SessionList(): JSX.Element {
   const runtimeDefaults = useAppStore((s) => s.runtimeDefaults);
   const pendingReasoningMode = useAppStore((s) => s.pendingReasoningMode);
   const pendingPermissionMode = useAppStore((s) => s.pendingPermissionMode);
-  const pendingAgentMode = useAppStore((s) => s.pendingAgentMode);
   const [creating, setCreating] = useState<boolean>(false);
 
   // 下拉选项：Mock 永远第一项；之后按"已配 key 的 provider 在前，未配 key 的在后"
@@ -119,9 +118,6 @@ export function SessionList(): JSX.Element {
         : {}),
       ...(pendingPermissionMode !== null && pendingPermissionMode !== runtimeDefaults.permissionMode
         ? { permissionMode: pendingPermissionMode }
-        : {}),
-      ...(pendingAgentMode !== null && pendingAgentMode !== runtimeDefaults.agentMode
-        ? { agentMode: pendingAgentMode }
         : {}),
     };
     // 生效 model（与 picker 同源）：显式带上让 SDK 应用 per-model 能力（正确 contextWindow → 压缩窗口）。

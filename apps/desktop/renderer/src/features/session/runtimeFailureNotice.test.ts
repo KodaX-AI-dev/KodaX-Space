@@ -6,7 +6,7 @@ import type {
   SpaceSessionLiveProjectionT,
 } from '@kodax-space/space-ipc-schema';
 
-import type { ConversationMessage } from './composeMessages.js';
+import type { ConversationMessage } from './conversationMessage.js';
 import {
   appendRuntimeFailureNotices,
   decorateProductFailureNotices,
@@ -94,6 +94,34 @@ test('active unknown run exposes structured settlement diagnostics without fabri
       retriable: false,
     },
   ]);
+});
+
+test('live and restored Host limits and stalls produce one notice without a provider error', () => {
+  for (const [phase, code, variant] of [
+    ['failed', 'stall_circuit_breaker', 'error'],
+    ['failed', 'blocked', 'error'],
+    ['completed', 'stall_wrapped_up', 'info'],
+    ['completed', 'iteration_limit_wrapped_up', 'info'],
+    ['interrupted', 'time_limit', 'error'],
+    ['interrupted', 'token_limit', 'error'],
+    ['interrupted', 'output_limit', 'error'],
+  ] as const) {
+    const { sessionId } = activeUnknownLive();
+    const lastTerminalRun = {
+      runId: 'last',
+      sessionId,
+      phase,
+      terminal: { revision: 0, kind: phase, code, effectOutcome: 'known' as const },
+    };
+    const live = { ...activeUnknownLive(), activeRun: undefined, lastTerminalRun };
+    const notices = decorateProductFailureNotices([], live, undefined);
+    assert.equal(notices.length, 1, code);
+    const notice = notices[0];
+    assert.ok(notice?.kind === 'system_notice');
+    assert.equal(notice.variant, variant);
+    assert.equal(notice.terminal?.code, code);
+    assert.deepEqual(appendRuntimeFailureNotices(notices, live, undefined), notices);
+  }
 });
 
 test('unknown terminal effects remain visible even when no Provider failure exists', () => {
@@ -201,6 +229,42 @@ test('runtime projections do not duplicate a terminal failure already present in
 
   const messages = [existing];
   assert.equal(appendRuntimeFailureNotices(messages, activeUnknownLive(), undefined), messages);
+});
+
+test('a successor preserves terminal metadata only on the matching historical SDK error', () => {
+  const live = activeUnknownLive();
+  const terminal = {
+    revision: 0,
+    kind: 'failed',
+    code: 'stall_circuit_breaker',
+    effectOutcome: 'known',
+  } as const;
+  const lastTerminalRun = {
+    runId: 'old',
+    sessionId: live.sessionId,
+    phase: terminal.kind,
+    terminal,
+    failureDetail,
+    retriable: true,
+  };
+  const next = {
+    ...live,
+    activeRun: { runId: 'new', sessionId: live.sessionId, phase: 'running' as const },
+    lastTerminalRun,
+  };
+  const prior: ConversationMessage = {
+    kind: 'system_notice',
+    id: 'sdk-error',
+    variant: 'error',
+    text: 'Host error',
+    runtimeRunId: 'old',
+  };
+  const other = { ...prior, id: 'other', runtimeRunId: 'different' };
+  assert.deepEqual(decorateProductFailureNotices([prior, other], next, undefined), [
+    { ...prior, terminal },
+    other,
+  ]);
+  assert.deepEqual(decorateProductFailureNotices([other], next, undefined), [other]);
 });
 
 test('a current healthy active run does not resurface stale terminal or profile failures', () => {

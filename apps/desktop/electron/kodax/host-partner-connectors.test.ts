@@ -14,6 +14,8 @@ import {
 } from '../test/_helpers/session-store-mock.js';
 import { setUserConfigImpl } from './user-config.js';
 import { deleteSessionForIpc } from '../ipc/session.js';
+import { runtimeHostAdapter } from './runtime-host-adapter.js';
+import { deletePersistedSession } from './session-store.js';
 
 const binding: PartnerConnectorSnapshotT = {
   extensionId: 'kodax.partner-library',
@@ -34,7 +36,7 @@ beforeEach(async () => {
   setSessionRuntimeStoreForTesting(store);
   persisted = installSessionStoreMock();
   setUserConfigImpl({
-    loadConfig: (() => ({})) as never,
+    loadConfig: (() => ({ provider: 'anthropic' })) as never,
     registerCustomProviders: (() => undefined) as never,
   });
   await kodaxHost.disposeAll();
@@ -48,16 +50,16 @@ afterEach(async () => {
   await fs.rm(directory, { recursive: true, force: true });
 });
 
-test('Partner creates, persists and forks independent connector scopes; other sessions do not inherit them', async () => {
+test('Partner creates, persists and forks independent connector scopes; other sessions do not inherit them', async (t) => {
   const first = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     partnerConnectors: [binding],
   });
   const second = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
   });
   assert.deepEqual(kodaxHost.get(first.sessionId)?.partnerConnectors, [binding]);
@@ -65,10 +67,11 @@ test('Partner creates, persists and forks independent connector scopes; other se
   assert.equal(kodaxHost.get(second.sessionId)?.partnerConnectors, undefined);
   await kodaxHost.persistRuntime(first.sessionId);
   assert.deepEqual((await store.read(first.sessionId))?.partnerConnectors, [binding]);
-  persisted.seedTagged(first.sessionId, directory, 'partner');
-  const fork = await kodaxHost.fork(first.sessionId, 0, {
-    boundaryId: 'answer-one',
-    sourceRevision: 'source-one',
+  t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => true);
+  t.mock.method(runtimeHostAdapter, 'forkSession', async () => ({ id: 'partner-connector-child' }));
+  const fork = await kodaxHost.fork(first.sessionId, 0, undefined, {
+    sessionId: first.sessionId,
+    ref: 'turnref:answer-one',
   });
   assert.ok(fork && 'newSessionId' in fork);
   assert.deepEqual((await store.read(fork.newSessionId))?.partnerConnectors, [binding]);
@@ -76,15 +79,18 @@ test('Partner creates, persists and forks independent connector scopes; other se
   assert.deepEqual(kodaxHost.get(first.sessionId)?.partnerConnectors, [binding]);
 });
 
-test('restore preserves connector scope while deletion removes its runtime sidecar', async () => {
+test('restore preserves connector scope while deletion removes its runtime sidecar', async (t) => {
+  t.mock.method(runtimeHostAdapter, 'hasReadyRuntime', () => true);
+  t.mock.method(runtimeHostAdapter, 'deleteSession', async (sessionId: string) =>
+    (await deletePersistedSession({ sessionId })) === 'ok' ? 'deleted' : 'not_found',
+  );
   persisted.seedTagged('restored-connectors', directory, 'partner');
-  await store.set('restored-connectors', { provider: 'mock', partnerConnectors: [binding] });
+  await store.set('restored-connectors', { provider: 'anthropic', partnerConnectors: [binding] });
   assert.equal(await kodaxHost.tryResume('restored-connectors'), true);
   assert.deepEqual(kodaxHost.get('restored-connectors')?.partnerConnectors, [binding]);
   await deleteSessionForIpc('restored-connectors', {
     deleteSession: (id) => kodaxHost.delete(id),
     deleteRuntime: (id) => store.delete(id),
-    clearGoal: () => undefined,
     deleteLocalNotices: async () => undefined,
     deleteFlags: async () => undefined,
     deleteOutputFiles: async () => undefined,
@@ -101,7 +107,7 @@ test('Coder and ephemeral sessions reject connector binding without changing sta
       () =>
         kodaxHost.createSession({
           projectRoot: directory,
-          provider: 'mock',
+          provider: 'anthropic',
           ...options,
           partnerConnectors: [binding],
         }),
@@ -109,7 +115,7 @@ test('Coder and ephemeral sessions reject connector binding without changing sta
     );
     const session = kodaxHost.createSession({
       projectRoot: directory,
-      provider: 'mock',
+      provider: 'anthropic',
       ...options,
     });
     await assert.rejects(
@@ -123,7 +129,7 @@ test('Coder and ephemeral sessions reject connector binding without changing sta
 test('binding is published only after persistence and a failing write preserves old scope', async () => {
   const session = kodaxHost.createSession({
     projectRoot: directory,
-    provider: 'mock',
+    provider: 'anthropic',
     surface: 'partner',
     partnerConnectors: [binding],
   });

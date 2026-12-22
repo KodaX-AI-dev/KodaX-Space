@@ -80,7 +80,7 @@ The pre-rebase list used `Completed`, `Done`, `Merged`, `Partial`, `Deferred`, `
 
 The following are not version commitments:
 
-- The published KodaX Learning Center/Skill-loop contracts are consumed without a Space-owned store; the remaining minimal F118 desktop safety surface is tracked in the active feature list. KodaX F260 is published and tracked as the partial runtime integration plus planned F117 desktop host.
+- The published KodaX Learning Center/Skill-loop contracts are consumed without a Space-owned store; the remaining minimal F118 desktop safety surface is tracked in the active feature list. KodaX F260 Memory Agent is superseded by FEATURE_308 memory notes; F117 is rewritten as memory notes for Coder and Partner (`v0.2.16`).
 - KodaX F263/F264 learned Skill/Extension actions until `runtime.learning` advertises them.
 - KodaX F265 assurance/route telemetry until public DTOs exist.
 - A2A, MCP Tasks, and governed HTTP External Agent adapters until KodaX advertises conformant factories.

@@ -6,6 +6,7 @@ import { promisify } from 'node:util';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { createHash } from 'node:crypto';
 import { createSessionManager } from '@kodax-ai/kodax/session';
+import { useDirectTools } from './contract-tool-steps.js';
 import { createContractProvider, restartIsolatedHost } from './sdk-contract-fixture.js';
 import {
   launchRealSdkSpace,
@@ -16,12 +17,14 @@ import {
   readSdkProductView,
 } from './sdk-provider-fixture.js';
 import { readProductItemText } from '../../apps/desktop/renderer/src/lib/productItemContent.js';
+import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
 
 test.setTimeout(150_000);
 
-test('multiple long task reports preserve order full bodies and unknown status through Space and Host restart', async () => {
+test('multiple long task reports preserve order and full bodies through Space and Host restart', async () => {
   const sessionId = 'long-task-reports';
-  const bodies = ['failed', 'cancelled', 'completed', 'unknown'].map(
+  const statuses = ['failed', 'cancelled', 'completed', 'unknown'];
+  const bodies = statuses.map(
     (status) => `# ${status} report\n\n\`&quot;\`\n\n${'图文🙂'.repeat(30_000)}\n\nEND_${status}`,
   );
   const metadata = (['failed', 'cancelled', 'completed'] as const).map((status, index) => ({
@@ -64,6 +67,23 @@ test('multiple long task reports preserve order full bodies and unknown status t
       });
     },
   );
+  const readReports = async (items: readonly SessionProductItem[]) => {
+    const reports: string[] = [];
+    for (const item of items) {
+      if (item.type === 'user') continue;
+      const full = await readProductItemText(item, async (cursor) => {
+        const result = await space.page.evaluate(
+          (input) => window.kodaxSpace!.invoke('session.productItem', input),
+          { sessionId, itemId: item.id, part: 'text' as const, ...(cursor ? { cursor } : {}) },
+        );
+        if (!result.ok) throw new Error(result.error.message);
+        return result.data;
+      });
+      if (/^# \w+ report/.test(full)) reports.push(full);
+    }
+    return reports;
+  };
+  const digest = (text: string) => createHash('sha256').update(text).digest('hex');
   try {
     for (let restart = 0; restart < 2; restart++) {
       if (restart) await restartIsolatedHost(space);
@@ -74,75 +94,53 @@ test('multiple long task reports preserve order full bodies and unknown status t
       const reports = space.page
         .getByTestId('conversation-stream')
         .getByTestId('system-notice')
-        .filter({ hasText: 'Task report' });
+        .filter({ hasText: /# \w+ report/ });
       // The SDK items below carry all four reports; the transcript mounts the ones near the reader.
       await expect(reports.last()).toBeVisible({ timeout: 30_000 });
       const view = await readSdkProductView(space, sessionId);
       const history = await readSdkHistoryPage(space, sessionId);
-      for (const [source, items] of [
-        ['view', view.items],
-        ['history', history.productItems ?? []],
-      ] as const) {
-        const tasks = items.filter((item) => item.taskResult);
-        expect(tasks.map((item) => item.taskResult?.status)).toEqual([
-          'failed',
-          'cancelled',
-          'completed',
-          'unknown',
-        ]);
-        expect(tasks[3].taskResult?.taskId).toBeUndefined();
-        expect(new Set(tasks.map((item) => item.id)).size).toBe(4);
-        expect(tasks.slice(0, 3).map((item) => item.taskResult?.taskId)).toEqual(
-          metadata.map((item) => item.taskId),
-        );
-        for (const [index, task] of tasks.entries()) {
-          const full = await readProductItemText(
-            task,
-            async (offset) => {
-              const result = await space.page.evaluate(
-                (input) => window.kodaxSpace!.invoke('session.productItem', input),
-                { sessionId, itemId: task.id, source, offset },
-              );
-              if (!result.ok) throw new Error(result.error.message);
-              return result.data;
-            },
-            'text',
-            source,
-          );
-          expect(createHash('sha256').update(full).digest('hex')).toBe(
-            createHash('sha256').update(bodies[index]).digest('hex'),
-          );
-        }
+      // Each report is its own Host item, in saved order, with its whole body readable.
+      for (const items of [view.items, history.productItems ?? []]) {
+        expect((await readReports(items)).map(digest)).toEqual(bodies.map(digest));
       }
-      // A preview body is read once it is in view, and a report keeps its disclosure across the
-      // Host restart, so each report is scrolled to rather than revealed by its summary click.
       // Rows far from the reader are not mounted: the first report mounts from the top, each
-      // later one once the reader reaches the end of the one before it.
+      // later one once the reader reaches the end of the one before it. After the Host restart
+      // such a row may first be a bounded preview, which reads its whole body, heading included,
+      // only once it is on screen.
       let previous: Locator | undefined;
-      for (const [status, label] of [
-        ['failed', 'Failed'],
-        ['cancelled', 'Cancelled'],
-        ['completed', 'Completed'],
-        ['unknown', 'Status unknown'],
-      ]) {
-        const report = reports.filter({
-          has: space.page.locator('summary', { hasText: `Task report · ${label}` }),
-        });
+      const scroller = space.page.getByTestId('conversation-scroll-container');
+      for (const status of statuses) {
+        // Messages saved without ids get content ids, which differ between the saved page and
+        // the live view: the transcript holds a row for each, and either shows the whole report.
+        const report = reports.filter({ hasText: `# ${status} report` }).first();
         if ((await report.count()) === 0) {
-          await (previous ?? space.page.getByTestId('conversation-scroll-container')).evaluate(
-            (element, top) => {
-              if (top) element.scrollTop = 0;
-              else element.scrollIntoView({ block: 'end' });
-            },
-            previous === undefined,
-          );
+          if (previous === undefined) {
+            // A reader's gesture before the jump: follow disengages with the wheel itself, so a
+            // follow step still pending from the rows that grew last cannot pull the reader back.
+            await scroller.hover({ position: { x: 200, y: 40 } });
+            await space.page.mouse.wheel(0, -100);
+            await scroller.evaluate((element) => {
+              element.scrollTop = 0;
+            });
+          } else {
+            await previous.evaluate((element) => element.scrollIntoView({ block: 'end' }));
+            // The row under the reader's end sits just below the fold: bring it into view.
+            if ((await report.count()) === 0)
+              await scroller.evaluate((element) => {
+                element.scrollTop += element.clientHeight;
+              });
+          }
         }
-        await report.scrollIntoViewIfNeeded();
         previous = report;
-        if ((await report.locator('details').getAttribute('open')) === null)
-          await report.locator('summary').click();
-        await expect(report).toContainText(`END_${status}`, { timeout: 30_000 });
-        await expect(report.locator('code')).toHaveText('&quot;');
+        // The Host restart replaces the transcript and late row measurements reshape the window,
+        // so the row may remount under the reader or the click.
+        await expect(async () => {
+          await report.scrollIntoViewIfNeeded({ timeout: 5_000 });
+          if ((await report.locator('details').getAttribute('open')) === null)
+            await report.locator('summary').click({ timeout: 2_000 });
+          await expect(report).toContainText(`END_${status}`, { timeout: 2_000 });
+        }).toPass({ timeout: 30_000 });
+        await expect(report).toContainText('`&quot;`');
         await expect(report).toHaveAttribute('data-notice-variant', 'info');
       }
       await expect(space.page.getByText(/Minified React error/)).toHaveCount(0);
@@ -205,6 +203,7 @@ test('model-loaded Skills apply trusted policy hooks model preference and refres
     expect(catalog.ok && catalog.data.skills.some((skill) => skill.name === 'contract-skill')).toBe(
       true,
     );
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'SKILL_MODEL');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
       'CONTRACT_DONE:SKILL_MODEL',
@@ -281,12 +280,11 @@ test('Script respects Plan denial and Stop retains partial effects without repla
     }));
     await writeFile(test.info().outputPath('executable.json'), JSON.stringify(executable, null, 2));
     if (process.env.SPACE_E2E_EXECUTABLE) expect(executable.packaged).toBe(true);
-    const picker = space.page.getByTestId('work-mode-selector');
-    const scriptChoice = picker.getByRole('radio', { name: 'Script (experimental)', exact: true });
-    await expect(scriptChoice).toBeEnabled({ timeout: 30_000 });
-    await scriptChoice.click();
-    await expect(scriptChoice).toBeChecked();
-    await expect(scriptChoice).toBeEnabled();
+    await useDirectTools(space.page);
+    const scriptToggle = space.page.getByTestId('tool-mode-toggle');
+    await scriptToggle.click();
+    await expect(scriptToggle).toHaveAttribute('aria-pressed', 'true');
+    await expect(scriptToggle).toBeEnabled();
     await sendSdkPrompt(space, 'SCRIPT_READ');
     const sessionId = await currentSdkSession(space);
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
@@ -364,21 +362,21 @@ test('Script respects Plan denial and Stop retains partial effects without repla
       `
       const sessionId=process.env.SPACE_HISTORY_SESSION;
       async function read() {
-        try {const history=await client.sessions.readHistory(sessionId);return {ok:true,items:history.items.map(item=>({id:item.id,text:item.text,tool:item.tool?.name}))};}
-        catch(error){if(error.code !== 'resync_required')throw error;return {ok:false,code:error.code,message:error.message};}
+        try {const history=await client.call('history.read', { sessionId });return {ok:true,items:history.items.map(item=>({id:item.id,text:item.text,tool:item.tool?.name}))};}
+        catch(error){if(error.kodaxCode !== 'resync_required')throw error;return {ok:false,code:error.kodaxCode,message:error.message};}
       }
         const before=await read();
-        const observation=await client.sessions.observeView(sessionId,()=>{});observation.close();
+        const observation=await client.observeSession(sessionId,{onView() {}});await observation.close();
         const after=[];for(let i=0;i<3;i++){after.push(await read());await new Promise(resolve=>setTimeout(resolve,100));}
-        await client.sessions.load(sessionId);const refreshed=await read();
-        const next=await client.sessions.observeView(sessionId,()=>{});next.close();const afterObservation=await read();
-        process.stdout.write(JSON.stringify({host:client.identity,before,after,refreshed,afterObservation}));
+        await client.call('session.get', { sessionId });const refreshed=await read();
+        const next=await client.observeSession(sessionId,{onView() {}});await next.close();const afterObservation=await read();
+        process.stdout.write(JSON.stringify({host:client.handshake.host,before,after,refreshed,afterObservation}));
     `,
       { SPACE_HISTORY_SESSION: sessionId },
       30_000,
     );
     const direct = JSON.parse(probe.stdout) as {
-      host: { runtimeId: string; version: string };
+      host: { id: string; version: string };
       before: { ok: boolean };
       after: { ok: boolean; code?: string }[];
       refreshed: { ok: boolean };
@@ -392,7 +390,7 @@ test('Script respects Plan denial and Stop retains partial effects without repla
       body: JSON.stringify(direct),
       contentType: 'application/json',
     });
-    expect(direct.host.runtimeId).toBe(restarted.runtimeId);
+    expect(direct.host.id).toBe(restarted.runtimeId);
     expect(direct.before.ok).toBe(true);
     expect(direct.refreshed.ok).toBe(true);
     for (const result of [...direct.after, direct.afterObservation]) expect(result.ok).toBe(true);
@@ -445,6 +443,7 @@ test('MCP generates a retained original that Space reads after a real Host resta
     },
   );
   try {
+    await useDirectTools(space.page);
     await sendSdkPrompt(space, 'MCP_ORIGINAL');
     await expect(space.page.getByTestId('conversation-stream')).toContainText(
       'CONTRACT_DONE:MCP_ORIGINAL',
@@ -455,26 +454,19 @@ test('MCP generates a retained original that Space reads after a real Host resta
     const readOriginal = async () => {
       const history = await readSdkHistoryPage(space, sessionId);
       const tool = history.productItems?.find((item) => item.tool?.name === 'mcp_call');
-      expect(tool?.tool?.outputPath).toBeTruthy();
+      expect(tool?.tool?.outputSaved).toBe(true);
       if (!tool) throw new Error('Missing MCP result');
       return readProductItemText(
         tool,
-        async (offset) => {
+        async (cursor) => {
           const reply = await space.page.evaluate(
             (input) => window.kodaxSpace!.invoke('session.productItem', input),
-            {
-              sessionId,
-              itemId: tool.id,
-              source: 'history' as const,
-              part: 'original' as const,
-              offset,
-            },
+            { sessionId, itemId: tool.id, part: 'output' as const, ...(cursor ? { cursor } : {}) },
           );
           if (!reply.ok) throw new Error(reply.error.message);
           return reply.data;
         },
-        'original',
-        'history',
+        'output',
       );
     };
     const before = await readOriginal();

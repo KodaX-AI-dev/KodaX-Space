@@ -192,6 +192,10 @@
       "patches": [
         "builtin-skill-patches/onboarding-space-adaptation.patch"
       ]
+    },
+    {
+      "name": "wiki",
+      "sourcePath": "first-party-skills/wiki"
     }
   ]
 }

@@ -1,12 +1,13 @@
 // SlashCommandPopover — FEATURE_031 + FEATURE_035.
 //
 // 用户在底部输入框输入 `/` 触发：
-//   - 拉 slash.discover + skill.discover 各一次（已缓存就不再拉）
+//   - 拉 slash.discover + skill.discover 各一次（按当前项目重新读取）
 //   - 合并显示：slash command 与 skill 并列，按 name 字典序
 //   - 上下键选中、Tab 补全；Esc 关闭
 //
 // 不在 BottomBar 内部直接 inline 实现，独立组件方便 future 让 attach-menu 也复用同补全。
 
+import { readCatalog } from './readCatalog.js';
 import { useEffect, useRef, useState } from 'react';
 import { BookOpen, Terminal } from 'lucide-react';
 import type {
@@ -17,7 +18,8 @@ import type {
   WorkflowRunT,
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
-import { safeSkillSlashText, skillSlashInsertText } from './skillSlash.js';
+import { skillInsertToken } from './skillSlash.js';
+import { scanArgSpans, slashArgCompletion } from './slashInput.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import type { MessageKey } from '../i18n/messages.js';
 import { slashCommandDescription, type Translate } from './slashCommandDescriptions.js';
@@ -25,14 +27,14 @@ import { slashCommandDescription, type Translate } from './slashCommandDescripti
 /**
  * 统一的 picker 项类型——把 slash command 和 skill 合并成一个列表。
  *   - kind 'slash' → BottomBar 走 slash.exec
- *   - kind 'skill' → BottomBar 走 skill.invoke → session.send
+ *   - kind 'skill' → BottomBar 保留 /skill: 标记走 session.send
  */
 export type SlashPickerItem =
   | { readonly kind: 'slash'; readonly meta: SlashCommandMeta }
   | {
       readonly kind: 'skill';
       readonly meta: SkillMeta;
-      readonly displayName: string;
+      readonly token: ReturnType<typeof skillInsertToken>;
       readonly insertText: string;
     }
   | {
@@ -61,10 +63,19 @@ export interface SlashCommandPopoverProps {
   readonly onPick: (item: SlashPickerItem | null) => void;
 }
 
-let cachedCommands: SlashCommandMeta[] | null = null;
-// FEATURE_035: skill 缓存 per-session—— skill list 由 projectRoot 决定，
-// 切 session 可能进了不同 project（不同 .kodax/skills/）。
-let cachedSkills: { projectRoot: string; list: SkillMeta[] } | null = null;
+let lastCommands: { root: string | null; list: SlashCommandMeta[] } | undefined;
+let catalogRequest = 0;
+let pendingHistory: { root: string | null; request: Promise<SlashCommandMeta[]> } | undefined;
+
+// History bubbles mounted together share one read. Interactive lookups always refresh.
+export function loadHistoryCommands(root: string | null) {
+  if (pendingHistory?.root === root) return pendingHistory.request;
+  const request = loadSlashCommands(root).finally(() => {
+    if (pendingHistory?.request === request) pendingHistory = undefined;
+  });
+  pendingHistory = { root, request };
+  return request;
+}
 
 interface WorkflowLibraryLite {
   readonly builtin: readonly { readonly name: string; readonly description?: string }[];
@@ -95,36 +106,15 @@ const WORKFLOW_SUBCOMMANDS: ReadonlyArray<{
   },
 ];
 
-function scanWorkflowSpans(rest: string): Array<{ value: string; start: number; end: number }> {
-  const result: Array<{ value: string; start: number; end: number }> = [];
-  const re = /"([^"]*)"|(\S+)/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(rest)) !== null) {
-    result.push({ value: m[1] ?? m[2] ?? '', start: m.index, end: re.lastIndex });
-  }
-  return result;
-}
-
-function applyWorkflowCompletion(query: string, replacement: string): string {
-  const q = query.trimStart();
-  const after = q.replace(/^\/workflow\b/i, '').replace(/^\s*/, '');
-  if (!after) return `/workflow ${replacement} `;
-  if (/\s$/.test(q)) return `${q}${replacement} `;
-  const spans = scanWorkflowSpans(after);
-  const last = spans.at(-1);
-  if (!last) return `/workflow ${replacement} `;
-  return `/workflow ${after.slice(0, last.start)}${replacement} `;
-}
-
 function applySlashArgCompletion(query: string, replacement: string): string {
   const q = query.trimStart();
-  const commandMatch = q.match(/^\/([^\s]+)/);
-  const command = commandMatch?.[1] ?? '';
+  const name = q.match(/^\/([^\s]+)/)?.[1] ?? '';
+  const command = name.toLowerCase() === 'workflow' ? 'workflow' : name;
   if (!command) return `/${replacement} `;
   const after = q.slice(command.length + 1).replace(/^\s*/, '');
   if (!after) return `/${command} ${replacement} `;
   if (/\s$/.test(q)) return `${q}${replacement} `;
-  const spans = scanWorkflowSpans(after);
+  const spans = scanArgSpans(after);
   const last = spans.at(-1);
   if (!last) return `/${command} ${replacement} `;
   return `/${command} ${after.slice(0, last.start)}${replacement} `;
@@ -147,7 +137,7 @@ function workflowSuggestion(
   return {
     kind: 'workflow',
     label,
-    insertText: applyWorkflowCompletion(query, label),
+    insertText: applySlashArgCompletion(query, label),
     description,
     ...(argsHint ? { argsHint } : {}),
   };
@@ -161,7 +151,7 @@ function buildWorkflowSuggestions(
 ): readonly SlashPickerItem[] {
   const q = query.trimStart();
   const after = q.replace(/^\/workflow\b/i, '').replace(/^\s*/, '');
-  const spans = scanWorkflowSpans(after);
+  const spans = scanArgSpans(after);
   const endsWithSpace = /\s$/.test(q);
   const prefix = endsWithSpace ? '' : (spans.at(-1)?.value ?? '').toLowerCase();
   const first = spans[0]?.value.toLowerCase();
@@ -220,36 +210,6 @@ function buildWorkflowSuggestions(
     default:
       return [];
   }
-}
-
-const SLASH_ARG_ALIASES: Readonly<Record<string, string>> = {
-  a: 'auto',
-  am: 'agent-mode',
-  bye: 'exit',
-  ctx: 'status',
-  del: 'delete',
-  ext: 'extensions',
-  h: 'help',
-  hist: 'history',
-  info: 'status',
-  list: 'sessions',
-  ls: 'sessions',
-  m: 'model',
-  q: 'exit',
-  quit: 'exit',
-  reason: 'reasoning',
-  recovery: 'recover',
-  resume: 'load',
-  ri: 'repointel',
-  rm: 'delete',
-  t: 'thinking',
-  think: 'thinking',
-  '?': 'help',
-};
-
-function canonicalSlashArgCommand(command: string): string {
-  const lower = command.toLowerCase();
-  return SLASH_ARG_ALIASES[lower] ?? lower;
 }
 
 function slashArgSuggestion(
@@ -370,64 +330,16 @@ function buildSlashArgSuggestions(
   commands: readonly SlashCommandMeta[],
   t: Translate,
 ): readonly SlashPickerItem[] {
-  const q = query.trimStart();
-  const match = q.match(/^\/([^\s]+)(?:\s+(.*))?$/);
-  if (!match || match[2] === undefined) return [];
-  const rawCommand = match[1] ?? '';
-  if (rawCommand.includes(':')) return [];
-  const command = canonicalSlashArgCommand(rawCommand);
-  const rest = match[2] ?? '';
-  const spans = scanWorkflowSpans(rest);
-  const endsWithSpace = /\s$/.test(q);
-  const prefix = endsWithSpace ? '' : (spans.at(-1)?.value ?? '').toLowerCase();
-  const first = spans[0]?.value.toLowerCase();
-  const argIndex = endsWithSpace ? spans.length : Math.max(0, spans.length - 1);
-  const opt = (label: string, description: string, argsHint?: string): SlashPickerItem =>
-    slashArgSuggestion(query, label, description, argsHint);
-
-  const staticOptions = (labels: readonly string[]): SlashPickerItem[] =>
-    labels.map((label) =>
-      opt(label, t('slash.arg.optionForCommand', { command: rawCommand, option: label })),
-    );
+  const active = slashArgCompletion(query);
+  if (!active) return [];
+  const { command, rawCommand, prefix, options } = active;
+  const opt = (label: string, description: string): SlashPickerItem =>
+    slashArgSuggestion(query, label, description);
 
   let suggestions: readonly SlashPickerItem[];
   switch (command) {
     case 'help':
       suggestions = commandHelpSuggestions(query, commands, t);
-      break;
-    case 'mode':
-      suggestions = staticOptions(['plan', 'accept-edits', 'auto', 'full-access']);
-      break;
-    case 'auto':
-      suggestions = staticOptions(['auto']);
-      break;
-    case 'agent-mode':
-      suggestions = staticOptions(['ama']);
-      break;
-    case 'reasoning':
-      suggestions = staticOptions([
-        'off',
-        'auto',
-        'minimal',
-        'low',
-        'medium',
-        'high',
-        'xhigh',
-        'max',
-      ]);
-      break;
-    case 'thinking':
-      suggestions = staticOptions([
-        'on',
-        'off',
-        'auto',
-        'minimal',
-        'low',
-        'medium',
-        'high',
-        'xhigh',
-        'max',
-      ]);
       break;
     case 'provider':
       suggestions = providerSuggestions(query, providers, true, t);
@@ -439,12 +351,6 @@ function buildSlashArgSuggestions(
         ...providerSuggestions(query, providers, true, t),
       ];
       break;
-    case 'status':
-      suggestions = staticOptions(['workspace', 'worktree', 'runtime', 'peers']);
-      break;
-    case 'mcp':
-      suggestions = staticOptions(['status', 'refresh']);
-      break;
     case 'fallback':
       suggestions = [
         opt('status', t('slash.arg.fallback.status')),
@@ -452,144 +358,33 @@ function buildSlashArgSuggestions(
         ...providerSuggestions(query, providers, false, t),
       ];
       break;
-    case 'stall-log':
-      suggestions = staticOptions(['on', 'off']);
-      break;
-    case 'goal':
-      suggestions = staticOptions([
-        'status',
-        'pause',
-        'resume',
-        'complete',
-        'blocked',
-        'clear',
-        'help',
-        '--tokens',
-      ]);
-      break;
-    case 'learn':
-      suggestions = staticOptions(['pending', 'ledger', 'diff', 'approve', 'reject', 'help']);
-      break;
-    case 'paste':
-      suggestions = staticOptions(['list', 'show', 'help']);
-      break;
-    case 'memory':
-      suggestions = staticOptions([
-        'inbox',
-        'pending',
-        'list',
-        'show',
-        'approve',
-        'reject',
-        'curate',
-        'open',
-        'help',
-      ]);
-      break;
-    case 'review':
-      suggestions = [
-        opt('--lean', t('slash.arg.review.lean')),
-        opt('--workflow', t('slash.arg.review.workflow')),
-        opt('base', t('slash.arg.review.base')),
-        opt('sha', t('slash.arg.review.sha'), '<hash>'),
-        opt('help', t('slash.arg.review.help')),
-      ];
-      break;
-    case 'repointel':
-      if (first === 'mode' && argIndex >= 1) {
-        suggestions = staticOptions(['auto', 'off', 'oss', 'premium-shared', 'premium-native']);
-      } else if ((first === 'endpoint' || first === 'bin') && argIndex >= 1) {
-        suggestions = staticOptions(['default']);
-      } else {
-        suggestions = staticOptions(['status', 'mode', 'trace', 'warm', 'endpoint', 'bin']);
-      }
-      break;
-    case 'tree':
-      if ((first === 'label' || first === 'unlabel') && argIndex >= 1) {
-        suggestions = sessionSuggestions(query, sessions, t);
-      } else {
-        suggestions = [
-          opt('label', t('slash.arg.tree.label')),
-          opt('unlabel', t('slash.arg.tree.unlabel')),
-          ...sessionSuggestions(query, sessions, t),
-        ];
-      }
-      break;
     case 'load':
     case 'delete':
-    case 'fork':
-    case 'rewind':
       suggestions = sessionSuggestions(query, sessions, t);
       break;
-    case 'extensions':
-      if (first === 'sdk' && argIndex >= 1) {
-        suggestions = staticOptions(['load']);
-      } else {
-        suggestions = staticOptions(['status', 'refresh', 'sdk']);
-      }
-      break;
-    case 'recover':
-      suggestions = staticOptions(['seed', 'prompt', 'candidate', 'help']);
-      break;
-    case 'skills':
-    case 'skill':
-      suggestions = staticOptions(['pending', 'ledger']);
-      break;
-    case 'sessions':
-    case 'save':
-    case 'reload':
-    case 'exit':
-      suggestions = [];
-      break;
     default:
-      suggestions = [];
+      suggestions = options.map((label) =>
+        opt(label, t('slash.arg.optionForCommand', { command: rawCommand, option: label })),
+      );
   }
   return filterSlashArgItems(suggestions, prefix);
 }
 
 /** Synchronous read so already-loaded consumers render the right reference kind on first paint. */
-export function peekSlashCommands(): readonly SlashCommandMeta[] | null {
-  return cachedCommands;
+export function peekSlashCommands(root = useAppStore.getState().currentProjectPath) {
+  return lastCommands?.root === root ? (lastCommands?.list ?? null) : null;
 }
 
-export async function loadCommandsOnce(): Promise<SlashCommandMeta[]> {
-  if (cachedCommands) return cachedCommands;
+export async function loadSlashCommands(
+  root = useAppStore.getState().currentProjectPath,
+): Promise<SlashCommandMeta[]> {
   if (!window.kodaxSpace) return [];
-  const result = await window.kodaxSpace.invoke('slash.discover', undefined);
+  const request = ++catalogRequest;
+  const result = await readCatalog('slash.discover', root ? { projectRoot: root } : undefined);
   if (!result.ok) throw new Error(result.error.message);
-  cachedCommands = [...result.data.commands];
-  return cachedCommands;
-}
-
-async function loadSkillsForProject(
-  projectRoot: string,
-  forceReload: boolean,
-): Promise<SkillMeta[]> {
-  if (!forceReload && cachedSkills && cachedSkills.projectRoot === projectRoot) {
-    return cachedSkills.list;
-  }
-  if (!window.kodaxSpace) return [];
-  // v0.1.10 fix: 用户跑 skill-creator 生成新 skill 后, 之前要重启 Space 才能 / 补全;
-  // 现在 popover mount 都 forceReload, IPC main 端清 wrapper cache 重 scan 磁盘。
-  const result = await window.kodaxSpace.invoke('skill.discover', {
-    projectRoot,
-    ...(forceReload ? { forceReload: true } : {}),
-  });
-  if (!result.ok) {
-    throw new Error(result.error.message);
-  }
-  cachedSkills = { projectRoot, list: [...result.data.skills] };
-  return cachedSkills.list;
-}
-
-/**
- * 测试用：清空缓存让下一次重新拉。
- * 生产构建 no-op，避免运行期被误调导致 popover 重新走一次 IPC discover。
- */
-export function _resetSlashCacheForTesting(): void {
-  if (import.meta.env.PROD) return;
-  cachedCommands = null;
-  cachedSkills = null;
+  const list = result.data.commands;
+  if (request === catalogRequest) lastCommands = { root, list };
+  return list;
 }
 
 export function SlashCommandPopover(props: SlashCommandPopoverProps): JSX.Element | null {
@@ -598,7 +393,9 @@ export function SlashCommandPopover(props: SlashCommandPopoverProps): JSX.Elemen
   const [items, setItems] = useState<readonly SlashPickerItem[]>([]);
   const [workflowLibrary, setWorkflowLibrary] = useState<WorkflowLibraryLite | null>(null);
   const [workflowRuns, setWorkflowRuns] = useState<readonly WorkflowRunT[]>([]);
-  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error'>('loading');
+  const [loadState, setLoadState] = useState<'loading' | 'ready' | 'error' | 'skills-failed'>(
+    'loading',
+  );
   const [selectedIdx, setSelectedIdx] = useState(0);
   const projectRoot = useAppStore((s) => s.currentProjectPath);
   const currentSessionId = useAppStore((s) => s.currentSessionId);
@@ -617,21 +414,20 @@ export function SlashCommandPopover(props: SlashCommandPopoverProps): JSX.Elemen
     let cancelled = false;
     setLoadState('loading');
     setItems([]);
-    // v0.1.10 fix: forceReload=true 让用户跑 skill-creator 后立即可见 (跳 60s cache TTL)。
-    // Popover mount 是用户主动按 `/` 触发, 每次 force scan 用户体感无延迟 (SDK discover ~10ms)。
-    void Promise.all([loadCommandsOnce(), loadSkillsForProject(projectRoot, true)])
-      .then(([cmds, skills]) => {
+    // A Skill failure must not hide local commands. Keep Enter guarded for an empty result.
+    void Promise.all([
+      loadSlashCommands(projectRoot),
+      readCatalog('skill.discover', { projectRoot, forceReload: true }),
+    ])
+      .then(([cmds, result]) => {
         if (cancelled) return;
+        const skills = result.ok ? result.data.skills : [];
         const merged: SlashPickerItem[] = [
           ...cmds.map((c): SlashPickerItem => ({ kind: 'slash', meta: c })),
-          ...skills.map(
-            (s): SlashPickerItem => ({
-              kind: 'skill',
-              meta: s,
-              displayName: safeSkillSlashText(s.name, cmds),
-              insertText: skillSlashInsertText(s.name, cmds),
-            }),
-          ),
+          ...skills.map((s): SlashPickerItem => {
+            const token = skillInsertToken(s, cmds);
+            return { kind: 'skill', meta: s, token, insertText: token.value + ' ' };
+          }),
         ];
         merged.sort(
           (a, b) =>
@@ -639,7 +435,7 @@ export function SlashCommandPopover(props: SlashCommandPopoverProps): JSX.Elemen
             pickerItemName(a).localeCompare(pickerItemName(b)),
         );
         setItems(merged);
-        setLoadState('ready');
+        setLoadState(result.ok ? 'ready' : 'skills-failed');
       })
       .catch(() => {
         if (!cancelled) setLoadState('error');
@@ -679,7 +475,7 @@ export function SlashCommandPopover(props: SlashCommandPopoverProps): JSX.Elemen
   // Filter 模式两条:
   //   - 用户输入 `/skill:<前缀>` → 兼容旧 namespace, 只列 skills
   //   - 用户输入 `/<前缀>`        → 同时列 slash commands + skills (前缀匹配 name)
-  // 默认补全和展示使用 `/<name>`; 和 slash command 重名时回退 `/skill:<name>` 防止误执行。
+  // Skill 显示可用短名，选择后始终保留 /skill: 前缀。
   const queryLower = props.query.toLowerCase();
   const skillNamespaceMatch = queryLower.match(/^\/skill:(.*)$/);
   const skillOnlyMode = skillNamespaceMatch !== null;
@@ -695,11 +491,11 @@ export function SlashCommandPopover(props: SlashCommandPopoverProps): JSX.Elemen
           if (c.kind === 'slash-arg') return false;
           if (c.kind === 'slash') {
             return (
-              c.meta.name.startsWith(prefix) ||
-              (c.meta.aliases ?? []).some((alias) => alias.startsWith(prefix))
+              c.meta.name.toLowerCase().startsWith(prefix) ||
+              (c.meta.aliases ?? []).some((alias) => alias.toLowerCase().startsWith(prefix))
             );
           }
-          return c.meta.name.startsWith(prefix);
+          return c.meta.name.toLowerCase().startsWith(prefix);
         });
 
   // 上下键 / Tab / Esc 键盘处理
@@ -766,7 +562,12 @@ export function SlashCommandPopover(props: SlashCommandPopoverProps): JSX.Elemen
     <div className="composer-completions" role="listbox" aria-label={t('slash.commandsAndSkills')}>
       <div className="composer-completion-heading">{t('slash.commandsAndSkills')}</div>
       <div className="composer-completion-list" ref={listRef}>
-        {filtered.length === 0 && (
+        {loadState === 'skills-failed' && (
+          <div role="alert" className="px-3 py-2 text-xs text-warn">
+            {t('catalog.skillsFailed')}
+          </div>
+        )}
+        {filtered.length === 0 && loadState !== 'skills-failed' && (
           <div className="composer-completion-empty">
             {t(
               loadState === 'loading'
@@ -797,7 +598,7 @@ export function SlashCommandPopover(props: SlashCommandPopoverProps): JSX.Elemen
             item.kind === 'workflow' || item.kind === 'slash-arg'
               ? item.label
               : item.kind === 'skill'
-                ? item.displayName
+                ? item.token.label
                 : `/${item.meta.name}`;
           return (
             <div key={`${item.kind}:${name}`}>

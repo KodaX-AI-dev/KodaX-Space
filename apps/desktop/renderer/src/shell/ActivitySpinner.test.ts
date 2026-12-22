@@ -8,34 +8,6 @@ import { ActivitySpinner } from './ActivitySpinner.js';
 
 const TestI18nProvider = I18nProvider as ComponentType<PropsWithChildren>;
 
-test('events arriving before the Product view never supply a client token estimate', (t) => {
-  const initial = useAppStore.getInitialState();
-  const original = { ...initial };
-  t.after(() => Object.assign(initial, original));
-  Object.assign(initial, {
-    currentSessionId: 'before-product-view',
-    pendingSendBySession: {},
-    runtimeProfile: undefined,
-    liveProjectionBySession: {},
-    runtimeConnection: { state: 'disconnected', changedAt: 0, stale: true, capabilities: [] },
-    eventsBySession: {
-      'before-product-view': [
-        { kind: 'session_start', sessionId: 'before-product-view', provider: 'mock' },
-        {
-          kind: 'thinking_delta',
-          sessionId: 'before-product-view',
-          text: 'reasoning '.repeat(100),
-        },
-      ],
-    },
-  });
-  const html = renderToStaticMarkup(
-    createElement(TestI18nProvider, null, createElement(ActivitySpinner)),
-  );
-  assert.match(html, /data-testid="run-mark"/);
-  assert.doesNotMatch(html, /~[\d.]+(?:k)? tokens/);
-});
-
 test('pending send elapsed time survives rerenders and resets for a retry', (t) => {
   const initial = useAppStore.getInitialState();
   const original = { ...initial };
@@ -45,7 +17,7 @@ test('pending send elapsed time survives rerenders and resets for a retry', (t) 
     useAppStore.setState(current, true);
   });
   t.mock.timers.enable({ apis: ['Date'], now: 100_000 });
-  useAppStore.setState({ currentSessionId: 'pending-timer', eventsBySession: {} });
+  useAppStore.setState({ currentSessionId: 'pending-timer' });
   const generation = useAppStore.getState().setPendingSend('pending-timer', true);
   const render = (): string => {
     // SSR reads Zustand's hydration snapshot; feed it the actual state produced by send actions.
@@ -74,14 +46,33 @@ test('spinner renders runtime iteration and omits an unbounded denominator', (t)
       currentSessionId: 'iteration-render',
       pendingSendBySession: {},
       runtimeProfile: undefined,
-      eventsBySession: {
-        'iteration-render': [
-          { kind: 'session_start', sessionId: 'iteration-render', provider: 'mock' },
-          { kind: 'iteration_start', sessionId: 'iteration-render', iter: 17, maxIter: max },
-        ],
+      runtimeConnection: {
+        state: 'ready',
+        runtimeId: 'rt',
+        changedAt: 0,
+        stale: false,
+        capabilities: [],
       },
-      liveProjectionBySession: {},
-      runtimeConnection: { state: 'disconnected', changedAt: 0, stale: true, capabilities: [] },
+      liveProjectionBySession: {
+        'iteration-render': {
+          sessionId: 'iteration-render',
+          projectionRevision: 1,
+          cursor: { runtimeId: 'rt', seq: 1 },
+          transcriptRevision: 't',
+          activeRun: {
+            runId: 'run',
+            sessionId: 'iteration-render',
+            phase: 'running',
+            startedAt: 10,
+          },
+          iteration: { runId: 'run', current: 17, max },
+          queuedRuns: [],
+          activeTools: [],
+          todos: [],
+          queuedInputs: [],
+          interactions: [],
+        },
+      },
     });
     const html = renderToStaticMarkup(
       createElement(TestI18nProvider, null, createElement(ActivitySpinner)),
@@ -98,15 +89,6 @@ function renderRuntimeSpinner(
   const initial = useAppStore.getInitialState();
   const original = { ...initial };
   t.after(() => Object.assign(initial, original));
-  const end = (outputTokens: number) => ({
-    kind: 'iteration_end',
-    sessionId: 'live',
-    iter: 1,
-    maxIter: 0,
-    tokenCount: 1,
-    usage: { inputTokens: 1_000, cacheReadInputTokens: 4_000, outputTokens },
-    runtimeEvent: { runtimeId: 'rt', runId: 'run', seq: 1, journalEpoch: 'e' },
-  });
   Object.assign(initial, {
     currentSessionId: 'live',
     pendingSendBySession: {},
@@ -117,9 +99,6 @@ function renderRuntimeSpinner(
       changedAt: 0,
       stale: false,
       capabilities: [],
-    },
-    eventsBySession: {
-      live: [{ kind: 'session_start', sessionId: 'live', provider: 'p' }, end(600), end(900)],
     },
     liveProjectionBySession: {
       live: {
@@ -147,14 +126,11 @@ function renderRuntimeSpinner(
   );
 }
 
-test('beside a working live group the spinner keeps its mark, the task and run totals', (t) => {
+test('beside a working live group the spinner keeps its mark and the task', (t) => {
   const html = renderRuntimeSpinner(t, { phase: 'running', liveWorkVisible: true });
   // The mark is the Run's heartbeat: it never drops out while the Run works.
   assert.match(html, /data-testid="run-mark"/);
   assert.match(html, /调研三个上游仓库源码/);
-  // ↑ = input with cache (2 × 5k), ↓ = output (600 + 900).
-  assert.match(html, /↑10\.0k/);
-  assert.match(html, /↓1\.5k/);
 });
 
 test('a phase the live group cannot show brings the phase text back', (t) => {
@@ -172,4 +148,123 @@ test('a phase the live group cannot show brings the phase text back', (t) => {
     if (previousDescriptor) Object.defineProperty(globalThis, 'localStorage', previousDescriptor);
     else Reflect.deleteProperty(globalThis, 'localStorage');
   }
+});
+
+test('spinner stays visible with RunMark and elapsed time while background shells run after a turn ends', (t) => {
+  const initial = useAppStore.getInitialState();
+  const original = { ...initial };
+  t.after(() => Object.assign(initial, original));
+  t.mock.timers.enable({ apis: ['Date'], now: 200_000 });
+  Object.assign(initial, {
+    currentSessionId: 'bg-only',
+    pendingSendBySession: {},
+    runtimeProfile: undefined,
+    runtimeConnection: {
+      state: 'ready',
+      runtimeId: 'rt',
+      changedAt: 0,
+      stale: false,
+      capabilities: [],
+    },
+    liveProjectionBySession: {
+      'bg-only': {
+        sessionId: 'bg-only',
+        projectionRevision: 1,
+        cursor: { runtimeId: 'rt', seq: 1 },
+        transcriptRevision: 't',
+        lastTerminalRun: { runId: 'run', phase: 'completed', completedAt: 150_000 },
+        queuedRuns: [],
+        activeTools: [],
+        todos: [],
+        queuedInputs: [],
+        interactions: [],
+        backgroundShells: [
+          {
+            id: 'sh_1',
+            command: 'git fetch --all',
+            startedAt: 170_000,
+            status: 'running',
+          },
+        ],
+      },
+    },
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(TestI18nProvider, null, createElement(ActivitySpinner)),
+  );
+  assert.match(html, /data-testid="run-mark"/);
+  assert.match(html, /30s/);
+  assert.match(html, /git fetch --all/);
+
+  const compactHtml = renderToStaticMarkup(
+    createElement(TestI18nProvider, null, createElement(ActivitySpinner, { compact: true })),
+  );
+  assert.match(compactHtml, /data-testid="activity-spinner-compact"/);
+  assert.match(compactHtml, /data-testid="run-mark"/);
+  assert.match(compactHtml, /30s/);
+
+  // Finished background shells do not keep the spinner alive.
+  Object.assign(initial.liveProjectionBySession['bg-only']!, {
+    backgroundShells: [
+      {
+        id: 'sh_1',
+        command: 'git fetch --all',
+        startedAt: 170_000,
+        endedAt: 190_000,
+        exitCode: 0,
+        status: 'done',
+      },
+    ],
+  });
+  const idleHtml = renderToStaticMarkup(
+    createElement(TestI18nProvider, null, createElement(ActivitySpinner)),
+  );
+  assert.equal(idleHtml, '');
+});
+
+test('spinner includes running background shell count alongside an active foreground Run', (t) => {
+  const initial = useAppStore.getInitialState();
+  const original = { ...initial };
+  t.after(() => Object.assign(initial, original));
+  Object.assign(initial, {
+    currentSessionId: 'fg-and-bg',
+    pendingSendBySession: {},
+    runtimeProfile: undefined,
+    runtimeConnection: {
+      state: 'ready',
+      runtimeId: 'rt',
+      changedAt: 0,
+      stale: false,
+      capabilities: [],
+    },
+    liveProjectionBySession: {
+      'fg-and-bg': {
+        sessionId: 'fg-and-bg',
+        projectionRevision: 1,
+        cursor: { runtimeId: 'rt', seq: 1 },
+        transcriptRevision: 't',
+        activeRun: { runId: 'run', sessionId: 'fg-and-bg', phase: 'running', startedAt: 10 },
+        queuedRuns: [],
+        activeTools: [],
+        todos: [],
+        queuedInputs: [],
+        interactions: [],
+        backgroundShells: [
+          {
+            id: 'sh_1',
+            command: 'npm run dev',
+            startedAt: 5,
+            status: 'running',
+          },
+        ],
+      },
+    },
+  });
+
+  const html = renderToStaticMarkup(
+    createElement(TestI18nProvider, null, createElement(ActivitySpinner)),
+  );
+  assert.match(html, /data-testid="run-mark"/);
+  assert.match(html, /Background shells: 1|1 个后台命令/);
 });

@@ -9,10 +9,11 @@ import {
   autoModeDecisionDiagnosticsSchema,
   permissionExtensionAsksSchema,
   permissionPlanSchema,
+  permissionProposedChangeSchema,
 } from './permission.js';
 
 const MAX_ID = 128;
-const MAX_REASON = 512;
+export const MAX_RUNTIME_REASON = 512;
 const MAX_RUNTIME_FAILURE_MESSAGE = 1_024;
 const MAX_RUNTIME_RETRY_AFTER_MS = 24 * 60 * 60 * 1_000;
 const MAX_DRAFT = 256 * 1024;
@@ -57,21 +58,21 @@ export const spaceRuntimeCapabilitySchema = z
     id: z.string().min(1).max(128),
     version: z.number().int().positive().max(10_000),
     available: z.boolean(),
-    reason: z.string().min(1).max(MAX_REASON).optional(),
+    reason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
   })
   .strict();
 
 const spaceRuntimeIntegrationDiagnosticSchema = z
   .object({
     code: z.enum(['invalid-config', 'activation-failed', 'watcher-degraded']),
-    message: z.string().min(1).max(MAX_REASON),
+    message: z.string().min(1).max(MAX_RUNTIME_REASON),
     time: timestampSchema,
   })
   .strict();
 
 const spaceRuntimeIntegrationDomainSchema = z
   .object({
-    domain: z.enum(['mcp', 'a2a', 'extensions']),
+    domain: z.enum(['mcp', 'a2a', 'extensions', 'host']),
     path: z.string().min(1).max(4096),
     revision: z.string().min(1).max(256).optional(),
     source: z.enum(['user', 'legacy-user', 'default']).optional(),
@@ -84,7 +85,7 @@ const spaceRuntimeIntegrationDomainSchema = z
 export const spaceRuntimeIntegrationHealthSchema = z
   .object({
     state: z.enum(['healthy', 'degraded']),
-    domains: z.array(spaceRuntimeIntegrationDomainSchema).max(3),
+    domains: z.array(spaceRuntimeIntegrationDomainSchema).max(4),
   })
   .strict();
 
@@ -131,7 +132,7 @@ export const spaceCoderConnectionProjectionSchema = z
     stale: z.boolean(),
     runtimeId: idSchema.optional(),
     profile: z.string().min(1).max(256).optional(),
-    reason: z.string().min(1).max(MAX_REASON).optional(),
+    reason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
     capabilities: z.array(spaceRuntimeCapabilitySchema).max(128),
     integrations: spaceRuntimeIntegrationHealthSchema.optional(),
     /** Local startup observation; never evidence that Session subscriptions are ready. */
@@ -213,23 +214,6 @@ export const spaceRuntimeRunStopReceiptSchema = runtimeRunStopReceiptBaseSchema.
     .strict()
     .optional(),
 });
-
-export const spaceRuntimeRunStageSchema = z.enum([
-  'queued',
-  'executing',
-  'waiting_agent',
-  'recovering',
-  'finalizing',
-  'terminal',
-  'unknown',
-  'starting',
-  'routing',
-  'preflight',
-  'round',
-  'worker',
-  'upgrade',
-  'verifying',
-]);
 
 export const spaceRuntimeRunFailureKindSchema = z.enum([
   'auth',
@@ -335,20 +319,31 @@ const runtimeTerminalFactSchema = z.object({
     'blocked',
     'cancelled',
     'interrupted',
+    'time_limit',
+    'token_limit',
+    'output_limit',
+    'iteration_limit_wrapped_up',
+    'stall_circuit_breaker',
+    'stall_wrapped_up',
     'runtime_restarted',
     'daemon_crashed',
     'credential_unavailable',
     'host_not_dispatched',
     'host_outcome_unknown',
     'actor_settlement_not_persisted',
+    // Host codes are extensible. Keep the fact and its effects for newer Hosts.
+    'unknown',
   ]),
+  signal: z.enum(['complete', 'blocked', 'decide']).optional(),
+  signalReason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
   effectOutcome: z.enum(['none', 'known', 'unknown']),
   failureKind: spaceRuntimeRunFailureKindSchema.optional(),
 });
 
 const effectiveTaskConfigSchema = z.object({
   agentMode: z.enum(['sa', 'ama', 'amaw']),
-  workMode: z.enum(['agent', 'coding', 'script']),
+  workMode: z.enum(['agent', 'coding']),
+  toolMode: z.enum(['direct', 'script']).optional(),
   toolScope: z.array(z.string().max(512)).max(4096),
   modelToolScope: z.array(z.string().max(512)).max(4096).optional(),
   agentProfile: z
@@ -373,7 +368,8 @@ export const spaceRuntimeRunProjectionSchema = z
      *  lets the renderer deterministically claim a lost-ACK optimistic user message. */
     originOperationId: idSchema.optional(),
     phase: spaceRuntimeRunPhaseSchema,
-    workMode: z.enum(['agent', 'coding', 'script']).optional(),
+    workMode: z.enum(['agent', 'coding']).optional(),
+    toolMode: z.enum(['direct', 'script']).optional(),
     effectiveConfig: effectiveTaskConfigSchema.optional(),
     contextRecovery: z
       .object({
@@ -383,14 +379,24 @@ export const spaceRuntimeRunProjectionSchema = z
       })
       .strict()
       .optional(),
-    stage: spaceRuntimeRunStageSchema.optional(),
-    stageChangedAt: timestampSchema.optional(),
+    waiting: z
+      .object({
+        kind: z.enum(['context', 'paused', 'handoff', 'unknown']),
+        since: timestampSchema.optional(),
+        reason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
+        detail: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
+        interactionId: idSchema.optional(),
+        requiredTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+        availableTokens: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER).optional(),
+      })
+      .strict()
+      .optional(),
     activeSubtaskCount: z.number().int().nonnegative().optional(),
     queuedAt: timestampSchema.optional(),
     startedAt: timestampSchema.optional(),
     completedAt: timestampSchema.optional(),
     queuePosition: z.number().int().positive().max(MAX_QUEUE_ITEMS).optional(),
-    terminalReason: z.string().min(1).max(MAX_REASON).optional(),
+    terminalReason: z.string().min(1).max(MAX_RUNTIME_REASON).optional(),
     terminal: runtimeTerminalFactSchema.optional(),
     failureKind: spaceRuntimeRunFailureKindSchema.optional(),
     failureDetail: spaceRuntimeFailureDetailSchema.optional(),
@@ -404,7 +410,7 @@ export const spaceRuntimeRunProjectionSchema = z
           'actor_settlement_not_persisted',
           'run_settlement_not_persisted',
         ]),
-        message: z.string().min(1).max(MAX_REASON),
+        message: z.string().min(1).max(MAX_RUNTIME_REASON),
         retryable: z.boolean(),
       })
       .strict()
@@ -422,7 +428,7 @@ export const spaceRuntimeRunProjectionSchema = z
         requestedAt: timestampSchema,
         state: z.enum(['unknown', 'confirmed']),
         outcome: z.enum(['unknown', 'cancelled', 'interrupted', 'completed', 'failed']),
-        reason: z.string().min(1).max(MAX_REASON),
+        reason: z.string().min(1).max(MAX_RUNTIME_REASON),
         resolvedAt: timestampSchema.optional(),
       })
       .strict()
@@ -546,6 +552,7 @@ const runtimePermissionRequestSchema = z.object({
   plan: permissionPlanSchema.optional(),
   extensionAsks: permissionExtensionAsksSchema.optional(),
   toolCall: runtimeInteractionToolCallSchema,
+  diff: permissionProposedChangeSchema.optional(),
   autoModeDiagnostics: autoModeDecisionDiagnosticsSchema.optional(),
   suggestedPattern: z.string().min(1).max(512).optional(),
   allowAlwaysScope: runtimePermissionAllowAlwaysScopeSchema.optional(),
@@ -637,10 +644,22 @@ const runtimeAskUserMultiSchema = z.object({
   sessionId: idSchema,
   questions: z.array(runtimeAskUserMultiQuestionSchema).min(1).max(20),
 });
+const runtimeAskUserHandoffSchema = z.object({
+  kind: z.literal('handoff'),
+  reqId: idSchema,
+  sessionId: idSchema,
+  reason: z.string().min(1).max(2048),
+  instructions: z.string().max(16384).optional(),
+  category: z.string().min(1).max(128).optional(),
+  target: z.string().min(1).max(2048).optional(),
+  createdAt: timestampSchema.optional(),
+  expiresAt: timestampSchema.optional(),
+});
 const runtimeAskUserRequestSchema = z.union([
   runtimeAskUserGuardrailSchema,
   runtimeAskUserQuestionSchema,
   runtimeAskUserMultiSchema,
+  runtimeAskUserHandoffSchema,
 ]);
 
 export const spaceRuntimeInteractionSchema = z.discriminatedUnion('kind', [
@@ -845,13 +864,23 @@ export const spaceRuntimeTodoSchema = z
   })
   .strict();
 
+/** The managed (AMA) task of the working Run, as the SDK v2 Session view reports it. */
 export const spaceRuntimeManagedTaskSchema = z
   .object({
-    phase: z.string().min(1).max(64),
-    activeWorkerId: idSchema.optional(),
+    harnessProfile: z.string().max(64).optional(),
+    phase: z.string().max(64).optional(),
+    activeWorkerId: z.string().max(128).optional(),
     activeWorkerTitle: z.string().max(256).optional(),
-    summary: z.string().max(1024).optional(),
-    updatedAt: timestampSchema,
+    childFanoutClass: z.string().max(64).optional(),
+    childFanoutCount: z.number().int().nonnegative().max(100).optional(),
+    currentRound: z.number().int().nonnegative().max(100).optional(),
+    maxRounds: z.number().int().nonnegative().max(100).optional(),
+    note: z.string().max(1024).optional(),
+    globalWorkBudget: z.number().int().nonnegative().max(1_000_000).optional(),
+    budgetUsage: z.number().int().nonnegative().max(1_000_000).optional(),
+    budgetApprovalRequired: z.boolean().optional(),
+    idleWaiting: z.boolean(),
+    idleWaitingPendingCount: z.number().int().nonnegative().max(100).optional(),
   })
   .strict();
 
@@ -868,7 +897,8 @@ export const spaceRuntimeSessionSettingsSchema = z
         permissionMode: z.enum(['plan', 'accept-edits', 'auto', 'full-access']).optional(),
         executionCwd: z.string().min(1).max(4096).optional(),
         agentMode: z.enum(['ama', 'sa']).optional(),
-        workMode: z.enum(['agent', 'coding', 'script']).optional(),
+        workMode: z.enum(['agent', 'coding']).optional(),
+        toolMode: z.enum(['direct', 'script']).optional(),
         autoModeClassifierModel: z.string().min(1).max(128).optional(),
         compactionTriggerPercent: z.number().min(15).max(90).optional(),
         compactionTriggerTokens: z.number().int().positive().max(10_000_000).optional(),
@@ -944,6 +974,32 @@ export const spaceRuntimeSidecarMessageSchema = z
   })
   .strict();
 
+export const spaceRuntimeBackgroundShellSchema = z
+  .object({
+    id: idSchema,
+    command: z.string().min(1).max(4096),
+    startedAt: timestampSchema,
+    status: z.enum(['running', 'done', 'failed', 'stopped']),
+    exitCode: z.number().int().optional(),
+    endedAt: timestampSchema.optional(),
+    monitor: z.literal(true).optional(),
+    outputFile: z.string().min(1).max(4096).optional(),
+  })
+  .strict();
+
+export const spaceRuntimeWakeStateSchema = z
+  .object({
+    pending: z.number().int().nonnegative(),
+    held: z
+      .object({
+        reason: z.string().min(1).max(128),
+        waitingFor: z.string().min(1).max(256).optional(),
+      })
+      .strict()
+      .optional(),
+  })
+  .strict();
+
 const runIterationSchema = agentIterationProgressSchema.extend({ runId: idSchema });
 
 export const spaceSessionLiveProjectionSchema = z
@@ -963,10 +1019,14 @@ export const spaceSessionLiveProjectionSchema = z
     toolEvents: z.array(spaceRuntimeToolEventSchema).max(10_000).optional(),
     todos: z.array(spaceRuntimeTodoSchema).max(MAX_TODOS),
     managedTask: spaceRuntimeManagedTaskSchema.optional(),
+    /** The Session's context is being compacted, inside or outside a Run. */
+    compacting: z.literal(true).optional(),
     settings: spaceRuntimeSessionSettingsSchema.optional(),
     queuedInputs: z.array(spaceRuntimeQueuedInputSchema).max(MAX_QUEUE_ITEMS),
     sidecarMessages: z.array(spaceRuntimeSidecarMessageSchema).max(MAX_SIDECAR_MESSAGES).optional(),
     interactions: z.array(spaceRuntimeInteractionSchema).max(MAX_INTERACTIONS),
+    backgroundShells: z.array(spaceRuntimeBackgroundShellSchema).max(256).optional(),
+    wake: spaceRuntimeWakeStateSchema.optional(),
   })
   .strict()
   .superRefine((value, ctx) => {
@@ -1062,6 +1122,19 @@ const sidecarChangeSchema = z
     sidecarMessages: z.array(spaceRuntimeSidecarMessageSchema).max(MAX_SIDECAR_MESSAGES),
   })
   .strict();
+const compactionChangeSchema = z
+  .object({
+    domain: z.literal('compaction'),
+    compacting: z.boolean(),
+  })
+  .strict();
+const backgroundChangeSchema = z
+  .object({
+    domain: z.literal('background'),
+    backgroundShells: z.array(spaceRuntimeBackgroundShellSchema).max(256),
+    wake: spaceRuntimeWakeStateSchema.nullable(),
+  })
+  .strict();
 
 export const spaceSessionLiveDomainChangeSchema = z.discriminatedUnion('domain', [
   runChangeSchema,
@@ -1074,6 +1147,8 @@ export const spaceSessionLiveDomainChangeSchema = z.discriminatedUnion('domain',
   terminalChangeSchema,
   interactionChangeSchema,
   sidecarChangeSchema,
+  compactionChangeSchema,
+  backgroundChangeSchema,
 ]);
 
 export const spaceSessionLiveChangedSchema = z
@@ -1214,7 +1289,7 @@ export const spaceSessionLiveInvalidatedSchema = z
       'runtime_changed',
       'transport_disconnected',
     ]),
-    message: z.string().min(1).max(MAX_REASON),
+    message: z.string().min(1).max(MAX_RUNTIME_REASON),
   })
   .strict();
 
@@ -1227,6 +1302,7 @@ export const sessionLiveInvalidatedChannel = {
 export type SpaceRuntimeCursorT = z.infer<typeof spaceRuntimeCursorSchema>;
 export type SpaceRuntimeInitiatorT = z.infer<typeof spaceRuntimeInitiatorSchema>;
 export type SpaceRuntimeCapabilityT = z.infer<typeof spaceRuntimeCapabilitySchema>;
+export type SpaceRuntimeManagedTaskT = z.infer<typeof spaceRuntimeManagedTaskSchema>;
 export type SpaceCoderConnectionStateT = z.infer<typeof spaceCoderConnectionStateSchema>;
 export type SpaceCoderConnectionProjectionT = z.infer<typeof spaceCoderConnectionProjectionSchema>;
 export type SpaceRuntimeRunPhaseT = z.infer<typeof spaceRuntimeRunPhaseSchema>;
@@ -1235,12 +1311,13 @@ export type SpaceRuntimeFailureStageT = z.infer<typeof spaceRuntimeFailureStageS
 export type SpaceRuntimeProviderErrorCodeT = z.infer<typeof spaceRuntimeProviderErrorCodeSchema>;
 export type SpaceRuntimeFailureDetailT = z.infer<typeof spaceRuntimeFailureDetailSchema>;
 export type SpaceRuntimeRunStopReceiptT = z.infer<typeof spaceRuntimeRunStopReceiptSchema>;
-export type SpaceRuntimeRunStageT = z.infer<typeof spaceRuntimeRunStageSchema>;
 export type SpaceRuntimeRunProjectionT = z.infer<typeof spaceRuntimeRunProjectionSchema>;
 export type SpaceRuntimeInteractionT = z.infer<typeof spaceRuntimeInteractionSchema>;
 export type SpaceRuntimeIntegrationHealthT = z.infer<typeof spaceRuntimeIntegrationHealthSchema>;
 export type SpaceRuntimeProfileProjectionT = z.infer<typeof spaceRuntimeProfileProjectionSchema>;
 export type SpaceRuntimeToolSandboxT = z.infer<typeof spaceRuntimeToolSandboxSchema>;
+export type SpaceRuntimeBackgroundShellT = z.infer<typeof spaceRuntimeBackgroundShellSchema>;
+export type SpaceRuntimeWakeStateT = z.infer<typeof spaceRuntimeWakeStateSchema>;
 export type SpaceRuntimeSidecarMessageT = z.infer<typeof spaceRuntimeSidecarMessageSchema>;
 export type SpaceSessionLiveProjectionT = z.infer<typeof spaceSessionLiveProjectionSchema>;
 export type SpaceRuntimeSessionSettingsT = z.infer<typeof spaceRuntimeSessionSettingsSchema>;

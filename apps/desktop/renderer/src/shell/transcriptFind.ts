@@ -8,7 +8,7 @@
 // Unfilled SDK bodies are searched as loaded; search never fetches them.
 
 import { useMemo, useRef } from 'react';
-import type { ConversationMessage } from '../features/session/composeMessages.js';
+import type { ConversationMessage } from '../features/session/conversationMessage.js';
 import { runtimeFailureRows } from '../features/session/messages/bubbles.js';
 import { DisclosurePart } from '../features/session/messages/rowDisclosure.js';
 
@@ -86,10 +86,7 @@ function renderedUserText(message: { content: string; attachments?: readonly unk
 function noticeSegments(message: SystemNotice, own: (part: string) => FindReveal): Segment[] {
   switch (message.variant) {
     case 'info':
-      return [
-        ...segment(message.taskResult?.title),
-        ...segment(message.text, own(DisclosurePart.noticeDetails)),
-      ];
+      return segment(message.text, own(DisclosurePart.noticeDetails));
     case 'error':
       return [
         ...segment(message.text),

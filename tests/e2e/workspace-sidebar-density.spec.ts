@@ -3,14 +3,35 @@ import { execFile } from 'node:child_process';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { promisify } from 'node:util';
-import type { SessionEvent } from '@kodax-space/space-ipc-schema';
 import { launchSpace, type SpaceInstance } from './fixtures.js';
+import { useContractProvider } from './sdk-contract-fixture.js';
+import { currentSdkSession, waitSdkIdle } from './sdk-provider-fixture.js';
 
-// Real persisted project/session navigation; deterministic transcript/plan display events.
+const PLAN_PROMPT = '检查多项目工作区的阅读体验';
+const PLAN_REPLY = '### 多项目工作区检查\n\n项目列表应当清晰、紧凑，任务详情也需要同样的阅读尺度。';
+
+/** A real Run that writes a four-step Chinese plan (one done, one active) and a short reply. */
+const densityPlans = {
+  [PLAN_PROMPT]: [
+    { name: 'todo_create', input: { subject: '检查侧栏字体和留白比例', status: 'in_progress' } },
+    { name: 'todo_update', input: { id: 'todo_1', status: 'completed' } },
+    {
+      name: 'todo_create',
+      input: { subject: '验证项目切换后草稿与运行状态', status: 'in_progress' },
+    },
+    { name: 'todo_create', input: { subject: '检查较长任务说明的换行，保证完整内容可以阅读' } },
+    { name: 'todo_create', input: { subject: '复核深色、浅色主题与窄窗口布局' } },
+    { text: PLAN_REPLY },
+  ],
+};
+
+// Real persisted project/session navigation and a real contract-model Run for the plan.
 // Screenshots and computed text-node metrics complement, rather than replace, visual review.
 test('dense Chinese project navigation and task details remain usable together', async () => {
   test.setTimeout(120_000);
   const space = await launchSpace(`sidebar-density-${Date.now()}`);
+  // Registered first: the seeded Sessions are created on this default provider.
+  const provider = await useContractProvider(space, densityPlans);
   try {
     const { page } = space;
     await page.setViewportSize({ width: 1920, height: 1032 });
@@ -22,7 +43,7 @@ test('dense Chinese project navigation and task details remain usable together',
     const sessionId = await primarySessionRow.getAttribute('data-session-id');
     if (!sessionId) throw new Error('Missing selected session');
     await primarySessionRow.click();
-    await emitPlan(space, sessionId);
+    await runPlan(space);
     await page.getByLabel('显示右侧侧边栏', { exact: true }).click();
     await expect(page.locator('[data-task-dock-section="plan"]')).toContainText('验证项目切换');
     const composer = page.getByTestId('composer-input');
@@ -34,7 +55,7 @@ test('dense Chinese project navigation and task details remain usable together',
     await page.setViewportSize({ width: 1280, height: 800 });
     await expect(page.getByTestId('right-sidebar')).toBeVisible();
     await captureDensity(page, '03-dense-1280');
-    await showAgentAndChanges(space, sessionId);
+    await showAgentAndChanges(space);
     await captureDensity(page, '04-agents-changes-1280');
     await page
       .getByTestId('right-sidebar')
@@ -44,51 +65,23 @@ test('dense Chinese project navigation and task details remain usable together',
       .scrollIntoViewIfNeeded();
     await captureDensity(page, '05-changes-1280');
   } finally {
+    await provider.close();
     await space.close();
   }
 });
 
-async function showAgentAndChanges(space: SpaceInstance, sessionId: string): Promise<void> {
-  const event = agentDisplayEvent(sessionId);
-  await space.app.evaluate(({ BrowserWindow }, payload) => {
-    BrowserWindow.getAllWindows()[0].webContents.send('session.event', payload);
-  }, event);
+/** The Run's Root Agent card and the project's untracked file, side by side in the Task Dock. */
+async function showAgentAndChanges(space: SpaceInstance): Promise<void> {
+  // A settled Run's Agents section starts folded; open it as a user would.
+  const agents = space.page.locator('[data-task-dock-section="agents"]');
+  const toggle = agents.getByTestId('task-dock-section-toggle');
+  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click();
   await expect(space.page.getByTestId('task-dock-agent-card').first()).toBeVisible();
   await expect(
     space.page.getByTestId('right-sidebar').getByText('workspace-navigation.tsx', {
       exact: true,
     }),
   ).toBeVisible({ timeout: 15_000 });
-}
-
-function agentDisplayEvent(sessionId: string): SessionEvent {
-  return {
-    kind: 'managed_task_status',
-    sessionId,
-    status: {
-      agentMode: 'ama',
-      harnessProfile: 'H2_PLAN_EXECUTE_EVAL',
-      activeWorkerId: 'visual-review-worker',
-      activeWorkerTitle: '侧栏排版与任务详情检查',
-      childFanoutClass: 'fan-out',
-      childFanoutCount: 1,
-      currentRound: 1,
-      maxRounds: 5,
-      phase: 'checking',
-      globalWorkBudget: 5,
-      budgetUsage: 1,
-      events: [
-        {
-          key: 'visual-progress',
-          kind: 'progress',
-          phase: 'checking',
-          workerId: 'visual-review-worker',
-          workerTitle: '侧栏排版与任务详情检查',
-          summary: '复核长任务描述和运行状态在较窄侧栏中的换行与可读性。',
-        },
-      ],
-    },
-  };
 }
 
 /** Session rows of one project block; the project row carries its full path in `title`. */
@@ -109,6 +102,10 @@ async function seedDenseProjects(space: SpaceInstance): Promise<string> {
   });
   await writeFile(path.join(roots[0], 'workspace-navigation.tsx'), '// Visual review fixture\n');
   await space.page.evaluate(async (projects) => {
+    const providers = await window.kodaxSpace.invoke('provider.list', undefined);
+    if (!providers.ok) throw new Error(providers.error.message);
+    const provider = providers.data.defaultProviderId;
+    if (!provider) throw new Error('Missing default provider');
     const titles = [
       '验证多项目并行工作',
       '检查工作区视觉与交互',
@@ -123,7 +120,7 @@ async function seedDenseProjects(space: SpaceInstance): Promise<string> {
       for (const title of titles) {
         const created = await window.kodaxSpace.invoke('session.create', {
           projectRoot: root,
-          provider: 'mock',
+          provider,
           surface: 'code',
         });
         if (!created.ok) throw new Error(created.error.message);
@@ -159,29 +156,13 @@ async function selectAppearance(page: Page, theme: string): Promise<void> {
   await expect(settings).toHaveCount(0);
 }
 
-async function emitPlan(space: SpaceInstance, sessionId: string): Promise<void> {
-  const events: SessionEvent[] = [
-    {
-      kind: 'text_delta',
-      sessionId,
-      text: '### 多项目工作区检查\n\n项目列表应当清晰、紧凑，任务详情也需要同样的阅读尺度。\n\n- 项目与会话保留各自的状态和操作。\n- 辅助信息采用次一级字号，保持清晰。\n- 切换设置之后，返回原项目与输入草稿。',
-    },
-    {
-      kind: 'todo_update',
-      sessionId,
-      items: [
-        { id: 'type', content: '检查侧栏字体和留白比例', status: 'completed' },
-        { id: 'switch', content: '验证项目切换后草稿与运行状态', status: 'in_progress' },
-        { id: 'wrap', content: '检查较长任务说明的换行，保证完整内容可以阅读', status: 'pending' },
-        { id: 'theme', content: '复核深色、浅色主题与窄窗口布局', status: 'pending' },
-      ],
-    },
-    { kind: 'session_complete', sessionId },
-  ];
-  await space.app.evaluate(({ BrowserWindow }, payloads) => {
-    for (const payload of payloads)
-      BrowserWindow.getAllWindows()[0].webContents.send('session.event', payload);
-  }, events);
+async function runPlan(space: SpaceInstance): Promise<void> {
+  const composer = space.page.getByTestId('composer-input');
+  await expect(composer).toBeEnabled({ timeout: 10_000 });
+  await composer.fill(PLAN_PROMPT);
+  await composer.press('Enter');
+  await expect(space.page.getByText('多项目工作区检查')).toBeVisible({ timeout: 30_000 });
+  await waitSdkIdle(space, await currentSdkSession(space));
 }
 
 async function captureDensity(page: Page, name: string): Promise<void> {

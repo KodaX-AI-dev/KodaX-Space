@@ -34,6 +34,15 @@ export async function loadSessionFlags(bridge: Bridge): Promise<boolean> {
   return result.ok;
 }
 
+/** 订阅主进程主动推送的置顶 / 归档标记变更（例如 F097 静默自动归档）。 */
+export function subscribeSessionFlagChanges(bridge: Bridge): () => void {
+  return bridge.on('session.flags.changed', (payload) => {
+    useAppStore
+      .getState()
+      .replacePersistedSessionFlags(payload.flags, payload.clearUnreadSessionIds);
+  });
+}
+
 /** 置顶 / 归档一个任务。failedMessage 为写入失败时的提示文案。 */
 export async function changeSessionFlags(
   sessionId: string,

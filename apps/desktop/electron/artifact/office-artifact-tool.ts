@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { type ArtifactKindT } from '@kodax-space/space-ipc-schema';
 import type { ArtifactStore } from './store.js';
-import { artifactStore } from './store.js';
 import {
   createOfficeArtifactBytes,
   normalizeSafeWorksheetFormula,
@@ -11,8 +10,6 @@ import {
   resolveSessionRunContext,
   type SdkToolExecutionContextLike,
 } from '../kodax/session-run-context.js';
-import { pushToRenderer } from '../ipc/push.js';
-import { registerPartnerSpaceToolPolicy } from '../kodax/partner-tools.js';
 import { adminPolicyAuditStore } from '../kodax/admin-policy-audit-store.js';
 
 const officeKindSchema = z.enum(['docx', 'pdf', 'xlsx', 'pptx']);
@@ -359,34 +356,4 @@ export function makeCreateOfficeArtifactHandler(
       return `Error creating office artifact: ${sanitizeErrorForTool(err)}`;
     }
   };
-}
-
-let registered = false;
-
-export function _resetOfficeArtifactRegistrationForTesting(): void {
-  registered = false;
-}
-
-export function ensureOfficeArtifactToolRegistered(sdk: unknown): void {
-  if (registered) return;
-  const reg = (sdk as { registerTool?: (def: unknown) => () => void }).registerTool;
-  if (typeof reg !== 'function') {
-    console.warn('[artifact] sdk.registerTool unavailable - create_office_artifact not registered');
-    return;
-  }
-  reg({
-    ...CREATE_OFFICE_ARTIFACT_TOOL,
-    handler: makeCreateOfficeArtifactHandler({
-      store: artifactStore,
-      notifyChanged: (payload) => pushToRenderer('artifact.changed', payload),
-    }),
-  });
-  registerPartnerSpaceToolPolicy({
-    name: CREATE_OFFICE_ARTIFACT_TOOL.name,
-    scope: 'artifact',
-    sideEffect: CREATE_OFFICE_ARTIFACT_TOOL.sideEffect,
-    description:
-      'Creates Space-owned generated Office/PDF artifact files for Partner deliverables.',
-  });
-  registered = true;
 }

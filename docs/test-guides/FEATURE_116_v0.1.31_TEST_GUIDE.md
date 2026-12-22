@@ -1,5 +1,8 @@
 # F116 Runtime Host Adapter - 人工测试指导
 
+> v0.2.0（F152）起已被取代：Space 的所有 Session 都经由 KodaX v2 Host 运行，`KODAX_SPACE_RUNTIME_HOST`
+> 与 legacy 回滚路径已删除；下文的 legacy / embedded 步骤仅作历史记录。
+
 ## 功能概述
 
 **功能名称**：Runtime Host Adapter and Capability Negotiation<br>

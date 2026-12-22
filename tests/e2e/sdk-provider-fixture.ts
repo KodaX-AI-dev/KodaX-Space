@@ -6,7 +6,7 @@ import { promisify } from 'node:util';
 import { runIsolatedSdkProbe } from './sdk-runtime-probe.js';
 import { randomUUID } from 'node:crypto';
 import type { ClientExitReceipt } from '@kodax-ai/kodax/client';
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import type {
   ChannelOutput,
   IpcError,
@@ -40,21 +40,21 @@ const HISTORY_PROBE_PROGRAM = `
   const id = process.env.SPACE_HISTORY_PROBE_SESSION;
   async function read() {
     try {
-      const p = await client.sessions.readHistory(id,{limit:150});
-      return {ok:true,revision:p.revision,sourceRevision:p.sourceRevision,itemCount:p.items.length};
-    } catch(e) { return {ok:false,code:e.code,message:e.message}; }
+      const p = await client.call('history.read', {sessionId:id, limit:150});
+      return {ok:true,revision:p.revision,itemCount:p.items.length};
+    } catch(e) { return {ok:false,code:e.kodaxCode,message:e.message}; }
   }
     const before = await read();
     const refreshes = [];
     for (let i = 0; i < 3; i++) {
       let load;
-      try { await client.sessions.load(id); load = 'loaded'; } catch(e) {load = {code:e.code,message:e.message};}
+      try { await client.call('session.get', {sessionId:id}); load = 'loaded'; } catch(e) {load = {code:e.kodaxCode,message:e.message};}
       const after = await read();
       refreshes.push({load,after});
       if (after.ok) break;
     }
-    const observation = await client.sessions.observeView(id,()=>{});
-    observation.close();
+    const observation = await client.observeSession(id,{onView() {}});
+    await observation.close();
     process.stdout.write(JSON.stringify({before,refreshes,afterObservation:await read()}));
 `;
 
@@ -91,6 +91,7 @@ export async function createLocalSdkProvider() {
   const requests: string[] = [];
   // Isolated fixture assertions only; never persist system prompts in evidence files.
   const requestInstructions: string[] = [];
+  let lastMessages = '';
   const requestModels: string[] = [];
   const questionResults: unknown[] = [];
   const nestedToolResults: string[] = [];
@@ -148,7 +149,13 @@ export async function createLocalSdkProvider() {
     const prompt = String(
       parsed.messages.findLast((message) => message.role === 'user')?.content ?? '',
     );
+    // KodaX's background note reflection runs after root Runs; answer with no notes, unrecorded.
+    if (parsed.tools?.some((tool) => tool.function?.name === 'memory_reflect')) {
+      reply(response, 'No durable notes.');
+      return;
+    }
     requests.push(prompt);
+    lastMessages = JSON.stringify(parsed.messages);
     requestInstructions.push(
       parsed.messages
         .filter((message) => message.role === 'system' || message.role === 'developer')
@@ -169,7 +176,7 @@ export async function createLocalSdkProvider() {
       };
     }
     requestModels.push(parsed.model ?? '<missing>');
-    if (JSON.stringify(parsed.messages).includes('HOST_COMMAND_BODY')) preparedCommandRequests++;
+    if (lastMessages.includes('HOST_COMMAND_BODY')) preparedCommandRequests++;
     if (request.headers.authorization !== 'Bearer space-e2e-fixture')
       throw new Error('Main credential was not authorized');
     if (prompt === 'FAIL_PRODUCT') {
@@ -203,21 +210,23 @@ export async function createLocalSdkProvider() {
       parsed.messages.at(-1)?.role !== 'tool'
     ) {
       const checkpoint = prompt.startsWith('FOLLOWUP_CHECKPOINT');
+      const tool = checkpoint ? 'write_partner_workspace_file' : 'create_file_proposal';
+      const input = checkpoint
+        ? { relativePath: 'reviewed.md', content: 'CHECKPOINT_REPLACEMENT' }
+        : {
+            targetPath: prompt === 'FOLLOWUP_PROPOSE_APPLY' ? 'reviewed.md' : 'rejected.md',
+            content: 'REVIEWED_CONTENT',
+          };
       reply(response, '', [
         {
           index: 0,
           id: `followup-${prompt}`,
           type: 'function',
           function: {
-            name: checkpoint ? 'write_partner_workspace_file' : 'create_file_proposal',
-            arguments: JSON.stringify(
-              checkpoint
-                ? { relativePath: 'reviewed.md', content: 'CHECKPOINT_REPLACEMENT' }
-                : {
-                    targetPath: prompt === 'FOLLOWUP_PROPOSE_APPLY' ? 'reviewed.md' : 'rejected.md',
-                    content: 'REVIEWED_CONTENT',
-                  },
-            ),
+            name: 'script_exec',
+            arguments: JSON.stringify({
+              code: `return await tools.${tool}(${JSON.stringify(input)});`,
+            }),
           },
         },
       ]);
@@ -527,6 +536,9 @@ export async function createLocalSdkProvider() {
     },
     requestModels,
     requestInstructions,
+    get lastMessages() {
+      return lastMessages;
+    },
     get forkContext() {
       return forkContext;
     },
@@ -569,22 +581,10 @@ export async function createLocalSdkProvider() {
   };
 }
 
-export async function launchRealSdkSpace(
-  testId: string,
-  baseUrl: string,
-  prepareProfile?: (root: string) => Promise<void>,
-  recordVideo?: LaunchSpaceOptions['recordVideo'],
-) {
-  const space = await launchSpace(testId, {
-    env: { KODAX_FORCE_MOCK: '0', SPACE_TEST_COMPLETE_EXIT_TRIGGER: '1' },
-    prepareProfile,
-    recordVideo,
-  });
-  try {
-    const projectRoot = path.join(space.testDataDir, 'project');
-    await mkdir(projectRoot, { recursive: true });
-    await writeFile(path.join(projectRoot, 'README.md'), '# Local SDK E2E\n');
-    const providerId = await space.page.evaluate(async (url) => {
+/** Make a local OpenAI-compatible fixture the isolated profile's default provider. */
+export async function registerFixtureProvider(page: Page, baseUrl: string, fullAccess = false) {
+  return await page.evaluate(
+    async ({ url, fullAccess }) => {
       const added = await window.kodaxSpace!.invoke('provider.addCustom', {
         displayName: 'Local SDK E2E',
         protocol: 'openai',
@@ -604,20 +604,43 @@ export async function launchRealSdkSpace(
         (provider) => provider.id === id,
       )?.credentialState;
       if (!credentialState) throw new Error('Fixture provider credential revision is unavailable');
-      for (const result of [
+      const results: IpcResult<unknown>[] = [
         await window.kodaxSpace!.invoke('provider.setKey', {
           providerId: id,
           apiKey: 'space-e2e-fixture',
           expected: credentialState,
         }),
         await window.kodaxSpace!.invoke('provider.setDefault', { providerId: id }),
-        await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
-          runtimeDefaults: { permissionMode: 'full-access', agentMode: 'ama' },
-        }),
-      ])
-        if (!result.ok) throw new Error(result.error.message);
+      ];
+      if (fullAccess)
+        results.push(
+          await window.kodaxSpace!.invoke('settings.setRuntimeDefaults', {
+            runtimeDefaults: { permissionMode: 'full-access' },
+          }),
+        );
+      for (const result of results) if (!result.ok) throw new Error(result.error.message);
       return id;
-    }, baseUrl);
+    },
+    { url: baseUrl, fullAccess },
+  );
+}
+
+export async function launchRealSdkSpace(
+  testId: string,
+  baseUrl: string,
+  prepareProfile?: (root: string) => Promise<void>,
+  recordVideo?: LaunchSpaceOptions['recordVideo'],
+) {
+  const space = await launchSpace(testId, {
+    env: { SPACE_TEST_COMPLETE_EXIT_TRIGGER: '1' },
+    prepareProfile,
+    recordVideo,
+  });
+  try {
+    const projectRoot = path.join(space.testDataDir, 'project');
+    await mkdir(projectRoot, { recursive: true });
+    await writeFile(path.join(projectRoot, 'README.md'), '# Local SDK E2E\n');
+    const providerId = await registerFixtureProvider(space.page, baseUrl, true);
     await space.seedProject(projectRoot);
     await expect(space.page.getByTestId('composer-input')).toBeEditable({ timeout: 15_000 });
     return { space, projectRoot, providerId };
@@ -644,7 +667,7 @@ export async function welcomeDraftSdkSession(space: SpaceInstance) {
   let sessionIds: string[] = [];
   await expect
     .poll(async () => {
-      const reply = await space.page.evaluate(() => window.kodaxSpace!.invoke('session.list'));
+      const reply = await space.page.evaluate(() => window.kodaxSpace!.invoke('session.list', {}));
       sessionIds = reply.ok ? reply.data.sessions.map((session) => session.sessionId) : [];
       return sessionIds.length;
     })
@@ -680,13 +703,7 @@ async function readHistoryBoundary(
         sessionId: id,
         requestId: crypto.randomUUID(),
         expectedSurface: 'code',
-        ...(previous?.nextCursor
-          ? {
-              cursor: previous.nextCursor,
-              revision: previous.revision,
-              sourceRevision: previous.sourceRevision,
-            }
-          : {}),
+        ...(previous?.nextCursor ? { cursor: previous.nextCursor } : {}),
       }),
     { id: sessionId, previous },
   );
@@ -741,22 +758,17 @@ export async function readSdkHistory(space: SpaceInstance, sessionId: string) {
   const history = { ...raw, items: raw.productItems };
   const items = await Promise.all(
     history.items.map(async (item) => {
-      const read = async (part: 'text' | 'input', offset: number) => {
+      const read = async (part: 'text' | 'input', cursor?: string) => {
         const result = await space.page.evaluate(
           (args) => window.kodaxSpace!.invoke('session.productItem', args),
-          { sessionId, itemId: item.id, source: 'history' as const, part, offset },
+          { sessionId, itemId: item.id, part, ...(cursor ? { cursor } : {}) },
         );
         if (!result.ok) throw new Error(result.error.message);
         return result.data;
       };
-      const text = await readProductItemText(
-        item,
-        (offset) => read('text', offset),
-        'text',
-        'history',
-      );
+      const text = await readProductItemText(item, (cursor) => read('text', cursor));
       const inputText = item.tool
-        ? await readProductItemText(item, (offset) => read('input', offset), 'input', 'history')
+        ? await readProductItemText(item, (cursor) => read('input', cursor), 'input')
         : undefined;
       return { ...item, text, ...(item.tool ? { tool: { ...item.tool, inputText } } : {}) };
     }),
@@ -842,7 +854,7 @@ export async function readPublicSpaceExit(space: SpaceInstance) {
     import { createHash } from 'node:crypto';
     import path from 'node:path';
     const root = process.argv[1];
-    const identity = JSON.parse(await readFile(path.join(root, 'space/runtime-client-identity.json'), 'utf8')).exitRecovery;
+    const identity = JSON.parse(await readFile(path.join(root, 'space/host-client-identity.json'), 'utf8')).exitRecovery;
     if (!identity) throw new Error('Space did not preserve its accepted exit identity.');
     const { createFileProviderCredentialStore } = await import('@kodax-ai/kodax/llm');
     const credentials = createFileProviderCredentialStore(path.join(root, 'auth.json'));

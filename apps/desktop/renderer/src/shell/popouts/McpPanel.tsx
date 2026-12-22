@@ -11,7 +11,8 @@
 //   - 点 server 名展开 tools 列表 (mcp.tools 拉, lazy connect, 缓存到 expandedTools state)
 //   - lastError 显示在状态行下方 (status=error 时)
 
-import { useEffect, useState } from 'react';
+import { readCatalog } from '../readCatalog.js';
+import { useEffect, useRef, useState } from 'react';
 import type {
   McpServerMeta,
   McpServerStatusT,
@@ -74,6 +75,8 @@ export function McpPanel(): JSX.Element {
   >([]);
   const [loading, setLoading] = useState(false);
   const [canStop, setCanStop] = useState(false);
+  const refreshId = useRef(0);
+  const [configFailed, setConfigFailed] = useState(false);
   const [topErr, setTopErr] = useState<string | null>(null);
   // 操作中的 serverId (start/stop 期间禁按钮)
   const [busyServer, setBusyServer] = useState<string | null>(null);
@@ -95,17 +98,21 @@ export function McpPanel(): JSX.Element {
 
   async function refresh(): Promise<void> {
     if (!window.kodaxSpace) return;
+    const request = ++refreshId.current;
+    setConfigFailed(false);
     setLoading(true);
     setTopErr(null);
     try {
       // 并发拉 servers (lifecycle status) + discover (config 投影)。两者独立: 没启动过的 server
       // discover 出现但 statusList 缺 — UI 用 meta 补 command 等展示。
       const [statusR, discoverR] = await Promise.all([
-        window.kodaxSpace.invoke('mcp.servers', mcpScope),
+        readCatalog('mcp.servers', mcpScope),
         currentProjectPath
-          ? window.kodaxSpace.invoke('mcp.discover', { projectRoot: currentProjectPath })
+          ? readCatalog('mcp.discover', { projectRoot: currentProjectPath })
           : Promise.resolve(null),
       ]);
+      if (request !== refreshId.current) return;
+      setConfigFailed(discoverR?.ok === false);
       if (!statusR.ok) {
         setTopErr(t('mcp.serversFailed', { message: statusR.error?.message ?? t('mcp.unknown') }));
         setStatusList([]);
@@ -121,7 +128,7 @@ export function McpPanel(): JSX.Element {
         setDiscoverErrors([]);
       }
     } finally {
-      setLoading(false);
+      if (request === refreshId.current) setLoading(false);
     }
   }
 
@@ -258,7 +265,7 @@ export function McpPanel(): JSX.Element {
       return;
     }
     setExpandedTools((cur) => ({ ...cur, [serverId]: 'loading' }));
-    const r = await window.kodaxSpace.invoke('mcp.tools', { serverId, ...mcpScope });
+    const r = await readCatalog('mcp.tools', { serverId, ...mcpScope });
     // setter form 防 stale closure;另外若用户在 in-flight 期再次点击 toggle (上面 noop 已挡)
     // 或 reload (mcp.reload → 我们不清 expandedTools,但下次 IPC 结果仍是新 manager 的),
     // 这里照写最新结果即可。
@@ -361,6 +368,11 @@ export function McpPanel(): JSX.Element {
         </div>
       </header>
 
+      {configFailed && (
+        <div role="alert" className="px-3 py-2 text-xs text-warn">
+          {t('catalog.mcpFailed')}
+        </div>
+      )}
       {topErr !== null && (
         <div className="px-3 py-1 text-xs text-danger font-mono border-b border-border-default">
           {topErr}
@@ -368,7 +380,7 @@ export function McpPanel(): JSX.Element {
       )}
 
       <div className="flex-1 overflow-auto px-2 py-2 space-y-1.5">
-        {merged.length === 0 && !loading && (
+        {merged.length === 0 && !loading && !configFailed && !topErr && (
           <div className="text-fg-faint text-center py-8 text-xs">
             {t('mcp.noServersPrefix')}{' '}
             <code className="text-fg-muted bg-surface-2 px-1 rounded">servers</code>{' '}

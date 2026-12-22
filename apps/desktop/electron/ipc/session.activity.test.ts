@@ -36,7 +36,7 @@ registerSessionChannels();
 test('session.list preserves SDK last-message ordering without requiring Runtime recovery', async (t) => {
   const resumed = kodaxHost.createSession({
     projectRoot: process.cwd(),
-    provider: 'mock',
+    provider: 'anthropic',
     existingSessionId: 'old-active',
   });
   setSessionStoreImpl({
@@ -73,8 +73,6 @@ test('session.list preserves SDK last-message ordering without requiring Runtime
     loadSession: async () => {
       throw new Error('Listing must not read transcripts');
     },
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     watchSessions: () => ({ close() {} }),
   });
@@ -83,7 +81,10 @@ test('session.list preserves SDK last-message ordering without requiring Runtime
     set: async () => {},
     delete: async () => {},
   });
-  setUserConfigImpl({ loadConfig: () => ({}), registerCustomProviders: () => undefined });
+  setUserConfigImpl({
+    loadConfig: () => ({ provider: 'anthropic' }),
+    registerCustomProviders: () => undefined,
+  });
   t.after(async () => {
     await kodaxHost.disposeAll();
     setSessionStoreImpl(null);
@@ -160,8 +161,6 @@ test('session.list repairs out-of-page activity and ordering with no additional 
     loadSession: noHistory,
     loadFullTranscript: noHistory,
     readConversationHistory: noHistory,
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     watchSessions: () => ({ close: () => undefined }),
   });
@@ -170,7 +169,10 @@ test('session.list repairs out-of-page activity and ordering with no additional 
     set: async () => undefined,
     delete: async () => undefined,
   });
-  setUserConfigImpl({ loadConfig: () => ({}), registerCustomProviders: () => undefined });
+  setUserConfigImpl({
+    loadConfig: () => ({ provider: 'anthropic' }),
+    registerCustomProviders: () => undefined,
+  });
   t.after(() => {
     setSessionStoreImpl(null);
     setSessionTitleStoreForTesting(null);
@@ -245,8 +247,6 @@ test('session.list with sessionIds returns just those sessions, even outside the
     loadSession: async () => {
       throw new Error('Listing must not read transcripts');
     },
-    forkSession: async () => null,
-    rewindSession: async () => null,
     deleteSession: async () => ({ ok: true }),
     watchSessions: () => ({ close() {} }),
   });
@@ -255,7 +255,10 @@ test('session.list with sessionIds returns just those sessions, even outside the
     set: async () => {},
     delete: async () => {},
   });
-  setUserConfigImpl({ loadConfig: () => ({}), registerCustomProviders: () => undefined });
+  setUserConfigImpl({
+    loadConfig: () => ({ provider: 'anthropic' }),
+    registerCustomProviders: () => undefined,
+  });
   t.after(() => {
     setSessionStoreImpl(null);
     setSessionTitleStoreForTesting(null);

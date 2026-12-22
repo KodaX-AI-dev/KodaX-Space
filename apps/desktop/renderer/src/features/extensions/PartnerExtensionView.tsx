@@ -13,7 +13,10 @@ import {
   readExtensionView,
   useSpaceExtensions,
 } from './SpaceExtensionsProvider.js';
-import { buildRestrictedExtensionDocument } from './extensionViewPolicy.js';
+import {
+  buildRestrictedExtensionDocument,
+  isExtensionActive,
+} from './extensionViewPolicy.js';
 import { createExtensionFrameBridge, type ExtensionFrameRequest } from './extensionFrameBridge.js';
 import { usePartnerExpert } from './PartnerExpertProvider.js';
 import { createPartnerExtensionActions } from './partnerExtensionActions.js';
@@ -177,7 +180,7 @@ export function PartnerExtensionView({
         if (!active) return;
         if (
           result.extension.id !== id ||
-          !result.extension.enabled ||
+          !isExtensionActive(result.extension) ||
           result.extension.version !== version ||
           result.extension.installedAt !== installedAt
         ) {
@@ -228,7 +231,7 @@ export function PartnerExtensionView({
         .extensions.some(
           (entry) =>
             entry.id === id &&
-            entry.enabled &&
+            isExtensionActive(entry) &&
             entry.version === version &&
             entry.installedAt === installedAt,
         ) &&
