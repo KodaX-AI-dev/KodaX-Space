@@ -118,7 +118,7 @@ F146 <- PF001, PF002, PF003
 
 ### 2026-12-23：Partner 办公重构（PF015、PF016，`Local`）
 
-基线为 `origin/main@c49b38b7`（Space `0.2.0-alpha.2`），在本地分支 `Partner重构` 开发，未推送、未合入 Space。
+基线为 `origin/main@8ea62c6a`（Space `0.2.0-alpha.4` 之后，KodaX `0.8.0-alpha.4`），已并入统一分支 `feature/partner-maintenance-20260917` 的本地版本，未推送、未合入 Space。
 
 只对 Partner 生效：首页、作品、模版、插件与会话页；`partner.css`；做 PPT 的四个工具（`list_assets`、`create_slides`、`read_slides`、`update_slides`）登记在 `partner-host-tools.ts`，Coder 会话不借出；左侧栏、标题栏、对话和输入框的不同写法按 `surface === 'partner'` 区分。
 
@@ -128,7 +128,7 @@ Coder 的界面、工具和对话行为不变。共享文件里只加了按 Part
 
 需要与 Space 协调：
 
-- F129（可编辑 PPTX）、F137（文档能力）：PF016 已有自己的页面模型和 PPTX 写出（`pptxgenjs`），F129 / F137 计划只保留一个 PPTX 服务并同时供 Coder 使用。需商定以哪一份为准。
+- F129（可编辑 PPTX）、F137（文档能力）：PF016 已有自己的页面模型和 PPTX 写出（`pptxgenjs`），F129 / F137 计划只保留一个 PPTX 服务并同时供 Coder 使用。2026-12-23 用户决定：Partner 内的 PPT 以 PF016 为准；Coder 是否接入由 Space 决定，接入前 PPT 工具只登记给 Partner 会话。F129 / F137 的范围需据此调整，尚未与 Space 沟通。
 - F157（可换首页与任务卡片）：设计以 `PartnerStarterTasks.tsx` 为内置推荐来源，本次已移除，改为 `partnerOfficeTasks.ts`；接入点需重新确认。
 - F153（共享专家、连接器与输出文件）：作品页和插件页读取的仍是现有存储与通道，没有新建副本；合并时需一起迁移。
 - F154（知识库）、F097（自动化）：按产品决定不在 Partner 页面设入口，功能与数据不变，在 Coder 中管理。
