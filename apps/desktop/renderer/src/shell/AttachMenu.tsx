@@ -2,7 +2,7 @@
 // BottomBar so picker, drag-drop, and paste share the same attachment pipeline.
 
 import { readCatalog } from './readCatalog.js';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   Paperclip,
   FolderPlus,
@@ -17,6 +17,7 @@ import type { McpServerMeta } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
 import { Caret } from '../components/Caret.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { usePopoverDismiss } from '../lib/uiInteraction.js';
 import { useAttachCatalog } from './useAttachCatalog.js';
 import type { ComposerToken } from './ComposerTokenNode.js';
 import { safeSkillSlashText, skillInsertToken } from './skillSlash.js';
@@ -48,6 +49,14 @@ export function AttachMenu({
 }: AttachMenuProps): JSX.Element | null {
   const { t } = useI18n();
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
+  const menuRef = useRef<HTMLDivElement>(null);
+  usePopoverDismiss({
+    open,
+    containerRef: menuRef,
+    onClose,
+    closeOnEscape: false,
+    includeParentContainer: true,
+  });
   const [sub, setSub] = useState<SubMenu>('root');
   const [mcpServers, setMcpServers] = useState<readonly McpServerMeta[] | null>(null);
   const {
@@ -119,7 +128,7 @@ export function AttachMenu({
 
   if (sub === 'slash') {
     return (
-      <SubMenuFrame title={t('attach.slashCommands')} onBack={() => setSub('root')}>
+      <SubMenuFrame containerRef={menuRef} title={t('attach.slashCommands')} onBack={() => setSub('root')}>
         {loading && <p>{t('attach.loading')}</p>}
         {discoverErr && (
           <p role="alert" className="text-warn">
@@ -150,12 +159,12 @@ export function AttachMenu({
   if (sub === 'connectors') {
     if (partnerConnectorContent)
       return (
-        <SubMenuFrame title={t('attach.connectors')} onBack={() => setSub('root')}>
+        <SubMenuFrame containerRef={menuRef} title={t('attach.connectors')} onBack={() => setSub('root')}>
           {partnerConnectorContent}
         </SubMenuFrame>
       );
     return (
-      <SubMenuFrame title={t('attach.connectorsMcp')} onBack={() => setSub('root')}>
+      <SubMenuFrame containerRef={menuRef} title={t('attach.connectorsMcp')} onBack={() => setSub('root')}>
         {mcpError && <div className="px-3 py-1 text-[11px] text-warn">{mcpError}</div>}
         {mcpServers === null && !mcpError && (
           <div className="px-3 py-1 text-[11px] text-fg-muted">{t('attach.loading')}</div>
@@ -181,6 +190,7 @@ export function AttachMenu({
   if (sub === 'skills') {
     return (
       <SubMenuFrame
+        containerRef={menuRef}
         title={t('attach.skills')}
         onBack={initialSub === 'skills' ? onClose : () => setSub('root')}
       >
@@ -218,8 +228,8 @@ export function AttachMenu({
 
   return (
     <div
+      ref={menuRef}
       className="workspace-menu absolute left-0 bottom-full mb-1 w-60 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 text-xs z-50"
-      onMouseLeave={onClose}
     >
       <AttachRow Icon={Paperclip} label={t('attach.addFiles')} onClick={() => addFiles()} />
       <AttachRow Icon={FolderPlus} label={t('attach.addFolder')} onClick={() => addFolder()} />
@@ -257,17 +267,22 @@ export function AttachMenu({
 }
 
 function SubMenuFrame({
+  containerRef,
   title,
   onBack,
   children,
 }: {
+  containerRef?: RefObject<HTMLDivElement | null>;
   title: string;
   onBack: () => void;
   children: React.ReactNode;
 }): JSX.Element {
   const { t } = useI18n();
   return (
-    <div className="workspace-menu absolute left-0 bottom-full mb-1 w-72 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 z-50 max-h-80 overflow-y-auto">
+    <div
+      ref={containerRef}
+      className="workspace-menu absolute left-0 bottom-full mb-1 w-72 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 z-50 max-h-80 overflow-y-auto"
+    >
       <div className="px-3 py-1 text-[11px] uppercase tracking-wider text-fg-muted flex items-center gap-2 sticky top-0 bg-surface-2">
         <button
           type="button"

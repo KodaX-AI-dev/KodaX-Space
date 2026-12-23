@@ -14,6 +14,7 @@ import { sortProjectSessions } from './sessionOrder.js';
 import { Portal } from '../components/Portal.js';
 import { useAppStore } from '../store/appStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { isImeComposing, useModalFocusTrap } from '../lib/uiInteraction.js';
 
 interface ProjectSessionPickerProps {
   readonly projectName: string;
@@ -67,7 +68,14 @@ export function ProjectSessionPicker({
   const [loadingAll, setLoadingAll] = useState(true);
   const [loadAllFailed, setLoadAllFailed] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useRef<HTMLDivElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
+
+  useModalFocusTrap({
+    active: true,
+    containerRef: dialogRef,
+    initialFocusRef: inputRef,
+  });
   const matcherRef = useRef(createMatcher());
   // 记当前打开时刻，避免 *秒级* 滚动让 ago label 抖
   const now = useMemo(() => Date.now(), []);
@@ -180,6 +188,7 @@ export function ProjectSessionPicker({
         setActiveIdx((i) => Math.max(i - 1, 0));
         return;
       }
+      if (isImeComposing(e)) return;
       if (e.key === 'Enter') {
         e.preventDefault();
         const picked = filtered[activeIdx];
@@ -197,6 +206,7 @@ export function ProjectSessionPicker({
   return (
     <Portal>
       <div
+        ref={dialogRef}
         className="fixed inset-0 z-[60] flex items-start justify-center pt-24 bg-black/40 backdrop-blur-sm"
         onClick={onClose}
         // v0.1.10 fix: window-level keydown 在某些状态下可能被其他 modal 抢走或卸载竞争,

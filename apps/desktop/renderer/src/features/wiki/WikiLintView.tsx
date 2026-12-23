@@ -24,6 +24,8 @@ import {
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
+import { useAppStore } from '../../store/appStore.js';
+import { resolveConfiguredFastModel } from '../provider/fastModelSuggestion.js';
 
 type Translate = (key: MessageKey, vars?: Record<string, string | number>) => string;
 
@@ -133,10 +135,19 @@ export function WikiLintView({
   const [detLoading, setDetLoading] = useState(false);
   const [semantic, setSemantic] = useState<WikiSemanticLintResultT | null>(initialSemantic);
   const [semanticLoading, setSemanticLoading] = useState(false);
+  const [useFastModel, setUseFastModel] = useState(true);
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<string>>(
     () => new Set(initialSelectedIds ?? []),
   );
   const [fixing, setFixing] = useState(false);
+  const providers = useAppStore((s) => s.providers);
+  const activeFastModel = useMemo(
+    () =>
+      activeProvider
+        ? resolveConfiguredFastModel(providers.find((p) => p.id === activeProvider))
+        : null,
+    [activeProvider, providers],
+  );
   const [fixResult, setFixResult] = useState<WikiLintFixResultT | null>(initialFixResult);
   const [error, setError] = useState<string | null>(null);
 
@@ -231,9 +242,11 @@ export function WikiLintView({
     setSemanticLoading(true);
     setError(null);
     try {
+      const semanticModel = useFastModel && activeFastModel ? activeFastModel : undefined;
       const res = await bridge.invoke('wiki.lint.semantic', {
         wikiId,
         ...(activeProvider ? { provider: activeProvider } : {}),
+        ...(semanticModel ? { model: semanticModel } : {}),
       });
       if (!res.ok) {
         setError(res.error.message);
@@ -459,22 +472,50 @@ export function WikiLintView({
             </h3>
             <p className="mt-0.5 text-[11px] text-fg-muted">{t('wiki.lint.layer2Desc')}</p>
           </div>
-          <button
-            type="button"
-            data-testid="wiki-lint-run-semantic"
-            disabled={busy}
-            onClick={() => void handleRunSemantic()}
-            className="inline-flex h-7 flex-shrink-0 items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-2.5 text-[11px] font-medium text-accent-ink hover:bg-accent-soft/80 disabled:opacity-40"
-          >
-            {semanticLoading ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
-            ) : (
-              <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
-            )}
-            <span>
-              {semanticLoading ? t('wiki.lint.runningSemantic') : t('wiki.lint.runSemantic')}
-            </span>
-          </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <label
+              className={`inline-flex items-center gap-1.5 text-[11px] ${
+                activeFastModel
+                  ? 'cursor-pointer text-fg-secondary'
+                  : 'cursor-not-allowed text-fg-muted opacity-70'
+              }`}
+              title={
+                activeFastModel
+                  ? t('wiki.lint.useFastModel', { model: activeFastModel })
+                  : t('wiki.lint.useFastModelUnavailable')
+              }
+            >
+              <input
+                type="checkbox"
+                data-testid="wiki-lint-fast-model-checkbox"
+                checked={Boolean(activeFastModel && useFastModel)}
+                disabled={!activeFastModel || busy}
+                onChange={(e) => setUseFastModel(e.currentTarget.checked)}
+                className="rounded border-border-default"
+              />
+              <span className="max-w-[180px] truncate">
+                {activeFastModel
+                  ? t('wiki.lint.useFastModel', { model: activeFastModel })
+                  : t('wiki.lint.useFastModelUnavailable')}
+              </span>
+            </label>
+            <button
+              type="button"
+              data-testid="wiki-lint-run-semantic"
+              disabled={busy}
+              onClick={() => void handleRunSemantic()}
+              className="inline-flex h-7 flex-shrink-0 items-center gap-1.5 rounded-md border border-accent-border bg-accent-soft px-2.5 text-[11px] font-medium text-accent-ink hover:bg-accent-soft/80 disabled:opacity-40"
+            >
+              {semanticLoading ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden />
+              ) : (
+                <Sparkles className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+              )}
+              <span>
+                {semanticLoading ? t('wiki.lint.runningSemantic') : t('wiki.lint.runSemantic')}
+              </span>
+            </button>
+          </div>
         </div>
 
         {!semantic ? (
@@ -519,60 +560,66 @@ export function WikiLintView({
                       {t(SEMANTIC_KIND_LABEL_KEY[kind])} ({items.length})
                     </div>
                     <ul className="space-y-1.5">
-                      {items.map((finding) => (
-                        <li
-                          key={finding.id}
-                          className="rounded-lg border border-border-default bg-surface p-2.5 space-y-1.5"
-                        >
-                          <label className="flex cursor-pointer items-start gap-2">
-                            <input
-                              type="checkbox"
-                              data-testid={`wiki-lint-select-${finding.id}`}
-                              checked={selectedIds.has(finding.id)}
-                              onChange={() => toggleSelection(finding.id)}
-                              className="mt-0.5 rounded border-border-default"
-                            />
-                            <div className="min-w-0 flex-1 space-y-1">
-                              <div className="font-medium text-fg-primary">{finding.title}</div>
-                              <p className="text-[11px] leading-relaxed text-fg-secondary">
-                                {finding.summary}
-                              </p>
-                              {finding.suggestedFix && (
-                                <div className="text-[11px] text-accent-ink">
-                                  {t('wiki.lint.suggestedFix', { fix: finding.suggestedFix })}
-                                </div>
-                              )}
-                              {finding.pages.length > 0 && (
-                                <div className="flex flex-wrap gap-1 pt-0.5">
-                                  {finding.pages.map((relPath) =>
-                                    isNavigableWikiPagePath(relPath) ? (
-                                      <button
-                                        key={relPath}
-                                        type="button"
-                                        onClick={(event) => {
-                                          event.preventDefault();
-                                          onOpenPage(relPath);
-                                        }}
-                                        title={t('wiki.lint.openPage', { path: relPath })}
-                                        className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-accent-ink hover:bg-hover-bg"
-                                      >
-                                        {relPath}
-                                      </button>
-                                    ) : (
-                                      <span
-                                        key={relPath}
-                                        className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted"
-                                      >
-                                        {relPath}
-                                      </span>
-                                    ),
+                      {items.map((finding) => {
+                        const checkboxId = `wiki-lint-semantic-check-${finding.id}`;
+                        return (
+                          <li
+                            key={finding.id}
+                            className="rounded-lg border border-border-default bg-surface p-2.5 space-y-1.5"
+                          >
+                            <div className="flex items-start gap-2">
+                              <input
+                                id={checkboxId}
+                                type="checkbox"
+                                data-testid={`wiki-lint-select-${finding.id}`}
+                                checked={selectedIds.has(finding.id)}
+                                onChange={() => toggleSelection(finding.id)}
+                                className="mt-0.5 cursor-pointer rounded border-border-default"
+                              />
+                              <div className="min-w-0 flex-1 space-y-1">
+                                <label
+                                  htmlFor={checkboxId}
+                                  className="block cursor-pointer space-y-1"
+                                >
+                                  <div className="font-medium text-fg-primary">{finding.title}</div>
+                                  <p className="text-[11px] leading-relaxed text-fg-secondary">
+                                    {finding.summary}
+                                  </p>
+                                  {finding.suggestedFix && (
+                                    <div className="text-[11px] text-accent-ink">
+                                      {t('wiki.lint.suggestedFix', { fix: finding.suggestedFix })}
+                                    </div>
                                   )}
-                                </div>
-                              )}
+                                </label>
+                                {finding.pages.length > 0 && (
+                                  <div className="flex flex-wrap gap-1 pt-0.5">
+                                    {finding.pages.map((relPath) =>
+                                      isNavigableWikiPagePath(relPath) ? (
+                                        <button
+                                          key={relPath}
+                                          type="button"
+                                          onClick={() => onOpenPage(relPath)}
+                                          title={t('wiki.lint.openPage', { path: relPath })}
+                                          className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-accent-ink hover:bg-hover-bg"
+                                        >
+                                          {relPath}
+                                        </button>
+                                      ) : (
+                                        <span
+                                          key={relPath}
+                                          className="rounded border border-border-default bg-surface-2 px-1.5 py-0.5 font-mono text-[10px] text-fg-muted"
+                                        >
+                                          {relPath}
+                                        </span>
+                                      ),
+                                    )}
+                                  </div>
+                                )}
+                              </div>
                             </div>
-                          </label>
-                        </li>
-                      ))}
+                          </li>
+                        );
+                      })}
                     </ul>
                   </div>
                 );
@@ -647,6 +694,7 @@ function DeterministicIssueGroup({
       <ul className="space-y-1">
         {entries.map((entry) => {
           const navigable = isNavigableWikiPagePath(entry.issue.relPath);
+          const checkboxId = `wiki-lint-det-check-${entry.id}`;
           return (
             <li
               key={entry.id}
@@ -654,11 +702,13 @@ function DeterministicIssueGroup({
             >
               {entry.fixable ? (
                 <input
+                  id={checkboxId}
                   type="checkbox"
                   data-testid={`wiki-lint-select-${entry.id}`}
+                  aria-label={`${t(CODE_LABEL_KEY[entry.issue.code])}: ${entry.issue.message}`}
                   checked={selectedIds.has(entry.id)}
                   onChange={() => onToggle(entry.id)}
-                  className="mt-0.5 rounded border-border-default"
+                  className="mt-0.5 cursor-pointer rounded border-border-default"
                 />
               ) : (
                 <span className="mt-0.5 inline-block h-3.5 w-3.5 flex-shrink-0" aria-hidden />
@@ -683,7 +733,18 @@ function DeterministicIssueGroup({
                     </span>
                   )}
                 </div>
-                <div className="text-[11px] text-fg-secondary break-words">{entry.issue.message}</div>
+                {entry.fixable ? (
+                  <label
+                    htmlFor={checkboxId}
+                    className="block cursor-pointer text-[11px] text-fg-secondary break-words"
+                  >
+                    {entry.issue.message}
+                  </label>
+                ) : (
+                  <div className="text-[11px] text-fg-secondary break-words">
+                    {entry.issue.message}
+                  </div>
+                )}
               </div>
             </li>
           );

@@ -1301,6 +1301,8 @@ export class RuntimeHostAdapter {
   private closingClient: KodaXHostClient<'local'> | null = null;
   private hostIdentity: RuntimeHostIdentity | undefined;
   private hostDocument: HostDocument | undefined;
+  /** True once observeHost delivered an authoritative HostDocument push on this connection. */
+  private hostDocumentAuthoritative = false;
   private hostObservation: HostSessionObservation | undefined;
   private profileReadingSessionList = false;
   private initializePromise: Promise<void> | null = null;
@@ -1390,7 +1392,7 @@ export class RuntimeHostAdapter {
   private readonly profileRefreshQueues = new WeakMap<KodaXHostClient<'local'>, Promise<void>>();
   private readonly scheduledProfileRefreshes = new WeakMap<
     KodaXHostClient<'local'>,
-    { cursor: number; version: number }
+    { cursor: number; version: number; requiresSessionList: boolean }
   >();
   private stopConnectionListener: (() => void) | undefined;
   private hostDraining = false;
@@ -1818,11 +1820,15 @@ export class RuntimeHostAdapter {
                   this.integrationHealthFingerprint = this.fingerprintIntegrationHealth(
                     updated.integrations,
                   );
-                  this.scheduleProfileRefresh(this.currentProfileCursor() + 1);
+                  this.scheduleProfileRefresh(this.currentProfileCursor() + 1, {
+                    reuseHostDocument: this.hostDocumentAuthoritative,
+                  });
                 })
                 .catch(() => {
                   if (this.client === client) {
-                    this.scheduleProfileRefresh(this.currentProfileCursor() + 1);
+                    this.scheduleProfileRefresh(this.currentProfileCursor() + 1, {
+                      reuseHostDocument: this.hostDocumentAuthoritative,
+                    });
                   }
                 });
             }
@@ -1834,17 +1840,29 @@ export class RuntimeHostAdapter {
         activeStage = 'host_observation';
         this.hostObservation?.close();
         this.hostDocument = undefined;
+        this.hostDocumentAuthoritative = false;
         let hostObservedInitial = false;
         this.hostObservation = await client.observeHost({
           onView: (document) => {
             if (this.client !== client) return;
             this.hostDocument = document;
+            const populated =
+              document.sessions.length > 0 ||
+              document.runs.length > 0 ||
+              document.interactions.length > 0;
+            if (!this.profileReadingSessionList && (populated || hostObservedInitial)) {
+              this.hostDocumentAuthoritative = true;
+            }
             if (hostObservedInitial && this.state === 'ready' && !this.profileReadingSessionList) {
-              this.scheduleProfileRefresh(this.currentProfileCursor() + 1);
+              this.scheduleProfileRefresh(this.currentProfileCursor() + 1, {
+                reuseHostDocument: true,
+              });
             }
           },
           onClosed: (reason) => {
-            if (this.client !== client || this.state !== 'ready' || this.rollbackInProgress) return;
+            if (this.client !== client) return;
+            this.hostDocumentAuthoritative = false;
+            if (this.state !== 'ready' || this.rollbackInProgress) return;
             console.warn(
               `[runtime] Host document observation closed: ${sanitizeDiagnosticError(reason)}`,
             );
@@ -1860,7 +1878,7 @@ export class RuntimeHostAdapter {
         this.consecutiveStartupFailures = 0;
         this.startupRetryExhausted = false;
         activeStage = 'profile_refresh';
-        await this.refreshProfile(0);
+        await this.refreshProfile(0, { reuseHostDocument: this.hostDocumentAuthoritative });
         timing.mark(activeStage, 'complete');
         this.startIntegrationHealthPolling(client);
         activeStage = 'desired_observations_restore';
@@ -1909,6 +1927,7 @@ export class RuntimeHostAdapter {
           this.hostObservation?.close();
           this.hostObservation = undefined;
           this.hostDocument = undefined;
+          this.hostDocumentAuthoritative = false;
           await closeHostClientInstance(client).catch((closeError: unknown) => {
             console.warn(
               `[runtime] failed to close aborted Host client during initialization: ${sanitizeDiagnosticError(closeError)}`,
@@ -2017,6 +2036,7 @@ export class RuntimeHostAdapter {
     this.hostObservation?.close();
     this.hostObservation = undefined;
     this.hostDocument = undefined;
+    this.hostDocumentAuthoritative = false;
     this.lastError = sanitizeDiagnosticError(error);
     this.publishUnavailable('reconnecting', this.lastError);
     const hadObservedWorkflows = [...this.observations.values()].some(
@@ -2154,12 +2174,15 @@ export class RuntimeHostAdapter {
     ] as const;
   }
 
-  private refreshProfile(cursor: number): Promise<void> {
+  private refreshProfile(
+    cursor: number,
+    options?: { readonly reuseHostDocument?: boolean },
+  ): Promise<void> {
     const client = this.client;
     if (!client || this.state !== 'ready') return Promise.resolve();
     const causalCursor = this.advanceProfileCursor(client, cursor);
     const previous = this.profileRefreshQueues.get(client) ?? Promise.resolve();
-    const refresh = previous.then(() => this.refreshProfileSnapshot(client, causalCursor));
+    const refresh = previous.then(() => this.refreshProfileSnapshot(client, causalCursor, options));
     this.profileRefreshQueues.set(
       client,
       refresh.catch(() => undefined),
@@ -2182,29 +2205,35 @@ export class RuntimeHostAdapter {
   private async refreshProfileSnapshot(
     client: KodaXHostClient<'local'>,
     cursor: number,
+    options?: { readonly reuseHostDocument?: boolean },
   ): Promise<void> {
     if (this.client !== client || this.state !== 'ready') return;
     const previousProfile = this.projectionController.profileSnapshot();
     const previousConnection = previousProfile.connection;
-    let listed: HostCallResult<'session.list', 'local'>;
-    this.profileReadingSessionList = true;
-    try {
-      listed = await client.call('session.list', { limit: 50 });
-    } finally {
-      this.profileReadingSessionList = false;
+    let document: HostDocument;
+    if (options?.reuseHostDocument && this.hostDocument !== undefined) {
+      document = this.hostDocument;
+    } else {
+      let listed: HostCallResult<'session.list', 'local'>;
+      this.profileReadingSessionList = true;
+      try {
+        listed = await client.call('session.list', { limit: 50 });
+      } finally {
+        this.profileReadingSessionList = false;
+      }
+      if (this.client !== client || this.state !== 'ready') return;
+      const baseDocument = this.hostDocument;
+      document =
+        baseDocument !== undefined
+          ? {
+              ...baseDocument,
+              sessions:
+                listed.items.length > 0 || baseDocument.sessions.length === 0
+                  ? listed.items
+                  : baseDocument.sessions,
+            }
+          : { items: [], sessions: listed.items, runs: [], interactions: [] };
     }
-    if (this.client !== client || this.state !== 'ready') return;
-    const baseDocument = this.hostDocument;
-    const document: HostDocument =
-      baseDocument !== undefined
-        ? {
-            ...baseDocument,
-            sessions:
-              listed.items.length > 0 || baseDocument.sessions.length === 0
-                ? listed.items
-                : baseDocument.sessions,
-          }
-        : { items: [], sessions: listed.items, runs: [], interactions: [] };
     const runtimeId = client.handshake.host.id;
     for (const session of document.sessions) {
       if (!this.sessionSurfaces.has(session.id))
@@ -2321,10 +2350,13 @@ export class RuntimeHostAdapter {
     }
   }
 
-  private async refreshProfileAfterConflict(cursor: number): Promise<void> {
+  private async refreshProfileAfterConflict(
+    cursor: number,
+    options?: { readonly reuseHostDocument?: boolean },
+  ): Promise<void> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        await this.refreshProfile(cursor);
+        await this.refreshProfile(cursor, options);
         return;
       } catch (error: unknown) {
         if (
@@ -2340,23 +2372,30 @@ export class RuntimeHostAdapter {
     }
   }
 
-  private scheduleProfileRefresh(cursor: number): void {
+  private scheduleProfileRefresh(
+    cursor: number,
+    options?: { readonly reuseHostDocument?: boolean },
+  ): void {
     const client = this.client;
     if (!client || this.state !== 'ready') return;
+    const requiresSessionList = options?.reuseHostDocument !== true;
     const existing = this.scheduledProfileRefreshes.get(client);
     if (existing !== undefined) {
       existing.cursor = Math.max(existing.cursor, cursor);
+      existing.requiresSessionList = existing.requiresSessionList || requiresSessionList;
       existing.version += 1;
       return;
     }
-    const scheduled = { cursor, version: 1 };
+    const scheduled = { cursor, version: 1, requiresSessionList };
     this.scheduledProfileRefreshes.set(client, scheduled);
     void (async () => {
       for (;;) {
         const requestedVersion = scheduled.version;
         const requestedCursor = scheduled.cursor;
+        const reuseHostDocument = !scheduled.requiresSessionList;
+        scheduled.requiresSessionList = false;
         try {
-          await this.refreshProfileAfterConflict(requestedCursor);
+          await this.refreshProfileAfterConflict(requestedCursor, { reuseHostDocument });
           this.profileRefreshFailureWarningShown = false;
         } catch (error: unknown) {
           this.lastError = sanitizeDiagnosticError(error);
@@ -2427,7 +2466,9 @@ export class RuntimeHostAdapter {
       const nextHealth = health;
       this.integrationHealth = nextHealth;
       try {
-        await this.refreshProfile(this.currentProfileCursor());
+        await this.refreshProfile(this.currentProfileCursor(), {
+          reuseHostDocument: this.hostDocumentAuthoritative,
+        });
         if (this.state !== 'ready' || this.client !== client || this.rollbackInProgress) return;
         this.integrationHealthFingerprint = nextFingerprint;
         this.integrationHealthPollWarningShown = false;
@@ -3179,18 +3220,12 @@ export class RuntimeHostAdapter {
     const effectiveProvider = patch.provider === null ? undefined : patch.provider;
     // A rapid switch back to Plan can match the old view while the Host still grants Full access.
     if (known && patch.permissionMode === undefined && !changedSettings(known, patch)) {
-      if (providerSpecified) {
-        await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
-      }
       return;
     }
     for (let attempt = 0; ; attempt += 1) {
       const current = await client.call('session.settings.get', { sessionId });
       const changed = changedSettings(current.settings, patch);
       if (!changed) {
-        if (providerSpecified) {
-          await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
-        }
         return;
       }
       try {
@@ -3200,7 +3235,7 @@ export class RuntimeHostAdapter {
           patch: changed,
           ifRevision: current.revision,
         });
-        if (providerSpecified) {
+        if (providerSpecified && 'provider' in changed) {
           await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
         }
         return;
@@ -3605,6 +3640,10 @@ export class RuntimeHostAdapter {
   }
 
   requestRuntimeProfileRefresh(): void {
+    if (this.hostDocumentAuthoritative && this.hostDocument !== undefined && this.state === 'ready') {
+      this.scheduleProfileRefresh(this.currentProfileCursor(), { reuseHostDocument: true });
+      return;
+    }
     void this.readRuntimeProfileSnapshot()
       .then(() => {
         this.profileRefreshFailureWarningShown = false;
@@ -4084,7 +4123,10 @@ export class RuntimeHostAdapter {
     );
     state.frame = { view, live, epoch, revision };
     if (previous && !reset) this.refreshSessionFacts(sessionId, previous, state.frame);
-    if (changes.some((change) => PROFILE_DOMAINS.has(change.domain)))
+    if (
+      !this.hostDocumentAuthoritative &&
+      changes.some((change) => PROFILE_DOMAINS.has(change.domain))
+    )
       this.scheduleProfileRefresh(this.currentProfileCursor());
     this.updateChildLive(sessionId, view);
     return changes;
@@ -6947,6 +6989,7 @@ export class RuntimeHostAdapter {
     this.hostObservation?.close();
     this.hostObservation = undefined;
     this.hostDocument = undefined;
+    this.hostDocumentAuthoritative = false;
     this.hostIdentity = undefined;
     this.stopIntegrationHealthPolling();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);

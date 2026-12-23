@@ -23,6 +23,21 @@ test('real SDK Stop admits a new prompt while the cancelled HTTP stream is still
     await sendSdkPrompt(space, 'HOLD_CANCEL');
     await expect.poll(() => provider.requests).toContain('HOLD_CANCEL');
     const sessionId = await currentSdkSession(space);
+    await expect
+      .poll(async () => {
+        const result = await space.page.evaluate(
+          (id) => window.kodaxSpace!.invoke('session.liveSnapshot', { sessionId: id }),
+          sessionId,
+        );
+        return (
+          result.ok &&
+          Boolean(result.data.activeRun) &&
+          !['completed', 'cancelled', 'interrupted', 'failed'].includes(
+            result.data.activeRun!.phase,
+          )
+        );
+      })
+      .toBe(true);
     await space.page.getByRole('button', { name: 'Stop generation', exact: true }).click();
     await waitSdkIdle(space, sessionId);
     await sendSdkPrompt(space, 'AFTER_STOP');
@@ -202,6 +217,21 @@ test('real Host queued input survives reload, drains once and Stop preserves a l
     await sendSdkPrompt(space, 'HOLD_CANCEL');
     await expect
       .poll(() => provider.requests.some((prompt) => prompt.includes('HOLD_CANCEL')))
+      .toBe(true);
+    await expect
+      .poll(async () => {
+        const result = await space.page.evaluate(
+          (id) => window.kodaxSpace!.invoke('session.liveSnapshot', { sessionId: id }),
+          sessionId,
+        );
+        return (
+          result.ok &&
+          Boolean(result.data.activeRun) &&
+          !['completed', 'cancelled', 'interrupted', 'failed'].includes(
+            result.data.activeRun!.phase,
+          )
+        );
+      })
       .toBe(true);
     await space.page.getByRole('button', { name: 'Stop generation', exact: true }).click();
     await waitSdkIdle(space, sessionId);

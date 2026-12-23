@@ -12,7 +12,7 @@
 //     provider default → 200k hard fallback），UI 用同一函数 = single source of truth
 //   - 历史 fallback: 查询期间 / IPC 失败时仍用 modelContextCaps 硬编码表兜底，避免空窗显示
 
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import { LoaderCircle } from 'lucide-react';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { useAppStore } from '../store/appStore.js';
@@ -25,6 +25,7 @@ import {
 } from './contextWindowReading.js';
 import { getModelContextCap } from './modelContextCaps.js';
 import { useActiveModelRoute } from './activeModelRoute.js';
+import { usePopoverDismiss } from '../lib/uiInteraction.js';
 
 const DEFAULT_COMPACTION_TRIGGER_PERCENT = 75;
 export const COMPACTION_CONFIG_CHANGED_EVENT = 'kodax:compaction-config-changed';
@@ -121,6 +122,15 @@ export function ContextWindowIndicator({
   );
   const [contextOpen, setContextOpen] = useState(false);
   const [sessionUsageOpen, setSessionUsageOpen] = useState(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  usePopoverDismiss({
+    open: contextOpen || sessionUsageOpen,
+    containerRef: rootRef,
+    onClose: () => {
+      setContextOpen(false);
+      setSessionUsageOpen(false);
+    },
+  });
 
   // Active provider / model 必须在 early-return 之前算好，让下面的 useResolvedContextWindow
   // 永远以稳定顺序被 React 调用。即便没有 session，hook 也调一次（输入 null →
@@ -358,7 +368,7 @@ export function ContextWindowIndicator({
   if (attentionOnly && (!currentSessionId || (!compacting && displayPercent < 70))) return null;
 
   return (
-    <div className="relative flex items-center gap-1">
+    <div ref={rootRef} className="relative flex items-center gap-1">
       <button
         type="button"
         data-testid="context-window-indicator"
@@ -434,7 +444,6 @@ export function ContextWindowIndicator({
         <div
           data-testid="context-window-breakdown"
           className="context-window-popover absolute right-0 bottom-full mb-2 w-[24rem] max-w-[calc(100vw-2rem)] max-h-[min(70vh,36rem)] overflow-y-auto bg-surface-4 border border-border-default rounded-xl shadow-xl p-3.5 text-xs z-50"
-          onMouseLeave={() => setContextOpen(false)}
         >
           <div className="flex items-center gap-2 text-fg-muted text-[11px] font-medium mb-2.5">
             <span>{contextLabel}</span>
@@ -598,7 +607,6 @@ export function ContextWindowIndicator({
         <div
           data-testid="session-token-breakdown"
           className="absolute right-0 bottom-full mb-2 w-72 max-w-[calc(100vw-2rem)] bg-surface-4 border border-border-default rounded-lg shadow-xl p-3 text-xs z-50"
-          onMouseLeave={() => setSessionUsageOpen(false)}
         >
           <div className="flex items-center justify-between gap-3 mb-2">
             <div className="text-[11px] font-medium text-fg-secondary">

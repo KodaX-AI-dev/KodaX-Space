@@ -98,7 +98,7 @@ export function ProjectPicker(): JSX.Element {
                     void handleRemove(e as unknown as React.MouseEvent, p.path);
                   }
                 }}
-                className="opacity-0 group-hover:opacity-100 text-fg-muted hover:text-danger px-1 cursor-pointer"
+                className="opacity-0 group-hover:opacity-100 focus-visible:opacity-100 group-focus-within:opacity-100 text-fg-muted hover:text-danger px-1 cursor-pointer"
                 aria-label={t('project.removeRecent', { name: p.name })}
               >
                 ×

@@ -22,6 +22,7 @@ import type {
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useAppStore } from '../../store/appStore.js';
 import { useSurfaceStore } from '../../store/surface.js';
+import { requestConfirm } from '../../store/confirmStore.js';
 import { AutomationForm, type AutomationFormValues } from './AutomationForm.js';
 import { AutomationRunTimeline } from './AutomationRunTimeline.js';
 import {
@@ -169,6 +170,7 @@ export function AutomationsWorkspace({
           surface: values.surface,
           toolProfile: values.toolProfile,
           permissionMode: values.permissionMode,
+          modelTier: values.modelTier,
           enabled: true,
           sessionMode: values.sessionMode,
           continuityRuns: values.continuityRuns,
@@ -198,6 +200,7 @@ export function AutomationsWorkspace({
           continuityRuns: values.continuityRuns,
           toolProfile: values.toolProfile,
           permissionMode: values.permissionMode,
+          modelTier: values.modelTier,
           missedRun: values.missedRun,
           overlap: values.overlap,
           budget: values.budget ?? null,
@@ -386,7 +389,7 @@ export function AutomationsWorkspace({
             data-testid="automation-filter-state"
             value={stateFilter}
             onChange={(e) => setStateFilter(e.target.value as StateFilter)}
-            className="rounded-md border border-border-default bg-surface-2 px-2.5 py-1 text-xs text-fg-primary focus:outline-none"
+            className="rounded-md border border-border-default bg-surface-2 px-2.5 py-1 text-xs text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
           >
             <option value="all">{t('automations.filter.allStates')}</option>
             {STATE_FILTER_OPTIONS.map((state) => (
@@ -400,7 +403,7 @@ export function AutomationsWorkspace({
             data-testid="automation-filter-project"
             value={projectFilter}
             onChange={(e) => setProjectFilter(e.target.value)}
-            className="rounded-md border border-border-default bg-surface-2 px-2.5 py-1 text-xs text-fg-primary focus:outline-none"
+            className="rounded-md border border-border-default bg-surface-2 px-2.5 py-1 text-xs text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
           >
             <option value="all">{t('automations.filter.allProjects')}</option>
             {projectFilterOptions.map(([root, label]) => (
@@ -437,9 +440,19 @@ export function AutomationsWorkspace({
                   type="button"
                   data-testid={`automation-card-${item.id}`}
                   onClick={() => {
-                    setSelectedId(item.id);
-                    setFormState(null);
-                    setConfirmDeleteId(null);
+                    void (async () => {
+                      if (formState) {
+                        const ok = await requestConfirm({
+                          message: t('common.unsavedDiscardConfirm'),
+                          danger: true,
+                          confirmLabel: t('common.discard'),
+                        });
+                        if (!ok) return;
+                      }
+                      setSelectedId(item.id);
+                      setFormState(null);
+                      setConfirmDeleteId(null);
+                    })();
                   }}
                   className={`flex flex-col gap-2 rounded-xl border p-3.5 text-left transition-colors ${
                     isSelected

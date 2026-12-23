@@ -6,6 +6,30 @@ import { resolveSessionCreateInputs } from '../../shell/createSession.js';
 import { Markdown } from '../session/messages/Markdown.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
+import { requestConfirm } from '../../store/confirmStore.js';
+import { pushToast } from '../../store/toastStore.js';
+import { isImeComposing, useModalFocusTrap } from '../../lib/uiInteraction.js';
+import { resolveConfiguredFastModel } from '../provider/fastModelSuggestion.js';
+
+const QUICK_ASK_PREFER_FAST_KEY = 'kodaxSpace.quickAsk.preferFastModel';
+
+function readPreferFastModel(): boolean {
+  try {
+    const raw = window.localStorage.getItem(QUICK_ASK_PREFER_FAST_KEY);
+    if (raw === '0' || raw === 'false') return false;
+    return true;
+  } catch {
+    return true;
+  }
+}
+
+function writePreferFastModel(next: boolean): void {
+  try {
+    window.localStorage.setItem(QUICK_ASK_PREFER_FAST_KEY, next ? '1' : '0');
+  } catch {
+    // Ignore storage unavailability in isolated/sandboxed renderers.
+  }
+}
 
 type AskState =
   | { kind: 'idle' }
@@ -16,6 +40,8 @@ type AskState =
       prompt: string;
       reply: string;
       session: SessionMeta;
+      usedFastModel?: boolean;
+      mainModel?: string;
       view?: SessionProductView;
     }
   | {
@@ -24,6 +50,8 @@ type AskState =
       prompt: string;
       reply: string;
       session: SessionMeta;
+      usedFastModel?: boolean;
+      mainModel?: string;
     }
   | { kind: 'error'; message: string; sessionId?: string };
 
@@ -35,6 +63,7 @@ interface QuickAskPopoverProps {
 export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.Element | null {
   const { t } = useI18n();
   const [prompt, setPrompt] = useState('');
+  const [preferFastModel, setPreferFastModel] = useState<boolean>(readPreferFastModel);
   const [state, setState] = useState<AskState>({ kind: 'idle' });
   const [promotionError, setPromotionError] = useState<string | null>(null);
   const [promoting, setPromoting] = useState(false);
@@ -78,19 +107,14 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        void closeAndCleanup();
-      }
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-    // closeAndCleanup intentionally reads the latest local state.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, state]);
+  useModalFocusTrap({
+    active: open,
+    containerRef: panelRef,
+    initialFocusRef: textareaRef,
+    onEscape: () => {
+      void closeAndCleanup(true);
+    },
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -98,9 +122,12 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
       const target = e.target;
       if (!(target instanceof Node)) return;
       if (panelRef.current?.contains(target)) return;
+      // Don't destroy an in-flight streaming response or visible temporary answer on accidental outside click.
+      const kind = stateRef.current.kind;
+      if (kind === 'creating-session' || kind === 'streaming' || kind === 'done') return;
       e.preventDefault();
       e.stopPropagation();
-      void closeAndCleanup();
+      void closeAndCleanup(false);
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     return () => document.removeEventListener('pointerdown', onPointerDown, true);
@@ -132,11 +159,28 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
     if (sessionId) await cleanupTemporarySession(sessionId);
   }
 
-  async function closeAndCleanup(): Promise<void> {
-    runSeqRef.current += 1;
+  async function closeAndCleanup(confirmActive = false): Promise<void> {
     const snapshot = stateRef.current;
+    if (confirmActive) {
+      if (snapshot.kind === 'creating-session' || snapshot.kind === 'streaming') {
+        const ok = await requestConfirm({
+          message: t('quickAsk.discardStreamingConfirm'),
+          danger: true,
+          confirmLabel: t('quickAsk.discardConfirmLabel'),
+        });
+        if (!ok) return;
+      } else if (snapshot.kind === 'done') {
+        const ok = await requestConfirm({
+          message: t('quickAsk.discardAnswerConfirm'),
+          danger: true,
+          confirmLabel: t('quickAsk.discardConfirmLabel'),
+        });
+        if (!ok) return;
+      }
+    }
+    runSeqRef.current += 1;
     onClose();
-    await cleanupStateSession(snapshot);
+    await cleanupStateSession(stateRef.current);
   }
 
   async function handleSend(): Promise<void> {
@@ -179,10 +223,15 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
       return;
     }
 
+    const activeProviderInfo = providers.find((p) => p.id === resolved.provider);
+    const configuredFastModel = resolveConfiguredFastModel(activeProviderInfo);
+    const usedFastModel = Boolean(preferFastModel && configuredFastModel);
+    const effectiveModel = usedFastModel && configuredFastModel ? configuredFastModel : resolved.model;
+
     const createResult = await window.kodaxSpace.invoke('session.create', {
       projectRoot: currentProjectPath,
       provider: resolved.provider,
-      ...(resolved.model ? { model: resolved.model } : {}),
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       ...resolved.runtimeOverrides,
       surface: 'code',
       ephemeral: true,
@@ -205,7 +254,7 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
       sessionId,
       projectRoot: currentProjectPath,
       provider: resolved.provider,
-      ...(resolved.model ? { model: resolved.model } : {}),
+      ...(effectiveModel ? { model: effectiveModel } : {}),
       reasoningMode: createResult.data.reasoningMode,
       permissionMode: createResult.data.permissionMode,
       agentMode: createResult.data.agentMode,
@@ -221,7 +270,15 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
     });
     const endedBefore = endedRunOf(sessionId)?.runId;
 
-    setActiveState({ kind: 'streaming', sessionId, prompt: trimmed, reply: '', session });
+    setActiveState({
+      kind: 'streaming',
+      sessionId,
+      prompt: trimmed,
+      reply: '',
+      session,
+      usedFastModel,
+      mainModel: resolved.model,
+    });
 
     const sendResult = await window.kodaxSpace.invoke('session.send', {
       sessionId,
@@ -264,7 +321,15 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
           }
           // The Host commits the answer in the frame that ends the Run; wait for that frame.
           if (view && !view.items.some((item) => item.outputState === 'draft')) {
-            setActiveState({ kind: 'done', sessionId, prompt: trimmed, reply, session });
+            setActiveState({
+              kind: 'done',
+              sessionId,
+              prompt: trimmed,
+              reply,
+              session,
+              usedFastModel,
+              mainModel: resolved.model,
+            });
             return;
           }
         }
@@ -274,6 +339,8 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
           prompt: trimmed,
           reply,
           session,
+          usedFastModel,
+          mainModel: resolved.model,
           ...(view ? { view } : {}),
         });
       }
@@ -302,7 +369,25 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
       }
       const title = state.prompt.replace(/\s+/g, ' ').slice(0, 80) || t('quickAsk.title');
       preservedSessionIdsRef.current.add(state.sessionId);
-      upsertSession({ ...state.session, title, lastActivityAt: Date.now() });
+      let promotedSession: SessionMeta = { ...state.session, title, lastActivityAt: Date.now() };
+      if (state.usedFastModel && state.mainModel && state.mainModel !== state.session.model) {
+        try {
+          const switchRes = await window.kodaxSpace.invoke('slash.exec', {
+            sessionId: state.sessionId,
+            name: 'model',
+            args: [state.mainModel],
+            expectedProjectRoot: state.session.projectRoot,
+            expectedSurface: state.session.surface,
+          });
+          if (switchRes.ok && switchRes.data.ok) {
+            promotedSession = { ...promotedSession, model: state.mainModel };
+            pushToast(t('quickAsk.promotedSwitchedToMain', { model: state.mainModel }), 'info');
+          }
+        } catch {
+          // Best-effort switch back to main model; promoted session remains usable.
+        }
+      }
+      upsertSession(promotedSession);
       setCurrentSession(state.sessionId);
       onClose();
     } catch (error: unknown) {
@@ -313,6 +398,7 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLTextAreaElement>): void {
+    if (isImeComposing(e)) return;
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
       void handleSend();
@@ -324,6 +410,24 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
   const isAsking = state.kind === 'creating-session' || state.kind === 'streaming';
   const exchange = state.kind === 'streaming' || state.kind === 'done' ? state : null;
   const status = quickAskStatus(state, t);
+  const previewResolved = currentProjectPath
+    ? resolveSessionCreateInputs({
+        projectRoot: currentProjectPath,
+        providers,
+        defaultProviderId,
+        kodaxDefaults,
+        spaceRuntimeDefaults: runtimeDefaults,
+        pendingProviderId,
+        pendingReasoningMode,
+        pendingPermissionMode: 'plan',
+        pendingModel,
+      })
+    : null;
+  const previewProvider = previewResolved?.provider
+    ? providers.find((p) => p.id === previewResolved.provider)
+    : undefined;
+  const previewFastModel = resolveConfiguredFastModel(previewProvider);
+  const previewMainModel = previewResolved?.model ?? previewProvider?.defaultModel ?? '—';
 
   return (
     <div
@@ -360,7 +464,7 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
           )}
           <button
             type="button"
-            onClick={() => void closeAndCleanup()}
+            onClick={() => void closeAndCleanup(true)}
             className={`${status ? '' : 'ml-auto'} flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-md text-fg-muted hover:bg-hover-bg hover:text-fg-primary`}
             aria-label={t('quickAsk.closeAria')}
             title={t('quickAsk.closeTitle')}
@@ -445,7 +549,38 @@ export function QuickAskPopover({ open, onClose }: QuickAskPopoverProps): JSX.El
         </div>
 
         <div className="flex flex-shrink-0 items-center gap-2 border-t border-border-default px-4 py-2 font-mono text-[11px] text-fg-muted">
-          <span className="min-w-0 truncate">{t('quickAsk.footerHint')}</span>
+          {previewFastModel ? (
+            <button
+              type="button"
+              data-testid="quick-ask-fast-toggle"
+              aria-pressed={preferFastModel}
+              disabled={isAsking || promoting}
+              onClick={() => {
+                const next = !preferFastModel;
+                setPreferFastModel(next);
+                writePreferFastModel(next);
+              }}
+              title={
+                preferFastModel
+                  ? t('quickAsk.modelMode.switchToMain', { model: previewFastModel })
+                  : t('quickAsk.modelMode.switchToFast', { model: previewFastModel })
+              }
+              className={`inline-flex h-6 max-w-[240px] shrink-0 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50 ${
+                preferFastModel
+                  ? 'border-accent/50 bg-accent/15 text-accent-ink hover:bg-accent/20'
+                  : 'border-border-default bg-surface-3 text-fg-secondary hover:bg-hover-bg hover:text-fg-primary'
+              }`}
+            >
+              <Zap className="h-3 w-3 shrink-0" strokeWidth={2} aria-hidden />
+              <span className="truncate">
+                {preferFastModel
+                  ? t('quickAsk.modelMode.fast', { model: previewFastModel })
+                  : t('quickAsk.modelMode.main', { model: previewMainModel })}
+              </span>
+            </button>
+          ) : (
+            <span className="min-w-0 truncate">{t('quickAsk.footerHint')}</span>
+          )}
           <div className="ml-auto flex flex-shrink-0 items-center gap-2">
             {state.kind === 'done' && (
               <button

@@ -340,10 +340,14 @@ export function PermissionModal(): JSX.Element | null {
 
           {isDanger && (
             <div className="space-y-1 border-t border-danger pt-3">
-              <label className="text-[11px] font-mono uppercase text-danger block">
+              <label
+                htmlFor="permission-danger-confirm"
+                className="text-[11px] font-mono uppercase text-danger block"
+              >
                 {t('permission.typeConfirm', { phrase: DANGER_CONFIRM_PHRASE })}
               </label>
               <input
+                id="permission-danger-confirm"
                 ref={dangerInputRef}
                 type="text"
                 autoFocus
@@ -503,7 +507,7 @@ function PermissionBatchView({ items, dequeue }: PermissionBatchViewProps): JSX.
             return (
               <div
                 key={it.reqId}
-                className="flex items-start gap-2 border border-border-default rounded px-3 py-2 hover:bg-hover-bg"
+                className="flex items-start gap-2 border border-border-default rounded px-3 py-2"
               >
                 <span
                   className={`mt-0.5 px-1.5 py-0.5 text-[9px] font-mono font-semibold rounded ${RISK_STYLE[it.risk].badge}`}

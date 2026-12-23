@@ -14,6 +14,36 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.2.0-alpha.4] - 2026-12-23
+
+Prerelease of the `0.2.0` line (skipping `0.2.0-alpha.3` to align prerelease numbering with KodaX `0.8.0-alpha.4`), pinning the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.4` (`kodax/2` revision 11, universal 5-platform native bundle). Latest stable remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) (KodaX `0.7.97`). For the full diff since `v0.2.0-alpha.2`, compare [`v0.2.0-alpha.2...v0.2.0-alpha.4`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.2.0-alpha.2...v0.2.0-alpha.4); for everything since `v0.1.47`, compare [`v0.1.47...v0.2.0-alpha.4`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.1.47...v0.2.0-alpha.4).
+
+### Changed & Performance
+
+- **KodaX `0.8.0-alpha.4` (`kodax/2` revision 11, ADR-113)**:
+  - Upgraded the pinned npm Registry dependency to `@kodax-ai/kodax@0.8.0-alpha.4` across root, desktop, and `package-lock.json`.
+  - `spaceHostToolLease` now forwards optional rev 11 `HostTool.serialScope`, `HostTool.outputSchema`, and `HostToolResult.haltSerialScope` (so stateful Host tools can serialize across both `script` and `direct` modes and halt remaining same-scope calls with `SERIAL_SCOPE_HALTED` on fatal errors while preserving compatibility with rev 10 Hosts).
+  - Inherits KodaX `0.8.0-alpha.4` Script and Host v2 improvements: typed `Promise<Leaf<T>>` Script signatures with `$defs`/`$ref`/`allOf` TypeScript aliases, capability-gated Script prompts and fail-open leaf input validation, Session-scoped warm QuickJS Worker reuse, incremental bracketed cell appends, Host v2 incremental `run-status-index` / split `HostDocument` refresh channels / identity-validated `FileSessionStorage` caches / source-stamp-cached `discoverSkills`, and hardened Windows effect Job PowerShell fallback (60 s startup budget) and same-process run-status write handling.
+- **Faster Windows installation & packaging consolidation**: disabled `asar.smartUnpack` in favor of explicit native/runtime unpack rules, kept Electron-only libraries inside `app.asar`, consolidated physical pure-JS real-Node and ASRT dependencies (`yaml`, `fflate`, `jszip`, `pngjs`, `fast-xml-parser`, `pptxgenjs`, `zod`, `node-forge`, `commander`) into single-file esbuild bundles in `afterPack`, and deduplicated redundant Windows `node-pty` `build/Release/conpty` binaries when prebuilds exist (cutting `win-unpacked` from 3,227 to ~378 files and reducing Windows Defender scan overhead during NSIS extraction and Portable launch).
+- **Runtime Host & Session Store performance**: `RuntimeHostAdapter` reuses authoritative `observeHost` `HostDocument` pushes instead of issuing redundant `session.list` calls on initialization, pushes, live run transitions, or background refreshes; `updateSessionSettings` skips Wiki mount synchronization when the provider did not change; and `session-store` routes reads through the singleton `SessionManager` to reuse SDK `FileSessionStorage` caches.
+- **Shell startup & profile probe caching**: extended the cache TTL of passing shell startup probes and profile canary probes from 30 seconds to 10 minutes so turn-to-turn sends avoid spawning redundant shell processes, while failed probes keep retrying promptly.
+- **Wiki snapshot capture performance**: `captureTrackedFiles` now reads tracked files with bounded concurrency (16) and reuses a stat-validated LRU cache (`size`/`mtimeNs`/`ctimeNs`/`ino`) outside a 2-second Git-style racy-clean margin.
+
+### Fixed
+
+- Pressing **Stop** on a newly submitted Run immediately after a previous Run completes no longer targets the already-ended Run ID when `observeHost` trails `observeSession` ([Issue 269](docs/KNOWN_ISSUES.md)). Previously `selectRuntimeStopIdentity` fell back to `projection.activeRun.runId` / `profileSession.activeRun.runId` without filtering `endedRunIds`, causing `session.cancel` to pass the completed Run ID (`stale_run`) and leaving the new Run running while a subsequent send queued as an interrupt waiting for a safe point.
+
+### Documentation and qualification
+
+- Aligned all four workspace manifests (`package.json`, `apps/desktop/package.json`, `packages/space-ipc-schema/package.json`, `packages/space-ui-kit/package.json`) and `package-lock.json` to `0.2.0-alpha.4` on Registry `@kodax-ai/kodax@0.8.0-alpha.4`.
+- Updated `space_manual` (`tools` topic and inherited SDK `sdk`/`tools` mechanism topics from `0.8.0-alpha.4`; SDK's built-in `kodax_manual` remains untouched) and synchronized `README.md`, `README_CN.md`, `docs/README.md`, `docs/KODAX_CAPABILITY_LEDGER.md`, `docs/FEATURE_LIST.md`, `docs/features/v0.2.0.md`, `docs/KNOWN_ISSUES.md`, `docs/USER_MANUAL.zh-CN.md`, `docs/PRD.md`, `docs/HLD.md`, `docs/DD.md`, `docs/USAGE.md`, and `docs/BUILTIN_SKILLS.md`.
+- Upgraded SDK compatibility tests (`kodax-runtime-compat.test.ts`, `partner-host-tools.test.ts`, `space-manual-topics.test.ts`) to verify `kodax/2` revision 11 contract schemas, live in-process `serialScope` / `haltSerialScope` enforcement, and `0.8.0-alpha.4` manual inheritance; canonicalized `os.tmpdir()` via `fs.realpath` in `scripts/test/consolidate-unpacked-deps.test.mjs` for macOS `/var` → `/private/var` symlinks; hardened `tests/e2e/sdk-unified-contract.spec.ts` to observe a non-terminal `activeRun` in `session.liveSnapshot` before clicking Stop; and added regression tests for packaging consolidation, Runtime Host `observeHost` reuse, shell probe TTL, Wiki snapshot caching, and `selectRuntimeStopIdentity`.
+- Qualification is tracked in [0.2.0-alpha.4 readiness](docs/releases/v0.2.0-alpha.4-release-readiness.md).
+
+### Known issues
+
+- Issue 269 is resolved in this prerelease. Unchanged from `0.2.0-alpha.2`: on Windows, a sandboxed command shows no sandbox state in the Session statistics when the Runtime home is outside the user profile ([Issue 268](docs/KNOWN_ISSUES.md)); a permission dialog or question hides for up to about a second right after it first appears ([Issue 267](docs/KNOWN_ISSUES.md)); and the teardown of a release-script test can intermittently fail to verify its owned Host shutdown on a hosted Linux runner ([Issue 270](docs/KNOWN_ISSUES.md)).
+
 ## [0.2.0-alpha.2] - 2026-12-22
 
 The second prerelease of the `0.2.0` line, carrying `v0.2.0-alpha.1` unchanged together with the six fixes below. The KodaX dependency stays at the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.3` (`kodax/2` revision 10, universal 5-platform native bundle). Latest stable remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) (KodaX `0.7.97`). For the full diff since `v0.2.0-alpha.1`, compare [`v0.2.0-alpha.1...v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.2.0-alpha.1...v0.2.0-alpha.2); for everything since `v0.1.47`, compare [`v0.1.47...v0.2.0-alpha.2`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.1.47...v0.2.0-alpha.2).

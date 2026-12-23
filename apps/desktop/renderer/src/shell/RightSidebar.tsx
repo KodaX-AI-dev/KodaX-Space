@@ -64,6 +64,7 @@ import {
   type SidebarTodoStatus,
 } from './sidebarPlanView.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { isImeComposing } from '../lib/uiInteraction.js';
 import type { MessageKey } from '../i18n/messages.js';
 import { requestShellPopout } from './popoutControl.js';
 import { FileActionMenu } from './FileActionMenu.js';
@@ -1210,6 +1211,7 @@ function ExternalAgentTasksSection(): JSX.Element | null {
                       }))
                     }
                     onKeyDown={(event) => {
+                      if (isImeComposing(event)) return;
                       if (event.key === 'Enter') void sendInput(task.taskId);
                     }}
                     placeholder={t('right.externalAgentInputPlaceholder')}
@@ -2044,7 +2046,7 @@ function SourcesSection({
           >
             <span className="break-all">{projectPath}</span>
             <FolderOpen
-              className="w-3 h-3 mt-0.5 flex-shrink-0 text-fg-faint opacity-0 group-hover/wf:opacity-100"
+              className="w-3 h-3 mt-0.5 flex-shrink-0 text-fg-faint opacity-0 group-hover/wf:opacity-100 group-focus-visible/wf:opacity-100"
               strokeWidth={1.75}
               aria-hidden
             />
@@ -2192,7 +2194,7 @@ function ContextSection({
                   >
                     <FileNameText name={f} className="flex-1" />
                     <Eye
-                      className="w-3 h-3 flex-shrink-0 text-fg-faint opacity-0 group-hover/ctxfile:opacity-100"
+                      className="w-3 h-3 flex-shrink-0 text-fg-faint opacity-0 group-hover/ctxfile:opacity-100 group-focus-visible/ctxfile:opacity-100"
                       strokeWidth={1.75}
                       aria-hidden
                     />

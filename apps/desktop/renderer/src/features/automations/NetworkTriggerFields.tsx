@@ -165,6 +165,64 @@ function useTriggerDryRun(
   return { testing, result, error, reset, run };
 }
 
+function BoundedIntInput({
+  value,
+  min,
+  max,
+  fallback,
+  optional = false,
+  onCommit,
+  ...rest
+}: Omit<React.InputHTMLAttributes<HTMLInputElement>, 'value' | 'onChange' | 'type' | 'min' | 'max'> & {
+  readonly value: number | undefined;
+  readonly min: number;
+  readonly max: number;
+  readonly fallback?: number;
+  readonly optional?: boolean;
+  readonly onCommit: (next: number | undefined) => void;
+}): JSX.Element {
+  const [draft, setDraft] = useState<string>(value === undefined ? '' : String(value));
+  const [focused, setFocused] = useState(false);
+
+  const displayed = focused ? draft : value === undefined ? '' : String(value);
+
+  return (
+    <input
+      {...rest}
+      type="number"
+      min={min}
+      max={max}
+      value={displayed}
+      onFocus={(e) => {
+        setDraft(value === undefined ? '' : String(value));
+        setFocused(true);
+        rest.onFocus?.(e);
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        setDraft(raw);
+        if (raw.trim() === '') {
+          if (optional) onCommit(undefined);
+          return;
+        }
+        const parsed = Number(raw);
+        if (Number.isFinite(parsed) && parsed >= min && parsed <= max) {
+          onCommit(Math.trunc(parsed));
+        }
+      }}
+      onBlur={(e) => {
+        setFocused(false);
+        const normalized = optional
+          ? clampOptionalInt(draft, min, max)
+          : clampBoundedInt(draft, min, max, fallback ?? min);
+        onCommit(normalized);
+        setDraft(normalized === undefined ? '' : String(normalized));
+        rest.onBlur?.(e);
+      }}
+    />
+  );
+}
+
 export function FeedTriggerFields({
   index,
   projectRoot,
@@ -226,63 +284,49 @@ export function FeedTriggerFields({
       <div className="grid grid-cols-2 gap-2 text-xs text-fg-secondary sm:grid-cols-4">
         <label className="flex flex-col gap-1">
           <span>{t('automations.form.pollIntervalLabel')}</span>
-          <input
-            type="number"
+          <BoundedIntInput
             min={60}
             max={86400}
+            fallback={300}
             data-testid={`automation-trigger-feed-interval-${index}`}
             value={trigger.intervalSeconds}
-            onChange={(e) =>
-              onChange({
-                ...trigger,
-                intervalSeconds: clampBoundedInt(e.target.value, 60, 86_400, 300),
-              })
-            }
+            onCommit={(next) => onChange({ ...trigger, intervalSeconds: next ?? 300 })}
             className="rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
           />
         </label>
         <label className="flex flex-col gap-1">
           <span>{t('automations.form.maxIntervalLabel')}</span>
-          <input
-            type="number"
+          <BoundedIntInput
             min={trigger.intervalSeconds}
             max={86400}
+            optional
             data-testid={`automation-trigger-feed-max-interval-${index}`}
-            value={trigger.maxIntervalSeconds ?? ''}
-            onChange={(e) =>
-              onChange({
-                ...trigger,
-                maxIntervalSeconds: clampOptionalInt(e.target.value, trigger.intervalSeconds, 86_400),
-              })
-            }
+            value={trigger.maxIntervalSeconds}
+            onCommit={(next) => onChange({ ...trigger, maxIntervalSeconds: next })}
             className="rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
           />
         </label>
         <label className="flex flex-col gap-1">
           <span>{t('automations.form.debounceLabel')}</span>
-          <input
-            type="number"
+          <BoundedIntInput
             min={0}
             max={3600}
+            optional
             data-testid={`automation-trigger-feed-debounce-${index}`}
             value={trigger.debounceSeconds ?? 0}
-            onChange={(e) =>
-              onChange({ ...trigger, debounceSeconds: clampOptionalInt(e.target.value, 0, 3600) })
-            }
+            onCommit={(next) => onChange({ ...trigger, debounceSeconds: next })}
             className="rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
           />
         </label>
         <label className="flex flex-col gap-1">
           <span>{t('automations.form.cooldownLabel')}</span>
-          <input
-            type="number"
+          <BoundedIntInput
             min={0}
             max={86400}
+            optional
             data-testid={`automation-trigger-feed-cooldown-${index}`}
             value={trigger.cooldownSeconds ?? 0}
-            onChange={(e) =>
-              onChange({ ...trigger, cooldownSeconds: clampOptionalInt(e.target.value, 0, 86_400) })
-            }
+            onCommit={(next) => onChange({ ...trigger, cooldownSeconds: next })}
             className="rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
           />
         </label>
@@ -433,18 +477,13 @@ export function DataWatchTriggerFields({
 
         <label className="flex flex-col gap-1">
           <span>{t('automations.form.pollIntervalLabel')}</span>
-          <input
-            type="number"
+          <BoundedIntInput
             min={60}
             max={86400}
+            fallback={300}
             data-testid={`automation-trigger-data-interval-${index}`}
             value={trigger.intervalSeconds}
-            onChange={(e) =>
-              onChange({
-                ...trigger,
-                intervalSeconds: clampBoundedInt(e.target.value, 60, 86_400, 300),
-              })
-            }
+            onCommit={(next) => onChange({ ...trigger, intervalSeconds: next ?? 300 })}
             className="w-24 rounded border border-border-default bg-surface px-2 py-1 text-xs text-fg-primary"
           />
         </label>
@@ -519,7 +558,21 @@ export function DataWatchTriggerFields({
             data-testid={`automation-trigger-data-liveness-expect-${index}`}
             value={trigger.liveness?.expectContains ?? ''}
             onChange={(e) => {
+              const raw = e.target.value;
+              onChange({
+                ...trigger,
+                liveness: raw.trim()
+                  ? { ...trigger.liveness, expectContains: raw }
+                  : raw.length > 0
+                    ? { ...trigger.liveness, expectContains: raw }
+                    : trigger.liveness?.rejectPatterns?.length
+                      ? { rejectPatterns: trigger.liveness.rejectPatterns }
+                      : undefined,
+              });
+            }}
+            onBlur={(e) => {
               const trimmed = e.target.value.trim();
+              if (trimmed === (trigger.liveness?.expectContains ?? '')) return;
               onChange({
                 ...trigger,
                 liveness: trimmed

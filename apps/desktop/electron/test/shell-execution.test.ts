@@ -152,7 +152,7 @@ test('profile canary results are scoped to the effective command cwd', async () 
   assert.equal(probes, 2);
 });
 
-test('a successful profile canary is refreshed with the Runtime environment cache', async () => {
+test('a successful profile canary stays cached across normal turns and refreshes after 10 minutes', async () => {
   mock.timers.enable({ apis: ['Date'], now: 0 });
   try {
     let probes = 0;
@@ -166,11 +166,14 @@ test('a successful profile canary is refreshed with the Runtime environment cach
       },
     };
 
+    const contract = await resolveKodaXShellExecutionContract('bash', options);
+    assert.equal(contract?.cache?.ttlMs, 30_000);
     await resolveKodaXShellExecutionContract('bash', options);
+    mock.timers.tick(5 * 60_000);
     await resolveKodaXShellExecutionContract('bash', options);
     assert.equal(probes, 1);
 
-    mock.timers.tick(30_001);
+    mock.timers.tick(5 * 60_000 + 1);
     await resolveKodaXShellExecutionContract('bash', options);
     assert.equal(probes, 2);
   } finally {

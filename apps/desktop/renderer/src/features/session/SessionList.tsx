@@ -16,6 +16,7 @@ import { invokeWithTimeout } from '../../lib/ipcInvokeWithTimeout.js';
 import { deleteSessionWithFeedback, ROW_COLLAPSE_CLASS } from '../../lib/deleteSession.js';
 import type { SessionMeta } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { isImeComposing } from '../../lib/uiInteraction.js';
 import type { MessageKey } from '../../i18n/messages.js';
 
 // 'mock' 永远保留——FEATURE_003 Mock adapter 的入口，未配 key 时也能跑通整个流程。
@@ -358,6 +359,7 @@ function SessionListRow({
                 onClick={(e) => e.stopPropagation()}
                 onKeyDown={(e) => {
                   e.stopPropagation();
+                  if (isImeComposing(e)) return;
                   if (e.key === 'Enter') onCommitRename();
                   else if (e.key === 'Escape') onCancelRename();
                 }}
@@ -382,7 +384,7 @@ function SessionListRow({
                 {t('session.deleting')}
               </span>
             ) : (
-              <span className="opacity-0 group-hover:opacity-100 flex gap-1 text-xs">
+              <span className="opacity-0 group-hover:opacity-100 focus-within:opacity-100 flex gap-1 text-xs">
                 <button
                   type="button"
                   onClick={(e) => onStartRename(e, s.sessionId, s.title)}

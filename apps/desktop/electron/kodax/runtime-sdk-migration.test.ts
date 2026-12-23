@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
@@ -13,6 +13,9 @@ import { RuntimeClientIdentityStore } from './runtime/runtime-client-identity.js
 import { settleRuntimeClientExit } from './runtime/runtime-client-exit.js';
 import { RuntimeInputAuthorizationStore } from './runtime/runtime-input-authorization-store.js';
 import { getKodaxDir } from './data-paths.js';
+import { setSessionStoreImpl } from './session-store.js';
+
+after(() => setSessionStoreImpl(null));
 
 for (const revokeQueuedLease of [false, true])
   test(

@@ -112,6 +112,7 @@ function WeekdayToggleRow({
           <button
             key={day}
             type="button"
+            aria-pressed={active}
             data-testid={`${testIdPrefix}-${day}`}
             onClick={() => onToggle(day)}
             className={`rounded border px-2 py-0.5 text-[11px] ${
@@ -219,7 +220,7 @@ function ScheduleTriggerFields({
                   type="button"
                   data-testid={`automation-trigger-remove-time-${index}-${hhmm}`}
                   onClick={() => removeTime(hhmm)}
-                  className="text-fg-muted hover:text-red-400"
+                  className="-mr-1 inline-flex h-5 w-5 items-center justify-center rounded-full text-fg-muted hover:bg-hover-bg hover:text-danger"
                   aria-label={`${t('automations.form.removeTrigger')} ${hhmm}`}
                 >
                   ×

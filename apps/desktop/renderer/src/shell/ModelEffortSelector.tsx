@@ -26,6 +26,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useProductSessionTranscript } from '../store/productSessionView.js';
 import { isSurfaceInteractive } from '../lib/surfaceVisibility.js';
+import { usePopoverDismiss } from '../lib/uiInteraction.js';
 import { BrainCircuit, ChevronDown } from 'lucide-react';
 import type { SessionMeta } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
@@ -87,6 +88,12 @@ export function ModelEffortSelector(): JSX.Element {
   const session = sessions.find((x) => x.sessionId === currentSessionId);
   const [open, setOpen] = useState(false);
   const rootRef = useRef<HTMLDivElement>(null);
+  usePopoverDismiss({
+    open,
+    containerRef: rootRef,
+    onClose: () => setOpen(false),
+    closeOnEscape: false,
+  });
   const [busy, setBusy] = useState(false);
   // 右列展示哪个 provider 的 models — 默认跟随 active provider；
   // 用户在左列点别的 provider 时只改这个，不立即 commit (等点 model 才 commit)。
@@ -383,10 +390,7 @@ export function ModelEffortSelector(): JSX.Element {
       </button>
 
       {open && (
-        <div
-          className="workspace-menu absolute right-0 bottom-full mb-2 w-[460px] max-w-[calc(100vw-32px)] bg-surface-4 border border-border-default rounded-lg shadow-xl text-xs z-50"
-          onMouseLeave={() => setOpen(false)}
-        >
+        <div className="workspace-menu absolute right-0 bottom-full mb-2 w-[460px] max-w-[calc(100vw-32px)] bg-surface-4 border border-border-default rounded-lg shadow-xl text-xs z-50">
           {/* 2 列：Provider | Model */}
           <div className="grid grid-cols-2 gap-0">
             <div className="border-r border-border-default">
@@ -449,17 +453,29 @@ export function ModelEffortSelector(): JSX.Element {
                 ) : (
                   previewModels.map((m) => {
                     const isActive = activeProviderId === previewProvider?.id && activeModel === m;
+                    const isFast = previewProvider?.fastModel === m;
+                    const isDeep = previewProvider?.deepModel === m;
                     return (
                       <button
                         key={m}
                         type="button"
                         onClick={() => void commitProviderAndModel(previewProvider?.id ?? '', m)}
                         disabled={busy || !previewProvider}
-                        className={`w-full text-left px-3 py-1 hover:bg-hover-bg flex items-center gap-2 ${
+                        className={`w-full text-left px-3 py-1 hover:bg-hover-bg flex items-center gap-1.5 ${
                           isActive ? 'text-fg-primary' : 'text-fg-secondary'
                         }`}
                       >
                         <span className="truncate flex-1 font-mono">{m}</span>
+                        {isFast && (
+                          <span className="shrink-0 rounded border border-accent/40 bg-accent/15 px-1 py-0.2 text-[10px] font-medium text-accent-ink">
+                            {t('modelPicker.badge.fast')}
+                          </span>
+                        )}
+                        {isDeep && (
+                          <span className="shrink-0 rounded border border-info/40 bg-info/10 px-1 py-0.2 text-[10px] font-medium text-info">
+                            {t('modelPicker.badge.deep')}
+                          </span>
+                        )}
                         {isActive && (
                           <span className="text-ok" aria-hidden>
                             ✓

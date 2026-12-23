@@ -176,11 +176,30 @@ export function PartnerConnectorMenuContent({
       )}
       {rows.map(({ extensionId, connector, connection, selected: item, configurationRequired }) => {
         const unavailable = !!item && (!item.available || !connection?.connected);
+        const switchDisabled = busy || (!item && !snapshot.context.projectRoot);
+        const canActivateRow =
+          configurationRequired && item && connection
+            ? !busy
+            : connection
+              ? !switchDisabled
+              : true;
+        const activateRow = (): void => {
+          if (!canActivateRow) return;
+          if (configurationRequired && item && connection) {
+            void toggle(connection);
+          } else if (connection) {
+            void toggle(connection);
+          } else {
+            onClose();
+            requestPartnerConnectorManagement(snapshot.context, extensionId);
+          }
+        };
         return (
           <div
             key={`${extensionId}:${connector.id}`}
             data-testid="partner-connector-menu-row"
-            className="flex items-center gap-2 px-3 py-2 hover:bg-hover-bg"
+            onClick={activateRow}
+            className={`flex items-center gap-2 px-3 py-2 ${canActivateRow ? 'cursor-pointer hover:bg-hover-bg' : 'opacity-70'}`}
           >
             <PartnerConnectorIcon
               adapter={connector.adapter}
@@ -198,7 +217,10 @@ export function PartnerConnectorMenuContent({
                 type="button"
                 aria-label={t('connectors.removeUnavailable', { name: connector.name })}
                 disabled={busy}
-                onClick={() => void toggle(connection)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggle(connection);
+                }}
                 className="shrink-0 text-xs text-danger hover:underline disabled:opacity-40"
               >
                 {t('connectors.remove')}
@@ -209,8 +231,11 @@ export function PartnerConnectorMenuContent({
                 role="switch"
                 aria-label={t('connectors.sessionSwitch', { name: connector.name })}
                 aria-checked={!!item}
-                disabled={busy || (!item && !snapshot.context.projectRoot)}
-                onClick={() => void toggle(connection)}
+                disabled={switchDisabled}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void toggle(connection);
+                }}
                 className={`relative h-5 w-9 shrink-0 rounded-full transition-colors disabled:opacity-40 ${item ? (unavailable ? 'bg-danger' : 'bg-accent') : 'bg-fg-muted/35'}`}
               >
                 <span
@@ -222,7 +247,8 @@ export function PartnerConnectorMenuContent({
                 type="button"
                 aria-label={`${t('connectors.connect')} ${connector.name}`}
                 className="inline-flex shrink-0 items-center gap-1 text-xs text-fg-muted hover:text-fg-primary"
-                onClick={() => {
+                onClick={(e) => {
+                  e.stopPropagation();
                   onClose();
                   requestPartnerConnectorManagement(snapshot.context, extensionId);
                 }}

@@ -1,9 +1,9 @@
 // MediaArtifact (F056, static tier) — SVG + image artifacts.
 //
-// SVG renders via <img src="data:image/svg+xml,...">. An <img>-loaded SVG runs in
+// SVG renders via an image element with a data:image/svg+xml URI so it runs in
 // the browser's "secure static mode": scripts/external refs are disabled, so an
-// AI-produced SVG can't execute JS. No eval, no LiveCanvas. (Inline <svg> or
-// <object> would NOT be safe — <img> specifically is.)
+// AI-produced SVG can't execute JS. No eval, no LiveCanvas. (Inline SVG or
+// object embeds would NOT be safe — a static image element specifically is.)
 
 import { useI18n } from '../../../i18n/I18nProvider.js';
 

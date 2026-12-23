@@ -176,18 +176,21 @@ async function readConversationHistoryToleratingMissing(
 }
 
 const DEFAULT_IMPL: SessionStoreImpl = {
-  listSessions: async (opts) => (await loadSdkModule()).listSessions(opts),
-  deleteSession: async (id) => (await loadSdkModule()).deleteSession(id),
-  loadSession: async (id) => (await loadSdkModule()).loadSession(id),
+  // Route reads through the singleton SessionManager so Space shares one
+  // FileSessionStorage instance (reusing SDK directory/summary/location caches
+  // instead of constructing a cold storage instance on every list/load call).
+  listSessions: async (opts) => (await getManager()).listSessions(opts),
+  deleteSession: async (id) => (await getManager()).deleteSession(id),
+  loadSession: async (id) => (await getManager()).loadSession(id),
   loadFullTranscript: async (id) => {
-    const sdk = await loadSdkModule();
+    const manager = await getManager();
     // Guard against a spuriously-old SDK build without the method (never-throw contract).
-    return typeof sdk.loadFullTranscript === 'function' ? sdk.loadFullTranscript(id) : null;
+    return typeof manager.loadFullTranscript === 'function' ? manager.loadFullTranscript(id) : null;
   },
   readConversationHistory: async (id, opts) => {
-    const sdk = await loadSdkModule();
-    return typeof sdk.readConversationHistory === 'function'
-      ? sdk.readConversationHistory(id, opts)
+    const manager = await getManager();
+    return typeof manager.readConversationHistory === 'function'
+      ? manager.readConversationHistory(id, opts)
       : null;
   },
   appendClientNotice: async (id, opts) => {

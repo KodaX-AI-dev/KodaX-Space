@@ -285,3 +285,22 @@ test('the manual teaches persistent Automations apart from in-session Task Dock 
   assert.match(own('ui-map'), /“自动化”（跨会话持久化自动化/);
   assert.match(own('overview'), /自动化以全覆盖工作面打开/);
 });
+
+test('the manual documents rev 11 serialScope, typed Script leaves, warm Worker and inherits SDK rev 11 docs', () => {
+  const toolsOwn = own('tools');
+  assert.match(toolsOwn, /outputSchema/);
+  assert.match(toolsOwn, /Promise<Leaf<T>>/);
+  assert.match(toolsOwn, /serialScope/);
+  assert.match(toolsOwn, /haltSerialScope/);
+  assert.match(toolsOwn, /QuickJS Worker/);
+
+  const sdkContent = resolve('sdk').content;
+  assert.match(sdkContent, /revision 11/);
+  assert.match(sdkContent, /serialScope/);
+  assert.match(sdkContent, /haltSerialScope/);
+  assert.match(sdkContent, /run-status-index/);
+
+  const toolsFull = resolve('tools').content;
+  assert.match(toolsFull, /SERIAL_SCOPE_HALTED/);
+  assert.match(toolsFull, /QuickJS/);
+});

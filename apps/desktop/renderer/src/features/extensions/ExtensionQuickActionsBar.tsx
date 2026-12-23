@@ -282,13 +282,18 @@ function useFittedQuickActionCount(
 
 function useDismissMenu(
   rootRef: RefObject<HTMLDivElement | null>,
+  triggerRef: RefObject<HTMLButtonElement | null>,
   open: boolean,
   onClose: () => void,
 ): void {
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose();
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        onClose();
+        requestAnimationFrame(() => triggerRef.current?.focus());
+      }
     };
     const onMouseDown = (event: MouseEvent): void => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) onClose();
@@ -299,7 +304,7 @@ function useDismissMenu(
       window.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('mousedown', onMouseDown);
     };
-  }, [rootRef, open, onClose]);
+  }, [rootRef, triggerRef, open, onClose]);
 }
 
 interface ExtensionQuickActionsBarProps {
@@ -324,6 +329,7 @@ export function ExtensionQuickActionsBar({
   const skills = useSkillStatus();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const rowRef = useRef<HTMLDivElement | null>(null);
+  const moreButtonRef = useRef<HTMLButtonElement | null>(null);
 
   const hasEntries = uiCatalog.length > 0;
   const containerWidth = useContainerWidth(rootRef, hasEntries);
@@ -339,7 +345,7 @@ export function ExtensionQuickActionsBar({
     [uiCatalog, surface, fittedCap],
   );
 
-  useDismissMenu(rootRef, menuOpen, () => setMenuOpen(false));
+  useDismissMenu(rootRef, moreButtonRef, menuOpen, () => setMenuOpen(false));
   useEffect(() => {
     if (!projection.hasAny) setMenuOpen(false);
   }, [projection.hasAny]);
@@ -377,6 +383,7 @@ export function ExtensionQuickActionsBar({
           ))}
         {(compact || hasOverflowOrMenus) && (
           <button
+            ref={moreButtonRef}
             type="button"
             disabled={disabled}
             aria-haspopup="menu"

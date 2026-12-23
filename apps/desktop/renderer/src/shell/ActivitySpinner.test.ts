@@ -4,7 +4,7 @@ import { createElement, type ComponentType, type PropsWithChildren } from 'react
 import { renderToStaticMarkup } from 'react-dom/server';
 import { I18nProvider } from '../i18n/I18nProvider.js';
 import { useAppStore } from '../store/appStore.js';
-import { ActivitySpinner } from './ActivitySpinner.js';
+import { ActivitySpinner, selectRuntimeStopIdentity } from './ActivitySpinner.js';
 
 const TestI18nProvider = I18nProvider as ComponentType<PropsWithChildren>;
 
@@ -267,4 +267,67 @@ test('spinner includes running background shell count alongside an active foregr
   );
   assert.match(html, /data-testid="run-mark"/);
   assert.match(html, /Background shells: 1|1 个后台命令/);
+});
+
+test('selectRuntimeStopIdentity ignores already-ended Run ids carried by a lagging profile or live snapshot', () => {
+  const endedLive = {
+    sessionId: 's-stop',
+    projectionRevision: 2,
+    cursor: { runtimeId: 'rt', seq: 2 },
+    transcriptRevision: 't',
+    lastTerminalRun: {
+      runId: 'run-prev',
+      sessionId: 's-stop',
+      phase: 'completed' as const,
+      completedAt: 200,
+    },
+    queuedRuns: [],
+    activeTools: [],
+    todos: [],
+    queuedInputs: [],
+    interactions: [],
+  };
+  const laggingProfile = {
+    sessionId: 's-stop',
+    createdAt: 1,
+    surface: 'code' as const,
+    queuedRuns: [],
+    lastActivityAt: 200,
+    activeRun: { runId: 'run-prev', sessionId: 's-stop', phase: 'running' as const, startedAt: 100 },
+  };
+
+  // A lagging profileSession.activeRun whose runId is already in projection.lastTerminalRun
+  // must not become the Stop target for a newly submitted Run (Issue 269).
+  assert.deepEqual(selectRuntimeStopIdentity(endedLive, laggingProfile, true), {
+    requiresExactRunId: false,
+  });
+
+  // Symmetrically, if profile already recorded the Run terminal, a lagging live activeRun must not be targeted.
+  const laggingLive = {
+    ...endedLive,
+    lastTerminalRun: undefined,
+    activeRun: { runId: 'run-prev', sessionId: 's-stop', phase: 'running' as const, startedAt: 100 },
+  };
+  const endedProfile = {
+    sessionId: 's-stop',
+    createdAt: 1,
+    surface: 'code' as const,
+    queuedRuns: [],
+    lastActivityAt: 200,
+    lastTerminalRun: {
+      runId: 'run-prev',
+      sessionId: 's-stop',
+      phase: 'completed' as const,
+      completedAt: 200,
+    },
+  };
+  assert.deepEqual(selectRuntimeStopIdentity(laggingLive, endedProfile, true), {
+    requiresExactRunId: false,
+  });
+
+  // While reconnecting (non-authoritative), a genuinely non-terminal Run still stays an exact Stop target.
+  assert.deepEqual(selectRuntimeStopIdentity(laggingLive, undefined, false), {
+    requiresExactRunId: true,
+    runId: 'run-prev',
+  });
 });

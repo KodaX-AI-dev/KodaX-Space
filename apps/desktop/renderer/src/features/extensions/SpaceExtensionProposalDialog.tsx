@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, ChevronRight, ShieldCheck, Sparkles, X } from 'lucide-react';
 import type {
   SpaceExtensionCommandT,
@@ -6,6 +6,7 @@ import type {
   SpaceExtensionSurfaceScopeT,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { useModalFocusTrap } from '../../lib/uiInteraction.js';
 import { pushToast } from '../../store/toastStore.js';
 import { ExtensionActionIcon } from './ExtensionQuickActionsBar.js';
 import { invokeExtensionHost } from './SpaceExtensionsProvider.js';
@@ -42,6 +43,8 @@ export function SpaceExtensionProposalCard({
   onDismiss,
 }: SpaceExtensionProposalCardProps): JSX.Element {
   const { t } = useI18n();
+  const cardRef = useRef<HTMLDivElement>(null);
+  useModalFocusTrap({ active: true, containerRef: cardRef });
   const { manifest, inspection } = proposal;
   const commandById = new Map<string, SpaceExtensionCommandT>(
     manifest.commands.map((cmd) => [cmd.id, cmd]),
@@ -51,6 +54,8 @@ export function SpaceExtensionProposalCard({
 
   return (
     <div
+      ref={cardRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby="space-extension-proposal-title"
@@ -226,9 +231,12 @@ export function SpaceExtensionProposalCard({
           </div>
         )}
 
-        <details className="rounded-lg border border-border-default bg-surface-2/40">
-          <summary className="flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-fg-secondary hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent">
-            <ChevronRight className="h-3.5 w-3.5 text-fg-muted" aria-hidden />
+        <details className="group rounded-lg border border-border-default bg-surface-2/40">
+          <summary className="flex cursor-pointer list-none items-center gap-1.5 rounded-lg px-3 py-2 text-xs font-medium text-fg-secondary hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent [&::-webkit-details-marker]:hidden">
+            <ChevronRight
+              className="h-3.5 w-3.5 text-fg-muted transition-transform group-open:rotate-90 motion-reduce:transition-none"
+              aria-hidden
+            />
             <span>
               {t('extensions.proposal.inspectCommands', { count: manifest.commands.length })}
             </span>

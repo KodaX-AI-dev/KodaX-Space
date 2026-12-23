@@ -56,6 +56,9 @@ export const automationToolProfileSchema = z.enum([
 ]);
 export type AutomationToolProfileT = z.infer<typeof automationToolProfileSchema>;
 
+export const automationModelTierSchema = z.enum(['default', 'fast', 'deep']);
+export type AutomationModelTierT = z.infer<typeof automationModelTierSchema>;
+
 export const automationMissedPolicySchema = z.enum(['skip', 'run-once']);
 export type AutomationMissedPolicyT = z.infer<typeof automationMissedPolicySchema>;
 
@@ -351,6 +354,7 @@ export const automationDefinitionSchema = z.object({
   permissionMode: permissionModeSchema,
   provider: z.string().trim().min(1).max(128).optional(),
   model: z.string().trim().min(1).max(256).optional(),
+  modelTier: automationModelTierSchema.optional(),
   missedRun: automationMissedPolicySchema,
   overlap: automationOverlapPolicySchema,
   budget: automationBudgetSchema.optional(),
@@ -452,6 +456,7 @@ export const automationCreateChannel = {
     permissionMode: permissionModeSchema.default('accept-edits'),
     provider: z.string().trim().min(1).max(128).optional(),
     model: z.string().trim().min(1).max(256).optional(),
+    modelTier: automationModelTierSchema.optional(),
     missedRun: automationMissedPolicySchema.default('skip'),
     overlap: automationOverlapPolicySchema.default('skip'),
     budget: automationBudgetSchema.optional(),
@@ -479,6 +484,7 @@ export const automationUpdateChannel = {
     permissionMode: permissionModeSchema.optional(),
     provider: z.string().trim().min(1).max(128).nullable().optional(),
     model: z.string().trim().min(1).max(256).nullable().optional(),
+    modelTier: automationModelTierSchema.nullable().optional(),
     missedRun: automationMissedPolicySchema.optional(),
     overlap: automationOverlapPolicySchema.optional(),
     budget: automationBudgetSchema.nullable().optional(),

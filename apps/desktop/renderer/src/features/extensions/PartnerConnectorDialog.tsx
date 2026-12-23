@@ -26,6 +26,11 @@ const surface = floatingSurfaceForBlockingModal(
   'Connector',
   'outside_or_escape',
 );
+const activeJobSurface = floatingSurfaceForBlockingModal(
+  'partner-connector-dialog',
+  'Connector',
+  'explicit_close',
+);
 const actionClass =
   'rounded-lg border border-border-default px-4 py-2 text-sm hover:bg-hover-bg disabled:opacity-40';
 const finished = (job: PartnerConnectorOnboardingT): boolean =>
@@ -298,7 +303,7 @@ export function PartnerConnectorDialog({
   const activeJob = !!job && !finished(job);
   return (
     <FloatingSurfaceHost
-      surface={surface}
+      surface={activeJob ? activeJobSurface : surface}
       role="dialog"
       ariaLabelledBy="partner-connector-title"
       onClose={() => void close()}

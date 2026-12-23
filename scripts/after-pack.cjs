@@ -56,14 +56,7 @@ function listFilesRecursive(root) {
 
 function restorePrunedNativeFiles(context) {
   const repoRoot = path.resolve(__dirname, '..');
-  const sourceRoot = path.join(
-    repoRoot,
-    'node_modules',
-    '@kodax-ai',
-    'kodax',
-    'dist',
-    'native',
-  );
+  const sourceRoot = path.join(repoRoot, 'node_modules', '@kodax-ai', 'kodax', 'dist', 'native');
   if (!fs.existsSync(sourceRoot)) {
     throw new Error('[afterPack] KodaX native source bundle missing: ' + sourceRoot);
   }
@@ -105,5 +98,28 @@ function restorePrunedNativeFiles(context) {
 module.exports = async function afterPack(context) {
   restorePrunedNativeFiles(context);
   deduplicateMacEsbuild(context);
+  const { consolidatePackagedResources } = await import('./consolidate-unpacked-deps.mjs');
+  const resourcesDir =
+    context.electronPlatformName === 'darwin'
+      ? path.join(
+          context.appOutDir,
+          `${context.packager.appInfo.productFilename}.app`,
+          'Contents',
+          'Resources',
+        )
+      : path.join(context.appOutDir, 'resources');
+  const summary = await consolidatePackagedResources({
+    repoRoot: path.resolve(__dirname, '..'),
+    resourcesDir,
+    platform: context.electronPlatformName,
+    arch: Arch[context.arch],
+  });
+  if (summary.stagedPackages.length > 0 || summary.consolidatedResources.length > 0) {
+    console.log(
+      `[afterPack] consolidated physical packages: unpacked=[${summary.stagedPackages.join(', ')}] ` +
+        `extraResources=[${summary.consolidatedResources.join(', ')}]` +
+        (summary.deduplicatedNodePtyConpty ? ' (deduplicated Windows node-pty conpty)' : ''),
+    );
+  }
   await require('./after-pack-win-rcedit.cjs')(context);
 };
