@@ -131,6 +131,15 @@ test('the manual describes current composer, permission and ask_user behavior', 
   assert.match(own('skills'), /allowed-tools 字段会被忽略/);
 });
 
+test('Space help distinguishes tier defaults, overrides and temporary answer cleanup', () => {
+  assert.match(own('providers'), /批量.*已有快速档/);
+  assert.match(own('custom-providers'), /放弃更改/);
+  assert.match(own('quick-ask'), /默认.*快速档.*主模型/);
+  assert.match(own('quick-ask'), /点击面板外.*保留/);
+  assert.match(own('wiki'), /入库.*默认关闭.*语义.*默认开启/);
+  assert.match(own('automations'), /新建.*快速档.*显式指定.*优先/);
+});
+
 test('Space help separates Script from work mode and explains Host goal budgets', () => {
   const modes = own('agent-modes');
   assert.match(modes, /\/script on/);

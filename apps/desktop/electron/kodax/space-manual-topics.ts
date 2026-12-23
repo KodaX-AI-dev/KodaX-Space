@@ -536,6 +536,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
       '入口：Settings -> 任务 -> Models & providers（模型与服务商）。顶部汇总条展示已配置数、默认服务商、自定义数量与凭证存储方式；下方支持按服务商、环境变量、协议或模型搜索，并可在“全部 / 已配置”间切换筛选，分“内置服务商”和“自定义服务商”两组列出。',
       '',
       '内置服务商列表来自 KodaX runtime catalog，以界面为准。每行显示状态、默认模型与已配置的档位芯片；点击任意内置服务商行原地展开详情抽屉，只读展示环境变量名、凭证来源和默认模型，并可直接保存/更新/移除 API Key、即时配置该服务商的档位模型（快速档 fast / 深度档 deep，写入 ~/.kodax/config.json 的 providerModelTiers 并优先于全局档位设置，供子 Agent model_hint、sideQuery 与会话标题生成选用）、执行连接测试（Test）或设为默认（Set default）。内置服务商不能改 base URL 或默认模型；需要自定义端点时点击“添加自定义服务商”。',
+      '展开内置服务商可在档位列表中选择模型，长列表支持搜索。推荐来自服务商的模型目录，点击采用后才会保存。批量应用仅补齐已配置且有推荐的内置服务商，保留已有快速档。移除已保存的密钥需要确认。',
       '',
       '凭证：新 Key 保存在当前 SDK 配置旁受权限保护的 auth.json，renderer 只拿到“是否已配置”。卡片会标明凭证来源（凭证文件、环境变量、Keychain、原生云认证、外部 CLI 登录、运行时环境、Space 专用凭证）。Keychain 不可用时 Key 只保存在内存中。与 CLI 共享凭证必须显式操作（将此凭证与 CLI 共享 / 以此凭证替换 CLI 共享凭证 / 改用 CLI 共享凭证），CLI 已有不同 Key 时不会被覆盖；来源不可用时不会自动换号，可选重试原凭证或改用环境变量。',
       '',
@@ -574,6 +575,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
       '- 模型能力预设（models[].capabilityPreset，可选）：通过中转网关或自建代理调用内置模型时，可按模型选择对应的内置 Provider 与内置模型预设，复用其上下文/输出上限、max_tokens 字段、图片像素上限、多模态支持和推理默认值，不继承官方地址、凭据、费率或缓存设置；仅支持协议匹配的 Chat Completions 或 Anthropic 兼容端点（OpenAI Responses API 不可用）。即使连接级推理设为 none，带预设的模型仍应用预设推理默认值；上下文窗口等显式填写的上限优先于预设。',
       '- 凭证来源：粘贴 API Key（存入 auth.json，表单随即清空）或使用环境变量（只填变量名，Space 不会把 Key 写进 shell）。',
       '- 默认模型（必填）；模型列表（可选，逗号分隔，默认模型自动包含）；快速档模型（fastModel，可选）与深度档模型（deepModel，可选，活跃时优先用于子 Agent model_hint、sideQuery 与会话标题生成，优先于全局档位设置）；上下文窗口（Token，可选）。',
+      '- 修改表单后按 Esc、点击取消或通过面包屑返回时，可确认放弃更改，也可以取消返回继续编辑。',
       '- 推理（思考）：填 Effort 档位列表（含 off 表示可关闭思考）和默认档，或声明该模型没有思考能力；模型选择器据此显示可选强度。',
       '- 启用图片输入 / 启用视频输入：仅在端点确实支持对应多模态输入时打开（OpenAI Responses API 不启用原生视频输入）；视频可另设单文件大小上限（maxVideoBytes）。',
       '- 图片像素上限（可选）：超过该像素数的图片先缩小再发送，对默认模型和模型列表都生效；留空用 KodaX 默认（约 115 万），GLM 视觉模型可填 6100000。在 CLI 里为各模型分别设置的上限不在这里显示，保存时也不会被改动。',
@@ -1406,11 +1408,11 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
     body: text(
       'Quick Ask（快速提问）适合临时问一句、不想打断当前主会话的场景。Ctrl/Cmd+K 打开或关闭，即使焦点在输入框中也生效。需要先打开项目，否则提示“请先打开项目再使用快速提问”。',
       '',
-      '它不是无会话的 side query，而是一个临时 Coder 会话：使用 plan 权限模式（只读，不编辑文件），沿用当前的 provider、模型、推理强度和 agent mode。面板显示进度：正在创建临时会话、等待模型、思考中、使用某工具、正在写回答、完成或失败。',
+      '它不是无会话的 side query，而是一个临时 Coder 会话：使用 plan 权限模式（只读，不编辑文件），默认优先使用所选服务商已配置的快速档，可在提问前切回主模型，选择会在本机记住。没有快速档时使用主模型。面板显示进度：正在创建临时会话、等待模型、思考中、使用某工具、正在写回答、完成或失败。',
       '',
-      '操作：Enter 发送，Shift+Enter 换行，Esc 关闭。再次提问会替换上一次的临时会话；按 Esc、点击面板外或关闭按钮会取消并删除临时会话。',
+      'Enter 发送，Shift+Enter 换行。创建中、回答中或已有回答时，点击面板外会保留当前内容。按 Esc 或点关闭按钮时请留意放弃确认。再次提问会替换前一个临时会话。',
       '',
-      '回答完成后可点“在 Coder 中继续 / Continue in Coder”：临时会话转为正式会话，标题取问题前 80 个字符，确认成功后才加入侧栏并切换过去，历史保留。转换失败时显示“暂时无法转入 Coder，回答仍保留在此处。”，可在状态恢复后重试。',
+      '回答完成后可点“在 Coder 中继续 / Continue in Coder”：临时会话转为正式会话，标题取问题前 80 个字符，确认成功后才加入侧栏并切换过去，历史保留。若刚才用了快速档且主模型已知，转入后会尝试切回主模型，可在输入框旁核对。转换失败时显示“暂时无法转入 Coder，回答仍保留在此处。”，可在状态恢复后重试。',
     ),
     aliases: [
       'Quick Ask',
@@ -1476,6 +1478,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
     body: text(
       '知识库（Knowledge Base / LLM Wiki）是独立的全覆盖工作面，可从左侧栏“知识库”入口打开，在 Coder 与 Partner 中均可使用。每个知识库是一个本地纯 Markdown 目录，标准结构包含 raw/（原始资料）、wiki/（整理后的词条）、index.md、log.md、schema.md 与 .wiki/（内部快照与提取缓存）。',
       '',
+      '当前服务商配置快速档后，入库时可勾选使用快速档（默认关闭），语义 Lint 的快速档默认开启，可手动关闭。',
       '创建与接入：',
       '- 新建知识库：提供通用（general）、项目（project）、研究（research）、档案（dossier）四种预设模板，自动初始化目录结构与 schema。',
       '- 接入已有目录：支持直接导入已有文件夹或 Obsidian 仓库，不破坏原有笔记文件。',
@@ -1516,6 +1519,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
     body: text(
       '自动化（Automations）是 Space 主进程持有的跨会话持久任务，可从左侧栏“自动化”入口打开，在 Coder 与 Partner 中均可使用，并按项目、工作面和状态筛选。它与右侧 Task Dock 的“后台与定时”（只属于当前会话的临时倒计时、后台命令与定时唤醒）并存且互不影响：需要跨会话、长期重复执行的请用自动化。',
       '',
+      '新建表单默认选择快速档，也可以选默认档或深度档。任务显式指定的模型优先。运行时按服务商解析档位，未配置对应模型时保留会话的模型设置。',
       '新建：点击“New Automation”，填写名称、Prompt、项目（选择已有项目或填写绝对路径）、工作面、工具分档（Monitor / Read-only、Report Writer / Read + Write、Full Automation）、权限档位与会话模式。名称、Prompt 与项目路径必填。',
       '',
       '触发规则（1–10 条，取并集，任一命中即运行）：',

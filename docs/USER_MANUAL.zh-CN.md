@@ -4,7 +4,7 @@
   <img src="../resources/icon.png" alt="KodaX Space 应用图标" width="96">
 </p>
 
-> 2026-12-23 预发布基线：**Space `0.2.0-alpha.4` / Registry SDK `@kodax-ai/kodax@0.8.0-alpha.4`（`kodax/2` revision 11）**（跳过 `0.2.0-alpha.3` 以与 KodaX `0.8.0-alpha.4` 对齐；最新正式版仍为 `v0.1.47` / KodaX `0.7.97`）。相对 `0.2.0-alpha.2`，本版升级至 KodaX `0.8.0-alpha.4`（支持 rev 11 有状态 Host 工具 `serialScope` / `haltSerialScope` 串行与失败中止、声明 `outputSchema` 的类型化 Script `Promise<Leaf<T>>`、会话级预热 QuickJS Worker、Host v2 增量索引与缓存，以及更稳健的 Windows PowerShell 监督启动预算），并随发四项 Space 性能优化：Windows 解包依赖合并显著减少安装与启动时的安全软件扫描开销、共享 Host 状态与会话读取复用缓存减少冗余刷新、Shell 探针通过后缓存 10 分钟、Wiki 快照并发与 stat 校验缓存加速入库与撤销；界面布局、快捷键与操作步骤保持不变，应用内 `space_manual` 与内建 `kodax_manual` 已同步更新。详见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md)。
+> 本手册适用于 [Space 0.2.0-alpha.5](releases/v0.2.0-alpha.5-release-readiness.md)，使用 KodaX 0.8.0-alpha.5（kodax/2 revision 11）。应用内可用 space_manual 查询操作步骤，用 kodax_manual 查询 SDK 和 CLI 机制。下方旧版说明保留当时的操作背景。
 
 > 2026-12-22 预发布基线：**Space `0.2.0-alpha.2` / Registry SDK `@kodax-ai/kodax@0.8.0-alpha.3`（`kodax/2` revision 10）**。本版原样携带 `0.2.0-alpha.1`，只修复其后的五处问题，界面、快捷键与操作步骤均无变化，正文不改动；修复让正文已有的描述在边界情况下同样成立：Runtime 连接被替换后，已应答的权限弹窗与提问不会重新出现；向下读取中间消息时阅读位置保持不动、不会跳到最新消息，读完后仍停在原处；只有读者自己到达最新消息才恢复跟随。详见 [0.2.0-alpha.2 发布记录](releases/v0.2.0-alpha.2-release-readiness.md)。
 
@@ -488,6 +488,14 @@ Coder 标题栏的“对话 / 成果”切换复用已有 Artifact 工作区；�
 
 ### Provider
 
+**按服务商设置快速档**
+
+1. 打开「设置 → 模型与服务商」，点击内置服务商所在行，在快速档或深度档列表中选择模型。长列表可搜索，选中后立即保存。只有一个可选模型时，档位选择器不可用。
+2. 推荐来自服务商的模型列表。点击采用才会保存。批量应用只补全已配置、有推荐且尚未设置快速档的内置服务商，保留已有选择。推荐不保证你的账号有该模型的调用权限。
+3. 自定义服务商请进入编辑页填写快速档和深度档，再点保存。按 Esc、取消或点击面包屑返回时，若有未保存的修改，可选择继续编辑或放弃。移除内置服务商的已保存密钥需要确认。
+
+输入框模型列表中的快速档和深度档标记可帮助核对配置。为服务商指定快速档不会替换主对话模型。
+
 内置 Provider 和自定义 OpenAI-compatible/Anthropic-compatible Provider 都从“模型与服务商”管理：顶部为统一的四格汇总条，下方提供搜索与“全部 / 已配置”筛选。内置服务商采用单列可展开列表，点击任意行原地展开详情抽屉，可管理 API Key、测试连接、设为默认以及即时编辑 **模型档位**（写入 `~/.kodax/config.json` 的 `providerModelTiers` 并通过 Host `config.update` 即时生效，按服务商指定 `fast` 快速档与 `deep` 深度档模型，优先于全局 `fastProvider`/`deepProvider` 用于子 Agent `model_hint`、`sideQuery()` 与会话标题生成；留空则沿用当前活跃模型）。点击列表中的自定义服务商行（或“添加自定义服务商”）会进入带面包屑返回的双栏配置子视图：主栏分段配置连接信息与模型档位（含 **快速档模型 `fastModel`** 与 **深度档模型 `deepModel`**），并将继承内置服务商、能力预设、推理与多模态开关收折在“高级配置”折叠区；右侧粘性栏实时展示连接测试与档位路由预览。自定义 OpenAI 兼容服务商可选 **Chat Completions** 或原生 **Responses API**（`/responses`，默认 `store: false` 并支持加密推理回放）。环境变量也可提供凭据；UI 会尽量说明凭据来源。自定义 Provider 的 Base URL、协议和模型名必须与服务端实际兼容；为官方端点配置第二个 API Key 时，可在“高级配置”中选择“继承内置服务商（`baseProvider`）”，协议和官方 Base URL 匹配时自动继承内置模型列表、上下限、推理设置、缓存能力和费率，显式填写的字段仍优先。如果通过中转网关或自建代理访问兼容模型（非官方 Base URL），可在“高级配置”的“模型能力预设（`models[].capabilityPreset`）”里按模型选择协议匹配的内置 Provider 与模型预设，复用其上下文/输出上限、多模态支持和推理默认值（即使连接级推理设为 `none`，带预设的模型仍应用预设推理默认值；显式填写的上下文窗口优先于预设），同时保持网关自己的地址、鉴权、费率与缓存设置独立（OpenAI Responses API 模式不支持该预设）。如果端点模型确实支持视觉或视频输入，可显式勾选“启用图片输入”或“启用视频输入”（并可配置单文件视频上限 `maxVideoBytes`；OpenAI Responses API 不启用原生视频输入）；纯文本模型不要启用。可选的“图片像素上限”决定图片发送前缩小到多少像素，对默认模型和模型列表都生效；留空使用 KodaX 默认（约 115 万像素），GLM 视觉模型可填 6100000。在 KodaX CLI 里为各模型分别设置的上限不会显示在这里，保存表单时也保持不变。
 
 v0.1.46-alpha.10 起，KodaX 目录中的 DeepSeek 默认模型为 `deepseek-flash`（DeepSeek-V4.1-Flash，1M 上下文、384000 最大输出、原生图片输入，走官方 Anthropic 兼容端点），`deepseek-v4-pro` 保持纯文本可选；`zhipu`、`zhipu-coding`、`zai-coding` 三条路由上仍提供多模态 `glm-5.3-flash`。GLM Flash 的目录元数据为 1M 上下文、131072 最大输出且不能关闭思考。除 DeepSeek 的默认模型更名外，已有默认模型不因此改变。
@@ -527,7 +535,7 @@ Workflow 只在显式 Workflow 强信号、`/workflow`、命名 Workflow 或 SDK
 - `/goal update --tokens N` 设置总预算，也可在修改目标时一并指定。用 `/goal update --tokens none` 取消预算上限。
 - 预算耗尽后，用 `/goal resume --tokens N` 提高总预算并恢复。N 是正整数，必须大于已用量。例如已用 1000，设为 1500 后还可用 500。
 
-普通问题没有客户端等待时限；Quick Ask 也会等待真实执行终态，关闭窗口只停止界面观察。`/model default` 清除当前会话的模型覆盖，恢复会话后继续由 Host 解析默认模型。
+普通问题没有客户端等待时限；Quick Ask 也会等待真实执行终态，放弃问答后会尝试取消执行并清理临时会话。`/model default` 清除当前会话的模型覆盖，恢复会话后继续由 Host 解析默认模型。
 
 ## 10. 会话历史、Fork、Rewind 与 Compact
 
@@ -665,6 +673,8 @@ Workflow 是用户显式启动的单次多步骤功能。个人 workflow 与 SDK
 
 ### 自动化（跨会话持久任务）
 
+新建表单的模型档位默认选快速档。可切换到默认档或深度档。任务每次执行时按服务商查询对应模型，显式指定的模型优先。若未配置所选档位，保留会话的模型设置。旧任务不会被批量改成快速档。
+
 左侧栏的“自动化”是与“知识库”并列的全覆盖工作面，Coder 与 Partner 共用，可按项目、工作面和状态筛选。它管理跨会话、长期重复执行的任务：定义、触发规则与运行历史保存在 KodaX 数据目录的 `space/` 下，由 Space 主进程调度，并通过共享 Host 执行。它与右侧 Task Dock 的「后台与定时」分工明确：后者只管当前会话里的临时倒计时、后台命令和定时唤醒。
 
 新建时点击“New Automation”，填写名称、Prompt、项目（选择已有项目或填写绝对路径）、工作面、工具分档（Monitor / Read-only、Report Writer / Read + Write、Full Automation）、权限档位与会话模式；名称、Prompt 与项目路径必填。一条自动化可以添加 1–10 条触发规则，任一命中即运行：
@@ -761,6 +771,8 @@ Runtime owner。KodaX 0.7.97-rc.7 起，A2A 服务不再决定 Host 能否启动
 
 ### 知识库（LLM Wiki，Coder 与 Partner 共用）
 
+当前服务商配置了快速档时，入库对话框允许勾选快速档，默认关闭。语义 Lint 默认开启快速档，可在执行前取消勾选。开关不可用时，请先在「模型与服务商」中保存快速档模型。
+
 点击左侧栏 **知识库** 可打开全覆盖知识库工作面，面向本地纯 Markdown 知识库（标准目录含 `raw/`、`wiki/`、`index.md`、`log.md`、`schema.md` 与 `.wiki/`）：
 
 - **模板创建与已有目录接入**：提供 `general`、`project`、`research`、`dossier` 四套预设模板，也可直接导入已有目录或 Obsidian 仓库。
@@ -815,7 +827,9 @@ Settings → Runtime → External Agents 同时展示 Space Reference Agent 与 
 
 - `Ctrl/Cmd+K` 打开 Quick Ask。
 - `Ctrl/Cmd+Shift+P` 打开命令面板，两者不是同一个功能。
-- Quick Ask 需要项目上下文，当前使用临时 Plan session。Continue in Coder 经 Host 确认后保留原会话继续工作；失败时回答保留在 Quick Ask。
+- Quick Ask 需要项目上下文，使用临时 Plan 会话。若服务商已配置快速档，默认优先使用它。提问前可以切回主模型，应用会在本机记住这个选择。
+- 创建会话、生成回答或显示结果时，点击面板外会保留问答。按 Esc 或点关闭按钮时，可取消放弃并继续查看。再次提问会替换前一次临时会话。
+- 点击 Continue in Coder，经 Host 确认后保留会话和回答。若使用了快速档且主模型已知，应用会尝试切回主模型。请在输入框旁核对。转入失败时，回答保留在 Quick Ask。
 - Handoff inbox 读取 `~/.kodax/handoffs/*.json`；Accept 前会验证目标 session，Dismiss 会移除 descriptor。
 - 当前 Space 已实现 handoff receiver；CLI writer 是否可用取决于 KodaX 的公开契约。
 
