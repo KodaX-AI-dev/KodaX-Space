@@ -12,11 +12,16 @@ import { createRequire } from 'node:module';
 import {
   MAX_ARTIFACT_CONTENT_BYTES,
   looksLikeInteractiveHtml,
+  parseSlideDeck,
   type ArtifactKindT,
 } from '@kodax-space/space-ipc-schema';
 import { registerChannel } from './register.js';
 import { pushToRenderer } from './push.js';
 import { artifactStore } from '../artifact/store.js';
+import { writeDeckPptx } from '../slides/slides-pptx.js';
+import { readDeckPicture } from '../slides/deck-pictures.js';
+import { printDeck } from '../slides/deck-pdf.js';
+import { savedFiles } from '../slides/saved-files.js';
 import {
   extForKind,
   extForImageMime,
@@ -316,12 +321,17 @@ export function registerArtifactChannels(): void {
       await resolveInsideProject(projectRoot, input.path);
     }
     const res = await artifactStore.upsert(input);
-    pushToRenderer('artifact.changed', {
+    if (!res.outdated)
+      pushToRenderer('artifact.changed', {
+        id: res.id,
+        sessionId: input.sessionId,
+        reason: res.created ? 'created' : 'version',
+      });
+    return {
       id: res.id,
-      sessionId: input.sessionId,
-      reason: res.created ? 'created' : 'version',
-    });
-    return { id: res.id, version: res.version };
+      version: res.version,
+      ...(res.outdated ? { outdated: res.outdated } : {}),
+    };
   });
 
   // Legacy read-only Artifact-surface preview. Project File Viewer uses files.*
@@ -464,6 +474,13 @@ export function registerArtifactChannels(): void {
       );
       ext = extForKind(kind);
       bytes = generated.bytes;
+    } else if (kind === 'slides') {
+      const deck = parseSlideDeck(res.content);
+      if (!deck) return { ok: false, error: 'This deck cannot be saved by this version of Space.' };
+      ext = input.pdf ? 'pdf' : extForKind(kind);
+      bytes = input.pdf
+        ? await printDeck(input.id, res.version)
+        : await writeDeckPptx(deck, readDeckPicture);
     } else if (kind === 'image') {
       const parsed = parseDataUri(res.content);
       if (!parsed) return { ok: false, error: 'Invalid image data.' };
@@ -492,6 +509,7 @@ export function registerArtifactChannels(): void {
       resource: input.id,
       details: { kind, exportPath: r.filePath, version: input.version },
     });
+    savedFiles.add(r.filePath);
     return { ok: true, path: r.filePath };
   });
 }

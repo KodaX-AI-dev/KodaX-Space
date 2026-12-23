@@ -269,6 +269,7 @@ export function ModeSelector(): JSX.Element {
         type="button"
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
+        data-mode={current}
         className={[
           'composer-control text-sm px-2 py-0.5 rounded bg-surface-2 border border-border-default text-fg-secondary hover:bg-hover-bg flex items-center gap-1',
           currentSurface === 'partner' ? 'partner-permission-selector' : '',

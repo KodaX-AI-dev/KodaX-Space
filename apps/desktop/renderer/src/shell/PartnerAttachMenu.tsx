@@ -11,6 +11,7 @@ import {
 import { useAppStore } from '../store/appStore.js';
 import { Caret } from '../components/Caret.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { skillText } from '../features/partner/partnerSkillText.js';
 import { useAttachCatalog } from './useAttachCatalog.js';
 import type { ComposerToken } from './ComposerTokenNode.js';
 import { safeSkillSlashText, skillInsertToken } from './skillSlash.js';
@@ -37,7 +38,7 @@ export function PartnerAttachMenu({
   partnerConnectorContent,
   partnerExpertContent,
 }: PartnerAttachMenuProps): JSX.Element | null {
-  const { t } = useI18n();
+  const { t, effectiveLocale } = useI18n();
   const currentProjectPath = useAppStore((state) => state.currentProjectPath);
   const [flyout, setFlyout] = useState<Flyout>(null);
   const {
@@ -223,9 +224,12 @@ export function PartnerAttachMenu({
               className="flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover-bg"
             >
               <code className="font-mono text-ok">
-                {safeSkillSlashText(skill.name, slashCommands)}
+                {skillText(skill.name, effectiveLocale)?.name ??
+                  safeSkillSlashText(skill.name, slashCommands)}
               </code>
-              <span className="min-w-0 flex-1 truncate text-fg-muted">{skill.description}</span>
+              <span className="min-w-0 flex-1 truncate text-fg-muted">
+                {skillText(skill.name, effectiveLocale)?.about ?? skill.description}
+              </span>
             </button>
           ))}
         </PartnerFlyout>

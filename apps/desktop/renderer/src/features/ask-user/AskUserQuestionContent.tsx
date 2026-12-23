@@ -50,12 +50,12 @@ export function AskUserQuestionContent(props: AskUserQuestionContentProps): JSX.
   return (
     <div className="space-y-2">
       {props.multiProgress && (
-        <div className="font-mono text-[10px] text-fg-muted">
+        <div className="ask-card-progress font-mono text-[10px] text-fg-muted">
           {props.multiProgress.index + 1}/{props.multiProgress.total}
         </div>
       )}
       {props.question.header && (
-        <div className="font-mono text-[10px] uppercase text-fg-muted">
+        <div className="ask-card-topic font-mono text-[10px] uppercase text-fg-muted">
           {truncate(props.question.header, 96)}
         </div>
       )}
@@ -90,7 +90,7 @@ export function AskUserQuestionContent(props: AskUserQuestionContentProps): JSX.
           >
             <legend
               id={questionLabelId}
-              className="mb-2 whitespace-pre-wrap text-sm leading-relaxed text-fg-primary"
+              className="ask-card-question mb-2 whitespace-pre-wrap text-sm leading-relaxed text-fg-primary"
             >
               {truncate(props.question.question, 1500)}
             </legend>
@@ -108,7 +108,8 @@ export function AskUserQuestionContent(props: AskUserQuestionContentProps): JSX.
               return (
                 <label
                   key={option.value}
-                  className={`block w-full rounded border px-3 py-2 text-left transition focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/40 ${
+                  data-chosen={selected}
+                  className={`ask-card-option block w-full rounded border px-3 py-2 text-left transition focus-within:border-accent focus-within:ring-1 focus-within:ring-accent/40 ${
                     selected
                       ? 'border-ok bg-ok/12 text-fg-primary'
                       : 'border-border-default bg-surface text-fg-primary hover:bg-hover-bg'
@@ -193,7 +194,7 @@ export function AskUserQuestionContent(props: AskUserQuestionContentProps): JSX.
             type="button"
             disabled={props.busy}
             onClick={props.multiProgress.onBack}
-            className="rounded bg-surface-3 px-3 py-1.5 text-xs text-fg-primary hover:bg-hover-bg disabled:opacity-50"
+            className="ask-card-other rounded bg-surface-3 px-3 py-1.5 text-xs text-fg-primary hover:bg-hover-bg disabled:opacity-50"
           >
             {t('askUser.back')}
           </button>
@@ -202,7 +203,7 @@ export function AskUserQuestionContent(props: AskUserQuestionContentProps): JSX.
           type="button"
           disabled={props.busy}
           onClick={props.onCancel}
-          className="rounded bg-surface-3 px-3 py-1.5 text-xs text-fg-primary hover:bg-hover-bg disabled:opacity-50"
+          className="ask-card-other rounded bg-surface-3 px-3 py-1.5 text-xs text-fg-primary hover:bg-hover-bg disabled:opacity-50"
         >
           {t('askUser.cancelEsc')}
         </button>
@@ -210,7 +211,7 @@ export function AskUserQuestionContent(props: AskUserQuestionContentProps): JSX.
           type="button"
           disabled={props.submitDisabled}
           onClick={props.onSubmit}
-          className="rounded border border-ok/50 bg-ok/15 px-3 py-1.5 text-xs font-medium text-ok hover:bg-ok/25 disabled:cursor-not-allowed disabled:opacity-50"
+          className="ask-card-submit rounded border border-ok/50 bg-ok/15 px-3 py-1.5 text-xs font-medium text-ok hover:bg-ok/25 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {t('askUser.submit')}
         </button>

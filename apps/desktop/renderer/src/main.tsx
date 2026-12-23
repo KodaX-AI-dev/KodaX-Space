@@ -2,6 +2,7 @@ import React from 'react';
 import ReactDOM from 'react-dom/client';
 import App from './App';
 import { ArtifactWindow, parseArtifactHash } from './features/artifact/ArtifactWindow';
+import { DeckPrint, parseDeckPrintHash } from './features/slides/SlidesPrint';
 import { I18nProvider } from './i18n/I18nProvider';
 import { installScrollbarAutoHide } from './lib/scrollbarAutoHide';
 import { RendererErrorBoundary } from './RendererErrorBoundary';
@@ -11,6 +12,7 @@ import '@fontsource-variable/geist';
 import '@fontsource-variable/jetbrains-mono';
 import './styles.css';
 import './workspace.css';
+import './partner.css';
 
 // v0.1.3.1 修复 F019 FOUC：在 React render 之前同步把 theme class 打到 <html>，
 // 防"启动一帧暗色 → 用户的 light/system 偏好生效后再切"的视觉闪屏。
@@ -44,12 +46,19 @@ if (!rootEl) {
 // F059c L3：`#artifact?id=…` hash → 这是 artifact.openWindow 开的独立最大化窗口，
 // 挂载精简的 <ArtifactWindow/>（自读取 artifact，无主窗 store）而非整个 <App/>。
 const artifactParams = parseArtifactHash(window.location.hash);
+const deckToPrint = parseDeckPrintHash(window.location.hash);
 
 ReactDOM.createRoot(rootEl).render(
   <React.StrictMode>
     <RendererErrorBoundary>
       <I18nProvider>
-        {artifactParams ? <ArtifactWindow params={artifactParams} /> : <App />}
+        {deckToPrint ? (
+          <DeckPrint {...deckToPrint} />
+        ) : artifactParams ? (
+          <ArtifactWindow params={artifactParams} />
+        ) : (
+          <App />
+        )}
       </I18nProvider>
     </RendererErrorBoundary>
   </React.StrictMode>,

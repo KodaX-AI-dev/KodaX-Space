@@ -18,28 +18,30 @@
 - Upstream Baseline: `origin/main`（只读取和吸收上游改动，不修改主线）
 - Development / Upload Branch: `feature/partner-maintenance-20260917`（代码、修复和文档统一上传；不向 main 提 PR 或合并，见 [Development](DEVELOPMENT.md)）
 - Historical Integration Git Snapshot: main merge `a2f7a1b0` via [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5); source `f8daed67` preserved; beta.3 status: [release readiness](../releases/v0.1.46-beta.3-release-readiness.md)
-- Last Updated: 2026-11-29（吸收 `origin/main` 至 Space `v0.1.47-beta.3`；统一开发与上传分支约定不变）
+- Last Updated: 2026-12-22（新增 PF015、PF016；吸收 `origin/main` 至 Space `0.2.0-alpha.2`）
 
 Integration evidence: PF001–PF013 existing implementations entered `main` in [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5) at `a2f7a1b0` and originally shipped in Space beta.3, whose GitHub release was subsequently withdrawn. Integration history is retained in the beta.4 candidate; this does not complete the remaining development or real-account acceptance for PF001–PF003. Existing F146 mappings are retained; no new Space F-ID is assigned.
 
 ## Feature Index
 
-| ID    | Title                                                | Category    | Priority | Partner Target | Dev Status | Integration | Space Feature | Design                                           |
-| ----- | ---------------------------------------------------- | ----------- | -------- | -------------- | ---------- | ----------- | ------------- | ------------------------------------------------ |
-| PF001 | Partner Extension & Expert Library                   | New         | High     | `v0.1.0`       | InProgress | Integrated  | F146          | [PF001 design](features/v0.1.0.md#feature-pf001) |
-| PF002 | Governed Connector Previews & Feishu Platform Expert | New         | High     | `v0.1.0`       | InProgress | Integrated  | F146          | [PF002 design](features/v0.1.0.md#feature-pf002) |
-| PF003 | Receipt-First Delivery & Unified Workspace           | Enhancement | High     | `v0.1.0`       | InProgress | Integrated  | F146          | [PF003 design](features/v0.1.0.md#feature-pf003) |
-| PF004 | Shared Connector Capabilities & Builder Methodology  | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF004 design](features/v0.1.0.md#feature-pf004) |
-| PF005 | Tencent Docs & Personal Mail Connectors              | New         | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF005 design](features/v0.1.0.md#feature-pf005) |
-| PF006 | Slack, Zoom & GitHub Read Connectors                 | New         | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF006 design](features/v0.1.0.md#feature-pf006) |
-| PF007 | Composable Experts & Shared Connector Guidance       | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF007 design](features/v0.1.0.md#feature-pf007) |
-| PF008 | Persistent Expert Conversations                      | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF008 design](features/v0.1.0.md#feature-pf008) |
-| PF009 | Reusable Expert Catalog Expansion                    | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF009 design](features/v0.1.0.md#feature-pf009) |
-| PF010 | Office Expert Research & Reuse                       | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF010 design](features/v0.1.0.md#feature-pf010) |
-| PF011 | Expert Portraits & Browsable Profiles                | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF011 design](features/v0.1.0.md#feature-pf011) |
-| PF012 | Partner Cold-start Home                              | Enhancement | Medium   | `v0.1.0`       | Completed  | Integrated  | —             | [PF012 design](features/v0.1.0.md#feature-pf012) |
-| PF013 | Sales, Hiring, Onboarding & Presentations            | Enhancement | Medium   | `v0.1.0`       | Completed  | Integrated  | —             | [PF013 design](features/v0.1.0.md#feature-pf013) |
-| PF014 | Partner SDK History Turns for Fork & Rewind          | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF014 design](features/v0.1.0.md#feature-pf014) |
+| ID    | Title                                                | Category    | Priority | Partner Target | Dev Status | Integration | Space Feature | Design                                                |
+| ----- | ---------------------------------------------------- | ----------- | -------- | -------------- | ---------- | ----------- | ------------- | ----------------------------------------------------- |
+| PF001 | Partner Extension & Expert Library                   | New         | High     | `v0.1.0`       | InProgress | Integrated  | F146          | [PF001 design](features/v0.1.0.md#feature-pf001)      |
+| PF002 | Governed Connector Previews & Feishu Platform Expert | New         | High     | `v0.1.0`       | InProgress | Integrated  | F146          | [PF002 design](features/v0.1.0.md#feature-pf002)      |
+| PF003 | Receipt-First Delivery & Unified Workspace           | Enhancement | High     | `v0.1.0`       | InProgress | Integrated  | F146          | [PF003 design](features/v0.1.0.md#feature-pf003)      |
+| PF004 | Shared Connector Capabilities & Builder Methodology  | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF004 design](features/v0.1.0.md#feature-pf004)      |
+| PF005 | Tencent Docs & Personal Mail Connectors              | New         | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF005 design](features/v0.1.0.md#feature-pf005)      |
+| PF006 | Slack, Zoom & GitHub Read Connectors                 | New         | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF006 design](features/v0.1.0.md#feature-pf006)      |
+| PF007 | Composable Experts & Shared Connector Guidance       | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF007 design](features/v0.1.0.md#feature-pf007)      |
+| PF008 | Persistent Expert Conversations                      | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF008 design](features/v0.1.0.md#feature-pf008)      |
+| PF009 | Reusable Expert Catalog Expansion                    | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF009 design](features/v0.1.0.md#feature-pf009)      |
+| PF010 | Office Expert Research & Reuse                       | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF010 design](features/v0.1.0.md#feature-pf010)      |
+| PF011 | Expert Portraits & Browsable Profiles                | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF011 design](features/v0.1.0.md#feature-pf011)      |
+| PF012 | Partner Cold-start Home                              | Enhancement | Medium   | `v0.1.0`       | Completed  | Integrated  | —             | [PF012 design](features/v0.1.0.md#feature-pf012)      |
+| PF013 | Sales, Hiring, Onboarding & Presentations            | Enhancement | Medium   | `v0.1.0`       | Completed  | Integrated  | —             | [PF013 design](features/v0.1.0.md#feature-pf013)      |
+| PF014 | Partner SDK History Turns for Fork & Rewind          | Enhancement | High     | `v0.1.0`       | Completed  | Integrated  | —             | [PF014 design](features/v0.1.0.md#feature-pf014)      |
+| PF015 | Office Task Home & Slide Style Picker                | Enhancement | High     | `v0.1.0`       | InProgress | Local       | —             | [PF015](#pf015--office-task-home--slide-style-picker) |
+| PF016 | Editable Slides                                      | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF016](#pf016--editable-slides)                      |
 
 ## Feature Details
 
@@ -244,14 +246,51 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 - Updated: 2026-11-08
 - Evidence: 随 Space beta.4 适配集成到主线，代码提交 `74f55ee8`；Runtime Partner Fork/回退、子会话工作面与绑定保留的源码/Windows 成品场景通过（retries=0）。见 [主线整合验收](../releases/kodax-beta4-space-adaptation.md#本次主线整合与复验) 和 [集成映射](INTEGRATION.md)。未发布新版本。
 
+### PF015 — Office Task Home & Slide Style Picker
+
+- Description: Partner 页面骨架按“交付一件作品”组织：首页（一个输入框，上方一直在放成品的演示，默认 PPT，指到哪种就放哪种）、作品页、模版页（第二个标签为我的素材）、插件页（专家、技能、连接器三个标签）、对话与作品并排的会话页、对应的左侧栏。模版是现成的整份成品，按用户要求恢复为独立一页；样子仍可在做好后更换。首页仍按成果组织，任务会自动绑定合适的专家；专家和技能按用户要求（2026-12-23）恢复入口，与连接器同在插件页。写文档与做 PPT 直接使用 Partner 基础 Agent，不恢复已停用的“文档处理”“幻灯片”专家。
+- Category: Enhancement
+- Priority: High
+- Partner Target: `v0.1.0`
+- Dev Status: InProgress
+- Integration Status: Local
+- Space Feature: —
+- Design: 设计稿 `docs/design/partner-office/index.html`。要做的类型集中在 `partnerOfficeTasks.ts`，作品的合并、分类和读取集中在 `partnerWorks.ts`；新增一种能力时在这两处登记，再加它自己的查看页。首页上方的演示由 `PartnerStage.tsx` 决定放什么、放到哪；PPT 在 `PartnerReel.tsx`，直接使用模版的真实页面；文档、表格和比对在 `PartnerPaper.tsx`，动效由一个 CSS 变量 `--feed`（做到了多少）驱动，示例在 `paperSamples.ts`。看不见时停止，减少动态效果或极简档时只显示一页。输入框里的灰字示例由 `PartnerStage.tsx` 给出，不写入编辑器；发送由 `usePartnerSubmit.ts` 先接手：空白时换成示例，新的 PPT 先由 `PartnerTemplatePicker.tsx` 选模版。选了哪一种在 `partnerRequest.ts`，随请求交给 Agent；右侧的占位页是 `SlidesStarting.tsx`（面板标签类型 `deckStart`），PPT 建好后被作品标签替换。架构就是一份只有封面的 PPT：`coming` 列出还没做的页（标题、讲什么、版式），`planning` 表示还在用户手里，此时 `add_page` 会被拒绝；用户点“开始做”或 Agent 在用户同意后发出 `start` 才继续。架构页是 `SlidesOutline.tsx`，和编辑器共用 `deckDrafts.ts` 的保存与撤销。录屏用的场景、演示模型和步骤在 `docs/partner/demo-recording/`。外观集中在 `partner.css`，只在 `<html data-surface="partner">` 下生效，不影响 Coder。PPT 的生成与点选修改见 PF016，改图片未包含在内。素材保存在 Space 数据目录的 `assets/`（`electron/assets/asset-store.ts`），所有项目共用；删除只从列表移走，文件保留给已引用它的 PPT。插件页在 `PartnerPluginsPage.tsx`，三个标签各自一个文件；专家目录由 `usePartnerExpertCatalog.ts` 读取，输入框“+”共用，已停用的专家不列出；自带技能的中文名在 `partnerSkillText.ts`，新增办公技能时在此登记。插件库自带的隔离页面不再用于内置库，其他已安装的插件库仍可从专家标签底部打开。原“资料”面板没有界面入口，代码仍保留，待决定是否移除。
+- Created: 2026-12-22
+- Updated: 2026-12-23
+- Evidence: `partnerOfficeTasks.test.ts`、`partnerExpertDraft.test.ts`、`partnerSkillText.test.ts`、`PartnerHome.test.ts`、`PartnerReel.test.ts`、`partnerWorks.test.ts`、`PartnerSessionBar.test.tsx`、`homeTopic.test.ts`、`asset-store.test.ts`、`prepareAsset.test.ts`、`autoTitle.test.ts`、`tests/e2e/{partner-layout,partner-mode,partner-slides,partner-assets,partner-bundled,partner-connections}.spec.ts`（最后一项用真实 stdio MCP 服务验证 Partner 可调用）。尚未用真实模型验收成果质量。
+
+### PF016 — Editable Slides
+
+- Description: 从模版或一句需求开始，Agent 生成 PPT；用户点选一处说怎么改，或直接在页面上改字、拖动、改数据、加页调序；可放映，另存为原生可编辑的 PPTX 或 PDF。
+- Category: New
+- Priority: High
+- Partner Target: `v0.1.0`
+- Dev Status: InProgress
+- Integration Status: Local
+- Space Feature: —
+- Design: 文档是一份页与元素清单（`packages/space-ipc-schema/src/slides.ts`），保存为 `slides` 类型 Artifact，沿用现有版本、右侧面板和另存为。Agent 只给每页内容，`slide-layout.ts` 计算位置与字号；`slide-changes.ts` 按页与元素编号修改，全部成功或全部不改，Agent 工具与手动编辑共用；两者都在共享包中，主进程与渲染进程使用同一份。样式在 `slide-styles.ts`：配色、字体，以及封面、章节页和结束页的构图（`opening`：图片放哪、文字挂在哪、标题最大多大）；内页在各样式中位置相同。换样式时 `pageInStyle` 只重排这三种页面。每种样式有四种底色（`tone`）。自带图片登记在 `slide-pictures.ts`（编号以 `space-` 开头，文件在 `apps/desktop/public/slide-pictures/`），是普通的图片元素，可以换掉、裁剪和导出；图片由本项目用着色器渲染，没有第三方素材。工具说明不能超过 4096 字，否则所有消息都发不出去，有测试把关。Agent 能写的内容在 `slide-content.ts`。
+  - 逐页生成：`create_slides` 的 `outline` 记下整份目录，未写的页存在 `coming`，`update_slides` 的 `add_page` 每次写一页，回答里说明下一页是什么。只在末尾加页时不检查版本，因此用户可以同时修改前面的页。做的过程中存下的版本以 `SLIDES_IN_THE_MAKING` 标记，历史中不显示。界面的跟随、标记和提示在 `useAgentPages.ts`。
+  - 局部样式：文字仍是一段纯文本，样式不同的部分另记在 `marks`（`slide-words.ts`），Agent 改字不受影响；表格的单元格样式记在 `cells`，列宽、行高记在 `widths`、`heights`。合并的格子记在左上角那一格的 `rowSpan` / `colSpan`，网格本身始终完整，被盖住的格子留空。`slide-table.ts` 的 `slideCellText` 把一格变成一段文字，页面、输入和导出都用它，所以格子里也能只改几个字。`format` 的 `part` 限定到几个字或一块格子，`merge` 合并或拆分。
+  - 页面上打字：`SlideTextField.tsx`（文字，每次输入后按数据重画，输入法组字时不动）、`SlideTableField.tsx`（表格，正在输入的那一格用的也是 `SlideTextField`）、`SlideCrop.tsx`（裁剪）。`slidePart.ts` 记住正在改哪一部分，工具条、设置面板、右键和快捷键都经过 `slideEdits.ts`，因此效果一致。工具条在 `SlideFloatBar.tsx`。
+  - 批注：保存在页面的 `comments` 中，`comment` / `reply` / `remove_comment` 与其他修改走同一套；工具里的回复一律记为 Agent 所写。界面在 `SlideComments.tsx`。
+  - 手动编辑：`features/slides/deckDrafts.ts` 负责保存、撤销和合并。`artifact.create` 增加 `baseVersion`（版本已变时不保存并返回 `outdated`）与 `amend`（写回本次编辑的版本）；Agent 开始运行后不再写回，避免改动它可能已读过的版本。版本满 100 时 PPT 丢弃最旧的，其他类型仍拒绝。
+  - 编辑器：`SlidesEditor.tsx` 组装 `SlideRail`（页面）、`SlideStage`（画布与缩放）、`SlideCanvas`（选中、拖动、改字）、`SlideToolbar`（悬浮工具条）、`SlideInspector`（设置、样子、图层）。`slideSelection.ts` 保存打开的页和选中的元素，随消息写进 `<slide_selection>`；`deckExpanded.ts` 控制占满窗口。
+  - 模版：`features/slides/templates/` 中的内容加样式，不是另一种格式；选中后把页面顺序写进 `<slide_template>` 随消息送出（`slideTemplateChoice.ts`），只含示例标题，不含示例数字。
+  - PDF：`electron/slides/deck-pdf.ts` 在不显示的窗口中载入同一页面组件并打印。
+- Not yet: 逐个元素设置动画、演讲者双屏、圈选截图、把用户自己的 PPTX 变成模版；组合和锁定不写进导出的文件；打开别人的 PPTX（计划只改文字和位置）；文档与表格的模版。
+- Created: 2026-12-22
+- Updated: 2026-12-23
+- Evidence: `packages/space-ipc-schema/src/{slides,slide-table}.test.ts`、`features/slides/templates/templates.test.ts`、`electron/slides/slides-tools.test.ts`、`features/slides/**/*.test.ts`、`tests/e2e/{partner-slides,partner-slides-edit,partner-slides-agent,partner-slides-tools,partner-slides-table,partner-assets}.spec.ts`（真实 Electron 窗口，模型调用为脚本）。导出的 PPTX 用 macOS 系统预览渲染核对过版式（系统预览不显示任何图表）；在 macOS 的 WPS 中打开过文字样式、形状、图片和表格（含合并单元格）并据此修正了表格行线，图表页尚未在 WPS 中核对。尚未在 PowerPoint 中打开，尚未用真实模型验收内容质量。
+
 ## Summary
 
-- Total: 14
+- Total: 16
 - Planned: 0
-- InProgress: 3
+- InProgress: 5
 - Completed: 11
-- Local: 0
+- Local: 2
 - Ready: 0
 - Proposed: 0
 - Integrated: 14
-- Next PF ID: PF015
+- Next PF ID: PF017

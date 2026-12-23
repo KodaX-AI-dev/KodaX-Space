@@ -2,6 +2,9 @@ import { productItemBodyLength } from '../../lib/productItemContent.js';
 import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
 import type { UserMessage, QueuedUserMessage } from '../../store/transcriptTypes.js';
 import type { ConversationMessage } from './conversationMessage.js';
+import { splitSlideSelection } from '../slides/slideSelection.js';
+import { splitSlideTemplate } from '../slides/slideTemplateChoice.js';
+import { withoutTaskPrompt } from '../partner/partnerRequest.js';
 import type { LocalNoticeMessage, WorkflowNoticeMessage } from '../../store/appStore.js';
 import type { TranscriptGap } from '../../store/productSessionView.js';
 
@@ -120,17 +123,22 @@ function displayItem(
         path,
         ...(mediaType !== undefined ? { mediaType } : {}),
       })) ?? [];
-  if (item.type === 'user')
+  if (item.type === 'user') {
+    const { text: words, about } = splitSlideSelection(withoutTaskPrompt(item.text));
+    const { text, template } = splitSlideTemplate(words);
     return {
       kind: 'user',
       ...body,
       // A sent query keeps its local bubble id when the SDK item takes it over, so the row is not remounted.
       ...(localUserId ? { id: localUserId, sourceItemId: item.id } : { id: item.id }),
-      content: item.text,
+      content: text,
+      ...(about ? { about } : {}),
+      ...(template ? { template } : {}),
       sentAt: item.timestamp ?? 0,
       ...(item.imageAttachments ? { attachments: item.imageAttachments } : {}),
       ...(videoAttachments.length > 0 ? { videoAttachments } : {}),
     };
+  }
   if (item.type === 'assistant' || item.type === 'thinking')
     return {
       kind: 'assistant_text',

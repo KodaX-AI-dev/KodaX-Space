@@ -149,16 +149,13 @@ test('Partner proposal review and checkpoint rollback are reachable and change o
     await completePrompt(space, provider, 'FOLLOWUP_PROPOSE_APPLY');
     const id = await currentSdkSession(space);
     await waitSdkIdle(space, id);
-    await expect(
-      space.page
-        .getByTestId('partner-context-rail')
-        .getByRole('button')
-        .filter({ hasText: 'reviewed.md' }),
-    ).toBeVisible();
+    // What needs the user is called out in the header, and leads straight to it.
+    const waiting = space.page.getByTestId('partner-reviews-button');
+    await expect(waiting).toHaveText('1 waiting for you');
+    await waiting.click();
     await space.page
-      .getByTestId('partner-context-rail')
-      .getByRole('button')
-      .filter({ hasText: 'reviewed.md' })
+      .getByTestId('partner-reviews-menu')
+      .getByRole('button', { name: 'reviewed.md', exact: true })
       .click();
     const reviews = space.page.getByTestId('partner-file-proposals-panel');
     await expect(reviews).toContainText('REVIEWED_CONTENT');

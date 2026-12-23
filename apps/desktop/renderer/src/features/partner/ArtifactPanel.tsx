@@ -18,6 +18,7 @@ interface ArtifactPanelProps {
     readonly snapshot?: TransientArtifactSnapshot;
   };
   readonly includeRemoteOutputs?: boolean;
+  readonly toolbarSlot?: HTMLElement | null;
   readonly onOpenDetail?: (target: PartnerDetailOpenTarget) => void;
 }
 
@@ -159,6 +160,7 @@ function PartnerOutputIndex({
 export function ArtifactPanel({
   focusedArtifact,
   includeRemoteOutputs = true,
+  toolbarSlot,
   onOpenDetail,
 }: ArtifactPanelProps): JSX.Element {
   return (
@@ -171,6 +173,7 @@ export function ArtifactPanel({
         <ArtifactsView
           focusedId={focusedArtifact?.id ?? null}
           focusedSnapshot={focusedArtifact?.snapshot ?? null}
+          toolbarSlot={toolbarSlot}
         />
       </div>
     </aside>

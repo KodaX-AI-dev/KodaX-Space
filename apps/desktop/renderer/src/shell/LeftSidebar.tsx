@@ -28,7 +28,6 @@ import {
   Monitor,
   Pin,
   PinOff,
-  Blocks,
   SquarePen,
   Trash2,
   Zap,
@@ -38,6 +37,14 @@ import { moveWithinVisible } from './sortPreview.js';
 import { useDragSort, type DragSort } from './useDragSort.js';
 import { useAppStore } from '../store/appStore.js';
 import { startNewConversation } from '../store/newConversation.js';
+import {
+  usePartnerWorks,
+  WORK_GROUP_ICONS,
+  WORK_GROUP_LABELS,
+  workGroupBySession,
+  type WorkGroup,
+} from '../features/partner/partnerWorks.js';
+import { PartnerSidebarNav, type PartnerPageId } from '../features/partner/PartnerSidebarNav.js';
 import { useSurfaceStore } from '../store/surface.js';
 import { Caret } from '../components/Caret.js';
 import {
@@ -90,9 +97,11 @@ interface LeftSidebarProps {
   readonly onOpenWiki?: () => void;
   readonly automationsActive?: boolean;
   readonly onOpenAutomations?: () => void;
-  readonly pluginsAvailable?: boolean;
-  readonly pluginsActive?: boolean;
-  readonly onOpenPlugins?: () => void;
+  /** Partner, icons only: navigation steps aside while a work is open. */
+  readonly rail?: boolean;
+  /** The full Partner page that is open instead of the home page or a conversation. */
+  readonly partnerPage?: PartnerPageId | null;
+  readonly onOpenPartnerPage?: (page: PartnerPageId) => void;
   readonly onNavigate?: () => void;
   readonly onOpenSettings: () => void;
 }
@@ -105,9 +114,9 @@ export function LeftSidebar({
   onOpenWiki,
   automationsActive = false,
   onOpenAutomations,
-  pluginsAvailable = false,
-  pluginsActive = false,
-  onOpenPlugins,
+  rail = false,
+  partnerPage = null,
+  onOpenPartnerPage,
   onNavigate,
   onOpenSettings,
 }: LeftSidebarProps): JSX.Element {
@@ -238,84 +247,82 @@ export function LeftSidebar({
   return (
     <aside
       data-testid="left-sidebar"
+      data-rail={rail || undefined}
       style={width !== undefined ? { width: `${width}px` } : undefined}
       className="workspace-navigation glass ix-zone flex min-h-0 flex-col overflow-hidden bg-surface flex-shrink-0 text-[13px]"
     >
       {/* Surface tab — F045: [Coder][Partner] 切换（Partner 自本版起可点） */}
       <SurfaceTabs otherSurfaceAttention={otherSurfaceAttention} />
 
-      {/* New session + menus */}
-      <div className="p-2 space-y-1">
-        <button
-          type="button"
-          onClick={handleNewSession}
-          disabled={!currentProjectPath}
-          className="sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg text-fg-primary flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
-          title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('sidebar.newSession')}
-        >
-          <Plus className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-          {t('sidebar.newSession')}
-        </button>
-        <button
-          type="button"
-          onClick={handleOpenFiles}
-          disabled={!currentProjectPath}
-          className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent ${
-            filesActive ? 'bg-surface-3 text-fg-primary' : 'text-fg-primary'
-          }`}
-          title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('files.openProjectFiles')}
-          aria-pressed={filesActive}
-        >
-          <FolderTree className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-          {t('files.openProjectFiles')}
-        </button>
-        {onOpenWiki && (
+      {currentSurface === 'partner' ? (
+        <PartnerSidebarNav
+          rail={rail}
+          page={partnerPage}
+          onNew={handleNewSession}
+          onOpenPage={onOpenPartnerPage}
+        />
+      ) : (
+        <div className="p-2 space-y-1">
+          {/* New session + menus */}
           <button
             type="button"
-            data-testid="sidebar-wiki-nav"
-            onClick={() => {
-              onNavigate?.();
-              onOpenWiki();
-            }}
-            aria-pressed={wikiActive}
-            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
-              wikiActive ? 'bg-surface-3' : ''
+            onClick={handleNewSession}
+            disabled={!currentProjectPath}
+            className="sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg text-fg-primary flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent"
+            title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('sidebar.newSession')}
+          >
+            <Plus className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            {t('sidebar.newSession')}
+          </button>
+          <button
+            type="button"
+            onClick={handleOpenFiles}
+            disabled={!currentProjectPath}
+            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed disabled:hover:bg-transparent ${
+              filesActive ? 'bg-surface-3 text-fg-primary' : 'text-fg-primary'
             }`}
-            title={t('wiki.title')}
+            title={!currentProjectPath ? t('sidebar.openFolderFirst') : t('files.openProjectFiles')}
+            aria-pressed={filesActive}
           >
-            <BookOpen className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-            {t('wiki.title')}
+            <FolderTree className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+            {t('files.openProjectFiles')}
           </button>
-        )}
-        {onOpenAutomations && (
-          <button
-            type="button"
-            data-testid="sidebar-automations-nav"
-            onClick={onOpenAutomations}
-            aria-pressed={automationsActive}
-            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
-              automationsActive ? 'bg-surface-3' : ''
-            }`}
-            title={t('automations.navTitle')}
-          >
-            <Zap className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-            {t('automations.navTitle')}
-          </button>
-        )}
-        {currentSurface === 'partner' && pluginsAvailable && (
-          <button
-            type="button"
-            data-testid="partner-plugins-nav"
-            onClick={onOpenPlugins}
-            aria-pressed={pluginsActive}
-            className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${pluginsActive ? 'bg-surface-3' : ''}`}
-          >
-            <Blocks className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
-            {t('extensions.plugins')}
-          </button>
-        )}
-        {shellChrome.showFutureFeatures && <FutureFeaturesDisclosure />}
-      </div>
+          {onOpenWiki && (
+            <button
+              type="button"
+              data-testid="sidebar-wiki-nav"
+              onClick={() => {
+                onNavigate?.();
+                onOpenWiki();
+              }}
+              aria-pressed={wikiActive}
+              className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
+                wikiActive ? 'bg-surface-3' : ''
+              }`}
+              title={t('wiki.title')}
+            >
+              <BookOpen className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+              {t('wiki.title')}
+            </button>
+          )}
+          {onOpenAutomations && (
+            <button
+              type="button"
+              data-testid="sidebar-automations-nav"
+              onClick={onOpenAutomations}
+              aria-pressed={automationsActive}
+              className={`sidebar-nav-action w-full text-left text-sm px-2 py-1.5 rounded-lg hover:bg-hover-bg flex items-center gap-2 text-fg-primary ${
+                automationsActive ? 'bg-surface-3' : ''
+              }`}
+              title={t('automations.navTitle')}
+            >
+              <Zap className="w-4 h-4 flex-shrink-0" strokeWidth={1.75} aria-hidden />
+              {t('automations.navTitle')}
+            </button>
+          )}
+          {shellChrome.showFutureFeatures && <FutureFeaturesDisclosure />}
+        </div>
+      )}
 
       <SidebarAttentionBar
         items={attentionItems}
@@ -338,23 +345,39 @@ export function LeftSidebar({
         {/* F040: 多项目可折叠树。currentProjectPath 默认展开 + 高亮；
             其它项目折叠。状态点驱动来自 useSessionStatusMap。
             F149: 置顶区在最上，其下是 Projects 标题（含显示已归档开关），再下是主列表。 */}
-        <ProjectTree
-          header={<RecentsHeader />}
-          sessions={visibleSessions}
-          loadedIds={listedSessionIds}
-          statusMap={statusMap}
-          currentSessionId={currentSessionId}
-          onSelect={(sessionId) => {
-            onNavigate?.();
-            setCurrentSession(sessionId);
-          }}
-          sessionLoadStateByScope={sessionLoadStateByScope}
-          onRefreshProjectSessions={loadProjectSessions}
-        />
-        {visibleSessions.length === 0 && projects.length === 0 && (
-          <div className="text-xs text-fg-muted px-2 py-3">
-            {currentProjectPath ? t('sidebar.noSessionsYet') : t('sidebar.openFolderToStart')}
-          </div>
+        {currentSurface === 'partner' ? (
+          <RecentSessions
+            sessions={visibleSessions}
+            statusMap={statusMap}
+            currentSessionId={partnerPage === null ? currentSessionId : null}
+            loadStates={sessionLoadStateByScope}
+            onSelect={(sessionId) => {
+              onNavigate?.();
+              setCurrentSession(sessionId);
+            }}
+            onRetry={(projectRoot) => void loadProjectSessions(projectRoot)}
+          />
+        ) : (
+          <>
+            <ProjectTree
+              header={<RecentsHeader />}
+              sessions={visibleSessions}
+              loadedIds={listedSessionIds}
+              statusMap={statusMap}
+              currentSessionId={currentSessionId}
+              onSelect={(sessionId) => {
+                onNavigate?.();
+                setCurrentSession(sessionId);
+              }}
+              sessionLoadStateByScope={sessionLoadStateByScope}
+              onRefreshProjectSessions={loadProjectSessions}
+            />
+            {visibleSessions.length === 0 && projects.length === 0 && (
+              <div className="text-xs text-fg-muted px-2 py-3">
+                {currentProjectPath ? t('sidebar.noSessionsYet') : t('sidebar.openFolderToStart')}
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -870,10 +893,13 @@ interface SessionTreeProps {
   readonly currentSessionId: string | null;
   readonly onSelect: (sessionId: string) => void;
   /**
-   * F040: 项目树只渲染该项目未置顶的 session；F149 'pinned' = 置顶区，只渲染置顶的。
+   * F040: 项目树只渲染该项目未置顶的 session；F149 'pinned' = 置顶区，只渲染置顶的；
+   * 'recent' = Partner 的「最近」，不分项目，置顶的排在最前。
    * 归档与否由调用方先筛好（已归档的在设置「已归档」页，不进侧栏）。
    */
-  readonly scope: { readonly projectRoot: string } | 'pinned';
+  readonly scope: { readonly projectRoot: string } | 'pinned' | 'recent';
+  /** What each conversation made, shown as an icon at the end of its row; omit to leave it out. */
+  readonly made?: ReadonlyMap<string, WorkGroup>;
   /** F040: 每行末尾的状态点。idle 不渲染（避免噪音）；缺省整个 sidebar 都不显示状态。 */
   readonly statusFor?: (sessionId: string) => SessionStatus;
   /** 默认显示上限。超过 cap 时下方渲染展开/全部/折叠动作；undefined = 不 cap (legacy). */
@@ -981,6 +1007,7 @@ function SessionTree({
   currentSessionId,
   onSelect,
   scope,
+  made,
   statusFor,
   maxVisible,
   initialVisible,
@@ -994,22 +1021,27 @@ function SessionTree({
 
   // 每个 SessionTree 只渲染自己项目的 session。
   // F149: 置顶任务只在置顶区出现。scope 对象每次渲染新建，memo 只依赖它的项目路径。
-  const scopeRoot = scope === 'pinned' ? null : scope.projectRoot;
+  const recent = scope === 'recent';
+  const scopeRoot = scope === 'pinned' || scope === 'recent' ? null : scope.projectRoot;
   const visible = useMemo(() => {
+    if (recent) return sessions;
     const projectCanon = scopeRoot === null ? null : canonProjectRootBrowser(scopeRoot);
     const inScope = (s: SessionMeta): boolean =>
       (sessionFlags[s.sessionId]?.pinnedAt !== undefined) === (projectCanon === null) &&
       (projectCanon === null || canonProjectRootBrowser(s.projectRoot) === projectCanon);
     return sessions.filter(inScope);
-  }, [sessions, sessionFlags, scopeRoot]);
+  }, [sessions, sessionFlags, scopeRoot, recent]);
 
-  const rendered = useMemo(
-    () =>
-      scopeRoot === null
-        ? sortPinnedSessions(visible, (id) => sessionFlags[id]?.pinnedAt)
-        : sortProjectSessions(visible, statusFor),
-    [visible, statusFor, scopeRoot, sessionFlags],
-  );
+  const rendered = useMemo(() => {
+    const pinnedAt = (id: string): number | undefined => sessionFlags[id]?.pinnedAt;
+    if (!recent)
+      return scopeRoot === null
+        ? sortPinnedSessions(visible, pinnedAt)
+        : sortProjectSessions(visible, statusFor);
+    const pinned = visible.filter((session) => pinnedAt(session.sessionId) !== undefined);
+    const others = visible.filter((session) => pinnedAt(session.sessionId) === undefined);
+    return [...sortPinnedSessions(pinned, pinnedAt), ...sortProjectSessions(others, statusFor)];
+  }, [visible, statusFor, scopeRoot, recent, sessionFlags]);
   // 右键菜单状态：哪个 session + 屏幕坐标
   const [ctxMenu, setCtxMenu] = useState<{ session: SessionMeta; x: number; y: number } | null>(
     null,
@@ -1078,6 +1110,9 @@ function SessionTree({
           flags={sessionFlags[session.sessionId]}
           isRenaming={renamingSessionId === session.sessionId}
           status={statusFor?.(session.sessionId)}
+          indented={!recent}
+          showsMade={made !== undefined}
+          made={made?.get(session.sessionId)}
           onSelect={onSelect}
           onContextMenu={(x, y) => setCtxMenu({ session, x, y })}
           onStartRename={() => setRenamingSessionId(session.sessionId)}
@@ -1136,12 +1171,83 @@ function SessionTree({
   );
 }
 
+const RECENT_STEP = 20;
+
+/** Partner's conversations, newest first. People look for the piece of work, not for its folder. */
+function RecentSessions({
+  sessions,
+  statusMap,
+  currentSessionId,
+  loadStates,
+  onSelect,
+  onRetry,
+}: {
+  readonly sessions: readonly SessionMeta[];
+  readonly statusMap: Readonly<Record<string, SessionStatus>>;
+  readonly currentSessionId: string | null;
+  readonly loadStates: SessionLoadStateByScope;
+  readonly onSelect: (sessionId: string) => void;
+  readonly onRetry: (projectRoot: string) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const projects = useAppStore((s) => s.projects);
+  const sessionFlags = useAppStore((s) => s.sessionFlags);
+  const [limit, setLimit] = useState(RECENT_STEP);
+  const { works } = usePartnerWorks(true);
+  const made = useMemo(() => workGroupBySession(works), [works]);
+  const listed = useMemo(
+    () => sessions.filter((s) => sessionFlags[s.sessionId]?.archivedAt === undefined),
+    [sessions, sessionFlags],
+  );
+  const statusFor = useCallback(
+    (id: string): SessionStatus => statusMap[id] ?? 'idle',
+    [statusMap],
+  );
+  const stateOf = (root: string): SessionLoadPhase | undefined =>
+    loadStates[sessionLoadScopeKey(root, 'partner')];
+  const failed = projects.filter((project) => stateOf(project.path) === 'error');
+  const loading = projects.some((project) => stateOf(project.path) === 'loading');
+  return (
+    <section aria-labelledby="partner-recent-sessions" data-testid="partner-recent-sessions">
+      <h2 id="partner-recent-sessions" className={SIDEBAR_SECTION_HEADING_CLASS}>
+        {t('partner.nav.recent')}
+      </h2>
+      <SessionTree
+        sessions={listed}
+        currentSessionId={currentSessionId}
+        onSelect={onSelect}
+        scope="recent"
+        made={made}
+        statusFor={statusFor}
+        maxVisible={limit}
+        initialVisible={RECENT_STEP}
+        maxInlineVisible={listed.length}
+        onExpandMore={() => setLimit(limit + RECENT_STEP)}
+        onCollapseVisible={() => setLimit(RECENT_STEP)}
+      />
+      {listed.length === 0 && loading && <SessionListSkeleton label={t('attach.loading')} />}
+      {failed.length > 0 && (
+        <button
+          type="button"
+          onClick={() => failed.forEach((project) => onRetry(project.path))}
+          className="px-2.5 py-1.5 text-left text-xs text-danger hover:underline"
+        >
+          {t('partner.nav.recentFailed')}
+        </button>
+      )}
+    </section>
+  );
+}
+
 function SessionRow({
   session,
   isSelected,
   flags,
   isRenaming,
   status,
+  indented,
+  showsMade,
+  made,
   onSelect,
   onContextMenu,
   onStartRename,
@@ -1153,6 +1259,11 @@ function SessionRow({
   isRenaming: boolean;
   /** F040: per-session 状态点。'idle' 不渲染。 */
   status?: SessionStatus;
+  /** Rows under a project are set in from its name. */
+  indented: boolean;
+  /** The list says what each conversation made; `made` is empty for one that only talked. */
+  showsMade: boolean;
+  made?: WorkGroup;
   onSelect: (id: string) => void;
   onContextMenu: (x: number, y: number) => void;
   onStartRename: () => void;
@@ -1164,8 +1275,9 @@ function SessionRow({
   // 两者由 lib/deleteSession.ts 流程驱动。
   const deleting = useAppStore((s) => s.deletingSessionIds.has(session.sessionId));
   const removing = useAppStore((s) => s.removingSessionIds.has(session.sessionId));
-  const padLeft = '1.6rem';
+  const padLeft = indented ? '1.6rem' : '0.625rem';
   const timeLabel = formatSidebarTime(session.lastActivityAt, effectiveLocale);
+  const MadeIcon = made && WORK_GROUP_ICONS[made];
   const runtimeFallbackLabel =
     session.runtimeMetadataSource === 'current-default-fallback'
       ? t('session.runtimeFallback')
@@ -1231,7 +1343,9 @@ function SessionRow({
           }}
           aria-busy={deleting}
           aria-current={isSelected ? 'page' : undefined}
-          className={`group/sessionrow w-full min-w-0 text-left text-xs px-2 py-1 rounded grid grid-cols-[minmax(0,1fr)_4.25rem] items-center gap-2 min-h-[1.625rem] transition-opacity duration-150 ${
+          className={`group/sessionrow w-full min-w-0 text-left text-xs px-2 py-1 rounded grid items-center gap-2 min-h-[1.625rem] transition-opacity duration-150 ${
+            showsMade ? 'grid-cols-[minmax(0,1fr)_auto]' : 'grid-cols-[minmax(0,1fr)_4.25rem]'
+          } ${
             deleting
               ? 'opacity-40 pointer-events-none'
               : flags?.archivedAt !== undefined
@@ -1245,7 +1359,12 @@ function SessionRow({
           style={{ paddingLeft: padLeft }}
           title={`${session.title?.trim() || t('sidebar.session.untitled')} - ${timeLabel}${statusLabel ? ` - ${statusLabel}` : ''}${runtimeFallbackLabel ? ` - ${runtimeFallbackLabel}` : ''} (${t('sidebar.session.renameHint')})`}
         >
-          <span className="min-w-0 truncate">
+          <span
+            className={`min-w-0 truncate ${
+              // Makes room for the buttons that appear over the row.
+              showsMade ? 'group-focus-within/sessionitem:mr-9 group-hover/sessionitem:mr-9' : ''
+            }`}
+          >
             {session.title?.trim() || t('sidebar.session.untitled')}
           </span>
           <span
@@ -1291,8 +1410,20 @@ function SessionRow({
                     <Pin className="h-3 w-3 text-fg-muted" strokeWidth={1.9} aria-hidden />
                   </span>
                 )}
-                <span className="tnum min-w-[2.15rem] text-right leading-none">{timeLabel}</span>
+                {/* Newest first already; there the room goes to the title, and the time to its tooltip. */}
+                {!showsMade && (
+                  <span className="tnum min-w-[2.15rem] text-right leading-none">{timeLabel}</span>
+                )}
               </>
+            )}
+            {MadeIcon && made && (
+              <MadeIcon
+                className="h-4 w-4 shrink-0"
+                strokeWidth={1.5}
+                role="img"
+                aria-label={t(WORK_GROUP_LABELS[made])}
+                data-testid="session-made"
+              />
             )}
           </span>
         </button>

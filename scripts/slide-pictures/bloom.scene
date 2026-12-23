@@ -1,0 +1,25 @@
+// a flower of porcelain petals, against the dark
+void cam(out vec3 ro,out vec3 ta,out float fov,out float ap,out float fd){ro=vec3(0.,6.2,4.3);ta=vec3(0.,.35,.0);fov=.345;ap=.06;fd=6.7;}
+vec3 sunD(){return normalize(vec3(-.80,.62,-.25));}
+vec3 sunC(){return vec3(1.,.90,.78)*3.4;}
+float sunS(){return .10;}
+vec3 sky(vec3 d){return vec3(.05,.055,.075)+vec3(.30,.34,.46)*smoothstep(.5,1.,dot(d,normalize(vec3(.9,.3,.2))))*.9;}
+float petal(vec3 p,float len,float wid,float lift,float curl){ // along +x, thin, hollow like a spoon
+  float t=clamp(p.x/len,0.,1.);float w=wid*sqrt(max(.02,t*(1.02-t*t*t*t))*1.9);
+  float z=p.z/(w+.001);
+  float y=p.y-(lift*t*t+curl*t*t*t*t)*len-.30*w*z*z-.010*sin(p.z*34.)*t;
+  return max(abs(y)-.012,max(abs(p.z)-w,max(p.x-len,-p.x)))*.45;}
+float map(vec3 p){float d=1e9;
+  float R0=length(p.xz);float bound=max(R0-2.25,p.y-1.35);
+  if(bound>.12){d=bound;id=1;}
+  else{float a=atan(p.z,p.x);
+    for(int k=0;k<6;k++){float f=float(k)/5.;float n=5.+float(k);float s=6.28319/n;float off=float(k)*1.35;
+      float i0=floor((a-off)/s+.5);float side=(a-off)/s-i0>0.?1.:-1.;
+      for(int j=0;j<2;j++){float ang=(i0+(j==0?0.:side))*s+off;vec3 q=p;float c=cos(ang),si=sin(ang);q.xz=vec2(c*p.x+si*p.z,-si*p.x+c*p.z);
+        q.x-=.03+.10*f;q.y+=.05+.40*f-.36;
+        hit(d,petal(q,mix(.50,2.05,f),mix(.30,.62,f),mix(1.55,.10,sqrt(f)),mix(-.55,.24,f)),j==0?1:2);}}}
+  hit(d,length(p-vec3(0,.38,0))-.13,3);
+  hit(d,p.y+.44,0);return d;}
+M mat(int m,vec3 p,vec3 n){M a=M(vec3(.9),1.,0.,0.,vec3(0));float r=length(p.xz);
+  vec3 c=mix(IN,OUT,smoothstep(.1,1.9,r));if(m==1)a.c=c;if(m==2)a.c=c*.94;if(m==3)a.c=vec3(.75,.50,.18);if(m==0){a.c=GROUND;}
+  if(m==1||m==2){a.coat=.5;a.rough=.25;}return a;}

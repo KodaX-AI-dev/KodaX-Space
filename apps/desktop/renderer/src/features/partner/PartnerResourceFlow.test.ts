@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test, { after, type TestContext } from 'node:test';
 import { build } from 'esbuild';
-import { chromium } from 'playwright';
+import { chromium, type Locator, type Page } from 'playwright';
 
 const browserPath = [
   chromium.executablePath(),
@@ -25,7 +25,6 @@ const fixture = `
 import React,{useCallback,useRef,useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {I18nProvider} from '../../i18n/I18nProvider.tsx';
-import {PartnerContextRail} from './PartnerContextRail.tsx';
 import {PartnerRightSidebar} from './PartnerRightSidebar.tsx';
 import {PartnerRemoteRecordsProvider} from '../extensions/usePartnerRemoteRecords.ts';
 import {PartnerRemoteRecords} from '../extensions/PartnerRemoteRecords.tsx';
@@ -73,7 +72,7 @@ window.switchSurface=surface=>useSurfaceStore.getState().setSurface(surface);
 window.getToasts=()=>useToastStore.getState().toasts;
 window.requestMailLink=()=>window.dispatchEvent(new CustomEvent(PARTNER_LINK_DETAIL_EVENT,{detail:{context:owner,href:'mail://qq/inbox/99/42'}}));
 window.requestStaleLink=()=>window.dispatchEvent(new CustomEvent(PARTNER_LINK_DETAIL_EVENT,{detail:{context:owner,href:'https://stale.test/'}}));
-function App(){const scopeKey=useAppStore(state=>JSON.stringify([state.currentProjectPath,state.currentSessionId]));const [request,setRequest]=useState(null);const revision=useRef(0);const onOpen=useCallback(target=>{window.lastTarget=target;setRequest({revision:++revision.current,target});},[]);usePartnerLinkDetails(onOpen);return <><Markdown content={'[Created document]('+createdTask.canonicalUrl+') [Chinese URL](https://example.org/中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中) [Web page](https://example.org/guide) [Saved Feishu]('+refs[0]+') [Saved Notion]('+refs[1]+') [Saved Airtable]('+refs[2]+') [Missing Notion](notion://page/'+'b'.repeat(32)+') [Unsafe URL](https://user:password@example.org/) [Script](javascript:alert(1))'+(window.apiSources?apiSources.map(([id,title,url])=>' [Chat '+title+']('+url+')').join(''):'')}/><PartnerRemoteRecords kind="results" onOpenDetail={onOpen}/><PartnerContextRail onAddMaterial={()=>{}} onOpenDetail={onOpen}/><PartnerRightSidebar key={scopeKey} open openRequest={request} onConsumeOpenRequest={consumed=>{window.consumed.push(consumed);setRequest(current=>current?.revision===consumed?null:current);}}/></>;}
+function App(){const scopeKey=useAppStore(state=>JSON.stringify([state.currentProjectPath,state.currentSessionId]));const [request,setRequest]=useState(null);const revision=useRef(0);const onOpen=useCallback(target=>{window.lastTarget=target;setRequest({revision:++revision.current,target});},[]);usePartnerLinkDetails(onOpen);return <><Markdown content={'[Created document]('+createdTask.canonicalUrl+') [Chinese URL](https://example.org/中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中中) [Web page](https://example.org/guide) [Saved Feishu]('+refs[0]+') [Saved Notion]('+refs[1]+') [Saved Airtable]('+refs[2]+') [Missing Notion](notion://page/'+'b'.repeat(32)+') [Unsafe URL](https://user:password@example.org/) [Script](javascript:alert(1))'+(window.apiSources?apiSources.map(([id,title,url])=>' [Chat '+title+']('+url+')').join(''):'')}/><PartnerRemoteRecords kind="results" onOpenDetail={onOpen}/><PartnerRemoteRecords kind="sources" onOpenDetail={onOpen}/><PartnerRightSidebar key={scopeKey} open openRequest={request} onConsumeOpenRequest={consumed=>{window.consumed.push(consumed);setRequest(current=>current?.revision===consumed?null:current);}}/></>;}
 createRoot(document.getElementById('root')).render(<I18nProvider><PartnerRemoteRecordsProvider><App/></PartnerRemoteRecordsProvider></I18nProvider>);
 `;
 
@@ -118,6 +117,19 @@ let sharedBrowser: ReturnType<typeof chromium.launch> | undefined;
 after(async () => {
   if (sharedBrowser) await (await sharedBrowser).close();
 });
+/** The saved sources of this conversation, as the materials panel lists them. */
+function savedSource(page: Page, name: string): Locator {
+  return page
+    .getByTestId('partner-remote-sources')
+    .locator('div')
+    .filter({ has: page.getByText(name, { exact: true }) })
+    .last();
+}
+
+async function openSaved(page: Page, name: string): Promise<void> {
+  await savedSource(page, name).getByRole('button', { name: 'View details', exact: true }).click();
+}
+
 async function openFixture(t: TestContext, flags: Record<string, boolean> = {}) {
   const bundle = await (bundledFixture ??= buildFixture());
   const browser = await (sharedBrowser ??= chromium.launch({
@@ -145,12 +157,17 @@ test(
   { skip: !browserPath || darwinCi },
   async (t) => {
     const page = await openFixture(t);
-    const sources = page.getByTestId('partner-context-rail');
-    await sources.getByRole('button', { name: 'Notion note', exact: true }).click();
+    await openSaved(page, 'Notion note');
     const detail = page.getByTestId('partner-remote-source-panel');
     await detail.getByText('Saved Notion note body.', { exact: true }).waitFor();
     assert.equal(await page.getByRole('tab', { name: 'Notion note', exact: true }).count(), 1);
-    assert.equal(await sources.getByText('Saved Notion note body.', { exact: true }).count(), 0);
+    assert.equal(
+      await page
+        .getByTestId('partner-remote-sources')
+        .getByText('Saved Notion note body.', { exact: true })
+        .count(),
+      0,
+    );
     const calls = (await page.evaluate(() => Reflect.get(window, 'calls'))) as {
       channel: string;
     }[];
@@ -168,10 +185,7 @@ for (const title of ['Feishu note', 'Notion note', 'Airtable rows']) {
     { skip: !browserPath || darwinCi },
     async (t) => {
       const page = await openFixture(t);
-      await page
-        .getByTestId('partner-context-rail')
-        .getByRole('button', { name: title, exact: true })
-        .click();
+      await openSaved(page, title);
       const panel = page.getByTestId('partner-remote-source-panel');
       await panel.getByText('Saved ' + title + ' body.', { exact: true }).waitFor();
       assert.equal(await page.getByTestId('partner-browser-webview').count(), 0);
@@ -202,10 +216,7 @@ test(
   { skip: !browserPath || darwinCi },
   async (t) => {
     const page = await openFixture(t, { failFirstGet: true });
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Notion note', exact: true })
-      .click();
+    await openSaved(page, 'Notion note');
     const panel = page.getByTestId('partner-remote-source-panel');
     await panel.getByRole('alert').filter({ hasText: 'Temporary source load failure' }).waitFor();
     await panel.getByRole('button', { name: 'Refresh status', exact: true }).click();
@@ -219,19 +230,13 @@ test(
   { skip: !browserPath || darwinCi },
   async (t) => {
     const page = await openFixture(t, { delayGet: true });
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Notion note', exact: true })
-      .click();
+    await openSaved(page, 'Notion note');
     await page.waitForFunction(() => typeof Reflect.get(window, 'resolveGet') === 'function');
     await page.evaluate(() => {
       Reflect.get(window, 'switchSession')();
       Reflect.get(window, 'resolveGet')();
     });
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Notion note', exact: true })
-      .waitFor({ state: 'detached' });
+    await page.getByTestId('partner-remote-sources').waitFor({ state: 'detached' });
     assert.equal(await page.getByText('Saved Notion note body.', { exact: true }).count(), 0);
   },
 );
@@ -247,7 +252,8 @@ test(
     await preview.locator('iframe').waitFor();
     assert.equal(await preview.locator('iframe').getAttribute('src'), 'https://example.org/guide');
     await link.click();
-    assert.equal(await page.getByRole('tab').count(), 1);
+    // The link's tab, and the document this conversation made, offered but not loaded.
+    assert.equal(await page.getByRole('tab').count(), 2);
     assert.equal(await page.locator('webview').count(), 0);
     const calls = await page.evaluate(() => Reflect.get(window, 'calls'));
     assert.equal(
@@ -311,10 +317,7 @@ test(
   { skip: !browserPath || darwinCi },
   async (t) => {
     const page = await openFixture(t);
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Notion note', exact: true })
-      .waitFor();
+    await page.getByTestId('partner-remote-sources').waitFor();
     for (const [label, title] of [
       ['Saved Notion', 'Notion note'],
       ['Saved Airtable', 'Airtable rows'],
@@ -326,10 +329,7 @@ test(
         .waitFor();
     }
     assert.equal(await page.getByTestId('partner-browser-panel').count(), 0);
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Airtable rows', exact: true })
-      .click();
+    await openSaved(page, 'Airtable rows');
     assert.equal(await page.getByRole('tab', { name: 'Airtable rows', exact: true }).count(), 1);
     const channels = (await page.evaluate(() => Reflect.get(window, 'calls'))).map(
       (call: { channel: string }) => call.channel,
@@ -403,10 +403,9 @@ test(
   { skip: !browserPath || darwinCi },
   async (t) => {
     const page = await openFixture(t, { delayGet: true });
-    const rail = page.getByTestId('partner-context-rail');
-    await rail.getByRole('button', { name: 'Notion note', exact: true }).click();
+    await openSaved(page, 'Notion note');
     await page.waitForFunction(() => typeof Reflect.get(window, 'resolveGet') === 'function');
-    await rail.getByRole('button', { name: 'Airtable rows', exact: true }).click();
+    await openSaved(page, 'Airtable rows');
     await page
       .getByTestId('partner-remote-source-panel')
       .getByText('Saved Airtable rows body.', { exact: true })
@@ -423,10 +422,7 @@ for (const flag of ['missingSource', 'wrongOwner']) {
     { skip: !browserPath || darwinCi },
     async (t) => {
       const page = await openFixture(t, flags);
-      await page
-        .getByTestId('partner-context-rail')
-        .getByRole('button', { name: 'Notion note', exact: true })
-        .click();
+      await openSaved(page, 'Notion note');
       await page.getByTestId('partner-remote-source-panel').getByRole('alert').waitFor();
       assert.equal(await page.getByText('Saved Notion note body.', { exact: true }).count(), 0);
     },
@@ -438,10 +434,7 @@ test(
   { skip: !browserPath || darwinCi },
   async (t) => {
     const page = await openFixture(t, { duplicateMail: true });
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Notion note', exact: true })
-      .waitFor();
+    await page.getByTestId('partner-remote-sources').waitFor();
     await page.evaluate(() => Reflect.get(window, 'requestMailLink')());
     assert.equal(await page.evaluate(() => Reflect.get(window, 'lastTarget')), undefined);
     assert.equal(await page.getByTestId('partner-remote-source-panel').count(), 0);
@@ -464,10 +457,7 @@ test(
       ['Zoom snapshot', 'https://zoom.us/j/12345678901'],
       ['GitHub snapshot', 'https://github.com/octocat/repo/issues/1'],
     ]) {
-      await page
-        .getByTestId('partner-context-rail')
-        .getByRole('button', { name, exact: true })
-        .click();
+      await openSaved(page, name);
       const panel = page.getByTestId('partner-remote-source-panel');
       await panel.getByText('Saved ' + name + ' body.', { exact: true }).waitFor();
       await panel.getByRole('button', { name: 'Open in right-side preview', exact: true }).click();
@@ -581,11 +571,9 @@ test(
     });
     await preview.getByRole('button', { name: 'Reload preview', exact: true }).click();
     await preview.locator('iframe').waitFor();
-    assert.equal(await page.getByRole('tab').count(), 1);
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Feishu note', exact: true })
-      .click();
+    // The link's tab, and the document this conversation made, offered but not loaded.
+    assert.equal(await page.getByRole('tab').count(), 2);
+    await openSaved(page, 'Feishu note');
     await page
       .getByTestId('partner-remote-source-panel')
       .getByText('Saved Feishu note body.', { exact: true })

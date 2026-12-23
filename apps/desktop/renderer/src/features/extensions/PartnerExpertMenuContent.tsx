@@ -1,9 +1,9 @@
-import { ArrowUpRight, UserRound } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { ArrowUpRight } from 'lucide-react';
+import { useMemo, useState } from 'react';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { requestPartnerExpertManagement, usePartnerExpert } from './PartnerExpertProvider.js';
-import { invokeExtensionHost, useSpaceExtensions } from './SpaceExtensionsProvider.js';
-import { isExtensionActive } from './extensionViewPolicy.js';
+import { PartnerExpertAvatar } from './PartnerExpertAvatar.js';
+import { usePartnerExpertCatalog } from './usePartnerExpertCatalog.js';
 import {
   readPartnerExpertRecency,
   recordPartnerExpertUsage,
@@ -18,53 +18,11 @@ export function PartnerExpertMenuContent({
 }): JSX.Element {
   const { t } = useI18n();
   const partnerExpert = usePartnerExpert();
-  const { snapshot: extensions } = useSpaceExtensions();
-  const [catalog, setCatalog] = useState<readonly PartnerExpertMenuItem[]>([]);
+  const { experts: catalog, loading, error: catalogError } = usePartnerExpertCatalog();
   const [recency, setRecency] = useState<string[]>(() => readPartnerExpertRecency(localStorage));
-  const [loading, setLoading] = useState(true);
   const [selecting, setSelecting] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    if (extensions.loading) {
-      setLoading(true);
-      return;
-    }
-    const sources = extensions.extensions.filter(
-      (extension) => isExtensionActive(extension) && extension.expertCount,
-    );
-    let current = true;
-    setLoading(true);
-    setError(extensions.error);
-    void Promise.all(
-      sources.map(async (extension) => {
-        const { experts } = await invokeExtensionHost('space.extensions.catalog', {
-          extensionId: extension.id,
-        });
-        return experts.map((expert) => ({
-          extensionId: extension.id,
-          extensionName: extension.name,
-          expert,
-        }));
-      }),
-    )
-      .then((groups) => {
-        if (!current) return;
-        setCatalog(groups.flat());
-        setError(null);
-      })
-      .catch((reason: unknown) => {
-        if (!current) return;
-        setCatalog([]);
-        setError(reason instanceof Error ? reason.message : String(reason));
-      })
-      .finally(() => {
-        if (current) setLoading(false);
-      });
-    return () => {
-      current = false;
-    };
-  }, [extensions.error, extensions.extensions, extensions.loading]);
+  const [failure, setError] = useState<string | null>(null);
+  const error = failure ?? catalogError;
 
   const visible = useMemo(() => visiblePartnerExperts(catalog, recency), [catalog, recency]);
   const selected = partnerExpert?.snapshot.state.expert;
@@ -113,9 +71,7 @@ export function PartnerExpertMenuContent({
             title={item.expert.description}
             className={`flex w-full items-center gap-2 px-3 py-2 text-left text-xs hover:bg-hover-bg disabled:opacity-50 ${active ? 'bg-hover-bg text-fg-primary' : 'text-fg-secondary'}`}
           >
-            <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-accent/10 text-accent-ink">
-              <UserRound className="h-3.5 w-3.5" strokeWidth={1.8} aria-hidden />
-            </span>
+            <PartnerExpertAvatar {...item} className="h-5 w-5 text-[10px]" />
             <span className="min-w-0 flex-1 truncate">{item.expert.name}</span>
           </button>
         );

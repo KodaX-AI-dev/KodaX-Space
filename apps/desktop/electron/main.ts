@@ -79,6 +79,8 @@ import { initializeProviderCredentialStorage } from './providers/provider-storag
 import { loadCliBridgeModels } from './providers/catalog.js';
 import { registerFilesChannels } from './ipc/files.js';
 import { registerPartnerSourceChannels } from './ipc/partner-sources.js';
+import { registerPartnerAssetChannels } from './ipc/partner-assets.js';
+import { setUpDeckPrinting } from './slides/deck-pdf.js';
 import { registerPartnerDeliveryChannels } from './ipc/partner-deliveries.js';
 import { registerPartnerCheckpointChannels } from './ipc/partner-checkpoints.js';
 import { registerPartnerFileProposalChannels } from './ipc/partner-file-proposals.js';
@@ -2639,6 +2641,7 @@ const startupPromise = app
     registerProviderChannels();
     registerFilesChannels();
     registerPartnerSourceChannels();
+    registerPartnerAssetChannels();
     registerPartnerDeliveryChannels();
     registerPartnerCheckpointChannels();
     registerPartnerFileProposalChannels();
@@ -2759,6 +2762,7 @@ const startupPromise = app
       iconPath: WINDOW_ICON_PATH,
       taskbarAppDetails: WINDOWS_TASKBAR_IDENTITY?.appDetails,
     });
+    setUpDeckPrinting({ preloadPath: PRELOAD_PATH, devServerUrl: VITE_DEV_SERVER_URL });
     // F021 v0.1.5 冷启动 file association：用户双击 .mcpb 启动 Space 时，path 在 process.argv 里。
     // mainWindow 还没创建，但 installMcpbFromOsHandoff 内部会拉 BrowserWindow.getAllWindows()[0]
     // ——等 createMainWindow() 跑完才有 window。fire-and-forget，让 window 先建好。

@@ -1,0 +1,77 @@
+// What the request being typed is about, so that the sample on the home page can carry its name.
+// It only labels a preview: when nothing usable is found the sample keeps its own title.
+
+import { create } from 'zustand';
+import type { SlideTemplateId } from '../slides/templates/index.js';
+import type { PartnerOfficeTaskId } from './partnerOfficeTasks.js';
+
+/** The request shown in the empty line. Enter sends it; typing makes it go away. */
+export interface HomeExample {
+  readonly text: string;
+  readonly kind: PartnerOfficeTaskId | null;
+  /** The template it was written for. */
+  readonly deck?: SlideTemplateId;
+}
+
+/** What the stage follows. Kept apart: neither typing nor pointing may redraw the whole page. */
+export const useHomeStage = create<{
+  /** The composer's text. */
+  readonly draft: string;
+  /** Files or pictures wait in the composer; an example has nothing to do with them. */
+  readonly attached: boolean;
+  /** The kind of work under the pointer, which is shown for as long as it is there. */
+  readonly pointed: PartnerOfficeTaskId | null;
+  readonly example: HomeExample | null;
+}>(() => ({ draft: '', attached: false, pointed: null, example: null }));
+export const showHomeDraft = (draft: string, attached: boolean): void =>
+  useHomeStage.setState({ draft, attached });
+export const pointHomeKind = (pointed: PartnerOfficeTaskId | null): void =>
+  useHomeStage.setState({ pointed });
+
+const NOUNS = '(?:PPT|演示文稿|演示|幻灯片|报告|方案|文档|通知|表格|汇报|总结|纪要|介绍)';
+const ABOUT = new RegExp(`关于(.+?)的?(?:\\s*${NOUNS})?(?=[，。,.；;：:\\n]|$)`, 'i');
+const LEAD =
+  /^(?:请|麻烦|帮我|帮忙|给我|替我|我要|我想|我需要|需要|想)*(?:根据.{0,12}?[，,])?(?:做|写|整理|准备|起草|生成|制作|弄|出)?(?:一下|一份|一个|一篇|一套|份|个|篇)?/;
+const TAIL = new RegExp(`(?:的)?\\s*${NOUNS}$`, 'i');
+const MAX_LENGTH = 22;
+
+export function draftTopic(draft: string): string | null {
+  const text = draft.trim();
+  if (text === '' || text.startsWith('/')) return null;
+  const english = /\babout (.+?)(?= for |[,.;:\n]|$)/i.exec(text)?.[1];
+  const chinese = ABOUT.exec(text)?.[1];
+  const plain = text
+    .replace(LEAD, '')
+    .split(/[，。,.；;：:！!？?\n]/)[0]!
+    .trim();
+  // "季度汇报" is itself a name; only a longer phrase loses the word for its format.
+  const named = plain.length > 6 ? plain.replace(TAIL, '').trim() : plain;
+  const topic = (chinese ?? english ?? named).trim();
+  // A bracket is a blank of the starting text that has not been filled in yet.
+  if (topic.length < 2 || /[【】[\]]/.test(topic)) return null;
+  return topic.length > MAX_LENGTH ? `${topic.slice(0, MAX_LENGTH)}…` : topic;
+}
+
+const MENTIONS: readonly (readonly [PartnerOfficeTaskId, RegExp])[] = [
+  ['slides', /PPT|幻灯片|演示|slides|deck|presentation/i],
+  ['spreadsheet', /表格|Excel|spreadsheet/i],
+  ['document', /文档|报告|方案|通知|纪要|总结|邮件|Word|document|report|email|memo/i],
+];
+
+/** What the request mentions, so the stage can show it before a kind has been chosen. */
+export function draftKind(draft: string): PartnerOfficeTaskId | null {
+  return MENTIONS.find(([, words]) => words.test(draft))?.[0] ?? null;
+}
+
+const DECK = '(?:PPT|幻灯片|演示文稿|\\bslides?\\b|\\b(?:slide )?deck\\b|\\bpresentation\\b)';
+// "这份 PPT" and "PPT 的第三页" are about a deck there already is.
+const NEW_DECK = new RegExp(
+  `(?<!(?:这|那|该)(?:个|份|套)?\\s*|\\b(?:this|that) )${DECK}(?!\\s*(?:的|里|中|上|第|模版|模板))`,
+  'i',
+);
+const WORK_ON_ONE =
+  /看看|看下|看一|阅读|读一|翻译|修改|改一|改下|检查|提取|润色|美化|压缩|打开|导出|总结一下|\b(?:summari[sz]e|translate|proofread|fix|edit|check)\b/i;
+
+/** Whether the words ask for a new deck, which is when its look is to be chosen. */
+export const wantsDeck = (request: string): boolean =>
+  NEW_DECK.test(request) && !WORK_ON_ONE.test(request);

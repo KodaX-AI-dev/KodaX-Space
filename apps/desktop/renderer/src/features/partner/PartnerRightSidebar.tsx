@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useReducer, useRef, useState, type ReactNode } from 'react';
-import { ArchiveRestore, BookOpen, FileCheck2, FileText, Plus, X } from 'lucide-react';
+import { ArchiveRestore, FileCheck2, FileText, Plus, X } from 'lucide-react';
 import { FileProposalsPanel } from './FileProposalsPanel.js';
 import { DeliveriesPanel } from './DeliveriesPanel.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
@@ -19,6 +19,7 @@ import {
   type PartnerDetailOpenTarget,
   type PartnerDetailTabKind,
 } from './partnerDetailWorkspace.js';
+import { loadPartnerWorks } from './partnerWorks.js';
 import { handleTablistKeyDown } from './tablistKeyboard.js';
 import { PartnerExpertDetails } from '../extensions/PartnerExpertDetails.js';
 import { PartnerConnectorDetails } from '../extensions/PartnerConnectorDetails.js';
@@ -27,11 +28,16 @@ import { PartnerRemoteRecords } from '../extensions/PartnerRemoteRecords.js';
 import { PartnerFeishuBaseTaskPanel } from './PartnerFeishuBaseTaskPanel.js';
 import { PartnerCollaborationPanel } from './PartnerCollaborationPanel.js';
 import { PartnerSkillDetails } from './PartnerSkillDetails.js';
+import { SlidesStarting } from '../slides/SlidesStarting.js';
 import { WikiPanel } from '../wiki/WikiPanel.js';
+
+const MAX_OFFERED_WORKS = 8;
 
 interface PartnerRightSidebarProps {
   readonly open: boolean;
   readonly width?: number;
+  /** Takes all the room the conversation leaves. */
+  readonly fill?: boolean;
   readonly openRequest?: PartnerDetailOpenRequest | null;
   readonly onConsumeOpenRequest?: (revision: number) => void;
 }
@@ -56,6 +62,7 @@ export function handlePartnerDetailTabKeyDown(
 export function PartnerRightSidebar({
   open,
   width,
+  fill = false,
   openRequest = null,
   onConsumeOpenRequest,
 }: PartnerRightSidebarProps): JSX.Element {
@@ -96,7 +103,10 @@ export function PartnerRightSidebar({
     if (!openRequest || lastRequestRevisionRef.current === openRequest.revision) return;
     lastRequestRevisionRef.current = openRequest.revision;
     nextUniqueIdRef.current = Math.max(nextUniqueIdRef.current, openRequest.revision);
-    if (!(openRequest.target.kind === 'materials' && openRequest.target.openPicker)) {
+    if (
+      !openRequest.keepFocus &&
+      !(openRequest.target.kind === 'materials' && openRequest.target.openPicker)
+    ) {
       focusAfterStateChangeRef.current = true;
     }
     dispatch({
@@ -131,6 +141,31 @@ export function PartnerRightSidebar({
   }, [state.activeId, state.tabs]);
 
   const activeTab = state.tabs.find((tab) => tab.id === state.activeId) ?? null;
+  const [toolbarSlot, setToolbarSlot] = useState<HTMLDivElement | null>(null);
+
+  // Everything made in this conversation is one click away beside the work that is open.
+  const projectRoot = useAppStore((store) => store.currentProjectPath);
+  useEffect(() => {
+    const bridge = window.kodaxSpace;
+    if (!bridge || !sessionId || !projectRoot || surface !== 'partner') return;
+    let active = true;
+    void loadPartnerWorks(bridge, [projectRoot], sessionId).then(
+      (works) => {
+        if (!active) return;
+        const offered = works.filter((work) => work.group !== 'other').slice(0, MAX_OFFERED_WORKS);
+        dispatch({
+          type: 'offer',
+          tabs: offered.map((work) =>
+            createPartnerDetailTab(work.target, work.title, ++nextUniqueIdRef.current),
+          ),
+        });
+      },
+      (error: unknown) => console.warn('[partner] could not list the works of this session', error),
+    );
+    return () => {
+      active = false;
+    };
+  }, [projectRoot, sessionId, surface]);
 
   const openLocalDetail = (target: PartnerDetailOpenTarget): void => {
     nextUniqueIdRef.current += 1;
@@ -140,8 +175,7 @@ export function PartnerRightSidebar({
       tab: createPartnerDetailTab(target, detailTitle(target.kind, t), nextUniqueIdRef.current),
     });
   };
-  const launch = (kind: 'wiki' | 'files' | 'fileReviews' | 'deliveries'): void =>
-    openLocalDetail({ kind });
+  const launch = (kind: 'files' | 'fileReviews' | 'deliveries'): void => openLocalDetail({ kind });
 
   const closeTab = (id: string): void => {
     focusAfterStateChangeRef.current = true;
@@ -155,14 +189,14 @@ export function PartnerRightSidebar({
       data-dock-kind="partner-detail-dock"
       data-state={open ? 'open' : 'closed'}
       style={{
-        ...(width !== undefined ? { width: `${width}px` } : {}),
+        ...(fill ? { flex: '1 1 0' } : width !== undefined ? { width: `${width}px` } : {}),
         ...(!open ? { display: 'none' } : {}),
       }}
       className="workspace-inspector glass ix-zone flex flex-shrink-0 flex-col overflow-hidden bg-surface text-[13px]"
     >
-      <div className="flex h-10 flex-shrink-0 items-stretch border-b border-border-default/70 bg-surface">
+      <div className="flex h-12 flex-shrink-0 items-center gap-2 border-b border-border-default bg-surface px-3">
         <div
-          className="flex min-w-0 flex-1 items-stretch overflow-x-auto"
+          className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto"
           role="tablist"
           aria-label={t('partner.detail.tabs')}
           onKeyDown={handleTablistKeyDown}
@@ -173,6 +207,7 @@ export function PartnerRightSidebar({
             const translatedTitle =
               tab.kind === 'file' ||
               tab.kind === 'artifact' ||
+              tab.kind === 'deckStart' ||
               tab.kind === 'expert' ||
               tab.kind === 'skill' ||
               tab.kind === 'connector' ||
@@ -186,8 +221,10 @@ export function PartnerRightSidebar({
             return (
               <div
                 key={tab.id}
-                className={`group flex min-w-28 max-w-40 flex-shrink-0 items-center border-r border-border-default/60 px-2 ${
-                  active ? 'bg-surface-2 text-fg-primary' : 'text-fg-muted hover:bg-hover-bg'
+                className={`group flex h-8 max-w-48 flex-shrink-0 items-center rounded-full pl-3 pr-1.5 ${
+                  active
+                    ? 'bg-surface-3 font-medium text-fg-primary'
+                    : 'text-fg-muted hover:bg-hover-bg'
                 }`}
               >
                 <button
@@ -201,7 +238,7 @@ export function PartnerRightSidebar({
                   onKeyDown={(event) =>
                     handlePartnerDetailTabKeyDown(event, () => closeTab(tab.id))
                   }
-                  className="min-w-0 flex-1 truncate text-left text-[11px]"
+                  className="min-w-0 flex-1 truncate text-left text-[13px]"
                   title={translatedTitle}
                 >
                   {translatedTitle}
@@ -210,7 +247,7 @@ export function PartnerRightSidebar({
                   type="button"
                   tabIndex={-1}
                   onClick={() => closeTab(tab.id)}
-                  className="ml-1 inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded text-fg-faint opacity-60 hover:bg-surface-3 hover:text-fg-primary group-hover:opacity-100"
+                  className="ml-1 inline-flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full text-fg-faint opacity-0 hover:text-fg-primary group-focus-within:opacity-100 group-hover:opacity-100"
                   aria-label={t('partner.detail.closeTab', { title: translatedTitle })}
                   title={t('partner.detail.closeTab', { title: translatedTitle })}
                 >
@@ -220,11 +257,12 @@ export function PartnerRightSidebar({
             );
           })}
         </div>
+        <div ref={setToolbarSlot} className="flex flex-shrink-0 items-center" />
         <button
           ref={launcherToggleRef}
           type="button"
           onClick={() => dispatch({ type: 'show-launcher' })}
-          className={`inline-flex h-10 w-10 flex-shrink-0 items-center justify-center border-l border-border-default/60 hover:bg-hover-bg hover:text-fg-primary ${
+          className={`inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full hover:bg-hover-bg hover:text-fg-primary ${
             state.activeId === null ? 'bg-surface-2 text-fg-primary' : 'text-fg-muted'
           }`}
           aria-label={t('partner.detail.openTool')}
@@ -369,10 +407,19 @@ export function PartnerRightSidebar({
               {activeTab?.id === tab.id && (
                 <ArtifactPanel
                   includeRemoteOutputs={false}
+                  toolbarSlot={toolbarSlot}
                   focusedArtifact={{ id: tab.artifactId!, snapshot: tab.snapshot }}
                   onOpenDetail={openLocalDetail}
                 />
               )}
+            </DetailTabPanel>
+          ))}
+
+        {state.tabs
+          .filter((tab) => tab.deckStart)
+          .map((tab) => (
+            <DetailTabPanel key={tab.id} tab={tab} active={activeTab?.id === tab.id}>
+              <SlidesStarting title={tab.deckStart!.title} template={tab.deckStart!.template} />
             </DetailTabPanel>
           ))}
 
@@ -391,15 +438,17 @@ export function PartnerRightSidebar({
             if (!snapshot) return null;
             return (
               <DetailTabPanel key={tab.id} tab={tab} active={activeTab?.id === tab.id}>
-                <FileViewer
-                  snapshot={snapshot}
-                  onSnapshotChange={(nextSnapshot) =>
-                    dispatch({
-                      type: 'open',
-                      tab: { ...tab, title: nextSnapshot.title, snapshot: nextSnapshot },
-                    })
-                  }
-                />
+                {!tab.unvisited && (
+                  <FileViewer
+                    snapshot={snapshot}
+                    onSnapshotChange={(nextSnapshot) =>
+                      dispatch({
+                        type: 'open',
+                        tab: { ...tab, title: nextSnapshot.title, snapshot: nextSnapshot },
+                      })
+                    }
+                  />
+                )}
               </DetailTabPanel>
             );
           })}
@@ -408,7 +457,9 @@ export function PartnerRightSidebar({
           .filter((tab) => tab.kind === 'remoteResult')
           .map((tab) => (
             <DetailTabPanel key={tab.id} tab={tab} active={activeTab?.id === tab.id}>
-              {tab.externalUrl && <ProjectWebPreview url={tab.externalUrl} title={tab.title} />}
+              {tab.externalUrl && !tab.unvisited && (
+                <ProjectWebPreview url={tab.externalUrl} title={tab.title} />
+              )}
             </DetailTabPanel>
           ))}
       </div>
@@ -454,6 +505,7 @@ function detailTitle(kind: PartnerDetailTabKind, t: ReturnType<typeof useI18n>['
   if (kind === 'wiki') return t('wiki.title');
   if (kind === 'fileReviews') return t('partner.fileProposals.title');
   if (kind === 'deliveries') return t('partner.deliveries.title');
+  if (kind === 'deckStart') return t('partner.office.slides.title');
   if (kind === 'outputs' || kind === 'artifact') return t('partner.taskCards.artifacts');
   if (kind === 'collaboration') return t('partner.taskCards.collaboration');
   if (kind === 'files' || kind === 'file') return t('files.title');
@@ -466,7 +518,7 @@ function detailTitle(kind: PartnerDetailTabKind, t: ReturnType<typeof useI18n>['
 function PartnerDetailLauncher({
   onLaunch,
 }: {
-  readonly onLaunch: (kind: 'wiki' | 'files' | 'fileReviews' | 'deliveries') => void;
+  readonly onLaunch: (kind: 'files' | 'fileReviews' | 'deliveries') => void;
 }): JSX.Element {
   const { t } = useI18n();
   return (
@@ -483,12 +535,6 @@ function PartnerDetailLauncher({
         </div>
       </div>
       <div className="grid w-full max-w-sm grid-cols-1 gap-2">
-        <LauncherButton
-          icon={<BookOpen className="h-5 w-5" strokeWidth={1.7} aria-hidden />}
-          label={t('wiki.title')}
-          onClick={() => onLaunch('wiki')}
-          testId="partner-detail-open-wiki"
-        />
         <LauncherButton
           icon={<FileText className="h-5 w-5" strokeWidth={1.7} aria-hidden />}
           label={t('partner.detail.files')}

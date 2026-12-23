@@ -1,12 +1,15 @@
-import { Copy, Download, FolderOpen, Maximize2 } from 'lucide-react';
+import { Copy, Download, FileText, FolderOpen, Maximize2 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { revealPath } from '../../lib/openPath.js';
 import { SidebarContextMenu, type SidebarContextMenuItem } from '../../shell/SidebarContextMenu.js';
 import { copyArtifactPath, saveArtifactAs } from './artifactActions.js';
+import { saveWorkAs } from '../partner/saveWork.js';
 
 interface Props {
   readonly id: string;
   readonly version?: number;
+  /** A deck, which can also be saved as a PDF. */
+  readonly slides?: boolean;
   readonly title: string;
   readonly path?: string;
   readonly projectRoot: string | null;
@@ -29,10 +32,20 @@ export function ArtifactActionsMenu(props: Props): JSX.Element {
       icon: <Download size={14} />,
       onSelect: () =>
         select(() => {
-          void saveArtifactAs(props.id, props.version);
+          void (props.slides ? saveWorkAs : saveArtifactAs)(props.id, props.version);
         }),
     },
   ];
+  if (props.slides)
+    items.push({
+      id: 'save-pdf',
+      label: t('slides.savePdf'),
+      icon: <FileText size={14} />,
+      onSelect: () =>
+        select(() => {
+          void saveWorkAs(props.id, props.version, true);
+        }),
+    });
   if (props.path) {
     const path = props.path;
     items.push(

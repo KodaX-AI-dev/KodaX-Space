@@ -176,6 +176,10 @@ export interface UpsertInput {
   summary?: string;
   /** When set + found, append a version (iterate) instead of creating new. */
   id?: string;
+  /** Refuse, as `outdated`, when the artifact has moved on since this version. */
+  baseVersion?: number;
+  /** Write into `baseVersion` instead of adding a version after it. */
+  amend?: boolean;
   /**
    * C13: when `id` is absent, resolve an existing artifact to version by (sessionId, title, kind)
    * ATOMICALLY inside the write lock, closing the check-then-act race that let two concurrent
@@ -288,6 +292,8 @@ function versionExt(kind: ArtifactKindT): string {
       return 'svg';
     case 'chart':
       return 'chart.json';
+    case 'slides':
+      return 'slides.json';
     case 'react':
       return 'jsx';
     case 'image':
@@ -574,7 +580,9 @@ export class ArtifactStore {
    *   - no id, OR id provided but NOT found -> new artifact with a FRESH id,
    *     created=true. A stale/deleted id is never resurrected.
    */
-  async upsert(input: UpsertInput): Promise<{ id: string; version: number; created: boolean }> {
+  async upsert(
+    input: UpsertInput,
+  ): Promise<{ id: string; version: number; created: boolean; outdated?: true }> {
     validateUpsertPayload(input);
     if (
       input.content !== undefined &&
@@ -596,10 +604,16 @@ export class ArtifactStore {
         if (existing.sessionId !== input.sessionId) {
           throw new Error('artifact id belongs to a different session');
         }
-        if (existing.versions.length >= MAX_VERSIONS) {
+        const current = existing.currentVersion;
+        if (input.baseVersion !== undefined && input.baseVersion !== current)
+          return { id: existing.id, version: current, created: false, outdated: true };
+        const amend = input.amend === true && input.baseVersion === current;
+        const kept = existing.versions.filter((item) => !amend || item.v !== current);
+        // A deck is edited by hand for as long as it is used, so its oldest versions make room.
+        if (kept.length >= MAX_VERSIONS && existing.kind !== 'slides') {
           throw new Error(`artifact ${existing.id} reached max ${MAX_VERSIONS} versions`);
         }
-        const v = existing.currentVersion + 1;
+        const v = amend ? current : current + 1;
         const version = await this.materializeVersion(existing, input, v, now);
         const next: StoredArtifact = {
           ...existing,
@@ -608,7 +622,7 @@ export class ArtifactStore {
             ? { permissions: input.permissions ?? existing.permissions }
             : {}),
           currentVersion: v,
-          versions: [...existing.versions, version],
+          versions: [...kept.slice(-(MAX_VERSIONS - 1)), version],
           updatedAt: now,
         };
         const metaFingerprint = await this.writeArtifactMeta(next);

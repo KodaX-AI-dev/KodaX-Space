@@ -23,6 +23,8 @@ import {
   GitFork,
   ImageOff,
   Maximize2,
+  LayoutTemplate,
+  MousePointer2,
   Undo2,
   UserRound,
   Wrench,
@@ -45,6 +47,8 @@ import { openFileSmart, looksLikeFilePath } from '../../../lib/openPath.js';
 import { recoverSessionFromSummary } from '../../../lib/recoverSession.js';
 import { parseFileReferences, type ParsedFileReference } from '../../../lib/fileReferences.js';
 import { useI18n } from '../../../i18n/I18nProvider.js';
+import { slideElementsLabel } from '../../slides/slideLabels.js';
+import type { SlideReference } from '../../slides/slideSelection.js';
 import type { MessageKey } from '../../../i18n/messages.js';
 import { dispatchOpenFileViewer } from '../../artifact/transientArtifact.js';
 import { commandReferenceLabel, inlineSlashReferences } from '../../../shell/skillSlash.js';
@@ -629,12 +633,16 @@ function UserVideoAttachments({
 
 export function UserBubble({
   content,
+  about,
+  template,
   attachments = [],
   videoAttachments = [],
   sentAt,
   turnActions,
 }: {
   content: string;
+  about?: SlideReference;
+  template?: string;
   attachments?: readonly UserImageAttachment[];
   videoAttachments?: readonly VideoAttachmentRef[];
   turnActions?: TurnFooterActions;
@@ -665,6 +673,21 @@ export function UserBubble({
         <span className="sr-only">{senderLabel}</span>
       </span>
       <div className="conversation-user-content min-w-0 max-w-[min(44rem,85%)] overflow-hidden rounded-2xl rounded-tl-md px-4 py-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-fg-primary">
+        {about && (
+          <div className="mb-1 flex items-center gap-1 text-xs text-fg-muted">
+            <MousePointer2 className="h-3 w-3 shrink-0" aria-hidden />
+            {t('slides.about', {
+              page: about.pageNumber,
+              element: slideElementsLabel(t, about.elementIds),
+            })}
+          </div>
+        )}
+        {template && (
+          <div className="mb-1 flex items-center gap-1 text-xs text-fg-muted">
+            <LayoutTemplate className="h-3 w-3 shrink-0" aria-hidden />
+            {t('templates.using', { name: template })}
+          </div>
+        )}
         {visibleContent.length > 0 && <CollapsibleUserMessageContent content={visibleContent} />}
         {attachments.length > 0 && (
           <div className={visibleContent.length > 0 ? 'mt-2' : undefined}>

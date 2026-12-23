@@ -150,6 +150,6 @@ test('a verified successful Base task renders its real resource in the same name
 
   assert.doesNotMatch(html, /webview|partner-browser-panel/);
   assert.match(html, /role="tab"[^>]*>[\s\S]*项目台账/);
-  assert.match(html, /Open in system browser/);
+  assert.match(html, /Open in right-side preview/);
   assert.match(html, /data-testid="partner-feishu-base-task"/);
 });

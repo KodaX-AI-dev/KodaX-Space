@@ -8,6 +8,7 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import { partnerDeliveryPreviewVersion } from '../../lib/generatedResourceRef.js';
 import { normalizeWebPreviewUrl } from '@kodax-space/space-ipc-schema';
+import type { SlideTemplateChoice } from '../slides/slideTemplateChoice.js';
 
 export function partnerDetailTargetForWebPage(
   url: string,
@@ -29,6 +30,8 @@ export type PartnerDetailTabKind =
   | 'files'
   | 'file'
   | 'artifact'
+  /** The place of a deck until there is one. */
+  | 'deckStart'
   | 'baseTask'
   | 'remoteProposal'
   | 'remoteSource'
@@ -39,6 +42,8 @@ export type PartnerDetailTabKind =
 
 export interface PartnerDetailTab {
   readonly id: string;
+  /** Offered but never opened; its content is not loaded until it is. */
+  readonly unvisited?: true;
   readonly kind: PartnerDetailTabKind;
   readonly title: string;
   readonly snapshot?: TransientArtifactSnapshot;
@@ -53,6 +58,7 @@ export interface PartnerDetailTab {
   readonly connector?: SpaceConnectorDefinitionT;
   readonly extensionId?: string;
   readonly connectionId?: string;
+  readonly deckStart?: DeckStartTarget;
 }
 
 export interface PartnerDetailWorkspaceState {
@@ -60,7 +66,14 @@ export interface PartnerDetailWorkspaceState {
   readonly activeId: string | null;
 }
 
+interface DeckStartTarget {
+  readonly kind: 'deckStart';
+  readonly title: string | null;
+  readonly template: SlideTemplateChoice | null;
+}
+
 export type PartnerDetailOpenTarget =
+  | DeckStartTarget
   | { readonly kind: 'materials'; readonly openPicker?: boolean }
   | { readonly kind: 'wiki' }
   | { readonly kind: 'outputs' }
@@ -102,6 +115,8 @@ export interface PartnerDetailOpenRequest {
   readonly revision: number;
   readonly context?: PartnerDetailWorkspaceContext;
   readonly target: PartnerDetailOpenTarget;
+  /** Opened by the app, not by the user: keyboard focus stays where they are typing. */
+  readonly keepFocus?: boolean;
 }
 
 export function partnerDetailTargetForDelivery(
@@ -136,6 +151,8 @@ export function partnerDetailTargetForDelivery(
 
 export type PartnerDetailWorkspaceAction =
   | { readonly type: 'open'; readonly tab: PartnerDetailTab }
+  /** Offers tabs without taking the user away from the one being looked at. */
+  | { readonly type: 'offer'; readonly tabs: readonly PartnerDetailTab[] }
   | { readonly type: 'select'; readonly id: string }
   | { readonly type: 'close'; readonly id: string }
   | { readonly type: 'show-launcher' };
@@ -159,7 +176,8 @@ export function createPartnerDetailTab(
     target.kind === 'fileReviews' ||
     target.kind === 'deliveries' ||
     target.kind === 'collaboration' ||
-    target.kind === 'files'
+    target.kind === 'files' ||
+    target.kind === 'deckStart'
       ? `partner-detail-${target.kind}`
       : null;
   return {
@@ -172,15 +190,17 @@ export function createPartnerDetailTab(
             ? `partner-detail-skill-${target.skill.name}`
             : target.kind === 'artifact'
               ? `partner-detail-artifact-${target.artifactId}`
-              : target.kind === 'remoteSource'
-                ? `partner-detail-remote-source-${target.sourceId}`
-                : target.kind === 'remoteProposal'
-                  ? `partner-detail-remote-proposal-${target.proposalId}`
-                  : target.kind === 'baseTask'
-                    ? `partner-detail-base-task-${target.task.id}`
-                    : target.kind === 'remoteResult' && target.resourceKey
-                      ? `partner-detail-${target.resourceKey}`
-                      : (staticId ?? `partner-detail-${target.kind}-${uniqueId}`),
+              : target.kind === 'file' && target.snapshot.deliveryId
+                ? `partner-detail-delivery-${target.snapshot.deliveryId}`
+                : target.kind === 'remoteSource'
+                  ? `partner-detail-remote-source-${target.sourceId}`
+                  : target.kind === 'remoteProposal'
+                    ? `partner-detail-remote-proposal-${target.proposalId}`
+                    : target.kind === 'baseTask'
+                      ? `partner-detail-base-task-${target.task.id}`
+                      : target.kind === 'remoteResult' && target.resourceKey
+                        ? `partner-detail-${target.resourceKey}`
+                        : (staticId ?? `partner-detail-${target.kind}-${uniqueId}`),
     kind: target.kind,
     title:
       target.kind === 'connector'
@@ -191,19 +211,22 @@ export function createPartnerDetailTab(
             ? target.skill.name
             : target.kind === 'artifact'
               ? (target.title ?? target.snapshot?.title ?? title)
-              : target.kind === 'remoteProposal' || target.kind === 'remoteSource'
-                ? target.title
-                : target.kind === 'baseTask'
-                  ? target.task.baseName
-                  : target.kind === 'remoteResult' && target.title
-                    ? target.title
-                    : target.kind === 'file'
-                      ? target.snapshot.title
-                      : title,
+              : target.kind === 'deckStart'
+                ? (target.title ?? title)
+                : target.kind === 'remoteProposal' || target.kind === 'remoteSource'
+                  ? target.title
+                  : target.kind === 'baseTask'
+                    ? target.task.baseName
+                    : target.kind === 'remoteResult' && target.title
+                      ? target.title
+                      : target.kind === 'file'
+                        ? target.snapshot.title
+                        : title,
     ...(target.kind === 'file' ? { snapshot: target.snapshot } : {}),
     ...(target.kind === 'artifact'
       ? { artifactId: target.artifactId, snapshot: target.snapshot }
       : {}),
+    ...(target.kind === 'deckStart' ? { deckStart: target } : {}),
     ...(target.kind === 'baseTask' ? { baseTask: target.task } : {}),
     ...(target.kind === 'remoteProposal' ? { proposalId: target.proposalId } : {}),
     ...(target.kind === 'remoteSource' ? { sourceId: target.sourceId } : {}),
@@ -248,22 +271,43 @@ export function partnerDetailWorkspaceContextKey(context: PartnerDetailWorkspace
   return JSON.stringify([context.projectRoot, context.sessionId]);
 }
 
+function visited(
+  tabs: readonly PartnerDetailTab[],
+  id: string | null,
+): readonly PartnerDetailTab[] {
+  return tabs.map((tab) =>
+    tab.id === id && tab.unvisited ? { ...tab, unvisited: undefined } : tab,
+  );
+}
+
 export function reducePartnerDetailWorkspace(
   state: PartnerDetailWorkspaceState,
   action: PartnerDetailWorkspaceAction,
 ): PartnerDetailWorkspaceState {
   switch (action.type) {
     case 'open': {
-      const existingIndex = state.tabs.findIndex((tab) => tab.id === action.tab.id);
+      // The work takes the place that was kept for it.
+      const open =
+        action.tab.kind === 'artifact'
+          ? state.tabs.filter((tab) => tab.kind !== 'deckStart')
+          : state.tabs;
+      const existingIndex = open.findIndex((tab) => tab.id === action.tab.id);
       const tabs =
         existingIndex === -1
-          ? [...state.tabs, action.tab]
-          : state.tabs.map((tab, index) => (index === existingIndex ? action.tab : tab));
+          ? [...open, action.tab]
+          : open.map((tab, index) => (index === existingIndex ? action.tab : tab));
       return { tabs, activeId: action.tab.id };
+    }
+    case 'offer': {
+      const known = new Set(state.tabs.map((tab) => tab.id));
+      const added = action.tabs
+        .filter((tab) => !known.has(tab.id))
+        .map((tab) => ({ ...tab, unvisited: true as const }));
+      return added.length === 0 ? state : { ...state, tabs: [...state.tabs, ...added] };
     }
     case 'select':
       return state.tabs.some((tab) => tab.id === action.id)
-        ? { ...state, activeId: action.id }
+        ? { tabs: visited(state.tabs, action.id), activeId: action.id }
         : state;
     case 'show-launcher':
       return { ...state, activeId: null };
@@ -274,11 +318,8 @@ export function reducePartnerDetailWorkspace(
       const tabs = state.tabs.filter((tab) => tab.id !== action.id);
       if (state.activeId !== action.id) return { ...state, tabs };
 
-      const nextTab = tabs[closingIndex] ?? tabs[closingIndex - 1];
-      return {
-        tabs,
-        activeId: nextTab?.id ?? null,
-      };
+      const nextId = (tabs[closingIndex] ?? tabs[closingIndex - 1])?.id ?? null;
+      return { tabs: visited(tabs, nextId), activeId: nextId };
     }
   }
 }

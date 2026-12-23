@@ -87,6 +87,53 @@ async function probeIndependentHistory(space: SpaceInstance, sessionId: string):
   );
 }
 
+const SLIDES_FIXTURE = {
+  title: '三季度经营复盘',
+  style: 'silk',
+  pages: [
+    { layout: 'cover', title: '三季度经营复盘', subtitle: '供经营管理会讨论 · 2026 年 10 月' },
+    {
+      layout: 'numbers',
+      title: '收入 2,760 万元，超出目标 2.2%',
+      items: [
+        { value: '+6.2%', label: '总收入比二季度' },
+        { value: '+21.0%', label: '电商比二季度' },
+        { value: '−4.3%', label: '线下门店比二季度' },
+      ],
+      source: '来源：三季度销售明细.xlsx',
+    },
+    {
+      layout: 'chart',
+      title: '电商三个月连续增长，九月第一次接近线下门店的收入',
+      chart: 'bar',
+      categories: ['7 月', '8 月', '9 月'],
+      series: [
+        { name: '线下门店', values: [412, 398, 436] },
+        { name: '电商', values: [286, 331, 402] },
+        { name: '企业直销', values: [158, 171, 166] },
+      ],
+      highlight: '电商',
+      source: '来源：三季度销售明细.xlsx，单位：万元',
+    },
+    {
+      layout: 'table',
+      title: '只有线下门店比二季度下降',
+      rows: [
+        ['渠道', '二季度', '三季度', '变化'],
+        ['线下门店', '1,302', '1,246', '−4.3%'],
+        ['电商', '842', '1,019', '+21.0%'],
+        ['企业直销', '455', '495', '+8.8%'],
+      ],
+      source: '单位：万元',
+    },
+    {
+      layout: 'points',
+      title: '四季度的三条建议',
+      items: ['推广预算优先给电商', '先查清门店下滑的原因，再决定是否调整', '企业直销保持现有节奏'],
+    },
+  ],
+};
+
 export async function createLocalSdkProvider() {
   const requests: string[] = [];
   // Isolated fixture assertions only; never persist system prompts in evidence files.
@@ -484,6 +531,80 @@ export async function createLocalSdkProvider() {
           },
         },
       ]);
+      return;
+    }
+    const script = (id: string, tool: string, input: unknown): void =>
+      reply(response, '', [
+        {
+          index: 0,
+          id,
+          type: 'function',
+          function: {
+            name: 'script_exec',
+            arguments: JSON.stringify({
+              code: `return await tools.${tool}(${JSON.stringify(input)});`,
+            }),
+          },
+        },
+      ]);
+    if (prompt.startsWith('SLIDES_PAGES') || prompt.startsWith('The outline is fine')) {
+      // First the outline; once the user has gone over it, one page per answer.
+      const { pages, ...deck } = SLIDES_FIXTURE;
+      const start = parsed.messages.findLastIndex((message) => message.role === 'user');
+      const answers = parsed.messages.slice(start).filter((message) => message.role === 'tool');
+      await new Promise((resolve) => setTimeout(resolve, 900));
+      if (prompt.startsWith('SLIDES_PAGES')) {
+        if (answers.length > 0) return reply(response, 'SLIDES_OUTLINE');
+        const outline = pages.map(({ title, layout }) => ({
+          title,
+          layout,
+          about: `ABOUT ${layout}`,
+        }));
+        script('slides-outline', 'create_slides', { ...deck, outline, pages: [pages[0]] });
+        return;
+      }
+      const artifactId = /artifactId=(\S+)/.exec(prompt)?.[1];
+      if (answers.length === 0) return script('slides-read', 'read_slides', { artifactId });
+      const text = JSON.stringify(answers[0]!.content).replaceAll(/\\+"/g, '"');
+      const coming = JSON.parse(/still to be written: (\[.*?\}\])/.exec(text)![1]!) as {
+        title: string;
+      }[];
+      const next = coming[answers.length - 1];
+      if (!next) return reply(response, 'SLIDES_DONE');
+      const page = pages.find(({ title }) => title === next.title) ?? { layout: 'statement' };
+      script(`slides-page-${answers.length}`, 'update_slides', {
+        artifactId,
+        baseVersion: 1,
+        changes: [{ op: 'add_page', content: { ...page, title: next.title } }],
+      });
+      return;
+    }
+    if (/Please go through my comments/.test(prompt) && parsed.messages.at(-1)?.role !== 'tool') {
+      const at = /artifactId=(\S+) version=(\d+) page=(\S+) /.exec(prompt);
+      script('slides-comment', 'update_slides', {
+        artifactId: at?.[1],
+        baseVersion: Number(at?.[2]),
+        changes: [
+          { op: 'text', page: at?.[3], element: 'title', text: '电商连续增长' },
+          { op: 'reply', page: at?.[3], comment: 'c1', text: '标题改短了' },
+        ],
+      });
+      return;
+    }
+    if (/^SLIDES_(CREATE|SHORTER)/.test(prompt) && parsed.messages.at(-1)?.role !== 'tool') {
+      // The edit is addressed only with what the message itself carries about the selection.
+      const at = /artifactId=(\S+) version=(\d+) page=(\S+) .*element=(\S+)/.exec(prompt);
+      const [tool, input] = prompt.startsWith('SLIDES_CREATE')
+        ? ['create_slides', SLIDES_FIXTURE]
+        : [
+            'update_slides',
+            {
+              artifactId: at?.[1],
+              baseVersion: Number(at?.[2]),
+              changes: [{ op: 'text', page: at?.[3], element: at?.[4], text: '电商连续增长' }],
+            },
+          ];
+      script(`slides-${tool as string}`, tool as string, input);
       return;
     }
     if (prompt === 'SDK_TOOLS' && parsed.messages.at(-1)?.role !== 'tool') {

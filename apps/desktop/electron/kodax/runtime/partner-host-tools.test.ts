@@ -4,8 +4,16 @@ import { getSessionRuntimeStore } from '../session-runtime-store.js';
 import { partnerContextBroker } from '../partner-context-broker.js';
 import { partnerSourceStore } from '../partner-source-store.js';
 import { partnerKnowledgeFeatures } from '../partner-knowledge-features.js';
-import { partnerInputPrompt, partnerSessionPolicy } from './partner-host-tools.js';
-import { spaceHostToolLease, type HostSessionReader } from './space-host-tools.js';
+import {
+  partnerHostToolDefinitions,
+  partnerInputPrompt,
+  partnerSessionPolicy,
+} from './partner-host-tools.js';
+import {
+  spaceHostToolDescriptors,
+  spaceHostToolLease,
+  type HostSessionReader,
+} from './space-host-tools.js';
 import { getSpaceExpertCatalog } from '../../space-extensions/runtime.js';
 
 /** A v2 Host double that answers only the Session, settings and Run reads host tools make. */
@@ -40,6 +48,15 @@ const writer = (skillRef = 'draft-response', useSkill?: boolean) => ({
       skillRef,
     },
   },
+});
+
+test('a Partner Session makes decks, and a Coder Session is lent none of it', () => {
+  const partner = partnerHostToolDefinitions().map((tool) => tool.name);
+  const everywhere = spaceHostToolDescriptors().map((tool) => tool.name);
+  for (const name of ['list_assets', 'create_slides', 'read_slides', 'update_slides']) {
+    assert.ok(partner.includes(name), name);
+    assert.ok(!everywhere.includes(name), name);
+  }
 });
 
 test('a contradictory persisted Coder identity cannot receive the Partner preset', async () => {

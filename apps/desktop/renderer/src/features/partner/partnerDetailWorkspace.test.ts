@@ -323,3 +323,31 @@ test('detail requests and workspace instances are scoped to project and session 
     partnerDetailWorkspaceContextKey(nextProject),
   );
 });
+
+test('works offered beside the open one keep it open, never repeat, and load only when visited', () => {
+  const tab = (id: string) =>
+    createPartnerDetailTab({ kind: 'artifact', artifactId: id, title: id }, id, 0);
+  let state = reducePartnerDetailWorkspace(createPartnerDetailWorkspaceState(), {
+    type: 'open',
+    tab: tab('latest'),
+  });
+  state = reducePartnerDetailWorkspace(state, {
+    type: 'offer',
+    tabs: [tab('latest'), tab('older'), tab('oldest')],
+  });
+  assert.equal(state.activeId, tab('latest').id);
+  assert.deepEqual(
+    state.tabs.map((item) => [item.title, item.unvisited ?? false]),
+    [
+      ['latest', false],
+      ['older', true],
+      ['oldest', true],
+    ],
+  );
+  state = reducePartnerDetailWorkspace(state, { type: 'select', id: tab('oldest').id });
+  assert.equal(state.tabs[2]?.unvisited, undefined);
+  // Closing falls back to a neighbor, which counts as visiting it.
+  state = reducePartnerDetailWorkspace(state, { type: 'close', id: tab('oldest').id });
+  assert.equal(state.activeId, tab('older').id);
+  assert.equal(state.tabs[1]?.unvisited, undefined);
+});

@@ -47,6 +47,13 @@ async function switchToPartner(page: Page): Promise<void> {
   await expect(page.getByTestId('partner-workspace')).toBeVisible({ timeout: 10_000 });
 }
 
+/** The materials panel has no button in the interface; the event that opens it is still served. */
+async function openMaterials(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event('kodax-space.partner-material-picker.open')),
+  );
+}
+
 async function sendPrompt(page: Page, prompt: string): Promise<void> {
   const textarea = page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
@@ -82,7 +89,6 @@ async function snapshotLayout(page: Page): Promise<LayoutSnapshot> {
     const selectors: Record<string, string> = {
       left: '[data-testid="left-sidebar"]',
       workspace: '[data-testid="partner-workspace"]',
-      context: '[data-testid="partner-context-rail"]',
       conversation: '[data-testid="partner-conversation"]',
       detail: '[data-testid="right-sidebar"]',
       stream: '[data-testid="conversation-stream"]',
@@ -149,12 +155,6 @@ async function expectUsablePartnerLayout(page: Page): Promise<void> {
       true,
     );
   }
-  if (rects.context) {
-    expect(
-      horizontallySeparated(conversation, rects.context),
-      'context rail overlaps conversation',
-    ).toBe(true);
-  }
   if (rects.detail) {
     expect(insideViewport(rects.detail, viewport), 'detail panel is clipped by viewport').toBe(
       true,
@@ -212,38 +212,67 @@ test('Partner layout remains usable without panel overlap across common widths',
     await expect(page.getByTestId('partner-workbench')).toHaveCount(0);
     const starterTasks = page.getByTestId('partner-starter-tasks');
     await expect(starterTasks).toBeVisible();
-    await expect(starterTasks.getByRole('button')).toHaveCount(6);
+    await expect(starterTasks.getByRole('button')).toHaveCount(5);
+    // What to make is chosen inside the composer card.
+    const kinds = page.locator('.composer-surface').getByTestId('partner-kinds');
+    await expect(kinds.getByRole('button', { name: 'Make slides' })).toBeVisible();
+    await expect(kinds.getByRole('button')).toHaveCount(4);
     const composer = page.getByTestId('composer-input');
-    await expect(composer).toHaveAttribute(
-      'data-placeholder',
-      /Describe a task - sending will create a Partner session/,
-    );
+    await expect(composer).toHaveAttribute('data-placeholder', /Say what you need to deliver/);
     await expect(composer).toHaveText('');
-    const contextRail = page.getByTestId('partner-context-rail');
-    await expect(contextRail).toHaveCount(0);
-    await page.getByTestId('partner-context-toggle').click();
-    await expect(contextRail).toBeVisible();
-    await expect(contextRail).toHaveCSS('width', '300px');
+    // Home has nothing to fold away yet, and nothing waits for a decision.
+    await expect(page.getByTestId('partner-detail-toggle')).toHaveCount(0);
     await expect(page.getByTestId('right-sidebar')).toBeHidden();
+    await expect(page.getByTestId('partner-session-bar')).toHaveCount(0);
+    // Left alone, the page types a request into the empty line and plays the slides it leads to.
+    const stage = page.getByTestId('partner-stage');
+    await expectSelectorInViewport(page, '[data-testid="partner-stage"]', 'stage');
+    const example = () =>
+      composer.evaluate((node) => getComputedStyle(node, '::before').content.replaceAll('"', ''));
+    await expect.poll(example).toBe('A third quarter review for the leadership team');
+    await expect(stage).toHaveAttribute('data-kind', 'slides');
+    await expect(composer).toHaveText('');
+    const shown = stage.locator('[data-leaving="false"] [data-place="0"]');
+    const page1 = await shown.innerText();
+    await expect(shown).not.toHaveText(page1, { timeout: 8_000 });
+    // Pointing at another kind of work shows that one being made, and only for as long.
+    await kinds.getByRole('button', { name: 'Build a spreadsheet' }).hover();
+    await expect(stage).toHaveAttribute('data-kind', 'spreadsheet');
+    await expect.poll(example).toBe('Turn these receipts into one table with a total');
+    await saveScreenshot(page, '01-desktop-pointed');
+    await page.mouse.move(4, 4);
+    await expect(stage).toHaveAttribute('data-kind', 'slides');
+    // Someone who types gets the stage to themselves, under the name of what they type.
+    await composer.fill('Slides about the spring launch for investors');
+    await expect(stage).toContainText('the spring launch');
+    await expect(stage).not.toContainText('27.6M');
+    await composer.fill('A report about the store visits');
+    await expect(stage).toHaveAttribute('data-kind', 'document');
+    await composer.fill('');
+    await expect(stage).not.toContainText('the store visits');
+    // Choosing keeps it on, and still writes nothing into the line.
+    await kinds.getByRole('button', { name: 'Build a spreadsheet' }).click();
+    await page.mouse.move(4, 4);
+    await expect.poll(example).toBe('Turn these receipts into one table with a total');
+    await expect(composer).toHaveText('');
+    await kinds.getByRole('button', { name: 'Build a spreadsheet' }).click();
+    await page.mouse.move(4, 4);
+    await expect(stage).toHaveAttribute('data-kind', 'slides');
     await expectUsablePartnerLayout(page);
-
-    await page.getByTestId('partner-detail-toggle').click();
-    await expect(page.getByTestId('right-sidebar')).toBeVisible();
-    await expect(contextRail).toHaveCount(0);
-    await expect(page.getByTestId('partner-detail-launcher')).toBeVisible();
-    await saveScreenshot(page, '02-desktop-detail');
-    await expectUsablePartnerLayout(page);
-
-    await page.getByTestId('partner-context-toggle').click();
-    await expect(page.getByTestId('right-sidebar')).toBeHidden();
-    await expect(contextRail).toBeVisible();
 
     await sendPrompt(page, 'partner visual overlap audit prompt');
     await expect(page.getByTestId('right-sidebar')).toBeHidden();
     await saveScreenshot(page, '03-desktop-after-send');
     await expectUsablePartnerLayout(page);
 
-    await page.getByTestId('partner-context-add-material').click();
+    await page.getByTestId('partner-detail-toggle').click();
+    await expect(page.getByTestId('right-sidebar')).toBeVisible();
+    await expect(page.getByTestId('partner-detail-launcher')).toBeVisible();
+    await expect(page.getByTestId('partner-detail-launcher').getByRole('button')).toHaveCount(3);
+    await saveScreenshot(page, '02-desktop-detail');
+    await expectUsablePartnerLayout(page);
+
+    await openMaterials(page);
     const sourcesPanel = page.getByTestId('partner-sources-panel');
     await expect(sourcesPanel).toBeVisible();
     await sourcesPanel.getByRole('button', { name: 'brief.md' }).click();
@@ -258,26 +287,20 @@ test('Partner layout remains usable without panel overlap across common widths',
     await saveScreenshot(page, '04-source-attached');
     await expectUsablePartnerLayout(page);
 
-    await page.getByTestId('partner-context-toggle').click();
+    await page.getByTestId('partner-detail-toggle').click();
     await expect(page.getByTestId('right-sidebar')).toBeHidden();
-    await expect(contextRail).toBeVisible();
 
-    await page.setViewportSize({ width: 980, height: 680 });
-    await saveScreenshot(page, '05-narrow-width');
-    await expect(page.getByTestId('partner-context-rail')).toBeVisible();
-    await expect(page.getByTestId('partner-context-toggle')).toBeVisible();
-    await expect(page.getByTestId('partner-detail-toggle')).toBeVisible();
-    await expectUsablePartnerLayout(page);
+    for (const [width, height, name] of [
+      [980, 680, '05-narrow-width'],
+      [820, 620, '06-compact-width'],
+    ] as const) {
+      await page.setViewportSize({ width, height });
+      await saveScreenshot(page, name);
+      await expect(page.getByTestId('partner-detail-toggle')).toBeVisible();
+      await expectUsablePartnerLayout(page);
+    }
 
-    await page.setViewportSize({ width: 820, height: 620 });
-    await saveScreenshot(page, '06-compact-width');
-    await expect(page.getByTestId('partner-context-rail')).toHaveCount(0);
-    await expect(page.getByTestId('right-sidebar')).toBeHidden();
-    await expect(page.getByTestId('partner-context-toggle')).toBeVisible();
-    await expect(page.getByTestId('partner-detail-toggle')).toBeVisible();
-    await expectUsablePartnerLayout(page);
-
-    await page.getByTestId('partner-context-toggle').click();
+    await page.getByTestId('partner-detail-toggle').click();
     await expect(page.getByTestId('right-sidebar')).toBeVisible();
     await expect(page.getByTestId('partner-sources-panel')).toBeVisible();
     await expectUsablePartnerLayout(page);
@@ -293,6 +316,7 @@ test('Partner detail history and width survive a Coder round trip without changi
   const testId = `partner-detail-round-trip-${Date.now()}`;
   const projectDir = await createProject(testId);
   const space = await launchSpace(testId);
+  const provider = await useContractProvider(space);
 
   try {
     const { page } = space;
@@ -320,6 +344,7 @@ test('Partner detail history and width survive a Coder round trip without changi
     expect(coderWidthBefore).toBeGreaterThan(0);
 
     await switchToPartner(page);
+    await sendPrompt(page, 'partner detail round trip prompt');
     await page.getByTestId('partner-detail-toggle').click();
     const partnerDock = page.locator('[data-dock-kind="partner-detail-dock"]');
     await expect(partnerDock).toBeVisible();
@@ -336,7 +361,8 @@ test('Partner detail history and width survive a Coder round trip without changi
       .poll(() => page.evaluate(() => window.localStorage.getItem('kodax-space.rightSidebarWidth')))
       .toBe(coderPersistedWidth);
 
-    await page.getByRole('button', { name: 'Coder', exact: true }).click();
+    // Navigation is narrowed beside the panel; Coder is still one click away.
+    await page.getByTestId('partner-to-coder').click();
     await expect(page.getByTestId('coder-workspace')).toBeVisible();
     await expect(partnerDock).toHaveCount(1);
     await expect(partnerDock).toBeHidden();
@@ -356,6 +382,7 @@ test('Partner detail history and width survive a Coder round trip without changi
       partnerDock.getByTestId('partner-detail-tabs').getByRole('tab', { name: 'Files' }),
     ).toBeVisible();
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }

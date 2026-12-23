@@ -5,6 +5,7 @@
 // session from appStore; artifacts are the current session's (any surface).
 
 import { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { FileOutput, Copy, Check, Download, RefreshCw, FolderOpen, Ellipsis } from 'lucide-react';
 import { useAppStore } from '../../store/appStore';
 import { ArtifactView } from './ArtifactView';
@@ -15,7 +16,9 @@ import { OutputFileViewer } from './OutputFileViewer.js';
 import { toArtifactContent, type ArtifactVersionPayload } from './toArtifactContent';
 import { TEXT_COPY_KINDS } from './artifactKind';
 import { saveArtifactAs } from './artifactActions.js';
+import { saveWorkAs } from '../partner/saveWork.js';
 import { ArtifactActionsMenu } from './ArtifactActionsMenu.js';
+import { SlideActions } from '../slides/SlideActions.js';
 import { revealPath } from '../../lib/openPath.js';
 import { useI18n } from '../../i18n/I18nProvider';
 import type { ArtifactRefT, SessionOutputFileT } from '@kodax-space/space-ipc-schema';
@@ -61,9 +64,11 @@ function ArtifactViewer({
   artifact,
   projectRoot,
   payloadOverrides,
+  toolbarSlot,
 }: {
   artifact: ArtifactRefT;
   projectRoot: string | null;
+  toolbarSlot?: HTMLElement | null;
   payloadOverrides?: ReadonlyMap<number, ArtifactVersionPayload>;
 }): JSX.Element {
   const { t } = useI18n();
@@ -71,9 +76,11 @@ function ArtifactViewer({
   const effectiveVersion = version ?? artifact.currentVersion;
   const isTransient = payloadOverrides !== undefined;
   const payloadOverride = payloadOverrides?.get(effectiveVersion);
+  const isSlides = artifact.kind === 'slides';
   const { payload: loadedPayload, loading } = useArtifactContent(
     isTransient ? null : artifact.id,
     version,
+    isSlides,
   );
   const payload = payloadOverride ?? loadedPayload;
   const [copied, setCopied] = useState(false);
@@ -81,16 +88,30 @@ function ArtifactViewer({
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
   const setActivePopoutKind = useAppStore((s) => s.setActivePopoutKind);
 
-  const content = useMemo(
-    () =>
-      payload
-        ? toArtifactContent(artifact.kind, payload, projectRoot, artifact.permissions, {
-            id: artifact.id,
-            version: effectiveVersion,
-          })
-        : null,
-    [payload, artifact.kind, artifact.permissions, projectRoot, artifact.id, effectiveVersion],
-  );
+  const content = useMemo(() => {
+    if (!payload) return null;
+    const mapped = toArtifactContent(artifact.kind, payload, projectRoot, artifact.permissions, {
+      id: artifact.id,
+      version: (isSlides ? payload.version : undefined) ?? effectiveVersion,
+    });
+    return mapped?.kind === 'slides'
+      ? {
+          ...mapped,
+          latest: !isTransient && version === undefined,
+          onShowLatest: () => setVersion(undefined),
+        }
+      : mapped;
+  }, [
+    payload,
+    artifact.kind,
+    artifact.permissions,
+    projectRoot,
+    artifact.id,
+    effectiveVersion,
+    isSlides,
+    isTransient,
+    version,
+  ]);
 
   const canCopy = payload?.content !== undefined && TEXT_COPY_KINDS.has(artifact.kind);
   const canSave = !isTransient && (payload?.content !== undefined || payload?.path !== undefined);
@@ -109,7 +130,8 @@ function ArtifactViewer({
   }
 
   async function onSave(): Promise<void> {
-    await saveArtifactAs(artifact.id, effectiveVersion);
+    if (toolbarSlot) await saveWorkAs(artifact.id, isSlides ? version : effectiveVersion);
+    else await saveArtifactAs(artifact.id, effectiveVersion);
   }
 
   // "再改一版": prefill the composer with a revision instruction referencing this
@@ -122,10 +144,21 @@ function ArtifactViewer({
   }
 
   // "单独打开"：F059c L3 —— 开独立最大化窗口看这份 artifact（escalation 第三级）。
-  return (
-    <div className="flex-1 min-h-0 flex flex-col">
-      {/* toolbar 恒显示：再改一版对任何 artifact 都可用 */}
-      <div className="px-3 py-1.5 border-b border-border-default flex items-center gap-2 flex-shrink-0">
+  // toolbar 恒显示：再改一版对任何 artifact 都可用
+  const toolbar =
+    isSlides && toolbarSlot && !isTransient ? (
+      <SlideActions
+        artifact={artifact}
+        version={version}
+        onVersion={setVersion}
+        onSave={(pdf) => void saveWorkAs(artifact.id, version, pdf)}
+      />
+    ) : (
+      <div
+        className={`flex flex-shrink-0 items-center gap-2 ${
+          toolbarSlot ? '' : 'border-b border-border-default px-3 py-1.5'
+        }`}
+      >
         {artifact.versions.length > 1 && (
           <>
             <span className="text-[10px] text-fg-muted">{t('artifact.version')}</span>
@@ -178,10 +211,16 @@ function ArtifactViewer({
               onClick={() => void onSave()}
               title={t('artifact.saveAs')}
               aria-label={t('artifact.saveAsAria')}
-              className="h-6 inline-flex items-center justify-center gap-1 rounded px-2 text-fg-secondary hover:text-fg-primary hover:bg-surface-3"
+              className={
+                toolbarSlot
+                  ? 'btn-accent inline-flex h-8 items-center gap-1.5 rounded-full px-3.5'
+                  : 'h-6 inline-flex items-center justify-center gap-1 rounded px-2 text-fg-secondary hover:text-fg-primary hover:bg-surface-3'
+              }
             >
               <Download className="w-3.5 h-3.5" strokeWidth={1.75} />
-              <span className="whitespace-nowrap text-[11px]">{t('artifact.saveAs')}</span>
+              <span className={`whitespace-nowrap ${toolbarSlot ? 'text-[13px]' : 'text-[11px]'}`}>
+                {t('artifact.saveAs')}
+              </span>
             </button>
           )}
           {workspacePath && (
@@ -213,10 +252,15 @@ function ArtifactViewer({
           )}
         </div>
       </div>
+    );
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      {toolbarSlot ? createPortal(toolbar, toolbarSlot) : toolbar}
       {menu && (
         <ArtifactActionsMenu
           id={artifact.id}
-          version={effectiveVersion}
+          version={isSlides ? version : effectiveVersion}
+          slides={isSlides}
           title={artifact.title}
           path={workspacePath}
           projectRoot={projectRoot}
@@ -330,9 +374,13 @@ const outputFileChoice = (file: SessionOutputFileT): string => `file:${file.relP
 export function ArtifactsView({
   focusedId,
   focusedSnapshot,
+  toolbarSlot,
 }: {
   focusedId?: string | null;
   focusedSnapshot?: TransientArtifactSnapshot | null;
+  /** Where the host wants the actions, such as beside its own tabs; those tabs also replace the
+   * picker. Omit to keep both above the content. */
+  toolbarSlot?: HTMLElement | null;
 } = {}): JSX.Element {
   const { t } = useI18n();
   const sessionId = useAppStore((s) => s.currentSessionId);
@@ -444,7 +492,7 @@ export function ArtifactsView({
           {t('artifact.refreshFailed')}
         </div>
       )}
-      {artifactChoices.length + outputFiles.files.length > 1 && (
+      {!toolbarSlot && artifactChoices.length + outputFiles.files.length > 1 && (
         <div className="px-3 py-1.5 border-b border-border-default flex-shrink-0">
           <select
             data-testid="artifact-selector"
@@ -487,6 +535,7 @@ export function ArtifactsView({
         />
       ) : selected ? (
         <ArtifactViewer
+          toolbarSlot={toolbarSlot}
           key={selected.id}
           artifact={selected}
           projectRoot={projectRoot}

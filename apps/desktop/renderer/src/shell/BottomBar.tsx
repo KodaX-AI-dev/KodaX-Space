@@ -4,7 +4,7 @@ import { VoiceInputButton } from '../features/voice/VoiceInputButton.js';
 // Composer footer: chips, textarea, attachments, mode controls, and send/stop.
 
 import { readCatalog } from './readCatalog.js';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ArrowUp, FileText, Film, Folder, Plus, X } from 'lucide-react';
 import {
   readPendingSessionStops,
@@ -25,7 +25,17 @@ import { mergeRestoredDraft } from '../store/composerRestore.js';
 import { productTranscriptSnapshot } from '../store/productSessionView.js';
 import { readProductItemText } from '../lib/productItemContent.js';
 import { useSurfaceStore } from '../store/surface.js';
+import { rememberAutomaticTitle } from '../lib/autoTitle.js';
 import { ChipBar } from './ChipBar.js';
+import { SlideSelectionChip } from '../features/slides/SlideSelectionChip.js';
+import {
+  slideContext,
+  slideContextPrompt,
+  useSlideSelection,
+} from '../features/slides/slideSelection.js';
+import { SlideTemplateChip } from '../features/slides/SlideTemplateChip.js';
+import { slideTemplatePrompt, useSlideTemplate } from '../features/slides/slideTemplateChoice.js';
+import { partnerTaskPrompt, usePartnerRequest } from '../features/partner/partnerRequest.js';
 import { ModelEffortSelector } from './ModelEffortSelector.js';
 import {
   useActiveModelRejectsImages,
@@ -571,8 +581,22 @@ function maybePrewarmRepoIntel(value: string, projectRoot: string | null): void 
     .catch(() => {});
 }
 
-export function BottomBar(): JSX.Element {
-  const { t } = useI18n();
+export function BottomBar({
+  header,
+  onDraftChange,
+  onSubmit,
+  standIn = false,
+}: {
+  /** Shown at the top of the composer card, such as what the message is for. */
+  readonly header?: ReactNode;
+  /** `attached`: files or pictures wait here to be sent. */
+  readonly onDraftChange?: (draft: string, attached: boolean) => void;
+  /** Asked before the text here is sent; true when the page sends the request itself. */
+  readonly onSubmit?: (draft: string) => boolean;
+  /** An empty line may be sent: `onSubmit` has something to put in its place. */
+  readonly standIn?: boolean;
+} = {}): JSX.Element {
+  const { t, effectiveLocale } = useI18n();
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const currentProjectPath = useAppStore((s) => s.currentProjectPath);
   const { isStreaming, isCompacting, runtimeActiveRun, runtimeStopIdentity, activityGeneration } =
@@ -649,6 +673,9 @@ export function BottomBar(): JSX.Element {
   const [pendingFileRefs, setPendingFileRefs, pendingFileRefsRef] = useTrackedState<
     PendingFileRef[]
   >([]);
+  const hasAttachments =
+    pendingImages.length > 0 || pendingVideos.length > 0 || pendingFileRefs.length > 0;
+  useEffect(() => onDraftChange?.(prompt, hasAttachments), [prompt, hasAttachments, onDraftChange]);
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const [pendingStops, setPendingStops] = useState(() => readPendingSessionStops(localStorage));
@@ -814,12 +841,29 @@ export function BottomBar(): JSX.Element {
   useEffect(() => {
     const onPrefill = (e: Event): void => {
       if (skillActive) return;
-      const detail = (e as CustomEvent<{ text?: string; submit?: boolean; queueMode?: QueueMode }>)
-        .detail;
-      if (typeof detail?.text !== 'string') return;
+      const detail = (
+        e as CustomEvent<{
+          text?: string;
+          /** Builds the next draft from the current one, so a caller can keep the user's text. */
+          compose?: (current: string) => string;
+          submit?: boolean;
+          /** With `submit`: sent from somewhere else, so what is being written here is kept. */
+          aside?: boolean;
+          queueMode?: QueueMode;
+        }>
+      ).detail;
+      const text = detail?.compose ? detail.compose(promptRef.current) : detail?.text;
+      if (typeof text !== 'string') return;
+      if (detail.submit && detail.aside) {
+        const kept = promptRef.current;
+        void handleSendRef.current?.('interrupt', text)?.then(() => {
+          if (kept !== '') setPrompt((current) => (current === '' ? kept : current));
+        });
+        return;
+      }
       invalidateVoiceDraft();
-      setPrompt(detail.text);
-      const len = detail.text.length; // use the known length, not the (maybe-stale) DOM value
+      setPrompt(text);
+      const len = text.length; // use the known length, not the (maybe-stale) DOM value
       requestAnimationFrame(() => {
         const ta = textareaRef.current;
         if (!ta) return;
@@ -829,12 +873,12 @@ export function BottomBar(): JSX.Element {
       });
       if (detail.submit) {
         const queueMode = detail.queueMode === 'after-turn' ? 'after-turn' : 'interrupt';
-        void handleSendRef.current?.(queueMode, detail.text);
+        void handleSendRef.current?.(queueMode, text);
       }
     };
     window.addEventListener('kodax-space.compose-prefill', onPrefill);
     return () => window.removeEventListener('kodax-space.compose-prefill', onPrefill);
-  }, [setPrompt, invalidateVoiceDraft, skillActive]);
+  }, [setPrompt, promptRef, invalidateVoiceDraft, skillActive]);
 
   // A queued input taken back returns here; it waits in the store while another session is open.
   useEffect(() => {
@@ -2074,6 +2118,11 @@ export function BottomBar(): JSX.Element {
             ? '(video)'
             : '';
     if (effectivePrompt === '') return;
+    // Read now: once there is a conversation, the home page forgets what was chosen on it.
+    const firstTask =
+      currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
+        ? usePartnerRequest.getState().task
+        : null;
     invalidateVoiceDraft();
     let resolvedSessionId: string | null = null;
     if (trimmed.startsWith('/')) {
@@ -2142,6 +2191,19 @@ export function BottomBar(): JSX.Element {
         window.kodaxSpace.platform,
       );
       if (!(await attachPendingPartnerSourcesForSend(sid))) return;
+      // What the user pointed at goes to the agent beside their words, never as their words: text on
+      // a slide must not read as something they typed, nor grant access to a path it mentions.
+      const slides = currentSurface === 'partner' && trimmed !== '' ? slideContext(sid) : null;
+      // A template belongs to the request that starts a conversation.
+      const template =
+        currentSurface === 'partner' && trimmed !== '' && currentSessionId === null
+          ? useSlideTemplate.getState().chosen
+          : null;
+      const beside = slides
+        ? slideContextPrompt(slides)
+        : template
+          ? slideTemplatePrompt(template, effectiveLocale)
+          : partnerTaskPrompt(firstTask);
       const promptForAI = effectivePrompt;
       const imagesAtSend = pendingImages;
       const videosAtSend = pendingVideos;
@@ -2179,6 +2241,8 @@ export function BottomBar(): JSX.Element {
       setPendingImages([]);
       setPendingVideos([]);
       setPendingFileRefs([]);
+      if (slides) useSlideSelection.getState().pick([]);
+      if (template) useSlideTemplate.getState().choose(null);
       setImageErr(null);
       // Set an initial title only for untitled sessions.
       const sessNow = useAppStore.getState().sessions.find((s) => s.sessionId === sid);
@@ -2186,7 +2250,9 @@ export function BottomBar(): JSX.Element {
         const title = deriveTitle(effectivePrompt);
         if (title) {
           void invokeComposerIpc('session.setTitle', { sessionId: sid, title }).then((r) => {
-            if (r.ok) upsertSession({ ...sessNow, title });
+            if (!r.ok) return;
+            if (currentSurface === 'partner') rememberAutomaticTitle(sid, title);
+            upsertSession({ ...sessNow, title });
           });
         }
       }
@@ -2202,12 +2268,15 @@ export function BottomBar(): JSX.Element {
       if (pendingSendGeneration === undefined) {
         throw new Error('setPendingSend(true) did not allocate a request generation');
       }
+      if (template || firstTask === 'slides')
+        usePartnerRequest.setState({ deckStart: { sessionId: sid, request: trimmed, template } });
       const sendPayloadWithoutOperation = buildComposerSessionSendPayload({
         sessionId: sid,
         rawPrompt: promptForAI,
         queueMode: effectiveQueueMode,
         ...(currentProjectPath ? { expectedProjectRoot: currentProjectPath } : {}),
         expectedSurface: currentSurface,
+        ...(beside ? { partnerPromptOverlay: beside } : {}),
         ...(attachmentPathsForSend.length > 0
           ? { attachmentPaths: [...attachmentPathsForSend] }
           : {}),
@@ -2296,6 +2365,12 @@ export function BottomBar(): JSX.Element {
             }
             if (fileRefsAtSend.length > 0) {
               setPendingFileRefs((prev) => (prev.length === 0 ? fileRefsAtSend : prev));
+            }
+            if (slides && useSlideSelection.getState().picked.length === 0) {
+              useSlideSelection.getState().pick(slides.picked);
+            }
+            if (template && !useSlideTemplate.getState().chosen) {
+              useSlideTemplate.getState().choose(template);
             }
             setErr(message);
           },
@@ -2393,6 +2468,13 @@ export function BottomBar(): JSX.Element {
   }
 
   handleSendRef.current = handleSend;
+
+  function submitDraft(queueMode: QueueMode): void {
+    const ready = !skillActive && !partnerExpertBusy && !attachmentGateRef.current!.isPending();
+    const draft = textareaRef.current?.value ?? prompt;
+    if (ready && (draft.trim() !== '' || !hasAttachments) && onSubmit?.(draft)) return;
+    void handleSend(queueMode);
+  }
 
   function onSlashPick(item: SlashPickerItem | null): void {
     if (item === null) {
@@ -2570,7 +2652,7 @@ export function BottomBar(): JSX.Element {
         runtimeActiveRun?.waiting?.kind,
       );
       e.preventDefault();
-      void handleSend(queueMode);
+      submitDraft(queueMode);
       return;
     }
 
@@ -2615,11 +2697,7 @@ export function BottomBar(): JSX.Element {
   const oversizedVideo = pendingVideos.find(
     (video) => video.bytes > modelVideoSupport.maxVideoBytes,
   );
-  const mascotInputActive =
-    prompt.trim().length > 0 ||
-    pendingImages.length > 0 ||
-    pendingVideos.length > 0 ||
-    pendingFileRefs.length > 0;
+  const mascotInputActive = prompt.trim().length > 0 || hasAttachments;
   const mascotInputActivityKey = `${prompt.length}:${pendingImages.length}:${pendingVideos.length}:${pendingFileRefs.length}`;
   // Send is enabled for text, inline images/videos, or pending file references.
   const canSend =
@@ -2629,10 +2707,7 @@ export function BottomBar(): JSX.Element {
     !isAttaching &&
     runControls.canSendDuringActivity &&
     !!currentProjectPath &&
-    (prompt.trim().length > 0 ||
-      pendingImages.length > 0 ||
-      pendingVideos.length > 0 ||
-      pendingFileRefs.length > 0);
+    (mascotInputActive || standIn);
   const sendButtonTitle =
     currentRuntimePhase === 'unknown'
       ? t('bottom.sendTitle.afterTurn')
@@ -2760,12 +2835,21 @@ export function BottomBar(): JSX.Element {
           ].join(' ')}
         >
           <div
-            data-testid="composer-context-toolbar"
-            className="composer-context-toolbar flex items-center gap-1.5"
+            className={
+              header ? 'flex flex-wrap items-center justify-between gap-x-4 gap-y-2' : 'contents'
+            }
           >
-            <ChipBar />
-            {currentSurface === 'partner' && <PartnerConnectorChips />}
-            {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
+            {header}
+            <div
+              data-testid="composer-context-toolbar"
+              className="composer-context-toolbar flex items-center gap-1.5"
+            >
+              <ChipBar />
+              {currentSurface === 'partner' && <SlideSelectionChip sessionId={currentSessionId} />}
+              {currentSurface === 'partner' && currentSessionId === null && <SlideTemplateChip />}
+              {currentSurface === 'partner' && <PartnerConnectorChips />}
+              {currentSurface === 'partner' && <PartnerExpertChip running={isStreaming} />}
+            </div>
           </div>
           {(pendingImages.length > 0 ||
             pendingVideos.length > 0 ||
@@ -3204,10 +3288,10 @@ export function BottomBar(): JSX.Element {
               {runControls.showSend && (
                 <button
                   type="button"
-                  onClick={() => void handleSend('interrupt')}
+                  onClick={() => submitDraft('interrupt')}
                   disabled={!canSend}
                   className={[
-                    'ml-1 w-8 h-8 rounded-lg flex items-center justify-center disabled:cursor-not-allowed',
+                    'composer-send ml-1 w-8 h-8 rounded-lg flex items-center justify-center disabled:cursor-not-allowed',
                     canSend ? 'btn-accent' : 'bg-surface-3 text-fg-muted',
                   ].join(' ')}
                   title={sendButtonTitle}

@@ -30,6 +30,8 @@ import {
 } from 'react';
 import type { SessionProductItem } from '@kodax-space/space-ipc-schema';
 import { performHistoryTurnAction } from '../lib/historyTurnAction.js';
+import { useSurfaceStore } from '../store/surface.js';
+import { WORK_GROUP_LABELS, workGroupOf } from '../features/partner/partnerWorks.js';
 import {
   useAppStore,
   type LocalNoticeMessage,
@@ -691,7 +693,13 @@ function summarizeTools(tools: readonly ToolCallMsg[], t: Translate): string {
   const parts = [...counts.entries()].map(([name, n]) => (n > 1 ? `${n} ${name}s` : `1 ${name}`));
   return t('conversation.ranToolSummary', { tools: parts.join(' + ') });
 }
-const ARTIFACT_RESULT_RE = /\(id=([^,]+), v(\d+)\)/;
+/** In Partner these make a finished work too; all three results share one id format. */
+const PARTNER_WORK_TOOLS: ReadonlySet<string> = new Set([
+  'create_office_artifact',
+  'create_slides',
+]);
+const inPartner = (): boolean => useSurfaceStore.getState().currentSurface === 'partner';
+const ARTIFACT_RESULT_RE = /\(id=([^,]+), v(\d+)[,)]/;
 
 function pickToolString(input: Record<string, unknown> | undefined, key: string): string | null {
   if (!input) return null;
@@ -700,7 +708,10 @@ function pickToolString(input: Record<string, unknown> | undefined, key: string)
 }
 
 function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
-  if (tool.toolName !== 'create_artifact' || tool.status === 'interrupted') return null;
+  const makesWork =
+    tool.toolName === 'create_artifact' ||
+    (PARTNER_WORK_TOOLS.has(tool.toolName) && inPartner());
+  if (!makesWork || tool.status === 'interrupted') return null;
   // A bounded SDK body is cut off: the card still opens the stored artifact by id, but no
   // snapshot is built from the partial content.
   const preview =
@@ -714,15 +725,19 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
   const parsedVersion = match ? Number(match[2]) : undefined;
   const version = Number.isFinite(parsedVersion) ? parsedVersion : undefined;
   const title = pickToolString(tool.input, 'title') ?? 'Artifact';
-  const artifactKind = pickToolString(tool.input, 'kind') ?? 'artifact';
+  const artifactKind =
+    tool.toolName === 'create_slides'
+      ? 'slides'
+      : (pickToolString(tool.input, 'kind') ?? 'artifact');
   const summary = pickToolString(tool.input, 'summary');
-  const snapshot = preview
-    ? undefined
-    : snapshotFromCreateArtifactTool({
-        status: tool.status,
-        input: tool.input,
-        result: tool.result,
-      });
+  const snapshot =
+    preview || tool.toolName !== 'create_artifact'
+      ? undefined
+      : snapshotFromCreateArtifactTool({
+          status: tool.status,
+          input: tool.input,
+          result: tool.result,
+        });
 
   return {
     kind: 'artifact',
@@ -1600,6 +1615,8 @@ export function ConversationStreamV2(): JSX.Element {
   // A gesture lifts the guard before the scroll event its last guarded write still owes. That
   // event reports the pre-gesture position and must not re-engage follow.
   const owedProgrammaticScrollRef = useRef<{ top: number; until: number } | null>(null);
+  // Where the view was when it last stood at the end. Nobody leaves the end by moving down.
+  const followedTopRef = useRef<number>(0);
   // Scroll events alone do not authorize crossing a history window boundary.
   const historyScrollIntentRef = useRef<'older' | 'newer' | null>(null);
   const scrollbarDragRef = useRef<{
@@ -1692,6 +1709,7 @@ export function ConversationStreamV2(): JSX.Element {
     handlePrependUserScrollIntent();
     markProgrammaticScroll(guardMs);
     scroller.scrollTop = scroller.scrollHeight;
+    followedTopRef.current = scroller.scrollTop;
     refreshPendingPrependSnapshot(scroller);
     viewportScrollAnchorRef.current = null;
     scrollSnapshotRef.current = null;
@@ -1805,6 +1823,7 @@ export function ConversationStreamV2(): JSX.Element {
       pendingRead?.direction === 'newer' &&
       (pendingRead.phase === 'loading' || !pendingRead.positionRestored);
     wasAtBottomRef.current = atBottom && !readingGapBelow;
+    if (wasAtBottomRef.current) followedTopRef.current = el.scrollTop;
     rememberScrollSnapshot(el);
     setShowJumpToBottom(!atBottom);
   }
@@ -2038,6 +2057,18 @@ export function ConversationStreamV2(): JSX.Element {
       scrollSyncRafRef.current = null;
       if (scrollRef.current !== scroller) return;
       if (performance.now() < programmaticScrollIgnoreUntilRef.current) return;
+      // The composer gave its room back while a message came in: the browser moved the view down,
+      // and the end moved further. That is no reason to stop following.
+      if (
+        inPartner() &&
+        wasAtBottomRef.current &&
+        scrollbarDragRef.current === null &&
+        scroller.scrollTop >= followedTopRef.current &&
+        getDistanceFromBottom(scroller) >= BOTTOM_DISTANCE_PX
+      ) {
+        scheduleAutoFollow(scroller);
+        return;
+      }
       // Freeze at the user's latest real position, not the threshold position where the async
       // request happened to start. The snapshot becomes immutable when phase turns restoring.
       const snapshot = scrollSnapshotRef.current;
@@ -2516,7 +2547,7 @@ export function ConversationStreamV2(): JSX.Element {
         >
           {/* 左右只留几个字符的 padding，不限宽 —— 用户反馈 max-w-3xl 在宽屏留太多空白。
             左侧保留 transcript timeline marker，query jump rail 独立悬浮在更靠左的位置。*/}
-          <div ref={contentRef} className="relative pl-10 sm:pl-12">
+          <div ref={contentRef} className="conversation-column relative pl-10 sm:pl-12">
             {renderItems.length > 0 && (
               <div
                 className="conversation-timeline-decoration absolute left-[19px] top-2 bottom-2 w-0.5 bg-border-default sm:left-[27px]"
@@ -3134,6 +3165,8 @@ const ConversationRenderRow = memo(function ConversationRenderRow({
       inner = (
         <UserBubble
           content={message.content}
+          about={message.about}
+          template={message.template}
           turnActions={savedActions}
           attachments={message.attachments}
           videoAttachments={message.videoAttachments}
@@ -3210,10 +3243,14 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
     artifact.snapshot?.fileSource === undefined || artifact.snapshot.fileSource === 'workspace'
       ? artifact.snapshot?.path
       : undefined;
+  // Partner names the work the way a person would; Coder keeps the exact kind and version.
+  const plain = useSurfaceStore((state) => state.currentSurface === 'partner');
   const kindLabel = artifact.artifactKind.trim() ? artifact.artifactKind.toUpperCase() : 'ARTIFACT';
-  const meta = [kindLabel, artifact.version !== undefined ? `v${artifact.version}` : null]
-    .filter(Boolean)
-    .join(' / ');
+  const meta = plain
+    ? t(WORK_GROUP_LABELS[workGroupOf(artifact.artifactKind)])
+    : [kindLabel, artifact.version !== undefined ? `v${artifact.version}` : null]
+        .filter(Boolean)
+        .join(' / ');
 
   function focusInPanel(): void {
     if (!artifact.artifactId) return;
@@ -3264,14 +3301,16 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
           title={canOpen ? t('conversation.viewArtifact') : t('conversation.creatingArtifact')}
         >
           <span className="min-w-0 flex-1">
-            <span className="block text-[10px] font-medium uppercase tracking-wide text-fg-muted">
-              {canOpen ? t('conversation.artifactCreated') : t('conversation.creatingArtifact')}
-            </span>
+            {!(plain && canOpen) && (
+              <span className="block text-[10px] font-medium uppercase tracking-wide text-fg-muted">
+                {canOpen ? t('conversation.artifactCreated') : t('conversation.creatingArtifact')}
+              </span>
+            )}
             <span className="block truncate text-sm font-medium text-fg-primary">
               {artifact.title}
             </span>
             <span className="block truncate text-[11px] text-fg-muted">
-              <span className="uppercase tracking-wide">{meta}</span>
+              <span className={plain ? undefined : 'uppercase tracking-wide'}>{meta}</span>
               {artifact.summary ? <span> / {artifact.summary}</span> : null}
             </span>
           </span>
@@ -3298,7 +3337,7 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
             <Ellipsis className="h-3.5 w-3.5" aria-hidden />
           </button>
         )}
-        {canOpen && (
+        {canOpen && !plain && (
           <button
             type="button"
             onClick={openWindow}
@@ -3314,6 +3353,7 @@ function ArtifactInlineCallout({ artifact }: { artifact: ArtifactMessage }): JSX
         <ArtifactActionsMenu
           id={artifact.artifactId}
           version={artifact.version}
+          slides={artifact.artifactKind === 'slides'}
           title={artifact.title}
           path={workspacePath}
           projectRoot={projectRoot}
@@ -3434,7 +3474,9 @@ function ToolCluster({
   const running = allTools.find((t) => t.status === 'running');
   // followTail 只在流式运行中的尾部工具组为 true —— 这正是「运行中的工作感」要动起来的那一组。
   const live = followTail;
-  const feedOpen = live && !expanded;
+  // Partner says that work is going on, not which commands it takes; opening the row shows them.
+  const plain = useSurfaceStore((state) => state.currentSurface === 'partner');
+  const feedOpen = live && !expanded && !plain;
   // A waiting Run (approval, answer, agents, compaction) keeps the group open but still.
   const paused = live && !working;
   const now = useSecondClock(live && working);
@@ -3459,13 +3501,17 @@ function ToolCluster({
     }
     wasLive.current = live;
   }, [live]);
-  const label = cluster.partial
+  const commandLabel = cluster.partial
     ? cluster.totalTools === 1
       ? t('conversation.ranAtLeastOneCommand')
       : t('conversation.ranAtLeastCommands', { count: cluster.totalTools })
     : cluster.totalTools === 1
       ? t('conversation.ranOneCommand')
       : t('conversation.ranCommands', { count: cluster.totalTools });
+  const label = plain
+    ? t(live ? 'partner.activity.working' : 'partner.activity.done')
+    : commandLabel;
+  const failed = allTools.some((tool) => tool.failed);
   const thinkingLabel = cluster.subClusters.some((step) => step.thinking)
     ? t('transcript.view.thinking')
     : null;
@@ -3498,8 +3544,10 @@ function ToolCluster({
           type="button"
           onClick={onToggle}
           className={[
-            'group/receipt relative inline-flex h-8 w-fit min-w-0 max-w-full items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-md border px-2 py-1',
-            'border-border-default/70 bg-surface-2/45 font-mono text-[11px] text-fg-muted',
+            'group/receipt relative inline-flex h-8 w-fit min-w-0 max-w-full items-center gap-1.5 overflow-hidden whitespace-nowrap rounded-md border px-2 py-1 text-fg-muted',
+            plain
+              ? '-ml-2 border-transparent text-xs'
+              : 'border-border-default/70 bg-surface-2/45 font-mono text-[11px]',
             'transition-colors hover:border-border-strong hover:bg-hover-bg hover:text-fg-primary',
             'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-border-strong',
             live ? 'tool-pulse-chip is-live' : '',
@@ -3514,34 +3562,39 @@ function ToolCluster({
           >
             <span className={live ? 'text-sweep' : undefined}>{label}</span>
           </span>
-          {toolNameSummary && (
+          {plain && failed && !live && (
+            <span className="shrink-0 text-danger">{t('partner.activity.failed')}</span>
+          )}
+          {!plain && toolNameSummary && (
             <span className="min-w-0 truncate text-fg-faint">
               <span className="mr-1">·</span>
               {toolNameSummary}
             </span>
           )}
-          {thinkingLabel && !live && (
+          {!plain && thinkingLabel && !live && (
             <span className="shrink-0 rounded border border-thinking/20 bg-thinking/10 px-1.5 py-0.5 text-thinking/90">
               {thinkingLabel}
             </span>
           )}
-          {running && !feedOpen && (
+          {running && !feedOpen && (!plain || running.awaitingApproval) && (
             <span className="shrink-0 rounded border border-warn/25 bg-warn/10 px-1.5 py-0.5 text-warn">
               {running.awaitingApproval
                 ? t('conversation.awaitingApproval')
                 : t('conversation.runningTool', { tool: running.toolName })}
             </span>
           )}
-          <ClusterTallies tallies={familyTallies(allTools, now)} live={live} />
+          {!plain && <ClusterTallies tallies={familyTallies(allTools, now)} live={live} />}
         </button>
-        {(elapsedMs !== undefined || outputTokens > 0) && (
+        {(plain
+          ? live && elapsedMs !== undefined
+          : elapsedMs !== undefined || outputTokens > 0) && (
           <span
             className="tool-pulse-stats"
             data-testid="tool-cluster-stats"
             data-live={live ? 'true' : undefined}
           >
             {elapsedMs !== undefined && <span>{formatPulseDuration(elapsedMs, live)}</span>}
-            {outputTokens > 0 && (
+            {!plain && outputTokens > 0 && (
               <span className="text-fg-muted">↓ {formatPulseTokens(outputTokens)} tok</span>
             )}
           </span>

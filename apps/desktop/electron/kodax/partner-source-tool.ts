@@ -15,8 +15,8 @@ import type { PartnerSourceStore } from './partner-source-store.js';
 const MAX_TOOL_RESULT_CHARS = 180_000;
 
 const DESCRIPTION = [
-  'Read one Partner source that the user attached to the current Partner session.',
-  'Use this before making source-dependent claims. Pass the exact sourceId from the Partner source list.',
+  'Read one Partner source that the user attached to the current Partner session, or any Word, Excel, PowerPoint or PDF file in the current folder, which the plain read tool cannot open.',
+  'Use this before making source-dependent claims. Pass the exact sourceId from the Partner source list, or the path of a file relative to the project root.',
   'For file sources this returns UTF-8 text or bounded text extracted from PDF, DOCX, XLSX, and PPTX. For directory sources this returns a bounded tree.',
   'The tool is read-only and cannot read paths outside the registered source/project boundary.',
 ].join('\n');
@@ -32,8 +32,12 @@ export const PARTNER_SOURCE_READ_TOOL = {
         type: 'string',
         description: 'The id of a source attached to the current Partner session.',
       },
+      path: {
+        type: 'string',
+        description:
+          'Instead of sourceId: a file in the current folder, relative to the project root.',
+      },
     },
-    required: ['sourceId'],
   },
 };
 
@@ -157,9 +161,12 @@ export function makePartnerSourceReadHandler(deps: PartnerSourceReadDeps): ToolH
     }
 
     const sourceId = typeof input.sourceId === 'string' ? input.sourceId.trim() : '';
-    if (!sourceId) return 'Error: sourceId is required.';
+    const filePath = typeof input.path === 'string' ? input.path.trim() : '';
+    if (!sourceId && !filePath) return 'Error: sourceId or path is required.';
 
-    const source = await deps.store.get(ctx.sessionId, sourceId);
+    const source = sourceId
+      ? await deps.store.get(ctx.sessionId, sourceId)
+      : { id: filePath, projectRoot: ctx.projectRoot, path: filePath, targetKind: 'file' as const };
     if (!source) return `Error: source not found for this Partner session: ${sourceId}`;
 
     if (

@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import test, { type TestContext } from 'node:test';
 import { build } from 'esbuild';
-import { chromium } from 'playwright';
+import { chromium, type Locator, type Page } from 'playwright';
 
 const browserPath = [
   chromium.executablePath(),
@@ -12,13 +12,13 @@ const browserPath = [
     : []),
 ].find(existsSync);
 
-// Exercise the production task rail, typed detail router, review UI and confirmation
+// Exercise the production header list, typed detail router, review UI and confirmation
 // dialog together. Only the public IPC boundary and unused worker assets are fixtures.
 const fixture = `
 import React,{useState} from 'react';
 import {createRoot} from 'react-dom/client';
 import {I18nProvider} from '../../i18n/I18nProvider.tsx';
-import {PartnerContextRail} from './PartnerContextRail.tsx';
+import {PartnerSessionBar} from './PartnerSessionBar.tsx';
 import {PartnerRightSidebar} from './PartnerRightSidebar.tsx';
 import {PartnerRemoteRecordsProvider} from '../extensions/usePartnerRemoteRecords.ts';
 import {ConfirmDialog} from '../../shell/ConfirmDialog.tsx';
@@ -52,7 +52,7 @@ window.kodaxSpace={platform:'darwin',on:(channel,listener)=>{const group=handler
  return {ok:false,error:{message:'Fixture did not allow '+channel}};
 }};
 useSurfaceStore.getState().setSurface('partner');useAppStore.getState().setCurrentProject(owner.projectRoot);useAppStore.getState().setCurrentSession(owner.sessionId);
-function App(){const [request,setRequest]=useState(null);return <><PartnerContextRail onAddMaterial={()=>{}} onOpenDetail={target=>setRequest(current=>({revision:(current?.revision??0)+1,target}))}/><PartnerRightSidebar open openRequest={request}/><ConfirmDialog/></>;}
+function App(){const [request,setRequest]=useState(null);return <><PartnerSessionBar onOpenDetail={target=>setRequest(current=>({revision:(current?.revision??0)+1,target}))}/><PartnerRightSidebar open openRequest={request}/><ConfirmDialog/></>;}
 createRoot(document.getElementById('root')).render(<I18nProvider><PartnerRemoteRecordsProvider><App/></PartnerRemoteRecordsProvider></I18nProvider>);
 `;
 
@@ -93,6 +93,16 @@ async function buildFixture(): Promise<string> {
 }
 
 let bundledFixture: Promise<string> | undefined;
+/** Opens one of the header lists and picks an item from it. */
+async function openListed(page: Page, list: 'reviews', name: string): Promise<void> {
+  await page.getByTestId(`partner-${list}-button`).click();
+  await page.getByTestId(`partner-${list}-menu`).getByRole('button', { name, exact: true }).click();
+}
+
+function waiting(page: Page, count: number): Locator {
+  return page.getByTestId('partner-reviews-button').filter({ hasText: `${count}` });
+}
+
 async function openFixture(t: TestContext, titles?: readonly string[], failFirstGet = false) {
   const bundle = await (bundledFixture ??= buildFixture());
   const browser = await chromium.launch({ executablePath: browserPath, headless: true });
@@ -115,9 +125,7 @@ test(
   { skip: !browserPath },
   async (t) => {
     const page = await openFixture(t);
-
-    const rail = page.getByTestId('partner-context-rail');
-    await rail.getByRole('button', { name: 'Approve the conclusion', exact: true }).click();
+    await openListed(page, 'reviews', 'Approve the conclusion');
     const sidebar = page.getByTestId('right-sidebar');
     await sidebar.getByText('Append this exact reviewed conclusion.', { exact: true }).waitFor();
     await sidebar.getByText('https://example.feishu.cn/docx/Doc1', { exact: true }).waitFor();
@@ -125,17 +133,13 @@ test(
     const confirmation = page.getByRole('dialog');
     await confirmation.getByRole('button', { name: 'Confirm', exact: true }).click();
     await sidebar.getByText('Verified success', { exact: true }).waitFor();
-    await rail
-      .getByRole('button', { name: 'Approve the conclusion', exact: true })
-      .waitFor({ state: 'detached' });
+    await waiting(page, 1).waitFor();
 
-    await rail.getByRole('button', { name: 'Reject the note', exact: true }).click();
+    await openListed(page, 'reviews', 'Reject the note');
     await sidebar.getByText('Do not append this note.', { exact: true }).waitFor();
     await sidebar.getByRole('button', { name: 'Reject proposal', exact: true }).click();
     await sidebar.getByText('Rejected', { exact: true }).waitFor();
-    await rail
-      .getByRole('button', { name: 'Reject the note', exact: true })
-      .waitFor({ state: 'detached' });
+    await page.getByTestId('partner-reviews-button').waitFor({ state: 'detached' });
     assert.equal(
       await sidebar.getByRole('button', { name: 'Approve this exact write', exact: true }).count(),
       0,
@@ -165,9 +169,8 @@ test(
       'Third update',
       'Fourth update',
     ]);
-    const rail = page.getByTestId('partner-context-rail');
-    await rail.getByRole('button', { name: 'First update', exact: true }).waitFor();
-    await rail.getByRole('button', { name: 'Fourth update', exact: true }).click();
+    await waiting(page, 4).waitFor();
+    await openListed(page, 'reviews', 'Fourth update');
     const sidebar = page.getByTestId('right-sidebar');
     await sidebar.getByText('Do not append this note.', { exact: true }).waitFor();
     await sidebar.getByRole('button', { name: 'Reject proposal', exact: true }).click();
@@ -192,10 +195,7 @@ test(
   { skip: !browserPath },
   async (t) => {
     const page = await openFixture(t);
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Approve the conclusion', exact: true })
-      .click();
+    await openListed(page, 'reviews', 'Approve the conclusion');
     const sidebar = page.getByTestId('right-sidebar');
     await sidebar.getByText('Append this exact reviewed conclusion.', { exact: true }).waitFor();
     await page.evaluate(() => Reflect.get(window, 'changeProposalHash')());
@@ -219,10 +219,7 @@ test(
   { skip: !browserPath },
   async (t) => {
     const page = await openFixture(t, undefined, true);
-    await page
-      .getByTestId('partner-context-rail')
-      .getByRole('button', { name: 'Approve the conclusion', exact: true })
-      .click();
+    await openListed(page, 'reviews', 'Approve the conclusion');
     const sidebar = page.getByTestId('right-sidebar');
     await sidebar
       .getByRole('alert')

@@ -528,7 +528,7 @@ function bundleFixture() {
 }
 
 test(
-  'Automations sidebar nav works in Coder and Partner, supports CRUD, Run Now timeline, deep-link, and G02 note',
+  'Automations sidebar nav works in Coder and stays out of Partner, supports CRUD, Run Now timeline, deep-link, and G02 note',
   { skip: !existsSync(chromium.executablePath()) },
   async (t) => {
     const bundle = await bundleFixture();
@@ -641,9 +641,12 @@ test(
     assert.equal(opened[0]?.sessionId, 'sess-5');
     assert.equal(opened[0]?.surface, 'code');
 
-    // Reopen Automations workspace in Partner surface too (sidebar nav remains available)
+    // Partner offers neither entry; both are opened from Coder.
     await page.getByRole('button', { name: 'Partner', exact: true }).click();
-    await autoNav.waitFor({ state: 'visible' });
+    await page.getByTestId('partner-works-nav').waitFor({ state: 'visible' });
+    assert.equal(await autoNav.count(), 0);
+    assert.equal(await wikiNav.count(), 0);
+    await page.getByRole('button', { name: 'Coder', exact: true }).click();
     await autoNav.click();
     await page.getByTestId('automations-workspace').waitFor({ state: 'visible' });
 

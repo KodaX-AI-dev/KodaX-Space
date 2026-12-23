@@ -9,6 +9,7 @@ import type {
   SpaceRuntimeRunProjectionT,
 } from '@kodax-space/space-ipc-schema';
 import type { QueuedUserMessage, UserMessage } from '../../store/appStore.js';
+import type { SlideReference } from '../slides/slideSelection.js';
 import type { TranscriptGap } from '../../store/productSessionView.js';
 
 export interface VideoAttachmentRef {
@@ -24,6 +25,10 @@ export type ConversationMessage =
       /** SDK item id when the bubble keeps the id of the locally sent query. */
       sourceItemId?: string;
       content: string;
+      /** The slide element this message was about. */
+      about?: SlideReference;
+      /** The template this request started from. */
+      template?: string;
       attachments?: UserMessage['attachments'];
       videoAttachments?: readonly VideoAttachmentRef[];
       sentAt: number;

@@ -1,0 +1,24 @@
+// wind-made sand, late sun
+void cam(out vec3 ro,out vec3 ta,out float fov,out float ap,out float fd){ro=vec3(-1.2,2.5,10.5);ta=vec3(.4,1.95,0.);fov=.36;ap=0.;fd=8.;}
+vec3 sunD(){return normalize(vec3(-.90,.33,.04));}
+vec3 sunC(){return vec3(1.,.72,.46)*4.6;}
+float sunS(){return .02;}
+vec3 sky(vec3 d){float t=clamp(d.y*2.1,0.,1.);vec3 c=mix(vec3(.98,.80,.63),vec3(.70,.66,.70),pow(t,.75));return c*.95;}
+float dn(vec2 q,float cx,float cz,float amp,float bend,float ph,float wide){
+  float z=q.y-cz;float s=q.x-cx-bend*sin(z*.42+ph)-.10*z-.25*n2(vec2(z*.5,ph));
+  float along=exp(-z*z/(wide*wide));
+  float up=s<0.?1./(1.+pow(-s/2.6,2.)*1.0):max(0.,1.-s/(amp*1.45));up=s<0.?up:up*(1.25-.25*up);
+  return amp*along*up;}
+float H(vec2 q){
+  float h=0.;
+  h=max(h,dn(q,.9,1.2,2.05,1.15,.2,5.2));
+  h=smin(-h,-dn(q,-4.2,-7.,2.9,1.4,1.7,6.),.25)*-1.;
+  h=smin(-h,-dn(q,5.4,-9.,3.1,1.2,3.4,6.5),.25)*-1.;
+  h=smin(-h,-dn(q,-9.5,-17.,4.0,1.6,.4,9.),.3)*-1.;
+  h=smin(-h,-dn(q,1.8,-20.,3.7,1.6,2.4,9.),.3)*-1.;
+  h=smin(-h,-dn(q,12.5,-24.,5.0,1.6,5.,10.),.3)*-1.;
+  h+=.28*n2(q*.22+9.)+.05*n2(q*.9);
+  vec2 w=q+vec2(.5*n2(q*1.1),.5*n2(q*1.1+5.));float r=sin(w.x*13.+w.y*17.+2.5*n2(q*1.6));h+=.0055*r*smoothstep(9.,2.,length(q-vec2(-1.,6.)));
+  return h;}
+float map(vec3 p){id=0;return (p.y-H(p.xz))*.55;}
+M mat(int m,vec3 p,vec3 n){M a=M(vec3(.80,.54,.34),1.,0.,0.,vec3(0));a.c*=.93+.14*n2(p.xz*60.)*1.;return a;}

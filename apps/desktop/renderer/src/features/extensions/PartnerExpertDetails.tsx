@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import presentation from '../../../../../../extensions/partner-library/expert-presentation.json';
 import type { PartnerExpertSnapshotT } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useSpaceExtensions } from './SpaceExtensionsProvider.js';
+import { expertVisual, PartnerExpertAvatar } from './PartnerExpertAvatar.js';
 import { usePartnerExpert } from './PartnerExpertProvider.js';
 import { expertRef } from './partnerExpertBinding.js';
 import { partnerConnectorOperationLabels } from './partnerConnectorGuidance.js';
@@ -95,25 +95,12 @@ export function PartnerExpertDetailsContent({
   readonly onCopyTask: (text: string) => void;
 }): JSX.Element {
   const { t } = useI18n();
-  const visuals: Readonly<Record<string, { avatar: string; tags: string[]; method: string }>> =
-    presentation.experts;
-  const visual =
-    expert.extensionId === 'kodax.partner-library' && Object.hasOwn(visuals, expert.expert.id)
-      ? visuals[expert.expert.id]
-      : undefined;
+  const visual = expertVisual(expert);
   return (
     <div className="h-full space-y-5 overflow-y-auto p-4" data-testid="partner-expert-details">
       <div>
         <div className="flex items-center gap-4">
-          {visual && (
-            <img
-              src={`./expert-avatars/${visual.avatar}.jpg`}
-              alt=""
-              width={64}
-              height={64}
-              className="h-16 w-16 shrink-0 rounded-full"
-            />
-          )}
+          <PartnerExpertAvatar {...expert} className="h-16 w-16 text-2xl" />
           <h2 className="min-w-0 break-words text-xl font-semibold leading-7">
             {expert.expert.name}
           </h2>

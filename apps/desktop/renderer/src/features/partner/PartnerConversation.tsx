@@ -1,28 +1,50 @@
-// PartnerConversation — Partner 三栏之中栏：对话 + 输入。
+// PartnerConversation — the middle of the Partner page: the home before a conversation starts,
+// the transcript after.
 //
-// 复用 Coder 的 ConversationStreamV2（transcript，surface 无关，按 currentSessionId 取数）
-// 与 BottomBar（输入框，F046 已按 surface 裁剪 Coder 专属控件）。无 Partner session 时
-// 显示 PartnerWelcome；用户在 BottomBar 发首条消息 → ensureSession 懒建 surface=partner 会话。
-//
-// 不另造对话引擎（ADR-007：Partner 是同一 runtime 上的画像组合，不是新内核）。
+// ConversationStreamV2 and BottomBar are the same ones Coder uses (ADR-007: Partner is a profile
+// on one runtime, not a second engine). BottomBar keeps its place in the tree in both states, so
+// sending the first message never remounts the composer.
 
 import { useAppStore } from '../../store/appStore.js';
 import { ConversationStreamV2 } from '../../shell/ConversationStreamV2.js';
 import { BottomBar } from '../../shell/BottomBar.js';
-import { PartnerWelcome, PartnerWelcomeStarters } from './PartnerWelcome.js';
+import { PartnerHomeSections, PartnerHomeTitle, PartnerKindTabs } from './PartnerHome.js';
+import { showHomeDraft, useHomeStage } from './homeTopic.js';
+import { PartnerTemplatePicker } from './PartnerTemplatePicker.js';
+import { usePartnerStarter } from './usePartnerStarter.js';
+import { usePartnerSubmit } from './usePartnerSubmit.js';
 
 export function PartnerConversation(): JSX.Element {
   const currentSessionId = useAppStore((s) => s.currentSessionId);
+  const starter = usePartnerStarter(currentSessionId);
+  const home = currentSessionId === null;
+  const hasExample = useHomeStage((state) => state.example !== null);
+  const { picking, submit, start, cancel } = usePartnerSubmit();
   return (
     <div
-      className={`flex-1 flex flex-col min-h-0 min-w-0 relative ${currentSessionId ? 'overflow-hidden' : 'overflow-y-auto justify-start py-4'}`}
+      className={`relative min-h-0 min-w-0 flex-1 ${home ? 'partner-home' : 'flex flex-col overflow-hidden'}`}
       data-testid="partner-conversation"
     >
-      {currentSessionId ? <ConversationStreamV2 key={currentSessionId} /> : <PartnerWelcome />}
-      <div className={currentSessionId ? 'shrink-0' : 'mx-auto w-full max-w-[784px] shrink-0'}>
-        <BottomBar />
+      <div className={home ? 'partner-home-grid' : 'contents'}>
+        {home ? <PartnerHomeTitle /> : <ConversationStreamV2 key={currentSessionId} />}
+        <div className={home ? 'partner-home-composer' : 'mx-auto w-full max-w-[784px] shrink-0'}>
+          <BottomBar
+            header={home ? <PartnerKindTabs starter={starter} /> : undefined}
+            onDraftChange={showHomeDraft}
+            onSubmit={home ? submit : undefined}
+            standIn={home && hasExample}
+          />
+        </div>
+        {home && <PartnerHomeSections starter={starter} />}
       </div>
-      {!currentSessionId && <PartnerWelcomeStarters />}
+      {home && picking && (
+        <PartnerTemplatePicker
+          request={picking.request}
+          first={picking.example?.deck}
+          onStart={start}
+          onClose={cancel}
+        />
+      )}
     </div>
   );
 }

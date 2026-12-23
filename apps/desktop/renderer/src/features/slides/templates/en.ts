@@ -1,0 +1,641 @@
+import type { SlideTemplateTexts } from './index.js';
+
+/** The names, places and figures are made up. */
+export const en: SlideTemplateTexts = {
+  'business-review': {
+    name: 'Business review',
+    about: 'Results, reasons and next steps for leadership',
+    brand: 'Spruce Living',
+    pages: [
+      {
+        layout: 'cover',
+        eyebrow: 'Spruce Living',
+        title: 'Third quarter review',
+        subtitle: 'Above target, with stores still slipping',
+        meta: 'Leadership meeting  ·  October 12',
+        notes: 'Open without numbers. Say which two things need a decision today.',
+      },
+      {
+        layout: 'figure',
+        eyebrow: 'Overall',
+        value: '27.6M',
+        title: 'in revenue, 0.6M above target',
+        items: [
+          { value: '+6.2%', label: 'on the second quarter' },
+          { value: '41.5%', label: 'gross margin' },
+          { value: '3 / 4', label: 'goals reached' },
+        ],
+        source: 'Source: finance, Q3 flash report',
+      },
+      {
+        layout: 'chart',
+        eyebrow: 'Online',
+        title: 'Six months of growth, past 4M in September',
+        chart: 'area',
+        categories: ['Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep'],
+        series: [{ name: 'Online revenue', values: [2.58, 2.79, 3.05, 3.26, 3.51, 4.02] }],
+        mark: 'Sep',
+        figure: { value: '+28%', label: 'on the second quarter' },
+        points: ['Live streams bring six in ten new customers', 'Returns fell from 9% to 6%'],
+        source: 'In millions  ·  Source: online store',
+      },
+      {
+        layout: 'chart',
+        eyebrow: 'Where it comes from',
+        title: 'Stores are still the largest part',
+        chart: 'donut',
+        categories: ['Stores', 'Online', 'Business sales'],
+        series: [{ name: 'Q3 revenue', values: [11.86, 10.79, 4.95] }],
+        points: ['Stores lost 12 points in a year', 'Online passes them early next year'],
+        source: 'Source: finance, Q3 flash report',
+      },
+      {
+        layout: 'table',
+        eyebrow: 'By channel',
+        title: 'Three channels, and only stores are down',
+        rows: [
+          ['In millions', 'Q2', 'Q3', 'Change'],
+          ['Stores', '12.96', '11.86', '−8.5%'],
+          ['Online', '8.42', '10.79', '+28.1%'],
+          ['Business sales', '4.61', '4.95', '+7.4%'],
+        ],
+        mark: 1,
+        source: 'Source: finance, Q3 flash report',
+      },
+      {
+        layout: 'cards',
+        eyebrow: 'Reasons',
+        title: 'Where the missing 1.1M went',
+        items: [
+          {
+            heading: 'Roadworks',
+            body: 'The street at North was closed for seven weeks. Visits halved.',
+            tags: ['0.58M'],
+          },
+          {
+            heading: 'Staff',
+            body: 'Four stores were two people short at weekends. Queues walked away.',
+            tags: ['0.34M'],
+          },
+          {
+            heading: 'Sizes',
+            body: 'The lead style missed sizes for 11 days. The reorder came late.',
+            tags: ['0.18M'],
+          },
+        ],
+        mark: 1,
+      },
+      {
+        layout: 'closing',
+        eyebrow: 'To decide today',
+        title: 'Steady the stores first',
+        actions: [
+          { when: 'This week', what: 'Move North across the street for six months', who: 'Lin' },
+          { when: 'End of October', what: 'Hire eight people for weekends', who: 'Zhou' },
+          { when: 'From November', what: 'Restock the lead style every Tuesday', who: 'He' },
+        ],
+      },
+    ],
+  },
+  'product-launch': {
+    name: 'Product launch',
+    about: 'One new product, and what is good about it',
+    brand: 'Hillside Coffee',
+    pages: [
+      {
+        layout: 'cover',
+        eyebrow: 'Hillside Coffee',
+        title: 'Light Roast',
+        subtitle: 'A coffee for the evening',
+        meta: 'New in spring 2027',
+        image: 'space-cup',
+      },
+      {
+        layout: 'statement',
+        eyebrow: 'Why we made it',
+        title: 'After three o’clock,\none more cup',
+        body: 'Seven in ten guests want a coffee then, and worry about their sleep.',
+      },
+      {
+        layout: 'figure',
+        eyebrow: 'Caffeine',
+        value: '50 mg',
+        title: 'in a cup, a third of an americano',
+        items: [
+          { value: '240 ml', label: 'a small cup, as long as a break' },
+          { value: '7 days', label: 'from the roaster to the store' },
+          { value: '$3.20', label: 'served from three o’clock' },
+        ],
+      },
+      {
+        layout: 'picture',
+        eyebrow: 'Taste',
+        title: 'Light, not thin',
+        image: 'space-cup-close',
+        points: ['One origin, Ethiopia', 'Citrus and jasmine', 'Washed with water, no solvents'],
+      },
+      {
+        layout: 'compare',
+        eyebrow: 'Side by side',
+        title: 'It follows the americano, it does not replace it',
+        left: {
+          heading: 'Light Roast',
+          points: ['Afternoon and evening', 'Bright, floral', '50 mg of caffeine'],
+        },
+        right: {
+          heading: 'Americano',
+          points: ['Morning and noon', 'Full, roasted', '150 mg of caffeine'],
+        },
+      },
+      {
+        layout: 'chart',
+        eyebrow: 'Four weeks on trial',
+        title: 'Three times as many came back',
+        chart: 'area',
+        categories: ['Week 1', 'Week 2', 'Week 3', 'Week 4'],
+        series: [{ name: 'Bought again', values: [86, 142, 205, 268] }],
+        mark: 'Week 4',
+        figure: { value: '×3.1', label: 'people buying again each week' },
+        points: ['Six in ten after three o’clock', 'Half of them add a pastry'],
+        source: 'Two trial stores, February 1 to 28',
+      },
+      {
+        layout: 'closing',
+        eyebrow: 'Launch',
+        title: 'March 8, in every store',
+        actions: [
+          { when: 'Late February', what: 'Staff taste it and learn one line', who: 'Training' },
+          { when: 'March 8', what: 'On sale in all 32 stores', who: 'Stores' },
+          { when: 'End of March', what: 'Look at repeat sales, decide on bottles', who: 'Product' },
+        ],
+      },
+    ],
+  },
+  strategy: {
+    name: 'Yearly strategy',
+    about: 'Direction, trade-offs and four quarters',
+    brand: 'Northshore',
+    pages: [
+      {
+        layout: 'cover',
+        eyebrow: 'Northshore',
+        title: '2027\nProduct Strategy',
+        subtitle: 'From a tool to the place people start their day',
+        meta: 'Leadership meeting  ·  December 3',
+      },
+      {
+        layout: 'agenda',
+        eyebrow: 'Today',
+        title: 'Forty minutes, three decisions',
+        items: [
+          { title: 'Where we are', note: 'Users, revenue, retention', aside: '10 min' },
+          { title: 'Where we go', note: 'Three directions, one first', aside: '15 min' },
+          { title: 'How we get there', note: 'One thing a quarter', aside: '15 min' },
+        ],
+      },
+      {
+        layout: 'numbers',
+        eyebrow: 'Where we are',
+        title: 'People come, and do not stay yet',
+        items: [
+          { value: '420k', label: 'active each month, twice last year' },
+          { value: '31%', label: 'still here after a month' },
+          { value: '8 min', label: 'spent by each person a day' },
+        ],
+        source: 'Source: product data, November 2026',
+      },
+      {
+        layout: 'statement',
+        tone: 'bold',
+        title: 'One thing next year:\na reason to open it every day',
+      },
+      {
+        layout: 'cards',
+        eyebrow: 'Where we go',
+        title: 'Three directions, the first one first',
+        items: [
+          {
+            eyebrow: 'First',
+            heading: 'Workspace',
+            body: 'Today’s work in one place, instead of five.',
+          },
+          {
+            eyebrow: 'Alongside',
+            heading: 'Together',
+            body: 'Tasks and talk side by side, for half the meetings.',
+          },
+          {
+            eyebrow: 'On trial',
+            heading: 'Assistant',
+            body: 'It writes the weekly report first. More if that is good.',
+          },
+        ],
+        mark: 1,
+      },
+      {
+        layout: 'steps',
+        eyebrow: 'How we get there',
+        title: 'Four quarters, one thing each',
+        items: [
+          { when: 'Q1', heading: 'Private beta', body: 'Two hundred long-time customers.' },
+          { when: 'Q2', heading: 'For everyone', body: 'Retention at 38% opens the next step.' },
+          { when: 'Q3', heading: 'Together', body: 'Tasks, comments and files connect.' },
+          { when: 'Q4', heading: 'Assistant', body: 'Open to all, paid by team.' },
+        ],
+        mark: 2,
+        remark: {
+          label: 'Gate',
+          text: 'If retention misses 38%, we plan the third quarter again.',
+        },
+      },
+      {
+        layout: 'closing',
+        eyebrow: 'To decide today',
+        title: 'Direction, people, money',
+        actions: [
+          { when: 'Direction', what: 'The workspace first, the others give way', who: 'All' },
+          { when: 'People', what: 'Six move over from maintenance', who: 'Engineering' },
+          { when: 'Money', what: '$680k for the first quarter', who: 'Finance' },
+        ],
+      },
+    ],
+  },
+  portfolio: {
+    name: 'Portfolio',
+    about: 'Pictures first, for design, architecture and photography',
+    brand: 'Halfway Studio',
+    pages: [
+      {
+        layout: 'cover',
+        eyebrow: 'Halfway Studio',
+        title: 'Rooms\nand things',
+        subtitle: 'Selected work, 2021 to 2026',
+        meta: 'Hangzhou  ·  Jingdezhen',
+      },
+      {
+        layout: 'picture',
+        eyebrow: '2024  ·  Songyang',
+        title: 'A room in the clouds',
+        image: 'space-arch',
+        points: [
+          'The shared room of a guest house, 210 m²',
+          'One plaster; the light does the rest',
+        ],
+      },
+      {
+        layout: 'cards',
+        eyebrow: 'Things',
+        title: 'Three small ones',
+        items: [
+          { image: 'space-vase', heading: 'One branch', body: 'A vase for just one, 2023.' },
+          {
+            image: 'space-ring',
+            heading: 'Round and pointed',
+            body: 'A first set of blocks, 2024.',
+          },
+          {
+            image: 'space-stones',
+            heading: 'Five stones',
+            body: 'A paperweight, or nothing, 2025.',
+          },
+        ],
+      },
+      {
+        layout: 'quote',
+        title: 'They sat in the yard for a day,\nthen moved every window.',
+        by: 'Mr. Luo',
+        role: 'Owner of the room in the clouds',
+      },
+      {
+        layout: 'picture',
+        eyebrow: '2025  ·  Leishan',
+        title: 'Library of steps',
+        image: 'space-stairs',
+        points: ['A village school library, 86 m²', 'The steps are shelves and seats'],
+      },
+      {
+        layout: 'numbers',
+        eyebrow: 'The studio',
+        title: 'Seven people, six projects a year',
+        items: [
+          { value: '38', label: 'rooms built' },
+          { value: '14', label: 'things in production' },
+          { value: '9', label: 'provinces' },
+        ],
+      },
+      {
+        layout: 'closing',
+        eyebrow: 'Get in touch',
+        title: 'Sit with us for a day first',
+        actions: [
+          { when: 'First', what: 'Pick a sunny day, and we come to you' },
+          { when: 'Two weeks later', what: 'A drawing by hand and a rough cost' },
+          { when: 'Write to', what: 'Put your address and phone here' },
+        ],
+      },
+    ],
+  },
+  'brand-guide': {
+    name: 'Brand guide',
+    about: 'Color, type and tone of voice in one place',
+    brand: 'Shiguang Tea',
+    pages: [
+      {
+        layout: 'cover',
+        eyebrow: 'Shiguang Tea',
+        title: 'Brand\nGuide',
+        meta: '3rd edition  ·  2027',
+      },
+      {
+        layout: 'statement',
+        eyebrow: 'In one line',
+        title: 'Like a cup of tea\nfrom an old friend',
+        body: 'No airs and no shouting. Before anything goes out, ask whether it feels like that.',
+      },
+      {
+        layout: 'figure',
+        tone: 'bold',
+        eyebrow: 'Color',
+        value: '#D13B1F',
+        title: 'There is only one red',
+        items: [
+          { value: '60%', label: 'empty space' },
+          { value: '30%', label: 'black type' },
+          { value: '10%', label: 'red, for the one thing that matters' },
+        ],
+      },
+      {
+        layout: 'compare',
+        eyebrow: 'Voice',
+        title: 'Say it plainly',
+        left: {
+          heading: 'Like this',
+          points: [
+            'A bit bitter today. Have a cake with it',
+            'Sold out. Come early tomorrow',
+            'The second cup is on us',
+          ],
+        },
+        right: {
+          heading: 'Not like this',
+          points: [
+            'Crafted from hand-selected leaves',
+            'Sold out in seconds, stay tuned',
+            'Unbeatable two-for-one deal',
+          ],
+        },
+      },
+      {
+        layout: 'table',
+        eyebrow: 'Type',
+        title: 'Three sizes are enough',
+        rows: [
+          ['Used for', 'Size', 'Weight', 'Color'],
+          ['Titles', '96', 'Bold', 'Black or red'],
+          ['Text', '24', 'Regular', 'Black'],
+          ['Captions', '16', 'Regular', 'Gray'],
+        ],
+      },
+      {
+        layout: 'cards',
+        eyebrow: 'Logo',
+        title: 'Three rules',
+        items: [
+          { heading: 'Room', body: 'Keep one letter’s width free on every side.' },
+          { heading: 'Shape', body: 'Never stretched, slanted or shadowed.' },
+          { heading: 'Color', body: 'Red, black or white. No others.' },
+        ],
+      },
+      {
+        layout: 'closing',
+        title: 'Not sure? Ask first',
+        actions: [
+          { when: 'Download', what: 'Logo, fonts and templates are on the shared drive' },
+          { when: 'Review', what: 'Send anything public three days ahead' },
+          { when: 'Contact', what: 'The brand team, put the address here' },
+        ],
+      },
+    ],
+  },
+  'event-plan': {
+    name: 'Event plan',
+    about: 'Shows, launches and dinners, mood first',
+    brand: 'Riverbank Museum',
+    pages: [
+      {
+        layout: 'cover',
+        eyebrow: 'Riverbank Museum  ·  Autumn',
+        title: 'Night\nBloom',
+        subtitle: 'Twenty-four hours of one flower',
+        meta: 'October 18 — December 31',
+      },
+      {
+        layout: 'statement',
+        title: 'As people walk in,\nthe lights go down',
+        body: 'One beam in the whole hall, and it follows the flower.',
+      },
+      {
+        layout: 'steps',
+        eyebrow: 'Opening night',
+        title: 'From daylight until dark',
+        items: [
+          { when: '16:30', heading: 'Arrival', body: 'Cold tea on the river terrace.' },
+          { when: '17:40', heading: 'Sunset', body: 'Three minutes, no microphone.' },
+          { when: '18:00', heading: 'Doors', body: 'Thirty at a time, eight minutes apart.' },
+          { when: '20:00', heading: 'Dinner', body: 'One long table, candles, no head.' },
+        ],
+        mark: 3,
+      },
+      {
+        layout: 'picture',
+        eyebrow: 'Main hall',
+        title: 'One flower,\na whole wall',
+        image: 'space-bloom',
+        points: [
+          'Twelve meters wide, filmed over four months',
+          'Two meters away you hear the wind',
+        ],
+      },
+      {
+        layout: 'numbers',
+        eyebrow: 'Goals',
+        title: 'How we will know it worked',
+        items: [
+          { value: '60k', label: 'visits, twice the usual' },
+          { value: '40 min', label: 'spent on average' },
+          { value: '30%', label: 'here for the first time' },
+        ],
+      },
+      {
+        layout: 'table',
+        eyebrow: 'Budget',
+        title: '$170k, and half of it is light',
+        rows: [
+          ['Item', 'Cost', 'Owner'],
+          ['Light and projection', '$88k', 'Qin'],
+          ['Building', '$44k', 'Gao'],
+          ['Opening dinner', '$25k', 'Su'],
+          ['Promotion', '$13k', 'Bai'],
+        ],
+        mark: 1,
+      },
+      {
+        layout: 'closing',
+        eyebrow: 'Please confirm',
+        title: 'Five weeks to go',
+        actions: [
+          { when: 'This week', what: 'Settle the lighting, pay the first part', who: 'Qin' },
+          { when: 'September 25', what: 'Send 180 invitations', who: 'Su' },
+          { when: 'October 15', what: 'Close for three days and test it all', who: 'Everyone' },
+        ],
+      },
+    ],
+  },
+  'year-review': {
+    name: 'Year in review',
+    about: 'The way behind, and where to go next',
+    brand: 'Customer Success',
+    pages: [
+      {
+        layout: 'cover',
+        title: 'The year behind us',
+        subtitle: 'Customer Success, 2026',
+        meta: 'Annual meeting  ·  December 28',
+      },
+      {
+        layout: 'figure',
+        eyebrow: 'The number that matters',
+        value: '94%',
+        title: 'of customers renewed, up from 86%',
+        items: [
+          { value: '312', label: 'customers looked after' },
+          { value: '4.8', label: 'out of 5 for satisfaction' },
+          { value: '11', label: 'of us, three more than last year' },
+        ],
+      },
+      {
+        layout: 'chart',
+        eyebrow: 'Renewals',
+        title: 'Every quarter better than the last',
+        chart: 'bar',
+        categories: ['Q1', 'Q2', 'Q3', 'Q4'],
+        series: [{ name: 'Renewed', values: [88, 91, 93, 96] }],
+        mark: 'Q4',
+        points: ['From Q2, one person for each customer', 'From Q3, an answer the same day'],
+        source: 'In percent',
+      },
+      {
+        layout: 'cards',
+        eyebrow: 'What worked',
+        title: 'Three small changes',
+        items: [
+          { heading: 'One person', body: 'Nobody has to start from the beginning again.' },
+          { heading: 'Same day', body: 'First say when it will be solved, then solve it.' },
+          { heading: 'A step ahead', body: 'Ninety days early, ask how it is going.' },
+        ],
+      },
+      {
+        layout: 'quote',
+        title: 'On renewal day I noticed\nI never had to chase you once.',
+        by: 'Ms. Zhao',
+        role: 'Head of operations at a chain of bookshops',
+      },
+      {
+        layout: 'steps',
+        eyebrow: 'Next year',
+        title: 'Three steps further',
+        items: [
+          {
+            when: 'Spring',
+            heading: 'Help center',
+            body: 'Half of all questions without waiting.',
+          },
+          { when: 'Summer', heading: 'Customer day', body: 'Old customers tell new ones.' },
+          { when: 'Autumn', heading: 'Abroad', body: 'Singapore, ten customers to begin.' },
+        ],
+      },
+      {
+        layout: 'closing',
+        title: 'Thank you for walking along',
+        subtitle: 'See you next year',
+      },
+    ],
+  },
+  training: {
+    name: 'Training',
+    about: 'One thing at a time, ready to use',
+    brand: 'People Team',
+    pages: [
+      {
+        layout: 'cover',
+        eyebrow: 'First lesson',
+        title: 'Working\nwith AI',
+        subtitle: 'Forty minutes on asking for things well',
+        meta: 'People Team  ·  Spring 2027',
+      },
+      {
+        layout: 'agenda',
+        eyebrow: 'Today',
+        title: 'Three things',
+        items: [
+          { title: 'Ask well', note: 'What a good request has', aside: '10 min' },
+          { title: 'Look closely', note: 'Where it goes wrong', aside: '10 min' },
+          { title: 'Try it', note: 'With work of your own', aside: '20 min' },
+        ],
+      },
+      {
+        layout: 'statement',
+        eyebrow: 'Remember this one',
+        title: 'Treat it like a colleague\non the first day',
+        body: 'Bright and willing, and it knows nothing about your company.',
+      },
+      {
+        layout: 'compare',
+        eyebrow: 'Ask well',
+        title: 'The same job, asked twice',
+        left: {
+          heading: 'A good request',
+          points: [
+            'For whom: leaders, five minutes',
+            'What: three findings, one table',
+            'From what: the attached sales list',
+          ],
+        },
+        right: {
+          heading: 'Not enough',
+          points: ['Write a sales summary', 'Make it nice', 'Quickly please'],
+        },
+      },
+      {
+        layout: 'steps',
+        eyebrow: 'Look closely',
+        title: 'Check three things before it goes out',
+        items: [
+          { when: '1', heading: 'Numbers', body: 'Each one has a source.' },
+          { when: '2', heading: 'Names', body: 'People, titles and dates.' },
+          { when: '3', heading: 'Tone', body: 'Read it aloud. Is it you?' },
+        ],
+        remark: {
+          label: 'Note',
+          text: 'Ask your manager before adding customer files or contracts.',
+        },
+      },
+      {
+        layout: 'figure',
+        eyebrow: 'Try it',
+        value: '20 min',
+        title: 'Take something you have to write today and let it do the first draft',
+      },
+      {
+        layout: 'closing',
+        eyebrow: 'After class',
+        title: 'Use it for a week, then let us talk',
+        actions: [
+          { when: 'Every day', what: 'Hand over one small thing' },
+          { when: 'Friday', what: 'Share your best and worst one' },
+          { when: 'Next Wednesday', what: 'Forty minutes on what came of it' },
+        ],
+      },
+    ],
+  },
+};

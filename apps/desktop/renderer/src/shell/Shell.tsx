@@ -22,7 +22,14 @@
 //   - popout 业务实现 → 留 popouts/ 子目录
 //   - Permission modal / Settings workspace → Shell 统一托管其挂载点
 
-import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+} from 'react';
 import { ArrowLeft, ArrowRight, Check, ChevronDown, Info, PawPrint } from 'lucide-react';
 import type {
   AutomationSurfaceT,
@@ -70,6 +77,18 @@ import { ZoomController } from './ZoomController.js';
 import { useAppStore, clampSidebarWidthPx } from '../store/appStore.js';
 import { pushToast } from '../store/toastStore.js';
 import { useSurfaceStore } from '../store/surface.js';
+import {
+  PartnerPluginsPage,
+  type PartnerPluginTab,
+} from '../features/partner/PartnerPluginsPage.js';
+import type { PartnerPageId } from '../features/partner/PartnerSidebarNav.js';
+import { PartnerTemplatesPage } from '../features/partner/PartnerTemplatesPage.js';
+import { PartnerWorksPage } from '../features/partner/PartnerWorksPage.js';
+import {
+  findPartnerWorkSession,
+  openOrphanPartnerWork,
+  type PartnerWork,
+} from '../features/partner/partnerWorks.js';
 import { PartnerWorkspace } from '../features/partner/PartnerWorkspace.js';
 import { PartnerRightSidebar } from '../features/partner/PartnerRightSidebar.js';
 import { usePartnerLinkDetails } from '../features/partner/partnerLinkDetails.js';
@@ -96,6 +115,7 @@ import {
   PARTNER_EXPERT_MANAGE_EVENT,
   type PartnerExpertDetailRequest,
 } from '../features/extensions/PartnerExpertProvider.js';
+import { useDeckExpanded } from '../features/slides/deckExpanded.js';
 import { NEW_CONVERSATION_EVENT, startNewConversation } from '../store/newConversation.js';
 import {
   createExtensionViewSelection,
@@ -159,6 +179,7 @@ const RIGHT_SIDEBAR_DEFAULT_MAX_WIDTH = 520;
 const RIGHT_SIDEBAR_DEFAULT_RATIO = 0.3;
 const RIGHT_SIDEBAR_MIN_WIDTH = 180;
 const PARTNER_DETAIL_DEFAULT_WIDTH = 440;
+const PARTNER_RAIL_WIDTH_PX = 60;
 const SHELL_PANEL_HORIZONTAL_PADDING_PX = 0;
 const SHELL_PANEL_GAP_PX = 0;
 const RESIZE_HANDLE_WIDTH_PX = 4;
@@ -377,8 +398,6 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const currentProjectPathForPartnerDetail = useAppStore((s) => s.currentProjectPath);
   const { snapshot: extensionCatalog } = useSpaceExtensions();
   const [extensionSelection, setExtensionSelection] = useState<ExtensionViewSelection | null>(null);
-  const [extensionTab, setExtensionTab] = useState<'experts' | 'connectors'>('experts');
-  const [extensionNavigationRevision, setExtensionNavigationRevision] = useState(0);
   const [connectorDialog, setConnectorDialog] = useState<{
     selection: ExtensionViewSelection;
     request: PartnerConnectorDetailRequest;
@@ -408,7 +427,6 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     return () => window.removeEventListener(NEW_CONVERSATION_EVENT, closeExtensionView);
   }, [closeExtensionView]);
   const openExtensionView = (extension: SpaceExtensionT): void => {
-    setExtensionTab('experts');
     setExtensionSelection(createExtensionViewSelection(extension, extensionContext));
   };
   // Derive visibility synchronously; never leave an old frame visible for an effect tick.
@@ -467,6 +485,8 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const [diagnosticsOpen, setDiagnosticsOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [automationsOpen, setAutomationsOpen] = useState(false);
+  const [partnerPage, setPartnerPage] = useState<PartnerPageId | null>(null);
+  const [pluginTab, setPluginTab] = useState<PartnerPluginTab>('experts');
   const settingsNavigationMountedRef = useRef(false);
   const [settingsInitialTab, setSettingsInitialTab] = useState<SettingsPageInput>('preferences');
   const [licenseStatus, setLicenseStatus] = useState<LicenseStatusT | null>(null);
@@ -524,7 +544,23 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   const visiblePartnerDetailOpenRequest =
     currentSurface === 'partner' ? scopedPartnerDetailOpenRequest : null;
   const [viewportWidth, setViewportWidth] = useState(() => getViewportWidth());
-  const leftWidth = clampSidebarWidthPx(leftWidthDraft ?? persistedLeftWidth);
+  const fullLeftWidth = clampSidebarWidthPx(leftWidthDraft ?? persistedLeftWidth);
+  // Partner's navigation never disappears: it narrows to icons when the user collapses it, and by
+  // itself while a work is open, unless the user widens it again for that work.
+  const partnerWorkOpen =
+    currentSurface === 'partner' &&
+    currentSessionIdForPlan !== null &&
+    rightSidebarOpen &&
+    partnerPage === null &&
+    visibleExtension === null;
+  const [partnerNavWidened, setPartnerNavWidened] = useState(false);
+  useEffect(() => {
+    if (!partnerWorkOpen) setPartnerNavWidened(false);
+  }, [partnerWorkOpen]);
+  const partnerNavigation = currentSurface === 'partner' && leftSidebarMode !== 'files';
+  const partnerRail =
+    partnerNavigation && (partnerWorkOpen ? !partnerNavWidened : !leftSidebarOpen);
+  const leftWidth = partnerRail ? PARTNER_RAIL_WIDTH_PX : fullLeftWidth;
   const partnerRightSidebarPreferredOpenRef = useRef(readPartnerRightSidebarOpen());
   const rightSidebarOpenBySurfaceRef = useRef<Record<'code' | 'partner', boolean>>({
     code: rightSidebarOpen,
@@ -672,7 +708,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     return () => window.removeEventListener('keydown', onKey);
   }, [currentSurface, settingsOpen]);
 
-  const preferredLeftSidebarVisible = leftSidebarOpen && !fullscreenRead;
+  const preferredLeftSidebarVisible = (partnerNavigation || leftSidebarOpen) && !fullscreenRead;
   const preferredRightSidebarVisible = rightSidebarOpen && !fullscreenRead;
   const surfaceMinCenterWidth =
     currentSurface === 'partner' ? PARTNER_MIN_CENTER_PX : CODER_MIN_CENTER_PX;
@@ -802,17 +838,48 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     viewportWidth,
   ]);
 
+  /** Work takes the larger side and leaves the conversation a readable column. */
+  const openRightSidebarForWork = useCallback((): void => {
+    // A width the user dragged stays; every other mode is a preset meant for reference panels.
+    if (rightSidebarWidthMode !== 'custom') {
+      pulseRightSidebarWidthSettling();
+      setRightWidthDraft(null);
+      setRightSidebarWidthMode('custom');
+      commitRightSidebarWidth(
+        'partner',
+        surfaceRightSidebarCustomMaxWidth('partner', leftSidebarVisible, leftWidth, viewportWidth),
+      );
+    }
+    setRightSidebarOpenForCurrentSurface(true);
+  }, [
+    commitRightSidebarWidth,
+    leftSidebarVisible,
+    leftWidth,
+    pulseRightSidebarWidthSettling,
+    rightSidebarWidthMode,
+    setRightSidebarOpenForCurrentSurface,
+    setRightSidebarWidthMode,
+    setRightWidthDraft,
+    viewportWidth,
+  ]);
+
   const openPartnerDetail = useCallback(
-    (target: PartnerDetailOpenTarget): void => {
+    (
+      target: PartnerDetailOpenTarget,
+      context: PartnerDetailWorkspaceContext = {
+        projectRoot: currentProjectPathForPartnerDetail,
+        sessionId: currentSessionIdForPlan,
+      },
+      keepFocus = false,
+    ): void => {
       setPartnerDetailOpenRequest({
         revision: ++partnerDetailOpenRevisionRef.current,
-        context: {
-          projectRoot: currentProjectPathForPartnerDetail,
-          sessionId: currentSessionIdForPlan,
-        },
+        context,
         target,
+        keepFocus,
       });
-      if (rightSidebarDefaultWidthFits) openRightSidebarAtDefaultWidth();
+      if (['artifact', 'file', 'deckStart'].includes(target.kind)) openRightSidebarForWork();
+      else if (rightSidebarDefaultWidthFits) openRightSidebarAtDefaultWidth();
       else openRightSidebarAtBalancedWidth();
     },
     [
@@ -820,11 +887,57 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
       currentSessionIdForPlan,
       openRightSidebarAtBalancedWidth,
       openRightSidebarAtDefaultWidth,
+      openRightSidebarForWork,
       rightSidebarDefaultWidthFits,
     ],
   );
+  const openPartnerDetailHere = useCallback(
+    (target: PartnerDetailOpenTarget, options?: { readonly keepFocus: boolean }): void =>
+      openPartnerDetail(target, undefined, options?.keepFocus),
+    [openPartnerDetail],
+  );
+  // The panel belongs to the conversation it was opened in; going home gives the page back its width.
+  // Starting on the home page counts as arriving there.
+  const partnerPlaceRef = useRef<{ surface: string; sessionId: string | null } | null>(null);
+  useLayoutEffect(() => {
+    const left = partnerPlaceRef.current;
+    partnerPlaceRef.current = { surface: currentSurface, sessionId: currentSessionIdForPlan };
+    if (currentSurface !== 'partner' || (left !== null && left.surface !== 'partner')) return;
+    const wentHome = currentSessionIdForPlan === null && (left === null || left.sessionId !== null);
+    // What was open on the home page belonged to it, unless something was asked for here.
+    const started =
+      currentSessionIdForPlan !== null &&
+      left?.sessionId === null &&
+      visiblePartnerDetailOpenRequest === null;
+    if (wentHome || started) setRightSidebarOpenForCurrentSurface(false);
+  }, [
+    currentSessionIdForPlan,
+    currentSurface,
+    setRightSidebarOpenForCurrentSurface,
+    visiblePartnerDetailOpenRequest,
+  ]);
 
-  usePartnerLinkDetails(openPartnerDetail);
+  /** Back to the conversation that made the work, with the work beside it. */
+  const openPartnerWork = useCallback(
+    async (work: PartnerWork): Promise<void> => {
+      const session = await findPartnerWorkSession(work.sessionId);
+      if (!session) {
+        openOrphanPartnerWork(work, t);
+        return;
+      }
+      setPartnerPage(null);
+      const app = useAppStore.getState();
+      app.upsertSession(session);
+      app.setCurrentSession(session.sessionId);
+      openPartnerDetail(work.target, {
+        projectRoot: useAppStore.getState().currentProjectPath,
+        sessionId: session.sessionId,
+      });
+    },
+    [openPartnerDetail, t],
+  );
+
+  usePartnerLinkDetails(openPartnerDetailHere);
 
   useEffect(() => {
     const onConnectorDetails = (event: Event): void => {
@@ -873,47 +986,24 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
           request,
         });
     };
-    const manage = (event: Event): void => {
-      const request = (
-        event as CustomEvent<{ context: ExtensionViewContext; extensionId?: string }>
-      ).detail;
-      if (!request || !matches(request.context)) return;
-      const enabled = extensionCatalog.extensions.filter(
-        (item) => item.enabled && item.connectorCount > 0,
-      );
-      const extension = enabled.find((item) => item.id === request.extensionId) ?? enabled[0];
-      if (!extension) {
-        setSettingsInitialTab('extensions');
-        setSettingsOpen(true);
-        return;
-      }
-      setExtensionTab('connectors');
-      setExtensionNavigationRevision((value) => value + 1);
-      setExtensionSelection(createExtensionViewSelection(extension, request.context));
-    };
-    const manageExperts = (event: Event): void => {
-      const request = (event as CustomEvent<{ context: ExtensionViewContext }>).detail;
-      if (!request || !matches(request.context)) return;
-      const extension = extensionCatalog.extensions.find(
-        (item) => item.enabled && item.expertCount > 0,
-      );
-      if (!extension) {
-        setSettingsInitialTab('extensions');
-        setSettingsOpen(true);
-        return;
-      }
-      setExtensionTab('experts');
-      setExtensionNavigationRevision((value) => value + 1);
-      setExtensionSelection(createExtensionViewSelection(extension, request.context));
-    };
+    const manage =
+      (tab: PartnerPluginTab) =>
+      (event: Event): void => {
+        const request = (event as CustomEvent<{ context: ExtensionViewContext }>).detail;
+        if (!request || !matches(request.context)) return;
+        setExtensionSelection(null);
+        setPluginTab(tab);
+        setPartnerPage('plugins');
+      };
+    const [manageConnectors, manageExperts] = [manage('connectors'), manage('experts')];
     const close = (): void => setConnectorDialog(null);
     window.addEventListener(PARTNER_CONNECTOR_DIALOG_EVENT, openDialog);
-    window.addEventListener(PARTNER_CONNECTOR_MANAGE_EVENT, manage);
+    window.addEventListener(PARTNER_CONNECTOR_MANAGE_EVENT, manageConnectors);
     window.addEventListener(PARTNER_EXPERT_MANAGE_EVENT, manageExperts);
     window.addEventListener(NEW_CONVERSATION_EVENT, close);
     return () => {
       window.removeEventListener(PARTNER_CONNECTOR_DIALOG_EVENT, openDialog);
-      window.removeEventListener(PARTNER_CONNECTOR_MANAGE_EVENT, manage);
+      window.removeEventListener(PARTNER_CONNECTOR_MANAGE_EVENT, manageConnectors);
       window.removeEventListener(PARTNER_EXPERT_MANAGE_EVENT, manageExperts);
       window.removeEventListener(NEW_CONVERSATION_EVENT, close);
     };
@@ -992,11 +1082,22 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   }, [openSettingsAt]);
   const closeSettings = useCallback((): void => setSettingsOpen(false), []);
   const closeAutomations = useCallback((): void => setAutomationsOpen(false), []);
+  const closePartnerPage = useCallback((): void => setPartnerPage(null), []);
+  const openPartnerPage = useCallback(
+    (page: PartnerPageId): void => {
+      closeSettings();
+      closeAutomations();
+      closeExtensionView();
+      setPartnerPage(page);
+    },
+    [closeAutomations, closeExtensionView, closeSettings],
+  );
   const openAutomationsWorkspace = useCallback((): void => {
     closeSettings();
     closeExtensionView();
+    closePartnerPage();
     setAutomationsOpen(true);
-  }, [closeExtensionView, closeSettings]);
+  }, [closeExtensionView, closePartnerPage, closeSettings]);
   const handleOpenAutomationSession = useCallback(
     (sessionId: string, targetSurface: AutomationSurfaceT, projectRoot: string): void => {
       setAutomationsOpen(false);
@@ -1017,11 +1118,17 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     closeSettings();
     closeAutomations();
     closeExtensionView();
-  }, [closeAutomations, closeExtensionView, closeSettings]);
+    closePartnerPage();
+  }, [closeAutomations, closeExtensionView, closePartnerPage, closeSettings]);
 
   useEffect(() => {
     closeSettings();
   }, [currentSessionIdForPlan, currentSurface, closeSettings]);
+
+  // Automations are managed from Coder, so they do not follow the user into Partner.
+  useEffect(() => {
+    if (currentSurface === 'partner') closeAutomations();
+  }, [closeAutomations, currentSurface]);
 
   useEffect(() => {
     const openProviders = (): void => openSettingsAt('providers');
@@ -1031,14 +1138,16 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     window.addEventListener(CLOSE_WORKSPACE_OVERLAYS_EVENT, navigateWorkspace);
     window.addEventListener(NEW_CONVERSATION_EVENT, closeSettings);
     window.addEventListener(NEW_CONVERSATION_EVENT, closeAutomations);
+    window.addEventListener(NEW_CONVERSATION_EVENT, closePartnerPage);
     return () => {
       window.removeEventListener('kodax-space.open-provider-settings', openProviders);
       window.removeEventListener(OPEN_ARCHIVED_SETTINGS_EVENT, openArchived);
       window.removeEventListener(CLOSE_WORKSPACE_OVERLAYS_EVENT, navigateWorkspace);
       window.removeEventListener(NEW_CONVERSATION_EVENT, closeSettings);
       window.removeEventListener(NEW_CONVERSATION_EVENT, closeAutomations);
+      window.removeEventListener(NEW_CONVERSATION_EVENT, closePartnerPage);
     };
-  }, [closeAutomations, closeSettings, navigateWorkspace, openSettingsAt]);
+  }, [closeAutomations, closePartnerPage, closeSettings, navigateWorkspace, openSettingsAt]);
 
   const showLeftSidebar = useCallback((): void => {
     if (fullscreenRead) setFullscreenRead(false);
@@ -1096,12 +1205,25 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
   ]);
 
   const toggleLeftSidebar = useCallback((): void => {
+    if (partnerNavigation) {
+      if (partnerWorkOpen) setPartnerNavWidened(partnerRail);
+      else setLeftSidebarOpen(partnerRail);
+      return;
+    }
     if (leftSidebarVisible && !fullscreenRead) {
       setLeftSidebarOpen(false);
       return;
     }
     showLeftSidebar();
-  }, [fullscreenRead, leftSidebarVisible, setLeftSidebarOpen, showLeftSidebar]);
+  }, [
+    fullscreenRead,
+    leftSidebarVisible,
+    partnerNavigation,
+    partnerRail,
+    partnerWorkOpen,
+    setLeftSidebarOpen,
+    showLeftSidebar,
+  ]);
 
   useEffect(() => {
     const onTaskDockFocus = (event: Event): void => {
@@ -1487,27 +1609,42 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
     rightSidebarVisible,
     setRightSidebarOpenForCurrentSurface,
   ]);
+  /** A full page covers the conversation; it stays mounted so its draft is kept. */
+  const partnerPageOpen =
+    visibleExtension !== null || (currentSurface === 'partner' && partnerPage !== null);
+  const deckExpanded = useDeckExpanded((state) => state.expanded);
+  const setDeckExpanded = useDeckExpanded((state) => state.setExpanded);
   const rightSidebarWorkspaceMode =
-    currentSurface === 'code' && rightSidebarVisible && rightSidebarWidthMode === 'max';
+    rightSidebarVisible &&
+    (currentSurface === 'code' ? rightSidebarWidthMode === 'max' : deckExpanded);
+  // Having the window to itself ends with the deck being put away.
+  useEffect(() => {
+    if (!rightSidebarVisible || partnerPageOpen) setDeckExpanded(false);
+  }, [partnerPageOpen, rightSidebarVisible, setDeckExpanded]);
 
   // FEATURE_032 v2：内联提问卡与停靠条都在 center-pane 内，右侧栏 max 模式（display:none）
   // 下不可见（旧 modal 挂 Shell 根不受影响）。「查看」召回时退出 max 模式，让问题卡回到可视区。
   useEffect(() => {
     if (!rightSidebarWorkspaceMode) return;
     const onFocusAskUser = (): void => {
-      setRightSidebarWidthMode('default');
+      if (currentSurface === 'code') setRightSidebarWidthMode('default');
+      else setDeckExpanded(false);
     };
     window.addEventListener(FOCUS_ASK_USER_EVENT, onFocusAskUser);
     return () => window.removeEventListener(FOCUS_ASK_USER_EVENT, onFocusAskUser);
-  }, [rightSidebarWorkspaceMode, setRightSidebarWidthMode]);
+  }, [currentSurface, rightSidebarWorkspaceMode, setDeckExpanded, setRightSidebarWidthMode]);
   const platformClass = getRendererPlatformClass();
+  // On <html>, so that menus and dialogs rendered outside the shell share the surface's look.
+  useLayoutEffect(() => {
+    document.documentElement.dataset.surface = currentSurface;
+  }, [currentSurface]);
 
   return (
     <div
       ref={shellRootRef}
       data-space-shell-ready
       data-workspace-mode={settingsOpen ? 'settings' : 'conversation'}
-      style={{ '--settings-navigation-width': `${leftWidth}px` } as CSSProperties}
+      style={{ '--settings-navigation-width': `${fullLeftWidth}px` } as CSSProperties}
       className={`space-shell h-screen flex flex-col bg-surface text-fg-primary overflow-hidden relative isolate ${platformClass} ${
         rightSidebarWidthSettling ? 'right-sidebar-width-settling' : ''
       }`}
@@ -1520,7 +1657,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
           Mac 上 traffic lights 占 ~78px (hiddenInset)；Windows 上 OS 把 close/min/max 画在右侧 ~138px (titleBarOverlay)。 */}
       <div className="app-titlebar glass ix-zone h-9 flex items-center px-3 flex-shrink-0 select-none relative z-20">
         <AppTopMenu
-          leftSidebarOpen={leftSidebarVisible}
+          leftSidebarOpen={leftSidebarVisible && !partnerRail}
           rightSidebarOpen={rightSidebarVisible}
           rightSidebarAvailable
           showHistoryNavigation={currentSurface === 'code'}
@@ -1604,42 +1741,35 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
             ) : (
               <LeftSidebar
                 width={leftWidth}
+                rail={partnerRail}
                 filesActive={false}
                 onOpenFiles={openFilesInLeftSidebar}
                 wikiActive={currentSurface === 'code' && activePopout === 'wiki' && !automationsOpen}
                 onOpenWiki={() => {
                   closeSettings();
                   closeAutomations();
-                  if (currentSurface === 'partner') {
-                    closeExtensionView();
-                    openPartnerDetail({ kind: 'wiki' });
-                  } else {
-                    setActivePopout(activePopout === 'wiki' ? null : 'wiki');
-                  }
+                  setActivePopout(activePopout === 'wiki' ? null : 'wiki');
                 }}
                 automationsActive={automationsOpen && !settingsOpen}
                 onOpenAutomations={openAutomationsWorkspace}
                 onOpenSettings={openPreferencesSettings}
-                pluginsAvailable={enabledExtensions.length > 0}
-                pluginsActive={visibleExtension !== null && !automationsOpen}
-                onOpenPlugins={() => {
-                  closeSettings();
-                  closeAutomations();
-                  if (enabledExtensions[0]) openExtensionView(enabledExtensions[0]);
-                }}
+                partnerPage={visibleExtension === null ? partnerPage : null}
+                onOpenPartnerPage={openPartnerPage}
                 onNavigate={navigateWorkspace}
               />
             )}
-            <ResizeHandle
-              side="left"
-              width={leftWidth}
-              defaultWidth={260}
-              onPreview={(px) => setLeftWidthDraft(clampSidebarWidthPx(px))}
-              onCommit={(px) => {
-                setLeftWidthDraft(null);
-                setLeftSidebarWidth(clampSidebarWidthPx(px));
-              }}
-            />
+            {!partnerRail && (
+              <ResizeHandle
+                side="left"
+                width={leftWidth}
+                defaultWidth={260}
+                onPreview={(px) => setLeftWidthDraft(clampSidebarWidthPx(px))}
+                onCommit={(px) => {
+                  setLeftWidthDraft(null);
+                  setLeftSidebarWidth(clampSidebarWidthPx(px));
+                }}
+              />
+            )}
           </div>
         )}
 
@@ -1656,18 +1786,50 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
               <>
                 {/* Keep the conversation mounted so opening a library never resets its draft. */}
                 <div
-                  style={{ display: visibleExtension ? 'none' : 'contents' }}
-                  aria-hidden={visibleExtension ? true : undefined}
+                  style={{ display: partnerPageOpen ? 'none' : 'contents' }}
+                  aria-hidden={partnerPageOpen ? true : undefined}
                 >
                   <PartnerWorkspace
-                    leftSidebarOpen={leftSidebarVisible}
+                    leftSidebarOpen={leftSidebarVisible && !partnerRail}
                     rightSidebarOpen={rightSidebarVisible}
                     workspaceMode={rightSidebarWorkspaceMode}
+                    hasOpenRequest={visiblePartnerDetailOpenRequest !== null}
                     onToggleLeftSidebar={toggleLeftSidebar}
                     onToggleRightSidebar={toggleRightSidebar}
-                    onOpenDetail={openPartnerDetail}
+                    onOpenDetail={openPartnerDetailHere}
                   />
                 </div>
+                {partnerPage === 'plugins' && !visibleExtension && (
+                  <PartnerPluginsPage
+                    tab={pluginTab}
+                    onTab={setPluginTab}
+                    libraries={enabledExtensions}
+                    onOpenLibrary={openExtensionView}
+                    leftSidebarOpen={leftSidebarVisible && !partnerRail}
+                    onToggleLeftSidebar={toggleLeftSidebar}
+                    onUsed={closePartnerPage}
+                    onManageMcp={() => openSettingsAt('mcp')}
+                    onManageLibrary={() => openSettingsAt('extensions')}
+                  />
+                )}
+                {partnerPage === 'templates' && !visibleExtension && (
+                  <PartnerTemplatesPage
+                    leftSidebarOpen={leftSidebarVisible && !partnerRail}
+                    onToggleLeftSidebar={toggleLeftSidebar}
+                    onUsed={closePartnerPage}
+                    onStart={() => {
+                      closePartnerPage();
+                      startNewConversation();
+                    }}
+                  />
+                )}
+                {partnerPage === 'works' && !visibleExtension && (
+                  <PartnerWorksPage
+                    leftSidebarOpen={leftSidebarVisible && !partnerRail}
+                    onToggleLeftSidebar={toggleLeftSidebar}
+                    onOpen={(work) => void openPartnerWork(work)}
+                  />
+                )}
                 {visibleExtension && (
                   <PartnerExtensionView
                     key={`${visibleExtension.id}:${visibleExtension.version}:${visibleExtension.installedAt}`}
@@ -1676,8 +1838,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
                     onSelect={openExtensionView}
                     onClose={closeExtensionView}
                     onManage={() => openSettingsAt('extensions')}
-                    initialTab={extensionTab}
-                    navigationRevision={extensionNavigationRevision}
+                    initialTab="experts"
                     onExpertSelected={() => {
                       closeExtensionView();
                       window.dispatchEvent(new Event('kodax-space.focus-textarea'));
@@ -1778,7 +1939,7 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
               </div>
             )}
 
-            {rightSidebarVisible && !rightSidebarWorkspaceMode && !visibleExtension && (
+            {rightSidebarVisible && !rightSidebarWorkspaceMode && !partnerPageOpen && (
               <ResizeHandle
                 side="right"
                 width={rightWidth}
@@ -1812,7 +1973,8 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
             {mountedPartnerDetailContext && (
               <PartnerRightSidebar
                 key={partnerDetailContextKey ?? 'partner-detail'}
-                open={currentSurface === 'partner' && rightSidebarVisible && !visibleExtension}
+                open={currentSurface === 'partner' && rightSidebarVisible && !partnerPageOpen}
+                fill={currentSurface === 'partner' && rightSidebarWorkspaceMode}
                 width={currentSurface === 'partner' ? rightWidth : partnerRightSidebarWidth}
                 openRequest={visiblePartnerDetailOpenRequest}
                 onConsumeOpenRequest={consumePartnerDetailRequest}
@@ -1847,11 +2009,13 @@ function ShellContent({ version = null }: ShellProps): JSX.Element {
           onTry={() => {
             setConnectorDialog(null);
             closeExtensionView();
+            closePartnerPage();
             window.dispatchEvent(new Event('kodax-space.focus-textarea'));
           }}
           onScope={(connectionId) => {
             setConnectorDialog(null);
             closeExtensionView();
+            closePartnerPage();
             openPartnerDetail({
               kind: 'connector',
               extensionId: connectorDialogExtension.id,

@@ -120,10 +120,21 @@ async function readPartnerSources(
   );
 }
 
+/** The materials panel has no button in the interface; the event that opens it is still served. */
+async function openMaterials(page: Page): Promise<void> {
+  await page.evaluate(() =>
+    window.dispatchEvent(new Event('kodax-space.partner-material-picker.open')),
+  );
+}
+
 async function sendPartnerPrompt(page: Page, prompt: string): Promise<void> {
   const textarea = page.getByTestId('composer-input');
   await expect(textarea).toBeEnabled({ timeout: 10_000 });
-  await textarea.fill(prompt);
+  // A panel that has just closed may still be taking the focus, and the text would go nowhere.
+  await expect(async () => {
+    await textarea.fill(prompt);
+    await expect(textarea).toHaveText(prompt, { timeout: 500 });
+  }).toPass({ timeout: 10_000 });
   await textarea.press('Enter');
 
   const stream = page.getByTestId('conversation-stream');
@@ -282,11 +293,12 @@ async function seedPartnerDeliveries(options: {
   );
 }
 
-test('Partner context rail and detail launcher follow the dual-button layout', async () => {
+test('Partner detail tools open beside a conversation and keep their tabs', async () => {
   test.setTimeout(60_000); // Electron boot + window resize settle is slow on Windows CI
-  const testId = `partner-dual-rail-${Date.now()}`;
+  const testId = `partner-detail-tools-${Date.now()}`;
   const projectDir = await createProject(testId);
   const space = await launchPartnerSpace(testId);
+  const provider = await useContractProvider(space);
 
   try {
     const { page } = space;
@@ -296,25 +308,15 @@ test('Partner context rail and detail launcher follow the dual-button layout', a
     await space.app.evaluate(({ BrowserWindow }) => {
       BrowserWindow.getAllWindows()[0]?.setSize(1280, 820);
     });
+    await sendPartnerPrompt(page, 'partner e2e detail tools check');
 
-    const contextToggle = page.getByTestId('partner-context-toggle');
     const detailToggle = page.getByTestId('partner-detail-toggle');
-    const contextRail = page.getByTestId('partner-context-rail');
-    await expect(contextRail).toHaveCount(0);
-    await contextToggle.click();
-    await expect(contextRail).toBeVisible();
-    await expect(contextRail).toHaveCSS('width', '300px');
-    await expect(contextToggle).toHaveAttribute('aria-pressed', 'true');
     await expect(detailToggle).toHaveAttribute('aria-pressed', 'false');
-    await expect(page.getByTestId('right-sidebar')).toBeHidden();
-
     await detailToggle.click();
     const sidebar = page.getByTestId('right-sidebar');
     await expect(sidebar).toBeVisible({ timeout: 10_000 });
     await expect(detailToggle).toHaveAttribute('aria-pressed', 'true');
-    await expect(contextRail).toHaveCount(0);
     await expect(page.getByTestId('partner-detail-launcher')).toBeVisible();
-    await expect(page.getByTestId('partner-detail-open-files')).toBeVisible();
     await expect(page.getByTestId('partner-detail-open-browser')).toHaveCount(0);
     await expect(page.getByTestId('partner-detail-open-terminal')).toHaveCount(0);
 
@@ -325,32 +327,18 @@ test('Partner context rail and detail launcher follow the dual-button layout', a
     await expect(page.locator('webview')).toHaveCount(0);
     await page.getByTestId('partner-detail-open-files').click();
     await expect(page.getByTestId('files-panel')).toBeVisible();
-    await expect(sidebar.getByRole('tab', { name: 'Project Files', exact: true })).toHaveAttribute(
-      'aria-selected',
-      'true',
-    );
+    const filesTab = sidebar.getByRole('tab', { name: 'Project Files', exact: true });
+    await expect(filesTab).toHaveAttribute('aria-selected', 'true');
 
-    // At 1280px the detail dock takes priority. The context button closes it
-    // and restores the 300px summary rail instead of squeezing conversation.
-    await contextToggle.click();
+    // Hiding the panel preserves its tabs; reopening returns to the one that was active.
+    await detailToggle.click();
     await expect(sidebar).toBeHidden();
-    await expect(contextRail).toBeVisible();
-    await expect(contextToggle).toHaveAttribute('aria-pressed', 'true');
-    await expect(detailToggle).toHaveAttribute('aria-pressed', 'false');
-
-    // Hiding the detail surface preserves its tabs, matching the standalone
-    // reference. Reopening returns to the previously active tool.
     await detailToggle.click();
     await expect(sidebar).toBeVisible();
-    await expect(
-      page
-        .getByTestId('partner-detail-tabs')
-        .getByRole('tab', { name: 'Project Files', exact: true }),
-    ).toHaveAttribute('aria-selected', 'true');
+    await expect(filesTab).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('files-panel')).toBeVisible();
-    await contextToggle.click();
-    await expect(sidebar).toBeHidden();
   } finally {
+    await provider.close();
     await space.close();
     await fs.rm(projectDir, { recursive: true, force: true }).catch(() => {});
   }
@@ -372,49 +360,24 @@ test('Partner supports normal composer use, slash clear, mode shortcut, and resu
       BrowserWindow.getAllWindows()[0]?.setSize(1440, 880);
     });
     await expect(page.getByTestId('partner-workspace')).toBeVisible({ timeout: 10_000 });
-    await page.getByTestId('partner-context-toggle').click();
-    await expect(page.getByTestId('partner-context-rail')).toBeVisible();
-    await expect(page.getByTestId('partner-context-add-material')).toBeVisible();
-    await expect(page.getByTestId('partner-add-material')).toHaveCount(0);
     await expect(page.getByTestId('right-sidebar')).toBeHidden();
-    await expect(page.getByTestId('partner-context-toggle')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
-    await expect(page.getByTestId('partner-detail-toggle')).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    );
+    await expect(page.getByTestId('partner-detail-toggle')).toHaveCount(0);
 
     const navigationToggle = page.getByRole('button', { name: /^(Show|Hide) left sidebar$/ });
     await expect(navigationToggle).toHaveCount(1);
     await expect(navigationToggle).toHaveAttribute('aria-pressed', 'true');
     await navigationToggle.click();
-    await expect(page.getByTestId('left-sidebar')).toHaveCount(0);
+    // Partner's navigation narrows to icons; it never disappears.
+    const navigation = page.getByTestId('left-sidebar');
+    await expect(navigation).toHaveCSS('width', '60px');
+    await expect(navigation.getByRole('button', { name: 'Works', exact: true })).toBeVisible();
+    await expect(page.getByTestId('sidebar-session-row')).toHaveCount(0);
     await expect(navigationToggle).toHaveAttribute('aria-pressed', 'false');
     await navigationToggle.click();
-    await expect(page.getByTestId('left-sidebar')).toBeVisible();
+    await expect(navigation).not.toHaveCSS('width', '60px');
     await expect(navigationToggle).toHaveAttribute('aria-pressed', 'true');
 
-    const contextToggle = page.getByTestId('partner-context-toggle');
-    await contextToggle.click();
-    await expect(page.getByTestId('partner-context-rail')).toHaveCount(0);
-    await expect(contextToggle).toHaveAttribute('aria-pressed', 'false');
-    await contextToggle.click();
-    await expect(page.getByTestId('partner-context-rail')).toBeVisible();
-    await expect(contextToggle).toHaveAttribute('aria-pressed', 'true');
-    await expect(page.getByTestId('partner-conversation')).toBeVisible();
-    await expect(page.getByTestId('right-sidebar')).toBeHidden();
-
-    await page.reload();
-    await page.waitForLoadState('domcontentloaded');
-    await expect(page.getByTestId('partner-workspace')).toBeVisible({ timeout: 10_000 });
-    await expect(page.getByTestId('partner-context-toggle')).toHaveAttribute(
-      'aria-pressed',
-      'false',
-    );
-    await page.getByTestId('partner-context-toggle').click();
-    await page.getByTestId('partner-context-add-material').click();
+    await openMaterials(page);
     await expect(page.getByTestId('partner-sources-panel')).toBeVisible();
     await expect(page.getByTestId('right-sidebar')).toBeVisible();
     await expect(
@@ -429,15 +392,20 @@ test('Partner supports normal composer use, slash clear, mode shortcut, and resu
     await page.getByTestId('partner-detail-toggle').click();
     await expect(page.getByTestId('right-sidebar')).toBeHidden();
 
-    const modeLabel = /^Execution: (Plan only|Accept edits|Automatic|Full access)$/;
-    await expect(page.getByText(modeLabel).first()).toBeVisible({ timeout: 10_000 });
-    const initialMode = await page.getByText(modeLabel).first().textContent();
+    // The permission is an icon; its tooltip names it, and the shortcut changes it.
+    const permission = page.locator('.partner-permission-selector');
+    await expect(permission).toHaveAttribute(
+      'title',
+      /Plan only|Accept edits|Automatic|Full access/,
+      { timeout: 10_000 },
+    );
+    const initialMode = (await permission.getAttribute('title'))!;
     await page.keyboard.press('Shift+Tab');
-    await expect
-      .poll(async () => (await page.getByText(modeLabel).first().textContent()) ?? '', {
-        timeout: 5_000,
-      })
-      .not.toBe(initialMode);
+    await expect(permission).not.toHaveAttribute('title', initialMode);
+    await expect(permission).toHaveAttribute(
+      'title',
+      /Plan only|Accept edits|Automatic|Full access/,
+    );
 
     const prompt = 'partner e2e normal use check';
     await sendPartnerPrompt(page, prompt);
@@ -516,24 +484,20 @@ test('Partner artifact card updates without stealing focus and opens typed file 
     await expect(sessionRow).toBeVisible({ timeout: 10_000 });
     await sessionRow.click();
 
-    // Persistent results refresh the compact context card but do not open the
-    // detail sidebar or move focus away from the conversation.
-    const artifactsCard = page.getByTestId('partner-task-artifacts');
-    await expect(artifactsCard).toHaveAttribute('aria-label', 'Task artifacts: 3', {
-      timeout: 15_000,
-    });
-    await expect(page.getByTestId('partner-task-artifacts-card')).toContainText('partner-note.txt');
-    await expect(page.getByTestId('right-sidebar')).toBeHidden();
+    // Returning to a conversation brings its latest finished document along, with the others it
+    // produced as tabs. A tab that was not opened yet has loaded nothing.
+    await expect(page.getByTestId('right-sidebar')).toBeVisible({ timeout: 10_000 });
+    const tabs = page.getByTestId('partner-detail-tabs');
+    await expect(tabs.getByRole('tab', { name: 'partner-preview.md', exact: true })).toBeVisible();
+    await expect(page.getByTestId('file-viewer')).toHaveCount(1);
     await expect(page.getByTestId('partner-conversation')).toBeVisible();
 
-    await page
-      .getByTestId('partner-task-artifacts-card')
-      .getByRole('button', { name: 'partner-note.txt', exact: true })
-      .click();
-    await expect(page.getByTestId('right-sidebar')).toBeVisible({ timeout: 10_000 });
+    await tabs.getByRole('tab', { name: 'partner-note.txt', exact: true }).click();
     await expect(page.getByTestId('partner-result-destinations')).toHaveCount(0);
     await expect(page.getByTestId('partner-results-files-tab')).toHaveCount(0);
-    await expect(page.getByTestId('file-viewer')).toBeVisible();
+    await expect(
+      page.locator('[role="tabpanel"]:not([hidden])').getByTestId('file-viewer'),
+    ).toBeVisible();
     await expect(
       page
         .getByTestId('partner-detail-tabs')
@@ -541,11 +505,7 @@ test('Partner artifact card updates without stealing focus and opens typed file 
     ).toHaveAttribute('aria-selected', 'true');
     await expect(page.getByTestId('text-file-viewer')).toContainText('after checkpoint content');
 
-    await page.getByTestId('partner-context-toggle').click();
-    await page
-      .getByTestId('partner-task-artifacts-card')
-      .getByRole('button', { name: 'partner-preview.md', exact: true })
-      .click();
+    await tabs.getByRole('tab', { name: 'partner-preview.md', exact: true }).click();
     const activeFileViewer = page
       .locator('[role="tabpanel"]:not([hidden])')
       .getByTestId('file-viewer');
@@ -574,7 +534,7 @@ test('Partner material picker keeps its selection while switching detail tabs', 
       BrowserWindow.getAllWindows()[0]?.setSize(1440, 880);
     });
 
-    await page.getByRole('button', { name: 'Add work materials', exact: true }).click();
+    await openMaterials(page);
     const sourcesPanel = page.getByTestId('partner-sources-panel');
     await expect(sourcesPanel).toBeVisible({ timeout: 10_000 });
     const sourcePicker = sourcesPanel.getByTestId('partner-source-picker');
@@ -621,7 +581,7 @@ test('Partner sources can be attached and removed, and deleting the session reco
     await sendPartnerPrompt(page, prompt);
     const sessionId = await onlySessionId(page, projectDir, 'partner');
 
-    await page.getByTestId('partner-context-add-material').click();
+    await openMaterials(page);
     const sourcesPanel = page.getByTestId('partner-sources-panel');
     const sourcePicker = sourcesPanel.getByTestId('partner-source-picker');
     await sourcePicker.getByRole('button', { name: 'brief.md', exact: true }).click();
@@ -673,6 +633,8 @@ test('Partner sources can be attached and removed, and deleting the session reco
       .poll(() => readPartnerSources(page, sessionId, projectDir), { timeout: 10_000 })
       .toHaveLength(1);
 
+    // Navigation is narrowed while the panel is open; widen it to reach the conversation list.
+    await page.getByTestId('partner-left-sidebar-toggle').click();
     const row = page.getByTestId('sidebar-session-row').filter({ hasText: prompt }).first();
     await expect(row).toBeVisible();
     // F149: archive first, then delete from Settings › Archived (F152, via the footer entry).
@@ -698,10 +660,7 @@ test('Partner sources can be attached and removed, and deleting the session reco
       },
     );
     const composer = page.getByTestId('composer-input');
-    await expect(composer).toHaveAttribute(
-      'data-placeholder',
-      /Describe a task - sending will create a Partner session/,
-    );
+    await expect(composer).toHaveAttribute('data-placeholder', /Say what you need to deliver/);
     await expect(composer).toBeEnabled();
     await composer.fill('typing after partner delete still works');
     await expect(composer).toHaveText('typing after partner delete still works');
@@ -727,7 +686,7 @@ test('Partner can stage sources before the first composer send creates the sessi
     });
 
     await expect.poll(() => readSessions(page, projectDir, 'partner')).toHaveLength(0);
-    await page.getByRole('button', { name: 'Add work materials', exact: true }).click();
+    await openMaterials(page);
     const sourcesPanel = page.getByTestId('partner-sources-panel');
     const sourcePicker = sourcesPanel.getByTestId('partner-source-picker');
     await expect(sourcePicker).toBeVisible();
@@ -754,18 +713,8 @@ test('Partner can stage sources before the first composer send creates the sessi
     await expect
       .poll(() => readPartnerSources(page, sessionId, projectDir), { timeout: 10_000 })
       .toHaveLength(1);
-    await expect(page.getByTestId('right-sidebar')).toBeVisible();
-    // The first send changes the detail workspace from the pre-session scope
-    // to the new session scope. Its old tabs are intentionally discarded.
-    await expect(page.getByTestId('partner-detail-launcher')).toBeVisible();
-    await page.getByTestId('partner-context-toggle').click();
+    // What was open on the home page stays there; the conversation starts with its material.
     await expect(page.getByTestId('right-sidebar')).toBeHidden();
-    await expect(page.getByTestId('partner-context-rail')).toBeVisible();
-    await expect(page.getByTestId('partner-task-materials')).toHaveAttribute(
-      'aria-label',
-      'Task materials: 1',
-      { timeout: 10_000 },
-    );
   } finally {
     await provider.close();
     await space.close();

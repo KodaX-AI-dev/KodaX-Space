@@ -1,0 +1,29 @@
+// a cup on its saucer, on seamless paper
+void cam(out vec3 ro,out vec3 ta,out float fov,out float ap,out float fd){ro=vec3(1.5,2.5,5.6)+OFF;ta=vec3(0.,.52,0.)+OFF;fov=ZOOM;ap=.03;fd=5.95;}
+vec3 sunD(){return normalize(vec3(-.75,.85,.35));}
+vec3 sunC(){return vec3(1.,.93,.84)*1.75;}
+float sunS(){return .13;}
+vec3 sky(vec3 d){float t=d.y*.5+.5;vec3 c=mix(vec3(.86,.82,.78),vec3(.95,.96,1.),t)*.72;c+=vec3(1.4)*smoothstep(.55,.95,dot(d,normalize(vec3(-.4,.8,-.5))));return c;}
+float map(vec3 p){float d=1e9;
+  float fl=p.y;fl=smin(fl,p.z+6.,3.5);hit(d,fl,0);
+  // saucer
+  float r=length(p.xz);float prof=.05+.13*smoothstep(.45,1.25,r);
+  hit(d,max(abs(p.y-prof)-.028,r-1.22)*.8,1);
+  hit(d,tor(p-vec3(0,.185,0),vec2(1.21,.026)),1);
+  // cup: a turned bowl
+  vec3 q=p-vec3(0,.10,0);float y=clamp(q.y/.98,0.,1.);float w=.36+.36*pow(y,.46);
+  float outc=length(q.xz)-w;float inn=length(q.xz)-w+.045;
+  float bowl=max(max(outc,-min(-inn*-1.,1e9)*0.+-1e9),max(q.y-.98,-q.y));
+  bowl=max(outc,max(q.y-.98,-q.y));float cav=max(inn,.07-q.y);bowl=max(bowl,-cav)*.72;
+  bowl=min(bowl,tor(q-vec3(0,.98,0),vec2(w-.022,.023)));
+  // handle
+  vec3 h=q-vec3(.80,.56,0);h.x*=.92;float hd=length(vec2(length(h.xy)-.245,h.z*.85))-.047;hd=max(hd,-(length(q.xz)-w+.02));
+  bowl=smin(bowl,hd,.05);hit(d,bowl,1);
+  hit(d,max(length(q.xz)-w+.05,q.y-.80)*.8,2);
+  return d;}
+M mat(int m,vec3 p,vec3 n){M a=M(vec3(.8),1.,0.,0.,vec3(0));
+  if(m==0){a.c=PAPER;}
+  if(m==1){a.c=vec3(.90,.885,.86);a.coat=1.;a.rough=.05;}
+  if(m==2){a.c=vec3(.14,.055,.02);a.coat=1.;a.rough=.01;
+    float r=length(p.xz);a.c=mix(a.c,vec3(.42,.22,.09),smoothstep(.52,.66,r));}
+  return a;}

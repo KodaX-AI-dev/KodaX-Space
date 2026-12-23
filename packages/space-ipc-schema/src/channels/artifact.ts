@@ -30,6 +30,7 @@ export const artifactKindSchema = z.enum([
   'pptx',
   'file',
   'chart',
+  'slides',
   'react',
 ]);
 export type ArtifactKindT = z.infer<typeof artifactKindSchema>;
@@ -208,6 +209,12 @@ export const artifactCreateChannel = {
       summary: z.string().max(512).optional(),
       /** When set and existing, appends a new version (iterate) instead of creating new. */
       id: z.string().min(1).max(128).optional(),
+      /** With `id`: the version this content was made from. If it is no longer the current one,
+       * nothing is saved and the answer says `outdated`. */
+      baseVersion: z.number().int().positive().optional(),
+      /** With `baseVersion`: write into that version instead of adding one, so that one sitting of
+       * editing by hand is one entry in the history. */
+      amend: z.boolean().optional(),
     })
     .superRefine((val, ctx) => {
       // kind -> payload coherence: path-backed kinds need a path; everything else needs content.
@@ -251,6 +258,8 @@ export const artifactCreateChannel = {
   output: z.object({
     id: z.string().min(1),
     version: z.number().int().positive(),
+    /** Nothing was saved; `version` is the current one. */
+    outdated: z.literal(true).optional(),
   }),
 } as const;
 
@@ -327,6 +336,8 @@ export const artifactExportChannel = {
   input: z.object({
     id: z.string().min(1).max(128),
     version: z.number().int().positive().optional(),
+    /** Slides only: a PDF instead of the editable PPTX. */
+    pdf: z.boolean().optional(),
   }),
   output: z.object({
     ok: z.boolean(),

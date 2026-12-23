@@ -3,38 +3,81 @@ import path from 'node:path';
 import { launchSpace } from './fixtures.js';
 import { useContractProvider } from './sdk-contract-fixture.js';
 
-test('Partner host switches the same library between connectors and experts', async () => {
+test('plugins hold the experts, the skills, the bundled services and MCP', async () => {
   const space = await launchSpace(`partner-library-navigation-${Date.now()}`);
   try {
     const { page } = space;
+    page.setDefaultTimeout(6_000);
+    const shot = (name: string): Promise<Buffer> =>
+      page.screenshot({ path: path.join('artifacts', 'partner-ui-audit', `${name}.png`) });
     await page.getByRole('button', { name: 'Partner', exact: true }).click();
     await page.getByTestId('partner-plugins-nav').click();
-    const library = page.frameLocator('[data-testid="space-extension-frame"]');
-    await expect(
-      library.getByRole('button', { name: '查看 营销文案 详情', exact: true }),
-    ).toBeVisible();
-    await library.locator('body').evaluate((body) => {
-      body.dataset.navigationProbe = 'retained';
-    });
-    for (const kind of ['connector', 'expert', 'connector', 'expert']) {
-      await page.evaluate((kind) => {
-        window.dispatchEvent(
-          new CustomEvent(`kodax-space.partner-${kind}-manage`, {
-            detail: {
-              context: {
-                surface: 'partner',
-                projectRoot: localStorage.getItem('kodax-space.currentProjectPath'),
-                sessionId: null,
-              },
-            },
-          }),
-        );
-      }, kind);
-      await expect(
-        library.locator(kind === 'connector' ? '#connectors-tab' : '#experts-tab'),
-      ).toHaveAttribute('aria-selected', 'true');
-    }
-    await expect(library.locator('body')).toHaveAttribute('data-navigation-probe', 'retained');
+    const tab = (name: string) => page.getByRole('tab', { name, exact: true }).click();
+
+    // ---- experts: retired ones stay away, a kind narrows them down
+    const experts = page.getByTestId('partner-expert');
+    await expect(experts).toHaveCount(16);
+    await shot('plugins-experts');
+    await page.getByRole('button', { name: '人力资源', exact: true }).click();
+    await expect(experts).toHaveCount(2);
+    await page.getByRole('button', { name: 'All', exact: true }).click();
+    await experts.filter({ hasText: '会议纪要与行动项' }).click();
+    const expert = page.getByTestId('partner-expert-dialog');
+    await expect(expert).toContainText('What to give them');
+    await shot('plugins-expert');
+
+    // ---- one of the user's own, starting from a bundled one
+    await expert.getByRole('button', { name: 'Make my own version' }).click();
+    const editor = page.getByTestId('partner-expert-editor');
+    await expect(editor.getByLabel('Name', { exact: true })).toHaveValue('会议纪要与行动项 (mine)');
+    await editor.getByLabel('Name', { exact: true }).fill('周会记录员');
+    await shot('plugins-expert-editor');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(editor).toHaveCount(0);
+    await expect(experts).toHaveCount(17);
+    await expect(experts.first()).toContainText('周会记录员');
+    await experts.first().click();
+    await expert.getByRole('button', { name: 'Edit expert' }).click();
+    await editor.getByLabel('In one sentence').fill('记下每周例会');
+    await editor.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(experts.first()).toContainText('记下每周例会');
+    await experts.first().click();
+    await expert.getByRole('button', { name: 'Delete', exact: true }).click();
+    await page
+      .getByRole('dialog', { name: 'Delete expert' })
+      .getByRole('button', { name: 'Delete', exact: true })
+      .click();
+    await expect(experts).toHaveCount(16);
+
+    // ---- skills go by names a reader knows; using one names it in the composer
+    await tab('Skills');
+    const skills = page.getByTestId('partner-skill');
+    await expect(skills.filter({ hasText: 'Meeting minutes' })).toHaveCount(1);
+    await shot('plugins-skills');
+    await skills.filter({ hasText: 'Meeting minutes' }).click();
+    const skill = page.getByTestId('partner-skill-dialog');
+    await expect(skill).toContainText('partner-meeting-minutes');
+    await shot('plugins-skill');
+    await skill.getByRole('button', { name: 'Use it' }).click();
+    await expect(page.getByTestId('partner-skills')).toHaveCount(0);
+    await expect(page.getByTestId('composer-input')).toContainText('partner-meeting-minutes');
+
+    // ---- connectors, which the composer's own menu also leads to
+    await page.getByTestId('partner-plugins-nav').click();
+    await tab('Connectors');
+    const connections = page.getByTestId('partner-connections');
+    await expect(connections.getByTestId('partner-connection')).toHaveCount(13);
+    await expect(connections.getByTestId('partner-mcp-servers')).toBeVisible();
+    await shot('connections');
+    await connections.getByTestId('partner-connection').filter({ hasText: 'Notion' }).click();
+    await expect(page.getByRole('dialog')).toContainText('Notion');
+    await page.keyboard.press('Escape');
+    await page.getByTestId('partner-new-nav').click();
+    await page.getByTestId('composer-attach-menu-trigger').click();
+    const menu = page.getByTestId('partner-attach-menu');
+    await menu.getByRole('button', { name: 'Experts' }).click();
+    await menu.getByRole('button', { name: 'All experts' }).click();
+    await expect(experts).toHaveCount(16);
   } finally {
     await space.close();
   }
@@ -102,19 +145,19 @@ test('a fresh Space profile can select and use the bundled Partner expert', asyn
       .getByRole('button', { name: /Polish your writing/ })
       .click();
     await expect(page.getByTestId('partner-expert-chip')).toHaveText('营销文案');
-    await expect(composer).not.toHaveText('');
-    const starterDraft = await composer.innerText();
+    await expect(composer).toHaveText('');
     await expect(page.getByTestId('sidebar-session-row')).toHaveCount(0);
+    // From the plugins page an expert starts a conversation of their own, with the task that was
+    // picked there.
     await page.getByTestId('partner-plugins-nav').click();
-    const library = page.frameLocator('[data-testid="space-extension-frame"]');
-    // Enter the freshly painted child frame before activation. Headless
-    // Electron can otherwise deliver its first click to the iframe container.
-    await library.getByRole('button', { name: '查看 营销文案 详情', exact: true }).hover();
-    await library.getByRole('button', { name: '查看 营销文案 详情', exact: true }).click();
-    await expect(library.getByRole('checkbox', { name: '使用默认方法' })).toBeChecked();
-    await library.getByRole('button', { name: '使用专家', exact: true }).click();
+    await page.getByTestId('partner-expert').filter({ hasText: '营销文案' }).click();
+    await page
+      .getByTestId('partner-expert-dialog')
+      .getByRole('button', { name: /请根据【产品、受众和证据】/ })
+      .click();
+    await expect(page.getByTestId('partner-experts')).toHaveCount(0);
     await expect(page.getByTestId('partner-expert-chip')).toHaveText('营销文案');
-    await expect(composer).toHaveText(starterDraft);
+    await expect(composer).toContainText('请根据【产品、受众和证据】');
 
     await expect(composer).toBeEnabled();
     await composer.fill('请为测试产品起草一段首页文案。');
@@ -151,6 +194,19 @@ test('a fresh Space profile can select and use the bundled Partner expert', asyn
       path: path.join('artifacts', 'partner-ui-audit', 'bundled-expert.png'),
     });
     await page.reload();
+    await page
+      .getByTestId('sidebar-session-row')
+      .filter({ hasText: '请为测试产品起草一段首页文案。' })
+      .click();
+    await expect(page.getByTestId('partner-expert-chip')).toHaveText('营销文案');
+
+    // Another expert, chosen while this conversation is open, begins a new one and leaves it alone.
+    await page.getByTestId('partner-plugins-nav').click();
+    await page.getByTestId('partner-expert').filter({ hasText: '项目管理' }).click();
+    await page.getByRole('button', { name: 'Work with this expert' }).click();
+    await expect(page.getByTestId('partner-expert-chip')).toHaveText('项目管理');
+    await expect(composer).toHaveText('');
+    await expect(page.getByTestId('partner-welcome')).toBeVisible();
     await page
       .getByTestId('sidebar-session-row')
       .filter({ hasText: '请为测试产品起草一段首页文案。' })

@@ -1,0 +1,23 @@
+// glass and pearl, floating
+void cam(out vec3 ro,out vec3 ta,out float fov,out float ap,out float fd){ro=vec3(0.,.35,8.5);ta=vec3(0.,0.,0.);fov=.30;ap=.03;fd=8.2;}
+vec3 sunD(){return normalize(vec3(-.5,.75,.45));}
+vec3 sunC(){return vec3(1.,.97,.93)*1.3;}
+float sunS(){return .16;}
+vec3 sky(vec3 d){float t=d.y*.5+.5;vec3 c=mix(LOW,HIGH,smoothstep(.1,.9,t));
+  c+=vec3(2.6)*smoothstep(.80,.93,dot(d,normalize(vec3(-.55,.7,.35))));
+  c+=RIM*1.8*smoothstep(.70,.95,dot(d,normalize(vec3(.85,-.05,-.45))));
+  c+=RIM2*1.3*smoothstep(.72,.96,dot(d,normalize(vec3(-.8,-.3,-.5))));return c;}
+float map(vec3 p){float d=1e9;
+  hit(d,sph(p-vec3(1.55,.10,-.2),1.28),1);
+  hit(d,sph(p-vec3(-.35,-.62,1.0),.46),2);
+  hit(d,sph(p-vec3(3.25,.95,-1.6),.62),2);
+  hit(d,sph(p-vec3(-.15,1.05,-1.1),.34),3);
+  hit(d,sph(p-vec3(2.85,-1.05,1.1),.30),1);
+  vec3 q=p-vec3(1.55,.10,-.2);q.xy=rot(.38)*q.xy;q.yz=rot(.30)*q.yz;hit(d,tor(q,vec2(2.02,.035)),3);
+  return d;}
+M mat(int m,vec3 p,vec3 n){M a=M(vec3(.9),.04,1.,0.,vec3(0));
+  vec3 ir=.5+.5*cos(6.283*(vec3(0.,.33,.67)+dot(n,normalize(vec3(.3,.6,.7)))*.85+.1));
+  if(m==1){a.glass=.10;a.c=GLASS;a.rough=0.;}
+  if(m==2){a.c=mix(vec3(.93,.90,.90),ir,.20)*.95;a.rough=.02;}
+  if(m==3){a.c=ACC;a.rough=.05;}
+  return a;}

@@ -1,0 +1,201 @@
+// Finished decks to start from, and the user's own logo, pictures and files beside them.
+
+import { useMemo, useState } from 'react';
+import {
+  applySlideChanges,
+  SLIDE_STYLES,
+  slideStyle,
+  type SlideStyleId,
+} from '@kodax-space/space-ipc-schema';
+import { useI18n } from '../../i18n/I18nProvider.js';
+import { SLIDE_STYLE_LABELS } from '../slides/slideLabels.js';
+import { SlidePageView } from '../slides/SlidePageView.js';
+import { useSlideTemplate, type SlideTemplateChoice } from '../slides/slideTemplateChoice.js';
+import {
+  SLIDE_TEMPLATES,
+  slideTemplateDeck,
+  slideTemplateText,
+  type SlideTemplateId,
+} from '../slides/templates/index.js';
+import { PartnerAssetsPage } from './PartnerAssetsPage.js';
+import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
+import { PartnerDialog } from './PartnerDialog.js';
+import { PartnerPage, PartnerPageTabs } from './PartnerPage.js';
+
+type Tab = 'templates' | 'assets';
+
+/** A cover with three of its pages below, so a template is judged by more than its cover. */
+function TemplateCard({
+  id,
+  onOpen,
+}: {
+  readonly id: SlideTemplateId;
+  readonly onOpen: () => void;
+}): JSX.Element {
+  const { effectiveLocale } = useI18n();
+  const deck = slideTemplateDeck(id, effectiveLocale);
+  const { name, about } = slideTemplateText(id, effectiveLocale);
+  return (
+    <button
+      type="button"
+      onClick={onOpen}
+      className="no-ix group min-w-0 text-left focus-visible:outline-none"
+      data-testid="slide-template"
+    >
+      <span
+        className="block space-y-1.5 rounded-2xl p-1.5 transition-colors group-hover:bg-surface-3 group-focus-visible:ring-2 group-focus-visible:ring-accent-border"
+        aria-hidden
+      >
+        <span className="block overflow-hidden rounded-[10px]">
+          <SlidePageView page={deck.pages[0]!} styleId={deck.style} />
+        </span>
+        <span className="grid grid-cols-3 gap-1.5">
+          {deck.pages.slice(2, 5).map((page) => (
+            <span key={page.id} className="block overflow-hidden rounded-[5px]">
+              <SlidePageView page={page} styleId={deck.style} />
+            </span>
+          ))}
+        </span>
+      </span>
+      <span className="mt-2 block px-1.5 text-[15px] font-semibold text-fg-primary">{name}</span>
+      <span className="mt-0.5 block px-1.5 text-[13px] leading-5 text-fg-muted">{about}</span>
+    </button>
+  );
+}
+
+function StyleSwatches({
+  style,
+  onChoose,
+}: {
+  readonly style: SlideStyleId;
+  readonly onChoose: (style: SlideStyleId) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  return (
+    <div className="-ml-1 flex gap-0.5" role="group" aria-label={t('slides.changeStyle')}>
+      {SLIDE_STYLES.map(({ id, background }) => (
+        <button
+          key={id}
+          type="button"
+          aria-label={t(SLIDE_STYLE_LABELS[id]!)}
+          title={t(SLIDE_STYLE_LABELS[id]!)}
+          aria-pressed={style === id}
+          onClick={() => onChoose(id)}
+          className="flex h-[30px] w-[30px] items-center justify-center rounded-full border-2 border-transparent hover:border-border-strong focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border aria-pressed:border-accent-ink"
+        >
+          <span
+            className="h-5 w-5 rounded-full border border-black/10"
+            style={{
+              background: `linear-gradient(135deg, ${background} 50%, ${slideStyle(id).series[0]} 50%)`,
+            }}
+            aria-hidden
+          />
+        </button>
+      ))}
+    </div>
+  );
+}
+
+function TemplatePreview({
+  id,
+  onUse,
+  onClose,
+}: {
+  readonly id: SlideTemplateId;
+  readonly onUse: (choice: SlideTemplateChoice) => void;
+  readonly onClose: () => void;
+}): JSX.Element {
+  const { t, effectiveLocale } = useI18n();
+  const { name, about } = slideTemplateText(id, effectiveLocale);
+  const own = slideTemplateDeck(id, effectiveLocale);
+  const [style, setStyle] = useState(own.style);
+  const [index, setIndex] = useState(0);
+  const deck = useMemo(() => applySlideChanges(own, [{ op: 'style', style }]), [own, style]);
+  const last = deck.pages.length - 1;
+  const go = (step: number): void => setIndex(Math.min(last, Math.max(0, index + step)));
+  return (
+    <PartnerDialog
+      label={name}
+      testId="slide-template-preview"
+      onClose={onClose}
+      onKeyDown={(event) => turnPage(event, go)}
+      className="max-w-[1180px]"
+    >
+      <div className="flex min-h-0 flex-1 gap-8 overflow-y-auto p-7">
+        <PartnerDeckPages
+          pages={deck.pages}
+          styleId={style}
+          brand={deck.brand}
+          index={index}
+          onIndex={setIndex}
+        />
+        <div className="flex w-[248px] shrink-0 flex-col">
+          <h2 className="mt-9 text-2xl font-semibold tracking-tight text-fg-primary">{name}</h2>
+          <p className="mt-2 text-sm leading-6 text-fg-secondary">{about}</p>
+          <h3 className="mb-2 mt-7 text-[13px] text-fg-muted">{t('slides.changeStyle')}</h3>
+          <StyleSwatches style={style} onChoose={setStyle} />
+          <button
+            type="button"
+            onClick={() => onUse({ id, style })}
+            className="btn-accent mt-8 h-11 rounded-full text-[15px] font-medium"
+          >
+            {t('templates.use')}
+          </button>
+          <p className="mt-3 text-xs leading-5 text-fg-muted">{t('templates.useHint')}</p>
+        </div>
+      </div>
+    </PartnerDialog>
+  );
+}
+
+export function PartnerTemplatesPage({
+  leftSidebarOpen,
+  onToggleLeftSidebar,
+  onUsed,
+  onStart,
+}: {
+  readonly leftSidebarOpen: boolean;
+  readonly onToggleLeftSidebar: () => void;
+  /** Something is in the composer; the page steps aside. */
+  readonly onUsed: () => void;
+  /** A template was chosen: a new request starts, with it attached. */
+  readonly onStart: () => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const [tab, setTab] = useState<Tab>('templates');
+  const [open, setOpen] = useState<SlideTemplateId | null>(null);
+  const choose = useSlideTemplate((state) => state.choose);
+  const heading = (
+    <PartnerPageTabs
+      label={t('templates.title')}
+      tabs={[
+        ['templates', t('templates.title')],
+        ['assets', t('assets.title')],
+      ]}
+      tab={tab}
+      onTab={setTab}
+    />
+  );
+  const frame = { leftSidebarOpen, onToggleLeftSidebar, title: heading };
+  if (tab === 'assets') return <PartnerAssetsPage {...frame} onUsed={onUsed} />;
+  return (
+    <PartnerPage {...frame} description={t('templates.description')} testId="partner-templates">
+      <div className="mt-7 grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-x-5 gap-y-9">
+        {SLIDE_TEMPLATES.map(({ id }) => (
+          <TemplateCard key={id} id={id} onOpen={() => setOpen(id)} />
+        ))}
+      </div>
+      {open && (
+        <TemplatePreview
+          key={open}
+          id={open}
+          onClose={() => setOpen(null)}
+          onUse={(choice) => {
+            onStart();
+            choose(choice);
+          }}
+        />
+      )}
+    </PartnerPage>
+  );
+}

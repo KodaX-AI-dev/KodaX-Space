@@ -22,6 +22,7 @@ import type {
   SpaceSessionLiveProjectionT,
 } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
+import { useSurfaceStore } from '../store/surface.js';
 import { runtimeConnectionHasFreshLiveAuthority } from '../store/runtimeProjectionState.js';
 import { useI18n } from '../i18n/I18nProvider.js';
 import { useChildAgentLive } from '../store/childAgentLive.js';
@@ -384,6 +385,8 @@ export function ActivitySpinner({
   readonly compact?: boolean;
 }): ReactJSX.Element | null {
   const { t } = useI18n();
+  // Turn and token counts describe the engine; Partner only says that it is working and for how long.
+  const plain = useSurfaceStore((state) => state.currentSurface === 'partner');
   const currentSessionId = useAppStore((s) => s.currentSessionId);
   const pending = useAppStore((s) =>
     currentSessionId ? Boolean(s.pendingSendBySession[currentSessionId]) : false,
@@ -539,7 +542,11 @@ export function ActivitySpinner({
       </span>
     );
   }
-  const tail = [elapsedStr, iterStr, tokenStr, childStr, bgStr].filter(Boolean).join(' · ');
+  const tail = (
+    plain ? [elapsedStr, childStr, bgStr] : [elapsedStr, iterStr, tokenStr, childStr, bgStr]
+  )
+    .filter(Boolean)
+    .join(' · ');
   const children = childAgentRows(childAgents, Date.now());
   // Compaction is drawn where its marker will land, so running and settled read as one boundary.
   if (snap.compacting && !snap.contextCapacity) {

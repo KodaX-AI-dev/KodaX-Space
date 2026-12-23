@@ -75,8 +75,8 @@ function Fixture() {
     <button onClick={prepare}>Prepare selected draft</button><button onClick={deliverAck}>Deliver old create ACK</button>
     <output data-testid="selected-expert">{context.snapshot.state.expert?.expert.name ?? 'none'}</output>
     <output data-testid="ack-result">{ack}</output><output data-testid="active-session">{currentSessionId ?? 'none'}</output>
-    <LeftSidebar onOpenSettings={() => {}} pluginsAvailable pluginsActive={libraryOpen}
-      onOpenPlugins={() => setLibraryOpen(true)} onNavigate={() => setLibraryOpen(false)} />
+    <LeftSidebar onOpenSettings={() => {}} partnerPage={libraryOpen ? 'plugins' : null}
+      onOpenPartnerPage={() => setLibraryOpen(true)} onNavigate={() => setLibraryOpen(false)} />
     {libraryOpen && <div data-testid="library-view">Opened library</div>}
     <BottomBar /><CommandPaletteController />
   </>;
@@ -127,13 +127,7 @@ test(
     });
     const browser = await chromium.launch({ executablePath: browserPath, headless: true });
     t.after(() => browser.close());
-    for (const entry of [
-      'file-menu',
-      'keyboard',
-      'command-palette',
-      'project-row',
-      'sidebar',
-    ] as const) {
+    for (const entry of ['file-menu', 'keyboard', 'command-palette', 'sidebar'] as const) {
       await t.test(entry, async () => {
         const page = await browser.newPage({
           viewport: { width: 1600, height: 1000 },
@@ -169,12 +163,8 @@ test(
               .getByRole('dialog')
               .getByRole('button', { name: /New session/ })
               .click();
-          } else if (entry === 'project-row') {
-            await page
-              .getByRole('button', { name: 'New session in this project: Project', exact: true })
-              .click();
           } else {
-            await page.getByRole('button', { name: 'New session', exact: true }).click();
+            await page.getByRole('button', { name: 'New', exact: true }).click();
           }
           const newDraft = {
             expert: await page.getByTestId('selected-expert').textContent(),

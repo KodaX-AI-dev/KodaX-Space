@@ -1,0 +1,1374 @@
+/* Partner's own look: white and hairlines with one denim blue by day, neutral greys by night.
+   Clay is kept for "needs you" and rose for errors. Everything here is scoped to the Partner
+   surface (Shell sets the attribute on <html>, so menus and dialogs follow too); Coder keeps the
+   shared theme. */
+html[data-surface='partner'] {
+  --surface: 251 251 250;
+  --surface-2: 244 244 242;
+  --surface-3: 233 239 245;
+  --surface-4: 255 255 255;
+  --fg-primary: 28 28 28;
+  --fg-secondary: 74 74 72;
+  --fg-muted: 109 109 106;
+  --fg-faint: 150 150 146;
+  --border-default: 230 230 227;
+  --border-strong: 205 205 201;
+  --hover-bg: 241 241 238;
+  --accent: 53 90 134;
+  --accent-ink: 53 90 134;
+  --accent-fg: 255 255 255;
+  --accent-soft: rgba(53, 90, 134, 0.1);
+  --accent-border: rgba(53, 90, 134, 0.38);
+  --accent-glow: rgba(53, 90, 134, 0.16);
+  --info: 53 90 134;
+  --run: 53 90 134;
+  --warn: 168 74 35;
+  --danger: 178 58 72;
+  --content-material-highlight: rgba(53, 90, 134, 0.04);
+  --partner-bubble: 236 236 234;
+  --partner-shadow: 0 8px 24px rgb(0 0 0 / 0.07);
+
+  /* Flat, still surfaces: no glass, no colored light behind the page. */
+  --glass-blur: 0px;
+  --glass-alpha: 1;
+  --glass-sat: 1;
+  --depth: 0;
+  --aurora-opacity: 0;
+}
+html.dark[data-surface='partner'] {
+  --surface: 17 17 18;
+  --surface-2: 12 12 13;
+  --surface-3: 29 39 50;
+  --surface-4: 24 24 26;
+  --fg-primary: 237 237 236;
+  --fg-secondary: 200 200 197;
+  --fg-muted: 151 151 148;
+  --fg-faint: 112 112 110;
+  --border-default: 43 43 46;
+  --border-strong: 68 68 72;
+  --hover-bg: 31 31 34;
+  --accent: 237 237 236;
+  --accent-ink: 178 192 209;
+  --accent-fg: 17 17 18;
+  --accent-soft: rgba(150, 169, 192, 0.15);
+  --accent-border: rgba(150, 169, 192, 0.42);
+  --accent-glow: rgba(0, 0, 0, 0);
+  --info: 150 169 192;
+  --run: 150 169 192;
+  --warn: 227 144 106;
+  --danger: 231 136 147;
+  --content-material-highlight: rgba(150, 169, 192, 0.05);
+  --partner-bubble: 38 38 41;
+  --partner-shadow: 0 8px 24px rgb(0 0 0 / 0.4);
+}
+
+/* —— frame —— */
+html[data-surface='partner'] .space-shell,
+html[data-surface='partner'] .workspace-header {
+  background: rgb(var(--surface));
+}
+html[data-surface='partner'] .app-titlebar.glass,
+html[data-surface='partner'] .workspace-navigation {
+  background: rgb(var(--surface-4));
+}
+html[data-surface='partner'] .glass::before,
+html[data-surface='partner'] .glass::after,
+html[data-surface='partner'] .aurora-layer,
+html[data-surface='partner'] .composer-focus-light {
+  display: none;
+}
+html[data-surface='partner'] body button {
+  --button-sheen-opacity: 0;
+  --button-edge-opacity: 0;
+}
+html[data-surface='partner'] .btn-accent {
+  background: rgb(var(--accent));
+  box-shadow: none;
+}
+html[data-surface='partner'] .btn-accent:hover {
+  transform: none;
+  filter: none;
+  background: rgb(var(--accent) / 0.86);
+}
+
+/* —— sidebar —— */
+html[data-surface='partner'] .surface-tabs {
+  border-color: transparent;
+  border-radius: 999px;
+  background: rgb(var(--surface-2));
+}
+html[data-surface='partner'] .surface-selection {
+  border-color: transparent;
+  border-radius: 999px;
+  background: rgb(var(--surface-4));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+html.dark[data-surface='partner'] .surface-selection {
+  background: rgb(var(--hover-bg));
+}
+html[data-surface='partner'] .workspace-navigation .group\/sessionrow[aria-current='page'] {
+  border-color: transparent;
+  background: rgb(var(--surface-3));
+  box-shadow: none;
+}
+html[data-surface='partner'] .partner-nav-primary {
+  justify-content: center;
+  border-radius: 999px;
+  background: rgb(var(--accent));
+  color: rgb(var(--accent-fg));
+  font-weight: 500;
+}
+html[data-surface='partner'] .partner-nav-primary:hover:not(:disabled) {
+  background: rgb(var(--accent) / 0.86);
+}
+.workspace-navigation[data-rail] .sidebar-nav-action {
+  width: 40px;
+  height: 40px;
+  justify-content: center;
+  padding: 0;
+}
+/* Hidden, not taken away, so the list is as the user left it when navigation widens. */
+.workspace-navigation[data-rail] > :not(.partner-nav, .sidebar-footer) {
+  display: none;
+}
+.workspace-navigation[data-rail] .sidebar-footer {
+  flex-direction: column;
+  padding-inline: 0;
+}
+
+/* —— composer —— */
+html[data-surface='partner'] .space-shell .composer-surface {
+  background: rgb(var(--surface-4));
+  box-shadow: var(--partner-shadow);
+}
+html[data-surface='partner'] .space-shell .composer-surface:focus-within {
+  border-color: rgb(var(--accent-ink) / 0.55);
+  box-shadow: var(--partner-shadow);
+}
+html[data-surface='partner'] .composer-send {
+  border-radius: 999px;
+}
+/* While the agent works there is more in the row than a narrow conversation has room for: names
+   stay on one line, and the longest one gives way. */
+html[data-surface='partner'] .partner-composer-footer button {
+  white-space: nowrap;
+}
+/* Permission, work mode and model stay one click away, as icons: they are settings, and the
+   request is what this card is for. Their names are in the tooltip and for screen readers. */
+html[data-surface='partner']
+  .partner-composer-footer
+  :is(.partner-permission-selector, .partner-model-selector) {
+  width: 2rem;
+  min-width: 2rem;
+  height: 2rem;
+  min-height: 2rem;
+  justify-content: center;
+  padding: 0;
+  border-color: transparent;
+  background: transparent;
+}
+html[data-surface='partner']
+  .partner-composer-footer
+  :is(.partner-permission-selector, .partner-model-selector):hover {
+  background: rgb(var(--hover-bg));
+}
+html[data-surface='partner']
+  .partner-composer-footer
+  :is(
+    .partner-permission-selector__full,
+    .partner-permission-selector__compact,
+    .partner-model-selector__model,
+    .partner-model-selector__separator,
+    .partner-model-selector__effort,
+    .partner-model-selector__chevron
+  ) {
+  display: none;
+}
+/* Full access is the one setting that must not hide behind an icon. */
+html[data-surface='partner']
+  .partner-composer-footer
+  .partner-permission-selector[data-mode='full-access'] {
+  width: auto;
+  padding-inline: 0.5rem;
+  color: rgb(var(--warn));
+}
+html[data-surface='partner']
+  .partner-composer-footer
+  .partner-permission-selector[data-mode='full-access']
+  .partner-permission-selector__compact {
+  display: inline;
+}
+html[data-surface='partner'] .partner-permission-selector__icon {
+  display: block;
+  width: 1rem;
+  height: 1rem;
+}
+html[data-surface='partner'] .partner-model-selector > svg:first-child {
+  width: 1rem;
+  height: 1rem;
+}
+html[data-surface='partner'] [data-testid='partner-work-mode'] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* —— conversation: you on the right, the answer on the left, no process rail —— */
+html[data-surface='partner'] .conversation-column {
+  max-width: 760px;
+  margin-inline: auto;
+  padding-left: 0;
+}
+html[data-surface='partner'] .conversation-timeline-decoration:not(.rail-node--live) {
+  display: none;
+}
+html[data-surface='partner']
+  :is([data-testid='user-message-bubble'], [data-testid='queued-user-message-bubble']) {
+  align-items: flex-end;
+}
+html[data-surface='partner'] .conversation-user-content {
+  border: 0;
+  border-radius: 16px 16px 5px 16px;
+  background: rgb(var(--partner-bubble));
+  box-shadow: none;
+}
+/* Only worth a line when there is something earlier to load. */
+html[data-surface='partner'] [data-testid='conversation-history-boundary'] {
+  border: 0;
+  background: none;
+  padding-block: 0;
+}
+html[data-surface='partner'] [data-testid='conversation-history-boundary']:not(:has(button)) {
+  display: none;
+}
+
+/* —— a question of the agent: only the question and its answers —— */
+html[data-surface='partner'] .ask-card:has(.ask-card-question) {
+  position: relative;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 16px;
+  background: rgb(var(--surface-4));
+  padding: 16px;
+  box-shadow: 0 6px 20px rgb(20 28 40 / 0.07);
+}
+html[data-surface='partner'] .ask-card:has(.ask-card-question) .ask-card-bar {
+  display: none;
+}
+html[data-surface='partner'] .ask-card-progress,
+html[data-surface='partner'] .ask-card-topic {
+  font-family: inherit;
+  font-size: 12px;
+}
+html[data-surface='partner'] .ask-card-progress {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+}
+html[data-surface='partner'] .ask-card-question {
+  font-size: 15px;
+  font-weight: 600;
+}
+html[data-surface='partner'] .ask-card-option {
+  border-radius: 10px;
+  background: transparent;
+  cursor: pointer;
+}
+html[data-surface='partner'] .ask-card-option:hover {
+  background: rgb(var(--hover-bg));
+}
+html[data-surface='partner'] .ask-card-option[data-chosen='true'] {
+  border-color: rgb(var(--accent-ink));
+  background: rgb(var(--accent-ink) / 0.07);
+}
+html[data-surface='partner'] .ask-card-option[data-chosen='true'] span {
+  border-color: rgb(var(--accent-ink));
+}
+html[data-surface='partner'] .ask-card-option[data-chosen='true'] span > span {
+  background: rgb(var(--accent-ink));
+}
+html[data-surface='partner'] .ask-card-other,
+html[data-surface='partner'] .ask-card-submit {
+  height: 32px;
+  border-radius: 16px;
+  padding: 0 16px;
+  font-size: 13px;
+}
+html[data-surface='partner'] .ask-card-other {
+  background: transparent;
+  color: rgb(var(--fg-secondary));
+}
+html[data-surface='partner'] .ask-card-submit {
+  border: 0;
+  background: rgb(var(--accent));
+  color: rgb(var(--accent-fg));
+}
+
+/* —— home: one line to say it, and above it a show of what comes of it —— */
+.partner-home {
+  container-type: size;
+  overflow-y: auto;
+}
+.partner-home-grid {
+  --home-width: min(760px, 100cqw - 48px);
+  --stage-height: clamp(176px, 45cqh, 388px);
+  display: grid;
+  grid-template:
+    '.' minmax(8px, 0.8fr)
+    'title' auto
+    'stage' auto
+    'composer' auto
+    'more' auto
+    '.' minmax(20px, 1.2fr)
+    / var(--home-width);
+  justify-content: center;
+  min-height: 100cqh;
+}
+.partner-home-title {
+  grid-area: title;
+  padding-bottom: 24px;
+  text-align: center;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: rgb(var(--fg-primary));
+}
+.partner-home-composer {
+  grid-area: composer;
+  position: relative;
+  z-index: 1;
+  min-width: 0;
+  /* The composer brings margins of its own; its card is as wide as the column. */
+  margin-inline: -24px;
+}
+.partner-home-more {
+  grid-area: more;
+  min-height: 74px;
+  padding-top: 8px;
+}
+/* The example being typed takes the place of the empty line's own words. */
+.partner-home[style*='--example'] .composer-editor:has(> p:only-child > br:only-child)::before {
+  content: var(--example);
+  max-width: calc(100% - 150px);
+  overflow: hidden;
+  white-space: nowrap;
+  border-right: 2px solid rgb(var(--accent-ink) / 0.75);
+  padding-right: 2px;
+  line-height: 20px;
+  margin-top: 3px;
+}
+.partner-home[style*='--example-key'] .composer-editor:has(> p:only-child > br:only-child)::after {
+  content: '↵  ' var(--example-key);
+  position: absolute;
+  top: 5px;
+  right: 4px;
+  pointer-events: none;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 6px;
+  padding: 0 7px;
+  font-size: 12px;
+  line-height: 22px;
+  color: rgb(var(--fg-muted));
+}
+
+/* The stage is as wide as the page, so that what passes by can come and go at its sides. */
+.partner-stage {
+  grid-area: stage;
+  position: relative;
+  justify-self: center;
+  width: 100cqw;
+  height: var(--stage-height);
+  overflow-x: clip;
+}
+.partner-scene {
+  position: absolute;
+  inset: 0;
+  transition:
+    opacity 460ms ease-in,
+    translate 460ms cubic-bezier(0.5, 0, 0.75, 0);
+}
+.partner-scene[data-leaving='true'] {
+  opacity: 0;
+  translate: 0 -36px;
+}
+
+/* Slides: one in the middle, the ones around it waiting. */
+.partner-reel {
+  --page-width: min(var(--home-width), (var(--stage-height) - 26px) * 16 / 9);
+  position: absolute;
+  inset: 0;
+}
+.partner-reel-page {
+  position: absolute;
+  bottom: 26px;
+  left: calc(50% - var(--page-width) / 2);
+  width: var(--page-width);
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow:
+    0 0 0 1px rgb(20 28 40 / 0.06),
+    0 14px 36px rgb(20 28 40 / 0.13);
+  opacity: 0;
+  transform: translateX(calc(var(--place) * 74%)) scale(0.68);
+  transition:
+    transform 900ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+/* A veil, not a see-through page: one passes over another on its way to the middle. */
+.partner-reel-page::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: rgb(var(--surface));
+  opacity: 0.6;
+  transition: opacity 900ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.partner-reel-page[data-place='0']::after {
+  opacity: 0;
+}
+.partner-reel-page:is([data-place='-1'], [data-place='1']) {
+  opacity: 1;
+  transform: translateX(calc(var(--place) * 66%)) scale(0.8);
+}
+.partner-reel-page[data-place='0'] {
+  z-index: 1;
+  opacity: 1;
+  transform: none;
+}
+@starting-style {
+  .partner-reel-page {
+    opacity: 0;
+    transform: translateX(calc(var(--place) * 60%)) translateY(24px) scale(0.72);
+  }
+}
+/* What is on a page is not given away before its turn. */
+.partner-reel-page:is([data-place='1'], [data-place='2']) .slide-part {
+  visibility: hidden;
+}
+/* A page that is on comes a little closer all the time. */
+.partner-reel-drift {
+  transition: scale 900ms ease-out;
+}
+.partner-reel-page[data-place='0'] > .partner-reel-drift {
+  scale: 1.035;
+  transition: scale 4200ms linear;
+}
+.partner-reel-marks {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  display: flex;
+  gap: 5px;
+  translate: -50% 0;
+}
+.partner-reel-marks > span {
+  width: 22px;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 99px;
+  background: rgb(var(--fg-primary) / 0.13);
+}
+.partner-reel-marks > span[data-done='true'],
+.partner-reel-marks i {
+  background: rgb(var(--accent-ink));
+}
+.partner-reel-marks i {
+  display: block;
+  height: 100%;
+  transform-origin: left;
+  animation: partner-reel-mark linear both;
+}
+@keyframes partner-reel-mark {
+  from {
+    transform: scaleX(0);
+  }
+}
+
+/* Paper: how far the work on it has come, from 0 to 1. Everything on it follows. */
+@property --feed {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+.partner-paper-feed {
+  position: absolute;
+  inset: 0 auto -10px 50%;
+  width: min(600px, var(--home-width) * 0.86);
+  translate: -50% 0;
+  /* Its end is behind the composer's card. Cut off only where it goes in there. */
+  clip-path: inset(-40px -60px 0);
+}
+.partner-paper {
+  container-type: inline-size;
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border: 1px solid rgb(var(--border-default));
+  border-bottom: 0;
+  border-radius: 8px 8px 0 0;
+  background: rgb(var(--surface-4));
+  color: rgb(var(--fg-primary));
+  box-shadow: 0 12px 34px rgb(20 28 40 / 0.07);
+  /* It is out before the work on it begins. */
+  transform: translateY(calc(max(0, 1 - var(--feed) * 14) * 60px));
+  opacity: calc(var(--feed) * 18);
+  --feed: var(--until);
+  transition: --feed 7000ms linear;
+}
+.partner-paper[data-pace='quick'] {
+  transition: --feed 900ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+@starting-style {
+  .partner-paper {
+    --feed: 0;
+  }
+}
+/* A sheet that fills up moves on, so that the line being written stays in sight. */
+.paper-scroll {
+  transform: translateY(
+    calc(max(0, var(--feed) - 0.4) / 0.6 * min(0px, var(--stage-height) - var(--length)))
+  );
+}
+/* The composer's shadow on the paper, where it goes behind it. */
+.partner-paper-feed::after {
+  content: '';
+  position: absolute;
+  inset: auto 0 0;
+  height: 24px;
+  background: linear-gradient(to top, rgb(20 28 40 / 0.07), transparent);
+}
+.paper-ink,
+.paper-pop,
+.paper-mark {
+  --written: clamp(0, (var(--feed) - var(--at)) * 12, 1);
+}
+.paper-ink {
+  clip-path: inset(-10% calc((1 - var(--written)) * 100%) -10% -2px);
+}
+.paper-pop {
+  opacity: var(--written);
+}
+.paper-mark {
+  color: inherit;
+  background: linear-gradient(rgb(var(--accent-ink) / 0.2), rgb(var(--accent-ink) / 0.2)) no-repeat
+    0 60% / calc(var(--written) * 100%) 82%;
+}
+.paper-bar {
+  display: inline-block;
+  height: 0.62em;
+  border-radius: 99px;
+  background: rgb(var(--fg-primary) / 0.09);
+}
+.paper-cell {
+  /* Four cells to a row, the first and third a little wider: see the table's columns. */
+  --cell: clamp(0, round(down, (var(--feed) - 0.09) / 0.03625, 1), 23);
+  --row: round(down, var(--cell) / 4, 1);
+  --column: mod(var(--cell), 4);
+  --narrow: mod(var(--column), 2);
+  position: absolute;
+  top: 0;
+  left: calc(var(--column) * 25% + var(--narrow) * 2.27%);
+  width: calc(27.27% - var(--narrow) * 4.54%);
+  height: 8.1cqw;
+  border: 2px solid rgb(var(--accent-ink));
+  transform: translateY(calc(var(--row) * 8.1cqw));
+}
+html.dark[data-surface='partner'] :is(.partner-paper, .partner-reel-page) {
+  box-shadow:
+    0 0 0 1px rgb(255 255 255 / 0.08),
+    0 14px 36px rgb(0 0 0 / 0.4);
+}
+html.q-minimal .partner-stage *,
+html.q-minimal .partner-stage ::after {
+  transition: none;
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .partner-stage * {
+    transition: none;
+    animation: none;
+  }
+}
+
+.partner-asset-picture {
+  /* The same light ground in both themes: most logos are dark, and many are transparent. */
+  background: repeating-conic-gradient(#e9e9e6 0 25%, #f7f7f5 0 50%) 0 0 / 18px 18px;
+}
+
+/* —— slides: pages on the left, the page on its desk, settings on the right —— */
+.slides-frame {
+  container: slides / inline-size;
+  display: flex;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  outline: none;
+}
+.slides-rail {
+  display: flex;
+  width: 128px;
+  flex-shrink: 0;
+  flex-direction: column;
+  border-right: 1px solid rgb(var(--border-default));
+  background: rgb(var(--surface-4));
+}
+.slides-rail-add {
+  display: flex;
+  width: 100%;
+  height: 30px;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: rgb(var(--fg-secondary));
+}
+.slides-rail-add:hover {
+  background: rgb(var(--hover-bg));
+  color: rgb(var(--fg-primary));
+}
+.slides-desk {
+  background: #ececea;
+}
+html.dark .slides-desk {
+  background: #0b0b0c;
+}
+.slides-inspector {
+  display: flex;
+  width: 268px;
+  flex-shrink: 0;
+  flex-direction: column;
+  border-left: 1px solid rgb(var(--border-default));
+  background: rgb(var(--surface-4));
+}
+/* Beside the conversation the settings take the place of the page list, not of the page. */
+@container slides (max-width: 900px) {
+  .slides-rail:has(~ .slides-inspector) {
+    display: none;
+  }
+}
+.slides-outline {
+  container: outline / inline-size;
+  display: flex;
+  height: 100%;
+  min-height: 0;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  outline: none;
+}
+.slide-plan-row {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 12px;
+  background: rgb(var(--surface-4));
+  padding: 10px 10px 10px 6px;
+}
+.slide-plan-row:focus-within {
+  border-color: rgb(var(--border-strong));
+}
+.slide-plan-row[data-dragged='true'] {
+  opacity: 0.4;
+}
+.slide-plan-row[data-gap]::before {
+  position: absolute;
+  inset-inline: 0;
+  height: 3px;
+  border-radius: 3px;
+  background: #2f6fd6;
+  content: '';
+}
+.slide-plan-row[data-gap='before']::before {
+  top: -8px;
+}
+.slide-plan-row[data-gap='after']::before {
+  bottom: -8px;
+}
+.slide-plan-number {
+  display: flex;
+  width: 24px;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding-top: 6px;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: rgb(var(--fg-muted));
+}
+.slide-plan-sketch {
+  display: block;
+  width: 168px;
+  flex-shrink: 0;
+  overflow: hidden;
+  border-radius: 6px;
+  outline: 1px solid rgb(var(--border-default));
+}
+button.slide-plan-sketch:hover,
+button.slide-plan-sketch:focus-visible {
+  outline: 2px solid rgb(var(--accent-ink));
+}
+.slide-plan-field {
+  display: block;
+  width: 100%;
+  resize: none;
+  field-sizing: content;
+  border-radius: 6px;
+  background: transparent;
+  padding: 3px 8px;
+  outline: none;
+}
+.slide-plan-field:hover {
+  background: rgb(var(--hover-bg));
+}
+.slide-plan-field:focus {
+  background: rgb(var(--surface-2));
+  box-shadow: 0 0 0 1.5px rgb(var(--accent-ink) / 0.55);
+}
+.slide-plan-tools {
+  display: flex;
+  flex-shrink: 0;
+  color: rgb(var(--fg-muted));
+}
+.slide-plan-tool {
+  display: inline-flex;
+  width: 28px;
+  height: 28px;
+  align-items: center;
+  justify-content: center;
+  border-radius: 7px;
+}
+.slide-plan-tool:hover:not(:disabled) {
+  background: rgb(var(--hover-bg));
+  color: rgb(var(--fg-primary));
+}
+.slide-plan-tool:disabled {
+  opacity: 0.3;
+}
+@container outline (max-width: 620px) {
+  .slide-plan-sketch {
+    width: 112px;
+  }
+  .slide-plan-tools {
+    flex-direction: column;
+  }
+}
+/* A narrow panel, such as beside code, is for the page alone. */
+@container slides (max-width: 460px) {
+  .slides-rail {
+    display: none;
+  }
+}
+@container slides (min-width: 1080px) {
+  .slides-rail {
+    width: 172px;
+  }
+}
+.slides-bar {
+  display: flex;
+  height: 40px;
+  align-items: center;
+  gap: 2px;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 10px;
+  background: rgb(var(--surface-4));
+  padding: 0 5px;
+  white-space: nowrap;
+  box-shadow: 0 4px 16px rgb(20 28 40 / 0.1);
+}
+/* What to do with what is picked: over the tools, and out of the page's way at the top once there
+   is room for it beside the view bar. */
+.slides-quick {
+  position: absolute;
+  bottom: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+/* The tools for what is picked; SlideFloatBar.tsx keeps them right over it. */
+.slides-float {
+  position: absolute;
+  z-index: 5;
+  height: auto;
+  min-height: 40px;
+  max-width: calc(100% - 16px);
+  flex-wrap: wrap;
+  justify-content: center;
+  row-gap: 3px;
+  padding-block: 5px;
+  visibility: hidden;
+}
+/* While something is dragged, nothing lies over it. */
+.slides-desk:has([data-gesture='true']) .slides-float {
+  opacity: 0;
+  pointer-events: none;
+}
+.slides-float[data-aside] {
+  opacity: 0.2;
+  pointer-events: none;
+}
+.slides-desk {
+  container: desk / inline-size;
+}
+@container desk (min-width: 860px) {
+  .slides-quick {
+    top: 12px;
+    bottom: auto;
+    left: 12px;
+    transform: none;
+  }
+}
+.slide-tool {
+  display: inline-flex;
+  min-width: 28px;
+  height: 28px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  border-radius: 7px;
+  padding: 0 6px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: rgb(var(--fg-secondary));
+}
+.slide-tool:hover:not(:disabled) {
+  background: rgb(var(--hover-bg));
+  color: rgb(var(--fg-primary));
+}
+.slide-tool:focus-visible {
+  outline: 2px solid var(--accent-border);
+}
+.slide-tool[aria-pressed='true'] {
+  background: var(--accent-soft);
+  color: rgb(var(--accent-ink));
+}
+.slide-tool:disabled {
+  opacity: 0.35;
+}
+.slide-tool--thin {
+  min-width: 16px;
+  padding: 0 1px;
+}
+.slide-tool--named {
+  width: 92px;
+  padding: 0 7px;
+}
+.slide-size {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 8px;
+  background: rgb(var(--surface-2));
+}
+.slide-size > .slide-tool:not(.slide-tool--thin) {
+  min-width: 24px;
+}
+.slide-dots-title {
+  margin: 12px 0 6px;
+  font-size: 11px;
+  color: rgb(var(--fg-muted));
+}
+.slide-dots-title:first-child {
+  margin-top: 0;
+}
+.slide-dots {
+  display: grid;
+  grid-template-columns: repeat(8, 20px);
+  gap: 7px;
+}
+.slide-dot {
+  height: 20px;
+  width: 20px;
+  border: 1px solid rgb(128 128 128 / 0.35);
+  border-radius: 999px;
+}
+.slide-dot[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px rgb(var(--surface-4)),
+    0 0 0 4px #2f6fd6;
+}
+/* ---- words on a page */
+.slide-line {
+  position: relative;
+}
+.slide-words[data-list] {
+  counter-reset: slide-line;
+}
+.slide-words[data-list] > .slide-line {
+  padding-left: 1.05em;
+}
+.slide-words[data-list] > .slide-line::before {
+  position: absolute;
+  left: 0;
+  content: '•';
+}
+.slide-words[data-list='number'] > .slide-line {
+  counter-increment: slide-line;
+}
+.slide-words[data-list='number'] > .slide-line::before {
+  content: counter(slide-line) '.';
+}
+::highlight(slide-part) {
+  background: rgb(47 111 214 / 0.3);
+}
+/* ---- typing in a table */
+.slide-table-field [data-cell] {
+  cursor: text;
+  outline: none;
+}
+.slide-table-field [data-active='true'] {
+  box-shadow: inset 0 0 0 2px #2f6fd6;
+}
+.slide-table-field [data-picked='true'] {
+  box-shadow: inset 0 0 0 999px rgb(66 133 244 / 0.3);
+}
+.slide-table-strip,
+.slide-table-add,
+.slide-table-border,
+.slide-edge {
+  position: absolute;
+  pointer-events: auto;
+}
+.slide-table-strip {
+  border-radius: 3px;
+  background: rgb(47 111 214 / 0.22);
+  background-clip: content-box;
+}
+.slide-table-strip:hover {
+  background-color: rgb(47 111 214 / 0.5);
+}
+.slide-table-strip[aria-pressed='true'] {
+  background-color: #2f6fd6;
+}
+.slide-table-strip--row {
+  left: -15px;
+  width: 13px;
+  padding: 1px 3px;
+}
+.slide-table-strip--column {
+  top: -15px;
+  height: 13px;
+  padding: 3px 1px;
+}
+/* Only its parts can be taken hold of: it has gaps where a joined cell lies across it. */
+.slide-table-border {
+  pointer-events: none;
+  touch-action: none;
+}
+.slide-table-border > i {
+  position: absolute;
+  pointer-events: auto;
+}
+.slide-table-border--column {
+  inset-block: 0;
+  width: 9px;
+  margin-left: -4px;
+  cursor: col-resize;
+}
+.slide-table-border--column > i {
+  width: 100%;
+}
+.slide-table-border--row {
+  inset-inline: 0;
+  height: 9px;
+  margin-top: -4px;
+  cursor: row-resize;
+}
+.slide-table-border--row > i {
+  height: 100%;
+}
+.slide-table-border--column:hover > i {
+  background: linear-gradient(90deg, transparent 3px, #2f6fd6 3px 6px, transparent 6px);
+}
+.slide-table-border--row:hover > i {
+  background: linear-gradient(transparent 3px, #2f6fd6 3px 6px, transparent 6px);
+}
+.slide-table-add {
+  display: flex;
+  height: 20px;
+  width: 20px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #2f6fd6;
+  border-radius: 999px;
+  background: #fff;
+  color: #2f6fd6;
+}
+.slide-table-add:hover:not(:disabled) {
+  background: #2f6fd6;
+  color: #fff;
+}
+.slide-table-add:disabled {
+  display: none;
+}
+.slide-table-add--row {
+  bottom: -28px;
+  left: calc(50% - 10px);
+}
+.slide-table-add--column {
+  right: -28px;
+  top: calc(50% - 10px);
+}
+/* What still moves an element while its words are being typed in. */
+.slide-edge {
+  cursor: move;
+  touch-action: none;
+}
+.slide-edge[data-edge='top'],
+.slide-edge[data-edge='bottom'] {
+  inset-inline: -6px;
+  height: 7px;
+}
+.slide-edge[data-edge='left'],
+.slide-edge[data-edge='right'] {
+  inset-block: -6px;
+  width: 7px;
+}
+.slide-edge[data-edge='top'] {
+  top: -6px;
+}
+.slide-edge[data-edge='bottom'] {
+  bottom: -6px;
+}
+.slide-edge[data-edge='left'] {
+  left: -6px;
+}
+.slide-edge[data-edge='right'] {
+  right: -6px;
+}
+/* ---- cutting a picture */
+.slide-crop-handle {
+  position: absolute;
+  height: 18px;
+  width: 18px;
+  touch-action: none;
+}
+.slide-crop-handle::after {
+  position: absolute;
+  inset: 5px;
+  border-radius: 2px;
+  background: #fff;
+  box-shadow: 0 0 0 1.5px #2f6fd6;
+  content: '';
+}
+.slide-crop-handle[data-side*='n'] {
+  top: -9px;
+}
+.slide-crop-handle[data-side*='s'] {
+  bottom: -9px;
+}
+.slide-crop-handle[data-side*='w'] {
+  left: -9px;
+}
+.slide-crop-handle[data-side*='e'] {
+  right: -9px;
+}
+.slide-crop-handle:is([data-side='n'], [data-side='s']) {
+  left: calc(50% - 9px);
+  cursor: ns-resize;
+}
+.slide-crop-handle:is([data-side='e'], [data-side='w']) {
+  top: calc(50% - 9px);
+  cursor: ew-resize;
+}
+.slide-crop-handle:is([data-side='nw'], [data-side='se']) {
+  cursor: nwse-resize;
+}
+.slide-crop-handle:is([data-side='ne'], [data-side='sw']) {
+  cursor: nesw-resize;
+}
+.slide-tool--ask {
+  color: rgb(var(--accent-ink));
+  font-weight: 500;
+}
+/* Names stay as long as there is room for them; the tooltips have them always. */
+/* The tools for a table are many; in one row they hide less of the page. */
+@container desk (max-width: 860px) {
+  .slides-float .slide-tool-text {
+    display: none;
+  }
+  .slides-float .slide-tool--named {
+    width: 62px;
+  }
+}
+@container slides (max-width: 700px) {
+  .slides-bar .slide-tool-text {
+    display: none;
+  }
+}
+.slide-choice {
+  display: inline-flex;
+  align-items: center;
+  gap: 1px;
+  border-radius: 8px;
+  background: rgb(var(--surface-2));
+  padding: 1px;
+}
+.slide-choice > .slide-tool {
+  min-width: 27px;
+  padding: 0 5px;
+}
+.slide-choice > .slide-tool[aria-pressed='true'] {
+  background: rgb(var(--surface-4));
+  color: rgb(var(--fg-primary));
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.1);
+}
+html.dark .slide-choice > .slide-tool[aria-pressed='true'] {
+  background: rgb(var(--border-default));
+}
+.slide-tab {
+  height: 26px;
+  flex: 1;
+  border-radius: 7px;
+  font-size: 12px;
+  color: rgb(var(--fg-muted));
+}
+.slide-tab:hover {
+  color: rgb(var(--fg-primary));
+}
+.slide-tab[aria-selected='true'] {
+  background: rgb(var(--surface-4));
+  color: rgb(var(--fg-primary));
+  font-weight: 500;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.1);
+}
+html.dark .slide-tab[aria-selected='true'] {
+  background: rgb(var(--border-default));
+}
+.slide-field {
+  display: inline-flex;
+  height: 28px;
+  min-width: 0;
+  align-items: center;
+  gap: 4px;
+  border-radius: 7px;
+  background: rgb(var(--surface-2));
+  padding: 0 8px;
+  font-size: 12px;
+  color: rgb(var(--fg-primary));
+}
+.slide-field > input {
+  width: 100%;
+  min-width: 0;
+  background: transparent;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.slide-field > input + span {
+  color: rgb(var(--fg-muted));
+}
+.slide-field:focus-within {
+  box-shadow: 0 0 0 1px var(--accent-border);
+}
+.slide-field--bare {
+  background: transparent;
+  padding: 0;
+}
+.slide-field--bare > input {
+  text-align: center;
+}
+.slide-field--button {
+  gap: 6px;
+}
+.slide-field--button:hover {
+  background: rgb(var(--hover-bg));
+}
+/* A page still to be written, in the place it will take. */
+.slide-coming {
+  position: relative;
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  aspect-ratio: 16 / 9;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border: 1px dashed rgb(var(--border-strong));
+  border-radius: 5px;
+  padding: 0 8px;
+  text-align: center;
+  font-size: 11px;
+  line-height: 1.35;
+  color: rgb(var(--fg-muted));
+}
+.slide-coming--now {
+  border: 1px solid #2f6fd6;
+  color: rgb(var(--fg-secondary));
+}
+.slide-coming--now::after {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(100deg, transparent 30%, rgb(47 111 214 / 0.16) 50%, transparent 70%);
+  content: '';
+  animation: slide-writing 1.6s linear infinite;
+}
+@keyframes slide-writing {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+.slide-agent-badge {
+  position: absolute;
+  right: -3px;
+  bottom: -6px;
+  z-index: 1;
+  display: inline-flex;
+  height: 17px;
+  align-items: center;
+  gap: 3px;
+  border-radius: 9px 9px 3px;
+  background: #2f6fd6;
+  padding: 0 7px 0 5px;
+  font-size: 10px;
+  font-weight: 500;
+  color: #fff;
+  box-shadow: 0 2px 6px rgb(20 28 40 / 0.2);
+}
+/* A new page builds up part by part: in the editor while the agent works, and in the show. */
+.slide-arrives .slide-part {
+  animation: slide-part-in 520ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation-delay: calc(min(var(--n), 16) * 60ms + 120ms);
+}
+@keyframes slide-part-in {
+  from {
+    opacity: 0;
+    translate: 0 14px;
+  }
+}
+/* A chart is drawn from its first value to its last. */
+.slide-arrives .slide-part[data-kind='chart'] {
+  animation-name: slide-chart-in;
+  animation-duration: 1100ms;
+  animation-timing-function: cubic-bezier(0.45, 0, 0.3, 1);
+}
+@keyframes slide-chart-in {
+  from {
+    clip-path: inset(-10% 104% -10% -4%);
+  }
+  to {
+    clip-path: inset(-10% -4% -10% -4%);
+  }
+}
+.slide-part[data-fresh='true'] {
+  animation: slide-part-changed 2.4s ease-out;
+}
+@keyframes slide-part-changed {
+  0%,
+  55% {
+    box-shadow: 0 0 0 3px rgb(47 111 214 / 0.75);
+  }
+  100% {
+    box-shadow: 0 0 0 3px rgb(47 111 214 / 0);
+  }
+}
+.slide-show {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  display: flex;
+  container-type: size;
+  align-items: center;
+  justify-content: center;
+  background: #000;
+  outline: none;
+}
+.slide-show[data-awake='false'] {
+  cursor: none;
+}
+.slide-show-page {
+  width: min(100cqw, 177.78cqh);
+  animation: slide-page-in 380ms ease-out;
+}
+@keyframes slide-page-in {
+  from {
+    opacity: 0;
+  }
+}
+.slide-show-bar {
+  position: absolute;
+  bottom: 22px;
+  left: 50%;
+  display: flex;
+  height: 44px;
+  transform: translateX(-50%);
+  align-items: center;
+  gap: 2px;
+  border-radius: 22px;
+  background: rgb(24 24 27 / 0.86);
+  padding: 0 10px;
+  color: #fff;
+  transition: opacity 240ms;
+}
+.slide-show-bar .slide-tool {
+  color: rgb(255 255 255 / 0.82);
+}
+.slide-show-bar .slide-tool:hover:not(:disabled),
+.slide-show-bar .slide-tool[aria-pressed='true'] {
+  background: rgb(255 255 255 / 0.16);
+  color: #fff;
+}
+.slide-show[data-awake='false'] .slide-show-bar:not(:focus-within) {
+  opacity: 0;
+}
+.slide-show-notes {
+  position: absolute;
+  bottom: 78px;
+  left: 50%;
+  width: min(760px, 86cqw);
+  max-height: 32cqh;
+  transform: translateX(-50%);
+  overflow-y: auto;
+  border-radius: 14px;
+  background: rgb(24 24 27 / 0.9);
+  padding: 16px 20px;
+  font-size: 17px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+  color: #fff;
+}
+.slide-show-progress {
+  position: absolute;
+  bottom: 0;
+  left: 0;
+  height: 3px;
+  background: rgb(255 255 255 / 0.55);
+  transition: width 300ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  .slide-coming--now::after,
+  .slide-arrives .slide-part,
+  .slide-part[data-fresh='true'],
+  .slide-show-page {
+    animation: none;
+  }
+}
+.slides-print-page {
+  width: 1280px;
+  height: 720px;
+  overflow: hidden;
+  break-after: page;
+}
+.slides-print-page:last-child {
+  break-after: auto;
+}
+@media print {
+  @page {
+    size: 1280px 720px;
+    margin: 0;
+  }
+  html:has(.slides-print),
+  body:has(.slides-print),
+  #root:has(.slides-print) {
+    width: auto;
+    height: auto;
+    overflow: visible;
+    background: none;
+  }
+}

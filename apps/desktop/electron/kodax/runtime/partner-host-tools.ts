@@ -19,12 +19,27 @@ import * as helper from '../partner-helper-runner-tool.js';
 import { partnerDeliveryStore } from '../partner-delivery-store.js';
 import { partnerCheckpointStore } from '../partner-checkpoint-store.js';
 import { partnerFileProposalStore } from '../partner-file-proposal-store.js';
+import { artifactStore } from '../../artifact/store.js';
+import { assetStore } from '../../assets/asset-store.js';
+import { pushToRenderer } from '../../ipc/push.js';
+import * as slides from '../../slides/slides-tools.js';
 
 type Tool = SpaceToolDefinition & { readonly handler: SpaceToolHandler };
 
 /** Reuse the product handlers; neither a second engine nor a local SDK registry. */
 export function partnerHostToolDefinitions(): readonly Tool[] {
+  const slideHandlers = slides.makeSlideToolHandlers({
+    store: artifactStore,
+    assets: assetStore,
+    notifyChanged: (payload) => pushToRenderer('artifact.changed', payload),
+  });
   return [
+    ...[
+      slides.LIST_ASSETS_TOOL,
+      slides.CREATE_SLIDES_TOOL,
+      slides.READ_SLIDES_TOOL,
+      slides.UPDATE_SLIDES_TOOL,
+    ].map((tool) => ({ ...tool, handler: slideHandlers[tool.name] })),
     {
       ...source.PARTNER_SOURCE_READ_TOOL,
       handler: source.makePartnerSourceReadHandler({ store: partnerSourceStore }),

@@ -15,6 +15,8 @@ export interface ArtifactVersionPayload {
   fileSource?: 'workspace' | 'artifact-store' | 'delivery-store';
   deliveryId?: string;
   contentHash?: string;
+  /** The version that was read, which can be ahead of the list it was chosen from. */
+  version?: number;
 }
 
 /**
@@ -86,6 +88,16 @@ export function toArtifactContent(
       }
       return { kind: 'chart', spec };
     }
+    case 'slides':
+      return payload.content !== undefined
+        ? {
+            kind: 'slides',
+            content: payload.content,
+            ...(artifactIdentity !== undefined
+              ? { artifactId: artifactIdentity.id, version: artifactIdentity.version }
+              : {}),
+          }
+        : null;
     case 'pdf':
     case 'docx':
     case 'xlsx':

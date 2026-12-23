@@ -83,6 +83,24 @@ test('Partner PDF parser installs the Promise capability required on Node 20', a
   }
 });
 
+test('partner_source_read opens an Office file of the current folder by its path, and none outside it', async () => {
+  const { dir, root, handler } = harness();
+  try {
+    const sheet =
+      '<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>老带新</t></is></c><c r="B1"><v>30</v></c></row></sheetData></worksheet>';
+    writeFileSync(join(root, '数据.xlsx'), await makeMinimalXlsx(sheet));
+    writeFileSync(join(dir, 'outside.md'), 'secret');
+    const read = (path: string) =>
+      withSessionRunContext({ sessionId: 's1', projectRoot: root, surface: 'partner' }, () =>
+        handler({ path }),
+      );
+    assert.match(await read('数据.xlsx'), /Extracted format: XLSX[\s\S]*老带新[\s\S]*30/);
+    await assert.rejects(read('../outside.md'));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('partner_source_read reads an attached file in a Partner run context', async () => {
   const { dir, root, store, handler } = harness();
   try {
@@ -597,8 +615,11 @@ test('partner_source_read refuses calls outside Partner run context', async () =
   }
 });
 
-test('PARTNER_SOURCE_READ_TOOL shape is readonly and sourceId-based', () => {
+test('PARTNER_SOURCE_READ_TOOL is readonly and takes a source or a path', () => {
   assert.equal(PARTNER_SOURCE_READ_TOOL.name, 'partner_source_read');
   assert.equal(PARTNER_SOURCE_READ_TOOL.sideEffect, 'readonly');
-  assert.deepEqual(PARTNER_SOURCE_READ_TOOL.input_schema.required, ['sourceId']);
+  assert.deepEqual(Object.keys(PARTNER_SOURCE_READ_TOOL.input_schema.properties), [
+    'sourceId',
+    'path',
+  ]);
 });

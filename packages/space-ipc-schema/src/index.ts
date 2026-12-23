@@ -14,6 +14,29 @@ export * from './channels/statistics.js';
 export * from './channels/partner-connector-onboarding.js';
 export * from './partner-connector-capabilities.js';
 export * from './channels/web-preview.js';
+export * from './slides.js';
+export * from './slide-pictures.js';
+export * from './slide-styles.js';
+export {
+  layoutSlidePage,
+  pageInStyle,
+  LIST_INDENT,
+  seenBox,
+  slideLogoElement,
+  slidePageProblems,
+} from './slide-layout.js';
+export * from './slide-words.js';
+export * from './slide-table.js';
+export { slideContentSchema, type SlideContent } from './slide-content.js';
+export {
+  applySlideChanges,
+  copiedLooks,
+  SlideChangeError,
+  slideChangeSchema,
+  textInShape,
+  type SlideChange,
+  type SlideFormat,
+} from './slide-changes.js';
 
 export {
   IPC_ERROR_CODES,
@@ -555,6 +578,21 @@ export {
   type PartnerFileProposalSummaryT,
   type PartnerFileProposalT,
 } from './channels/partner-file-proposal.js';
+
+export {
+  MAX_PARTNER_ASSET_BYTES,
+  MAX_PARTNER_ASSETS,
+  partnerAssetIdSchema,
+  partnerAssetSchema,
+  partnerAssetsListChannel,
+  partnerAssetsAddChannel,
+  partnerAssetsUpdateChannel,
+  partnerAssetsRemoveChannel,
+  partnerAssetsReadChannel,
+  partnerOpenSavedChannel,
+  partnerAssetsChangedChannel,
+  type PartnerAssetT,
+} from './channels/partner-asset.js';
 
 export {
   MAX_PARTNER_DELIVERY_INLINE_BYTES,

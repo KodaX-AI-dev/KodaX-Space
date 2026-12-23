@@ -155,7 +155,8 @@ test(
       await page.setViewportSize(viewport);
       await assertPreviewFillsPanel(page);
     }
-    await page.getByRole('tabpanel').getByRole('combobox').selectOption('1');
+    // The version picker sits with the actions, in the same row as the tabs.
+    await page.getByRole('combobox').selectOption('1');
     await page.frameLocator('iframe').getByRole('heading', { name: 'Short report' }).waitFor();
     await assertPreviewFillsPanel(page);
     await page.getByRole('button', { name: 'Open HTML', exact: true }).click();

@@ -406,11 +406,11 @@ function AskUserInlineCard({
     <div
       data-testid="ask-user-inline-card"
       data-ask-user-req={request.reqId}
-      className={`ix-zone w-full max-w-[720px] rounded-lg border border-border-default border-l-2 ${borderClass} bg-surface-2 px-4 py-3 shadow-lg transition-colors duration-500 ${
+      className={`ask-card ix-zone w-full max-w-[720px] rounded-lg border border-border-default border-l-2 ${borderClass} bg-surface-2 px-4 py-3 shadow-lg transition-colors duration-500 ${
         flashing ? 'border-info/70 bg-info/5' : ''
       }`}
     >
-      <div className="mb-2 flex flex-wrap items-center gap-2">
+      <div className="ask-card-bar mb-2 flex flex-wrap items-center gap-2">
         <span className="rounded bg-warn/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-warn">
           {t('askUser.badge')}
         </span>

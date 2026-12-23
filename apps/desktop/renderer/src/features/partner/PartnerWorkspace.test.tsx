@@ -19,49 +19,23 @@ test('Partner mounts only direct native document delivery, never the legacy crea
   assert.doesNotMatch(source, /kind: 'sources'/u);
 });
 
-test('compact Partner keeps context and detail entries reachable', () => {
-  const previousWindow = Object.getOwnPropertyDescriptor(globalThis, 'window');
-  Object.defineProperty(globalThis, 'window', {
-    configurable: true,
-    value: {
-      localStorage: {
-        getItem: () => null,
-        setItem: () => undefined,
-      },
-      matchMedia: (query: string) => ({
-        matches: true,
-        media: query,
-        onchange: null,
-        addListener: () => undefined,
-        removeListener: () => undefined,
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-        dispatchEvent: () => true,
-      }),
-    },
-  });
+function render(rightSidebarOpen: boolean): string {
+  return renderToStaticMarkup(
+    <I18nProvider>
+      <PartnerRemoteRecordsProvider>
+        <PartnerWorkspace
+          leftSidebarOpen
+          rightSidebarOpen={rightSidebarOpen}
+          onToggleLeftSidebar={() => undefined}
+          onToggleRightSidebar={() => undefined}
+          onOpenDetail={() => undefined}
+        />
+      </PartnerRemoteRecordsProvider>
+    </I18nProvider>,
+  );
+}
 
-  try {
-    const html = renderToStaticMarkup(
-      <I18nProvider>
-        <PartnerRemoteRecordsProvider>
-          <PartnerWorkspace
-            leftSidebarOpen
-            rightSidebarOpen={false}
-            onToggleLeftSidebar={() => undefined}
-            onToggleRightSidebar={() => undefined}
-            onOpenDetail={() => undefined}
-          />
-        </PartnerRemoteRecordsProvider>
-      </I18nProvider>,
-    );
-
-    assert.match(html, /data-testid="partner-context-toggle"/);
-    assert.match(html, /lucide-list/);
-    assert.doesNotMatch(html, /lucide-ellipsis-vertical/);
-    assert.match(html, /data-testid="partner-detail-toggle"/);
-  } finally {
-    if (previousWindow) Object.defineProperty(globalThis, 'window', previousWindow);
-    else Reflect.deleteProperty(globalThis, 'window');
-  }
+test('the home page offers the side panel only once something is open in it', () => {
+  assert.doesNotMatch(render(false), /data-testid="partner-detail-toggle"/);
+  assert.match(render(true), /data-testid="partner-detail-toggle"/);
 });

@@ -5,7 +5,7 @@ const stubs = new Map([
   ['ArtifactPanel', 'ArtifactPanel'],
   ['FileViewer', 'FileViewer'],
   ['SourcesPanel', 'SourcesPanel'],
-  ['PartnerContextRail', 'PartnerContextRail'],
+  ['PartnerSessionBar', 'PartnerSessionBar'],
   ['PartnerConversation', 'PartnerConversation'],
   ['PartnerEvidenceDetail', 'PartnerEvidenceDetail'],
   ['PartnerExpertDetails', 'PartnerExpertDetails'],

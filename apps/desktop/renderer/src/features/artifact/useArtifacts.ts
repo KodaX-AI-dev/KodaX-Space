@@ -172,6 +172,8 @@ export function useArtifactRead(
 export function useArtifactContent(
   id: string | null,
   version: number | undefined,
+  /** For a view that is worked in: it stays while a newer version is read. */
+  keepWhileReading = false,
 ): { payload: ArtifactVersionPayload | null; loading: boolean } {
   const [payload, setPayload] = useState<ArtifactVersionPayload | null>(null);
   const [loading, setLoading] = useState(false);
@@ -188,7 +190,7 @@ export function useArtifactContent(
     const load = (): void => {
       const request = ++requestSequence;
       // Never render the previous version under a newly advanced selector label.
-      setPayload(null);
+      if (!keepWhileReading) setPayload(null);
       setLoading(true);
       bridge
         .invoke('artifact.read', version !== undefined ? { id, version } : { id })
@@ -201,6 +203,7 @@ export function useArtifactContent(
                   path: res.data.path,
                   fileSource: res.data.fileSource,
                   contentHash: res.data.contentHash,
+                  version: res.data.version,
                 }
               : null,
           );
@@ -223,7 +226,7 @@ export function useArtifactContent(
       alive = false;
       off();
     };
-  }, [id, version]);
+  }, [id, version, keepWhileReading]);
 
   return { payload, loading };
 }

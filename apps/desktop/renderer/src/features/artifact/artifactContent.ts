@@ -17,6 +17,15 @@ export type ArtifactContent =
   | { kind: 'image'; src: string; alt?: string }
   | { kind: 'chart'; spec: unknown }
   | {
+      kind: 'slides';
+      content: string;
+      artifactId?: string;
+      version?: number;
+      /** False for an earlier version. */
+      latest?: boolean;
+      onShowLatest?: () => void;
+    }
+  | {
       kind: 'pdf' | 'docx' | 'xlsx' | 'pptx';
       projectRoot?: string;
       path: string;
