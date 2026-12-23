@@ -83,7 +83,8 @@ test('fallback caps track SDK beta.9 flagship windows', () => {
   }
   assert.equal(getModelContextCap('gpt-5.4'), 1_050_000);
   assert.equal(getModelContextCap('gpt-5.4-mini'), 400_000);
-  assert.equal(getModelContextCap('kimi-k3.1-pro'), 1_024_000);
+  // qwen-token-plan serves kimi-k3.1-pro at 1,000,000 (smallest across kimi/ark/qwen-token-plan).
+  assert.equal(getModelContextCap('kimi-k3.1-pro'), 1_000_000);
   assert.equal(getModelContextCap('k3.1-pro-highspeed'), 1_048_576);
   assert.equal(getModelContextCap('qwen3.5-plus'), 256_000);
 });
@@ -102,4 +103,33 @@ test('fallback caps track the SDK rc.1 catalog refresh', () => {
   for (const model of ['gpt-6.2-sol', 'gpt-6.1-terra', 'gpt-6-luna', 'gpt-5.6-sol', 'gpt-5.5']) {
     assert.equal(getModelContextCap(model), 1_050_000, model);
   }
+});
+
+test('fallback caps track the SDK 0.8.0-alpha.5 catalog refresh', () => {
+  for (const model of [
+    'claude-opus-5-6',
+    'claude-sonnet-5-6',
+    'qwen4-max',
+    'qwen4-35b-a3b',
+    'glm-5.4',
+    'kimi-k3.1-pro',
+    'DeepSeek-Flash',
+    'deepseek-v4.1-flash-1214',
+    'mimo-v2.6-pro-ultraspeed',
+  ]) {
+    assert.equal(getModelContextCap(model), 1_000_000, model);
+  }
+  assert.equal(getModelContextCap('gpt-6.3-astra'), 1_050_000);
+  for (const model of [
+    'kimi-k3.2-flash',
+    'kimi-k3.1-pro-highspeed',
+    'k3.2-flash',
+    'doubao-seed-2.1-pro',
+    'doubao-seed-2.1-lite',
+    'doubao-seed-evolving',
+  ]) {
+    assert.equal(getModelContextCap(model), 1_048_576, model);
+  }
+  assert.equal(getModelContextCap('kimi-k2.8-preview'), 1_024_000);
+  assert.equal(getModelContextCap('doubao-seed-2.0-code'), 256_000);
 });

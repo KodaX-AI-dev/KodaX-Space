@@ -16,6 +16,15 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
+## 2026-12-23 · 当前工作树 / Registry SDK `0.8.0-alpha.5`
+
+当前工作树已升级至 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.5`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.5.tgz`，`sha512-doEhKcjFxz8CVlCNs7apt5umStqnhPRdgTdQYgUbHUvdpkfG7KYvpk6xnGlq/0kCGpKuPaxU7pbJERIAUJSftQ==`，Host 契约保持 `kodax/2` rev 11，含五平台全量原生组件）。相对 `0.8.0-alpha.4`，Space 侧完成以下配套对齐与改进：
+
+- **依赖与契约门禁升级**：根与桌面 `package.json` 及 `package-lock.json` 锁定 Registry 精确版本 `0.8.0-alpha.5`；`kodax-runtime-compat.test.ts` 升级校验 `0.8.0-alpha.5`、`listProviderPresets()` 的 43 项预设（含 `qwen-token-plan-individual-cn` 与新版 `token-plan.maas.{qwencloudapi,qianwenaiapi}.com` 网关）及 Host v2 `session.settings.get` / `session.list` 路径；`kodax-sdk-probe.ts` 清理已淘汰的 `kodax-sdk-types.d.ts` 过时注释/提示并补齐启动期 `@kodax-ai/kodax/client`（`ensureKodaXHostClient`）与 `@kodax-ai/kodax/media`（`getModelInputCapabilities`、`validateImageBytes`）形状探针。
+- **2026-12-23 模型目录、上下文兜底与多模态回归对齐**：同步 `modelContextCaps.ts` 兜底窗口表，修复 `kimi-k3.1-pro` 跨 `qwen-token-plan`（1M）路由的 1,024,000 过报，并覆盖 `claude-opus-5-6`、`claude-sonnet-5-6`、`gpt-6.3-astra`、`kimi-k3.2-flash`、`k3.2-flash`、`qwen4-max`、`qwen4-35b-a3b`、`glm-5.4`（五路由）、`DeepSeek-Flash`（`minimax-coding`，图片支持、`videoInput: false`）、`deepseek-v4.1-flash-1214`、`mimo-v2.6-pro-ultraspeed` 及 `doubao-seed-2.1-pro` / `2.1-lite` / `evolving`（1,048,576）；`provider-catalog.test.ts`、`model-context-caps.test.ts` 与 `model-images.test.ts` 全量覆盖。
+- **Runtime Host 提交热路径去重与手册同步**：`RuntimeHostAdapter` 在 `startManagedRun` / `submitHostInput` / `runHostCommand` / `startWorkflow` 复用 `syncRepoIntelligencePolicy` 捕获的 `session.settings` 快照与单次 Partner 身份读取，透传 `initialSettings` 给 `WikiSessionSyncCoordinator` 避免首轮多余 `session.settings.get`（CAS 冲突仍自动重读重试）；同步更新应用内 `space_manual`（`providers` 补充 `minimax-coding` 的 `DeepSeek-Flash`，并自动继承 SDK `0.8.0-alpha.5` 的 `providers` / `repo-intelligence` / `sdk` 机制主题）与 `USER_MANUAL.zh-CN.md`。
+- **自然继承的 SDK `0.8.0-alpha.5` 能力与修复**：继承 RepoIntel 非 Git `changed_scope` 短路、单飞 `git status --porcelain=v2 --branch`（保留 `git rm --cached` 暂存删除并排除工作区内 RepoIntel 存储目录）、`FileSessionStorage.list()` 目录/拓扑缓存跳过冗余全局遍历、`getSettingsVersioned` 的 `loadMetadataRequired` 快路径（兼容旧无头 JSONL 回退）、`StableFileIdentity` 校验的主 `.jsonl` / `.islands.jsonl` 克隆隔离缓存，以及 Windows 异步 `watchSessions` 瞬时读错保护与 POSIX inotify `add` 事件保留。
+
 ## 2026-12-23 · Space `0.2.0-alpha.4` / Registry SDK `0.8.0-alpha.4`
 
 本预发布（跳过 `0.2.0-alpha.3` 以对齐 KodaX `0.8.0-alpha.4`）锁定 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.4`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.4.tgz`，`sha512-IKCPWE3K/z4C6ULw7A88qhSx5x0WjhtbgooEVs7w5MZ0e75lIKxCyziKJSFTQ7Jt8BoKQcO5oonJOlfT57554g==`，Host 契约 `kodax/2` rev 11，含五平台全量原生组件）。相对 `0.2.0-alpha.2` / `0.8.0-alpha.3`，Space 侧完成以下配套更新与性能优化：

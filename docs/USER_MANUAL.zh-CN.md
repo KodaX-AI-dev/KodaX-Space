@@ -964,7 +964,7 @@ flowchart TD
 
 - Kimi Code 订阅默认使用直连 `k3-256k`（256K context），K3 推理默认档为 `high`；模型选择器仍保留 `k3`（1M）、`kimi-for-coding`（K2.7 Code）和 `kimi-for-coding-highspeed`。Space 从 SDK provider catalog 读取这些模型，不在本地改写 wire model。
 
-- MiniMax Coding 可选 `MiniMax-M3.1-Flash`（默认）与 `MiniMax-M4`（1M 上下文，支持图片输入；KodaX 0.7.97-rc.10 起）。`MiniMax-M3`、`MiniMax-M2.7` 和 `MiniMax-M2.7-highspeed` 已不在目录中：会话或 `config.json` 仍指定它们时，请在模型选择器中改选 M4 或 M3.1-Flash。
+- MiniMax Coding 可选 `MiniMax-M3.1-Flash`（默认）、`MiniMax-M4`（1M 上下文，支持图片与原生视频输入）与 `DeepSeek-Flash`（1M 上下文，支持图片输入、不支持原生视频输入）。`MiniMax-M3`、`MiniMax-M2.7` 和 `MiniMax-M2.7-highspeed` 已不在目录中：会话或 `config.json` 仍指定它们时，请在模型选择器中改选 M4、M3.1-Flash 或 DeepSeek-Flash。
 
 ## 21. 获取帮助与反馈
 

@@ -8,10 +8,7 @@
 
 import { randomUUID } from 'node:crypto';
 import type { HostCallParams, HostCallResult } from '@kodax-ai/kodax/client';
-import type {
-  WikiMountEvaluationT,
-  WikiProjectMountT,
-} from '@kodax-space/space-ipc-schema';
+import type { WikiMountEvaluationT, WikiProjectMountT } from '@kodax-space/space-ipc-schema';
 import { getKodaxDir } from '../kodax/data-paths.js';
 import { isHostError } from '../kodax/runtime/host-catalog.js';
 import { prepareWikiSessionMounts } from './mounts.js';
@@ -33,6 +30,10 @@ const MAX_SUMMARY_CHARS = 160;
 const MAX_SETTINGS_CAS_ATTEMPTS = 3;
 
 export type WikiSessionPolicy = HostCallParams<'session.policy.update'>['policy'];
+export type WikiSessionSettingsSnapshot = Pick<
+  HostCallResult<'session.settings.get', 'local'>,
+  'settings' | 'revision'
+>;
 
 export interface WikiSyncHostClient {
   call<
@@ -59,6 +60,7 @@ export interface SyncWikiSessionInput {
   readonly activeProvider?: string;
   readonly basePolicy?: WikiSessionPolicy;
   readonly forcePolicyUpdate?: boolean;
+  readonly initialSettings?: WikiSessionSettingsSnapshot;
   readonly kodaxHome?: string;
 }
 
@@ -120,10 +122,7 @@ function summarizeRunPrompt(prompt: string | undefined, kind: WikiOperationKind)
   return `${cleaned.slice(0, MAX_SUMMARY_CHARS - 1)}…`;
 }
 
-function sameRootList(
-  current: readonly string[] | undefined,
-  desired: readonly string[],
-): boolean {
+function sameRootList(current: readonly string[] | undefined, desired: readonly string[]): boolean {
   const a = current ?? [];
   if (a.length !== desired.length) return false;
   for (let i = 0; i < a.length; i += 1) {
@@ -178,7 +177,9 @@ export async function evaluateProjectMounts(
   const skippedById = new Map(prepared.skipped.map((item) => [item.wikiId, item]));
   const warningById = new Map(
     prepared.warnings
-      .filter((warning) => warning.wikiId !== undefined && warning.code === 'writable_limit_degraded')
+      .filter(
+        (warning) => warning.wikiId !== undefined && warning.code === 'writable_limit_degraded',
+      )
       .map((warning) => [warning.wikiId!, warning]),
   );
 
@@ -252,9 +253,13 @@ async function syncSessionRoots(
   sessionId: string,
   writableRoots: readonly string[],
   readOnlyRoots: readonly string[],
+  initialSettings?: WikiSessionSettingsSnapshot,
 ): Promise<void> {
   for (let attempt = 0; attempt < MAX_SETTINGS_CAS_ATTEMPTS; attempt += 1) {
-    const current = await client.call('session.settings.get', { sessionId });
+    const current =
+      attempt === 0 && initialSettings !== undefined
+        ? initialSettings
+        : await client.call('session.settings.get', { sessionId });
     const writableChanged = !sameRootList(current.settings.writableRoots, writableRoots);
     const readOnlyChanged = !sameRootList(current.settings.readOnlyRoots, readOnlyRoots);
     if (!writableChanged && !readOnlyChanged) return;
@@ -277,7 +282,10 @@ async function syncSessionRoots(
       });
       return;
     } catch (error) {
-      if (attempt === MAX_SETTINGS_CAS_ATTEMPTS - 1 || !isHostError(error, 'conflict', 'revision_mismatch')) {
+      if (
+        attempt === MAX_SETTINGS_CAS_ATTEMPTS - 1 ||
+        !isHostError(error, 'conflict', 'revision_mismatch')
+      ) {
         throw error;
       }
     }
@@ -345,7 +353,9 @@ export class WikiSessionSyncCoordinator {
     return this.runSerialized(input.sessionId, async () => {
       const evaluated = await evaluateProjectMounts(this.store, input.projectRoot, {
         ...(input.activeProvider !== undefined ? { activeProvider: input.activeProvider } : {}),
-        ...(input.kodaxHome ?? this.kodaxHome ? { kodaxHome: input.kodaxHome ?? this.kodaxHome } : {}),
+        ...((input.kodaxHome ?? this.kodaxHome)
+          ? { kodaxHome: input.kodaxHome ?? this.kodaxHome }
+          : {}),
       });
       const { prepared } = evaluated;
 
@@ -354,6 +364,7 @@ export class WikiSessionSyncCoordinator {
         input.sessionId,
         prepared.writableRoots,
         prepared.readOnlyRoots,
+        input.initialSettings,
       );
 
       const promptText = prepared.promptSection ? withinPromptLimit(prepared.promptSection) : '';
@@ -377,9 +388,7 @@ export class WikiSessionSyncCoordinator {
           });
           const existingPolicy = (session as { readonly policy?: WikiSessionPolicy }).policy;
           const hadWikiEntry = Boolean(
-            existingPolicy?.prompt?.context?.some(
-              (entry) => entry.key === WIKI_MOUNTS_PROMPT_KEY,
-            ),
+            existingPolicy?.prompt?.context?.some((entry) => entry.key === WIKI_MOUNTS_PROMPT_KEY),
           );
           if (promptText !== '' || hadWikiEntry) {
             const nextPolicy = mergeWikiPromptIntoPolicy(existingPolicy, promptText);
@@ -482,9 +491,7 @@ export class WikiSessionSyncCoordinator {
     if (baselines.length === 0) return null;
 
     const kind: WikiOperationKind = saveIntent ? 'save' : 'ingest';
-    const summary = saveIntent
-      ? saveIntent.summary
-      : summarizeRunPrompt(input.promptSummary, kind);
+    const summary = saveIntent ? saveIntent.summary : summarizeRunPrompt(input.promptSummary, kind);
 
     return {
       sessionId: input.sessionId,
@@ -541,9 +548,7 @@ export class WikiSessionSyncCoordinator {
   cancelQueuedRunIntent(sessionId: string, inputId: string): boolean {
     const queue = this.queuedRunIntents.get(sessionId);
     if (!queue || queue.length === 0) return false;
-    const idx = queue.findIndex(
-      (item) => item.inputId === inputId || item.requestId === inputId,
-    );
+    const idx = queue.findIndex((item) => item.inputId === inputId || item.requestId === inputId);
     if (idx < 0) return false;
     queue.splice(idx, 1);
     if (queue.length === 0) this.queuedRunIntents.delete(sessionId);

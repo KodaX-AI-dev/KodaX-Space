@@ -543,7 +543,7 @@ const SPACE_MANUAL_TOPIC_OVERLAYS: readonly KodaXManualTopicInput[] = [
       '',
       '会话内临时切换：模型选择器（Ctrl+I）、/provider、/model（/model default 清除会话覆盖）、/reasoning、/thinking。',
       '',
-      'MiniMax Coding 可选 MiniMax-M3.1-Flash（默认）与 MiniMax-M4。MiniMax-M3、MiniMax-M2.7 和 MiniMax-M2.7-highspeed 已不在目录中；会话或 config.json 仍指定它们时，请在模型选择器中改选 M4 或 M3.1-Flash。',
+      'MiniMax Coding 可选 MiniMax-M3.1-Flash（默认）、MiniMax-M4 与 DeepSeek-Flash（支持图片输入、不支持原生视频输入）。MiniMax-M3、MiniMax-M2.7 和 MiniMax-M2.7-highspeed 已不在目录中；会话或 config.json 仍指定它们时，请在模型选择器中改选 M4、M3.1-Flash 或 DeepSeek-Flash。',
     ),
     aliases: [
       'provider',

@@ -12,16 +12,16 @@
 
 type CapRule = { match: RegExp; cap: number };
 
-// 数值与 SDK 0.7.97-rc.10 对齐；同一 model 在多个 provider 上窗口不同时取最小值。
+// 数值与 SDK 0.8.0-alpha.5 对齐；同一 model 在多个 provider 上窗口不同时取最小值。
 // model-context-caps.test.ts 逐条对照 SDK，任何过报都会失败。
 // **过报(over-claim)是危险方向**——会让用户误以为"还有大把空间"却提前压缩；这里逐条按 SDK 真值订正。
 // 顺序敏感：更具体的规则必须在通配前面（first-match wins）。
 const RULES: readonly CapRule[] = [
-  // Anthropic Claude — 5.5 全系、fable 5.2、opus/sonnet 5、opus 4.6–4.8、sonnet 4.6 是 1M；
+  // Anthropic Claude — 5.6 / 5.5 全系、fable 5.2、opus/sonnet 5、opus 4.6–4.8、sonnet 4.6 是 1M；
   // 其余 (haiku 4.5 等) 200k。
   {
     match:
-      /^claude-(?:(?:opus|sonnet|haiku)-5-5|fable-5-2|(?:opus|sonnet)-5$|opus-4-[678]|sonnet-4-6)/,
+      /^claude-(?:(?:opus|sonnet)-5-6|(?:opus|sonnet|haiku)-5-5|fable-5-2|(?:opus|sonnet)-5$|opus-4-[678]|sonnet-4-6)/,
     cap: 1_000_000,
   },
   { match: /^claude-/, cap: 200_000 },
@@ -30,21 +30,24 @@ const RULES: readonly CapRule[] = [
   { match: /^gpt-5/, cap: 400_000 },
   // OpenAI GPT-4 系列 — 128k
   { match: /^gpt-4/, cap: 128_000 },
-  // DeepSeek — v3.x 仍是 128k（**旧注统一 1M 是过报**）；v4 (flash/pro) 及后续 1M。
-  { match: /^deepseek-v3/, cap: 128_000 },
-  { match: /^deepseek-/, cap: 1_000_000 },
-  // Kimi K2 系列（k2.5 / k2.6 / k2.7-code）与 Kimi for Coding — 均 256k。
-  // KodaX 0.7.77 exposes public Kimi K3 as `kimi-k3` and keeps Kimi Code tier ids.
-  // Ark Coding 以 1,024,000 提供 kimi-k3 / kimi-k3.1-pro；Kimi Code 的 k3 / k3.1-pro 是 1,048,576。
-  { match: /^kimi-k3(?:\.1-pro(?:-highspeed)?)?$/, cap: 1_024_000 },
-  { match: /^k3(?:\.1-pro(?:-highspeed)?)?$/, cap: 1_048_576 },
+  // DeepSeek — v3.x 仍是 128k（**旧注统一 1M 是过报**）；v4 (flash/pro) 及 MiniMax DeepSeek-Flash 为 1M。
+  { match: /^deepseek-v3/i, cap: 128_000 },
+  { match: /^deepseek-/i, cap: 1_000_000 },
+  // Kimi K2 / K3 系列与 Kimi for Coding：
+  // - kimi-k3.1-pro 在 qwen-token-plan 上为 1,000,000（跨路由取最小值避免过报）
+  // - kimi-k3.2-flash / kimi-k3.1-pro-highspeed 与 Kimi Code k3 / k3.1-pro / k3.2-flash 为 1,048,576
+  // - kimi-k3 与 ark-coding 的 kimi-k2.8-preview 为 1,024,000；k3-256k 为 262,144；其余 K2 为 256k
+  { match: /^kimi-k3\.1-pro$/, cap: 1_000_000 },
+  { match: /^kimi-k3(?:\.2-flash|\.1-pro-highspeed)$/, cap: 1_048_576 },
+  { match: /^kimi-k3$|^kimi-k2\.8-preview$/, cap: 1_024_000 },
+  { match: /^k3(?:\.2-flash|\.1-pro(?:-highspeed)?)?$/, cap: 1_048_576 },
   { match: /^k3-256k$/, cap: 262_144 },
   { match: /^kimi-k2/, cap: 256_000 },
   { match: /^kimi-for-coding/, cap: 256_000 },
-  // Qwen 3.5 plus 256k；Token Plan 的 3.6 / 3.7 / 3.8 是 1M。
+  // Qwen 3.5 plus 256k；Qwen 3.6 / 3.7 / 3.8 与 Qwen 4 (qwen4-max / qwen4-35b-a3b) 为 1M。
   { match: /^qwen3\.5/, cap: 256_000 },
-  { match: /^qwen3\.[678]/, cap: 1_000_000 },
-  // GLM-5.2 / 5.3 / 5.4 (Zhipu / Z.ai Coding Plan) - 1M; keep before the broader GLM-5 fallback.
+  { match: /^qwen(?:3\.[678]|4-)/, cap: 1_000_000 },
+  // GLM-5.2 / 5.3 / 5.4 (Zhipu / Z.ai Coding Plan / Qwen Token Plan / Ark Coding) - 1M; keep before broader GLM-5 fallback.
   { match: /^glm-5\.[234](?:-flash|-highspeed)?$/, cap: 1_000_000 },
   // GLM-5 / GLM-5.1 / GLM-5 Turbo - 200k fallback.
   { match: /^glm-5(?:$|\.1$|-turbo$)/, cap: 200_000 },
@@ -54,9 +57,10 @@ const RULES: readonly CapRule[] = [
   // M3 及后续（M3.1-Flash / M4）1M。
   { match: /^MiniMax-M2/, cap: 204_800 },
   { match: /^MiniMax-M/, cap: 1_000_000 },
-  // MiMo (Xiaomi) — v2.5 是 1M（旧注 128k 过时，属欠报）。
+  // MiMo (Xiaomi) — v2.5 / v2.6 (含 ultraspeed) 是 1M（旧注 128k 过时，属欠报）。
   { match: /^mimo-/, cap: 1_000_000 },
-  // Doubao seed 2.0 系列 (ark-coding) — 256k
+  // Doubao seed 2.1 / evolving (ark-coding) — 1,048,576；2.0 系列 — 256k。
+  { match: /^doubao-seed-(?:2\.1-|evolving)/, cap: 1_048_576 },
   { match: /^doubao-seed/, cap: 256_000 },
   // Gemini 3 — 2M
   { match: /^gemini-3/, cap: 2_000_000 },

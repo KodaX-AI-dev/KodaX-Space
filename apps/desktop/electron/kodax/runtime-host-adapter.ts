@@ -192,6 +192,7 @@ import type { RuntimeScopedCredentialRequest } from '../providers/runtime-creden
 import {
   wikiSessionSync,
   type PendingWikiRunSnapshot,
+  type WikiSessionSettingsSnapshot,
   type WikiSessionSyncCoordinator,
 } from '../wiki/session-sync.js';
 import type { WikiMaintenanceHostClient } from '../wiki/maintenance-runner.js';
@@ -671,6 +672,17 @@ function changedSettings(
     value === null ? current[key] !== undefined : !isDeepStrictEqual(current[key], value),
   );
   return changed.length ? (Object.fromEntries(changed) as HostSettingsPatch) : undefined;
+}
+
+function extractSettingsSnapshot(result: unknown): WikiSessionSettingsSnapshot | undefined {
+  if (!result || typeof result !== 'object') return undefined;
+  const record = result as {
+    readonly settings?: WikiSessionSettingsSnapshot['settings'];
+    readonly revision?: unknown;
+  };
+  if (!record.settings || typeof record.settings !== 'object') return undefined;
+  if (typeof record.revision !== 'string' || !record.revision) return undefined;
+  return { settings: record.settings, revision: record.revision };
 }
 
 function runLeases(leases: HostInputLeases) {
@@ -1617,9 +1629,7 @@ export class RuntimeHostAdapter {
     };
   }
 
-  private async readHostMetadata(
-    client: KodaXHostClient<'local'>,
-  ): Promise<{
+  private async readHostMetadata(client: KodaXHostClient<'local'>): Promise<{
     readonly identity: RuntimeHostIdentity;
     readonly integrations: HostIntegrationHealth | undefined;
   }> {
@@ -2151,7 +2161,11 @@ export class RuntimeHostAdapter {
       { id: 'runtime.integrations.resilience', version: 1, available: has('host.get') },
       { id: 'runtime.autoMode.guardrail', version: 6, available: true },
       { id: 'runtime.tools.sandboxObservation', version: 1, available: true },
-      { id: 'runtime.externalAgents.a2aConfig', version: 1, available: has('agent.registration.list') },
+      {
+        id: 'runtime.externalAgents.a2aConfig',
+        version: 1,
+        available: has('agent.registration.list'),
+      },
       { id: 'runtime.live.observe', version: 1, available: true },
       { id: 'runtime.live.completeSnapshot', version: 1, available: true },
       { id: 'runtime.context.compaction', version: 3, available: has('session.compact') },
@@ -3182,13 +3196,25 @@ export class RuntimeHostAdapter {
     patch: HostSettingsPatch,
     identity?: RuntimeSessionIdentity,
   ): Promise<void> {
+    await this.updateSessionSettingsCapturing(sessionId, patch, identity);
+  }
+
+  private async updateSessionSettingsCapturing(
+    sessionId: string,
+    patch: HostSettingsPatch,
+    identity?: RuntimeSessionIdentity,
+  ): Promise<WikiSessionSettingsSnapshot | undefined> {
     const previous = this.settingsUpdateLocks.get(sessionId) ?? Promise.resolve();
+    let snapshot: WikiSessionSettingsSnapshot | undefined;
     const current = previous
       .catch(() => undefined)
-      .then(() => this.updateSessionSettingsUnlocked(sessionId, patch, identity));
+      .then(async () => {
+        snapshot = await this.updateSessionSettingsUnlocked(sessionId, patch, identity);
+      });
     this.settingsUpdateLocks.set(sessionId, current);
     try {
       await current;
+      return snapshot;
     } finally {
       if (this.settingsUpdateLocks.get(sessionId) === current) {
         this.settingsUpdateLocks.delete(sessionId);
@@ -3200,7 +3226,7 @@ export class RuntimeHostAdapter {
     sessionId: string,
     patch: HostSettingsPatch,
     identity?: RuntimeSessionIdentity,
-  ): Promise<void> {
+  ): Promise<WikiSessionSettingsSnapshot | undefined> {
     const client = await this.requireClient();
     const observed = this.observations.get(sessionId);
     const hasCurrentObservation =
@@ -3220,16 +3246,16 @@ export class RuntimeHostAdapter {
     const effectiveProvider = patch.provider === null ? undefined : patch.provider;
     // A rapid switch back to Plan can match the old view while the Host still grants Full access.
     if (known && patch.permissionMode === undefined && !changedSettings(known, patch)) {
-      return;
+      return undefined;
     }
     for (let attempt = 0; ; attempt += 1) {
       const current = await client.call('session.settings.get', { sessionId });
       const changed = changedSettings(current.settings, patch);
       if (!changed) {
-        return;
+        return extractSettingsSnapshot(current);
       }
       try {
-        await client.call('session.settings.update', {
+        const updated = await client.call('session.settings.update', {
           requestId: randomUUID(),
           sessionId,
           patch: changed,
@@ -3237,8 +3263,9 @@ export class RuntimeHostAdapter {
         });
         if (providerSpecified && 'provider' in changed) {
           await this.syncWikiMountsAfterProviderUpdate(client, sessionId, effectiveProvider);
+          return undefined;
         }
-        return;
+        return extractSettingsSnapshot(updated);
       } catch (error) {
         if (attempt === 2 || !isHostError(error, 'conflict', 'revision_mismatch')) throw error;
       }
@@ -3351,8 +3378,7 @@ export class RuntimeHostAdapter {
         ...(around ? { around, limit: 30 } : { limit: 150, ...(cursor ? { cursor } : {}) }),
       });
     } catch (error) {
-      if (this.client !== client)
-        throw new Error('Runtime changed while reading Session history.');
+      if (this.client !== client) throw new Error('Runtime changed while reading Session history.');
       if (isHostError(error, 'resync_required')) {
         getDiagnosticsLogger()?.warn('session-history', 'read_data_changed', undefined, {
           continuation: cursor !== undefined,
@@ -3528,8 +3554,7 @@ export class RuntimeHostAdapter {
     const client = await this.requireClient();
     await this.assertPersistedSessionIdentityIfChanged(sessionId);
     const { items } = await client.call('history.search', { sessionId, query });
-    if (this.client !== client)
-      throw new Error('Runtime changed while searching Session history.');
+    if (this.client !== client) throw new Error('Runtime changed while searching Session history.');
     return {
       hits: items.map(({ itemId, role, at, snippet }) => ({
         itemId,
@@ -3640,7 +3665,11 @@ export class RuntimeHostAdapter {
   }
 
   requestRuntimeProfileRefresh(): void {
-    if (this.hostDocumentAuthoritative && this.hostDocument !== undefined && this.state === 'ready') {
+    if (
+      this.hostDocumentAuthoritative &&
+      this.hostDocument !== undefined &&
+      this.state === 'ready'
+    ) {
       this.scheduleProfileRefresh(this.currentProfileCursor(), { reuseHostDocument: true });
       return;
     }
@@ -4538,10 +4567,12 @@ export class RuntimeHostAdapter {
     }
   }
 
-  private async syncRepoIntelligencePolicy(sessionId: string): Promise<void> {
+  private async syncRepoIntelligencePolicy(
+    sessionId: string,
+  ): Promise<WikiSessionSettingsSnapshot | undefined> {
     const fields = await repoIntelSessionFields();
     await this.ensureObserved(sessionId);
-    await this.updateSessionSettings(sessionId, fields);
+    return this.updateSessionSettingsCapturing(sessionId, fields);
   }
 
   async inspectRepoIntelligence(sessionId: string, prewarm = false) {
@@ -4565,7 +4596,7 @@ export class RuntimeHostAdapter {
     await this.ensureObserved(input.sessionId);
     const items =
       input.input === undefined ? [] : Array.isArray(input.input) ? input.input : [input.input];
-    await this.syncRepoIntelligencePolicy(input.sessionId);
+    const initialSettings = await this.syncRepoIntelligencePolicy(input.sessionId);
     const text =
       input.options?.context?.rawUserInput ??
       input.prompt ??
@@ -4587,30 +4618,30 @@ export class RuntimeHostAdapter {
           input: { sessionId: input.sessionId, inputId, text },
         }
       : tool
-      ? {
-          kind: 'tool' as const,
-          input: {
-            sessionId: input.sessionId,
-            inputId,
-            name: tool.name,
-            input: (tool.input ?? {}) as Record<string, unknown>,
-            rawInput: text,
-          },
-        }
-      : {
-          kind: 'input' as const,
-          input: {
-            sessionId: input.sessionId,
-            inputId,
-            text,
-            delivery: 'immediate' as const,
-            ...(artifacts.length ? { inputArtifacts: artifacts } : {}),
-          },
-        };
+        ? {
+            kind: 'tool' as const,
+            input: {
+              sessionId: input.sessionId,
+              inputId,
+              name: tool.name,
+              input: (tool.input ?? {}) as Record<string, unknown>,
+              rawInput: text,
+            },
+          }
+        : {
+            kind: 'input' as const,
+            input: {
+              sessionId: input.sessionId,
+              inputId,
+              text,
+              delivery: 'immediate' as const,
+              ...(artifacts.length ? { inputArtifacts: artifacts } : {}),
+            },
+          };
     return this.trackManagedRun(
       client,
       input.sessionId,
-      await this.startHostRun(client, request),
+      await this.startHostRun(client, request, initialSettings),
     );
   }
 
@@ -4634,10 +4665,22 @@ export class RuntimeHostAdapter {
           readonly handoff: SkillHandoff;
           readonly input: { sessionId: string; inputId: string; text: string };
         },
+    initialSettings?: WikiSessionSettingsSnapshot,
   ): Promise<string> {
     const { sessionId, inputId } = request.input;
     if (request.kind !== 'skill') await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
-    const leases = runLeases(await this.hostInputLeases(client, sessionId, inputId));
+    const {
+      leases: inputLeases,
+      settingsSnapshot,
+      partner: resolvedPartner,
+    } = await this.hostInputLeasesWithContext(
+      client,
+      sessionId,
+      inputId,
+      undefined,
+      initialSettings,
+    );
+    const leases = runLeases(inputLeases);
     if (request.kind === 'skill') {
       // A policy replacement here could erase restrictions set after confirmation.
       if (this.client !== client || this.state !== 'ready')
@@ -4653,9 +4696,14 @@ export class RuntimeHostAdapter {
     const { partner, prepared, projectRoot } = await this.applySessionPolicyAndWikis(
       client,
       sessionId,
+      settingsSnapshot?.settings.provider,
+      undefined,
+      {
+        ...(resolvedPartner !== undefined ? { partner: resolvedPartner } : {}),
+        ...(settingsSnapshot !== undefined ? { initialSettings: settingsSnapshot } : {}),
+      },
     );
-    const promptSummary =
-      request.kind === 'tool' ? request.input.rawInput : request.input.text;
+    const promptSummary = request.kind === 'tool' ? request.input.rawInput : request.input.text;
     let pendingSnapshot: PendingWikiRunSnapshot | null = null;
     if (projectRoot && prepared) {
       pendingSnapshot = await this.wikiSync.beginRunSnapshots({
@@ -4754,11 +4802,15 @@ export class RuntimeHostAdapter {
         ...(runUsage
           ? {
               usage: {
-                ...(runUsage.inputTokens !== undefined ? { inputTokens: runUsage.inputTokens } : {}),
+                ...(runUsage.inputTokens !== undefined
+                  ? { inputTokens: runUsage.inputTokens }
+                  : {}),
                 ...(runUsage.outputTokens !== undefined
                   ? { outputTokens: runUsage.outputTokens }
                   : {}),
-                ...(runUsage.totalTokens !== undefined ? { totalTokens: runUsage.totalTokens } : {}),
+                ...(runUsage.totalTokens !== undefined
+                  ? { totalTokens: runUsage.totalTokens }
+                  : {}),
               },
             }
           : {}),
@@ -5361,11 +5413,10 @@ export class RuntimeHostAdapter {
     rebinding = false,
     observationCurrent: () => boolean = () => true,
   ) {
-    const current = () =>
-      this.client === client && this.state === 'ready' && observationCurrent();
+    const current = () => this.client === client && this.state === 'ready' && observationCurrent();
     if (!current()) throw new Error('The input belongs to a retired Host attachment.');
-    await this.syncRepoIntelligencePolicy(input.sessionId);
-    return this.submitHostInput(client, input, rebinding, current);
+    const initialSettings = await this.syncRepoIntelligencePolicy(input.sessionId);
+    return this.submitHostInput(client, input, rebinding, current, initialSettings);
   }
 
   private async submitHostInput(
@@ -5373,17 +5424,22 @@ export class RuntimeHostAdapter {
     input: ProductInputIntent,
     rebinding: boolean,
     current: () => boolean,
+    initialSettings?: WikiSessionSettingsSnapshot,
   ) {
     await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
     const joins = input.delivery === 'steer' || input.delivery === 'redirect';
-    const leases = runLeases(
-      await this.hostInputLeases(
-        client,
-        input.sessionId,
-        input.inputId,
-        joins ? input.targetRunId : undefined,
-      ),
+    const {
+      leases: inputLeases,
+      settingsSnapshot,
+      partner: resolvedPartner,
+    } = await this.hostInputLeasesWithContext(
+      client,
+      input.sessionId,
+      input.inputId,
+      joins ? input.targetRunId : undefined,
+      initialSettings,
     );
+    const leases = runLeases(inputLeases);
     if (!current()) throw new Error('Host changed while authorizing the input.');
     const { sessionId, inputId } = input;
     if (rebinding) {
@@ -5397,7 +5453,16 @@ export class RuntimeHostAdapter {
     let syncedProjectRoot: string | undefined;
     let syncedActiveProvider: string | undefined;
     if (!joins) {
-      const synced = await this.applySessionPolicyAndWikis(client, sessionId);
+      const synced = await this.applySessionPolicyAndWikis(
+        client,
+        sessionId,
+        settingsSnapshot?.settings.provider,
+        undefined,
+        {
+          ...(resolvedPartner !== undefined ? { partner: resolvedPartner } : {}),
+          ...(settingsSnapshot !== undefined ? { initialSettings: settingsSnapshot } : {}),
+        },
+      );
       syncedProjectRoot = synced.projectRoot;
       syncedActiveProvider = synced.activeProvider;
       if (synced.projectRoot && synced.prepared) {
@@ -5606,8 +5671,22 @@ export class RuntimeHostAdapter {
       inputId,
     }: { sessionId: string; name: string; args: readonly string[]; inputId: string },
   ): Promise<ClientCommandResult> {
-    const leases = runLeases(await this.hostInputLeases(client, sessionId, inputId));
-    await this.applySessionPolicyAndWikis(client, sessionId);
+    const {
+      leases: inputLeases,
+      settingsSnapshot,
+      partner: resolvedPartner,
+    } = await this.hostInputLeasesWithContext(client, sessionId, inputId);
+    const leases = runLeases(inputLeases);
+    await this.applySessionPolicyAndWikis(
+      client,
+      sessionId,
+      settingsSnapshot?.settings.provider,
+      undefined,
+      {
+        ...(resolvedPartner !== undefined ? { partner: resolvedPartner } : {}),
+        ...(settingsSnapshot !== undefined ? { initialSettings: settingsSnapshot } : {}),
+      },
+    );
     const common = { requestId: inputId, sessionId, args: [...args], leases };
     this.assertCanStartWork(client);
     const answer =
@@ -5644,7 +5723,9 @@ export class RuntimeHostAdapter {
         throw error;
       }
     }
-    throw new Error('Workflow policy update conflicted with concurrent Host configuration changes.');
+    throw new Error(
+      'Workflow policy update conflicted with concurrent Host configuration changes.',
+    );
   }
 
   async startWorkflow(
@@ -5656,8 +5737,22 @@ export class RuntimeHostAdapter {
     await this.ensureExecutionSession(input.sessionId, input.projectRoot);
     await ensureSpaceBuiltinSkillsOnHost(client, this.profileRoot);
     await this.ensureObserved(input.sessionId);
-    const leases = runLeases(await this.hostRunLeases(client, input.sessionId, input.provider));
-    await this.applySessionPolicyAndWikis(client, input.sessionId, input.provider, input.projectRoot);
+    const {
+      leases: workflowLeases,
+      settingsSnapshot,
+      partner: resolvedPartner,
+    } = await this.hostRunLeasesWithContext(client, input.sessionId, input.provider);
+    const leases = runLeases(workflowLeases);
+    await this.applySessionPolicyAndWikis(
+      client,
+      input.sessionId,
+      input.provider ?? settingsSnapshot?.settings.provider,
+      input.projectRoot,
+      {
+        partner: resolvedPartner,
+        ...(settingsSnapshot !== undefined ? { initialSettings: settingsSnapshot } : {}),
+      },
+    );
     const requestId = await createHostRequestId();
     this.assertCanStartWork(client);
     try {
@@ -5706,8 +5801,7 @@ export class RuntimeHostAdapter {
         sessionId: ownerSessionId,
         workflowId: runId,
       });
-      if (this.client !== client)
-        throw new Error('Host changed while reading Workflow result.');
+      if (this.client !== client) throw new Error('Host changed while reading Workflow result.');
       return workflow.result;
     } catch (error: unknown) {
       if (isHostError(error, 'not_found')) return undefined;
@@ -5785,10 +5879,15 @@ export class RuntimeHostAdapter {
         .then(() => this.publishObservedWorkflowSnapshot(state, ids, ownership))
         .catch((error: unknown) => {
           if (!this.isObserving(state)) return;
-          getDiagnosticsLogger()?.warn('runtime-host', 'workflow_observation_sync_failed', undefined, {
-            sessionId,
-            error: sanitizeDiagnosticError(error),
-          });
+          getDiagnosticsLogger()?.warn(
+            'runtime-host',
+            'workflow_observation_sync_failed',
+            undefined,
+            {
+              sessionId,
+              error: sanitizeDiagnosticError(error),
+            },
+          );
         });
       return;
     }
@@ -5824,7 +5923,11 @@ export class RuntimeHostAdapter {
 
   private async publishObservedWorkflowEvents(
     state: RuntimeSessionObservationState,
-    changes: readonly { readonly id: string; readonly isNew: boolean; readonly isTerminal: boolean }[],
+    changes: readonly {
+      readonly id: string;
+      readonly isNew: boolean;
+      readonly isTerminal: boolean;
+    }[],
     ownership: HostWorkflowOwnership,
   ): Promise<void> {
     if (!this.isObserving(state)) return;
@@ -5971,9 +6074,7 @@ export class RuntimeHostAdapter {
   async listWorkflows(input?: { readonly sessionId?: string }): Promise<WorkflowRunT[]> {
     const client = await this.requireClient();
     const batches =
-      input?.sessionId !== undefined
-        ? [[input.sessionId]]
-        : this.workflowSessionBatches(client);
+      input?.sessionId !== undefined ? [[input.sessionId]] : this.workflowSessionBatches(client);
     const byRunId = new Map<string, WorkflowRunT>();
     for await (const batch of batches) {
       const batchResults = await Promise.all(
@@ -6138,8 +6239,27 @@ export class RuntimeHostAdapter {
     sessionId: string,
     provider?: string,
   ): Promise<HostInputLeases> {
-    const selected =
-      provider ?? (await client.call('session.settings.get', { sessionId })).settings.provider;
+    const { leases } = await this.hostRunLeasesWithContext(client, sessionId, provider);
+    return leases;
+  }
+
+  private async hostRunLeasesWithContext(
+    client: KodaXHostClient<'local'>,
+    sessionId: string,
+    provider?: string,
+    initialSettings?: WikiSessionSettingsSnapshot,
+  ): Promise<{
+    readonly leases: HostInputLeases;
+    readonly settingsSnapshot?: WikiSessionSettingsSnapshot;
+    readonly partner: boolean;
+  }> {
+    let settingsSnapshot = initialSettings;
+    let selected = provider ?? settingsSnapshot?.settings.provider;
+    if (!selected) {
+      const fetched = await client.call('session.settings.get', { sessionId });
+      settingsSnapshot = extractSettingsSnapshot(fetched);
+      selected = fetched.settings.provider;
+    }
     if (!selected) throw new Error('Host did not supply an effective Provider for execution.');
     const providers = await resolveCredentialProviderIds(
       selected,
@@ -6147,11 +6267,16 @@ export class RuntimeHostAdapter {
     );
     const book = this.hostLeases(client);
     const credential = await this.hostCredentialLease(book, sessionId, providers);
-    const lent = await this.sessionToolLease(client, sessionId);
+    const partner = await this.isPartnerSession(client, sessionId);
+    const lent = await this.sessionToolLease(client, sessionId, partner);
     const hostTools = await book.hostTools(lent.id, lent.tools, lent.answer);
     return {
-      credential: { leaseId: credential, mode: 'scoped', providers },
-      hostTools: { leaseId: hostTools },
+      leases: {
+        credential: { leaseId: credential, mode: 'scoped', providers },
+        hostTools: { leaseId: hostTools },
+      },
+      ...(settingsSnapshot !== undefined ? { settingsSnapshot } : {}),
+      partner,
     };
   }
 
@@ -6159,10 +6284,15 @@ export class RuntimeHostAdapter {
    * The tools a Session's Runs borrow: the Space tools, and for a Partner Session its own and
    * those of its selected connectors besides. Its id follows what it lends.
    */
-  private async sessionToolLease(client: KodaXHostClient<'local'>, sessionId: string) {
+  private async sessionToolLease(
+    client: KodaXHostClient<'local'>,
+    sessionId: string,
+    partner?: boolean,
+  ) {
     const { spaceHostToolLease } = await import('./runtime/space-host-tools.js');
     const host = async () => this.requireClient();
-    if (!(await this.isPartnerSession(client, sessionId))) {
+    const isPartner = partner ?? (await this.isPartnerSession(client, sessionId));
+    if (!isPartner) {
       const lent = spaceHostToolLease(host);
       return { id: `space-host-tools-${leaseDigest(lent.tools)}`, ...lent };
     }
@@ -6213,7 +6343,8 @@ export class RuntimeHostAdapter {
       if (canonProjectRoot(path.resolve(root), isWin) === targetKey) sessionIds.add(sid);
     }
     for (const [sid, obs] of this.observations) {
-      const root = obs.productView?.view.session.workspaceRoot ?? obs.productView?.view.session.gitRoot;
+      const root =
+        obs.productView?.view.session.workspaceRoot ?? obs.productView?.view.session.gitRoot;
       if (root && canonProjectRoot(path.resolve(root), isWin) === targetKey) sessionIds.add(sid);
     }
     try {
@@ -6307,18 +6438,21 @@ export class RuntimeHostAdapter {
     sessionId: string,
     providerOverride?: string,
     projectRootOverride?: string,
+    options?: {
+      readonly partner?: boolean;
+      readonly initialSettings?: WikiSessionSettingsSnapshot;
+    },
   ): Promise<{
     readonly partner: boolean;
     readonly prepared?: PreparedWikiSessionMounts;
     readonly projectRoot?: string;
     readonly activeProvider?: string;
   }> {
-    const partner = await this.isPartnerSession(client, sessionId);
+    const partner = options?.partner ?? (await this.isPartnerSession(client, sessionId));
     const basePolicy = partner
-      ? await (await import('./runtime/partner-host-tools.js')).partnerSessionPolicy(
-          async () => client,
-          sessionId,
-        )
+      ? await (
+          await import('./runtime/partner-host-tools.js')
+        ).partnerSessionPolicy(async () => client, sessionId)
       : undefined;
 
     const context = await this.resolveSessionWikiContext(
@@ -6343,6 +6477,9 @@ export class RuntimeHostAdapter {
       projectRoot: context.projectRoot,
       ...(context.activeProvider !== undefined ? { activeProvider: context.activeProvider } : {}),
       ...(basePolicy !== undefined ? { basePolicy } : {}),
+      ...(options?.initialSettings !== undefined
+        ? { initialSettings: options.initialSettings }
+        : {}),
       kodaxHome: this.profileRoot,
     });
     return {
@@ -6367,12 +6504,17 @@ export class RuntimeHostAdapter {
    * recovery, a retry after a restart) keeps those it was accepted with, and a steer those
    * of the Run it joins: the Host takes neither under other leases.
    */
-  private async hostInputLeases(
+  private async hostInputLeasesWithContext(
     client: KodaXHostClient<'local'>,
     sessionId: string,
     inputId: string,
     joinsRunId?: string,
-  ): Promise<HostInputLeases> {
+    initialSettings?: WikiSessionSettingsSnapshot,
+  ): Promise<{
+    readonly leases: HostInputLeases;
+    readonly settingsSnapshot?: WikiSessionSettingsSnapshot;
+    readonly partner?: boolean;
+  }> {
     const owner =
       joinsRunId === undefined
         ? inputId
@@ -6381,11 +6523,29 @@ export class RuntimeHostAdapter {
       owner === undefined
         ? undefined
         : await this.recordedHostInputLeases(client, sessionId, owner);
-    const leases = recorded
-      ? await this.adoptHostInputLeases(client, sessionId, recorded)
-      : await this.hostRunLeases(client, sessionId);
+    let leases: HostInputLeases;
+    let settingsSnapshot = initialSettings;
+    let partner: boolean | undefined;
+    if (recorded) {
+      partner = await this.isPartnerSession(client, sessionId);
+      leases = await this.adoptHostInputLeases(client, sessionId, recorded, partner);
+    } else {
+      const resolved = await this.hostRunLeasesWithContext(
+        client,
+        sessionId,
+        undefined,
+        initialSettings,
+      );
+      leases = resolved.leases;
+      settingsSnapshot = resolved.settingsSnapshot;
+      partner = resolved.partner;
+    }
     await this.captureInputAuthorization(client, sessionId, inputId, leases);
-    return leases;
+    return {
+      leases,
+      ...(settingsSnapshot !== undefined ? { settingsSnapshot } : {}),
+      ...(partner !== undefined ? { partner } : {}),
+    };
   }
 
   private async recordedHostInputLeases(
@@ -6402,11 +6562,12 @@ export class RuntimeHostAdapter {
     client: KodaXHostClient<'local'>,
     sessionId: string,
     leases: HostInputLeases,
+    partner?: boolean,
   ): Promise<HostInputLeases> {
     const book = this.hostLeases(client);
     const { leaseId, providers } = leases.credential;
     await this.hostCredentialLease(book, sessionId, providers, leaseId, true);
-    const lent = await this.sessionToolLease(client, sessionId);
+    const lent = await this.sessionToolLease(client, sessionId, partner);
     await book.hostTools(leases.hostTools.leaseId, lent.tools, lent.answer, true);
     return leases;
   }

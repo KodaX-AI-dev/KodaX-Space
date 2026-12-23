@@ -1,17 +1,20 @@
 // KodaX SDK shape probe — runs once at main process startup.
 //
-// 目的：把"SDK API 漂移"的失败点从"第一次 session.send 时崩"前移到"app 启动时崩"——
-// 我们 ambient 声明 (kodax-sdk-types.d.ts) 写死了一组函数 / class，运行时若 SDK 升版本
-// 把它们删/改了，TypeScript 不会报（ambient 覆盖了真实推导）。startup probe 拦住这种漂移。
+// 目的：把"SDK 运行时导出漂移"的失败点从"第一次 session.send 时崩"前移到"app 启动时崩"——
+// 即使打包产物与声明文件发生偏离，startup probe 也能在启动期及时拦住。
 //
 // 已覆盖的 surface:
 //   @kodax-ai/kodax/coding       runKodaX / runManagedTask / createAutoModeToolGuardrail /
 //                                formatAgentsForPrompt / getKodaxGlobalDir /
 //                                getRegisteredToolDefinition / getBuiltinRegisteredToolDefinition /
-//                                resolveProvider
+//                                isToolNetworkRead / resolveProvider
+//   @kodax-ai/kodax/client       ensureKodaXHostClient (Host v2 共享守护进程入口)
 //   @kodax-ai/kodax/skills       SkillRegistry (skill/registry.ts 自己也 probe，这里重复防御)
-//   @kodax-ai/kodax/llm          getProvider().verifyCredential() (FEATURE_216 — 测连接)
+//   @kodax-ai/kodax/llm          resolveModelCapabilities / getProvider().verifyCredential()
+//   @kodax-ai/kodax/media        getModelInputCapabilities / validateImageBytes
+//   @kodax-ai/kodax/agent        resolveContextWindow
 //   @kodax-ai/kodax/a2a          authenticated A2A config/server/task-migration public surface
+//   @kodax-ai/kodax/sandbox      standalone command containment facade + non-elevating doctor
 //
 // **静态 import 改 dynamic**：SDK subpath exports 只声明 "import" 条件（ESM），CJS-built
 // main 进程的静态 require 会撞 ERR_PACKAGE_PATH_NOT_EXPORTED。dynamic import 走 ESM 解析
@@ -301,6 +304,23 @@ export async function probeKodaxSdk(): Promise<void> {
     );
   }
 
+  const clientModule = await import('@kodax-ai/kodax/client');
+  if (typeof clientModule.ensureKodaXHostClient !== 'function') {
+    failures.push(
+      `@kodax-ai/kodax/client.ensureKodaXHostClient: expected function, got ${typeof clientModule.ensureKodaXHostClient}`,
+    );
+  }
+
+  const mediaModule = await import('@kodax-ai/kodax/media');
+  for (const [name, value] of [
+    ['getModelInputCapabilities', mediaModule.getModelInputCapabilities],
+    ['validateImageBytes', mediaModule.validateImageBytes],
+  ] as const) {
+    if (typeof value !== 'function') {
+      failures.push(`@kodax-ai/kodax/media.${name}: expected function, got ${typeof value}`);
+    }
+  }
+
   const a2aModule = await import('@kodax-ai/kodax/a2a');
   for (const [name, value] of [
     ['createBearerEnvA2AAuthentication', a2aModule.createBearerEnvA2AAuthentication],
@@ -320,8 +340,7 @@ export async function probeKodaxSdk(): Promise<void> {
 
   if (failures.length > 0) {
     throw new Error(
-      `[kodax-sdk-probe] KodaX SDK shape mismatch (update ` +
-        `apps/desktop/electron/kodax/kodax-sdk-types.d.ts):\n  - ${failures.join('\n  - ')}`,
+      `[kodax-sdk-probe] KodaX SDK shape mismatch (check installed @kodax-ai/kodax exports):\n  - ${failures.join('\n  - ')}`,
     );
   }
 }
