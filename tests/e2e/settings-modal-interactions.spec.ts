@@ -79,7 +79,7 @@ async function openDrawer(page: Page, providerId: string): Promise<Locator> {
 async function openCustomForm(page: Page, name: string): Promise<Locator> {
   await page
     .locator('article', { hasText: name })
-    .getByRole('button', { name, exact: true })
+    .getByRole('button', { name })
     .click();
   const form = page.getByTestId('provider-subview');
   await expect(form.getByRole('heading', { name, exact: true })).toBeVisible();
@@ -455,6 +455,11 @@ test('Settings providers toolbar and custom form stay compact but complete', asy
     await page.getByRole('button', { name: 'Add custom' }).click();
     await page.getByLabel('Display name').fill('Escape Draft Gateway');
     await page.keyboard.press('Escape');
+    const confirm = page.locator(CONFIRM_DIALOG);
+    await confirm.getByRole('button', { name: 'Cancel' }).click();
+    await expect(page.getByLabel('Display name')).toHaveValue('Escape Draft Gateway');
+    await page.keyboard.press('Escape');
+    await confirm.getByRole('button', { name: 'Discard' }).click();
     await expect(page.locator('#settings-modal-title')).toBeVisible();
     await expect(page.getByRole('heading', { name: 'Add custom provider' })).toHaveCount(0);
 
@@ -480,6 +485,7 @@ test('Settings providers toolbar and custom form stay compact but complete', asy
     await page.getByRole('button', { name: 'Hide API key' }).click();
     await expect(keyInput).toHaveAttribute('type', 'password');
     await page.getByRole('button', { name: 'Cancel' }).click();
+    await confirm.getByRole('button', { name: 'Discard' }).click();
     await expect(page.getByRole('heading', { name: 'Add custom provider' })).toHaveCount(0);
 
     await addCustomProvider(page, {
@@ -566,11 +572,12 @@ test('Built-in provider drawers switch defaults, choose model tiers, and save or
       page.locator(`article[data-provider-id="${other}"]`).getByText('Default', { exact: true }),
     ).toHaveCount(0);
 
-    // Fast and deep tiers are chosen per provider from the models it offers.
+    // The listbox can include a recommendation badge alongside the model id.
     const fastTier = card.getByRole('combobox', { name: /Fast tier$/ });
-    const fastModel = (await fastTier.locator('option').allTextContents())[1];
+    const fastModel = (await listedProvider(space, target)).models?.[0];
     assert.ok(fastModel, 'the provider lists a model for the fast tier');
-    await fastTier.selectOption({ label: fastModel });
+    await fastTier.click();
+    await card.getByRole('option').getByText(fastModel, { exact: true }).click();
     await expect(card.getByText('Saved', { exact: true })).toBeVisible();
     expect((await listedProvider(space, target)).fastModel).toBe(fastModel);
 
@@ -600,6 +607,7 @@ test('Built-in provider drawers switch defaults, choose model tiers, and save or
 
     // Removing the key drops the default claim with it.
     await card.getByRole('button', { name: 'Remove key', exact: true }).click();
+    await page.locator(CONFIRM_DIALOG).getByRole('button', { name: 'Remove key' }).click();
     await expect(card.getByRole('button', { name: 'Remove key', exact: true })).toHaveCount(0);
     await expect(card.getByRole('button', { name: 'Set default', exact: true })).toHaveCount(0);
     await expect(card.getByText('API key needed', { exact: true })).toBeVisible();
@@ -657,6 +665,7 @@ test('Custom providers edit their key, test their connection and delete from the
     await form.getByRole('button', { name: 'Show API key' }).click();
     await expect(betaKey).toHaveAttribute('type', 'text');
     await form.getByRole('button', { name: 'Cancel', exact: true }).click();
+    await page.locator(CONFIRM_DIALOG).getByRole('button', { name: 'Discard' }).click();
     await expect(page.getByTestId('provider-subview')).toHaveCount(0);
     expect(await revision()).toBe(kept);
 
