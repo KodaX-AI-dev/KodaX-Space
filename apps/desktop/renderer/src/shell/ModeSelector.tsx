@@ -15,6 +15,7 @@
 
 import { useEffect, useRef, useState } from 'react';
 import { isSurfaceInteractive } from '../lib/surfaceVisibility.js';
+import { usePopoverDismiss } from '../lib/uiInteraction.js';
 import { ChevronDown, ShieldCheck } from 'lucide-react';
 import type { PermissionMode } from '@kodax-space/space-ipc-schema';
 import { useAppStore } from '../store/appStore.js';
@@ -103,6 +104,12 @@ export function ModeSelector(): JSX.Element {
   const [open, setOpen] = useState(false);
   const modeMutations = useRef(new Map<string, OptimisticMutationState<PermissionMode>>());
   const rootRef = useRef<HTMLDivElement>(null);
+  usePopoverDismiss({
+    open,
+    containerRef: rootRef,
+    onClose: () => setOpen(false),
+    closeOnEscape: false,
+  });
   // v0.1.4：spinner 修复 —— "切 auto 时 session 还在跑"的提示从 main 端 push
   // session_error 改成 renderer 端 pushToast，避免 ActivitySpinner 误判 session 已结束
   const isStreaming = useIsStreaming();
@@ -302,10 +309,7 @@ export function ModeSelector(): JSX.Element {
       </button>
 
       {open && (
-        <div
-          className="workspace-menu absolute left-0 bottom-full mb-1 w-64 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 text-xs z-50"
-          onMouseLeave={() => setOpen(false)}
-        >
+        <div className="workspace-menu absolute left-0 bottom-full mb-1 w-64 bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 text-xs z-50">
           <div className="px-3 py-1 flex justify-between items-center text-fg-muted text-[11px] uppercase tracking-wider">
             <span>
               {currentSurface === 'partner' ? t('partner.permissionMode.header') : t('mode.header')}

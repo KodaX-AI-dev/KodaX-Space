@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ExternalLink,
   Pin,
@@ -21,6 +21,7 @@ import { confirmDeleteSession } from '../lib/deleteSession.js';
 import { performHistoryTurnAction } from '../lib/historyTurnAction.js';
 import { toggleSessionFlagPersisted } from '../store/sessionFlagSync.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { isImeComposing, usePopoverDismiss } from '../lib/uiInteraction.js';
 
 interface SessionMenuProps {
   sessionId: string;
@@ -38,6 +39,14 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
   const toggleFlag = useAppStore((s) => s.toggleSessionFlag);
   const session = sessions.find((x) => x.sessionId === sessionId);
 
+  const menuRef = useRef<HTMLDivElement>(null);
+  usePopoverDismiss({
+    open: true,
+    containerRef: menuRef,
+    onClose,
+    closeOnEscape: false,
+    includeParentContainer: true,
+  });
   const [renaming, setRenaming] = useState(false);
   const [newTitle, setNewTitle] = useState(session?.title ?? '');
   const [showLineage, setShowLineage] = useState(false);
@@ -122,12 +131,16 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
 
   if (renaming) {
     return (
-      <div className="absolute left-0 top-full mt-1 w-64 bg-surface-4 border border-border-default rounded-lg shadow-xl p-2 z-50">
+      <div
+        ref={menuRef}
+        className="absolute left-0 top-full mt-1 w-64 bg-surface-4 border border-border-default rounded-lg shadow-xl p-2 z-50"
+      >
         <input
           type="text"
           value={newTitle}
           onChange={(e) => setNewTitle(e.target.value)}
           onKeyDown={(e) => {
+            if (isImeComposing(e)) return;
             if (e.key === 'Enter') void doRename();
             else if (e.key === 'Escape') {
               setRenaming(false);
@@ -163,8 +176,8 @@ export function SessionMenu({ sessionId, onClose }: SessionMenuProps): JSX.Eleme
 
   return (
     <div
+      ref={menuRef}
       className={`absolute left-0 top-full mt-1 ${showLineage ? 'w-80' : 'w-52'} bg-surface-4 border border-border-default rounded-lg shadow-xl py-1 text-xs z-50`}
-      onMouseLeave={onClose}
     >
       <MenuRow
         Icon={ExternalLink}

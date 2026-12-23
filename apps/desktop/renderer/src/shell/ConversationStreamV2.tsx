@@ -136,6 +136,7 @@ import { ChevronDown, LoaderCircle, Maximize2, Ellipsis } from 'lucide-react';
 import { ArtifactActionsMenu } from '../features/artifact/ArtifactActionsMenu.js';
 import { pushToast } from '../store/toastStore.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { isImeComposing } from '../lib/uiInteraction.js';
 import type { MessageKey } from '../i18n/messages.js';
 import {
   loadOlderSessionHistory,
@@ -2695,6 +2696,7 @@ export function ConversationStreamV2(): JSX.Element {
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
               onKeyDown={(e) => {
+                if (isImeComposing(e)) return;
                 if (sessionSearch && (e.key === 'ArrowDown' || e.key === 'Enter')) {
                   e.preventDefault();
                   const first =

@@ -688,3 +688,74 @@ test('setEnabled refuses to bypass needs_review, pre-dispatch failure rolls back
   assert.equal(resolved.state, 'ready');
   assert.equal(resolved.enabled, true);
 });
+
+test('Production adapter resolves provider fast/deep modelTier when explicit model is omitted', async () => {
+  const settingsPatches: Array<Record<string, unknown>> = [];
+  const fakeClient: AutomationProductionHostClient = {
+    async call(method, params) {
+      if (method === 'session.create') return { session: { id: 'tier-sess-1' } } as never;
+      if (method === 'session.settings.get') {
+        return { revision: 'rev-1', settings: { provider: 'zhipu-coding' } } as never;
+      }
+      if (method === 'session.settings.update') {
+        settingsPatches.push((params as { patch: Record<string, unknown> }).patch);
+        return { revision: 'rev-2', settings: { provider: 'zhipu-coding' } } as never;
+      }
+      if (method === 'session.policy.get') return { policy: {} } as never;
+      if (method === 'session.policy.update') return { policy: {} } as never;
+      if (method === 'input.submit') return { input: { id: 'in-1', runId: 'run-1' } } as never;
+      if (method === 'run.wait') {
+        return {
+          run: { phase: 'completed', outcome: { status: 'completed', finalText: 'ok' } },
+        } as never;
+      }
+      throw new Error(`Unexpected method: ${method}`);
+    },
+  };
+
+  const adapter = createProductionAutomationHostAdapter({
+    getClient: async () => fakeClient,
+    issueRunLeases: async () => ({}),
+    syncSessionPolicyAndWikis: async () => {},
+    resolveTierModel: async (providerId, tier) =>
+      providerId === 'zhipu-coding' && tier === 'fast' ? 'glm-5.3-flash' : undefined,
+  });
+
+  const baseDef = {
+    id: 'auto-tier',
+    revisionId: 'rev-1',
+    name: 'Monitor',
+    prompt: 'Check status',
+    projectRoot: '/tmp/proj',
+    surface: 'code' as const,
+    enabled: true,
+    state: 'ready' as const,
+    sessionMode: 'isolated' as const,
+    continuityRuns: 0,
+    toolProfile: 'monitor_readonly' as const,
+    permissionMode: 'plan' as const,
+    modelTier: 'fast' as const,
+    missedRun: 'skip' as const,
+    overlap: 'skip' as const,
+    triggers: [],
+    quietHits: 0,
+    firedHits: 0,
+    createdAt: '2026-12-23T00:00:00.000Z',
+    updatedAt: '2026-12-23T00:00:00.000Z',
+  };
+
+  await adapter.dispatchRun({
+    definition: baseDef,
+    requestId: 'req-tier-1',
+    policy: { interactions: 'wait', allowBackgroundShell: false },
+  });
+  assert.equal(settingsPatches[0]?.model, 'glm-5.3-flash');
+
+  // Explicit model always overrides modelTier
+  await adapter.dispatchRun({
+    definition: { ...baseDef, model: 'glm-5.4' },
+    requestId: 'req-tier-2',
+    policy: { interactions: 'wait', allowBackgroundShell: false },
+  });
+  assert.equal(settingsPatches[1]?.model, 'glm-5.4');
+});

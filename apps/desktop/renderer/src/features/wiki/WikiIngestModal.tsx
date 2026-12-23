@@ -1,3 +1,4 @@
+import { useRef } from 'react';
 import type {
   WikiIngestEstimateT,
   WikiMaintenanceProgressT,
@@ -14,6 +15,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { useModalFocusTrap } from '../../lib/uiInteraction.js';
 import { formatBytesCompact } from './wikiReaderModel.js';
 
 function formatTokens(value: number): string {
@@ -41,7 +43,10 @@ export interface WikiIngestModalProps {
   readonly runOrganize: boolean;
   readonly reingestAsNewVersion: boolean;
   readonly submitting: boolean;
+  readonly fastModel?: string | null;
+  readonly useFastModel?: boolean;
   readonly onToggleOrganize: (checked: boolean) => void;
+  readonly onToggleFastModel?: (checked: boolean) => void;
   readonly onConfirm: () => void;
   readonly onCancel: () => void;
 }
@@ -51,11 +56,20 @@ export function WikiIngestModal({
   runOrganize,
   reingestAsNewVersion,
   submitting,
+  fastModel = null,
+  useFastModel = false,
   onToggleOrganize,
+  onToggleFastModel,
   onConfirm,
   onCancel,
 }: WikiIngestModalProps): JSX.Element {
   const { t } = useI18n();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useModalFocusTrap({
+    active: true,
+    containerRef: dialogRef,
+    onEscape: submitting ? undefined : onCancel,
+  });
   const validFiles = estimate.files.filter((file) => !file.error && !file.unsupportedBinary);
   const totalEstimatedTokens =
     estimate.ingestEstimatedTotalTokens +
@@ -63,10 +77,15 @@ export function WikiIngestModal({
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       data-testid="wiki-ingest-modal"
       role="dialog"
       aria-modal="true"
       aria-labelledby="wiki-ingest-modal-title"
+      onMouseDown={(event) => {
+        if (!submitting && event.target === event.currentTarget) onCancel();
+      }}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
     >
       <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-xl border border-border-default bg-surface shadow-xl">
@@ -210,6 +229,28 @@ export function WikiIngestModal({
                 </p>
               </div>
             </label>
+
+            {onToggleFastModel && (
+              <label
+                className={`flex items-start gap-2 border-t border-border-default/70 pt-2 ${
+                  fastModel ? 'cursor-pointer' : 'cursor-not-allowed opacity-60'
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  data-testid="wiki-ingest-fast-model-checkbox"
+                  checked={Boolean(fastModel && useFastModel)}
+                  disabled={!fastModel || submitting}
+                  onChange={(event) => onToggleFastModel(event.currentTarget.checked)}
+                  className="mt-0.5 rounded border-border-default"
+                />
+                <span className="min-w-0 flex-1 text-[11px] text-fg-primary">
+                  {fastModel
+                    ? t('wiki.ingest.useFastModel', { model: fastModel })
+                    : t('wiki.ingest.useFastModelUnavailable')}
+                </span>
+              </label>
+            )}
 
             <div className="flex items-center justify-between border-t border-border-default/70 pt-2 text-xs font-medium">
               <span className="text-fg-primary">{t('wiki.ingest.totalEstimateLabel')}</span>

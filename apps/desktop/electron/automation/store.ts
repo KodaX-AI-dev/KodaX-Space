@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS automation_definitions (
   permission_mode TEXT NOT NULL,
   provider TEXT,
   model TEXT,
+  model_tier TEXT,
   missed_run TEXT NOT NULL,
   overlap TEXT NOT NULL,
   budget_json TEXT,
@@ -126,6 +127,7 @@ interface DefinitionRow {
   readonly permission_mode: string;
   readonly provider: string | null;
   readonly model: string | null;
+  readonly model_tier: string | null;
   readonly missed_run: string;
   readonly overlap: string;
   readonly budget_json: string | null;
@@ -315,6 +317,7 @@ function runIdempotentMigrations(db: BetterSqlite3.Database): void {
   ensureColumn(db, 'automation_definitions', defCols, 'continuity_runs', 'INTEGER NOT NULL DEFAULT 3');
   ensureColumn(db, 'automation_definitions', defCols, 'budget_json', 'TEXT');
   ensureColumn(db, 'automation_definitions', defCols, 'review_reason', 'TEXT');
+  ensureColumn(db, 'automation_definitions', defCols, 'model_tier', 'TEXT');
 
   const runCols = new Set(
     (db.prepare('PRAGMA table_info(automation_runs)').all() as TableColumnRow[]).map((c) => c.name),
@@ -364,6 +367,9 @@ function rowToDefinition(row: DefinitionRow, aggregate?: RunAggregate): Automati
     permissionMode: row.permission_mode,
     ...(row.provider ? { provider: row.provider } : {}),
     ...(row.model ? { model: row.model } : {}),
+    ...(row.model_tier === 'default' || row.model_tier === 'fast' || row.model_tier === 'deep'
+      ? { modelTier: row.model_tier }
+      : {}),
     missedRun: row.missed_run,
     overlap: row.overlap,
     ...(budget ? { budget } : {}),
@@ -429,6 +435,7 @@ function definitionToParams(def: AutomationDefinitionT): Record<string, unknown>
     permission_mode: def.permissionMode,
     provider: def.provider ?? null,
     model: def.model ?? null,
+    model_tier: def.modelTier ?? null,
     missed_run: def.missedRun,
     overlap: def.overlap,
     budget_json: def.budget ? JSON.stringify(def.budget) : null,
@@ -586,13 +593,13 @@ export class AutomationStore {
       `INSERT INTO automation_definitions (
         id, revision_id, name, prompt, project_root, surface, enabled, state,
         session_mode, dedicated_session_id, continuity_runs, tool_profile, permission_mode,
-        provider, model, missed_run, overlap, budget_json, triggers_json,
+        provider, model, model_tier, missed_run, overlap, budget_json, triggers_json,
         next_fire_at, last_run_at, last_run_status, last_run_session_id,
         quiet_hits, fired_hits, blocked_reason, review_reason, created_at, updated_at
       ) VALUES (
         @id, @revision_id, @name, @prompt, @project_root, @surface, @enabled, @state,
         @session_mode, @dedicated_session_id, @continuity_runs, @tool_profile, @permission_mode,
-        @provider, @model, @missed_run, @overlap, @budget_json, @triggers_json,
+        @provider, @model, @model_tier, @missed_run, @overlap, @budget_json, @triggers_json,
         @next_fire_at, @last_run_at, @last_run_status, @last_run_session_id,
         @quiet_hits, @fired_hits, @blocked_reason, @review_reason, @created_at, @updated_at
       )`,
@@ -626,6 +633,7 @@ export class AutomationStore {
           permission_mode = @permission_mode,
           provider = @provider,
           model = @model,
+          model_tier = @model_tier,
           missed_run = @missed_run,
           overlap = @overlap,
           budget_json = @budget_json,

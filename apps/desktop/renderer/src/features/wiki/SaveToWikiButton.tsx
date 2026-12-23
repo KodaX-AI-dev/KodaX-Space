@@ -1,7 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { BookPlus, Check, Loader2 } from 'lucide-react';
 import { ViewportTooltip } from '../../components/ViewportTooltip.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
+import { usePopoverDismiss } from '../../lib/uiInteraction.js';
 import { useAppStore } from '../../store/appStore.js';
 import { pushToast } from '../../store/toastStore.js';
 import { useProductBodyPreview } from '../session/messages/ProductItemBody.js';
@@ -40,21 +41,18 @@ export function SaveToWikiButton({
   const [saving, setSaving] = useState(false);
   const [savedOnce, setSavedOnce] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const hasWritable = writableWikis.length > 0;
   const disabled = !hasWritable || !sessionId || saving || (preview !== undefined && !preview.copyable);
   const label = hasWritable ? t('wiki.saveToKb') : t('wiki.saveToKbNoWritable');
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const handlePointerDown = (event: MouseEvent): void => {
-      if (!containerRef.current?.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handlePointerDown);
-    return () => document.removeEventListener('mousedown', handlePointerDown);
-  }, [menuOpen]);
+  usePopoverDismiss({
+    open: menuOpen,
+    containerRef,
+    onClose: () => setMenuOpen(false),
+    restoreFocusRef: triggerRef,
+  });
 
   async function submitSave(target: WritableWikiTarget): Promise<void> {
     const bridge = window.kodaxSpace;
@@ -115,6 +113,7 @@ export function SaveToWikiButton({
     <div ref={containerRef} className="relative inline-flex">
       <ViewportTooltip content={label} className="inline-flex">
         <button
+          ref={triggerRef}
           type="button"
           data-testid="message-save-to-wiki"
           disabled={disabled}

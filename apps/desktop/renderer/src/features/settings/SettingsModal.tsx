@@ -1,4 +1,5 @@
 import { readCatalog } from '../../shell/readCatalog.js';
+import { suggestFastModel } from '../provider/fastModelSuggestion.js';
 import { ExtensionHealth } from './ExtensionHealth.js';
 import { NativeCompletionNotificationSettings } from './NativeCompletionNotificationSettings.js';
 import {
@@ -1672,6 +1673,7 @@ function RuntimePanels({
                         busy={false}
                         icon={FolderOpen}
                         disabled={unavailable}
+                        title={unavailable ? t('settings.skills.projectUnavailable') : undefined}
                         onClick={() => void openSkillDirectory(target)}
                       />
                       <SkillInstallButton
@@ -1679,6 +1681,7 @@ function RuntimePanels({
                         busy={installing === `${target}-directory`}
                         icon={FolderInput}
                         disabled={unavailable}
+                        title={unavailable ? t('settings.skills.projectUnavailable') : undefined}
                         onClick={() => void installSkill(target, 'directory')}
                       />
                       <SkillInstallButton
@@ -1686,6 +1689,7 @@ function RuntimePanels({
                         busy={installing === `${target}-archive`}
                         icon={Upload}
                         disabled={unavailable}
+                        title={unavailable ? t('settings.skills.projectUnavailable') : undefined}
                         onClick={() => void installSkill(target, 'archive')}
                       />
                     </div>
@@ -2242,7 +2246,7 @@ function ExternalAgentsSection({
   async function toggleRegistration(
     registration: ExternalAgentRegistrationSummaryT,
   ): Promise<void> {
-    setEditor(null);
+    setEditor((prev) => (prev && prev.agentId === registration.agentId ? null : prev));
     if (!window.kodaxSpace) return;
     setBusyAction(registration.agentId);
     const result = await window.kodaxSpace.invoke('agent.external.reference.upsert', {
@@ -2512,6 +2516,11 @@ function ExternalAgentsSection({
                     <button
                       type="button"
                       disabled={busy || !registration.enabled || !currentSessionId}
+                      title={
+                        !currentSessionId
+                          ? t('settings.externalAgents.selectSessionBeforeTest')
+                          : undefined
+                      }
                       onClick={() => void runConformance(registration)}
                       className="inline-flex min-h-7 items-center gap-1.5 rounded border border-info/40 bg-info/10 px-2 text-[11px] text-info hover:bg-info/20 disabled:opacity-50"
                       data-testid="external-agent-test-button"
@@ -2615,6 +2624,21 @@ function ExternalAgentEditor({
   readonly onSave: () => void;
 }): JSX.Element {
   const { t } = useI18n();
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || busy) return;
+      const visibleModal = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
+      ).some((node) => !node.closest('[inert]') && node.getClientRects().length > 0);
+      if (visibleModal) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onCancel();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [busy, onCancel]);
+
   return (
     <div
       className="mt-3 rounded-lg border border-info/35 bg-surface-2 p-3"
@@ -2800,12 +2824,14 @@ function SkillInstallButton({
   icon: Icon,
   busy,
   disabled = false,
+  title,
   onClick,
 }: {
   readonly label: string;
   readonly icon: LucideIcon;
   readonly busy: boolean;
   readonly disabled?: boolean;
+  readonly title?: string;
   readonly onClick: () => void;
 }): JSX.Element {
   return (
@@ -2813,6 +2839,7 @@ function SkillInstallButton({
       type="button"
       onClick={onClick}
       disabled={busy || disabled}
+      title={title}
       className="inline-flex min-h-8 items-center justify-center gap-2 rounded-lg border border-border-default bg-surface-3 px-3 text-xs text-fg-primary hover:bg-hover-bg disabled:cursor-not-allowed disabled:opacity-50"
     >
       {busy ? (
@@ -3180,6 +3207,7 @@ function ProvidersPanel(): JSX.Element {
   const [showCustomForm, setShowCustomForm] = useState(false);
   const [providerEditor, setProviderEditor] = useState<ProviderEditorState | null>(null);
   const [loading, setLoading] = useState(false);
+  const [applyingRecommended, setApplyingRecommended] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [query, setQuery] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'configured'>('all');
@@ -3197,6 +3225,41 @@ function ProvidersPanel(): JSX.Element {
     const matched = filterProviders(custom, query);
     return statusFilter === 'configured' ? matched.filter((p) => p.configured) : matched;
   }, [custom, query, statusFilter]);
+
+  const recommendedFastCandidates = useMemo(() => {
+    const out: Array<{ readonly providerId: string; readonly fastModel: string }> = [];
+    for (const p of builtIn) {
+      if (!p.configured || p.fastModel) continue;
+      const models = p.models && p.models.length > 0 ? p.models : [p.defaultModel];
+      if (models.length < 2) continue;
+      const suggested = suggestFastModel(models, p.defaultModel);
+      if (suggested) out.push({ providerId: p.id, fastModel: suggested });
+    }
+    return out;
+  }, [builtIn]);
+
+  async function applyAllRecommendedFastModels(): Promise<void> {
+    if (!window.kodaxSpace || applyingRecommended || recommendedFastCandidates.length === 0) return;
+    setApplyingRecommended(true);
+    setErr(null);
+    try {
+      for (const item of recommendedFastCandidates) {
+        const result = await window.kodaxSpace.invoke('provider.setModelTiers', {
+          providerId: item.providerId,
+          fastModel: item.fastModel,
+        });
+        if (!result.ok) {
+          setErr(`${result.error.code}: ${result.error.message}`);
+          break;
+        }
+      }
+      await refresh();
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setApplyingRecommended(false);
+    }
+  }
 
   const editingProviderId = providerEditor?.providerId ?? null;
   const editingProvider = useMemo(
@@ -3418,6 +3481,22 @@ function ProvidersPanel(): JSX.Element {
         onChanged={refresh}
         onEditCustom={beginEditCustom}
         externallyEditingId={editingProviderId}
+        headerAction={
+          recommendedFastCandidates.length > 0 ? (
+            <button
+              type="button"
+              disabled={applyingRecommended || loading}
+              onClick={() => void applyAllRecommendedFastModels()}
+              className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {applyingRecommended
+                ? t('provider.tierModels.applyingRecommended')
+                : t('provider.tierModels.applyAllRecommended', {
+                    count: recommendedFastCandidates.length,
+                  })}
+            </button>
+          ) : undefined
+        }
       />
 
       {/* Custom Providers List with Header Add Button */}
@@ -3501,7 +3580,7 @@ export function ProviderGroup({
     <section className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-baseline gap-2.5">
-          <h3 className="text-sm font-semibold text-fg-primary">{title}</h3>
+          <h2 className="text-sm font-semibold text-fg-primary">{title}</h2>
           <p className="text-xs text-fg-muted">{description}</p>
         </div>
         <div className="flex items-center gap-2">

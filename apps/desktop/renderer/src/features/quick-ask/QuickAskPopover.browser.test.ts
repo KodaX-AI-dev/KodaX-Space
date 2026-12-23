@@ -90,3 +90,101 @@ createRoot(document.getElementById('root')).render(<I18nProvider><QuickAskPopove
     assert.deepEqual(errors, []);
   },
 );
+
+test(
+  'Quick Ask defaults to provider fastModel when configured, ignores IME Enter, and switches promoted session back to main model',
+  { skip: !existsSync(chromium.executablePath()) },
+  async (t) => {
+    const bundle = await build({
+      stdin: {
+        contents: `
+import React from 'react';
+import { createRoot } from 'react-dom/client';
+import { QuickAskPopover } from './QuickAskPopover.tsx';
+import { useAppStore } from '../../store/appStore.ts';
+import { I18nProvider } from '../../i18n/I18nProvider.tsx';
+
+window.createdPayloads = [];
+window.slashExecs = [];
+window.closeCalls = 0;
+const listeners = [];
+const view = (outputState) => ({ sessionId: 'quick-fast', runtimeId: 'rt', epoch: 'e', revision: 1, items: [{ id: 'a', type: 'assistant', outputState, text: 'Fast reply' }] });
+window.kodaxSpace = {
+  on: (channel, listener) => { if (channel === 'session.productChanged') listeners.push(listener); return () => {}; },
+  invoke: async (channel, input) => {
+    if (channel === 'settings.get') return { ok: true, data: { languageMode: 'en-US', effectiveLocale: 'en-US' } };
+    if (channel === 'session.create') {
+      window.createdPayloads.push(input);
+      return { ok: true, data: { sessionId: 'quick-fast', createdAt: 1, permissionMode: 'plan', reasoningMode: 'auto', agentMode: 'ama' } };
+    }
+    if (channel === 'session.send') {
+      useAppStore.setState({ liveProjectionBySession: { 'quick-fast': { lastTerminalRun: { runId: 'r1', sessionId: 'quick-fast', phase: 'completed' } } } });
+      for (const l of listeners) l(view('committed'));
+      return { ok: true, data: { accepted: true } };
+    }
+    if (channel === 'session.promoteEphemeral') return { ok: true, data: { promoted: true } };
+    if (channel === 'slash.exec') {
+      window.slashExecs.push(input);
+      return { ok: true, data: { ok: true } };
+    }
+    return { ok: true, data: {} };
+  },
+};
+useAppStore.setState({
+  currentProjectPath: '/project',
+  providers: [{ id: 'zhipu-coding', displayName: 'Zhipu', configured: true, defaultModel: 'glm-5.3', fastModel: 'glm-5.3-flash', models: ['glm-5.3', 'glm-5.3-flash'] }],
+  defaultProviderId: 'zhipu-coding',
+});
+createRoot(document.getElementById('root')).render(<I18nProvider><QuickAskPopover open={true} onClose={() => window.closeCalls++} /></I18nProvider>);`,
+        resolveDir: fileURLToPath(new URL('.', import.meta.url)),
+        loader: 'tsx',
+      },
+      bundle: true,
+      write: false,
+      format: 'iife',
+      platform: 'browser',
+      jsx: 'automatic',
+      loader: { '.css': 'empty' },
+      define: { 'process.env.NODE_ENV': '"production"' },
+      logLevel: 'silent',
+    });
+
+    const browser = await chromium.launch({ headless: true });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    page.setDefaultTimeout(3000);
+    const errors: string[] = [];
+    page.on('pageerror', (error) => errors.push(error.message));
+    await page.route('http://localhost/**', (route) =>
+      route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }),
+    );
+    await page.goto('http://localhost/');
+    await page.addScriptTag({ content: bundle.outputFiles[0].text });
+
+    // Fast toggle pill is active by default
+    const toggle = page.getByTestId('quick-ask-fast-toggle');
+    await toggle.waitFor();
+    assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
+    assert.match(await toggle.innerText(), /glm-5\.3-flash/);
+
+    // IME Enter must NOT submit
+    const box = page.getByRole('textbox');
+    await box.fill('ni');
+    await box.dispatchEvent('keydown', { key: 'Enter', isComposing: true });
+    assert.equal(await page.evaluate('window.createdPayloads.length'), 0);
+
+    // Normal click Ask creates temporary session on fastModel
+    await page.getByRole('button', { name: 'Ask', exact: true }).click();
+    await page.getByRole('button', { name: 'Continue in Coder' }).waitFor();
+    assert.equal(await page.evaluate('window.createdPayloads[0].model'), 'glm-5.3-flash');
+
+    // Promoting switches the Coder session back to the main model (glm-5.3)
+    await page.getByRole('button', { name: 'Continue in Coder' }).click();
+    await page.waitForFunction('window.closeCalls === 1');
+    assert.deepEqual(
+      await page.evaluate('window.slashExecs.map(x => [x.name, x.args])'),
+      [['model', ['glm-5.3']]],
+    );
+    assert.deepEqual(errors, []);
+  },
+);

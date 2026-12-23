@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type ReactNode } from 'react';
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react';
 import {
   FolderPlus,
   Paperclip,
@@ -11,6 +11,7 @@ import {
 import { useAppStore } from '../store/appStore.js';
 import { Caret } from '../components/Caret.js';
 import { useI18n } from '../i18n/I18nProvider.js';
+import { usePopoverDismiss } from '../lib/uiInteraction.js';
 import { useAttachCatalog } from './useAttachCatalog.js';
 import type { ComposerToken } from './ComposerTokenNode.js';
 import { safeSkillSlashText, skillInsertToken } from './skillSlash.js';
@@ -50,6 +51,14 @@ export function PartnerAttachMenu({
     open && (flyout === 'skills' || flyout === 'slash') ? flyout : null,
     currentProjectPath,
   );
+  const menuRef = useRef<HTMLDivElement>(null);
+  usePopoverDismiss({
+    open,
+    containerRef: menuRef,
+    onClose,
+    closeOnEscape: false,
+    includeParentContainer: true,
+  });
   const menuId = useId();
   const slashButtonId = `${menuId}-slash-trigger`;
   const slashFlyoutId = `${menuId}-slash-flyout`;
@@ -79,9 +88,9 @@ export function PartnerAttachMenu({
 
   return (
     <div
+      ref={menuRef}
       data-testid="partner-attach-menu"
       className="workspace-menu absolute bottom-full left-0 z-50 mb-1 w-60 rounded-lg border border-border-default bg-surface-4 py-1 text-xs shadow-xl"
-      onMouseLeave={onClose}
     >
       <PartnerAttachRow
         Icon={Paperclip}

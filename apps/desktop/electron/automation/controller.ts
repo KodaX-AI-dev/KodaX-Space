@@ -19,6 +19,8 @@ import type {
 } from '@kodax-space/space-ipc-schema';
 import { isHostError } from '../kodax/runtime/host-catalog.js';
 import { runtimeHostAdapter } from '../kodax/runtime-host-adapter.js';
+import { loadKodaxCustomProviders, loadKodaxProviderModelTiers } from '../kodax/user-config.js';
+import { providerConfigStore } from '../providers/config.js';
 import { validateProjectRoot } from '../ipc/validate.js';
 import {
   commitTerminalRunTransition,
@@ -296,6 +298,32 @@ export interface ProductionHostAdapterDeps {
     sessionId: string,
     options: { readonly projectRoot: string; readonly activeProvider?: string },
   ) => Promise<void>;
+  readonly resolveTierModel?: (
+    providerId: string | undefined,
+    tier: 'default' | 'fast' | 'deep' | undefined,
+  ) => Promise<string | undefined>;
+}
+
+async function resolveDefaultAutomationTierModel(
+  providerId: string | undefined,
+  tier: 'default' | 'fast' | 'deep' | undefined,
+): Promise<string | undefined> {
+  if (!providerId || !tier || tier === 'default') return undefined;
+  const builtinTiers = await loadKodaxProviderModelTiers();
+  const builtinEntry = builtinTiers[providerId];
+  const builtinModel = tier === 'fast' ? builtinEntry?.fast : builtinEntry?.deep;
+  if (builtinModel) return builtinModel;
+
+  await providerConfigStore.load();
+  const spaceCustom = providerConfigStore.getCustom(providerId);
+  if (spaceCustom) {
+    return tier === 'fast' ? spaceCustom.fastModel : spaceCustom.deepModel;
+  }
+  const kodaxCustom = (await loadKodaxCustomProviders()).find((c) => c.id === providerId);
+  if (kodaxCustom) {
+    return tier === 'fast' ? kodaxCustom.fastModel : kodaxCustom.deepModel;
+  }
+  return undefined;
 }
 
 export function mergeAutomationSessionPolicy(
@@ -416,6 +444,8 @@ export function createProductionAutomationHostAdapter(
   > =
     deps.syncSessionPolicyAndWikis ??
     ((sessionId, options) => runtimeHostAdapter.syncWikiMountsForSession(sessionId, options));
+  const resolveTierModel: NonNullable<ProductionHostAdapterDeps['resolveTierModel']> =
+    deps.resolveTierModel ?? resolveDefaultAutomationTierModel;
 
   return {
     async dispatchRun(req) {
@@ -426,6 +456,12 @@ export function createProductionAutomationHostAdapter(
       const currentSettings = await client.call('session.settings.get', {
         sessionId,
       });
+      const effectiveProvider = definition.provider ?? currentSettings.settings.provider;
+      const tierModel =
+        !definition.model && definition.modelTier && definition.modelTier !== 'default'
+          ? await resolveTierModel(effectiveProvider, definition.modelTier)
+          : undefined;
+      const effectiveModel = definition.model ?? tierModel;
       await client.call('session.settings.update', {
         requestId: `${req.requestId}_settings`,
         sessionId,
@@ -433,11 +469,10 @@ export function createProductionAutomationHostAdapter(
         patch: {
           permissionMode: definition.permissionMode,
           ...(definition.provider ? { provider: definition.provider } : {}),
-          ...(definition.model ? { model: definition.model } : {}),
+          ...(effectiveModel ? { model: effectiveModel } : {}),
         },
       });
 
-      const effectiveProvider = definition.provider ?? currentSettings.settings.provider;
       await syncSessionPolicyAndWikis(sessionId, {
         projectRoot: definition.projectRoot,
         ...(effectiveProvider ? { activeProvider: effectiveProvider } : {}),
@@ -798,6 +833,7 @@ export class AutomationController {
       permissionMode: input.permissionMode ?? 'accept-edits',
       ...(input.provider ? { provider: input.provider } : {}),
       ...(input.model ? { model: input.model } : {}),
+      ...(input.modelTier ? { modelTier: input.modelTier } : {}),
       missedRun: input.missedRun ?? 'skip',
       overlap: input.overlap ?? 'skip',
       ...(input.budget ? { budget: input.budget } : {}),
@@ -828,6 +864,8 @@ export class AutomationController {
     const nextProvider =
       input.provider === null ? undefined : (input.provider ?? existing.provider);
     const nextModel = input.model === null ? undefined : (input.model ?? existing.model);
+    const nextModelTier =
+      input.modelTier === null ? undefined : (input.modelTier ?? existing.modelTier);
     const nextBudget = input.budget === null ? undefined : (input.budget ?? existing.budget);
     const nextTriggers = input.triggers ?? existing.triggers;
     const nextState =
@@ -855,6 +893,7 @@ export class AutomationController {
       permissionMode: input.permissionMode ?? existing.permissionMode,
       provider: nextProvider,
       model: nextModel,
+      modelTier: nextModelTier,
       missedRun: input.missedRun ?? existing.missedRun,
       overlap: input.overlap ?? existing.overlap,
       budget: nextBudget,

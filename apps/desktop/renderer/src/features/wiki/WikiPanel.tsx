@@ -46,6 +46,7 @@ import { requestConfirm } from '../../store/confirmStore.js';
 import { pushToast } from '../../store/toastStore.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
+import { resolveConfiguredFastModel } from '../provider/fastModelSuggestion.js';
 import {
   WIKI_TEMPLATE_OPTIONS,
   buildProviderOptions,
@@ -222,6 +223,13 @@ export function WikiPanel({
     activeProviderOverride !== undefined
       ? (activeProviderOverride ?? undefined)
       : storeActiveProvider;
+  const activeFastModel = useMemo(
+    () =>
+      activeProvider
+        ? resolveConfiguredFastModel(providers.find((p) => p.id === activeProvider))
+        : null,
+    [activeProvider, providers],
+  );
 
   const [wikis, setWikis] = useState<readonly WikiSummaryT[]>(initialWikis ?? []);
   const [mounts, setMounts] = useState<readonly WikiProjectMountT[]>(initialMounts ?? []);
@@ -242,6 +250,7 @@ export function WikiPanel({
     readonly estimate: WikiIngestEstimateT;
     readonly runOrganize: boolean;
     readonly reingestAsNewVersion: boolean;
+    readonly useFastModel: boolean;
   } | null>(null);
   const [ingestSubmitting, setIngestSubmitting] = useState(false);
   const [maintenanceProgress, setMaintenanceProgress] =
@@ -487,6 +496,7 @@ export function WikiPanel({
           estimate: res.data,
           runOrganize: res.data.organizeRecommended,
           reingestAsNewVersion,
+          useFastModel: false,
         });
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
@@ -546,10 +556,12 @@ export function WikiPanel({
     setIngestDraft(null);
     setError(null);
     try {
+      const ingestModel = draft.useFastModel && activeFastModel ? activeFastModel : undefined;
       const res = await bridge.invoke('wiki.ingest.run', {
         wikiId: draft.estimate.wikiId,
         filePaths: validPaths,
         ...(activeProvider ? { provider: activeProvider } : {}),
+        ...(ingestModel ? { model: ingestModel } : {}),
         runOrganizeAfterBatch: draft.runOrganize,
         reingestAsNewVersion: draft.reingestAsNewVersion,
       });
@@ -665,8 +677,13 @@ export function WikiPanel({
       runOrganize={ingestDraft.runOrganize}
       reingestAsNewVersion={ingestDraft.reingestAsNewVersion}
       submitting={ingestSubmitting}
+      fastModel={activeFastModel}
+      useFastModel={ingestDraft.useFastModel}
       onToggleOrganize={(checked) =>
         setIngestDraft((current) => (current ? { ...current, runOrganize: checked } : null))
+      }
+      onToggleFastModel={(checked) =>
+        setIngestDraft((current) => (current ? { ...current, useFastModel: checked } : null))
       }
       onConfirm={() => void handleConfirmIngest()}
       onCancel={() => setIngestDraft(null)}

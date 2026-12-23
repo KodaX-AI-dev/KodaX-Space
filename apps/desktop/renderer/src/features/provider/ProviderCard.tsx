@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import {
   AlertCircle,
   Check,
@@ -13,9 +13,11 @@ import {
   Trash2,
 } from 'lucide-react';
 import type { ProviderInfo } from '@kodax-space/space-ipc-schema';
+import { SearchableSelect, type SearchableSelectOption } from '../../components/SearchableSelect.js';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 import { requestConfirm } from '../../store/confirmStore.js';
+import { suggestFastModel } from './fastModelSuggestion.js';
 
 interface ProviderCardProps {
   readonly provider: ProviderInfo;
@@ -57,6 +59,7 @@ export function ProviderCard({
   defaultExpanded = false,
 }: ProviderCardProps): JSX.Element {
   const { t } = useI18n();
+  const headerTriggerRef = useRef<HTMLButtonElement>(null);
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [draft, setDraft] = useState('');
   const [reveal, setReveal] = useState(false);
@@ -90,6 +93,34 @@ export function ProviderCard({
     add(provider.deepModel);
     return out;
   })();
+  const recommendedFastModel = !provider.isCustom
+    ? suggestFastModel(tierModelOptions, provider.defaultModel)
+    : undefined;
+  const singleModelOnly = tierModelOptions.length < 2;
+  const fastTierSelectOptions: SearchableSelectOption[] = (() => {
+    const orderedModels = recommendedFastModel
+      ? [recommendedFastModel, ...tierModelOptions.filter((id) => id !== recommendedFastModel)]
+      : tierModelOptions;
+    return [
+      { value: '', label: t('provider.tierModels.inherit'), muted: true },
+      ...orderedModels.map((modelId) => ({
+        value: modelId,
+        label: modelId,
+        mono: true,
+        ...(modelId === recommendedFastModel
+          ? { badge: t('provider.tierModels.recommended') }
+          : {}),
+      })),
+    ];
+  })();
+  const deepTierSelectOptions: SearchableSelectOption[] = [
+    { value: '', label: t('provider.tierModels.inherit'), muted: true },
+    ...tierModelOptions.map((modelId) => ({
+      value: modelId,
+      label: modelId,
+      mono: true,
+    })),
+  ];
 
   const modelCount = provider.models?.length ?? 1;
   const subtitle = provider.isCustom
@@ -181,6 +212,12 @@ export function ProviderCard({
 
   async function handleRemoveKey(): Promise<void> {
     if (!window.kodaxSpace) return;
+    const confirmed = await requestConfirm({
+      message: t('provider.removeKeyConfirm', { name: provider.displayName }),
+      danger: true,
+      confirmLabel: t('provider.removeKey'),
+    });
+    if (!confirmed) return;
     setBusy(true);
     setErr(null);
     try {
@@ -352,6 +389,7 @@ export function ProviderCard({
           setExpanded(false);
           setDraft('');
           setReveal(false);
+          requestAnimationFrame(() => headerTriggerRef.current?.focus());
         }
       }}
       className={[
@@ -363,11 +401,18 @@ export function ProviderCard({
             : 'border-b border-border-default/70 bg-surface px-4 py-3 last:border-b-0 hover:bg-surface-2/60',
       ].join(' ')}
     >
-      {/* Collapsed / Accordion Header Row */}
-      <div className="flex flex-wrap items-center gap-3 md:grid md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.6fr)_minmax(0,2.35fr)_auto] md:items-center md:gap-4">
+      {/* Collapsed / Accordion Header Row — full row is clickable */}
+      <div
+        onClick={toggleExpanded}
+        className="flex cursor-pointer flex-wrap items-center gap-3 md:grid md:grid-cols-[minmax(0,1.05fr)_minmax(0,0.6fr)_minmax(0,2.35fr)_auto] md:items-center md:gap-4"
+      >
         <button
+          ref={headerTriggerRef}
           type="button"
-          onClick={toggleExpanded}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleExpanded();
+          }}
           aria-expanded={isEditableCustom ? undefined : isExpandedDrawer}
           className="flex min-w-0 flex-1 items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info md:flex-none"
         >
@@ -439,17 +484,18 @@ export function ProviderCard({
           {!provider.configured && !isExpandedDrawer && (
             <button
               type="button"
-              onClick={toggleExpanded}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleExpanded();
+              }}
               className="inline-flex min-h-8 items-center justify-center rounded-lg border border-border-default bg-surface px-3 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
             >
               {t('provider.configure')}
             </button>
           )}
-          <button
-            type="button"
-            onClick={toggleExpanded}
-            aria-label={provider.displayName}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted hover:bg-surface-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info"
+          <span
+            aria-hidden
+            className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-fg-muted group-hover:text-fg-primary"
           >
             {isEditableCustom ? (
               <ChevronRight className="h-4 w-4" strokeWidth={1.8} aria-hidden />
@@ -458,7 +504,7 @@ export function ProviderCard({
             ) : (
               <ChevronDown className="h-4 w-4" strokeWidth={1.8} aria-hidden />
             )}
-          </button>
+          </span>
         </div>
       </div>
 
@@ -747,44 +793,55 @@ export function ProviderCard({
                 )}
               </div>
               <div className="grid flex-1 gap-3 sm:grid-cols-2">
-                <label className="block">
-                  <span className="text-xs font-medium text-fg-secondary">
-                    {t('provider.tierModels.fast')}
-                  </span>
-                  <select
+                <div className="block">
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span className="text-xs font-medium text-fg-secondary">
+                      {t('provider.tierModels.fast')}
+                    </span>
+                    {!fastTier && recommendedFastModel && !singleModelOnly && (
+                      <button
+                        type="button"
+                        disabled={tierSaveState === 'saving'}
+                        onClick={() => void handleTierChange(recommendedFastModel, deepTier)}
+                        className="text-[11px] font-medium text-accent-ink underline decoration-accent/50 underline-offset-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
+                      >
+                        {t('provider.tierModels.applyRecommended', {
+                          model: recommendedFastModel,
+                        })}
+                      </button>
+                    )}
+                  </div>
+                  <SearchableSelect
+                    className="mt-1"
                     value={fastTier}
-                    onChange={(e) => void handleTierChange(e.target.value, deepTier)}
-                    disabled={tierSaveState === 'saving'}
-                    aria-label={`${provider.displayName} ${t('provider.tierModels.fast')}`}
-                    className="mt-1 h-9 w-full rounded-lg border border-border-strong bg-surface-2 px-3 font-mono text-xs text-fg-primary outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30 disabled:opacity-60"
-                  >
-                    <option value="">{t('provider.tierModels.inherit')}</option>
-                    {tierModelOptions.map((modelId) => (
-                      <option key={modelId} value={modelId}>
-                        {modelId}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
+                    options={fastTierSelectOptions}
+                    onChange={(next) => void handleTierChange(next, deepTier)}
+                    disabled={tierSaveState === 'saving' || singleModelOnly}
+                    ariaLabel={`${provider.displayName} ${t('provider.tierModels.fast')}`}
+                    searchPlaceholder={t('provider.tierModels.searchModel')}
+                    emptySearchLabel={t('provider.tierModels.noMatchingModels')}
+                  />
+                  {singleModelOnly && (
+                    <p className="mt-1 text-[11px] text-fg-muted">
+                      {t('provider.tierModels.singleModelHint')}
+                    </p>
+                  )}
+                </div>
+                <div className="block">
                   <span className="text-xs font-medium text-fg-secondary">
                     {t('provider.tierModels.deep')}
                   </span>
-                  <select
+                  <SearchableSelect
+                    className="mt-1"
                     value={deepTier}
-                    onChange={(e) => void handleTierChange(fastTier, e.target.value)}
-                    disabled={tierSaveState === 'saving'}
-                    aria-label={`${provider.displayName} ${t('provider.tierModels.deep')}`}
-                    className="mt-1 h-9 w-full rounded-lg border border-border-strong bg-surface-2 px-3 font-mono text-xs text-fg-primary outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30 disabled:opacity-60"
-                  >
-                    <option value="">{t('provider.tierModels.inherit')}</option>
-                    {tierModelOptions.map((modelId) => (
-                      <option key={modelId} value={modelId}>
-                        {modelId}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                    options={deepTierSelectOptions}
+                    onChange={(next) => void handleTierChange(fastTier, next)}
+                    disabled={tierSaveState === 'saving' || singleModelOnly}
+                    ariaLabel={`${provider.displayName} ${t('provider.tierModels.deep')}`}
+                    searchPlaceholder={t('provider.tierModels.searchModel')}
+                    emptySearchLabel={t('provider.tierModels.noMatchingModels')}
+                  />
+                </div>
               </div>
             </div>
           )}

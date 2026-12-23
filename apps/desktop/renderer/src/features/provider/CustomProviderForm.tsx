@@ -536,11 +536,69 @@ export function CustomProviderForm({
     }
   }
 
+  const isDirty =
+    !createdProviderId &&
+    (displayName !== (provider?.displayName ?? '') ||
+      protocol !== initialProtocol ||
+      api !==
+        (initialProtocol === 'openai' && provider?.api === 'responses'
+          ? 'responses'
+          : 'chat-completions') ||
+      baseProvider !== (provider?.baseProvider ?? '') ||
+      credentialMode !== initialCredentialMode ||
+      baseUrl !== (provider?.baseUrl ?? '') ||
+      skipBaseUrlValidation !== (provider?.skipBaseUrlValidation ?? false) ||
+      promptCacheAffinity !== (provider?.promptCacheAffinity ?? false) ||
+      imageInput !== (provider?.imageInput ?? false) ||
+      videoInput !== (provider?.videoInput ?? false) ||
+      maxVideoBytes !==
+        (provider?.maxVideoBytes !== undefined ? String(provider.maxVideoBytes) : '') ||
+      apiKeyEnv !== (provider?.apiKeyEnv ?? '') ||
+      defaultModel !== (provider?.defaultModel ?? '') ||
+      fastModel !== (provider?.fastModel ?? '') ||
+      deepModel !== (provider?.deepModel ?? '') ||
+      contextWindow !==
+        (provider?.contextWindow !== undefined ? String(provider.contextWindow) : '') ||
+      imagePixelCap !==
+        (provider?.imagePixelCap !== undefined ? String(provider.imagePixelCap) : '') ||
+      modelsCsv !== initialModelsCsv ||
+      apiKey.length > 0);
+
+  async function requestCancel(): Promise<void> {
+    if (busy) return;
+    if (isDirty) {
+      const ok = await requestConfirm({
+        message: t('common.unsavedDiscardConfirm'),
+        danger: true,
+        confirmLabel: t('common.discard'),
+      });
+      if (!ok) return;
+    }
+    onCancel();
+  }
+
+  useEffect(() => {
+    const onWindowKeyDown = (event: globalThis.KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.defaultPrevented || busy) return;
+      const visibleModal = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]'),
+      ).some((node) => !node.closest('[inert]') && node.getClientRects().length > 0);
+      if (visibleModal) return;
+      event.preventDefault();
+      event.stopPropagation();
+      void requestCancel();
+    };
+    window.addEventListener('keydown', onWindowKeyDown, true);
+    return () => window.removeEventListener('keydown', onWindowKeyDown, true);
+    // requestCancel reads latest dirty state on Escape.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [busy, isDirty, onCancel]);
+
   function handleKeyDown(e: KeyboardEvent<HTMLFormElement>): void {
     if (e.key !== 'Escape') return;
     e.preventDefault();
     e.stopPropagation();
-    if (!busy) onCancel();
+    void requestCancel();
   }
 
   const hasExistingManagedKey = providerHasManagedKey(provider);
@@ -625,7 +683,7 @@ export function CustomProviderForm({
         <nav aria-label="Breadcrumb" className="flex items-center gap-1.5 text-xs text-fg-muted">
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => void requestCancel()}
             disabled={busy}
             className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-fg-secondary hover:bg-surface-2 hover:text-fg-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
           >
@@ -1473,7 +1531,7 @@ export function CustomProviderForm({
           )}
           <button
             type="button"
-            onClick={onCancel}
+            onClick={() => void requestCancel()}
             disabled={busy}
             className="inline-flex min-h-9 items-center justify-center rounded-lg border border-border-default bg-surface px-4 text-xs font-medium text-fg-primary hover:bg-surface-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-info disabled:opacity-50"
           >

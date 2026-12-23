@@ -6,6 +6,7 @@ import {
   type AutomationBudgetT,
   type AutomationDefinitionT,
   type AutomationMissedPolicyT,
+  type AutomationModelTierT,
   type AutomationOverlapPolicyT,
   type AutomationSessionModeT,
   type AutomationSurfaceT,
@@ -35,6 +36,7 @@ export interface AutomationFormValues {
   readonly continuityRuns: number;
   readonly toolProfile: AutomationToolProfileT;
   readonly permissionMode: PermissionMode;
+  readonly modelTier: AutomationModelTierT;
   readonly missedRun: AutomationMissedPolicyT;
   readonly overlap: AutomationOverlapPolicyT;
   readonly budget?: AutomationBudgetT;
@@ -113,6 +115,9 @@ export function AutomationForm({
   );
   const [permissionMode, setPermissionMode] = useState<PermissionMode>(
     initial?.permissionMode ?? 'accept-edits',
+  );
+  const [modelTier, setModelTier] = useState<AutomationModelTierT>(
+    initial?.modelTier ?? (mode === 'create' ? 'fast' : 'default'),
   );
   const [missedRun, setMissedRun] = useState<AutomationMissedPolicyT>(initial?.missedRun ?? 'skip');
   const [overlap, setOverlap] = useState<AutomationOverlapPolicyT>(initial?.overlap ?? 'skip');
@@ -201,6 +206,7 @@ export function AutomationForm({
       continuityRuns,
       toolProfile,
       permissionMode,
+      modelTier,
       missedRun,
       overlap,
       ...(budget ? { budget } : {}),
@@ -239,7 +245,7 @@ export function AutomationForm({
           value={name}
           onChange={(e) => setName(e.target.value)}
           placeholder={t('automations.form.namePlaceholder')}
-          className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+          className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
         />
       </label>
 
@@ -251,7 +257,7 @@ export function AutomationForm({
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           placeholder={t('automations.form.promptPlaceholder')}
-          className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+          className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
         />
       </label>
 
@@ -263,7 +269,7 @@ export function AutomationForm({
               data-testid="automation-input-project"
               value={projectRoot}
               onChange={(e) => setProjectRoot(e.target.value)}
-              className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+              className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
             >
               {projectOptions.map((project) => (
                 <option key={project.path} value={project.path}>
@@ -278,7 +284,7 @@ export function AutomationForm({
               value={projectRoot}
               onChange={(e) => setProjectRoot(e.target.value)}
               placeholder={t('automations.form.projectPlaceholder')}
-              className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+              className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
             />
           )}
         </label>
@@ -289,7 +295,7 @@ export function AutomationForm({
             data-testid="automation-input-surface"
             value={surface}
             onChange={(e) => setSurface(e.target.value as AutomationSurfaceT)}
-            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
           >
             {SURFACES.map((item) => (
               <option key={item} value={item}>
@@ -305,7 +311,7 @@ export function AutomationForm({
             data-testid="automation-input-tool-profile"
             value={toolProfile}
             onChange={(e) => setToolProfile(e.target.value as AutomationToolProfileT)}
-            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
           >
             {TOOL_PROFILES.map((item) => (
               <option key={item} value={item}>
@@ -321,7 +327,7 @@ export function AutomationForm({
             data-testid="automation-input-permission-mode"
             value={permissionMode}
             onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
-            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
           >
             {PERMISSION_MODES.map((item) => (
               <option key={item} value={item}>
@@ -337,7 +343,7 @@ export function AutomationForm({
             data-testid="automation-input-session-mode"
             value={sessionMode}
             onChange={(e) => setSessionMode(e.target.value as AutomationSessionModeT)}
-            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
           >
             {SESSION_MODES.map((item) => (
               <option key={item} value={item}>
@@ -354,7 +360,7 @@ export function AutomationForm({
               data-testid="automation-input-continuity-runs"
               value={String(continuityRuns)}
               onChange={(e) => setContinuityRuns(Number(e.target.value))}
-              className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+              className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
             >
               {CONTINUITY_COUNTS.map((count) => (
                 <option key={count} value={String(count)}>
@@ -366,12 +372,26 @@ export function AutomationForm({
         )}
 
         <label className="flex flex-col gap-1.5 text-xs text-fg-secondary">
+          <span>{t('automations.form.modelTierLabel')}</span>
+          <select
+            data-testid="automation-input-model-tier"
+            value={modelTier}
+            onChange={(e) => setModelTier(e.target.value as AutomationModelTierT)}
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
+          >
+            <option value="default">{t('automations.form.modelTier.default')}</option>
+            <option value="fast">{t('automations.form.modelTier.fast')}</option>
+            <option value="deep">{t('automations.form.modelTier.deep')}</option>
+          </select>
+        </label>
+
+        <label className="flex flex-col gap-1.5 text-xs text-fg-secondary">
           <span>{t('automations.form.missedRunLabel')}</span>
           <select
             data-testid="automation-input-missed-run"
             value={missedRun}
             onChange={(e) => setMissedRun(e.target.value as AutomationMissedPolicyT)}
-            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
           >
             {MISSED_POLICIES.map((item) => (
               <option key={item} value={item}>
@@ -387,7 +407,7 @@ export function AutomationForm({
             data-testid="automation-input-overlap"
             value={overlap}
             onChange={(e) => setOverlap(e.target.value as AutomationOverlapPolicyT)}
-            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus:outline-none"
+            className="rounded-lg border border-border-default bg-surface px-3 py-2 text-sm text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
           >
             {OVERLAP_POLICIES.map((item) => (
               <option key={item} value={item}>
@@ -413,7 +433,7 @@ export function AutomationForm({
               value={budgetMaxIter}
               onChange={(e) => setBudgetMaxIter(e.target.value)}
               placeholder="1–200"
-              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus:outline-none"
+              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs text-fg-muted">
@@ -426,7 +446,7 @@ export function AutomationForm({
               value={budgetMaxDurationSec}
               onChange={(e) => setBudgetMaxDurationSec(e.target.value)}
               placeholder="1–3600"
-              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus:outline-none"
+              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
             />
           </label>
           <label className="flex flex-col gap-1 text-xs text-fg-muted">
@@ -439,7 +459,7 @@ export function AutomationForm({
               value={budgetMaxTokens}
               onChange={(e) => setBudgetMaxTokens(e.target.value)}
               placeholder="256–2000000"
-              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus:outline-none"
+              className="rounded-lg border border-border-default bg-surface px-2.5 py-1.5 text-xs text-fg-primary focus-visible:outline-none focus-visible:border-info focus-visible:ring-2 focus-visible:ring-info/30"
             />
           </label>
         </div>

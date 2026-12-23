@@ -35,7 +35,7 @@ export function PartnerExpertChip({ running }: { readonly running: boolean }): J
             }
             title={t('extensions.removeExpert')}
             aria-label={t('extensions.removeExpert')}
-            className="ml-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-fg-secondary hover:bg-surface disabled:opacity-50"
+            className="ml-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-fg-secondary hover:bg-surface disabled:opacity-50"
           >
             <X className="h-3.5 w-3.5" aria-hidden />
           </button>
