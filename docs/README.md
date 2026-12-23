@@ -44,7 +44,7 @@
 
 Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍由内建 `kodax_manual` 提供；组合主题保留当前 SDK 原始正文与来源。真实 Coder 与 Partner 经共享 Host 的 Space 扩展组合产品手册，SDK 内建手册不被覆盖。
 
-当前发布范围和验证结果见 [0.2.0-alpha.5 发布记录](releases/v0.2.0-alpha.5-release-readiness.md)。上一预发布见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md) / [0.2.0-alpha.4 发布验证](releases/v0.2.0-alpha.4-release-verification.md)；最新正式版 v0.1.47 的见 [0.1.47 发布记录](releases/v0.1.47-release-readiness.md) 与 [0.1.47 发布验证](releases/v0.1.47-release-verification.md)。旧 alpha.2–rc.11 发布资料保留原版本指纹；rc.3 与 0.2.0-alpha.3 未发布。
+当前预发布见 [0.2.0-alpha.5 发布记录](releases/v0.2.0-alpha.5-release-readiness.md) 和[发布验证](releases/v0.2.0-alpha.5-release-verification.md)。上一预发布见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md) / [0.2.0-alpha.4 发布验证](releases/v0.2.0-alpha.4-release-verification.md)；最新正式版 v0.1.47 的见 [0.1.47 发布记录](releases/v0.1.47-release-readiness.md) 与 [0.1.47 发布验证](releases/v0.1.47-release-verification.md)。旧 alpha.2–rc.11 发布资料保留原版本指纹；rc.3 与 0.2.0-alpha.3 未发布。
 
 ## 我想要……
 
@@ -92,6 +92,7 @@ Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍�
 | `BUILTIN_SKILLS.md`                                  | builtin 分发维护                 | 固定来源、许可、补丁、更新和打包完整性                                   |
 | `features/v0.2.0.md`                                | 当前预发布版本设计               | 0.2.0 线设计；F152、F154、F155、F097 随 `0.2.0-alpha.1` 交付，F156 T8 与 F157 留待正式版 |
 | `releases/v0.2.0-alpha.5-release-readiness.md` | 当前预发布记录 | 快速档、交互保护、SDK 0.8.0-alpha.5 与五平台发布门禁 |
+| `releases/v0.2.0-alpha.5-release-verification.md` | 当前预发布验证 | 同一提交的 CI、Build、Release，五平台成品验收，21 份下载与 4 份更新清单校验 |
 | `releases/v0.2.0-alpha.4-release-readiness.md`       | 历史预发布记录                   | SDK `0.8.0-alpha.4`（`kodax/2` revision 11）接入、四组 Space 性能优化、Issue 269 修复、三平台本地验证与发布门禁 |
 | `releases/v0.2.0-alpha.4-release-verification.md`    | 历史预发布验证                   | 同 SHA 源码门（`ci` 一次通过、`build` attempt 2 通过）、五平台成品构建与消费验收（全部 5 平台 33/33 首次零重试通过）、21 个资产与 4 份更新清单校验 |
 | `releases/v0.2.0-alpha.2-release-readiness.md`       | 预发布记录                       | 在 `0.2.0-alpha.1` 之上带入其后六个修复；Windows、macOS 与 Linux VM 本地验证及发布门禁 |
