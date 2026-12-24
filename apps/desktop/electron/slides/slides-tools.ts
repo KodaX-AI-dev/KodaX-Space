@@ -6,6 +6,7 @@ import {
   applySlideChanges,
   builtInPicture,
   cellsOfRow,
+  markedElements,
   DEFAULT_SLIDE_STYLE,
   layoutSlidePage,
   MAX_SLIDE_PAGES,
@@ -219,7 +220,7 @@ export const UPDATE_SLIDES_TOOL = {
     '- {op:"remove", page, element} · {op:"add_text", page, text, x, y, w, h, size?, color?}',
     '- {op:"add", page, element} adds a whole element: {type:"rect", id:"new", x, y, w, h, fill, shape?}, or a chart or table as read_slides shows them, with an id and a box',
     '- {op:"order", page, element, to:"front"|"forward"|"backward"|"back"} · {op:"notes", page, notes} · {op:"tone", page, tone?} · {op:"background", page, color?} (the style\'s own when left out)',
-    '- {op:"add_page", after?, content} · {op:"replace_page", page, content} · {op:"duplicate_page", page} · {op:"move_page", page, after?} (first when after is left out) · {op:"remove_page", page}',
+    '- {op:"add_page", after?, content} · {op:"replace_page", page, content} · {op:"duplicate_page", page} · {op:"move_page", page, after?} (first when after is left out) · {op:"skip", page, skip} leaves it out when presenting · {op:"remove_page", page}',
     '- {op:"plan", coming} the whole outline from the page after the last one made, items as in create_slides, when the user asks for changes to it in the conversation · {op:"start"} when they say there that it is fine; if they pressed start themselves it is already done',
     '- {op:"finish"} when fewer pages are needed than the outline had · {op:"style", style} · {op:"brand", brand}',
     '- {op:"reply", page, comment, text} answers a comment the user pinned to a page. read_slides lists comments. Do what the comment asks and reply in the same call, in one short sentence saying what changed.',
@@ -293,12 +294,18 @@ function describePage(page: SlidePage, index: number): string {
     if (element.type === 'image') return `  ${element.id}: picture ${element.asset}`;
     return `  ${element.id}: shape`;
   });
-  const comments = (page.comments ?? []).map(({ id, element, x, y, thread }) => {
+  const comments = (page.comments ?? []).map(({ id, element, x, y, marks, thread }) => {
     const said = thread.map(({ by, text }) => `${by}: ${JSON.stringify(text)}`).join(' / ');
     const open = thread.at(-1)!.by === 'user' ? ' [unanswered]' : '';
-    return `  comment ${id} on ${element ?? `the page at ${x},${y}`}${open} ${said}`;
+    const about = marks ? markedElements(page, marks).map((item) => item.id) : [];
+    const place =
+      about.length > 0 ? `what is circled (${about.join(', ')})` : `the page at ${x},${y}`;
+    return `  comment ${id} on ${element ?? place}${open} ${said}`;
   });
-  return [`${page.id} (page ${index + 1}, ${page.layout})`, ...lines, ...comments].join('\n');
+  const skipped = page.skip ? ', left out when presented' : '';
+  return [`${page.id} (page ${index + 1}, ${page.layout}${skipped})`, ...lines, ...comments].join(
+    '\n',
+  );
 }
 
 /** What to do next while the deck is being made page by page. */

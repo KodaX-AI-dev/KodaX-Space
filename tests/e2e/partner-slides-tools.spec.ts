@@ -220,7 +220,9 @@ test('the tools sit over what is picked; words and cells are changed where they 
 
     // ---- the page nearer and farther
     const near = (await stage.boundingBox())!.width;
-    await slides.getByRole('button', { name: 'Zoom in' }).click();
+    await slides.getByRole('button', { name: 'Zoom', exact: true }).click();
+    await page.getByTestId('slide-zoom-menu').getByRole('button', { name: 'Zoom in' }).click();
+    await page.keyboard.press('Escape');
     expect((await stage.boundingBox())!.width).toBeGreaterThan(near * 1.1);
     await element('shape-1').press(`${COMMAND}+0`);
     await expect.poll(async () => (await stage.boundingBox())!.width).toBe(near);

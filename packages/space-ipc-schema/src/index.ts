@@ -23,8 +23,12 @@ export {
   LIST_INDENT,
   seenBox,
   slideLogoElement,
+  slidePageIssues,
   slidePageProblems,
+  type SlideFlaw,
+  type SlideIssue,
 } from './slide-layout.js';
+export * from './slide-marks.js';
 export * from './slide-words.js';
 export * from './slide-table.js';
 export { slideContentSchema, type SlideContent } from './slide-content.js';

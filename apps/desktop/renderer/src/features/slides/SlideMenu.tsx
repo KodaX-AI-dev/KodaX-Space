@@ -1,6 +1,6 @@
 // The menu of the right mouse button: everything that can be done with what is under the pointer.
 
-import { Fragment, useEffect, useRef } from 'react';
+import { Fragment, useRef } from 'react';
 import { FloatingPanel, MenuItem } from './SlidePopover.js';
 
 export interface MenuAction {
@@ -24,11 +24,11 @@ export function SlideMenu({
   readonly onClose: () => void;
 }): JSX.Element {
   const list = useRef<HTMLDivElement | null>(null);
-  useEffect(() => list.current?.querySelector('button')?.focus({ preventScroll: true }), []);
   return (
     <FloatingPanel
       near={() => ({ left: x, right: x, top: y - 8, bottom: y - 8 })}
       side="right"
+      focus="button:enabled"
       onClose={onClose}
       testId="slide-menu"
       className="min-w-[208px] !p-1.5"

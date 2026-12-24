@@ -1,14 +1,22 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySlideChanges, copiedLooks, nextPageId, SlideChangeError } from './slide-changes.js';
+import {
+  applySlideChanges,
+  copiedLooks,
+  nextPageId,
+  SlideChangeError,
+  type SlideChange,
+} from './slide-changes.js';
 import {
   estimateLines,
   layoutSlidePage,
   pageInStyle,
   seenBox,
   slideLogoElement,
+  slidePageIssues,
   slidePageProblems,
 } from './slide-layout.js';
+import { markedElements, strokesBox } from './slide-marks.js';
 import type { SlideContent } from './slide-content.js';
 import { builtInPicture } from './slide-pictures.js';
 import { slidePageStyle, slidePieColors, SLIDE_STYLES } from './slide-styles.js';
@@ -18,6 +26,7 @@ import {
   SLIDE_HEIGHT,
   SLIDE_WIDTH,
   type SlideDeck,
+  type SlideStroke,
 } from './slides.js';
 import { markWords, replaceWords, retypeWords, wordLines } from './slide-words.js';
 
@@ -595,4 +604,81 @@ test('what is seen of a text is its words, on the side they stand', () => {
   const seen = seenBox({ ...wide, align: 'left' } as never);
   assert.ok(seen.x === 100 && seen.w > 160 && seen.w < 200 && seen.h < 60);
   assert.equal(seenBox({ ...wide, align: 'right' } as never).x, 1100 - seen.w);
+});
+
+const deckOf = (...pages: SlideContent[]): SlideDeck => ({
+  ...{ version: 1, title: 'Deck', style: 'mist' },
+  pages: pages.map((content, at) => layoutSlidePage(`p${at + 1}`, content, 'mist')),
+});
+
+test('a page can be left out of the show, and pasted as a page of its own', () => {
+  const deck = deckOf({ layout: 'statement', title: 'One' }, { layout: 'statement', title: 'Two' });
+  const skipped = applySlideChanges(deck, [{ op: 'skip', page: 'p1', skip: true }]);
+  assert.equal(skipped.pages[0]!.skip, true);
+  const back = applySlideChanges(skipped, [{ op: 'skip', page: 'p1', skip: false }]);
+  assert.deepEqual(back.pages, deck.pages);
+  const said = applySlideChanges(deck, [{ op: 'comment', page: 'p1', x: 5, y: 5, text: 'Why?' }]);
+  const pasted = applySlideChanges(said, [{ op: 'paste_page', after: 'p2', copy: said.pages[0]! }]);
+  assert.deepEqual(
+    pasted.pages.map(({ id, comments }) => [id, comments?.length ?? 0]),
+    [
+      ['p1', 1],
+      ['p2', 0],
+      ['p3', 0],
+    ],
+  );
+});
+
+test('what is drawn around is known by name', () => {
+  const page = deckOf({
+    layout: 'chart',
+    title: 'Sales grew',
+    chart: 'bar',
+    categories: ['Q1', 'Q2'],
+    series: [{ name: 'Sales', values: [1, 2] }],
+  }).pages[0]!;
+  const title = page.elements.find(({ id }) => id === 'title')!;
+  const chart = page.elements.find(({ id }) => id === 'chart')!;
+  const loop = (x: number, y: number, w: number, h: number): SlideStroke => [
+    [x, y],
+    [x + w, y],
+    [x + w, y + h],
+    [x, y + h],
+  ];
+  const names = (...strokes: SlideStroke[]): string[] =>
+    markedElements(page, strokes).map(({ id }) => id);
+  assert.deepEqual(names(loop(title.x - 10, title.y - 10, 700, title.h + 20)), ['title']);
+  // A loop around one bar is about the chart it belongs to.
+  const [x, y] = [chart.x + 100, chart.y + 100].map(Math.round) as [number, number];
+  assert.deepEqual(names(loop(x, y, 40, 60)), ['chart']);
+  assert.deepEqual(names(loop(0, 0, 1280, 720)).sort(), page.elements.map(({ id }) => id).sort());
+  assert.deepEqual(strokesBox([loop(10, 20, 30, 40)]), { x: 10, y: 20, w: 30, h: 40 });
+});
+
+test('a page tells what is wrong with how it looks', () => {
+  const base = deckOf({ layout: 'points', title: 'Plan', items: ['One', 'Two'] });
+  const flaws = (...changes: SlideChange[]): string[] =>
+    slidePageIssues(applySlideChanges(base, changes).pages[0]!).map(
+      ({ element, flaw, over }) => `${element} ${flaw}${over ? ` ${over}` : ''}`,
+    );
+  const at = { page: 'p1', element: 'title' } as const;
+  assert.deepEqual(flaws(), []);
+  assert.deepEqual(flaws({ op: 'box', ...at, x: 1200 }), ['title outside']);
+  assert.deepEqual(flaws({ op: 'format', ...at, size: 9 }), ['title small']);
+  assert.deepEqual(flaws({ op: 'text', ...at, text: 'Plan '.repeat(90), fit: false }), [
+    'title tight',
+  ]);
+  assert.deepEqual(
+    flaws({ op: 'add_text', page: 'p1', text: 'Plan', x: 96, y: 66, w: 300, h: 50, size: 40 }),
+    ['text-1 overlap title'],
+  );
+  const chart = { type: 'chart', id: 'new', chart: 'bar', categories: ['A'] } as const;
+  const series = [{ name: 'S', values: [1] }];
+  assert.deepEqual(
+    flaws({
+      ...{ op: 'add', page: 'p1' },
+      element: { ...chart, series, x: 90, y: 60, w: 500, h: 300 },
+    }).at(-1),
+    'chart-1 overlap title',
+  );
 });

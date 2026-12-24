@@ -416,6 +416,34 @@ test('a comment is read with its id, and only the agent can answer as the agent'
   assert.match(await change([{ op: 'reply', page: 'p1', comment: 'c9', text: 'x' }], 3), /c9/);
 });
 
+test('what is circled is read by name, and a page left out of the show is hidden in the file', async (t) => {
+  const { store, call } = await setup(t);
+  const id = /\(id=([\w-]+),/.exec(await call('create_slides', { title: 'A', pages }))![1]!;
+  const created = parseSlideDeck((await store.read(id))!.content!)!;
+  const title = created.pages[1]!.elements.find((element) => element.id === 'title')!;
+  const [left, top] = [Math.round(title.x) - 5, Math.round(title.y) - 5];
+  const [right, bottom] = [Math.round(title.x + title.w) + 5, Math.round(title.y + title.h) + 5];
+  const loop = [
+    [left, top],
+    [right, top],
+    [right, bottom],
+    [left, bottom],
+  ];
+  const changes = [
+    { op: 'comment', page: 'p2', x: right, y: top, marks: [loop], text: '短一点' },
+    { op: 'skip', page: 'p3', skip: true },
+  ];
+  await call('update_slides', { artifactId: id, baseVersion: 1, changes });
+  const read = await call('read_slides', { artifactId: id });
+  assert.match(read, /comment c1 on what is circled \(title\) \[unanswered\] user: "短一点"/);
+  assert.match(read, /p3 \(page 3, table, left out when presented\)/);
+  const deck = parseSlideDeck((await store.read(id))!.content!)!;
+  const zip = await JSZip.loadAsync(await writeDeckPptx(deck, async () => null));
+  const hidden = async (number: number): Promise<boolean> =>
+    / show="0"/.test(await zip.file(`ppt/slides/slide${number}.xml`)!.async('string'));
+  assert.deepEqual([await hidden(2), await hidden(3)], [false, true]);
+});
+
 test('turned, bordered, see-through and many-cornered elements stay editable in the PPTX', async () => {
   const box = { x: 100, y: 100, w: 200, h: 100 };
   const looks = { rotate: -15, opacity: 0.5, border: { color: 'spark' as const, width: 4 } };

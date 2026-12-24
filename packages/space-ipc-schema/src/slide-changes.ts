@@ -36,10 +36,12 @@ import {
   slideElementSchema,
   slideHeightsSchema,
   slideMarkSchema,
+  slidePageSchema,
   slidePlanSchema,
   slideRowsSchema,
   slideSeriesSchema,
   slideShapeSchema,
+  slideStrokesSchema,
   slideStyleIdSchema,
   slideToneSchema,
   slideTypefaceSchema,
@@ -183,6 +185,7 @@ export const slideChangeSchema = z.discriminatedUnion('op', [
       element: target.element.optional(),
       x: z.number().default(0),
       y: z.number().default(0),
+      marks: slideStrokesSchema.optional(),
       text: z.string().trim().min(1).max(1000),
     })
     .strict(),
@@ -235,6 +238,11 @@ export const slideChangeSchema = z.discriminatedUnion('op', [
     })
     .strict(),
   z.object({ op: z.literal('duplicate_page'), page: target.page }).strict(),
+  /** A page copied before, here or in another deck; it gets an id of its own. */
+  z
+    .object({ op: z.literal('paste_page'), after: z.string().max(40), copy: slidePageSchema })
+    .strict(),
+  z.object({ op: z.literal('skip'), page: target.page, skip: z.boolean() }).strict(),
   z
     .object({
       op: z.literal('move_page'),
@@ -574,10 +582,10 @@ function changeComments(
 ): SlidePage {
   const comments = page.comments ?? [];
   if (change.op === 'comment') {
-    const { element, x, y, text } = change;
+    const { element, x, y, marks, text } = change;
     const used = comments.map((comment) => Number(comment.id.slice(1)) || 0);
     const id = `c${Math.max(0, ...used) + 1}`;
-    const place = { id, x, y, ...(element === undefined ? {} : { element }) };
+    const place = { id, x, y, ...defined({ element, marks }) };
     return { ...page, comments: [...comments, { ...place, thread: [{ by: 'user', text }] }] };
   }
   if (!comments.some((comment) => comment.id === change.comment))
@@ -624,6 +632,10 @@ function applyOne(deck: SlideDeck, change: SlideChange): SlideDeck {
     // A page at the end is the next one of the plan, if there is a plan.
     return planned && deck.coming ? withComing(next, deck.coming.slice(1)) : next;
   }
+  if (change.op === 'paste_page') {
+    const { comments: _comments, ...copy } = change.copy;
+    return insert(pageAt(deck, change.after) + 1, { ...copy, id: nextPageId(pages) });
+  }
   const index = pageAt(deck, change.page);
   const page = pages[index]!;
   switch (change.op) {
@@ -661,6 +673,11 @@ function applyOne(deck: SlideDeck, change: SlideChange): SlideDeck {
     case 'notes':
       pages[index] = { ...page, notes: change.notes };
       break;
+    case 'skip': {
+      const { skip: _before, ...rest } = page;
+      pages[index] = change.skip ? { ...rest, skip: true } : rest;
+      break;
+    }
     case 'background': {
       const { background: _before, ...rest } = page;
       pages[index] = change.color === undefined ? rest : { ...rest, background: change.color };

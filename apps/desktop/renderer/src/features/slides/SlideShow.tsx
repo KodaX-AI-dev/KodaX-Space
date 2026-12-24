@@ -5,6 +5,7 @@ import type { SlideDeck } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { Tool } from './slideControls.js';
 import { SlidePageView } from './SlidePageView.js';
+import { nextShown } from './slidePages.js';
 
 const FORWARD = new Set(['ArrowRight', 'ArrowDown', 'PageDown', ' ', 'Enter']);
 const BACK = new Set(['ArrowLeft', 'ArrowUp', 'PageUp', 'Backspace']);
@@ -28,7 +29,6 @@ export function SlideShow({
   const [awake, setAwake] = useState(true);
   const root = useRef<HTMLDivElement | null>(null);
   const rest = useRef<ReturnType<typeof setTimeout>>(undefined);
-  const last = deck.pages.length - 1;
   const page = deck.pages[index]!;
   const at = useRef({ index, onClose });
   at.current = { index, onClose };
@@ -60,7 +60,9 @@ export function SlideShow({
       if (document.fullscreenElement) void document.exitFullscreen();
     };
   }, []);
-  const go = (step: number): void => setIndex(Math.min(last, Math.max(0, index + step)));
+  const [before, after] = [nextShown(deck, index, -1), nextShown(deck, index, 1)];
+  const [first, last] = [nextShown(deck, -1, 1), nextShown(deck, deck.pages.length, -1)];
+  const go = (to: number | null): void => setIndex(to ?? index);
   return createPortal(
     <div
       ref={root}
@@ -72,14 +74,14 @@ export function SlideShow({
       data-awake={awake}
       className="slide-show"
       onPointerMove={wake}
-      onClick={() => (index === last ? onClose(index) : go(1))}
+      onClick={() => (after === null ? onClose(index) : go(after))}
       onKeyDown={(event) => {
         event.stopPropagation();
         if (event.key === 'Escape') onClose(index);
-        else if (FORWARD.has(event.key)) go(1);
-        else if (BACK.has(event.key)) go(-1);
-        else if (event.key === 'Home') setIndex(0);
-        else if (event.key === 'End') setIndex(last);
+        else if (FORWARD.has(event.key)) go(after);
+        else if (BACK.has(event.key)) go(before);
+        else if (event.key === 'Home') go(first);
+        else if (event.key === 'End') go(last);
         else if (event.key.toLowerCase() === 'n') setNotes(!notes);
         else return;
         event.preventDefault();
@@ -107,17 +109,17 @@ export function SlideShow({
         <Tool
           label={t('slides.previous')}
           Icon={ChevronLeft}
-          disabled={index === 0}
-          onClick={() => go(-1)}
+          disabled={before === null}
+          onClick={() => go(before)}
         />
         <span className="min-w-[52px] text-center text-xs tabular-nums">
-          {index + 1} / {last + 1}
+          {index + 1} / {deck.pages.length}
         </span>
         <Tool
           label={t('slides.next')}
           Icon={ChevronRight}
-          disabled={index === last}
-          onClick={() => go(1)}
+          disabled={after === null}
+          onClick={() => go(after)}
         />
         <span className="mx-1 h-4 w-px bg-white/20" aria-hidden />
         <Tool
@@ -131,7 +133,7 @@ export function SlideShow({
       </div>
       <span
         className="slide-show-progress"
-        style={{ width: `${((index + 1) / (last + 1)) * 100}%` }}
+        style={{ width: `${((index + 1) / deck.pages.length) * 100}%` }}
         aria-hidden
       />
       <span className="sr-only" aria-live="polite">

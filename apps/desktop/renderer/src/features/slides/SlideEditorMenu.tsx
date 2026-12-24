@@ -8,6 +8,7 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { editsFor } from './slideEdits.js';
+import { command } from './SlideKeys.js';
 import { SlideMenu, type MenuAction } from './SlideMenu.js';
 import { useSlidePart } from './slidePart.js';
 import { tableActions } from './tableActions.js';
@@ -31,9 +32,6 @@ export const pasteLooks = (
       })),
     );
 };
-
-const command = (key: string): string =>
-  /mac/i.test(navigator.platform) ? `⌘${key}` : `Ctrl+${key}`;
 
 export interface EditorCommands {
   readonly cut: () => void;

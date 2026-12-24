@@ -5,8 +5,10 @@ import { useState, type RefObject } from 'react';
 import {
   ArrowUp,
   ChartColumn,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Ellipsis,
   ImagePlus,
   LoaderCircle,
   MessageSquarePlus,
@@ -21,31 +23,18 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import {
-  seenBox,
-  type PartnerAssetT,
-  type SlideElement,
-  type SlideShape,
-} from '@kodax-space/space-ipc-schema';
+import type { SlideElement } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { Divider, ShapeGrid, Tool } from './slideControls.js';
-import { placeNew, type Box } from './slideGeometry.js';
+import { command, shifted } from './SlideKeys.js';
+import { newChart, newPicture, newShape, newTable, newText } from './slideNew.js';
 import { SlidePictureMenu } from './SlidePictureMenu.js';
 import { MenuItem, SlidePopover } from './SlidePopover.js';
 import { closer, ZOOMS } from './SlideStage.js';
 
 export type InspectorTab = 'properties' | 'style' | 'layers';
-
-/** A picture as large as a page has room for, in its own proportions. */
-export function pictureElement(
-  asset: Pick<PartnerAssetT, 'id' | 'width' | 'height'>,
-  elements: readonly SlideElement[],
-): SlideElement {
-  const [width, height] = [asset.width ?? 560, asset.height ?? 400];
-  const scale = Math.min(560 / width, 400 / height);
-  const box = placeNew(width * scale, height * scale, elements.map(seenBox));
-  return { type: 'image', id: 'new', ...box, asset: asset.id, fit: 'contain' };
-}
+/** What stays open under the view bar while the pages are looked at. */
+export type SlideCardName = 'find' | 'check' | 'keys';
 
 /** Says it to the agent from here, for when the conversation is out of sight. */
 function Ask({
@@ -100,7 +89,6 @@ function Ask({
   );
 }
 
-const SQUARE: ReadonlySet<SlideShape> = new Set(['ellipse', 'triangle', 'diamond', 'star']);
 const [MOST_ROWS, MOST_COLUMNS] = [6, 7];
 
 /** How many rows and columns, by pointing at the last cell. */
@@ -148,7 +136,6 @@ export function SlideToolbar({
   onUndo,
   onRedo,
   onAdd,
-  commenting,
   onComment,
   ask,
 }: {
@@ -159,14 +146,10 @@ export function SlideToolbar({
   readonly onUndo: () => void;
   readonly onRedo: () => void;
   readonly onAdd: (element: SlideElement) => void;
-  /** The next press on the page is where a comment goes. */
-  readonly commenting: boolean;
   readonly onComment: () => void;
   readonly ask?: Parameters<typeof Ask>[0];
 }): JSX.Element {
   const { t } = useI18n();
-  const [first, second, third] = ['A', 'B', 'C'] as const;
-  const place = (w: number, h: number): Box => placeNew(w, h, elements.map(seenBox));
   return (
     <div
       className="slides-bar absolute bottom-3.5 left-1/2 -translate-x-1/2"
@@ -181,19 +164,7 @@ export function SlideToolbar({
         label={t('slides.edit.addText')}
         text={t('slides.kind.text')}
         Icon={Type}
-        onClick={() =>
-          onAdd({
-            type: 'text',
-            id: 'new',
-            ...place(480, 48),
-            text: t('slides.edit.newText'),
-            size: 32,
-            bold: false,
-            color: 'ink',
-            align: 'left',
-            font: 'body',
-          })
-        }
+        onClick={() => onAdd(newText(t('slides.edit.newText'), elements))}
       />
       <SlidePictureMenu
         label={t('slides.edit.addPicture')}
@@ -204,7 +175,7 @@ export function SlideToolbar({
             <span className="slide-tool-text">{t('slides.kind.image')}</span>
           </>
         }
-        onChoose={(asset) => onAdd(pictureElement(asset, elements))}
+        onChoose={(asset) => onAdd(newPicture(asset, elements))}
       />
       <SlidePopover
         label={t('slides.edit.addShape')}
@@ -222,8 +193,7 @@ export function SlideToolbar({
           <ShapeGrid
             onChoose={(shape) => {
               close();
-              const [w, h] = SQUARE.has(shape) ? [180, 180] : [240, 160];
-              onAdd({ type: 'rect', id: 'new', ...place(w, h), fill: 'main', shape });
+              onAdd(newShape(shape, elements));
             }}
           />
         )}
@@ -232,16 +202,7 @@ export function SlideToolbar({
         label={t('slides.edit.addChart')}
         text={t('slides.kind.chart')}
         Icon={ChartColumn}
-        onClick={() =>
-          onAdd({
-            type: 'chart',
-            id: 'new',
-            ...place(560, 340),
-            chart: 'bar',
-            categories: [first, second, third],
-            series: [{ name: t('slides.edit.newSeries'), values: [30, 50, 40] }],
-          })
-        }
+        onClick={() => onAdd(newChart(t('slides.edit.newSeries'), elements))}
       />
       <SlidePopover
         label={t('slides.edit.addTable')}
@@ -258,13 +219,7 @@ export function SlideToolbar({
           <TableSize
             onChoose={(rows, columns) => {
               close();
-              onAdd({
-                type: 'table',
-                id: 'new',
-                ...place(Math.min(1088, 180 * columns), 52 * rows),
-                rows: Array.from({ length: rows }, () => Array<string>(columns).fill('')),
-                size: 24,
-              });
+              onAdd(newTable(rows, columns, elements));
             }}
           />
         )}
@@ -274,7 +229,6 @@ export function SlideToolbar({
         label={t('slides.comment.add')}
         text={t('slides.comment.title')}
         Icon={MessageSquarePlus}
-        pressed={commenting}
         onClick={onComment}
       />
       {ask && (
@@ -287,6 +241,12 @@ export function SlideToolbar({
   );
 }
 
+const CARDS = [
+  ['find', 'slides.find.title', 'F'],
+  ['check', 'slides.check.title', ''],
+  ['keys', 'slides.keys.title', '/'],
+] as const;
+
 export function SlideViewBar({
   index,
   count,
@@ -297,6 +257,7 @@ export function SlideViewBar({
   onPlay,
   onZoom,
   onInspector,
+  onCard,
 }: {
   readonly index: number;
   readonly count: number;
@@ -306,15 +267,42 @@ export function SlideViewBar({
   /** The open tab of the properties panel; left out where there is no such panel. */
   readonly inspector?: InspectorTab | null;
   readonly onGo: (index: number) => void;
-  readonly onPlay: () => void;
+  readonly onPlay: (start: boolean) => void;
   readonly onZoom: (zoom: number | null) => void;
   readonly onInspector?: (tab: InspectorTab | null) => void;
+  readonly onCard?: (card: SlideCardName) => void;
 }): JSX.Element {
   const { t } = useI18n();
   const toggle = (tab: InspectorTab): void => onInspector?.(inspector === tab ? null : tab);
   return (
     <div className="slides-bar absolute right-3 top-3">
-      <Tool label={t('slides.play')} text={t('slides.play')} Icon={Play} onClick={onPlay} />
+      <Tool
+        label={t('slides.play')}
+        text={t('slides.play')}
+        Icon={Play}
+        onClick={() => onPlay(false)}
+      />
+      <SlidePopover
+        label={t('slides.play.how')}
+        testId="slide-play-menu"
+        className="!p-1.5"
+        buttonClass="slide-tool slide-tool--thin"
+        button={<ChevronDown className="h-3 w-3" aria-hidden />}
+      >
+        {(close) =>
+          [false, true].map((start) => (
+            <MenuItem
+              key={String(start)}
+              label={t(start ? 'slides.play.start' : 'slides.play.here')}
+              {...(onCard ? { keys: start ? shifted('↵') : command('↵') } : {})}
+              onClick={() => {
+                close();
+                onPlay(start);
+              }}
+            />
+          ))
+        }
+      </SlidePopover>
       {onInspector && (
         <>
           <Tool
@@ -350,11 +338,6 @@ export function SlideViewBar({
         onClick={() => onGo(index + 1)}
       />
       <Divider />
-      <Tool
-        label={t('slides.edit.zoomOut')}
-        Icon={ZoomOut}
-        onClick={() => onZoom(closer(percent, -1))}
-      />
       <SlidePopover
         label={t('slides.edit.zoom')}
         testId="slide-zoom-menu"
@@ -367,6 +350,21 @@ export function SlideViewBar({
       >
         {(close) => (
           <>
+            <div className="mb-1 flex items-center justify-between px-1">
+              <Tool
+                label={t('slides.edit.zoomOut')}
+                Icon={ZoomOut}
+                onClick={() => onZoom(closer(percent, -1))}
+              />
+              <span className="text-xs tabular-nums text-fg-secondary">
+                {Math.round(percent * 100)}%
+              </span>
+              <Tool
+                label={t('slides.edit.zoomIn')}
+                Icon={ZoomIn}
+                onClick={() => onZoom(closer(percent, 1))}
+              />
+            </div>
             <MenuItem
               label={t(fits ? 'slides.edit.fitsNow' : 'slides.edit.fits')}
               onClick={() => {
@@ -387,11 +385,28 @@ export function SlideViewBar({
           </>
         )}
       </SlidePopover>
-      <Tool
-        label={t('slides.edit.zoomIn')}
-        Icon={ZoomIn}
-        onClick={() => onZoom(closer(percent, 1))}
-      />
+      {onCard && (
+        <SlidePopover
+          label={t('slides.edit.more')}
+          testId="slide-more-menu"
+          className="!p-1.5"
+          button={<Ellipsis className="h-4 w-4" strokeWidth={1.75} aria-hidden />}
+        >
+          {(close) =>
+            CARDS.map(([card, label, key]) => (
+              <MenuItem
+                key={card}
+                label={t(label)}
+                {...(key === '' ? {} : { keys: command(key) })}
+                onClick={() => {
+                  close();
+                  onCard(card);
+                }}
+              />
+            ))
+          }
+        </SlidePopover>
+      )}
     </div>
   );
 }

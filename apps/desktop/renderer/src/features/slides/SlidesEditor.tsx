@@ -11,11 +11,14 @@ import {
   type PointerEvent,
 } from 'react';
 import {
+  markedElements,
   slidePageStyle,
   SLIDE_WIDTH,
   type SlideChange,
   type SlideDeck,
   type SlideElement,
+  type SlideShape,
+  type SlideStroke,
   type SlideWords,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
@@ -34,22 +37,39 @@ import {
 import { useDeckExpanded } from './deckExpanded.js';
 import { SlideCanvas, type Editing } from './SlideCanvas.js';
 import { SlideChartData } from './SlideChartData.js';
-import { openComments, SlideComments, type CommentPlace } from './SlideComments.js';
-import { SlideEditorMenu, type EditorCommands } from './SlideEditorMenu.js';
+import { SlideCheck } from './SlideCheck.js';
+import { openComments, placeOfMarks, SlideComments, type CommentPlace } from './SlideComments.js';
+import { copyLooks, pasteLooks, SlideEditorMenu, type EditorCommands } from './SlideEditorMenu.js';
+import { SlideFind } from './SlideFindCard.js';
 import { carriedBy, groupOf, touches } from './slideGeometry.js';
 import { editsFor } from './slideEdits.js';
 import { SlideFloatBar } from './SlideFloatBar.js';
 import { SlideInspector } from './SlideInspector.js';
 import { slideElementLabel, slideElementsLabel } from './slideLabels.js';
 import { askAgent } from './askAgent.js';
+import { SlideKeys } from './SlideKeys.js';
+import { SlideMarkBar, type MarkTool } from './SlideMarks.js';
+import { newPicture, newShape, newText } from './slideNew.js';
 import { SlideNotice } from './SlideNotice.js';
 import { SlideRail, type ChangePages } from './SlideRail.js';
 import { looksNow, pickCells, typedChanges, useSlidePart, wordsChanges } from './slidePart.js';
+import { nextShown } from './slidePages.js';
 import { slideContentOf, useOpenPage, useSlideSelection } from './slideSelection.js';
 import { SlideShow } from './SlideShow.js';
 import { closer, SlideStage } from './SlideStage.js';
-import { pictureElement, SlideToolbar, SlideViewBar, type InspectorTab } from './SlideToolbar.js';
+import {
+  SlideToolbar,
+  SlideViewBar,
+  type InspectorTab,
+  type SlideCardName,
+} from './SlideToolbar.js';
+import { useAskedComments } from './useAskedComments.js';
 import { useAgentPages } from './useAgentPages.js';
+
+const isOne =
+  (id: string) =>
+  (item: { readonly id: string }): boolean =>
+    item.id === id;
 
 /** Copied in one deck, pasted in any: it lives as long as the window. */
 let copied: readonly SlideElement[] = [];
@@ -60,6 +80,9 @@ const ARROWS: Readonly<Record<string, readonly [number, number]>> = {
   arrowup: [0, -1],
   arrowdown: [0, 1],
 };
+
+/** Tools at a single press, as in other editors for pages. */
+const SHAPE_KEYS: Readonly<Record<string, SlideShape>> = { r: 'rect', o: 'ellipse' };
 
 /** The place on the page under the pointer, and the element there; null beside the page. */
 function pointOn({ target, clientX, clientY }: MouseEvent): CommentPlace | null {
@@ -92,14 +115,19 @@ export function SlidesEditor({
   const [only] = picked.length === 1 ? picked : [];
   const [editing, setEditing] = useState<Editing | null>(null);
   const [dataOpen, setDataOpen] = useState(false);
-  const [playing, setPlaying] = useState(false);
+  /** The page the show starts on, while there is one. */
+  const [playing, setPlaying] = useState<number | null>(null);
   const [zoom, setZoom] = useState<number | null>(null);
   const [percent, setPercent] = useState(1);
-  /** The next press on the page is where a comment goes. */
-  const [commenting, setCommenting] = useState(false);
+  /** While someone is commenting: press a place, or draw around it. */
+  const [marking, setMarking] = useState<MarkTool | null>(null);
   const [placing, setPlacing] = useState<CommentPlace | null>(null);
   const [menu, setMenu] = useState<{ x: number; y: number; on: CommentPlace | null } | null>(null);
+  const [card, setCard] = useState<SlideCardName | null>(null);
+  /** All pages at once, in place of the open one. */
+  const [wide, setWide] = useState(false);
   const { isStreaming } = useActivityState();
+  const asked = useAskedComments(isStreaming);
   const expanded = useDeckExpanded((state) => state.expanded);
   // With the window to itself there is room for the settings.
   const [inspector, setInspector] = useState<InspectorTab | null>(expanded ? 'properties' : null);
@@ -143,15 +171,28 @@ export function SlidesEditor({
           useDeckDrafts.getState().drafts[id]!.deck.pages.findIndex((item) => item.id === pageId),
         ),
       ),
-    onPlay: () => {
-      show(0);
-      setPlaying(true);
-    },
+    onPlay: () => play(true),
   });
+  function play(start: boolean): void {
+    setPlaying(start ? (nextShown(deck, -1, 1) ?? 0) : index);
+  }
   /** Going somewhere oneself ends the watching; going to the newest page takes it up again. */
   const go = (next: number): void => {
     agent.follow(next === deck.pages.length - 1);
     show(next);
+  };
+  /** Opens a page and picks one thing on it, or nothing. */
+  const reveal = (at: number, element: string | undefined): void => {
+    const next = deck.pages[at]!;
+    if (at !== index) go(at);
+    // What is picked belongs to the page being looked at, so that has to be this one first.
+    look({ sessionId, artifactId: id, version, pageId: next.id, pageNumber: at + 1 });
+    const found = next.elements.find((item) => item.id === element);
+    choose(found ? [found] : []);
+  };
+  const closeCard = (): void => {
+    setCard(null);
+    root.current?.focus();
   };
   const change = (changes: readonly SlideChange[]): SlideDeck | null => changeDeck(id, changes);
   const changePages: ChangePages = (changes, next) => {
@@ -213,6 +254,22 @@ export function SlidesEditor({
     );
   };
 
+  /** On something already, or with the tools to say where. */
+  function startComment(place: CommentPlace | null): void {
+    choose([]);
+    setPlacing(place);
+    setMarking((tool) => tool ?? 'point');
+  }
+  const endComments = (): void => {
+    setPlacing(null);
+    setMarking(null);
+    root.current?.focus();
+  };
+  const strokes = placing?.marks ?? [];
+  const draw = (stroke: SlideStroke): void => setPlacing(placeOfMarks([...strokes, stroke]));
+
+  const commentHere = (): void => startComment(only ? { element: only.id, x: 0, y: 0 } : null);
+
   const askHere = (): void => {
     setEditing(null);
     if (expanded) askField.current?.focus();
@@ -232,7 +289,7 @@ export function SlidesEditor({
     askAgent: askHere,
     comment: () => {
       const on = menu?.on;
-      setPlacing(only ? { element: only.id, x: 0, y: 0 } : (on ?? { x: 640, y: 80 }));
+      startComment(only ? { element: only.id, x: 0, y: 0 } : (on ?? { x: 640, y: 80 }));
     },
     pageSettings: () => setInspector('properties'),
   };
@@ -260,13 +317,12 @@ export function SlidesEditor({
     pickCells(only, part, 'end');
   };
   const placeComment = (event: PointerEvent<HTMLDivElement>): void => {
-    if (!commenting || event.button !== 0) return;
+    if (marking !== 'point' || event.button !== 0) return;
+    if ((event.target as HTMLElement).closest('[data-testid="slide-comment-pin"]')) return;
     const on = pointOn(event);
     if (!on) return;
     event.stopPropagation();
     event.preventDefault();
-    setCommenting(false);
-    choose([]);
     setPlacing(on);
   };
 
@@ -277,7 +333,19 @@ export function SlidesEditor({
     const command = event.metaKey || event.ctrlKey;
     const arrow = ARROWS[key];
     const some = picked.length > 0;
-    if (command && key === 'z') (event.shiftKey ? redoDeck : undoDeck)(id);
+    const plain = !command && !event.altKey && !event.shiftKey;
+    // With Option held, a Mac makes other letters of these.
+    const looks = command && event.altKey ? event.code : '';
+    if (looks === 'KeyC' && some) copyLooks(picked[0]!);
+    else if (looks === 'KeyV' && some) pasteLooks(page, picked, change);
+    else if (command && key === 'enter') play(event.shiftKey);
+    else if (command && key === 'f') setCard('find');
+    else if (command && key === '/') setCard('keys');
+    else if (plain && key === 't') addNew(newText(t('slides.edit.newText'), page.elements));
+    else if (plain && SHAPE_KEYS[key]) addNew(newShape(SHAPE_KEYS[key], page.elements));
+    else if (plain && key === 'c' && marking === null) commentHere();
+    else if (plain && key === 'enter' && only && event.target === event.currentTarget) enter(only);
+    else if (command && key === 'z') (event.shiftKey ? redoDeck : undoDeck)(id);
     else if (command && key === 'y') redoDeck(id);
     else if (command && (key === 'b' || key === 'i' || key === 'u') && some) {
       if (picked.some((item) => item.type !== 'text' && item.type !== 'table')) return;
@@ -300,7 +368,7 @@ export function SlidesEditor({
     } else if (command && key === ']' && some) edits.order('forward');
     else if (command && key === '[' && some) edits.order('backward');
     else if (!command && (key === 'delete' || key === 'backspace') && some) edits.remove();
-    else if (key === 'escape' && commenting) setCommenting(false);
+    else if (key === 'escape' && marking) endComments();
     else if (key === 'escape' && some) choose([]);
     else if (!command && arrow && some) {
       const step = event.shiftKey ? 20 : 2;
@@ -310,30 +378,50 @@ export function SlidesEditor({
       if (deck.pages[next]) go(next);
     } else return;
     event.preventDefault();
+    // Beside the conversation some of these mean something there too, such as finding words.
+    event.stopPropagation();
   };
 
-  const asked = useRef(false);
+  const awaited = useRef(false);
   const ask = (text: string): void => {
-    asked.current = true;
+    awaited.current = true;
     askAgent(text);
   };
-  const waiting = openComments(deck);
-  const sendComments = (): void => {
-    // The message is about every comment, not about what happens to be picked.
+  const waiting = openComments(deck).filter(
+    ({ page: on, comment }) => !asked.has(`${on.id}/${comment.id}`),
+  );
+  type Waiting = typeof waiting;
+  const sendComments = (sent: Waiting): void => {
+    // The message is about the comments, not about what happens to be picked.
     choose([]);
-    const lines = waiting.map(({ page: number, comment }, at) => {
-      const where = t('slides.page', { page: number });
-      const on = comment.element ? ` ${slideElementLabel(t, comment.element)}` : '';
+    const lines = sent.map(({ page: on, comment }, at) => {
+      const where = t('slides.page', { page: deck.pages.findIndex(({ id }) => id === on.id) + 1 });
+      const inside = markedElements(on, comment.marks ?? []).map((element) => element.id);
+      const about = comment.element
+        ? slideElementLabel(t, comment.element)
+        : inside.length > 0
+          ? t('slides.comment.circled', { element: slideElementsLabel(t, inside) })
+          : '';
       const said = comment.thread.filter((item) => item.by === 'user').at(-1)!.text;
-      return `${at + 1}. ${where}${on}: ${said}`;
+      return `${at + 1}. ${where}${about && ` ${about}`}: ${said}`;
     });
+    asked.add(sent.map(({ page: on, comment }) => `${on.id}/${comment.id}`));
     // A comment is answered where it was made; that needs no other sign.
     void deckSaved(id).then(() => askAgent([t('slides.comment.ask'), ...lines].join('\n')));
   };
+  /** Changes a comment of the open page, and hands it over when it is to be answered now. */
+  const say = (changes: readonly SlideChange[], comment: string | null, send: boolean) => {
+    const now = changes.length > 0 ? change(changes) : deck;
+    const on = now?.pages[index];
+    const said = comment === null ? on?.comments?.at(-1) : on?.comments?.find(isOne(comment));
+    if (!on || !said) return null;
+    if (send) sendComments([{ page: on, comment: said }]);
+    return said.id;
+  };
   // The answer lands in the conversation, which is out of sight then.
   useEffect(() => {
-    if (isStreaming || !asked.current) return;
-    asked.current = false;
+    if (isStreaming || !awaited.current) return;
+    awaited.current = false;
     const { setExpanded } = useDeckExpanded.getState();
     if (useDeckExpanded.getState().expanded)
       pushToast(t('slides.edit.answered'), 'success', 7000, {
@@ -372,7 +460,7 @@ export function SlidesEditor({
         ? {
             text: t('slides.comment.waiting', { count: waiting.length }),
             act: t('slides.comment.send'),
-            run: sendComments,
+            run: () => sendComments(waiting),
           }
         : null;
   return (
@@ -389,12 +477,23 @@ export function SlidesEditor({
         index={index}
         fresh={fresh}
         making={agent.making}
+        wide={wide}
         onOpen={go}
         onChange={changePages}
+        onWide={(on) => {
+          endComments();
+          setWide(on);
+        }}
+        onAskAgent={() => {
+          choose([]);
+          setWide(false);
+          askHere();
+        }}
       />
       <div
-        className="flex min-h-0 min-w-0 flex-1 flex-col data-[commenting=true]:cursor-crosshair data-[commenting=true]:[&_[data-slide-element]]:cursor-crosshair"
-        data-commenting={commenting}
+        className="flex min-h-0 min-w-0 flex-1 flex-col data-[wide=true]:hidden data-[commenting=true]:cursor-crosshair data-[commenting=true]:[&_[data-slide-element]]:cursor-crosshair"
+        data-wide={wide}
+        data-commenting={marking !== null}
         onPointerDownCapture={placeComment}
         onContextMenu={openMenu}
         onDragOver={(event) => {
@@ -405,9 +504,7 @@ export function SlidesEditor({
           if (!file) return;
           event.preventDefault();
           event.stopPropagation();
-          void addAsset(file).then(
-            (asset) => asset && addNew(pictureElement(asset, page.elements)),
-          );
+          void addAsset(file).then((asset) => asset && addNew(newPicture(asset, page.elements)));
         }}
       >
         <SlideStage
@@ -427,11 +524,35 @@ export function SlidesEditor({
                 fits={zoom === null}
                 inspector={inspector}
                 onGo={go}
-                onPlay={() => setPlaying(true)}
+                onPlay={play}
                 onZoom={setZoom}
                 onInspector={setInspector}
+                onCard={setCard}
               />
-              {picked.length > 0 && (
+              {card === 'find' && (
+                <SlideFind
+                  deck={deck}
+                  index={index}
+                  onShow={(hit) => reveal(hit.page, hit.element)}
+                  onChange={change}
+                  onClose={closeCard}
+                />
+              )}
+              {card === 'check' && (
+                <SlideCheck
+                  deck={deck}
+                  working={isStreaming}
+                  onShow={(at, issue) => reveal(at, issue.element)}
+                  onFix={(lines) => {
+                    closeCard();
+                    choose([]);
+                    ask([t('slides.check.ask'), ...lines].join('\n'));
+                  }}
+                  onClose={closeCard}
+                />
+              )}
+              {card === 'keys' && <SlideKeys onClose={closeCard} />}
+              {picked.length > 0 && card !== 'find' && (
                 <SlideFloatBar
                   {...settings}
                   edits={edits}
@@ -443,7 +564,15 @@ export function SlidesEditor({
                 />
               )}
               {picked.length === 0 && notice && <SlideNotice {...notice} busy={agent.making} />}
-              {
+              {marking ? (
+                <SlideMarkBar
+                  tool={marking}
+                  canUndo={strokes.length > 0}
+                  onTool={setMarking}
+                  onUndo={() => setPlacing(placeOfMarks(strokes.slice(0, -1)))}
+                  onClose={endComments}
+                />
+              ) : (
                 <SlideToolbar
                   elements={page.elements}
                   canUndo={past.length > 0}
@@ -451,11 +580,7 @@ export function SlidesEditor({
                   onUndo={() => undoDeck(id)}
                   onRedo={() => redoDeck(id)}
                   onAdd={addNew}
-                  commenting={commenting}
-                  onComment={() => {
-                    if (only) commands.comment();
-                    else setCommenting(!commenting);
-                  }}
+                  onComment={commentHere}
                   {...(expanded
                     ? {
                         ask: {
@@ -475,7 +600,7 @@ export function SlidesEditor({
                       }
                     : {})}
                 />
-              }
+              )}
             </>
           }
         >
@@ -498,12 +623,30 @@ export function SlidesEditor({
             <SlideComments
               page={page}
               placing={placing}
+              tool={marking}
+              working={isStreaming}
+              isAsked={(comment) => asked.has(`${page.id}/${comment}`)}
+              onStroke={draw}
               onPlaced={() => {
                 setPlacing(null);
                 root.current?.focus();
               }}
-              onChange={change}
-              onSend={sendComments}
+              onWrite={({ marks, ...place }, text, send) => {
+                const drawn = marks ? { marks: [...marks] } : {};
+                const said = say(
+                  [{ op: 'comment', page: page.id, ...place, ...drawn, text }],
+                  null,
+                  send,
+                );
+                if (send) endComments();
+                else setPlacing(null);
+                return said;
+              }}
+              onReply={(comment, text, send) => {
+                const at = { page: page.id, comment };
+                say(text === '' ? [] : [{ op: 'reply', ...at, text, by: 'user' }], comment, send);
+              }}
+              onRemove={(comment) => change([{ op: 'remove_comment', page: page.id, comment }])}
             />
           </SlideCanvas>
         </SlideStage>
@@ -518,7 +661,7 @@ export function SlidesEditor({
           />
         )}
       </div>
-      {inspector && (
+      {inspector && !wide && (
         <SlideInspector
           {...settings}
           tab={inspector}
@@ -537,12 +680,12 @@ export function SlidesEditor({
           onClose={closeMenu}
         />
       )}
-      {playing && (
+      {playing !== null && (
         <SlideShow
           deck={deck}
-          from={index}
+          from={playing}
           onClose={(at) => {
-            setPlaying(false);
+            setPlaying(null);
             go(at);
             root.current?.focus();
           }}

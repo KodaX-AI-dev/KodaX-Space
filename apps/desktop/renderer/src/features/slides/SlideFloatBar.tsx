@@ -76,6 +76,23 @@ const [GAP, EDGE] = [12, 8];
 /** Under the bar at the top of the desk, and over the one at its foot. */
 const [TOP, FOOT] = [58, 62];
 
+/** No farther away than this, the bar still seems to belong to the element. */
+const NEAR = 150;
+
+/** Where on the desk something can be read that a bar would cover. */
+function wordsOn(desk: HTMLElement): readonly DOMRect[] {
+  return [
+    ...desk.querySelectorAll<HTMLElement>('[data-slide-element]:not([aria-pressed="true"])'),
+  ].flatMap((node) => {
+    const { kind } = node.dataset;
+    if (kind === 'rect' || kind === 'image') return [];
+    if (kind !== 'text') return [node.getBoundingClientRect()];
+    const words = document.createRange();
+    words.selectNodeContents(node.querySelector('.slide-words') ?? node);
+    return [...words.getClientRects()];
+  });
+}
+
 /** Puts the bar over what is picked, wherever that is on the desk right now. */
 function usePlace(table: boolean): (node: HTMLDivElement | null) => void {
   const bar = useRef<HTMLDivElement | null>(null);
@@ -98,7 +115,25 @@ function usePlace(table: boolean): (node: HTMLDivElement | null) => void {
     const fits = below + height <= area.height - FOOT;
     const middle = (left + right) / 2 - width / 2;
     const x = Math.max(EDGE, Math.min(middle, area.width - width - EDGE));
-    const y = above >= TOP ? above : fits ? below : TOP;
+    const words = wordsOn(desk);
+    const covered = (y: number): number =>
+      words.filter(
+        (word) =>
+          word.left - area.left < x + width &&
+          word.right - area.left > x &&
+          word.top - area.top < y + height &&
+          word.bottom - area.top > y,
+      ).length;
+    // Over the edge of the page nothing is covered, as long as that is not far away.
+    const sheet = desk.querySelector('[data-testid="slides-stage"]')!.getBoundingClientRect();
+    const edge = sheet.top - area.top - GAP / 2 - height;
+    const places = [
+      ...(above >= TOP ? [above] : []),
+      ...(edge >= TOP && top - edge - height < NEAR ? [edge] : []),
+      ...(fits ? [below] : []),
+    ];
+    const least = Math.min(...places.map(covered));
+    const y = places.find((place) => covered(place) === least) ?? TOP;
     node.style.left = `${x}px`;
     node.style.top = `${y}px`;
     node.style.visibility = 'visible';

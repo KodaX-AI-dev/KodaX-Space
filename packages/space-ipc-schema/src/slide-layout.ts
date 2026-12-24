@@ -1028,11 +1028,68 @@ export function pageInStyle(page: SlidePage, styleId: string): SlidePage {
   };
 }
 
-/** What a reader would notice as wrong: text that does not fit, or a chart whose data is uneven. */
+/** What can be wrong with how a page looks. */
+export type SlideFlaw = 'tight' | 'outside' | 'overlap' | 'small';
+export interface SlideIssue {
+  readonly page: string;
+  readonly element: string;
+  readonly flaw: SlideFlaw;
+  /** What it lies over. */
+  readonly over?: string;
+}
+/** Smaller than this and it cannot be read from the back of the room. */
+const SMALLEST = 13;
+const OUTSIDE = 6;
+
+/** How much of two boxes is one and the same place. */
+export const shared = (a: ReturnType<typeof seenBox>, b: ReturnType<typeof seenBox>): number =>
+  Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x)) *
+  Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+
+/** What a reader would notice: words that do not fit, leave the page, cover others or are tiny. */
+export function slidePageIssues({ id: page, elements }: SlidePage): SlideIssue[] {
+  const read = elements.filter(({ type }) => type !== 'image' && type !== 'rect');
+  return elements.flatMap((element) => {
+    const { id, type } = element;
+    const found = (flaw: SlideFlaw, over?: string): SlideIssue[] => [
+      { page, element: id, flaw, ...(over === undefined ? {} : { over }) },
+    ];
+    // Pictures and shapes may well run off the page.
+    if (type === 'image' || type === 'rect') return [];
+    if (type === 'text' && element.text.trim() === '') return [];
+    if (type === 'text' && !fits(element.text, element.size, element.w, element.h * 1.12))
+      return found('tight');
+    const box = seenBox(element);
+    if (
+      box.x < -OUTSIDE ||
+      box.y < -OUTSIDE ||
+      box.x + box.w > SLIDE_WIDTH + OUTSIDE ||
+      box.y + box.h > SLIDE_HEIGHT + OUTSIDE
+    )
+      return found('outside');
+    if (type !== 'chart' && element.size < SMALLEST) return found('small');
+    const over = read.slice(0, read.indexOf(element)).find((item) => {
+      const other = seenBox(item);
+      return shared(box, other) > 0.2 * Math.min(box.w * box.h, other.w * other.h);
+    });
+    return over ? found('overlap', over.id) : [];
+  });
+}
+
+const FLAWS: Readonly<Record<SlideFlaw, string>> = {
+  tight: 'text does not fit its box; shorten it or split the page',
+  outside: 'it runs off the page',
+  overlap: 'it covers',
+  small: 'the text is too small to read',
+};
+
+/** The same for the agent, with charts and tables whose data is uneven. */
 export function slidePageProblems(page: SlidePage): string[] {
-  return page.elements.flatMap((element) => {
-    if (element.type === 'text' && !fits(element.text, element.size, element.w, element.h * 1.12))
-      return [`${page.id}/${element.id}: text does not fit its box; shorten it or split the page`];
+  const looks = slidePageIssues(page).map(
+    ({ element, flaw, over }) =>
+      `${page.id}/${element}: ${FLAWS[flaw]}${over === undefined ? '' : ` ${over}`}`,
+  );
+  const data = page.elements.flatMap((element) => {
     if (
       element.type === 'chart' &&
       element.series.some((series) => series.values.length !== element.categories.length)
@@ -1051,4 +1108,5 @@ export function slidePageProblems(page: SlidePage): string[] {
       return [`${page.id}/${element.id}: every row needs the same number of cells`];
     return [];
   });
+  return [...looks, ...data];
 }

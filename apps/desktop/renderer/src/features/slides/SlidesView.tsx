@@ -11,6 +11,7 @@ import { SlidePageView } from './SlidePageView.js';
 import { SlideRail } from './SlideRail.js';
 import { SlidesEditor } from './SlidesEditor.js';
 import { SlidesOutline } from './SlidesOutline.js';
+import { nextShown } from './slidePages.js';
 import { useOpenPage } from './slideSelection.js';
 import { SlideShow } from './SlideShow.js';
 import { SlideStage } from './SlideStage.js';
@@ -85,7 +86,7 @@ function SlidesReader({
   readonly notice?: ReactNode;
 }): JSX.Element {
   const [index, open] = useOpenPage(deckKey, deck);
-  const [playing, setPlaying] = useState(false);
+  const [playing, setPlaying] = useState<number | null>(null);
   const [zoom, setZoom] = useState<number | null>(null);
   const [percent, setPercent] = useState(1);
   const root = useRef<HTMLDivElement | null>(null);
@@ -105,7 +106,7 @@ function SlidesReader({
               percent={percent}
               fits={zoom === null}
               onGo={open}
-              onPlay={() => setPlaying(true)}
+              onPlay={(start) => setPlaying(start ? (nextShown(deck, -1, 1) ?? 0) : index)}
               onZoom={setZoom}
             />
           </>
@@ -120,12 +121,12 @@ function SlidesReader({
           />
         </div>
       </SlideStage>
-      {playing && (
+      {playing !== null && (
         <SlideShow
           deck={deck}
-          from={index}
+          from={playing}
           onClose={(at) => {
-            setPlaying(false);
+            setPlaying(null);
             open(at);
             root.current?.focus();
           }}

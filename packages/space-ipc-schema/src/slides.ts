@@ -307,6 +307,14 @@ export const slideElementSchema = z.discriminatedUnion('type', [
 ]);
 export type SlideElement = z.infer<typeof slideElementSchema>;
 
+/** A line drawn over the page by hand: its corners, in order. */
+export const slideStrokeSchema = z
+  .array(z.tuple([z.number().int(), z.number().int()]))
+  .min(2)
+  .max(240);
+export type SlideStroke = z.infer<typeof slideStrokeSchema>;
+export const slideStrokesSchema = z.array(slideStrokeSchema).min(1).max(20);
+
 /** A remark pinned to a page. The agent sees it, does what it asks, and answers below it. */
 export const slideCommentSchema = z.object({
   id: idSchema,
@@ -314,6 +322,8 @@ export const slideCommentSchema = z.object({
   element: idSchema.optional(),
   x: z.number().min(0).max(SLIDE_WIDTH),
   y: z.number().min(0).max(SLIDE_HEIGHT),
+  /** Drawn around what it is about; then it hangs on no element. */
+  marks: slideStrokesSchema.optional(),
   thread: z
     .array(z.object({ by: z.enum(['user', 'agent']), text: z.string().min(1).max(1000) }))
     .min(1)
@@ -331,6 +341,8 @@ export const slidePageSchema = z.object({
   background: slideColorSchema.optional(),
   notes: z.string().max(4000).optional(),
   comments: z.array(slideCommentSchema).max(50).optional(),
+  /** Left out when the deck is presented; it stays in the file. */
+  skip: z.literal(true).optional(),
 });
 export type SlidePage = z.infer<typeof slidePageSchema>;
 

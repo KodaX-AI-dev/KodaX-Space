@@ -115,27 +115,58 @@ test('watch a deck being made, comment on it, arrange it and present it', async 
     await expect(page.getByTestId('slide-history')).toContainText('First draft');
     await page.keyboard.press('Escape');
 
-    // ---- a comment, pinned to the title and answered there
+    // ---- a comment about what is drawn around, answered where it was made
     await page.getByTestId('slide-expand').click();
     await rail.getByRole('button', { name: 'Page 3', exact: true }).click();
     const stage = page.getByTestId('slides-stage');
     const element = (id: string) => stage.locator(`[data-slide-element="${id}"]`);
     const tools = page.getByTestId('slide-tools');
     await tools.getByRole('button', { name: 'Add a comment' }).click();
-    await element('title').click({ position: { x: 14, y: 10 } });
-    await page.getByTestId('slide-comment-text').fill('太长了，一行说完');
+    const marks = page.getByTestId('slide-mark-tools');
+    await marks.getByRole('button', { name: 'Pen' }).click();
+    const title = (await element('title').boundingBox())!;
+    const loop = [
+      [0, 0],
+      [1, 0],
+      [1, 1],
+      [0, 1],
+      [0, 0],
+    ] as const;
+    await page.mouse.move(title.x - 6, title.y - 6);
+    await page.mouse.down();
+    for (const [x, y] of loop)
+      await page.mouse.move(
+        title.x - 6 + x * (title.width + 12),
+        title.y - 6 + y * (title.height + 12),
+        { steps: 4 },
+      );
+    await page.mouse.up();
+    // The words can be typed right after the line.
+    await expect(page.getByTestId('slide-comment-text')).toBeFocused();
+    await page.keyboard.type('太长了，一行说完');
     await page.screenshot({ path: path.join(SHOTS, '21-comment.png') });
-    await page.getByTestId('slide-comment-text').press('Enter');
+    await page.getByRole('button', { name: 'Keep for later' }).click();
+    await marks.getByRole('button', { name: 'Stop commenting' }).click();
     const pin = page.getByTestId('slide-comment-pin');
     await expect(pin).toHaveAttribute('data-answered', 'false');
     await expect(notice).toContainText('Comments for AI: 1');
     await notice.getByRole('button', { name: 'Send to AI' }).click();
+    await expect(pin).toHaveAttribute('data-asked', 'true');
     await expect(element('title')).toHaveText('电商连续增长', { timeout: 30_000 });
     await expect(pin).toHaveAttribute('data-answered', 'true');
     await waitSdkIdle(space, sessionId);
+    expect(provider.requests.at(-1)).toContain('1. Page 3 what I circled: title: 太长了，一行说完');
     await pin.click();
     await expect(page.getByTestId('slide-comment')).toContainText('标题改短了');
     await page.screenshot({ path: path.join(SHOTS, '22-answered.png') });
+    // Saying more is sent with Return, and answered in the same place.
+    await page.getByTestId('slide-comment-text').fill('再短一点');
+    await page.getByTestId('slide-comment-text').press('Enter');
+    await expect(page.getByTestId('slide-comment')).toContainText('AI is working on it');
+    await expect(page.getByTestId('slide-comment').getByRole('listitem')).toHaveCount(4, {
+      timeout: 30_000,
+    });
+    await waitSdkIdle(space, sessionId);
     await page.getByTestId('slide-comment').getByRole('button', { name: 'Done, remove' }).click();
     await expect(pin).toHaveCount(0);
 

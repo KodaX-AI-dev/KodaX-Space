@@ -27,6 +27,9 @@ interface Near {
 export function FloatingPanel({
   near,
   side = 'below',
+  at,
+  stays = false,
+  focus,
   owner,
   onClose,
   testId,
@@ -35,6 +38,12 @@ export function FloatingPanel({
 }: {
   readonly near: () => Near;
   readonly side?: Side;
+  /** Another value looks for the place anew, keeping what is in the panel. */
+  readonly at?: string;
+  /** A press elsewhere leaves it open: there may be something written in it. */
+  readonly stays?: boolean;
+  /** What takes the keyboard, as soon as the panel is in its place and can be seen. */
+  readonly focus?: string;
   /** The button that opened it, whose presses are its own business. */
   readonly owner?: RefObject<HTMLElement | null>;
   readonly onClose: () => void;
@@ -47,14 +56,16 @@ export function FloatingPanel({
   const latest = useRef({ near, onClose });
   latest.current = { near, onClose };
   useLayoutEffect(() => {
-    const at = latest.current.near();
+    const by = latest.current.near();
     const { width, height } = panel.current!.getBoundingClientRect();
+    // On the other side when there is no room on this one.
+    const turned = by.right + GAP + width > window.innerWidth && by.left - GAP - width > 0;
     const [left, top] =
       side === 'right'
-        ? [at.right + GAP, at.top]
+        ? [turned ? by.left - GAP - width : by.right + GAP, by.top]
         : [
-            (at.left + at.right) / 2 - width / 2,
-            side === 'above' ? at.top - GAP - height : at.bottom + GAP,
+            (by.left + by.right) / 2 - width / 2,
+            side === 'above' ? by.top - GAP - height : by.bottom + GAP,
           ];
     const inside = (value: number, size: number, room: number): number =>
       Math.max(GAP, Math.min(value, room - size - GAP));
@@ -62,11 +73,17 @@ export function FloatingPanel({
       left: inside(left, width, window.innerWidth),
       top: inside(top, height, window.innerHeight),
     });
-  }, [side]);
+  }, [side, at]);
+  const placed = place !== null;
+  useEffect(() => {
+    if (placed && focus)
+      panel.current?.querySelector<HTMLElement>(focus)?.focus({ preventScroll: true });
+  }, [placed, focus]);
   useEffect(() => {
     const close = (): void => latest.current.onClose();
     const onPointer = (event: PointerEvent): void => {
       const target = event.target as Element;
+      if (stays || target.closest?.('[data-keeps-panel]')) return;
       if (panel.current?.contains(target) || owner?.current?.contains(target)) return;
       // A panel opened from inside this one comes after it in the page, and is part of it.
       const inner = target.closest?.('[data-floating]');
@@ -87,7 +104,7 @@ export function FloatingPanel({
       window.removeEventListener('keydown', onKey, true);
       window.removeEventListener('resize', close);
     };
-  }, [owner]);
+  }, [owner, stays]);
   return createPortal(
     <div
       ref={panel}

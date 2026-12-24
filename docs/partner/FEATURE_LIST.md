@@ -273,15 +273,17 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
   - 逐页生成：`create_slides` 的 `outline` 记下整份目录，未写的页存在 `coming`，`update_slides` 的 `add_page` 每次写一页，回答里说明下一页是什么。只在末尾加页时不检查版本，因此用户可以同时修改前面的页。做的过程中存下的版本以 `SLIDES_IN_THE_MAKING` 标记，历史中不显示。界面的跟随、标记和提示在 `useAgentPages.ts`。
   - 局部样式：文字仍是一段纯文本，样式不同的部分另记在 `marks`（`slide-words.ts`），Agent 改字不受影响；表格的单元格样式记在 `cells`，列宽、行高记在 `widths`、`heights`。合并的格子记在左上角那一格的 `rowSpan` / `colSpan`，网格本身始终完整，被盖住的格子留空。`slide-table.ts` 的 `slideCellText` 把一格变成一段文字，页面、输入和导出都用它，所以格子里也能只改几个字。`format` 的 `part` 限定到几个字或一块格子，`merge` 合并或拆分。
   - 页面上打字：`SlideTextField.tsx`（文字，每次输入后按数据重画，输入法组字时不动）、`SlideTableField.tsx`（表格，正在输入的那一格用的也是 `SlideTextField`）、`SlideCrop.tsx`（裁剪）。`slidePart.ts` 记住正在改哪一部分，工具条、设置面板、右键和快捷键都经过 `slideEdits.ts`，因此效果一致。工具条在 `SlideFloatBar.tsx`。
-  - 批注：保存在页面的 `comments` 中，`comment` / `reply` / `remove_comment` 与其他修改走同一套；工具里的回复一律记为 Agent 所写。界面在 `SlideComments.tsx`。
+  - 批注：保存在页面的 `comments` 中，`comment` / `reply` / `remove_comment` 与其他修改走同一套；工具里的回复一律记为 Agent 所写。可以点一处，也可以画圈或框选（`SlideMarks.tsx`）：画的线存在批注的 `marks` 里，`slide-marks.ts` 算出圈住了哪些元素，Agent 拿到的是元素名称，不是线条。写完直接发给 AI 或先记下；发出去的批注在原处显示“AI 正在改”（`useAskedComments.ts`），回复也在原处。界面在 `SlideComments.tsx`。
+  - 整页操作：`SlideRail.tsx` 支持多选、右键、复制粘贴（可跨 PPT）和“看全部页面”，改动由 `slidePages.ts` 算出。放映时跳过的页带 `skip`，导出的 PPTX 里是隐藏页。
+  - 查找替换：`slideFind.ts` 覆盖文字、表格、图表名称和讲稿，替换后保留样式。检查排版：`slide-layout.ts` 的 `slidePageIssues` 找出超出框、出页面、重叠和字太小，界面（`SlideCheck.tsx`）和 Agent 做完一页后的自查用同一份规则。
   - 手动编辑：`features/slides/deckDrafts.ts` 负责保存、撤销和合并。`artifact.create` 增加 `baseVersion`（版本已变时不保存并返回 `outdated`）与 `amend`（写回本次编辑的版本）；Agent 开始运行后不再写回，避免改动它可能已读过的版本。版本满 100 时 PPT 丢弃最旧的，其他类型仍拒绝。
   - 编辑器：`SlidesEditor.tsx` 组装 `SlideRail`（页面）、`SlideStage`（画布与缩放）、`SlideCanvas`（选中、拖动、改字）、`SlideToolbar`（悬浮工具条）、`SlideInspector`（设置、样子、图层）。`slideSelection.ts` 保存打开的页和选中的元素，随消息写进 `<slide_selection>`；`deckExpanded.ts` 控制占满窗口。
   - 模版：`features/slides/templates/` 中的内容加样式，不是另一种格式；选中后把页面顺序写进 `<slide_template>` 随消息送出（`slideTemplateChoice.ts`），只含示例标题，不含示例数字。
   - PDF：`electron/slides/deck-pdf.ts` 在不显示的窗口中载入同一页面组件并打印。
-- Not yet: 逐个元素设置动画、演讲者双屏、圈选截图、把用户自己的 PPTX 变成模版；组合和锁定不写进导出的文件；打开别人的 PPTX（计划只改文字和位置）；文档与表格的模版。
+- Not yet: 逐个元素设置动画、演讲者双屏、把圈出的画面作为图片发给模型、把用户自己的 PPTX 变成模版；组合和锁定不写进导出的文件；打开别人的 PPTX（计划只改文字和位置）；文档与表格的模版。
 - Created: 2026-12-22
 - Updated: 2026-12-23
-- Evidence: `packages/space-ipc-schema/src/{slides,slide-table}.test.ts`、`features/slides/templates/templates.test.ts`、`electron/slides/slides-tools.test.ts`、`features/slides/**/*.test.ts`、`tests/e2e/{partner-slides,partner-slides-edit,partner-slides-agent,partner-slides-tools,partner-slides-table,partner-assets}.spec.ts`（真实 Electron 窗口，模型调用为脚本）。导出的 PPTX 用 macOS 系统预览渲染核对过版式（系统预览不显示任何图表）；在 macOS 的 WPS 中打开过文字样式、形状、图片和表格（含合并单元格）并据此修正了表格行线，图表页尚未在 WPS 中核对。尚未在 PowerPoint 中打开，尚未用真实模型验收内容质量。
+- Evidence: `packages/space-ipc-schema/src/{slides,slide-table}.test.ts`、`features/slides/templates/templates.test.ts`、`electron/slides/slides-tools.test.ts`、`features/slides/**/*.test.ts`、`tests/e2e/{partner-slides,partner-slides-edit,partner-slides-agent,partner-slides-tools,partner-slides-table,partner-slides-pages,partner-assets}.spec.ts`（真实 Electron 窗口，模型调用为脚本）。导出的 PPTX 用 macOS 系统预览渲染核对过版式（系统预览不显示任何图表）；在 macOS 的 WPS 中打开过文字样式、形状、图片和表格（含合并单元格）并据此修正了表格行线，图表页尚未在 WPS 中核对。尚未在 PowerPoint 中打开，尚未用真实模型验收内容质量。
 
 ## Summary
 

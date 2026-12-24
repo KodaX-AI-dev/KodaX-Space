@@ -537,6 +537,7 @@ export async function writeDeckPptx(deck: SlideDeck, readPicture: ReadPicture): 
     const outlines = new Map<string, ImageElement>();
     cuts.push(outlines);
     const slide = pres.addSlide();
+    slide.hidden = page.skip === true;
     slide.background = { color: hex(slideBackground(style, page)) };
     if (slideHasFoot(page.layout)) {
       const { x, y, w, h, size } = SLIDE_FOOT;

@@ -614,10 +614,126 @@ html.q-minimal .partner-stage ::after {
   border-right: 1px solid rgb(var(--border-default));
   background: rgb(var(--surface-4));
 }
+.slides-rail-head {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 10px 8px 4px;
+}
+.slides-rail-list {
+  display: flex;
+  min-height: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 10px;
+  overflow-y: auto;
+  padding: 8px 10px;
+}
+.slides-rail-page {
+  position: relative;
+  display: flex;
+  gap: 6px;
+}
+.slides-rail-page[data-dragged='true'] {
+  opacity: 0.4;
+}
+.slides-rail-page:is([data-gap='before'], [data-gap='after'])::before {
+  position: absolute;
+  right: 0;
+  left: 24px;
+  height: 3px;
+  border-radius: 2px;
+  background: #2f6fd6;
+  content: '';
+}
+.slides-rail-page[data-gap='before']::before {
+  top: -7px;
+}
+.slides-rail-page[data-gap='after']::before {
+  bottom: -7px;
+}
+.slides-rail-number {
+  display: flex;
+  width: 16px;
+  flex-shrink: 0;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+  padding-top: 2px;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: rgb(var(--fg-muted));
+}
+.slides-rail-number[data-open='true'] {
+  font-weight: 500;
+  color: #2f6fd6;
+}
+.slides-rail-sheet {
+  display: block;
+  min-width: 0;
+  flex: 1;
+  align-self: flex-start;
+  overflow: hidden;
+  border-radius: 5px;
+  outline: 1px solid rgb(var(--border-default));
+}
+.slides-rail-sheet:hover {
+  outline-color: rgb(var(--border-strong));
+}
+.slides-rail-sheet[data-picked='true'] {
+  outline: 2px solid rgb(47 111 214 / 0.45);
+  outline-offset: 1px;
+}
+.slides-rail-sheet[aria-current='true'],
+.slides-rail-sheet:focus-visible {
+  outline: 2px solid #2f6fd6;
+  outline-offset: 1px;
+}
+.slides-rail-page[data-skipped='true'] .slides-rail-sheet > * {
+  opacity: 0.35;
+}
+.slides-rail-comments {
+  position: absolute;
+  top: -5px;
+  right: -5px;
+  min-width: 16px;
+  height: 16px;
+  border: 1.5px solid #fff;
+  border-radius: 8px 8px 8px 2px;
+  background: #2f6fd6;
+  padding: 0 3px;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+  color: #fff;
+}
+.slides-rail-more {
+  position: absolute;
+  right: 4px;
+  bottom: 4px;
+  display: flex;
+  width: 28px;
+  height: 24px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 6px;
+  background: rgb(var(--surface-4));
+  color: rgb(var(--fg-primary));
+  opacity: 0;
+  box-shadow: 0 1px 2px rgb(0 0 0 / 0.08);
+}
+.slides-rail-page:hover > .slides-rail-more,
+.slides-rail-more:focus-visible {
+  opacity: 1;
+}
 .slides-rail-add {
   display: flex;
-  width: 100%;
+  min-width: 0;
   height: 30px;
+  flex: 1;
   align-items: center;
   justify-content: center;
   gap: 5px;
@@ -642,6 +758,53 @@ html.dark .slides-desk {
   flex-direction: column;
   border-left: 1px solid rgb(var(--border-default));
   background: rgb(var(--surface-4));
+}
+/* What was found, or what the keys are: under the view bar, over the desk. */
+.slides-card {
+  position: absolute;
+  z-index: 6;
+  top: 60px;
+  right: 12px;
+  display: flex;
+  width: min(300px, calc(100% - 24px));
+  max-height: calc(100% - 130px);
+  flex-direction: column;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 12px;
+  background: rgb(var(--surface-4));
+  padding: 10px 12px 12px;
+  box-shadow: 0 8px 28px rgb(20 28 40 / 0.14);
+}
+.slide-marks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+.slide-marks[data-drawing='true'] {
+  pointer-events: auto;
+  cursor: crosshair;
+  touch-action: none;
+}
+.slide-marks > polyline {
+  fill: none;
+  stroke: #f5403c;
+  stroke-width: 5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  /* Seen on any ground, a red one included. */
+  filter: drop-shadow(0 0 1px rgb(255 255 255 / 0.9));
+}
+.slide-marks > rect {
+  fill: none;
+  stroke: #2f6fd6;
+  stroke-width: 2;
+  stroke-dasharray: 7 5;
+}
+::highlight(slide-found) {
+  background-color: rgb(255 208 64 / 0.75);
+  color: #1c1c1c;
 }
 /* Beside the conversation the settings take the place of the page list, not of the page. */
 @container slides (max-width: 900px) {
@@ -768,6 +931,40 @@ button.slide-plan-sketch:focus-visible {
   .slides-rail {
     width: 172px;
   }
+}
+/* All pages at once: the list takes the whole desk. */
+.slides-rail[data-wide='true'] {
+  display: flex;
+  width: 100%;
+  border-right: 0;
+  background: #ececea;
+}
+html.dark .slides-rail[data-wide='true'] {
+  background: #0b0b0c;
+}
+.slides-rail[data-wide='true'] .slides-rail-head {
+  justify-content: space-between;
+  padding: 12px 20px 4px;
+}
+.slides-rail[data-wide='true'] .slides-rail-add {
+  flex: none;
+  padding: 0 10px;
+}
+.slides-rail[data-wide='true'] .slides-rail-list {
+  display: grid;
+  align-content: start;
+  grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+  gap: 22px 18px;
+  padding: 14px 24px 28px;
+}
+.slides-rail[data-wide='true'] .slides-rail-page::before {
+  inset: 0 auto 0 14px;
+  width: 3px;
+  height: auto;
+}
+.slides-rail[data-wide='true'] .slides-rail-page[data-gap='after']::before {
+  right: -10px;
+  left: auto;
 }
 .slides-bar {
   display: flex;
