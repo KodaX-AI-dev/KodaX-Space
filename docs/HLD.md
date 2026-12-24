@@ -394,7 +394,7 @@ KodaX 生态已有 MCP 能力。`v0.1.33` 按公开服务拆分所有权：Coder
 
 ### 6.4 Connector foundation（F096）
 
-> 2026-11-29：F096 已移出路线图。连接器已交付（PF002、PF004–PF006），F153（`v0.2.12`）把同一连接器目录开放给 Coder，与 MCP 并列。本节保留为设计约束。
+> 2026-11-29：F096 已移出路线图。连接器已交付（PF002、PF004–PF006），F153（`v1.1.0`，原 `v0.2.12`）把同一连接器目录开放给 Coder，与 MCP 并列。本节保留为设计约束。
 
 Connector 不是 “OAuth-flavored MCP” 的同义词。F096 定义 provider-specific adapter + shared catalog/auth/read snapshot/provenance/revocation boundary：
 
@@ -459,7 +459,7 @@ type Project = {
   禁宏/链接更新、取消和整树清理。
 - 该基线用于先完成功能和故障隔离，不宣称 OS 层文件系统/网络/进程/native-resource
   containment，也不因缺少 OS backend 禁用已经通过功能/保真测试的 adapter。
-- F138 在 `post-v0.5.x` 以可替换 backend 增加平台强制隔离；可复用 KodaX 0.7.78
+- F138 在 `post-v1.x`（原 `post-v0.5.x`）以可替换 backend 增加平台强制隔离；可复用 KodaX 0.7.78
   的公开 command-sandbox facade，但文档 staging、凭据、native-resource、打包和平台验收
   仍由 Space 持有，也不回溯改变 Document Job、Presentation Project 或 Delivery 契约。
 
@@ -848,7 +848,7 @@ Space 严格遵守：
 ### 19.1 记忆笔记与知识库
 
 - 0.1.31 已验证 KodaX 0.7.68 `/experimental-memory`、policy shape 和 managed-run lifecycle，并只向 `space.version`/脱敏诊断投影 bounded metadata；KodaX/F228 仍分别是 runtime 与 durable governance owner。
-- F117（`v0.2.16`）改为记忆笔记：Coder 与 Partner 共用同一组用户级与项目级笔记，运行提出候选、用户审阅、KodaX 自动召回。原 KX-F260/F228 Memory Agent 设计作废。
+- F117（`v1.4.0`，原 `v0.2.16`）改为记忆笔记：Coder 与 Partner 共用同一组用户级与项目级笔记，运行提出候选、用户审阅、KodaX 自动召回。原 KX-F260/F228 Memory Agent 设计作废。
 - 知识库是 F154（`v0.2.6`，设计中）：按 [LLM Wiki](llm-wiki.md) 模式的 markdown wiki（`raw/`、`wiki/`、`index.md`、`log.md`、schema），索引 + 链接 + 全文检索，不用向量；两个界面共用，替换现有 `partner-kb.json`。KodaX SDK 保持业务无关，只提供通用运行时原语（`writableRoots`/`readOnlyRoots`、`session.list` 临时会话过滤、ADR-091 规则收紧与既有路径判定导出）；Wiki 无 UI 纯 TS 核心模块（零 Electron 耦合，定型后可抽独立包 `@kodax-ai/wiki`）、Space 内置 `wiki` Skill 与 4 套模板、桌面管理界面、Markdown/`[[wikilink]]` 阅读器、二进制 `raw/` 隔离抽取旁路、批量入库交互与旧库迁移均由 Space 独立演进。记忆不保存文档正文；笔记可引用 wiki 页面。
 - KodaX FEATURE_308 把记忆重建为笔记（每条一个 markdown 文件，user/project 两个范围，candidate/active/disputed/archived 状态），F228 的 inbox/refs/curator/hints 契约随之退出。Space 的 Memory 面板与 `/memory` 改走 v2 Host `memory.list/get/approve/forget`：`RuntimeHostAdapter.hostClient()` 惰性打开一个 `ensureKodaXHostClient` 连接，与 v1 Runtime 共用同一 Host，关闭时一并关闭；`MemoryNotesService` 目前只解析 Coder session 的 projectRoot（F117 扩展到 Partner），命令带 `requestId` 与所看版本的 `ifRevision`。这是 v1→v2 迁移的第一个域，其余域仍走 v1，直到适配层整体迁移。
 - F118 learned Skill safety surface（`v0.1.35`）已随 KodaX ADR-085（FEATURE_309）退役：KodaX 不再自动学习 Skill，删除了 `runtime.learning`、Host `learning.*`、`learningCenter`/`skillLearningLoop` 能力和 `learning:*` scope。Space 相应删除 Task Dock 的 Learned Skills 分区、`learning.*` IPC、`/learn`、`/skill(s) pending|ledger`、`/workflow pending` 与 `SPACE_DISABLE_LEARNING_MUTATIONS`。已批准的学到的 Skill 由 Host 启动时一次性转成用户 Skill，按普通 Skill 显示；旧的 `runtime-learning-cursor.json` 不再读取。
@@ -896,22 +896,24 @@ Space 严格遵守：
 | `v0.1.45`           | Align exact KodaX 0.7.95 with `conversationHistory:2`/`runtimeExitSettlement:2`/`sandboxRuntime:5`, replace the ask-user modal with inline conversation cards plus dock recall and head-card keyboard control, recover admitted Runs after daemon reconnect, and keep one bubble per idempotent send. |
 | `v0.1.40`           | Align the exact KodaX 0.7.86 package and manual, require sandboxRuntime v3, qualify the packaged Windows Shell chain, and reconcile stale inline owners through the SDK.                                                                                                                              |
 | `v0.1.38`           | Align the exact KodaX 0.7.84 package and manual while preserving bounded Agent progress, same-owner Stop recovery, and Session reactivation identity boundaries.                                                                                                                                      |
-| `v0.1.61-v0.1.73`   | Bug-fix only (2026-11-29); former feature lanes moved to 0.2.x (§20.2).                                                                                                                                                                                                                               |
+| `v0.1.61-v0.1.73`   | Bug-fix only (2026-11-29); former feature lanes moved to 1.x (§20.2).                                                                                                                                                                                                                                 |
 
-### 20.2 Active 0.2.x architecture lanes
+### 20.2 Active 1.0 GA & 1.x architecture lanes
 
-| Lane      | Architectural change                                                                                                             |
-| --------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `v0.2.0`  | Replace the v1 daemon connection with the v2 Host protocol; one continuous transcript per Session (F152); Space-owned `1:N` local automations & 0-Token triggered tasks over v2 dispatch (F097). |
-| `v0.2.2`  | Release gate on the v2 Host: version cohesion, Host identity in diagnostics, packaged smoke, channels and signing policy (F094). |
-| `v0.2.5`  | Complete locale gates, including main-process and connector strings (F076).                                                      |
-| `v0.2.6`  | LLM Wiki knowledge base for both surfaces, design-first (F154).                                                                  |
-| `v0.2.11` | Add isolated governed browser sessions bound through v2 Host Tool leases, with citable web snapshots.                            |
-| `v0.2.12` | Make connectors, experts, output files and evidence shared capabilities of both surfaces; delete Partner-only copies (F153).     |
-| `v0.2.14` | Explicitly refreshable/versioned Partner artifacts (F110; scheduled refresh delegates to F097).                                  |
-| `v0.2.15` | One Space document Host Tool for DOCX/PDF/XLSX/PPTX bound to both surfaces (F137).                                               |
-| `v0.2.16` | Memory notes for both surfaces over v2 `memory.*` (F117); semantic motion (F139).                                                |
-| `v0.2.18` | Verified native PPTX on the F137 service for both surfaces (F129).                                                               |
+| Lane        | Architectural change                                                                                                                                                                               |
+| ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v1.0.0`    | **1.0 GA** (promoted from `v0.2.0`): SDK v2 Host + continuous transcript (F152), LLM Wiki (F154), declarative UI extensions & Skill binding / home menus (F155–F157), and local automations (F097). |
+| `v1.0.1`    | Release gate on the v2 Host: version cohesion, Host identity in diagnostics, packaged smoke, channels and signing policy (F094).                                                                   |
+| `v1.0.2`    | Main-process title search across all projects and tasks (F158).                                                                                                                                    |
+| `v1.0.3`    | Complete locale gates, including main-process and connector strings (F076).                                                                                                                        |
+| `v1.0.4`    | Semantic motion, scroll affordance and state emphasis (F139).                                                                                                                                      |
+| `v1.1.0`    | Make connectors, experts, output files and evidence shared capabilities of both surfaces; delete Partner-only copies (F153).                                                                       |
+| `v1.2.0`    | Add isolated governed browser sessions bound through v2 Host Tool leases, with citable web snapshots (F050).                                                                                       |
+| `v1.3.0`    | Explicitly refreshable/versioned Partner artifacts (F110; scheduled refresh delegates to F097).                                                                                                    |
+| `v1.4.0`    | Memory notes for both surfaces over v2 `memory.*` (F117).                                                                                                                                          |
+| `v1.5.0`    | One Space document Host Tool for DOCX/PDF/XLSX/PPTX bound to both surfaces (F137).                                                                                                                 |
+| `v1.6.0`    | Verified native PPTX on the F137 service for both surfaces (F129).                                                                                                                                 |
+| `post-v1.x` | OS-enforced document and native tool sandbox hardening (F138).                                                                                                                                     |
 
 ### 20.3 Non-committed watchlist
 

@@ -161,15 +161,15 @@ KodaX Space. Use a redistributable implementation or obtain explicit
 redistribution permission before adding equivalent builtin skills.
 
 F137 plans independent Chinese-first `docx`, `pdf`, `xlsx`, and `pptx`
-implementations for `v0.2.15`, bound as one Space document Host Tool for Coder and Partner. Their design starts from Space's own document
+implementations for `v1.5.0` (moved from `v0.2.15`), bound as one Space document Host Tool for Coder and Partner. Their design starts from Space's own document
 contracts and public format/library documentation; a later capability-only
 comparison is recorded without copying or translating proprietary prompts,
 code, examples, assets, tests, or structure. GA uses bounded Worker/child-process
 inspection and execution, cancellable jobs, and truthful validation while
 delivering complete format workflows. F137 owns reusable native PPTX mechanics;
-F129 later reuses them for Studio and target-Office verification. Adapter-backed
+F129 (`v1.6.0`) later reuses them for Studio and target-Office verification. Adapter-backed
 OCR/recalculation/render operations remain unavailable only when their adapters
-or functional/fidelity fixtures do not qualify; the post-v0.5.x F138 OS sandbox
+or functional/fidelity fixtures do not qualify; the `post-v1.x` F138 OS sandbox
 is not a prerequisite. First-party authored sources are kept separate from
 generated builtin snapshots. See
-[the v0.2.15 design](features/v0.2.15.md).
+[the v1.5.0 design](features/v1.5.0.md).

@@ -3,7 +3,7 @@
 - **Status**: Accepted
 - **Date**: 2026-11-29
 - **Supersedes**: [ADR-007](ADR-007-partner-surface-model.md) 中的工具白名单（`non-bash-subset`）、Partner 专属能力与"把 Partner 能力放进 Coder"的否决
-- **Companion**: [F153 设计](../features/v0.2.12.md#feature_153-shared-capabilities-for-coder-and-partner)、[F152 SDK v2 Host 迁移](../features/v0.2.0.md)、[PRD §2.3](../PRD.md)
+- **Companion**: [F153 设计](../features/v1.1.0.md#feature_153-shared-capabilities-for-coder-and-partner)、[F152 SDK v2 Host 迁移](../features/v0.2.0.md)、[PRD §2.3](../PRD.md)
 
 ## Context
 

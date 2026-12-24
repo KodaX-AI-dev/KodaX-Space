@@ -70,7 +70,7 @@ KodaX Space 是 KodaX 生态的**桌面客户端**——不是另一个 IDE，�
   - `v0.1.38`：KodaX 0.7.84、Agent progress/Stop 收敛、Session 重新激活恢复与全量发布文档同步
   - `v0.1.61-v0.1.73`：仅修 bug（2026-11-29）
   - `v0.2.0`：Space 迁移到 SDK v2 Host + 连续会话 transcript（F152）
-  - `v0.2.2-v0.2.18`：v2 发布就绪、本地化、governed browser、Coder/Partner 共享能力、local automations、原生文档 Skill、记忆笔记、LLM Wiki 知识库、原生演示
+  - `v1.0.0`（原 `v0.2.0` 升级）：v2 Host、连续会话流、LLM Wiki、声明式扩展与精确绑定、本地自动化、首页与菜单贡献；`v1.0.1`–`v1.6.0`：发布就绪、侧栏搜索、本地化、语义动效、Coder/Partner 共享能力、受控浏览器、可刷新 Artifact、记忆笔记、原生文档 Skill、原生演示
 
 ---
 
@@ -141,7 +141,7 @@ KodaX Space **不取代** CLI/REPL。三者关系：
 | Quick Entry / 全局热键                             | ✅ macOS only                                                    | —                            | ✅ Quick Ask / floating surfaces 已发布，继续做 Runtime 对齐                                |
 | 集成终端（应用内 shell）                           | ✅                                                               | ✅ 多 tab                    | ✅ 已发布                                                                                   |
 | 文件面板（diff / PDF / docx 预览）                 | ✅                                                               | ✅ 富预览                    | ✅ diff、artifact 与 Office/PDF 预览已发布                                                  |
-| In-app browser plugin（agent 操控本地 dev server） | —                                                                | ✅                           | `v0.2.11` governed Electron browser（F050）；不用 MCP 代替 host policy                      |
+| In-app browser plugin（agent 操控本地 dev server） | —                                                                | ✅                           | `v1.2.0` governed Electron browser（F050）；不用 MCP 代替 host policy                      |
 | Routines / Automations（定时 / 事件触发）          | ✅ 云                                                            | ✅ 复用 thread               | 不做云；`v0.2.0` 建立本地、可见、可审计的 `1:N` 定时与 0-Token 变化触发器（F097，参考 KBot 同底座设计，并与 Host G02 会话级定时互补） |
 | 远端 SSH session / devbox                          | ✅                                                               | ✅ alpha                     | 观察清单；没有版本承诺，先明确权限、所有权与恢复模型                                        |
 | Automatic Review Agent（高风险动作经审阅子 agent） | —                                                                | ✅                           | 观察清单；F130 已关闭，不创建第二套 Advisor primitive                                       |
@@ -151,7 +151,7 @@ KodaX Space **不取代** CLI/REPL。三者关系：
 | 自托管                                             | ❌                                                               | ❌                           | ✅ ← 关键差异                                                                               |
 | 数据本地化                                         | 部分（经 Anthropic 服务器）                                      | 部分（云 task 上行）         | ✅ 默认 ← 关键差异                                                                          |
 | 开源                                               | ❌                                                               | ❌（CLI 开源、Desktop 闭源） | ✅ KodaX 内核 Apache 2.0                                                                    |
-| Linux                                              | ❌                                                               | ❌                           | ✅ AppImage + deb release path already ships; channel/signing trust remains F094 (`v0.2.2`) |
+| Linux                                              | ❌                                                               | ❌                           | ✅ AppImage + deb release path already ships; channel/signing trust remains F094 (`v1.0.1`) |
 
 ### 2.2 与 Cursor / Windsurf / Cline 的差异
 
@@ -427,12 +427,12 @@ Repointel 的核心调用契约（`status / warm / preturn / context-pack / impa
 - 桌面通知（长任务完成、需要审批时）
 - 内置终端多 tab（对标 Codex Desktop）
 - 文件富预览：PDF / docx / xlsx / pptx 只读渲染（对标 Codex Desktop）
-- 共享能力（F153，`v0.2.12`）：连接器目录、专家、输出文件与交付、资料与证据对 Coder 与 Partner 通用；连接器写动作另行建项和威胁建模
-- LLM Wiki 知识库（F154，`v0.2.6`，设计中）：markdown wiki，随时加入资料，ingest/query/lint，无向量检索
-- 记忆笔记（F117，`v0.2.16`）：两个界面共用，运行提出、用户审阅、自动召回
+- 共享能力（F153，`v1.1.0`）：连接器目录、专家、输出文件与交付、资料与证据对 Coder 与 Partner 通用；连接器写动作另行建项和威胁建模
+- LLM Wiki 知识库（F154，`v1.0.0`，已随 `0.2.0-alpha.1` 交付）：markdown wiki，随时加入资料，ingest/query/lint，无向量检索
+- 记忆笔记（F117，`v1.4.0`）：两个界面共用，运行提出、用户审阅、自动召回
 - **Partner（当前已发布，继续扩展）** —— 见 [ADR-012](ADR/ADR-012-partner-is-a-session-policy-preset.md)：
   - _会话策略预设与工作区_（已交付）：专家库、场景模板、统一详情工作区（PF001、PF003、PF012），非 git 作用域与隐式入口；F152 第 5 批把 Partner 执行改为 `session.policy.update` 预设
-  - _Browser + Artifact 层_（`v0.2.11` 起）：governed browser 与可引用网页证据（F050），可刷新产物（F110，`v0.2.14`）。文档与研究能力由 Partner 专家库与 Skill 承担（2026-11-29 起 F051/F052 移出）
+  - _Browser + Artifact 层_（`v1.2.0` 起）：governed browser 与可引用网页证据（F050），可刷新产物（F110，`v1.3.0`）。文档与研究能力由 Partner 专家库与 Skill 承担（2026-11-29 起 F051/F052 移出）
   - _Partner verification contract_（已交付）：Agent Profile、工具可见性、source-faithfulness/citation-completeness 规则；后续只按真实 eval 缺口增强，不再保留 SDK R1/R2 Blocked 占位
   - 全场景全功能见 [§2.3](#23-partner-全场景--全功能)
 
@@ -616,30 +616,29 @@ File panel 内点击 git diff
 
 2026-11-29 复核：F130 已由 PF001/PF003/PF012 交付并关闭；F125/F127/F128 删除；F126 并入 F154；F101 并入 F094。
 
-### 9.3 0.2.x Desktop-native expansion
+### 9.3 1.0 GA & 1.x Desktop-native expansion
 
-| Version lane     | Outcome                                                                  |
-| ---------------- | ------------------------------------------------------------------------ |
-| `v0.2.0`         | Space on the SDK v2 Host + continuous session transcript (F152) + local automations & 0-Token triggered tasks (F097) |
-| `v0.2.1`         | v2 stabilization                                                         |
-| `v0.2.2`         | v2 release readiness, channels and signing policy (F094, absorbs F101)   |
-| `v0.2.3-v0.2.4`  | v2 stabilization reserve                                                 |
-| `v0.2.5`         | Localization completion (F076)                                           |
-| `v0.2.6`         | LLM Wiki knowledge base, design-first (F154)                             |
-| `v0.2.7-v0.2.10` | v2 stabilization reserve                                                 |
-| `v0.2.11`        | Governed browser and web evidence capture (F050)                         |
-| `v0.2.12`        | Shared capabilities for Coder and Partner (F153)                         |
-| `v0.2.13`        | Patch reserve                                                            |
-| `v0.2.14`        | Refreshable/versioned Partner artifacts (F110; scheduled refresh via F097) |
-| `v0.2.15`        | Native DOCX/PDF/XLSX/PPTX Skills for Coder and Partner (F137)            |
-| `v0.2.16`        | Memory notes for Coder and Partner (F117) + semantic motion (F139)       |
-| `v0.2.18`        | Verified native presentations for Coder and Partner (F129)               |
+> 2026-12-24 路线图重排：原 `v0.2.0` 升级为 `v1.0.0` GA，F094 移至 `v1.0.1`，小增强按 `v1.0.x` 顺延，大特性按中版本号 `v1.x.0` 递增。
+
+| Version lane | Outcome                                                                                                                                         |
+| ------------ | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v1.0.0`     | **1.0 GA**（原 `v0.2.0`）：SDK v2 Host + continuous transcript (F152) + LLM Wiki (F154) + UI extensions (F155/F156/F157) + local automations (F097) |
+| `v1.0.1`     | Release readiness, diagnostics, channels and signing policy (F094, absorbs F101)                                                                |
+| `v1.0.2`     | Sidebar search for projects and tasks (F158, renumbered from `v0.1.47` F153)                                                                    |
+| `v1.0.3`     | Localization completion gate (F076)                                                                                                             |
+| `v1.0.4`     | Semantic motion, scroll affordance and state emphasis (F139)                                                                                    |
+| `v1.1.0`     | Shared capabilities for Coder and Partner (F153, ADR-012)                                                                                       |
+| `v1.2.0`     | Governed browser and web evidence capture (F050)                                                                                                |
+| `v1.3.0`     | Refreshable/versioned Partner artifacts (F110; scheduled refresh via F097)                                                                      |
+| `v1.4.0`     | Memory notes for Coder and Partner (F117)                                                                                                       |
+| `v1.5.0`     | Native DOCX/PDF/XLSX/PPTX Skills for Coder and Partner (F137)                                                                                   |
+| `v1.6.0`     | Verified native presentations for Coder and Partner (F129)                                                                                      |
 
 Remote runner、Notebook、knowledge graph、向量检索、desktop screen automation、`zh-Hant`、local workspace isolation 和 Connector 写操作均有价值，但在满足 [FEATURES_ARCHIVED.md](FEATURES_ARCHIVED.md#watchlist-and-reopen-gates) 的 reopen gate 前不是版本承诺。
 
-### 9.4 post-v0.5.x security hardening
+### 9.4 post-v1.x security hardening
 
-F138 在 `v0.5.x` 产品线完成后，为已成熟的文档、Presentation 和 native adapter 执行面增加
+F138 在 `v1.x` 核心产品线（F137/F129）完成后，为已成熟的文档、Presentation 和 native adapter 执行面增加
 OS 强制的文件系统、网络、进程树、凭据和 native-resource 隔离。F137/F129 先使用有界
 Worker/独立子进程、私有 staging、超时取消、禁宏/链接更新和整树清理完成功能；F138 不回溯
 阻塞这些功能。KodaX 0.7.78 的公开 command-sandbox facade 可作为命令 containment 原语复用，
@@ -718,7 +717,7 @@ Worker/独立子进程、私有 staging、超时取消、禁宏/链接更新和�
 | ------- | ---------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | ~~Q1~~  | ~~Electron vs Tauri？~~                                    | **Electron**，见 [ADR-001](ADR/ADR-001-shell-electron.md)                                               |
 | Q2      | 是否在 Space 内置 Node runtime？                           | 是，与 KodaX bundle 同源                                                                                |
-| Q3      | Linux 当前状态？                                           | AppImage/deb 与 release staging 已存在；签名、channel policy 和持续平台 smoke 由 F094（`v0.2.2`）完成。 |
+| Q3      | Linux 当前状态？                                           | AppImage/deb 与 release staging 已存在；签名、channel policy 和持续平台 smoke 由 F094（`v1.0.1`）完成。 |
 | ~~Q4~~  | ~~Chat 面板是否复用 Coder session 后端？~~                 | **作废**：用 Quick Ask popover 替代独立 Chat 面板，见 [ADR-004](ADR/ADR-004-panel-model.md)             |
 | Q5      | 是否提供官方"Anthropic 兼容" connectors（GitHub、Slack）？ | 是，M2，作为可选                                                                                        |
 | Q6      | 名称 "Partner" 是否最终化？                                | 暂定；M2 前与法务/品牌确认                                                                              |

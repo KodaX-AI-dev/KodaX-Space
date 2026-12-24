@@ -67,8 +67,9 @@ Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍�
 | 查看 v0.1.33 的设计与发布证据       | [版本设计与实施状态](features/v0.1.33.md) / [发布记录](releases/v0.1.33-release-readiness.md) / [Feature List](FEATURE_LIST.md)                                           |
 | 查看修正后 v0.1.33 的设计与人工验收 | [版本设计](features/v0.1.33.md) / [F141 人工测试指导](test-guides/FEATURE_141_v0.1.33_TEST_GUIDE.md) / [F142 人工测试指导](test-guides/FEATURE_142_v0.1.33_TEST_GUIDE.md) |
 | 查看 v0.1.34 的设计与发布证据       | [Runtime 安全设计](features/v0.1.34.md) / [发布记录](releases/v0.1.34-release-readiness.md) / [Feature List](FEATURE_LIST.md)                                             |
-| 查看 v0.2.15 文档 Skill 规划        | [F137 设计](features/v0.2.15.md) / [F139 设计](features/v0.2.16.md)                                                                                                       |
-| 查看 post-v0.5.x OS 沙箱补强规划    | [F138 原生文档/工具 OS 沙箱设计](features/v0.5.x-plus.md)                                                                                                                 |
+| 查看 v1.0.0 GA 规划（原 v0.2.0）    | [v1.0.0 索引](features/v1.0.0.md) / [v0.2.0 完整设计](features/v0.2.0.md)                                                                                                  |
+| 查看 v1.0.x / v1.5.0 后续规划       | [F094 发布就绪](features/v1.0.1.md) / [F139 动效](features/v1.0.4.md) / [F137 文档 Skill](features/v1.5.0.md)                                                              |
+| 查看 post-v1.x OS 沙箱补强规划      | [F138 原生文档/工具 OS 沙箱设计](features/post-v1.x.md)                                                                                                                    |
 | 维护或更新 Space builtin skills     | [Builtin skill 维护说明](BUILTIN_SKILLS.md)                                                                                                                               |
 | 报告或核对已知问题                  | [Known Issues](KNOWN_ISSUES.md) / [已归档问题](ISSUES_ARCHIVED.md)                                                                                                        |
 | 参与贡献                            | [Contributing](../CONTRIBUTING.md)                                                                                                                                        |
