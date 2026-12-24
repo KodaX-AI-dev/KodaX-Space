@@ -1933,6 +1933,10 @@ html.dark .doc-ticks > i[data-now='true'] {
   vertical-align: middle;
   white-space: pre-wrap;
 }
+/* An empty one is as high as a line, as in the file. */
+.doc-table :is(td, th):empty::after {
+  content: '\200b';
+}
 .doc-table th {
   background: var(--doc-soft);
   font-weight: 600;

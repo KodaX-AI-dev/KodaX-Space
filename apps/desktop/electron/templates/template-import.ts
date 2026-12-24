@@ -30,23 +30,11 @@ const KINDS: Readonly<Record<string, PartnerTemplateKindT>> = {
   ...{ pptx: 'slides', potx: 'slides', pptm: 'slides', potm: 'slides', ppsx: 'slides' },
   ...{ docx: 'doc', dotx: 'doc', docm: 'doc', dotm: 'doc' },
   ...{ xlsx: 'sheet', xltx: 'sheet', xlsm: 'sheet', xltm: 'sheet', xls: 'sheet', csv: 'sheet' },
+  // Those of WPS for tables are Excel's older kind under another name.
+  ...{ xlt: 'sheet', et: 'sheet', ett: 'sheet' },
 };
-/** Older kinds and those of WPS alone; the program they come from can save them as one of the above. */
-const OLD = new Set([
-  'ppt',
-  'pot',
-  'pps',
-  'dpt',
-  'dps',
-  'doc',
-  'dot',
-  'wps',
-  'wpt',
-  'et',
-  'ett',
-  'xlt',
-  'rtf',
-]);
+/** Older kinds of slides and texts, and those of WPS alone; the program they come from can save them as one of the above. */
+const OLD = new Set(['ppt', 'pot', 'pps', 'dpt', 'dps', 'doc', 'dot', 'wps', 'wpt', 'rtf']);
 /** Only some pages of a deck end up in a work made from it, so it may be larger than one. */
 const MOST_BYTES = 4 * 1024 * 1024;
 
@@ -84,8 +72,14 @@ const counted = (lost: ReadonlyMap<PartnerTemplateLossT['what'], number>): Partn
 
 const READERS: Readonly<Record<PartnerTemplateKindT, Reader>> = {
   slides: async (_, name, bytes, keep) => {
-    const { pages, style, lost } = await readPptx(bytes, keep);
-    const deck = { version: 1, title: name, style, pages } as SlideDeck;
+    const { pages, style, brand, lost } = await readPptx(bytes, keep);
+    const deck = {
+      version: 1,
+      title: name,
+      style,
+      ...(brand ? { brand } : {}),
+      pages,
+    } as SlideDeck;
     return { content: JSON.stringify(deck), lost: counted(lost) };
   },
   doc: async (_, name, bytes, keep) => {

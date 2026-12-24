@@ -727,11 +727,11 @@ function artifactMessageFromTool(tool: ToolCallMsg): ArtifactMessage | null {
   const artifactId = match?.[1]?.trim() ?? null;
   const parsedVersion = match ? Number(match[2]) : undefined;
   const version = Number.isFinite(parsedVersion) ? parsedVersion : undefined;
-  // A document has its title in its first line.
+  // A document has its title in its first line, unless it begins as a copy of a template.
   const isDoc = tool.toolName === 'create_doc';
-  const named = isDoc
-    ? /^#\s+(.+)/.exec(pickToolString(tool.input, 'markdown') ?? '')?.[1]
-    : pickToolString(tool.input, 'title');
+  const named =
+    pickToolString(tool.input, 'title') ??
+    (isDoc ? /^#\s+(.+)/.exec(pickToolString(tool.input, 'markdown') ?? '')?.[1] : null);
   const title = named ?? 'Artifact';
   const artifactKind = isDoc
     ? 'doc'

@@ -40,7 +40,7 @@ const STYLE_LIST = [
 
 const MARKDOWN = [
   'Markdown here: one line is one paragraph. "# " is the title of the document, "## ", "### " and "#### " are its headings.',
-  'Lists: "- ", "1. ", "- [ ] "; three more spaces go one level in. Tables: |a|b| with a |---|---:| line under the header; the dashes set the alignment, and <br> breaks a line in a cell. Quote: "> ". Set apart in a box: "> [!INFO] ", "> [!TIP] " or "> [!WARNING] ".',
+  'Lists: "- ", "1. ", "- [ ] "; three more spaces go one level in. Tables: |a|b| with a |---|---:| line under the header; the dashes set the alignment, and <br> breaks a line in a cell; a cell of only << is joined to the one on its left, of only ^^ to the one above. Quote: "> ". Set apart in a box: "> [!INFO] ", "> [!TIP] " or "> [!WARNING] ".',
   'Words: **bold**, *italic*, <u>underline</u>, ==marked==, ~~struck~~, and a state in a table as a label: ==Done=={green}, ==At risk=={red}, ==In progress=={blue}, ==Not started=={gray}, ==Waiting=={amber}, [link](https://…). A footnote for a source or a definition, right behind the words: ^[what it says]. A line that starts with {center}, {right} or {small} is set that way; {small} is for who wrote it and when, {right} for a signature and date.',
   'Code or a command: ``` and ``` around it. On a line of its own: [[toc]] a table of contents, for five sections or more; [[pagebreak]]; --- a rule; ![caption](picture id){60%} a picture from list_assets.',
   'Chart: ```chart, then one JSON object {"chart":"bar"|"line"|"area"|"pie"|"donut","categories":[…],"series":[{"name":…,"values":[…]}],"mark"?: a category to call out,"caption"?} and ```.',
@@ -136,7 +136,8 @@ export const UPDATE_DOC_TOOL = {
     'changes, applied together or not at all:',
     '- {op:"write", block, markdown} puts new content in the place of a block, such as a section still to be written; it may become several blocks',
     '- {op:"insert", after?, markdown} adds blocks behind one, or at the end',
-    '- {op:"text", block, find, replace} other words in a paragraph, a list item or a table; find is exactly what stands there, without Markdown signs, and the new words look like the old',
+    '- {op:"text", block, find, replace} other words in a paragraph, a list item or a table; find is exactly what stands there, without Markdown signs, and the new words look like the old. It changes everywhere in the block, so take in a word beside it to mean one of several blanks: 甲方：____',
+    '- {op:"cell", block, row, column, text} fills one cell of a table, such as a blank in a form; both count from 1, the header included',
     '- {op:"format", block, part?, bold?, italic?, underline?, strike?, color?, highlight?, size?, align?} part is some words of the block; colors are main, muted or #RRGGBB, size is in points; null takes color, highlight, size or align away',
     '- {op:"remove", block} · {op:"move", block, after?} (first when after is left out)',
     '- {op:"style", style} · {op:"header", header}',
@@ -207,7 +208,7 @@ const movedOn = (current: number, asked: number): string =>
 const NO_TEMPLATE =
   'Error: that template is not there any more. Tell the user, and write the document without it.';
 const FILL_IN =
-  'It is a copy of the user’s template, and they watch it being filled in. What stands in it is fixed wording, a sample or a blank (____, XX, 【】, [ ], “请填写”). Go through it from the top with update_doc, one section per call: put what the user gave you in the place of samples and blanks with "text", or "write" where a passage is to be written; keep fixed wording, headings and tables as they are; add rows or paragraphs in the same way where there is more; take out what does not apply. A blank nobody has told you about stays as it is, and you tell the user which are left.';
+  'It is a copy of the user’s template, and they watch it being filled in. What stands in it is fixed wording, a sample or a blank (____, XX, 【】, [ ], “请填写”). Go through it from the top with update_doc, one section per call: put what the user gave you in the place of samples and blanks with "text", in the empty cells of a table with "cell", or with "write" where a passage is to be written; keep fixed wording, headings and tables as they are; add rows or paragraphs in the same way where there is more; take out what does not apply. A blank nobody has told you about stays as it is, and you tell the user which are left.';
 
 /** A copy with a title of its own, where the template has a place for it. */
 function titled(template: Doc, title: string | undefined): Doc {

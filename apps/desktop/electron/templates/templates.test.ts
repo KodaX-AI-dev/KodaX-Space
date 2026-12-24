@@ -5,6 +5,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import JSZip from 'jszip';
 import {
+  blockWords,
   docStyle,
   lookOf,
   parseBook,
@@ -19,6 +20,7 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import { AssetStore } from '../assets/asset-store.js';
 import { ArtifactStore } from '../artifact/store.js';
+import { writeDocx } from '../docs/docs-docx.js';
 import { makeDocToolHandlers } from '../docs/docs-tools.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
 import { makeSheetToolHandlers } from '../sheets/sheets-tools.js';
@@ -86,6 +88,10 @@ const pptx = (): Promise<Buffer> => {
     sheet(
       'sld',
       shape('', says('明细'), '<p:ph type="title"/>') +
+        shape(
+          at(700, 515, 200, 14),
+          '<a:p><a:r><a:t>云杉生活 · 第 </a:t></a:r><a:fld type="slidenum"><a:t>3</a:t></a:fld><a:r><a:t> 页</a:t></a:r></a:p>',
+        ) +
         `<p:graphicFrame><p:xfrm><a:off x="${40 * 12700}" y="${120 * 12700}"/><a:ext cx="${800 * 12700}" cy="${300 * 12700}"/></p:xfrm><a:graphic><a:graphicData><a:tbl><a:tblPr/><a:tblGrid><a:gridCol w="300"/><a:gridCol w="100"/></a:tblGrid>${[
           ['项目', '金额'],
           ['场地', '100'],
@@ -210,6 +216,9 @@ test('a PPTX comes in with its pages, and what they take from the layout and the
     [read.kind, read.name, deck.pages.length, read.lost],
     ['slides', '公司模版', 3, []],
   );
+  // The foot is drawn by Space, so that its number is right wherever the page goes.
+  assert.equal(deck.brand, '云杉生活');
+  assert.ok(!JSON.stringify(deck.pages).includes('云杉生活'));
   const [cover, cards, table] = deck.pages;
   const title = cover!.elements.find((one) => one.id === 'title')!;
   assert.equal(title.type, 'text');
@@ -362,6 +371,41 @@ test('a Word file comes in with its wording, and headings nobody marked are foun
     await call('create_doc', { template: 'gone' }),
     /^Error: that template is not there any more/,
   );
+});
+
+test('the joined cells of a form in Word come in, and go out again', async (t) => {
+  const { bring } = await setUp(t);
+  const cell = (text: string, props = ''): string =>
+    `<w:tc><w:tcPr>${props}</w:tcPr>${p(text, '<w:jc w:val="center"/>')}</w:tc>`;
+  const [start, on] = ['<w:vMerge w:val="restart"/>', '<w:vMerge/>'];
+  // The lines of the rows miss each other by a hair, as they do where somebody drew them.
+  const grid = [2000, 3000, 20, 2000].map((w) => `<w:gridCol w:w="${w}"/>`).join('');
+  const rows = [
+    cell('登记表', '<w:gridSpan w:val="4"/>'),
+    cell('姓名') + cell('') + cell('照片', `<w:gridSpan w:val="2"/>${start}`),
+    cell('电话') + cell('') + cell('', `<w:gridSpan w:val="2"/>${on}`),
+    cell('备注') + cell('', '<w:gridSpan w:val="2"/>') + cell('无'),
+  ];
+  const file = await zipped({
+    'word/document.xml': `<w:document><w:body>${p('登记表')}<w:tbl><w:tblGrid>${grid}</w:tblGrid>${rows.map((row) => `<w:tr>${row}</w:tr>`).join('')}</w:tbl></w:body></w:document>`,
+  });
+  const tableIn = async (bytes: Buffer) => {
+    const read = await bring('登记表.docx', bytes);
+    const doc = parseDoc(read.content)!;
+    const table = doc.blocks.find((block) => block.type === 'table')!;
+    return { doc, table, lost: read.lost };
+  };
+  const { doc, table, lost } = await tableIn(file);
+  assert.deepEqual(lost, []);
+  assert.ok(table.type === 'table');
+  assert.equal(table.rows[0]!.length, 3);
+  assert.deepEqual(table.joins, [
+    { row: 0, column: 0, down: 1, across: 3, align: 'center' },
+    { row: 1, column: 2, down: 2, across: 1 },
+  ]);
+  const again = await tableIn(await writeDocx(doc, async () => null));
+  assert.ok(again.table.type === 'table');
+  assert.deepEqual([blockWords(again.table), again.table.joins], [blockWords(table), table.joins]);
 });
 
 test('a workbook begins as a copy of a template, with its formulas and looks', async (t) => {

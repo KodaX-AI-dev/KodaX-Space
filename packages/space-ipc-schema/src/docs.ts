@@ -12,7 +12,7 @@ import { slideChartKindSchema, slideSeriesSchema, slideTypefaceSchema } from './
 /** Marks the versions stored while a document is being written; the history leaves them out. */
 export const DOC_IN_THE_MAKING = 'in-the-making';
 export const MAX_DOC_BLOCKS = 2000;
-export const MAX_DOC_COLUMNS = 12;
+export const MAX_DOC_COLUMNS = 24;
 export const MAX_DOC_FOOT = 1000;
 
 export const DOC_STYLE_IDS = ['plain', 'report', 'serif', 'official', 'contract', 'fresh'] as const;
@@ -67,6 +67,21 @@ const written = {
   leading: z.number().min(1).max(3).optional(),
 };
 
+/** Cells of a table that are one, by the first of them; rows and columns count from 0. */
+const joinSchema = z.object({
+  row: z.number().int().min(0).max(299),
+  column: z
+    .number()
+    .int()
+    .min(0)
+    .max(MAX_DOC_COLUMNS - 1),
+  down: z.number().int().min(1).max(300),
+  across: z.number().int().min(1).max(MAX_DOC_COLUMNS),
+  /** Its own, where it is over several columns and not set like the first of them. */
+  align: docAlignSchema.optional(),
+});
+export type DocJoin = z.infer<typeof joinSchema>;
+
 export const docBlockSchema = z.discriminatedUnion('type', [
   /** Level 0 is the title of the document itself. */
   z.object({ type: z.literal('heading'), ...written, level: z.number().int().min(0).max(3) }),
@@ -94,6 +109,7 @@ export const docBlockSchema = z.discriminatedUnion('type', [
     /** Shares of the width by column; as the words need it when left out. */
     widths: z.array(z.number().min(0.02).max(1)).max(MAX_DOC_COLUMNS).optional(),
     aligns: z.array(docAlignSchema).max(MAX_DOC_COLUMNS).optional(),
+    joins: z.array(joinSchema).max(600).optional(),
   }),
   z.object({
     type: z.literal('chart'),

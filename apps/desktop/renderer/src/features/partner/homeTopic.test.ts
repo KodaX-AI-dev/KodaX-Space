@@ -1,6 +1,13 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { draftKind, draftTopic, wantsDeck, wantsDocument, wantsSheet } from './homeTopic.js';
+import {
+  draftKind,
+  draftTopic,
+  templateNamed,
+  wantsDeck,
+  wantsDocument,
+  wantsSheet,
+} from './homeTopic.js';
 
 test('the sample takes the name of what is being asked for', () => {
   for (const [draft, topic] of [
@@ -103,4 +110,18 @@ test('only a request for a new table has its template chosen', () => {
     '',
   ])
     assert.equal(wantsSheet(request), false, request);
+});
+
+test('a template of one’s own is found by its name', () => {
+  const all = ['应聘登记表', '登记表模版', '周报', 'Q3 Review template', '1'].map((name) => ({
+    name,
+  }));
+  const found = (request: string): string | undefined => templateNamed(request, all)?.name;
+  assert.equal(found('写一份林一的应聘登记表'), '应聘登记表');
+  assert.equal(found('做一张访客登记表'), '登记表模版');
+  assert.equal(found('按周报写本周的进展'), '周报');
+  assert.equal(found('Make a q3 review for the board'), 'Q3 Review template');
+  assert.equal(found('做 1 份新品介绍'), undefined);
+  // About one there already is.
+  assert.equal(found('看看这份周报哪里不对，修改一下'), undefined);
 });

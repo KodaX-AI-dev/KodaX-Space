@@ -73,6 +73,7 @@ import { findInDoc, replaceInDoc } from './docFind.js';
 import type { DocInsert, DocPanel } from './docInserts.js';
 import { caretRect, DocHere, useTouched, type DocHereAt, type DocTouched } from './DocHere.js';
 import { DocInspector } from './DocInspector.js';
+import { drawnColumns } from './docColumns.js';
 import { DocMargin, type DocCommentPlace } from './DocMargin.js';
 import { DocHandle, DocTableEdges } from './DocMenus.js';
 import { useDocHeader } from './docHeader.js';
@@ -159,14 +160,11 @@ function useColumnDrag(editor: LexicalEditor): void {
       const cell = (event.target as HTMLElement).closest<HTMLTableCellElement>('td, th');
       if (!cell) return null;
       const { left, right } = cell.getBoundingClientRect();
-      const column =
-        right - event.clientX < REACH
-          ? cell.cellIndex
-          : event.clientX - left < REACH
-            ? cell.cellIndex - 1
-            : -1;
-      const row = cell.parentElement as HTMLTableRowElement;
-      return column >= 0 && column < row.cells.length - 1 ? { cell, row, column } : null;
+      const isRight = right - event.clientX < REACH;
+      if (!isRight && event.clientX - left >= REACH) return null;
+      const { widths, starts } = drawnColumns(cell.closest('table')!);
+      const column = starts.get(cell)! + (isRight ? cell.colSpan : 0) - 1;
+      return column >= 0 && column < widths.length - 1 ? { cell, widths, column } : null;
     };
     const onMove = (event: globalThis.PointerEvent): void => {
       const root = editor.getRootElement();
@@ -177,7 +175,7 @@ function useColumnDrag(editor: LexicalEditor): void {
       if (!line) return;
       event.preventDefault();
       event.stopPropagation();
-      const widths = [...line.row.cells].map((cell) => cell.getBoundingClientRect().width);
+      const { widths } = line;
       const all = widths.reduce((sum, width) => sum + width, 0);
       const [a, b] = [widths[line.column]!, widths[line.column + 1]!];
       const move = (next: globalThis.PointerEvent): void => {

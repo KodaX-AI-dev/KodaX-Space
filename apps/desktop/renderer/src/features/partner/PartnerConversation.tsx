@@ -44,6 +44,7 @@ export function PartnerConversation(): JSX.Element {
         <PartnerTemplatePicker
           request={picking.request}
           first={picking.example?.deck}
+          named={picking.own}
           onStart={(template) => start({ work: 'slides', template })}
           onClose={cancel}
         />
@@ -51,6 +52,7 @@ export function PartnerConversation(): JSX.Element {
       {home && picking?.work === 'document' && (
         <DocTemplateDialog
           request={picking.request}
+          named={picking.own}
           onUse={(template) => start({ work: 'document', template })}
           onClose={cancel}
         />
@@ -58,6 +60,7 @@ export function PartnerConversation(): JSX.Element {
       {home && picking?.work === 'spreadsheet' && (
         <SheetTemplateDialog
           request={picking.request}
+          named={picking.own}
           files={files.filter((name) => /\.(?:xlsx|xlsm|xls|csv|tsv)$/i.test(name))}
           onUse={(template) => start({ work: 'spreadsheet', template })}
           onClose={cancel}

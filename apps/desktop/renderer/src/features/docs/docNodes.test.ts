@@ -25,6 +25,7 @@ import {
   $insertBlocks,
   $insertLabel,
   $insertWords,
+  $setAlign,
   $setFoot,
 } from './docCommands.js';
 import {
@@ -229,4 +230,45 @@ test('a label has room behind it, and can say something else', () => {
   assert.equal(words(), '进度：==已完成=={green} 下周再看');
   act(() => $changeLabel(key, '已完成', null));
   assert.equal(words(), '进度：已完成 下周再看');
+});
+
+test('joined cells stand in the editor, are split, and move along with the rows around them', () => {
+  type Table = Extract<DocBlock, { type: 'table' }>;
+  const words = (text: string) => (text ? [{ text }] : []);
+  const table: Table = {
+    ...{ type: 'table', id: 'b1', header: false, aligns: ['right', 'left', 'left'] },
+    rows: [
+      ['申请表', '', ''],
+      ['姓名', '林一', '照片'],
+      ['电话', '', ''],
+    ].map((row) => row.map(words)),
+    joins: [
+      { row: 0, column: 0, down: 1, across: 3, align: 'center' },
+      { row: 1, column: 2, down: 2, across: 1 },
+    ],
+  };
+  const editor = editorWith([table]);
+  const now = (): Table => read(editor)[0] as Table;
+  assert.deepEqual(docDifference([table], [now()]), []);
+  const from = (row: number, cell: number, act: () => void): void =>
+    editor.update(
+      () => {
+        const [node] = $getRoot().getChildren();
+        const line = $isTableNode(node) && node.getChildren().filter($isTableRowNode)[row];
+        const place = line && line.getChildren().filter($isTableCellNode)[cell];
+        if (place) place.selectStart();
+        act();
+      },
+      { discrete: true },
+    );
+  from(1, 0, () => $changeTable('rowBelow'));
+  assert.deepEqual(now().joins?.[1], { row: 1, column: 2, down: 3, across: 1 });
+  assert.equal(now().rows.length, 4);
+  from(1, 2, () => $changeTable('split'));
+  assert.deepEqual(now().joins, [table.joins![0]]);
+  // Setting the title leaves the column below it as it is, and the other way round.
+  from(0, 0, () => $setAlign('right'));
+  assert.deepEqual([now().joins![0]!.align, now().aligns], ['right', ['right', 'left', 'left']]);
+  from(1, 0, () => $setAlign('left'));
+  assert.deepEqual([now().joins![0]!.align, now().aligns], ['right', undefined]);
 });

@@ -20,9 +20,11 @@ import {
   type Doc,
   type DocBlock,
   type DocComment,
+  type DocLooks,
   type DocRun,
 } from './docs.js';
-import { DocMarkdownError, parseDocMarkdown } from './doc-markdown.js';
+import { DocMarkdownError, parseDocMarkdown, parseDocWords } from './doc-markdown.js';
+import { docCells } from './doc-tables.js';
 
 const id = z.string().min(1).max(40);
 const markdown = z.string().min(1).max(60_000);
@@ -41,6 +43,16 @@ export const docChangeSchema = z.discriminatedUnion('op', [
       block: id,
       find: z.string().min(1).max(4000),
       replace: z.string().max(4000),
+    })
+    .strict(),
+  /** One cell of a table, an empty one too; row and column count from 1. */
+  z
+    .object({
+      op: z.literal('cell'),
+      block: id,
+      row: z.number().int().min(1),
+      column: z.number().int().min(1),
+      text: z.string().max(4000),
     })
     .strict(),
   z
@@ -146,6 +158,49 @@ export function replaceInBlock(block: DocBlock, find: string, replace: string): 
     );
   });
   return found ? next : null;
+}
+
+/** Fills one cell; its words look like those before, or like others in its row. */
+function fillCell(block: DocBlock, change: Extract<DocChange, { op: 'cell' }>): DocBlock {
+  if (block.type !== 'table') throw new DocChangeError(`${block.id} is not a table`);
+  // In a joined cell every place of it leads to its words.
+  const cell = docCells(block)[change.row - 1]?.[change.column - 1];
+  if (!cell)
+    throw new DocChangeError(
+      `${block.id} has ${block.rows.length} rows of ${block.rows[0]!.length} columns, counted from 1`,
+    );
+  const line = block.rows[cell.row]!;
+  const [first] = line[cell.column]!;
+  const like = line.flat()[0];
+  const { foot: _foot, ...looks }: DocLooks = first
+    ? looksOf(first)
+    : { ...(like?.size ? { size: like.size } : {}), ...(like?.face ? { face: like.face } : {}) };
+  const runs = tidyRuns(parseDocWords(change.text).map((run) => ({ ...looks, ...run })));
+  return {
+    ...block,
+    rows: block.rows.map((row, at) =>
+      at === cell.row ? row.map((now, column) => (column === cell.column ? runs : now)) : row,
+    ),
+  };
+}
+
+/** A table written anew over one with as many columns keeps how those were. */
+function withColumns(before: DocBlock, [first, ...others]: DocBlock[]): DocBlock[] {
+  if (before.type !== 'table' || first?.type !== 'table') return first ? [first, ...others] : [];
+  if (before.rows[0]!.length !== first.rows[0]!.length) return [first, ...others];
+  const { widths, aligns, joins } = before;
+  const places = (joined: typeof joins): string =>
+    JSON.stringify(joined?.map(({ row, column, down, across }) => [row, column, down, across]));
+  return [
+    {
+      ...(widths ? { widths } : {}),
+      // Without a line under the header nothing was said about these.
+      ...(aligns && first.header === false ? { aligns } : {}),
+      ...first,
+      ...(joins && places(joins) === places(first.joins) ? { joins } : {}),
+    },
+    ...others,
+  ];
 }
 
 function formatBlock(
@@ -283,7 +338,7 @@ function applyOne(doc: Doc, change: DocChange): Doc {
       const ids = [block.id];
       const written = docBlocks(change.markdown, () => ids.pop() ?? nextId());
       if (written.length === 0) throw new DocChangeError('there is nothing to write in "markdown"');
-      blocks.splice(at, 1, ...written);
+      blocks.splice(at, 1, ...withColumns(block, written));
       break;
     }
     case 'text': {
@@ -295,6 +350,9 @@ function applyOne(doc: Doc, change: DocChange): Doc {
       blocks[at] = next;
       break;
     }
+    case 'cell':
+      blocks[at] = fillCell(block, change);
+      break;
     case 'format': {
       const next = formatBlock(block, change);
       if (!next)

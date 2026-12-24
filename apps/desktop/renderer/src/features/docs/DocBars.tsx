@@ -29,6 +29,8 @@ import {
   Sparkles,
   Strikethrough,
   Superscript,
+  TableCellsMerge,
+  TableCellsSplit,
   Table2,
   Trash2,
   Underline,
@@ -303,6 +305,13 @@ export function DocTableBar({
         pressed={now.table?.header ?? false}
         onClick={() => editor.update(() => $setHeader(!now.table?.header))}
       />
+      {(now.mode === 'cells' || now.table?.joined) && (
+        <Tool
+          label={t(now.table?.joined ? 'slides.table.split' : 'slides.table.merge')}
+          Icon={now.table?.joined ? TableCellsSplit : TableCellsMerge}
+          onClick={act(now.table?.joined ? 'split' : 'join')}
+        />
+      )}
       <Divider />
       <SlidePopover
         label={t('docs.table.drop')}

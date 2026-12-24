@@ -69,6 +69,8 @@ interface Reading {
   readonly lost: Losses;
   readonly faces: Map<string, number>;
   readonly headFaces: Map<string, number>;
+  /** What stands beside the number at the foot of the pages, such as whose they are. */
+  readonly feet: string[];
   /** How much of each color is seen. */
   readonly seen: Map<string, number>;
   readonly place: Place;
@@ -101,6 +103,10 @@ function below(place: Xml, part: Part, isMaster: boolean): Xml | null {
   if (isMaster || idx === undefined) return same ?? null;
   return all.find((one) => placeholderOf(one)!.attrs.idx === idx) ?? same ?? null;
 }
+
+/** What only goes with the number at the foot of a page: "第 3 页 / 共 10 页", "Page 3 of 10". */
+const AROUND_NUMBER = /第\s*页|共\s*\d*\s*页|\bpage\b|\bof\s+\d+/gi;
+const EDGES = /^[\s·|/,，–—-]+|[\s·|/,，–—-]+$/g;
 
 /** A sheet read into what lies on it, from the bottom up. */
 class SheetReader {
@@ -190,6 +196,12 @@ class SheetReader {
     };
     const own = readWords(kid(node, 'txBody'), sources);
     this.hasNumber ||= own.hasNumber;
+    // Space draws the foot itself, as the numbers change when pages are moved.
+    if (own.hasNumber && own.words && frame.y > 560 && own.words.text.length <= 60) {
+      const besides = own.words.text.replace(AROUND_NUMBER, '').replace(EDGES, '');
+      if (besides) this.reading.feet.push(besides);
+      return;
+    }
     const isPlace = hold !== null && own.words === null;
     if (isPlace && ['pic', 'chart', 'tbl', 'media', 'clipArt', 'dgm'].includes(kind))
       return this.add(
@@ -676,6 +688,7 @@ const CLEAR = { background: '#FFFFFF', ink: '#1F2329' };
 export interface ReadDeck {
   readonly pages: readonly SlidePage[];
   readonly style: string;
+  readonly brand?: string;
   readonly lost: Losses;
 }
 
@@ -693,7 +706,7 @@ export async function readPptx(bytes: Buffer, keep: KeepPicture): Promise<ReadDe
   const [left, top] = [(1280 - across * scale) / 2, (720 - down * scale) / 2];
   const reading: Reading = {
     ...{ file, keep, kept: new Map(), lost: new Map(), faces: new Map(), headFaces: new Map() },
-    ...{ seen: new Map(), scale, words: kid(root, 'defaultTextStyle') },
+    ...{ feet: [], seen: new Map(), scale, words: kid(root, 'defaultTextStyle') },
     place: (frame) =>
       widened(
         {
@@ -747,7 +760,15 @@ export async function readPptx(bytes: Buffer, keep: KeepPicture): Promise<ReadDe
     }
   if (pages.length === 0) throw new Error('there is nothing on its pages');
   const [theme] = themes.values();
-  return { pages, lost: reading.lost, style: slideLook(pages, theme!, reading, CLEAR) };
+  const [brand] = [...new Set(reading.feet)].sort(
+    (a, b) =>
+      reading.feet.filter((one) => one === b).length -
+      reading.feet.filter((one) => one === a).length,
+  );
+  return {
+    ...{ pages, lost: reading.lost, style: slideLook(pages, theme!, reading, CLEAR) },
+    ...(brand ? { brand } : {}),
+  };
 }
 
 /** On a page of the old, narrower kind, what went from edge to edge goes on doing so. */

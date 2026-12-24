@@ -223,6 +223,11 @@ export function SlideRail({
             onPick={(content) =>
               onChange([{ op: 'add_page', after: deck.pages[index]!.id, content }], index + 1)
             }
+            template={deck.template}
+            // With its samples in it, to be typed over.
+            onOwn={(copy) =>
+              onChange([{ op: 'paste_page', after: deck.pages[index]!.id, copy }], index + 1)
+            }
           />
           {onWide && (
             <button

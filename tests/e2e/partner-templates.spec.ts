@@ -66,11 +66,19 @@ async function writeDeck(file: string): Promise<void> {
 async function writeContract(file: string): Promise<void> {
   const line = (text: string, looks = '', props = ''): string =>
     `<w:p><w:pPr>${props}</w:pPr><w:r><w:rPr>${looks}</w:rPr><w:t>${text}</w:t></w:r></w:p>`;
+  const cell = (text: string, props = ''): string =>
+    `<w:tc><w:tcPr>${props}</w:tcPr>${line(text)}</w:tc>`;
+  const form = [
+    cell('Signatures', '<w:gridSpan w:val="3"/>'),
+    cell('Name') + cell('') + cell('Stamp', '<w:vMerge w:val="restart"/>'),
+    cell('Date') + cell('') + cell('', '<w:vMerge/>'),
+  ].map((row) => `<w:tr>${row}</w:tr>`);
+  const table = `<w:tbl><w:tblGrid>${'<w:gridCol w:w="2000"/>'.repeat(3)}</w:tblGrid>${form.join('')}</w:tbl>`;
   const zip = new JSZip();
   zip.file('[Content_Types].xml', '<Types/>');
   zip.file(
     'word/document.xml',
-    `<w:document><w:body>${line('Purchase agreement', '<w:b/><w:sz w:val="40"/>', '<w:jc w:val="center"/>')}${line('Party A: ________')}${line('Goods are delivered within ten days after signing, free of charge.')}</w:body></w:document>`,
+    `<w:document><w:body>${line('Purchase agreement', '<w:b/><w:sz w:val="40"/>', '<w:jc w:val="center"/>')}${line('Party A: ________')}${line('Goods are delivered within ten days after signing, free of charge.')}${table}</w:body></w:document>`,
   );
   await writeFile(file, await zip.generateAsync({ type: 'nodebuffer' }));
 }
@@ -161,12 +169,22 @@ test('files of the user become templates, and works are made from them', async (
     await expect(doc).toContainText('Party A: Cedar Ltd', { timeout: 30_000 });
     await expect(doc).toContainText('Office chairs');
     await expect(doc).toContainText('Goods are delivered within ten days');
+    // The form at its end keeps its joined cells, and the empty one beside "Name" is filled.
+    await expect(doc.locator('.doc-table tr').nth(1)).toHaveText('NameLin YiStamp');
+    await expect(doc.locator('.doc-table [colspan="3"]')).toHaveText('Signatures');
+    await expect(doc.locator('.doc-table [rowspan="2"]')).toHaveText('Stamp');
     // It is being made, not changed: there is nothing to go over.
     await waitSdkIdle(space, await currentSdkSession(space));
     await expect(page.locator('[data-changed="true"]')).toHaveCount(0);
 
     // ---- a workbook
-    await begin('Build a spreadsheet', 'OWN_SHEET', 'sheet-template-picker', 'Costs');
+    // Called by its name, it is picked already and nobody has to say which kind of work it is.
+    await page.getByRole('button', { name: 'New', exact: true }).first().click();
+    await composer.fill('OWN_SHEET: make one from Costs');
+    await composer.press('Enter');
+    const sheets = page.getByTestId('sheet-template-picker');
+    await expect(sheets.getByTestId('own-template-choice')).toHaveAttribute('aria-checked', 'true');
+    await sheets.getByRole('button', { name: 'Make it like this' }).click();
     await expect(page.locator('.sheet-cell').filter({ hasText: 'Taxi' })).toBeVisible({
       timeout: 30_000,
     });

@@ -15,6 +15,9 @@ import {
   type Doc,
   type DocBlock,
   type DocRun,
+  docCellAlign,
+  docCells,
+  docRowCells,
 } from '@kodax-space/space-ipc-schema';
 import { useAssetPicture } from '../assets/useAssets.js';
 import { SlideChart } from '../slides/SlideCharts.js';
@@ -188,13 +191,19 @@ function Block({
             </colgroup>
           )}
           <tbody>
-            {block.rows.map((row, at) => (
+            {docCells(block).map((_, at, all) => (
               <tr key={at}>
-                {row.map((runs, column) => {
+                {docRowCells(all, at).map((cell) => {
+                  const { column, down, across } = cell;
                   const Cell = at === 0 && block.header !== false ? 'th' : 'td';
                   return (
-                    <Cell key={column} style={{ textAlign: block.aligns?.[column] ?? 'left' }}>
-                      <Words runs={runs} />
+                    <Cell
+                      key={column}
+                      rowSpan={down}
+                      colSpan={across}
+                      style={{ textAlign: docCellAlign(block, cell) }}
+                    >
+                      <Words runs={block.rows[at]![column]!} />
                     </Cell>
                   );
                 })}

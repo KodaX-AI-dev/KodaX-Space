@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from
 import { ArrowDown, ArrowUp, GripVertical, Plus, Sparkles, Trash2 } from 'lucide-react';
 import {
   layoutSlidePage,
+  slidePageOf,
   type SlideChange,
   type SlidePage,
   type SlidePlan,
@@ -25,6 +26,7 @@ import {
 import { SlidePagePicker } from './SlidePagePicker.js';
 import { SlidePageView } from './SlidePageView.js';
 import { useSlideSelection } from './slideSelection.js';
+import { useOwnDeck } from '../templates/ownTemplates.js';
 import { blankPages } from './templates/blank.js';
 
 /** Words changed where they stand; they count once the field is left. */
@@ -127,6 +129,11 @@ export function SlidesOutline({
     const rest = coming.filter((_, place) => place !== from);
     plan([...rest.slice(0, at), coming[from]!, ...rest.slice(at)]);
   };
+  const addAfter = (at: number, layout: string): void => {
+    const blank = { title: t('slides.plan.newTitle'), layout };
+    plan([...coming.slice(0, at + 1), blank, ...coming.slice(at + 1)]);
+    setAdded(at + 2);
+  };
   const stop = (): void => {
     setDragged(null);
     setGap(null);
@@ -143,15 +150,23 @@ export function SlidesOutline({
   };
 
   const blanks = blankPages(effectiveLocale);
+  const own = useOwnDeck(deck.template);
   /** What the page will look like, with sample words where its own are not written yet. */
   const sketch = ({ title, layout }: SlidePlan): SlidePage => {
-    const blank = blanks.find((page) => page.layout === layout) ?? blanks[0]!;
+    const page = own?.pages.find((one) => one.id === layout);
+    // As it is in the template, but for the words nobody has written yet.
+    if (page)
+      return slidePageOf('sketch', { layout: 'own', from: page.id, title, page }, deck.style);
+    const blank = blanks.find((one) => one.layout === layout) ?? blanks[0]!;
     return layoutSlidePage('sketch', { ...blank, title }, deck.style);
   };
-  const layoutName = (layout: string | undefined): string =>
-    blanks.some((page) => page.layout === layout)
+  const layoutName = (layout: string | undefined): string => {
+    const at = own?.pages.findIndex((page) => page.id === layout) ?? -1;
+    if (at >= 0) return t('templates.own.page', { page: at + 1 });
+    return blanks.some((page) => page.layout === layout)
       ? t(`slides.layout.${layout}` as MessageKey)
       : t('slides.layout.points');
+  };
   const coverTitle = cover.elements.find((element) => element.id === 'title');
   const tool = 'slide-plan-tool';
 
@@ -232,7 +247,9 @@ export function SlidesOutline({
                   styleId={deck.style}
                   buttonClass="slide-plan-sketch"
                   button={<SlidePageView page={sketch(item)} styleId={deck.style} />}
+                  template={deck.template}
                   onPick={({ layout }) => edit(at, { layout })}
+                  onOwn={(page) => edit(at, { layout: page.id })}
                 />
                 <span className="min-w-0 flex-1 py-0.5">
                   <PlanField
@@ -279,11 +296,9 @@ export function SlidesOutline({
                     styleId={deck.style}
                     buttonClass={tool}
                     button={<Plus className="h-4 w-4" aria-hidden />}
-                    onPick={({ layout }) => {
-                      const blank = { title: t('slides.plan.newTitle'), layout };
-                      plan([...coming.slice(0, at + 1), blank, ...coming.slice(at + 1)]);
-                      setAdded(at + 2);
-                    }}
+                    template={deck.template}
+                    onPick={({ layout }) => addAfter(at, layout)}
+                    onOwn={(page) => addAfter(at, page.id)}
                   />
                   <button
                     type="button"

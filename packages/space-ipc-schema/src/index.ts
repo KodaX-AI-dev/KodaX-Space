@@ -41,6 +41,7 @@ export * from './own-styles.js';
 export * from './slide-template.js';
 export * from './docs.js';
 export * from './doc-styles.js';
+export * from './doc-tables.js';
 export * from './doc-markdown.js';
 export * from './doc-changes.js';
 export * from './sheet-refs.js';

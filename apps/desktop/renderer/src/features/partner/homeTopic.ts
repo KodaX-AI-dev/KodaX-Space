@@ -98,3 +98,25 @@ export const wantsDocument = (request: string): boolean =>
   NEW_PAPER.test(request) &&
   !WORK_ON_ONE.test(request) &&
   !/PPT|幻灯片|演示|表格|Excel|\b(?:slides?|deck|presentation|spreadsheet)\b/i.test(request);
+
+const MAKING =
+  /写|起草|拟|做|填|建|整理|准备|生成|弄|出|用|按|照|套|\b(?:write|draft|prepare|make|build|create|fill|use)\b/i;
+/** A template of the user's own that the request calls by its name: the longest such name. */
+export function templateNamed<T extends { readonly name: string }>(
+  request: string,
+  templates: readonly T[],
+): T | null {
+  if (!MAKING.test(request) || WORK_ON_ONE.test(request)) return null;
+  const said = request.toLowerCase();
+  const names = templates.flatMap((template) => {
+    const name = template.name
+      .toLowerCase()
+      .replace(/[\s_-]*(?:空白)?(?:模版|模板|范本|template)$/, '')
+      .trim();
+    // "a" and "1" are in anything that is said.
+    return (/[\u3400-\u9fff]{2}/.test(name) || name.length >= 4) && said.includes(name)
+      ? [{ template, length: name.length }]
+      : [];
+  });
+  return names.sort((a, b) => b.length - a.length)[0]?.template ?? null;
+}

@@ -4,10 +4,10 @@
 import { $isLinkNode, $toggleLink } from '@lexical/link';
 import { $getSelectionStyleValueForProperty, $patchStyleText } from '@lexical/selection';
 import {
+  $computeTableMapSkipCellCheck,
   $deleteTableColumnAtSelection,
   $deleteTableRowAtSelection,
   $getTableCellNodeFromLexicalNode,
-  $getTableColumnIndexFromTableCellNode,
   $getTableNodeFromLexicalNodeOrThrow,
   $insertTableColumnAtSelection,
   $insertTableRowAtSelection,
@@ -15,7 +15,10 @@ import {
   $isTableNode,
   $isTableRowNode,
   $isTableSelection,
+  $mergeCells,
+  $unmergeCellNode,
   TableCellHeaderStates,
+  type TableCellNode,
   type TableNode,
 } from '@lexical/table';
 import {
@@ -148,27 +151,49 @@ const $cellsOf = (table: TableNode) =>
     .filter($isTableRowNode)
     .map((row) => row.getChildren().filter($isTableCellNode));
 
-/** The columns of the picked cells, or of the one with the caret. */
-function $pickedColumns(): ReadonlySet<number> {
+/** The picked cells, or the one with the caret. */
+function $pickedCells(): TableCellNode[] {
   const selection = $getSelection();
-  if (!selection) return new Set();
-  const cells = selection
+  if (!selection) return [];
+  return selection
     .getNodes()
-    .flatMap((node) => $getTableCellNodeFromLexicalNode(node) ?? []);
-  return new Set(cells.map($getTableColumnIndexFromTableCellNode));
+    .flatMap((node) => $getTableCellNodeFromLexicalNode(node) ?? [])
+    .filter((cell, at, all) => all.findIndex((one) => one.is(cell)) === at);
 }
 
-/** In a table a column is set as a whole, so that its numbers stay below each other. */
+/** The cells there are with the column each begins in; a joined one is named once. */
+function $columnCells(
+  table: TableNode,
+): { readonly cell: TableCellNode; readonly column: number }[] {
+  const [map] = $computeTableMapSkipCellCheck(table, null, null);
+  return map.flatMap((row, at) =>
+    row.flatMap(({ cell, startRow, startColumn }, column) =>
+      startRow === at && startColumn === column ? [{ cell, column }] : [],
+    ),
+  );
+}
+
+/**
+ * In a table a column is set as a whole, so that its numbers stay below each other. A cell over
+ * several columns is set for itself.
+ */
 export function $setAlign(align: DocAlign): void {
   const table = $tableNow();
   if (!table) return $setLines((line) => ({ ...line, align }));
-  const columns = $pickedColumns();
-  for (const row of $cellsOf(table))
-    row.forEach((cell, column) => {
-      if (!columns.has(column)) return;
-      for (const line of cell.getChildren())
-        if ($isDocLine(line)) line.setLine({ ...line.getLine(), align });
-    });
+  const picked = $pickedCells();
+  const cells = $columnCells(table);
+  const columns = new Set(
+    cells.flatMap(({ cell, column }) =>
+      cell.getColSpan() === 1 && picked.some((one) => one.is(cell)) ? [column] : [],
+    ),
+  );
+  for (const { cell, column } of cells) {
+    const isMeant =
+      cell.getColSpan() === 1 ? columns.has(column) : picked.some((one) => one.is(cell));
+    if (!isMeant) continue;
+    for (const line of cell.getChildren())
+      if ($isDocLine(line)) line.setLine({ ...line.getLine(), align });
+  }
 }
 
 export function $setHeader(on: boolean): void {
@@ -178,7 +203,8 @@ export function $setHeader(on: boolean): void {
 }
 /** The line in the last cell, which a new row or column is put behind. */
 export function $lastLineOf(table: TableNode): DocLineNode | null {
-  const [line] = $cellsOf(table).at(-1)?.at(-1)?.getChildren() ?? [];
+  const [map] = $computeTableMapSkipCellCheck(table, null, null);
+  const [line] = map.at(-1)?.at(-1)?.cell.getChildren() ?? [];
   return $isDocLine(line) ? line : null;
 }
 /** Undefined puts the columns back to the width their words need. */
@@ -186,7 +212,7 @@ export function $setWidths(shares: readonly number[] | undefined): void {
   $tableNow()?.setColWidths(shares?.map((share) => share * 100));
 }
 export const $evenColumns = (): void => {
-  const across = $tableNow() ? ($cellsOf($tableNow()!)[0]?.length ?? 0) : 0;
+  const across = $tableNow()?.getColumnCount() ?? 0;
   if (across > 0) $setWidths(Array<number>(across).fill(1 / across));
 };
 
@@ -197,6 +223,8 @@ export type TableAct =
   | 'columnRight'
   | 'dropRow'
   | 'dropColumn'
+  | 'join'
+  | 'split'
   | 'remove';
 export function $changeTable(act: TableAct): void {
   const table = $tableNow();
@@ -207,18 +235,20 @@ export function $changeTable(act: TableAct): void {
     $insertTableRowAtSelection(act === 'rowBelow');
     // Numbers in a new row stand below the others.
     const aligns = block?.type === 'table' ? (block.aligns ?? []) : [];
-    for (const row of $cellsOf(table))
-      row.forEach((cell, column) => {
-        const [line] = cell.getChildren();
-        const align = aligns[column];
-        if ($isDocLine(line) && line.isEmpty() && align) line.setLine({ ...line.getLine(), align });
-      });
+    for (const { cell, column } of $columnCells(table)) {
+      const [line] = cell.getChildren();
+      const align = aligns[column];
+      if (cell.getColSpan() === 1 && $isDocLine(line) && line.isEmpty() && align)
+        line.setLine({ ...line.getLine(), align });
+    }
   } else if (act === 'columnLeft' || act === 'columnRight') {
     // The widths were for the columns there were.
     table.setColWidths(undefined);
     $insertTableColumnAtSelection(act === 'columnRight');
-  } else if (act === 'dropRow' && rows.length > 1) $deleteTableRowAtSelection();
-  else if (act === 'dropColumn' && rows[0]!.length > 1) {
+  } else if (act === 'join') $mergeCells($pickedCells())?.selectEnd();
+  else if (act === 'split') for (const cell of $pickedCells()) $unmergeCellNode(cell);
+  else if (act === 'dropRow' && rows.length > 1) $deleteTableRowAtSelection();
+  else if (act === 'dropColumn' && table.getColumnCount() > 1) {
     table.setColWidths(undefined);
     $deleteTableColumnAtSelection();
   } else $removeBlock(table);
@@ -390,7 +420,12 @@ export interface DocNow {
   readonly mode: 'words' | 'cells' | 'thing' | 'caret';
   readonly line: DocLine | null;
   readonly looks: DocLooks;
-  readonly table: { readonly header: boolean; readonly widths: boolean } | null;
+  readonly table: {
+    readonly header: boolean;
+    readonly widths: boolean;
+    /** A picked cell is several. */
+    readonly joined: boolean;
+  } | null;
   /** The picked chart, picture or the like, by id. */
   readonly thing: string | null;
   readonly blocks: readonly string[];
@@ -445,6 +480,7 @@ export function $docNow(): DocNow | null {
     table: table && {
       header: $cellsOf(table)[0]?.[0]?.hasHeaderState(TableCellHeaderStates.ROW) ?? false,
       widths: table.getColWidths() !== undefined,
+      joined: $pickedCells().some((cell) => cell.getColSpan() * cell.getRowSpan() > 1),
     },
     thing: null,
     blocks: ids,

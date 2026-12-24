@@ -543,7 +543,7 @@ export function DocPaper({
         ErrorBoundary={LexicalErrorBoundary}
       />
       <HistoryPlugin />
-      <TablePlugin hasCellMerge={false} hasCellBackgroundColor={false} />
+      <TablePlugin hasCellMerge hasCellBackgroundColor={false} />
       <Typing onNow={onNow} onLink={onLink} />
       {/* Last, so that everything above already listens when the document comes in. */}
       <Exchange id={id} stage={stage} />

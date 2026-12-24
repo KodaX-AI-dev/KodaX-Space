@@ -14,9 +14,11 @@ import {
   withFoot,
   type DocAlign,
   type DocBlock,
+  type DocJoin,
   type DocLooks,
   type DocRun,
 } from './docs.js';
+import { docCells } from './doc-tables.js';
 
 type WithoutId<Block> = Block extends unknown ? Omit<Block, 'id'> : never;
 export type DocContent = WithoutId<DocBlock>;
@@ -241,6 +243,29 @@ const cellsOf = (line: string): string[] =>
     .split(/(?<!\\)\|/)
     .map((cell) => cell.trim().replaceAll('\\|', '|'));
 
+/** Stand in the places a joined cell covers, and say where its words are. */
+const [TO_THE_LEFT, ABOVE] = ['<<', '^^'];
+const COVERED: ReadonlySet<string> = new Set([TO_THE_LEFT, ABOVE]);
+
+function joinsIn(cells: readonly (readonly string[])[]): DocJoin[] {
+  const reach = (row: number, column: number): number => {
+    let across = 1;
+    while (cells[row]?.[column + across] === TO_THE_LEFT && column + across < MAX_DOC_COLUMNS)
+      across += 1;
+    return across;
+  };
+  return cells.flatMap((line, row) =>
+    line.slice(0, MAX_DOC_COLUMNS).flatMap((text, column): DocJoin[] => {
+      if (COVERED.has(text)) return [];
+      const across = reach(row, column);
+      let down = 1;
+      while (cells[row + down]?.[column] === ABOVE && reach(row + down, column) >= across)
+        down += 1;
+      return down * across > 1 ? [{ row, column, down, across }] : [];
+    }),
+  );
+}
+
 function parseTable(lines: readonly string[]): DocContent {
   const divider = lines.length > 1 && isDivider(lines[1]!) ? lines[1]! : null;
   const body = lines.filter((line, at) => !(at === 1 && divider) && !isDivider(line));
@@ -252,11 +277,15 @@ function parseTable(lines: readonly string[]): DocContent {
           cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'right') : 'left',
       )
     : [];
+  const joins = joinsIn(cells);
   return {
     type: 'table',
     rows: cells.map((row) =>
-      Array.from({ length: across }, (_, column) => parseDocWords(row[column] ?? '')),
+      Array.from({ length: across }, (_, column) =>
+        parseDocWords(COVERED.has(row[column] ?? '') ? '' : (row[column] ?? '')),
+      ),
     ),
+    ...(joins.length > 0 ? { joins } : {}),
     ...(divider ? {} : { header: false as const }),
     ...(aligns.some((align) => align !== 'left') ? { aligns: aligns.slice(0, across) } : {}),
   };
@@ -377,9 +406,18 @@ const guarded = (text: string): string =>
       ? `\\${text}`
       : text;
 
-function tableMarkdown({ rows, header, aligns }: Extract<DocBlock, { type: 'table' }>): string {
+function tableMarkdown(table: Extract<DocBlock, { type: 'table' }>): string {
+  const { rows, header, aligns } = table;
+  const joined = docCells(table);
+  const cellAt = (runs: readonly DocRun[], row: number, column: number): string => {
+    const cell = joined[row]![column]!;
+    if (cell.column !== column) return TO_THE_LEFT!;
+    if (cell.row !== row) return ABOVE!;
+    const words = docWordsMarkdown(runs).replaceAll('|', '\\|');
+    return COVERED.has(words) ? `\\${words}` : words;
+  };
   const line = (cells: readonly string[]): string => `| ${cells.join(' | ')} |`;
-  const cells = rows.map((row) => row.map((runs) => docWordsMarkdown(runs).replaceAll('|', '\\|')));
+  const cells = rows.map((row, at) => row.map((runs, column) => cellAt(runs, at, column)));
   if (header === false) return cells.map(line).join('\n');
   const divider = rows[0]!.map((_, column) => {
     const align = aligns?.[column];
@@ -465,11 +503,12 @@ function plainMarkdown(block: DocBlock, number: number | undefined): string | nu
     case 'note':
       return docBlockMarkdown({ ...block, type: 'quote' });
     case 'table':
-      if (block.header !== false) return tableMarkdown(block);
+      // Other programs do not know the signs for joined cells.
+      if (block.header !== false) return tableMarkdown({ ...block, joins: undefined });
       // Without a first line of its own it would not be a table there.
       return tableMarkdown({
         ...block,
-        header: undefined,
+        ...{ header: undefined, joins: undefined },
         rows: [block.rows[0]!.map(() => []), ...block.rows],
       });
     case 'chart': {

@@ -5,6 +5,7 @@
 import { type JSX } from 'react';
 import { $createLinkNode, $isLinkNode, LinkNode } from '@lexical/link';
 import {
+  $computeTableMapSkipCellCheck,
   $createTableCellNode,
   $createTableNode,
   $createTableRowNode,
@@ -43,8 +44,13 @@ import {
 } from 'lexical';
 import { getStyleObjectFromCSS, getCSSFromStyleObject } from '@lexical/selection';
 import {
+  docCellAlign,
+  docCells,
+  docGrid,
+  docRowCells,
   endsFoot,
   isWritten,
+  MAX_DOC_COLUMNS,
   MAX_DOC_FOOT,
   sameBlock,
   tidyRuns,
@@ -371,17 +377,20 @@ export function $nodeOf(block: DocBlock): DocLineNode | DocObjectNode | TableNod
   if (block.type !== 'table') return new DocObjectNode(block);
   const table = $createTableNode();
   $setBlockId(table, block.id);
-  block.rows.forEach((cells, at) => {
+  const joined = docCells(block);
+  block.rows.forEach((words, at) => {
     const row = $createTableRowNode();
     const head = at === 0 && block.header !== false;
-    cells.forEach((runs, column) => {
+    docRowCells(joined, at).forEach((place) => {
+      const { column, down, across } = place;
       const cell = $createTableCellNode(
         head ? TableCellHeaderStates.ROW : TableCellHeaderStates.NO_STATUS,
-      );
-      const align = block.aligns?.[column];
-      const words = $createDocLine({ type: 'text', ...(align ? { align } : {}) });
-      words.append(...$wordsOf(runs));
-      row.append(cell.append(words));
+        across,
+      ).setRowSpan(down);
+      const align = docCellAlign(block, place);
+      const line = $createDocLine({ type: 'text', ...(align !== 'left' ? { align } : {}) });
+      line.append(...$wordsOf(words[column]!));
+      row.append(cell.append(line));
     });
     table.append(row);
   });
@@ -391,30 +400,51 @@ export function $nodeOf(block: DocBlock): DocLineNode | DocObjectNode | TableNod
   return table;
 }
 
+function $alignOf(cell: TableCellNode): DocAlign {
+  const [line] = cell.getChildren();
+  return ($isDocLine(line) && line.getLine().align) || 'left';
+}
+
+/** How each column is set: as its first cell below the header that stands in it alone. */
+function $alignsOf(table: TableNode, across: number): DocAlign[] {
+  const [map] = $computeTableMapSkipCellCheck(table, null, null);
+  return Array.from({ length: across }, (_, column): DocAlign => {
+    const own = [...map.slice(1), map[0]!].flatMap((row) => {
+      const cell = row[column]?.cell;
+      return cell && cell.getColSpan() === 1 ? [cell] : [];
+    });
+    const cell = own[0] ?? map[0]?.[column]?.cell;
+    return cell ? $alignOf(cell) : 'left';
+  });
+}
+
 function $tableOf(table: TableNode): Table {
   const rows = table.getChildren().filter($isTableRowNode);
   const cells = rows.map((row) => row.getChildren().filter($isTableCellNode));
-  const across = Math.max(1, ...cells.map((row) => row.length));
-  const aligns = Array.from({ length: across }, (_, column): DocAlign => {
-    const cell = (cells[1] ?? cells[0])?.[column] ?? cells[0]?.[column];
-    const [line] = cell?.getChildren() ?? [];
-    return ($isDocLine(line) && line.getLine().align) || 'left';
-  });
+  const grid = docGrid(
+    cells.map((row) =>
+      row.map((cell) => ({
+        ...{ down: cell.getRowSpan(), across: cell.getColSpan(), align: $alignOf(cell) },
+        runs: tidyRuns(
+          cell
+            .getChildren()
+            .flatMap((line, at) => [
+              ...(at > 0 ? [{ text: '\n' }] : []),
+              ...($isElementNode(line) ? $runsOf(line) : []),
+            ]),
+        ),
+      })),
+    ),
+    MAX_DOC_COLUMNS,
+  );
+  const across = grid.rows[0]!.length;
+  const aligns = $alignsOf(table, across);
   const widths = table.getColWidths();
   const all = widths?.reduce((sum, width) => sum + width, 0) ?? 0;
   return {
     type: 'table',
     id: $blockId(table),
-    rows: cells.map((row) =>
-      Array.from({ length: across }, (_, column) =>
-        tidyRuns(
-          (row[column]?.getChildren() ?? []).flatMap((line, at) => [
-            ...(at > 0 ? [{ text: '\n' }] : []),
-            ...($isElementNode(line) ? $runsOf(line) : []),
-          ]),
-        ),
-      ),
-    ),
+    ...grid,
     ...(cells[0]?.[0]?.hasHeaderState(TableCellHeaderStates.ROW) ? {} : { header: false as const }),
     ...(widths?.length === across && all > 0
       ? { widths: widths.map((width) => Math.max(0.02, Math.round((width / all) * 1000) / 1000)) }

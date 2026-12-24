@@ -635,7 +635,7 @@ function readSheet(
 ): SheetBook {
   const [source, parts, id] = [file.Sheets[name]!, all.get(name), `s${tab + 1}`];
   const range = XLSX.utils.decode_range(source['!ref']!);
-  if (range.e.c + 1 > MAX_SHEET_COLUMNS) reading.wide += 1;
+  if (range.e.c + 1 > MAX_SHEET_COLUMNS && isFilledBeyond(source)) reading.wide += 1;
   const cells = cellsOf(source, range, { tab, looks, parts }, reading);
   reading.cells += cells.reduce((sum, row) => sum + row.length, 0);
   const last = lastRow(source, range, cells.length);
@@ -685,6 +685,14 @@ function cellsOf(
   while (cells.length > 0 && cells.at(-1)!.length === 0) cells.pop();
   return cells;
 }
+/** Whether there is anything in the columns that do not fit; many files only color them. */
+const isFilledBeyond = (source: XLSX.WorkSheet): boolean =>
+  Object.entries(source).some(
+    ([key, cell]) =>
+      !key.startsWith('!') &&
+      (cell as XLSX.CellObject).v !== undefined &&
+      XLSX.utils.decode_cell(key).c >= MAX_SHEET_COLUMNS,
+  );
 /** How many rows there are, those too far down to be read included. */
 function lastRow(source: XLSX.WorkSheet, range: XLSX.Range, read: number): number {
   if (range.e.r < MAX_SHEET_ROWS) return read;

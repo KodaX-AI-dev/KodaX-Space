@@ -15,7 +15,7 @@ import {
   type SheetTemplateId,
 } from '../sheets/templates/index.js';
 import { bookChoice, type OwnBookChoice } from '../templates/ownTemplatePrompt.js';
-import { useOwnTemplates } from '../templates/ownTemplates.js';
+import { useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js';
 import { OwnTemplateTiles } from '../templates/OwnTemplateTiles.js';
 import { PartnerDialog } from './PartnerDialog.js';
 
@@ -50,6 +50,7 @@ export function SheetTemplateDialog({
   request,
   first = likelyTemplate(request ?? '') ?? SHEET_TEMPLATES[0].id,
   files = [],
+  named = null,
   onUse,
   onClose,
 }: {
@@ -58,6 +59,8 @@ export function SheetTemplateDialog({
   readonly request?: string;
   /** Tables the user has added to the request, to be worked from instead of a template. */
   readonly files?: readonly string[];
+  /** A template of the user's own, picked to begin with. */
+  readonly named?: OwnTemplate | null;
   /** Null leaves the form to the agent. */
   readonly onUse: (choice: SheetTemplateChoice | null) => void;
   readonly onClose: () => void;
@@ -78,7 +81,7 @@ export function SheetTemplateDialog({
     [effectiveLocale],
   );
   const owns = useOwnTemplates() ?? [];
-  const [mine, setMine] = useState<OwnBookChoice | null>(null);
+  const [mine, setMine] = useState<OwnBookChoice | null>(named && bookChoice(named));
   const shown = mine ? mine.work : bookOfTemplate(id, style, effectiveLocale);
   const making = request !== undefined;
   return (

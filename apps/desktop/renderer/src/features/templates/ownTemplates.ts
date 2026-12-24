@@ -42,7 +42,7 @@ function read(kind: PartnerTemplateKindT, content: string): OwnWork | null {
 
 // What a template holds never changes, so each is read once per window.
 const works = new Map<string, Promise<OwnWork | null>>();
-function workOf({ id, kind }: PartnerTemplateT): Promise<OwnWork | null> {
+function workOf({ id, kind }: Pick<PartnerTemplateT, 'id' | 'kind'>): Promise<OwnWork | null> {
   const known =
     works.get(id) ??
     (window.kodaxSpace?.invoke('partner.templates.read', { id }) ?? Promise.resolve(null)).then(
@@ -75,6 +75,22 @@ export function useOwnTemplates(): readonly OwnTemplate[] | null {
     };
   }, []);
   return all;
+}
+
+/** The deck a template holds; null while it is read, and where there is no such template any more. */
+export function useOwnDeck(id: string | undefined): SlideDeck | null {
+  const [deck, setDeck] = useState<SlideDeck | null>(null);
+  useEffect(() => {
+    let isWanted = true;
+    if (id)
+      void workOf({ id, kind: 'slides' }).then((work) => {
+        if (isWanted && work?.kind === 'slides') setDeck(work.deck);
+      });
+    return () => {
+      isWanted = false;
+    };
+  }, [id]);
+  return id ? deck : null;
 }
 
 /** Files a template can be made from; the older kinds are taken to say what to do with them. */

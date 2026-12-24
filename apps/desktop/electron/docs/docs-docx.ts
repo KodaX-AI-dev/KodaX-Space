@@ -3,6 +3,8 @@
 
 import JSZip from 'jszip';
 import {
+  docCellAlign,
+  docCells,
   blockWords,
   DOC_CHART,
   DOC_PAGE,
@@ -303,13 +305,20 @@ function tableXml(table: Table, style: DocStyle, relations: Relations): string {
   const shares = table.widths?.length === across ? table.widths : Array<number>(across).fill(1);
   const all = shares.reduce((sum, share) => sum + share, 0);
   const widths = shares.map((share) => Math.round((TEXT_WIDTH * share) / all));
-  const rows = table.rows.map((cells, row) => {
+  const joined = docCells(table);
+  const rows = joined.map((cells, row) => {
     const head = row === 0 && table.header !== false;
     return `<w:tr><w:trPr><w:cantSplit/>${head ? '<w:tblHeader/>' : ''}</w:trPr>${cells
-      .map((runs, column) => {
-        const words = runsXml(runs, style, relations, head);
-        const layout = aligned(table.aligns?.[column]);
-        return `<w:tc><w:tcPr><w:tcW w:w="${widths[column]}" w:type="dxa"/>${head ? shade(style.soft) : ''}<w:vAlign w:val="center"/></w:tcPr>${paragraphXml('TableText', layout, words)}</w:tc>`;
+      // Word wants a joined cell once in every row it stands in, but only once across.
+      .filter((cell, column) => cell.column === column)
+      .map((cell) => {
+        const { column, down, across: wide, row: first } = cell;
+        const words = runsXml(table.rows[row]![column]!, style, relations, head);
+        const layout = aligned(docCellAlign(table, cell));
+        const width = widths.slice(column, column + wide).reduce((sum, one) => sum + one, 0);
+        const span = wide > 1 ? `<w:gridSpan w:val="${wide}"/>` : '';
+        const merge = down > 1 ? `<w:vMerge${row === first ? ' w:val="restart"' : ''}/>` : '';
+        return `<w:tc><w:tcPr><w:tcW w:w="${width}" w:type="dxa"/>${span}${merge}${head ? shade(style.soft) : ''}<w:vAlign w:val="center"/></w:tcPr>${paragraphXml('TableText', layout, words)}</w:tc>`;
       })
       .join('')}</w:tr>`;
   });

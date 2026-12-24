@@ -14,7 +14,7 @@ import {
   type DocTemplateId,
 } from '../docs/templates/index.js';
 import { docChoice, type OwnDocChoice } from '../templates/ownTemplatePrompt.js';
-import { useOwnTemplates } from '../templates/ownTemplates.js';
+import { useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js';
 import { OwnTemplateTiles } from '../templates/OwnTemplateTiles.js';
 import { draftTopic } from './homeTopic.js';
 import { PartnerDialog } from './PartnerDialog.js';
@@ -53,12 +53,15 @@ export function DocTemplateCard({
 export function DocTemplateDialog({
   first = DOC_TEMPLATES[0].id,
   request,
+  named = null,
   onUse,
   onClose,
 }: {
   readonly first?: DocTemplateId;
   /** What was asked for, when this comes between asking and making. */
   readonly request?: string;
+  /** A template of the user's own, picked to begin with. */
+  readonly named?: OwnTemplate | null;
   /** Null leaves the form to the agent. */
   readonly onUse: (choice: DocTemplateChoice | null) => void;
   readonly onClose: () => void;
@@ -81,7 +84,7 @@ export function DocTemplateDialog({
   );
   const shown = docs.find((item) => item.id === id)!.doc;
   const owns = useOwnTemplates() ?? [];
-  const [mine, setMine] = useState<OwnDocChoice | null>(null);
+  const [mine, setMine] = useState<OwnDocChoice | null>(named && docChoice(named));
   const making = request !== undefined;
   return (
     <PartnerDialog

@@ -658,7 +658,10 @@ export async function createLocalSdkProvider() {
           ? script('own-doc', 'create_doc', { template, title: 'Office chairs' })
           : script('own-doc-fill', 'update_doc', {
               ...{ artifactId, baseVersion: 1 },
-              changes: [{ op: 'text', block: 'b2', find: '________', replace: 'Cedar Ltd' }],
+              changes: [
+                { op: 'text', block: 'b2', find: '________', replace: 'Cedar Ltd' },
+                { op: 'cell', block: 'b4', row: 2, column: 2, text: 'Lin Yi' },
+              ],
             });
       return step === 0
         ? script('own-sheet', 'create_sheet', { template, title: 'October' })

@@ -11,7 +11,7 @@ import {
   type SlideTemplateId,
 } from '../slides/templates/index.js';
 import { deckChoice, type OwnDeckChoice } from '../templates/ownTemplatePrompt.js';
-import { useOwnTemplates } from '../templates/ownTemplates.js';
+import { useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js';
 import { OwnTemplateTiles } from '../templates/OwnTemplateTiles.js';
 import { draftTopic } from './homeTopic.js';
 import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
@@ -21,12 +21,15 @@ import { reelFrames } from './PartnerReel.js';
 export function PartnerTemplatePicker({
   request,
   first,
+  named = null,
   onStart,
   onClose,
 }: {
   readonly request: string;
   /** The one the request was written for, when it is an example of ours. */
   readonly first?: SlideTemplateId;
+  /** A template of the user's own, picked to begin with. */
+  readonly named?: OwnTemplate | null;
   /** Null leaves the look to the agent. */
   readonly onStart: (template: SlideTemplateChoice | null) => void;
   readonly onClose: () => void;
@@ -35,7 +38,7 @@ export function PartnerTemplatePicker({
   const [id, setId] = useState<SlideTemplateId>(first ?? SLIDE_TEMPLATES[0].id);
   const [index, setIndex] = useState(0);
   const owns = useOwnTemplates() ?? [];
-  const [own, setOwn] = useState<OwnDeckChoice | null>(null);
+  const [own, setOwn] = useState<OwnDeckChoice | null>(named && deckChoice(named));
   const decks = useMemo(() => {
     const topic = draftTopic(request);
     return SLIDE_TEMPLATES.map((template) => ({

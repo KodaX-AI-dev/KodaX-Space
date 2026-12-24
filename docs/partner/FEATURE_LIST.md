@@ -18,7 +18,7 @@
 - Upstream Baseline: `origin/main`（只读取和吸收上游改动，不修改主线）
 - Development / Upload Branch: `feature/partner-maintenance-20260917`（代码、修复和文档统一上传；不向 main 提 PR 或合并，见 [Development](DEVELOPMENT.md)）
 - Historical Integration Git Snapshot: main merge `a2f7a1b0` via [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5); source `f8daed67` preserved; beta.3 status: [release readiness](../releases/v0.1.46-beta.3-release-readiness.md)
-- Last Updated: 2026-12-24（新增 PF017、PF018；吸收 `origin/main` 至 Space `0.2.0-alpha.5`）
+- Last Updated: 2026-12-24（新增 PF017、PF018、PF019；吸收 `origin/main` 至 Space `0.2.0-alpha.5`）
 
 Integration evidence: PF001–PF013 existing implementations entered `main` in [PR #5](https://github.com/KodaX-AI-dev/KodaX-Space/pull/5) at `a2f7a1b0` and originally shipped in Space beta.3, whose GitHub release was subsequently withdrawn. Integration history is retained in the beta.4 candidate; this does not complete the remaining development or real-account acceptance for PF001–PF003. Existing F146 mappings are retained; no new Space F-ID is assigned.
 
@@ -44,6 +44,7 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
 | PF016 | Editable Slides                                      | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF016](#pf016--editable-slides)                      |
 | PF017 | Editable Documents                                   | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF017](#pf017--editable-documents)                   |
 | PF018 | Editable Workbooks                                   | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF018](#pf018--editable-workbooks)                   |
+| PF019 | Own Templates                                        | New         | High     | `v0.1.0`       | InProgress | Local       | —             | [PF019](#pf019--own-templates)                        |
 
 ## Feature Details
 
@@ -282,7 +283,7 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
   - 编辑器：`SlidesEditor.tsx` 组装 `SlideRail`（页面）、`SlideStage`（画布与缩放）、`SlideCanvas`（选中、拖动、改字）、`SlideToolbar`（悬浮工具条）、`SlideInspector`（设置、样子、图层）。`slideSelection.ts` 保存打开的页和选中的元素，随消息写进 `<slide_selection>`；`deckExpanded.ts` 控制占满窗口。
   - 模版：`features/slides/templates/` 中的内容加样式，不是另一种格式；选中后把页面顺序写进 `<slide_template>` 随消息送出（`slideTemplateChoice.ts`），只含示例标题，不含示例数字。
   - PDF：`electron/slides/deck-pdf.ts` 在不显示的窗口中载入同一页面组件并打印。
-- Not yet: 逐个元素设置动画、演讲者双屏、把圈出的画面作为图片发给模型、把用户自己的 PPTX 变成模版；组合和锁定不写进导出的文件；打开别人的 PPTX（计划只改文字和位置）；文档与表格的模版。
+- Not yet: 逐个元素设置动画、演讲者双屏、把圈出的画面作为图片发给模型；组合和锁定不写进导出的文件；在原文件上修改别人的 PPTX。
 - Created: 2026-12-22
 - Updated: 2026-12-23
 - Evidence: `packages/space-ipc-schema/src/{slides,slide-table}.test.ts`、`features/slides/templates/templates.test.ts`、`electron/slides/slides-tools.test.ts`、`features/slides/**/*.test.ts`、`tests/e2e/{partner-slides,partner-slides-edit,partner-slides-agent,partner-slides-tools,partner-slides-table,partner-slides-pages,partner-assets}.spec.ts`（真实 Electron 窗口，模型调用为脚本）。导出的 PPTX 用 macOS 系统预览渲染核对过版式（系统预览不显示任何图表）；在 macOS 的 WPS 中打开过文字样式、形状、图片和表格（含合并单元格）并据此修正了表格行线，图表随文档在 WPS 中核对过，并修正了整数后多一个点的数字格式。尚未在 PowerPoint 中打开，尚未用真实模型验收内容质量。
@@ -306,7 +307,7 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
   - 在光标处让 AI 写：消息带上那个空行的编号和它前面的话（`docSelection.ts` 的 `here`），AI 写在这一行的位置，写的过程和写好后的恢复与别处相同。
   - 样子：`doc-styles.ts` 六种（简洁、报告、书卷、公文、合同、清新），决定字体、字号、标题编排、缩进和图表颜色；页面、Word 和 PDF 用同一份。模版在 `features/docs/templates/`，是示例内容加样子，不是另一种格式；选中后只把结构写进 `<doc_template>` 送出，不带示例数字。
   - 导出：`electron/docs/docs-docx.ts` 写原生 Word（标题样式、目录域、列表编号、表格、图表、链接、页眉和页码），图表与 PPT 共用 `writeCharts`；PDF 与 PPT 共用不显示的打印窗口，按 A4 分页；Markdown 只留通用写法。
-- Not yet: 多人同时编辑、一份文档多个标签页、把自己打的字记为修订、公式、合并单元格、折叠列表和视频链接（进不了 Word 和纸面）、导入别人的 Word（由 Space 的文档能力负责，之后接入）、把用户自己的 Word 变成模版。
+- Not yet: 多人同时编辑、一份文档多个标签页、把自己打的字记为修订、公式、折叠列表和视频链接（进不了 Word 和纸面）、在原文件上修改别人的 Word（由 Space 的文档能力负责）。
 - Created: 2026-12-23
 - Updated: 2026-12-24
 - Evidence: `packages/space-ipc-schema/src/docs.test.ts`、`electron/docs/docs-tools.test.ts`、`features/docs/*.test.ts`、`tests/e2e/partner-docs.spec.ts`（真实 Electron 窗口，模型调用为脚本，含三种导出文件的内容检查）。六种样子的 Word 文件都通过了公开的 Office 文件格式校验，并在 macOS 的 WPS 中打开核对过标题大纲、目录、页眉、表格、图表和公文排版。尚未在 Microsoft Word 中打开，尚未用真实模型验收内容质量，未在 Windows 上试过。
@@ -328,19 +329,41 @@ Integration evidence: PF001–PF013 existing implementations entered `main` in [
   - 图表画在格子上、数据取自格子，隐藏的行不画；屏幕上的画法在 `SheetChartDraw.tsx`，与导出的原生图表同一套配色。条件格式和筛选的判断在 `sheet-rules.ts`，屏幕和导出共用。
   - 模版在 `features/sheets/templates/`，8 份，中英文同一套结构（英文由词表换词得到，公式不会走样）；选中后只把表、列、公式和规则写进 `<sheet_template>` 送出，不带示例数字。
   - 导出：`electron/sheets/sheets-xlsx.ts` 直接生成原生文件，公式、下拉、条件格式、筛选、冻结、合并、图表都是 Excel 自己的，打印时按页宽缩放、每页重复表头。读入在 `sheets-read.ts`：值、公式、数字格式（含中文 Excel 只记编号的日期格式）、字体颜色、底色、框线、列宽、合并、冻结、筛选和下拉选项；每个公式都和文件里存的结果对一遍，算不了或对不上的保留文件里的结果；图表、条件格式和单元格批注不带过来。这些都会告诉用户。CSV、网页和文本形式的 `.xls` 按 UTF-8、UTF-16 或国标编码读，长号码保留为文字。
-- Not yet: 透视表、宏、多人同时编辑、自定义名称、会自动铺开的动态数组函数（FILTER、UNIQUE 等）、把图片放进格子、PDF（可在 Excel 或 WPS 里打印）、直接修改用户的原文件（由 Space 的文档能力负责）、把用户自己的 Excel 变成模版、分数和中文大写数字的显示格式（显示为普通数字）、合并格超过 2000 处的文件。勾选框在 Excel 和 WPS 里显示为 TRUE / FALSE。
+- Not yet: 透视表、宏、多人同时编辑、自定义名称、会自动铺开的动态数组函数（FILTER、UNIQUE 等）、把图片放进格子、PDF（可在 Excel 或 WPS 里打印）、直接修改用户的原文件（由 Space 的文档能力负责）、分数和中文大写数字的显示格式（显示为普通数字）、合并格超过 2000 处的文件。勾选框在 Excel 和 WPS 里显示为 TRUE / FALSE。
 - Created: 2026-12-24
 - Updated: 2026-12-24
 - Evidence: `packages/space-ipc-schema/src/sheet-*.test.ts`、`electron/sheets/sheets-*.test.ts`、`features/sheets/**/*.test.ts`、`tests/e2e/partner-sheets.spec.ts`（真实 Electron 窗口，模型调用为脚本，含读入文件夹外的 Excel 和两种导出文件的内容检查）。导出的示例和 8 份模版都通过了公开的 Office 文件格式校验；在 macOS 的 WPS 中打开过一份示例，核对了条件求和、查找、文字连接、数组公式和逐月滚动的结果、条件格式、筛选、冻结和 5 种图表。5000 行 10 列的表滚动全程 60 帧，改一格约 20 毫秒。尚未在 Microsoft Excel 中打开，尚未用真实模型验收，未在 Windows 上试过。
 
+### PF019 — Own Templates
+
+- Description: 把自己的 PPT、Word、Excel 变成模版，或把在这里做好的作品存成模版；做新的一份时照着它来。PPT 用它的真实页面，Word 复制一份再填空，Excel 连公式和格式一起复制。原文件不改动。
+- Category: New
+- Priority: High
+- Partner Target: `v0.1.0`
+- Dev Status: InProgress
+- Integration Status: Local
+- Space Feature: —
+- Design: 导入的文件读成 PF016–PF018 的同一种内容（`slides`、`doc`、`sheet`），因此预览、编辑和导出不需要另一套。模版存在 `<data>/templates/`（一份清单，加每份一个 JSON），图片按内容去重后存进素材库，但不在“我的素材”里显示。读文件在主进程 `electron/templates/`，没有引入第三方库。
+  - 外观跟着作品走：从文件里取的字体、字号、配色写成 `own:{…}` 样式（`own-styles.ts`），直接存在作品里，删掉模版不影响已经做好的作品。
+  - PPT（`pptx-read.ts`）：每页按“幻灯片 → 版式 → 母版”合在一起读，文字、图形、渐变、按形状裁切的图片、表格、图表和 SmartArt 都读成能改的元素；画不出的形状画成图片。只有版式、没有页面的 `.potx` 用它的版式当页面。最多 40 页。页脚的单位名和页码认作页脚，换页序时页码跟着变。
+  - Agent 做 PPT 时拿到的是模版每页有哪些位置、各能写多少字（`templatePages`），按 `{layout:"own", from, texts, put, drop}` 填；没填的位置连同它的图形一起去掉。提纲里显示模版的真实页面，手工加页和换版式也能选模版里的页。
+  - Word（`docx-read.ts`）：标题（没用标题样式的按外观认）、列表和编号文字、表格、图片、脚注、文本框、页眉文字。表格的合并单元格记在 `joins`，格子仍按完整的行列存（`doc-tables.ts`），Markdown 里写作 `<<`（并到左边）和 `^^`（并到上边），导出为 Word 原生的合并。`update_doc` 增加 `cell`，按第几行第几列填一格，用于登记表、审批表这类空着的格子。编辑器里可以合并和拆分单元格。
+  - Excel（`sheets-read.ts`）：同 PF018 的读入，另支持 `.xltx`、`.xls` 和 WPS 的 `.et`、`.ett`。
+  - 入口：模版页的“我的模版”（可拖入文件）、三种作品的选模版窗口（自己的排在前面，当场也能导入）、导出菜单里的“存成模版”。需求里提到某份模版的名字时，直接打开对应的窗口并选中它（`templateNamed`）。
+  - 没能带过来的内容在导入时逐项说明；读不了的给出原因和办法。
+- Not yet: 旧格式 `.ppt`、`.doc`、`.wps`、`.dps`（提示另存为新格式）、PDF；PPT 的动画、切换效果和 EMF / WMF 图片；Word 的页边距、分栏、页眉页脚里的图片位置和文本框位置；公司母版的统一管理（由 F129 负责）；多人共用模版。
+- Created: 2026-12-24
+- Updated: 2026-12-24
+- Evidence: `electron/templates/templates.test.ts`、`packages/space-ipc-schema/src/doc-tables.test.ts`、`features/docs/docNodes.test.ts`、`tests/e2e/partner-templates.spec.ts`（真实 Electron 窗口，模型调用为脚本：导入三种文件、各做一份、导出、存成模版、删除）。
+
 ## Summary
 
-- Total: 18
+- Total: 19
 - Planned: 0
-- InProgress: 6
+- InProgress: 7
 - Completed: 11
-- Local: 3
+- Local: 4
 - Ready: 0
 - Proposed: 0
 - Integrated: 14
-- Next PF ID: PF019
+- Next PF ID: PF020

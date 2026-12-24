@@ -2,10 +2,12 @@
 // come along in their order; what the file looks like as a whole becomes the style they share.
 
 import {
+  MAX_DOC_COLUMNS,
   tidyRuns,
   withFoot,
   writeOwnStyle,
   type DocBlock,
+  type DocJoin,
   type DocLooks,
   type DocRun,
   type DocWritten,
@@ -19,7 +21,6 @@ import { first, isOn, kid, kidsOf, numberOf, within, type Xml } from './xml.js';
 
 const MAIN = 'word/document.xml';
 const MOST_BLOCKS = 1500;
-const MOST_COLUMNS = 12;
 
 type Align = 'left' | 'center' | 'right' | 'justify';
 interface Paragraph {
@@ -37,6 +38,7 @@ type Piece =
   | {
       readonly type: 'table';
       readonly rows: readonly (readonly (readonly Said[])[])[];
+      readonly joins: readonly DocJoin[];
       readonly aligns: readonly Align[];
       readonly widths: readonly number[];
       readonly header: boolean;
@@ -249,58 +251,108 @@ class BodyReader {
   private async table(node: Xml): Promise<void> {
     const grid = kidsOf(kid(node, 'tblGrid'), 'gridCol').map((one) => numberOf(one, 'w') ?? 1);
     const lines = kidsOf(node, 'tr').slice(0, 300);
-    const rows: Said[][][] = [];
-    const aligns = new Map<number, Align[]>();
-    let isJoined = false;
+    const cells: TableCell[] = [];
     let isDressed = lines.length > 1;
     const after: Piece[] = [];
-    for (const [at, line] of lines.entries()) {
-      const row: Said[][] = [];
+    for (const [row, line] of lines.entries()) {
+      let column = numberOf(kid(kid(line, 'trPr'), 'gridBefore'), 'val') ?? 0;
       for (const cell of kidsOf(line, 'tc')) {
         const looks = kid(cell, 'tcPr');
-        const span = numberOf(kid(looks, 'gridSpan'), 'val') ?? 1;
+        const across = numberOf(kid(looks, 'gridSpan'), 'val') ?? 1;
         const merge = kid(looks, 'vMerge');
-        const isBelow = merge !== null && merge.attrs.val !== 'restart';
-        isJoined ||= span > 1 || merge !== null;
-        const said: Said[] = [];
-        for (const paragraph of within(cell, 'p')) {
-          const props = kid(paragraph, 'pPr');
-          const words = await this.words(paragraph, props, after);
-          if (said.length > 0 && words.length > 0) said.push({ ...words[0]!, text: '\n' });
-          said.push(...words);
-          const align = ALIGNS[this.styles.paragraph(props, 'jc')?.attrs.val ?? ''];
-          if (words.length > 0)
-            aligns.set(row.length, [...(aligns.get(row.length) ?? []), align ?? 'left']);
+        const start = column;
+        column += across;
+        if (merge && merge.attrs.val !== 'restart') {
+          // It goes on from the cell above, which has the words.
+          const above = cells.find(
+            (one) => one.column === start && one.row + one.down === row && one.isJoined,
+          );
+          if (above) above.down += 1;
+          continue;
         }
-        if (at === 0) {
-          const shade = kid(looks, 'shd')?.attrs.fill;
-          const isShaded = shade !== undefined && !/^(auto|ffffff)$/i.test(shade);
-          isDressed &&=
-            isShaded ||
-            (said.length > 0 && said.every((one) => one.bold || one.text.trim() === ''));
-        }
-        row.push(isBelow ? [] : said, ...Array.from({ length: span - 1 }, () => []));
+        const { said, align } = await this.cell(cell, after);
+        cells.push({ row, column: start, down: 1, across, said, align, isJoined: merge !== null });
+        if (row > 0) continue;
+        const shade = kid(looks, 'shd')?.attrs.fill;
+        const isShaded = shade !== undefined && !/^(auto|ffffff)$/i.test(shade);
+        isDressed &&=
+          isShaded || (said.length > 0 && said.every((one) => one.bold || one.text.trim() === ''));
       }
-      rows.push(row);
     }
-    const count = Math.max(0, ...rows.map((row) => row.length));
+    const count = Math.max(0, ...cells.map((cell) => cell.column + cell.across));
     if (count === 0) return;
-    if (isJoined || count > MOST_COLUMNS) this.lose('tables');
-    const columns = Math.min(count, MOST_COLUMNS);
-    const all = grid.slice(0, columns).reduce((sum, size) => sum + size, 0) || 1;
+    const widths = Array.from({ length: count }, (_, at) => grid[at] ?? 1);
+    dropSlivers(cells, widths);
+    if (widths.length > MAX_DOC_COLUMNS) this.lose('tables');
+    const columns = Math.min(widths.length, MAX_DOC_COLUMNS);
+    const all = widths.slice(0, columns).reduce((sum, size) => sum + size, 0);
+    const rows = lines.map(() => Array.from({ length: columns }, (): readonly Said[] => []));
+    const shown = cells.filter((cell) => cell.column < columns);
+    for (const cell of shown) rows[cell.row]![cell.column] = cell.said;
     this.pieces.push({
       type: 'table',
-      rows: rows.map((row) => Array.from({ length: columns }, (_, at) => row[at] ?? [])),
-      aligns: Array.from({ length: columns }, (_, at) => common(aligns.get(at) ?? []) ?? 'left'),
+      rows,
+      joins: shown.flatMap(({ row, column, down, across, align }) => {
+        const wide = Math.min(across, columns - column);
+        if (down * wide === 1) return [];
+        return [{ row, column, down, across: wide, ...(wide > 1 ? { align } : {}) }];
+      }),
+      aligns: Array.from({ length: columns }, (_, at) => {
+        const there = shown.filter((cell) => cell.column === at && cell.said.length > 0);
+        const alone = there.filter((cell) => cell.across === 1);
+        return common((alone.length > 0 ? alone : there).map((cell) => cell.align)) ?? 'left';
+      }),
       widths:
         grid.length >= columns
-          ? grid
+          ? widths
               .slice(0, columns)
               .map((size) => Math.min(1, Math.max(0.02, Math.round((size / all) * 1000) / 1000)))
           : [],
       header: isDressed,
     });
     this.pieces.push(...after);
+  }
+
+  private async cell(cell: Xml, after: Piece[]): Promise<Pick<TableCell, 'said' | 'align'>> {
+    const said: Said[] = [];
+    const aligns: Align[] = [];
+    for (const paragraph of within(cell, 'p')) {
+      const props = kid(paragraph, 'pPr');
+      const words = await this.words(paragraph, props, after);
+      if (said.length > 0 && words.length > 0) said.push({ ...words[0]!, text: '\n' });
+      said.push(...words);
+      if (words.length > 0)
+        aligns.push(ALIGNS[this.styles.paragraph(props, 'jc')?.attrs.val ?? ''] ?? 'left');
+    }
+    return { said, align: common(aligns) ?? 'left' };
+  }
+}
+
+interface TableCell {
+  readonly row: number;
+  column: number;
+  down: number;
+  across: number;
+  readonly said: readonly Said[];
+  readonly align: Align;
+  readonly isJoined: boolean;
+}
+
+/**
+ * Where lines of neighbouring rows miss each other by a hair, Word counts a column between them.
+ * It goes, unless some cell stands in it alone.
+ */
+function dropSlivers(cells: readonly TableCell[], widths: number[]): void {
+  const all = widths.reduce((sum, size) => sum + size, 0);
+  for (let at = widths.length - 1; at >= 0; at -= 1) {
+    if (widths[at]! / all >= 0.02 || widths.length === 1) continue;
+    if (cells.some((cell) => cell.column === at && cell.across === 1)) continue;
+    const [gone] = widths.splice(at, 1);
+    widths[Math.max(0, at - 1)]! += gone!;
+    for (const cell of cells) {
+      if (cell.column <= at && cell.column + cell.across > at) cell.across -= 1;
+      else if (cell.column > at) cell.column -= 1;
+    }
   }
 }
 
@@ -526,6 +578,7 @@ function blocksOf(pieces: readonly Piece[], look: Look): DocBlock[] {
             row.map((cell) => runsOf(cell, { ...base, isBold: line === 0 && one.header })),
           ),
           ...(one.header ? {} : { header: false as const }),
+          ...(one.joins.length > 0 ? { joins: [...one.joins] } : {}),
           ...(one.widths.length > 0 ? { widths: [...one.widths] } : {}),
           ...(one.aligns.some((align) => align !== 'left') ? { aligns: [...one.aligns] } : {}),
         },

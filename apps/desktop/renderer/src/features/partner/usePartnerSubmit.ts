@@ -2,10 +2,13 @@
 // it, and a new deck, document or workbook stops to have its look chosen.
 
 import { useCallback, useState } from 'react';
+import type { PartnerTemplateKindT } from '@kodax-space/space-ipc-schema';
 import { useDocTemplate } from '../docs/docTemplateChoice.js';
 import { useSheetTemplate } from '../sheets/sheetTemplateChoice.js';
 import { useSlideTemplate } from '../slides/slideTemplateChoice.js';
+import { useOwnTemplates, type OwnTemplate } from '../templates/ownTemplates.js';
 import {
+  templateNamed,
   useHomeStage,
   wantsDeck,
   wantsDocument,
@@ -20,12 +23,19 @@ const send = (text: string): void => {
   );
 };
 
+const NONE: readonly OwnTemplate[] = [];
+const WORKS = {
+  ...{ slides: 'slides', doc: 'document', sheet: 'spreadsheet' },
+} as const satisfies Record<PartnerTemplateKindT, WorkStart['work']>;
+
 export interface PartnerSubmit {
   /** The work whose look is being chosen. */
   readonly picking: {
     readonly work: WorkStart['work'];
     readonly request: string;
     readonly example: HomeExample | null;
+    /** The user's own template it was asked for by name. */
+    readonly own: OwnTemplate | null;
   } | null;
   /** True when the page sends it itself, now or after a choice. */
   readonly submit: (typed: string) => boolean;
@@ -35,31 +45,47 @@ export interface PartnerSubmit {
 
 export function usePartnerSubmit(): PartnerSubmit {
   const [picking, setPicking] = useState<PartnerSubmit['picking']>(null);
-  const submit = useCallback((typed: string): boolean => {
-    const example = typed.trim() === '' ? useHomeStage.getState().example : null;
-    const request = example?.text ?? typed.trim();
-    if (request === '' || request.startsWith('/')) return false;
-    const task = usePartnerRequest.getState().task ?? example?.kind ?? null;
-    const deck = task === null ? wantsDeck(request) : task === 'slides';
-    const table = task === null ? !deck && wantsSheet(request) : task === 'spreadsheet';
-    const paper = task === null ? !table && wantsDocument(request) : task === 'document';
-    if (deck && useSlideTemplate.getState().chosen === null) {
-      setPicking({ work: 'slides', request, example });
+  const owns = useOwnTemplates() ?? NONE;
+  const submit = useCallback(
+    (typed: string): boolean => {
+      const example = typed.trim() === '' ? useHomeStage.getState().example : null;
+      const request = example?.text ?? typed.trim();
+      if (request === '' || request.startsWith('/')) return false;
+      const task = usePartnerRequest.getState().task ?? example?.kind ?? null;
+      const deck = task === null ? wantsDeck(request) : task === 'slides';
+      const table = task === null ? !deck && wantsSheet(request) : task === 'spreadsheet';
+      const paper = task === null ? !table && wantsDocument(request) : task === 'document';
+      const asked = deck ? 'slides' : table ? 'spreadsheet' : paper ? 'document' : null;
+      // "应聘登记表" sounds like a table, and may be a form in Word among the user's templates.
+      const own = example
+        ? null
+        : templateNamed(
+            request,
+            owns.flatMap((one) => {
+              const work = WORKS[one.template.kind];
+              const fits =
+                asked === work ||
+                (task === null && (asked === null || (asked !== 'slides' && work !== 'slides')));
+              return one.work && fits ? [{ ...one, name: one.template.name, kind: work }] : [];
+            }),
+          );
+      const work = own?.kind ?? asked;
+      const chosen = {
+        slides: useSlideTemplate,
+        spreadsheet: useSheetTemplate,
+        document: useDocTemplate,
+      } as const;
+      if (work && chosen[work].getState().chosen === null) {
+        setPicking({ work, request, example, own });
+        return true;
+      }
+      if (!example) return false;
+      usePartnerRequest.setState({ task });
+      send(request);
       return true;
-    }
-    if (table && useSheetTemplate.getState().chosen === null) {
-      setPicking({ work: 'spreadsheet', request, example });
-      return true;
-    }
-    if (paper && useDocTemplate.getState().chosen === null) {
-      setPicking({ work: 'document', request, example });
-      return true;
-    }
-    if (!example) return false;
-    usePartnerRequest.setState({ task });
-    send(request);
-    return true;
-  }, []);
+    },
+    [owns],
+  );
   const start = (chosen: WorkStart): void => {
     if (!picking) return;
     setPicking(null);

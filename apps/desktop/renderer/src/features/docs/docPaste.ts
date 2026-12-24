@@ -2,6 +2,7 @@
 // lists and tables stay what they are, while typefaces, sizes and colors are the document's own.
 
 import {
+  docGrid,
   MAX_DOC_COLUMNS,
   tidyRuns,
   type DocContent,
@@ -60,23 +61,16 @@ function lineOf(element: Node): DocRun[] {
 
 function tableOf(table: HTMLElement): DocContent[] {
   const rows = [...table.querySelectorAll('tr')].filter((row) => row.closest('table') === table);
-  const cells = rows.map((row) =>
-    [...row.children].flatMap((cell) => {
-      // A joined cell keeps its words in its first place.
-      const across = Math.min(20, Number(cell.getAttribute('colspan')) || 1);
-      return [lineOf(cell), ...Array<DocRun[]>(across - 1).fill([])];
-    }),
+  const size = (cell: Element, name: string): number =>
+    Math.max(1, Math.min(300, Number(cell.getAttribute(name)) || 1));
+  const cells = rows.slice(0, 300).map((row) =>
+    [...row.children].map((cell) => ({
+      runs: lineOf(cell),
+      ...{ down: size(cell, 'rowspan'), across: size(cell, 'colspan') },
+    })),
   );
-  const across = Math.min(MAX_DOC_COLUMNS, Math.max(0, ...cells.map((row) => row.length)));
-  if (across === 0) return [];
-  return [
-    {
-      type: 'table',
-      rows: cells
-        .slice(0, 300)
-        .map((row) => Array.from({ length: across }, (_, at) => row[at] ?? [])),
-    },
-  ];
+  if (cells.every((row) => row.length === 0)) return [];
+  return [{ type: 'table', ...docGrid(cells, MAX_DOC_COLUMNS) }];
 }
 
 /** Word writes its lists as paragraphs with the sign in front, as words. */
