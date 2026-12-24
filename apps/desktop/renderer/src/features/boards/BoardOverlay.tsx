@@ -51,8 +51,12 @@ function LineHandles({
   else bend.left += aside.x;
   return (
     <>
-      <span className="board-end" data-end="from" style={spot(first)} />
-      <span className="board-end" data-end="to" style={spot(last)} />
+      {!line.locked && (
+        <>
+          <span className="board-end" data-end="from" style={spot(first)} />
+          <span className="board-end" data-end="to" style={spot(last)} />
+        </>
+      )}
       {route.bends && !line.locked && (
         <span
           className="board-end board-end--bend"

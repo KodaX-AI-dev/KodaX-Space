@@ -39,7 +39,10 @@ import {
   boxAround,
   isBoxed,
   isWorded,
+  movedBy,
+  withoutAuto,
   canTidy,
+  carriedWith,
   type Board,
   type BoardBox,
   type BoardChange,
@@ -373,9 +376,26 @@ export function BoardFloatBar({
 
   const isGrouped =
     picked.length > 1 && picked.every((item) => item.group && item.group === first!.group);
-  const movable = picked.filter(isBoxed);
-  const lineUp = (spots: readonly { x: number; y: number }[]): void =>
-    put(movable.map((item, at) => ({ ...item, ...spots[at]! })));
+  // What is in an area that is picked too goes along with that.
+  const within = new Set(
+    picked.flatMap((item) => (item.type === 'section' ? [...carriedWith(items, item)] : [])),
+  );
+  const movable = picked.filter(isBoxed).filter((item) => !within.has(item.id));
+  const lineUp = (spots: readonly { x: number; y: number }[]): void => {
+    const moves = new Map<string, { readonly x: number; readonly y: number }>();
+    movable.forEach((item, at) => {
+      const by = { x: spots[at]!.x - item.x, y: spots[at]!.y - item.y };
+      const along = item.type === 'section' ? carriedWith(items, item) : [];
+      for (const id of [item.id, ...along]) moves.set(id, by);
+    });
+    const moved = items.flatMap((item) => {
+      const by = moves.get(item.id);
+      return by && (by.x !== 0 || by.y !== 0) && !item.locked
+        ? [withoutAuto(movedBy(item, by.x, by.y))]
+        : [];
+    });
+    if (moved.length > 0) put(moved);
+  };
   return (
     <div
       ref={bar}

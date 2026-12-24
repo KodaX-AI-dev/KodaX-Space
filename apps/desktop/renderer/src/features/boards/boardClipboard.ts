@@ -4,8 +4,10 @@
 import { z } from 'zod';
 import {
   boardItemSchema,
+  boardTableSize,
   boardWords,
   boxAround,
+  fittedItem,
   isBoxed,
   type BoardColor,
   type BoardItem,
@@ -60,26 +62,32 @@ export function pastedItems(
     const rows = cells
       .slice(0, MOST_ROWS)
       .map((row) => Array.from({ length: across }, (_, c) => (row[c] ?? '').slice(0, 1000)));
-    return [{ ...newTable(newId(), at, rows.length, across), rows }];
+    const { w, h, widths } = boardTableSize(rows);
+    const table = newTable(newId(), at, rows.length, across);
+    const place = { x: Math.round(at.x - w / 2), y: Math.round(at.y - h / 2) };
+    return [{ ...table, ...place, rows, w, h, widths }];
   }
   const said = lines
     .map((line) => line.replace(/^\s*(?:[-*•·]|\d+[.、)])\s*/, '').trim())
     .filter(Boolean);
   const isList =
     said.length > 1 && said.length <= MOST_NOTES && said.every((line) => line.length <= LONGEST);
-  if (!isList) return [{ ...newText(newId(), at), text: text.slice(0, 4000) }];
+  if (!isList) {
+    const words = { ...newText(newId(), at), text: text.slice(0, 4000) };
+    // A paragraph gets a width to read it in; a few words are as wide as they are.
+    const isLong = lines.some((line) => line.length > 40);
+    return [fittedItem(isLong ? { ...words, w: 640, wraps: true as const } : words)];
+  }
   const across = Math.min(ACROSS, Math.ceil(Math.sqrt(said.length)));
-  const [stepX, stepY] = [NOTE_SIZE.w + 16, NOTE_SIZE.h + 16];
+  const notes = said.map((line) => fittedItem({ ...newNote(newId(), at, color), text: line }));
+  // One height for all, as they stand in rows.
+  const h = Math.max(...notes.map((note) => note.h));
+  const [stepX, stepY] = [NOTE_SIZE.w + 16, h + 16];
   const down = Math.ceil(said.length / across);
-  return said.map((line, place) => ({
-    ...newNote(
-      newId(),
-      {
-        x: at.x + ((place % across) - (across - 1) / 2) * stepX,
-        y: at.y + (Math.floor(place / across) - (down - 1) / 2) * stepY,
-      },
-      color,
-    ),
-    text: line,
+  const [left, top] = [at.x - (across * stepX - 16) / 2, at.y - (down * stepY - 16) / 2];
+  return notes.map((note, place) => ({
+    ...{ ...note, h },
+    x: Math.round(left + (place % across) * stepX),
+    y: Math.round(top + Math.floor(place / across) * stepY),
   }));
 }

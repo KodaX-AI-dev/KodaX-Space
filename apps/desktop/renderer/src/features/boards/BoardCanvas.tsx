@@ -22,6 +22,7 @@ import {
   isBoxed,
   isWorded,
   movedBy,
+  withoutAuto,
   type Board,
   type BoardBox,
   type BoardBoxed,
@@ -72,6 +73,7 @@ import {
   thinned,
   type BoardTool,
 } from './boardNew.js';
+import { mergedItems } from './boardMerge.js';
 import { BoardOverlay } from './BoardOverlay.js';
 import type { useCamera } from './useCamera.js';
 
@@ -103,12 +105,6 @@ const LINE = '~line';
 const INK = '~pen';
 /** With more than this only what can be seen is drawn. */
 const MANY = 240;
-
-const withoutAuto = (item: BoardItem): BoardItem => {
-  if (item.type !== 'section') return item;
-  const { auto: _auto, ...rest } = item;
-  return rest;
-};
 
 export function BoardCanvas({
   board,
@@ -158,13 +154,26 @@ export function BoardCanvas({
   const gesture = useRef<Gesture | null>(null);
   const space = useRef(false);
   const known = useMemo(() => new Map(items.map((item) => [item.id, item])), [items]);
+  const knownNow = useRef(known);
+  knownNow.current = known;
+  /** What a gesture has done, onto the board as it is when the gesture ends. */
+  const settle = (after: readonly BoardItem[], before = known): void => {
+    const put = mergedItems(knownNow.current, before, after);
+    if (put.length > 0) onChange([{ op: 'put', items: put }]);
+  };
 
   // ---- what is drawn: the board, with what is being changed as it is right now
   const shown = useMemo(() => {
     if (live.size === 0) return items;
-    const now = items.map((item) => live.get(item.id) ?? item);
+    const now = items.map((item) => {
+      const being = live.get(item.id);
+      // Of what is being written in only the height is its own; the rest may change meanwhile.
+      return being && editing?.id === item.id && isBoxed(being)
+        ? { ...item, h: being.h }
+        : (being ?? item);
+    });
     return [...now, ...[...live.values()].filter((item) => !known.has(item.id))];
-  }, [items, live, known]);
+  }, [items, live, known, editing?.id]);
   const settled = useRoutes(items);
   const routes = useMemo((): ReadonlyMap<string, BoardRoute> => {
     if (live.size === 0) return settled;
@@ -299,7 +308,7 @@ export function BoardCanvas({
         const put = [...now.values()].map((item) =>
           along.has(item.id) ? withoutAuto(item) : item,
         );
-        onChange([{ op: 'put', items: put }]);
+        settle(put);
         if (put.some((item) => !known.has(item.id)))
           onPick(put.filter(isBoxed).map((item) => item.id));
       },
@@ -331,7 +340,7 @@ export function BoardCanvas({
         setLive(now);
       },
       end: () => {
-        if (now.size > 0) onChange([{ op: 'put', items: [...now.values()] }]);
+        if (now.size > 0) settle([...now.values()]);
       },
     };
   };
@@ -388,7 +397,7 @@ export function BoardCanvas({
         setLive(new Map([[line.id, now]]));
       },
       end: () => {
-        if (now) onChange([{ op: 'put', items: [now] }]);
+        if (now) settle([now]);
       },
     };
   };
@@ -401,7 +410,7 @@ export function BoardCanvas({
         setLive(new Map([[line.id, now]]));
       },
       end: () => {
-        if (now) onChange([{ op: 'put', items: [now] }]);
+        if (now) settle([now]);
       },
     };
   };
@@ -538,8 +547,8 @@ export function BoardCanvas({
       const from = { item: only.id, side: side as BoardSide };
       return joining(from, at, (to) => grow(only, from.side, to === at ? undefined : to));
     }
-    if (only?.type === 'line' && end) return ending(only, end as 'from' | 'to');
-    if (only?.type === 'line' && bend) return bending(only, bend as 'x' | 'y', at);
+    if (only?.type === 'line' && end && !only.locked) return ending(only, end as 'from' | 'to');
+    if (only?.type === 'line' && bend && !only.locked) return bending(only, bend as 'x' | 'y', at);
     if (tool === 'pen' || tool === 'marker') return drawing(at, tool === 'marker');
     if (tool === 'eraser') return erasing(at);
     if (tool === 'note' || tool === 'shape' || tool === 'section') return placing(at);
@@ -630,23 +639,26 @@ export function BoardCanvas({
       .elementsFromPoint(event.clientX, event.clientY)
       .some((node) => node.matches('.board-section-name'));
 
-  // Space moves the board for as long as it is held.
+  // Space moves the board for as long as it is held, and Escape gives up what is being dragged.
+  const giveUp = useRef(calm);
+  giveUp.current = calm;
   useEffect(() => {
-    const isTyping = (): boolean =>
-      document.activeElement?.closest('input, textarea, [contenteditable]') != null;
     const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape' && event.type === 'keydown' && gesture.current) {
+        event.stopPropagation();
+        return giveUp.current();
+      }
       if (event.code !== 'Space') return;
-      const isHeld =
-        event.type === 'keydown' && !isTyping() && stage.current!.contains(document.activeElement);
+      const isHeld = event.type === 'keydown' && document.activeElement === stage.current;
       if (isHeld) event.preventDefault();
       space.current = isHeld;
       stage.current?.toggleAttribute('data-space', isHeld);
     };
-    window.addEventListener('keydown', onKey);
-    window.addEventListener('keyup', onKey);
+    window.addEventListener('keydown', onKey, true);
+    window.addEventListener('keyup', onKey, true);
     return () => {
-      window.removeEventListener('keydown', onKey);
-      window.removeEventListener('keyup', onKey);
+      window.removeEventListener('keydown', onKey, true);
+      window.removeEventListener('keyup', onKey, true);
     };
   }, [stage]);
 
@@ -764,7 +776,9 @@ export function BoardCanvas({
   return (
     <div
       ref={stage}
-      tabIndex={-1}
+      tabIndex={0}
+      role="application"
+      aria-label={board.title}
       className="board-stage"
       data-testid="board-stage"
       data-tool={tool}

@@ -337,7 +337,7 @@ export function BoardZoomBar({
       <Tool label={`${t('slides.edit.fits')} ⇧1`} Icon={Maximize} onClick={onFit} />
       <Divider />
       <Tool
-        label={`${t('slides.edit.zoomOut')} ${command('-')}`}
+        label={`${t('boards.zoom.out')} ${command('-')}`}
         Icon={ZoomOut}
         onClick={() => onZoom(zoom / 1.25)}
       />
@@ -377,7 +377,7 @@ export function BoardZoomBar({
         )}
       </SlidePopover>
       <Tool
-        label={`${t('slides.edit.zoomIn')} ${command('+')}`}
+        label={`${t('boards.zoom.in')} ${command('+')}`}
         Icon={ZoomIn}
         onClick={() => onZoom(zoom * 1.25)}
       />

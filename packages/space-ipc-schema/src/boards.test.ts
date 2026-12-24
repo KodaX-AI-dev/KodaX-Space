@@ -8,7 +8,7 @@ import {
 } from './board-changes.js';
 import { addBoardPart, arrangeBoard, canTidy } from './board-layout.js';
 import { boardPartSchema, type BoardPartInput } from './board-parts.js';
-import { boardRoute, boardThings } from './board-routes.js';
+import { boardExtent, boardRoute, boardThings } from './board-routes.js';
 import {
   boardIds,
   boxAround,
@@ -370,4 +370,150 @@ test('an area whose places mean something is not tidied into something else', ()
     () => applyBoardChanges(boardOf(lanes), [{ op: 'tidy', section: areas(lanes)[0]!.id }]),
     /form of its own/,
   );
+});
+
+const overlaps = (items: readonly BoardItem[]): readonly string[] => {
+  const all = solid(items);
+  return all.flatMap((one, at) =>
+    all
+      .slice(at + 1)
+      .filter((other) => overlap(one, other))
+      .map((other) => `${JSON.stringify(one)} ${JSON.stringify(other)}`),
+  );
+};
+
+test('long notes in a matrix and long steps in a ring keep clear of each other', () => {
+  const long = '这条说明写得比别的都长一些，占了好几行，看看旁边的几条会不会被它压住';
+  const matrix = made({
+    ...{ kind: 'matrix', across: { name: '投入' }, up: { name: '效果' } },
+    quarters: ['一', '二', '三', '四'],
+    notes: [
+      ...['甲', '乙', '丙', '丁', '戊'].map((text) => ({ text, in: 1 })),
+      { text: long, in: 2 },
+    ],
+  });
+  assert.deepEqual(overlaps(matrix), []);
+  for (let count = 3; count <= 10; count += 1) {
+    const steps = Array.from({ length: count }, (_, at) => `${at} ${long.slice(0, 26)}`);
+    assert.deepEqual(overlaps(made({ kind: 'cycle', steps })), [], `${count} steps`);
+  }
+});
+
+test('the causes of a fishbone keep clear of the problem', () => {
+  const item = '是否超过三天需要人事经理和部门负责人一起批准';
+  const causes = ['人', '料', '法'].map((name) => ({ name, items: [item, item, item] }));
+  assert.deepEqual(overlaps(made({ kind: 'fishbone', problem: item, causes })), []);
+});
+
+test('a lane that needs more room takes all lanes and the area around them along', () => {
+  const items = made(PARTS[1]!, PARTS[9]!);
+  const names = ['业务', '财务', '仓库'];
+  const lane = byText(items, '财务') as BoardOf<'section'>;
+  const { items: next } = applyBoardChanges(boardOf(items), [
+    { op: 'add', type: 'shape', text: '再核一遍', in: lane.id, from: byText(items, '通知').id },
+    { op: 'add', type: 'shape', text: '盖章', in: lane.id, from: byText(items, '结束').id },
+    { op: 'add', type: 'note', text: '记一笔', in: lane.id },
+  ]);
+  const outer = byText(next, '跨部门') as BoardOf<'section'>;
+  const lanes = names.map((name) => byText(next, name) as BoardOf<'section'>);
+  for (const one of lanes) {
+    assert.deepEqual([one.x, one.w], [lanes[0]!.x, lanes[0]!.w]);
+    assert.ok(one.x >= outer.x && one.x + one.w <= outer.x + outer.w);
+    assert.ok(one.y >= outer.y && one.y + one.h <= outer.y + outer.h);
+  }
+  lanes.slice(1).forEach((one, at) => assert.ok(one.y >= lanes[at]!.y + lanes[at]!.h));
+  for (const text of ['申请', '付款', '归档', '再核一遍', '盖章', '记一笔'])
+    assert.equal(
+      itemsIn(next, outer).filter((item) => 'text' in item && item.text === text).length,
+      1,
+    );
+  assert.ok(!overlap(outer, byText(next, '点子') as BoardBox));
+  assert.deepEqual(overlaps(next), []);
+});
+
+test('a new area lies over the one it is in, and goes to the front with what is in it', () => {
+  const items = made(PARTS[9]!);
+  const [outer] = areas(items) as [BoardOf<'section'>];
+  const inner: BoardItem = {
+    ...{ type: 'section', id: 'in', text: '里面', color: 'blue' },
+    ...{ x: outer.x + 20, y: outer.y + 20, w: 120, h: 90 },
+  };
+  const { items: next } = applyBoardChanges(boardOf(items), [{ op: 'put', items: [inner] }]);
+  const place = (id: string): number => next.findIndex((item) => item.id === id);
+  assert.equal(place('in'), place(outer.id) + 1);
+  const { items: front } = applyBoardChanges(boardOf(items), [
+    { op: 'order', items: [outer.id], to: 'front' },
+  ]);
+  assert.equal(front[0]!.id, outer.id);
+});
+
+test('what is locked stays as it is, whoever asks, also when its area goes', () => {
+  const items = made(PARTS[9]!, PARTS[8]!).map((item) =>
+    'text' in item && item.text === '点子 3' ? ({ ...item, locked: true } as BoardItem) : item,
+  );
+  const held = byText(items, '点子 3');
+  const board = boardOf(items);
+  for (const change of [
+    { op: 'text', item: held.id, text: '别的' },
+    { op: 'look', items: [held.id], color: 'red' },
+    { op: 'move', items: [held.id], by: { x: 9, y: 0 } },
+    { op: 'remove', items: [held.id] },
+  ] as const)
+    assert.throws(() => applyBoardChanges(board, [change]), /locked by the user/);
+  const area = byText(items, '点子');
+  const { items: left } = applyBoardChanges(board, [{ op: 'remove', items: [area.id] }]);
+  assert.deepEqual(byText(left, '点子 3'), held);
+  assert.ok(!left.some((item) => item.id === area.id));
+  // A locked area is not laid out anew when another part comes.
+  const locked = items.map((item) =>
+    item.id === area.id ? ({ ...item, locked: true } as BoardItem) : item,
+  );
+  const more = addBoardPart(locked, boardPartSchema.parse(FLOW), boardIds({ items: locked }));
+  assert.deepEqual(
+    more.find((item) => item.id === area.id),
+    locked.find((item) => item.id === area.id),
+  );
+});
+
+test('larger words get a larger box, and an area someone has moved stays where it is', () => {
+  const items = made(PARTS[9]!, PARTS[8]!);
+  const note = byText(items, '点子 3') as BoardOf<'note'>;
+  const { items: big } = applyBoardChanges(boardOf(items), [
+    { op: 'look', items: [note.id], size: 60 },
+  ]);
+  const grown = big.find((item) => item.id === note.id) as BoardOf<'note'>;
+  assert.ok(grown.h > note.h);
+  const area = areas(big)[0]!;
+  assert.ok(grown.y + grown.h <= area.y + area.h);
+  const [first] = areas(items) as [BoardOf<'section'>];
+  const { items: moved } = applyBoardChanges(boardOf(items), [
+    { op: 'move', items: [first.id], by: { x: 0, y: 700 } },
+  ]);
+  const next = addBoardPart(moved, boardPartSchema.parse(FLOW), boardIds({ items: moved }));
+  assert.equal((next.find((item) => item.id === first.id) as BoardBox).y, first.y + 700);
+});
+
+test('a line pulled far out is still inside the picture', () => {
+  const box = { type: 'note', text: '', color: 'yellow', w: 100, h: 60 } as const;
+  const items: BoardItem[] = [
+    { ...box, id: 'a', x: 0, y: 0 },
+    { ...box, id: 'b', x: 0, y: 400 },
+    {
+      ...{ type: 'line', id: 'l', bend: 300 },
+      ...{ from: { item: 'a', side: 'right' }, to: { item: 'b', side: 'right' } },
+    },
+  ];
+  const { points } = boardRoute(items[2] as BoardOf<'line'>, boardThings(items).find)!;
+  const all = boardExtent(items, 0)!;
+  assert.ok(points.every(({ x }) => x >= all.x && x <= all.x + all.w));
+  assert.ok(all.w > 300);
+});
+
+test('a long flow with branches goes on in the next row', () => {
+  const steps = Array.from({ length: 15 }, (_, at) => ({ id: `s${at}`, text: `第 ${at} 步` }));
+  const links = steps.slice(1).map((step, at) => ({ from: `s${at}`, to: step.id }));
+  const items = made({ kind: 'flow', steps, links: [...links, { from: 's9', to: 's2' }] });
+  const all = boxAround(solid(items))!;
+  assert.ok(all.w < 1700 && all.h < 900, `${all.w} x ${all.h}`);
+  assert.deepEqual(overlaps(items), []);
 });

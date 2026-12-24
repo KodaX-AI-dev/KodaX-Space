@@ -2,6 +2,7 @@
 // does the pointers.
 
 import {
+  boardTableSize,
   boxAround,
   isBoxed,
   type BoardBox,
@@ -196,6 +197,9 @@ export function scaledInto<Item extends Exclude<BoardItem, { type: 'line' }>>(
       ...box,
       size: Math.min(200, Math.max(8, Math.round((item.size ?? 16) * sx * 10) / 10)),
     };
+  // A table is never lower than what it says needs.
+  if (item.type === 'table')
+    return { ...item, ...box, h: Math.max(box.h, boardTableSize(item.rows, box.w, item.size).h) };
   return { ...item, ...box };
 }
 
@@ -246,6 +250,26 @@ export const boxOf = (a: Spot, b: Spot): BoardBox => ({
   ...{ x: Math.min(a.x, b.x), y: Math.min(a.y, b.y) },
   ...{ w: Math.abs(a.x - b.x), h: Math.abs(a.y - b.y) },
 });
+
+/** What lies next to an item in one direction, the nearer the better and straight on before aside. */
+export function neighbour(
+  items: readonly BoardItem[],
+  from: BoardBox,
+  way: Spot,
+): BoardItem | undefined {
+  const middle = ({ x, y, w, h }: BoardBox): Spot => ({ x: x + w / 2, y: y + h / 2 });
+  const start = middle(from);
+  const reach = (box: BoardBox): number => {
+    const to = middle(box);
+    const [dx, dy] = [to.x - start.x, to.y - start.y];
+    const ahead = dx * way.x + dy * way.y;
+    return ahead < 1 ? Infinity : ahead + Math.abs(dx * way.y + dy * way.x) * 2;
+  };
+  return items
+    .filter(isBoxed)
+    .filter((item) => item.type !== 'section' && reach(item) < Infinity)
+    .sort((a, b) => reach(a) - reach(b))[0];
+}
 
 export type Alignment = 'left' | 'center' | 'right' | 'top' | 'middle' | 'bottom';
 /** Several things on one line, or with even gaps between them. */

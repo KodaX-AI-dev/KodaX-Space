@@ -121,7 +121,7 @@ export const UPDATE_BOARD_TOOL = {
     '- {op:"text", item, text} other words, also for the name of an area or the words on a line · {op:"rows", item, rows} for a table',
     `- {op:"look", items, color?, fill?: full|soft|none, shape?, size?, bold?, dash?} shapes: ${BOARD_SHAPES.join(', ')}`,
     '- {op:"link", from, to, text?, dash?} · {op:"move", items, to: area} · {op:"remove", items} an area goes with what is in it',
-    '- {op:"tidy", section} straightens up an area, along its lines or in rows; after adding steps to a flow, or when the user asks',
+    '- {op:"tidy", section} straightens up a flow or loose notes; after adding steps to a flow, or when the user asks. Lanes, columns, quarters and timelines keep their form.',
     '- {op:"title", title} · {op:"style", style} · {op:"finish"} when the parts still to come are not needed',
     '- {op:"reply", comment, text} answers a comment. read_board lists comments. Do what the comment asks and reply in the same call, in one short sentence saying what changed.',
     'part is as in create_board. baseVersion is the version you last saw; if the board changed since, the call is refused and you read it again.',
@@ -160,11 +160,18 @@ const createInput = z
 const readInput = z
   .object({ artifactId: z.string().min(1).max(128), area: z.string().max(40).optional() })
   .strict();
+/** What the pointer does, and what only the user says. */
+const BY_HAND: ReadonlySet<string> = new Set(['put', 'order', 'comment', 'remove_comment']);
+const NOT_BY_HAND =
+  'op must be one of add_part, add, text, rows, look, link, move, remove, tidy, arrange, title, style, reply, finish';
 const updateInput = z
   .object({
     artifactId: z.string().min(1).max(128),
     baseVersion: z.number().int().positive(),
-    changes: z.array(boardChangeSchema).min(1).max(120),
+    changes: z
+      .array(boardChangeSchema.refine(({ op }) => !BY_HAND.has(op), NOT_BY_HAND))
+      .min(1)
+      .max(120),
     summary: z.string().max(400).optional(),
   })
   .strict();
@@ -261,10 +268,14 @@ export function makeBoardToolHandlers(deps: BoardToolDeps): Record<string, tool.
       if (input.parts.length === 0) return 'Error: parts: a board needs its first part.';
       try {
         const { parts } = input;
-        const board = {
-          ...boardOfParts({ title, subtitle, style, parts }),
-          ...(coming.length > 0 ? { coming } : {}),
-        };
+        const board = applyBoardChanges(
+          {
+            ...boardOfParts({ title, subtitle, style, parts }),
+            ...(coming.length > 0 ? { coming } : {}),
+          },
+          // Nothing more; but more than a board can hold is told here, and not when it is opened.
+          [],
+        );
         return await save(ctx, board, `${input.parts.length} parts`);
       } catch (error) {
         if (error instanceof BoardLayoutError) throw new BoardChangeError(error.message);

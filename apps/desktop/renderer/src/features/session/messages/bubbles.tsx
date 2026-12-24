@@ -683,11 +683,11 @@ export function UserBubble({
               <span className="max-w-[320px] truncate">
                 {t('sheets.about', { cells: about.cells })}
               </span>
-            ) : 'ids' in about ? (
+            ) : 'things' in about ? (
               <span className="max-w-[320px] truncate">
                 {about.words
                   ? t('boards.about', { words: about.words })
-                  : t('boards.aboutCount', { count: about.ids.length })}
+                  : t('boards.aboutCount', { count: about.things })}
               </span>
             ) : 'words' in about ? (
               <span className="max-w-[320px] truncate">

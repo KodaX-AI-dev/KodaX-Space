@@ -15,6 +15,7 @@ import {
   movedBy,
   placeInArea,
   tidyArea,
+  withoutAuto,
 } from './board-layout.js';
 import { boardPartSchema } from './board-parts.js';
 import {
@@ -145,6 +146,13 @@ function found(items: readonly BoardItem[], wanted: string): BoardItem {
   if (!item) throw missing(wanted);
   return item;
 }
+/** What the user has locked is theirs to unlock. */
+function unlocked(items: readonly BoardItem[], wanted: string): BoardItem {
+  const item = found(items, wanted);
+  if (item.locked)
+    throw new BoardChangeError(`"${wanted}" is locked by the user; leave it, or ask them`);
+  return item;
+}
 function areaOf(items: readonly BoardItem[], wanted: string): BoardOf<'section'> {
   const item = found(items, wanted);
   if (item.type !== 'section') throw new BoardChangeError(`"${wanted}" is not an area`);
@@ -161,25 +169,35 @@ function without(items: readonly BoardItem[], gone: ReadonlySet<string>): BoardI
 }
 
 /**
- * Makes an area as large as it has to be for one more item. What is beside it goes aside by as much
- * as it grew, and what is below goes down.
+ * Makes an area as large as it has to be for one more item, and the areas around it with it. What
+ * is beside it goes aside by as much as it grew, and what is below goes down.
  */
 export function withRoomFor(
   items: readonly BoardItem[],
   section: BoardOf<'section'>,
   newest: string,
+  /** What is in it, where it no longer all lies in there. */
+  known: ReadonlySet<string> = carriedWith(items, section),
 ): BoardItem[] {
-  const inside = boxAround([
-    ...itemsIn(items, section),
-    ...items.filter(isBoxed).filter((item) => item.id === newest),
-  ]);
+  const own = new Set([...known, newest]);
+  const inside = boxAround(
+    items
+      .filter(isBoxed)
+      .filter((item) => own.has(item.id))
+      // The name of an area stands over it.
+      .map((item) =>
+        item.type === 'section' ? { ...item, y: item.y - 26, h: item.h + 26 } : item,
+      ),
+  );
   if (!inside) return [...items];
   const left = Math.min(section.x, inside.x - BOARD_INSET);
   const top = Math.min(section.y, inside.y - BOARD_INSET);
   const right = Math.max(section.x + section.w, inside.x + inside.w + BOARD_INSET);
   const bottom = Math.max(section.y + section.h, inside.y + inside.h + BOARD_INSET);
   const [aside, down] = [right - section.x - section.w, bottom - section.y - section.h];
-  const own = new Set([section.id, newest, ...carriedWith(items, section)]);
+  const outer = areaAround(items, section.id);
+  // What lies outside of the area around it is moved when that one has grown, and only once.
+  const near = outer ? new Set(carriedWith(items, outer)) : null;
   const placeOf = (item: BoardItem): { x: number; y: number; h: number } => {
     if (isBoxed(item)) return item;
     const free = [item.from, item.to].flatMap((end) => ('item' in end ? [] : [end]));
@@ -188,15 +206,34 @@ export function withRoomFor(
       h: 0,
     };
   };
-  return items.map((item): BoardItem => {
+  const next = items.map((item): BoardItem => {
     if (item.id === section.id)
       return { ...section, x: left, y: top, w: right - left, h: bottom - top };
+    if (own.has(item.id) || item.locked || (near && !near.has(item.id))) return item;
+    if (item.type === 'section' && outer) {
+      // Lanes stay as wide as each other, and quarters in one row as high.
+      if (item.x === section.x && item.w === section.w)
+        return {
+          ...item,
+          ...{ x: left, w: right - left },
+          y: item.y >= section.y + section.h - 1 ? item.y + down : item.y,
+        };
+      if (item.y === section.y && item.h === section.h)
+        return {
+          ...item,
+          ...{ y: top, h: bottom - top },
+          x: item.x >= section.x + section.w - 1 ? item.x + aside : item.x,
+        };
+    }
     const { x, y, h } = placeOf(item);
-    if (own.has(item.id) || x === Infinity || item.locked) return item;
+    if (x === Infinity) return item;
     if (y >= section.y + section.h - 1) return down > 0 ? movedBy(item, 0, down) : item;
     const isBeside = x >= section.x + section.w - 1 && y + h > section.y - 30;
     return isBeside && aside > 0 ? movedBy(item, aside, 0) : item;
   });
+  if (!outer) return next;
+  const around = next.find((item) => item.id === outer.id) as BoardOf<'section'>;
+  return withRoomFor(next, around, section.id, near!);
 }
 
 const GAP = 48;
@@ -233,13 +270,25 @@ function added(
         y < one.y + one.h + 12 &&
         y + thing.h + 12 > one.y,
     );
+  /** Of a lane or a quarter only its own height will do; to the right it can grow. */
+  const isIn = (y: number): boolean =>
+    !section || (y >= section.y && y + thing.h <= section.y + section.h);
   const beside =
     model && isBoxed(model)
       ? [
           { x: model.x + model.w + GAP, y: model.y + (model.h - thing.h) / 2 },
           { x: model.x + (model.w - thing.w) / 2, y: model.y + model.h + GAP },
           { x: model.x - thing.w - GAP, y: model.y + (model.h - thing.h) / 2 },
-        ].find((at) => isFree(at.x, at.y))
+          // In another lane than the one before it: the same way on, but at the height of its own.
+          ...(section
+            ? [
+                {
+                  x: Math.max(section.x + BOARD_INSET, model.x + model.w + GAP),
+                  y: section.y + (section.h - thing.h) / 2,
+                },
+              ]
+            : []),
+        ].find((at) => isIn(at.y) && isFree(at.x, at.y))
       : undefined;
   const at =
     beside ??
@@ -296,6 +345,10 @@ function reordered(
   change: Extract<BoardChange, { op: 'order' }>,
 ): BoardItem[] {
   const picked = new Set(change.items);
+  // An area takes along what is in it, or it would come to lie over that.
+  for (const item of items)
+    if (item.type === 'section' && change.items.includes(item.id))
+      for (const one of carriedWith(items, item)) picked.add(one);
   if (change.to === 'front' || change.to === 'back') {
     const [own, others] = [
       items.filter((item) => picked.has(item.id)),
@@ -320,7 +373,7 @@ function changeItems(
   nextId: () => string,
 ): BoardItem[] {
   const edit = (wanted: readonly string[], how: (item: BoardItem) => BoardItem): BoardItem[] => {
-    for (const one of wanted) found(items, one);
+    for (const one of wanted) unlocked(items, one);
     return items.map((item) => (wanted.includes(item.id) ? how(item) : item));
   };
   switch (change.op) {
@@ -328,12 +381,21 @@ function changeItems(
       const given = new Map(change.items.map((item) => [item.id, item]));
       const known = new Set(items.map((item) => item.id));
       const fresh = change.items.filter((item) => !known.has(item.id));
-      // New areas go below what may come to lie in them.
-      return [
-        ...fresh.filter((item) => item.type === 'section'),
-        ...items.map((item) => given.get(item.id) ?? item),
-        ...fresh.filter((item) => item.type !== 'section'),
-      ];
+      const next = items.map((item) => given.get(item.id) ?? item);
+      // A new area goes below what may come to lie in it, and above the one it lies in itself.
+      for (const area of fresh)
+        if (area.type === 'section') {
+          const isUnder = (item: BoardItem): boolean =>
+            item.type === 'section' && liesIn(area, item) && item.w * item.h > area.w * area.h;
+          const under = next.reduce((last, item, at) => (isUnder(item) ? at : last), -1);
+          next.splice(under + 1, 0, area);
+        }
+      const all = [...next, ...fresh.filter((item) => item.type !== 'section')];
+      // A line always ends on something that is there.
+      const there = new Set(all.map((item) => item.id));
+      const isHeld = (end: BoardOf<'line'>['from']): boolean =>
+        !('item' in end) || there.has(end.item);
+      return all.filter((item) => item.type !== 'line' || (isHeld(item.from) && isHeld(item.to)));
     }
     case 'add_part':
       return addBoardPart(items, change.part, nextId);
@@ -351,10 +413,10 @@ function changeItems(
       const area = areaAround(items, change.item);
       return area ? withRoomFor(next, area, change.item) : next;
     }
-    case 'look':
-      return edit(change.items, (item) => {
-        const { color, fill, shape, size, bold, dash } = change;
-        return {
+    case 'look': {
+      const { color, fill, shape, size, bold, dash } = change;
+      const next = edit(change.items, (item) =>
+        fittedItem({
           ...item,
           ...(color !== undefined && item.type !== 'image' ? { color } : {}),
           ...(item.type === 'shape' && fill ? { fill } : {}),
@@ -364,23 +426,33 @@ function changeItems(
           ...(dash !== undefined && item.type === 'line'
             ? { dash: dash ? (true as const) : undefined }
             : {}),
-        } as BoardItem;
-      });
+        } as BoardItem),
+      );
+      if (size === undefined && shape === undefined) return next;
+      // Larger words may need more room than their area has.
+      return change.items.reduce((all, one) => {
+        const area = areaAround(items, one);
+        const now = area && all.find((item) => item.id === area.id);
+        return now ? withRoomFor(all, now as BoardOf<'section'>, one) : all;
+      }, next);
+    }
     case 'move': {
       if (change.by) {
         const { x, y } = change.by;
         const along = new Set(change.items);
         for (const one of change.items) {
-          const item = found(items, one);
+          const item = unlocked(items, one);
           if (item.type === 'section')
             for (const other of carriedWith(items, item)) along.add(other);
         }
-        return items.map((item) => (along.has(item.id) ? movedBy(item, x, y) : item));
+        return items.map((item) =>
+          along.has(item.id) && !item.locked ? withoutAuto(movedBy(item, x, y)) : item,
+        );
       }
       if (!change.to) throw new BoardChangeError('"move" needs "to", an area, or "by"');
       let next = [...items];
       for (const one of change.items) {
-        const [item, area] = [found(next, one), areaOf(next, change.to)];
+        const [item, area] = [unlocked(next, one), areaOf(next, change.to)];
         if (!isBoxed(item)) throw new BoardChangeError(`"${one}" is a line and goes with its ends`);
         const others = next.filter((other) => other.id !== one);
         const at = placeInArea(others, area, item);
@@ -408,9 +480,10 @@ function changeItems(
     case 'remove': {
       const gone = new Set(change.items);
       for (const one of change.items) {
-        const item = found(items, one);
-        if (item.locked) throw new BoardChangeError(`"${one}" is locked by the user`);
-        if (item.type === 'section') for (const other of carriedWith(items, item)) gone.add(other);
+        const item = unlocked(items, one);
+        if (item.type !== 'section') continue;
+        const inside = carriedWith(items, item);
+        for (const other of items) if (inside.has(other.id) && !other.locked) gone.add(other.id);
       }
       return without(items, gone);
     }

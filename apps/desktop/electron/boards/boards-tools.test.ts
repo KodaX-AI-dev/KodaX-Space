@@ -146,3 +146,31 @@ test('a template of the user’s own is copied whole, under the new title', asyn
   assert.equal(board().items.length, source.board().items.length);
   assert.match(await setUp().call('create_board', { title: 'x', template: 'gone' }), /^Error/);
 });
+
+test('what the pointer does and what only the user says is not for the agent', async () => {
+  const { call, versions, board, update } = setUp();
+  await call('create_board', { title: '二季度', parts: [RETRO] });
+  const [item] = board().items;
+  assert.match(await update(1, { op: 'put', items: [item] }), /op must be one of add_part/);
+  assert.match(await update(1, { op: 'comment', x: 0, y: 0, text: '好' }), /op must be one of/);
+  assert.equal(versions.length, 1);
+});
+
+test('more than a board holds is refused when it is made, not when it is opened', async () => {
+  const { call, versions } = setUp();
+  const leaf = Array.from({ length: 24 }, (_, at) => ({ text: `${at}` }));
+  const answer = await call('create_board', {
+    title: '太多',
+    parts: [
+      {
+        ...{ kind: 'mindmap', center: '全部' },
+        branches: Array.from({ length: 12 }, () => ({
+          text: '支',
+          children: Array.from({ length: 12 }, () => ({ text: '叶', children: leaf })),
+        })),
+      },
+    ],
+  });
+  assert.match(answer, /^Error/);
+  assert.equal(versions.length, 0);
+});

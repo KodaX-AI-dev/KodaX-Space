@@ -12,12 +12,14 @@ import {
 } from 'react';
 import { createPortal } from 'react-dom';
 import {
+  boardWords,
   boxAround,
   canTidy,
   carriedWith,
   isBoxed,
   isWorded,
   movedBy,
+  withoutAuto,
   type BoardBox,
   type BoardChange,
   type BoardComment,
@@ -54,7 +56,7 @@ import {
 } from './boardDrafts.js';
 import { findOnBoard, replaceOnBoard } from './boardFind.js';
 import { BoardFloatBar, type BoardActs } from './BoardFloatBar.js';
-import { inSight, toBoard, type Spot } from './boardGeometry.js';
+import { inSight, neighbour, toBoard, type Spot } from './boardGeometry.js';
 import { useRoutes } from './BoardItems.js';
 import { canGrow, copiesOf, grownFrom, newId, newTable, type BoardTool } from './boardNew.js';
 import { pickOnBoard, useBoardSelection } from './boardSelection.js';
@@ -77,6 +79,7 @@ const keys = (): KeyGroups => [
     ['boards.keys.write', '↵'],
     ['slides.edit.duplicate', command('D')],
     ['slides.edit.group', command('G')],
+    ['boards.keys.beside', '⌥ →'],
     ['slides.menu.pickAll', command('A')],
     ['slides.comment.add', alted('M')],
   ],
@@ -257,7 +260,7 @@ export function BoardEditor({
   };
   const nudge = (by: Spot): void => {
     const all = whole(free).filter((item) => !item.locked);
-    if (all.length > 0) put(all.map((item) => movedBy(item, by.x, by.y)));
+    if (all.length > 0) put(all.map((item) => withoutAuto(movedBy(item, by.x, by.y))));
   };
   const growNext = (): void => {
     const [only] = picked;
@@ -392,6 +395,21 @@ export function BoardEditor({
       return known && run(known);
     }
     const way = ARROWS[event.key];
+    const [first] = picked;
+    // Without the pointer: the first thing, and from there to what is beside it.
+    if (way && (picked.length === 0 || (event.altKey && first && isBoxed(first)))) {
+      const from = first && isBoxed(first) ? first : null;
+      const next = from
+        ? neighbour(items, from, way)
+        : items.filter(isBoxed).sort((a, b) => a.y - b.y || a.x - b.x)[0];
+      if (!next) return;
+      return run(() => {
+        setPicks([next.id]);
+        const { w, h } = room;
+        if (isBoxed(next) && !inSight(kit.latest.current, next, { w, h }))
+          show(next, kit.latest.current.z);
+      });
+    }
     if (way && picked.length > 0) {
       const far = event.shiftKey ? 10 : 1;
       return run(() => nudge({ x: way.x * far, y: way.y * far }));
@@ -559,6 +577,9 @@ export function BoardEditor({
       }}
     >
       <div className="relative min-h-0 min-w-0 flex-1">
+        <p className="sr-only" role="status">
+          {picked.map(boardWords).filter(Boolean).slice(0, 5).join(', ')}
+        </p>
         <BoardCanvas
           {...{ board, kit, tool, look, editing, fresh }}
           picked={pickedIds}

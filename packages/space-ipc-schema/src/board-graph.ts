@@ -25,6 +25,10 @@ export interface GraphPlaces {
 const [ALONG, ACROSS] = [64, 36];
 /** A line of steps longer than this goes on in the next row. */
 const IN_A_ROW = 6;
+/** And so does a flow with branches that is longer than this; downwards there is more room. */
+const [MOST_ACROSS, MOST_DOWN] = [8, 12];
+/** Room between two rows of a flow, for the line that leads from one to the other. */
+const ROWS_APART = 92;
 
 /**
  * What comes after what. A link to something named earlier is a way back when it closes a ring:
@@ -110,7 +114,11 @@ function inRows(nodes: readonly GraphNode[]): GraphPlaces {
 export function layoutGraph(
   given: readonly GraphNode[],
   edges: readonly GraphEdge[],
-  { down = false, lanes = 0 }: { readonly down?: boolean; readonly lanes?: number } = {},
+  {
+    down = false,
+    lanes = 0,
+    most = MOST_ACROSS,
+  }: { readonly down?: boolean; readonly lanes?: number; readonly most?: number } = {},
 ): GraphPlaces {
   if (given.length === 0) return { at: new Map(), w: 0, h: 0, lanes: [] };
   if (down) {
@@ -118,7 +126,7 @@ export function layoutGraph(
     const flat = layoutGraph(
       lying,
       edges.map(({ label, ...edge }) => ({ ...edge, ...(label ? { label: 26 } : {}) })),
-      { lanes },
+      { lanes, most: MOST_DOWN },
     );
     return {
       at: new Map([...flat.at].map(([id, { x, y }]) => [id, { x: y, y: x }])),
@@ -216,19 +224,29 @@ export function layoutGraph(
   }
 
   const at = new Map<string, { x: number; y: number }>();
+  const each =
+    lanes > 0 || count <= most ? count : Math.ceil(count / Math.ceil(count / (most - 1)));
   let x = 0;
+  let above = 0;
   byLayer.forEach((layer, index) => {
+    if (index > 0 && index % each === 0) {
+      // On in the next row, with its steps in line with each other as they were.
+      const done = byLayer.slice(index - each, index).flat();
+      const row = byLayer.slice(index, index + each).flat();
+      const bottom = Math.max(...done.map((node) => at.get(node.id)!.y + node.h));
+      const top = Math.min(...row.map((node) => middle.get(node.id)! - node.h / 2));
+      above = bottom + ROWS_APART - top;
+      x = 0;
+    }
     const w = Math.max(...layer.map((node) => node.w));
     for (const node of layer)
-      at.set(node.id, { x: x + (w - node.w) / 2, y: middle.get(node.id)! - node.h / 2 });
+      at.set(node.id, { x: x + (w - node.w) / 2, y: above + middle.get(node.id)! - node.h / 2 });
     const labels = edges.flatMap(({ from, to, label }) =>
       label && Math.min(layers.get(from)!, layers.get(to)!) === index ? [label] : [],
     );
     x += w + Math.max(ALONG, ...labels.map((label) => label + 40));
   });
-  const last = byLayer.at(-1)!;
-  const right = Math.max(...last.map((node) => at.get(node.id)!.x + node.w));
-  const width = Math.max(right, ...given.map((node) => at.get(node.id)!.x + node.w));
+  const width = Math.max(...given.map((node) => at.get(node.id)!.x + node.w));
   if (lanes > 0) {
     const end = laneTops.at(-1)!;
     return { at, w: width, h: end.y + end.h, lanes: laneTops };

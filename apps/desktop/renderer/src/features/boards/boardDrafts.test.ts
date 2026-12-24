@@ -82,3 +82,17 @@ test('what the agent has put there is known as new, and what was there is not', 
   undoBoard('three');
   assert.deepEqual(words('three'), ['一', '二']);
 });
+
+test('more than can be stored is refused at once, and taking away still works', async () => {
+  const long = '字'.repeat(3900);
+  const many = Array.from({ length: 88 }, (_, at) => note(`n${at}`, long));
+  const { versions } = fakeStore('four', board(...many));
+  assert.equal(
+    changeBoard('four', [{ op: 'put', items: [note('x', long), note('y', long)] }]),
+    null,
+  );
+  assert.equal(now('four').items.length, 88);
+  assert.ok(changeBoard('four', [{ op: 'remove', items: ['n0'] }]));
+  await boardSaved('four');
+  assert.equal(versions.length, 2);
+});

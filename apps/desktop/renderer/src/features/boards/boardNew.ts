@@ -3,6 +3,7 @@
 import {
   areaAround,
   itemsIn,
+  withoutAuto,
   withRoomFor,
   type BoardBoxed,
   type BoardColor,
@@ -118,7 +119,7 @@ export function copiesOf(items: readonly BoardItem[], by: Spot): BoardItem[] {
     return item ? { ...end, item } : null;
   };
   return items.flatMap((item): BoardItem[] => {
-    const { locked: _locked, group, ...rest } = item;
+    const { locked: _locked, group, ...rest } = withoutAuto(item);
     if (group && !groups.has(group)) groups.set(group, newId());
     const own = {
       ...rest,
@@ -141,12 +142,16 @@ export function thinned(points: readonly number[], least: number): number[] {
   }
   return kept;
 }
+const MOST_POINTS = 6000;
 /** What was drawn by hand, as an item with a box around it. */
 export function penItem(
   id: string,
-  points: readonly number[],
+  given: readonly number[],
   look: { readonly color: BoardColor; readonly width: number; readonly marker: boolean },
 ): BoardOf<'pen'> {
+  // However long it gets, it can be kept.
+  let points = given;
+  for (let least = 2; points.length > MOST_POINTS; least *= 1.5) points = thinned(given, least);
   const [xs, ys] = [points.filter((_, at) => at % 2 === 0), points.filter((_, at) => at % 2 === 1)];
   const [x, y] = [Math.min(...xs), Math.min(...ys)];
   return {

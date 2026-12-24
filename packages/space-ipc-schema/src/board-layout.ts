@@ -80,9 +80,10 @@ function noteGrid(
   notes: readonly { readonly text: string; readonly color: BoardColor }[],
   across: number,
   w = NOTE,
+  least = 92,
 ): Loose[] {
   const sizes = notes.map(({ text }) => sizeFor(text, { least: w, most: w, low: 92 }));
-  const h = Math.max(92, ...sizes.map((one) => one.h));
+  const h = Math.max(least, ...sizes.map((one) => one.h));
   return notes.map(({ text, color }, at) => ({
     ...{ type: 'note', text, color, w, h },
     x: (at % across) * (w + 14),
@@ -498,13 +499,13 @@ function matrix({ across, up, quarters, notes }: BoardPartOf<'matrix'>): Laid {
           lot.map(({ text }) => ({ text, color: tints[at]! })),
           2,
           W,
+          h,
         ).map((note) => {
           const { x, y } = quarter(at);
           return {
             ...note,
             x: (note as BoardBox).x + x + 20,
             y: (note as BoardBox).y + y + 20,
-            h,
           } as Loose;
         }),
       ),
@@ -606,14 +607,21 @@ function notes(part: BoardPartOf<'notes'>): Laid {
 function cycle({ steps, color }: BoardPartOf<'cycle'>): Laid {
   const sizes = steps.map((text) => sizeFor(text, { least: 128, most: 176, low: 60 }));
   const [w, h] = [Math.max(...sizes.map((one) => one.w)), Math.max(...sizes.map((one) => one.h))];
-  const [rx, ry] = [
-    Math.max(w * 0.95, (steps.length * (w + 44)) / 7),
-    Math.max(h * 1.6, (steps.length * (h + 48)) / 5.4),
-  ];
+  const angles = steps.map((_, at) => (at / steps.length) * Math.PI * 2 - Math.PI / 2);
+  let [rx, ry] = [w * 0.95, h * 1.6];
+  // Larger until there is room for an arrow between any two that follow each other.
+  const isTight = (): boolean =>
+    angles.some((angle, at) => {
+      const next = angles[(at + 1) % angles.length]!;
+      const across = Math.abs(Math.cos(angle) - Math.cos(next)) * rx;
+      const down = Math.abs(Math.sin(angle) - Math.sin(next)) * ry;
+      return across < w + 30 && down < h + 30;
+    });
+  while (isTight()) [rx, ry] = [rx * 1.06, ry * 1.06];
   return {
     items: [
       ...steps.map((text, at): Loose & { key: string } => {
-        const angle = (at / steps.length) * Math.PI * 2 - Math.PI / 2;
+        const angle = angles[at]!;
         return {
           ...{ key: `c${at}`, type: 'shape', shape: 'round', text, w, h },
           ...{ x: Math.cos(angle) * rx - w / 2, y: Math.sin(angle) * ry - h / 2 },
@@ -668,9 +676,16 @@ function fishbone({ problem, causes, color }: BoardPartOf<'fishbone'>): Laid {
     });
   });
   const end = sizeFor(problem, { size: 18, least: 150, most: 220, low: 72 });
+  const right = Math.max(...items.map((item) => (item.type === 'text' ? item.x + item.w : 0)));
   items.push({
     ...{ key: 'problem', type: 'shape', shape: 'round', text: problem, size: 18, bold: true },
-    ...{ x: pairs * W + 40, y: -end.h / 2, ...end, color: color ?? 'red', fill: 'full' },
+    ...{
+      x: Math.max(pairs * W + 40, right + 24),
+      y: -end.h / 2,
+      ...end,
+      color: color ?? 'red',
+      fill: 'full',
+    },
   });
   items.push({
     ...{ type: 'line', way: 'straight', width: 3 },
@@ -737,6 +752,13 @@ export function movedBy<Item extends BoardItem>(item: Item, dx: number, dy: numb
   return { ...item, from: shifted(item.from), to: shifted(item.to) };
 }
 
+/** Once someone has moved an area it stays where they put it. */
+export function withoutAuto<Item extends BoardItem>(item: Item): Item {
+  if (item.type !== 'section' || !item.auto) return item;
+  const { auto: _auto, ...rest } = item;
+  return rest as Item;
+}
+
 // ---- the parts on the board
 
 /** A board with one more part on it, where there is room for it. */
@@ -759,7 +781,8 @@ export function addBoardPart(
 /** The areas nobody has moved, what stands over them, and all that is neither. */
 function partsOf(items: readonly BoardItem[]) {
   const parts = items.filter(
-    (item): item is BoardOf<'section'> => item.type === 'section' && item.auto === true,
+    (item): item is BoardOf<'section'> =>
+      item.type === 'section' && item.auto === true && !item.locked,
   );
   const carried = parts.map((part) => carriedWith(items, part));
   const inPart = new Set([...parts.map((part) => part.id), ...carried.flatMap((ids) => [...ids])]);

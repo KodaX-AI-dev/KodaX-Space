@@ -2,7 +2,14 @@
 // sides, and of all the ways there are it takes the one that is short, has few corners and does not
 // go through what lies between.
 
-import type { BoardBox, BoardEnd, BoardItem, BoardOf, BoardSide } from './boards.js';
+import {
+  boxAround,
+  type BoardBox,
+  type BoardEnd,
+  type BoardItem,
+  type BoardOf,
+  type BoardSide,
+} from './boards.js';
 
 export interface BoardPoint {
   readonly x: number;
@@ -341,4 +348,17 @@ export function boardThings(items: readonly BoardItem[]): {
       );
     },
   };
+}
+
+/** What is taken up on a board, the names of its areas and the ways of its lines included. */
+export function boardExtent(items: readonly BoardItem[], room = 0): BoardBox | null {
+  const { find, inTheWay } = boardThings(items);
+  const boxes = items.flatMap((item): BoardBox[] => {
+    if (item.type === 'section') return [{ x: item.x, y: item.y - 28, w: item.w, h: item.h + 28 }];
+    if (item.type !== 'line') return [item];
+    const { points = [] } = boardRoute(item, find, inTheWay(item)) ?? {};
+    return points.map((point) => ({ ...point, w: 0, h: 0 }));
+  });
+  const all = boxAround(boxes);
+  return all && { x: all.x - room, y: all.y - room, w: all.w + room * 2, h: all.h + room * 2 };
 }

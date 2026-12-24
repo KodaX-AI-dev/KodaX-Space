@@ -146,6 +146,18 @@ test('a whiteboard drawn by the agent and worked on by hand, out to a picture an
     await drag(low, { x: low.x - 30, y: low.y - 20 });
     await expect(thing('Holidays')).toBeVisible();
     await page.keyboard.press('Escape');
+    // ---- without the pointer: from what is picked to what is beside it, and Escape gives up a drag
+    await pick('Ask for leave');
+    await page.keyboard.press('Alt+ArrowRight');
+    await expect(page.getByTestId('board-selection-chip')).toContainText('Over 3 days?');
+    const still = await middle(thing('Over 3 days?'));
+    await page.mouse.move(still.x, still.y);
+    await page.mouse.down();
+    await page.mouse.move(still.x + 80, still.y + 80, { steps: 4 });
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    expect(Math.round((await middle(thing('Over 3 days?'))).y)).toBe(Math.round(still.y));
+    await page.keyboard.press('Escape');
     await shot('2-by-hand');
 
     // ---- what is picked goes along, and only that is changed

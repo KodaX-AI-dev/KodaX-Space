@@ -216,7 +216,7 @@ test('Partner layout remains usable without panel overlap across common widths',
     // What to make is chosen inside the composer card.
     const kinds = page.locator('.composer-surface').getByTestId('partner-kinds');
     await expect(kinds.getByRole('button', { name: 'Make slides' })).toBeVisible();
-    await expect(kinds.getByRole('button')).toHaveCount(4);
+    await expect(kinds.getByRole('button')).toHaveCount(5);
     const composer = page.getByTestId('composer-input');
     await expect(composer).toHaveAttribute('data-placeholder', /Say what you need to deliver/);
     await expect(composer).toHaveText('');

@@ -168,7 +168,7 @@ export const boardCommentSchema = z.object({
   thread: z
     .array(z.object({ by: z.enum(['user', 'agent']), text: z.string().min(1).max(1000) }))
     .min(1)
-    .max(20),
+    .max(100),
 });
 export type BoardComment = z.infer<typeof boardCommentSchema>;
 
@@ -215,17 +215,6 @@ export function boxAround(boxes: readonly BoardBox[]): BoardBox | null {
 
 /** Empty room around a board in a file. */
 export const BOARD_MARGIN = 48;
-/** What is taken up on a board, the names of its areas and free ends of lines included. */
-export function boardExtent(items: readonly BoardItem[], room = 0): BoardBox | null {
-  const boxes = items.flatMap((item): BoardBox[] => {
-    if (item.type === 'section') return [{ x: item.x, y: item.y - 28, w: item.w, h: item.h + 28 }];
-    if (item.type !== 'line') return [item];
-    return [item.from, item.to].flatMap((end) => ('item' in end ? [] : [{ ...end, w: 0, h: 0 }]));
-  });
-  const all = boxAround(boxes);
-  return all && { x: all.x - room, y: all.y - room, w: all.w + room * 2, h: all.h + room * 2 };
-}
-
 /** Whether the middle of one box lies in another. */
 export const liesIn = (inner: BoardBox, outer: BoardBox): boolean => {
   const [x, y] = [inner.x + inner.w / 2, inner.y + inner.h / 2];

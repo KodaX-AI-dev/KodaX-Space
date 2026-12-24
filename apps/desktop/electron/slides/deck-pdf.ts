@@ -103,6 +103,8 @@ export const printDoc = (id: string, version: number): Promise<Buffer> =>
 
 /** The largest page there may be, in pixels of the board, and as much as a picture should have. */
 const [MOST_PAGE, MOST_PIXELS] = [19_000, 60_000_000];
+/** Longer than this no picture is taken. */
+const MOST_SIDE = 16_000;
 /** A board on a page as large as it is, or as a picture twice as sharp. */
 export function printBoard(
   id: string,
@@ -122,7 +124,7 @@ export function printBoard(
       ...{ format: 'png', captureBeyondViewport: true },
       clip: {
         ...{ x: 0, y: 0, width: w, height: h },
-        scale: Math.min(2, Math.sqrt(MOST_PIXELS / (w * h))),
+        scale: Math.min(2, Math.sqrt(MOST_PIXELS / (w * h)), MOST_SIDE / Math.max(w, h)),
       },
     })) as { data: string };
     return Buffer.from(data, 'base64');

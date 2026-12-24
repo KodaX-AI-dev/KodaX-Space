@@ -8,6 +8,7 @@ import { create } from 'zustand';
 import {
   applyBoardChanges,
   BoardChangeError,
+  MAX_ARTIFACT_CONTENT_BYTES,
   parseBoard,
   SLIDES_IN_THE_MAKING,
   type Board,
@@ -119,6 +120,15 @@ export function endSitting(id: string): void {
   sittingOf(id).own = null;
 }
 
+/** More than can be stored: it is refused right away, before anything is only in this window. */
+const isTooLarge = (board: Board): boolean => {
+  const content = JSON.stringify(board);
+  return (
+    content.length > MAX_ARTIFACT_CONTENT_BYTES / 4 &&
+    new TextEncoder().encode(content).length > MAX_ARTIFACT_CONTENT_BYTES
+  );
+};
+
 const joined = (first: Unsaved, second: Unsaved): Unsaved =>
   first === 'whole' || second === 'whole' ? 'whole' : [...(first ?? []), ...(second ?? [])];
 
@@ -148,7 +158,7 @@ async function catchUp(bridge: KodaXSpaceBridge, id: string, sent: Unsaved): Pro
     }
   }
   put(id, theirs);
-  pushToast(translateMessage('slides.edit.replaced'), 'info');
+  pushToast(translateMessage('boards.replaced'), 'info');
 }
 
 async function save(id: string): Promise<void> {
@@ -207,6 +217,10 @@ export function changeBoard(
   if (!draft) return null;
   try {
     const board = applyBoardChanges(draft.board, changes);
+    if (isTooLarge(board) && JSON.stringify(board).length > JSON.stringify(draft.board).length) {
+      pushToast(translateMessage('boards.full'), 'error', 7000);
+      return null;
+    }
     const sitting = sittingOf(id);
     sitting.unsaved = joined(sitting.unsaved, changes);
     put(id, isMore ? { ...draft, board, future: [] } : withPast(draft, board));
