@@ -205,7 +205,7 @@ export const UPDATE_SHEET_TOOL = {
     '- {op:"options", tab, range, options:["未开始",…]} a list to choose from, [] takes it away · {op:"check", tab, range, on?}',
     '- {op:"rule", tab, rule:{id?, range, when:{is:"gt"|"ge"|"lt"|"le"|"eq"|"ne"|"between"|"contains"|"empty"|"twice"|"top"|"bottom"|"above"|"below", value?, to?}, look:{fill?, color?, bold?}}} makes cells stand out; or {id?, range, scale:["#FFFFFF","#5BA58C"]}, or {id?, range, bar:"accent"} · {op:"remove_rule", tab, rule}',
     '- {op:"chart", tab, chart:{id?, kind:"bar"|"row"|"stacked"|"line"|"area"|"pie"|"donut", title, names:"A3:A9", series:[{name:"=C2", values:"C3:C9"}], at?:"G2", w?, h?}} it follows its cells; sources without the row of totals; another table as \'By month\'!A2:A9 · {op:"remove_chart", tab, chart}',
-    '- {op:"insert_rows"|"delete_rows", tab, at:5, count?} · {op:"insert_columns"|"delete_columns", tab, at:"C", count?} formulas follow',
+    '- {op:"insert_rows"|"delete_rows", tab, at:5, count?} · {op:"insert_columns"|"delete_columns", tab, at:"C", count?} formulas follow; rows put in right above the totals are counted in them',
     '- {op:"sort", tab, range:"A3:E11", by:[{column:"D", down?}]} without the names and totals · {op:"filter", tab, range:"A2:E11"|null} · {op:"filter_by", tab, column, only?:[…], when?}',
     '- {op:"size", tab, sizes:{"B":160,"D:F":null}} null fits the words · {op:"freeze", tab, rows?, columns?} · {op:"merge"|"unmerge", tab, range} · {op:"move", tab, from, to}',
     '- {op:"add_tab", name, plan?:{about, columns:[{name, about?}]}} · {op:"rename_tab", tab, name} · {op:"remove_tab", tab} · {op:"move_tab", tab, after}',

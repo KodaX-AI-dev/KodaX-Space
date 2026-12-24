@@ -325,6 +325,8 @@ export function SheetGrid(props: SheetGridProps): JSX.Element {
           if (start < scroll + lead) return start - lead;
           return end > scroll + room ? end - room : scroll;
         };
+        // The tools at the bottom lie over the cells.
+        const under = parseFloat(getComputedStyle(node).scrollPaddingBottom) || 2;
         const [left, top] = [
           along(
             now.columns,
@@ -333,7 +335,7 @@ export function SheetGrid(props: SheetGridProps): JSX.Element {
             node.scrollLeft,
             node.clientWidth - HEAD_WIDTH - 2,
           ),
-          along(now.rows, r, now.heldRows, node.scrollTop, node.clientHeight - HEAD_HEIGHT - 2),
+          along(now.rows, r, now.heldRows, node.scrollTop, node.clientHeight - HEAD_HEIGHT - under),
         ];
         if (left !== node.scrollLeft || top !== node.scrollTop) node.scrollTo(left, top);
       },

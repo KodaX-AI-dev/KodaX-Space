@@ -17,7 +17,9 @@ import {
   areaOf,
   cellName,
   columnName,
+  filteredRows,
   hiddenRows,
+  isDateFormat,
   isWholeColumns,
   isWholeRows,
   lookOf,
@@ -34,7 +36,7 @@ import {
   type SheetChange,
   type SheetComment,
 } from '@kodax-space/space-ipc-schema';
-import { Undo2 } from 'lucide-react';
+import { CalendarDays, Undo2 } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useActivityState } from '../../shell/ActivitySpinner.js';
 import { pushToast } from '../../store/toastStore.js';
@@ -62,10 +64,12 @@ import {
   undoBook,
   useSheetDrafts,
 } from './sheetDrafts.js';
+import { SheetDay } from './SheetDay.js';
 import { SheetField, useSuggestions } from './SheetField.js';
+import { SheetFunctions } from './SheetFunctions.js';
 import { fillChanges } from './sheetFill.js';
 import { SheetFilter } from './SheetFilter.js';
-import { geometryOf, regionAround } from './sheetGeometry.js';
+import { geometryOf, regionAround, type Box, type Geometry } from './sheetGeometry.js';
 import {
   SheetGrid,
   type GridActs,
@@ -144,8 +148,17 @@ type Open =
   | { readonly what: 'menu'; readonly hit: SheetHit; readonly x: number; readonly y: number }
   | { readonly what: 'chartMenu'; readonly chart: string; readonly x: number; readonly y: number }
   | { readonly what: 'filter'; readonly c: number; readonly button: HTMLElement }
-  | { readonly what: 'option' | 'options' }
+  | { readonly what: 'option' | 'options' | 'day' }
   | { readonly what: 'comment'; readonly comment: string | null; readonly range: string };
+
+/** Beside the cell, where it covers neither the day nor the corner that fills. */
+const dayButton = ({ rows, columns }: Geometry, { r1, c2 }: Area): Box => ({
+  ...{
+    left: columns.start(c2) + columns.size(c2) + 5,
+    top: rows.start(r1) + rows.size(r1) / 2 - 12,
+  },
+  ...{ width: 24, height: 24 },
+});
 
 const START: SheetPick = {
   ...{ area: { r1: 0, c1: 0, r2: 0, c2: 0 }, active: { r: 0, c: 0 }, far: { r: 0, c: 0 } },
@@ -172,6 +185,7 @@ export function SheetEditor({
   const [open, setOpen] = useState<Open | null>(null);
   const [card, setCard] = useState<SheetCard | null>(null);
   const [ruling, setRuling] = useState(false);
+  const [formulas, setFormulas] = useState(false);
   const [chartId, setChartId] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
   const [asking, setAsking] = useState(false);
@@ -190,6 +204,7 @@ export function SheetEditor({
   const { area, active } = pick;
   const isOne = isOneCell(tab, pick);
   const hidden = useMemo(() => hiddenRows(calc, at), [calc, at]);
+  const unseen = useMemo(() => filteredRows(calc, at), [calc, at]);
   const ruled = useMemo(() => ruledLooks(calc, at), [calc, at]);
   const reach = useMemo(
     () => ({ r: isWholeColumns(area) ? 0 : area.r2, c: isWholeRows(area) ? 0 : area.c2 }),
@@ -346,9 +361,15 @@ export function SheetEditor({
       const rows = Array.from({ length: target.r2 - target.r1 + 1 }, () =>
         Array.from({ length: target.c2 - target.c1 + 1 }, () => text),
       );
+      const write = {
+        op: 'write',
+        tab: typing.tab,
+        at: cellName(target.r1, target.c1),
+        rows,
+      } as const;
       const trouble = changeBook(
         id,
-        [{ op: 'write', tab: typing.tab, at: cellName(target.r1, target.c1), rows }],
+        everywhere ? act.exceptRows([write], unseen) : [write],
         (made) => act.roomFor(made, typing.tab, typing.at),
       );
       if (trouble) {
@@ -389,6 +410,19 @@ export function SheetEditor({
     },
   );
   const { used } = useMemo(() => coloredFormula(typing?.text ?? ''), [typing?.text]);
+  /** Goes into the formula that is being written, or begins one. */
+  const putFunction = (name: string): void => {
+    if (typing && isFormula(typing.text)) {
+      type(
+        `${typing.text.slice(0, caret)}${name}(${typing.text.slice(caret)}`,
+        caret + name.length + 1,
+      );
+      focusGrid();
+      return putCaret(caret + name.length + 1);
+    }
+    begin(`=${name}(`, 'enter');
+    putCaret(name.length + 2);
+  };
 
   const point = (hit: SheetHit, to: SheetHit = hit): void => {
     if (!typing) return;
@@ -488,7 +522,8 @@ export function SheetEditor({
     },
     menu: (hit, x, y) => canEdit && setOpen({ what: 'menu', hit, x, y }),
     fill: (to) => {
-      if (change(fillChanges(book, tab, area, to))) setPick(pickArea(tab, to, active));
+      if (change(act.exceptRows(fillChanges(book, tab, area, to), unseen)))
+        setPick(pickArea(tab, to, active));
     },
     fillDown: () => {
       const beside = [area.c1 - 1, area.c2 + 1].find(
@@ -499,7 +534,7 @@ export function SheetEditor({
       if (beside === undefined) return;
       const { r2 } = regionAround(tab, area.r2, beside);
       const to = { ...area, r2 };
-      if (r2 > area.r2 && change(fillChanges(book, tab, area, to)))
+      if (r2 > area.r2 && change(act.exceptRows(fillChanges(book, tab, area, to), unseen)))
         setPick(pickArea(tab, to, active));
     },
     move: (to) => {
@@ -543,6 +578,13 @@ export function SheetEditor({
   const look = lookOf(book, cell);
   const options = look.list ? book.lists?.[look.list] : undefined;
   const merged = mergeAt(tab, active.r, active.c) !== null;
+  const day = calc.value(at, active.r, active.c);
+  const isDay =
+    !options &&
+    /[dy]/i.test(look.format ?? '') &&
+    isDateFormat(look.format) &&
+    cell?.f === undefined &&
+    (day === null || typeof day === 'number');
   const rectOf = (some: Area): DOMRect => grid.current!.rect(some);
   const used2 = usedArea(tab, true);
   /** A whole column reaches no further than the table does. */
@@ -559,13 +601,15 @@ export function SheetEditor({
         lookOf(book, tab.cells[r1 + y]?.[c1 + x]).check ? on : null,
       ),
     );
-    change([{ op: 'write', tab: tab.id, at: cellName(r1, c1), rows }]);
+    change(act.exceptRows([{ op: 'write', tab: tab.id, at: cellName(r1, c1), rows }], unseen));
   }
   const format = (
     looks: Omit<Extract<SheetChange, { op: 'format' }>, 'op' | 'tab' | 'range'>,
-  ): boolean => change([{ op: 'format', tab: tab.id, range, ...looks }]);
+  ): boolean => change(act.exceptRows([{ op: 'format', tab: tab.id, range, ...looks }], unseen));
   const clear = (what: 'values' | 'look' | 'all'): boolean =>
-    change([{ op: 'clear', tab: tab.id, range, what }]);
+    change(
+      act.exceptRows([{ op: 'clear', tab: tab.id, range: areaName(inUse(area)), what }], unseen),
+    );
   const insert = (axis: 'rows' | 'columns', behind = false): void => {
     const named = axis === 'rows' ? act.rowsNamed(inUse(area)) : act.columnsNamed(inUse(area));
     if (axis === 'rows') {
@@ -663,6 +707,10 @@ export function SheetEditor({
       if (card) setCard(null);
       return done();
     }
+    if (event.altKey && event.key === 'ArrowDown' && (options || isDay)) {
+      done();
+      return setOpen({ what: options ? 'option' : 'day' });
+    }
     if (way && !event.altKey) {
       done();
       if (!event.shiftKey) return step(way, held);
@@ -729,10 +777,15 @@ export function SheetEditor({
       b: () => format({ bold: look.bold ? null : true }),
       i: () => format({ italic: look.italic ? null : true }),
       u: () => format({ underline: look.underline ? null : true }),
-      d: () => area.r2 > area.r1 && change(fillChanges(book, tab, { ...area, r2: area.r1 }, area)),
-      r: () => area.c2 > area.c1 && change(fillChanges(book, tab, { ...area, c2: area.c1 }, area)),
+      d: () =>
+        area.r2 > area.r1 &&
+        change(act.exceptRows(fillChanges(book, tab, { ...area, r2: area.r1 }, area), unseen)),
+      r: () =>
+        area.c2 > area.c1 &&
+        change(act.exceptRows(fillChanges(book, tab, { ...area, c2: area.c1 }, area), unseen)),
       z: () => (event.shiftKey ? redoBook(id) : undoBook(id)),
       y: () => redoBook(id),
+      '`': () => setFormulas(!formulas),
       f: () => setCard('find'),
       '/': () => setCard('keys'),
       ';': () =>
@@ -803,7 +856,7 @@ export function SheetEditor({
     event.preventDefault();
     // A chart is picked; the cells selected before it are not what is meant.
     if (chartId) return;
-    const copied = copyCells(calc, at, inUse(area), hidden, isCut);
+    const copied = copyCells(calc, at, inUse(area), unseen, isCut);
     event.clipboardData.setData('text/plain', copied.text);
     event.clipboardData.setData('text/html', copied.html);
     setCut(cut + 1);
@@ -812,7 +865,7 @@ export function SheetEditor({
     if (chartId) return;
     const target =
       isWholeColumns(area) || isWholeRows(area) ? { ...area, r2: area.r1, c2: area.c1 } : area;
-    const pasted = pasteCells(tab.id, target, text);
+    const pasted = pasteCells(tab.id, target, text, unseen);
     if (pasted && change(pasted.changes)) setPick(pickArea(tab, pasted.area), null);
     setCut(cut + 1);
   };
@@ -1025,6 +1078,25 @@ export function SheetEditor({
       />
     ),
   }));
+  if (isDay && isOne && !typing && !chart)
+    over.push({
+      box: dayButton(geometry, area),
+      node: (
+        <button
+          key="day"
+          type="button"
+          tabIndex={-1}
+          aria-label={t('sheets.day.choose')}
+          title={t('sheets.day.choose')}
+          className="sheet-day no-ix"
+          style={dayButton(geometry, area)}
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={() => setOpen({ what: 'day' })}
+        >
+          <CalendarDays className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
+        </button>
+      ),
+    });
   return (
     <div className="slides-frame sheet-frame" data-testid="sheet-view" data-inspector={ruling}>
       <div className="sheet-main">
@@ -1038,9 +1110,7 @@ export function SheetEditor({
               requestAnimationFrame(focusGrid);
             }}
           />
-          <span className="sheet-fx" aria-hidden>
-            fx
-          </span>
+          <SheetFunctions onChoose={putFunction} />
           <div className="relative min-w-0 flex-1">
             <SheetField
               fieldRef={line}
@@ -1094,6 +1164,7 @@ export function SheetEditor({
                 commented={commented}
                 changed={changedPlaces}
                 appears={appearing === tab.id}
+                formulas={formulas}
                 pick={pick}
                 showsPick={!chart}
                 marks={marks}
@@ -1300,6 +1371,8 @@ export function SheetEditor({
             styleId={book.style}
             zoom={zoom}
             lines={tab.gridlines !== false}
+            formulas={formulas}
+            onFormulas={() => setFormulas(!formulas)}
             onStyle={(style) => change([{ op: 'style', style }])}
             onZoom={setZoom}
             onCard={setCard}
@@ -1356,10 +1429,27 @@ export function SheetEditor({
                 lookOf(book, tab.cells[r1 + y]?.[c1 + x]).list === look.list ? text : null,
               ),
             );
-            change([{ op: 'write', tab: tab.id, at: cellName(r1, c1), rows }]);
+            change(
+              act.exceptRows([{ op: 'write', tab: tab.id, at: cellName(r1, c1), rows }], unseen),
+            );
             focusGrid();
           }}
           onEdit={() => setOpen({ what: 'options' })}
+          onClose={() => {
+            setOpen(null);
+            focusGrid();
+          }}
+        />
+      )}
+      {open?.what === 'day' && isDay && (
+        <SheetDay
+          serial={typeof day === 'number' ? day : null}
+          near={() => rectOf(areaOf(active))}
+          onChoose={(serial) => {
+            setOpen(null);
+            change([{ op: 'write', tab: tab.id, at: placeName(active), rows: [[serial]] }]);
+            focusGrid();
+          }}
           onClose={() => {
             setOpen(null);
             focusGrid();

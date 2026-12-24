@@ -335,7 +335,7 @@ function Labels({
   );
 }
 
-function Days({
+export function Days({
   now,
   onChoose,
 }: {

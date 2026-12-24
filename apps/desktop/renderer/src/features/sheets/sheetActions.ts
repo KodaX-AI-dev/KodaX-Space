@@ -6,9 +6,11 @@ import {
   columnName,
   isFilled,
   isInside,
+  isWholeColumns,
   lookOf,
   MOST_WIDTH,
   parseArea,
+  parseCell,
   SheetCalc,
   USUAL_WIDTH,
   wordsWidth,
@@ -229,4 +231,42 @@ export function today(): string {
   return [now.getFullYear(), now.getMonth() + 1, now.getDate()]
     .map((part) => String(part).padStart(2, '0'))
     .join('-');
+}
+
+/** The same changes without the rows a filter keeps out of sight: what is not seen is not meant. */
+export function exceptRows(
+  changes: readonly SheetChange[],
+  unseen: ReadonlySet<number>,
+): readonly SheetChange[] {
+  if (unseen.size === 0) return changes;
+  const spans = (r1: number, r2: number): readonly (readonly [number, number])[] => {
+    const found: [number, number][] = [];
+    for (let r = r1; r <= r2; r += 1) {
+      if (unseen.has(r)) continue;
+      const last = found.at(-1);
+      if (last?.[1] === r - 1) last[1] = r;
+      else found.push([r, r]);
+    }
+    return found;
+  };
+  return changes.flatMap((change): readonly SheetChange[] => {
+    if (change.op === 'put' || change.op === 'write') {
+      const { r, c } = parseCell(change.at)!;
+      const lines: readonly unknown[] = change.op === 'put' ? change.cells : change.rows;
+      return spans(r, r + lines.length - 1).map(([from, to]) => {
+        const [at, part] = [cellName(from, c), [from - r, to - r + 1] as const];
+        return change.op === 'put'
+          ? { ...change, at, cells: change.cells.slice(...part) }
+          : { ...change, at, rows: change.rows.slice(...part) };
+      });
+    }
+    if (change.op !== 'clear' && change.op !== 'format' && change.op !== 'options') return [change];
+    const area = parseArea(change.range)!;
+    // A whole column is dressed as a whole.
+    if (isWholeColumns(area)) return [change];
+    return spans(area.r1, area.r2).map(([r1, r2]) => ({
+      ...change,
+      range: areaName({ ...area, r1, r2 }),
+    }));
+  });
 }

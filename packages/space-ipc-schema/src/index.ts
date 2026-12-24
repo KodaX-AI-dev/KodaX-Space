@@ -44,6 +44,7 @@ export * from './sheets.js';
 export { isSheetFunction, criterion } from './sheet-functions.js';
 export { SheetCalc, compareValues } from './sheet-calc.js';
 export * from './sheet-rules.js';
+export { tableOf } from './sheet-table.js';
 export * from './sheet-changes.js';
 export {
   applySlideChanges,

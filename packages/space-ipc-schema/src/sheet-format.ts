@@ -437,3 +437,15 @@ export function typedValue(typed: string, year = new Date().getFullYear()): Type
   }
   return typedDay(text, year) ?? { value: typed };
 }
+
+/** The same in a cell that shows its numbers a certain way: 5 is 5 % there, and 12/25 is a day. */
+export function typedFor(typed: string, format: string | undefined): TypedValue {
+  const found = typedValue(typed);
+  if (format === undefined) return found;
+  if (typeof found.value === 'number') {
+    const isPlain = found.format === undefined && Math.abs(found.value) >= 1;
+    return isPlain && format.includes('%') ? { value: roundTo(found.value / 100, 12) } : found;
+  }
+  const short = isDateFormat(format) && /^(\d{1,2})[-/.](\d{1,2})$/.exec(typed.trim());
+  return (short && typedDay(`${short[1]}月${short[2]}日`, new Date().getFullYear())) || found;
+}

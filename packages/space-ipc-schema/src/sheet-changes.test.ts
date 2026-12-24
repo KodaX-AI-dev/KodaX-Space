@@ -269,3 +269,92 @@ test('a large table is changed quickly', () => {
   assert.ok(typed - made < 60, `one cell in ${typed - made} ms`);
   assert.ok(bookText(large).length < 400_000);
 });
+
+test('a row put in above the totals belongs to the table, and everything counts it', () => {
+  const book = change(
+    BUDGET,
+    { op: 'add_tab', name: '汇总', tab: undefined },
+    { op: 'write', tab: '汇总', at: 'A1', rows: [["=SUMIF('预算'!B3:B5,\"线上\",'预算'!C3:C5)"]] },
+    {
+      op: 'chart',
+      chart: {
+        kind: 'bar',
+        at: 'H2',
+        names: 'A3:A5',
+        series: [{ name: '=C2', values: 'C3:C5' }],
+        w: 300,
+        h: 200,
+      },
+    },
+    {
+      op: 'rule',
+      rule: { range: 'E3:E5', when: { is: 'lt', value: 0 }, look: { fill: '#F9D5D3' } },
+    },
+    { op: 'insert_rows', at: 6, count: 1 },
+    { op: 'write', at: 'A6', rows: [['新的', '线上', 1000, 400]] },
+  );
+  assert.equal(formulaAt(book, 'C7'), 'SUM(C3:C6)');
+  assert.equal(formulaAt(book, 'E7'), 'C7-D7');
+  assert.equal(formulaAt(book, 'E6'), 'C6-D6');
+  assert.equal(text(book, 'E6'), '+600');
+  assert.equal(text(book, 'C7'), '¥21,000');
+  assert.equal(text(book, 'A1', 1), '¥16,000');
+  const [tab] = book.tabs;
+  assert.equal(tab!.filter!.range, 'A2:E6');
+  assert.equal(tab!.charts![0]!.series[0]!.values, 'C3:C6');
+  assert.equal(tab!.rules![0]!.range, 'E3:E6');
+});
+
+test('a row put into the middle of a table is worked out as the others are', () => {
+  const book = change(BUDGET, { op: 'insert_rows', at: 4, count: 2 });
+  assert.equal(formulaAt(book, 'E4'), 'C4-D4');
+  assert.equal(formulaAt(book, 'E5'), 'C5-D5');
+  assert.equal(formulaAt(book, 'C8'), 'SUM(C3:C7)');
+  assert.equal(formulaAt(change(BUDGET, { op: 'insert_rows', at: 3, count: 1 }), 'E3'), undefined);
+});
+
+test('rows written on below a table without totals go on it; notes and totals do not', () => {
+  const plain = change(BUDGET, { op: 'delete_rows', at: 6, count: 1 });
+  const more = change(plain, { op: 'write', at: 'A6', rows: [['新的', '线上', 1000, 400]] });
+  assert.equal(more.tabs[0]!.filter!.range, 'A2:E6');
+  assert.equal(formulaAt(more, 'E6'), 'C6-D6');
+  for (const row of [['备注：含税'], ['合计', '', '=SUM(C3:C5)']]) {
+    const other = change(plain, { op: 'write', at: 'A6', rows: [row] });
+    assert.equal(other.tabs[0]!.filter!.range, 'A2:E5');
+    assert.equal(formulaAt(other, 'E6'), undefined);
+  }
+});
+
+test('a running total goes as far as its own row when a row is added', () => {
+  const book = change(
+    EMPTY,
+    {
+      op: 'table',
+      columns: [{ name: '月' }, { name: '收入' }, { name: '累计' }],
+      rows: [
+        ['1', 5, '=SUM(B$2:B2)'],
+        ['2', 6, '=SUM(B$2:B3)'],
+        ['3', 7, '=SUM(B$2:B4)'],
+      ],
+    },
+    { op: 'write', at: 'A5', rows: [['4', 8]] },
+  );
+  assert.deepEqual(
+    ['C2', 'C3', 'C4', 'C5'].map((at) => formulaAt(book, at)),
+    ['SUM(B$2:B2)', 'SUM(B$2:B3)', 'SUM(B$2:B4)', 'SUM(B$2:B5)'],
+  );
+});
+
+test('5 is 5% where shares are shown, and 12/25 a day where days are', () => {
+  const book = change(
+    EMPTY,
+    { op: 'write', at: 'A1', rows: [['12%', '2026-01-02', 'x', '12/25']] },
+    { op: 'write', at: 'A1', rows: [['5', '12/25', '12/25']] },
+  );
+  const year = new Date().getFullYear();
+  assert.deepEqual(
+    ['A1', 'B1', 'C1', 'D1'].map((at) => text(book, at)),
+    ['5%', `${year}-12-25`, '12/25', '12/25'],
+  );
+  assert.equal(text(change(book, { op: 'write', at: 'A1', rows: [['0.3']] }), 'A1'), '30%');
+});

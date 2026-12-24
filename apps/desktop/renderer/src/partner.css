@@ -2716,11 +2716,12 @@ html.q-minimal :is(.doc-frame, .doc-frame *, .sheet-frame, .sheet-frame *) {
 .sheet-place:focus {
   color: rgb(var(--fg-primary));
 }
-.sheet-fx {
+.sheet-line .sheet-fx {
+  height: 24px;
+  min-width: 26px;
   flex-shrink: 0;
-  border-left: 1px solid rgb(var(--border-default));
-  padding: 0 4px 0 12px;
-  color: rgb(var(--fg-faint));
+  margin-left: 4px;
+  color: rgb(var(--fg-muted));
   font:
     italic 13px/1 Georgia,
     serif;
@@ -3009,6 +3010,20 @@ html.dark .sheet-stage {
 .sheet-cell:hover > .sheet-label[data-empty='true'] {
   opacity: 0.7;
 }
+.sheet-day {
+  position: absolute;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  border: 1px solid #dfe2e6;
+  border-radius: 6px;
+  background: #fff;
+  color: #5b6470;
+}
+.sheet-day:hover {
+  color: #1f2328;
+  background: #f4f5f7;
+}
 .sheet-label:hover {
   filter: brightness(0.96);
 }
@@ -3269,6 +3284,29 @@ html.dark .sheet-stage {
   max-width: calc(100% - 16px);
   overflow: auto hidden;
   scrollbar-width: none;
+}
+/* Beside the conversation in a small window the tools take two rows, so that none is out of sight. */
+.sheet-stage {
+  container: table / inline-size;
+}
+.sheet-scroll {
+  scroll-padding-bottom: 60px;
+}
+@container table (max-width: 640px) {
+  .sheet-tools {
+    width: max-content;
+    height: auto;
+    flex-wrap: wrap;
+    justify-content: center;
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+  .sheet-stage > .slides-quick {
+    bottom: 94px;
+  }
+  .sheet-scroll {
+    scroll-padding-bottom: 96px;
+  }
 }
 .sheet-format {
   width: 74px;

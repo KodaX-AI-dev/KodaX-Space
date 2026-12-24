@@ -1,6 +1,8 @@
 // What the functions do and what they take, in a few words. In Chinese they can be looked for by
 // what they do: "=求和" finds SUM.
 
+import type { MessageKey } from '../../i18n/messages.js';
+
 type Help = readonly [args: string, zh: string, argsEn: string, en: string];
 const HELP: Readonly<Record<string, Help>> = {
   SUM: ['区域, …', '求和', 'range, …', 'Adds up numbers'],
@@ -176,7 +178,42 @@ const HELP: Readonly<Record<string, Help>> = {
 };
 
 /** Those people use most come first when little has been typed. */
-export const SHEET_HELP_NAMES: readonly string[] = Object.keys(HELP);
+const NAMES: readonly string[] = Object.keys(HELP);
+
+/** The functions by what they are for, to be looked through. */
+export const SHEET_HELP_GROUPS: readonly (readonly [MessageKey, readonly string[]])[] = [
+  ['sheets.functions.usual', ['SUM', 'AVERAGE', 'COUNT', 'COUNTA', 'MAX', 'MIN', 'IF', 'ROUND']],
+  [
+    'sheets.functions.conditions',
+    [
+      ...['SUMIF', 'SUMIFS', 'COUNTIF', 'COUNTIFS', 'AVERAGEIF', 'AVERAGEIFS', 'MAXIFS', 'MINIFS'],
+      ...['IFS', 'IFERROR', 'IFNA', 'AND', 'OR', 'NOT', 'SWITCH'],
+    ],
+  ],
+  ['sheets.functions.lookup', ['XLOOKUP', 'VLOOKUP', 'HLOOKUP', 'INDEX', 'MATCH']],
+  [
+    'sheets.functions.days',
+    [
+      ...['TODAY', 'NOW', 'DATE', 'YEAR', 'MONTH', 'DAY', 'WEEKDAY', 'DATEDIF', 'DAYS', 'EDATE'],
+      ...['EOMONTH', 'NETWORKDAYS', 'WORKDAY'],
+    ],
+  ],
+  [
+    'sheets.functions.words',
+    [
+      ...['CONCAT', 'TEXTJOIN', 'LEFT', 'RIGHT', 'MID', 'LEN', 'TRIM', 'SUBSTITUTE', 'FIND'],
+      ...['TEXT', 'VALUE'],
+    ],
+  ],
+  [
+    'sheets.functions.numbers',
+    [
+      ...['SUMPRODUCT', 'SUBTOTAL', 'COUNTBLANK', 'MEDIAN', 'LARGE', 'SMALL', 'RANK', 'STDEV'],
+      ...['PERCENTILE', 'ROUNDUP', 'ROUNDDOWN', 'INT', 'MOD', 'ABS', 'PRODUCT', 'POWER', 'SQRT'],
+      ...['RANDBETWEEN', 'PMT', 'NPV', 'IRR', 'ISBLANK', 'ISNUMBER'],
+    ],
+  ],
+];
 
 export function helpFor(
   name: string,
@@ -189,12 +226,20 @@ export function helpFor(
     : { args: help[2], what: help[3] };
 }
 
-/** The functions someone may mean by what they have typed so far. */
-export function functionsFor(typed: string): readonly string[] {
+/** The functions someone may mean by what they have typed so far: a name, or what it does. */
+export function functionsFor(typed: string, locale = 'zh', most = 12): readonly string[] {
   const wanted = typed.toUpperCase();
-  if (/[\u4e00-\u9fff]/.test(typed))
-    return SHEET_HELP_NAMES.filter((name) => HELP[name]![1].includes(typed)).slice(0, 12);
-  const starts = SHEET_HELP_NAMES.filter((name) => name.startsWith(wanted));
-  const has = SHEET_HELP_NAMES.filter((name) => !name.startsWith(wanted) && name.includes(wanted));
-  return [...starts, ...(wanted.length > 1 ? has : [])].slice(0, 12);
+  const isChinese = /[\u4e00-\u9fff]/.test(typed);
+  if (isChinese) return NAMES.filter((name) => HELP[name]![1].includes(typed)).slice(0, most);
+  const starts = NAMES.filter((name) => name.startsWith(wanted));
+  const has = NAMES.filter((name) => !name.startsWith(wanted) && name.includes(wanted));
+  const says = locale.startsWith('zh')
+    ? []
+    : NAMES.filter(
+        (name) => !name.includes(wanted) && HELP[name]![3].toUpperCase().includes(wanted),
+      );
+  return [...starts, ...(wanted.length > 1 ? [...has, ...(most > 12 ? says : [])] : [])].slice(
+    0,
+    most,
+  );
 }

@@ -94,10 +94,12 @@ export interface CellsProps {
   readonly filterRow?: number;
   /** The table is appearing for the first time, row after row. */
   readonly appears?: boolean;
+  /** Formulas are shown as they are written. */
+  readonly formulas?: boolean;
 }
 
 function paint(
-  { calc, at, geometry, ruled, commented, changed, appears, area }: CellsProps,
+  { calc, at, geometry, ruled, commented, changed, appears, area, formulas }: CellsProps,
   style: SheetStyle,
   merges: readonly Area[],
   r: number,
@@ -122,13 +124,15 @@ function paint(
 
   const value = calc.value(at, r, c);
   const options = look.list ? book.lists?.[look.list] : undefined;
-  const shown = calc.shown(at, r, c);
-  const isNumber = typeof value === 'number';
+  const formula = formulas ? cell?.f : undefined;
+  const shown =
+    formula === undefined ? calc.shown(at, r, c) : { text: `=${formula}`, color: undefined };
+  const isNumber = typeof value === 'number' && formula === undefined;
   const kind = look.check
     ? 'check'
     : options
       ? 'list'
-      : value instanceof SheetError
+      : value instanceof SheetError && formula === undefined
         ? 'error'
         : isNumber
           ? 'number'

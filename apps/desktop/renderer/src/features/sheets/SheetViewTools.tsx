@@ -78,6 +78,8 @@ export function SheetViewTools({
   onZoom,
   onCard,
   onLines,
+  formulas,
+  onFormulas,
 }: {
   readonly styleId: SheetStyleId;
   readonly zoom: number;
@@ -86,6 +88,9 @@ export function SheetViewTools({
   readonly onZoom: (zoom: number) => void;
   readonly onCard: (card: SheetCard) => void;
   readonly onLines: () => void;
+  /** Whether the formulas are shown in place of what they come to. */
+  readonly formulas: boolean;
+  readonly onFormulas: () => void;
 }): JSX.Element {
   const { t } = useI18n();
   const step = (by: number): void =>
@@ -146,6 +151,14 @@ export function SheetViewTools({
               onClick={() => {
                 close();
                 onLines();
+              }}
+            />
+            <MenuItem
+              label={t(formulas ? 'sheets.formulas.hide' : 'sheets.formulas.show')}
+              keys={command('`')}
+              onClick={() => {
+                close();
+                onFormulas();
               }}
             />
             <div className="mx-2 my-1 h-px bg-border-default" />

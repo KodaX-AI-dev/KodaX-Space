@@ -13,6 +13,7 @@ import {
   type SheetChange,
   type SheetTyped,
 } from '@kodax-space/space-ipc-schema';
+import { exceptRows } from './sheetActions.js';
 import { looseCell } from './sheetDrafts.js';
 
 interface Held {
@@ -20,6 +21,8 @@ interface Held {
   readonly text: string;
   readonly cells: readonly (readonly (LooseCell | null)[])[];
   readonly area: Area;
+  /** Which rows they came from: those a filter kept out of sight are not among them. */
+  readonly rows: readonly number[];
   readonly tab: string;
   readonly cut: boolean;
 }
@@ -71,7 +74,7 @@ export function copyCells(
     return `<tr>${cells.join('')}</tr>`;
   });
   held = {
-    ...{ text, area, tab: tab.id, cut },
+    ...{ text, area, rows, tab: tab.id, cut },
     cells: rows.map((r) => columns.map((c) => looseCell(book, tab.cells[r]?.[c]))),
   };
   return { text, html: `<table style="border-collapse:collapse">${lines.join('')}</table>` };
@@ -108,46 +111,65 @@ export interface Pasted {
   readonly area: Area;
 }
 
-/** What pasting does at a place. A single value fills all that is selected. */
-export function pasteCells(tab: string, target: Area, text: string): Pasted | null {
+/**
+ * What pasting does at a place. A single value fills all that is selected. Rows a filter keeps out of
+ * sight are passed over: nobody would see that they were written to.
+ */
+export function pasteCells(
+  tab: string,
+  target: Area,
+  text: string,
+  unseen: ReadonlySet<number> = new Set(),
+): Pasted | null {
   if (text === '') return null;
   const own = held && held.text.replaceAll('\r', '') === text.replaceAll('\r', '') ? held : null;
   const rows = own ? own.cells : readRows(text);
   const [height, width] = [rows.length, Math.max(...rows.map((row) => row.length))];
-  const [tall, wide] = [target.r2 - target.r1 + 1, target.c2 - target.c1 + 1];
-  // A selection that is a whole number of times as large is filled with copies.
-  const fits = tall % height === 0 && wide % width === 0 && !own?.cut;
-  const [down, across] = fits ? [tall, wide] : [height, width];
-  const area = {
-    ...{ r1: target.r1, c1: target.c1 },
-    ...{ r2: target.r1 + down - 1, c2: target.c1 + across - 1 },
-  };
   const at = cellName(target.r1, target.c1);
-  if (own?.cut && own.tab === tab) {
+  const cutArea =
+    own?.cut && `${cellName(own.area.r1, own.area.c1)}:${cellName(own.area.r2, own.area.c2)}`;
+  const isWhole = own?.rows.length === (own?.area.r2 ?? 0) - (own?.area.r1 ?? 0) + 1;
+  if (own && cutArea && isWhole && own.tab === tab) {
     held = null;
-    const from = `${cellName(own.area.r1, own.area.c1)}:${cellName(own.area.r2, own.area.c2)}`;
-    return { changes: [{ op: 'move', tab, from, to: at }], area };
+    const area = { ...target, r2: target.r1 + height - 1, c2: target.c1 + width - 1 };
+    return { changes: [{ op: 'move', tab, from: cutArea, to: at }], area };
   }
-  const grid = <T>(cell: (y: number, x: number, r: number, c: number) => T): T[][] =>
-    Array.from({ length: down }, (_, r) =>
-      Array.from({ length: across }, (__, c) => cell(r % height, c % width, r, c)),
-    );
+  const isSeen = (r: number): boolean => !unseen.has(r);
+  const chosen = Array.from({ length: target.r2 - target.r1 + 1 }, (_, y) => target.r1 + y);
+  const [tall, wide] = [chosen.filter(isSeen).length, target.c2 - target.c1 + 1];
+  // A selection that is a whole number of times as large is filled with copies.
+  const fits = tall > 0 && tall % height === 0 && wide % width === 0 && !own?.cut;
+  const [down, across] = fits ? [tall, wide] : [height, width];
+  const places: number[] = [];
+  for (let r = target.r1; places.length < down; r += 1) if (isSeen(r)) places.push(r);
+  const [r1, r2] = [target.r1, places.at(-1)!];
+  const area = { r1, c1: target.c1, r2, c2: target.c1 + across - 1 };
+  // What stands in the rows in between is left out again below.
+  const grid = <T>(cell: (y: number, x: number, r: number, c: number) => T): T[][] => {
+    const lines = Array.from({ length: r2 - r1 + 1 }, (): T[] => []);
+    places.forEach((r, n) => {
+      lines[r - r1] = Array.from({ length: across }, (_, x) =>
+        cell(n % height, x % width, r, target.c1 + x),
+      );
+    });
+    return lines;
+  };
   if (!own) {
     const typed = rows as readonly (readonly string[])[];
     const cells = grid((y, x): SheetTyped => typed[y]![x] ?? '');
-    return { changes: [{ op: 'write', tab, at, rows: cells }], area };
+    return { changes: exceptRows([{ op: 'write', tab, at, rows: cells }], unseen), area };
   }
   const cells = grid((y, x, r, c): LooseCell | null => {
     const cell = own.cells[y]![x] ?? null;
     if (cell?.f === undefined) return cell;
-    const [rows2, columns] = [target.r1 + r - own.area.r1 - y, target.c1 + c - own.area.c1 - x];
-    return { ...cell, f: copiedFormula(cell.f, rows2, columns) };
+    return { ...cell, f: copiedFormula(cell.f, r - own.rows[y]!, c - own.area.c1 - x) };
   });
-  const changes: SheetChange[] = [{ op: 'put', tab, at, cells }];
-  if (own.cut) {
-    const from = `${cellName(own.area.r1, own.area.c1)}:${cellName(own.area.r2, own.area.c2)}`;
-    changes.push({ op: 'clear', tab: own.tab, range: from, what: 'all' });
-    held = null;
-  }
-  return { changes, area };
+  const changes = exceptRows([{ op: 'put', tab, at, cells }], unseen);
+  if (!cutArea) return { changes, area };
+  held = null;
+  const left = new Set<number>();
+  for (let r = own.area.r1; r <= own.area.r2; r += 1) if (!own.rows.includes(r)) left.add(r);
+  const clear = { op: 'clear', tab: own.tab, range: cutArea, what: 'all' } as const;
+  // Cleared first: they may be put down over where they came from.
+  return { changes: [...exceptRows([clear], left), ...changes], area };
 }

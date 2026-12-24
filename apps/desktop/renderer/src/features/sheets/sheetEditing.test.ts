@@ -107,6 +107,41 @@ test('cells that were cut are taken along, and what points at them follows', () 
   assert.equal(moved.text(2, 2), '');
 });
 
+test('what a filter keeps out of sight is neither copied, written to nor cleared', () => {
+  // The second month is out of sight, so that months 1, 3 and 4 stand below each other.
+  const unseen = new Set([2]);
+  const own = change(BOOK, { op: 'write', at: 'F2', rows: [['=C2'], ['=C3'], ['=C4']] });
+  const copied = copyCells(new SheetCalc(own), 0, area('F2:F4'), unseen, false);
+  const below = applySheetChanges(own, pasteCells('s1', area('F9'), copied.text)!.changes).tabs[0]!;
+  assert.deepEqual([below.cells[8]![5]!.f, below.cells[9]![5]!.f], ['C9', 'C10']);
+  const three = pasteCells('s1', area('D2'), '1\n2\n3', unseen)!;
+  assert.deepEqual(three.area, area('D2:D5'));
+  const pasted = after(three.changes);
+  assert.deepEqual(
+    [1, 3, 4].map((r) => pasted.cell(r, 3)!.v),
+    [1, 2, 3],
+  );
+  assert.equal(pasted.cell(2, 3)!.f, 'C3*2');
+  const filled = after(pasteCells('s1', area('D2:D4'), '7', unseen)!.changes);
+  assert.deepEqual(
+    [1, 3].map((r) => filled.cell(r, 3)!.v),
+    [7, 7],
+  );
+  assert.equal(filled.cell(2, 3)!.f, 'C3*2');
+  const clear = { op: 'clear', tab: 's1', range: 'A2:A5', what: 'values' } as const;
+  const cleared = after(act.exceptRows([clear], unseen));
+  assert.deepEqual(
+    [1, 2, 3, 4].map((r) => cleared.text(r, 0)),
+    ['', '2月', '', ''],
+  );
+  copyCells(calc, 0, area('A2:A4'), unseen, true);
+  const cut = after(pasteCells('s1', area('H1'), '1月\n3月')!.changes);
+  assert.deepEqual(
+    [cut.text(0, 7), cut.text(1, 7), cut.text(2, 0), cut.text(3, 0)],
+    ['1月', '3月', '2月', ''],
+  );
+});
+
 test('a formula is colored, pointed into, completed and closed while it is written', () => {
   const { parts, used } = coloredFormula('=SUM(C2:C5,D2)+C2:C5');
   assert.deepEqual(

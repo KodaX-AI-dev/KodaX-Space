@@ -2,7 +2,7 @@
 // changes, so an edit in one place never undoes what the other did elsewhere.
 
 import { z } from 'zod';
-import { SHEET_FORMATS, typedValue, type SheetFormatName } from './sheet-format.js';
+import { SHEET_FORMATS, typedFor, type SheetFormatName } from './sheet-format.js';
 import {
   copiedFormula,
   followedFormula,
@@ -33,6 +33,7 @@ import {
 } from './sheet-refs.js';
 import { optionColor, sheetStyle } from './sheet-styles.js';
 import { SheetCalc, compareValues } from './sheet-calc.js';
+import { carriedOn, rowsAdded, stretched, tableOf } from './sheet-table.js';
 import {
   bookProblem,
   isFilled,
@@ -372,7 +373,7 @@ export function typedCell(value: SheetTyped, look: SheetLook = {}): LooseCell {
     return { f: formula, look };
   }
   if (look.format === SHEET_FORMATS.text) return { v: value, look };
-  const { value: v, format } = typedValue(value);
+  const { value: v, format } = typedFor(value, look.format);
   return {
     ...(v === null ? {} : { v }),
     look: format && look.format === undefined ? { ...look, format } : look,
@@ -1062,7 +1063,10 @@ function applyOne(book: SheetBook, change: SheetChange): SheetBook {
         return value === null ? undefined : typedCell(value, draft.looks[cell?.l ?? 0]);
       });
       const { plan: _plan, ...made } = next;
-      return withTab(made);
+      const { r } = parseCell(change.at.split(':')[0]!)!;
+      const table = tableOf(book, tab);
+      const added = table ? rowsAdded(tab, made, table, r, change.rows.length) : 0;
+      return added > 0 ? grown(withTab(made), tab.id, table!.area, added) : withTab(made);
     }
     case 'table':
       return withTab(...addTable(book, draft, tab, change));
@@ -1146,7 +1150,7 @@ function applyOne(book: SheetBook, change: SheetChange): SheetBook {
         charts: (tab.charts ?? []).filter((chart) => chart.id !== change.chart),
       });
     case 'insert_rows':
-      return shift('row', change.at - 1, change.count);
+      return insertRows(book, tab, change.at - 1, change.count);
     case 'delete_rows':
       return shift('row', change.at - 1, -change.count);
     case 'insert_columns':
@@ -1235,6 +1239,28 @@ function applyOne(book: SheetBook, change: SheetChange): SheetBook {
     case 'plan':
       return withTab({ ...tab, plan: change.plan });
   }
+}
+
+/** The rows that were added behind a table become part of it. */
+function grown(book: SheetBook, tab: string, table: Area, count: number): SheetBook {
+  const next = stretched(book, tab, table, count);
+  return {
+    ...next,
+    tabs: next.tabs.map((one) => (one.id === tab ? carriedOn(one, table, table.r2, count) : one)),
+  };
+}
+/** Rows put into a table, or right behind its last one, are worked out as the others are. */
+function insertRows(book: SheetBook, tab: SheetTab, at: number, count: number): SheetBook {
+  const table = tableOf(book, tab);
+  const next = shiftTab(book, tab, { axis: 'row', at, count });
+  if (!table || at <= table.area.r1 + 1 || at > table.area.r2 + 1) return next;
+  if (at === table.area.r2 + 1) return grown(next, tab.id, table.area, count);
+  return {
+    ...next,
+    tabs: next.tabs.map((one) =>
+      one.id === tab.id ? carriedOn(one, table.area, at - 1, count) : one,
+    ),
+  };
 }
 
 /** All or nothing: one bad change leaves the workbook as it was. */

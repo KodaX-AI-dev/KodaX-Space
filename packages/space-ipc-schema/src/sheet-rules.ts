@@ -172,10 +172,17 @@ export function ruledLooks(calc: SheetCalc, tab: number): Ruled {
 
 /** The rows a filter keeps out of sight, and those that were hidden by hand. */
 export function hiddenRows(calc: SheetCalc, at: number): ReadonlySet<number> {
+  const byHand = Object.entries(calc.book.tabs[at]!.heights ?? {});
+  return new Set([
+    ...byHand.flatMap(([r, height]) => (height === 0 ? [Number(r)] : [])),
+    ...filteredRows(calc, at),
+  ]);
+}
+
+/** Only those a filter keeps out of sight. What is done to a selection leaves them alone. */
+export function filteredRows(calc: SheetCalc, at: number): ReadonlySet<number> {
   const tab = calc.book.tabs[at]!;
-  const hidden = new Set(
-    Object.entries(tab.heights ?? {}).flatMap(([r, height]) => (height === 0 ? [Number(r)] : [])),
-  );
+  const hidden = new Set<number>();
   if (!tab.filter?.by) return hidden;
   const area = parseArea(tab.filter.range)!;
   for (const [column, { only, when }] of Object.entries(tab.filter.by)) {
