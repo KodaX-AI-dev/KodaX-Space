@@ -111,3 +111,20 @@ test('custom relay capabilityPreset resolves per-model image support against Kod
   assert.equal(await readModelImageSupport('custom-relay-anthropic-preset-fixture', 'relay-deepseek'), 'none');
   assert.equal(await modelRejectsImageInput(image, 'custom-relay-anthropic-preset-fixture', 'relay-deepseek'), true);
 });
+
+test('KodaX 0.8.0-alpha.5 multimodal routes handle Kimi K3.2 Flash and MiniMax DeepSeek-Flash videoInput: false', async () => {
+  const image = [{ kind: 'image' as const, path: '/tmp/a.png', mediaType: 'image/png' }];
+  const video = [{ kind: 'video' as const, path: '/tmp/clip.mp4', mediaType: 'video/mp4' }];
+
+  assert.equal(await readModelImageSupport('kimi', 'kimi-k3.2-flash'), 'image-input');
+  assert.equal(await modelRejectsImageInput(image, 'kimi', 'kimi-k3.2-flash'), false);
+  assert.equal(await readModelImageSupport('kimi-code', 'k3.2-flash'), 'image-input');
+  assert.equal(await modelRejectsImageInput(image, 'kimi-code', 'k3.2-flash'), false);
+
+  assert.equal(await readModelImageSupport('minimax-coding', 'DeepSeek-Flash'), 'image-input');
+  assert.equal(await modelRejectsImageInput(image, 'minimax-coding', 'DeepSeek-Flash'), false);
+  assert.equal((await readModelVideoSupport('minimax-coding', 'DeepSeek-Flash')).supported, false);
+  assert.equal(await modelRejectsVideoInput(video, 'minimax-coding', 'DeepSeek-Flash'), true);
+  assert.equal((await readModelVideoSupport('minimax-coding', 'MiniMax-M4')).supported, true);
+  assert.equal(await modelRejectsVideoInput(video, 'minimax-coding', 'MiniMax-M4'), false);
+});

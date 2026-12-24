@@ -55,3 +55,9 @@
 
 - 若启动时报 Host 协议或方法缺失：确认已安装包含 `32af71103` 的最新 `@kodax-ai/kodax` 包且无残留旧版 daemon 进程（可先执行 `kodax host stop`）。
 - 若 Windows 单独复现 `pty-host.test.ts` 的 `AttachConsole failed` 退出码：以独立进程运行 `node --test --import tsx apps/desktop/electron/test/pty-host.test.ts` 验证。
+
+## 快速提问与会话保留（0.2.0-alpha.5）
+
+1. 为测试服务商设置不同的主模型和快速档。用 Ctrl/Cmd+K 打开 Quick Ask，确认默认优先快速档。切换到主模型后重新打开，确认选择被记住。
+2. 选快速档并提问。生成中与完成后分别点击面板外，确认问答仍在。按 Esc 后取消放弃，回答应保留。
+3. 点击「在 Coder 中继续」，核对会话 ID 与历史不变。主模型已知且设置更新成功时，下一次发送应使用主模型。

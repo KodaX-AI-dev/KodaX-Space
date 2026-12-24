@@ -147,7 +147,11 @@ test('F156: late project checks, private failures and recovery stay scoped acros
     const button = page.getByRole('button', { name: /用报销助手查询.*Skill/ });
     const more = page.getByTestId('extension-quick-actions-more');
     const menu = page.getByRole('menu');
-    const showPalette = async () => {
+    const switchMenuToPalette = async () => {
+      // Escape returns focus on the next frame. Start inside the menu so the
+      // trigger cannot already satisfy the focus check before restoration.
+      await menu.getByRole('menuitem', { name: /填入报销清单模板/ }).press('Escape');
+      await expect(more).toBeFocused();
       await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Shift+P' : 'Control+Shift+P');
       const palette = page.getByRole('dialog');
       await palette.getByRole('textbox').fill('org.example.finance-actions:expense');
@@ -179,10 +183,10 @@ test('F156: late project checks, private failures and recovery stay scoped acros
       await expect(menu).toContainText(reason);
       await expect(button).toHaveAttribute('title', reason);
       await expect(menu).not.toContainText(/private|secret/);
-      await page.keyboard.press('Escape');
-      const palette = await showPalette();
+      const palette = await switchMenuToPalette();
       await expect(palette).toContainText(reason);
       await page.keyboard.press('Escape');
+      await expect(palette).toBeHidden();
     }
     await more.click();
     await menu.getByRole('menuitem', { name: /填入报销清单模板/ }).click();
@@ -202,8 +206,7 @@ test('F156: late project checks, private failures and recovery stay scoped acros
     await session(partner!).click();
     await more.click();
     await expect(menu).toContainText(/Verified Skill/);
-    await page.keyboard.press('Escape');
-    await expect(await showPalette()).toContainText(/Verified Skill/);
+    await expect(await switchMenuToPalette()).toContainText(/Verified Skill/);
     const queries = await app.evaluate(() => globalThis.skillScenario.requests);
     expect(provider.requests).toHaveLength(0);
     expect(new Set(queries.map((q) => q.sessionId))).toEqual(new Set([north, south, partner]));

@@ -14,6 +14,27 @@ KodaX-Space is the Electron desktop client for the [KodaX SDK](https://github.co
 
 ## [Unreleased]
 
+## [0.2.0-alpha.5] - 2026-12-24
+
+This prerelease pairs Space with `@kodax-ai/kodax@0.8.0-alpha.5` (`kodax/2` revision 11). [v0.1.47](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) remains the stable release.
+
+### Added
+
+- **Fast models by provider.** In Settings → Models & providers, search long tier lists or apply a recommendation from the provider’s catalog. Bulk apply fills empty fast tiers for configured built-in providers with a match. The composer marks fast and deep models.
+- **Quick Ask** prefers the configured fast model and remembers your choice. Continue in Coder keeps the conversation and tries to restore the main model when known.
+- **Automations and Wiki.** New automation forms start on the fast tier. An explicit model takes precedence at run time. Wiki ingest offers an opt-in fast model. Semantic lint uses it by default when configured.
+
+### Changed
+
+- Updated model context limits, provider presets and startup checks for the SDK client and media APIs. Submissions and Wiki synchronization share session settings and avoid redundant Host reads.
+- Updated the in-app `space_manual` and [Chinese user guide](https://github.com/KodaX-AI-dev/KodaX-Space/blob/v0.2.0-alpha.5/docs/USER_MANUAL.zh-CN.md). The SDK supplies `kodax_manual` and the inherited mechanism topics.
+
+### Fixed
+
+- Clicking outside Quick Ask preserves an active or completed answer. Closing it, discarding custom provider edits and removing a saved key now ask for confirmation when appropriate.
+- Provider and Partner connector rows accept clicks across the row. Menus stay open while the pointer moves, dialogs keep keyboard focus, and Enter during IME composition no longer submits affected forms. Network trigger inputs preserve edits while typing.
+- Corrected fallback context limits for Kimi K3.1 Pro across provider routes. Updated regression coverage for provider editing, tier selection, confirmations and pending model changes.
+
 ## [0.2.0-alpha.4] - 2026-12-23
 
 Prerelease of the `0.2.0` line (skipping `0.2.0-alpha.3` to align prerelease numbering with KodaX `0.8.0-alpha.4`), pinning the published npm Registry `@kodax-ai/kodax@0.8.0-alpha.4` (`kodax/2` revision 11, universal 5-platform native bundle). Latest stable remains [`v0.1.47`](https://github.com/KodaX-AI-dev/KodaX-Space/releases/tag/v0.1.47) (KodaX `0.7.97`). For the full diff since `v0.2.0-alpha.2`, compare [`v0.2.0-alpha.2...v0.2.0-alpha.4`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.2.0-alpha.2...v0.2.0-alpha.4); for everything since `v0.1.47`, compare [`v0.1.47...v0.2.0-alpha.4`](https://github.com/KodaX-AI-dev/KodaX-Space/compare/v0.1.47...v0.2.0-alpha.4).

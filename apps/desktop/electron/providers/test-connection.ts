@@ -52,8 +52,7 @@ interface VerifyOpts {
   readonly signal?: AbortSignal;
 }
 
-// SDK /llm 走真实 d.ts（ambient kodax-sdk-types.d.ts 不声明 /llm，真实 sdk-llm.d.ts 提供
-// getProvider / createCustomProvider / KodaXVerifyCredentialResult）。
+// SDK /llm 直接使用包内声明（sdk-llm.d.ts 提供 getProvider / createCustomProvider / KodaXVerifyCredentialResult）。
 type SdkLlm = typeof import('@kodax-ai/kodax/llm');
 /** 测连接只用到 SDK 的 Provider factories。*/
 export type TestProviderModule = Pick<SdkLlm, 'getProvider' | 'createCustomProvider'>;

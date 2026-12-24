@@ -60,7 +60,7 @@ export async function probeSkillRegistry(): Promise<void> {
     if (typeof fn !== 'function') {
       throw new Error(
         `[skill-registry] SDK shape mismatch: SkillRegistry.${m} is ${typeof fn}; ` +
-          `expected function. Update apps/desktop/electron/kodax/kodax-sdk-types.d.ts`,
+          `expected function from @kodax-ai/kodax/skills`,
       );
     }
   }

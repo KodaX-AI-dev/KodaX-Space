@@ -448,8 +448,8 @@ test('editing a Responses provider through Settings preserves SDK-only route and
     await space.page.getByTestId('settings-button').click();
     await space.page.locator('#settings-tab-providers').click();
     const card = space.page.locator('article').filter({ hasText: 'responses-acceptance' });
-    // A custom provider row opens its editor; the chevron is named after the provider.
-    await card.getByRole('button', { name: 'responses-acceptance', exact: true }).click();
+    // The row button includes the provider name, status and subtitle.
+    await card.getByRole('button', { name: 'responses-acceptance' }).click();
     await expect(space.page.getByTestId('provider-subview')).toBeVisible();
     await space.page.getByLabel('Display name', { exact: true }).fill('responses-retained');
     await space.page.getByRole('button', { name: 'Save provider', exact: true }).click();

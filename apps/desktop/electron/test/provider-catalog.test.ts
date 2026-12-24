@@ -336,4 +336,40 @@ test('the published SDK supplies the CLI bridge model lists', async () => {
   await loadCliBridgeModels();
   assert.ok(getBuiltin('gemini-cli')?.models?.includes('auto-gemini-3'));
   assert.ok(getBuiltin('codex-cli')?.models?.includes('gpt-5.4'));
+  assert.ok(getBuiltin('codex-cli')?.models?.includes('gpt-6.3-astra'));
+});
+
+test('KodaX 0.8.0-alpha.5 catalog refresh exposes 2026-12-23 model routes', () => {
+  assert.ok(getBuiltin('anthropic')?.models?.includes('claude-opus-5-6'));
+  assert.ok(getBuiltin('anthropic')?.models?.includes('claude-sonnet-5-6'));
+  assert.ok(getBuiltin('openai')?.models?.includes('gpt-6.3-astra'));
+  assert.ok(getBuiltin('kimi')?.models?.includes('kimi-k3.2-flash'));
+  assert.ok(getBuiltin('kimi-code')?.models?.includes('k3.2-flash'));
+  for (const providerId of ['qwen', 'qwen-token-plan']) {
+    assert.ok(getBuiltin(providerId)?.models?.includes('qwen4-max'), providerId);
+    assert.ok(getBuiltin(providerId)?.models?.includes('qwen4-35b-a3b'), providerId);
+  }
+  for (const providerId of [
+    'zhipu',
+    'zhipu-coding',
+    'zai-coding',
+    'qwen-token-plan',
+    'ark-coding',
+  ]) {
+    assert.ok(getBuiltin(providerId)?.models?.includes('glm-5.4'), providerId);
+  }
+  assert.ok(getBuiltin('qwen-token-plan')?.models?.includes('kimi-k3.1-pro'));
+  assert.ok(getBuiltin('qwen-token-plan')?.models?.includes('deepseek-v4.1-flash-1214'));
+  assert.ok(getBuiltin('minimax-coding')?.models?.includes('DeepSeek-Flash'));
+  for (const providerId of ['mimo', 'mimo-coding']) {
+    assert.ok(getBuiltin(providerId)?.models?.includes('mimo-v2.6-pro-ultraspeed'), providerId);
+  }
+  for (const model of [
+    'deepseek-v4.1-flash-1214',
+    'doubao-seed-2.1-pro',
+    'doubao-seed-2.1-lite',
+    'doubao-seed-evolving',
+  ]) {
+    assert.ok(getBuiltin('ark-coding')?.models?.includes(model), model);
+  }
 });

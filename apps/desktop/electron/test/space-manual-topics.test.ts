@@ -131,6 +131,15 @@ test('the manual describes current composer, permission and ask_user behavior', 
   assert.match(own('skills'), /allowed-tools 字段会被忽略/);
 });
 
+test('Space help distinguishes tier defaults, overrides and temporary answer cleanup', () => {
+  assert.match(own('providers'), /批量.*已有快速档/);
+  assert.match(own('custom-providers'), /放弃更改/);
+  assert.match(own('quick-ask'), /默认.*快速档.*主模型/);
+  assert.match(own('quick-ask'), /点击面板外.*保留/);
+  assert.match(own('wiki'), /入库.*默认关闭.*语义.*默认开启/);
+  assert.match(own('automations'), /新建.*快速档.*显式指定.*优先/);
+});
+
 test('Space help separates Script from work mode and explains Host goal budgets', () => {
   const modes = own('agent-modes');
   assert.match(modes, /\/script on/);
@@ -303,4 +312,23 @@ test('the manual documents rev 11 serialScope, typed Script leaves, warm Worker 
   const toolsFull = resolve('tools').content;
   assert.match(toolsFull, /SERIAL_SCOPE_HALTED/);
   assert.match(toolsFull, /QuickJS/);
+});
+
+test('the manual documents 0.8.0-alpha.5 MiniMax DeepSeek-Flash and inherits SDK 0.8.0-alpha.5 docs', () => {
+  assert.match(own('providers'), /DeepSeek-Flash/);
+
+  const providersFull = resolve('providers').content;
+  assert.match(providersFull, /claude-opus-5-6/);
+  assert.match(providersFull, /gpt-6\.3-astra/);
+  assert.match(providersFull, /kimi-k3\.2-flash/);
+  assert.match(providersFull, /k3\.2-flash/);
+  assert.match(providersFull, /qwen4-max/);
+
+  const repoFull = resolve('repo-intelligence').content;
+  assert.match(repoFull, /porcelain=v2/);
+
+  const sdkFull = resolve('sdk').content;
+  assert.match(sdkFull, /0\.8\.0-alpha\.5/);
+  assert.match(sdkFull, /loadMetadataRequired/);
+  assert.match(sdkFull, /StableFileIdentity/);
 });

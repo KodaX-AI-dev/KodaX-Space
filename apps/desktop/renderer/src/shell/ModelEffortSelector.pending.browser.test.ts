@@ -99,7 +99,7 @@ test(
     await waitForPickerReady(page);
     assert.equal(await page.evaluate('window.preference()'), 'max');
     await page.evaluate('window.selectExisting()');
-    await picker.click();
+    if ((await picker.getAttribute('aria-expanded')) !== 'true') await picker.click();
     await page.getByRole('button', { name: 'Off', exact: true }).click();
     await page.waitForFunction('window.toasts().some(toast=>toast.message === "Session is busy")');
     assert.equal(await page.evaluate('window.writes.length'), 3);

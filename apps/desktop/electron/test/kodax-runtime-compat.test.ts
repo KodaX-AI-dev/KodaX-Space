@@ -762,7 +762,7 @@ test('Space pins the same SDK in both manifests and verifies Registry or local c
   const lock = require('../../../../package-lock.json') as {
     packages: Record<string, { version?: string; resolved?: string; integrity?: string }>;
   };
-  const expected = '0.8.0-alpha.4';
+  const expected = '0.8.0-alpha.5';
   const rootPin = root.dependencies['@kodax-ai/kodax']!;
   const desktopPin = desktop.dependencies['@kodax-ai/kodax']!;
   assert.equal(INSTALLED_KODAX_VERSION, expected);
@@ -1412,7 +1412,11 @@ test(
         timeoutMs: 20_000,
       });
       assert.equal(run.outcome?.status, 'completed', JSON.stringify(run));
-      assert.deepEqual(invokedSteps, [1], 'haltSerialScope must prevent the second same-scope call');
+      assert.deepEqual(
+        invokedSteps,
+        [1],
+        'haltSerialScope must prevent the second same-scope call',
+      );
       assert.ok(
         providerBodies.some((body) => body.includes('SERIAL_SCOPE_HALTED')),
         'the halted same-scope call must report SERIAL_SCOPE_HALTED back to the model',
@@ -1423,6 +1427,67 @@ test(
       await new Promise<void>((resolve) => server.close(() => resolve()));
       if (previousCredential === undefined) delete process.env[credentialName];
       else process.env[credentialName] = previousCredential;
+      await removeSharedDaemonHome(homeDir);
+    }
+  },
+);
+
+test(
+  `KodaX ${INSTALLED_KODAX_VERSION} exposes 43 provider presets and Host v2 settings fast path`,
+  { timeout: SHARED_DAEMON_TIMEOUT_MS + 5_000 },
+  async () => {
+    const llm = await import('@kodax-ai/kodax/llm');
+    const presets = llm.listProviderPresets();
+    assert.ok(presets.length >= 43, `expected at least 43 presets, got ${presets.length}`);
+    const qwenIndividualCn = presets.find((p) => p.id === 'qwen-token-plan-individual-cn');
+    assert.equal(
+      qwenIndividualCn?.baseUrl,
+      'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1',
+    );
+    const qwenGlobal = presets.find((p) => p.id === 'qwen-token-plan');
+    assert.equal(
+      qwenGlobal?.baseUrl,
+      'https://token-plan.maas.qwencloudapi.com/compatible-mode/v1',
+    );
+
+    const homeDir = await mkdtemp(path.join(tmpdir(), 'kodax-space-alpha5-'));
+    const projectPath = path.join(homeDir, 'workspace');
+    await mkdir(projectPath);
+    await mkdir(path.join(homeDir, '.kodax'), { recursive: true });
+    const { createKodaXHost } = await import('@kodax-ai/kodax/runtime');
+    const host = await createKodaXHost({ home: path.join(homeDir, '.kodax') });
+    try {
+      const client = await host.connect({
+        client: { name: 'space-alpha5-probe', version: 'test' },
+      });
+      assert.equal(client.handshake.protocol, 'kodax/2');
+      assert.ok(client.handshake.revision >= 11);
+
+      const { session } = await client.call('session.create', {
+        requestId: 'alpha5-session',
+        projectRoot: projectPath,
+        title: 'Alpha 5 settings fastpath probe',
+      });
+      const initial = await client.call('session.settings.get', { sessionId: session.id });
+      assert.equal(typeof initial.revision, 'string');
+      const updated = await client.call('session.settings.update', {
+        requestId: 'alpha5-settings-update',
+        sessionId: session.id,
+        ifRevision: initial.revision,
+        patch: { provider: 'anthropic', model: 'claude-sonnet-5-6' },
+      });
+      assert.equal(updated.settings.model, 'claude-sonnet-5-6');
+      assert.notEqual(updated.revision, initial.revision);
+
+      const reread = await client.call('session.settings.get', { sessionId: session.id });
+      assert.equal(reread.settings.model, 'claude-sonnet-5-6');
+      assert.equal(reread.revision, updated.revision);
+
+      const listed = await client.call('session.list', { projectRoot: projectPath });
+      assert.equal(Array.isArray(listed.items), true);
+      await client.close();
+    } finally {
+      await host.close();
       await removeSharedDaemonHome(homeDir);
     }
   },
