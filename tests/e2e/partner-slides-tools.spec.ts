@@ -115,7 +115,8 @@ test('the tools sit over what is picked; words and cells are changed where they 
 
     // ---- every basic look is on the bar
     const pressed = async (name: string): Promise<void> => {
-      await bar.getByRole('button', { name, exact: true }).click();
+      // The keys for it stand behind the name.
+      await bar.getByRole('button', { name: new RegExp(`^${name}( |$)`) }).click();
     };
     await element('item-1').click();
     await pressed('Bold');

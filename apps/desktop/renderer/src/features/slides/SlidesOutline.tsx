@@ -2,7 +2,7 @@
 // have. The user goes over it here, or says in the conversation what to change, and then has it made.
 
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
-import { ArrowDown, ArrowUp, GripVertical, Plus, Sparkles, Trash2 } from 'lucide-react';
+import { ArrowDown, ArrowUp, GripVertical, Plus, Trash2 } from 'lucide-react';
 import {
   layoutSlidePage,
   slidePageOf,
@@ -25,6 +25,7 @@ import {
 } from './deckDrafts.js';
 import { SlidePagePicker } from './SlidePagePicker.js';
 import { SlidePageView } from './SlidePageView.js';
+import { StartBar } from './StartBar.js';
 import { useSlideSelection } from './slideSelection.js';
 import { useOwnDeck } from '../templates/ownTemplates.js';
 import { blankPages } from './templates/blank.js';
@@ -179,13 +180,11 @@ export function SlidesOutline({
       onKeyDown={onKeyDown}
     >
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[860px] px-6 pb-8 pt-7">
+        <div className="mx-auto w-full max-w-[860px] px-6 pb-24 pt-7">
           <h2 className="text-xl font-semibold tracking-tight text-fg-primary">
             {t('slides.plan.title')}
           </h2>
-          <p className="mt-1.5 text-[13px] leading-5 text-fg-muted">
-            {t('slides.plan.hint', { count: coming.length + 1 })}
-          </p>
+          <p className="mt-1.5 text-[13px] leading-5 text-fg-muted">{t('slides.plan.hint')}</p>
           <ol ref={list} className="mt-5 space-y-2.5">
             <li className="slide-plan-row">
               <span className="slide-plan-number">1</span>
@@ -320,20 +319,12 @@ export function SlidesOutline({
           </ol>
         </div>
       </div>
-      <div className="flex shrink-0 items-center gap-4 border-t border-border-default bg-surface-4 px-6 py-3.5">
-        <p className="min-w-0 flex-1 text-[13px] text-fg-muted" role="status">
-          {t(isStreaming ? 'slides.plan.working' : 'slides.plan.orSay')}
-        </p>
-        <button
-          type="button"
-          disabled={isStreaming}
-          onClick={start}
-          className="btn-accent inline-flex h-10 shrink-0 items-center gap-2 rounded-full px-6 text-[15px] font-medium disabled:opacity-50"
-        >
-          <Sparkles className="h-4 w-4" aria-hidden />
-          {t('slides.plan.start')}
-        </button>
-      </div>
+      <StartBar
+        text={t('slides.plan.look', { count: coming.length + 1 })}
+        label={t('slides.plan.start')}
+        working={isStreaming}
+        onStart={start}
+      />
     </div>
   );
 }

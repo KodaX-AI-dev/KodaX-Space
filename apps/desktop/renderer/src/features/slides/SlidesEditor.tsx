@@ -11,6 +11,7 @@ import {
   type MouseEvent,
   type PointerEvent,
 } from 'react';
+import { createPortal } from 'react-dom';
 import {
   markedElements,
   slidePageStyle,
@@ -48,6 +49,8 @@ import { editsFor } from './slideEdits.js';
 import { SlideFloatBar } from './SlideFloatBar.js';
 import { SlideInspector } from './SlideInspector.js';
 import { slideElementLabel, slideElementsLabel } from './slideLabels.js';
+import { useDocHeader } from '../docs/docHeader.js';
+import { smoothly } from '../docs/docMotion.js';
 import { askAgent } from './askAgent.js';
 import { SlideKeys } from './SlideKeys.js';
 import { SlideMarkBar, type MarkTool } from './SlideMarks.js';
@@ -60,6 +63,7 @@ import { slideContentOf, useOpenPage, useSlideSelection } from './slideSelection
 import { SlideShow } from './SlideShow.js';
 import { closer, SlideStage } from './SlideStage.js';
 import {
+  SlideDeckTools,
   SlideToolbar,
   SlideViewBar,
   type InspectorTab,
@@ -136,6 +140,11 @@ export function SlidesEditor({
   useEffect(() => setInspector(expanded ? 'properties' : null), [expanded]);
   const root = useRef<HTMLDivElement | null>(null);
   const askField = useRef<HTMLInputElement | null>(null);
+  const [asking, setAsking] = useState(false);
+  useEffect(() => {
+    if (asking) askField.current?.focus();
+  }, [asking]);
+  const header = useDocHeader((state) => state.slot);
 
   useEffect(() => setAgentWorking(id, isStreaming), [id, isStreaming]);
   // The composer and the agent know which page is open, so "this page" means something.
@@ -278,7 +287,7 @@ export function SlidesEditor({
 
   const askHere = (): void => {
     setEditing(null);
-    if (expanded) askField.current?.focus();
+    if (expanded) setAsking(true);
     else window.dispatchEvent(new Event('kodax-space.focus-textarea'));
   };
   const commands: EditorCommands = {
@@ -344,6 +353,7 @@ export function SlidesEditor({
     const looks = command && event.altKey ? event.code : '';
     if (looks === 'KeyC' && some) copyLooks(picked[0]!);
     else if (looks === 'KeyV' && some) pasteLooks(page, picked, change);
+    else if (looks === 'KeyM' && marking === null) commentHere();
     else if (command && key === 'enter') play(event.shiftKey);
     else if (command && key === 'f') setCard('find');
     else if (command && key === '/') setCard('keys');
@@ -528,16 +538,24 @@ export function SlidesEditor({
                 count={deck.pages.length}
                 percent={percent}
                 fits={zoom === null}
-                inspector={inspector}
+                hasKeys
                 onGo={go}
                 onPlay={play}
                 onZoom={setZoom}
-                onInspector={setInspector}
-                onCard={setCard}
               />
+              {header &&
+                createPortal(
+                  <SlideDeckTools
+                    inspector={inspector}
+                    onInspector={(tab) => smoothly(() => setInspector(tab))}
+                    onCard={setCard}
+                  />,
+                  header,
+                )}
               {card === 'find' && (
                 <SlideFindCard
                   within='[data-testid="slides-stage"]'
+                  hint={t('slides.find.hint')}
                   drawn={page}
                   find={find}
                   isAhead={(hit) => hit.page >= index}
@@ -589,24 +607,19 @@ export function SlidesEditor({
                   onRedo={() => redoDeck(id)}
                   onAdd={addNew}
                   onComment={commentHere}
-                  {...(expanded
-                    ? {
-                        ask: {
-                          field: askField,
-                          working: isStreaming,
-                          onAsk: ask,
-                          placeholder:
-                            picked.length > 0
-                              ? t('slides.edit.askPicked', {
-                                  element: slideElementsLabel(
-                                    t,
-                                    picked.map((item) => item.id),
-                                  ),
-                                })
-                              : t('slides.edit.askPage'),
-                        },
-                      }
-                    : {})}
+                  ask={{
+                    ...{ field: askField, working: isStreaming, onAsk: ask },
+                    ...{ asking, onAsking: setAsking },
+                    placeholder:
+                      picked.length > 0
+                        ? t('slides.edit.askPicked', {
+                            element: slideElementsLabel(
+                              t,
+                              picked.map((item) => item.id),
+                            ),
+                          })
+                        : t('slides.edit.askPage'),
+                  }}
                 />
               )}
             </>

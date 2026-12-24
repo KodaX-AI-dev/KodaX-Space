@@ -33,6 +33,7 @@ function useMarkedWords(query: string, exact: boolean, within: string, drawn: un
 /** Finding and replacing in a deck or a document; `Hit` is one place where the words stand. */
 export function SlideFindCard<Hit>({
   within,
+  hint,
   drawn,
   find,
   isAhead,
@@ -42,6 +43,8 @@ export function SlideFindCard<Hit>({
 }: {
   /** What the words are marked in, as a selector. */
   readonly within: string;
+  /** Where it looks. */
+  readonly hint: string;
   /** Changes whenever that is drawn anew. */
   readonly drawn: unknown;
   readonly find: (query: string, exact: boolean) => readonly Hit[];
@@ -113,7 +116,7 @@ export function SlideFindCard<Hit>({
       <div className="mt-1.5 flex h-7 items-center text-xs text-fg-muted" role="status">
         <span className="tabular-nums" data-testid="slide-find-count">
           {query === ''
-            ? t('slides.find.hint')
+            ? hint
             : hits.length === 0
               ? t('slides.find.none')
               : t('slides.find.count', { at: current + 1, count: hits.length })}

@@ -48,6 +48,7 @@ import { SlideFindCard } from '../slides/SlideFindCard.js';
 import { alted, command, shifted, SlideKeys, type KeyGroups } from '../slides/SlideKeys.js';
 import { SlideMenu, type MenuAction } from '../slides/SlideMenu.js';
 import { SlideNotice } from '../slides/SlideNotice.js';
+import { StartBar } from '../slides/StartBar.js';
 import { staysTyping } from '../slides/slidePart.js';
 import { useAskedComments } from '../slides/useAskedComments.js';
 import * as act from './sheetActions.js';
@@ -1098,13 +1099,7 @@ export function SheetEditor({
     requestAnimationFrame(() => requestAnimationFrame(() => grid.current?.show(place, true)));
   };
   const notice = book.planning
-    ? isStreaming
-      ? { text: t('slides.plan.working') }
-      : {
-          text: t('sheets.plan.look', { count: book.tabs.length }),
-          act: t('sheets.plan.start'),
-          run: start,
-        }
+    ? null
     : making
       ? { text: t('sheets.making', { name: pending[0]!.name, count: pending.length }) }
       : !isStreaming && pending.length > 0
@@ -1141,7 +1136,12 @@ export function SheetEditor({
       <div className="slides-frame sheet-frame" data-testid="sheet-view" data-planning="true">
         <div className="slides-desk relative min-h-0 min-w-0 flex-1">
           <SheetPlan book={book} working={isStreaming} onChange={change} />
-          {notice && <SlideNotice {...notice} busy={isStreaming} />}
+          <StartBar
+            text={t('sheets.plan.look', { count: book.tabs.length })}
+            label={t('sheets.plan.start')}
+            working={isStreaming}
+            onStart={start}
+          />
         </div>
       </div>
     );
@@ -1372,6 +1372,7 @@ export function SheetEditor({
           {card === 'find' && (
             <SlideFindCard
               within=".sheet-scroll"
+              hint={t('sheets.find.hint')}
               drawn={`${tab.id} ${version}`}
               find={(query, exact) => act.findInBook(calc, query, exact)}
               isAhead={(hit) =>

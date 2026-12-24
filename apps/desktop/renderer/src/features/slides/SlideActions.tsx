@@ -49,8 +49,7 @@ export function SlideActions({
   const docPlanned = useDocDrafts((state) => state.drafts[artifact.id]?.doc.planning);
   const sheetPlanned = useSheetDrafts((state) => state.drafts[artifact.id]?.book.planning);
   const isSheet = artifact.kind === 'sheet';
-  /** Has tools of its own in the row of the tabs. */
-  const isDoc = artifact.kind === 'doc' || isSheet;
+  const isDoc = artifact.kind === 'doc';
   const shown = version ?? artifact.currentVersion;
   const time = new Intl.DateTimeFormat(effectiveLocale, {
     month: 'numeric',
@@ -65,11 +64,12 @@ export function SlideActions({
   const numberOf = (v: number): number => versions.filter((item) => item.v <= v).length || 1;
   const Expand = expanded ? Minimize2 : Maximize2;
   // An outline is not a file to take away yet.
-  const docTools = isDoc && <span ref={setDocHeader} className="flex items-center gap-0.5" />;
-  if (deckPlanned || docPlanned || sheetPlanned) return <>{docTools}</>;
+  const ownTools = <span ref={setDocHeader} className="flex items-center gap-0.5" />;
+  if (deckPlanned || docPlanned || sheetPlanned) return ownTools;
   return (
     <div className="flex items-center gap-1">
-      {docTools}
+      {/* What the editor has for the work as a whole. */}
+      {ownTools}
       <SlidePopover
         label={t('slides.history.title')}
         testId="slide-history"
@@ -125,7 +125,7 @@ export function SlideActions({
       </SlidePopover>
       <button
         type="button"
-        onClick={() => (isDoc ? smoothly(() => setExpanded(!expanded)) : setExpanded(!expanded))}
+        onClick={() => smoothly(() => setExpanded(!expanded))}
         aria-pressed={expanded}
         className="slide-tool"
         title={t(

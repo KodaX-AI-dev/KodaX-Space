@@ -52,18 +52,19 @@ test('a document from its outline to the Word file, written by the agent and by 
 
     // ---- the outline is the user's to change
     const body = page.getByTestId('doc-body');
+    const plan = page.getByTestId('plan-start');
     const notice = page.getByTestId('slide-notice');
     const line = (words: string) => body.locator('.doc-line', { hasText: words }).first();
     await expect(body).toContainText('Next steps', { timeout: 30_000 });
     expect(provider.requests[0]).toContain('<doc_template>');
-    await expect(notice.getByRole('button', { name: 'Start writing' })).toBeEnabled({
+    await expect(plan.getByRole('button', { name: 'Start writing' })).toBeEnabled({
       timeout: 20_000,
     });
     await line('Next steps').click();
     await page.keyboard.press(LINE_END);
     await page.keyboard.type(' for us');
     await shot('2-outline');
-    await notice.getByRole('button', { name: 'Start writing' }).click();
+    await plan.getByRole('button', { name: 'Start writing' }).click();
 
     // ---- section by section
     await expect(notice).toContainText('Writing “Results”', { timeout: 20_000 });

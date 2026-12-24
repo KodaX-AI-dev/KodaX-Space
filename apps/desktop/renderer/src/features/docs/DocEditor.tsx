@@ -41,6 +41,7 @@ import { SlideChartData } from '../slides/SlideChartData.js';
 import { SlideFindCard } from '../slides/SlideFindCard.js';
 import { alted, command, shifted, SlideKeys, type KeyGroups } from '../slides/SlideKeys.js';
 import { SlideNotice } from '../slides/SlideNotice.js';
+import { StartBar } from '../slides/StartBar.js';
 import { useAskedComments } from '../slides/useAskedComments.js';
 import {
   DocTableBar,
@@ -108,6 +109,7 @@ const keys = (): KeyGroups => [
   [
     ['docs.keys.insert', '/'],
     ['docs.keys.break', '⇧↵'],
+    ['slides.comment.add', alted('M')],
     ['slides.find.title', command('F')],
     ['slides.edit.undo', command('Z')],
     ['slides.edit.redo', shifted('Z')],
@@ -604,6 +606,8 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
     const held = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     if (held && !event.shiftKey && key === 'f') setCard('find');
+    // With Option held, a Mac makes another letter of it.
+    else if (held && event.altKey && event.code === 'KeyM') startComment();
     else if (held && key === '/') setCard('keys');
     else if (held && (key === '=' || key === '+')) setZoom(Math.min(2, zoom + 0.1));
     else if (held && key === '-') setZoom(Math.max(0.5, zoom - 0.1));
@@ -627,16 +631,7 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
   };
   const planned = doc.blocks.filter((block) => block.type === 'heading' && block.level > 0).length;
   const notice = doc.planning
-    ? isStreaming
-      ? { text: t('slides.plan.working') }
-      : {
-          text: t('docs.plan.look', { count: planned }),
-          act: t('docs.plan.start'),
-          run: () => {
-            if (change([{ op: 'start' }]))
-              void docSaved(id).then(() => ask(t('docs.plan.startAsk')));
-          },
-        }
+    ? null
     : making
       ? {
           text: t('docs.making', { heading: nameOf(pending[0]!), count: pending.length }),
@@ -753,6 +748,7 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
             }}
           />
           {header &&
+            !doc.planning &&
             createPortal(
               <DocViewTools
                 zoom={zoom}
@@ -764,6 +760,17 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
               />,
               header,
             )}
+          {doc.planning && !wordsBar && (
+            <StartBar
+              text={t('docs.plan.look', { count: planned })}
+              label={t('docs.plan.start')}
+              working={isStreaming}
+              onStart={() => {
+                if (change([{ op: 'start' }]))
+                  void docSaved(id).then(() => ask(t('docs.plan.startAsk')));
+              }}
+            />
+          )}
           {notice && !wordsBar && <SlideNotice {...notice} busy={making} />}
           {wordsBar && (
             <DocWordsBar
@@ -813,6 +820,7 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
           {card === 'find' && (
             <SlideFindCard
               within='[data-testid="doc-body"]'
+              hint={t('docs.find.hint')}
               drawn={doc.blocks}
               find={find}
               isAhead={(hit) => hit.at >= doc.blocks.findIndex(({ id: block }) => block === from)}

@@ -761,11 +761,11 @@ html.dark .slides-desk {
   border-left: 1px solid rgb(var(--border-default));
   background: rgb(var(--surface-4));
 }
-/* What was found, or what the keys are: under the view bar, over the desk. */
+/* What was found, or what the keys are. Over a slide it stands under the bar of the page. */
 .slides-card {
   position: absolute;
   z-index: 6;
-  top: 60px;
+  top: 12px;
   right: 12px;
   display: flex;
   width: min(300px, calc(100% - 24px));
@@ -776,6 +776,9 @@ html.dark .slides-desk {
   background: rgb(var(--surface-4));
   padding: 10px 12px 12px;
   box-shadow: 0 8px 28px rgb(20 28 40 / 0.14);
+}
+.slides-frame:not(.doc-frame, .sheet-frame) .slides-card {
+  top: 60px;
 }
 .slide-marks {
   position: absolute;
@@ -814,7 +817,23 @@ html.dark .slides-desk {
     display: none;
   }
 }
+/* From the plan to the work: where the tools are afterwards. */
+.slides-bar.slides-start {
+  position: absolute;
+  z-index: 5;
+  bottom: 14px;
+  left: 50%;
+  height: 48px;
+  max-width: calc(100% - 24px);
+  gap: 14px;
+  border-radius: 999px;
+  padding: 0 6px 0 18px;
+  color: rgb(var(--fg-secondary));
+  font-size: 13px;
+  transform: translateX(-50%);
+}
 .slides-outline {
+  position: relative;
   container: outline / inline-size;
   display: flex;
   height: 100%;
@@ -968,13 +987,15 @@ html.dark .slides-rail[data-wide='true'] {
   right: -10px;
   left: auto;
 }
+/* Every bar of tools in the three editors looks like this: at the foot for what to add, over what is
+   picked for changing it. */
 .slides-bar {
   display: flex;
-  height: 40px;
+  height: 38px;
   align-items: center;
   gap: 2px;
   border: 1px solid rgb(var(--border-default));
-  border-radius: 10px;
+  border-radius: 12px;
   background: rgb(var(--surface-4));
   padding: 0 5px;
   white-space: nowrap;
@@ -992,14 +1013,15 @@ html.dark .slides-rail[data-wide='true'] {
 .slides-float {
   position: absolute;
   z-index: 5;
-  height: auto;
-  min-height: 40px;
   max-width: calc(100% - 16px);
-  flex-wrap: wrap;
-  justify-content: center;
-  row-gap: 3px;
-  padding-block: 5px;
+  overflow: auto hidden;
+  scrollbar-width: none;
   visibility: hidden;
+  animation: slide-panel-in 0.13s ease-out;
+}
+.slide-fold,
+.sheet-seldom {
+  display: contents;
 }
 /* While something is dragged, nothing lies over it. */
 .slides-desk:has([data-gesture='true']) .slides-float {
@@ -1286,6 +1308,17 @@ html.dark .slides-rail[data-wide='true'] {
 }
 /* Names stay as long as there is room for them; the tooltips have them always. */
 /* The tools for a table are many; in one row they hide less of the page. */
+/* What is used least goes where the bar would be wider than the desk; the settings have all of it. */
+@container desk (max-width: 740px) {
+  .slide-fold:not(.slide-fold--last) {
+    display: none;
+  }
+}
+@container desk (max-width: 600px) {
+  .slide-fold--last {
+    display: none;
+  }
+}
 @container desk (max-width: 860px) {
   .slides-float .slide-tool-text {
     display: none;
@@ -2070,9 +2103,6 @@ html.dark .doc-ticks > i[data-now='true'] {
   border-radius: 12px;
   animation: doc-rise 0.2s ease-out;
 }
-.doc-frame[data-planning='true'] .slides-quick {
-  bottom: 18px;
-}
 /* What only the page being written in has. */
 .doc-line[data-hint]::after {
   position: absolute;
@@ -2545,8 +2575,6 @@ html.dark .doc-ticks > i[data-now='true'] {
   position: absolute;
   bottom: 14px;
   left: 50%;
-  height: 38px;
-  border-radius: 12px;
   transform: translateX(-50%);
   transition:
     opacity 0.18s,
@@ -2560,20 +2588,24 @@ html.dark .doc-ticks > i[data-now='true'] {
 .doc-frame[data-quiet='true'] .doc-tools {
   translate: 0 8px;
 }
-.doc-ask {
+.ask-agent {
   display: inline-grid;
   width: 92px;
   transition: width 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
-.doc-ask[data-open='true'] {
+.ask-agent[data-open='true'] {
   width: 300px;
 }
-.doc-ask > :first-child {
-  width: 100%;
+/* The names make room for what is being written. */
+.slides-bar:has(.ask-agent[data-open='true']) .slide-tool-text {
+  display: none;
 }
-.doc-float {
-  border-radius: 12px;
-  animation: slide-panel-in 0.13s ease-out;
+/* The box around it shows that it is being written in. */
+.space-shell .ask-field > input:focus-visible {
+  outline: none;
+}
+.ask-agent > :first-child {
+  width: 100%;
 }
 /* The agent at its place in the text. */
 .doc-agent-tag {
@@ -3289,27 +3321,22 @@ html.dark .sheet-stage {
   overflow: auto hidden;
   scrollbar-width: none;
 }
-/* Beside the conversation in a small window the tools take two rows, so that none is out of sight. */
+/* Beside the conversation the seldom used tools stand behind a button: one row, and all in sight. */
 .sheet-stage {
   container: table / inline-size;
 }
 .sheet-scroll {
   scroll-padding-bottom: 60px;
 }
-@container table (max-width: 640px) {
-  .sheet-tools {
-    width: max-content;
-    height: auto;
-    flex-wrap: wrap;
-    justify-content: center;
-    row-gap: 2px;
-    padding-block: 4px;
+.sheet-more {
+  display: none;
+}
+@container table (max-width: 740px) {
+  .sheet-seldom {
+    display: none;
   }
-  .sheet-stage > .slides-quick {
-    bottom: 94px;
-  }
-  .sheet-scroll {
-    scroll-padding-bottom: 96px;
+  .sheet-more {
+    display: contents;
   }
 }
 .sheet-format {

@@ -19,6 +19,7 @@ import {
   Italic,
   List,
   ListOrdered,
+  MessageSquarePlus,
   PaintBucket,
   PencilLine,
   RotateCwSquare,
@@ -67,6 +68,7 @@ import type { SlideEdits } from './slideEdits.js';
 import { slideElementsLabel } from './slideLabels.js';
 import { keepsTyping, looksNow, useSlidePart } from './slidePart.js';
 import { SlidePictureMenu } from './SlidePictureMenu.js';
+import { alted, command } from './SlideKeys.js';
 import { MenuItem, SlidePopover } from './SlidePopover.js';
 import type { PickedProps } from './SlideInspector.js';
 import { tableActions } from './tableActions.js';
@@ -202,29 +204,31 @@ export function SlideFloatBar({
       <TextSize size={looks.size ?? 24} onChange={(size) => edits.format({ size })} />
       <Divider />
       <Tool
-        label={t('slides.edit.bold')}
+        label={`${t('slides.edit.bold')} ${command('B')}`}
         Icon={Bold}
         pressed={looks.bold === true}
         onClick={() => edits.format({ bold: !looks.bold })}
       />
       <Tool
-        label={t('slides.edit.italic')}
+        label={`${t('slides.edit.italic')} ${command('I')}`}
         Icon={Italic}
         pressed={looks.italic === true}
         onClick={() => edits.format({ italic: !looks.italic })}
       />
       <Tool
-        label={t('slides.edit.underline')}
+        label={`${t('slides.edit.underline')} ${command('U')}`}
         Icon={Underline}
         pressed={looks.underline === true}
         onClick={() => edits.format({ underline: !looks.underline })}
       />
-      <Tool
-        label={t('slides.edit.strike')}
-        Icon={Strikethrough}
-        pressed={looks.strike === true}
-        onClick={() => edits.format({ strike: !looks.strike })}
-      />
+      <span className="slide-fold">
+        <Tool
+          label={t('slides.edit.strike')}
+          Icon={Strikethrough}
+          pressed={looks.strike === true}
+          onClick={() => edits.format({ strike: !looks.strike })}
+        />
+      </span>
       <ColorMenu
         label={t('slides.edit.textColor')}
         icon={<Baseline className="h-3.5 w-3.5" strokeWidth={2} aria-hidden />}
@@ -232,15 +236,17 @@ export function SlideFloatBar({
         {...paint}
         onChoose={(color) => edits.format({ color })}
       />
-      <ColorMenu
-        label={t('slides.edit.highlight')}
-        icon={<Highlighter className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />}
-        color={looks.highlight}
-        {...paint}
-        onChoose={(highlight) => edits.format({ highlight })}
-        resetLabel={t('slides.edit.without')}
-        onReset={() => edits.format({ highlight: null })}
-      />
+      <span className="slide-fold">
+        <ColorMenu
+          label={t('slides.edit.highlight')}
+          icon={<Highlighter className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />}
+          color={looks.highlight}
+          {...paint}
+          onChoose={(highlight) => edits.format({ highlight })}
+          resetLabel={t('slides.edit.without')}
+          onReset={() => edits.format({ highlight: null })}
+        />
+      </span>
       {first.type === 'table' && (
         <ColorMenu
           label={t('slides.table.fill')}
@@ -298,41 +304,43 @@ export function SlideFloatBar({
               ))
             }
           </SlidePopover>
-          <SlidePopover
-            label={t('slides.edit.gaps')}
-            testId="slide-gap-menu"
-            className="w-[176px] !p-1.5"
-            button={<UnfoldVertical {...ICON} />}
-          >
-            {(close) => (
-              <>
-                {[1, 1.15, 1.3, 1.5, 2].map((leading) => (
-                  <Option
-                    key={leading}
-                    label={t('slides.edit.lines', { value: leading })}
-                    chosen={(first.leading ?? 1.3) === leading}
-                    onClick={() => {
-                      close();
-                      edits.format({ leading });
-                    }}
-                  />
-                ))}
-                <label className="mt-1 flex items-center gap-2 border-t border-border-default px-2 pb-1 pt-2 text-xs text-fg-muted">
-                  {t('slides.edit.spacing')}
-                  <NumberField
-                    label={t('slides.edit.spacing')}
-                    value={toPt(first.spacing ?? 0)}
-                    unit="pt"
-                    step={0.5}
-                    min={0}
-                    max={15}
-                    className="ml-auto w-[76px]"
-                    onChange={(pt) => edits.format({ spacing: pt / 0.75 })}
-                  />
-                </label>
-              </>
-            )}
-          </SlidePopover>
+          <span className="slide-fold">
+            <SlidePopover
+              label={t('slides.edit.gaps')}
+              testId="slide-gap-menu"
+              className="w-[176px] !p-1.5"
+              button={<UnfoldVertical {...ICON} />}
+            >
+              {(close) => (
+                <>
+                  {[1, 1.15, 1.3, 1.5, 2].map((leading) => (
+                    <Option
+                      key={leading}
+                      label={t('slides.edit.lines', { value: leading })}
+                      chosen={(first.leading ?? 1.3) === leading}
+                      onClick={() => {
+                        close();
+                        edits.format({ leading });
+                      }}
+                    />
+                  ))}
+                  <label className="mt-1 flex items-center gap-2 border-t border-border-default px-2 pb-1 pt-2 text-xs text-fg-muted">
+                    {t('slides.edit.spacing')}
+                    <NumberField
+                      label={t('slides.edit.spacing')}
+                      value={toPt(first.spacing ?? 0)}
+                      unit="pt"
+                      step={0.5}
+                      min={0}
+                      max={15}
+                      className="ml-auto w-[76px]"
+                      onChange={(pt) => edits.format({ spacing: pt / 0.75 })}
+                    />
+                  </label>
+                </>
+              )}
+            </SlidePopover>
+          </span>
         </>
       )}
     </>
@@ -461,14 +469,16 @@ export function SlideFloatBar({
     own = (
       <>
         {words}
-        <SlidePopover
-          label={t('slides.edit.frame')}
-          testId="slide-frame-menu"
-          className="flex items-center gap-0.5 !p-1.5"
-          button={<Square {...ICON} />}
-        >
-          {() => outline}
-        </SlidePopover>
+        <span className="slide-fold">
+          <SlidePopover
+            label={t('slides.edit.frame')}
+            testId="slide-frame-menu"
+            className="flex items-center gap-0.5 !p-1.5"
+            button={<Square {...ICON} />}
+          >
+            {() => outline}
+          </SlidePopover>
+        </span>
       </>
     );
   else if (first.type === 'image')
@@ -494,11 +504,13 @@ export function SlideFloatBar({
             />
           </>
         )}
-        {scaling}
+        <span className="slide-fold slide-fold--last">{scaling}</span>
         <Divider />
         {outline}
-        <Divider />
-        {turning}
+        <span className="slide-fold slide-fold--last">
+          <Divider />
+          {turning}
+        </span>
       </>
     );
   else if (first.type === 'rect')
@@ -513,9 +525,11 @@ export function SlideFloatBar({
           />
         )}
         {outline}
-        <Divider />
-        {scaling}
-        {turning}
+        <span className="slide-fold slide-fold--last">
+          <Divider />
+          {scaling}
+          {turning}
+        </span>
       </>
     );
   else if (first.type === 'table')
@@ -614,20 +628,31 @@ export function SlideFloatBar({
         <Sparkles {...ICON} />
         <span>AI</span>
       </button>
+      <Tool
+        label={`${t('slides.comment.add')} ${alted('M')}`}
+        Icon={MessageSquarePlus}
+        onClick={props.onComment}
+      />
       <Divider />
       {own}
       <Divider />
       {first && (
-        <SlidePopover
-          label={t('slides.edit.place')}
-          testId="slide-place-menu"
-          className="flex gap-1.5 !p-1.5"
-          button={<AlignStartVertical {...ICON} />}
-        >
-          {() => <PlaceTools edits={edits} count={picked.length} />}
-        </SlidePopover>
+        <span className="slide-fold">
+          <SlidePopover
+            label={t('slides.edit.place')}
+            testId="slide-place-menu"
+            className="flex gap-1.5 !p-1.5"
+            button={<AlignStartVertical {...ICON} />}
+          >
+            {() => <PlaceTools edits={edits} count={picked.length} />}
+          </SlidePopover>
+        </span>
       )}
-      <Tool label={t('slides.edit.duplicate')} Icon={Copy} onClick={props.onDuplicate} />
+      <Tool
+        label={`${t('slides.edit.duplicate')} ${command('D')}`}
+        Icon={Copy}
+        onClick={props.onDuplicate}
+      />
       <Tool
         label={t('common.delete')}
         Icon={Trash2}
@@ -643,7 +668,6 @@ export function SlideFloatBar({
         {(close) =>
           (
             [
-              ['slides.comment.add', props.onComment],
               ...ORDERS.map(([to, , label]) => [label, () => edits.order(to)] as const),
               ...(picked.length > 1
                 ? [

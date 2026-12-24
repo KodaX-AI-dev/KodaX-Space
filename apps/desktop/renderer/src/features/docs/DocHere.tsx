@@ -14,7 +14,7 @@ import { ChevronLeft, ChevronRight, Trash2 } from 'lucide-react';
 import { $getNearestNodeFromDOMNode, $isTextNode, type LexicalEditor, type NodeKey } from 'lexical';
 import { DOC_MARKS, MAX_DOC_FOOT, type DocBlock } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
-import { AskField } from '../slides/SlideToolbar.js';
+import { AskField } from '../slides/AskBox.js';
 import { SlidePictures } from '../slides/SlidePictureMenu.js';
 import { FloatingPanel } from '../slides/SlidePopover.js';
 import { $changeLabel, $changeWords, $insertLabel, $insertWords, $setFoot } from './docCommands.js';

@@ -237,7 +237,10 @@ test('start from a template, then change the deck by hand and take it away', asy
     await rail.getByRole('button', { name: 'Page 4', exact: true }).press('Alt+ArrowUp');
     await expect(rail.locator('[aria-current="true"]')).toHaveAccessibleName('Page 3');
     await expect(stage.locator('[data-slide-element="heading-1"]')).toBeVisible();
-    await slides.getByRole('button', { name: 'Settings', exact: true }).click();
+    await page
+      .getByTestId('right-sidebar')
+      .getByRole('button', { name: 'Settings', exact: true })
+      .click();
     await page.getByRole('textbox', { name: 'Speaker notes' }).fill('先讲左边这张');
     await settings.getByRole('button', { name: 'Close' }).click();
 
@@ -257,6 +260,7 @@ test('start from a template, then change the deck by hand and take it away', asy
     await expect(settings).toBeVisible();
     await openPage(4);
     await element('title').click(onWords);
+    await page.getByTestId('ask-agent').click();
     const ask = page.getByTestId('slide-ask');
     await expect(ask).toHaveAttribute('placeholder', 'Ask AI to change: title…');
     await page.screenshot({ path: path.join(SHOTS, '19-expanded.png') });

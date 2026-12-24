@@ -16,7 +16,7 @@ const keys = (): KeyGroups => [
     ['slides.edit.addText', 'T'],
     ['slides.edit.rect', 'R'],
     ['slides.edit.ellipse', 'O'],
-    ['slides.comment.title', 'C'],
+    ['slides.comment.add', alted('M')],
     ['slides.find.title', command('F')],
   ],
   [

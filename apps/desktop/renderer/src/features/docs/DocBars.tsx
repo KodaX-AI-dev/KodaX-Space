@@ -41,12 +41,13 @@ import {
 import { FORMAT_TEXT_COMMAND, REDO_COMMAND, UNDO_COMMAND, type TextFormatType } from 'lexical';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
-import { command } from '../slides/SlideKeys.js';
+import { AskAgent } from '../slides/AskBox.js';
+import { alted, command, shifted } from '../slides/SlideKeys.js';
 import { Choice, Divider, Tool } from '../slides/slideControls.js';
 import { keepsTyping } from '../slides/slidePart.js';
 import { SlidePictureMenu } from '../slides/SlidePictureMenu.js';
 import { MenuItem, SlidePopover } from '../slides/SlidePopover.js';
-import { AskField, TableSize } from '../slides/SlideToolbar.js';
+import { TableSize } from '../slides/SlideToolbar.js';
 import {
   $changeTable,
   $clearLooks,
@@ -105,10 +106,11 @@ const FORMATS: readonly (readonly [
   'bold' | 'italic' | 'underline' | 'strike',
   typeof Bold,
   MessageKey,
+  string?,
 ])[] = [
-  ['bold', 'bold', Bold, 'slides.edit.bold'],
-  ['italic', 'italic', Italic, 'slides.edit.italic'],
-  ['underline', 'underline', Underline, 'slides.edit.underline'],
+  ['bold', 'bold', Bold, 'slides.edit.bold', 'B'],
+  ['italic', 'italic', Italic, 'slides.edit.italic', 'I'],
+  ['underline', 'underline', Underline, 'slides.edit.underline', 'U'],
   ['strikethrough', 'strike', Strikethrough, 'slides.edit.strike'],
 ];
 
@@ -124,10 +126,10 @@ export function WordTools({
   const [editor] = useLexicalComposerContext();
   return (
     <>
-      {FORMATS.map(([format, look, Icon, label]) => (
+      {FORMATS.map(([format, look, Icon, label, key]) => (
         <Tool
           key={format}
-          label={t(label)}
+          label={key ? `${t(label)} ${command(key)}` : t(label)}
           Icon={Icon}
           pressed={now.looks[look] === true}
           onClick={() => editor.dispatchCommand(FORMAT_TEXT_COMMAND, format)}
@@ -215,7 +217,11 @@ export function DocWordsBar({
             <Sparkles className="h-4 w-4" strokeWidth={1.75} aria-hidden />
             AI
           </button>
-          <Tool label={t('slides.comment.add')} Icon={MessageSquarePlus} onClick={onComment} />
+          <Tool
+            label={`${t('slides.comment.add')} ${alted('M')}`}
+            Icon={MessageSquarePlus}
+            onClick={onComment}
+          />
           <Divider />
           <KindMenu line={now.line} onChange={(kind) => editor.update(() => $setKind(kind))} />
           <Divider />
@@ -346,42 +352,6 @@ export function DocTableBar({
   );
 }
 
-/** A button that opens into a line to write in, right where it is. */
-export function AskAgent({
-  asking,
-  onAsking,
-  ...ask
-}: Parameters<typeof AskField>[0] & {
-  readonly asking: boolean;
-  readonly onAsking: (on: boolean) => void;
-}): JSX.Element {
-  const { t } = useI18n();
-  return (
-    <span
-      className="doc-ask"
-      data-open={asking}
-      onBlur={(event) => {
-        if (!event.currentTarget.contains(event.relatedTarget) && ask.field.current?.value === '')
-          onAsking(false);
-      }}
-    >
-      {asking ? (
-        <AskField {...ask} />
-      ) : (
-        <button
-          type="button"
-          onClick={() => onAsking(true)}
-          className="slide-tool slide-tool--ask"
-          data-testid="doc-ask-agent"
-        >
-          <Sparkles className="h-4 w-4" strokeWidth={1.75} aria-hidden />
-          {t('slides.edit.askAgent')}
-        </button>
-      )}
-    </span>
-  );
-}
-
 /** What has no button of its own: neither here nor in the menu of kinds. */
 const REST = DOC_INSERTS.map((group) =>
   group.filter(({ insert }) =>
@@ -428,7 +398,7 @@ export function DocToolbar({
         onClick={() => editor.dispatchCommand(UNDO_COMMAND, undefined)}
       />
       <Tool
-        label={t('slides.edit.redo')}
+        label={`${t('slides.edit.redo')} ${shifted('Z')}`}
         Icon={Redo2}
         disabled={!canRedo}
         onClick={() => editor.dispatchCommand(REDO_COMMAND, undefined)}
@@ -439,6 +409,17 @@ export function DocToolbar({
         side="above"
         button={icon(CaseSensitive)}
         onChange={(kind) => editor.update(() => $setKind(kind))}
+      />
+      <SlidePictureMenu
+        label={t('slides.edit.addPicture')}
+        side="above"
+        button={icon(ImagePlus)}
+        onChoose={(asset) => onInsert({ what: 'image', asset: asset.id })}
+      />
+      <Tool
+        label={t('slides.edit.addChart')}
+        Icon={ChartColumn}
+        onClick={() => onInsert({ what: 'chart' })}
       />
       <SlidePopover
         label={t('slides.edit.addTable')}
@@ -455,17 +436,6 @@ export function DocToolbar({
           />
         )}
       </SlidePopover>
-      <SlidePictureMenu
-        label={t('slides.edit.addPicture')}
-        side="above"
-        button={icon(ImagePlus)}
-        onChoose={(asset) => onInsert({ what: 'image', asset: asset.id })}
-      />
-      <Tool
-        label={t('slides.edit.addChart')}
-        Icon={ChartColumn}
-        onClick={() => onInsert({ what: 'chart' })}
-      />
       <SlidePopover
         label={t('docs.insert.title')}
         side="above"
@@ -495,7 +465,11 @@ export function DocToolbar({
           </div>
         )}
       </SlidePopover>
-      <Tool label={t('slides.comment.add')} Icon={MessageSquarePlus} onClick={onComment} />
+      <Tool
+        label={`${t('slides.comment.add')} ${alted('M')}`}
+        Icon={MessageSquarePlus}
+        onClick={onComment}
+      />
       <Divider />
       <AskAgent {...ask} />
     </div>

@@ -140,7 +140,8 @@ test('make a deck, point at one title, change only it, save as PPTX', async () =
 
     // The look can change without asking the agent; every word and number stays.
     const words = await stage.innerText();
-    await slides.getByRole('button', { name: 'Change look' }).click();
+    const deckTools = page.getByTestId('right-sidebar');
+    await deckTools.getByRole('button', { name: 'Change look' }).click();
     const looks = page.getByTestId('slide-style-menu');
     await expect(looks.getByRole('button', { name: 'Silk' })).toHaveAttribute(
       'aria-pressed',

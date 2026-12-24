@@ -13,12 +13,13 @@ import {
   Bold,
   ChartColumn,
   ChevronDown,
+  Ellipsis,
+  Flag,
   Grid2x2,
   Italic,
   type LucideIcon,
   MessageSquarePlus,
   PaintBucket,
-  Palette,
   Plus,
   Redo2,
   SquareCheck,
@@ -43,8 +44,8 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
-import { AskAgent } from '../docs/DocBars.js';
-import { command, shifted } from '../slides/SlideKeys.js';
+import { AskAgent } from '../slides/AskBox.js';
+import { alted, command, shifted } from '../slides/SlideKeys.js';
 import { Choice, Divider, Mix, NumberField, Option, Tool } from '../slides/slideControls.js';
 import { keepsTyping } from '../slides/slidePart.js';
 import { MenuItem, SlidePopover } from '../slides/SlidePopover.js';
@@ -228,6 +229,57 @@ export function SheetTools({
     acts.format({ [key]: look[key] ? null : true });
   const align = look.align ?? null;
   const known = FORMATS.flat().find(([name]) => name && SHEET_FORMATS[name] === look.format);
+  /** Decimals, choices, ticks and rules. */
+  const seldom = (done: () => void): JSX.Element => (
+    <>
+      <button
+        type="button"
+        className="slide-tool"
+        title={t('sheets.places.less')}
+        aria-label={t('sheets.places.less')}
+        onClick={() => acts.format({ format: withPlaces(look.format, -1) })}
+      >
+        <Places by={-1} />
+      </button>
+      <button
+        type="button"
+        className="slide-tool"
+        title={t('sheets.places.more')}
+        aria-label={t('sheets.places.more')}
+        onClick={() => acts.format({ format: withPlaces(look.format, 1) })}
+      >
+        <Places by={1} />
+      </button>
+      <Divider />
+      <Tool
+        label={t('sheets.options.title')}
+        Icon={SquareChevronDown}
+        pressed={look.list !== undefined}
+        onClick={() => {
+          done();
+          acts.options();
+        }}
+      />
+      <Tool
+        label={t('sheets.check')}
+        Icon={SquareCheck}
+        pressed={look.check === true}
+        onClick={() => {
+          done();
+          acts.check();
+        }}
+      />
+      <Tool
+        label={t('sheets.rules.title')}
+        Icon={Flag}
+        pressed={ruling}
+        onClick={() => {
+          done();
+          acts.rules();
+        }}
+      />
+    </>
+  );
   return (
     <div
       className="slides-bar doc-tools sheet-tools"
@@ -471,38 +523,8 @@ export function SheetTools({
           ))
         }
       </SlidePopover>
-      <button
-        type="button"
-        className="slide-tool"
-        title={t('sheets.places.less')}
-        aria-label={t('sheets.places.less')}
-        onClick={() => acts.format({ format: withPlaces(look.format, -1) })}
-      >
-        <Places by={-1} />
-      </button>
-      <button
-        type="button"
-        className="slide-tool"
-        title={t('sheets.places.more')}
-        aria-label={t('sheets.places.more')}
-        onClick={() => acts.format({ format: withPlaces(look.format, 1) })}
-      >
-        <Places by={1} />
-      </button>
+      <span className="sheet-seldom">{seldom(() => {})}</span>
       <Divider />
-      <Tool
-        label={t('sheets.options.title')}
-        Icon={SquareChevronDown}
-        pressed={look.list !== undefined}
-        onClick={acts.options}
-      />
-      <Tool
-        label={t('sheets.check')}
-        Icon={SquareCheck}
-        pressed={look.check === true}
-        onClick={acts.check}
-      />
-      <Tool label={t('sheets.rules.title')} Icon={Palette} pressed={ruling} onClick={acts.rules} />
       <Tool label={t('sheets.chart.add')} Icon={ChartColumn} onClick={acts.chart} />
       <SlidePopover
         label={t('sheets.insert')}
@@ -534,7 +556,23 @@ export function SheetTools({
           ))
         }
       </SlidePopover>
-      <Tool label={t('slides.comment.add')} Icon={MessageSquarePlus} onClick={acts.comment} />
+      {/* Beside the conversation there is no room for these in the row. */}
+      <span className="sheet-more">
+        <SlidePopover
+          label={t('slides.edit.more')}
+          side="above"
+          testId="sheet-seldom-menu"
+          className="flex items-center gap-0.5 !p-1.5"
+          button={icon(Ellipsis)}
+        >
+          {(close) => seldom(close)}
+        </SlidePopover>
+      </span>
+      <Tool
+        label={`${t('slides.comment.add')} ${alted('M')}`}
+        Icon={MessageSquarePlus}
+        onClick={acts.comment}
+      />
       <Divider />
       <AskAgent {...ask} />
     </div>

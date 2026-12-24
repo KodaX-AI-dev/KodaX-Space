@@ -48,7 +48,7 @@ test('cells are written in, marked, joined, split and made taller on the page', 
     const words = (row: number, column: number) => cell(row, column).locator('.slide-words');
     const inCell = (row: number, column: number) => cell(row, column).getByRole('textbox');
     const pressed = (name: string): Promise<void> =>
-      bar.getByRole('button', { name, exact: true }).click();
+      bar.getByRole('button', { name: new RegExp(`^${name}( |$)`) }).click();
     const middle = async (row: number, column: number): Promise<{ x: number; y: number }> => {
       const box = (await cell(row, column).boundingBox())!;
       return { x: box.x + box.width / 2, y: box.y + box.height / 2 };

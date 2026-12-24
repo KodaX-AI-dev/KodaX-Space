@@ -1,16 +1,14 @@
-// The two bars that float over the desk: what to add, at the bottom, and how to look at the page,
-// at the top right.
+// The bars of the slides editor: what to add, at the foot, how to look at the page, at the top right
+// over the desk, and what concerns the deck as a whole, in the row of the tabs.
 
-import { useState, type RefObject } from 'react';
+import { useState } from 'react';
 import {
-  ArrowUp,
   ChartColumn,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
   Ellipsis,
   ImagePlus,
-  LoaderCircle,
   MessageSquarePlus,
   Palette,
   Play,
@@ -26,7 +24,8 @@ import {
 import type { SlideElement } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { Divider, ShapeGrid, Tool } from './slideControls.js';
-import { command, shifted } from './SlideKeys.js';
+import { AskAgent } from './AskBox.js';
+import { alted, command, shifted } from './SlideKeys.js';
 import { newChart, newPicture, newShape, newTable, newText } from './slideNew.js';
 import { SlidePictureMenu } from './SlidePictureMenu.js';
 import { MenuItem, SlidePopover } from './SlidePopover.js';
@@ -35,59 +34,6 @@ import { closer, ZOOMS } from './SlideStage.js';
 export type InspectorTab = 'properties' | 'style' | 'layers';
 /** What stays open under the view bar while the pages are looked at. */
 export type SlideCardName = 'find' | 'check' | 'keys';
-
-/** Says it to the agent from here, for when the conversation is out of sight. */
-export function AskField({
-  field,
-  placeholder,
-  working,
-  onAsk,
-}: {
-  readonly field: RefObject<HTMLInputElement | null>;
-  readonly placeholder: string;
-  readonly working: boolean;
-  readonly onAsk: (text: string) => void;
-}): JSX.Element {
-  const { t } = useI18n();
-  const [text, setText] = useState('');
-  const send = (): void => {
-    if (text.trim() === '' || working) return;
-    onAsk(text.trim());
-    setText('');
-  };
-  return (
-    <span className="flex h-8 w-[300px] items-center gap-1 rounded-lg bg-surface-2 pl-3 pr-1 focus-within:ring-1 focus-within:ring-accent-border">
-      <input
-        ref={field}
-        value={text}
-        maxLength={4000}
-        placeholder={working ? t('slides.edit.asking') : placeholder}
-        aria-label={t('slides.edit.ask')}
-        data-testid="slide-ask"
-        onChange={(event) => setText(event.target.value)}
-        onKeyDown={(event) => {
-          event.stopPropagation();
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing) send();
-          if (event.key === 'Escape') event.currentTarget.blur();
-        }}
-        className="min-w-0 flex-1 bg-transparent text-[13px] text-fg-primary outline-none placeholder:text-fg-muted"
-      />
-      {working ? (
-        <LoaderCircle className="mr-1.5 h-4 w-4 animate-spin text-fg-muted" aria-hidden />
-      ) : (
-        <button
-          type="button"
-          disabled={text.trim() === ''}
-          onClick={send}
-          aria-label={t('slides.edit.askSend')}
-          className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-accent text-accent-fg disabled:opacity-30"
-        >
-          <ArrowUp className="h-3.5 w-3.5" aria-hidden />
-        </button>
-      )}
-    </span>
-  );
-}
 
 const [MOST_ROWS, MOST_COLUMNS] = [6, 7];
 
@@ -147,7 +93,7 @@ export function SlideToolbar({
   readonly onRedo: () => void;
   readonly onAdd: (element: SlideElement) => void;
   readonly onComment: () => void;
-  readonly ask?: Parameters<typeof AskField>[0];
+  readonly ask: Parameters<typeof AskAgent>[0];
 }): JSX.Element {
   const { t } = useI18n();
   return (
@@ -157,8 +103,18 @@ export function SlideToolbar({
       aria-label={t('slides.edit.tools')}
       data-testid="slide-tools"
     >
-      <Tool label={t('slides.edit.undo')} Icon={Undo2} disabled={!canUndo} onClick={onUndo} />
-      <Tool label={t('slides.edit.redo')} Icon={Redo2} disabled={!canRedo} onClick={onRedo} />
+      <Tool
+        label={`${t('slides.edit.undo')} ${command('Z')}`}
+        Icon={Undo2}
+        disabled={!canUndo}
+        onClick={onUndo}
+      />
+      <Tool
+        label={`${t('slides.edit.redo')} ${shifted('Z')}`}
+        Icon={Redo2}
+        disabled={!canRedo}
+        onClick={onRedo}
+      />
       <Divider />
       <Tool
         label={t('slides.edit.addText')}
@@ -226,17 +182,13 @@ export function SlideToolbar({
       </SlidePopover>
       <Divider />
       <Tool
-        label={t('slides.comment.add')}
+        label={`${t('slides.comment.add')} ${alted('M')}`}
         text={t('slides.comment.title')}
         Icon={MessageSquarePlus}
         onClick={onComment}
       />
-      {ask && (
-        <>
-          <Divider />
-          <AskField {...ask} />
-        </>
-      )}
+      <Divider />
+      <AskAgent {...ask} />
     </div>
   );
 }
@@ -252,28 +204,23 @@ export function SlideViewBar({
   count,
   percent,
   fits,
-  inspector,
+  hasKeys = false,
   onGo,
   onPlay,
   onZoom,
-  onInspector,
-  onCard,
 }: {
   readonly index: number;
   readonly count: number;
   readonly percent: number;
   /** The page is fitted into the room there is. */
   readonly fits: boolean;
-  /** The open tab of the properties panel; left out where there is no such panel. */
-  readonly inspector?: InspectorTab | null;
+  /** The keys for these work here. */
+  readonly hasKeys?: boolean;
   readonly onGo: (index: number) => void;
   readonly onPlay: (start: boolean) => void;
   readonly onZoom: (zoom: number | null) => void;
-  readonly onInspector?: (tab: InspectorTab | null) => void;
-  readonly onCard?: (card: SlideCardName) => void;
 }): JSX.Element {
   const { t } = useI18n();
-  const toggle = (tab: InspectorTab): void => onInspector?.(inspector === tab ? null : tab);
   return (
     <div className="slides-bar absolute right-3 top-3">
       <Tool
@@ -294,7 +241,7 @@ export function SlideViewBar({
             <MenuItem
               key={String(start)}
               label={t(start ? 'slides.play.start' : 'slides.play.here')}
-              {...(onCard ? { keys: start ? shifted('↵') : command('↵') } : {})}
+              {...(hasKeys ? { keys: start ? shifted('↵') : command('↵') } : {})}
               onClick={() => {
                 close();
                 onPlay(start);
@@ -303,24 +250,6 @@ export function SlideViewBar({
           ))
         }
       </SlidePopover>
-      {onInspector && (
-        <>
-          <Tool
-            label={t('slides.changeStyle')}
-            text={t('slides.changeStyle')}
-            Icon={Palette}
-            pressed={inspector === 'style'}
-            onClick={() => toggle('style')}
-          />
-          <Tool
-            label={t('slides.edit.properties')}
-            text={t('slides.edit.properties')}
-            Icon={SlidersHorizontal}
-            pressed={inspector === 'properties' || inspector === 'layers'}
-            onClick={() => (inspector === 'layers' ? onInspector(null) : toggle('properties'))}
-          />
-        </>
-      )}
       <Divider />
       <Tool
         label={t('slides.previous')}
@@ -385,28 +314,56 @@ export function SlideViewBar({
           </>
         )}
       </SlidePopover>
-      {onCard && (
-        <SlidePopover
-          label={t('slides.edit.more')}
-          testId="slide-more-menu"
-          className="!p-1.5"
-          button={<Ellipsis className="h-4 w-4" strokeWidth={1.75} aria-hidden />}
-        >
-          {(close) =>
-            CARDS.map(([card, label, key]) => (
-              <MenuItem
-                key={card}
-                label={t(label)}
-                {...(key === '' ? {} : { keys: command(key) })}
-                onClick={() => {
-                  close();
-                  onCard(card);
-                }}
-              />
-            ))
-          }
-        </SlidePopover>
-      )}
     </div>
+  );
+}
+
+/** What concerns the deck as a whole, where a document and a workbook have it too. */
+export function SlideDeckTools({
+  inspector,
+  onInspector,
+  onCard,
+}: {
+  readonly inspector: InspectorTab | null;
+  readonly onInspector: (tab: InspectorTab | null) => void;
+  readonly onCard: (card: SlideCardName) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  const isSetting = inspector === 'properties' || inspector === 'layers';
+  return (
+    <>
+      <Tool
+        label={t('slides.changeStyle')}
+        Icon={Palette}
+        pressed={inspector === 'style'}
+        onClick={() => onInspector(inspector === 'style' ? null : 'style')}
+      />
+      <Tool
+        label={t('slides.edit.properties')}
+        Icon={SlidersHorizontal}
+        pressed={isSetting}
+        onClick={() => onInspector(isSetting ? null : 'properties')}
+      />
+      <SlidePopover
+        label={t('slides.edit.more')}
+        testId="deck-more-menu"
+        className="min-w-[208px] !p-1.5"
+        button={<Ellipsis className="h-4 w-4" strokeWidth={1.75} aria-hidden />}
+      >
+        {(close) =>
+          CARDS.map(([card, label, key]) => (
+            <MenuItem
+              key={card}
+              label={t(label)}
+              {...(key === '' ? {} : { keys: command(key) })}
+              onClick={() => {
+                close();
+                onCard(card);
+              }}
+            />
+          ))
+        }
+      </SlidePopover>
+    </>
   );
 }

@@ -131,9 +131,12 @@ test('arrange pages, leave some out, replace words everywhere and check the layo
     await settings.getByRole('textbox', { name: 'From the left' }).fill('32');
     await settings.getByRole('textbox', { name: 'From the left' }).press('Enter');
     await sheet(1).click();
-    await slides.getByRole('button', { name: 'More', exact: true }).click();
     await page
-      .getByTestId('slide-more-menu')
+      .getByTestId('right-sidebar')
+      .getByRole('button', { name: 'More', exact: true })
+      .click();
+    await page
+      .getByTestId('deck-more-menu')
       .getByRole('button', { name: /layout/ })
       .click();
     const check = page.getByTestId('slide-check');

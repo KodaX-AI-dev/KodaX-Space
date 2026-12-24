@@ -93,7 +93,9 @@ test('a workbook from its plan to the Excel file, made by the agent and by hand'
     const notice = page.getByTestId('slide-notice');
     await expect(plan.getByTestId('sheet-plan-tab')).toHaveCount(2, { timeout: 30_000 });
     expect(provider.requests[0]).toContain('<sheet_template>');
-    const start = notice.getByRole('button', { name: 'Looks right, start' });
+    const start = page
+      .getByTestId('plan-start')
+      .getByRole('button', { name: 'Looks right, start' });
     await expect(start).toBeEnabled({ timeout: 20_000 });
     await plan.getByLabel('Name of the table').first().fill('Items');
     await plan.getByRole('button', { name: 'Add a column' }).first().click();
