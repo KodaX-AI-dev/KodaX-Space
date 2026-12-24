@@ -270,6 +270,8 @@ test('the manual covers LLM Wiki, native video, Responses API, live background s
   assert.match(own('custom-providers'), /双栏配置视图/);
   assert.match(own('external-agents'), /卡片下方展开编辑框/);
   assert.match(own('task-dock'), /后台与定时/);
+  assert.match(own('task-dock'), /最近三项已完成事项/);
+  assert.match(own('task-dock'), /停留在末尾会跟随输出/);
   assert.match(own('runtime-host'), /后台命令运行中/);
   assert.match(own('slash-commands'), /\/clear（开始新对话/);
   assert.doesNotMatch(own('command-system'), /清空当前对话视图/);
@@ -314,7 +316,7 @@ test('the manual documents rev 11 serialScope, typed Script leaves, warm Worker 
   assert.match(toolsFull, /QuickJS/);
 });
 
-test('the manual documents 0.8.0-alpha.5 MiniMax DeepSeek-Flash and inherits SDK 0.8.0-alpha.5 docs', () => {
+test('the manual retains the model catalog and inherits the alpha.6 SDK guidance', () => {
   assert.match(own('providers'), /DeepSeek-Flash/);
 
   const providersFull = resolve('providers').content;
@@ -328,7 +330,9 @@ test('the manual documents 0.8.0-alpha.5 MiniMax DeepSeek-Flash and inherits SDK
   assert.match(repoFull, /porcelain=v2/);
 
   const sdkFull = resolve('sdk').content;
-  assert.match(sdkFull, /0\.8\.0-alpha\.5/);
+  assert.match(sdkFull, /v0\.8\.0-alpha\.6 \(dist-tag alpha\)/);
   assert.match(sdkFull, /loadMetadataRequired/);
   assert.match(sdkFull, /StableFileIdentity/);
+  assert.match(resolve('sandbox').content, /inherited ACLs are cleared/);
+  assert.match(resolve('compaction').content, /effective auto-compaction trigger/);
 });

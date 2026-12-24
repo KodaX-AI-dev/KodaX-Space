@@ -56,6 +56,14 @@
 - 若启动时报 Host 协议或方法缺失：确认已安装包含 `32af71103` 的最新 `@kodax-ai/kodax` 包且无残留旧版 daemon 进程（可先执行 `kodax host stop`）。
 - 若 Windows 单独复现 `pty-host.test.ts` 的 `AttachConsole failed` 退出码：以独立进程运行 `node --test --import tsx apps/desktop/electron/test/pty-host.test.ts` 验证。
 
+## Task Dock、后台日志和上下文（0.2.0-alpha.6）
+
+1. 在同一会话中保留进行中和待处理的计划项，并完成至少五项。确认 Task Dock 显示所有未完成事项和最近三项已完成事项。展开更早的已完成事项，再收起，确认未完成事项始终可见。
+2. 运行多个子 Agent，保留至少一个运行中并让四个以上结束。确认较早结束的 Agent 可展开，且运行中的 Agent 一直显示。
+3. 运行一个逐步输出多行的后台命令并打开日志。确认停在末尾时跟随，向上滚动时阅读位置不跳动，命令结束后可读到最后一行。
+4. 在上下文与限制设置中选择低于模型窗口的自动压缩阈值。查看量规的用量和 70%/90% 提示，确认明细分别显示模型窗口和实际阈值。
+5. 调用 `space_manual` 的 `task-dock` 和 `context-window-and-session-tokens` 主题查询操作，调用 SDK 自带的 `kodax_manual` 查询压缩和沙箱机制。
+
 ## 快速提问与会话保留（0.2.0-alpha.5）
 
 1. 为测试服务商设置不同的主模型和快速档。用 Ctrl/Cmd+K 打开 Quick Ask，确认默认优先快速档。切换到主模型后重新打开，确认选择被记住。

@@ -1,6 +1,6 @@
 # KodaX Space 产品需求文档（PRD）
 
-> 2026-12-24 · [Space 0.2.0-alpha.5](releases/v0.2.0-alpha.5-release-readiness.md) 使用 KodaX 0.8.0-alpha.5（kodax/2 revision 11）。用户可为内置服务商采用建议的快速模型。批量操作保留已配置的档位。用户可以在 Quick Ask、自动化和知识库中按任务选择，关闭临时问答或丢弃服务商草稿时可取消操作。
+> 2026-12-24 · [Space 0.2.0-alpha.6](releases/v0.2.0-alpha.6-release-readiness.md) 使用 KodaX 0.8.0-alpha.6 (kodax/2 revision 11)。用户可展开更早的已完成计划项、已结束子 Agent 和后台命令，打开实时日志时可自由查看历史。上下文量规的提示按实际压缩阈值计算。
 
 > 2026-12-23 预发布：版本基线更新为 Space `0.2.0-alpha.4`（跳过 `0.2.0-alpha.3` 以对齐 KodaX `0.8.0-alpha.4`），锁定 npm Registry `@kodax-ai/kodax@0.8.0-alpha.4`（`kodax/2` revision 11），四个 workspace 与 lockfile 统一为 `0.2.0-alpha.4`。本版升级接入 KodaX `0.8.0-alpha.4`（rev 11 `serialScope` / `haltSerialScope`、类型化 Script `Promise<Leaf<T>>`、会话级预热 QuickJS Worker、Host v2 事件循环与全表重扫消除、Windows supervisor 60 s 启动预算）并带来四项性能优化：Windows 安装包解包文件数由 3,227 降至约 378 显著缩短安装与首次启动耗时、运行时与会话读取避免冗余扫描、Shell 探针通过后缓存 10 分钟、Wiki 快照并发与缓存加速。产品界面与既有功能范围不变，最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。发布门见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md)；下方 `0.2.0-alpha.2` 及更早记录保留原语境。
 

@@ -1,6 +1,6 @@
 # KodaX Space 高层设计（HLD）
 
-> 2026-12-24 · [Space 0.2.0-alpha.5](releases/v0.2.0-alpha.5-release-readiness.md) 使用 KodaX 0.8.0-alpha.5（kodax/2 revision 11）。设置页根据 SDK 模型目录生成建议。Quick Ask 和知识库在渲染进程选择已保存的快速模型，自动化在主进程派发时解析档位。共享 Host 仍负责执行与会话状态。
+> 2026-12-24 · [Space 0.2.0-alpha.6](releases/v0.2.0-alpha.6-release-readiness.md) 使用 KodaX 0.8.0-alpha.6 (kodax/2 revision 11)。Task Dock 从当前会话的 Host 投影获取计划、Agent 与后台进程状态。Electron 主进程读出 Host 已登记的本机日志，渲染进程负责折叠与滚动跟随。上下文用量根据 Host 给出的有效阈值计算。
 
 > 2026-12-23 预发布：版本基线更新为 Space `0.2.0-alpha.4`（跳过 `0.2.0-alpha.3` 以对齐 KodaX `0.8.0-alpha.4`），锁定 npm Registry `@kodax-ai/kodax@0.8.0-alpha.4`（`kodax/2` revision 11，五平台原生组件），四个 workspace 与 lockfile 统一为 `0.2.0-alpha.4`。架构与运行时更新：`spaceHostToolLease` 透传 rev 11 可选 `serialScope`、`outputSchema` 与 `haltSerialScope`（Space 既有工具不主动声明 `serialScope` 以保持旧 Host 兼容）；`RuntimeHostAdapter` 在 `observeHost` 建立权威推送后直接复用 `HostDocument` 避免重复 `session.list`，`updateSessionSettings` 仅在 Provider 实际变化时同步 Wiki 挂载，`session-store` 经单例 `SessionManager` 复用 SDK `FileSessionStorage` 缓存；Shell 启动与 profile canary 探针通过 TTL 延至 10 分钟；Wiki 快照以 16 并发加 stat 校验 LRU 缓存（2 s racy-clean 余量）采集文件；打包阶段在 `afterPack` 中经 `scripts/consolidate-unpacked-deps.mjs` 合并 real-Node 与 ASRT 纯 JS 解包依赖并禁用 `asar.smartUnpack`，大幅减少 Windows 物理脚本文件数。最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。发布门见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md)；下方 `0.2.0-alpha.2` 及更早记录保留原语境。
 

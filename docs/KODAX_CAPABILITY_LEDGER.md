@@ -16,6 +16,13 @@ Space 初始化共享 Host 时仍检查 `REQUIRED_HOST_METHODS`，其中包括�
 
 目录续页由 Space 在 IPC 边界处理。Host 当前返回完整列表，Space 按顺序校验目录摘要，检测到变化时最多重读一次。MCP 运行状态和外部 Agent 分别按服务标识和 Agent 标识校验顺序，允许实时状态更新。目录分页不改变任务历史的显示窗口。见[真实 Host 目录测试](../tests/e2e/sdk-catalog-alignment.spec.ts)和[收据测试](../apps/desktop/electron/ipc/space-extension-skills.test.ts)。
 
+## 2026-12-24 · Space `0.2.0-alpha.6` / Registry SDK `0.8.0-alpha.6`
+
+- 根与桌面工作区统一锁定 npm 发布包 `@kodax-ai/kodax@0.8.0-alpha.6`，完整性为 `sha512-llUl5icDKonlZmwtGJmxXouWthdeemueq+GO8rBn76qKMxSiuj3aOkZcvToQQqXhcBt9IeiLfbjVpuMPccgKcA==`。`kodax/2` 仍为 revision 11。[SDK 发布记录](https://github.com/icetomoyo/KodaX/releases/tag/v0.8.0-alpha.6)
+- Task Dock 分别折叠更早的已完成事项与已结束子 Agent。计划保留所有未完成事项和最近三项已完成事项。Agent 状态继续由 `actor.tree` 与 `actor.wait` 推送，不依赖对话历史条数。Quick Ask 按会话投影更新回复。
+- 后台命令日志从当前会话中 Host 已登记的本机日志读取，打开后持续刷新，命令结束时读取最终输出。日志跟随由用户的滚动位置决定。上下文量规按有效自动压缩阈值在 70% / 90% 提示，明细同时展示模型窗口上限。
+- 更新后的 Linux / macOS 原生文本事务随 SDK 交付，应用内 `space_manual` 自动继承 SDK 的可复制扩展属性与 ACL 保留说明。
+
 ## 2026-12-24 · Space `0.2.0-alpha.5` / Registry SDK `0.8.0-alpha.5`
 
 本次预发布使用 npm Registry 公开预发布包 `@kodax-ai/kodax@0.8.0-alpha.5`（`https://registry.npmjs.org/@kodax-ai/kodax/-/kodax-0.8.0-alpha.5.tgz`，`sha512-doEhKcjFxz8CVlCNs7apt5umStqnhPRdgTdQYgUbHUvdpkfG7KYvpk6xnGlq/0kCGpKuPaxU7pbJERIAUJSftQ==`，Host 契约保持 `kodax/2` rev 11，含五平台全量原生组件）。相对 `0.8.0-alpha.4`，Space 侧完成以下配套对齐与改进：

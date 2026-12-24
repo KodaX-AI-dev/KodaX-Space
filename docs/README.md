@@ -1,6 +1,6 @@
 # KodaX Space 文档中心
 
-> 2026-12-24 · [Space 0.2.0-alpha.5](releases/v0.2.0-alpha.5-release-readiness.md) 使用 KodaX 0.8.0-alpha.5（kodax/2 revision 11）。本版新增按服务商推荐快速档，Quick Ask、自动化和知识库可使用已保存的档位。应用内帮助与[用户手册](USER_MANUAL.zh-CN.md)已同步。正式版仍为 v0.1.47。
+> 2026-12-24 · [Space 0.2.0-alpha.6](releases/v0.2.0-alpha.6-release-readiness.md) 使用 KodaX 0.8.0-alpha.6 (kodax/2 revision 11)。Task Dock 优先显示当前任务，后台日志可跟随输出，上下文量规使用实际自动压缩阈值。应用内帮助与[用户手册](USER_MANUAL.zh-CN.md)同步。正式版仍为 v0.1.47。
 
 > 2026-12-23 预发布：版本基线更新为 Space `0.2.0-alpha.4`（跳过 `0.2.0-alpha.3` 以对齐 KodaX `0.8.0-alpha.4`），四个 workspace 与 lockfile 统一为 `0.2.0-alpha.4`；锁定 npm Registry `@kodax-ai/kodax@0.8.0-alpha.4`（`kodax/2` revision 11，五平台原生组件）。本版升级接入 KodaX `0.8.0-alpha.4`（rev 11 有状态 Host 工具 `serialScope` / `haltSerialScope`、`outputSchema` 类型化 Script `Promise<Leaf<T>>`、会话级预热 QuickJS Worker、Host v2 增量 `run-status-index` 与 `FileSessionStorage` 缓存及 Windows supervisor 加固），`spaceHostToolLease` 透传可选 `serialScope` / `outputSchema` / `haltSerialScope`，并带来四组 Space 侧性能优化：Windows 打包解包依赖合并瘦身（`win-unpacked` 从 3,227 降至约 378 文件）、`RuntimeHostAdapter` 复用权威 `observeHost` 文档与单例 `SessionManager` 避免冗余扫描、Shell 启动与 profile canary 探针通过缓存延长至 10 分钟、Wiki 快照增加 stat 校验 LRU 缓存与 16 并发读取。应用内 `space_manual`（`tools` 主题及自动继承的 SDK `0.8.0-alpha.4` `kodax_manual` 机制主题，不覆盖内建 `kodax_manual`）与用户手册同步，最新正式版仍为 `v0.1.47`（KodaX `0.7.97`）。发布门见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md)，发布结果见 [0.2.0-alpha.4 发布验证](releases/v0.2.0-alpha.4-release-verification.md)；下方 `0.2.0-alpha.2` 及更早记录保留原语境。
 
@@ -44,7 +44,7 @@
 
 Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍由内建 `kodax_manual` 提供；组合主题保留当前 SDK 原始正文与来源。真实 Coder 与 Partner 经共享 Host 的 Space 扩展组合产品手册，SDK 内建手册不被覆盖。
 
-当前预发布见 [0.2.0-alpha.5 发布记录](releases/v0.2.0-alpha.5-release-readiness.md) 和[发布验证](releases/v0.2.0-alpha.5-release-verification.md)。上一预发布见 [0.2.0-alpha.4 发布记录](releases/v0.2.0-alpha.4-release-readiness.md) / [0.2.0-alpha.4 发布验证](releases/v0.2.0-alpha.4-release-verification.md)；最新正式版 v0.1.47 的见 [0.1.47 发布记录](releases/v0.1.47-release-readiness.md) 与 [0.1.47 发布验证](releases/v0.1.47-release-verification.md)。旧 alpha.2–rc.11 发布资料保留原版本指纹；rc.3 与 0.2.0-alpha.3 未发布。
+当前预发布见 [0.2.0-alpha.6 发布记录](releases/v0.2.0-alpha.6-release-readiness.md)。上一预发布见 [0.2.0-alpha.5 发布记录](releases/v0.2.0-alpha.5-release-readiness.md)与[发布验证](releases/v0.2.0-alpha.5-release-verification.md)。正式版见 [0.1.47 发布记录](releases/v0.1.47-release-readiness.md)与[发布验证](releases/v0.1.47-release-verification.md)。
 
 ## 我想要……
 
@@ -92,8 +92,8 @@ Space 产品用法由只读 Host Tool `space_manual` 提供，SDK/CLI 机制仍�
 | `KNOWN_ISSUES.md`                                    | 当前问题                         | 已解决项保留结论，新增问题需有复现和状态                                 |
 | `BUILTIN_SKILLS.md`                                  | builtin 分发维护                 | 固定来源、许可、补丁、更新和打包完整性                                   |
 | `features/v0.2.0.md`                                | 当前预发布版本设计               | 0.2.0 线设计；F152、F154、F155、F097 随 `0.2.0-alpha.1` 交付，F156 T8 与 F157 留待正式版 |
-| `releases/v0.2.0-alpha.5-release-readiness.md` | 当前预发布记录 | 快速档、交互保护、SDK 0.8.0-alpha.5 与五平台发布门禁 |
-| `releases/v0.2.0-alpha.5-release-verification.md` | 当前预发布验证 | 同一提交的 CI、Build、Release，五平台成品验收，21 份下载与 4 份更新清单校验 |
+| `releases/v0.2.0-alpha.6-release-readiness.md` | 当前预发布记录 | Task Dock、后台日志、压缩阈值和五平台发布门禁 |
+| `releases/v0.2.0-alpha.5-release-verification.md` | 上一预发布验证 | 同一提交的 CI、Build、Release，五平台成品验收，21 份下载与 4 份更新清单校验 |
 | `releases/v0.2.0-alpha.4-release-readiness.md`       | 历史预发布记录                   | SDK `0.8.0-alpha.4`（`kodax/2` revision 11）接入、四组 Space 性能优化、Issue 269 修复、三平台本地验证与发布门禁 |
 | `releases/v0.2.0-alpha.4-release-verification.md`    | 历史预发布验证                   | 同 SHA 源码门（`ci` 一次通过、`build` attempt 2 通过）、五平台成品构建与消费验收（全部 5 平台 33/33 首次零重试通过）、21 个资产与 4 份更新清单校验 |
 | `releases/v0.2.0-alpha.2-release-readiness.md`       | 预发布记录                       | 在 `0.2.0-alpha.1` 之上带入其后六个修复；Windows、macOS 与 Linux VM 本地验证及发布门禁 |
