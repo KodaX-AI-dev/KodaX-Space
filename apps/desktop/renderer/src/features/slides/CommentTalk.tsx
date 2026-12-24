@@ -48,7 +48,7 @@ export function CommentWrite({
         }}
         className="block w-full resize-none rounded-lg bg-surface-2 px-2.5 py-1.5 text-[13px] leading-5 text-fg-primary outline-none placeholder:text-fg-muted"
       />
-      <div className="mt-2 flex items-center justify-end gap-1.5">
+      <div className="mt-2 flex flex-wrap items-center justify-end gap-1">
         <button
           type="button"
           disabled={empty}
@@ -63,7 +63,7 @@ export function CommentWrite({
           disabled={working || (empty && !canSendAlone)}
           onClick={() => write(true)}
           title={working ? t('slides.comment.busy') : undefined}
-          className="btn-accent inline-flex h-7 items-center gap-1 rounded-md px-2.5 text-xs disabled:opacity-40"
+          className="btn-accent inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md px-2.5 text-xs disabled:opacity-40"
         >
           {t('slides.comment.send')}
           <ArrowUp className="h-3.5 w-3.5" aria-hidden />

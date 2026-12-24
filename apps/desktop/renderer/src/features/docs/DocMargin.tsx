@@ -1,13 +1,14 @@
 // Beside the text: what has been remarked on it, and what the agent has changed in it. Each stands
 // at the height of the block it is about.
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { Check, LoaderCircle, Sparkles, Undo2 } from 'lucide-react';
 import { blockWords, type Doc, type DocBlock } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { CommentTalk, CommentWrite, isOpen } from '../slides/CommentTalk.js';
 import { FloatingPanel } from '../slides/SlidePopover.js';
+import { keepsTyping } from '../slides/slidePart.js';
 import { docDiff } from './docDiff.js';
 import type { DocChanged } from './docDrafts.js';
 
@@ -109,7 +110,7 @@ function ChangeCard({
               )}
         </p>
       )}
-      <div className="flex justify-end gap-1.5">
+      <div className="flex flex-wrap justify-end gap-1.5">
         <button type="button" onClick={onUndo} className="slide-field slide-field--button">
           <Undo2 className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden />
           {t(before ? 'docs.change.undo' : 'docs.change.remove')}
@@ -132,6 +133,7 @@ export function DocMargin({
   changed,
   shown,
   placing,
+  width,
   working,
   isAsked,
   onShow,
@@ -147,6 +149,8 @@ export function DocMargin({
   /** The comment or the changed block that is open, by id. */
   readonly shown: string | null;
   readonly placing: DocCommentPlace | null;
+  /** How wide a card beside the text can be; without room for one it opens over the page. */
+  readonly width: number | null;
   readonly working: boolean;
   readonly isAsked: (comment: string) => boolean;
   readonly onShow: (id: string | null) => void;
@@ -202,6 +206,20 @@ export function DocMargin({
     };
   }, [editor, said, changes]);
 
+  const writing = placing && (
+    <>
+      {placing.quote && (
+        <p className="mb-2 line-clamp-2 border-l-2 border-[#f1c40f] pl-2 text-xs text-fg-muted">
+          {placing.quote}
+        </p>
+      )}
+      <CommentWrite
+        label={t('slides.comment.placeholder')}
+        working={working}
+        onWrite={(text, send) => onWrite(placing, text, send)}
+      />
+    </>
+  );
   /** Several on one block stand side by side. */
   const places = new Map<string, number>();
   return (
@@ -219,7 +237,7 @@ export function DocMargin({
           <span
             key={`${kind}:${id}`}
             className="absolute"
-            style={{ top: tops.get(block) ?? 0, left: at * -26 }}
+            style={{ top: tops.get(block) ?? 0, left: at * 26 }}
             hidden={!tops.has(block)}
           >
             <button
@@ -245,7 +263,7 @@ export function DocMargin({
               )}
             </button>
             {open && (
-              <PinPanel id={id} onClose={() => onShow(null)}>
+              <PinPanel id={id} width={width} onClose={() => onShow(null)}>
                 {comment ? (
                   <CommentTalk
                     comment={comment}
@@ -282,50 +300,97 @@ export function DocMargin({
           <span ref={spot} className="doc-pin" data-kind="comment">
             {comments.length + 1}
           </span>
-          <FloatingPanel
-            at={placing.block}
-            near={() => spot.current!.getBoundingClientRect()}
-            side="below"
-            stays
-            focus="textarea"
-            onClose={onPlaced}
-            testId="doc-comment-new"
-            className="w-[284px]"
-          >
-            {placing.quote && (
-              <p className="mb-2 line-clamp-2 border-l-2 border-[#f1c40f] pl-2 text-xs text-fg-muted">
-                {placing.quote}
-              </p>
-            )}
-            <CommentWrite
-              label={t('slides.comment.placeholder')}
-              working={working}
-              onWrite={(text, send) => onWrite(placing, text, send)}
-            />
-          </FloatingPanel>
+          {width === null ? (
+            <FloatingPanel
+              at={placing.block}
+              near={() => spot.current!.getBoundingClientRect()}
+              stays
+              focus="textarea"
+              onClose={onPlaced}
+              testId="doc-comment-new"
+              className="w-[284px]"
+            >
+              {writing}
+            </FloatingPanel>
+          ) : (
+            <AsideCard width={width} stays onClose={onPlaced} testId="doc-comment-new">
+              {writing}
+            </AsideCard>
+          )}
         </span>
       )}
     </div>
   );
 }
 
+/** Beside the text, which has moved over for it; it goes along when the page is scrolled. */
+function AsideCard({
+  width,
+  stays = false,
+  testId,
+  onClose,
+  children,
+}: {
+  readonly width: number;
+  /** A press elsewhere leaves it open: there may be something written in it. */
+  readonly stays?: boolean;
+  readonly testId: string;
+  readonly onClose: () => void;
+  readonly children: ReactNode;
+}): JSX.Element {
+  const card = useRef<HTMLDivElement | null>(null);
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    card.current!.querySelector('textarea')?.focus({ preventScroll: true });
+    const onPointer = (event: PointerEvent): void => {
+      const target = event.target as Element;
+      if (stays || card.current?.contains(target)) return;
+      if (!target.closest?.('[data-floating], .doc-pin')) close.current();
+    };
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.isComposing) return;
+      event.stopPropagation();
+      close.current();
+    };
+    window.addEventListener('pointerdown', onPointer, true);
+    window.addEventListener('keydown', onKey, true);
+    return () => {
+      window.removeEventListener('pointerdown', onPointer, true);
+      window.removeEventListener('keydown', onKey, true);
+    };
+  }, [stays]);
+  return (
+    <div ref={card} className="doc-aside" style={{ width }} data-testid={testId} {...keepsTyping}>
+      {children}
+    </div>
+  );
+}
+
 function PinPanel({
   id,
+  width,
   onClose,
   children,
 }: {
   readonly id: string;
+  readonly width: number | null;
   readonly onClose: () => void;
-  readonly children: React.ReactNode;
+  readonly children: ReactNode;
 }): JSX.Element {
   const here = useRef<HTMLSpanElement | null>(null);
+  if (width !== null)
+    return (
+      <AsideCard key={id} width={width} onClose={onClose} testId="doc-margin-card">
+        {children}
+      </AsideCard>
+    );
   return (
     <>
       <span ref={here} className="absolute inset-0" aria-hidden />
       <FloatingPanel
         key={id}
         near={() => here.current!.parentElement!.firstElementChild!.getBoundingClientRect()}
-        side="below"
         focus="textarea"
         onClose={onClose}
         testId="doc-margin-card"

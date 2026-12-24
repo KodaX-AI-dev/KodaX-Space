@@ -5,14 +5,17 @@ import { useEffect, useMemo, useRef, useState, type PointerEvent, type RefObject
 import { createPortal } from 'react-dom';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { LexicalTypeaheadMenuPlugin, MenuOption } from '@lexical/react/LexicalTypeaheadMenuPlugin';
-import { GripVertical, type LucideIcon } from 'lucide-react';
+import { $isTableNode } from '@lexical/table';
+import { GripVertical, Plus, type LucideIcon } from 'lucide-react';
 import { $isElementNode, type LexicalEditor } from 'lexical';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { SlideMenu, type MenuAction } from '../slides/SlideMenu.js';
 import {
   $blockById,
+  $changeTable,
   $copyBlock,
   $insertBlocks,
+  $lastLineOf,
   $moveBlock,
   $pickedLines,
   $removeBlock,
@@ -273,6 +276,102 @@ export function DocHandle({
           }}
         />
       )}
+    </>
+  );
+}
+
+interface Edges {
+  readonly id: string;
+  readonly left: number;
+  readonly top: number;
+  readonly width: number;
+  readonly height: number;
+}
+/** How far around a table the pointer still counts as being at it. */
+const AROUND = 30;
+
+/** With the pointer at a table: one more row below it, one more column beside it. */
+export function DocTableEdges({
+  sheet,
+}: {
+  readonly sheet: RefObject<HTMLDivElement | null>;
+}): JSX.Element | null {
+  const { t } = useI18n();
+  const [editor] = useLexicalComposerContext();
+  const [at, setAt] = useState<Edges | null>(null);
+  useEffect(() => {
+    const paper = sheet.current;
+    if (!paper) return;
+    const look = (x: number, y: number): void => {
+      const table = blocksOf(editor).find((node) => {
+        if (!node.classList.contains('doc-table')) return false;
+        const { left, right, top, bottom } = node.getBoundingClientRect();
+        return x > left && x < right + AROUND && y > top && y < bottom + AROUND;
+      });
+      if (!table) return setAt(null);
+      const { offsetLeft: left, offsetTop: top, offsetWidth: width, offsetHeight: height } = table;
+      const next = { id: table.dataset.docBlock!, left, top, width, height };
+      setAt((now) => (JSON.stringify(now) === JSON.stringify(next) ? now : next));
+    };
+    const onMove = (event: globalThis.PointerEvent): void => {
+      if (event.buttons === 0) look(event.clientX, event.clientY);
+    };
+    const onLeave = (): void => setAt(null);
+    paper.addEventListener('pointermove', onMove);
+    paper.addEventListener('pointerleave', onLeave);
+    // What is added or taken away changes where the edges are.
+    const off = editor.registerUpdateListener(() =>
+      setAt((now) => {
+        const table = now && blocksOf(editor).find((node) => node.dataset.docBlock === now.id);
+        if (!table) return null;
+        const {
+          offsetLeft: left,
+          offsetTop: top,
+          offsetWidth: width,
+          offsetHeight: height,
+        } = table;
+        return { ...now, left, top, width, height };
+      }),
+    );
+    return () => {
+      paper.removeEventListener('pointermove', onMove);
+      paper.removeEventListener('pointerleave', onLeave);
+      off();
+    };
+  }, [editor, sheet]);
+  if (!at) return null;
+  const add = (act: 'rowBelow' | 'columnRight') => () =>
+    editor.update(() => {
+      const table = $blockById(at.id);
+      const line = $isTableNode(table) ? $lastLineOf(table) : null;
+      if (!line) return;
+      line.selectEnd();
+      $changeTable(act);
+    });
+  return (
+    <>
+      <button
+        type="button"
+        className="no-ix doc-table-add"
+        style={{ top: at.top + at.height + 5, left: at.left + at.width / 2 - 10 }}
+        title={t('slides.edit.addRow')}
+        aria-label={t('slides.edit.addRow')}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={add('rowBelow')}
+      >
+        <Plus className="h-3 w-3" strokeWidth={2.25} aria-hidden />
+      </button>
+      <button
+        type="button"
+        className="no-ix doc-table-add"
+        style={{ top: at.top + at.height / 2 - 10, left: at.left + at.width + 5 }}
+        title={t('slides.edit.addColumn')}
+        aria-label={t('slides.edit.addColumn')}
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={add('columnRight')}
+      >
+        <Plus className="h-3 w-3" strokeWidth={2.25} aria-hidden />
+      </button>
     </>
   );
 }

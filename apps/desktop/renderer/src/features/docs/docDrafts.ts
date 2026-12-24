@@ -30,6 +30,8 @@ export interface DocDraft {
   readonly version: number;
   /** Counts what did not come from the text editor, which then has to show it. */
   readonly turn: number;
+  /** The blocks of the last turn that are the agent's: to be written out, or to light up. */
+  readonly arrived: readonly string[];
   /** What the agent has changed and nobody has gone over yet. */
   readonly changed: DocChanged;
 }
@@ -84,6 +86,14 @@ export function changedBlocks(before: Doc, after: Doc, earlier: DocChanged = {})
   );
 }
 
+function arrivedBlocks(before: Doc, after: Doc): readonly string[] {
+  const known = new Map(before.blocks.map((block) => [block.id, block]));
+  return after.blocks.flatMap((block) => {
+    const was = known.get(block.id);
+    return block.type === 'pending' || (was && sameBlock(was, block)) ? [] : [block.id];
+  });
+}
+
 /** Typing sends the same block again and again; only its last state has to be kept. */
 function joined(first: Sitting['unsaved'], second: Sitting['unsaved']): Sitting['unsaved'] {
   if (first === 'whole' || second === 'whole') return 'whole';
@@ -124,6 +134,7 @@ export function openDoc(id: string, sessionId: string, version: number, content:
   sitting.own = null;
   put(id, {
     ...{ sessionId, doc, version, turn: (known?.turn ?? 0) + 1 },
+    arrived: known ? arrivedBlocks(known.doc, doc) : [],
     changed: known ? changedBlocks(known.doc, doc, known.changed) : {},
   });
 }
@@ -153,6 +164,7 @@ async function catchUp(
   const theirs: DocDraft = {
     ...known,
     ...{ doc, version: latest.data.version, turn: known.turn + 1 },
+    arrived: arrivedBlocks(known.doc, doc),
     changed: changedBlocks(known.doc, doc, known.changed),
   };
   sitting.own = null;
@@ -164,6 +176,7 @@ async function catchUp(
       put(id, {
         ...theirs,
         doc: merged,
+        arrived: arrivedBlocks(known.doc, merged),
         changed: changedBlocks(known.doc, merged, known.changed),
       });
       sitting.unsaved = unsaved;
@@ -239,7 +252,7 @@ function apply(id: string, changes: readonly DocChange[], typed: boolean): Doc |
     const changed = Object.fromEntries(
       Object.entries(draft.changed).filter(([block]) => known.has(block) && !touched.has(block)),
     );
-    put(id, { ...draft, doc, changed, turn: draft.turn + (shown ? 0 : 1) });
+    put(id, { ...draft, doc, changed, arrived: [], turn: draft.turn + (shown ? 0 : 1) });
     startSaving(id);
     return doc;
   } catch (error) {
@@ -283,7 +296,7 @@ export function restoreDoc(id: string, doc: Doc): void {
   const draft = draftOf(id);
   if (!draft) return;
   sittingOf(id).unsaved = 'whole';
-  put(id, { ...draft, doc, changed: {}, turn: draft.turn + 1 });
+  put(id, { ...draft, doc, changed: {}, arrived: [], turn: draft.turn + 1 });
   startSaving(id);
 }
 

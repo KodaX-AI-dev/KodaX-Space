@@ -6,6 +6,8 @@ import { SLIDES_IN_THE_MAKING, type ArtifactRefT } from '@kodax-space/space-ipc-
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 import { useDocDrafts } from '../docs/docDrafts.js';
+import { setDocHeader } from '../docs/docHeader.js';
+import { smoothly } from '../docs/docMotion.js';
 import { HAND_EDIT, useDeckDrafts } from './deckDrafts.js';
 import { useDeckExpanded } from './deckExpanded.js';
 import { SlidePopover } from './SlidePopover.js';
@@ -53,9 +55,11 @@ export function SlideActions({
   const numberOf = (v: number): number => versions.filter((item) => item.v <= v).length || 1;
   const Expand = expanded ? Minimize2 : Maximize2;
   // An outline is not a file to take away yet.
-  if (deckPlanned || docPlanned) return <></>;
+  const docTools = isDoc && <span ref={setDocHeader} className="flex items-center gap-0.5" />;
+  if (deckPlanned || docPlanned) return <>{docTools}</>;
   return (
     <div className="flex items-center gap-1">
+      {docTools}
       <SlidePopover
         label={t('slides.history.title')}
         testId="slide-history"
@@ -111,7 +115,7 @@ export function SlideActions({
       </SlidePopover>
       <button
         type="button"
-        onClick={() => setExpanded(!expanded)}
+        onClick={() => (isDoc ? smoothly(() => setExpanded(!expanded)) : setExpanded(!expanded))}
         aria-pressed={expanded}
         className="slide-tool"
         title={t(expanded ? 'slides.collapse' : isDoc ? 'docs.expandHint' : 'slides.expandHint')}

@@ -1,16 +1,18 @@
-// The document editor: headings on the left, the paper on its desk, settings on the right, and what
-// to put in at the foot. Beside the conversation it stays small; given the window it opens its
-// settings and takes requests for the agent itself.
+// The document editor: a page with nothing around it but the headings at its edge and one row of tools
+// at the foot. What concerns the document as a whole stands in the row of the tabs, and settings
+// open on the right when they are asked for.
 
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type KeyboardEvent,
   type RefObject,
 } from 'react';
+import { createPortal } from 'react-dom';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
 import { $isTableNode } from '@lexical/table';
 import { mergeRegister } from '@lexical/utils';
@@ -43,7 +45,7 @@ import { useAskedComments } from '../slides/useAskedComments.js';
 import {
   DocTableBar,
   DocToolbar,
-  DocViewBar,
+  DocViewTools,
   DocWordsBar,
   type DocCard,
   type DocTab,
@@ -63,11 +65,13 @@ import { findInDoc, replaceInDoc } from './docFind.js';
 import { DOC_INSERTS, type DocInsert } from './docInserts.js';
 import { DocInspector } from './DocInspector.js';
 import { DocMargin, type DocCommentPlace } from './DocMargin.js';
-import { DocHandle, DocSlashMenu, insertInto } from './DocMenus.js';
+import { DocHandle, DocSlashMenu, DocTableEdges, insertInto } from './DocMenus.js';
+import { useDocHeader } from './docHeader.js';
+import { glide, smoothly, stopGliding } from './docMotion.js';
 import { DocPlaceContext } from './DocObject.js';
-import { DocRail, sectionsOf } from './DocRail.js';
+import { DocOutline, sectionsOf } from './DocOutline.js';
 import { useDocSelection } from './docSelection.js';
-import { DocComposer, DocPaper } from './DocSurface.js';
+import { DocComposer, DocPaper, type DocStage } from './DocSurface.js';
 
 const keys = (): KeyGroups => [
   [
@@ -199,12 +203,16 @@ function useHeadingInView(
   editor: LexicalEditor,
   desk: RefObject<HTMLDivElement | null>,
   doc: Doc,
+  /** The heading that was gone to. It counts until someone moves the page, also where it cannot
+      come to the top because the document ends below it. */
+  goneTo: RefObject<string | null>,
 ): string | null {
   const [current, setCurrent] = useState<string | null>(null);
   useEffect(() => {
     const node = desk.current;
     if (!node) return;
     const look = (): void => {
+      if (goneTo.current) return setCurrent(goneTo.current);
       const root = editor.getRootElement();
       const line = node.getBoundingClientRect().top + 140;
       const passed = [...(root?.querySelectorAll<HTMLElement>('[data-line="heading"]') ?? [])];
@@ -214,7 +222,7 @@ function useHeadingInView(
     look();
     node.addEventListener('scroll', look, { passive: true });
     return () => node.removeEventListener('scroll', look);
-  }, [editor, desk, doc]);
+  }, [editor, desk, doc, goneTo]);
   return current;
 }
 
@@ -236,6 +244,66 @@ function useSettled(desk: RefObject<HTMLDivElement | null>): boolean {
     };
   }, [desk]);
   return settled;
+}
+
+/** The room for a card beside the text: how wide it can be, and how far the text moves for it. */
+interface Beside {
+  readonly width: number;
+  readonly shift: number;
+}
+const CARD = { least: 190, most: 300, gap: 10, edge: 10 } as const;
+/** What stays at the left of the text at the least; its handles step aside meanwhile. */
+const LEFT = 20;
+
+function useBeside(
+  desk: RefObject<HTMLDivElement | null>,
+  sheet: RefObject<HTMLDivElement | null>,
+): Beside | null {
+  const [beside, setBeside] = useState<Beside | null>(null);
+  useLayoutEffect(() => {
+    const [area, paper] = [desk.current!, sheet.current!];
+    const measure = (): void => {
+      const side = parseFloat(getComputedStyle(paper).paddingRight);
+      const free = (area.clientWidth - paper.clientWidth) / 2 + side;
+      const most = Math.max(0, free - LEFT);
+      const width = Math.floor(Math.min(CARD.most, free + most - CARD.gap - CARD.edge));
+      const shift = Math.max(0, width + CARD.gap + CARD.edge - free);
+      setBeside((now) =>
+        width < CARD.least
+          ? null
+          : now?.width === width && now.shift === shift
+            ? now
+            : { width, shift },
+      );
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(area);
+    observer.observe(paper);
+    return () => observer.disconnect();
+  }, [desk, sheet]);
+  return beside;
+}
+
+/** While someone types there is only the text; the first move of the pointer brings back the rest. */
+function useQuiet(editor: LexicalEditor, frame: RefObject<HTMLDivElement | null>): void {
+  useEffect(() => {
+    const node = frame.current;
+    if (!node) return;
+    const quiet = (): void => void (node.dataset.quiet = 'true');
+    const wake = (): void => void delete node.dataset.quiet;
+    const off = editor.registerRootListener((root, before) => {
+      before?.removeEventListener('beforeinput', quiet);
+      root?.addEventListener('beforeinput', quiet);
+    });
+    node.addEventListener('pointermove', wake);
+    node.addEventListener('focusout', wake);
+    return () => {
+      off();
+      node.removeEventListener('pointermove', wake);
+      node.removeEventListener('focusout', wake);
+    };
+  }, [editor, frame]);
 }
 
 interface DocEditorProps {
@@ -263,16 +331,20 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
   const [data, setData] = useState<string | null>(null);
   const [card, setCard] = useState<DocCard | null>(null);
   const [zoom, setZoom] = useState(1);
-  // With the window to itself there is room for the settings.
-  const [tab, setTab] = useState<DocTab | null>(expanded ? 'properties' : null);
-  useEffect(() => setTab(expanded ? 'properties' : null), [expanded]);
+  const [tab, setTab] = useState<DocTab | null>(null);
+  const [asking, setAsking] = useState(false);
   const root = useRef<HTMLDivElement | null>(null);
   const desk = useRef<HTMLDivElement | null>(null);
   const sheet = useRef<HTMLDivElement | null>(null);
   const askField = useRef<HTMLInputElement | null>(null);
+  const caret = useRef<HTMLSpanElement | null>(null);
+  const header = useDocHeader((state) => state.slot);
   const settled = useSettled(desk);
+  const beside = useBeside(desk, sheet);
+  useQuiet(editor, root);
   useColumnDrag(editor);
-  const heading = useHeadingInView(editor, desk, doc);
+  const goneTo = useRef<string | null>(null);
+  const heading = useHeadingInView(editor, desk, doc, goneTo);
 
   const pending = doc.blocks.filter((block) => block.type === 'pending');
   const making = isStreaming && !doc.planning && pending.length > 0;
@@ -323,14 +395,23 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
     [editor],
   );
   const goTo = useCallback(
-    (block: string, where: ScrollLogicalPosition = 'start') =>
-      domOf(block)?.scrollIntoView({ block: where, behavior: 'smooth' }),
+    (block: string, where: 'start' | 'center' = 'start') => {
+      const [node, area] = [domOf(block), desk.current];
+      if (!node || !area) return;
+      const top = node.getBoundingClientRect().top - area.getBoundingClientRect().top;
+      glide(area, area.scrollTop + top - (where === 'start' ? 48 : area.clientHeight * 0.36));
+    },
     [domOf],
   );
 
   // ---- watching the agent write
 
   const [following, setFollowing] = useState(true);
+  const isFollowing = useRef(following);
+  isFollowing.current = following;
+  const stage = useMemo<DocStage>(() => ({ desk, caret, following: isFollowing }), []);
+  const nowWriting = useRef(writing);
+  nowWriting.current = writing;
   const wasMaking = useRef(making);
   useEffect(() => {
     if (making && !wasMaking.current) setFollowing(true);
@@ -338,10 +419,13 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
       pushToast(t('docs.made', { count: lengthOf(doc) }), 'success', 5000);
     wasMaking.current = making;
   }, [making, pending.length, doc, t]);
+  // From there on the caret of the agent takes the desk along.
   useEffect(() => {
-    if (writing && following) goTo(writing, 'center');
-  }, [writing, following, goTo]);
+    if (making && following && nowWriting.current) goTo(nowWriting.current, 'center');
+  }, [making, following, goTo]);
   const stopFollowing = (): void => {
+    if (desk.current) stopGliding(desk.current);
+    goneTo.current = null;
     if (making) setFollowing(false);
   };
   const awaited = useRef(false);
@@ -360,8 +444,11 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
         run: () => setExpanded(false),
       });
   }, [isStreaming, t]);
+  useEffect(() => {
+    if (asking) askField.current?.focus();
+  }, [asking]);
   const askHere = (): void => {
-    if (expanded) askField.current?.focus();
+    if (expanded) setAsking(true);
     else window.dispatchEvent(new Event('kodax-space.focus-textarea'));
   };
 
@@ -409,7 +496,7 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
     if (!next) return;
     goTo(next, 'center');
     // Once it is in view, so that the card opens where the change is.
-    setTimeout(() => setShown(next), 350);
+    setTimeout(() => setShown(next), 460);
   };
 
   const place = useMemo(
@@ -417,19 +504,21 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
       ...{ id, writing },
       onData: setData,
       onAbout: (nodeKey: string, about: string) => editor.update(() => $setAbout(nodeKey, about)),
+      onGo: (block: string) => goTo(block),
     }),
-    [id, writing, editor],
+    [id, writing, editor, goTo],
   );
   const insert = (what: DocInsert): void => insertInto(editor, what, t('slides.edit.newSeries'));
   const inserts = DOC_INSERTS.filter(
     ([, , { what }]) => what !== 'table' && what !== 'chart' && what !== 'image',
-  ).map(([name, , what]) => ({ name: t(name), insert: what }));
+  ).map(([name, , what, Icon]) => ({ name: t(name), insert: what, Icon }));
   const closeCard = (): void => {
     setCard(null);
     editor.focus();
   };
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>): void => {
+    goneTo.current = null;
     const held = event.metaKey || event.ctrlKey;
     const key = event.key.toLowerCase();
     if (held && !event.shiftKey && key === 'f') setCard('find');
@@ -446,6 +535,8 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
   /** Where looking for words begins: at the caret, or at what is in view. */
   const from = now?.blocks[0] ?? heading;
   const chart = data ? doc.blocks.find((block) => block.id === data) : undefined;
+  /** A card stands beside the text, which has moved over for it. */
+  const isAside = placing !== null || shown !== null;
   const wordsBar = now?.mode === 'words' && settled && !placing && card !== 'find';
   const sections = sectionsOf(doc);
   const nameOf = (block: DocBlock): string => {
@@ -494,27 +585,21 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
     <DocPlaceContext.Provider value={place}>
       <div
         ref={root}
-        className="slides-frame"
+        className="slides-frame doc-frame"
         data-inspector={tab !== null}
         data-testid="doc-view"
-        data-planning={doc.planning === true}
+        data-planning={doc.planning === true || making}
         onKeyDown={onKeyDown}
       >
-        <DocRail
-          doc={doc}
-          current={heading}
-          writing={writing}
-          changed={changes}
-          onGo={(block) => {
-            stopFollowing();
-            goTo(block);
-          }}
-        />
-        <div className="slides-desk relative min-h-0 min-w-0 flex-1">
+        <div
+          className="slides-desk relative min-h-0 min-w-0 flex-1"
+          data-aside={isAside && beside !== null}
+        >
           <div
             ref={desk}
             className="doc-desk"
             onWheel={stopFollowing}
+            onPointerDown={() => (goneTo.current = null)}
             onDragOver={(event) => {
               if (event.dataTransfer.types.includes('Files')) event.preventDefault();
             }}
@@ -533,12 +618,20 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
             <div
               ref={sheet}
               className="doc-sheet doc-sheet--open"
-              style={{ ['--doc-u' as string]: `${zoom}px` }}
+              style={{
+                ['--doc-zoom' as string]: zoom,
+                ...(isAside && beside ? { transform: `translateX(${-beside.shift}px)` } : {}),
+              }}
             >
-              <DocPaper id={id} onNow={report} onLink={startLink} />
+              <DocPaper id={id} stage={stage} onNow={report} onLink={startLink} />
+              <span ref={caret} className="doc-agent-caret" aria-hidden>
+                <span className="doc-agent-tag">AI</span>
+              </span>
               <DocHandle sheet={sheet} onAskAgent={askHere} onComment={startComment} />
+              {!doc.planning && <DocTableEdges sheet={sheet} />}
               <DocMargin
                 doc={doc}
+                width={beside?.width ?? null}
                 changed={changed}
                 shown={shown}
                 placing={placing}
@@ -563,14 +656,29 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
               />
             </div>
           </div>
-          <DocViewBar
-            zoom={zoom}
-            words={lengthOf(doc)}
-            tab={tab}
-            onZoom={setZoom}
-            onTab={setTab}
-            onCard={setCard}
+          <DocOutline
+            doc={doc}
+            current={heading}
+            writing={writing}
+            changed={changes}
+            onGo={(block) => {
+              stopFollowing();
+              goneTo.current = block;
+              goTo(block);
+            }}
           />
+          {header &&
+            createPortal(
+              <DocViewTools
+                zoom={zoom}
+                words={lengthOf(doc)}
+                tab={tab}
+                onZoom={setZoom}
+                onTab={(next) => smoothly(() => setTab(next))}
+                onCard={setCard}
+              />,
+              header,
+            )}
           {notice && !wordsBar && <SlideNotice {...notice} busy={making} />}
           {wordsBar && (
             <DocWordsBar
@@ -586,23 +694,22 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
           {now?.table && !wordsBar && settled && !placing && card === null && (
             <DocTableBar now={now} scroller={desk} />
           )}
-          {!doc.planning && (
+          {!doc.planning && !making && (
             <DocToolbar
               inserts={inserts}
               canUndo={can.undo}
               canRedo={can.redo}
               onInsert={insert}
               onComment={() => startComment()}
-              {...(expanded
-                ? {
-                    ask: {
-                      field: askField,
-                      working: isStreaming,
-                      onAsk: ask,
-                      placeholder: t(now?.mode === 'words' ? 'docs.ask.words' : 'docs.ask.whole'),
-                    },
-                  }
-                : {})}
+              now={now}
+              ask={{
+                field: askField,
+                working: isStreaming,
+                onAsk: ask,
+                placeholder: t(now?.mode === 'words' ? 'docs.ask.words' : 'docs.ask.whole'),
+                asking,
+                onAsking: setAsking,
+              }}
             />
           )}
           <DocSlashMenu series={t('slides.edit.newSeries')} />
@@ -645,8 +752,8 @@ function Editor({ id, sessionId }: DocEditorProps): JSX.Element {
             doc={doc}
             now={now}
             tab={tab}
-            onTab={setTab}
-            onStyle={(style) => change([{ op: 'style', style }])}
+            onTab={(next) => (next && tab ? setTab(next) : smoothly(() => setTab(next)))}
+            onStyle={(style) => smoothly(() => change([{ op: 'style', style }]))}
             onHeader={(header) => change([{ op: 'header', header }])}
             onData={setData}
           />

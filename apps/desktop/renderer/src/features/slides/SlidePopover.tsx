@@ -111,7 +111,7 @@ export function FloatingPanel({
       data-floating
       data-testid={testId}
       style={place ?? { left: 0, top: 0, visibility: 'hidden' }}
-      className={`fixed z-[60] rounded-xl border border-border-default bg-surface-4 p-3 shadow-xl ${className}`}
+      className={`fixed z-[60] rounded-xl border border-border-default bg-surface-4 p-3 shadow-xl ${place ? 'slide-panel' : ''} ${className}`}
       // Drawn elsewhere, but still inside the editor for React: a press here is not one there.
       onPointerDown={(event) => event.stopPropagation()}
       {...keepsTyping}

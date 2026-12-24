@@ -33,6 +33,7 @@ export interface DocPlace {
   readonly onData: (block: string) => void;
   /** Another word on what a part will say. */
   readonly onAbout: (nodeKey: NodeKey, about: string) => void;
+  readonly onGo: (block: string) => void;
 }
 export const DocPlaceContext = createContext<DocPlace | null>(null);
 
@@ -52,6 +53,7 @@ function Pending({
     return (
       <div className="doc-pending" data-now={writing === block.id}>
         {block.about || t('docs.pending')}
+        {writing === block.id && <span className="doc-agent-tag">AI</span>}
       </div>
     );
   const keep = (): void => {
@@ -79,7 +81,7 @@ function Pending({
 
 function Drawn({ block, nodeKey }: { block: DocThing; nodeKey: NodeKey }): JSX.Element {
   const { t } = useI18n();
-  const { id, onData } = useContext(DocPlaceContext)!;
+  const { id, onData, onGo } = useContext(DocPlaceContext)!;
   const doc = useDocDrafts((state) => state.drafts[id]?.doc);
   switch (block.type) {
     case 'chart':
@@ -111,7 +113,7 @@ function Drawn({ block, nodeKey }: { block: DocThing; nodeKey: NodeKey }): JSX.E
         </div>
       );
     case 'toc':
-      return <DocContents blocks={doc?.blocks ?? []} />;
+      return <DocContents blocks={doc?.blocks ?? []} onGo={onGo} />;
     case 'pending':
       return <Pending nodeKey={nodeKey} block={block} />;
   }

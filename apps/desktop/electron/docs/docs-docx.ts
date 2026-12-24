@@ -93,7 +93,7 @@ function stylesXml(style: DocStyle): string {
     const mark =
       level !== 1 || !style.mark
         ? ''
-        : `<w:pBdr>${style.mark === 'rule' ? side('bottom', main, 6, 4) : side('left', main, 24, 8)}</w:pBdr>`;
+        : `<w:pBdr>${style.mark === 'rule' ? side('bottom', style.line, 6, 4) : side('left', main, 24, 8)}</w:pBdr>`;
     const space =
       level === 0
         ? spacing(0, points * 0.55, 1.3)

@@ -20,8 +20,15 @@ export type DocContent = WithoutId<DocBlock>;
 
 export class DocMarkdownError extends Error {}
 
-/** What a marker pen leaves. */
-export const DOC_MARKER = '#FFF1A6';
+/** The colors to put behind words, by the names they have in Markdown: `==done=={green}`. */
+export const DOC_MARKS = {
+  ...{ yellow: '#FFF1A6', amber: '#FFD9A8', red: '#FBD0CC', pink: '#F7CFE4' },
+  ...{ violet: '#DDD5FA', blue: '#CFE0FA', green: '#D3EDD0', gray: '#E6E8EB' },
+} as const;
+/** What a marker pen leaves, when no color is named. */
+export const DOC_MARKER = DOC_MARKS.yellow;
+const markName = (color: string): string | undefined =>
+  Object.entries(DOC_MARKS).find(([, known]) => known === color)?.[0];
 
 // ---- words
 
@@ -105,8 +112,15 @@ function wordsOf(text: string, looks: DocLooks): DocRun[] {
     const end = pair ? closeOf(text, at + pair[0].length, pair[0], pair[1]) : -1;
     if (pair && end > 0) {
       flush();
-      runs.push(...wordsOf(text.slice(at + pair[0].length, end), { ...looks, ...pair[2] }));
-      at = end + pair[1].length;
+      const named = pair[0] === '==' ? /^\{([a-z]+)\}/.exec(text.slice(end + 2, end + 12)) : null;
+      const color = named && DOC_MARKS[named[1] as keyof typeof DOC_MARKS];
+      runs.push(
+        ...wordsOf(text.slice(at + pair[0].length, end), {
+          ...looks,
+          ...(color ? { highlight: color } : pair[2]),
+        }),
+      );
+      at = end + pair[1].length + (color ? named[0].length : 0);
       continue;
     }
     plain += text[at];
@@ -136,7 +150,10 @@ function runMarkdown(run: DocRun): string {
   let text = escaped(words);
   if (run.italic) text = `*${text}*`;
   if (run.strike) text = `~~${text}~~`;
-  if (run.highlight) text = `==${text}==`;
+  if (run.highlight) {
+    const name = markName(run.highlight);
+    text = `==${text}==${name && name !== 'yellow' ? `{${name}}` : ''}`;
+  }
   if (run.underline) text = `<u>${text}</u>`;
   if (run.bold) text = `**${text}**`;
   if (run.link) text = `[${text}](${run.link.replace(/[()\s]/g, encodeURIComponent)})`;
@@ -146,7 +163,7 @@ export const docWordsMarkdown = (runs: readonly DocRun[]): string => {
   // What Markdown cannot say, such as a color, is no reason to break the words apart.
   const said = tidyRuns(
     runs.map(({ color: _color, size: _size, face: _face, ...run }) =>
-      run.highlight ? { ...run, highlight: DOC_MARKER } : run,
+      run.highlight && !markName(run.highlight) ? { ...run, highlight: DOC_MARKER } : run,
     ),
   );
   return said.map(runMarkdown).join('');
@@ -432,11 +449,19 @@ function plainMarkdown(block: DocBlock, number: number | undefined): string | nu
   }
 }
 
+const unmarked = (runs: readonly DocRun[]): DocRun[] =>
+  tidyRuns(runs.map(({ highlight: _highlight, ...run }) => run));
+
 /** A whole document as Markdown, for a file. */
 export function docMarkdown(blocks: readonly DocBlock[]): string {
   const numbers = docNumbers(blocks);
   return blocks
-    .flatMap((block) => {
+    .flatMap((given) => {
+      const block: DocBlock = isWritten(given)
+        ? { ...given, runs: unmarked(given.runs) }
+        : given.type === 'table'
+          ? { ...given, rows: given.rows.map((row) => row.map(unmarked)) }
+          : given;
       const text = plainMarkdown(block, numbers.get(block.id));
       return text === null ? [] : [{ text, item: block.type === 'item' }];
     })

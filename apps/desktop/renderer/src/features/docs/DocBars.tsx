@@ -10,6 +10,7 @@ import {
   BetweenVerticalEnd,
   BetweenVerticalStart,
   Bold,
+  CaseSensitive,
   ChartColumn,
   Columns3,
   Ellipsis,
@@ -17,6 +18,7 @@ import {
   ImagePlus,
   Italic,
   Link2,
+  type LucideIcon,
   MessageSquarePlus,
   Palette,
   PanelTop,
@@ -182,7 +184,7 @@ export function DocWordsBar({
   return (
     <div
       ref={bar}
-      className="slides-bar slides-float"
+      className="slides-bar slides-float doc-float"
       role="toolbar"
       aria-label={t('slides.edit.tools')}
       data-testid="doc-words-bar"
@@ -270,7 +272,7 @@ export function DocTableBar({
   return (
     <div
       ref={bar}
-      className="slides-bar slides-float"
+      className="slides-bar slides-float doc-float"
       role="toolbar"
       aria-label={t('slides.kind.table')}
       data-testid="doc-table-bar"
@@ -327,8 +329,45 @@ export function DocTableBar({
   );
 }
 
+/** A button that opens into a line to write in, right where it is. */
+function AskAgent({
+  asking,
+  onAsking,
+  ...ask
+}: Parameters<typeof AskField>[0] & {
+  readonly asking: boolean;
+  readonly onAsking: (on: boolean) => void;
+}): JSX.Element {
+  const { t } = useI18n();
+  return (
+    <span
+      className="doc-ask"
+      data-open={asking}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget) && ask.field.current?.value === '')
+          onAsking(false);
+      }}
+    >
+      {asking ? (
+        <AskField {...ask} />
+      ) : (
+        <button
+          type="button"
+          onClick={() => onAsking(true)}
+          className="slide-tool slide-tool--ask"
+          data-testid="doc-ask-agent"
+        >
+          <Sparkles className="h-4 w-4" strokeWidth={1.75} aria-hidden />
+          {t('slides.edit.askAgent')}
+        </button>
+      )}
+    </span>
+  );
+}
+
 export function DocToolbar({
   inserts,
+  now,
   canUndo,
   canRedo,
   onInsert,
@@ -336,31 +375,33 @@ export function DocToolbar({
   ask,
 }: {
   /** What the menu of things to put in has besides a table, a picture and a chart. */
-  readonly inserts: readonly { readonly name: string; readonly insert: DocInsert }[];
+  readonly inserts: readonly {
+    readonly name: string;
+    readonly insert: DocInsert;
+    readonly Icon: LucideIcon;
+  }[];
+  readonly now: DocNow | null;
   readonly canUndo: boolean;
   readonly canRedo: boolean;
   readonly onInsert: (insert: DocInsert) => void;
   readonly onComment: () => void;
-  readonly ask?: Parameters<typeof AskField>[0];
+  readonly ask: Parameters<typeof AskAgent>[0];
 }): JSX.Element {
   const { t } = useI18n();
   const [editor] = useLexicalComposerContext();
-  const named = (Icon: typeof Bold, name: MessageKey): ReactNode => (
-    <>
-      <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden />
-      <span className="slide-tool-text">{t(name)}</span>
-    </>
+  const icon = (Icon: LucideIcon): ReactNode => (
+    <Icon className="h-4 w-4" strokeWidth={1.75} aria-hidden />
   );
   return (
     <div
-      className="slides-bar absolute bottom-3.5 left-1/2 -translate-x-1/2"
+      className="slides-bar doc-tools"
       role="toolbar"
       aria-label={t('slides.edit.tools')}
       data-testid="doc-tools"
       {...keepsTyping}
     >
       <Tool
-        label={t('slides.edit.undo')}
+        label={`${t('slides.edit.undo')} ${command('Z')}`}
         Icon={Undo2}
         disabled={!canUndo}
         onClick={() => editor.dispatchCommand(UNDO_COMMAND, undefined)}
@@ -372,11 +413,17 @@ export function DocToolbar({
         onClick={() => editor.dispatchCommand(REDO_COMMAND, undefined)}
       />
       <Divider />
+      <KindMenu
+        line={now?.table ? null : (now?.line ?? null)}
+        side="above"
+        button={icon(CaseSensitive)}
+        onChange={(kind) => editor.update(() => $setKind(kind))}
+      />
       <SlidePopover
         label={t('slides.edit.addTable')}
         side="above"
         testId="doc-table-size"
-        button={named(Table2, 'slides.kind.table')}
+        button={icon(Table2)}
       >
         {(close) => (
           <TableSize
@@ -390,12 +437,11 @@ export function DocToolbar({
       <SlidePictureMenu
         label={t('slides.edit.addPicture')}
         side="above"
-        button={named(ImagePlus, 'slides.kind.image')}
+        button={icon(ImagePlus)}
         onChoose={(asset) => onInsert({ what: 'image', asset: asset.id })}
       />
       <Tool
         label={t('slides.edit.addChart')}
-        text={t('slides.kind.chart')}
         Icon={ChartColumn}
         onClick={() => onInsert({ what: 'chart' })}
       />
@@ -403,35 +449,29 @@ export function DocToolbar({
         label={t('docs.insert.title')}
         side="above"
         testId="doc-insert-menu"
-        className="!p-1.5"
-        button={named(Plus, 'docs.insert.title')}
+        className="min-w-[176px] !p-1.5"
+        button={icon(Plus)}
       >
         {(close) =>
-          inserts.map(({ name, insert }) => (
-            <MenuItem
+          inserts.map(({ name, insert, Icon }) => (
+            <button
               key={name}
-              label={name}
+              type="button"
               onClick={() => {
                 close();
                 onInsert(insert);
               }}
-            />
+              className="flex h-8 w-full items-center gap-2.5 rounded-md px-2.5 text-left text-[13px] text-fg-primary hover:bg-hover-bg"
+            >
+              <Icon className="h-4 w-4 text-fg-muted" strokeWidth={1.75} aria-hidden />
+              {name}
+            </button>
           ))
         }
       </SlidePopover>
+      <Tool label={t('slides.comment.add')} Icon={MessageSquarePlus} onClick={onComment} />
       <Divider />
-      <Tool
-        label={t('slides.comment.add')}
-        text={t('slides.comment.title')}
-        Icon={MessageSquarePlus}
-        onClick={onComment}
-      />
-      {ask && (
-        <>
-          <Divider />
-          <AskField {...ask} />
-        </>
-      )}
+      <AskAgent {...ask} />
     </div>
   );
 }
@@ -440,7 +480,8 @@ export type DocTab = 'properties' | 'style';
 export type DocCard = 'find' | 'keys';
 export const DOC_ZOOMS = [0.75, 0.9, 1, 1.25, 1.5, 2] as const;
 
-export function DocViewBar({
+/** What concerns the document as a whole. It stands in the row of the tabs, off the page. */
+export function DocViewTools({
   zoom,
   words,
   tab,
@@ -465,83 +506,64 @@ export function DocViewBar({
     if (next) onZoom(next);
   };
   return (
-    <div className="slides-bar absolute right-3 top-3">
+    <>
       <Tool
         label={t('slides.changeStyle')}
-        text={t('slides.changeStyle')}
         Icon={Palette}
         pressed={tab === 'style'}
         onClick={() => onTab(tab === 'style' ? null : 'style')}
       />
       <Tool
         label={t('slides.edit.properties')}
-        text={t('slides.edit.properties')}
         Icon={SlidersHorizontal}
         pressed={tab === 'properties'}
         onClick={() => onTab(tab === 'properties' ? null : 'properties')}
       />
-      <Divider />
-      <span className="whitespace-nowrap px-1 text-xs tabular-nums text-fg-muted">
-        {t('docs.words', { count: words })}
-      </span>
-      <Divider />
-      <SlidePopover
-        label={t('slides.edit.zoom')}
-        testId="doc-zoom-menu"
-        className="!p-1.5"
-        button={
-          <span className="min-w-[34px] px-0.5 text-center text-xs tabular-nums">
-            {Math.round(zoom * 100)}%
-          </span>
-        }
-      >
-        {(close) => (
-          <>
-            <div className="mb-1 flex items-center justify-between px-1">
-              <Tool label={t('slides.edit.zoomOut')} Icon={ZoomOut} onClick={() => step(-1)} />
-              <span className="text-xs tabular-nums text-fg-secondary">
-                {Math.round(zoom * 100)}%
-              </span>
-              <Tool label={t('slides.edit.zoomIn')} Icon={ZoomIn} onClick={() => step(1)} />
-            </div>
-            {DOC_ZOOMS.map((item) => (
-              <MenuItem
-                key={item}
-                label={`${item * 100}%`}
-                onClick={() => {
-                  close();
-                  onZoom(item);
-                }}
-              />
-            ))}
-          </>
-        )}
-      </SlidePopover>
       <SlidePopover
         label={t('slides.edit.more')}
         testId="doc-more-menu"
-        className="!p-1.5"
+        className="min-w-[208px] !p-1.5"
         button={<Ellipsis className="h-4 w-4" strokeWidth={1.75} aria-hidden />}
       >
-        {(close) =>
-          (
-            [
-              ['find', 'slides.find.title', 'F'],
-              ['keys', 'slides.keys.title', '/'],
-            ] as const
-          ).map(([card, label, key]) => (
-            <MenuItem
-              key={card}
-              label={t(label)}
-              keys={command(key)}
-              onClick={() => {
-                close();
-                onCard(card);
-              }}
-            />
-          ))
-        }
+        {(close) => (
+          <>
+            {(
+              [
+                ['find', 'slides.find.title', 'F'],
+                ['keys', 'slides.keys.title', '/'],
+              ] as const
+            ).map(([card, label, key]) => (
+              <MenuItem
+                key={card}
+                label={t(label)}
+                keys={command(key)}
+                onClick={() => {
+                  close();
+                  onCard(card);
+                }}
+              />
+            ))}
+            <div className="mx-2 my-1 h-px bg-border-default" />
+            <div className="flex h-8 items-center gap-0.5 pl-2.5 pr-1 text-[13px] text-fg-primary">
+              <span className="mr-auto">{t('slides.edit.zoom')}</span>
+              <Tool label={t('slides.edit.zoomOut')} Icon={ZoomOut} onClick={() => step(-1)} />
+              <button
+                type="button"
+                title="100%"
+                onClick={() => onZoom(1)}
+                className="slide-tool min-w-[42px] tabular-nums"
+              >
+                {Math.round(zoom * 100)}%
+              </button>
+              <Tool label={t('slides.edit.zoomIn')} Icon={ZoomIn} onClick={() => step(1)} />
+            </div>
+            <div className="mx-2 my-1 h-px bg-border-default" />
+            <p className="px-2.5 py-1 text-xs tabular-nums text-fg-muted">
+              {t('docs.words', { count: words })}
+            </p>
+          </>
+        )}
       </SlidePopover>
-    </div>
+    </>
   );
 }

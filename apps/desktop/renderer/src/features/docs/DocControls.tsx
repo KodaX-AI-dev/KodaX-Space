@@ -12,7 +12,7 @@ import {
   ListChecks,
   ListOrdered,
 } from 'lucide-react';
-import { docStyle, type DocColor, type DocList } from '@kodax-space/space-ipc-schema';
+import { DOC_MARKS, docStyle, type DocColor, type DocList } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
 import { Option } from '../slides/slideControls.js';
@@ -45,10 +45,15 @@ export const ALIGNMENTS = [
 export function KindMenu({
   line,
   wide = false,
+  button,
+  side,
   onChange,
 }: {
   readonly line: DocLine | null;
   readonly wide?: boolean;
+  /** Instead of the name of the kind there is now. */
+  readonly button?: ReactNode;
+  readonly side?: 'above';
   readonly onChange: (kind: LineKind) => void;
 }): JSX.Element {
   const { t } = useI18n();
@@ -59,12 +64,19 @@ export function KindMenu({
       label={t('docs.kind.title')}
       testId="doc-kind-menu"
       className="min-w-[176px] !p-1.5"
-      buttonClass={wide ? 'slide-field slide-field--button w-full' : 'slide-tool slide-tool--named'}
+      side={side}
+      buttonClass={
+        wide
+          ? 'slide-field slide-field--button w-full'
+          : `slide-tool ${button ? '' : 'slide-tool--named'}`
+      }
       button={
-        <>
-          <span className="min-w-0 flex-1 truncate text-left">{t(name)}</span>
-          <ChevronDown className="h-3 w-3 shrink-0 opacity-60" strokeWidth={2} aria-hidden />
-        </>
+        button ?? (
+          <>
+            <span className="min-w-0 flex-1 truncate text-left">{t(name)}</span>
+            <ChevronDown className="h-3 w-3 shrink-0 opacity-60" strokeWidth={2} aria-hidden />
+          </>
+        )
       }
     >
       {(close) =>
@@ -91,9 +103,7 @@ const INKS = [
   ...['#000000', '#5F6670', '#C0392B', '#C77700', '#1F7A5C', '#1F8A8A', '#2F6FD6', '#5B4BD6'],
   ...['#8C3B2A', '#B4327A', '#E67E22', '#F1C40F', '#7FB77E', '#7FA7E6', '#B7A6F0', '#B7B7B7'],
 ];
-const MARKERS = [
-  ...['#FFF1A6', '#FFD9A8', '#FBD0CC', '#F7CFE4', '#DDD5FA', '#CFE0FA', '#C9ECE9', '#D3EDD0'],
-];
+const MARKERS = Object.values(DOC_MARKS);
 const NONE = 'linear-gradient(135deg, transparent 46%, #d24a4a 46% 54%, transparent 54%)';
 
 export function DocColors({

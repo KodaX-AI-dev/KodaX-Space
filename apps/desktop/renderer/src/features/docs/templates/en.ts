@@ -48,12 +48,12 @@ In two months, members will order in three steps instead of seven, so that 38% o
 | Three steps to an order | A new order system behind it |
 
 ## Steps
-| When | What is done | Who |
-| --- | --- | --- |
-| Weeks 1–2 | Walk through today's app, settle the three steps | Product |
-| Weeks 3–6 | Build it, with 20 members trying it every week | Engineering |
-| Week 7 | Open it to one member in ten | Operations |
-| Week 8 | Look at the numbers, decide on everyone | All |
+| When | What is done | Who | State |
+| --- | --- | --- | --- |
+| Weeks 1–2 | Walk through today's app, settle the three steps | Product | ==In progress=={blue} |
+| Weeks 3–6 | Build it, with 20 members trying it every week | Engineering | ==Not started=={gray} |
+| Week 7 | Open it to one member in ten | Operations | ==Not started=={gray} |
+| Week 8 | Look at the numbers, decide on everyone | All | ==Not started=={gray} |
 
 ## Budget
 **460,000** in all: 320,000 for engineering, 60,000 for design, 30,000 for testers, 50,000 kept aside.
@@ -75,12 +75,12 @@ In two months, members will order in three steps instead of seven, so that 38% o
 2. 6,000 pieces in the first batch, half for stores and half for online
 3. No discount on the day; a member who brings a new one gets a cup for both
 ## To do
-| What | Who | By |
-| --- | --- | --- |
-| Final packaging | Product | November 15 |
-| Plan for the first batch | Supply | November 20 |
-| Training for the stores | Store operations | December 10 |
-| Texts and photos | Marketing | December 15 |
+| What | Who | By | State |
+| --- | --- | --- | --- |
+| Final packaging | Product | November 15 | ==In progress=={blue} |
+| Plan for the first batch | Supply | November 20 | ==At risk=={red} |
+| Training for the stores | Store operations | December 10 | ==Not started=={gray} |
+| Texts and photos | Marketing | December 15 | ==Not started=={gray} |
 
 ## Talked about, not decided
 - An edition with a partner: marketing brings two candidates next week

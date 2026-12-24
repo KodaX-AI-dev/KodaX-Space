@@ -77,12 +77,29 @@ test('a document from its outline to the Word file, written by the agent and by 
     await expect(page.getByTestId('doc-change-pin')).toHaveCount(0);
     await shot('3-written');
 
+    // ---- the headings: lines at the edge that grow into a list, and lead there
+    const outline = page.getByTestId('doc-outline');
+    const goTo = outline.getByRole('button', { name: 'Next steps for us' });
+    await expect(goTo).toBeHidden();
+    await outline.hover();
+    await expect(goTo).toBeVisible();
+    await shot('3b-outline');
+    await goTo.click();
+    await expect(goTo).toBeHidden();
+    await expect(line('Next steps for us')).toBeInViewport();
+    await expect(outline.locator('[aria-current="true"]')).toHaveText('Next steps for us');
+
     // ---- by hand: signs, the slash menu, a table
     await line('gift boxes').click();
     await page.keyboard.press(LINE_END);
     await page.keyboard.press('Enter');
     await page.keyboard.press('Enter');
     await page.keyboard.type('# Appendix');
+    // While someone types there is only the text.
+    const tools = page.getByTestId('doc-tools');
+    await expect(tools).toHaveCSS('opacity', '0');
+    await page.mouse.move(1000, 420);
+    await expect(tools).toHaveCSS('opacity', '1');
     await page.keyboard.press('Enter');
     await page.keyboard.type('[] Ask the stores');
     await page.keyboard.press('Enter');
@@ -102,6 +119,11 @@ test('a document from its outline to the Word file, written by the agent and by 
     await page.keyboard.press('Tab');
     await page.keyboard.type('Resellers');
     await expect(body.locator('tr')).toHaveCount(4);
+    await body.locator('td', { hasText: '1019' }).hover();
+    await page.getByTestId('doc-view').getByRole('button', { name: 'Add a row' }).click();
+    await expect(body.locator('tr')).toHaveCount(5);
+    await page.keyboard.press(`${HELD}+z`);
+    await expect(body.locator('tr')).toHaveCount(4);
 
     // ---- marked words go to the agent, and what it did can be put back
     const said = line('Revenue came to');
@@ -119,7 +141,18 @@ test('a document from its outline to the Word file, written by the agent and by 
     await expect(page.getByTestId('user-message-bubble').last()).not.toContainText('artifactId');
     await waitSdkIdle(space, sessionId);
     await change.click();
-    await expect(page.getByTestId('doc-margin-card').locator('del').first()).toBeVisible();
+    const card = page.getByTestId('doc-margin-card');
+    await expect(card.locator('del').first()).toBeVisible();
+    // The text has moved over, so that nothing of it is covered.
+    await expect
+      .poll(async () => {
+        const [words, beside] = [
+          await line('Online leads.').boundingBox(),
+          await card.boundingBox(),
+        ];
+        return words!.x + words!.width <= beside!.x + 1;
+      })
+      .toBe(true);
     await shot('4-change');
     await page.getByTestId('doc-margin-card').getByRole('button', { name: 'Put it back' }).click();
     await expect(line('Revenue came to')).toBeVisible();

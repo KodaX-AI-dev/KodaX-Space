@@ -94,13 +94,24 @@ export function DocPicture({
   );
 }
 
-export function DocContents({ blocks }: { readonly blocks: readonly DocBlock[] }): JSX.Element {
+export function DocContents({
+  blocks,
+  onGo,
+}: {
+  readonly blocks: readonly DocBlock[];
+  /** In the editor a heading is gone to by a press. */
+  readonly onGo?: (block: string) => void;
+}): JSX.Element {
   return (
     <div className="doc-toc">
       {blocks.flatMap((block) =>
         block.type === 'heading' && block.level > 0 && blockWords(block) !== ''
           ? [
-              <span key={block.id} data-level={block.level}>
+              <span
+                key={block.id}
+                data-level={block.level}
+                {...(onGo ? { role: 'link', onClick: () => onGo(block.id) } : {})}
+              >
                 {blockWords(block)}
               </span>,
             ]

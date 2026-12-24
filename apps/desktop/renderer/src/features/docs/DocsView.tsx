@@ -54,7 +54,7 @@ export function DocsView({
     <div className="slides-frame" data-testid="doc-view">
       <div className="slides-desk relative min-h-0 min-w-0 flex-1">
         <div className="doc-desk">
-          <div className="doc-sheet doc-sheet--open" style={{ ['--doc-u' as string]: '1px' }}>
+          <div className="doc-sheet doc-sheet--open">
             <DocBody doc={stored} />
           </div>
         </div>

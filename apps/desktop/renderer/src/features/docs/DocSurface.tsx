@@ -1,7 +1,7 @@
 // The page someone writes on: the text editor with everything that belongs to typing. What is typed
 // goes to the drafts as changes to blocks; what comes from elsewhere is shown here.
 
-import { useEffect, useMemo, useRef, type ReactNode } from 'react';
+import { useEffect, useMemo, useRef, type ReactNode, type RefObject } from 'react';
 import { $isLinkNode } from '@lexical/link';
 import { LexicalComposer } from '@lexical/react/LexicalComposer';
 import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext';
@@ -68,18 +68,28 @@ import {
   DocObjectNode,
   newBlockId,
 } from './docNodes.js';
+import { lightUp, writeOut } from './docMotion.js';
 import { blocksFromHtml, blocksFromText } from './docPaste.js';
 
 const SHOWN_TAG = 'doc-shown';
 /** A pause in the typing after which it is stored. */
 const PAUSE = 500;
 
+/** Where what the agent writes is shown being written. */
+export interface DocStage {
+  readonly desk: RefObject<HTMLElement | null>;
+  readonly caret: RefObject<HTMLElement | null>;
+  /** Whether the desk keeps up with the agent. */
+  readonly following: RefObject<boolean>;
+}
+
 /** Keeps the drafts and the text editor saying the same. */
-function Exchange({ id }: { readonly id: string }): null {
+function Exchange({ id, stage }: { readonly id: string; readonly stage: DocStage }): null {
   const [editor] = useLexicalComposerContext();
   const turn = useDocDrafts((state) => state.drafts[id]?.turn);
   /** The blocks the drafts know the editor to have. */
   const told = useRef<readonly DocBlock[]>([]);
+  const endWriting = useRef(() => {});
 
   useEffect(() => {
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -101,6 +111,7 @@ function Exchange({ id }: { readonly id: string }): null {
       watchTyping(id, flush),
       editor.registerUpdateListener(({ dirtyElements, dirtyLeaves, tags }) => {
         if (tags.has(SHOWN_TAG) || (dirtyElements.size === 0 && dirtyLeaves.size === 0)) return;
+        endWriting.current();
         clearTimeout(timer);
         timer = setTimeout(pause, PAUSE);
       }),
@@ -128,29 +139,48 @@ function Exchange({ id }: { readonly id: string }): null {
       if (!active) return;
       // Characters still being put together would be lost.
       if (editor.isComposing()) return void setTimeout(show, 150);
-      const doc = useDocDrafts.getState().drafts[id]?.doc;
-      if (!doc) return;
+      const draft = useDocDrafts.getState().drafts[id];
+      if (!draft) return;
+      const { doc, arrived } = draft;
       const now = editor.getEditorState().read($docBlocks);
       // What was typed since the drafts last heard goes on top of what is to be shown.
       const typed = told.current.length > 0 ? docDifference(told.current, now) : [];
       const next = typed.length > 0 ? (typeDoc(id, typed) ?? doc) : doc;
-      const writing = editor.getRootElement()?.contains(document.activeElement);
+      const root = editor.getRootElement();
+      const isTyping = root?.contains(document.activeElement);
+      const wasEmpty = told.current.length === 0;
+      const wasMaking = told.current.some((block) => block.type === 'pending');
+      endWriting.current();
       editor.update(() => $showBlocks(next.blocks), {
         tag: [
           ...[SHOWN_TAG, HISTORY_PUSH_TAG, SKIP_SCROLL_INTO_VIEW_TAG],
           // Someone who is typing to the agent meanwhile goes on typing there.
-          ...(writing ? [] : [SKIP_DOM_SELECTION_TAG]),
+          ...(isTyping ? [] : [SKIP_DOM_SELECTION_TAG]),
         ],
         discrete: true,
       });
       // As the editor has them, which may name the same thing in another way.
       told.current = editor.getEditorState().read($docBlocks);
+      const { desk, caret, following } = stage;
+      const fresh = arrived.flatMap(
+        (block) => root?.querySelector<HTMLElement>(`:scope > [data-doc-block="${block}"]`) ?? [],
+      );
+      if (wasEmpty) return;
+      if (!wasMaking) lightUp(fresh);
+      else if (desk.current && caret.current)
+        endWriting.current = writeOut(
+          fresh,
+          desk.current,
+          caret.current,
+          () => following.current === true,
+        );
     };
     show();
     return () => {
       active = false;
     };
-  }, [editor, id, turn]);
+  }, [editor, id, turn, stage]);
+  useEffect(() => () => endWriting.current(), []);
   return null;
 }
 
@@ -433,10 +463,13 @@ export function DocComposer({ children }: { readonly children: ReactNode }): JSX
 /** The page itself. */
 export function DocPaper({
   id,
+  stage,
   onNow,
   onLink,
 }: {
   readonly id: string;
+  /** Stays the same for as long as the page does. */
+  readonly stage: DocStage;
   /** Where the caret is and what is marked, whenever that is something else. */
   readonly onNow: (now: DocNow | null) => void;
   /** The key for a link was pressed. */
@@ -464,7 +497,7 @@ export function DocPaper({
       <TablePlugin hasCellMerge={false} hasCellBackgroundColor={false} />
       <Typing onNow={onNow} onLink={onLink} />
       {/* Last, so that everything above already listens when the document comes in. */}
-      <Exchange id={id} />
+      <Exchange id={id} stage={stage} />
     </>
   );
 }

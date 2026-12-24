@@ -9,6 +9,7 @@ import {
   type DocChange,
 } from './doc-changes.js';
 import {
+  DOC_MARKS,
   docBlockMarkdown,
   docMarkdown,
   docNumbers,
@@ -111,6 +112,29 @@ test('blocks are read one line at a time', () => {
   assert.deepEqual(table.aligns, ['left', 'right']);
   assert.deepEqual(table.rows[1]![1], [{ bold: true, text: '1,246' }]);
   assert.equal(plainWords(table.rows[2]![1]!), '1|2');
+});
+
+test('a label keeps its color, and a file for others has none of it', () => {
+  const said = '==有风险=={red} 和 ==重点== 和 ==x=={pie}';
+  const runs = parseDocWords(said);
+  assert.deepEqual(
+    runs.map(({ text, highlight }) => [text, highlight]),
+    [
+      ...[
+        ['有风险', DOC_MARKS.red],
+        [' 和 ', undefined],
+        ['重点', DOC_MARKS.yellow],
+      ],
+      ...[
+        [' 和 ', undefined],
+        ['x', DOC_MARKS.yellow],
+        ['{pie}', undefined],
+      ],
+    ],
+  );
+  assert.equal(docWordsMarkdown(runs), said);
+  const { blocks } = doc('# T\n| a |\n| --- |\n| ==好=={green} |');
+  assert.equal(docMarkdown(blocks), '# T\n\n| a |\n| --- |\n| 好 |\n');
 });
 
 test('a note, a quote and a chart keep what they are', () => {

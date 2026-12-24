@@ -1581,9 +1581,8 @@ html.dark .slide-tab[aria-selected='true'] {
 .doc-desk {
   position: absolute;
   inset: 0;
-  overflow: auto;
-  /* The place a heading comes to a stop at when it is gone to. */
-  scroll-padding: 72px 0 90px;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
 }
 .doc-sheet {
   position: relative;
@@ -1592,20 +1591,35 @@ html.dark .slide-tab[aria-selected='true'] {
   padding: calc(94 * var(--doc-u)) calc(106 * var(--doc-u));
   background: #fff;
 }
+/* To write in, it is no sheet of paper but a page with nothing around it. The words are a little
+   larger than they are printed, and have the middle to themselves. */
 .doc-sheet--open {
-  /* On a narrow desk the margins give way before the words get smaller. */
-  width: min(calc(794 * var(--doc-u)), 100cqw - 36px);
-  min-height: calc(100cqh - 74px);
-  margin: 62px auto 80px;
-  padding: calc(72 * var(--doc-u))
-    clamp(38px, (100cqw - 36px - 582px * 0.96) / 2, calc(106 * var(--doc-u)));
-  border-radius: 4px;
-  box-shadow:
-    0 1px 2px rgb(0 0 0 / 0.08),
-    0 10px 30px rgb(20 28 40 / 0.1);
+  --doc-u: calc(1.09px * var(--doc-zoom, 1));
+  --doc-side: max(56px, (100cqw - 582 * var(--doc-u)) / 2);
+  width: 100%;
+  min-height: 100cqh;
+  padding: 60px var(--doc-side) 60cqh;
+  transition: transform 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 .slides-desk:has(> .doc-desk) {
   container: desk / size;
+  background: #fff;
+}
+/* In the dark the paper stays paper. */
+html.dark .slides-desk:has(> .doc-desk) {
+  background: #0b0b0c;
+}
+html.dark .doc-sheet--open {
+  --doc-side: 56px;
+  width: min(100% - 88px, 582 * var(--doc-u) + 112px);
+  margin: 16px auto 0;
+  border-radius: 10px;
+}
+html.dark .doc-ticks > i {
+  background: #4a4d52;
+}
+html.dark .doc-ticks > i[data-now='true'] {
+  background: #e6e5e1;
 }
 .doc-thumb {
   --doc-u: calc(100cqw / 794);
@@ -1618,6 +1632,8 @@ html.dark .slide-tab[aria-selected='true'] {
 }
 .doc-print {
   --doc-u: 1px;
+  /* Half of the line around a table lies outside of it, and would be cut off. */
+  padding-right: 1px;
 }
 .doc-body {
   --doc-pt: calc(1.3333 * var(--doc-u));
@@ -1629,7 +1645,7 @@ html.dark .slide-tab[aria-selected='true'] {
   outline: none;
 }
 .doc-body > * {
-  margin: 0 0 0.55em;
+  margin: 0 0 0.6em;
 }
 .doc-line {
   position: relative;
@@ -1696,7 +1712,7 @@ html.dark .slide-tab[aria-selected='true'] {
   font-weight: 400;
 }
 .doc-body[data-mark='rule'] .doc-line[data-line='heading'][data-level='1'] {
-  border-bottom: calc(1 * var(--doc-u)) solid var(--doc-main);
+  border-bottom: calc(1 * var(--doc-u)) solid var(--doc-line);
   padding-bottom: 0.25em;
 }
 .doc-body[data-mark='bar'] .doc-line[data-line='heading'][data-level='1'] {
@@ -1767,17 +1783,47 @@ html.dark .slide-tab[aria-selected='true'] {
   color: var(--doc-muted);
 }
 .doc-line[data-line='note'] {
-  margin: 0.8em 0;
-  border-left: calc(4 * var(--doc-u)) solid var(--doc-main);
-  border-radius: calc(3 * var(--doc-u));
+  --doc-tone: var(--doc-main);
+  margin: 1em 0;
+  border-radius: calc(8 * var(--doc-u));
   background: var(--doc-soft);
-  padding: 0.6em 0.9em;
+  padding: 0.75em 1em 0.75em 2.9em;
+}
+.doc-line:is([data-tone='good'], [data-tone='warn']) {
+  background: color-mix(in srgb, var(--doc-tone) 11%, #fff);
 }
 .doc-line[data-tone='good'] {
-  border-left-color: #2e9e6b;
+  --doc-tone: #2e9e6b;
 }
 .doc-line[data-tone='warn'] {
-  border-left-color: #d9822b;
+  --doc-tone: #d9822b;
+}
+/* A sign for its kind, drawn in the color of the kind. */
+.doc-line[data-line='note']::before {
+  position: absolute;
+  top: calc(0.75em + (1lh - 1.2em) / 2);
+  left: 1em;
+  width: 1.2em;
+  height: 1.2em;
+  background: var(--doc-tone);
+  content: '';
+  mask: var(--doc-sign) center / contain no-repeat;
+  --doc-sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='M12 11v5M12 8v.01'/%3E%3C/svg%3E");
+}
+.doc-line[data-tone='good']::before {
+  --doc-sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cpath d='m8.5 12 2.5 2.5 4.5-5'/%3E%3C/svg%3E");
+}
+.doc-line[data-tone='warn']::before {
+  --doc-sign: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 4 2.8 19.5h18.4zM12 10.5v4M12 17v.01'/%3E%3C/svg%3E");
+}
+/* Marked words are a small label, which is what a state in a table looks like. */
+.doc-body span[style*='background-color'],
+.doc-body strong[style*='background-color'],
+.doc-body em[style*='background-color'] {
+  border-radius: 0.35em;
+  padding: 0.1em 0.4em;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
 }
 .doc-bold {
   font-weight: 600;
@@ -1812,7 +1858,7 @@ html.dark .slide-tab[aria-selected='true'] {
 .doc-table {
   position: relative;
   width: 100%;
-  margin: 0.7em 0 1em;
+  margin: 1em 0 1.3em;
   border-collapse: collapse;
   table-layout: auto;
   font-size: calc(min(12, var(--doc-size) - 0.5) * var(--doc-pt));
@@ -1824,8 +1870,8 @@ html.dark .slide-tab[aria-selected='true'] {
 .doc-table :is(td, th) {
   /* A column with nothing in it yet has to be seen as one. */
   min-width: 4.5em;
-  border: calc(1 * var(--doc-u)) solid var(--doc-line);
-  padding: 0.4em 0.65em;
+  border: calc(1 * var(--doc-u)) solid color-mix(in srgb, var(--doc-line) 72%, #fff);
+  padding: 0.55em 0.8em;
   font-weight: 400;
   text-align: left;
   vertical-align: middle;
@@ -1955,9 +2001,17 @@ html.dark .slide-tab[aria-selected='true'] {
     animation: none;
   }
 }
-/* There are no tools under it while the outline is gone over. */
-.slides-frame[data-planning='true'] .slides-quick {
-  bottom: 16px;
+/* What is waiting stands over the tools, or in their place while the outline is gone over. */
+.doc-frame .slides-quick {
+  top: auto;
+  bottom: 62px;
+  left: 50%;
+  transform: translateX(-50%);
+  border-radius: 12px;
+  animation: doc-rise 0.2s ease-out;
+}
+.doc-frame[data-planning='true'] .slides-quick {
+  bottom: 18px;
 }
 /* What only the page being written in has. */
 .doc-line[data-hint]::after {
@@ -2028,12 +2082,39 @@ html.dark .slide-tab[aria-selected='true'] {
 .doc-margin {
   position: absolute;
   top: 0;
-  right: 14px;
+  left: calc(100% - var(--doc-side) + 8px);
   width: 0;
+}
+/* Where a comment or a change is gone over: beside its line, never on it. */
+.doc-aside {
+  position: absolute;
+  z-index: 3;
+  top: -6px;
+  left: 2px;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 12px;
+  background: rgb(var(--surface-4));
+  padding: 12px;
+  text-indent: 0;
+  box-shadow: 0 6px 24px rgb(20 28 40 / 0.12);
+  white-space: normal;
+  animation: doc-aside-in 0.22s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+@keyframes doc-aside-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+@keyframes doc-rise {
+  from {
+    opacity: 0;
+    translate: 0 6px;
+  }
 }
 .doc-pin {
   position: absolute;
-  right: 0;
+  left: 0;
   display: flex;
   min-width: 24px;
   height: 24px;
@@ -2055,7 +2136,7 @@ html.dark .slide-tab[aria-selected='true'] {
 }
 .doc-handle {
   position: absolute;
-  left: 8px;
+  left: calc(var(--doc-side) - 28px);
   display: flex;
   width: 22px;
   height: 24px;
@@ -2065,6 +2146,33 @@ html.dark .slide-tab[aria-selected='true'] {
   color: #a5abb5;
   cursor: grab;
   touch-action: none;
+  transition: top 0.1s ease-out;
+  animation: doc-in 0.14s ease-out;
+}
+@keyframes doc-in {
+  from {
+    opacity: 0;
+  }
+}
+/* One more row, one more column. */
+.doc-table-add {
+  position: absolute;
+  z-index: 1;
+  display: flex;
+  width: 20px;
+  height: 20px;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid #d3d8df;
+  border-radius: 999px;
+  background: #fff;
+  color: #8a919c;
+  animation: doc-in 0.14s ease-out;
+}
+.doc-table-add:hover {
+  border-color: #2f6fd6;
+  background: #2f6fd6;
+  color: #fff;
 }
 .doc-handle:hover {
   background: #eef0f3;
@@ -2072,8 +2180,9 @@ html.dark .slide-tab[aria-selected='true'] {
 }
 .doc-gap {
   position: absolute;
-  right: 40px;
-  left: 34px;
+  right: calc(var(--doc-side) - 6px);
+  left: calc(var(--doc-side) - 6px);
+  transition: top 0.1s ease-out;
   height: 3px;
   border-radius: 2px;
   background: #2f6fd6;
@@ -2091,52 +2200,271 @@ html.dark .slide-tab[aria-selected='true'] {
   background: rgb(var(--surface-4));
   padding: 6px;
   box-shadow: 0 8px 28px rgb(20 28 40 / 0.16);
+  animation: slide-panel-in 0.13s ease-out;
 }
-.doc-rail {
-  width: 156px;
+/* The headings: a few short lines at the edge, which grow into a list under the pointer. */
+.doc-outline {
+  position: absolute;
+  z-index: 4;
+  top: 50%;
+  left: 0;
+  padding: 14px 14px 14px 12px;
+  transform: translateY(-50%);
+  transition: opacity 0.2s;
 }
-@container slides (min-width: 1080px) {
-  .doc-rail {
-    width: 214px;
-  }
+.slides-desk[data-aside='true'] :is(.doc-outline, .doc-handle) {
+  opacity: 0;
+  pointer-events: none;
 }
-/* Beside the conversation the words need the room more than the list of headings does. */
-@container slides (max-width: 720px) {
-  .doc-rail {
-    display: none;
-  }
+.doc-ticks {
+  display: flex;
+  max-height: 60cqh;
+  flex-direction: column;
+  gap: 7px;
+  transition: opacity 0.12s;
 }
-.doc-rail-title {
-  padding: 13px 16px 7px;
-  color: rgb(var(--fg-muted));
-  font-size: 12px;
+.doc-outline[data-open='true'] > .doc-ticks {
+  opacity: 0;
 }
-.doc-rail-item {
+.doc-ticks > i {
+  width: 7px;
+  min-height: 1px;
+  height: 2px;
+  flex-shrink: 1;
+  border-radius: 2px;
+  background: #c4c9d1;
+  transition:
+    width 0.2s ease-out,
+    background-color 0.2s;
+}
+.doc-ticks > i[data-level='0'] {
+  width: 16px;
+}
+.doc-ticks > i[data-level='1'] {
+  width: 11px;
+}
+.doc-ticks > i[data-now='true'] {
+  width: 20px;
+  background: #2b3038;
+}
+.doc-ticks > i:is([data-state='writing'], [data-state='commented']) {
+  background: #2f6fd6;
+}
+.doc-ticks > i[data-state='changed'] {
+  background: #2e9e6b;
+}
+.doc-ticks > i[data-state='pending'] {
+  opacity: 0.55;
+}
+.doc-outline-list {
+  position: absolute;
+  top: 50%;
+  left: 10px;
+  width: 236px;
+  max-height: min(560px, 84cqh);
+  overflow-y: auto;
+  border: 1px solid rgb(var(--border-default));
+  border-radius: 14px;
+  background: rgb(var(--surface-4));
+  padding: 8px;
+  box-shadow: 0 10px 34px rgb(20 28 40 / 0.14);
+  opacity: 0;
+  pointer-events: none;
+  /* It grows out of the lines it stands for. */
+  transform: translateY(-50%) scale(0.35, 0.5);
+  transform-origin: 0 50%;
+  transition:
+    transform 0.17s cubic-bezier(0.2, 0.85, 0.25, 1),
+    opacity 0.11s,
+    visibility 0s 0.17s;
+  visibility: hidden;
+}
+.doc-outline[data-open='true'] > .doc-outline-list {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateY(-50%);
+  transition-delay: 0s;
+  visibility: visible;
+}
+.doc-outline-marker {
+  position: absolute;
+  top: 0;
+  left: 8px;
+  width: 2px;
+  border-radius: 2px;
+  background: rgb(var(--accent-ink));
+  clip-path: inset(6px 0);
+  transition:
+    transform 0.2s cubic-bezier(0.2, 0.8, 0.2, 1),
+    height 0.2s;
+}
+.doc-outline-item {
   display: flex;
   width: 100%;
   min-height: 30px;
   align-items: center;
-  gap: 5px;
-  border-radius: 7px;
-  padding: 0 8px;
-  color: rgb(var(--fg-secondary));
+  gap: 6px;
+  border-radius: 8px;
+  padding: 0 8px 0 12px;
+  color: rgb(var(--fg-muted));
   font-size: 13px;
   text-align: left;
+  transition:
+    color 0.12s,
+    background-color 0.12s;
 }
-.doc-rail-item[data-level='2'] {
-  padding-left: 22px;
+.doc-outline-item[data-level='0'] {
+  color: rgb(var(--fg-primary));
+  font-weight: 500;
+}
+.doc-outline-item[data-level='2'] {
+  padding-left: 26px;
+}
+.doc-outline-item[data-level='3'] {
+  padding-left: 40px;
   font-size: 12px;
 }
-.doc-rail-item[data-level='3'] {
-  padding-left: 36px;
-  font-size: 12px;
-}
-.doc-rail-item:hover {
+.doc-outline-item:hover {
   background: rgb(var(--hover-bg));
+  color: rgb(var(--fg-primary));
 }
-.doc-rail-item[aria-current='true'] {
-  background: var(--accent-soft);
+.doc-outline-item[aria-current='true'] {
   color: rgb(var(--accent-ink));
+  font-weight: 500;
+}
+.doc-outline-item[data-state='pending']:not([aria-current='true']) {
+  opacity: 0.6;
+}
+.doc-outline-dot {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 999px;
+  background: #2f6fd6;
+}
+.doc-outline-item[data-state='changed'] > .doc-outline-dot {
+  background: #2e9e6b;
+}
+/* One row of small tools at the foot. */
+.doc-tools {
+  position: absolute;
+  bottom: 14px;
+  left: 50%;
+  height: 38px;
+  border-radius: 12px;
+  transform: translateX(-50%);
+  transition:
+    opacity 0.18s,
+    translate 0.18s;
+}
+/* While someone types there is only the text. */
+.doc-frame[data-quiet='true'] :is(.doc-tools, .doc-outline, .doc-handle, .doc-table-add) {
+  opacity: 0;
+  pointer-events: none;
+}
+.doc-frame[data-quiet='true'] .doc-tools {
+  translate: 0 8px;
+}
+.doc-ask {
+  display: inline-grid;
+  width: 92px;
+  transition: width 0.2s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.doc-ask[data-open='true'] {
+  width: 300px;
+}
+.doc-ask > :first-child {
+  width: 100%;
+}
+.doc-float {
+  border-radius: 12px;
+  animation: slide-panel-in 0.13s ease-out;
+}
+/* The agent at its place in the text. */
+.doc-agent-tag {
+  display: inline-block;
+  flex-shrink: 0;
+  border-radius: 4px 4px 4px 0;
+  background: #2f6fd6;
+  padding: 0 5px;
+  color: #fff;
+  font: 500 10px/15px var(--font-sans, sans-serif);
+  text-indent: 0;
+}
+.doc-pending > .doc-agent-tag {
+  margin-left: 6px;
+  vertical-align: 0.15em;
+}
+.doc-agent-caret {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: #2f6fd6;
+  opacity: 0;
+  pointer-events: none;
+}
+.doc-agent-caret[data-on] {
+  opacity: 1;
+}
+.doc-agent-caret > .doc-agent-tag {
+  position: absolute;
+  bottom: 100%;
+  left: 0;
+}
+::highlight(doc-unwritten) {
+  color: transparent;
+}
+.doc-toc > [role='link'] {
+  cursor: pointer;
+  border-radius: 6px;
+  margin: 0 -8px;
+  padding-right: 8px;
+  padding-left: 8px;
+  transition: background-color 0.12s;
+}
+.doc-toc > [role='link'][data-level='2'] {
+  padding-left: calc(8px + 1.4em);
+}
+.doc-toc > [role='link'][data-level='3'] {
+  padding-left: calc(8px + 2.8em);
+}
+.doc-toc > [role='link']:hover {
+  background: #f1f3f6;
+  color: var(--doc-ink);
+}
+/* From one frame to the next: the page moves to its new place, the rest fades over. */
+.doc-desk {
+  view-transition-name: doc-desk;
+}
+::view-transition-group(*),
+::view-transition-old(*),
+::view-transition-new(*) {
+  animation-duration: 0.22s;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+.slide-panel {
+  animation: slide-panel-in 0.13s ease-out;
+}
+@keyframes slide-panel-in {
+  from {
+    opacity: 0;
+    scale: 0.97;
+    translate: 0 3px;
+  }
+}
+html.q-minimal :is(.doc-frame, .doc-frame *) {
+  animation: none;
+  transition: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .doc-frame,
+  .doc-frame * {
+    animation: none;
+    transition: none;
+  }
 }
 .doc-rail-item[data-pending='true'] {
   color: rgb(var(--fg-faint));

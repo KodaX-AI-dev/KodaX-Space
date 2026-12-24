@@ -170,6 +170,11 @@ export function $setHeader(on: boolean): void {
   for (const cell of first ?? [])
     cell.setHeaderStyles(on ? TableCellHeaderStates.ROW : TableCellHeaderStates.NO_STATUS);
 }
+/** The line in the last cell, which a new row or column is put behind. */
+export function $lastLineOf(table: TableNode): DocLineNode | null {
+  const [line] = $cellsOf(table).at(-1)?.at(-1)?.getChildren() ?? [];
+  return $isDocLine(line) ? line : null;
+}
 /** Undefined puts the columns back to the width their words need. */
 export function $setWidths(shares: readonly number[] | undefined): void {
   $tableNow()?.setColWidths(shares?.map((share) => share * 100));
