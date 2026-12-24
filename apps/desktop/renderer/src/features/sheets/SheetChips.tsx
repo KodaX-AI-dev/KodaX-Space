@@ -4,8 +4,7 @@
 import { Eye, LayoutTemplate, MousePointer2, X } from 'lucide-react';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useSheetSelection } from './sheetSelection.js';
-import { useSheetTemplate } from './sheetTemplateChoice.js';
-import { sheetTemplateText } from './templates/index.js';
+import { sheetChoiceName, useSheetTemplate } from './sheetTemplateChoice.js';
 
 const CHIP =
   'inline-flex max-w-full items-center gap-1.5 rounded-md border border-accent-border/40 bg-accent/10 py-1 pl-2 pr-1 text-xs text-fg-primary';
@@ -58,7 +57,7 @@ export function SheetTemplateChip(): JSX.Element | null {
     <div className={CHIP} data-testid="sheet-template-chip">
       <LayoutTemplate className="h-3.5 w-3.5 shrink-0" aria-hidden />
       <span className="truncate">
-        {t('templates.using', { name: sheetTemplateText(chosen.id, effectiveLocale).name })}
+        {t('templates.using', { name: sheetChoiceName(chosen, effectiveLocale) })}
       </span>
       <button
         type="button"

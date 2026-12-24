@@ -107,6 +107,7 @@ test('editing is one version, however often it is stored, and can be undone and 
 test('what is typed while the agent works elsewhere lands on top of its version', async () => {
   const { versions, agent, stored } = fakeStore(START);
   openBook('two', 's', 1, versions[0]!);
+  setAgentCounting('two', false);
   setAgentCounting('two', true);
   agent(write('B3', 30));
   changeBook('two', [write('A1', 'mine')]);
@@ -278,4 +279,18 @@ test('a table the agent rearranged and someone edited since is not put back over
   putBack('fifteen');
   assert.equal(valueIn(draft('fifteen').book, 'A1'), 'mine');
   assert.deepEqual(draft('fifteen').changed!.tabs, { s1: null });
+});
+
+test('what the agent does while it is still making a workbook is not marked as a change', () => {
+  const { versions, agent } = fakeStore(START);
+  openBook('new', 's', 1, versions[0]!);
+  setAgentCounting('new', true);
+  agent(write('B1', 100));
+  openBook('new', 's', 2, versions[1]!);
+  assert.equal(draft('new').changed, null);
+  setAgentCounting('new', false);
+  setAgentCounting('new', true);
+  agent(write('B2', 200));
+  openBook('new', 's', 3, versions[2]!);
+  assert.deepEqual(draft('new').changed!.tabs, { s1: ['B2'] });
 });

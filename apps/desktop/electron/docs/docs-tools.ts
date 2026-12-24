@@ -13,9 +13,11 @@ import {
   docChangeSchema,
   docIds,
   docNumbers,
+  DOC_STYLE_IDS,
   docStyleIdSchema,
   docTitle,
   parseDoc,
+  replaceInRuns,
   sameBlock,
   type Doc,
   type DocBlock,
@@ -24,6 +26,7 @@ import {
 import type { ArtifactStore } from '../artifact/store.js';
 import type { AssetStore } from '../assets/asset-store.js';
 import type { SessionRunContext } from '../kodax/session-run-context.js';
+import type { TemplateStore } from '../templates/template-store.js';
 import * as tool from '../slides/session-tool.js';
 
 const STYLE_LIST = [
@@ -84,9 +87,15 @@ export const CREATE_DOC_TOOL = {
           required: ['heading'],
         },
       },
+      template: {
+        type: 'string',
+        description:
+          'The id of a template of the user’s own, as they chose it. Without markdown the document begins as a copy of it; with markdown, only its look is taken.',
+      },
+      title: { type: 'string', description: 'With a template: what the document is called.' },
       style: {
         type: 'string',
-        enum: docStyleIdSchema.options,
+        enum: DOC_STYLE_IDS,
         description: `Use the one the user chose; otherwise pick a fitting one. ${STYLE_LIST}`,
       },
       header: {
@@ -98,7 +107,7 @@ export const CREATE_DOC_TOOL = {
         description: 'false only when the user wants it at once, without seeing an outline.',
       },
     },
-    required: ['markdown'],
+    required: [],
   },
 };
 
@@ -162,7 +171,9 @@ export const UPDATE_DOC_TOOL = {
 
 const createInput = z
   .object({
-    markdown: z.string().trim().min(1).max(200_000),
+    markdown: z.string().trim().min(1).max(200_000).optional(),
+    template: z.string().max(64).optional(),
+    title: z.string().trim().min(1).max(200).optional(),
     outline: z
       .array(
         z.object({
@@ -192,6 +203,26 @@ const updateInput = z
 
 const movedOn = (current: number, asked: number): string =>
   tool.movedOn('document', 'read_doc', current, asked);
+
+const NO_TEMPLATE =
+  'Error: that template is not there any more. Tell the user, and write the document without it.';
+const FILL_IN =
+  'It is a copy of the user’s template, and they watch it being filled in. What stands in it is fixed wording, a sample or a blank (____, XX, 【】, [ ], “请填写”). Go through it from the top with update_doc, one section per call: put what the user gave you in the place of samples and blanks with "text", or "write" where a passage is to be written; keep fixed wording, headings and tables as they are; add rows or paragraphs in the same way where there is more; take out what does not apply. A blank nobody has told you about stays as it is, and you tell the user which are left.';
+
+/** A copy with a title of its own, where the template has a place for it. */
+function titled(template: Doc, title: string | undefined): Doc {
+  if (!title) return template;
+  const at = template.blocks.findIndex((block) => block.type === 'heading' && block.level === 0);
+  return {
+    ...template,
+    title,
+    blocks: template.blocks.map((block, i) =>
+      i === at && block.type === 'heading'
+        ? { ...block, runs: replaceInRuns(block.runs, 0, blockWords(block).length, title) }
+        : block,
+    ),
+  };
+}
 
 /** The part of the document a heading opens, itself included. */
 function sectionOf(blocks: readonly DocBlock[], id: string): readonly DocBlock[] {
@@ -258,6 +289,7 @@ function stillFit(changes: readonly DocChange[], meant: Doc | null, now: Doc): b
 export interface DocToolDeps {
   readonly store: Pick<ArtifactStore, 'upsert' | 'read'>;
   readonly assets: Pick<AssetStore, 'list' | 'get'>;
+  readonly templates: Pick<TemplateStore, 'doc'>;
   readonly notifyChanged: (payload: {
     id: string;
     sessionId: string;
@@ -319,6 +351,16 @@ export function makeDocToolHandlers(deps: DocToolDeps): Record<string, tool.Tool
 
   return {
     [CREATE_DOC_TOOL.name]: run('create_doc', createInput, async (input, ctx) => {
+      const template = input.template ? await deps.templates.doc(input.template) : null;
+      if (input.template && !template) return NO_TEMPLATE;
+      if (template && !input.markdown) {
+        const doc = titled(template, input.title);
+        const said = await save(ctx, input.header ? { ...doc, header: input.header } : doc, 'copy');
+        return said.startsWith('Error')
+          ? said
+          : [said, FILL_IN, describe(doc, doc.blocks)].join('\n');
+      }
+      if (!input.markdown) return 'Error: markdown is missing.';
       const nextId = docIds({ blocks: [] });
       const blocks = [
         ...docBlocks(input.markdown, nextId),
@@ -331,8 +373,8 @@ export function makeDocToolHandlers(deps: DocToolDeps): Record<string, tool.Tool
       const doc: Doc = {
         version: 1,
         title: docTitle(blocks, ''),
-        style: input.style,
-        ...(input.header ? { header: input.header } : {}),
+        style: template?.style ?? input.style,
+        ...((input.header ?? template?.header) ? { header: input.header ?? template?.header } : {}),
         blocks,
         ...(planned && input.review ? { planning: true as const } : {}),
       };

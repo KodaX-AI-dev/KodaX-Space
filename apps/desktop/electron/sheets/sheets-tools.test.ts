@@ -27,6 +27,7 @@ type Saved = { content: string; summary?: string };
 function setUp(projectRoot = '/project') {
   const versions: Saved[] = [];
   const handlers = makeSheetToolHandlers({
+    templates: { book: async () => null },
     store: {
       upsert: async (input) => {
         if (input.baseVersion !== undefined && input.baseVersion !== versions.length)

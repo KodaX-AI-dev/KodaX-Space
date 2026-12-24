@@ -325,3 +325,18 @@ test('only a document that can be shown is read', () => {
   // A style from a newer version falls back to the usual one.
   assert.equal(docSchema.parse({ ...good, style: 'later' }).style, 'plain');
 });
+
+test('blanks to be filled in are written as they stand', () => {
+  for (const text of ['甲方：________', '____年____月', '姓名____（签字）', '________'])
+    for (const block of docBlocks(
+      text.startsWith('_') ? `\\${text}` : text,
+      docIds({ blocks: [] }),
+    )) {
+      assert.equal(blockWords(block), text);
+      assert.equal(docBlockMarkdown(block).replace(/^\\/, ''), text);
+    }
+  assert.deepEqual(parseDocWords('__粗__ 和 ____'), [
+    { text: '粗', bold: true },
+    { text: ' 和 ____' },
+  ]);
+});

@@ -5,6 +5,7 @@
 // as Markdown (doc-markdown.ts); the person types in them; the Word writer takes the same list.
 
 import { z } from 'zod';
+import { ownDocLookSchema, ownStyleSchema } from './own-styles.js';
 import { slidePictureIdSchema } from './slide-pictures.js';
 import { slideChartKindSchema, slideSeriesSchema, slideTypefaceSchema } from './slides.js';
 
@@ -15,8 +16,10 @@ export const MAX_DOC_COLUMNS = 12;
 export const MAX_DOC_FOOT = 1000;
 
 export const DOC_STYLE_IDS = ['plain', 'report', 'serif', 'official', 'contract', 'fresh'] as const;
-export const docStyleIdSchema = z.enum(DOC_STYLE_IDS);
+export const docStyleIdSchema = z.union([z.enum(DOC_STYLE_IDS), ownStyleSchema(ownDocLookSchema)]);
 export type DocStyleId = z.infer<typeof docStyleIdSchema>;
+/** One of those that come with Space. */
+export type SharedDocStyleId = (typeof DOC_STYLE_IDS)[number];
 export const DEFAULT_DOC_STYLE: DocStyleId = 'plain';
 
 const idSchema = z.string().regex(/^[a-z0-9-]{1,40}$/, 'id must be lowercase letters, digits or -');

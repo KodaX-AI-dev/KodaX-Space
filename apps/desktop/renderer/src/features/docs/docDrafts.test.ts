@@ -61,6 +61,7 @@ test('typing is one version, however often it is stored', async () => {
 test('what is typed while the agent writes elsewhere lands on top of its version', async () => {
   const { versions, said } = fakeStore('two', doc(line('b1', 'a'), line('b2', 'b')));
   openDoc('two', 's', 1, versions[0]!);
+  setAgentWriting('two', false);
   setAgentWriting('two', true);
   versions.push(JSON.stringify(doc(line('b1', 'a'), line('b2', 'B by the agent'))));
   typeDoc('two', [{ op: 'put', block: line('b1', 'mine') }]);

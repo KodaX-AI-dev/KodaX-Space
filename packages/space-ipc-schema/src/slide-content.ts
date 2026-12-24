@@ -3,7 +3,13 @@
 
 import { z } from 'zod';
 import { slidePictureIdSchema } from './slide-pictures.js';
-import { slideChartKindSchema, slideSeriesSchema, slideToneSchema } from './slides.js';
+import {
+  slideChartKindSchema,
+  slidePageSchema,
+  slideRowsSchema,
+  slideSeriesSchema,
+  slideToneSchema,
+} from './slides.js';
 
 const line = z.string().trim().min(1).max(400);
 const short = z.string().trim().min(1).max(60);
@@ -16,9 +22,38 @@ const common = {
   notes: z.string().max(4000).optional(),
 };
 const figure = z.object({ value: z.string().min(1).max(24), label: line }).strict();
+const part = z.string().min(1).max(40);
+/** A chart, a table or a picture in the place of some part of a page. */
+const put = z
+  .object({
+    in: part,
+    chart: slideChartKindSchema.optional(),
+    categories: z.array(z.string().min(1).max(60)).min(1).max(24).optional(),
+    series: z.array(slideSeriesSchema).min(1).max(6).optional(),
+    mark: z.string().max(60).optional(),
+    rows: slideRowsSchema.optional(),
+    image: slidePictureIdSchema.optional(),
+  })
+  .strict();
 const column = z.object({ heading: line, points: z.array(line).min(1).max(6) }).strict();
 
 export const slideContentSchema = z.discriminatedUnion('layout', [
+  /** A page of the user's own template with other words in it. */
+  z
+    .object({
+      layout: z.literal('own'),
+      title,
+      notes: common.notes,
+      /** Which page of the template. */
+      from: part,
+      /** The words by the id of the part they go into; a part left out is taken away. */
+      texts: z.record(part, z.string().max(4000)).optional(),
+      put: z.array(put).max(8).optional(),
+      drop: z.array(part).max(60).optional(),
+      /** That page itself. It is looked up where the template is kept, and never written. */
+      page: slidePageSchema.optional(),
+    })
+    .strict(),
   z
     .object({
       layout: z.literal('cover'),
@@ -170,4 +205,8 @@ export const slideContentSchema = z.discriminatedUnion('layout', [
     .object({ layout: z.literal('statement'), ...common, body: z.string().max(600).optional() })
     .strict(),
 ]);
-export type SlideContent = z.infer<typeof slideContentSchema>;
+export type AnySlideContent = z.infer<typeof slideContentSchema>;
+/** A page taken from a template of the user's own. */
+export type OwnSlideContent = Extract<AnySlideContent, { layout: 'own' }>;
+/** The pages that are put together here. */
+export type SlideContent = Exclude<AnySlideContent, OwnSlideContent>;

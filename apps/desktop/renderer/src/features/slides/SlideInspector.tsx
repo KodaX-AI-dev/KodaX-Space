@@ -30,6 +30,7 @@ import {
   slideStyle,
   slideTone,
   slideToneSchema,
+  isOwnStyle,
   SLIDE_STYLES,
   type SlideChange,
   type SlideDeck,
@@ -612,6 +613,14 @@ function Styles({
   readonly onChoose: (style: SlideStyleId) => void;
 }): JSX.Element {
   const { t } = useI18n();
+  // Its pages were drawn elsewhere, in colors of their own that no other style would change.
+  if (isOwnStyle(deck.style))
+    return (
+      <div className="p-4" data-testid="slide-style-menu">
+        <SlidePageView page={deck.pages[0]!} styleId={deck.style} />
+        <p className="mt-3 text-xs leading-5 text-fg-secondary">{t('templates.own.style')}</p>
+      </div>
+    );
   return (
     <div className="grid grid-cols-2 gap-3 p-4" data-testid="slide-style-menu">
       {SLIDE_STYLES.map((style) => (

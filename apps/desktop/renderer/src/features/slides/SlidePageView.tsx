@@ -41,6 +41,10 @@ export const SLIDE_FACES: Readonly<Record<SlideTypeface, string>> = {
   mono: '"SF Mono", Menlo, Consolas, "PingFang SC", monospace',
 };
 
+/** A typeface a file of the user's names comes first, for whoever has it. */
+export const namedFace = (name: string | undefined, usual: string): string =>
+  name ? `"${name}", ${usual}` : usual;
+
 export function slideBox(element: {
   readonly x: number;
   readonly y: number;
@@ -108,7 +112,8 @@ function SlidePicture({
         {url === null && <ImageOff style={{ width: u(48), height: u(48) }} aria-hidden />}
       </div>
     );
-  const { crop, fit, flipX, flipY, shape, w, h } = element;
+  const { crop, fit, flipX, flipY, shape, outline, w, h } = element;
+  const corners = outline?.map(([x, y]) => `${x * 100}% ${y * 100}%`).join(', ');
   const turned = flipX || flipY ? { scale: `${flipX ? -1 : 1} ${flipY ? -1 : 1}` } : {};
   // Inside a wider box a picture keeps to the side it was put on, as in the exported file.
   const side = element.x + w / 2 > SLIDE_WIDTH / 2 ? 'right' : 'left';
@@ -130,7 +135,12 @@ function SlidePicture({
   return (
     <div
       className="relative h-full w-full overflow-hidden"
-      style={{ ...turned, ...slideCorners(shape, w, h), ...edge(element.border, style) }}
+      style={{
+        ...turned,
+        ...slideCorners(shape, w, h),
+        ...edge(element.border, style),
+        ...(corners ? { clipPath: `polygon(${corners})` } : {}),
+      }}
     >
       <img src={url} alt="" draggable={false} style={place} />
     </div>
@@ -154,12 +164,13 @@ export function slideLooksStyle(looks: SlideLooks, style: SlideStyle): CSSProper
 
 export function slideTextStyle(element: TextElement, style: SlideStyle): CSSProperties {
   const heading = element.font === 'heading';
+  const { faces } = style;
   return {
     fontFamily: element.typeface
       ? SLIDE_FACES[element.typeface]
       : heading
-        ? FONTS[style.font]
-        : FONTS.sans,
+        ? namedFace(faces?.heading, FONTS[style.font])
+        : namedFace(faces?.body, FONTS.sans),
     fontWeight: element.bold ? 700 : heading ? style.weight : 400,
     fontSize: u(element.size),
     lineHeight: element.leading ?? 1.28,

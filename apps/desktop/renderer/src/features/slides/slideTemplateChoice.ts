@@ -3,13 +3,18 @@
 
 import { create } from 'zustand';
 import type { SlideContent } from '@kodax-space/space-ipc-schema';
+import { ownDeckPrompt, type OwnDeckChoice } from '../templates/ownTemplatePrompt.js';
 import { slideTemplateText, type SlideTemplateId } from './templates/index.js';
 
-export interface SlideTemplateChoice {
+export interface SharedSlideTemplate {
   readonly id: SlideTemplateId;
   /** The template's own style, or another one the user preferred. */
   readonly style: string;
 }
+/** One that comes with Space, or one of the user's own. */
+export type SlideTemplateChoice = SharedSlideTemplate | OwnDeckChoice;
+export const slideChoiceName = (choice: SlideTemplateChoice, locale: string): string =>
+  'own' in choice ? choice.name : slideTemplateText(choice.id, locale).name;
 
 export const useSlideTemplate = create<{
   readonly chosen: SlideTemplateChoice | null;
@@ -26,7 +31,9 @@ function partsOf(page: SlideContent): string {
   return `${kind} (${names.map((name) => (name === 'items' ? name + inside : name)).join(', ')})`;
 }
 
-export function slideTemplatePrompt({ id, style }: SlideTemplateChoice, locale: string): string {
+export function slideTemplatePrompt(choice: SlideTemplateChoice, locale: string): string {
+  if ('own' in choice) return ownDeckPrompt(choice);
+  const { id, style } = choice;
   const { name, pages } = slideTemplateText(id, locale);
   return [
     '<slide_template>',

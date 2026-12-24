@@ -21,6 +21,8 @@ import {
   slideTemplateText,
   type SlideTemplateId,
 } from '../slides/templates/index.js';
+import { bookChoice, deckChoice, docChoice } from '../templates/ownTemplatePrompt.js';
+import { OwnTemplateSection } from '../templates/OwnTemplateSection.js';
 import { PartnerAssetsPage } from './PartnerAssetsPage.js';
 import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
 import { PartnerDialog } from './PartnerDialog.js';
@@ -190,7 +192,17 @@ export function PartnerTemplatesPage({
   if (tab === 'assets') return <PartnerAssetsPage {...frame} onUsed={onUsed} />;
   return (
     <PartnerPage {...frame} description={t('templates.description')} testId="partner-templates">
-      <h2 className="mt-7 text-[15px] font-semibold text-fg-primary">
+      <OwnTemplateSection
+        onUse={(own) => {
+          onStart();
+          // One of the three takes it; the others know that it is not theirs.
+          const [deck, doc, book] = [deckChoice(own), docChoice(own), bookChoice(own)];
+          if (deck) choose(deck);
+          else if (doc) choosePaper(doc);
+          else if (book) chooseTable(book);
+        }}
+      />
+      <h2 className="mt-12 text-[15px] font-semibold text-fg-primary">
         {t('partner.works.slides')}
       </h2>
       <div className="mt-4 grid grid-cols-[repeat(auto-fill,minmax(300px,1fr))] gap-x-5 gap-y-9">

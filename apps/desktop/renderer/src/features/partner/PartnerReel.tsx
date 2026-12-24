@@ -2,7 +2,12 @@
 // middle builds up while the ones before and after it wait at its sides.
 
 import { memo, type CSSProperties } from 'react';
-import { layoutSlidePage, pageInStyle, type SlidePage } from '@kodax-space/space-ipc-schema';
+import {
+  layoutSlidePage,
+  pageInStyle,
+  slidePageOf,
+  type SlidePage,
+} from '@kodax-space/space-ipc-schema';
 import { SlidePageView } from '../slides/SlidePageView.js';
 import {
   SLIDE_TEMPLATES,
@@ -51,6 +56,16 @@ export function reelFrames(
 ): readonly ReelFrame[] {
   const cover = (title: string, style: string): SlidePage =>
     layoutSlidePage('own', { layout: 'cover', title }, style);
+  if (template && 'own' in template) {
+    const { pages, style } = template.work;
+    return pages.map((page, at) => ({
+      ...{ at, of: pages.length, deck: SLIDE_TEMPLATES[0].id, style },
+      page:
+        at === 0 && topic !== null
+          ? slidePageOf('own', { layout: 'own', from: page.id, title: topic, page }, style)
+          : page,
+    }));
+  }
   if (template) {
     const { style } = template;
     return framesOf(template.id, locale).map((frame, at) => ({

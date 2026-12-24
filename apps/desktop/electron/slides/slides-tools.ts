@@ -7,7 +7,6 @@ import {
   cellsOfRow,
   markedElements,
   DEFAULT_SLIDE_STYLE,
-  layoutSlidePage,
   MAX_SLIDE_PAGES,
   parseSlideDeck,
   SLIDE_STYLES,
@@ -16,11 +15,14 @@ import {
   slideChartKindSchema,
   slideContentSchema,
   slideLogoElement,
+  slidePageOf,
   slidePageProblems,
   slidePlanSchema,
   slideStyleIdSchema,
   slideToneSchema,
   SLIDE_PICTURES,
+  templatePages,
+  withTemplatePage,
   SLIDES_IN_THE_MAKING,
   type SlideChange,
   type SlideDeck,
@@ -29,6 +31,7 @@ import {
 import type { ArtifactStore } from '../artifact/store.js';
 import type { AssetStore } from '../assets/asset-store.js';
 import type { SessionRunContext } from '../kodax/session-run-context.js';
+import type { TemplateStore } from '../templates/template-store.js';
 import * as tool from './session-tool.js';
 
 const STYLE_LIST = [
@@ -106,6 +109,10 @@ const contentJsonSchema = {
     image: { type: 'string', description: 'A picture id from list_assets.' },
     points: texts,
     source: { type: 'string' },
+    from: { type: 'string', description: 'layout own: the page of the template.' },
+    texts: { type: 'object', additionalProperties: { type: 'string' } },
+    put: { type: 'array', items: { type: 'object' } },
+    drop: texts,
     notes: { type: 'string' },
   },
   required: ['layout', 'title'],
@@ -138,6 +145,11 @@ export const CREATE_SLIDES_TOOL = {
         enum: SLIDE_STYLES.map((style) => style.id),
         description: `Use the one the user chose; otherwise pick a fitting one. ${STYLE_LIST}`,
       },
+      template: {
+        type: 'string',
+        description:
+          'The id of a template of the user’s own, as they chose it. Its look comes along.',
+      },
       brand: {
         type: 'string',
         description: 'Company, team or project, small at the foot of pages.',
@@ -156,7 +168,10 @@ export const CREATE_SLIDES_TOOL = {
               type: 'string',
               description: 'What it says in one or two sentences, with the figures it rests on.',
             },
-            layout: { type: 'string', enum: contentJsonSchema.properties.layout.enum },
+            layout: {
+              type: 'string',
+              description: 'As in pages; with a template, the id of the page it is made from.',
+            },
           },
           required: ['title'],
         },
@@ -242,6 +257,7 @@ const createInput = z
   .object({
     title: z.string().trim().min(1).max(200),
     style: slideStyleIdSchema.default(DEFAULT_SLIDE_STYLE),
+    template: z.string().max(64).optional(),
     brand: z.string().trim().max(60).optional(),
     outline: z.array(slidePlanSchema).max(MAX_SLIDE_PAGES).optional(),
     review: z.boolean().default(true),
@@ -262,6 +278,8 @@ const updateInput = z
 
 const movedOn = (current: number, asked: number): string =>
   tool.movedOn('deck', 'read_slides', current, asked);
+const NO_TEMPLATE =
+  'Error: that template is not there any more. Tell the user, and make the page with one of the other layouts. Nothing changed.';
 
 function describePage(page: SlidePage, index: number): string {
   const lines = page.elements.map((element) => {
@@ -311,6 +329,7 @@ const onlyAddsPages = (changes: readonly SlideChange[]): boolean =>
 export interface SlideToolDeps {
   readonly store: Pick<ArtifactStore, 'upsert' | 'read'>;
   readonly assets: Pick<AssetStore, 'list' | 'get' | 'logo' | 'pathOf'>;
+  readonly templates: Pick<TemplateStore, 'deck'>;
   readonly notifyChanged: (payload: {
     id: string;
     sessionId: string;
@@ -365,6 +384,13 @@ export function makeSlideToolHandlers(deps: SlideToolDeps): Record<string, tool.
     schema: z.ZodType<T, z.ZodTypeDef, unknown>,
     body: (input: T, ctx: SessionRunContext) => Promise<string>,
   ): tool.ToolHandler => tool.sessionTool(name, schema, SlideChangeError, body);
+  /** What a deck from a template of the user's can go on taking from it. */
+  const pagesToTake = async (id: string): Promise<readonly string[]> => {
+    const template = await deps.templates.deck(id);
+    return template
+      ? ['', 'Pages of the template (layout "own"):', ...templatePages(template)]
+      : [];
+  };
   const unknownPicture = (deck: SlideDeck): Promise<string | null> =>
     tool.unknownPicture(
       deps.assets,
@@ -390,18 +416,23 @@ export function makeSlideToolHandlers(deps: SlideToolDeps): Record<string, tool.
     }),
     [CREATE_SLIDES_TOOL.name]: run('create_slides', createInput, async (input, ctx) => {
       const logo = await deps.assets.logo();
-      const pages = input.pages.map((content, index) => {
-        const page = layoutSlidePage(`p${index + 1}`, content, input.style);
+      const template = input.template ? await deps.templates.deck(input.template) : null;
+      if (input.template && !template) return NO_TEMPLATE;
+      const style = template?.style ?? input.style;
+      const pages = input.pages.map((given, index) => {
+        const content = template ? withTemplatePage(given, template) : given;
+        const page = slidePageOf(`p${index + 1}`, content, style);
         return logo && content.layout === 'cover'
-          ? { ...page, elements: [...page.elements, slideLogoElement(logo.id, input.style)] }
+          ? { ...page, elements: [...page.elements, slideLogoElement(logo.id, style)] }
           : page;
       });
       const coming = input.outline?.slice(pages.length) ?? [];
       const deck: SlideDeck = {
         version: 1,
         title: input.title,
-        style: input.style,
-        ...(input.brand ? { brand: input.brand } : {}),
+        style,
+        ...(input.template ? { template: input.template } : {}),
+        ...((input.brand ?? template?.brand) ? { brand: input.brand ?? template?.brand } : {}),
         pages,
         ...(coming.length > 0 ? { coming } : {}),
         ...(coming.length > 0 && input.review ? { planning: true as const } : {}),
@@ -423,6 +454,7 @@ export function makeSlideToolHandlers(deps: SlideToolDeps): Record<string, tool.
             ]
           : []),
         ...wanted.map(({ page, index }) => describePage(page, index)),
+        ...(deck.template && !input.page ? await pagesToTake(deck.template) : []),
       ].join('\n');
     }),
     [UPDATE_SLIDES_TOOL.name]: run('update_slides', updateInput, async (input, ctx) => {
@@ -434,7 +466,20 @@ export function makeSlideToolHandlers(deps: SlideToolDeps): Record<string, tool.
       const changes = input.changes.map((change) =>
         change.op === 'reply' ? { ...change, by: 'agent' as const } : change,
       );
-      const deck = applySlideChanges(found.deck, changes);
+      const isOwn = changes.some(
+        (change) => 'content' in change && change.content.layout === 'own',
+      );
+      const { template: from } = found.deck;
+      const template = isOwn && from ? await deps.templates.deck(from) : null;
+      if (isOwn && !template) return NO_TEMPLATE;
+      const deck = applySlideChanges(
+        found.deck,
+        changes.map((change) =>
+          template && 'content' in change
+            ? { ...change, content: withTemplatePage(change.content, template) }
+            : change,
+        ),
+      );
       return (
         (await unknownPicture(deck)) ??
         (await save(ctx, deck, input.summary ?? `${input.changes.length} changes`, {

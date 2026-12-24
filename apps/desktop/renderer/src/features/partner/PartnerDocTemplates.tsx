@@ -13,6 +13,9 @@ import {
   docTemplateText,
   type DocTemplateId,
 } from '../docs/templates/index.js';
+import { docChoice, type OwnDocChoice } from '../templates/ownTemplatePrompt.js';
+import { useOwnTemplates } from '../templates/ownTemplates.js';
+import { OwnTemplateTiles } from '../templates/OwnTemplateTiles.js';
 import { draftTopic } from './homeTopic.js';
 import { PartnerDialog } from './PartnerDialog.js';
 
@@ -77,6 +80,8 @@ export function DocTemplateDialog({
     [effectiveLocale, title],
   );
   const shown = docs.find((item) => item.id === id)!.doc;
+  const owns = useOwnTemplates() ?? [];
+  const [mine, setMine] = useState<OwnDocChoice | null>(null);
   const making = request !== undefined;
   return (
     <PartnerDialog
@@ -92,7 +97,7 @@ export function DocTemplateDialog({
             style={{ ['--doc-u' as string]: '0.86px' }}
             data-testid="doc-template-page"
           >
-            <DocBody doc={{ ...shown, style }} />
+            <DocBody doc={mine ? mine.work : { ...shown, style }} />
           </div>
         </div>
         <div className="flex min-h-0 w-[348px] shrink-0 flex-col py-7 pr-7">
@@ -107,13 +112,22 @@ export function DocTemplateDialog({
             role="radiogroup"
             aria-label={t('templates.title')}
           >
+            {making && (
+              <OwnTemplateTiles
+                kind="doc"
+                all={owns}
+                picked={mine?.own ?? null}
+                onPick={(one) => setMine(docChoice(one))}
+              />
+            )}
             {docs.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 role="radio"
-                aria-checked={item.id === id}
+                aria-checked={!mine && item.id === id}
                 onClick={() => {
+                  setMine(null);
                   setId(item.id);
                   setLook(null);
                 }}
@@ -129,36 +143,40 @@ export function DocTemplateDialog({
             ))}
           </div>
           <div className="shrink-0 pt-4">
-            <h3 className="mb-1.5 text-xs text-fg-muted">{t('slides.changeStyle')}</h3>
-            <div
-              className="mb-4 flex flex-wrap gap-1"
-              role="group"
-              aria-label={t('slides.changeStyle')}
-            >
-              {DOC_STYLES.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={item.id === style}
-                  onClick={() => setLook(item.id)}
-                  className="slide-field slide-field--button aria-pressed:!bg-accent-soft aria-pressed:!text-accent-ink"
+            {!mine && (
+              <>
+                <h3 className="mb-1.5 text-xs text-fg-muted">{t('slides.changeStyle')}</h3>
+                <div
+                  className="mb-4 flex flex-wrap gap-1"
+                  role="group"
+                  aria-label={t('slides.changeStyle')}
                 >
-                  <span
-                    className="h-2.5 w-2.5 rounded-full"
-                    style={{ background: item.main }}
-                    aria-hidden
-                  />
-                  {t(DOC_STYLE_LABELS[item.id])}
-                </button>
-              ))}
-            </div>
+                  {DOC_STYLES.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={item.id === style}
+                      onClick={() => setLook(item.id)}
+                      className="slide-field slide-field--button aria-pressed:!bg-accent-soft aria-pressed:!text-accent-ink"
+                    >
+                      <span
+                        className="h-2.5 w-2.5 rounded-full"
+                        style={{ background: item.main }}
+                        aria-hidden
+                      />
+                      {t(DOC_STYLE_LABELS[item.id])}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
             <button
               type="button"
               // Return on the request, and once more here, starts with what is shown.
               autoFocus
               // The key that brought this up may still be held down.
               onKeyDown={(event) => event.repeat && event.preventDefault()}
-              onClick={() => onUse({ id, style })}
+              onClick={() => onUse(mine ?? { id, style })}
               className="btn-accent h-11 w-full rounded-full text-[15px] font-medium"
             >
               {t(making ? 'templates.start' : 'templates.use')}
@@ -173,7 +191,9 @@ export function DocTemplateDialog({
               </button>
             )}
             <p className="mt-2 text-center text-xs leading-5 text-fg-muted">
-              {t(making ? 'templates.docHint' : 'templates.useHint')}
+              {t(
+                mine ? 'templates.own.docHint' : making ? 'templates.docHint' : 'templates.useHint',
+              )}
             </p>
           </div>
         </div>

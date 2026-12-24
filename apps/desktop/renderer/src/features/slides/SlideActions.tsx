@@ -11,6 +11,7 @@ import { smoothly } from '../docs/docMotion.js';
 import { useSheetDrafts } from '../sheets/sheetDrafts.js';
 import { HAND_EDIT, useDeckDrafts } from './deckDrafts.js';
 import { useDeckExpanded } from './deckExpanded.js';
+import { keepAsTemplate } from '../templates/keepAsTemplate.js';
 import { SlidePopover } from './SlidePopover.js';
 
 type SaveAs = 'pdf' | 'markdown' | 'csv';
@@ -155,22 +156,36 @@ export function SlideActions({
           </>
         }
       >
-        {(close) =>
-          (isSheet ? SHEET_FILES : isDoc ? DOC_FILES : DECK_FILES).map(([as, label, hint]) => (
+        {(close) => (
+          <>
+            {(isSheet ? SHEET_FILES : isDoc ? DOC_FILES : DECK_FILES).map(([as, label, hint]) => (
+              <button
+                key={label}
+                type="button"
+                onClick={() => {
+                  close();
+                  onSave(as);
+                }}
+                className="block w-full rounded-md px-2.5 py-1.5 text-left hover:bg-hover-bg"
+              >
+                <span className="block text-[13px] text-fg-primary">{t(label)}</span>
+                <span className="block text-xs text-fg-muted">{t(hint)}</span>
+              </button>
+            ))}
+            <div className="mx-2 my-1 h-px bg-border-default" />
             <button
-              key={label}
               type="button"
               onClick={() => {
                 close();
-                onSave(as);
+                void keepAsTemplate(artifact.id);
               }}
               className="block w-full rounded-md px-2.5 py-1.5 text-left hover:bg-hover-bg"
             >
-              <span className="block text-[13px] text-fg-primary">{t(label)}</span>
-              <span className="block text-xs text-fg-muted">{t(hint)}</span>
+              <span className="block text-[13px] text-fg-primary">{t('templates.own.save')}</span>
+              <span className="block text-xs text-fg-muted">{t('templates.own.saveHint')}</span>
             </button>
-          ))
-        }
+          </>
+        )}
       </SlidePopover>
     </div>
   );

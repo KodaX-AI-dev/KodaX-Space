@@ -243,6 +243,15 @@ import {
   partnerAssetsChangedChannel,
 } from './partner-asset.js';
 import {
+  partnerTemplatesListChannel,
+  partnerTemplatesImportChannel,
+  partnerTemplatesSaveChannel,
+  partnerTemplatesRenameChannel,
+  partnerTemplatesRemoveChannel,
+  partnerTemplatesReadChannel,
+  partnerTemplatesChangedChannel,
+} from './partner-template.js';
+import {
   partnerDeliveriesListChannel,
   partnerDeliveriesGetChannel,
   partnerDeliveriesResolveChannel,
@@ -546,6 +555,12 @@ const sessionInvokeChannels = {
   [partnerAssetsRemoveChannel.name]: partnerAssetsRemoveChannel,
   [partnerAssetsReadChannel.name]: partnerAssetsReadChannel,
   [partnerOpenSavedChannel.name]: partnerOpenSavedChannel,
+  [partnerTemplatesListChannel.name]: partnerTemplatesListChannel,
+  [partnerTemplatesImportChannel.name]: partnerTemplatesImportChannel,
+  [partnerTemplatesSaveChannel.name]: partnerTemplatesSaveChannel,
+  [partnerTemplatesRenameChannel.name]: partnerTemplatesRenameChannel,
+  [partnerTemplatesRemoveChannel.name]: partnerTemplatesRemoveChannel,
+  [partnerTemplatesReadChannel.name]: partnerTemplatesReadChannel,
   [partnerDeliveriesListChannel.name]: partnerDeliveriesListChannel,
   [partnerDeliveriesGetChannel.name]: partnerDeliveriesGetChannel,
   [partnerDeliveriesResolveChannel.name]: partnerDeliveriesResolveChannel,
@@ -679,6 +694,7 @@ export const pushChannels = {
   [sessionFlagsChangedChannel.name]: sessionFlagsChangedChannel,
   [partnerFileProposalsChangedChannel.name]: partnerFileProposalsChangedChannel,
   [partnerAssetsChangedChannel.name]: partnerAssetsChangedChannel,
+  [partnerTemplatesChangedChannel.name]: partnerTemplatesChangedChannel,
   [partnerDeliveriesChangedChannel.name]: partnerDeliveriesChangedChannel,
   [partnerCheckpointsChangedChannel.name]: partnerCheckpointsChangedChannel,
   [permissionRequestChannel.name]: permissionRequestChannel,

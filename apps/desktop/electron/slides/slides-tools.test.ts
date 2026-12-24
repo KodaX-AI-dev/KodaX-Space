@@ -12,6 +12,7 @@ import {
 } from '@kodax-space/space-ipc-schema';
 import { ArtifactStore } from '../artifact/store.js';
 import { AssetStore } from '../assets/asset-store.js';
+import { TemplateStore } from '../templates/template-store.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
 import { writeDeckPptx } from './slides-pptx.js';
 import {
@@ -58,6 +59,7 @@ async function setup(t: test.TestContext) {
   const tools = makeSlideToolHandlers({
     store,
     assets,
+    templates: new TemplateStore(dir),
     notifyChanged: (event) => events.push(event),
   });
   const call = (name: string, input: Record<string, unknown>, sessionId = 's1') =>

@@ -123,6 +123,13 @@ function wordsOf(text: string, looks: DocLooks): DocRun[] {
       at += link[0].length;
       continue;
     }
+    // A line to be filled in by hand: 甲方：________
+    const blank = /^_{3,}(?![A-Za-z0-9_])/.exec(text.slice(at));
+    if (blank) {
+      plain += blank[0];
+      at += blank[0].length;
+      continue;
+    }
     const pair = PAIRS.find(
       ([open]) =>
         text.startsWith(open, at) &&
@@ -157,7 +164,9 @@ const escaped = (text: string): string =>
   text
     .replace(/\\(?=[^\sA-Za-z0-9])/g, '\\\\')
     .replace(/[*`]/g, '\\$&')
-    .replace(/(^|[^A-Za-z0-9])_|_(?=[^A-Za-z0-9]|$)/g, (found) => found.replace('_', '\\_'))
+    .replace(/_{3,}(?![A-Za-z0-9_])|(?<![A-Za-z0-9])_|_(?![A-Za-z0-9])/g, (found) =>
+      found === '_' ? '\\_' : found,
+    )
     .replace(/~~|==/g, '\\$&')
     .replace(/\[(?=[^\]\n]+\]\()/g, '\\[')
     .replace(/\^(?=\[)/g, '\\^')

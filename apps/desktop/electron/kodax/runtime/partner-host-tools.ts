@@ -21,6 +21,7 @@ import { partnerCheckpointStore } from '../partner-checkpoint-store.js';
 import { partnerFileProposalStore } from '../partner-file-proposal-store.js';
 import { artifactStore } from '../../artifact/store.js';
 import { assetStore } from '../../assets/asset-store.js';
+import { templateStore } from '../../templates/template-store.js';
 import { pushToRenderer } from '../../ipc/push.js';
 import * as slides from '../../slides/slides-tools.js';
 import * as docs from '../../docs/docs-tools.js';
@@ -30,9 +31,10 @@ type Tool = SpaceToolDefinition & { readonly handler: SpaceToolHandler };
 
 /** Reuse the product handlers; neither a second engine nor a local SDK registry. */
 export function partnerHostToolDefinitions(): readonly Tool[] {
-  const works: slides.SlideToolDeps & docs.DocToolDeps = {
+  const works: slides.SlideToolDeps & docs.DocToolDeps & sheets.SheetToolDeps = {
     store: artifactStore,
     assets: assetStore,
+    templates: templateStore,
     notifyChanged: (payload) => pushToRenderer('artifact.changed', payload),
   };
   const slideHandlers = slides.makeSlideToolHandlers(works);

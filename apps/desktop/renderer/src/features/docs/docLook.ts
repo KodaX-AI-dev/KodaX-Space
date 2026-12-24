@@ -11,7 +11,7 @@ import {
   type DocWritten,
   type SlideTypeface,
 } from '@kodax-space/space-ipc-schema';
-import { SLIDE_FACES } from '../slides/SlidePageView.js';
+import { namedFace, SLIDE_FACES } from '../slides/SlidePageView.js';
 
 type WithoutWords<Block> = Block extends unknown ? Omit<Block, 'id' | 'runs'> : never;
 /** What a line is and how it is set, without what it says. */
@@ -56,11 +56,14 @@ export function docVars(id: string): CSSProperties {
     '--doc-line': style.line,
     '--doc-size': style.size,
     '--doc-leading': style.leading,
-    '--doc-body': SLIDE_FACES[style.body],
+    '--doc-body': namedFace(style.faces?.body, SLIDE_FACES[style.body]),
     ...Object.fromEntries(
       style.sizes.flatMap((size, level) => [
         [`--doc-h${level}`, size],
-        [`--doc-h${level}-face`, SLIDE_FACES[docHeadingFace(style, level)]],
+        [
+          `--doc-h${level}-face`,
+          namedFace(style.faces?.heading, SLIDE_FACES[docHeadingFace(style, level)]),
+        ],
       ]),
     ),
   } as CSSProperties;

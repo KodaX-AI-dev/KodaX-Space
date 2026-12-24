@@ -31,7 +31,14 @@ export {
 export * from './slide-marks.js';
 export * from './slide-words.js';
 export * from './slide-table.js';
-export { slideContentSchema, type SlideContent } from './slide-content.js';
+export {
+  slideContentSchema,
+  type AnySlideContent,
+  type OwnSlideContent,
+  type SlideContent,
+} from './slide-content.js';
+export * from './own-styles.js';
+export * from './slide-template.js';
 export * from './docs.js';
 export * from './doc-styles.js';
 export * from './doc-markdown.js';
@@ -50,7 +57,6 @@ export * from './sheet-changes.js';
 export {
   applySlideChanges,
   copiedLooks,
-  SlideChangeError,
   slideChangeSchema,
   textInShape,
   type SlideChange,
@@ -612,6 +618,7 @@ export {
   partnerAssetsChangedChannel,
   type PartnerAssetT,
 } from './channels/partner-asset.js';
+export * from './channels/partner-template.js';
 
 export {
   MAX_PARTNER_DELIVERY_INLINE_BYTES,

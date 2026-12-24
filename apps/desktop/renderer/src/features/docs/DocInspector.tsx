@@ -6,10 +6,12 @@ import { useLexicalComposerContext } from '@lexical/react/LexicalComposerContext
 import { ImageUp, Table2, X } from 'lucide-react';
 import {
   DOC_STYLES,
+  isOwnStyle,
   docStyle,
   type Doc,
   type DocBlock,
   type DocStyleId,
+  type SharedDocStyleId,
 } from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import type { MessageKey } from '../../i18n/messages.js';
@@ -42,7 +44,7 @@ import {
 import { ALIGNMENTS, KindMenu, LeadingMenu, LISTS } from './DocControls.js';
 import { DocThumb } from './DocView.js';
 
-export const DOC_STYLE_LABELS: Readonly<Record<DocStyleId, MessageKey>> = {
+export const DOC_STYLE_LABELS: Readonly<Record<SharedDocStyleId, MessageKey>> = {
   plain: 'docs.style.plain',
   report: 'docs.style.report',
   serif: 'docs.style.serif',
@@ -341,6 +343,9 @@ export function DocInspector({
   readonly onData: (block: string) => void;
 }): JSX.Element {
   const { t } = useI18n();
+  // The look a template came with stays on offer after another one has been tried.
+  const [own, setOwn] = useState(isOwnStyle(doc.style) ? doc.style : null);
+  if (isOwnStyle(doc.style) && doc.style !== own) setOwn(doc.style);
   const thing = now?.thing ? doc.blocks.find((block) => block.id === now.thing) : undefined;
   const drawn = thing?.type === 'chart' || thing?.type === 'image' ? thing : null;
   return (
@@ -370,6 +375,17 @@ export function DocInspector({
       <div className="min-h-0 flex-1 overflow-y-auto">
         {tab === 'style' ? (
           <div className="grid grid-cols-2 gap-3 p-4">
+            {own && (
+              <button
+                type="button"
+                aria-pressed={doc.style === own}
+                onClick={() => onStyle(own)}
+                className="no-ix doc-look"
+              >
+                <DocThumb doc={{ ...doc, style: own }} />
+                <span>{t('templates.own.look')}</span>
+              </button>
+            )}
             {DOC_STYLES.map(({ id }) => (
               <button
                 key={id}

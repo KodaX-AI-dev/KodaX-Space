@@ -134,7 +134,8 @@ export function PartnerStage({
   const shown = kind === 'slides' && kind === asked ? template : null;
 
   const slides = kind === 'slides';
-  const reel = `slides:${shown ? `${shown.id}:${shown.style}` : topic === null ? '' : 'own'}`;
+  const named = shown && ('own' in shown ? shown.own : `${shown.id}:${shown.style}`);
+  const reel = `slides:${named ?? (topic === null ? '' : 'own')}`;
   const looping = slides || topic === null;
   const ms = still || !looping ? null : slides ? PAGE_MS : SHEET_MS;
   const beat = useBeat(slides ? reel : kind, ms, root);

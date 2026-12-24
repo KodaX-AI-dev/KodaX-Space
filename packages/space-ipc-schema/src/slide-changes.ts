@@ -5,9 +5,9 @@
 import { z } from 'zod';
 import { slidePictureIdSchema } from './slide-pictures.js';
 import { slideContentSchema } from './slide-content.js';
+import { slidePageOf } from './slide-template.js';
 import {
   fitTextSize,
-  layoutSlidePage,
   pageInStyle,
   textElement,
   textHeight,
@@ -28,6 +28,7 @@ import {
   MAX_SLIDE_PAGES,
   slideAlignSchema,
   slideBorderSchema,
+  SlideChangeError,
   slideCellSchema,
   slideChartKindSchema,
   slideColorSchema,
@@ -264,8 +265,6 @@ export const slideChangeSchema = z.discriminatedUnion('op', [
   z.object({ op: z.literal('finish') }).strict(),
 ]);
 export type SlideChange = z.infer<typeof slideChangeSchema>;
-
-export class SlideChangeError extends Error {}
 
 function pageAt(deck: SlideDeck, id: string): number {
   const index = deck.pages.findIndex((page) => page.id === id);
@@ -628,7 +627,7 @@ function applyOne(deck: SlideDeck, change: SlideChange): SlideDeck {
       );
     const planned = change.after === undefined;
     const at = planned ? pages.length : pageAt(deck, change.after!) + 1;
-    const next = insert(at, layoutSlidePage(nextPageId(pages), change.content, deck.style));
+    const next = insert(at, slidePageOf(nextPageId(pages), change.content, deck.style));
     // A page at the end is the next one of the plan, if there is a plan.
     return planned && deck.coming ? withComing(next, deck.coming.slice(1)) : next;
   }
@@ -656,7 +655,7 @@ function applyOne(deck: SlideDeck, change: SlideChange): SlideDeck {
       break;
     case 'replace_page':
       pages[index] = {
-        ...layoutSlidePage(page.id, change.content, deck.style),
+        ...slidePageOf(page.id, change.content, deck.style),
         ...defined({ comments: page.comments }),
       };
       break;

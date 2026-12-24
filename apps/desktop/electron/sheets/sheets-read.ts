@@ -33,6 +33,7 @@ import {
   type SheetBook,
   type SheetChange,
   type SheetLook,
+  type PartnerTemplateLossT,
   type SheetValue,
 } from '@kodax-space/space-ipc-schema';
 import { validateOfficeZip } from '../artifact/office-zip-guard.js';
@@ -44,8 +45,9 @@ export class SheetReadError extends Error {}
 
 export interface ReadTables {
   readonly book: SheetBook;
-  /** What could not be taken along, for the user to know. */
+  /** What could not be taken along: in words for the agent, and counted. */
   readonly notes: readonly string[];
+  readonly lost: readonly PartnerTemplateLossT[];
 }
 
 // ---- how the cells look, from the parts of the file that say so
@@ -547,7 +549,8 @@ function readWords(start: SheetBook, name: string, text: string): ReadTables {
     { op: 'put', tab: 's1', at: 'A1', cells },
     { op: 'size', tab: 's1', sizes: { 'A:Z': null } },
   ]);
-  return { book, notes: notesOn({ long: longWords(book) }) };
+  const counts = { long: longWords(book) };
+  return { book, notes: notesOn(counts), lost: lossesOf(counts) };
 }
 
 const longWords = (book: SheetBook): number =>
@@ -567,10 +570,15 @@ const TOLD = {
   wide: `tables are wider than ${MAX_SHEET_COLUMNS} columns; the rest of their columns was left out`,
   long: `cells had more than ${MAX_SHEET_WORDS} letters and were cut off there`,
 } as const;
-const notesOn = (counts: Partial<Record<keyof typeof TOLD, number>>): string[] =>
+type Counts = Partial<Record<keyof typeof TOLD, number>>;
+const notesOn = (counts: Counts): string[] =>
   (Object.keys(TOLD) as (keyof typeof TOLD)[])
     .filter((what) => counts[what])
     .map((what) => `${counts[what]} ${TOLD[what]}`);
+const lossesOf = ({ unknown = 0, kept = 0, wide, long, ...rest }: Counts): PartnerTemplateLossT[] =>
+  Object.entries({ formulas: unknown + kept, columns: wide, words: long, ...rest }).flatMap(
+    ([what, count]) => (count ? [{ what: what as PartnerTemplateLossT['what'], count }] : []),
+  );
 
 /** Long lists stand on a sheet of their own in the files written here; they are in the cells again. */
 const isOwnLists = (name: string): boolean => /^_选项(?: \d+)?$/.test(name);
@@ -604,10 +612,12 @@ function readBook(
   const { charts, comments } = dressed;
   const rules = [...dressed.parts.values()].reduce((sum, part) => sum + part.rules, 0);
   const shown = hidden.filter((sheet) => names.includes(sheet));
+  const counts = { unknown, kept, charts, lists, rules, comments, wide, long: longWords(book) };
   return {
     book,
+    lost: lossesOf(counts),
     notes: [
-      ...notesOn({ unknown, kept, charts, lists, rules, comments, wide, long: longWords(book) }),
+      ...notesOn(counts),
       ...(shown.length > 0 ? [`hidden in the file and shown here: ${shown.join(', ')}`] : []),
     ],
   };

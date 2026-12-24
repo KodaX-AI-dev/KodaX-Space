@@ -2,6 +2,7 @@
 // composed. Everything here has a native counterpart in PPTX, so an exported deck looks the same
 // and can still be edited.
 
+import { ownSlideLookSchema, readOwnStyle, type OwnFaces } from './own-styles.js';
 import type { BuiltInPictureId } from './slide-pictures.js';
 import {
   SLIDE_HEIGHT,
@@ -61,6 +62,8 @@ export interface SlideStyle extends SlidePalette {
   readonly id: SlideStyleId;
   readonly font: 'serif' | 'sans';
   readonly weight: number;
+  /** What the typefaces are called in the file the style comes from. */
+  readonly faces?: OwnFaces;
   /** The tone of covers, section pages and the closing page. */
   readonly opens?: SlideTone;
   /** Tones the style sets itself; the others are mixed from its own colors. */
@@ -343,8 +346,20 @@ export const SLIDE_STYLES: readonly SlideStyle[] = [
   },
 ];
 
+/** How a style that comes from a file opens a page that is not taken from that file. */
+const PLAIN_OPENING: SlideStyle['opening'] = {
+  cover: beside(72, [], 1000),
+  section: beside(64, [], 960),
+  closing: { ...corner(56, []), words: { x: 80, w: 1000, y: 92 } },
+};
+const owns = new Map<string, SlideStyle>();
+
 export function slideStyle(id: string): SlideStyle {
-  return SLIDE_STYLES.find((style) => style.id === id) ?? SLIDE_STYLES[0]!;
+  const look = readOwnStyle(ownSlideLookSchema, id);
+  if (!look) return SLIDE_STYLES.find((style) => style.id === id) ?? SLIDE_STYLES[0]!;
+  const style = owns.get(id) ?? { ...look, id: id as SlideStyleId, opening: PLAIN_OPENING };
+  owns.set(id, style);
+  return style;
 }
 
 export function mix(from: string, to: string, share: number): string {
@@ -464,8 +479,13 @@ export function slidePieColors(style: SlideStyle, count: number): string[] {
   );
 }
 
+/** A page from a file of the user's own; it has its own foot, or none. */
+export const OWN_PAGE = 'own';
+/** The same where the file numbers its pages. */
+export const OWN_NUMBERED_PAGE = 'own-numbered';
 /** At the foot of the pages in between: whose deck it is, and the page. */
-export const slideHasFoot = (layout: string): boolean => !OPENING_LAYOUTS.has(layout);
+export const slideHasFoot = (layout: string): boolean =>
+  layout !== OWN_PAGE && !OPENING_LAYOUTS.has(layout);
 export const SLIDE_FOOT = { x: 900, y: 662, w: 300, h: 24, size: 14 } as const;
 export const slideFootText = (brand: string | undefined, number: number): string =>
   brand ? `${brand}   ${number}` : String(number);

@@ -10,6 +10,9 @@ import {
   slideTemplateText,
   type SlideTemplateId,
 } from '../slides/templates/index.js';
+import { deckChoice, type OwnDeckChoice } from '../templates/ownTemplatePrompt.js';
+import { useOwnTemplates } from '../templates/ownTemplates.js';
+import { OwnTemplateTiles } from '../templates/OwnTemplateTiles.js';
 import { draftTopic } from './homeTopic.js';
 import { PartnerDeckPages, turnPage } from './PartnerDeckPages.js';
 import { PartnerDialog } from './PartnerDialog.js';
@@ -31,6 +34,8 @@ export function PartnerTemplatePicker({
   const { t, effectiveLocale } = useI18n();
   const [id, setId] = useState<SlideTemplateId>(first ?? SLIDE_TEMPLATES[0].id);
   const [index, setIndex] = useState(0);
+  const owns = useOwnTemplates() ?? [];
+  const [own, setOwn] = useState<OwnDeckChoice | null>(null);
   const decks = useMemo(() => {
     const topic = draftTopic(request);
     return SLIDE_TEMPLATES.map((template) => ({
@@ -39,7 +44,7 @@ export function PartnerTemplatePicker({
     }));
   }, [request, effectiveLocale]);
   const { template, frames } = decks.find((deck) => deck.template.id === id)!;
-  const pages = frames.map((frame) => frame.page);
+  const pages = own ? own.work.pages : frames.map((frame) => frame.page);
   return (
     <PartnerDialog
       label={t('templates.pick')}
@@ -55,8 +60,8 @@ export function PartnerTemplatePicker({
         <div className="flex min-w-0 flex-1 overflow-y-auto py-7 pl-7 pr-3">
           <PartnerDeckPages
             pages={pages}
-            styleId={template.style}
-            brand={frames[0]!.brand}
+            styleId={own ? own.work.style : template.style}
+            brand={own ? own.work.brand : frames[0]!.brand}
             index={index}
             onIndex={setIndex}
           />
@@ -73,20 +78,30 @@ export function PartnerTemplatePicker({
             role="radiogroup"
             aria-label={t('templates.title')}
           >
-            {decks.map(({ template: own, frames: [cover], name }) => (
+            <OwnTemplateTiles
+              kind="slides"
+              all={owns}
+              picked={own?.own ?? null}
+              onPick={(one) => {
+                setOwn(deckChoice(one));
+                setIndex(0);
+              }}
+            />
+            {decks.map(({ template: one, frames: [cover], name }) => (
               <button
-                key={own.id}
+                key={one.id}
                 type="button"
                 role="radio"
-                aria-checked={own.id === id}
+                aria-checked={!own && one.id === id}
                 onClick={() => {
-                  setId(own.id);
+                  setOwn(null);
+                  setId(one.id);
                   setIndex(0);
                 }}
                 className="no-ix group rounded-xl p-1.5 text-left hover:bg-hover-bg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-border aria-checked:bg-accent-soft"
               >
                 <span className="block overflow-hidden rounded-md ring-1 ring-border-default group-aria-checked:ring-2 group-aria-checked:ring-accent-ink">
-                  <SlidePageView page={cover!.page} styleId={own.style} />
+                  <SlidePageView page={cover!.page} styleId={one.style} />
                 </span>
                 <span className="mt-1 block truncate px-0.5 text-xs text-fg-secondary group-aria-checked:font-medium group-aria-checked:text-accent-ink">
                   {name}
@@ -101,7 +116,7 @@ export function PartnerTemplatePicker({
               autoFocus
               // The key that brought this up may still be held down.
               onKeyDown={(event) => event.repeat && event.preventDefault()}
-              onClick={() => onStart(template)}
+              onClick={() => onStart(own ?? template)}
               className="btn-accent h-11 w-full rounded-full text-[15px] font-medium"
             >
               {t('templates.start')}
@@ -114,7 +129,7 @@ export function PartnerTemplatePicker({
               {t('templates.startWithout')}
             </button>
             <p className="mt-2 text-center text-xs leading-5 text-fg-muted">
-              {t('templates.pickHint')}
+              {t(own ? 'templates.own.pickHint' : 'templates.pickHint')}
             </p>
           </div>
         </div>

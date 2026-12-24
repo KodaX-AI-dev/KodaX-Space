@@ -1,7 +1,12 @@
 // The place of a deck that was just asked for: its cover, as far as it is known, and room for the
 // pages. The deck itself takes over once the agent has made the first one.
 
-import { layoutSlidePage } from '@kodax-space/space-ipc-schema';
+import {
+  layoutSlidePage,
+  slidePageOf,
+  type OwnSlideContent,
+  type SlideDeck,
+} from '@kodax-space/space-ipc-schema';
 import { useI18n } from '../../i18n/I18nProvider.js';
 import { useActivityState } from '../../shell/ActivitySpinner.js';
 import { useAppStore } from '../../store/appStore.js';
@@ -12,6 +17,10 @@ import type { SlideTemplateChoice } from './slideTemplateChoice.js';
 import { slideTemplateText } from './templates/index.js';
 
 const PAGES = 6;
+/** The first page of a template of the user's own, with nothing on it yet but what it is about. */
+const ownCover = ({ pages: [page] }: SlideDeck, title: string): OwnSlideContent => ({
+  ...{ layout: 'own', from: page!.id, title, page: page! },
+});
 
 export function SlidesStarting({
   title,
@@ -29,13 +38,20 @@ export function SlidesStarting({
   const cover =
     template && title ? (
       <SlidePageView
-        page={layoutSlidePage('cover', { layout: 'cover', title }, template.style)}
-        styleId={template.style}
+        page={
+          'own' in template
+            ? slidePageOf('cover', ownCover(template.work, title), template.work.style)
+            : layoutSlidePage('cover', { layout: 'cover', title }, template.style)
+        }
+        styleId={'own' in template ? template.work.style : template.style}
       />
     ) : (
       <div className={`slide-coming ${isStreaming ? 'slide-coming--now' : ''}`} />
     );
-  const pages = template ? slideTemplateText(template.id, effectiveLocale).pages.length : PAGES;
+  const pages =
+    template && !('own' in template)
+      ? slideTemplateText(template.id, effectiveLocale).pages.length
+      : PAGES;
   return (
     <div className="slides-frame h-full" data-testid="slides-starting">
       <div className="slides-rail" aria-hidden>

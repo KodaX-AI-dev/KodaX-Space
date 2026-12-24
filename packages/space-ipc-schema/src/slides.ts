@@ -5,6 +5,7 @@
 // Colors are palette roles, so changing the style recolors a page without moving anything.
 
 import { z } from 'zod';
+import { ownSlideLookSchema, ownStyleSchema } from './own-styles.js';
 import { slidePictureIdSchema } from './slide-pictures.js';
 
 export type SlidePictureId = z.infer<typeof slidePictureIdSchema>;
@@ -27,7 +28,10 @@ export const SLIDE_STYLE_IDS = [
 /** Marks the versions stored while a deck is being made page by page; the history leaves them out. */
 export const SLIDES_IN_THE_MAKING = 'in-the-making';
 export const DEFAULT_SLIDE_STYLE = 'mist';
-export const slideStyleIdSchema = z.enum(SLIDE_STYLE_IDS);
+export const slideStyleIdSchema = z.union([
+  z.enum(SLIDE_STYLE_IDS),
+  ownStyleSchema(ownSlideLookSchema),
+]);
 export type SlideStyleId = z.infer<typeof slideStyleIdSchema>;
 
 export const SLIDE_COLOR_ROLES = [
@@ -303,6 +307,12 @@ export const slideElementSchema = z.discriminatedUnion('type', [
     crop: slideCropSchema.optional(),
     /** The outline it is cut to. */
     shape: z.enum(['rect', 'round', 'ellipse']).optional(),
+    /** One of its own, by its corners as shares of the box, as a file of the user's had it. */
+    outline: z
+      .array(z.tuple([z.number().min(-1).max(2), z.number().min(-1).max(2)]))
+      .min(3)
+      .max(240)
+      .optional(),
   }),
 ]);
 export type SlideElement = z.infer<typeof slideElementSchema>;
@@ -363,6 +373,8 @@ export const slideDeckSchema = z.object({
   title: z.string().min(1).max(256),
   /** A deck in a style there is no longer still opens, in the usual one. */
   style: slideStyleIdSchema.catch(DEFAULT_SLIDE_STYLE),
+  /** The template of the user's own it is made from, whose pages the agent goes on taking. */
+  template: z.string().max(64).optional(),
   /** Whose deck it is; small at the foot of every page. */
   brand: z.string().max(60).optional(),
   pages: z.array(slidePageSchema).min(1).max(MAX_SLIDE_PAGES),
@@ -372,6 +384,9 @@ export const slideDeckSchema = z.object({
   planning: z.literal(true).optional(),
 });
 export type SlideDeck = z.infer<typeof slideDeckSchema>;
+
+/** Why a change to a deck was not made, in words for whoever asked for it. */
+export class SlideChangeError extends Error {}
 
 /** Reads stored deck JSON; null when it is not a deck this version can show. */
 export function parseSlideDeck(content: string): SlideDeck | null {

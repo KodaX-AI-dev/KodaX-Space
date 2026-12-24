@@ -7,6 +7,7 @@ import JSZip from 'jszip';
 import { applyDocChanges, blockWords, parseDoc, type Doc } from '@kodax-space/space-ipc-schema';
 import { ArtifactStore } from '../artifact/store.js';
 import { AssetStore } from '../assets/asset-store.js';
+import { TemplateStore } from '../templates/template-store.js';
 import { withSessionRunContext } from '../kodax/session-run-context.js';
 import {
   CREATE_DOC_TOOL,
@@ -26,6 +27,7 @@ async function setup(t: test.TestContext) {
   const tools = makeDocToolHandlers({
     store,
     assets: new AssetStore(dir),
+    templates: new TemplateStore(dir),
     notifyChanged: () => {},
   });
   const call = (name: string, input: Record<string, unknown>, sessionId = 's1') =>

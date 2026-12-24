@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { applySlideChanges, SlideChangeError, type SlideChange } from './slide-changes.js';
+import { applySlideChanges, type SlideChange } from './slide-changes.js';
+import { SlideChangeError } from './slides.js';
 import { slidePageStyle } from './slide-styles.js';
 import {
   cellBlock,

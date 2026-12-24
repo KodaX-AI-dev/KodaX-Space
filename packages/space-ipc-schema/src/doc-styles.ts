@@ -1,7 +1,8 @@
 // What a document wears. The editor turns this into CSS and the Word writer into styles, so a file
 // opened in Word looks like the page it came from. Sizes are points.
 
-import type { DocList, DocStyleId } from './docs.js';
+import type { DocList, DocStyleId, SharedDocStyleId } from './docs.js';
+import { ownDocLookSchema, readOwnStyle, type OwnFaces } from './own-styles.js';
 import { mix, slideStyle, type SlideStyle } from './slide-styles.js';
 import type { SlideTypeface } from './slides.js';
 
@@ -9,6 +10,8 @@ export interface DocStyle {
   readonly id: DocStyleId;
   readonly heading: SlideTypeface;
   readonly body: SlideTypeface;
+  /** What the typefaces are called in the file the style comes from. */
+  readonly faces?: OwnFaces;
   /** Typefaces of the three levels of headings where they differ from each other. */
   readonly levels?: readonly [SlideTypeface, SlideTypeface, SlideTypeface];
   readonly ink: string;
@@ -29,7 +32,7 @@ export interface DocStyle {
   readonly mark?: 'rule' | 'bar';
 }
 
-export const DOC_STYLES: readonly DocStyle[] = [
+export const DOC_STYLES: readonly (DocStyle & { readonly id: SharedDocStyleId })[] = [
   {
     ...{ id: 'plain', heading: 'sans', body: 'sans', headingColor: 'ink' },
     ...{ ink: '#1F2329', muted: '#6B7280', main: '#2F6FD6', soft: '#F3F5F8', line: '#D9DDE3' },
@@ -65,8 +68,14 @@ export const DOC_STYLES: readonly DocStyle[] = [
   },
 ] as const satisfies readonly DocStyle[];
 
-export const docStyle = (id: string): DocStyle =>
-  DOC_STYLES.find((style) => style.id === id) ?? DOC_STYLES[0]!;
+const owns = new Map<string, DocStyle>();
+export function docStyle(id: string): DocStyle {
+  const look = readOwnStyle(ownDocLookSchema, id);
+  if (!look) return DOC_STYLES.find((style) => style.id === id) ?? DOC_STYLES[0]!;
+  const style = owns.get(id) ?? { ...look, id: id as DocStyleId };
+  owns.set(id, style);
+  return style;
+}
 
 /** `main` and `muted` as the style has them; any other color is itself. */
 export const docColor = (style: DocStyle, color: string): string =>

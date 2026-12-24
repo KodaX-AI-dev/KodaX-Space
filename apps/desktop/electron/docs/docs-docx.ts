@@ -48,8 +48,8 @@ const FACES: Readonly<Record<SlideTypeface, readonly [latin: string, chinese: st
   // On Windows and on a Mac alike; another in its place would not be of one width.
   mono: ['Courier New', 'Microsoft YaHei'],
 };
-const fonts = (face: SlideTypeface): string => {
-  const [latin, chinese] = FACES[face];
+const fonts = (face: SlideTypeface, named?: string): string => {
+  const [latin, chinese] = named ? [named, named] : FACES[face];
   return `<w:rFonts w:ascii="${latin}" w:hAnsi="${latin}" w:cs="${latin}" w:eastAsia="${chinese}"/>`;
 };
 const size = (points: number): string => {
@@ -111,7 +111,7 @@ function stylesXml(style: DocStyle): string {
       id,
       level === 0 ? 'Title' : `heading ${level}`,
       `<w:keepNext/><w:keepLines/>${mark}${space}${centered}${outline}`,
-      `${fonts(docHeadingFace(style, level))}${bold}${color(tint)}${size(points)}`,
+      `${fonts(docHeadingFace(style, level), style.faces?.heading)}${bold}${color(tint)}${size(points)}`,
     );
   }).join('');
   const after = body * 0.5;
@@ -127,8 +127,8 @@ function stylesXml(style: DocStyle): string {
     )
     .join('');
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr>${fonts(style.body)}${color(ink)}${size(body)}<w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>
-<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr>${spacing(0, after, leading)}</w:pPr><w:rPr>${fonts(style.body)}${color(ink)}${size(body)}</w:rPr></w:style>
+<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:docDefaults><w:rPrDefault><w:rPr>${fonts(style.body, style.faces?.body)}${color(ink)}${size(body)}<w:lang w:val="en-US" w:eastAsia="zh-CN"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>
+<w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/><w:qFormat/><w:pPr>${spacing(0, after, leading)}</w:pPr><w:rPr>${fonts(style.body, style.faces?.body)}${color(ink)}${size(body)}</w:rPr></w:style>
 <w:style w:type="character" w:default="1" w:styleId="DefaultParagraphFont"><w:name w:val="Default Paragraph Font"/></w:style>
 <w:style w:type="table" w:default="1" w:styleId="TableNormal"><w:name w:val="Normal Table"/><w:tblPr><w:tblInd w:w="0" w:type="dxa"/><w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar></w:tblPr></w:style>
 ${headings}

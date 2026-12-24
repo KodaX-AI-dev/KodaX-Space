@@ -626,6 +626,47 @@ export async function createLocalSdkProvider() {
           },
         },
       ]);
+    if (prompt.startsWith('OWN_')) {
+      // A work from a template of the user's own: a copy of it first, then what goes where.
+      const start = parsed.messages.findLastIndex((message) => message.role === 'user');
+      const answers = parsed.messages
+        .slice(start)
+        .filter((message) => message.role === 'tool')
+        .map(({ content }) => JSON.stringify(content).replaceAll(/\\+"/g, '"'));
+      const template = / template "([a-f0-9]{16})"/.exec(prompt)?.[1];
+      const artifactId = /\(id=([\w-]+), v1\)/.exec(answers[0] ?? '')?.[1];
+      const [step] = [answers.length];
+      if (step > 1 || (step === 1 && prompt.startsWith('OWN_DECK')))
+        return reply(response, 'OWN_DONE');
+      if (prompt.startsWith('OWN_DECK')) {
+        const part = /^t2 .*\| (e\d+) "Sample point"/m.exec(prompt)?.[1];
+        return script('own-deck', 'create_slides', {
+          ...{ title: 'Spring plan', template },
+          pages: [
+            { layout: 'own', from: 't1', title: 'Spring plan' },
+            {
+              layout: 'own',
+              from: 't2',
+              title: 'First step',
+              texts: { [part!]: 'Hire two people' },
+            },
+          ],
+        });
+      }
+      if (prompt.startsWith('OWN_DOC'))
+        return step === 0
+          ? script('own-doc', 'create_doc', { template, title: 'Office chairs' })
+          : script('own-doc-fill', 'update_doc', {
+              ...{ artifactId, baseVersion: 1 },
+              changes: [{ op: 'text', block: 'b2', find: '________', replace: 'Cedar Ltd' }],
+            });
+      return step === 0
+        ? script('own-sheet', 'create_sheet', { template, title: 'October' })
+        : script('own-sheet-fill', 'update_sheet', {
+            ...{ artifactId, baseVersion: 1 },
+            changes: [{ op: 'write', tab: 's1', at: 'A2', rows: [['Taxi', 70]] }],
+          });
+    }
     if (/^SHEET_|<sheet_selection>/.test(prompt)) {
       // The plan first, then one table per answer, each where the last answer said it goes.
       const start = parsed.messages.findLastIndex((message) => message.role === 'user');

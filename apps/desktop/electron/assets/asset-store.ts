@@ -3,7 +3,7 @@
 // Removing an asset hides it but keeps its file: decks refer to pictures by id, and one already
 // made must not lose a picture because the library was tidied.
 
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { z } from 'zod';
@@ -120,6 +120,28 @@ export class AssetStore {
       await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
       await fs.writeFile(this.pathOf(asset), bytes, { mode: 0o600, flag: 'wx' });
       return { next: [asset, ...entries], result: { ok: true, asset } };
+    });
+  }
+
+  /**
+   * Keeps a picture that belongs to a template and not to the library: works made from it find it,
+   * and it is not listed. The same picture is kept once. Null when it is not one that can be shown.
+   */
+  async keep(name: string, bytes: Buffer): Promise<string | null> {
+    const image = readImageInfo(bytes);
+    if (!image || bytes.length > MAX_PARTNER_ASSET_BYTES) return null;
+    const id = createHash('sha256').update(bytes).digest('hex').slice(0, 16);
+    return this.mutate(async (entries) => {
+      if (entries.some((entry) => entry.id === id)) return { next: entries, result: id };
+      const { extension, width, height } = image;
+      const asset: Entry = {
+        ...{ id, name: path.basename(name, path.extname(name)).slice(0, 200) || 'picture' },
+        ...{ kind: 'image', extension, sizeBytes: bytes.length, width, height },
+        ...{ addedAt: Date.now(), removed: true },
+      };
+      await fs.mkdir(this.dir, { recursive: true, mode: 0o700 });
+      await fs.writeFile(this.pathOf(asset), bytes, { mode: 0o600 });
+      return { next: [...entries, asset], result: id };
     });
   }
 

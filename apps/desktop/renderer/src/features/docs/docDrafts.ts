@@ -39,7 +39,10 @@ export interface DocDraft {
 interface Sitting {
   /** The version this sitting wrote and may still write into. */
   own: number | null;
-  agentWorking: boolean;
+  /** Null until it has been said for the first time. */
+  agentWorking: boolean | null;
+  /** The agent has only just made it and is still at it: what comes in is the making. */
+  isBeingMade: boolean;
   unsaved: readonly DocChange[] | 'whole' | null;
   saving: Promise<void> | null;
   /** Hands over what has been typed since the last time. */
@@ -55,7 +58,8 @@ function sittingOf(id: string): Sitting {
   const known = sittings.get(id);
   if (known) return known;
   const sitting: Sitting = {
-    ...{ own: null, agentWorking: false, unsaved: null, saving: null, flush: null },
+    ...{ own: null, agentWorking: null, isBeingMade: false },
+    ...{ unsaved: null, saving: null, flush: null },
   };
   sittings.set(id, sitting);
   return sitting;
@@ -135,12 +139,18 @@ export function openDoc(id: string, sessionId: string, version: number, content:
   put(id, {
     ...{ sessionId, doc, version, turn: (known?.turn ?? 0) + 1 },
     arrived: known ? arrivedBlocks(known.doc, doc) : [],
-    changed: known ? changedBlocks(known.doc, doc, known.changed) : {},
+    changed: known ? changesTo(id, known, doc) : {},
   });
 }
+/** What the agent changed in it, once it has been made. */
+const changesTo = (id: string, known: DocDraft, doc: Doc): DocChanged =>
+  sittingOf(id).isBeingMade ? {} : changedBlocks(known.doc, doc, known.changed);
 
 export function setAgentWriting(id: string, working: boolean): void {
   const sitting = sittingOf(id);
+  // Its first version, seen while the agent is still at work.
+  const isNew = sitting.agentWorking === null && draftOf(id)?.version === 1;
+  sitting.isBeingMade = working && (isNew || sitting.isBeingMade);
   sitting.agentWorking = working;
   if (working) sitting.own = null;
 }
@@ -167,7 +177,7 @@ async function catchUp(
     ...known,
     ...{ doc, version: latest.data.version, turn: known.turn + 1 },
     arrived: arrivedBlocks(known.doc, doc),
-    changed: changedBlocks(known.doc, doc, known.changed),
+    changed: changesTo(id, known, doc),
   };
   sitting.own = null;
   sitting.unsaved = null;
@@ -179,7 +189,7 @@ async function catchUp(
         ...theirs,
         doc: merged,
         arrived: arrivedBlocks(known.doc, merged),
-        changed: changedBlocks(known.doc, merged, known.changed),
+        changed: changesTo(id, known, merged),
       });
       sitting.unsaved = unsaved;
       return;

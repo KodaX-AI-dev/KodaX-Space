@@ -48,9 +48,11 @@ export type ReadPicture = (asset: string) => Promise<DeckPicture | null>;
 const inches = (pixels: number): number => pixels / 96;
 const points = (pixels: number): number => Math.round(pixels * 0.75 * 10) / 10;
 const hex = (color: string): string => color.replace('#', '').toUpperCase();
-// Both ship with Office and WPS on Windows; macOS Office substitutes them itself.
+// Those of a file of the user's keep their names. Of the others, both ship with Office and WPS on
+// Windows; macOS Office substitutes them itself.
 const fontFace = (style: SlideStyle, heading: boolean): string =>
-  heading && style.font === 'serif' ? 'SimSun' : 'Microsoft YaHei';
+  style.faces?.[heading ? 'heading' : 'body'] ??
+  (heading && style.font === 'serif' ? 'SimSun' : 'Microsoft YaHei');
 const FACES: Readonly<Record<SlideTypeface, string>> = {
   sans: 'Microsoft YaHei',
   serif: 'SimSun',
@@ -457,7 +459,19 @@ const numbered = (shape: string): string =>
       `${brand ? `<a:r>${looks}<a:t>${brand}</a:t></a:r>` : ''}${PAGE_NUMBER}${looks}<a:t>${number}</a:t></a:fld>`,
   );
 
-const pictureOutline = ({ shape, w, h }: ImageElement): string => {
+const pictureOutline = ({ shape, outline, w, h }: ImageElement): string => {
+  if (outline) {
+    const corner = ([x, y]: readonly [number, number]): string =>
+      `<a:pt x="${Math.round(x * 100_000)}" y="${Math.round(y * 100_000)}"/>`;
+    const [start, ...rest] = outline;
+    return [
+      '<a:custGeom><a:avLst/><a:gdLst/><a:ahLst/><a:cxnLst/>',
+      '<a:rect l="0" t="0" r="r" b="b"/><a:pathLst><a:path w="100000" h="100000">',
+      `<a:moveTo>${corner(start!)}</a:moveTo>`,
+      ...rest.map((one) => `<a:lnTo>${corner(one)}</a:lnTo>`),
+      '<a:close/></a:path></a:pathLst></a:custGeom>',
+    ].join('');
+  }
   const round = Math.round((slideCornerRadius(shape, w, h) / Math.min(w, h)) * 100000);
   return shape === 'ellipse'
     ? '<a:prstGeom prst="ellipse"><a:avLst/></a:prstGeom>'
@@ -622,7 +636,8 @@ export async function writeDeckPptx(deck: SlideDeck, readPicture: ReadPicture): 
         const paint = `<a:solidFill><a:srgbClr val="${hex(resolveSlideColor(style, color))}"/></a:solidFill>`;
         own.set(element.id, `<a:ln w="${Math.round(points(width) * 12700)}">${paint}</a:ln>`);
       }
-      if (element.shape && element.shape !== 'rect') outlines.set(element.id, element);
+      if (element.outline || (element.shape && element.shape !== 'rect'))
+        outlines.set(element.id, element);
       slide.addImage({
         ...turned(element.rotate),
         ...flipped(element),

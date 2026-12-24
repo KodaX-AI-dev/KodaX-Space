@@ -14,6 +14,9 @@ import {
   sheetTemplateText,
   type SheetTemplateId,
 } from '../sheets/templates/index.js';
+import { bookChoice, type OwnBookChoice } from '../templates/ownTemplatePrompt.js';
+import { useOwnTemplates } from '../templates/ownTemplates.js';
+import { OwnTemplateTiles } from '../templates/OwnTemplateTiles.js';
 import { PartnerDialog } from './PartnerDialog.js';
 
 export function SheetTemplateCard({
@@ -74,7 +77,9 @@ export function SheetTemplateDialog({
       })),
     [effectiveLocale],
   );
-  const shown = bookOfTemplate(id, style, effectiveLocale);
+  const owns = useOwnTemplates() ?? [];
+  const [mine, setMine] = useState<OwnBookChoice | null>(null);
+  const shown = mine ? mine.work : bookOfTemplate(id, style, effectiveLocale);
   const making = request !== undefined;
   return (
     <PartnerDialog
@@ -90,7 +95,7 @@ export function SheetTemplateDialog({
             data-testid="sheet-template-page"
           >
             <SheetThumb
-              key={`${id} ${tab}`}
+              key={`${mine?.own ?? id} ${tab}`}
               book={shown}
               at={Math.min(tab, shown.tabs.length - 1)}
               width={1060}
@@ -143,13 +148,25 @@ export function SheetTemplateDialog({
             role="radiogroup"
             aria-label={t('templates.title')}
           >
+            {making && (
+              <OwnTemplateTiles
+                kind="sheet"
+                all={owns}
+                picked={mine?.own ?? null}
+                onPick={(one) => {
+                  setMine(bookChoice(one));
+                  setTab(0);
+                }}
+              />
+            )}
             {books.map((item) => (
               <button
                 key={item.id}
                 type="button"
                 role="radio"
-                aria-checked={item.id === id}
+                aria-checked={!mine && item.id === id}
                 onClick={() => {
+                  setMine(null);
                   setId(item.id);
                   setLook(null);
                   setTab(0);
@@ -166,36 +183,40 @@ export function SheetTemplateDialog({
             ))}
           </div>
           <div className="shrink-0 pt-4">
-            <h3 className="mb-1.5 text-xs text-fg-muted">{t('slides.changeStyle')}</h3>
-            <div
-              className="mb-4 flex flex-wrap gap-1"
-              role="group"
-              aria-label={t('slides.changeStyle')}
-            >
-              {SHEET_STYLES.map((item) => (
-                <button
-                  key={item.id}
-                  type="button"
-                  aria-pressed={item.id === style}
-                  onClick={() => setLook(item.id)}
-                  className="slide-field slide-field--button aria-pressed:!bg-accent-soft aria-pressed:!text-accent-ink"
+            {!mine && (
+              <>
+                <h3 className="mb-1.5 text-xs text-fg-muted">{t('slides.changeStyle')}</h3>
+                <div
+                  className="mb-4 flex flex-wrap gap-1"
+                  role="group"
+                  aria-label={t('slides.changeStyle')}
                 >
-                  <span
-                    className="h-2.5 w-2.5 rounded-full border border-border-strong"
-                    style={{ background: item.head }}
-                    aria-hidden
-                  />
-                  {t(SHEET_STYLE_LABELS[item.id])}
-                </button>
-              ))}
-            </div>
+                  {SHEET_STYLES.map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      aria-pressed={item.id === style}
+                      onClick={() => setLook(item.id)}
+                      className="slide-field slide-field--button aria-pressed:!bg-accent-soft aria-pressed:!text-accent-ink"
+                    >
+                      <span
+                        className="h-2.5 w-2.5 rounded-full border border-border-strong"
+                        style={{ background: item.head }}
+                        aria-hidden
+                      />
+                      {t(SHEET_STYLE_LABELS[item.id])}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
             <button
               type="button"
               // Return on the request, and once more here, starts with what is shown.
               autoFocus
               // The key that brought this up may still be held down.
               onKeyDown={(event) => event.repeat && event.preventDefault()}
-              onClick={() => onUse({ id, style })}
+              onClick={() => onUse(mine ?? { id, style })}
               className="btn-accent h-11 w-full rounded-full text-[15px] font-medium"
             >
               {t(making ? 'templates.start' : 'templates.use')}
@@ -210,7 +231,13 @@ export function SheetTemplateDialog({
               </button>
             )}
             <p className="mt-2 text-center text-xs leading-5 text-fg-muted">
-              {t(making ? 'sheets.templateHint' : 'templates.useHint')}
+              {t(
+                mine
+                  ? 'templates.own.sheetHint'
+                  : making
+                    ? 'sheets.templateHint'
+                    : 'templates.useHint',
+              )}
             </p>
           </div>
         </div>

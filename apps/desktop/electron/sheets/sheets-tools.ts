@@ -37,6 +37,7 @@ import {
 import type { ArtifactStore } from '../artifact/store.js';
 import { resolveInsideProject } from '../ipc/files-core.js';
 import type { SessionRunContext } from '../kodax/session-run-context.js';
+import type { TemplateStore } from '../templates/template-store.js';
 import * as tool from '../slides/session-tool.js';
 import { isGivenFile } from './given-files.js';
 import { MAX_TABLE_FILE_BYTES, readTables, SheetReadError, TABLE_FILE } from './sheets-read.js';
@@ -124,6 +125,11 @@ export const CREATE_SHEET_TOOL = {
         type: 'string',
         description:
           'An .xlsx, .xls or .csv file to start from: its path in the current folder, or that of a file the user added.',
+      },
+      template: {
+        type: 'string',
+        description:
+          'The id of a template of the user’s own, as they chose it: the workbook begins as a copy of it. No plan then.',
       },
       plan: {
         type: 'array',
@@ -247,6 +253,7 @@ const createInput = z
     title: z.string().trim().min(1).max(256),
     style: sheetStyleIdSchema.optional(),
     file: z.string().trim().min(1).max(4096).optional(),
+    template: z.string().max(64).optional(),
     plan: z
       .array(
         z.object({
@@ -508,8 +515,14 @@ async function readGiven(file: string, ctx: SessionRunContext, title: string) {
   return readTables(path.basename(found), await readFile(found), title);
 }
 
+const NO_TEMPLATE =
+  'Error: that template is not there any more. Tell the user, and make the workbook without it.';
+const FILL_IN =
+  'It is a copy of the user’s template, and they watch it being filled in. Names, formulas, lists, rules and looks are theirs and stay; the rows are samples or empty. Put what the user gave you in their place with update_sheet, table by table: "write" over the samples, "insert_rows" or "delete_rows" so that each table is as long as what it holds, "clear" what nothing is known for. Do not write over a formula. A cell nobody has told you about stays empty, and you tell the user which.';
+
 export interface SheetToolDeps {
   readonly store: Pick<ArtifactStore, 'upsert' | 'read'>;
+  readonly templates: Pick<TemplateStore, 'book'>;
   readonly notifyChanged: (payload: {
     id: string;
     sessionId: string;
@@ -581,7 +594,11 @@ export function makeSheetToolHandlers(deps: SheetToolDeps): Record<string, tool.
         ...{ looks: [{}], tabs: [] },
       };
       let notes: readonly string[] = [];
-      if (input.file) {
+      if (input.template) {
+        const template = await deps.templates.book(input.template);
+        if (!template) return NO_TEMPLATE;
+        book = { ...template, title: input.title };
+      } else if (input.file) {
         try {
           const read = await readGiven(input.file, ctx, input.title);
           notes = read.notes;
@@ -592,7 +609,7 @@ export function makeSheetToolHandlers(deps: SheetToolDeps): Record<string, tool.
         }
       }
       const given = [...(input.plan ?? []), ...(input.tables ?? [])];
-      if (given.length === 0 && !input.file)
+      if (given.length === 0 && !input.file && !input.template)
         return 'Error: say what is in the workbook: plan, tables or file.';
       const taken: SheetBook['tabs'][number][] = [...book.tabs];
       const start = taken.length;
@@ -621,6 +638,10 @@ export function makeSheetToolHandlers(deps: SheetToolDeps): Record<string, tool.
       const made = applySheetChanges(book, changes);
       const planned = (input.plan?.length ?? 0) > 0 && input.review;
       const said = await save(ctx, planned ? { ...made, planning: true } : made, 'first draft');
+      if (input.template && !said.startsWith('Error')) {
+        const calc = new SheetCalc(made);
+        return [said, FILL_IN, ...made.tabs.map((_, at) => describeTab(calc, at))].join('\n\n');
+      }
       return notes.length > 0 ? `${said}\nTell the user: ${notes.join('; ')}.` : said;
     }),
     [READ_SHEET_TOOL.name]: run('read_sheet', readInput, async (input, ctx) => {

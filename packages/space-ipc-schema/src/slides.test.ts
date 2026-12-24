@@ -4,7 +4,6 @@ import {
   applySlideChanges,
   copiedLooks,
   nextPageId,
-  SlideChangeError,
   type SlideChange,
 } from './slide-changes.js';
 import {
@@ -27,6 +26,7 @@ import {
   SLIDE_WIDTH,
   type SlideDeck,
   type SlideStroke,
+  SlideChangeError,
 } from './slides.js';
 import { markWords, replaceWords, retypeWords, wordLines } from './slide-words.js';
 

@@ -53,7 +53,10 @@ type Step =
 interface Sitting {
   /** The version this sitting wrote and may still write into. */
   own: number | null;
-  agentWorking: boolean;
+  /** Null until it has been said for the first time. */
+  agentWorking: boolean | null;
+  /** The agent has only just made it and is still at it: what comes in is the making. */
+  isBeingMade: boolean;
   unsaved: readonly Step[];
   whole: boolean;
   saving: Promise<void> | null;
@@ -77,7 +80,8 @@ function sittingOf(id: string): Sitting {
   const known = sittings.get(id);
   if (known) return known;
   const sitting: Sitting = {
-    ...{ own: null, agentWorking: false, unsaved: [], whole: false, saving: null },
+    ...{ own: null, agentWorking: null, isBeingMade: false },
+    ...{ unsaved: [], whole: false, saving: null },
     ...{ hurry: null, failed: false },
     shapes: new Map(),
   };
@@ -147,12 +151,17 @@ const withPast = ({ past, book, changed }: SheetDraft): readonly Moment[] =>
   [...past, { book, changed }].slice(-MAX_UNDO);
 
 let turns = 0;
-function takeOver(known: SheetDraft, book: SheetBook, version: number): SheetDraft {
+function takeOver(
+  known: SheetDraft,
+  book: SheetBook,
+  version: number,
+  isBeingMade: boolean,
+): SheetDraft {
   const filled = filledTab(known.book, book);
   return {
     ...known,
     ...{ book, version },
-    changed: changesBetween(known.book, book, known.changed),
+    changed: isBeingMade ? null : changesBetween(known.book, book, known.changed),
     arrived: filled ? { tab: filled, turn: (turns += 1) } : null,
     // What the agent did can be undone like anything else.
     past: withPast(known),
@@ -173,7 +182,7 @@ export function openBook(id: string, sessionId: string, version: number, content
   put(
     id,
     known
-      ? takeOver(known, book, version)
+      ? takeOver(known, book, version, sitting.isBeingMade)
       : {
           ...{ sessionId, book, version, changed: null },
           ...{ arrived: null, past: [], future: [] },
@@ -183,6 +192,9 @@ export function openBook(id: string, sessionId: string, version: number, content
 
 export function setAgentCounting(id: string, working: boolean): void {
   const sitting = sittingOf(id);
+  // Its first version, seen while the agent is still at work.
+  const isNew = sitting.agentWorking === null && draftOf(id)?.version === 1;
+  sitting.isBeingMade = working && (isNew || sitting.isBeingMade);
   sitting.agentWorking = working;
   if (working) sitting.own = null;
 }
@@ -239,7 +251,7 @@ async function catchUp(
   }
   sitting.unsaved = kept;
   // What was typed is in both, and so is not among what the agent changed.
-  put(id, takeOver(known, merged, latest.data.version));
+  put(id, takeOver(known, merged, latest.data.version, sitting.isBeingMade));
   if (isWhole || kept.length < unsaved.length)
     pushToast(translateMessage('sheets.replaced'), 'info');
 }
